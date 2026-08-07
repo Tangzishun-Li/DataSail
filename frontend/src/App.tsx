@@ -101,6 +101,7 @@ function Layout() {
       </header>
       <main className="min-h-0 flex-1 overflow-auto bg-[#151517]">
         <Routes>
+          <Route path="/" element={<Navigate to="/flows" replace />} />
           <Route path="/flows" element={<FlowsPage />} />
           <Route path="/flows/:id" element={<FlowEditorPage />} />
           <Route path="/datasources" element={<DataSourcesPage />} />
