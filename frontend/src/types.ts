@@ -68,6 +68,19 @@ export interface DebugResult {
   node_outputs: Record<string, { schema: { name: string; type: string }[]; records: any[] }>
 }
 
+export interface FlowRun {
+  id: number
+  flow_id: number | null
+  version: string
+  source: 'open' | 'debug'
+  status: 'ok' | 'error' | 'rate_limited'
+  duration_ms: number
+  error: string
+  row_count: number
+  params_keys: string[]
+  created_at: string | null
+}
+
 export interface NodeMeta {
   label: string
   color: string

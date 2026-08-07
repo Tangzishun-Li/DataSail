@@ -105,3 +105,9 @@ export const apiKeyApi = {
   remove: (id: number) => api(`/api/apikeys/${id}`, { method: 'DELETE' }),
   toggle: (id: number, enabled: boolean) => api(`/api/apikeys/${id}?enabled=${enabled}`, { method: 'PATCH' }),
 }
+
+export const runsApi = {
+  list: (flowId?: number, limit = 50) =>
+    api(`/api/runs${flowId ? `?flow_id=${flowId}` : ''}${flowId ? '&' : '?'}limit=${limit}`),
+  get: (id: number) => api(`/api/runs/${id}`),
+}

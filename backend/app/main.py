@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .db import init_db
-from .routers import apikeys, auth, datasources, flows, open as open_router
+from .routers import apikeys, auth, datasources, flows, open as open_router, runs
 
 app = FastAPI(
     title="DataSail 数帆",
@@ -26,6 +26,7 @@ app.include_router(datasources.router)
 app.include_router(flows.router)
 app.include_router(apikeys.router)
 app.include_router(open_router.router)
+app.include_router(runs.router)
 
 
 @app.on_event("startup")

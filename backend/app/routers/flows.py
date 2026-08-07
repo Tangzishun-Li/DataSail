@@ -9,7 +9,7 @@ from ..db import get_db
 from ..engine.dsl import Edge, Flow as FlowModel, Node
 from ..engine.engine import Engine
 from ..engine.validator import validate
-from ..models import DataSource, Flow, FlowVersion
+from ..models import DataSource, Flow, FlowRun, FlowVersion
 from ..schemas import DebugRunRequest, FlowOut, FlowPatch, FlowSave
 from .deps import get_current_user
 
@@ -220,13 +220,34 @@ def debug_run(
     engine = _engine_for(db)
     f = _dsl_to_flow(flow, flow.dsl)
     result = engine.run(f, body.params)
+    node_outputs = {
+        nid: {"schema": [c.model_dump() for c in df.schema], "records": df.records}
+        for nid, df in result.node_outputs.items()
+    }
+    row_count = 0
+    if isinstance(result.output, list):
+        row_count = len(result.output)
+    elif isinstance(result.output, dict) and isinstance(result.output.get("records"), list):
+        row_count = len(result.output["records"])
+    # 试运行同样写入运行历史（status=error 也记录，方便排查）
+    db.add(
+        FlowRun(
+            flow_id=flow_id,
+            version="draft",
+            source="debug",
+            status="ok" if not result.error else "error",
+            duration_ms=result.duration_ms,
+            error=result.error or "",
+            row_count=row_count,
+            params_keys=list((body.params or {}).keys()),
+            node_outputs=node_outputs,
+        )
+    )
+    db.commit()
     if result.error:
         raise HTTPException(status_code=400, detail=result.error)
     return {
         "output": result.output,
         "duration_ms": result.duration_ms,
-        "node_outputs": {
-            nid: {"schema": [c.model_dump() for c in df.schema], "records": df.records}
-            for nid, df in result.node_outputs.items()
-        },
+        "node_outputs": node_outputs,
     }

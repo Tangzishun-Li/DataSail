@@ -221,13 +221,40 @@ export default function DocsPage() {
         </Card>
         <Card title="调用示例（curl）">
           <pre className={S.pre}>{`# 1) 创建 Key 后得到：ds_live_xxxxxxxxxx
-# 2) 调用开放端口（请求体 = 流程参数）：
+# 2) POST 调用（请求体 = 流程参数）：
 curl -X POST http://127.0.0.1:8000/api/open/1/v1 \\\\
-  -H "Authorization: Bearer ds_liv...xxxx" \\\\
+  -H "Authorization: Bearer ***" \\\\
   -H "Content-Type: application/json" \\\\
   -d '{"status": "PAID", "min_amount": 100}'
 
+# 3) GET 调用（query string = 流程参数，JSON 可解析的自动转类型）：
+curl "http://127.0.0.1:8000/api/open/1/v1?status=PAID&min_amount=100"
+# 数组/数字/布尔：?ids=["1","2"]&top_n=10&active=true
+
 # 响应：{"records": [...], "count": N}`}</pre>
+        </Card>
+        <Card title="分页与 CSV 导出">
+          <p className={S.p}>
+            输出为记录列表时，请求可带 <span className={S.code}>?page=2&amp;page_size=10</span> 分页取数，
+            响应 <span className={S.code}>meta</span> 会返回 <span className={S.code}>total / page / page_size</span>，
+            当页 <span className={S.code}>count</span> 为实际返回条数。不带分页参数时行为与旧版完全一致。
+          </p>
+          <pre className={S.pre}>{`# 分页（POST/GET 均可）：
+curl -X POST "http://127.0.0.1:8000/api/open/1/v1?page=2&page_size=20" \\
+  -H "Authorization: Bearer ***" -d '{"status": "PAID"}'
+# → meta: {"total": 137, "page": 2, "page_size": 20}
+
+# CSV 导出（表头 = 输出字段，Excel 可直接打开）：
+curl "http://127.0.0.1:8000/api/open/1/v1?status=PAID&format=csv" \\
+  -H "Authorization: Bearer ***" -o orders.csv
+# 或用请求头：-H "Accept: text/csv"`}</pre>
+        </Card>
+        <Card title="运行历史（监控）">
+          <p className={S.p}>
+            每次开放端口调用与画布「试运行」都会写入运行历史（参数只记名称不记值），
+            在流程编辑器工具栏点「调用记录」即可查看：时间 / 来源 / 版本 / 状态 / 耗时 / 行数 / 错误，
+            限流拒绝与执行失败也会记录，方便排查线上问题。
+          </p>
         </Card>
         <Card title="错误码">
           <ul className="list-disc space-y-0.5 pl-4">

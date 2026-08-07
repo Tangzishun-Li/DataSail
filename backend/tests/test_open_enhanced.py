@@ -1,0 +1,368 @@
+"""开放端口增强集成测试：GET 调用 / 分页 / CSV 导出 / 运行历史。
+
+前置：登录 JWT → 建数据源(SQLite 模拟外部库) → 建流程 → 发布 v1 → 创建 Key → 调开放端口。
+"""
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture()
+def external_db(tmp_path):
+    db_path = tmp_path / "ext.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, amount REAL, city TEXT);
+        INSERT INTO customers VALUES (1, 'Alice', 1200.0, 'Beijing');
+        INSERT INTO customers VALUES (2, 'Bob', 300.0, 'Shanghai');
+        INSERT INTO customers VALUES (3, 'Carol', 880.0, 'Beijing');
+        INSERT INTO customers VALUES (4, 'Dave', 150.0, 'Beijing');
+        """
+    )
+    conn.commit()
+    conn.close()
+    return db_path
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    meta_db = tmp_path / "meta.db"
+    monkeypatch.setenv("DATASAIL_DATABASE_URL", f"sqlite:///{meta_db}")
+    monkeypatch.setenv("DATASAIL_JWT_SECRET", "test-secret")
+
+    from app import db as db_module
+
+    db_module.configure(f"sqlite:///{meta_db}")
+    db_module.init_db()
+
+    from app.main import app
+
+    return TestClient(app)
+
+
+def _login(client) -> str:
+    r = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+    assert r.status_code == 200, r.text
+    return r.json()["access_token"]
+
+
+def _auth(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _make_flow_dsl() -> dict:
+    return {
+        "nodes": [
+            {
+                "id": "n1",
+                "type": "sql_source",
+                "label": "查客户",
+                "config": {
+                    "datasource_id": 1,
+                    "sql": "SELECT name, amount, city FROM customers WHERE city = '{{city}}' AND amount >= {{min_amount}}",
+                    "params": {"city": "input.city", "min_amount": "input.min_amount"},
+                },
+            },
+            {
+                "id": "n2",
+                "type": "output",
+                "label": "输出",
+                "config": {"fields": [{"field": "name", "as": "customerName"}, {"field": "amount", "as": "total"}]},
+            },
+        ],
+        "edges": [{"id": "e1", "source": "n1", "target": "n2"}],
+    }
+
+
+def _setup(client, external_db) -> tuple[str, int, str]:
+    """登录 + 数据源 + 流程 + 发布 v1 + 创建 Key。返回 (raw_key, flow_id, token)。"""
+    token = _login(client)
+    headers = _auth(token)
+    client.post(
+        "/api/datasources",
+        json={"name": "库", "db_type": "sqlite", "options": {"path": str(external_db)}},
+        headers=headers,
+    )
+    r = client.post("/api/flows", json={"name": "客户查询", "dsl": _make_flow_dsl()}, headers=headers)
+    flow_id = r.json()["id"]
+    client.post(f"/api/flows/{flow_id}/publish", headers=headers)
+    r = client.post(
+        "/api/apikeys",
+        json={"name": "测试key", "flow_id": flow_id, "rate_limit_per_minute": 60},
+        headers=headers,
+    )
+    return r.json()["key"], flow_id, token
+
+
+# ---------- GET 调用 ----------
+
+def test_get_open_with_query_params(client, external_db):
+    """GET：query string 即流程参数；数字自动转 int。"""
+    raw_key, flow_id, _ = _setup(client, external_db)
+    r = client.get(
+        f"/api/open/{flow_id}/v1?city=Beijing&min_amount=500",
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    assert r.status_code == 200, r.text
+    result = r.json()["result"]
+    assert result["count"] == 2  # Alice 1200 / Carol 880
+    assert result["records"][0]["customerName"] == "Alice"
+
+
+def test_get_open_json_values(client, external_db):
+    """GET：JSON 可解析的值自动转类型（数组/布尔）。"""
+    raw_key, flow_id, _ = _setup(client, external_db)
+    # min_amount=1200 用 JSON 数字写法，city 用字符串
+    r = client.get(
+        f"/api/open/{flow_id}/v1?city=Beijing&min_amount=1200",
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    assert r.status_code == 200
+    assert r.json()["result"]["count"] == 1
+
+    # 数组写法（虽然本流程不用，验证解析不炸）
+    r = client.get(
+        f"/api/open/{flow_id}/v1?city=Beijing&min_amount=100&ids=[\"1\",\"2\"]",
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    assert r.status_code == 200
+
+
+def test_get_open_missing_key(client, external_db):
+    r = client.get("/api/open/1/v1?city=Beijing")
+    assert r.status_code == 401
+
+
+# ---------- 分页 ----------
+
+def test_pagination_post(client, external_db):
+    """POST + ?page=&page_size=：meta 返回 total/page/page_size，count 为当页条数。"""
+    raw_key, flow_id, _ = _setup(client, external_db)
+    r = client.post(
+        f"/api/open/{flow_id}/v1?page=1&page_size=1",
+        json={"city": "Beijing", "min_amount": 100},
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["meta"]["total"] == 3  # Alice/Carol/Dave
+    assert body["meta"]["page"] == 1
+    assert body["meta"]["page_size"] == 1
+    assert body["result"]["count"] == 1
+
+    r2 = client.post(
+        f"/api/open/{flow_id}/v1?page=2&page_size=2",
+        json={"city": "Beijing", "min_amount": 100},
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    body2 = r2.json()
+    assert body2["result"]["count"] == 1  # 3 条中第 2 页剩 1 条
+    assert body2["meta"]["total"] == 3
+
+
+def test_pagination_get(client, external_db):
+    raw_key, flow_id, _ = _setup(client, external_db)
+    r = client.get(
+        f"/api/open/{flow_id}/v1?city=Beijing&min_amount=100&page=1&page_size=2",
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["meta"]["total"] == 3
+    assert body["result"]["count"] == 2
+
+
+def test_pagination_absent_backward_compat(client, external_db):
+    """不带分页参数时响应结构与旧版一致（无 total/page 字段）。"""
+    raw_key, flow_id, _ = _setup(client, external_db)
+    r = client.post(
+        f"/api/open/{flow_id}/v1",
+        json={"city": "Beijing", "min_amount": 100},
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    body = r.json()
+    assert body["result"]["count"] == 3
+    assert "total" not in body["meta"]
+
+
+# ---------- CSV 导出 ----------
+
+def test_csv_via_accept_header(client, external_db):
+    raw_key, flow_id, _ = _setup(client, external_db)
+    r = client.post(
+        f"/api/open/{flow_id}/v1",
+        json={"city": "Beijing", "min_amount": 100},
+        headers={"Authorization": f"Bearer {raw_key}", "Accept": "text/csv"},
+    )
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/csv")
+    assert "attachment" in r.headers["content-disposition"]
+    text = r.text
+    assert text.startswith("\ufeff")  # BOM，Excel 打开中文不乱码
+    lines = text.lstrip("\ufeff").strip().splitlines()
+    assert lines[0] == "customerName,total"
+    assert len(lines) == 4  # 表头 + 3 行
+
+
+def test_csv_via_format_param(client, external_db):
+    raw_key, flow_id, _ = _setup(client, external_db)
+    r = client.get(
+        f"/api/open/{flow_id}/v1?city=Beijing&min_amount=100&format=csv",
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/csv")
+    assert "Alice" in r.text
+
+
+def test_csv_escapes_comma_and_quotes(client, external_db):
+    """CSV 特殊字符转义（逗号/引号字段）。"""
+    raw_key, flow_id, token = _setup(client, external_db)
+    headers = _auth(token)
+    ds = client.get("/api/datasources", headers=headers).json()[0]
+
+    conn = sqlite3.connect(ds["options"]["path"])
+    conn.execute("INSERT INTO customers VALUES (9, 'Wei, \"Q\"', 77.0, 'Beijing')")
+    conn.commit()
+    conn.close()
+
+    r = client.get(
+        f"/api/open/{flow_id}/v1?city=Beijing&min_amount=70&format=csv",
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    assert r.status_code == 200
+    text = r.text.lstrip("\ufeff")
+    assert '"Wei, ""Q"""' in text
+
+
+# ---------- 运行历史 ----------
+
+def test_runs_recorded_and_listed(client, external_db):
+    raw_key, flow_id, token = _setup(client, external_db)
+    # 一次成功 POST + 一次成功 GET
+    client.post(
+        f"/api/open/{flow_id}/v1",
+        json={"city": "Beijing", "min_amount": 100},
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    client.get(
+        f"/api/open/{flow_id}/v1?city=Beijing&min_amount=100",
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    # 一次失败调用（缺参数 → 执行错误 400）
+    r = client.post(
+        f"/api/open/{flow_id}/v1",
+        json={},
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    assert r.status_code == 400, r.text
+
+    runs = client.get("/api/runs", headers=_auth(token)).json()
+    assert runs["total"] >= 3
+    items = runs["items"]
+    assert all(it["flow_id"] == flow_id for it in items)
+    assert items[0]["source"] == "open"
+    statuses = {it["status"] for it in items[:3]}
+    assert "ok" in statuses and "error" in statuses
+
+    # 按流程过滤
+    r = client.get(f"/api/runs?flow_id={flow_id}&limit=5", headers=_auth(token))
+    assert r.json()["total"] >= 3
+
+    # 详情
+    r = client.get(f"/api/runs/{items[0]['id']}", headers=_auth(token))
+    assert r.status_code == 200
+    assert r.json()["status"] in ("ok", "error")
+
+
+def test_runs_requires_login(client, external_db):
+    r = client.get("/api/runs")
+    assert r.status_code == 401
+
+
+def test_rate_limited_run_recorded(client, external_db):
+    """限流拒绝也进运行历史，status=rate_limited。"""
+    token = _login(client)
+    headers = _auth(token)
+    client.post(
+        "/api/datasources",
+        json={"name": "库", "db_type": "sqlite", "options": {"path": str(external_db)}},
+        headers=headers,
+    )
+    r = client.post("/api/flows", json={"name": "F", "dsl": _make_flow_dsl()}, headers=headers)
+    flow_id = r.json()["id"]
+    client.post(f"/api/flows/{flow_id}/publish", headers=headers)
+    r = client.post(
+        "/api/apikeys",
+        json={"name": "限流", "flow_id": flow_id, "rate_limit_per_minute": 1},
+        headers=headers,
+    )
+    raw_key = r.json()["key"]
+    h = {"Authorization": f"Bearer {raw_key}"}
+
+    client.post(f"/api/open/{flow_id}/v1", json={"city": "Beijing", "min_amount": 100}, headers=h)
+    r2 = client.post(f"/api/open/{flow_id}/v1", json={"city": "Beijing", "min_amount": 100}, headers=h)
+    assert r2.status_code == 429
+
+    runs = client.get(f"/api/runs?flow_id={flow_id}", headers=headers).json()
+    assert runs["total"] >= 2
+    assert any(it["status"] == "rate_limited" for it in runs["items"])
+
+
+def test_debug_run_recorded(client, external_db):
+    """试运行写入历史（source=debug，含 node_outputs）。"""
+    token = _login(client)
+    headers = _auth(token)
+    client.post(
+        "/api/datasources",
+        json={"name": "库", "db_type": "sqlite", "options": {"path": str(external_db)}},
+        headers=headers,
+    )
+    r = client.post("/api/flows", json={"name": "F", "dsl": _make_flow_dsl()}, headers=headers)
+    flow_id = r.json()["id"]
+
+    r = client.post(
+        f"/api/flows/{flow_id}/debug-run",
+        json={"params": {"city": "Beijing", "min_amount": 100}},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+
+    runs = client.get(f"/api/runs?flow_id={flow_id}&source=debug", headers=headers).json()
+    assert runs["total"] >= 1
+    detail = client.get(f"/api/runs/{runs['items'][0]['id']}", headers=headers).json()
+    assert detail["source"] == "debug"
+    assert detail["version"] == "draft"
+    assert "n1" in detail["node_outputs"]
+    assert detail["row_count"] == 3
+
+
+def test_delete_flow_with_runs_and_keys(client, external_db):
+    """删除带运行历史 + 绑定 Key 的流程必须成功（级联清理，不能 500）。"""
+    raw_key, flow_id, token = _setup(client, external_db)
+    headers = _auth(token)
+    # 制造运行历史：一次开放调用 + 一次试运行
+    client.post(
+        f"/api/open/{flow_id}/v1",
+        json={"city": "Beijing", "min_amount": 100},
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    client.post(
+        f"/api/flows/{flow_id}/debug-run",
+        json={"params": {"city": "Beijing", "min_amount": 100}},
+        headers=headers,
+    )
+    runs = client.get(f"/api/runs?flow_id={flow_id}", headers=headers).json()
+    assert runs["total"] >= 2
+
+    r = client.delete(f"/api/flows/{flow_id}", headers=headers)
+    assert r.status_code == 204, r.text
+    # 流程没了，运行历史也没了，Key 也没了
+    assert client.get(f"/api/flows/{flow_id}", headers=headers).status_code == 404
+    assert client.get(f"/api/runs?flow_id={flow_id}", headers=headers).json()["total"] == 0
+    keys = client.get("/api/apikeys", headers=headers).json()
+    assert all(k["flow_id"] != flow_id for k in keys)

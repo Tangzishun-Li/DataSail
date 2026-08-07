@@ -55,6 +55,12 @@ class Flow(Base):
     versions: Mapped[list["FlowVersion"]] = relationship(
         back_populates="flow", cascade="all, delete-orphan"
     )
+    runs: Mapped[list["FlowRun"]] = relationship(
+        back_populates="flow", cascade="all, delete-orphan"
+    )
+    api_keys: Mapped[list["ApiKey"]] = relationship(
+        back_populates="flow", cascade="all, delete-orphan"
+    )
 
 
 class FlowVersion(Base):
@@ -82,3 +88,33 @@ class ApiKey(Base):
     rate_limit_per_minute: Mapped[int] = mapped_column(Integer, default=60)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+    flow: Mapped[Flow | None] = relationship(back_populates="api_keys")
+
+
+class FlowRun(Base):
+    """运行历史：每次开放端口调用 / 试运行都记录（二期「运行监控」的第一块）。
+
+    params_keys 只存参数名不存值，避免敏感数据落库；debug 试运行额外存 node_outputs。
+    """
+
+    __tablename__ = "flow_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    flow_id: Mapped[int | None] = mapped_column(
+        ForeignKey("flows.id"), nullable=True, index=True
+    )
+    version: Mapped[str] = mapped_column(String(16), default="")  # open 调用为版本号，试运行为 "draft"
+    api_key_id: Mapped[int | None] = mapped_column(
+        ForeignKey("api_keys.id"), nullable=True
+    )
+    source: Mapped[str] = mapped_column(String(16), default="open")  # open / debug
+    status: Mapped[str] = mapped_column(String(16), default="ok")  # ok / error / rate_limited
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(Text, default="")
+    row_count: Mapped[int] = mapped_column(Integer, default=0)  # 输出行数（列表输出时）
+    params_keys: Mapped[list] = mapped_column(JSON, default=list)  # 参数名列表
+    node_outputs: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 试运行专用
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
+
+    flow: Mapped[Flow | None] = relationship(back_populates="runs")

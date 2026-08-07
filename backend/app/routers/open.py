@@ -1,10 +1,21 @@
-"""开放数据端口：POST /api/open/{flow_id}/{version}，API Key 鉴权 + 限流。"""
+"""开放数据端口：/api/open/{flow_id}/{version}，API Key 鉴权 + 限流。
+
+支持：
+- POST：请求体即流程参数（默认方式）
+- GET：query string 即流程参数（?status=PAID&ids=["1","2"]，JSON 可解析的值自动转类型）
+- 分页：?page=2&page_size=10，仅当流程输出为列表时生效，meta 返回 total/page/page_size
+- CSV 导出：Accept: text/csv 或 ?format=csv，输出列表时返回 CSV 下载文件
+- 运行历史：每次调用（含限流拒绝）写入 flow_runs 表，供「运行监控」查询
+"""
 from __future__ import annotations
 
+import csv
+import io
+import json
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from ..datasource import build_engine_map
@@ -12,22 +23,49 @@ from ..db import get_db
 from ..engine.dsl import Edge, Flow as FlowModel, Node
 from ..engine.engine import Engine
 from ..engine.validator import validate
-from ..models import DataSource, Flow, FlowVersion
+from ..models import DataSource, Flow, FlowRun, FlowVersion
 from ..ratelimit import check_rate_limit
 from .deps import resolve_api_key
 
 router = APIRouter(prefix="/api/open", tags=["open"])
 
+# 保留参数：不进入流程参数，用于控制端口行为本身
+_RESERVED = {"page", "page_size", "format"}
 
-@router.post("/{flow_id}/{version}")
-def open_api(
-    flow_id: int,
+
+def _record(
+    db: Session,
+    *,
+    flow_id: int | None,
     version: str,
-    body: dict[str, Any],
-    api_key=Depends(resolve_api_key),
-    db: Session = Depends(get_db),
-):
-    # 1. Key 有效性：启用、未过期
+    api_key_id: int | None,
+    source: str = "open",
+    status: str = "ok",
+    duration_ms: int = 0,
+    error: str = "",
+    row_count: int = 0,
+    params_keys: list[str] | None = None,
+    node_outputs: dict | None = None,
+) -> None:
+    db.add(
+        FlowRun(
+            flow_id=flow_id,
+            version=version,
+            api_key_id=api_key_id,
+            source=source,
+            status=status,
+            duration_ms=duration_ms,
+            error=error[:2000],
+            row_count=row_count,
+            params_keys=params_keys or [],
+            node_outputs=node_outputs,
+        )
+    )
+    db.commit()
+
+
+def _check_key(api_key, flow_id: int, db: Session) -> int:
+    """Key 有效性 + 作用域 + 限流。通过则返回剩余额度，失败抛 HTTPException 并记录。"""
     if not api_key.enabled:
         raise HTTPException(status_code=403, detail="API Key 已禁用")
     if api_key.expires_at:
@@ -36,17 +74,25 @@ def open_api(
             exp = exp.replace(tzinfo=timezone.utc)
         if exp < datetime.now(timezone.utc):
             raise HTTPException(status_code=403, detail="API Key 已过期")
-    # 2. 作用域：绑定流程必须匹配
     if api_key.flow_id is not None and api_key.flow_id != flow_id:
         raise HTTPException(status_code=403, detail="API Key 无权访问该流程")
-    # 3. 限流（按 key 哈希计数，天然隔离不同 Key）
     allowed, remaining = check_rate_limit(
         f"key:{api_key.key_hash[:16]}", api_key.rate_limit_per_minute
     )
     if not allowed:
+        _record(
+            db,
+            flow_id=api_key.flow_id,  # 限流发生在取版本前，用作用域绑定的流程兜底
+            version="",
+            api_key_id=api_key.id,
+            status="rate_limited",
+            params_keys=[],
+        )
         raise HTTPException(status_code=429, detail="请求过于频繁，触发限流")
+    return remaining
 
-    # 4. 取版本 DSL
+
+def _load_version(db: Session, flow_id: int, version: str) -> tuple[Flow, dict]:
     flow = db.get(Flow, flow_id)
     if not flow:
         raise HTTPException(status_code=404, detail="流程不存在")
@@ -57,12 +103,13 @@ def open_api(
     )
     if not version_row:
         raise HTTPException(status_code=404, detail=f"版本 {version} 不存在")
-    dsl = version_row.dsl
+    return flow, version_row.dsl
 
-    # 5. 校验 + 执行
+
+def _build_flow(flow: Flow, dsl: dict) -> FlowModel:
     try:
         f = FlowModel(
-            id=flow_id,
+            id=flow.id,
             name=flow.name,
             nodes=[Node(**n) for n in dsl.get("nodes", [])],
             edges=[Edge(**e) for e in dsl.get("edges", [])],
@@ -73,13 +120,214 @@ def open_api(
         for n in f.nodes:
             if n.type == "sql_source":
                 validate_readonly_sql(n.config.get("sql", ""))
+        return f
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=f"DSL 校验失败: {exc}") from exc
 
+
+def _execute(db: Session, flow_id: int, version: str, params: dict[str, Any]) -> dict:
+    """加载版本 → 校验 → 执行。返回 {output, duration_ms, error}。"""
+    flow, dsl = _load_version(db, flow_id, version)
+    f = _build_flow(flow, dsl)
     datasources = db.query(DataSource).all()
     engine_map = build_engine_map(datasources)
     engine = Engine(connection_provider=lambda ds_id: engine_map[ds_id])
-    result = engine.run(f, body)
-    if result.error:
-        raise HTTPException(status_code=400, detail=result.error)
-    return {"result": result.output, "meta": {"flow_id": flow_id, "version": version, "duration_ms": result.duration_ms}}
+    result = engine.run(f, params)
+    return {
+        "output": result.output,
+        "duration_ms": result.duration_ms,
+        "error": result.error,
+    }
+
+
+def _extract_records(output: Any) -> tuple[list | None, bool]:
+    """从流程输出中提取记录列表，兼容两种形状：裸 list，或输出节点的 {records, count}。"""
+    if isinstance(output, list):
+        return output, False
+    if isinstance(output, dict) and isinstance(output.get("records"), list):
+        return output["records"], True
+    return None, False
+
+
+def _rebuild_output(records: list, wrapped: bool) -> Any:
+    if wrapped:
+        return {"records": records, "count": len(records)}
+    return records
+
+
+def _paginate(output: Any, page: int | None, page_size: int | None) -> tuple[Any, dict]:
+    """输出含记录列表时按 page/page_size 切片，返回 (新输出, meta 附加字段)。"""
+    records, wrapped = _extract_records(output)
+    if records is None or (page is None and page_size is None):
+        return output, {}
+    page = page or 1
+    size = page_size or 100
+    total = len(records)
+    start = (page - 1) * size
+    sliced = records[start : start + size]
+    return _rebuild_output(sliced, wrapped), {
+        "total": total,
+        "page": page,
+        "page_size": size,
+    }
+
+
+def _csv_cell(v: Any) -> Any:
+    if v is None:
+        return ""
+    if isinstance(v, (dict, list)):
+        return json.dumps(v, ensure_ascii=False)
+    return v
+
+
+def _to_csv(records: list[dict]) -> str:
+    """列表输出 → CSV 文本（utf-8-sig BOM 由调用方加，方便 Excel 打开中文）。"""
+    fields: list[str] = []
+    for rec in records:
+        for k in rec.keys():
+            if k not in fields:
+                fields.append(k)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(fields)
+    for rec in records:
+        w.writerow([_csv_cell(rec.get(f)) for f in fields])
+    return buf.getvalue()
+
+
+def _parse_query_value(raw: str) -> Any:
+    """query 参数值：JSON 可解析的自动转类型（数字/布尔/数组/对象），否则原样字符串。"""
+    try:
+        return json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return raw
+
+
+def _csv_response(records: list[dict], flow_id: int, version: str) -> Response:
+    body = "\ufeff" + _to_csv(records)
+    return Response(
+        content=body,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="flow_{flow_id}_{version}.csv"'
+        },
+    )
+
+
+def _handle_open(
+    db: Session,
+    flow_id: int,
+    version: str,
+    params: dict[str, Any],
+    api_key,
+    remaining: int,
+    accept: str,
+    fmt: str | None,
+    page: int | None,
+    page_size: int | None,
+) -> Response:
+    executed = _execute(db, flow_id, version, params)
+    error = executed["error"]
+    if error:
+        _record(
+            db,
+            flow_id=flow_id,
+            version=version,
+            api_key_id=api_key.id,
+            status="error",
+            duration_ms=executed["duration_ms"],
+            error=error,
+            params_keys=list(params.keys()),
+        )
+        raise HTTPException(status_code=400, detail=error)
+
+    output = executed["output"]
+    records, wrapped = _extract_records(output)
+    row_count = len(records) if records is not None else 0
+    _record(
+        db,
+        flow_id=flow_id,
+        version=version,
+        api_key_id=api_key.id,
+        status="ok",
+        duration_ms=executed["duration_ms"],
+        row_count=row_count,
+        params_keys=list(params.keys()),
+    )
+
+    # CSV 导出优先（输出含记录列表时）
+    if records is not None and _wants_csv(accept, fmt):
+        return _csv_response(records, flow_id, version)
+
+    output, page_meta = _paginate(output, page, page_size)
+    meta: dict[str, Any] = {
+        "flow_id": flow_id,
+        "version": version,
+        "duration_ms": executed["duration_ms"],
+        **page_meta,
+    }
+    return Response(
+        content=json.dumps({"result": output, "meta": meta}, ensure_ascii=False),
+        media_type="application/json",
+        headers={"X-RateLimit-Remaining": str(remaining)},
+    )
+
+
+def _wants_csv(accept: str, fmt: str | None) -> bool:
+    return fmt == "csv" or "text/csv" in (accept or "").lower()
+
+
+@router.post("/{flow_id}/{version}")
+def open_api_post(
+    flow_id: int,
+    version: str,
+    body: dict[str, Any],
+    api_key=Depends(resolve_api_key),
+    db: Session = Depends(get_db),
+    accept: str = Header(default=""),
+    page: int | None = Query(default=None, ge=1),
+    page_size: int | None = Query(default=None, ge=1, le=1000),
+    fmt: str | None = Query(default=None),
+):
+    remaining = _check_key(api_key, flow_id, db)
+    return _handle_open(
+        db, flow_id, version, body, api_key, remaining, accept, fmt, page, page_size
+    )
+
+
+@router.api_route("/{flow_id}/{version}", methods=["GET", "HEAD"])
+def open_api_get(
+    flow_id: int,
+    version: str,
+    request: Request,
+    api_key=Depends(resolve_api_key),
+    db: Session = Depends(get_db),
+    accept: str = Header(default=""),
+):
+    """GET 调用：query string 即流程参数（JSON 可解析的自动转类型，数组用 ["a","b"] 写法）。
+
+    保留参数：page / page_size（分页）、format（csv 导出），不进入流程参数。
+    """
+    query = request.query_params
+    params: dict[str, Any] = {}
+    page = page_size = fmt = None
+    for k, v in query.items():
+        if k in _RESERVED:
+            if k == "page":
+                try:
+                    page = max(1, int(v))
+                except ValueError:
+                    page = 1
+            elif k == "page_size":
+                try:
+                    page_size = min(1000, max(1, int(v)))
+                except ValueError:
+                    page_size = None
+            elif k == "format":
+                fmt = v
+        else:
+            params[k] = _parse_query_value(v)
+    remaining = _check_key(api_key, flow_id, db)
+    return _handle_open(
+        db, flow_id, version, params, api_key, remaining, accept, fmt, page, page_size
+    )

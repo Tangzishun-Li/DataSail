@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas from '../components/FlowCanvas'
-import { ConfirmDialog, Segmented, Select, Toggle } from '../components/ui'
-import { ApiError, clearToken, flowApi } from '../api/client'
+import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
+import { ApiError, clearToken, flowApi, runsApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
-import type { DebugResult, FlowDSL, StartParam } from '../types'
+import type { DebugResult, FlowDSL, FlowRun, StartParam } from '../types'
 
 type Msg = { ok: boolean; text: string }
 type EditorMode = 'visual' | 'json'
@@ -32,6 +32,9 @@ export default function FlowEditorPage() {
   const [debugJson, setDebugJson] = useState('{}')
   const [leavePending, setLeavePending] = useState<{ target: string } | null>(null)
   const [layoutEpoch, setLayoutEpoch] = useState(0)
+  const [runsOpen, setRunsOpen] = useState(false)
+  const [runs, setRuns] = useState<FlowRun[] | null>(null)
+  const [runsError, setRunsError] = useState('')
 
   // 未保存状态追踪：name/description/dsl 任一变化即 dirty
   const savedRef = useRef('')
@@ -163,6 +166,18 @@ export default function FlowEditorPage() {
       flash(true, `已发布 ${r.version}（不影响旧版本 URL）`)
     } catch (err: any) {
       flash(false, `发布失败：${err.message}`)
+    }
+  }
+
+  const openRuns = async () => {
+    setRunsOpen(true)
+    setRuns(null)
+    setRunsError('')
+    try {
+      const data = await runsApi.list(flowId, 50)
+      setRuns(data.items ?? [])
+    } catch (err: any) {
+      setRunsError(err.message || '加载失败')
     }
   }
 
@@ -314,6 +329,9 @@ export default function FlowEditorPage() {
             />
           )}
           {dirty && <span className="text-[11px] text-[#fcd34d]" title="有未保存的修改">未保存</span>}
+          <button onClick={openRuns} className="btn" title="本流程的开放端口调用与试运行记录">
+            调用记录
+          </button>
           <button onClick={save} className="btn" title="保存（Ctrl/Cmd+S）">
             保存
           </button>
@@ -433,12 +451,76 @@ export default function FlowEditorPage() {
             <code className="rounded bg-[#232327] px-2 py-1 font-mono text-[11px] text-[#86efac]">
               POST {publishInfo.url.replace('/api/open', ' /api/open')}
             </code>
-            <span className="text-[#6f6f78]">调用需携带 API Key（见「API Key」页与「文档」页）</span>
+            <span className="text-[#6f6f78]">支持 GET · 分页(?page&page_size) · CSV 导出(Accept: text/csv)，详见「文档」</span>
             <button onClick={() => setPublishInfo(null)} className="btn btn-ghost ml-auto px-2 text-[11px]">
               关闭
             </button>
           </div>
         </div>
+      )}
+
+      {/* 调用记录弹窗 */}
+      {runsOpen && (
+        <Modal title="调用记录" width={720} onClose={() => setRunsOpen(false)}>
+          <div className="space-y-2">
+            <p className="text-xs text-[#6f6f78]">
+              最近 50 次：开放端口调用（open）与试运行（debug）都会记录在这里；参数只记名称不记值。
+            </p>
+            {runsError && <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{runsError}</div>}
+            {runs === null && !runsError && <div className="py-6 text-center text-xs text-[#6f6f78]">加载中…</div>}
+            {runs !== null && runs.length === 0 && (
+              <div className="py-6 text-center text-xs text-[#6f6f78]">
+                暂无调用记录。发布流程后用 API Key 调用开放端口，或点「试运行」，记录会出现在这里。
+              </div>
+            )}
+            {runs !== null && runs.length > 0 && (
+              <div className="overflow-x-auto rounded-md border border-[#333338]">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#333338] bg-[#232327] text-[10px] uppercase tracking-wider text-[#6f6f78]">
+                      <th className="px-3 py-2 font-medium">时间</th>
+                      <th className="px-3 py-2 font-medium">来源</th>
+                      <th className="px-3 py-2 font-medium">版本</th>
+                      <th className="px-3 py-2 font-medium">状态</th>
+                      <th className="px-3 py-2 font-medium">耗时</th>
+                      <th className="px-3 py-2 font-medium">行数</th>
+                      <th className="px-3 py-2 font-medium">参数</th>
+                      <th className="px-3 py-2 font-medium">错误</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {runs.map((r) => (
+                      <tr key={r.id} className="border-b border-[#26262b] last:border-0">
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">
+                          {r.created_at ? new Date(r.created_at).toLocaleString() : '—'}
+                        </td>
+                        <td className="px-3 py-2">
+                          <span className={`badge ${r.source === 'debug' ? '' : 'badge-blue'}`}>
+                            {r.source === 'debug' ? '试运行' : '开放端口'}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{r.version || '—'}</td>
+                        <td className="px-3 py-2">
+                          {r.status === 'ok' && <span className="text-[#86efac]">成功</span>}
+                          {r.status === 'error' && <span className="text-[#fca5a5]">失败</span>}
+                          {r.status === 'rate_limited' && <span className="text-[#fcd34d]">限流</span>}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{r.duration_ms}ms</td>
+                        <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{r.row_count}</td>
+                        <td className="max-w-[120px] truncate px-3 py-2 font-mono text-[11px] text-[#a1a1aa]" title={r.params_keys.join(', ')}>
+                          {r.params_keys.join(', ') || '—'}
+                        </td>
+                        <td className="max-w-[180px] truncate px-3 py-2 text-[#fca5a5]" title={r.error}>
+                          {r.error || '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </Modal>
       )}
 
       {/* 未保存离开确认 */}

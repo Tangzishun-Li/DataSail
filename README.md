@@ -104,14 +104,28 @@ npm run tauri build    # 发布：产出 DataSail.app（target/release/bundle/ma
 
 ### 开放数据端口
 
-发布流程后生成独立版本号，URL 永不变化（新版本不影响旧版本）：
+发布流程后生成独立版本号，URL 永不变化（新版本不影响旧版本）。支持三种调用方式：
 
 ```bash
+# 1) POST：请求体即流程参数
 curl -X POST http://localhost:8080/api/open/1/v1 \
-  -H "Authorization: Bearer <API Key>" \
+  -H "Authorization: Bearer <Key>" \
   -H "Content-Type: application/json" \
   -d '{"status": "PAID"}'
+
+# 2) GET：query string 即流程参数（JSON 可解析的自动转类型，如 ?ids=["1","2"]）
+curl "http://localhost:8080/api/open/1/v1?status=PAID&min_amount=100" \
+  -H "Authorization: Bearer <Key>"
+
+# 3) 分页 + CSV 导出（输出为记录列表时）
+curl -X POST "http://localhost:8080/api/open/1/v1?page=2&page_size=20" \
+  -H "Authorization: Bearer <Key>" -d '{"status": "PAID"}'   # meta 返回 total/page/page_size
+curl "http://localhost:8080/api/open/1/v1?status=PAID&format=csv" \
+  -H "Authorization: Bearer <Key>" -o orders.csv              # 或 Accept: text/csv
 ```
+
+**运行历史**：每次开放端口调用与画布试运行都会记录（参数只记名称不记值），
+流程编辑器「调用记录」按钮可查看 时间/来源/版本/状态/耗时/行数/错误，限流拒绝与执行失败也入账。
 
 ## 安全设计
 
@@ -130,7 +144,7 @@ backend/app/
     nodes.py     #   节点执行器（含安全表达式求值）
     validator.py #   拓扑排序 + 循环检测
     engine.py    #   Engine.run 主入口
-  routers/       # auth / datasources / flows / apikeys / open
+  routers/       # auth / datasources / flows / apikeys / open / runs（运行历史）
   tasks.py       # Celery 异步任务
 frontend/src/
   components/    # NodePalette / FlowCanvas / PropertyPanel / FlowNodeCard / ui（现代化控件库）
@@ -147,7 +161,7 @@ desktop/         # Tauri 2 桌面客户端壳（加载 frontend 构建产物）
 
 ```bash
 cd backend
-uv run pytest          # 77 个测试
+uv run pytest          # 91 个测试
 cd frontend
 npm run test:layout    # 布局回归：真实 19 节点链零重叠 / 折行 / 高低混排 / 幂等
 ```
@@ -195,5 +209,6 @@ python3 setup_demo.py        # 搭建 18 节点长链 + 试运行 + 发布 v1/v2
 | 5 | 桌面客户端（Tauri 壳，与 Web 同前端） | ✅ |
 | 6 | UI 成熟化（深色主题/去 emoji）+ 新节点（start/join/sort/limit）+ 进销存验证 | ✅ |
 | 7 | 操作/UI 优化：现代化下拉、双轨编辑（可视化/JSON）、未保存提醒、流程操作（复制/归档）、内置文档、自动布局、新节点（union/constant/script）、思维链基准 | ✅ |
+| 8 | 开放数据端口增强：GET 调用（query 参数自动转类型）、分页（total/page/page_size）、CSV 导出（Accept/format）、运行历史（open/debug 记录 + 编辑器「调用记录」弹窗 + 级联清理） | ✅ |
 
-二期规划：多用户权限、运行监控、插件市场、定时任务。
+二期规划：多用户权限、运行监控图表、插件市场、定时任务。
