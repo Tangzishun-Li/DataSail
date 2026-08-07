@@ -157,6 +157,11 @@ export default function FlowEditorPage() {
           onChange={(e) => setDescription(e.target.value)}
         />
         <span className={`badge ${version ? 'badge-blue' : ''}`}>{version ? `已发布 ${version}` : '未发布'}</span>
+        {hasDsl && (
+          <span className="hidden text-[11px] text-[#6f6f78] md:inline">
+            {dsl!.nodes.length} 节点 · {dsl!.edges.length} 连线
+          </span>
+        )}
         <div className="ml-auto flex items-center gap-2">
           {saved && <span className="text-[11px] text-[#22c55e]">已保存</span>}
           <button onClick={save} className="btn" title="保存（Ctrl/Cmd+S）">

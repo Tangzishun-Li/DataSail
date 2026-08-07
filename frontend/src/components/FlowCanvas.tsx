@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ReactFlow,
   Background,
   Controls,
   MiniMap,
-  addEdge,
   useEdgesState,
   useNodesState,
 } from '@xyflow/react'
@@ -18,6 +17,9 @@ import type { FlowDSL } from '../types'
 
 const nodeTypes = { flowNode: FlowNodeCard }
 
+// 画布吸附网格（ComfyUI 风格：16px 对齐）
+const SNAP_GRID: [number, number] = [16, 16]
+
 interface Props {
   dsl: FlowDSL | null
   onChange: (dsl: FlowDSL) => void
@@ -28,6 +30,15 @@ export default function FlowCanvas({ dsl, onChange, onValidationError }: Props) 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [selected, setSelected] = useState<{ kind: 'node' | 'edge'; id: string } | null>(null)
+  const [paletteOpen, setPaletteOpen] = useState(true)
+  const [panelOpen, setPanelOpen] = useState(true)
+  const [minimapOn, setMinimapOn] = useState(true)
+
+  // 最新 nodes/edges 的 ref：事件处理器（如快速连点节点库）总能拿到最新值
+  const nodesRef = useRef(nodes)
+  nodesRef.current = nodes
+  const edgesRef = useRef(edges)
+  edgesRef.current = edges
 
   // 外部 DSL -> 画布
   useEffect(() => {
@@ -45,20 +56,59 @@ export default function FlowCanvas({ dsl, onChange, onValidationError }: Props) 
     [onChange]
   )
 
-  const onConnect = useCallback(
-    (conn: Connection) => {
-      // 禁止分支节点被当作普通上游：连线时如果源是 branch，必须带条件
+  /* ---------- 连线规则：改善拖动/连线体验 ---------- */
+
+  const isValidConnection = useCallback(
+    (conn: Connection | Edge) => {
+      // 1) 禁止自环
+      if (conn.source === conn.target) {
+        if (onValidationError) onValidationError('不能连接节点自身')
+        return false
+      }
+      // 2) 禁止重复连线（同源同目标）
+      const dup = edges.some((e) => e.source === conn.source && e.target === conn.target)
+      if (dup) {
+        if (onValidationError) onValidationError('这两个节点之间已有连线')
+        return false
+      }
+      // 3) 分支节点作为源时，必须走「是/否」出边（在连线属性里设置）
       const srcNode = nodes.find((n) => n.id === conn.source)
       const srcData = srcNode?.data as RFNodeData | undefined
       if (srcData?.nodeType === 'branch') {
         if (onValidationError) onValidationError('分支节点的连线请使用「是/否」出边，在面板中切换')
-        return
+        return false
       }
-      const edge: Edge = { id: `e${Date.now().toString(36)}`, ...conn }
-      setEdges((eds) => addEdge(edge, eds))
-      emit(nodes, [...edges, edge])
+      // 4) 分支节点作为目标：只能接收一条无条件入边
+      const tgtNode = nodes.find((n) => n.id === conn.target)
+      const tgtData = tgtNode?.data as RFNodeData | undefined
+      if (tgtData?.nodeType === 'branch') {
+        const hasIncoming = edges.some((e) => e.target === conn.target)
+        if (hasIncoming) {
+          if (onValidationError) onValidationError('条件分支节点只能有一条入边')
+          return false
+        }
+      }
+      // 5) 每个节点最多一条入边（数据流是线性的；join 通过配置引用两路，而非两条连线）
+      const hasIncoming = edges.some((e) => e.target === conn.target)
+      if (hasIncoming) {
+        if (onValidationError) onValidationError('每个节点只接受一条入边')
+        return false
+      }
+      return true
     },
-    [nodes, edges, setEdges, emit, onValidationError]
+    [edges, nodes, onValidationError]
+  )
+
+  const onConnect = useCallback(
+    (conn: Connection) => {
+      if (!isValidConnection(conn)) return
+      const edge: Edge = { id: `e${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, ...conn }
+      const next = [...edges, edge]
+      setEdges(next)
+      emit(nodes, next)
+      setSelected({ kind: 'edge', id: edge.id })
+    },
+    [nodes, edges, setEdges, emit, isValidConnection]
   )
 
   const onNodeClick = useCallback((e: React.MouseEvent, node: Node) => {
@@ -74,6 +124,15 @@ export default function FlowCanvas({ dsl, onChange, onValidationError }: Props) 
 
   const onPaneClick = useCallback(() => setSelected(null), [])
 
+  // 拖动结束：把位置写回 DSL（保存/重载后位置不丢）
+  const onNodeDragStop = useCallback(
+    (_e: unknown, node: Node) => {
+      const next = nodes.map((n) => (n.id === node.id ? { ...n, position: node.position } : n))
+      emit(next, edges)
+    },
+    [nodes, edges, emit]
+  )
+
   const selectedNode = useMemo(
     () => (selected?.kind === 'node' ? nodes.find((n) => n.id === selected.id) : undefined),
     [selected, nodes]
@@ -83,104 +142,188 @@ export default function FlowCanvas({ dsl, onChange, onValidationError }: Props) 
     [selected, edges]
   )
 
-  // 面板修改 → 同步画布 + DSL
+  // 面板修改 → 同步画布 + DSL（用闭包取最新值，避免在 setState updater 内触发父组件更新）
   const updateNode = useCallback(
     (id: string, patch: Partial<{ label: string; config: Record<string, any> }>) => {
-      setNodes((ns) => {
-        const next = ns.map((n) =>
-          n.id === id
-            ? { ...n, data: { ...(n.data as any), ...patch } }
-            : n
-        )
-        emit(next, edges)
-        return next
-      })
+      const next = nodes.map((n) => (n.id === id ? { ...n, data: { ...(n.data as any), ...patch } } : n))
+      setNodes(next)
+      emit(next, edges)
     },
-    [setNodes, emit, edges]
+    [setNodes, emit, nodes, edges]
   )
 
   const updateEdgeCondition = useCallback(
     (id: string, condition: boolean | undefined) => {
-      setEdges((es) => {
-        const next = es.map((e) =>
-          e.id === id
-            ? {
-                ...e,
-                label: condition === true ? '是' : condition === false ? '否' : undefined,
-                style: condition === false ? { stroke: '#ef4444' } : condition === true ? { stroke: '#10b981' } : {},
-              }
-            : e
-        )
-        emit(nodes, next)
-        return next
-      })
+      const next = edges.map((e) =>
+        e.id === id
+          ? {
+              ...e,
+              label: condition === true ? '是' : condition === false ? '否' : undefined,
+              style: condition === false ? { stroke: '#ef4444' } : condition === true ? { stroke: '#10b981' } : {},
+            }
+          : e
+      )
+      setEdges(next)
+      emit(nodes, next)
     },
-    [setEdges, emit, nodes]
+    [setEdges, emit, nodes, edges]
   )
 
   const deleteSelected = useCallback(() => {
     if (!selected) return
     if (selected.kind === 'node') {
-      setNodes((ns) => {
-        const next = ns.filter((n) => n.id !== selected.id)
-        emit(next, edges.filter((e) => e.source !== selected.id && e.target !== selected.id))
-        return next
-      })
-      setEdges((es) => es.filter((e) => e.source !== selected.id && e.target !== selected.id))
+      const next = nodes.filter((n) => n.id !== selected.id)
+      const nextEdges = edges.filter((e) => e.source !== selected.id && e.target !== selected.id)
+      setNodes(next)
+      setEdges(nextEdges)
+      emit(next, nextEdges)
     } else {
-      setEdges((es) => {
-        const next = es.filter((e) => e.id !== selected.id)
-        emit(nodes, next)
-        return next
-      })
+      const next = edges.filter((e) => e.id !== selected.id)
+      setEdges(next)
+      emit(nodes, next)
     }
     setSelected(null)
   }, [selected, setNodes, setEdges, emit, nodes, edges])
 
+  // Delete / Backspace 删除选中对象（避免在输入框内误删）
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault()
+        deleteSelected()
+      }
+      if (e.key === 'Escape') setSelected(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [deleteSelected])
+
+  // 节点库点击/拖放添加节点（ref 保证连续点击不丢节点）
   useEffect(() => {
     const handler = (e: Event) => {
       const node = (e as CustomEvent).detail as Node
-      setNodes((ns) => {
-        const next = [...ns, node]
-        emit(next, edges)
-        return next
-      })
+      const next = [...nodesRef.current, node]
+      setNodes(next)
+      emit(next, edgesRef.current)
+      setSelected({ kind: 'node', id: node.id })
     }
     window.addEventListener('datasail:add-node', handler)
     return () => window.removeEventListener('datasail:add-node', handler)
-  }, [setNodes, emit, edges])
+  }, [setNodes, emit])
+
+  const nodeCount = nodes.length
+  const edgeCount = edges.length
 
   return (
     <div className="flex h-full">
-      <NodePalette />
-      <div className="relative flex-1" onClick={onPaneClick}>
+      {/* 左侧节点库（可折叠） */}
+      {paletteOpen ? (
+        <div className="relative">
+          <NodePalette />
+          <button
+            onClick={() => setPaletteOpen(false)}
+            className="absolute -right-[9px] top-2 z-20 flex h-5 w-[18px] items-center justify-center rounded-r border border-l-0 border-[#333338] bg-[#232327] text-[#6f6f78] hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
+            title="收起节点库"
+          >
+            <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
+              <path d="M5 1L2 4l3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        </div>
+      ) : (
+        <button
+          onClick={() => setPaletteOpen(true)}
+          className="flex w-7 shrink-0 flex-col items-center gap-2 border-r border-[#333338] bg-[#1c1c1f] py-2 text-[#6f6f78] hover:text-[#e4e4e7]"
+          title="展开节点库"
+        >
+          <svg width="10" height="10" viewBox="0 0 8 8" fill="none">
+            <path d="M3 1l3 3-3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <span className="text-[9px] [writing-mode:vertical-lr] tracking-widest">节点库</span>
+        </button>
+      )}
+
+      {/* 画布 */}
+      <div className="relative min-w-0 flex-1" onClick={onPaneClick}>
         <ReactFlow
           nodes={nodes}
           edges={edges}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}
+          isValidConnection={isValidConnection}
           onNodeClick={onNodeClick}
           onEdgeClick={onEdgeClick}
+          onNodeDragStop={onNodeDragStop}
           nodeTypes={nodeTypes}
+          snapToGrid
+          snapGrid={SNAP_GRID}
           fitView
+          minZoom={0.2}
+          maxZoom={2.5}
+          proOptions={{ hideAttribution: false }}
         >
-          <Background />
-          <Controls />
-          <MiniMap />
+          <Background gap={16} size={1} color="#2a2a30" />
+          <Controls showInteractive={false} />
+          {minimapOn && <MiniMap pannable zoomable className="!bg-[#1c1c1f]" />}
         </ReactFlow>
-        <div className="pointer-events-none absolute right-3 top-3 z-10 rounded-md border border-[#333338] bg-[#1c1c1f]/90 px-2.5 py-1.5 text-[10px] text-[#a1a1aa] shadow-lg backdrop-blur">
-          点击节点/连线编辑属性 · Delete 删除 · 分支出边在连线属性里切「是/否」
+
+        {/* 画布悬浮工具条 */}
+        <div className="pointer-events-none absolute right-3 top-3 z-10 flex flex-col items-end gap-1.5">
+          <button
+            onClick={() => setMinimapOn((v) => !v)}
+            className={`pointer-events-auto rounded-md border px-2 py-1 text-[10px] transition-colors ${
+              minimapOn
+                ? 'border-[#333338] bg-[#1c1c1f]/90 text-[#a1a1aa] hover:text-[#e4e4e7]'
+                : 'border-[#333338] bg-[#1c1c1f]/70 text-[#6f6f78] hover:text-[#e4e4e7]'
+            }`}
+            title="切换小地图"
+          >
+            小地图 {minimapOn ? '开' : '关'}
+          </button>
+          <div className="rounded-md border border-[#333338] bg-[#1c1c1f]/90 px-2.5 py-1.5 text-[10px] text-[#a1a1aa] shadow-lg backdrop-blur">
+            {nodeCount} 节点 · {edgeCount} 连线
+            <span className="mx-1.5 text-[#3a3a41]">|</span>
+            拖拽连线 · Delete 删除 · 滚轮缩放
+          </div>
         </div>
       </div>
-      <PropertyPanel
-        nodes={nodes}
-        node={selectedNode}
-        edge={selectedEdge}
-        onUpdateNode={updateNode}
-        onUpdateEdgeCondition={updateEdgeCondition}
-        onDelete={deleteSelected}
-      />
+
+      {/* 右侧属性面板（可折叠） */}
+      {panelOpen ? (
+        <div className="relative">
+          <PropertyPanel
+            nodes={nodes}
+            node={selectedNode}
+            edge={selectedEdge}
+            onUpdateNode={updateNode}
+            onUpdateEdgeCondition={updateEdgeCondition}
+            onDelete={deleteSelected}
+          />
+          <button
+            onClick={() => setPanelOpen(false)}
+            className="absolute -left-[9px] top-2 z-20 flex h-5 w-[18px] items-center justify-center rounded-l border border-r-0 border-[#333338] bg-[#232327] text-[#6f6f78] hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
+            title="收起属性面板"
+          >
+            <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
+              <path d="M3 1l3 3-3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        </div>
+      ) : (
+        <button
+          onClick={() => setPanelOpen(true)}
+          className="flex w-7 shrink-0 flex-col items-center gap-2 border-l border-[#333338] bg-[#1c1c1f] py-2 text-[#6f6f78] hover:text-[#e4e4e7]"
+          title="展开属性面板"
+        >
+          <svg width="10" height="10" viewBox="0 0 8 8" fill="none">
+            <path d="M5 1L2 4l3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <span className="text-[9px] [writing-mode:vertical-lr] tracking-widest">属性</span>
+        </button>
+      )}
     </div>
   )
 }

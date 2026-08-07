@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate } from 'react-router-dom'
 import LoginPage from './pages/LoginPage'
@@ -5,7 +6,7 @@ import FlowsPage from './pages/FlowsPage'
 import FlowEditorPage from './pages/FlowEditorPage'
 import DataSourcesPage from './pages/DataSourcesPage'
 import ApiKeysPage from './pages/ApiKeysPage'
-import { clearToken, getToken } from './api/client'
+import { clearToken, getToken, getApiBase } from './api/client'
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -18,6 +19,46 @@ function Logo() {
       <path d="M3 17 L9 7 L14 13 L21 4" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M3 21 L21 21" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" opacity="0.5" />
     </svg>
+  )
+}
+
+/* 后端连接状态指示器（桌面端尤其有用：一眼看出后端是否在跑） */
+function BackendStatus() {
+  const [state, setState] = useState<'checking' | 'ok' | 'down'>('checking')
+
+  useEffect(() => {
+    let cancelled = false
+    const check = async () => {
+      try {
+        const ctrl = new AbortController()
+        const timer = setTimeout(() => ctrl.abort(), 3000)
+        const res = await fetch(getApiBase() + '/api/health', { signal: ctrl.signal })
+        clearTimeout(timer)
+        if (!cancelled) setState(res.ok ? 'ok' : 'down')
+      } catch {
+        if (!cancelled) setState('down')
+      }
+    }
+    check()
+    const t = setInterval(check, 10000)
+    return () => {
+      cancelled = true
+      clearInterval(t)
+    }
+  }, [])
+
+  const cfg =
+    state === 'ok'
+      ? { dot: 'bg-[#22c55e]', text: '服务正常', cls: 'text-[#86efac]' }
+      : state === 'down'
+        ? { dot: 'bg-[#ef4444]', text: '后端未连接', cls: 'text-[#fca5a5]' }
+        : { dot: 'bg-[#f59e0b]', text: '检测中…', cls: 'text-[#fcd34d]' }
+
+  return (
+    <div className="flex items-center gap-1.5 rounded-md border border-[#333338] bg-[#232327] px-2.5 py-1" title={`后端地址：${getApiBase() || '(同源)'}`}>
+      <span className={`inline-block h-1.5 w-1.5 rounded-full ${cfg.dot}`} />
+      <span className={`text-[10px] ${cfg.cls}`}>{cfg.text}</span>
+    </div>
   )
 }
 
@@ -51,9 +92,12 @@ function Layout() {
             {n.label}
           </NavLink>
         ))}
-        <button onClick={logout} className="btn btn-ghost ml-auto px-3">
-          退出登录
-        </button>
+        <div className="ml-auto flex items-center gap-2">
+          <BackendStatus />
+          <button onClick={logout} className="btn btn-ghost px-3">
+            退出登录
+          </button>
+        </div>
       </header>
       <main className="min-h-0 flex-1 overflow-auto bg-[#151517]">
         <Routes>

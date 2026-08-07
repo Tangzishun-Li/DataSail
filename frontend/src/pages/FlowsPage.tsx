@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ApiError, clearToken, flowApi } from '../api/client'
 
@@ -10,12 +10,27 @@ interface FlowItem {
   updated_at: string | null
 }
 
+function formatTime(iso: string | null): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  const now = Date.now()
+  const diff = now - d.getTime()
+  if (diff < 60_000) return '刚刚'
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 export default function FlowsPage() {
   const [flows, setFlows] = useState<FlowItem[]>([])
   const [error, setError] = useState('')
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<'all' | 'published' | 'draft'>('all')
   const navigate = useNavigate()
 
   const load = async () => {
@@ -60,6 +75,18 @@ export default function FlowsPage() {
     }
   }
 
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return flows.filter((f) => {
+      if (filter === 'published' && !f.current_version) return false
+      if (filter === 'draft' && f.current_version) return false
+      if (!q) return true
+      return f.name.toLowerCase().includes(q) || (f.description || '').toLowerCase().includes(q)
+    })
+  }, [flows, query, filter])
+
+  const publishedCount = flows.filter((f) => f.current_version).length
+
   return (
     <div className="mx-auto max-w-6xl p-6">
       <div className="mb-5 flex items-center justify-between">
@@ -73,6 +100,40 @@ export default function FlowsPage() {
           </svg>
           新建流程
         </button>
+      </div>
+
+      {/* 统计 + 搜索 */}
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <div className="flex items-center gap-1.5">
+          <span className="badge">{flows.length} 个流程</span>
+          <span className="badge badge-blue">{publishedCount} 已发布</span>
+          <span className="badge">{flows.length - publishedCount} 草稿</span>
+        </div>
+        <div className="ml-auto flex items-center gap-2">
+          <div className="flex overflow-hidden rounded-md border border-[#333338] bg-[#232327] text-[11px]">
+            {(
+              [
+                ['all', '全部'],
+                ['published', '已发布'],
+                ['draft', '草稿'],
+              ] as const
+            ).map(([v, label]) => (
+              <button
+                key={v}
+                onClick={() => setFilter(v)}
+                className={`px-2.5 py-1 transition-colors ${filter === v ? 'bg-[#2b2b30] text-[#e4e4e7]' : 'text-[#6f6f78] hover:text-[#a1a1aa]'}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <input
+            className="input w-44"
+            placeholder="搜索流程…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
       </div>
 
       {creating && (
@@ -94,19 +155,26 @@ export default function FlowsPage() {
           <div className="text-sm text-[#a1a1aa]">还没有流程</div>
           <div className="text-xs text-[#6f6f78]">点击右上角「新建流程」，从左侧节点库拖入节点开始编排</div>
         </div>
+      ) : filtered.length === 0 ? (
+        <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
+          <div className="text-sm text-[#a1a1aa]">没有匹配的流程</div>
+          <div className="text-xs text-[#6f6f78]">换个关键词，或切换筛选条件试试</div>
+        </div>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {flows.map((f) => (
+          {filtered.map((f) => (
             <div key={f.id} className="card card-hover flex flex-col p-4 transition-colors">
               <div className="flex items-start justify-between gap-2">
                 <Link to={`/flows/${f.id}`} className="truncate text-[15px] font-semibold text-[#e4e4e7] hover:text-[#60a5fa]">
                   {f.name}
                 </Link>
-                <span className={`badge shrink-0 ${f.current_version ? 'badge-blue' : ''}`}>{f.current_version ? `v${f.current_version.slice(1)}` : '草稿'}</span>
+                <span className={`badge shrink-0 ${f.current_version ? 'badge-green' : ''}`}>
+                  {f.current_version ? `已发布 ${f.current_version}` : '草稿'}
+                </span>
               </div>
               <p className="mt-1 line-clamp-2 min-h-[2em] text-xs leading-snug text-[#6f6f78]">{f.description || '暂无描述'}</p>
               <div className="mt-3 flex items-center justify-between border-t border-[#333338] pt-2.5 text-[11px] text-[#6f6f78]">
-                <span>#{f.id}</span>
+                <span>#{f.id} · 更新于 {formatTime(f.updated_at)}</span>
                 <button onClick={() => remove(f.id, f.name)} className="text-[#ef4444]/70 hover:text-[#ef4444]">
                   删除
                 </button>

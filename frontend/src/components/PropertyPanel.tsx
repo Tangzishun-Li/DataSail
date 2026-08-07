@@ -158,11 +158,35 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
 
   if (!node && !edge) {
     return (
-      <div className="flex w-[300px] shrink-0 flex-col items-center justify-center gap-2 border-l border-[#333338] bg-[#1c1c1f] px-4 text-center">
-        <div className="text-xs leading-relaxed text-[#6f6f78]">
-          点击节点或连线查看 / 编辑属性
-          <br />
-          按 Delete 删除选中对象
+      <div className="flex w-[300px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
+        <div className="border-b border-[#333338] px-4 py-3">
+          <div className="text-[13px] font-semibold text-[#e4e4e7]">属性</div>
+        </div>
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-5 text-center">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" opacity="0.35">
+            <rect x="4" y="4" width="7" height="7" rx="1.5" stroke="#a1a1aa" strokeWidth="1.5" />
+            <rect x="13" y="13" width="7" height="7" rx="1.5" stroke="#a1a1aa" strokeWidth="1.5" />
+            <path d="M11 7.5h2a3 3 0 0 1 3 3v2.5" stroke="#a1a1aa" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+          <div className="text-xs leading-relaxed text-[#6f6f78]">
+            点击节点或连线查看 / 编辑属性
+            <br />
+            节点自动对齐 16px 网格
+            <br />
+            Delete 删除选中 · 拖拽空白处平移画布
+          </div>
+          <div className="w-full border-t border-[#333338] pt-3 text-left">
+            <div className="label !mb-1.5">节点一览</div>
+            <div className="grid grid-cols-1 gap-1">
+              {(['start', 'sql_source', 'join', 'transform', 'branch', 'output'] as const).map((t) => (
+                <div key={t} className="flex items-center gap-2 text-[11px] text-[#a1a1aa]">
+                  <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: NODE_META[t].color }} />
+                  {NODE_META[t].label}
+                  <span className="ml-auto truncate text-[10px] text-[#6f6f78]">{NODE_META[t].description}</span>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
     )
@@ -218,6 +242,19 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
         <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: meta.color }} />
         <span className="text-[13px] font-semibold text-[#e4e4e7]">节点属性</span>
         <span className="badge ml-auto">{meta.label}</span>
+      </div>
+      <div className="border-b border-[#333338] px-4 pb-2.5 pt-2">
+        <div className="flex items-center justify-between">
+          <span className="label !mb-0">节点 ID（join 配置用）</span>
+          <button
+            onClick={() => navigator.clipboard?.writeText(node!.id)}
+            className="rounded border border-[#333338] bg-[#232327] px-1.5 py-0.5 text-[10px] text-[#6f6f78] hover:text-[#e4e4e7]"
+            title="复制节点 ID"
+          >
+            复制
+          </button>
+        </div>
+        <div className="mt-1 truncate font-mono text-[10px] text-[#a1a1aa]">{node!.id}</div>
       </div>
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
         <Input label="显示名称" value={data?.label} onChange={(v) => node && onUpdateNode(node.id, { label: v })} />

@@ -41,13 +41,18 @@ npm run dev   # http://localhost:5173，/api 代理到 8000
 同一前端打包为 macOS 桌面 App（Tauri 2，webview 加载 React 构建产物，与 Web 版完全同源）：
 
 ```bash
+# 一键启动（自动拉起后端 + 打开 App）——日常使用只需这一条
+bash scripts/open-desktop.sh
+
+# 手动构建
 # 前置：Rust 工具链（rustup/cargo）+ Node 22+
 cd desktop
 npm install
-
 npm run tauri dev      # 开发模式：自动起 vite dev server + 应用窗口
 npm run tauri build    # 发布：产出 DataSail.app（target/release/bundle/macos/）
 ```
+
+`scripts/open-desktop.sh` 会先检查 `http://127.0.0.1:8000/api/health`，后端未运行时自动用 `backend/.venv` 启动，再打开 `DataSail.app`。构建后也可以直接把 `desktop/src-tauri/target/release/bundle/macos/DataSail.app` 拖到「应用程序」或桌面双击使用。
 
 桌面 App 的后端地址解析优先级：
 1. 环境变量 `DATASAIL_API_BASE`（如 `http://192.168.1.10:8000`）

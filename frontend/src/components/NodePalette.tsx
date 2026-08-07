@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { useReactFlow } from '@xyflow/react'
 import type { NodeCategory, NodeType } from '../types'
 import { NODE_CATEGORY_LABEL, NODE_META } from '../types'
@@ -6,13 +6,49 @@ import { newId, nodeDefaults } from '../lib/dsl'
 
 const ORDER: NodeCategory[] = ['input', 'process', 'output']
 
+// 节点默认尺寸（用于拖放时让节点中心对准鼠标）
+const NODE_SIZE: Record<string, { w: number; h: number }> = {
+  start: { w: 190, h: 72 },
+  sql_source: { w: 190, h: 110 },
+  join: { w: 190, h: 96 },
+  transform: { w: 190, h: 72 },
+  branch: { w: 190, h: 88 },
+  output: { w: 190, h: 72 },
+}
+
+// 点击添加时的级联偏移：避免新节点完全叠在旧节点上
+let clickCounter = 0
+const CASCADE_STEP = 28
+const CASCADE_WRAP = 6
+
 export default function NodePalette() {
   const { screenToFlowPosition } = useReactFlow()
   const [query, setQuery] = useState('')
+  const lastClickPos = useRef<{ x: number; y: number } | null>(null)
 
   const addNode = useCallback(
     (type: NodeType, screenPos?: { x: number; y: number }) => {
-      const position = screenPos ? screenToFlowPosition(screenPos) : { x: 160, y: 120 }
+      let position: { x: number; y: number }
+      if (screenPos) {
+        // 拖放：节点中心对准鼠标位置
+        const p = screenToFlowPosition(screenPos)
+        const size = NODE_SIZE[type] ?? { w: 190, h: 80 }
+        position = { x: p.x - size.w / 2, y: p.y - size.h / 2 }
+        clickCounter = 0
+      } else {
+        // 点击：从上次点击位置级联偏移；首次点击落在画布常见起点
+        const base = lastClickPos.current ?? { x: 120, y: 100 }
+        const step = clickCounter % CASCADE_WRAP
+        position = {
+          x: base.x + step * CASCADE_STEP,
+          y: base.y + step * CASCADE_STEP,
+        }
+        clickCounter += 1
+      }
+      // 对齐 16px 网格
+      position = { x: Math.round(position.x / 16) * 16, y: Math.round(position.y / 16) * 16 }
+      lastClickPos.current = position
+
       const node = {
         id: newId(),
         type: 'flowNode',
@@ -106,7 +142,7 @@ export default function NodePalette() {
         )}
       </div>
       <div className="border-t border-[#333338] p-3">
-        <div className="hint">点击节点添加到画布，或拖拽到指定位置</div>
+        <div className="hint">点击添加（自动错位排列），或拖到画布指定位置（自动对齐网格）</div>
       </div>
     </div>
   )
