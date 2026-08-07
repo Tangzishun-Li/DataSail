@@ -163,9 +163,23 @@ export default function FlowsPage() {
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {filtered.map((f) => (
-            <div key={f.id} className="card card-hover flex flex-col p-4 transition-colors">
+            <div
+              key={f.id}
+              onClick={() => navigate(`/flows/${f.id}`)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') navigate(`/flows/${f.id}`)
+              }}
+              role="link"
+              tabIndex={0}
+              className="card card-hover flex cursor-pointer flex-col p-4 transition-colors"
+              title="打开流程"
+            >
               <div className="flex items-start justify-between gap-2">
-                <Link to={`/flows/${f.id}`} className="truncate text-[15px] font-semibold text-[#e4e4e7] hover:text-[#60a5fa]">
+                <Link
+                  to={`/flows/${f.id}`}
+                  onClick={(e) => e.stopPropagation()}
+                  className="truncate text-[15px] font-semibold text-[#e4e4e7] hover:text-[#60a5fa]"
+                >
                   {f.name}
                 </Link>
                 <span className={`badge shrink-0 ${f.current_version ? 'badge-green' : ''}`}>
@@ -175,7 +189,13 @@ export default function FlowsPage() {
               <p className="mt-1 line-clamp-2 min-h-[2em] text-xs leading-snug text-[#6f6f78]">{f.description || '暂无描述'}</p>
               <div className="mt-3 flex items-center justify-between border-t border-[#333338] pt-2.5 text-[11px] text-[#6f6f78]">
                 <span>#{f.id} · 更新于 {formatTime(f.updated_at)}</span>
-                <button onClick={() => remove(f.id, f.name)} className="text-[#ef4444]/70 hover:text-[#ef4444]">
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    remove(f.id, f.name)
+                  }}
+                  className="text-[#ef4444]/70 hover:text-[#ef4444]"
+                >
                   删除
                 </button>
               </div>
