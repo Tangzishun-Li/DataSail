@@ -12,6 +12,21 @@ function RequireAuth({ children }: { children: ReactElement }) {
   return children
 }
 
+function Logo() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden>
+      <path d="M3 17 L9 7 L14 13 L21 4" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M3 21 L21 21" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" opacity="0.5" />
+    </svg>
+  )
+}
+
+const NAV = [
+  { to: '/flows', label: '流程' },
+  { to: '/datasources', label: '数据源' },
+  { to: '/apikeys', label: 'API Key' },
+]
+
 function Layout() {
   const navigate = useNavigate()
   const logout = () => {
@@ -19,25 +34,28 @@ function Layout() {
     navigate('/login')
   }
   const linkCls = ({ isActive }: { isActive: boolean }) =>
-    `rounded-lg px-3 py-1.5 text-sm font-medium ${isActive ? 'bg-white/20 text-white' : 'text-blue-100 hover:bg-white/10'}`
+    `rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors ${
+      isActive ? 'bg-[#2b2b30] text-[#e4e4e7]' : 'text-[#a1a1aa] hover:bg-[#232327] hover:text-[#e4e4e7]'
+    }`
   return (
     <div className="flex h-full flex-col">
-      <header className="flex items-center gap-2 bg-blue-700 px-4 py-2.5">
-        <span className="mr-4 text-lg font-bold text-white">DataSail 数帆</span>
-        <NavLink to="/flows" className={linkCls}>
-          流程
-        </NavLink>
-        <NavLink to="/datasources" className={linkCls}>
-          数据源
-        </NavLink>
-        <NavLink to="/apikeys" className={linkCls}>
-          API Key
-        </NavLink>
-        <button onClick={logout} className="ml-auto rounded-lg px-3 py-1.5 text-sm text-blue-100 hover:bg-white/10">
-          退出
+      <header className="flex items-center gap-1 border-b border-[#333338] bg-[#1c1c1f] px-4 py-2">
+        <div className="mr-5 flex items-center gap-2">
+          <Logo />
+          <span className="text-[15px] font-bold tracking-wide text-[#e4e4e7]">
+            DataSail <span className="font-normal text-[#6f6f78]">数帆</span>
+          </span>
+        </div>
+        {NAV.map((n) => (
+          <NavLink key={n.to} to={n.to} className={linkCls}>
+            {n.label}
+          </NavLink>
+        ))}
+        <button onClick={logout} className="btn btn-ghost ml-auto px-3">
+          退出登录
         </button>
       </header>
-      <main className="min-h-0 flex-1 overflow-auto bg-gray-50">
+      <main className="min-h-0 flex-1 overflow-auto bg-[#151517]">
         <Routes>
           <Route path="/flows" element={<FlowsPage />} />
           <Route path="/flows/:id" element={<FlowEditorPage />} />

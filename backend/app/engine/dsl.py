@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # ---------- 数据帧 ----------
 
-NodeType = Literal["sql_source", "transform", "branch", "output"]
+NodeType = Literal["start", "sql_source", "join", "transform", "branch", "output"]
 
 
 class ColumnSchema(BaseModel):
@@ -68,6 +68,21 @@ def _pytype(v: Any) -> str:
 
 # ---------- 节点配置 ----------
 
+class StartParam(BaseModel):
+    """开始节点声明的请求参数。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+    name: str
+    type: Literal["string", "integer", "float", "boolean", "json"] = "string"
+    required: bool = False
+    default: Any = None
+    description: str = ""
+
+
+class StartConfig(BaseModel):
+    params: list[StartParam] = Field(default_factory=list)
+
+
 class SqlSourceConfig(BaseModel):
     datasource_id: int
     sql: str
@@ -112,8 +127,14 @@ class ComputeExpr(BaseModel):
     expr: str
 
 
+class SortField(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    field: str
+    order: Literal["asc", "desc"] = "asc"
+
+
 class TransformConfig(BaseModel):
-    operation: Literal["map", "filter", "aggregate", "dedup", "compute"]
+    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit"]
     # map
     fields: list[MapField] = Field(default_factory=list)
     # filter
@@ -125,6 +146,26 @@ class TransformConfig(BaseModel):
     dedup_on: list[str] = Field(default_factory=list)
     # compute
     expressions: list[ComputeExpr] = Field(default_factory=list)
+    # sort
+    sort_by: list[SortField] = Field(default_factory=list)
+    # limit
+    limit: int = 0
+    offset: int = 0
+
+
+class JoinConfig(BaseModel):
+    """连接节点：按 key 合并两个上游节点的输出。
+
+    left_node / right_node 直接引用节点 id（显式、不依赖连线顺序）。
+    right_prefix 非空时右侧字段统一加前缀；留空且字段名与左侧冲突时自动加 "r_"。
+    """
+
+    left_node: str
+    right_node: str
+    join_type: Literal["inner", "left"] = "inner"
+    left_key: str
+    right_key: str
+    right_prefix: str = ""
 
 
 class BranchConfig(BaseModel):

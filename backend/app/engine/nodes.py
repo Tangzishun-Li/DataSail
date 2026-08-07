@@ -9,13 +9,15 @@ import ast
 import operator as _op
 import re
 from collections import Counter
+from functools import cmp_to_key
 from typing import Any, Callable, Protocol
 
 from sqlalchemy import create_engine, text
 
 from .dsl import (
     Aggregation, BranchConfig, ColumnSchema, ComputeExpr, DataFrame, FilterRule,
-    MapField, OutputConfig, SqlSourceConfig, TransformConfig,
+    JoinConfig, MapField, OutputConfig, SortField, SqlSourceConfig, StartConfig,
+    TransformConfig,
 )
 from .sqlguard import validate_readonly_sql
 
@@ -142,6 +144,48 @@ def _eval_node(node: ast.AST, ctx: dict[str, Any]) -> Any:
 
 # ---------- 执行器 ----------
 
+def execute_start(cfg: StartConfig, params: dict[str, Any]) -> DataFrame:
+    """开始节点：校验/补全请求参数，输出单行数据帧（name -> 值）。
+
+    缺失的必填参数抛 ValueError；声明了 default 的自动补默认值；
+    未声明但请求体携带的参数原样透传（供 {{name}} 直接引用）。
+    """
+    out: dict[str, Any] = {}
+    declared: set[str] = set()
+    missing: list[str] = []
+    for p in cfg.params:
+        declared.add(p.name)
+        if p.name in params:
+            out[p.name] = _coerce_param(params[p.name], p.type, p.name)
+        elif p.default is not None:
+            out[p.name] = p.default
+        elif p.required:
+            missing.append(p.name)
+    if missing:
+        raise ValueError(f"缺少必填参数: {', '.join(missing)}")
+    for k, v in params.items():
+        if k not in declared:
+            out[k] = v
+    return DataFrame.from_records([out])
+
+
+def _coerce_param(value: Any, ptype: str, name: str) -> Any:
+    if value is None or ptype == "string" or ptype == "json":
+        return value
+    try:
+        if ptype == "integer":
+            return int(value)
+        if ptype == "float":
+            return float(value)
+        if ptype == "boolean":
+            if isinstance(value, str):
+                return value.strip().lower() in ("1", "true", "yes", "on")
+            return bool(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"参数 {name} 需要 {ptype} 类型，收到: {value!r}") from exc
+    return value
+
+
 def execute_sql_source(cfg: SqlSourceConfig, params: dict[str, Any], provider: ConnectionProvider) -> DataFrame:
     validate_readonly_sql(cfg.sql)
     sql, binds = render_sql_template(cfg.sql, cfg.params, params)
@@ -153,19 +197,113 @@ def execute_sql_source(cfg: SqlSourceConfig, params: dict[str, Any], provider: C
     return DataFrame.from_records(records)
 
 
-def execute_transform(cfg: TransformConfig, df: DataFrame) -> DataFrame:
+def execute_transform(cfg: TransformConfig, df: DataFrame, overlay: dict[str, Any] | None = None) -> DataFrame:
+    """overlay：请求参数上下文（如开始节点输出的参数），合并进表达式求值环境。"""
     op = cfg.operation
     if op == "map":
         return _transform_map(cfg.fields, df)
     if op == "filter":
-        return _transform_filter(cfg.rules, df)
+        return _transform_filter(cfg.rules, df, overlay)
     if op == "aggregate":
         return _transform_aggregate(cfg.group_by, cfg.aggregations, df)
     if op == "dedup":
         return _transform_dedup(cfg.dedup_on, df)
     if op == "compute":
-        return _transform_compute(cfg.expressions, df)
+        return _transform_compute(cfg.expressions, df, overlay)
+    if op == "sort":
+        return _transform_sort(cfg.sort_by, df)
+    if op == "limit":
+        return _transform_limit(cfg.limit, cfg.offset, df)
     raise ValueError(f"未知 transform 操作: {op}")
+
+
+def execute_join(cfg: JoinConfig, left: DataFrame, right: DataFrame) -> DataFrame:
+    """按 key 合并两个数据帧（内存 hash join）。
+
+    inner: 只保留左右都命中的行；left: 保留左侧全部行，右侧缺失用 None。
+    右侧的 join key 列不输出（与左侧 key 同值，避免冗余）；
+    其余右侧字段与左侧重名且未指定 right_prefix 时自动加 "r_" 前缀。
+    """
+    right_map: dict[Any, list[dict]] = {}
+    for rec in right.records:
+        key = rec.get(cfg.right_key)
+        right_map.setdefault(key, []).append(rec)
+
+    left_fields = {c.name for c in left.schema}
+    prefix = cfg.right_prefix or ""
+    # 右侧输出字段：剔除 join key 列（与左侧 key 同值，避免冗余）
+    right_field_names = [c.name for c in right.schema if c.name != cfg.right_key]
+
+    out: list[dict] = []
+    for lrec in left.records:
+        lkey = lrec.get(cfg.left_key)
+        matches = right_map.get(lkey) or []
+        if not matches and cfg.join_type == "left":
+            merged = dict(lrec)
+            for f in right_field_names:
+                merged[_rename_right(f, left_fields, prefix)] = None
+            out.append(merged)
+        elif matches:
+            for rrec in matches:
+                out.append(
+                    _merge_join_rec(
+                        lrec,
+                        {k: v for k, v in rrec.items() if k != cfg.right_key},
+                        left_fields,
+                        prefix,
+                    )
+                )
+    return DataFrame.from_records(out)
+
+
+def _rename_right(k: str, left_fields: set[str], prefix: str) -> str:
+    if k in left_fields:
+        return f"{prefix}{k}" if prefix else f"r_{k}"
+    return f"{prefix}{k}" if prefix else k
+
+
+def _merge_join_rec(left: dict, right: dict, left_fields: set[str], prefix: str) -> dict:
+    merged = dict(left)
+    for k, v in right.items():
+        if k == "":  # 跳过空列名（异常数据）
+            continue
+        merged[_rename_right(k, left_fields, prefix)] = v
+    return merged
+
+
+def _transform_sort(sort_by: list[SortField], df: DataFrame) -> DataFrame:
+    if not sort_by:
+        return df
+
+    def _cmp(a: dict, b: dict) -> int:
+        for s in sort_by:
+            va, vb = a.get(s.field), b.get(s.field)
+            if va is None and vb is None:
+                continue
+            if va is None:
+                return 1  # None 恒排最后（升降序一致）
+            if vb is None:
+                return -1
+            try:
+                if va == vb:
+                    continue
+                less = va < vb
+            except TypeError:
+                less = str(va) < str(vb)
+            if s.order == "desc":
+                less = not less
+            return -1 if less else 1
+        return 0
+
+    records = sorted(df.records, key=cmp_to_key(_cmp))
+    return DataFrame.from_records(records)
+
+
+def _transform_limit(limit: int, offset: int, df: DataFrame) -> DataFrame:
+    if limit <= 0:
+        limit = len(df.records)
+    records = df.records[offset : offset + limit]
+    return DataFrame.from_records(records)
 
 
 def _transform_map(fields: list[MapField], df: DataFrame) -> DataFrame:
@@ -183,14 +321,15 @@ def _transform_map(fields: list[MapField], df: DataFrame) -> DataFrame:
     return DataFrame.from_records(records)
 
 
-def _transform_filter(rules: list[FilterRule], df: DataFrame) -> DataFrame:
+def _transform_filter(rules: list[FilterRule], df: DataFrame, overlay: dict[str, Any] | None = None) -> DataFrame:
     if not rules:
         return df
+    overlay = overlay or {}
     out: list[dict] = []
     for rec in df.records:
         ok = True
         for r in rules:
-            if not _match_rule(r, rec):
+            if not _match_rule(r, rec, overlay):
                 ok = False
                 break
         if ok:
@@ -198,9 +337,9 @@ def _transform_filter(rules: list[FilterRule], df: DataFrame) -> DataFrame:
     return DataFrame.from_records(out)
 
 
-def _match_rule(r: FilterRule, rec: dict) -> bool:
+def _match_rule(r: FilterRule, rec: dict, overlay: dict[str, Any] | None = None) -> bool:
     if r.expr is not None:
-        return bool(safe_eval(r.expr, rec))
+        return bool(safe_eval(r.expr, {**rec, **(overlay or {})}))
     v = rec.get(r.field)
     op = r.op
     if op == "eq":
@@ -312,14 +451,15 @@ def _transform_dedup(dedup_on: list[str], df: DataFrame) -> DataFrame:
     return DataFrame.from_records(out)
 
 
-def _transform_compute(exprs: list[ComputeExpr], df: DataFrame) -> DataFrame:
+def _transform_compute(exprs: list[ComputeExpr], df: DataFrame, overlay: dict[str, Any] | None = None) -> DataFrame:
     if not exprs:
         return df
+    overlay = overlay or {}
     out: list[dict] = []
     for rec in df.records:
         r = dict(rec)
         for e in exprs:
-            r[e.as_] = safe_eval(e.expr, r)
+            r[e.as_] = safe_eval(e.expr, {**r, **overlay})
         out.append(r)
     return DataFrame.from_records(out)
 
@@ -336,12 +476,14 @@ def _cast(v: Any, cast: str) -> Any:
     return v
 
 
-def execute_branch(cfg: BranchConfig, df: DataFrame) -> tuple[DataFrame, DataFrame]:
-    """返回 (true_frame, false_frame)。"""
+def execute_branch(cfg: BranchConfig, df: DataFrame, overlay: dict[str, Any] | None = None) -> tuple[DataFrame, DataFrame]:
+    """返回 (true_frame, false_frame)。overlay 为请求参数上下文。"""
+    overlay = overlay or {}
     t_recs: list[dict] = []
     f_recs: list[dict] = []
     for rec in df.records:
         ctx = dict(rec)
+        ctx.update(overlay)
         for var, src in cfg.variables.items():
             ctx[var] = resolve_value(src, ctx)
         try:

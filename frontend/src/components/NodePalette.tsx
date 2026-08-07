@@ -1,11 +1,32 @@
-import { useCallback } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useReactFlow } from '@xyflow/react'
-import type { NodeType } from '../types'
-import { NODE_META } from '../types'
+import type { NodeCategory, NodeType } from '../types'
+import { NODE_CATEGORY_LABEL, NODE_META } from '../types'
 import { newId, nodeDefaults } from '../lib/dsl'
+
+const ORDER: NodeCategory[] = ['input', 'process', 'output']
 
 export default function NodePalette() {
   const { screenToFlowPosition } = useReactFlow()
+  const [query, setQuery] = useState('')
+
+  const addNode = useCallback(
+    (type: NodeType, screenPos?: { x: number; y: number }) => {
+      const position = screenPos ? screenToFlowPosition(screenPos) : { x: 160, y: 120 }
+      const node = {
+        id: newId(),
+        type: 'flowNode',
+        position,
+        data: {
+          label: NODE_META[type].label,
+          nodeType: type,
+          config: nodeDefaults(type),
+        },
+      }
+      window.dispatchEvent(new CustomEvent('datasail:add-node', { detail: node }))
+    },
+    [screenToFlowPosition]
+  )
 
   const onDragStart = (event: React.DragEvent, type: NodeType) => {
     event.dataTransfer.setData('application/datasail-node', type)
@@ -17,47 +38,76 @@ export default function NodePalette() {
       event.preventDefault()
       const type = event.dataTransfer.getData('application/datasail-node') as NodeType
       if (!type) return
-      const position = screenToFlowPosition({ x: event.clientX, y: event.clientY })
-      const node = {
-        id: newId(),
-        type: 'flowNode',
-        position,
-        data: {
-          label: NODE_META[type].label,
-          nodeType: type,
-          config: nodeDefaults(type),
-        },
-      }
-      // 通过自定义事件交给画布（需要 setNodes 实例）
-      window.dispatchEvent(new CustomEvent('datasail:add-node', { detail: node }))
+      addNode(type, { x: event.clientX, y: event.clientY })
     },
-    [screenToFlowPosition]
+    [addNode]
   )
+
+  const groups = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const g: Record<NodeCategory, NodeType[]> = { input: [], process: [], output: [] }
+    for (const [type, meta] of Object.entries(NODE_META) as [NodeType, (typeof NODE_META)[NodeType]][]) {
+      if (q && !meta.label.toLowerCase().includes(q) && !meta.description.toLowerCase().includes(q)) continue
+      g[meta.category].push(type)
+    }
+    return g
+  }, [query])
 
   return (
     <div
-      className="w-56 shrink-0 space-y-2 border-r border-gray-200 bg-gray-50 p-3"
+      className="flex w-60 shrink-0 flex-col border-r border-[#333338] bg-[#1c1c1f]"
       onDragOver={(e) => e.preventDefault()}
       onDrop={onDrop}
     >
-      <div className="text-xs font-semibold text-gray-500">节点库（拖拽到画布）</div>
-      {(Object.keys(NODE_META) as NodeType[]).map((type) => {
-        const meta = NODE_META[type]
-        return (
-          <div
-            key={type}
-            draggable
-            onDragStart={(e) => onDragStart(e, type)}
-            className="cursor-grab rounded-lg border border-gray-200 bg-white p-3 shadow-sm transition hover:shadow-md"
-          >
-            <div className="flex items-center gap-2">
-              <span className="inline-block h-3 w-3 rounded-full" style={{ background: meta.color }} />
-              <span className="text-sm font-medium text-gray-800">{meta.label}</span>
+      <div className="border-b border-[#333338] p-3">
+        <div className="label mb-2">节点库</div>
+        <input
+          className="input"
+          placeholder="搜索节点…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </div>
+      <div className="flex-1 space-y-3 overflow-y-auto p-3">
+        {ORDER.map((cat) => {
+          const types = groups[cat]
+          if (types.length === 0) return null
+          return (
+            <div key={cat}>
+              <div className="mb-1.5 px-1 text-[10px] font-semibold uppercase tracking-wider text-[#6f6f78]">
+                {NODE_CATEGORY_LABEL[cat]}
+              </div>
+              <div className="space-y-1.5">
+                {types.map((type) => {
+                  const meta = NODE_META[type]
+                  return (
+                    <div
+                      key={type}
+                      draggable
+                      onDragStart={(e) => onDragStart(e, type)}
+                      onClick={() => addNode(type)}
+                      className="group cursor-grab rounded-md border border-[#333338] bg-[#232327] px-3 py-2 transition-colors hover:border-[#4a4a52] hover:bg-[#2b2b30] active:cursor-grabbing"
+                      title={`点击添加到画布，或拖拽到指定位置（${meta.description}）`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="inline-block h-2 w-2 rounded-full" style={{ background: meta.color }} />
+                        <span className="text-[13px] font-medium text-[#e4e4e7]">{meta.label}</span>
+                      </div>
+                      <div className="mt-0.5 pl-4 text-[11px] leading-snug text-[#6f6f78]">{meta.description}</div>
+                    </div>
+                  )
+                })}
+              </div>
             </div>
-            <div className="mt-1 text-xs text-gray-400">{meta.description}</div>
-          </div>
-        )
-      })}
+          )
+        })}
+        {query && !ORDER.some((c) => groups[c].length) && (
+          <div className="px-2 py-6 text-center text-xs text-[#6f6f78]">未找到匹配的节点</div>
+        )}
+      </div>
+      <div className="border-t border-[#333338] p-3">
+        <div className="hint">点击节点添加到画布，或拖拽到指定位置</div>
+      </div>
     </div>
   )
 }

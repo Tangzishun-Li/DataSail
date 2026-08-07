@@ -88,10 +88,14 @@ npm run tauri build    # 发布：产出 DataSail.app（target/release/bundle/ma
 
 | 类型 | 作用 |
 |------|------|
-| `sql_source` | SQL 查询（参数模板，参数来自 API 请求体 `input.xxx`） |
-| `transform` | map（字段映射/重命名/转型）/ filter / aggregate（分组聚合）/ dedup / compute（字段计算） |
+| `start` | 开始：声明请求参数（名称/类型/必填/默认值），默认值自动注入 SQL 与表达式，试运行自动生成参数表单 |
+| `sql_source` | SQL 查询（参数模板 `{{name}}` 绑定参数，防注入；参数来自开始节点或请求体 `input.xxx`） |
+| `join` | 表连接：按 key 合并两个上游输出（INNER/LEFT），重名字段自动加前缀 |
+| `transform` | map / filter / aggregate / dedup / compute / sort（多字段升降序）/ limit（分页截断） |
 | `branch` | 条件路由：出边带 `condition: true/false`，逐条记录分流 |
 | `output` | JSON 响应：字段裁剪 + 重命名 |
+
+> 注：流程建议使用**一个**输出节点；分支两条路径可汇入同一输出节点。
 
 ### 开放数据端口
 
@@ -99,7 +103,7 @@ npm run tauri build    # 发布：产出 DataSail.app（target/release/bundle/ma
 
 ```bash
 curl -X POST http://localhost:8080/api/open/1/v1 \
-  -H "Authorization: Bearer ds_xxxxxxxx" \
+  -H "Authorization: Bearer <API Key>" \
   -H "Content-Type: application/json" \
   -d '{"status": "PAID"}'
 ```
@@ -137,11 +141,24 @@ desktop/         # Tauri 2 桌面客户端壳（加载 frontend 构建产物）
 
 ```bash
 cd backend
-uv run pytest          # 54 个测试
+uv run pytest          # 68 个测试
 ```
 
-- 引擎单测：每个节点类型 + 分支路由 + 参数注入 + SQL 注入防护
+- 引擎单测：每个节点类型（含 start/join/sort/limit）+ 分支路由 + 参数注入 + SQL 注入防护
 - 集成测试：SQLite 模拟外部库 + httpx 测试客户端，覆盖 登录→数据源→流程→发布→Key→开放端口 全链路
+
+## 进销存验证 Demo
+
+用平台搭建简易进销存（商品/入库/出库 → 库存查询、库存预警、销售汇总），
+含真实业务 SQL 的坑位说明（明细表 JOIN 放大问题）。一键运行：
+
+```bash
+cd examples/inventory
+python3 seed.py              # 生成演示库
+python3 setup_demo.py        # 自动搭建 3 个流程 + 发布 + 开放端口调用验证
+```
+
+详见 [examples/inventory/README.md](examples/inventory/README.md)。
 
 ## 阶段状态
 
@@ -152,5 +169,6 @@ uv run pytest          # 54 个测试
 | 3 | React Flow 画布 | ✅ |
 | 4 | 数据源管理 UI + debug run | ✅ |
 | 5 | 桌面客户端（Tauri 壳，与 Web 同前端） | ✅ |
+| 6 | UI 成熟化（深色主题/去 emoji）+ 新节点（start/join/sort/limit）+ 进销存验证 | ✅ |
 
 二期规划：多用户权限、运行监控、插件市场、定时任务。

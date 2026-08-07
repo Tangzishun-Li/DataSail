@@ -20,5 +20,8 @@ desktop/src-tauri/gen/
 .env
 *.local
 
+# 演示数据（生成物）
+examples/inventory/inventory.db
+
 # 系统
 .DS_Store

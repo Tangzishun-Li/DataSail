@@ -19,8 +19,12 @@ export function newId(prefix = 'n'): string {
 
 export function nodeDefaults(type: NodeType): Record<string, any> {
   switch (type) {
+    case 'start':
+      return { params: [] }
     case 'sql_source':
       return { datasource_id: null, sql: '', params: {} }
+    case 'join':
+      return { left_node: '', right_node: '', join_type: 'inner', left_key: '', right_key: '', right_prefix: '' }
     case 'transform':
       return { operation: 'filter', rules: [] }
     case 'branch':
@@ -31,10 +35,10 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
 }
 
 export function dslToRf(dsl: FlowDSL): { nodes: RFNode[]; edges: RFEdge[] } {
-  const nodes: RFNode[] = dsl.nodes.map((n) => ({
+  const nodes: RFNode[] = dsl.nodes.map((n, i) => ({
     id: n.id,
     type: 'flowNode',
-    position: { x: 80 + Math.random() * 40, y: 60 + Math.random() * 40 },
+    position: n.position ?? { x: 120 + (i % 4) * 60, y: 80 + Math.floor(i / 4) * 60 },
     data: { label: n.label || NODE_META[n.type].label, nodeType: n.type, config: n.config } as RFNodeData,
   }))
   const edges: RFEdge[] = dsl.edges.map((e) => ({
@@ -56,6 +60,7 @@ export function rfToDsl(nodes: RFNode[], edges: RFEdge[]): FlowDSL {
       type: data.nodeType,
       label: data.label,
       config: data.config || {},
+      position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
     }
   })
   const flowEdges: FlowEdge[] = edges.map((e) => ({

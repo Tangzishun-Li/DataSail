@@ -5,12 +5,12 @@ import time
 from typing import Any, Callable
 
 from .dsl import (
-    BranchConfig, DataFrame, Flow, Node, OutputConfig, RunResult,
-    SqlSourceConfig, TransformConfig,
+    BranchConfig, DataFrame, Flow, JoinConfig, Node, OutputConfig, RunResult,
+    SqlSourceConfig, StartConfig, TransformConfig,
 )
 from .nodes import (
-    ConnectionProvider, execute_branch, execute_output, execute_sql_source,
-    execute_transform,
+    ConnectionProvider, execute_branch, execute_join, execute_output,
+    execute_sql_source, execute_start, execute_transform,
 )
 from .validator import incoming_edges, outgoing_edges, validate
 
@@ -36,22 +36,36 @@ class Engine:
             frames: dict[str, DataFrame] = {}
             # 分支路由槽：<target_id>:in -> DataFrame（同目标多分支边自动 concat）
             routes: dict[str, DataFrame] = {}
+            # 参数上下文：开始节点输出（含默认值/类型转换），供表达式求值引用
+            param_ctx: dict[str, Any] = {}
             final_output: Any = None
 
             for node in ordered:
                 inputs = self._collect_inputs(flow, node, frames, routes)
-                if node.type == "sql_source":
+                if node.type == "start":
+                    out = execute_start(StartConfig(**node.config), params)
+                    param_ctx = out.records[0] if out.records else {}
+                elif node.type == "sql_source":
+                    # 参数以「开始」节点解析结果为准（含默认值与类型转换）
+                    effective_params = param_ctx if param_ctx else params
                     out = execute_sql_source(
-                        SqlSourceConfig(**node.config), params, self.connection_provider
+                        SqlSourceConfig(**node.config), effective_params, self.connection_provider
+                    )
+                elif node.type == "join":
+                    jc = JoinConfig(**node.config)
+                    out = execute_join(
+                        jc,
+                        _require_frame(frames, jc.left_node, "连接左表"),
+                        _require_frame(frames, jc.right_node, "连接右表"),
                     )
                 elif node.type == "transform":
                     out = execute_transform(
-                        TransformConfig(**node.config), _merge_inputs(inputs)
+                        TransformConfig(**node.config), _merge_inputs(inputs), param_ctx
                     )
                 elif node.type == "branch":
                     merged = _merge_inputs(inputs)
                     true_frame, false_frame = execute_branch(
-                        BranchConfig(**node.config), merged
+                        BranchConfig(**node.config), merged, param_ctx
                     )
                     out = merged  # 分支节点自身透传（供 debug 查看）
                     for e in outgoing_edges(flow, node.id):
@@ -110,6 +124,15 @@ class Engine:
             else:
                 raise RuntimeError(f"节点 {node.id} 的上游 {e.source} 没有输出")
         return inputs
+
+
+def _require_frame(frames: dict[str, DataFrame], node_id: str, role: str) -> DataFrame:
+    if node_id not in frames:
+        raise RuntimeError(
+            f"{role}节点 {node_id} 尚未执行：请检查连接节点的左/右表配置，"
+            "并确认它们与当前节点存在连线且位于上游"
+        )
+    return frames[node_id]
 
 
 def _merge_inputs(inputs: list[DataFrame]) -> DataFrame:

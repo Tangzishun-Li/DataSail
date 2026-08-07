@@ -51,10 +51,20 @@ def outgoing_edges(flow: Flow, node_id: str) -> list[Edge]:
 
 
 def validate(flow: Flow) -> list[Node]:
-    """整体校验：节点 id 唯一 + 拓扑排序。"""
+    """整体校验：节点 id 唯一 + 拓扑排序 + join 引用存在。"""
     ids = [n.id for n in flow.nodes]
     if len(ids) != len(set(ids)):
         raise DslValidationError("节点 id 必须唯一")
     if not flow.nodes:
         raise DslValidationError("流程至少需要一个节点")
+    # join 节点：左/右表引用必须是流程内存在的节点 id
+    id_set = set(ids)
+    for n in flow.nodes:
+        if n.type == "join":
+            for key, role in (("left_node", "左表"), ("right_node", "右表")):
+                ref = n.config.get(key)
+                if ref not in id_set:
+                    raise DslValidationError(
+                        f"连接节点「{n.label or n.id}」的{role}引用 {ref!r} 不存在"
+                    )
     return topological_order(flow)

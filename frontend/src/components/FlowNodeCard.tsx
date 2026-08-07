@@ -6,36 +6,67 @@ export default function FlowNodeCard({ data, selected }: { data: RFNodeData; sel
   const meta = NODE_META[data.nodeType]
   return (
     <div
-      className={`min-w-[180px] rounded-lg border-2 bg-white shadow-md ${
-        selected ? 'border-blue-500 ring-2 ring-blue-200' : 'border-gray-200'
+      className={`rounded-lg border bg-[#232327] shadow-[0_2px_10px_rgba(0,0,0,0.45)] transition-colors ${
+        selected ? 'border-[#3b82f6] ring-2 ring-[#3b82f6]/25' : 'border-[#333338] hover:border-[#4a4a52]'
       }`}
-      style={{ borderColor: selected ? '#3b82f6' : undefined }}
+      style={{ minWidth: 190 }}
     >
       <Handle type="target" position={Position.Left} />
-      <div className="flex items-center gap-2 px-3 py-2" style={{ borderBottom: `3px solid ${meta.color}` }}>
-        <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: meta.color }} />
-        <span className="text-sm font-semibold text-gray-800">{data.label || meta.label}</span>
+      <div className="flex items-center gap-2 border-b border-[#333338] px-3 py-2">
+        <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: meta.color }} />
+        <span className="truncate text-[13px] font-semibold text-[#e4e4e7]">{data.label || meta.label}</span>
+        <span className="ml-auto shrink-0 text-[10px] text-[#6f6f78]">{meta.label}</span>
       </div>
-      <div className="px-3 py-2 text-xs text-gray-500">
-        <div>{meta.label}</div>
-        {data.nodeType === 'sql_source' && data.config?.sql && (
-          <div className="mt-1 max-h-10 overflow-hidden rounded bg-gray-50 p-1 font-mono text-[10px] text-gray-600">
-            {data.config.sql}
-          </div>
-        )}
-        {data.nodeType === 'transform' && (
-          <div className="mt-1 text-[10px] text-gray-400">操作: {data.config?.operation}</div>
-        )}
-        {data.nodeType === 'branch' && (
-          <div className="mt-1 max-h-10 overflow-hidden font-mono text-[10px] text-gray-600">
-            {data.config?.condition}
-          </div>
-        )}
-        {data.nodeType === 'output' && (
-          <div className="mt-1 text-[10px] text-gray-400">字段: {(data.config?.fields || []).length} 个</div>
-        )}
+      <div className="px-3 py-2 text-xs text-[#a1a1aa]">
+        <NodeSummary data={data} />
       </div>
       <Handle type="source" position={Position.Right} />
     </div>
   )
+}
+
+function NodeSummary({ data }: { data: RFNodeData }) {
+  const cfg = data.config || {}
+  switch (data.nodeType) {
+    case 'start':
+      return <div className="text-[11px] text-[#6f6f78]">{(cfg.params || []).length} 个参数</div>
+    case 'sql_source':
+      return (
+        <div className="space-y-1">
+          <div className="text-[11px] text-[#6f6f78]">{cfg.datasource_id ? `数据源 #${cfg.datasource_id}` : '未选择数据源'}</div>
+          {cfg.sql && (
+            <div className="max-h-12 overflow-hidden rounded bg-[#2b2b31] p-1.5 font-mono text-[10px] leading-snug text-[#a1a1aa]">
+              {cfg.sql}
+            </div>
+          )}
+        </div>
+      )
+    case 'join':
+      return (
+        <div className="font-mono text-[10px] text-[#a1a1aa]">
+          {cfg.left_node} + {cfg.right_node}
+          <div className="text-[#6f6f78]">
+            {cfg.join_type === 'left' ? 'LEFT' : 'INNER'} JOIN on {cfg.left_key || '?'} = {cfg.right_key || '?'}
+          </div>
+        </div>
+      )
+    case 'transform':
+      return <div className="text-[11px] text-[#6f6f78]">{OP_LABEL[cfg.operation] || cfg.operation}</div>
+    case 'branch':
+      return <div className="max-h-10 overflow-hidden font-mono text-[10px] text-[#a1a1aa]">{cfg.condition || '未设置条件'}</div>
+    case 'output':
+      return <div className="text-[11px] text-[#6f6f78]">{(cfg.fields || []).length ? `${(cfg.fields || []).length} 个输出字段` : '输出全部字段'}</div>
+    default:
+      return null
+  }
+}
+
+const OP_LABEL: Record<string, string> = {
+  filter: '过滤',
+  map: '字段映射',
+  aggregate: '聚合',
+  dedup: '去重',
+  compute: '字段计算',
+  sort: '排序',
+  limit: '分页/截断',
 }

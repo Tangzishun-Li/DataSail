@@ -25,39 +25,30 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="flex h-full items-center justify-center bg-gray-100">
-      <form onSubmit={submit} className="w-96 rounded-xl bg-white p-8 shadow-lg">
-        <div className="mb-6 text-center">
-          <div className="text-2xl font-bold text-gray-800">DataSail 数帆</div>
-          <div className="mt-1 text-sm text-gray-400">面向数据库处理的低代码平台</div>
+    <div className="flex h-full items-center justify-center bg-[#151517]">
+      <form onSubmit={submit} className="w-[360px] rounded-lg border border-[#333338] bg-[#1c1c1f] p-8 shadow-[0_10px_40px_rgba(0,0,0,0.5)]">
+        <div className="mb-7 text-center">
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" className="mx-auto mb-3">
+            <path d="M3 17 L9 7 L14 13 L21 4" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M3 21 L21 21" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" opacity="0.5" />
+          </svg>
+          <div className="text-xl font-bold text-[#e4e4e7]">DataSail 数帆</div>
+          <div className="mt-1 text-xs text-[#6f6f78]">面向数据库处理的低代码平台</div>
         </div>
         <div className="space-y-4">
           <label className="block">
-            <span className="mb-1 block text-sm font-medium text-gray-600">用户名</span>
-            <input
-              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-            />
+            <span className="label mb-1.5">用户名</span>
+            <input className="input" value={username} onChange={(e) => setUsername(e.target.value)} autoFocus />
           </label>
           <label className="block">
-            <span className="mb-1 block text-sm font-medium text-gray-600">密码</span>
-            <input
-              type="password"
-              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
+            <span className="label mb-1.5">密码</span>
+            <input type="password" className="input" value={password} onChange={(e) => setPassword(e.target.value)} />
           </label>
-          {error && <div className="rounded bg-red-50 px-3 py-2 text-xs text-red-600">{error}</div>}
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full rounded-lg bg-blue-600 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-          >
+          {error && <div className="rounded-md border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{error}</div>}
+          <button type="submit" disabled={loading} className="btn btn-primary w-full justify-center py-2">
             {loading ? '登录中…' : '登录'}
           </button>
-          <div className="text-center text-xs text-gray-400">默认账号 admin / admin123</div>
+          <div className="text-center text-[11px] text-[#6f6f78]">默认账号 admin / admin123</div>
         </div>
       </form>
     </div>

@@ -1,11 +1,15 @@
 // 与后端 DSL 对齐的类型定义
-export type NodeType = 'sql_source' | 'transform' | 'branch' | 'output'
+export type NodeType = 'start' | 'sql_source' | 'join' | 'transform' | 'branch' | 'output'
+
+export type NodeCategory = 'input' | 'process' | 'output'
 
 export interface FlowNode {
   id: string
   type: NodeType
   label: string
   config: Record<string, any>
+  /** 画布坐标（前端持久化；后端 DSL 校验忽略该字段） */
+  position?: { x: number; y: number }
 }
 
 export interface FlowEdge {
@@ -18,6 +22,14 @@ export interface FlowEdge {
 export interface FlowDSL {
   nodes: FlowNode[]
   edges: FlowEdge[]
+}
+
+export interface StartParam {
+  name: string
+  type: 'string' | 'integer' | 'float' | 'boolean' | 'json'
+  required: boolean
+  default: any
+  description: string
 }
 
 export interface DataSource {
@@ -47,9 +59,25 @@ export interface DebugResult {
   node_outputs: Record<string, { schema: { name: string; type: string }[]; records: any[] }>
 }
 
-export const NODE_META: Record<NodeType, { label: string; color: string; description: string }> = {
-  sql_source: { label: '数据源查询', color: '#3b82f6', description: 'SQL 查询外部数据库' },
-  transform: { label: '数据转换', color: '#10b981', description: '过滤/映射/聚合/去重/计算' },
-  branch: { label: '条件分支', color: '#f59e0b', description: 'if/else 路由' },
-  output: { label: '输出', color: '#8b5cf6', description: 'JSON 响应（裁剪/重命名）' },
+export interface NodeMeta {
+  label: string
+  color: string
+  category: NodeCategory
+  description: string
+}
+
+// 节点元数据：颜色 / 分组 / 说明（前后端节点类型必须一致）
+export const NODE_META: Record<NodeType, NodeMeta> = {
+  start: { label: '开始', color: '#10b981', category: 'input', description: '声明请求参数（名称/类型/必填/默认值）' },
+  sql_source: { label: '数据查询', color: '#3b82f6', category: 'input', description: 'SQL 查询外部数据库（只读）' },
+  join: { label: '表连接', color: '#06b6d4', category: 'process', description: '按 key 合并两个上游结果（inner/left）' },
+  transform: { label: '数据转换', color: '#22c55e', category: 'process', description: '过滤/映射/聚合/去重/计算/排序/分页' },
+  branch: { label: '条件分支', color: '#f59e0b', category: 'process', description: 'if/else 路由（是/否出边）' },
+  output: { label: '输出', color: '#a78bfa', category: 'output', description: 'JSON 响应（字段裁剪/重命名）' },
+}
+
+export const NODE_CATEGORY_LABEL: Record<NodeCategory, string> = {
+  input: '输入',
+  process: '处理',
+  output: '输出',
 }

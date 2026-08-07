@@ -61,11 +61,14 @@ export default function FlowCanvas({ dsl, onChange, onValidationError }: Props) 
     [nodes, edges, setEdges, emit, onValidationError]
   )
 
-  const onNodeClick = useCallback((_: React.MouseEvent, node: Node) => {
+  const onNodeClick = useCallback((e: React.MouseEvent, node: Node) => {
+    // 阻止冒泡到画布 onClick（否则选中会被立即清除）
+    e.stopPropagation()
     setSelected({ kind: 'node', id: node.id })
   }, [])
 
-  const onEdgeClick = useCallback((_: React.MouseEvent, edge: Edge) => {
+  const onEdgeClick = useCallback((e: React.MouseEvent, edge: Edge) => {
+    e.stopPropagation()
     setSelected({ kind: 'edge', id: edge.id })
   }, [])
 
@@ -166,11 +169,12 @@ export default function FlowCanvas({ dsl, onChange, onValidationError }: Props) 
           <Controls />
           <MiniMap />
         </ReactFlow>
-        <div className="pointer-events-none absolute right-3 top-3 z-10 rounded bg-gray-900/80 px-2 py-1 text-[10px] text-white">
-          点击节点/连线查看属性 · Delete 删除 · 分支出边在面板切「是/否」
+        <div className="pointer-events-none absolute right-3 top-3 z-10 rounded-md border border-[#333338] bg-[#1c1c1f]/90 px-2.5 py-1.5 text-[10px] text-[#a1a1aa] shadow-lg backdrop-blur">
+          点击节点/连线编辑属性 · Delete 删除 · 分支出边在连线属性里切「是/否」
         </div>
       </div>
       <PropertyPanel
+        nodes={nodes}
         node={selectedNode}
         edge={selectedEdge}
         onUpdateNode={updateNode}

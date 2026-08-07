@@ -4,13 +4,14 @@ from __future__ import annotations
 from app.engine import Engine, Flow, Node, Edge
 from app.engine.dsl import DataFrame
 from app.engine.nodes import (
-    execute_branch, execute_output, execute_sql_source, execute_transform, safe_eval,
+    execute_branch, execute_join, execute_output, execute_sql_source,
+    execute_start, execute_transform, safe_eval,
 )
 from app.engine.dsl import (
-    Aggregation, BranchConfig, ComputeExpr, FilterRule, MapField, OutputConfig,
-    OutputField, SqlSourceConfig, TransformConfig,
+    Aggregation, BranchConfig, ComputeExpr, FilterRule, JoinConfig, MapField,
+    OutputConfig, OutputField, SqlSourceConfig, StartConfig, TransformConfig,
 )
-from app.engine.validator import DslValidationError, topological_order
+from app.engine.validator import DslValidationError, topological_order, validate
 
 
 def _flow(name, nodes, edges) -> Flow:
@@ -311,3 +312,215 @@ def test_engine_error_captured_not_raised(engine):
     result = engine.run(flow)
     assert result.error is not None
     assert result.output is None
+
+
+# ---------- start 节点 ----------
+
+def test_start_fills_defaults_and_validates():
+    cfg = StartConfig(params=[
+        {"name": "status", "type": "string", "required": True},
+        {"name": "min_amount", "type": "float", "default": 100.0},
+        {"name": "page", "type": "integer", "default": 1},
+    ])
+    df = execute_start(cfg, {"status": "PAID"})
+    assert df.records == [{"status": "PAID", "min_amount": 100.0, "page": 1}]
+
+
+def test_start_coerces_types():
+    cfg = StartConfig(params=[
+        {"name": "page", "type": "integer", "required": True},
+        {"name": "flag", "type": "boolean", "required": True},
+        {"name": "amount", "type": "float", "required": True},
+    ])
+    df = execute_start(cfg, {"page": "3", "flag": "true", "amount": "9.5"})
+    assert df.records == [{"page": 3, "flag": True, "amount": 9.5}]
+
+
+def test_start_missing_required_raises():
+    cfg = StartConfig(params=[{"name": "status", "type": "string", "required": True}])
+    try:
+        execute_start(cfg, {})
+        assert False, "应当报缺少必填参数"
+    except ValueError as exc:
+        assert "status" in str(exc)
+
+
+def test_start_passes_through_extra_params():
+    cfg = StartConfig(params=[])
+    df = execute_start(cfg, {"anything": 42})
+    assert df.records == [{"anything": 42}]
+
+
+# ---------- join 节点 ----------
+
+def test_join_inner():
+    left = DataFrame.from_records([{"id": 1, "name": "a"}, {"id": 2, "name": "b"}, {"id": 3, "name": "c"}])
+    right = DataFrame.from_records([{"pid": 1, "qty": 10}, {"pid": 3, "qty": 30}, {"pid": 9, "qty": 90}])
+    cfg = JoinConfig(left_node="l", right_node="r", join_type="inner", left_key="id", right_key="pid")
+    out = execute_join(cfg, left, right)
+    assert out.row_count == 2
+    assert {r["id"] for r in out.records} == {1, 3}
+    assert {r["qty"] for r in out.records} == {10, 30}
+
+
+def test_join_left_keeps_unmatched():
+    left = DataFrame.from_records([{"id": 1, "name": "a"}, {"id": 2, "name": "b"}])
+    right = DataFrame.from_records([{"pid": 1, "qty": 10}])
+    cfg = JoinConfig(left_node="l", right_node="r", join_type="left", left_key="id", right_key="pid")
+    out = execute_join(cfg, left, right)
+    assert out.row_count == 2
+    by_id = {r["id"]: r for r in out.records}
+    assert by_id[1]["qty"] == 10
+    assert by_id[2]["qty"] is None
+
+
+def test_join_key_collision_autoprefix():
+    left = DataFrame.from_records([{"id": 1, "qty": 5}])
+    right = DataFrame.from_records([{"id": 1, "qty": 10, "price": 9.9}])
+    cfg = JoinConfig(left_node="l", right_node="r", join_type="inner", left_key="id", right_key="id")
+    out = execute_join(cfg, left, right)
+    assert out.records == [{"id": 1, "qty": 5, "r_qty": 10, "price": 9.9}]
+
+
+def test_join_right_prefix():
+    left = DataFrame.from_records([{"id": 1, "name": "a"}])
+    right = DataFrame.from_records([{"pid": 1, "name": "b"}])
+    cfg = JoinConfig(left_node="l", right_node="r", join_type="inner", left_key="id", right_key="pid", right_prefix="inv_")
+    out = execute_join(cfg, left, right)
+    assert out.records == [{"id": 1, "name": "a", "inv_name": "b"}]
+
+
+# ---------- sort / limit ----------
+
+def test_transform_sort_multi_field():
+    df = DataFrame.from_records([
+        {"g": 2, "v": 1}, {"g": 1, "v": 9}, {"g": 1, "v": 3}, {"g": 2, "v": 0},
+    ])
+    cfg = TransformConfig(
+        operation="sort",
+        sort_by=[{"field": "g", "order": "asc"}, {"field": "v", "order": "desc"}],
+    )
+    out = execute_transform(cfg, df)
+    assert [(r["g"], r["v"]) for r in out.records] == [(1, 9), (1, 3), (2, 1), (2, 0)]
+
+
+def test_transform_sort_none_last():
+    df = DataFrame.from_records([{"v": 5}, {"v": None}, {"v": 1}])
+    cfg = TransformConfig(operation="sort", sort_by=[{"field": "v", "order": "desc"}])
+    out = execute_transform(cfg, df)
+    assert out.records == [{"v": 5}, {"v": 1}, {"v": None}]
+
+
+def test_transform_limit():
+    df = DataFrame.from_records([{"i": i} for i in range(10)])
+    cfg = TransformConfig(operation="limit", limit=3, offset=2)
+    out = execute_transform(cfg, df)
+    assert [r["i"] for r in out.records] == [2, 3, 4]
+
+
+# ---------- 新节点完整流程 ----------
+
+def test_full_flow_start_sql_join_transform_output(engine):
+    """开始节点 → 查询商品 → 查询入库 → join → 聚合 → 输出（进销存场景）。"""
+    flow = _flow(
+        "inventory",
+        [
+            Node(id="s", type="start", config={
+                "params": [{"name": "min_stock", "type": "integer", "default": 0}],
+            }),
+            Node(id="n1", type="sql_source", config={
+                "datasource_id": 1,
+                "sql": "SELECT user_id AS pid, amount AS qty FROM orders WHERE status = 'PAID'",
+                "params": {},
+            }),
+            Node(id="n2", type="sql_source", config={
+                "datasource_id": 1,
+                "sql": "SELECT user_id AS pid, amount AS price FROM orders",
+                "params": {},
+            }),
+            Node(id="n3", type="join", config={
+                "left_node": "n1", "right_node": "n2",
+                "join_type": "inner", "left_key": "pid", "right_key": "pid",
+            }),
+            Node(id="n4", type="transform", config={
+                "operation": "compute",
+                "expressions": [{"as": "stock_value", "expr": "qty * price"}],
+            }),
+            Node(id="n5", type="transform", config={
+                "operation": "filter", "rules": [{"expr": "stock_value >= min_stock"}],
+            }),
+            Node(id="n6", type="output", config={
+                "fields": [{"field": "pid", "as": "productId"}, {"field": "stock_value", "as": "stockValue"}],
+            }),
+        ],
+        [
+            Edge(id="e1", source="s", target="n1"),
+            Edge(id="e2", source="s", target="n2"),
+            Edge(id="e3", source="n1", target="n3"),
+            Edge(id="e4", source="n2", target="n3"),
+            Edge(id="e5", source="n3", target="n4"),
+            Edge(id="e6", source="n4", target="n5"),
+            Edge(id="e7", source="n5", target="n6"),
+        ],
+    )
+    result = engine.run(flow, {})  # min_stock 不传，验证「开始」节点默认值 0 生效
+    assert result.error is None, result.error
+    # PAID 4 行 × 全表 5 行 按 user 连接：1(1×2) + 2(1×1) + 3(2×2) = 7
+    assert result.output["count"] == 7
+    by_pid = {}
+    for r in result.output["records"]:
+        by_pid.setdefault(r["productId"], []).append(r["stockValue"])
+    assert 999.0 * 999.0 in by_pid[2]
+    assert 199.0 * 199.0 in by_pid[1]
+
+
+def test_join_unknown_ref_rejected():
+    flow = _flow(
+        "bad-join",
+        [
+            Node(id="n1", type="sql_source", config={
+                "datasource_id": 1, "sql": "SELECT 1 AS x", "params": {},
+            }),
+            Node(id="n2", type="join", config={
+                "left_node": "n1", "right_node": "ghost", "join_type": "inner",
+                "left_key": "x", "right_key": "x",
+            }),
+        ],
+        [Edge(id="e1", source="n1", target="n2")],
+    )
+    from app.engine.validator import DslValidationError as DVE
+    try:
+        validate(flow)
+        assert False, "应当拒绝不存在的右表引用"
+    except DVE:
+        pass
+
+
+def test_sql_params_resolve_through_start_defaults(engine):
+    """开始节点声明的默认值必须能进入 SQL 绑定参数（分页场景）。"""
+    flow = _flow(
+        "paged",
+        [
+            Node(id="s", type="start", config={
+                "params": [
+                    {"name": "page_size", "type": "integer", "default": 3},
+                    {"name": "offset", "type": "integer", "default": 1},
+                ],
+            }),
+            Node(id="n1", type="sql_source", config={
+                "datasource_id": 1,
+                "sql": "SELECT user_id FROM orders ORDER BY user_id LIMIT {{page_size}} OFFSET {{offset}}",
+                "params": {},
+            }),
+            Node(id="n2", type="output", config={"fields": []}),
+        ],
+        [
+            Edge(id="e1", source="s", target="n1"),
+            Edge(id="e2", source="n1", target="n2"),
+        ],
+    )
+    result = engine.run(flow, {})  # 不传参数，走默认值 3 / 1
+    assert result.error is None, result.error
+    assert result.output["count"] == 3
+    # 全表 [1,1,2,3,3]，OFFSET 1 跳过首行后取 3 条 → [1,2,3]
+    assert [r["user_id"] for r in result.output["records"]] == [1, 2, 3]
