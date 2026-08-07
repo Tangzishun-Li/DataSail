@@ -1,6 +1,30 @@
 // API 客户端：JWT 管理 + fetch 封装
 const TOKEN_KEY = 'datasail_token'
 
+// API 地址解析优先级：
+// 1. 桌面端（Tauri）：Rust 侧 get_api_base 命令（DATASAIL_API_BASE 环境变量 > ~/Library/Application Support 下的 config.json > 默认 http://127.0.0.1:8000）
+// 2. Web 构建：VITE_API_BASE 环境变量
+// 3. 默认：同源相对路径（nginx / vite dev 代理）
+let apiBase = (import.meta.env.VITE_API_BASE as string | undefined) ?? ''
+
+const apiReady: Promise<void> = (async () => {
+  try {
+    const tauri = (
+      window as unknown as { __TAURI__?: { core?: { invoke?: (cmd: string) => Promise<string> } } }
+    ).__TAURI__
+    if (tauri?.core?.invoke) {
+      const base = await tauri.core.invoke('get_api_base')
+      if (base) apiBase = base.replace(/\/+$/, '')
+    }
+  } catch {
+    /* 非 Tauri 环境：保持默认地址 */
+  }
+})()
+
+export function getApiBase(): string {
+  return apiBase
+}
+
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY)
 }
@@ -14,6 +38,7 @@ export function clearToken() {
 }
 
 export async function api<T = any>(path: string, options: RequestInit = {}): Promise<T> {
+  await apiReady
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(options.headers as Record<string, string>),
@@ -21,7 +46,7 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
   const token = getToken()
   if (token) headers['Authorization'] = `Bearer ${token}`
 
-  const res = await fetch(path, { ...options, headers })
+  const res = await fetch(apiBase + path, { ...options, headers })
   if (!res.ok) {
     let detail = res.statusText
     try {

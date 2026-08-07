@@ -10,6 +10,11 @@ backend/.secret_key
 node_modules/
 frontend/dist/
 frontend/.vite/
+desktop/node_modules/
+
+# Rust / Tauri
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
 
 # 环境与密钥
 .env

@@ -36,6 +36,26 @@ npm install
 npm run dev   # http://localhost:5173，/api 代理到 8000
 ```
 
+### 方式三：桌面客户端（Tauri）
+
+同一前端打包为 macOS 桌面 App（Tauri 2，webview 加载 React 构建产物，与 Web 版完全同源）：
+
+```bash
+# 前置：Rust 工具链（rustup/cargo）+ Node 22+
+cd desktop
+npm install
+
+npm run tauri dev      # 开发模式：自动起 vite dev server + 应用窗口
+npm run tauri build    # 发布：产出 DataSail.app（target/release/bundle/macos/）
+```
+
+桌面 App 的后端地址解析优先级：
+1. 环境变量 `DATASAIL_API_BASE`（如 `http://192.168.1.10:8000`）
+2. 配置文件 `<app_config_dir>/config.json` 的 `api_base` 字段（macOS 为 `~/Library/Application Support/com.datasail.desktop/config.json`）
+3. 默认 `http://127.0.0.1:8000`（本机后端）
+
+后端跑在本机或远端（NAS/服务器）均可；桌面端与 Web 端共用全部 API。
+
 ## 核心概念
 
 ### DSL：流程 = nodes + edges
@@ -107,6 +127,8 @@ frontend/src/
   components/    # NodePalette / FlowCanvas / PropertyPanel / FlowNodeCard
   pages/         # Login / Flows / FlowEditor / DataSources / ApiKeys
   lib/dsl.ts     # DSL <-> React Flow 互转
+desktop/         # Tauri 2 桌面客户端壳（加载 frontend 构建产物）
+  src-tauri/     # Rust：窗口 + get_api_base/log_msg 命令 + 页面加载诊断
 ```
 
 详细设计见 [docs/design.md](docs/design.md)。
@@ -129,5 +151,6 @@ uv run pytest          # 54 个测试
 | 2 | API 发布层（Key/限流/版本路由）+ Celery | ✅ |
 | 3 | React Flow 画布 | ✅ |
 | 4 | 数据源管理 UI + debug run | ✅ |
+| 5 | 桌面客户端（Tauri 壳，与 Web 同前端） | ✅ |
 
 二期规划：多用户权限、运行监控、插件市场、定时任务。
