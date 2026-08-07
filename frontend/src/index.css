@@ -240,6 +240,52 @@ select.input option {
   background: rgba(139, 92, 246, 0.12);
 }
 
+/* ============ 控件微动效（2026 风格：弹出 / 勾选 / 模态入场） ============ */
+@keyframes ds-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes ds-check {
+  0% {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.2);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes ds-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.ds-pop {
+  animation: ds-pop 0.16s cubic-bezier(0.2, 0.8, 0.3, 1);
+  transform-origin: top center;
+}
+.ds-check {
+  animation: ds-check 0.18s cubic-bezier(0.2, 0.8, 0.3, 1) both;
+}
+.ds-modal-in {
+  animation: ds-modal-in 0.2s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
 /* ============ React Flow 深色覆盖 ============ */
 .react-flow {
   background: var(--bg);

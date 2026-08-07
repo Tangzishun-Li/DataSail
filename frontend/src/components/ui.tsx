@@ -1,5 +1,6 @@
-// 现代化 UI 控件库：自定义下拉 / 多选 / 菜单 / 模态框 / 分段控件
-// 替换原生 <select>/<option>/confirm 等「古老」控件，风格与深色主题统一
+// 现代化 UI 控件库：自定义下拉 / 多选 / 菜单 / 模态框 / 分段控件 / 开关
+// 全站唯一控件来源：不再出现任何原生 <select>/<option>/<input type=checkbox>
+// 风格：深色 + 毛玻璃面板 + 微动效（ds-pop 弹出 / ds-check 勾选 / ds-modal-in 入场）
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
@@ -21,6 +22,42 @@ function useClickOutside(onClose: () => void) {
     }
   }, [onClose])
   return ref
+}
+
+const PANEL_CLS =
+  'absolute left-0 right-0 z-50 mt-1.5 overflow-hidden rounded-lg border border-[#3a3a41] bg-[#1e1e22]/95 shadow-[0_16px_48px_rgba(0,0,0,.6),0_2px_8px_rgba(0,0,0,.4)] backdrop-blur-md ds-pop'
+const TRIGGER_CLS =
+  'flex w-full items-center justify-between gap-2 rounded-lg border border-[#333338] bg-[#2b2b31] px-2.5 py-1.5 text-left text-[13px] text-[#e4e4e7] transition-all hover:border-[#4a4a52] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]/40 disabled:opacity-50'
+
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <svg
+      width="10"
+      height="10"
+      viewBox="0 0 10 10"
+      fill="none"
+      className={`shrink-0 text-[#6f6f78] transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
+    >
+      <path d="M2 3.5L5 6.5L8 3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function CheckDot({ active }: { active: boolean }) {
+  // 现代「圆点勾选」：选中时填充色圆 + 白色对勾（带弹入动效）
+  return (
+    <span
+      className={`flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-full border transition-all duration-150 ${
+        active ? 'border-[#3b82f6] bg-[#3b82f6] shadow-[0_0_8px_rgba(59,130,246,.45)]' : 'border-[#4a4a52] bg-transparent'
+      }`}
+    >
+      {active && (
+        <svg width="9" height="9" viewBox="0 0 9 9" fill="none" className="ds-check text-white">
+          <path d="M2 4.6L3.7 6.4L7 2.6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      )}
+    </span>
+  )
 }
 
 /* ---------- 下拉选择 Select ---------- */
@@ -54,35 +91,26 @@ export function Select({
 
   return (
     <div ref={ref} className="relative">
-      <button
-        type="button"
-        disabled={disabled}
-        onClick={() => setOpen((v) => !v)}
-        className={`flex w-full items-center justify-between gap-2 rounded-md border border-[#333338] bg-[#2b2b31] px-2.5 py-1.5 text-left text-[13px] text-[#e4e4e7] transition-colors hover:border-[#4a4a52] disabled:opacity-50 ${
-          mono ? 'font-mono text-xs' : ''
-        } ${open ? '!border-[#3b82f6]' : ''}`}
-      >
+      <button type="button" disabled={disabled} data-testid="ds-select" onClick={() => setOpen((v) => !v)} className={`${TRIGGER_CLS} ${open ? '!border-[#3b82f6]/60' : ''} ${mono ? 'font-mono text-xs' : ''}`}>
         <span className={`truncate ${current === undefined ? 'text-[#6f6f78]' : ''}`}>
           {current !== undefined ? (optionLabels?.[String(current)] ?? String(current)) : placeholder}
         </span>
-        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" className={`shrink-0 text-[#6f6f78] transition-transform ${open ? 'rotate-180' : ''}`}>
-          <path d="M2 3.5L5 6.5L8 3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        <Chevron open={open} />
       </button>
       {open && (
-        <div className="absolute left-0 right-0 z-50 mt-1 overflow-hidden rounded-md border border-[#3a3a41] bg-[#232327] shadow-xl shadow-black/40">
+        <div className={PANEL_CLS}>
           {searchable && options.length > 7 && (
-            <div className="border-b border-[#333338] p-1.5">
+            <div className="border-b border-[#333338] p-2">
               <input
                 autoFocus
-                className="w-full rounded border border-[#333338] bg-[#1c1c1f] px-2 py-1 text-xs text-[#e4e4e7] outline-none focus:border-[#3b82f6]"
+                className="w-full rounded-lg border border-[#333338] bg-[#161618] px-2.5 py-1.5 text-xs text-[#e4e4e7] outline-none transition-colors focus:border-[#3b82f6]/70"
                 placeholder="搜索…"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
             </div>
           )}
-          <div className="max-h-56 overflow-y-auto p-1">
+          <div className="max-h-64 overflow-y-auto p-1.5">
             {filtered.length === 0 && <div className="px-2 py-3 text-center text-xs text-[#6f6f78]">无匹配项</div>}
             {filtered.map((o) => {
               const label = optionLabels?.[String(o)] ?? String(o)
@@ -96,14 +124,14 @@ export function Select({
                     setOpen(false)
                     setQuery('')
                   }}
-                  className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-[13px] transition-colors ${
-                    active ? 'bg-[#3b82f6]/15 text-[#93c5fd]' : 'text-[#d4d4d8] hover:bg-[#2b2b30]'
+                  className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors ${
+                    active ? 'bg-[#3b82f6]/15 text-[#93c5fd]' : 'text-[#d4d4d8] hover:bg-white/[0.05]'
                   } ${mono ? 'font-mono text-xs' : ''}`}
                 >
                   <span className="truncate">{label}</span>
                   {active && (
-                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" className="shrink-0 text-[#3b82f6]">
-                      <path d="M2.5 6.5L5 9L9.5 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                    <svg width="13" height="13" viewBox="0 0 13 13" fill="none" className="ds-check shrink-0 text-[#3b82f6]">
+                      <path d="M2.8 6.8L5.2 9.2L10.2 3.8" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
                   )}
                 </button>
@@ -116,7 +144,7 @@ export function Select({
   )
 }
 
-/* ---------- 多选 MultiSelect（带勾选框） ---------- */
+/* ---------- 多选 MultiSelect（圆点勾选 + 已选胶囊） ---------- */
 export function MultiSelect({
   value,
   options,
@@ -146,36 +174,58 @@ export function MultiSelect({
     <div ref={ref} className="relative">
       <button
         type="button"
+        data-testid="ds-multiselect"
         onClick={() => setOpen((v) => !v)}
-        className={`flex min-h-[30px] w-full flex-wrap items-center gap-1 rounded-md border border-[#333338] bg-[#2b2b31] px-1.5 py-1 text-left transition-colors hover:border-[#4a4a52] ${open ? '!border-[#3b82f6]' : ''}`}
+        className={`flex min-h-[32px] w-full flex-wrap items-center gap-1.5 rounded-lg border border-[#333338] bg-[#2b2b31] px-2 py-1 text-left transition-all hover:border-[#4a4a52] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]/40 ${open ? '!border-[#3b82f6]/60' : ''}`}
       >
         {value.length === 0 && <span className="px-1 text-[13px] text-[#6f6f78]">{placeholder}</span>}
         {value.map((v) => (
-          <span key={String(v)} className="flex items-center gap-1 rounded bg-[#3b82f6]/15 px-1.5 py-0.5 text-[11px] text-[#93c5fd]">
+          <span
+            key={String(v)}
+            className="flex items-center gap-1.5 rounded-full border border-[#3b82f6]/30 bg-[#3b82f6]/10 py-0.5 pl-2 pr-1 text-[11px] text-[#93c5fd]"
+          >
             {optionLabels?.[String(v)] ?? String(v)}
-            <button type="button" onClick={(e) => { e.stopPropagation(); toggle(v) }} className="text-[#93c5fd]/70 hover:text-[#93c5fd]" title="移除">
-              <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
-                <path d="M2 2L6 6M6 2L2 6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                toggle(v)
+              }}
+              className="rounded-full p-0.5 text-[#93c5fd]/60 transition-colors hover:bg-[#3b82f6]/20 hover:text-[#93c5fd]"
+              title="移除"
+            >
+              <svg width="7" height="7" viewBox="0 0 8 8" fill="none">
+                <path d="M2 2L6 6M6 2L2 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
               </svg>
             </button>
           </span>
         ))}
-        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" className={`ml-auto shrink-0 text-[#6f6f78] transition-transform ${open ? 'rotate-180' : ''}`}>
-          <path d="M2 3.5L5 6.5L8 3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        {value.length > 0 && (
+          <span className="ml-1 rounded-full bg-[#3a3a41] px-1.5 py-0.5 text-[10px] font-medium text-[#a1a1aa]">{value.length}</span>
+        )}
+        <Chevron open={open} />
       </button>
       {open && (
-        <div className="absolute left-0 right-0 z-50 mt-1 overflow-hidden rounded-md border border-[#3a3a41] bg-[#232327] shadow-xl shadow-black/40">
-          <div className="border-b border-[#333338] p-1.5">
+        <div className={PANEL_CLS}>
+          <div className="flex items-center gap-1.5 border-b border-[#333338] p-2">
             <input
               autoFocus
-              className="w-full rounded border border-[#333338] bg-[#1c1c1f] px-2 py-1 text-xs text-[#e4e4e7] outline-none focus:border-[#3b82f6]"
+              className="w-full rounded-lg border border-[#333338] bg-[#161618] px-2.5 py-1.5 text-xs text-[#e4e4e7] outline-none transition-colors focus:border-[#3b82f6]/70"
               placeholder="搜索…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
+            {value.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onChange([])}
+                className="shrink-0 rounded-md px-1.5 py-1 text-[10px] text-[#6f6f78] transition-colors hover:bg-white/[0.05] hover:text-[#e4e4e7]"
+              >
+                清空
+              </button>
+            )}
           </div>
-          <div className="max-h-56 overflow-y-auto p-1">
+          <div className="max-h-64 overflow-y-auto p-1.5">
             {filtered.length === 0 && <div className="px-2 py-3 text-center text-xs text-[#6f6f78]">无匹配项</div>}
             {filtered.map((o) => {
               const checked = value.some((v) => String(v) === String(o))
@@ -184,16 +234,12 @@ export function MultiSelect({
                   key={String(o)}
                   type="button"
                   onClick={() => toggle(o)}
-                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]"
+                  className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors ${
+                    checked ? 'bg-[#3b82f6]/10 text-[#e4e4e7]' : 'text-[#d4d4d8] hover:bg-white/[0.05]'
+                  }`}
                 >
-                  <span className={`flex h-3.5 w-3.5 items-center justify-center rounded border transition-colors ${checked ? 'border-[#3b82f6] bg-[#3b82f6]' : 'border-[#4a4a52] bg-transparent'}`}>
-                    {checked && (
-                      <svg width="9" height="9" viewBox="0 0 9 9" fill="none">
-                        <path d="M2 4.5L3.8 6.5L7 2.5" stroke="white" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
-                    )}
-                  </span>
-                  {optionLabels?.[String(o)] ?? String(o)}
+                  <CheckDot active={checked} />
+                  <span className="truncate">{optionLabels?.[String(o)] ?? String(o)}</span>
                 </button>
               )
             })}
@@ -235,7 +281,7 @@ export function Menu({
       </button>
       {open && (
         <div
-          className={`absolute top-full z-50 mt-1 overflow-hidden rounded-md border border-[#3a3a41] bg-[#232327] py-1 shadow-xl shadow-black/40 ${align === 'right' ? 'right-0' : 'left-0'}`}
+          className={`absolute top-full z-50 mt-1.5 overflow-hidden rounded-lg border border-[#3a3a41] bg-[#1e1e22]/95 py-1 shadow-[0_16px_48px_rgba(0,0,0,.6),0_2px_8px_rgba(0,0,0,.4)] backdrop-blur-md ds-pop ${align === 'right' ? 'right-0' : 'left-0'}`}
           style={{ width }}
         >
           {items.map((it) => (
@@ -248,8 +294,8 @@ export function Menu({
                 setOpen(false)
                 it.onClick()
               }}
-              className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] transition-colors disabled:opacity-40 ${
-                it.danger ? 'text-[#f87171] hover:bg-[#ef4444]/10' : 'text-[#d4d4d8] hover:bg-[#2b2b30]'
+              className={`flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] transition-colors disabled:opacity-40 ${
+                it.danger ? 'text-[#f87171] hover:bg-[#ef4444]/10' : 'text-[#d4d4d8] hover:bg-white/[0.05]'
               }`}
             >
               {it.label}
@@ -283,15 +329,15 @@ export function Modal({
     return () => document.removeEventListener('keydown', esc)
   }, [onClose])
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]" onMouseDown={onClose}>
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm" onMouseDown={onClose}>
       <div
-        className="flex max-h-[85vh] flex-col overflow-hidden rounded-lg border border-[#3a3a41] bg-[#1c1c1f] shadow-2xl shadow-black/50"
+        className="ds-modal-in flex max-h-[85vh] flex-col overflow-hidden rounded-xl border border-[#3a3a41] bg-[#1c1c1f] shadow-[0_24px_64px_rgba(0,0,0,.65)]"
         style={{ width }}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-[#333338] px-4 py-3">
           <div className="text-[14px] font-semibold text-[#e4e4e7]">{title}</div>
-          <button onClick={onClose} className="rounded p-1 text-[#6f6f78] hover:bg-[#2b2b30] hover:text-[#e4e4e7]" title="关闭">
+          <button onClick={onClose} className="rounded-md p-1 text-[#6f6f78] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7]" title="关闭">
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
               <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
             </svg>
@@ -327,7 +373,7 @@ export function ConfirmDialog({
       onClose={onClose}
       footer={
         <>
-          <button onClick={onClose} className="rounded-md border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
+          <button onClick={onClose} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]">
             取消
           </button>
           <button
@@ -335,7 +381,7 @@ export function ConfirmDialog({
               onConfirm()
               onClose()
             }}
-            className={`rounded-md px-3 py-1.5 text-[13px] font-medium text-white transition-colors ${
+            className={`rounded-lg px-3 py-1.5 text-[13px] font-medium text-white transition-colors ${
               danger ? 'bg-[#ef4444] hover:bg-[#dc2626]' : 'bg-[#3b82f6] hover:bg-[#2563eb]'
             }`}
           >
@@ -360,19 +406,54 @@ export function Segmented<T extends string>({
   onChange: (v: T) => void
 }) {
   return (
-    <div className="flex items-center gap-0.5 whitespace-nowrap rounded-md border border-[#333338] bg-[#1c1c1f] p-0.5">
+    <div className="flex items-center gap-0.5 whitespace-nowrap rounded-lg border border-[#333338] bg-[#1c1c1f] p-0.5">
       {options.map((o) => (
         <button
           key={o.value}
           type="button"
           onClick={() => onChange(o.value)}
-          className={`rounded px-2.5 py-1 text-[12px] font-medium whitespace-nowrap transition-colors ${
-            value === o.value ? 'bg-[#3b82f6]/20 text-[#93c5fd]' : 'text-[#6f6f78] hover:text-[#a1a1aa]'
+          className={`rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap transition-all duration-150 ${
+            value === o.value
+              ? 'bg-[#3b82f6] text-white shadow-[0_2px_8px_rgba(59,130,246,.35)]'
+              : 'text-[#6f6f78] hover:text-[#a1a1aa]'
           }`}
         >
           {o.label}
         </button>
       ))}
     </div>
+  )
+}
+
+/* ---------- 开关 Toggle（替换所有原生 checkbox） ---------- */
+export function Toggle({
+  checked,
+  onChange,
+  title,
+}: {
+  checked: boolean
+  onChange: (v: boolean) => void
+  title?: string
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      title={title}
+      onClick={(e) => {
+        e.stopPropagation()
+        onChange(!checked)
+      }}
+      className={`relative h-[18px] w-[32px] shrink-0 rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]/40 ${
+        checked ? 'bg-[#3b82f6]' : 'bg-[#3a3a41]'
+      }`}
+    >
+      <span
+        className={`absolute top-[2px] h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-all duration-200 ${
+          checked ? 'left-[16px]' : 'left-[2px]'
+        }`}
+      />
+    </button>
   )
 }

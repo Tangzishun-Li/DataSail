@@ -9,7 +9,7 @@ export default function FlowNodeCard({ data, selected }: { data: RFNodeData; sel
       className={`rounded-lg border bg-[#232327] shadow-[0_2px_10px_rgba(0,0,0,0.45)] transition-colors ${
         selected ? 'border-[#3b82f6] ring-2 ring-[#3b82f6]/25' : 'border-[#333338] hover:border-[#4a4a52]'
       }`}
-      style={{ minWidth: 190 }}
+      style={{ minWidth: 190, maxWidth: 320 }}
     >
       <Handle type="target" position={Position.Left} />
       <div className="flex items-center gap-2 border-b border-[#333338] px-3 py-2">
@@ -35,7 +35,7 @@ function NodeSummary({ data }: { data: RFNodeData }) {
         <div className="space-y-1">
           <div className="text-[11px] text-[#6f6f78]">{cfg.datasource_id ? `数据源 #${cfg.datasource_id}` : '未选择数据源'}</div>
           {cfg.sql && (
-            <div className="max-h-12 overflow-hidden rounded bg-[#2b2b31] p-1.5 font-mono text-[10px] leading-snug text-[#a1a1aa]">
+            <div className="max-h-12 overflow-hidden break-words rounded bg-[#2b2b31] p-1.5 font-mono text-[10px] leading-snug text-[#a1a1aa]">
               {cfg.sql}
             </div>
           )}
@@ -43,9 +43,9 @@ function NodeSummary({ data }: { data: RFNodeData }) {
       )
     case 'join':
       return (
-        <div className="font-mono text-[10px] text-[#a1a1aa]">
+        <div className="break-words font-mono text-[10px] text-[#a1a1aa]">
           {cfg.left_node} + {cfg.right_node}
-          <div className="text-[#6f6f78]">
+          <div className="break-words text-[#6f6f78]">
             {cfg.join_type === 'left' ? 'LEFT' : 'INNER'} JOIN on {cfg.left_key || '?'} = {cfg.right_key || '?'}
           </div>
         </div>
@@ -53,7 +53,7 @@ function NodeSummary({ data }: { data: RFNodeData }) {
     case 'transform':
       return <div className="text-[11px] text-[#6f6f78]">{OP_LABEL[cfg.operation] || cfg.operation}</div>
     case 'branch':
-      return <div className="max-h-10 overflow-hidden font-mono text-[10px] text-[#a1a1aa]">{cfg.condition || '未设置条件'}</div>
+      return <div className="max-h-10 overflow-hidden break-words font-mono text-[10px] text-[#a1a1aa]">{cfg.condition || '未设置条件'}</div>
     case 'output':
       return <div className="text-[11px] text-[#6f6f78]">{(cfg.fields || []).length ? `${(cfg.fields || []).length} 个输出字段` : '输出全部字段'}</div>
     default:

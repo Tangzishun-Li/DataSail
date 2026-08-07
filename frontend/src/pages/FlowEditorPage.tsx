@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas from '../components/FlowCanvas'
-import { ConfirmDialog, Segmented } from '../components/ui'
+import { ConfirmDialog, Segmented, Select, Toggle } from '../components/ui'
 import { ApiError, clearToken, flowApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
 import type { DebugResult, FlowDSL, StartParam } from '../types'
@@ -31,6 +31,7 @@ export default function FlowEditorPage() {
   const [paramErrors, setParamErrors] = useState<string[]>([])
   const [debugJson, setDebugJson] = useState('{}')
   const [leavePending, setLeavePending] = useState<{ target: string } | null>(null)
+  const [layoutEpoch, setLayoutEpoch] = useState(0)
 
   // 未保存状态追踪：name/description/dsl 任一变化即 dirty
   const savedRef = useRef('')
@@ -59,6 +60,7 @@ export default function FlowEditorPage() {
       // 自动化生成/JSON 导入的流程可能没有位置或全部叠放 → 自动布局（不重叠、有条理）
       if (needsLayout(d)) {
         d = applyLayout(d)
+        setLayoutEpoch((e) => e + 1) // 触发画布按实际节点尺寸自愈
       }
       setDsl(d)
       savedRef.current = JSON.stringify({ name: flow.name, description: flow.description, dsl: d })
@@ -209,6 +211,7 @@ export default function FlowEditorPage() {
         return
       }
       setDsl(applyLayout(parsed)) // 自动布局：防止节点叠放
+      setLayoutEpoch((e) => e + 1) // 触发画布按实际节点尺寸自愈
       setMode('visual')
       flash(true, 'JSON 已应用并自动整理布局（记得保存）')
     } catch (err: any) {
@@ -270,22 +273,23 @@ export default function FlowEditorPage() {
               已发布 · {version}
             </span>
             {versions.length > 1 && (
-              <select
-                className="input !w-auto !py-0.5 text-[11px]"
-                value=""
-                onChange={(e) => {
-                  const v = e.target.value
-                  if (v) navigator.clipboard?.writeText(`${window.location.origin}#/open?flow=${flowId}&version=${v}`)
-                }}
-                title="版本历史（选择复制对应开放端口地址）"
-              >
-                <option value="">版本历史 ({versions.length})</option>
-                {versions.map((v) => (
-                  <option key={v.version} value={v.version}>
-                    {v.version} · {v.created_at ? new Date(v.created_at).toLocaleString() : ''}
-                  </option>
-                ))}
-              </select>
+              <div className="w-52">
+                <Select
+                  value=""
+                  options={versions.map((v) => v.version)}
+                  optionLabels={Object.fromEntries(
+                    versions.map((v) => [v.version, `${v.version} · ${v.created_at ? new Date(v.created_at).toLocaleString() : ''}`]),
+                  )}
+                  onChange={(v) => {
+                    if (v) {
+                      navigator.clipboard?.writeText(`${window.location.origin}#/open?flow=${flowId}&version=${v}`)
+                      flash(true, `已复制 ${v} 开放端口地址`)
+                    }
+                  }}
+                  placeholder={`版本历史 (${versions.length})`}
+                  searchable={false}
+                />
+              </div>
             )}
           </div>
         ) : (
@@ -376,7 +380,7 @@ export default function FlowEditorPage() {
           {hasDsl ? (
             mode === 'visual' ? (
               <ReactFlowProvider>
-                <FlowCanvas dsl={dsl} onChange={setDsl} onValidationError={(m) => flash(false, m)} />
+                <FlowCanvas dsl={dsl} onChange={setDsl} onValidationError={(m) => flash(false, m)} layoutEpoch={layoutEpoch} />
               </ReactFlowProvider>
             ) : (
               /* JSON 双轨：专业模式直接编辑 DSL */
@@ -468,12 +472,8 @@ function DebugParamInput({
   const cls = `input !w-40 font-mono text-xs ${invalid ? '!border-[#ef4444]' : ''}`
   if (param.type === 'boolean') {
     return (
-      <label className={`flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs ${invalid ? '!border-[#ef4444]' : 'border-[#333338] bg-[#232327]'} ${value ? 'text-[#86efac]' : 'text-[#6f6f78]'}`} title={param.description}>
-        <input
-          type="checkbox"
-          checked={!!value}
-          onChange={(e) => onChange(e.target.checked)}
-        />
+      <label className={`flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${invalid ? '!border-[#ef4444]' : 'border-[#333338] bg-[#232327]'} ${value ? 'text-[#86efac]' : 'text-[#6f6f78]'}`} title={param.description}>
+        <Toggle checked={!!value} onChange={onChange} />
         {param.name}
         {param.required && <span className="text-[#ef4444]">*</span>}
       </label>

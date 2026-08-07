@@ -148,11 +148,15 @@ desktop/         # Tauri 2 桌面客户端壳（加载 frontend 构建产物）
 ```bash
 cd backend
 uv run pytest          # 77 个测试
+cd frontend
+npm run test:layout    # 布局回归：真实 19 节点链零重叠 / 折行 / 高低混排 / 幂等
 ```
 
 - 引擎单测：每个节点类型（start/join/sort/limit/union/constant/script）+ 分支路由 + 参数注入 + SQL 注入防护
 - 集成测试：SQLite 模拟外部库 + httpx 测试客户端，覆盖 登录→数据源→流程→发布→Key→开放端口 全链路
 - 前端：`npx tsc --noEmit` + `npx vite build`；Playwright 无头冒烟（双轨编辑/未保存提醒/归档/文档/自动布局，0 JS error）
+- 布局保证：节点按拓扑分层排布，列宽/行高用「上一节点实际尺寸 + 间距」累计，任何高低宽窄组合都不重叠；
+  长层（>6 同级节点）自动并排折行；打开/JSON 应用/自动整理后还会按**实际渲染尺寸**自愈一次（长 SQL 等撑宽卡片也不会叠）
 
 ## 进销存验证 Demo
 

@@ -5,7 +5,7 @@ import { dataSourceApi } from '../api/client'
 import { NODE_META } from '../types'
 import type { StartParam } from '../types'
 import type { RFNodeData } from '../lib/dsl'
-import { Select } from './ui'
+import { Select, Toggle } from './ui'
 
 interface Props {
   nodes: Node[]
@@ -403,8 +403,8 @@ function StartEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p
               onChange={(v) => update(i, { type: v as StartParam['type'] })}
               mono
             />
-            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[#a1a1aa]">
-              <input type="checkbox" checked={!!p.required} onChange={(e) => update(i, { required: e.target.checked })} />
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-[#a1a1aa]">
+              <Toggle checked={!!p.required} onChange={(v) => update(i, { required: v })} />
               必填
             </label>
           </div>

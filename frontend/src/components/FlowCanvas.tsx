@@ -6,6 +6,7 @@ import {
   MiniMap,
   useEdgesState,
   useNodesState,
+  useReactFlow,
 } from '@xyflow/react'
 import type { Connection, Edge, Node } from '@xyflow/react'
 import FlowNodeCard from './FlowNodeCard'
@@ -13,7 +14,7 @@ import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
 import { dslToRf, rfToDsl } from '../lib/dsl'
 import type { RFNodeData } from '../lib/dsl'
-import { applyLayout } from '../lib/layout'
+import { applyLayout, needsLayout } from '../lib/layout'
 import type { FlowDSL } from '../types'
 
 const nodeTypes = { flowNode: FlowNodeCard }
@@ -25,21 +26,57 @@ interface Props {
   dsl: FlowDSL | null
   onChange: (dsl: FlowDSL) => void
   onValidationError?: (msg: string) => void
+  /** 父组件每次应用自动布局时 +1（打开流程/JSON 应用），触发一次「按实际节点尺寸自愈」 */
+  layoutEpoch?: number
 }
 
-export default function FlowCanvas({ dsl, onChange, onValidationError }: Props) {
+export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpoch = 0 }: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [selected, setSelected] = useState<{ kind: 'node' | 'edge'; id: string } | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(true)
   const [panelOpen, setPanelOpen] = useState(true)
   const [minimapOn, setMinimapOn] = useState(true)
+  const { getZoom } = useReactFlow()
 
   // 最新 nodes/edges 的 ref：事件处理器（如快速连点节点库）总能拿到最新值
   const nodesRef = useRef(nodes)
   nodesRef.current = nodes
   const edgesRef = useRef(edges)
   edgesRef.current = edges
+  const dslRef = useRef(dsl)
+  dslRef.current = dsl
+
+  // 拖拽守卫：拖拽中/刚拖完不自动整理，避免与用户手动摆放打架
+  const draggingRef = useRef(false)
+  const lastDragEndRef = useRef(0)
+
+  /* ---------- 自愈布局：估算尺寸与实际渲染有偏差时，按真实尺寸重排（仅自动布局后触发一次） ---------- */
+  const [fixEpoch, setFixEpoch] = useState(0)
+  useEffect(() => {
+    if (!fixEpoch && !layoutEpoch) return
+    const t = setTimeout(() => {
+      if (draggingRef.current) return
+      const d = dslRef.current
+      if (!d?.nodes.length) return
+      const els = document.querySelectorAll<HTMLElement>('.react-flow__node')
+      const zoom = getZoom() || 1
+      const sizes: Record<string, { w: number; h: number }> = {}
+      for (const el of els) {
+        const id = el.dataset.id
+        if (!id) continue
+        const r = el.getBoundingClientRect()
+        if (r.width <= 0 || r.height <= 0) continue
+        sizes[id] = { w: r.width / zoom, h: r.height / zoom }
+      }
+      if (Object.keys(sizes).length >= d.nodes.length && needsLayout(d, sizes)) {
+        onChange(applyLayout(d, sizes))
+        if (onValidationError) onValidationError('节点已按实际尺寸自动整理，互不重叠')
+      }
+    }, 350)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fixEpoch, layoutEpoch])
 
   // 外部 DSL -> 画布
   useEffect(() => {
@@ -130,8 +167,14 @@ export default function FlowCanvas({ dsl, onChange, onValidationError }: Props) 
   const onPaneClick = useCallback(() => setSelected(null), [])
 
   // 拖动结束：把位置写回 DSL（保存/重载后位置不丢）
+  const onNodeDragStart = useCallback(() => {
+    draggingRef.current = true
+  }, [])
+
   const onNodeDragStop = useCallback(
     (_e: unknown, node: Node) => {
+      draggingRef.current = false
+      lastDragEndRef.current = Date.now()
       const next = nodes.map((n) => (n.id === node.id ? { ...n, position: node.position } : n))
       emit(next, edges)
     },
@@ -261,6 +304,7 @@ export default function FlowCanvas({ dsl, onChange, onValidationError }: Props) 
           isValidConnection={isValidConnection}
           onNodeClick={onNodeClick}
           onEdgeClick={onEdgeClick}
+          onNodeDragStart={onNodeDragStart}
           onNodeDragStop={onNodeDragStop}
           nodeTypes={nodeTypes}
           snapToGrid
@@ -280,6 +324,7 @@ export default function FlowCanvas({ dsl, onChange, onValidationError }: Props) 
           <button
             onClick={() => {
               onChange(applyLayout(dsl ?? { nodes: [], edges: [] }))
+              setFixEpoch((e) => e + 1)
               if (onValidationError) onValidationError('已按拓扑自动整理布局')
             }}
             className="pointer-events-auto rounded-md border border-[#333338] bg-[#1c1c1f]/90 px-2.5 py-1 text-[10px] text-[#a1a1aa] shadow-lg backdrop-blur transition-colors hover:border-[#3b82f6] hover:text-[#93c5fd]"
