@@ -1,0 +1,127 @@
+"""执行引擎主入口：按拓扑序逐节点执行，节点间传递 DataFrame。"""
+from __future__ import annotations
+
+import time
+from typing import Any, Callable
+
+from .dsl import (
+    BranchConfig, DataFrame, Flow, Node, OutputConfig, RunResult,
+    SqlSourceConfig, TransformConfig,
+)
+from .nodes import (
+    ConnectionProvider, execute_branch, execute_output, execute_sql_source,
+    execute_transform,
+)
+from .validator import incoming_edges, outgoing_edges, validate
+
+
+class Engine:
+    """流程执行引擎。用法：
+
+    engine = Engine(connection_provider=lambda ds_id: sqlalchemy_engine)
+    result = engine.run(flow, params={"status": "PAID", "min_amount": 100})
+    """
+
+    def __init__(self, connection_provider: ConnectionProvider | Callable[[int], Any]):
+        self.connection_provider = connection_provider
+
+    # ---------- 主入口 ----------
+
+    def run(self, flow: Flow, params: dict[str, Any] | None = None) -> RunResult:
+        params = params or {}
+        t0 = time.perf_counter()
+        result = RunResult(flow_id=flow.id)
+        try:
+            ordered = validate(flow)
+            frames: dict[str, DataFrame] = {}
+            # 分支路由槽：<target_id>:in -> DataFrame（同目标多分支边自动 concat）
+            routes: dict[str, DataFrame] = {}
+            final_output: Any = None
+
+            for node in ordered:
+                inputs = self._collect_inputs(flow, node, frames, routes)
+                if node.type == "sql_source":
+                    out = execute_sql_source(
+                        SqlSourceConfig(**node.config), params, self.connection_provider
+                    )
+                elif node.type == "transform":
+                    out = execute_transform(
+                        TransformConfig(**node.config), _merge_inputs(inputs)
+                    )
+                elif node.type == "branch":
+                    merged = _merge_inputs(inputs)
+                    true_frame, false_frame = execute_branch(
+                        BranchConfig(**node.config), merged
+                    )
+                    out = merged  # 分支节点自身透传（供 debug 查看）
+                    for e in outgoing_edges(flow, node.id):
+                        slot = f"{e.target}:in"
+                        if e.condition is True:
+                            routes[slot] = _concat_route(routes.get(slot), true_frame)
+                        elif e.condition is False:
+                            routes[slot] = _concat_route(routes.get(slot), false_frame)
+                        else:
+                            routes[slot] = _concat_route(routes.get(slot), merged)
+                elif node.type == "output":
+                    merged = _merge_inputs(inputs)
+                    final_output = execute_output(OutputConfig(**node.config), merged)
+                    out = merged
+                else:
+                    raise ValueError(f"未知节点类型: {node.type}")
+
+                frames[node.id] = out
+                result.node_outputs[node.id] = out
+
+            result.output = final_output
+            result.duration_ms = int((time.perf_counter() - t0) * 1000)
+            return result
+        except Exception as exc:  # noqa: BLE001
+            result.error = f"{type(exc).__name__}: {exc}"
+            result.duration_ms = int((time.perf_counter() - t0) * 1000)
+            return result
+
+    def run_or_raise(self, flow: Flow, params: dict[str, Any] | None = None) -> RunResult:
+        result = self.run(flow, params)
+        if result.error:
+            raise RuntimeError(result.error)
+        return result
+
+    # ---------- 内部 ----------
+
+    def _collect_inputs(
+        self,
+        flow: Flow,
+        node: Node,
+        frames: dict[str, DataFrame],
+        routes: dict[str, DataFrame],
+    ) -> list[DataFrame]:
+        inputs: list[DataFrame] = []
+        for e in incoming_edges(flow, node.id):
+            src_node = flow.node_map().get(e.source)
+            if src_node is not None and src_node.type == "branch":
+                # 分支下游：从路由槽取（可能 true/false 都汇入）
+                slot = f"{node.id}:in"
+                if slot in routes:
+                    inputs.append(routes[slot])
+                else:
+                    inputs.append(DataFrame.empty())
+            elif e.source in frames:
+                inputs.append(frames[e.source])
+            else:
+                raise RuntimeError(f"节点 {node.id} 的上游 {e.source} 没有输出")
+        return inputs
+
+
+def _merge_inputs(inputs: list[DataFrame]) -> DataFrame:
+    if not inputs:
+        return DataFrame.empty()
+    acc = inputs[0]
+    for f in inputs[1:]:
+        acc = acc.concat(f)
+    return acc
+
+
+def _concat_route(existing: DataFrame | None, new: DataFrame) -> DataFrame:
+    if existing is None:
+        return new
+    return existing.concat(new)

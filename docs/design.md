@@ -1,0 +1,176 @@
+# DataSail / 数帆 — 设计文档
+
+面向数据库处理的低代码平台 MVP（类似 Dify/Coze 的架构思路，核心是数据流而非 LLM 编排）。
+
+## 1. 项目目录结构
+
+```
+DataSail/
+├── IDEA.md                  # 原始需求
+├── docs/design.md           # 本文档
+├── docker-compose.yml       # 一键启动（postgres + redis + backend + frontend + worker）
+├── .env.example
+├── backend/
+│   ├── pyproject.toml       # uv 管理依赖
+│   ├── Dockerfile
+│   ├── app/
+│   │   ├── main.py          # FastAPI 入口，挂载路由
+│   │   ├── config.py        # 配置（pydantic-settings）
+│   │   ├── db.py            # 元数据库（PostgreSQL / SQLite 测试）
+│   │   ├── security.py      # Fernet 加密 + JWT + API Key 生成
+│   │   ├── tasks.py         # Celery 异步任务（debug run / 长流程）
+│   │   ├── engine/          # ★ 执行引擎（核心，无 UI 依赖）
+│   │   │   ├── dsl.py       # DSL 数据模型（Flow / Node / Edge / DataFrame）
+│   │   │   ├── sqlguard.py  # SQL 只读校验（拦截 DDL/DML/多语句）
+│   │   │   ├── nodes.py     # 各节点执行器：sql_source / transform / branch / output
+│   │   │   ├── validator.py # DSL 校验 + 拓扑排序 + 循环检测
+│   │   │   └── engine.py    # Engine.run(flow, params) 主入口
+│   │   ├── models/          # SQLAlchemy ORM：User / DataSource / Flow / FlowVersion / ApiKey
+│   │   ├── schemas/         # Pydantic 请求/响应模型
+│   │   └── routers/         # auth / datasources / flows / apikeys / open
+│   └── tests/               # pytest：单测（每节点类型）+ 集成测试（httpx + SQLite）
+├── frontend/
+│   ├── Dockerfile / nginx.conf
+│   └── src/
+│       ├── App.tsx          # 路由：登录 / 流程列表 / 画布 / 数据源 / API Key
+│       ├── components/      # NodePalette / FlowCanvas / PropertyPanel / NodeCard...
+│       ├── pages/           # FlowEditor / DataSourcesPage / ApiKeysPage / LoginPage
+│       ├── api/client.ts    # fetch 封装（JWT + API Key 两套）
+│       └── lib/             # DSL <-> React Flow 节点互转
+└── README.md
+```
+
+## 2. DSL JSON Schema 示例
+
+流程定义 = `nodes + edges`，引擎按拓扑序执行，节点间传递统一数据帧 `DataFrame { schema, records }`。
+
+```json
+{
+  "name": "订单统计",
+  "description": "按用户聚合订单金额",
+  "nodes": [
+    {
+      "id": "n1",
+      "type": "sql_source",
+      "label": "查订单",
+      "config": {
+        "datasource_id": 1,
+        "sql": "SELECT user_id, amount, status FROM orders WHERE status = '{{status}}' AND amount > {{min_amount}}",
+        "params": {"status": "input.status", "min_amount": "input.min_amount"}
+      }
+    },
+    {
+      "id": "n2",
+      "type": "transform",
+      "label": "聚合",
+      "config": {
+        "operation": "aggregate",
+        "group_by": ["user_id"],
+        "aggregations": [{"field": "amount", "func": "sum", "as": "total_amount"}, {"field": "user_id", "func": "count", "as": "order_count"}]
+      }
+    },
+    {
+      "id": "n3",
+      "type": "branch",
+      "label": "金额>=1000走A",
+      "config": {"condition": "total_amount >= 1000", "true_edges": ["n3->n4"], "false_edges": ["n3->n5"]}
+    },
+    {
+      "id": "n4",
+      "type": "transform",
+      "label": "标记VIP",
+      "config": {"operation": "compute", "expressions": [{"as": "tier", "expr": "'VIP'"}]}
+    },
+    {
+      "id": "n5",
+      "type": "transform",
+      "label": "标记普通",
+      "config": {"operation": "compute", "expressions": [{"as": "tier", "expr": "'NORMAL'"}]}
+    },
+    {
+      "id": "n6",
+      "type": "output",
+      "label": "输出",
+      "config": {"fields": [{"field": "user_id", "as": "userId"}, {"field": "total_amount", "as": "total"}, {"field": "tier", "as": "tier"}]}
+    }
+  ],
+  "edges": [
+    {"id": "e1", "source": "n1", "target": "n2"},
+    {"id": "e2", "source": "n2", "target": "n3"},
+    {"id": "e3", "source": "n3", "target": "n4", "condition": true},
+    {"id": "e4", "source": "n3", "target": "n5", "condition": false},
+    {"id": "e5", "source": "n4", "target": "n6"},
+    {"id": "e6", "source": "n5", "target": "n6"}
+  ]
+}
+```
+
+### 数据帧结构
+
+```json
+{ "schema": [{"name": "user_id", "type": "integer"}, {"name": "amount", "type": "float"}],
+  "records": [{"user_id": 1, "amount": 199.0}] }
+```
+
+### 节点类型（MVP）
+
+| type | 作用 | config 关键字段 |
+|------|------|----------------|
+| `sql_source` | 查询外部库（MySQL/PG/SQLite） | datasource_id, sql（`{{param}}` 模板）, params（`input.xxx` 引用） |
+| `transform` | 字段映射/过滤/聚合/去重/计算 | operation: map \| filter \| aggregate \| dedup \| compute |
+| `branch` | if/else 条件路由 | condition（Python 表达式，逐条记录求值） |
+| `output` | 输出 JSON（裁剪+重命名） | fields: [{field, as}] |
+
+## 3. 阶段1：执行引擎设计
+
+### 3.1 核心抽象
+
+- `DataFrame`: `schema: list[ColumnSchema]` + `records: list[dict]`。所有节点输入输出都是 DataFrame，多入边节点自动合并（concat）。
+- `Engine.run(flow: Flow, params: dict, ctx: RunContext) -> RunResult`:
+  1. `validate(flow)` — Pydantic 校验 + 拓扑排序 + 循环检测 + 入边类型检查。
+  2. 按拓扑序逐节点执行：`execute_node(node, inputs, ctx)`。
+  3. 分支节点：对每条记录求值 condition，为 true/false 分别路由到对应出边。
+  4. 输出节点产出最终 `RunResult{ output: dict, node_outputs: {node_id: DataFrame} }`。
+- 参数解析：`{{name}}` 在 SQL 中做**参数化绑定**（非字符串拼接，防注入）；`input.xxx` 从 API 请求体取值。
+
+### 3.2 执行顺序与分支语义
+
+- 默认按 `edges` 拓扑排序；多入边 = 数据合并（上游记录 concat，schema 取并集）。
+- branch 节点的出边带 `condition: true/false` 标记，引擎只把记录路由到匹配的出边。
+- 无出边且非 output 的节点：结果进入 `node_outputs` 供 debug run 查看。
+
+### 3.3 SQL 安全（sqlguard）
+
+- 用 `sqlparse` 解析：只允许**单条 SELECT**；拦截 DDL/DML（INSERT/UPDATE/DELETE/DROP/ALTER/TRUNCATE/CREATE/GRANT/REVOKE）、`;` 多语句、`INTO OUTFILE`、注释内嵌语句等。
+- 参数一律走 SQLAlchemy 绑定参数（`text(sql).bindparams(...)`），杜绝拼接注入。
+
+### 3.4 加密与鉴权
+
+- 数据源密码：Fernet（密钥来自 `DATASAIL_SECRET_KEY` env，自动生成持久化）。
+- 管理端：JWT 登录（用户表，默认 admin/admin123 引导改密）。
+- 开放端口：`POST /api/open/{flow_id}/{version}`，独立 API Key（绑定 flow 作用域、过期时间、每分钟限流，Redis 计数，无 Redis 时降级内存计数）。
+
+## 4. 阶段划分（交付节奏）
+
+| 阶段 | 内容 | 验收 |
+|------|------|------|
+| 1 | 执行引擎 + DSL + 单测 | `pytest backend/tests/test_nodes.py` 全绿，JSON 跑通示例流程 |
+| 2 | API 发布层（Key/限流/版本路由）+ Celery | httpx 集成测试全绿 |
+| 3 | React Flow 画布 | 拖拽/连线/属性面板/保存 DSL |
+| 4 | 数据源管理 UI + debug run | 可建连接、可试跑看中间输出 |
+
+## 5. API 一览
+
+```
+POST /api/auth/login                    # JWT 登录
+GET  /api/datasources                   # 数据源列表
+POST /api/datasources                   # 新增（密码 Fernet 加密）
+POST /api/datasources/{id}/test         # 测试连接
+GET  /api/flows                         # 流程列表
+POST /api/flows                         # 新建/保存 DSL
+POST /api/flows/{id}/publish            # 发布 → 生成新版本号
+POST /api/flows/{id}/debug-run          # 试运行（返回每节点中间输出）
+GET  /api/apikeys                       # API Key 列表
+POST /api/apikeys                       # 创建（作用域=flow, 过期, 限流）
+POST /api/open/{flow_id}/{version}      # ★ 开放数据端口（API Key 鉴权）
+```

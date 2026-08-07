@@ -1,0 +1,60 @@
+"""DSL 校验：拓扑排序、循环检测、入边合法性。"""
+from __future__ import annotations
+
+from collections import defaultdict, deque
+
+from .dsl import Edge, Flow, Node
+
+
+class DslValidationError(Exception):
+    pass
+
+
+def topological_order(flow: Flow) -> list[Node]:
+    """Kahn 拓扑排序，返回按依赖序排列的节点列表。含环则抛错。"""
+    nodes = flow.node_map()
+    for e in flow.edges:
+        if e.source not in nodes:
+            raise DslValidationError(f"边 {e.id} 引用了不存在的源节点: {e.source}")
+        if e.target not in nodes:
+            raise DslValidationError(f"边 {e.id} 引用了不存在的目标节点: {e.target}")
+
+    indegree: dict[str, int] = {nid: 0 for nid in nodes}
+    adj: dict[str, list[str]] = defaultdict(list)
+    for e in flow.edges:
+        adj[e.source].append(e.target)
+        indegree[e.target] += 1
+
+    queue = deque(sorted([nid for nid, d in indegree.items() if d == 0]))
+    order: list[str] = []
+    while queue:
+        nid = queue.popleft()
+        order.append(nid)
+        for t in sorted(adj[nid]):
+            indegree[t] -= 1
+            if indegree[t] == 0:
+                queue.append(t)
+
+    if len(order) != len(nodes):
+        cyc = sorted(set(nodes) - set(order))
+        raise DslValidationError(f"流程存在循环依赖，涉及节点: {cyc}")
+
+    return [nodes[nid] for nid in order]
+
+
+def incoming_edges(flow: Flow, node_id: str) -> list[Edge]:
+    return [e for e in flow.edges if e.target == node_id]
+
+
+def outgoing_edges(flow: Flow, node_id: str) -> list[Edge]:
+    return [e for e in flow.edges if e.source == node_id]
+
+
+def validate(flow: Flow) -> list[Node]:
+    """整体校验：节点 id 唯一 + 拓扑排序。"""
+    ids = [n.id for n in flow.nodes]
+    if len(ids) != len(set(ids)):
+        raise DslValidationError("节点 id 必须唯一")
+    if not flow.nodes:
+        raise DslValidationError("流程至少需要一个节点")
+    return topological_order(flow)

@@ -1,0 +1,151 @@
+"""流程管理：CRUD + 发布（版本化）+ debug run。"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from ..datasource import build_engine_map
+from ..db import get_db
+from ..engine.dsl import Edge, Flow as FlowModel, Node
+from ..engine.engine import Engine
+from ..engine.validator import validate
+from ..models import DataSource, Flow, FlowVersion
+from ..schemas import DebugRunRequest, FlowOut, FlowSave
+from .deps import get_current_user
+
+router = APIRouter(prefix="/api/flows", tags=["flows"])
+
+
+def _next_version(current: str) -> str:
+    n = int(current.lstrip("v").split(".")[0]) if current else 0
+    return f"v{n + 1}"
+
+
+def _engine_for(db: Session) -> Engine:
+    datasources = db.query(DataSource).all()
+    if not datasources:
+        raise HTTPException(status_code=400, detail="请先创建至少一个数据源")
+    engine_map = build_engine_map(datasources)
+    return Engine(connection_provider=lambda ds_id: engine_map[ds_id])
+
+
+def _dsl_to_flow(flow: Flow, dsl: dict) -> FlowModel:
+    try:
+        f = FlowModel(
+            id=flow.id,
+            name=flow.name,
+            nodes=[Node(**n) for n in dsl.get("nodes", [])],
+            edges=[Edge(**e) for e in dsl.get("edges", [])],
+        )
+        validate(f)
+        # 早拦截：所有 sql_source 节点的 SQL 必须是只读 SELECT
+        from ..engine.sqlguard import validate_readonly_sql
+
+        for n in f.nodes:
+            if n.type == "sql_source":
+                validate_readonly_sql(n.config.get("sql", ""))
+        return f
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=f"DSL 校验失败: {exc}") from exc
+
+
+@router.get("", response_model=list[FlowOut])
+def list_flows(db: Session = Depends(get_db), _=Depends(get_current_user)):
+    return db.query(Flow).order_by(Flow.id.desc()).all()
+
+
+@router.post("", response_model=FlowOut, status_code=201)
+def create_flow(body: FlowSave, db: Session = Depends(get_db), _=Depends(get_current_user)):
+    _dsl_to_flow(Flow(id=0, name=body.name), body.dsl)  # 先校验
+    flow = Flow(name=body.name, description=body.description, dsl=body.dsl)
+    db.add(flow)
+    db.commit()
+    db.refresh(flow)
+    return flow
+
+
+@router.get("/{flow_id}", response_model=FlowOut)
+def get_flow(flow_id: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
+    flow = db.get(Flow, flow_id)
+    if not flow:
+        raise HTTPException(status_code=404, detail="流程不存在")
+    return flow
+
+
+@router.get("/{flow_id}/dsl")
+def get_flow_dsl(flow_id: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
+    flow = db.get(Flow, flow_id)
+    if not flow:
+        raise HTTPException(status_code=404, detail="流程不存在")
+    return flow.dsl
+
+
+@router.put("/{flow_id}", response_model=FlowOut)
+def update_flow(flow_id: int, body: FlowSave, db: Session = Depends(get_db), _=Depends(get_current_user)):
+    flow = db.get(Flow, flow_id)
+    if not flow:
+        raise HTTPException(status_code=404, detail="流程不存在")
+    _dsl_to_flow(flow, body.dsl)  # 先校验
+    flow.name = body.name
+    flow.description = body.description
+    flow.dsl = body.dsl
+    db.commit()
+    db.refresh(flow)
+    return flow
+
+
+@router.delete("/{flow_id}", status_code=204)
+def delete_flow(flow_id: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
+    flow = db.get(Flow, flow_id)
+    if not flow:
+        raise HTTPException(status_code=404, detail="流程不存在")
+    db.delete(flow)
+    db.commit()
+
+
+@router.post("/{flow_id}/publish")
+def publish_flow(flow_id: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
+    flow = db.get(Flow, flow_id)
+    if not flow:
+        raise HTTPException(status_code=404, detail="流程不存在")
+    version = _next_version(flow.current_version)
+    db.add(FlowVersion(flow_id=flow.id, version=version, dsl=flow.dsl))
+    flow.current_version = version
+    db.commit()
+    return {"flow_id": flow.id, "version": version, "url": f"/api/open/{flow.id}/{version}"}
+
+
+@router.get("/{flow_id}/versions")
+def list_versions(flow_id: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
+    flow = db.get(Flow, flow_id)
+    if not flow:
+        raise HTTPException(status_code=404, detail="流程不存在")
+    return [
+        {"version": v.version, "created_at": v.created_at.isoformat() if v.created_at else None}
+        for v in sorted(flow.versions, key=lambda x: x.version)
+    ]
+
+
+@router.post("/{flow_id}/debug-run")
+def debug_run(
+    flow_id: int,
+    body: DebugRunRequest,
+    db: Session = Depends(get_db),
+    _=Depends(get_current_user),
+):
+    flow = db.get(Flow, flow_id)
+    if not flow:
+        raise HTTPException(status_code=404, detail="流程不存在")
+    engine = _engine_for(db)
+    f = _dsl_to_flow(flow, flow.dsl)
+    result = engine.run(f, body.params)
+    if result.error:
+        raise HTTPException(status_code=400, detail=result.error)
+    return {
+        "output": result.output,
+        "duration_ms": result.duration_ms,
+        "node_outputs": {
+            nid: {"schema": [c.model_dump() for c in df.schema], "records": df.records}
+            for nid, df in result.node_outputs.items()
+        },
+    }

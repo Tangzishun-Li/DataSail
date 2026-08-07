@@ -1,0 +1,47 @@
+"""pytest fixtures：SQLite 模拟外部数据库 + 引擎实例。"""
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+from sqlalchemy import create_engine
+
+from app.engine import Engine
+
+
+@pytest.fixture()
+def external_db(tmp_path):
+    """创建一个小型 SQLite 外部库，模拟用户要连的业务库。"""
+    db_path = tmp_path / "external.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE orders (
+            id INTEGER PRIMARY KEY,
+            user_id INTEGER,
+            amount REAL,
+            status TEXT,
+            region TEXT
+        );
+        INSERT INTO orders (user_id, amount, status, region) VALUES
+            (1, 199.0, 'PAID', 'east'),
+            (1, 50.0, 'REFUNDED', 'east'),
+            (2, 999.0, 'PAID', 'west'),
+            (3, 120.5, 'PAID', 'north'),
+            (3, 300.0, 'PAID', 'north');
+        """
+    )
+    conn.commit()
+    conn.close()
+    return db_path
+
+
+@pytest.fixture()
+def engine(external_db):
+    """引擎绑定到一个 datasource_id -> sqlalchemy engine 的解析器。"""
+
+    def provider(datasource_id: int):
+        assert datasource_id == 1
+        return create_engine(f"sqlite:///{external_db}")
+
+    return Engine(provider)
