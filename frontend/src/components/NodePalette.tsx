@@ -3,18 +3,9 @@ import { useReactFlow } from '@xyflow/react'
 import type { NodeCategory, NodeType } from '../types'
 import { NODE_CATEGORY_LABEL, NODE_META } from '../types'
 import { newId, nodeDefaults } from '../lib/dsl'
+import { NODE_SIZE } from '../lib/layout'
 
 const ORDER: NodeCategory[] = ['input', 'process', 'output']
-
-// 节点默认尺寸（用于拖放时让节点中心对准鼠标）
-const NODE_SIZE: Record<string, { w: number; h: number }> = {
-  start: { w: 190, h: 72 },
-  sql_source: { w: 190, h: 110 },
-  join: { w: 190, h: 96 },
-  transform: { w: 190, h: 72 },
-  branch: { w: 190, h: 88 },
-  output: { w: 190, h: 72 },
-}
 
 // 点击添加时的级联偏移：避免新节点完全叠在旧节点上
 let clickCounter = 0

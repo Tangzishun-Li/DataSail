@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas from '../components/FlowCanvas'
+import { ConfirmDialog, Segmented } from '../components/ui'
 import { ApiError, clearToken, flowApi } from '../api/client'
+import { applyLayout, needsLayout } from '../lib/layout'
 import type { DebugResult, FlowDSL, StartParam } from '../types'
 
 type Msg = { ok: boolean; text: string }
+type EditorMode = 'visual' | 'json'
 
 export default function FlowEditorPage() {
   const { id } = useParams<{ id: string }>()
@@ -16,7 +19,10 @@ export default function FlowEditorPage() {
   const [description, setDescription] = useState('')
   const [dsl, setDsl] = useState<FlowDSL | null>(null)
   const [version, setVersion] = useState('')
-  const [saved, setSaved] = useState(false)
+  const [versions, setVersions] = useState<{ version: string; created_at: string | null }[]>([])
+  const [mode, setMode] = useState<EditorMode>('visual')
+  const [jsonText, setJsonText] = useState('')
+  const [jsonError, setJsonError] = useState('')
   const [msg, setMsg] = useState<Msg | null>(null)
   const [debug, setDebug] = useState<DebugResult | null>(null)
   const [running, setRunning] = useState(false)
@@ -24,6 +30,24 @@ export default function FlowEditorPage() {
   const [debugParams, setDebugParams] = useState<Record<string, any>>({})
   const [paramErrors, setParamErrors] = useState<string[]>([])
   const [debugJson, setDebugJson] = useState('{}')
+  const [leavePending, setLeavePending] = useState<{ target: string } | null>(null)
+
+  // 未保存状态追踪：name/description/dsl 任一变化即 dirty
+  const savedRef = useRef('')
+  const dirtyRef = useRef(false)
+  const lastHashRef = useRef(window.location.hash)
+
+  const snapshot = useCallback(() => JSON.stringify({ name, description, dsl }), [name, description, dsl])
+  const dirty = dsl !== null && snapshot() !== savedRef.current
+
+  useEffect(() => {
+    dirtyRef.current = dirty
+  }, [dirty])
+
+  const flash = (ok: boolean, text: string) => {
+    setMsg({ ok, text })
+    setTimeout(() => setMsg((m) => (m && m.text === text ? null : m)), 4000)
+  }
 
   const load = useCallback(async () => {
     try {
@@ -31,8 +55,16 @@ export default function FlowEditorPage() {
       setName(flow.name)
       setDescription(flow.description)
       setVersion(flow.current_version)
-      const d = await flowApi.getDsl(flowId)
+      let d = await flowApi.getDsl(flowId)
+      // 自动化生成/JSON 导入的流程可能没有位置或全部叠放 → 自动布局（不重叠、有条理）
+      if (needsLayout(d)) {
+        d = applyLayout(d)
+      }
       setDsl(d)
+      savedRef.current = JSON.stringify({ name: flow.name, description: flow.description, dsl: d })
+      dirtyRef.current = false
+      const vs = await flowApi.versions(flowId)
+      setVersions(vs ?? [])
     } catch (err: any) {
       setMsg({ ok: false, text: err.message })
       if (err instanceof ApiError && err.status === 401) {
@@ -46,41 +78,66 @@ export default function FlowEditorPage() {
     load()
   }, [load])
 
-  /* 开始节点声明的参数 → 试运行表单 */
-  const startParams = useMemo<StartParam[]>(() => {
-    const start = dsl?.nodes.find((n) => n.type === 'start')
-    return start?.config?.params ?? []
-  }, [dsl])
+  /* ---------- 未保存离开提醒（返回按钮 / 浏览器前进后退 / 关闭窗口） ---------- */
 
-  useEffect(() => {
-    if (!startParams.length) return
-    setDebugParams((prev) => {
-      const next: Record<string, any> = { ...prev }
-      for (const p of startParams) {
-        if (next[p.name] === undefined && p.default !== null && p.default !== undefined) {
-          next[p.name] = p.default
-        }
-      }
-      return next
-    })
-  }, [startParams])
-
-  const flash = (ok: boolean, text: string) => {
-    setMsg({ ok, text })
-    setTimeout(() => setMsg((m) => (m && m.text === text ? null : m)), 4000)
+  const confirmLeave = () => {
+    if (leavePending) {
+      dirtyRef.current = false
+      savedRef.current = snapshot()
+      const target = leavePending.target
+      setLeavePending(null)
+      if (target === 'back') navigate('/flows')
+      else window.location.hash = target
+    }
   }
+
+  const backToFlows = () => {
+    if (dirtyRef.current) setLeavePending({ target: 'back' })
+    else navigate('/flows')
+  }
+
+  // 浏览器后退/前进（hash 变化）：有未保存内容时先还原并弹确认，不直接离开
+  useEffect(() => {
+    const onHashChange = () => {
+      const current = window.location.hash
+      if (dirtyRef.current && current !== lastHashRef.current) {
+        // replaceState 还原 URL（不触发 hashchange），等用户确认后再跳转
+        lastHashRef.current = current
+        history.replaceState(null, '', current)
+        setLeavePending({ target: current })
+      } else {
+        lastHashRef.current = current
+      }
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
+
+  // 关闭窗口 / 刷新（桌面 App 退出）
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (dirtyRef.current) {
+        e.preventDefault()
+        e.returnValue = ''
+      }
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [])
+
+  /* ---------- 保存 / 发布 / 试运行 ---------- */
 
   const save = useCallback(async () => {
     if (!dsl) return
     try {
       await flowApi.update(flowId, { name, description, dsl })
-      setSaved(true)
+      savedRef.current = snapshot()
+      dirtyRef.current = false
       flash(true, '已保存')
-      setTimeout(() => setSaved(false), 2000)
     } catch (err: any) {
       flash(false, `保存失败：${err.message}`)
     }
-  }, [dsl, flowId, name, description]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [dsl, flowId, name, description, snapshot])
 
   /* Ctrl/Cmd+S 保存 */
   useEffect(() => {
@@ -99,7 +156,9 @@ export default function FlowEditorPage() {
       const r = await flowApi.publish(flowId)
       setVersion(r.version)
       setPublishInfo(r)
-      flash(true, `已发布 ${r.version}`)
+      const vs = await flowApi.versions(flowId)
+      setVersions(vs ?? [])
+      flash(true, `已发布 ${r.version}（不影响旧版本 URL）`)
     } catch (err: any) {
       flash(false, `发布失败：${err.message}`)
     }
@@ -132,42 +191,129 @@ export default function FlowEditorPage() {
     }
   }
 
+  /* ---------- JSON 双轨（专业模式） ---------- */
+
+  const switchMode = (m: EditorMode) => {
+    if (m === 'json' && dsl) {
+      setJsonText(JSON.stringify(dsl, null, 2))
+      setJsonError('')
+    }
+    setMode(m)
+  }
+
+  const applyJson = () => {
+    try {
+      const parsed = JSON.parse(jsonText)
+      if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) {
+        setJsonError('DSL 必须是 { nodes: [...], edges: [...] } 结构')
+        return
+      }
+      setDsl(applyLayout(parsed)) // 自动布局：防止节点叠放
+      setMode('visual')
+      flash(true, 'JSON 已应用并自动整理布局（记得保存）')
+    } catch (err: any) {
+      setJsonError(`JSON 格式错误：${err.message}`)
+    }
+  }
+
+  const formatJson = () => {
+    try {
+      setJsonText(JSON.stringify(JSON.parse(jsonText), null, 2))
+      setJsonError('')
+    } catch {
+      /* 不打断输入 */
+    }
+  }
+
+  /* 开始节点声明的参数 → 试运行表单 */
+  const startParams = useMemo<StartParam[]>(() => {
+    const start = dsl?.nodes.find((n) => n.type === 'start')
+    return start?.config?.params ?? []
+  }, [dsl])
+
+  useEffect(() => {
+    if (!startParams.length) return
+    setDebugParams((prev) => {
+      const next: Record<string, any> = { ...prev }
+      for (const p of startParams) {
+        if (next[p.name] === undefined && p.default !== null && p.default !== undefined) {
+          next[p.name] = p.default
+        }
+      }
+      return next
+    })
+  }, [startParams])
+
   const hasDsl = dsl !== null
 
   return (
     <div className="flex h-full flex-col bg-[#151517]">
       {/* 顶部工具栏 */}
       <div className="flex items-center gap-3 border-b border-[#333338] bg-[#1c1c1f] px-4 py-2">
-        <button onClick={() => navigate('/flows')} className="btn btn-ghost -ml-2" title="返回流程列表">
+        <button onClick={backToFlows} className="btn btn-ghost -ml-2" title="返回流程列表">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
             <path d="M10 3L5 8l5 5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
           返回
         </button>
         <input
-          className="w-52 rounded-md border border-transparent bg-transparent px-2 py-1 text-[15px] font-semibold text-[#e4e4e7] transition-colors hover:border-[#333338] focus:border-[#3b82f6] focus:outline-none"
+          className="w-64 rounded-md border border-transparent bg-transparent px-2 py-1 text-[15px] font-semibold text-[#e4e4e7] transition-colors hover:border-[#333338] focus:border-[#3b82f6] focus:outline-none"
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="流程名称"
+          title="点击修改流程名称"
         />
-        <input
-          className="hidden w-64 rounded-md border border-[#333338] bg-transparent px-2 py-1 text-xs text-[#6f6f78] sm:block"
-          value={description}
-          placeholder="流程描述（可选）"
-          onChange={(e) => setDescription(e.target.value)}
-        />
-        <span className={`badge ${version ? 'badge-blue' : ''}`}>{version ? `已发布 ${version}` : '未发布'}</span>
+        {/* 版本标签：自然迭代（v1 → v2 …），再次发布即迭代新版本 */}
+        {version ? (
+          <div className="flex items-center gap-1.5">
+            <span className="badge badge-green" title="最新发布版本；再次点击发布将迭代为下一版本，旧版本 URL 不受影响">
+              已发布 · {version}
+            </span>
+            {versions.length > 1 && (
+              <select
+                className="input !w-auto !py-0.5 text-[11px]"
+                value=""
+                onChange={(e) => {
+                  const v = e.target.value
+                  if (v) navigator.clipboard?.writeText(`${window.location.origin}#/open?flow=${flowId}&version=${v}`)
+                }}
+                title="版本历史（选择复制对应开放端口地址）"
+              >
+                <option value="">版本历史 ({versions.length})</option>
+                {versions.map((v) => (
+                  <option key={v.version} value={v.version}>
+                    {v.version} · {v.created_at ? new Date(v.created_at).toLocaleString() : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        ) : (
+          <span className="badge" title="尚未发布；发布后生成开放 API 端口">
+            草稿
+          </span>
+        )}
         {hasDsl && (
           <span className="hidden text-[11px] text-[#6f6f78] md:inline">
             {dsl!.nodes.length} 节点 · {dsl!.edges.length} 连线
           </span>
         )}
         <div className="ml-auto flex items-center gap-2">
-          {saved && <span className="text-[11px] text-[#22c55e]">已保存</span>}
+          {hasDsl && (
+            <Segmented<EditorMode>
+              value={mode}
+              onChange={switchMode}
+              options={[
+                { value: 'visual', label: '可视化' },
+                { value: 'json', label: 'JSON' },
+              ]}
+            />
+          )}
+          {dirty && <span className="text-[11px] text-[#fcd34d]" title="有未保存的修改">未保存</span>}
           <button onClick={save} className="btn" title="保存（Ctrl/Cmd+S）">
             保存
           </button>
-          <button onClick={publish} className="btn btn-ok">
+          <button onClick={publish} className="btn btn-ok" title="发布为新版本（自动迭代版本号）">
             发布
           </button>
           <button onClick={runDebug} disabled={running} className="btn btn-primary">
@@ -176,6 +322,18 @@ export default function FlowEditorPage() {
         </div>
       </div>
 
+      {/* 流程描述：整行加宽（客户可写长备注） */}
+      {hasDsl && (
+        <div className="border-b border-[#333338] bg-[#18181b] px-4 py-1.5">
+          <input
+            className="w-full rounded-md border border-transparent bg-transparent px-2 py-1 text-xs text-[#a1a1aa] transition-colors hover:border-[#333338] focus:border-[#3b82f6] focus:text-[#e4e4e7] focus:outline-none"
+            value={description}
+            placeholder="流程描述 / 备注（可写任意长度，例如：数据口径、上游依赖、注意事项…）"
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </div>
+      )}
+
       {msg && (
         <div className={`border-b px-4 py-1.5 text-xs ${msg.ok ? 'border-[#22c55e]/30 bg-[#22c55e]/10 text-[#86efac]' : 'border-[#ef4444]/30 bg-[#ef4444]/10 text-[#fca5a5]'}`}>
           {msg.text}
@@ -183,7 +341,7 @@ export default function FlowEditorPage() {
       )}
 
       {/* 试运行参数栏 */}
-      {hasDsl && (
+      {hasDsl && mode === 'visual' && (
         <div className="flex flex-wrap items-center gap-2 border-b border-[#333338] bg-[#18181b] px-4 py-1.5">
           <span className="text-[10px] font-medium uppercase tracking-wider text-[#6f6f78]">试运行参数</span>
           {startParams.length > 0 ? (
@@ -216,9 +374,44 @@ export default function FlowEditorPage() {
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
           {hasDsl ? (
-            <ReactFlowProvider>
-              <FlowCanvas dsl={dsl} onChange={setDsl} onValidationError={(m) => flash(false, m)} />
-            </ReactFlowProvider>
+            mode === 'visual' ? (
+              <ReactFlowProvider>
+                <FlowCanvas dsl={dsl} onChange={setDsl} onValidationError={(m) => flash(false, m)} />
+              </ReactFlowProvider>
+            ) : (
+              /* JSON 双轨：专业模式直接编辑 DSL */
+              <div className="flex h-full flex-col">
+                <div className="flex items-center gap-2 border-b border-[#333338] bg-[#1c1c1f] px-4 py-1.5">
+                  <span className="text-[10px] font-medium uppercase tracking-wider text-[#6f6f78]">流程 DSL（JSON）</span>
+                  <span className="text-[10px] text-[#6f6f78]">nodes + edges；字段与后端 DSL 校验对齐，保存时后端会二次校验</span>
+                  <div className="ml-auto flex items-center gap-1.5">
+                    <button onClick={formatJson} className="btn px-2 py-1 text-[11px]">
+                      格式化
+                    </button>
+                    <button onClick={applyJson} className="btn btn-primary px-2 py-1 text-[11px]">
+                      应用并回到画布
+                    </button>
+                  </div>
+                </div>
+                {jsonError && (
+                  <div className="border-b border-[#ef4444]/30 bg-[#ef4444]/10 px-4 py-1 text-xs text-[#fca5a5]">{jsonError}</div>
+                )}
+                <textarea
+                  className="min-h-0 flex-1 resize-none bg-[#151517] p-4 font-mono text-[12px] leading-relaxed text-[#d4d4d8] outline-none"
+                  spellCheck={false}
+                  value={jsonText}
+                  onChange={(e) => {
+                    setJsonText(e.target.value)
+                    try {
+                      JSON.parse(e.target.value)
+                      setJsonError('')
+                    } catch (err: any) {
+                      setJsonError(`JSON 格式错误：${err.message}`)
+                    }
+                  }}
+                />
+              </div>
+            )
           ) : (
             <div className="flex h-full items-center justify-center text-sm text-[#6f6f78]">加载中…</div>
           )}
@@ -233,13 +426,27 @@ export default function FlowEditorPage() {
           <div className="flex items-center gap-3 text-xs">
             <span className="badge badge-green">已发布 {publishInfo.version}</span>
             <span className="text-[#a1a1aa]">开放端口：</span>
-            <code className="rounded bg-[#232327] px-2 py-1 font-mono text-[11px] text-[#86efac]">POST /api/open/{flowId}/{publishInfo.version}</code>
-            <span className="text-[#6f6f78]">调用需携带 API Key（见「API Key」页）</span>
+            <code className="rounded bg-[#232327] px-2 py-1 font-mono text-[11px] text-[#86efac]">
+              POST {publishInfo.url.replace('/api/open', ' /api/open')}
+            </code>
+            <span className="text-[#6f6f78]">调用需携带 API Key（见「API Key」页与「文档」页）</span>
             <button onClick={() => setPublishInfo(null)} className="btn btn-ghost ml-auto px-2 text-[11px]">
               关闭
             </button>
           </div>
         </div>
+      )}
+
+      {/* 未保存离开确认 */}
+      {leavePending && (
+        <ConfirmDialog
+          title="有未保存的修改"
+          message="当前流程尚未保存。离开后修改将丢失，确定要离开吗？"
+          confirmText="放弃修改并离开"
+          danger
+          onConfirm={confirmLeave}
+          onClose={() => setLeavePending(null)}
+        />
       )}
     </div>
   )

@@ -23,10 +23,16 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
       return { params: [] }
     case 'sql_source':
       return { datasource_id: null, sql: '', params: {} }
+    case 'constant':
+      return { fields: [], rows: [] }
     case 'join':
       return { left_node: '', right_node: '', join_type: 'inner', left_key: '', right_key: '', right_prefix: '' }
+    case 'union':
+      return { operation: 'union' }
     case 'transform':
       return { operation: 'filter', rules: [] }
+    case 'script':
+      return { expressions: [] }
     case 'branch':
       return { condition: '' }
     case 'output':

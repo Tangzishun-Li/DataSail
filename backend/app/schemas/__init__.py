@@ -48,11 +48,20 @@ class FlowSave(BaseModel):
     dsl: dict[str, Any]  # {nodes, edges}
 
 
+class FlowPatch(BaseModel):
+    """局部更新：重命名 / 改描述 / 归档（不校验 DSL，用于列表页操作）。"""
+
+    name: str | None = None
+    description: str | None = None
+    archived: bool | None = None
+
+
 class FlowOut(BaseModel):
     id: int
     name: str
     description: str = ""
     current_version: str = ""
+    archived: bool = False
     updated_at: Optional[datetime] = None
 
     class Config:

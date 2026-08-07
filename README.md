@@ -133,9 +133,10 @@ backend/app/
   routers/       # auth / datasources / flows / apikeys / open
   tasks.py       # Celery 异步任务
 frontend/src/
-  components/    # NodePalette / FlowCanvas / PropertyPanel / FlowNodeCard
-  pages/         # Login / Flows / FlowEditor / DataSources / ApiKeys
+  components/    # NodePalette / FlowCanvas / PropertyPanel / FlowNodeCard / ui（现代化控件库）
+  pages/         # Login / Flows / FlowEditor / DataSources / ApiKeys / Docs（内置文档）
   lib/dsl.ts     # DSL <-> React Flow 互转
+  lib/layout.ts  # 分层自动布局（自动化生成流程不重叠）
 desktop/         # Tauri 2 桌面客户端壳（加载 frontend 构建产物）
   src-tauri/     # Rust：窗口 + get_api_base/log_msg 命令 + 页面加载诊断
 ```
@@ -146,11 +147,12 @@ desktop/         # Tauri 2 桌面客户端壳（加载 frontend 构建产物）
 
 ```bash
 cd backend
-uv run pytest          # 68 个测试
+uv run pytest          # 77 个测试
 ```
 
-- 引擎单测：每个节点类型（含 start/join/sort/limit）+ 分支路由 + 参数注入 + SQL 注入防护
+- 引擎单测：每个节点类型（start/join/sort/limit/union/constant/script）+ 分支路由 + 参数注入 + SQL 注入防护
 - 集成测试：SQLite 模拟外部库 + httpx 测试客户端，覆盖 登录→数据源→流程→发布→Key→开放端口 全链路
+- 前端：`npx tsc --noEmit` + `npx vite build`；Playwright 无头冒烟（双轨编辑/未保存提醒/归档/文档/自动布局，0 JS error）
 
 ## 进销存验证 Demo
 
@@ -165,6 +167,19 @@ python3 setup_demo.py        # 自动搭建 3 个流程 + 发布 + 开放端口�
 
 详见 [examples/inventory/README.md](examples/inventory/README.md)。
 
+## 思维链基准 Demo（加长版 18 节点）
+
+「电商经营分析」思维链：订单×商品×用户 → 毛利脚本计算 → 阈值分支 → 双路合并 → TopN，
+横跨 6 层，打开时自动分层布局（不重叠、有条理）——验证自动化生成流程的基准：
+
+```bash
+cd examples/ecommerce
+python3 seed.py              # 生成演示库（20 商品 / 12 用户 / 220 订单）
+python3 setup_demo.py        # 搭建 18 节点长链 + 试运行 + 发布 v1/v2 + 开放端口调用
+```
+
+对应思维导图见 App 内「文档」页第 6 节。
+
 ## 阶段状态
 
 | 阶段 | 内容 | 状态 |
@@ -175,5 +190,6 @@ python3 setup_demo.py        # 自动搭建 3 个流程 + 发布 + 开放端口�
 | 4 | 数据源管理 UI + debug run | ✅ |
 | 5 | 桌面客户端（Tauri 壳，与 Web 同前端） | ✅ |
 | 6 | UI 成熟化（深色主题/去 emoji）+ 新节点（start/join/sort/limit）+ 进销存验证 | ✅ |
+| 7 | 操作/UI 优化：现代化下拉、双轨编辑（可视化/JSON）、未保存提醒、流程操作（复制/归档）、内置文档、自动布局、新节点（union/constant/script）、思维链基准 | ✅ |
 
 二期规划：多用户权限、运行监控、插件市场、定时任务。

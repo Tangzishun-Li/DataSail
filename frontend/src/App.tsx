@@ -6,6 +6,7 @@ import FlowsPage from './pages/FlowsPage'
 import FlowEditorPage from './pages/FlowEditorPage'
 import DataSourcesPage from './pages/DataSourcesPage'
 import ApiKeysPage from './pages/ApiKeysPage'
+import DocsPage from './pages/DocsPage'
 import { clearToken, getToken, getApiBase } from './api/client'
 
 function RequireAuth({ children }: { children: ReactElement }) {
@@ -66,6 +67,7 @@ const NAV = [
   { to: '/flows', label: '流程' },
   { to: '/datasources', label: '数据源' },
   { to: '/apikeys', label: 'API Key' },
+  { to: '/docs', label: '文档' },
 ]
 
 function Layout() {
@@ -106,6 +108,7 @@ function Layout() {
           <Route path="/flows/:id" element={<FlowEditorPage />} />
           <Route path="/datasources" element={<DataSourcesPage />} />
           <Route path="/apikeys" element={<ApiKeysPage />} />
+          <Route path="/docs" element={<DocsPage />} />
         </Routes>
       </main>
     </div>

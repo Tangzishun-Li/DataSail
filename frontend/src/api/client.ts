@@ -85,12 +85,14 @@ export const dataSourceApi = {
 }
 
 export const flowApi = {
-  list: () => api('/api/flows'),
+  list: (archived = false) => api(`/api/flows${archived ? '?archived=true' : ''}`),
   create: (body: any) => api('/api/flows', { method: 'POST', body: JSON.stringify(body) }),
   get: (id: number) => api(`/api/flows/${id}`),
   getDsl: (id: number) => api(`/api/flows/${id}/dsl`),
   update: (id: number, body: any) => api(`/api/flows/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  patch: (id: number, body: any) => api(`/api/flows/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   remove: (id: number) => api(`/api/flows/${id}`, { method: 'DELETE' }),
+  duplicate: (id: number) => api(`/api/flows/${id}/duplicate`, { method: 'POST' }),
   publish: (id: number) => api(`/api/flows/${id}/publish`, { method: 'POST' }),
   versions: (id: number) => api(`/api/flows/${id}/versions`),
   debugRun: (id: number, params: any) =>

@@ -1,5 +1,14 @@
 // 与后端 DSL 对齐的类型定义
-export type NodeType = 'start' | 'sql_source' | 'join' | 'transform' | 'branch' | 'output'
+export type NodeType =
+  | 'start'
+  | 'sql_source'
+  | 'join'
+  | 'transform'
+  | 'branch'
+  | 'output'
+  | 'union'
+  | 'constant'
+  | 'script'
 
 export type NodeCategory = 'input' | 'process' | 'output'
 
@@ -70,8 +79,11 @@ export interface NodeMeta {
 export const NODE_META: Record<NodeType, NodeMeta> = {
   start: { label: '开始', color: '#10b981', category: 'input', description: '声明请求参数（名称/类型/必填/默认值）' },
   sql_source: { label: '数据查询', color: '#3b82f6', category: 'input', description: 'SQL 查询外部数据库（只读）' },
+  constant: { label: '常量数据', color: '#0ea5e9', category: 'input', description: '手工录入一组数据，供连接/合并使用' },
   join: { label: '表连接', color: '#06b6d4', category: 'process', description: '按 key 合并两个上游结果（inner/left）' },
+  union: { label: '集合运算', color: '#14b8a6', category: 'process', description: '多路输入合并/交集/差集' },
   transform: { label: '数据转换', color: '#22c55e', category: 'process', description: '过滤/映射/聚合/去重/计算/排序/分页' },
+  script: { label: '脚本计算', color: '#84cc16', category: 'process', description: '逐条表达式顺序求值，后一条可用前一条结果（专业模式）' },
   branch: { label: '条件分支', color: '#f59e0b', category: 'process', description: 'if/else 路由（是/否出边）' },
   output: { label: '输出', color: '#a78bfa', category: 'output', description: 'JSON 响应（字段裁剪/重命名）' },
 }

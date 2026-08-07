@@ -10,7 +10,7 @@ from ..engine.dsl import Edge, Flow as FlowModel, Node
 from ..engine.engine import Engine
 from ..engine.validator import validate
 from ..models import DataSource, Flow, FlowVersion
-from ..schemas import DebugRunRequest, FlowOut, FlowSave
+from ..schemas import DebugRunRequest, FlowOut, FlowPatch, FlowSave
 from .deps import get_current_user
 
 router = APIRouter(prefix="/api/flows", tags=["flows"])
@@ -50,8 +50,15 @@ def _dsl_to_flow(flow: Flow, dsl: dict) -> FlowModel:
 
 
 @router.get("", response_model=list[FlowOut])
-def list_flows(db: Session = Depends(get_db), _=Depends(get_current_user)):
-    return db.query(Flow).order_by(Flow.id.desc()).all()
+def list_flows(
+    archived: bool = False,
+    db: Session = Depends(get_db),
+    _=Depends(get_current_user),
+):
+    q = db.query(Flow)
+    if not archived:
+        q = q.filter(Flow.archived.is_(False))
+    return q.order_by(Flow.id.desc()).all()
 
 
 @router.post("", response_model=FlowOut, status_code=201)
@@ -101,6 +108,80 @@ def delete_flow(flow_id: int, db: Session = Depends(get_db), _=Depends(get_curre
         raise HTTPException(status_code=404, detail="流程不存在")
     db.delete(flow)
     db.commit()
+
+
+@router.patch("/{flow_id}", response_model=FlowOut)
+def patch_flow(
+    flow_id: int,
+    body: FlowPatch,
+    db: Session = Depends(get_db),
+    _=Depends(get_current_user),
+):
+    """列表页局部操作：重命名 / 改描述 / 归档 / 取消归档。"""
+    flow = db.get(Flow, flow_id)
+    if not flow:
+        raise HTTPException(status_code=404, detail="流程不存在")
+    if body.name is not None:
+        flow.name = body.name.strip() or flow.name
+    if body.description is not None:
+        flow.description = body.description
+    if body.archived is not None:
+        flow.archived = body.archived
+    db.commit()
+    db.refresh(flow)
+    return flow
+
+
+@router.post("/{flow_id}/duplicate", response_model=FlowOut, status_code=201)
+def duplicate_flow(flow_id: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
+    """复制流程：新 id、新 dsl（节点 id 全部重生成，避免与源流程冲突）、草稿态。"""
+    flow = db.get(Flow, flow_id)
+    if not flow:
+        raise HTTPException(status_code=404, detail="流程不存在")
+    dsl = _regen_ids(flow.dsl)
+    copy = Flow(
+        name=f"{flow.name}（副本）",
+        description=flow.description,
+        dsl=dsl,
+        archived=False,
+    )
+    db.add(copy)
+    db.commit()
+    db.refresh(copy)
+    return copy
+
+
+def _regen_ids(dsl: dict) -> dict:
+    """深拷贝并重生成所有节点/连线 id；连线引用同步映射。"""
+    import copy as _copy
+    import time as _time
+
+    d = _copy.deepcopy(dsl)
+    mapping: dict[str, str] = {}
+    nodes: list[dict] = []
+    stamp = int(_time.time() * 1000)
+    for i, n in enumerate(d.get("nodes", [])):
+        old = n["id"]
+        new = f"n{stamp}{i}"
+        mapping[old] = new
+        n["id"] = new
+        if n.get("position"):
+            n["position"] = {
+                "x": int(n["position"].get("x", 0)) + 40,
+                "y": int(n["position"].get("y", 0)) + 40,
+            }
+        nodes.append(n)
+    d["nodes"] = nodes
+    for e in d.get("edges", []):
+        e["source"] = mapping.get(e["source"], e["source"])
+        e["target"] = mapping.get(e["target"], e["target"])
+    # join 节点左右表引用同步
+    for n in d["nodes"]:
+        if n.get("type") == "join":
+            cfg = n.setdefault("config", {})
+            cfg["left_node"] = mapping.get(cfg.get("left_node", ""), cfg.get("left_node", ""))
+            cfg["right_node"] = mapping.get(cfg.get("right_node", ""), cfg.get("right_node", ""))
+    return d
 
 
 @router.post("/{flow_id}/publish")

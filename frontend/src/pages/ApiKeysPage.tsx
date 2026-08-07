@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { apiKeyApi, flowApi } from '../api/client'
+import { ConfirmDialog, Select } from '../components/ui'
 import type { ApiKeyItem } from '../types'
 
 export default function ApiKeysPage() {
@@ -7,6 +8,7 @@ export default function ApiKeysPage() {
   const [flows, setFlows] = useState<any[]>([])
   const [form, setForm] = useState({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
   const [newKey, setNewKey] = useState('')
+  const [deleting, setDeleting] = useState<ApiKeyItem | null>(null)
 
   const load = async () => {
     setKeys(await apiKeyApi.list())
@@ -36,8 +38,8 @@ export default function ApiKeysPage() {
   }
 
   const remove = async (k: ApiKeyItem) => {
-    if (!confirm(`删除 Key「${k.name}」？`)) return
     await apiKeyApi.remove(k.id)
+    setDeleting(null)
     load()
   }
 
@@ -58,14 +60,13 @@ export default function ApiKeysPage() {
 
       <form onSubmit={create} className="card mb-5 grid gap-3 p-4 sm:grid-cols-5">
         <input className="input" placeholder="Key 名称（必填）" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
-        <select className="input" value={form.flow_id} onChange={(e) => setForm({ ...form, flow_id: e.target.value })}>
-          <option value="">不限流程</option>
-          {flows.map((f) => (
-            <option key={f.id} value={f.id}>
-              #{f.id} {f.name}
-            </option>
-          ))}
-        </select>
+        <Select
+          value={form.flow_id}
+          options={['', ...flows.map((f) => String(f.id))]}
+          onChange={(v) => setForm({ ...form, flow_id: v })}
+          placeholder="不限流程"
+          optionLabels={{ ...Object.fromEntries(flows.map((f) => [String(f.id), `#${f.id} ${f.name}`])) }}
+        />
         <input className="input" type="number" min={1} placeholder="每分钟限流" value={form.rate_limit_per_minute} onChange={(e) => setForm({ ...form, rate_limit_per_minute: Number(e.target.value) })} />
         <input className="input" type="datetime-local" value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} />
         <button type="submit" className="btn btn-primary">
@@ -100,7 +101,7 @@ export default function ApiKeysPage() {
                   </button>
                 </td>
                 <td className="text-right">
-                  <button onClick={() => remove(k)} className="btn btn-danger px-2 py-1 text-[11px]">
+                  <button onClick={() => setDeleting(k)} className="btn btn-danger px-2 py-1 text-[11px]">
                     删除
                   </button>
                 </td>
@@ -116,6 +117,18 @@ export default function ApiKeysPage() {
           </tbody>
         </table>
       </div>
+
+      {/* 删除确认 */}
+      {deleting && (
+        <ConfirmDialog
+          title="删除 API Key"
+          message={`删除 Key「${deleting.name}」？使用它的调用方将立即无法访问开放端口。`}
+          confirmText="删除"
+          danger
+          onConfirm={() => remove(deleting)}
+          onClose={() => setDeleting(null)}
+        />
+      )}
     </div>
   )
 }

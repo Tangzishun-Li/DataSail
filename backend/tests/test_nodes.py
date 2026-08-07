@@ -524,3 +524,111 @@ def test_sql_params_resolve_through_start_defaults(engine):
     assert result.output["count"] == 3
     # 全表 [1,1,2,3,3]，OFFSET 1 跳过首行后取 3 条 → [1,2,3]
     assert [r["user_id"] for r in result.output["records"]] == [1, 2, 3]
+
+
+# ---------- union / constant / script ----------
+
+def _df(records):
+    return DataFrame.from_records(records)
+
+
+def test_union_merges_rows_and_aligns_schema():
+    from app.engine.dsl import UnionConfig
+    from app.engine.nodes import execute_union
+    a = _df([{"id": 1, "v": "a"}, {"id": 2, "v": "b"}])
+    b = _df([{"id": 3, "v": "c"}])
+    out = execute_union(UnionConfig(operation="union"), [a, b])
+    assert out.row_count == 3
+    assert {r["id"] for r in out.records} == {1, 2, 3}
+
+
+def test_union_aligns_missing_columns_with_null():
+    from app.engine.dsl import UnionConfig
+    from app.engine.nodes import execute_union
+    a = _df([{"id": 1, "v": "a"}])
+    b = _df([{"id": 2, "w": "x"}])
+    out = execute_union(UnionConfig(operation="union"), [a, b])
+    assert out.row_count == 2
+    assert out.records[1]["v"] is None and out.records[0]["w"] is None
+
+
+def test_union_intersect_keeps_common_records():
+    from app.engine.dsl import UnionConfig
+    from app.engine.nodes import execute_union
+    a = _df([{"id": 1, "v": "a"}, {"id": 2, "v": "b"}])
+    b = _df([{"id": 2, "v": "b"}, {"id": 3, "v": "c"}])
+    out = execute_union(UnionConfig(operation="intersect"), [a, b])
+    assert out.row_count == 1 and out.records[0]["id"] == 2
+
+
+def test_union_except_keeps_only_first_input_rows():
+    from app.engine.dsl import UnionConfig
+    from app.engine.nodes import execute_union
+    a = _df([{"id": 1, "v": "a"}, {"id": 2, "v": "b"}])
+    b = _df([{"id": 2, "v": "b"}])
+    out = execute_union(UnionConfig(operation="except"), [a, b])
+    assert out.row_count == 1 and out.records[0]["id"] == 1
+
+
+def test_constant_inline_data():
+    from app.engine.dsl import ConstantConfig
+    from app.engine.nodes import execute_constant
+    cfg = ConstantConfig(fields=["k", "v"], rows=[{"k": "a", "v": 1}, {"k": "b", "v": 2}])
+    out = execute_constant(cfg)
+    assert out.row_count == 2
+    assert [c.name for c in out.schema] == ["k", "v"]
+
+
+def test_script_sequential_expressions():
+    from app.engine.dsl import ComputeExpr, ScriptConfig
+    from app.engine.nodes import execute_script
+    cfg = ScriptConfig(expressions=[
+        ComputeExpr(as_="gross", expr="price * qty"),
+        ComputeExpr(as_="tax", expr="gross * 0.06"),
+    ])
+    out = execute_script(cfg, _df([{"price": 10, "qty": 3}]))
+    assert out.records[0]["gross"] == 30
+    assert abs(out.records[0]["tax"] - 1.8) < 1e-9
+
+
+def test_union_through_engine_two_inputs():
+    from app.engine.dsl import UnionConfig
+    from app.engine.engine import Engine
+    from app.engine.nodes import execute_constant
+    from app.engine.validator import topological_order
+    f = _flow("union-flow", [
+        Node(id="c1", type="constant", config={"fields": ["id"], "rows": [{"id": 1}]}),
+        Node(id="c2", type="constant", config={"fields": ["id"], "rows": [{"id": 2}]}),
+        Node(id="u", type="union", config={"operation": "union"}),
+        Node(id="o", type="output", config={}),
+    ], [
+        Edge(id="e1", source="c1", target="u"),
+        Edge(id="e2", source="c2", target="u"),
+        Edge(id="e3", source="u", target="o"),
+    ])
+    topological_order(f)
+    engine = Engine(connection_provider=lambda ds_id: None)
+    result = engine.run(f)
+    assert result.error is None
+    assert result.output["count"] == 2
+
+
+def test_transform_limit_expression_param():
+    from app.engine.dsl import TransformConfig
+    from app.engine.nodes import execute_transform
+    cfg = TransformConfig(operation="limit", limit="input.top_n", offset=0)
+    df = _df([{"id": i} for i in range(10)])
+    out = execute_transform(cfg, df, {"top_n": 3})
+    assert out.row_count == 3 and out.records[0]["id"] == 0 and out.records[-1]["id"] == 2
+
+
+def test_transform_limit_missing_param_raises():
+    from app.engine.dsl import TransformConfig
+    from app.engine.nodes import execute_transform
+    cfg = TransformConfig(operation="limit", limit="input.top_n", offset=0)
+    df = _df([{"id": 1}])
+    try:
+        execute_transform(cfg, df, {})
+        assert False, "应当抛 KeyError"
+    except KeyError:
+        pass

@@ -5,6 +5,7 @@ import { dataSourceApi } from '../api/client'
 import { NODE_META } from '../types'
 import type { StartParam } from '../types'
 import type { RFNodeData } from '../lib/dsl'
+import { Select } from './ui'
 
 interface Props {
   nodes: Node[]
@@ -57,28 +58,33 @@ function Input({
   )
 }
 
-function Select({
+function SelectField({
   label,
   value,
   options,
   onChange,
   optionLabels,
+  mono,
+  placeholder,
 }: {
   label: string
   value: any
-  options: string[]
-  optionLabels?: Record<string, string>
+  options: (string | number)[]
   onChange: (v: any) => void
+  optionLabels?: Record<string, string>
+  mono?: boolean
+  placeholder?: string
 }) {
   return (
     <Field label={label}>
-      <select className="input" value={value ?? ''} onChange={(e) => onChange(e.target.value)}>
-        {options.map((o) => (
-          <option key={o} value={o}>
-            {optionLabels?.[o] ?? o}
-          </option>
-        ))}
-      </select>
+      <Select
+        value={value}
+        options={options}
+        onChange={onChange}
+        optionLabels={optionLabels}
+        mono={mono}
+        placeholder={placeholder}
+      />
     </Field>
   )
 }
@@ -158,7 +164,7 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
 
   if (!node && !edge) {
     return (
-      <div className="flex w-[300px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
+      <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
         <div className="border-b border-[#333338] px-4 py-3">
           <div className="text-[13px] font-semibold text-[#e4e4e7]">属性</div>
         </div>
@@ -178,7 +184,7 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
           <div className="w-full border-t border-[#333338] pt-3 text-left">
             <div className="label !mb-1.5">节点一览</div>
             <div className="grid grid-cols-1 gap-1">
-              {(['start', 'sql_source', 'join', 'transform', 'branch', 'output'] as const).map((t) => (
+              {(Object.keys(NODE_META) as Array<keyof typeof NODE_META>).map((t) => (
                 <div key={t} className="flex items-center gap-2 text-[11px] text-[#a1a1aa]">
                   <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: NODE_META[t].color }} />
                   {NODE_META[t].label}
@@ -194,7 +200,7 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
 
   if (edge) {
     return (
-      <div className="flex w-[300px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
+      <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
         <div className="border-b border-[#333338] px-4 py-3">
           <div className="text-[13px] font-semibold text-[#e4e4e7]">连线属性</div>
           <div className="mt-0.5 font-mono text-[11px] text-[#6f6f78]">
@@ -237,7 +243,7 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
   const nodeType = data!.nodeType
   const meta = NODE_META[nodeType]
   return (
-    <div className="flex w-[300px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
+    <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
       <div className="flex items-center gap-2 border-b border-[#333338] px-4 py-3">
         <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: meta.color }} />
         <span className="text-[13px] font-semibold text-[#e4e4e7]">节点属性</span>
@@ -264,14 +270,15 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
         {nodeType === 'sql_source' && (
           <>
             <Field label="数据源">
-              <select className="input" value={cfg.datasource_id ?? ''} onChange={(e) => patchCfg({ datasource_id: e.target.value === '' ? null : Number(e.target.value) })}>
-                <option value="">未选择</option>
-                {datasources.map((ds) => (
-                  <option key={ds.id} value={ds.id}>
-                    #{ds.id} {ds.name} ({ds.db_type})
-                  </option>
-                ))}
-              </select>
+              <Select
+                value={cfg.datasource_id ?? ''}
+                options={['', ...datasources.map((ds) => ds.id)]}
+                onChange={(v) => patchCfg({ datasource_id: v === '' ? null : Number(v) })}
+                placeholder="未选择"
+                optionLabels={{
+                  ...Object.fromEntries(datasources.map((ds) => [ds.id, `#${ds.id} ${ds.name}（${ds.db_type}）`])),
+                }}
+              />
               {datasources.length === 0 && <div className="mt-1 hint">暂无数据源，请先到「数据源」页创建。</div>}
             </Field>
             <TextArea
@@ -315,6 +322,21 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
               连出两条边后，选中连线在「连线属性」中分别设为「是」「否」。
             </div>
           </>
+        )}
+
+        {nodeType === 'union' && <UnionEditor cfg={cfg} patchCfg={patchCfg} />}
+
+        {nodeType === 'constant' && <ConstantEditor cfg={cfg} patchCfg={patchCfg} />}
+
+        {nodeType === 'script' && (
+          <JsonArea
+            label="计算表达式（顺序执行，可用前一条结果）"
+            value={cfg.expressions ?? []}
+            onChange={(v) => patchCfg({ expressions: v })}
+            rows={8}
+            placeholder='[{"as": "gross", "expr": "price * qty"}, {"as": "tax", "expr": "gross * 0.06"}]'
+            hint="expr 可引用记录字段、开始节点参数与内置函数；每条按顺序求值，后一条可引用前一条产出的字段。"
+          />
         )}
 
         {nodeType === 'output' && (
@@ -375,13 +397,12 @@ function StartEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p
             </button>
           </div>
           <div className="grid grid-cols-2 gap-1.5">
-            <select className="input" value={p.type} onChange={(e) => update(i, { type: e.target.value as StartParam['type'] })}>
-              {PARAM_TYPES.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
+            <Select
+              value={p.type}
+              options={PARAM_TYPES}
+              onChange={(v) => update(i, { type: v as StartParam['type'] })}
+              mono
+            />
             <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[#a1a1aa]">
               <input type="checkbox" checked={!!p.required} onChange={(e) => update(i, { required: e.target.checked })} />
               必填
@@ -410,31 +431,37 @@ function StartEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p
 /* ---------- 连接节点：左右表选择 ---------- */
 
 function JoinEditor({ cfg, patchCfg, nodes }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void; nodes: Node[] }) {
-  const NodeSelect = ({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) => (
-    <select className="input font-mono text-xs" value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value="">{placeholder}</option>
-      {nodes
-        .filter((n) => n.id !== (value === cfg.left_node ? cfg.right_node : cfg.left_node))
-        .map((n) => {
-          const d = n.data as RFNodeData
-          return (
-            <option key={n.id} value={n.id}>
-              {n.id} · {d.label}
-            </option>
-          )
-        })}
-    </select>
-  )
+  const nodeOptions = nodes
+    .filter((n) => n.id !== (cfg.left_node === n.id ? cfg.right_node : cfg.left_node))
+    .map((n) => {
+      const d = n.data as RFNodeData
+      return { id: n.id, label: `${n.id} · ${d.label}` }
+    })
+  const nodeLabels = Object.fromEntries(nodeOptions.map((o) => [o.id, o.label]))
 
   return (
     <>
       <Field label="左表（主表）">
-        <NodeSelect value={cfg.left_node ?? ''} onChange={(v) => patchCfg({ left_node: v })} placeholder="选择左表节点…" />
+        <Select
+          value={cfg.left_node ?? ''}
+          options={['', ...nodeOptions.map((o) => o.id)]}
+          onChange={(v) => patchCfg({ left_node: v })}
+          placeholder="选择左表节点…"
+          optionLabels={nodeLabels}
+          mono
+        />
       </Field>
       <Field label="右表（关联表）">
-        <NodeSelect value={cfg.right_node ?? ''} onChange={(v) => patchCfg({ right_node: v })} placeholder="选择右表节点…" />
+        <Select
+          value={cfg.right_node ?? ''}
+          options={['', ...nodeOptions.map((o) => o.id)]}
+          onChange={(v) => patchCfg({ right_node: v })}
+          placeholder="选择右表节点…"
+          optionLabels={nodeLabels}
+          mono
+        />
       </Field>
-      <Select
+      <SelectField
         label="连接类型"
         value={cfg.join_type}
         options={['inner', 'left']}
@@ -468,7 +495,7 @@ function TransformEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg
   const op = cfg.operation ?? 'filter'
   return (
     <>
-      <Select label="操作" value={op} options={OP_OPTIONS} optionLabels={OP_LABELS} onChange={(v) => patchCfg({ operation: v })} />
+      <SelectField label="操作" value={op} options={OP_OPTIONS} optionLabels={OP_LABELS} onChange={(v) => patchCfg({ operation: v })} />
 
       {op === 'filter' && (
         <JsonArea
@@ -535,18 +562,16 @@ function TransformEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg
                   patchCfg({ sort_by: next })
                 }}
               />
-              <select
-                className="input w-24"
+              <Select
                 value={s.order}
-                onChange={(e) => {
+                options={['asc', 'desc']}
+                onChange={(v) => {
                   const next = [...(cfg.sort_by ?? [])]
-                  next[i] = { ...s, order: e.target.value }
+                  next[i] = { ...s, order: v }
                   patchCfg({ sort_by: next })
                 }}
-              >
-                <option value="asc">升序</option>
-                <option value="desc">降序</option>
-              </select>
+                optionLabels={{ asc: '升序', desc: '降序' }}
+              />
               <button
                 onClick={() => patchCfg({ sort_by: (cfg.sort_by ?? []).filter((_: any, idx: number) => idx !== i) })}
                 className="btn btn-danger px-2 py-1 text-[11px]"
@@ -568,6 +593,101 @@ function TransformEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg
           <Input label="跳过 offset" value={cfg.offset} onChange={(v) => patchCfg({ offset: Number(v) || 0 })} type="number" />
         </div>
       )}
+    </>
+  )
+}
+
+/* ---------- 集合运算节点 ---------- */
+
+const UNION_OPTIONS = ['union', 'intersect', 'except']
+const UNION_LABELS: Record<string, string> = {
+  union: '并集 union（全部合并）',
+  intersect: '交集 intersect（只在所有输入中出现）',
+  except: '差集 except（只保留第一路输入独有）',
+}
+
+function UnionEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void }) {
+  return (
+    <>
+      <SelectField
+        label="运算方式"
+        value={cfg.operation ?? 'union'}
+        options={UNION_OPTIONS}
+        optionLabels={UNION_LABELS}
+        onChange={(v) => patchCfg({ operation: v })}
+      />
+      <div className="rounded-md border border-[#14b8a6]/30 bg-[#14b8a6]/10 px-3 py-2 text-[11px] leading-relaxed text-[#5eead4]">
+        可接入多条入边（数据流合并）。union 不去重，需要去重请在后接「数据转换 · 去重」。
+      </div>
+    </>
+  )
+}
+
+/* ---------- 常量数据节点 ---------- */
+
+function ConstantEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void }) {
+  const fields: string[] = cfg.fields ?? []
+  const rows: Record<string, any>[] = cfg.rows ?? []
+
+  const updateFields = (v: string) =>
+    patchCfg({ fields: v.split(',').map((s: string) => s.trim()).filter(Boolean) })
+
+  const updateRow = (i: number, key: string, value: string) => {
+    const next = rows.map((r, idx) => {
+      if (idx !== i) return r
+      const nr = { ...r }
+      if (value === '') delete nr[key]
+      else nr[key] = value
+      return nr
+    })
+    patchCfg({ rows: next })
+  }
+  const removeRow = (i: number) => patchCfg({ rows: rows.filter((_, idx) => idx !== i) })
+  const addRow = () => {
+    const row: Record<string, any> = {}
+    for (const f of fields) row[f] = ''
+    patchCfg({ rows: [...rows, row] })
+  }
+
+  return (
+    <>
+      <Input
+        label="字段（逗号分隔）"
+        value={fields.join(',')}
+        onChange={updateFields}
+        mono
+        placeholder="id, name, qty"
+        hint="先定义字段，再添加行；字段变更后按新字段补空值。"
+      />
+      <div>
+        <div className="mb-1.5 flex items-center justify-between">
+          <span className="label !mb-0">数据行</span>
+          <button onClick={addRow} className="btn px-2 py-1 text-[11px]">
+            + 添加行
+          </button>
+        </div>
+        {rows.length === 0 && <div className="hint">暂无数据行。常用于：手工字典表、固定档位、阈值列表等，供 join/union 使用。</div>}
+        <div className="space-y-1.5">
+          {rows.map((r, i) => (
+            <div key={i} className="rounded-md border border-[#333338] bg-[#232327] p-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {fields.map((f) => (
+                  <input
+                    key={f}
+                    className="input w-24 font-mono text-xs"
+                    placeholder={f}
+                    value={r[f] ?? ''}
+                    onChange={(e) => updateRow(i, f, e.target.value)}
+                  />
+                ))}
+                <button onClick={() => removeRow(i)} className="btn btn-danger px-2 py-1 text-[11px]" title="删除行">
+                  删除
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
     </>
   )
 }

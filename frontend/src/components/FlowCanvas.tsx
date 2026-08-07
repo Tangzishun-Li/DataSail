@@ -13,6 +13,7 @@ import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
 import { dslToRf, rfToDsl } from '../lib/dsl'
 import type { RFNodeData } from '../lib/dsl'
+import { applyLayout } from '../lib/layout'
 import type { FlowDSL } from '../types'
 
 const nodeTypes = { flowNode: FlowNodeCard }
@@ -88,11 +89,15 @@ export default function FlowCanvas({ dsl, onChange, onValidationError }: Props) 
           return false
         }
       }
-      // 5) 每个节点最多一条入边（数据流是线性的；join 通过配置引用两路，而非两条连线）
-      const hasIncoming = edges.some((e) => e.target === conn.target)
-      if (hasIncoming) {
-        if (onValidationError) onValidationError('每个节点只接受一条入边')
-        return false
+      // 5) 每个节点最多一条入边（数据流线性）；「集合运算」节点例外：允许多路输入合并
+      const tgtNode2 = nodes.find((n) => n.id === conn.target)
+      const tgtData2 = tgtNode2?.data as RFNodeData | undefined
+      if (tgtData2?.nodeType !== 'union') {
+        const hasIncoming = edges.some((e) => e.target === conn.target)
+        if (hasIncoming) {
+          if (onValidationError) onValidationError('每个节点只接受一条入边（集合运算节点除外）')
+          return false
+        }
       }
       return true
     },
@@ -273,6 +278,16 @@ export default function FlowCanvas({ dsl, onChange, onValidationError }: Props) 
         {/* 画布悬浮工具条 */}
         <div className="pointer-events-none absolute right-3 top-3 z-10 flex flex-col items-end gap-1.5">
           <button
+            onClick={() => {
+              onChange(applyLayout(dsl ?? { nodes: [], edges: [] }))
+              if (onValidationError) onValidationError('已按拓扑自动整理布局')
+            }}
+            className="pointer-events-auto rounded-md border border-[#333338] bg-[#1c1c1f]/90 px-2.5 py-1 text-[10px] text-[#a1a1aa] shadow-lg backdrop-blur transition-colors hover:border-[#3b82f6] hover:text-[#93c5fd]"
+            title="按拓扑自动排列节点（不重叠、有条理）"
+          >
+            自动整理
+          </button>
+          <button
             onClick={() => setMinimapOn((v) => !v)}
             className={`pointer-events-auto rounded-md border px-2 py-1 text-[10px] transition-colors ${
               minimapOn
@@ -291,9 +306,9 @@ export default function FlowCanvas({ dsl, onChange, onValidationError }: Props) 
         </div>
       </div>
 
-      {/* 右侧属性面板（可折叠） */}
+      {/* 右侧属性面板（可折叠，拉通到底） */}
       {panelOpen ? (
-        <div className="relative">
+        <div className="relative h-full">
           <PropertyPanel
             nodes={nodes}
             node={selectedNode}

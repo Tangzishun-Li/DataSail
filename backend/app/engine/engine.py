@@ -5,12 +5,14 @@ import time
 from typing import Any, Callable
 
 from .dsl import (
-    BranchConfig, DataFrame, Flow, JoinConfig, Node, OutputConfig, RunResult,
-    SqlSourceConfig, StartConfig, TransformConfig,
+    BranchConfig, ConstantConfig, DataFrame, Flow, JoinConfig, Node, OutputConfig,
+    RunResult, ScriptConfig, SqlSourceConfig, StartConfig, TransformConfig,
+    UnionConfig,
 )
 from .nodes import (
-    ConnectionProvider, execute_branch, execute_join, execute_output,
-    execute_sql_source, execute_start, execute_transform,
+    ConnectionProvider, execute_branch, execute_constant, execute_join,
+    execute_output, execute_script, execute_sql_source, execute_start,
+    execute_transform, execute_union,
 )
 from .validator import incoming_edges, outgoing_edges, validate
 
@@ -76,6 +78,14 @@ class Engine:
                             routes[slot] = _concat_route(routes.get(slot), false_frame)
                         else:
                             routes[slot] = _concat_route(routes.get(slot), merged)
+                elif node.type == "union":
+                    out = execute_union(UnionConfig(**node.config), inputs)
+                elif node.type == "constant":
+                    out = execute_constant(ConstantConfig(**node.config))
+                elif node.type == "script":
+                    out = execute_script(
+                        ScriptConfig(**node.config), _merge_inputs(inputs), param_ctx
+                    )
                 elif node.type == "output":
                     merged = _merge_inputs(inputs)
                     final_output = execute_output(OutputConfig(**node.config), merged)

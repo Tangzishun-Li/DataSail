@@ -213,7 +213,15 @@ def execute_transform(cfg: TransformConfig, df: DataFrame, overlay: dict[str, An
     if op == "sort":
         return _transform_sort(cfg.sort_by, df)
     if op == "limit":
-        return _transform_limit(cfg.limit, cfg.offset, df)
+        # limit 支持数字或表达式（如 input.top_n，由请求参数解析）
+        limit = cfg.limit
+        if isinstance(limit, str):
+            limit = resolve_value(limit, overlay or {})
+        try:
+            limit = int(limit or 0)
+        except (TypeError, ValueError):
+            raise ValueError(f"limit 无法解析为数字: {cfg.limit!r}")
+        return _transform_limit(limit, cfg.offset, df)
     raise ValueError(f"未知 transform 操作: {op}")
 
 
@@ -503,3 +511,83 @@ def execute_output(cfg: OutputConfig, df: DataFrame) -> Any:
         for rec in df.records:
             records.append({f.as_ or f.field: rec.get(f.field) for f in cfg.fields})
     return {"records": records, "count": len(records)}
+
+
+# ---------- union / constant / script ----------
+
+def _align_schema(frames: list[DataFrame]) -> list[ColumnSchema]:
+    """多个数据帧按字段名对齐出统一 schema（缺字段补 null）。"""
+    names: list[str] = []
+    seen: set[str] = set()
+    for df in frames:
+        for c in df.schema:
+            if c.name not in seen:
+                seen.add(c.name)
+                names.append(c.name)
+    return [ColumnSchema(name=n, type="string") for n in names]
+
+
+def execute_union(cfg: UnionConfig, frames: list[DataFrame]) -> DataFrame:
+    """集合运算：union / intersect / except（多输入）。"""
+    frames = [f for f in frames if f.row_count > 0 or not f.schema]
+    if not frames:
+        return DataFrame.empty()
+    if cfg.operation == "union":
+        merged = frames[0]
+        for df in frames[1:]:
+            merged = merged.concat(df)
+        # 统一 schema：每条记录补齐缺失字段为 null（避免下游 KeyError）
+        names = [c.name for c in merged.schema]
+        if names:
+            merged.records = [
+                {n: r.get(n) for n in names} for r in merged.records
+            ]
+        return merged
+    # intersect / except：以第一个输入为准
+    base = frames[0]
+    others = frames[1:]
+    if not others:
+        return base
+    other_keys: list[list[tuple]] = []
+    for df in others:
+        keys = [tuple(sorted((k, repr(v)) for k, v in r.items())) for r in df.records]
+        other_keys.append(set(keys))
+    if cfg.operation == "intersect":
+        out = [
+            r for r in base.records
+            if all(tuple(sorted((k, repr(v)) for k, v in r.items())) in s for s in other_keys)
+        ]
+    else:  # except
+        out = [
+            r for r in base.records
+            if not any(tuple(sorted((k, repr(v)) for k, v in r.items())) in s for s in other_keys)
+        ]
+    return DataFrame.from_records(out)
+
+
+def execute_constant(cfg: ConstantConfig) -> DataFrame:
+    """常量节点：内联数据直接作为数据帧。"""
+    records = [dict(r) for r in cfg.rows]
+    if cfg.fields:
+        df = DataFrame.from_records(records)
+        # 按声明的字段顺序输出，缺字段补 null
+        out = [{f: r.get(f) for f in cfg.fields} for r in records]
+        return DataFrame(
+            schema=[ColumnSchema(name=f) for f in cfg.fields],
+            records=out,
+        )
+    return DataFrame.from_records(records)
+
+
+def execute_script(cfg: ScriptConfig, df: DataFrame, overlay: dict[str, Any] | None = None) -> DataFrame:
+    """脚本节点：逐条表达式顺序求值，后一条可引用前一条产出的字段。"""
+    if not cfg.expressions:
+        return df
+    overlay = overlay or {}
+    out: list[dict] = []
+    for rec in df.records:
+        r = dict(rec)
+        for e in cfg.expressions:
+            r[e.as_] = safe_eval(e.expr, {**r, **overlay})
+        out.append(r)
+    return DataFrame.from_records(out)

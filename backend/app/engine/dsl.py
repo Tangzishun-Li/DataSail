@@ -7,7 +7,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # ---------- 数据帧 ----------
 
-NodeType = Literal["start", "sql_source", "join", "transform", "branch", "output"]
+NodeType = Literal[
+    "start", "sql_source", "join", "transform", "branch", "output",
+    "union", "constant", "script",
+]
 
 
 class ColumnSchema(BaseModel):
@@ -148,8 +151,8 @@ class TransformConfig(BaseModel):
     expressions: list[ComputeExpr] = Field(default_factory=list)
     # sort
     sort_by: list[SortField] = Field(default_factory=list)
-    # limit
-    limit: int = 0
+    # limit（支持数字或表达式字符串，如 "input.top_n"，运行时按参数解析）
+    limit: int | str = 0
     offset: int = 0
 
 
@@ -184,6 +187,40 @@ class OutputField(BaseModel):
 class OutputConfig(BaseModel):
     # 为空 = 原样输出全部字段
     fields: list[OutputField] = Field(default_factory=list)
+
+
+class UnionConfig(BaseModel):
+    """集合运算节点：合并多个上游输出。
+
+    operation:
+      - union:      全部记录合并（自动按字段名对齐，缺字段补 null）
+      - intersect:  只保留「第一个输入」中出现在其余所有输入里的记录（按字段子集匹配）
+      - except:     保留「第一个输入」中未出现在其余任何输入里的记录
+    注意：union 是集合并集（不去重）；需要去重请在后接 transform(dedup)。
+    """
+
+    operation: Literal["union", "intersect", "except"] = "union"
+
+
+class ConstantConfig(BaseModel):
+    """常量/手工数据节点：直接内联一组行，可被下游 join/union 引用。
+
+    fields 声明列名与顺序（空则从 rows 推断）；rows 为数据行。
+    """
+
+    fields: list[str] = Field(default_factory=list)
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ScriptConfig(BaseModel):
+    """脚本节点（专业模式）：逐条表达式顺序求值，每条可用前一条的结果。
+
+    表达式可引用：记录字段、开始节点参数、内置函数（int/round/lower/now 等）。
+    安全约束与 filter/compute 一致：走 AST 白名单沙箱，禁止属性访问与方法调用。
+    例: [{"as": "gross", "expr": "price * qty"}, {"as": "tax", "expr": "gross * 0.06"}]
+    """
+
+    expressions: list[ComputeExpr] = Field(default_factory=list)
 
 
 class NodeConfig(BaseModel):

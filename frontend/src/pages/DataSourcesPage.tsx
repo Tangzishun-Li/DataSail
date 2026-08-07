@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { dataSourceApi } from '../api/client'
+import { ConfirmDialog, Select } from '../components/ui'
 import type { DataSource } from '../types'
 
 const EMPTY = { name: '', db_type: 'mysql', host: '', port: 3306, database: '', username: '', password: '', options: {} }
@@ -12,6 +13,7 @@ export default function DataSourcesPage() {
   const [showForm, setShowForm] = useState(false)
   const [testing, setTesting] = useState<number | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [deleting, setDeleting] = useState<DataSource | null>(null)
 
   const load = async () => setItems(await dataSourceApi.list())
   useEffect(() => {
@@ -43,9 +45,9 @@ export default function DataSourcesPage() {
     }
   }
 
-  const remove = async (id: number, name: string) => {
-    if (!confirm(`删除数据源「${name}」？`)) return
-    await dataSourceApi.remove(id)
+  const remove = async (ds: DataSource) => {
+    await dataSourceApi.remove(ds.id)
+    setDeleting(null)
     load()
   }
 
@@ -72,11 +74,13 @@ export default function DataSourcesPage() {
       {showForm && (
         <form onSubmit={create} className="card mb-6 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
           <input className="input" placeholder="名称（必填）" value={form.name} onChange={(e) => set('name', e.target.value)} required />
-          <select className="input" value={form.db_type} onChange={(e) => set('db_type', e.target.value)}>
-            <option value="mysql">MySQL</option>
-            <option value="postgresql">PostgreSQL</option>
-            <option value="sqlite">SQLite</option>
-          </select>
+          <Select
+            value={form.db_type}
+            options={['mysql', 'postgresql', 'sqlite']}
+            optionLabels={DB_LABELS}
+            onChange={(v) => set('db_type', v)}
+            searchable={false}
+          />
           {form.db_type === 'sqlite' ? (
             <input className="input sm:col-span-2" placeholder="SQLite 文件路径（容器内）" value={form.options?.path || ''} onChange={(e) => set('options', { path: e.target.value })} />
           ) : (
@@ -123,13 +127,25 @@ export default function DataSourcesPage() {
                 <button onClick={() => test(ds.id)} disabled={testing === ds.id} className="btn flex-1 justify-center text-[11px]">
                   {testing === ds.id ? '测试中…' : '测试连接'}
                 </button>
-                <button onClick={() => remove(ds.id, ds.name)} className="btn btn-danger text-[11px]">
+                <button onClick={() => setDeleting(ds)} className="btn btn-danger text-[11px]">
                   删除
                 </button>
               </div>
             </div>
           ))}
         </div>
+      )}
+
+      {/* 删除确认 */}
+      {deleting && (
+        <ConfirmDialog
+          title="删除数据源"
+          message={`删除数据源「${deleting.name}」？引用它的流程查询节点将无法运行。`}
+          confirmText="删除"
+          danger
+          onConfirm={() => remove(deleting)}
+          onClose={() => setDeleting(null)}
+        />
       )}
     </div>
   )

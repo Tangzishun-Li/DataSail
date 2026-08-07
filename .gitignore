@@ -22,6 +22,7 @@ desktop/src-tauri/gen/
 
 # 演示数据（生成物）
 examples/inventory/inventory.db
+examples/ecommerce/ecommerce.db
 
 # 系统
 .DS_Store
