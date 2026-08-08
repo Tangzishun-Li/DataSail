@@ -52,6 +52,8 @@ export default function FlowEditorPage() {
   const [canRedo, setCanRedo] = useState(false)
   const [uiState, setUiState] = useState({ paletteOpen: true, panelOpen: true, minimapOn: true })
   const [confirmAction, setConfirmAction] = useState<null | 'archive' | 'delete'>(null)
+  /* ---------- C5：对齐菜单开关 ---------- */
+  const [alignOpen, setAlignOpen] = useState(false)
   /* ---------- C2：分享弹窗 / 导入文件选择 ---------- */
   const [shareOpen, setShareOpen] = useState(false)
   const importFileRef = useRef<HTMLInputElement>(null)
@@ -118,6 +120,14 @@ export default function FlowEditorPage() {
   }, [load])
 
   /* ---------- 未保存离开提醒（返回按钮 / 浏览器前进后退 / 关闭窗口） ---------- */
+
+  // C5 对齐菜单：点击任意处关闭
+  useEffect(() => {
+    if (!alignOpen) return
+    const close = () => setAlignOpen(false)
+    window.addEventListener('click', close)
+    return () => window.removeEventListener('click', close)
+  }, [alignOpen])
 
   const confirmLeave = () => {
     if (leavePending) {
@@ -563,6 +573,33 @@ export default function FlowEditorPage() {
               <RibbonGroup>
                 <RibbonTool icon={RIBBON_ICONS.layout} label="自动整理" onClick={canvasCmd('auto-layout')} />
                 <RibbonTool icon={RIBBON_ICONS.delete} label="删除选中" hint="Delete" onClick={canvasCmd('delete-selected')} />
+              </RibbonGroup>
+              {/* C5：分组 + 批量操作 */}
+              <RibbonGroup>
+                <RibbonTool icon={RIBBON_ICONS.group} label="创建分组" onClick={canvasCmd('create-group')} />
+                <span className="relative" onClick={(e) => e.stopPropagation()}>
+                  <RibbonTool icon={RIBBON_ICONS.align} label="对齐" onClick={() => setAlignOpen((v) => !v)} />
+                  {alignOpen && (
+                    <div className="absolute left-0 top-full z-50 mt-1 w-36 overflow-hidden rounded-lg border border-[#333338] bg-[#232327] py-1 shadow-xl">
+                      {ALIGN_ITEMS.map((a) => (
+                        <button
+                          key={a.key}
+                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#d4d4d8] hover:bg-[#2b2b30]"
+                          onClick={() => {
+                            setAlignOpen(false)
+                            window.dispatchEvent(new CustomEvent('datasail:align', { detail: a.key }))
+                          }}
+                        >
+                          <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+                            <path d={a.icon} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                          {a.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </span>
+                <RibbonTool icon={RIBBON_ICONS.sublayout} label="组内整理" onClick={canvasCmd('layout-selection')} />
               </RibbonGroup>
             </>
           )}
@@ -1215,7 +1252,20 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
   minimap: <RI d="M2 4a2 2 0 012-2h8a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2z M2 6h12" />,
   book: <RI d="M2 2h4a3 3 0 013 3v9a3 3 0 00-3-3H2z M14 2h-4a3 3 0 00-3 3v9a3 3 0 013-3h4z" />,
   db: <RI d="M2 4c0-1.1 2.7-2 6-2s6 .9 6 2-2.7 2-6 2-6-.9-6-2z M2 4v8c0 1.1 2.7 2 6 2s6-.9 6-2V4 M2 8c0 1.1 2.7 2 6 2s6-.9 6-2" />,
+  group: <RI d="M3 3h10v10H3z M6 6h4v4H6z M2 14h2 M14 14h-2" />,
+  align: <RI d="M2 8h12 M8 2l4 6-4 6" />,
+  sublayout: <RI d="M3 3h4v4H3z M9 3h4v4H9z M3 9h4v4H3z M9 9h4v4H9z M13 13l2 2M15 13l-2 2" />,
 }
+
+/* C5 对齐菜单项 */
+const ALIGN_ITEMS: { key: string; label: string; icon: string }[] = [
+  { key: 'left', label: '左对齐', icon: 'M2 8h12 M5 4l-3 4 3 4 M14 4l-3 4 3 4' },
+  { key: 'right', label: '右对齐', icon: 'M2 8h12 M5 4l-3 4 3 4 M14 4l-3 4 3 4' },
+  { key: 'top', label: '顶对齐', icon: 'M8 2v12 M4 5l4-3 4 3 M4 14l4-3 4 3' },
+  { key: 'bottom', label: '底对齐', icon: 'M8 2v12 M4 5l4-3 4 3 M4 14l4-3 4 3' },
+  { key: 'centerH', label: '水平居中', icon: 'M2 8h12 M8 2l4 6-4 6' },
+  { key: 'centerV', label: '垂直居中', icon: 'M8 2v12 M2 8l6 4 6-4' },
+]
 
 /* ============ 空画布模板（问题7：一键生成骨架） ============ */
 const TEMPLATES: Record<string, FlowDSL> = {
