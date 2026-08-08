@@ -498,3 +498,31 @@ def test_open_api_version_isolation(client, external_db):
     assert r2.json()["result"]["count"] == 1  # v2: 只有 1200
     assert r1.json()["meta"]["version"] == "v1"
     assert r2.json()["meta"]["version"] == "v2"
+
+
+# ---------- A4: 登录页首启提示（无预填凭据，仅零用户时提示默认账号） ----------
+
+def test_first_run_after_admin(client):
+    """默认管理员已创建（init_db 后）→ 非首次运行，登录页不展示默认账号提示。"""
+    r = client.get("/api/auth/first-run")
+    assert r.status_code == 200
+    assert r.json() == {"first_run": False}
+
+
+def test_first_run_empty_db(tmp_path, monkeypatch):
+    """系统尚无任何用户 → 首次运行（登录页据此提示默认账号）。"""
+    meta_db = tmp_path / "meta_empty.db"
+    monkeypatch.setenv("DATASAIL_DATABASE_URL", f"sqlite:///{meta_db}")
+
+    from app import db as db_module
+    from app import models  # noqa: F401  # 注册 ORM 表
+
+    db_module.configure(f"sqlite:///{meta_db}")
+    db_module.Base.metadata.create_all(bind=db_module.engine)
+
+    from app.main import app
+
+    c = TestClient(app)
+    r = c.get("/api/auth/first-run")
+    assert r.status_code == 200
+    assert r.json() == {"first_run": True}

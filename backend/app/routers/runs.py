@@ -72,4 +72,8 @@ def get_run(run_id: int, db: Session = Depends(get_db), user: User = Depends(get
             raise HTTPException(status_code=404, detail="运行记录不存在")
     row = _row(r)
     row["node_outputs"] = r.node_outputs
+    # Run 13 运行详情页：完整入参 + 节点耗时瀑布 + 输出记录
+    row["params"] = r.params
+    row["node_durations"] = r.node_durations
+    row["output"] = r.output if hasattr(r, "output") else None
     return row

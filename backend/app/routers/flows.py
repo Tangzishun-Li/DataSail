@@ -43,6 +43,7 @@ def _engine_for(db: Session, user: User) -> Engine:
 
     惰性 provider：流程不含 sql_source（如 CSV/HTTP/常量流程）时无需任何数据源即可运行；
     只有真正执行 sql_source 且数据源缺失/无权访问时才报错。
+    file_provider：excel_source 节点从 file_assets 表按 id 取字节（归属隔离同上）。
     """
     q = db.query(DataSource)
     if not user.is_admin:
@@ -50,12 +51,22 @@ def _engine_for(db: Session, user: User) -> Engine:
     datasources = q.all()
     engine_map = build_engine_map(datasources)
 
+    from ..models import FileAsset
+
     def provider(ds_id: int):
         if ds_id not in engine_map:
             raise RuntimeError(f"数据源 #{ds_id} 不存在或无权访问，请先到「数据源」页创建/检查")
         return engine_map[ds_id]
 
-    return Engine(connection_provider=provider)
+    def file_provider(file_id: int):
+        asset = db.get(FileAsset, file_id)
+        if asset is None:
+            raise RuntimeError(f"文件 #{file_id} 不存在")
+        if not user.is_admin and asset.owner_id != user.id:
+            raise RuntimeError(f"文件 #{file_id} 不存在或无权访问")
+        return asset.content
+
+    return Engine(connection_provider=provider, file_provider=file_provider)
 
 
 def _dsl_to_flow(flow: Flow, dsl: dict, allow_empty: bool = False) -> FlowModel:
@@ -279,7 +290,10 @@ def debug_run(
             error=result.error or "",
             row_count=row_count,
             params_keys=list((body.params or {}).keys()),
+            params=body.params or None,
+            output=result.output,
             node_outputs=node_outputs,
+            node_durations=result.node_durations or None,
         )
     )
     db.commit()
@@ -287,8 +301,12 @@ def debug_run(
         raise HTTPException(status_code=400, detail=result.error)
     return {
         "output": result.output,
+        "outputs": {nid: out for nid, out in result.outputs.items()},
         "duration_ms": result.duration_ms,
         "node_outputs": node_outputs,
+        "node_status": result.node_status,
+        "node_errors": result.node_errors,
+        "node_durations": result.node_durations,
     }
 
 
@@ -465,3 +483,96 @@ def revoke_share(flow_id: int, db: Session = Depends(get_db), user: User = Depen
     if flow.share:
         db.delete(flow.share)
         db.commit()
+
+
+# ============ Run 13：字段字典自动提取 ============
+
+# SELECT 子句里的字段名（含聚合函数包裹、别名 as、反引号/引号包裹）
+_SELECT_FIELD_RE = re.compile(
+    r"""([A-Za-z_][A-Za-z0-9_.]*\s*\([^)]*\)|[A-Za-z_][A-Za-z0-9_.]*|\*)\s*(?:as\s+([A-Za-z_][A-Za-z0-9_]*))?""",
+    re.IGNORECASE,
+)
+
+
+def _strip_quotes(s: str) -> str:
+    return s.strip("`\"'[]").strip()
+
+
+@router.post("/{flow_id}/extract-fields")
+def extract_fields(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """从 DSL 正则扫描提取候选字段：SQL SELECT 列 / transform 输出 / 表达式 as 名。
+
+    返回 {fields: [{name, source, node_label}]}，供前端「字段字典」一键合并。
+    扫描规则（保守策略，宁缺勿滥）：
+    - sql_source：SELECT ... FROM 之间的列（含聚合函数与 as 别名）
+    - output：fields[].field / as
+    - transform/script：map fields、compute/script expressions 的 as
+    - join：右侧输出字段（left 表 + right 表去重键）
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    dsl = flow.dsl or {}
+    fields: list[dict] = []
+    seen: set[tuple[str, str]] = set()  # (name, source)
+
+    def add(name: str, source: str, node_label: str = "") -> None:
+        name = _strip_quotes(str(name))
+        if not name or name == "*":
+            return
+        key = (name, source)
+        if key in seen:
+            return
+        seen.add(key)
+        fields.append({"name": name, "source": source, "node_label": node_label})
+
+    for n in dsl.get("nodes", []):
+        ntype = n.get("type", "")
+        cfg = n.get("config") or {}
+        label = n.get("label") or n.get("id") or ""
+        if ntype == "sql_source":
+            sql = str(cfg.get("sql") or "")
+            m = re.search(r"\bselect\b(.*?)\bfrom\b", sql, re.IGNORECASE | re.DOTALL)
+            if m:
+                select_part = m.group(1)
+                # 去掉子查询与括号内容（简化），再按逗号切分
+                select_part = re.sub(r"\([^)]*\)", "", select_part)
+                for part in select_part.split(","):
+                    part = part.strip()
+                    if not part:
+                        continue
+                    fm = _SELECT_FIELD_RE.match(part)
+                    if fm:
+                        alias = fm.group(2)
+                        expr = fm.group(1) or ""
+                        # 函数包裹：取函数内的第一个裸标识符
+                        inner = re.search(r"\(([^)]*)\)", expr)
+                        if alias:
+                            add(alias, "sql 别名", label)
+                        elif expr.startswith("count("):
+                            add(f"count_{_strip_quotes(inner.group(1)) if inner else ''}", "sql 聚合", label)
+                        elif expr.startswith(("sum(", "avg(", "min(", "max(")):
+                            add(f"{expr.split('(')[0].lower()}_{_strip_quotes(inner.group(1)) if inner else ''}", "sql 聚合", label)
+                        elif inner:
+                            add(_strip_quotes(inner.group(1)), "sql 函数参数", label)
+                        else:
+                            add(_strip_quotes(expr), "sql 字段", label)
+        elif ntype == "output":
+            for f in cfg.get("fields") or []:
+                add(f.get("as") or f.get("field") or "", "输出字段", label)
+        elif ntype == "transform":
+            for f in cfg.get("fields") or []:
+                add(f.get("as") or f.get("field") or "", "映射输出", label)
+            for e in cfg.get("expressions") or []:
+                add(e.get("as") or "", "计算输出", label)
+        elif ntype == "script":
+            for e in cfg.get("expressions") or []:
+                add(e.get("as") or "", "脚本输出", label)
+        elif ntype == "join":
+            for f in cfg.get("right_fields") or []:
+                add(f.get("as") or f.get("field") or "", "连接输出", label)
+
+    # 去重（不同来源保留第一个）
+    by_name: dict[str, dict] = {}
+    for f in fields:
+        if f["name"] not in by_name:
+            by_name[f["name"]] = f
+    return {"fields": list(by_name.values())}

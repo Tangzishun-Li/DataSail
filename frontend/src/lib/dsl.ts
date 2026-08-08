@@ -27,6 +27,8 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
       return { method: 'GET', url: '', headers: {}, body: '', params: {}, data_path: '', timeout: 10 }
     case 'csv_source':
       return { csv_text: '', delimiter: ',', has_header: true }
+    case 'excel_source':
+      return { file_id: null, filename: '', sheet: '', has_header: true }
     case 'constant':
       return { fields: [], rows: [] }
     case 'join':
@@ -41,6 +43,8 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
       return { condition: '' }
     case 'output':
       return { fields: [] }
+    case 'note':
+      return { text: '' }
   }
 }
 

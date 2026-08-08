@@ -33,6 +33,9 @@ def _row(s: FlowSchedule, flow_name: str = "") -> dict:
         "cron": s.cron,
         "params": s.params or {},
         "enabled": s.enabled,
+        "max_retries": s.max_retries,
+        "retry_delay_minutes": s.retry_delay_minutes,
+        "retries_used": s.retries_used,
         "next_run_at": s.next_run_at.isoformat() if s.next_run_at else None,
         "created_at": s.created_at.isoformat() if s.created_at else None,
         "updated_at": s.updated_at.isoformat() if s.updated_at else None,
@@ -81,6 +84,11 @@ def _apply_patch(s: FlowSchedule, body: SchedulePatch) -> None:
         s.params = body.params
     if body.enabled is not None:
         s.enabled = body.enabled
+    if body.max_retries is not None:
+        s.max_retries = body.max_retries
+        s.retries_used = 0  # 改配置后重置重试计数
+    if body.retry_delay_minutes is not None:
+        s.retry_delay_minutes = body.retry_delay_minutes
     # 时间推进：cron 变化 / 从禁用恢复启用 → 从现在起算；禁用 → 置空
     if body.cron is not None or (body.enabled is True and not was_enabled):
         now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -117,6 +125,8 @@ def create_schedule(
         cron=body.cron.strip(),
         params=body.params,
         enabled=body.enabled,
+        max_retries=body.max_retries,
+        retry_delay_minutes=body.retry_delay_minutes,
         next_run_at=next_run_utc(body.cron, now_utc) if body.enabled else None,
         owner_id=user.id,
     )

@@ -92,6 +92,9 @@ def execute_schedule(db, schedule) -> dict:
 
     返回 {status, duration_ms, row_count, error}。推进采用「先推进再执行」：
     tick 并发双跑的风险窗口极小，且执行失败不阻塞后续周期。
+    Run 13 失败重试：max_retries > 0 且执行失败时，不推进到下一周期，
+    而是延迟 retry_delay_minutes 后重试（retries_used 递增）；重试耗尽或成功后
+    恢复常规推进。
     """
     from .engine.dsl import Edge, Flow as FlowModel, Node
     from .engine.engine import Engine
@@ -125,14 +128,40 @@ def execute_schedule(db, schedule) -> dict:
     params = render_params(schedule.params or {})
     datasources = db.query(DataSource).all()
     from .datasource import build_engine_map
+    from .models import FileAsset
 
     engine_map = build_engine_map(datasources)
-    engine = Engine(connection_provider=lambda ds_id: engine_map[ds_id])
+
+    def _file_provider(file_id: int) -> bytes:
+        asset = db.get(FileAsset, file_id)
+        if asset is None:
+            raise RuntimeError(f"文件 #{file_id} 不存在")
+        return asset.content
+
+    engine = Engine(
+        connection_provider=lambda ds_id: engine_map[ds_id],
+        file_provider=_file_provider,
+    )
     result = engine.run(f, params)
 
-    # 推进 next_run_at（无论成败都推进，避免卡死）
     now_utc = datetime.now(UTC).replace(tzinfo=None)
-    schedule.next_run_at = next_run_utc(schedule.cron, now_utc)
+    failed = bool(result.error)
+    retrying = False
+    if failed and schedule.max_retries and schedule.max_retries > 0:
+        if schedule.retries_used < schedule.max_retries:
+            # 失败重试：不推进到下一周期，延迟 retry_delay_minutes 后重试
+            schedule.retries_used += 1
+            schedule.next_run_at = now_utc + timedelta(minutes=schedule.retry_delay_minutes)
+            retrying = True
+        else:
+            # 重试额度耗尽：推进下一周期，清零计数
+            schedule.retries_used = 0
+            schedule.next_run_at = next_run_utc(schedule.cron, now_utc)
+    else:
+        # 成功 / 未配置重试：推进下一周期，清零计数
+        schedule.retries_used = 0
+        schedule.next_run_at = next_run_utc(schedule.cron, now_utc)
+
     db.add(
         FlowRun(
             flow_id=schedule.flow_id,
@@ -143,6 +172,8 @@ def execute_schedule(db, schedule) -> dict:
             error=result.error or "",
             row_count=_row_count(result.output),
             params_keys=list(params.keys()),
+            params=params,
+            node_durations=result.node_durations,
         )
     )
     db.commit()
@@ -151,6 +182,8 @@ def execute_schedule(db, schedule) -> dict:
         "duration_ms": result.duration_ms,
         "row_count": _row_count(result.output),
         "error": result.error,
+        "retrying": retrying,
+        "retries_used": schedule.retries_used,
     }
 
 

@@ -62,7 +62,19 @@ _MIGRATE_COLUMNS = {
     "datasources": {"owner_id": "INTEGER"},
     "flows": {"owner_id": "INTEGER"},
     "api_keys": {"owner_id": "INTEGER"},
-    "flow_schedules": {"owner_id": "INTEGER"},
+    # Run 13：定时任务失败重试
+    "flow_schedules": {
+        "owner_id": "INTEGER",
+        "max_retries": "INTEGER NOT NULL DEFAULT 0",
+        "retry_delay_minutes": "INTEGER NOT NULL DEFAULT 5",
+        "retries_used": "INTEGER NOT NULL DEFAULT 0",
+    },
+    # Run 13：运行详情页（完整入参 / 节点耗时瀑布）
+    "flow_runs": {
+        "params": "JSON",
+        "output": "JSON",
+        "node_durations": "JSON",
+    },
 }
 
 
