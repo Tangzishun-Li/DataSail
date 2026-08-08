@@ -15,6 +15,18 @@ type EditorMode = 'visual' | 'json'
 /** Office 风格功能区标签页 */
 type RibbonTab = 'file' | 'edit' | 'run' | 'view' | 'data'
 
+/** B2：试运行参数 JSON 实时校验。返回错误信息；空串视为合法（等价 {}）。 */
+function validateDebugJson(v: string): string | null {
+  const t = v.trim()
+  if (!t) return null
+  try {
+    JSON.parse(t)
+    return null
+  } catch (e: any) {
+    return e?.message ?? 'JSON 语法错误'
+  }
+}
+
 export default function FlowEditorPage() {
   const { id } = useParams<{ id: string }>()
   const flowId = Number(id)
@@ -35,6 +47,8 @@ export default function FlowEditorPage() {
   const [debugParams, setDebugParams] = useState<Record<string, any>>({})
   const [paramErrors, setParamErrors] = useState<string[]>([])
   const [debugJson, setDebugJson] = useState('{}')
+  /* B2：试运行参数 JSON 实时校验（无开始节点参数时的裸 JSON 输入框） */
+  const [debugJsonError, setDebugJsonError] = useState<string | null>(null)
   const [leavePending, setLeavePending] = useState<{ target: string } | null>(null)
   const [layoutEpoch, setLayoutEpoch] = useState(0)
   const [runsOpen, setRunsOpen] = useState(false)
@@ -251,12 +265,12 @@ export default function FlowEditorPage() {
   const runDebug = async () => {
     let params = debugParams
     if (!startParams.length) {
-      try {
-        params = JSON.parse(debugJson || '{}')
-      } catch {
-        flash(false, '试运行参数 JSON 格式错误')
+      const err = validateDebugJson(debugJson)
+      if (err) {
+        flash(false, `试运行参数 JSON 格式错误：${err}`)
         return
       }
+      params = JSON.parse(debugJson || '{}')
     }
     const errors = startParams.filter((p) => p.required && (params[p.name] === undefined || params[p.name] === null || params[p.name] === ''))
     setParamErrors(errors.map((p) => p.name))
@@ -488,6 +502,18 @@ export default function FlowEditorPage() {
     })
   }, [startParams])
 
+  /* B2：试运行参数栏「去开始节点添加参数」——定位 start 节点并展开属性面板；无 start 节点时提示先添加 */
+  const hasStartNode = useMemo(() => !!dsl?.nodes.find((n) => n.type === 'start'), [dsl])
+  const goToStartNode = () => {
+    const start = dsl?.nodes.find((n) => n.type === 'start')
+    if (!start) {
+      flash(false, '画布中还没有「开始」节点，请先从节点库添加')
+      if (!uiState.paletteOpen) canvasCmd('toggle-palette')()
+      return
+    }
+    window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: start.id }))
+  }
+
   const hasDsl = dsl !== null
 
   return (
@@ -705,12 +731,47 @@ export default function FlowEditorPage() {
             </>
           ) : (
             <>
-              <input
-                className="input w-72 font-mono text-xs"
-                placeholder='{"status": "PAID", "page": 1}'
-                value={debugJson}
-                onChange={(e) => setDebugJson(e.target.value)}
-              />
+              {/* B2：裸 JSON 输入框实时校验——合法打绿勾 / 非法红框 + 错误信息 */}
+              <div className="relative">
+                <input
+                  className={`input w-72 pr-7 font-mono text-xs ${debugJsonError ? '!border-[#ef4444] focus:!border-[#ef4444]' : ''}`}
+                  placeholder='{"status": "PAID", "page": 1}'
+                  value={debugJson}
+                  onChange={(e) => {
+                    const v = e.target.value
+                    setDebugJson(v)
+                    setDebugJsonError(validateDebugJson(v))
+                  }}
+                />
+                {debugJsonError ? (
+                  <span
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[#ef4444]"
+                    title={debugJsonError}
+                  >
+                    ✕
+                  </span>
+                ) : debugJson.trim() ? (
+                  <span
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[#22c55e]"
+                    title="JSON 格式正确"
+                  >
+                    ✓
+                  </span>
+                ) : null}
+              </div>
+              {debugJsonError && (
+                <span className="max-w-[260px] truncate text-[11px] text-[#ef4444]" title={debugJsonError}>
+                  JSON 错误：{debugJsonError}
+                </span>
+              )}
+              {/* B2：直达「开始」节点声明参数的入口 */}
+              <button
+                onClick={goToStartNode}
+                className="text-[11px] text-[#3b82f6] transition-colors hover:text-[#60a5fa] hover:underline"
+                title={hasStartNode ? '定位「开始」节点并展开属性面板，声明试运行参数' : '画布中还没有「开始」节点，请先添加'}
+              >
+                去开始节点添加参数 →
+              </button>
               <span className="ml-auto text-[10px] text-[#6f6f78]">未声明参数，直接以 JSON 传入</span>
             </>
           )}
