@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { dataSourceApi } from '../api/client'
+import { CardListSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Select } from '../components/ui'
 import type { DataSource } from '../types'
 
@@ -16,8 +17,21 @@ export default function DataSourcesPage() {
   const [deleting, setDeleting] = useState<DataSource | null>(null)
   const [refs, setRefs] = useState<{ total: number; flows: { id: number; name: string }[] } | null>(null)
   const [refsLoading, setRefsLoading] = useState(false)
+  /** D2：列表加载态 / 加载失败态 */
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
 
-  const load = async () => setItems(await dataSourceApi.list())
+  const load = async () => {
+    setLoading(true)
+    setLoadError('')
+    try {
+      setItems(await dataSourceApi.list())
+    } catch (err: any) {
+      setLoadError(err.message)
+    } finally {
+      setLoading(false)
+    }
+  }
   useEffect(() => {
     load()
   }, [])
@@ -115,7 +129,11 @@ export default function DataSourcesPage() {
         </form>
       )}
 
-      {items.length === 0 ? (
+      {loading && items.length === 0 ? (
+        <CardListSkeleton count={6} />
+      ) : loadError && items.length === 0 ? (
+        <LoadError message={`数据源列表加载失败：${loadError}`} onRetry={load} />
+      ) : items.length === 0 ? (
         <div className="card border-dashed p-12 text-center">
           <div className="text-sm text-[#a1a1aa]">还没有数据源</div>
           <div className="mt-1 text-xs text-[#6f6f78]">新增一个 MySQL / PostgreSQL / SQLite 连接，供流程查询使用</div>
@@ -159,7 +177,10 @@ export default function DataSourcesPage() {
           title="删除数据源"
           message={
             refsLoading ? (
-              '正在查询引用该数据源的流程…'
+              <div className="py-2">
+                <div className="mb-2 text-xs text-[#6f6f78]">正在查询引用该数据源的流程…</div>
+                <TableSkeleton rows={2} cols={3} />
+              </div>
             ) : refs && refs.total > 0 ? (
               <div>
                 <div>

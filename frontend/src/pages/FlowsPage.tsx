@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ApiError, clearToken, flowApi, openApiUrl } from '../api/client'
 import ShareDialog from '../components/ShareDialog'
+import { CardListSkeleton, LoadError } from '../components/Skeleton'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { FLOW_TEMPLATES } from '../lib/templates'
 import type { FlowDSL } from '../types'
@@ -73,6 +74,9 @@ type Filter = 'all' | 'published' | 'draft' | 'archived'
 export default function FlowsPage() {
   const [flows, setFlows] = useState<FlowItem[]>([])
   const [error, setError] = useState('')
+  /** D2：列表加载态 / 加载失败态（与操作类 error 分离，失败可一键重试） */
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [msg, setMsg] = useState('')
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
@@ -91,14 +95,19 @@ export default function FlowsPage() {
   const navigate = useNavigate()
 
   const load = useCallback(async () => {
+    setLoading(true)
+    setLoadError('')
     try {
       setFlows(await flowApi.list(filter === 'archived'))
     } catch (err: any) {
+      setLoadError(err.message)
       setError(err.message)
       if (err instanceof ApiError && err.status === 401) {
         clearToken()
         navigate('/login')
       }
+    } finally {
+      setLoading(false)
     }
   }, [filter, navigate])
 
@@ -321,7 +330,11 @@ export default function FlowsPage() {
       {error && <div className="mb-4 rounded-md border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{error}</div>}
       {msg && <div className="mb-4 rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 px-3 py-2 text-xs text-[#86efac]">{msg}</div>}
 
-      {flows.length === 0 ? (
+      {loading && flows.length === 0 ? (
+        <CardListSkeleton count={6} />
+      ) : loadError && flows.length === 0 ? (
+        <LoadError message={`流程列表加载失败：${loadError}`} onRetry={load} />
+      ) : flows.length === 0 ? (
         <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
           <div className="text-sm text-[#a1a1aa]">{filter === 'archived' ? '没有归档的流程' : '还没有流程'}</div>
           <div className="text-xs text-[#6f6f78]">
