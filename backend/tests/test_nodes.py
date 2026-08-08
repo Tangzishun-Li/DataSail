@@ -851,3 +851,37 @@ def test_aggregate_sum_rounds_float_noise():
     df = _df([{"amount": 0.1}, {"amount": 0.2}])
     out = execute_transform(cfg, df)
     assert out.records[0]["total"] == 0.3
+
+
+def test_aggregate_avg_rounds_float_noise():
+    """P1-3：聚合 avg 的除法噪声在 finalize 时 round 6（0.6000000000000001/3 → 0.2）。"""
+    from app.engine.dsl import Aggregation, TransformConfig
+    from app.engine.nodes import execute_transform
+
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=[],
+        aggregations=[Aggregation(field="amount", func="avg", as_="mean")],
+    )
+    df = _df([{"amount": 0.1}, {"amount": 0.2}, {"amount": 0.3}])
+    out = execute_transform(cfg, df)
+    assert out.records[0]["mean"] == 0.2  # 未 round 会是 0.20000000000000004
+
+
+def test_aggregate_min_max_clean_via_from_records():
+    """P1-3：聚合 min/max 的原值本身带噪声时，入库即清理。"""
+    from app.engine.dsl import Aggregation, TransformConfig
+    from app.engine.nodes import execute_transform
+
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=[],
+        aggregations=[
+            Aggregation(field="amount", func="min", as_="lo"),
+            Aggregation(field="amount", func="max", as_="hi"),
+        ],
+    )
+    df = _df([{"amount": 28992.749999999996}, {"amount": 12779.609999999999}])
+    out = execute_transform(cfg, df)
+    assert out.records[0]["lo"] == 12779.61
+    assert out.records[0]["hi"] == 28992.75
