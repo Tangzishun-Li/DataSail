@@ -476,6 +476,7 @@ export default function FlowEditorPage() {
             <span className="badge badge-green" title="最新发布版本；再次点击发布将迭代为下一版本，旧版本 URL 不受影响">
               已发布 · {version}
             </span>
+            {/* 版本历史：只做查看（列表展示各版本发布时间）；预览旧 DSL / 一键回滚见 C4 */}
             {versions.length > 1 && (
               <div className="w-44">
                 <Select
@@ -484,18 +485,25 @@ export default function FlowEditorPage() {
                   optionLabels={Object.fromEntries(
                     versions.map((v) => [v.version, `${v.version} · ${v.created_at ? new Date(v.created_at).toLocaleString() : ''}`]),
                   )}
-                  onChange={(v) => {
-                    if (v) {
-                      // 复制真实调用地址（桌面端用运行时 API base，Web 用同源）——不再复制死链
-                      navigator.clipboard?.writeText(openApiUrl(flowId, v))
-                      flash(true, `已复制 ${v} 调用地址（POST /api/open/${flowId}/${v}）`)
-                    }
+                  onChange={() => {
+                    /* 查看专用：选中版本不产生任何副作用（复制地址走右侧独立按钮；回滚见 C4） */
                   }}
                   placeholder={`版本历史 (${versions.length})`}
                   searchable={false}
                 />
               </div>
             )}
+            {/* 复制调用地址：独立按钮，复制当前版本开放 API 地址（桌面端用运行时 API base，Web 用同源） */}
+            <button
+              onClick={() => {
+                navigator.clipboard?.writeText(openApiUrl(flowId, version))
+                flash(true, `已复制 ${version} 调用地址（POST /api/open/${flowId}/${version}）`)
+              }}
+              className="shrink-0 rounded-md border border-[#333338] bg-[#232327] px-2 py-1 text-[11px] text-[#d4d4d8] transition-colors hover:border-[#3b82f6]/50 hover:text-[#93c5fd]"
+              title="复制当前版本开放 API 调用地址"
+            >
+              复制调用地址
+            </button>
           </div>
         ) : (
           <span className="badge" title="尚未发布；发布后生成开放 API 端口">
