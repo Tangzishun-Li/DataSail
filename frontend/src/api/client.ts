@@ -128,6 +128,24 @@ export const dataSourceApi = {
   test: (id: number) => api(`/api/datasources/${id}/test`, { method: 'POST' }),
 }
 
+/** Run 13：Excel/CSV 文件资产（excel_source 节点数据来源） */
+export const filesApi = {
+  upload: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return api<{ id: number; filename: string; size: number; sheet_names: string[] }>('/api/files', {
+      method: 'POST',
+      body: fd,
+    })
+  },
+  preview: (id: number, sheet = '', hasHeader = true) =>
+    api<{ schema: { name: string; type: string }[]; records: any[]; total: number }>(
+      `/api/files/${id}/preview?rows=5&sheet=${encodeURIComponent(sheet)}&has_header=${hasHeader}`
+    ),
+  list: () => api<{ id: number; filename: string; size: number; sheet_names: string[] }[]>('/api/files'),
+  remove: (id: number) => api(`/api/files/${id}`, { method: 'DELETE' }),
+}
+
 export const flowApi = {
   list: (archived = false) => api(`/api/flows${archived ? '?archived=true' : ''}`),
   create: (body: any) => api('/api/flows', { method: 'POST', body: JSON.stringify(body) }),
@@ -179,6 +197,31 @@ export const flowApi = {
   shareInfo: (id: number) => api<{ url: string; token_prefix: string; expires_at: string | null; created_at: string | null }>(`/api/flows/${id}/share`),
   /** 撤销分享 */
   revokeShare: (id: number) => api(`/api/flows/${id}/share`, { method: 'DELETE' }),
+  /** Run 13：字段字典自动提取（SQL/表达式正则扫描） */
+  extractFields: (id: number) =>
+    api<{ fields: { name: string; source: string; node_label: string }[] }>(`/api/flows/${id}/extract-fields`, { method: 'POST' }),
+}
+
+/** Run 13：测试用例集（保存参数集 + 期望输出，一键回归） */
+export const testcaseApi = {
+  list: (flowId: number) => api<{ id: number; name: string; params: any; expected: any; created_at: string | null }[]>(`/api/flows/${flowId}/testcases`),
+  create: (flowId: number, body: { name: string; params: any; expected?: any }) =>
+    api(`/api/flows/${flowId}/testcases`, { method: 'POST', body: JSON.stringify(body) }),
+  patch: (caseId: number, body: any) => api(`/api/testcases/${caseId}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  remove: (caseId: number) => api(`/api/testcases/${caseId}`, { method: 'DELETE' }),
+  run: (caseId: number) => api(`/api/testcases/${caseId}/run`, { method: 'POST' }),
+  runAll: (flowId: number) =>
+    api<{ total: number; passed: number; failed: number; results: { id: number; name: string; pass: boolean; detail?: string; error?: string; row_count?: number; duration_ms?: number }[] }>(
+      `/api/flows/${flowId}/testcases/run-all`,
+      { method: 'POST' }
+    ),
+}
+
+/** Run 13：Webhook 触发运行 */
+export const webhookApi = {
+  create: (flowId: number) => api<{ token: string; url: string }>(`/api/flows/${flowId}/webhook`, { method: 'POST' }),
+  info: (flowId: number) => api<{ token_prefix: string; enabled: boolean; url: string; created_at: string | null }>(`/api/flows/${flowId}/webhook`),
+  revoke: (flowId: number) => api(`/api/flows/${flowId}/webhook`, { method: 'DELETE' }),
 }
 
 export const apiKeyApi = {

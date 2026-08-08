@@ -14,7 +14,7 @@ import PropertyPanel from './PropertyPanel'
 import { dslToRf, newId, rfToDsl } from '../lib/dsl'
 import type { RFNodeData } from '../lib/dsl'
 import { applyLayout, needsLayout } from '../lib/layout'
-import type { FlowDSL } from '../types'
+import type { DebugResult, FlowDSL } from '../types'
 import { NODE_META } from '../types'
 
 const nodeTypes = { flowNode: FlowNodeCard }
@@ -38,6 +38,10 @@ interface Props {
   datasources?: { id: number; name: string }[]
   /** 流程 id：用于视口记忆（localStorage 按流程恢复上次缩放位置） */
   flowId?: number
+  /** Run 13：最近一次试运行结果（节点着色 + 悬浮数据预览 + 连线动画） */
+  runResult?: DebugResult | null
+  /** 节点 id → 显示名（着色悬浮提示用） */
+  nodeLabelById?: Record<string, string>
 }
 
 type Snapshot = { nodes: Node[]; edges: Edge[] }
@@ -56,6 +60,8 @@ export default function FlowCanvas({
   onOpenFieldNotes,
   datasources,
   flowId,
+  runResult,
+  nodeLabelById,
 }: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
@@ -64,6 +70,14 @@ export default function FlowCanvas({
   const [panelOpen, setPanelOpen] = useState(true)
   const [minimapOn, setMinimapOn] = useState(true)
   const [ctxMenu, setCtxMenu] = useState<CtxMenu>(null)
+  /* Run 13：节点悬浮数据预览（hover 显示前 5 行） */
+  const [hoverNode, setHoverNode] = useState<{ id: string; x: number; y: number } | null>(null)
+  /* Run 13：画布节点搜索（Ctrl+F） */
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  /* Run 13：快捷键面板（Ctrl+/） */
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const { getZoom, setCenter, setViewport, zoomIn, zoomOut, fitView } = useReactFlow()
 
   // 最新 nodes/edges 的 ref：事件处理器（如快速连点节点库）总能拿到最新值
@@ -129,6 +143,46 @@ export default function FlowCanvas({
     },
     [onChange]
   )
+
+  /* ---------- Run 13：试运行结果着色 + 连线动画 ----------
+   * node_status: ok → 绿边；error → 红边；未执行 → 灰（不覆盖 selected 高亮）。
+   * 连边：全部执行成功时加流动动画（animated）；有失败节点时失败节点的下游边保持静态灰。
+   */
+  useEffect(() => {
+    if (!runResult) {
+      // 关闭试运行结果：清掉着色与动画
+      setNodes((ns) => ns.map((n) => ({ ...n, data: { ...(n.data as any), runStatus: undefined, runError: undefined } })))
+      setEdges((es) => es.map((e) => ({ ...e, animated: false })))
+      return
+    }
+    const status = runResult.node_status ?? {}
+    const errors = runResult.node_errors ?? {}
+    setNodes((ns) =>
+      ns.map((n) => {
+        const d = n.data as RFNodeData
+        const st = status[n.id]
+        return {
+          ...n,
+          data: {
+            ...d,
+            runStatus: st === 'ok' ? 'ok' : st === 'error' ? 'error' : undefined,
+            runError: errors[n.id],
+          },
+        }
+      })
+    )
+    setEdges((es) =>
+      es.map((e) => {
+        const srcOk = status[e.source] === 'ok'
+        const tgtOk = status[e.target] === 'ok'
+        return {
+          ...e,
+          // 源与目标都成功才流动（失败节点下游保持静止，直观显示断点）
+          animated: srcOk && tgtOk,
+        }
+      })
+    )
+  }, [runResult, setNodes, setEdges])
 
   /* ---------- 视口记忆：按流程存 localStorage，再次打开恢复上次缩放位置 ---------- */
   const viewportAppliedRef = useRef(false)
@@ -490,6 +544,41 @@ export default function FlowCanvas({
     return () => window.removeEventListener('keydown', onKey)
   }, [deleteSelected])
 
+  /* ---------- Run 13：Ctrl+F 画布节点搜索 / Ctrl+/ 快捷键面板 ---------- */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      const tag = t?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return
+      const mod = e.metaKey || e.ctrlKey
+      if (mod && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        setSearchOpen((v) => {
+          if (!v) setSearchQuery('')
+          return !v
+        })
+      } else if (mod && e.key === '/') {
+        e.preventDefault()
+        setShortcutsOpen((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  // 搜索框打开时自动聚焦
+  useEffect(() => {
+    if (searchOpen) setTimeout(() => searchInputRef.current?.focus(), 60)
+  }, [searchOpen])
+
+  // 节点悬浮：记录位置（用于 hover 数据预览浮层）；离开画布清除
+  const onNodeMouseEnter = useCallback((_e: React.MouseEvent, node: Node) => {
+    const el = document.querySelector(`[data-id="${node.id}"]`) as HTMLElement | null
+    const rect = el?.getBoundingClientRect()
+    setHoverNode({ id: node.id, x: rect ? rect.right + 8 : 0, y: rect ? rect.top : 0 })
+  }, [])
+  const onNodeMouseLeave = useCallback(() => setHoverNode(null), [])
+
   /* ---------- 节点右键菜单：复制 / 删除 / 断开全部连线 ---------- */
   const onNodeContextMenu = useCallback((e: React.MouseEvent, node: Node) => {
     e.preventDefault()
@@ -637,6 +726,52 @@ export default function FlowCanvas({
   const nodeCount = nodes.length
   const edgeCount = edges.length
 
+  /* ---------- Run 13：节点搜索匹配（按标签/类型名/ID/配置关键字） ---------- */
+  const searchMatches = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return []
+    return nodes.filter((n) => {
+      const d = n.data as RFNodeData
+      const meta = NODE_META[d.nodeType]
+      const hay = [
+        d.label,
+        meta?.label,
+        meta?.description,
+        n.id,
+        JSON.stringify(d.config ?? {}),
+      ]
+        .join(' ')
+        .toLowerCase()
+      return hay.includes(q)
+    })
+  }, [nodes, searchQuery])
+
+  const focusNodeById = useCallback(
+    (nid: string) => {
+      const n = nodesRef.current.find((x) => x.id === nid)
+      if (!n) return
+      setSelected({ kind: 'node', id: nid })
+      setNodes((ns) => ns.map((x) => ({ ...x, selected: x.id === nid })))
+      setCenter(n.position.x + 95, n.position.y + 40, { zoom: Math.max(getZoom() || 1, 1), duration: 300 })
+    },
+    [setCenter, getZoom, setNodes]
+  )
+
+  // 搜索框内回车：定位下一个匹配
+  const [searchIndex, setSearchIndex] = useState(0)
+  useEffect(() => {
+    setSearchIndex(0)
+  }, [searchQuery, searchOpen])
+  const cycleSearch = useCallback(
+    (dir: 1 | -1) => {
+      if (!searchMatches.length) return
+      const next = (searchIndex + dir + searchMatches.length) % searchMatches.length
+      setSearchIndex(next)
+      focusNodeById(searchMatches[next].id)
+    },
+    [searchMatches, searchIndex, focusNodeById]
+  )
+
   return (
     <div className="flex h-full">
       {/* 左侧节点库（可折叠；自身滚动，不撑高页面） */}
@@ -678,6 +813,8 @@ export default function FlowCanvas({
           onNodeClick={onNodeClick}
           onEdgeClick={onEdgeClick}
           onNodeContextMenu={onNodeContextMenu}
+          onNodeMouseEnter={onNodeMouseEnter}
+          onNodeMouseLeave={onNodeMouseLeave}
           onNodeDragStart={onNodeDragStart}
           onNodeDragStop={onNodeDragStop}
           onMoveEnd={(_e, vp) => saveViewport(vp)}
@@ -715,6 +852,136 @@ export default function FlowCanvas({
             />
           )}
         </ReactFlow>
+
+        {/* Run 13：节点悬浮数据预览（hover 显示前 5 行） */}
+        {hoverNode && runResult?.node_outputs?.[hoverNode.id] && (
+          <HoverPreview
+            data={runResult.node_outputs[hoverNode.id]}
+            label={nodeLabelById?.[hoverNode.id] ?? hoverNode.id}
+            x={hoverNode.x}
+            y={hoverNode.y}
+            onClose={() => setHoverNode(null)}
+          />
+        )}
+
+        {/* Run 13：Ctrl+F 画布节点搜索 */}
+        {searchOpen && (
+          <div
+            className="absolute left-1/2 top-3 z-30 w-[420px] -translate-x-1/2 rounded-lg border border-[#3b82f6]/40 bg-[#1c1c1f]/95 p-2 shadow-2xl backdrop-blur"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setSearchOpen(false)
+                e.stopPropagation()
+              }
+            }}
+          >
+            <div className="flex items-center gap-2">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" className="shrink-0 text-[#6f6f78]">
+                <circle cx="7" cy="7" r="5" stroke="currentColor" strokeWidth="1.4" />
+                <path d="M11 11l3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
+              <input
+                ref={searchInputRef}
+                className="min-w-0 flex-1 bg-transparent text-[13px] text-[#e4e4e7] outline-none placeholder:text-[#6f6f78]"
+                placeholder="搜索节点（名称 / 类型 / ID / 配置内容）…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') cycleSearch(e.shiftKey ? -1 : 1)
+                }}
+              />
+              <span className="shrink-0 text-[10px] text-[#6f6f78]">
+                {searchMatches.length ? `${searchIndex + 1}/${searchMatches.length}` : '无匹配'}
+              </span>
+              <button
+                onClick={() => setSearchOpen(false)}
+                className="shrink-0 rounded px-1 text-[#6f6f78] hover:text-[#e4e4e7]"
+                title="关闭（Esc）"
+              >
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+                  <path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                </svg>
+              </button>
+            </div>
+            {searchMatches.length > 0 && (
+              <div className="mt-1.5 max-h-44 overflow-y-auto">
+                {searchMatches.map((n, i) => {
+                  const d = n.data as RFNodeData
+                  const meta = NODE_META[d.nodeType]
+                  return (
+                    <button
+                      key={n.id}
+                      onClick={() => {
+                        setSearchIndex(i)
+                        focusNodeById(n.id)
+                      }}
+                      className={`flex w-full items-center gap-2 rounded px-2 py-1 text-left text-xs ${
+                        i === searchIndex ? 'bg-[#3b82f6]/20 text-[#e4e4e7]' : 'text-[#a1a1aa] hover:bg-[#2b2b30]'
+                      }`}
+                    >
+                      <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: meta?.color }} />
+                      <span className="truncate">{d.label || meta?.label}</span>
+                      <span className="ml-auto shrink-0 font-mono text-[10px] text-[#6f6f78]">{n.id}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Run 13：快捷键面板（Ctrl+/） */}
+        {shortcutsOpen && (
+          <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/40" onClick={() => setShortcutsOpen(false)}>
+            <div
+              className="w-[440px] overflow-hidden rounded-xl border border-[#333338] bg-[#1c1c1f] shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-[#333338] px-4 py-2.5">
+                <span className="text-[13px] font-semibold text-[#e4e4e7]">快捷键</span>
+                <button onClick={() => setShortcutsOpen(false)} className="btn btn-ghost px-2 py-1 text-[11px]">
+                  关闭
+                </button>
+              </div>
+              <div className="max-h-[60vh] overflow-y-auto p-4">
+                <ShortcutTable
+                  groups={[
+                    {
+                      title: '画布',
+                      items: [
+                        ['Ctrl/⌘ + F', '搜索并定位节点'],
+                        ['Ctrl/⌘ + /', '打开/关闭本面板'],
+                        ['Ctrl + 滚轮', '缩放画布'],
+                        ['双击空白', '适应画布'],
+                        ['Esc', '取消选中 / 关闭浮层'],
+                      ],
+                    },
+                    {
+                      title: '编辑',
+                      items: [
+                        ['Ctrl/⌘ + Z', '撤销'],
+                        ['Ctrl/⌘ + Shift + Z / Y', '重做'],
+                        ['Ctrl/⌘ + C / V', '复制 / 粘贴选中'],
+                        ['Ctrl/⌘ + D', '快速复制（复制并粘贴）'],
+                        ['Delete / Backspace', '删除选中'],
+                        ['Ctrl/⌘ + S', '保存流程'],
+                      ],
+                    },
+                    {
+                      title: '节点操作',
+                      items: [
+                        ['单击节点', '选中并打开属性面板'],
+                        ['左键拖拽', '框选多选'],
+                        ['右键节点', '复制 / 断开连线 / 删除'],
+                      ],
+                    },
+                  ]}
+                />
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* 节点右键菜单（复制 / 删除 / 断开连线） */}
         {ctxMenu && (
@@ -856,6 +1123,98 @@ function CustomControls({ onZoomIn, onZoomOut, onFit }: { onZoomIn: () => void; 
           <path d="M2 6V2h4 M14 6V2h-4 M2 10v4h4 M14 10v4h-4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
         </svg>
       </button>
+    </div>
+  )
+}
+
+/* ============ Run 13：节点悬浮数据预览（hover 显示前 5 行） ============ */
+function HoverPreview({
+  data,
+  label,
+  x,
+  y,
+  onClose,
+}: {
+  data: { schema: { name: string; type: string }[]; records: any[] }
+  label: string
+  x: number
+  y: number
+  onClose: () => void
+}) {
+  const records = data.records ?? []
+  const cols = data.schema?.slice(0, 6).map((c) => c.name) ?? []
+  const left = Math.min(x, (window.innerWidth || 1400) - 360)
+  const top = Math.min(y, (window.innerHeight || 800) - 200)
+  return (
+    <div
+      className="pointer-events-auto absolute z-30 w-[330px] overflow-hidden rounded-lg border border-[#333338] bg-[#1c1c1f]/98 shadow-2xl backdrop-blur"
+      style={{ left, top }}
+      onMouseLeave={onClose}
+    >
+      <div className="flex items-center gap-2 border-b border-[#333338] bg-[#232327] px-3 py-1.5">
+        <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
+        <span className="truncate text-[11px] font-medium text-[#e4e4e7]">{label}</span>
+        <span className="ml-auto shrink-0 text-[10px] text-[#6f6f78]">
+          {records.length} 行 · 前 {Math.min(records.length, 5)} 行
+        </span>
+      </div>
+      {records.length === 0 ? (
+        <div className="px-3 py-3 text-center text-[11px] text-[#6f6f78]">无记录</div>
+      ) : (
+        <div className="overflow-x-auto p-2">
+          <table className="tbl !text-[10px]">
+            <thead>
+              <tr>
+                {cols.map((c) => (
+                  <th key={c}>{c}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {records.slice(0, 5).map((r, i) => (
+                <tr key={i}>
+                  {cols.map((c) => (
+                    <td key={c} className="max-w-[90px] truncate font-mono">
+                      {formatHoverCell(r[c])}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function formatHoverCell(v: any): string {
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    if (Number.isInteger(v)) return v.toLocaleString('zh-CN')
+    return Number(v.toFixed(6)).toLocaleString('zh-CN', { maximumFractionDigits: 6 })
+  }
+  return String(v ?? '')
+}
+
+/* ============ Run 13：快捷键面板（Ctrl+/） ============ */
+function ShortcutTable({ groups }: { groups: { title: string; items: [string, string][] }[] }) {
+  return (
+    <div className="space-y-4">
+      {groups.map((g) => (
+        <div key={g.title}>
+          <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#6f6f78]">{g.title}</div>
+          <div className="space-y-1">
+            {g.items.map(([keys, desc]) => (
+              <div key={keys} className="flex items-center justify-between gap-3 rounded px-2 py-1 hover:bg-[#232327]">
+                <kbd className="rounded border border-[#3a3a41] bg-[#2b2b30] px-1.5 py-0.5 font-mono text-[10px] text-[#93c5fd]">
+                  {keys}
+                </kbd>
+                <span className="text-right text-[11px] text-[#a1a1aa]">{desc}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
     </div>
   )
 }

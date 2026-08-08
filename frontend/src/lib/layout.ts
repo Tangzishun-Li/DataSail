@@ -14,6 +14,8 @@ export const NODE_SIZE: Record<string, { w: number; h: number }> = {
   script: { w: 200, h: 90 },
   branch: { w: 190, h: 92 },
   output: { w: 190, h: 76 },
+  excel_source: { w: 200, h: 96 },
+  note: { w: 180, h: 90 },
 }
 
 const GAP_X = 64

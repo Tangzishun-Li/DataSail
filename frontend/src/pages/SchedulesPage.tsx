@@ -55,6 +55,8 @@ export default function SchedulesPage() {
     cron: '0 9 * * *',
     params: '{}',
     enabled: true,
+    max_retries: 0,
+    retry_delay_minutes: 5,
   })
 
   // 弹窗
@@ -87,7 +89,7 @@ export default function SchedulesPage() {
 
   const openCreate = () => {
     setEditing(null)
-    setForm({ name: '', flow_id: '', version: '', cron: '0 9 * * *', params: '{}', enabled: true })
+    setForm({ name: '', flow_id: '', version: '', cron: '0 9 * * *', params: '{}', enabled: true, max_retries: 0, retry_delay_minutes: 5 })
     setVersions([])
     setFormOpen(true)
   }
@@ -101,6 +103,8 @@ export default function SchedulesPage() {
       cron: s.cron,
       params: JSON.stringify(s.params ?? {}, null, 2),
       enabled: s.enabled,
+      max_retries: s.max_retries ?? 0,
+      retry_delay_minutes: s.retry_delay_minutes ?? 5,
     })
     loadVersions(String(s.flow_id))
     setFormOpen(true)
@@ -143,6 +147,8 @@ export default function SchedulesPage() {
         cron: form.cron,
         params,
         enabled: form.enabled,
+        max_retries: Number(form.max_retries) || 0,
+        retry_delay_minutes: Number(form.retry_delay_minutes) || 5,
       }
       if (editing) {
         await scheduleApi.patch(editing.id, body)
@@ -266,6 +272,7 @@ export default function SchedulesPage() {
               <th>名称</th>
               <th>流程 / 版本</th>
               <th>cron</th>
+              <th>失败重试</th>
               <th>下次运行</th>
               <th>状态</th>
               <th className="text-right">操作</th>
@@ -280,6 +287,16 @@ export default function SchedulesPage() {
                 </td>
                 <td>
                   <code className="rounded bg-[#232327] px-1.5 py-0.5 font-mono text-[11px] text-[#93c5fd]">{s.cron}</code>
+                </td>
+                <td className="text-[12px] text-[#a1a1aa]">
+                  {s.max_retries > 0 ? (
+                    <span className="text-[#fcd34d]">
+                      最多 {s.max_retries} 次 · 间隔 {s.retry_delay_minutes} 分钟
+                      {s.retries_used > 0 && <span className="text-[#fca5a5]">（已用 {s.retries_used}）</span>}
+                    </span>
+                  ) : (
+                    <span className="text-[#6f6f78]">不重试</span>
+                  )}
                 </td>
                 <td className="text-[12px] text-[#a1a1aa]">{fmtTime(s.next_run_at)}</td>
                 <td>
@@ -311,7 +328,7 @@ export default function SchedulesPage() {
             ))}
             {items.length === 0 && (
               <tr>
-                <td colSpan={6} className="py-10 text-center text-[#6f6f78]">
+                <td colSpan={7} className="py-10 text-center text-[#6f6f78]">
                   还没有定时任务。先发布一个流程，再点右上角「新建定时任务」让它按周期自动跑起来。
                 </td>
               </tr>
@@ -431,6 +448,37 @@ export default function SchedulesPage() {
             <div className="flex items-center justify-between rounded-lg border border-[#333338] bg-[#232327] px-3 py-2.5">
               <span className="text-[13px] text-[#d4d4d8]">启用（保存后立即生效）</span>
               <Toggle checked={form.enabled} onChange={(v) => setForm({ ...form, enabled: v })} />
+            </div>
+            {/* Run 13：失败重试 */}
+            <div className="rounded-lg border border-[#333338] bg-[#232327] p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-[13px] text-[#d4d4d8]">失败重试</span>
+                <span className="text-[11px] text-[#6f6f78]">执行失败后延迟重试，避免偶发失败漏跑</span>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">最大重试次数（0 = 不重试）</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={0}
+                    max={10}
+                    value={form.max_retries}
+                    onChange={(e) => setForm({ ...form, max_retries: Number(e.target.value) || 0 })}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">重试间隔（分钟）</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={1}
+                    max={1440}
+                    value={form.retry_delay_minutes}
+                    onChange={(e) => setForm({ ...form, retry_delay_minutes: Number(e.target.value) || 5 })}
+                  />
+                </div>
+              </div>
             </div>
           </div>
         </Modal>

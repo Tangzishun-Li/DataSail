@@ -4,6 +4,7 @@ export type NodeType =
   | 'sql_source'
   | 'http_source'
   | 'csv_source'
+  | 'excel_source'
   | 'join'
   | 'transform'
   | 'branch'
@@ -11,6 +12,7 @@ export type NodeType =
   | 'union'
   | 'constant'
   | 'script'
+  | 'note'
 
 export type NodeCategory = 'input' | 'process' | 'output'
 
@@ -85,19 +87,31 @@ export interface DebugResult {
   output: { records: any[]; count: number } | null
   duration_ms: number
   node_outputs: Record<string, { schema: { name: string; type: string }[]; records: any[] }>
+  /** Run 13：node_id -> ok/error（着色：绿/红/灰） */
+  node_status?: Record<string, 'ok' | 'error'>
+  node_errors?: Record<string, string>
+  /** Run 13：node_id -> 耗时 ms（运行详情瀑布） */
+  node_durations?: Record<string, number>
+  /** Run 13：多输出节点（node_id -> 最终输出） */
+  outputs?: Record<string, { records: any[]; count: number } | any[] | null>
 }
 
 export interface FlowRun {
   id: number
   flow_id: number | null
   version: string
-  source: 'open' | 'debug' | 'schedule'
+  source: 'open' | 'debug' | 'schedule' | 'webhook'
   status: 'ok' | 'error' | 'rate_limited'
   duration_ms: number
   error: string
   row_count: number
   params_keys: string[]
   created_at: string | null
+  /** Run 13 运行详情：完整入参 / 出参 / 节点耗时 */
+  params?: Record<string, any> | null
+  output?: any
+  node_outputs?: Record<string, { schema: { name: string; type: string }[]; records: any[] }> | null
+  node_durations?: Record<string, number> | null
 }
 
 export interface ScheduleItem {
@@ -109,6 +123,9 @@ export interface ScheduleItem {
   cron: string
   params: Record<string, any>
   enabled: boolean
+  max_retries: number
+  retry_delay_minutes: number
+  retries_used: number
   next_run_at: string | null
   created_at: string | null
   updated_at: string | null
@@ -180,6 +197,7 @@ export const NODE_META: Record<NodeType, NodeMeta> = {
   sql_source: { label: '数据查询', color: '#3b82f6', category: 'input', description: 'SQL 查询外部数据库（只读）' },
   http_source: { label: 'HTTP 请求', color: '#ec4899', category: 'input', description: '调用外部 REST API，JSON 响应转为数据帧' },
   csv_source: { label: 'CSV 数据', color: '#6366f1', category: 'input', description: '粘贴 CSV 文本即成为数据源（无需建库）' },
+  excel_source: { label: 'Excel 数据', color: '#22d3ee', category: 'input', description: '上传 Excel/CSV 文件作为数据源（支持多 sheet）' },
   constant: { label: '常量数据', color: '#0ea5e9', category: 'input', description: '手工录入一组数据，供连接/合并使用' },
   join: { label: '表连接', color: '#06b6d4', category: 'process', description: '按 key 合并两个上游结果（inner/left）' },
   union: { label: '集合运算', color: '#14b8a6', category: 'process', description: '多路输入合并/交集/差集' },
@@ -187,6 +205,7 @@ export const NODE_META: Record<NodeType, NodeMeta> = {
   script: { label: '脚本计算', color: '#84cc16', category: 'process', description: '逐条表达式顺序求值，后一条可用前一条结果（专业模式）' },
   branch: { label: '条件分支', color: '#f59e0b', category: 'process', description: 'if/else 路由（是/否出边）' },
   output: { label: '输出', color: '#a78bfa', category: 'output', description: 'JSON 响应（字段裁剪/重命名）' },
+  note: { label: '便签', color: '#facc15', category: 'process', description: '画布注释（纯备注，不参与数据流执行）' },
 }
 
 export const NODE_CATEGORY_LABEL: Record<NodeCategory, string> = {
