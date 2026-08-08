@@ -4,7 +4,7 @@ import { HashRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate 
 import LoginPage from './pages/LoginPage'
 import SharePage from './pages/SharePage'
 import FlowsPage from './pages/FlowsPage'
-import FlowEditorPage from './pages/FlowEditorPage'
+import FlowEditorPage from './pages/flow/FlowEditorPage'
 import DataSourcesPage from './pages/DataSourcesPage'
 import ApiKeysPage from './pages/ApiKeysPage'
 import SchedulesPage from './pages/SchedulesPage'

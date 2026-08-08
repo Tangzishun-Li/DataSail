@@ -19,24 +19,34 @@ DataSail/
 │   │   ├── db.py            # 元数据库（PostgreSQL / SQLite 测试）
 │   │   ├── security.py      # Fernet 加密 + JWT + API Key 生成
 │   │   ├── tasks.py         # Celery 异步任务（debug run / 长流程）
+│   │   ├── scheduler.py     # 定时任务调度（croniter 下次触发计算）
+│   │   ├── share.py         # 流程导出/导入/只读分享共用逻辑（token 哈希 + 脱敏）
+│   │   ├── ratelimit.py     # 开放端口限流
+│   │   ├── datasource.py    # 数据源方言（mysql / postgresql / sqlite）
 │   │   ├── engine/          # ★ 执行引擎（核心，无 UI 依赖）
-│   │   │   ├── dsl.py       # DSL 数据模型（Flow / Node / Edge / DataFrame）
+│   │   │   ├── dsl.py       # DSL 数据模型（Flow / Node / Edge / DataFrame / 各节点 Config）
 │   │   │   ├── sqlguard.py  # SQL 只读校验（拦截 DDL/DML/多语句）
-│   │   │   ├── nodes.py     # 各节点执行器：sql_source / transform / branch / output
+│   │   │   ├── nodes/       # 节点执行器包（公共 API 经 __init__ 重新导出）
+│   │   │   │   ├── common.py     # 共享工具：协议 + 表达式/SQL/文本模板求值 + 单元格/参数转换
+│   │   │   │   ├── sources.py    # 数据源节点：start / sql / http / csv / excel / constant
+│   │   │   │   ├── transforms.py # transform 节点：map / filter / aggregate / dedup / compute / sort / limit
+│   │   │   │   ├── joins.py      # join 节点（内存 hash join + 重名规避）
+│   │   │   │   └── outputs.py    # branch / output / union / script
 │   │   │   ├── validator.py # DSL 校验 + 拓扑排序 + 循环检测
 │   │   │   └── engine.py    # Engine.run(flow, params) 主入口
-│   │   ├── models/          # SQLAlchemy ORM：User / DataSource / Flow / FlowVersion / ApiKey
-│   │   ├── schemas/         # Pydantic 请求/响应模型
-│   │   └── routers/         # auth / datasources / flows / apikeys / open
+│   │   ├── models/          # SQLAlchemy ORM：User / DataSource / Flow / FlowVersion / ApiKey / FlowSchedule / FileAsset / FlowTestCase / FlowWebhook / FlowRun
+│   │   ├── schemas/         # Pydantic 请求/响应模型（与 models 无职责重叠）
+│   │   └── routers/         # auth / users / datasources / flows / files / apikeys / schedules / runs / testcases / webhooks / stats / open / shares / deps
 │   └── tests/               # pytest：单测（每节点类型）+ 集成测试（httpx + SQLite）
 ├── frontend/
 │   ├── Dockerfile / nginx.conf
 │   └── src/
-│       ├── App.tsx          # 路由：登录 / 流程列表 / 画布 / 数据源 / API Key
-│       ├── components/      # NodePalette / FlowCanvas / PropertyPanel / NodeCard...
-│       ├── pages/           # FlowEditor / DataSourcesPage / ApiKeysPage / LoginPage
+│       ├── App.tsx          # 路由：登录 / 流程列表 / 画布 / 数据源 / API Key / 分享 / 文档
+│       ├── components/      # 全局复用：ui（Select/Modal/...）/ ShareDialog；编辑器域组件：FlowCanvas / PropertyPanel / NodePalette / FlowNodeCard
+│       ├── pages/           # 各页面；pages/flow/ 为流程编辑器域（页面 + DebugPanel / RibbonBar / 各弹窗）
 │       ├── api/client.ts    # fetch 封装（JWT + API Key 两套）
-│       └── lib/             # DSL <-> React Flow 节点互转
+│       └── lib/             # DSL <-> React Flow 节点互转 / 模板库
+├── scripts/                 # E2E 冒烟脚本（e2e_run7~16，公共样板在 e2e_common.py）
 └── README.md
 ```
 

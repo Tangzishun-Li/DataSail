@@ -3,37 +3,21 @@
 用法: ./.venv/bin/python3 scripts/e2e_run11.py [base_url]
 """
 import sys
-import json
-import time
-import urllib.request
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5173"
-API = "http://127.0.0.1:8000"
 # 注意：共享工作区有其他 worker 并发改流程（流程 2/4/5/6 都可能被改写），
 # 因此本脚本自建一个专用测试流程，全部断言针对它，保证确定性；结束后删除。
 FLOW_ID = None
 
 from playwright.sync_api import sync_playwright
 
-passed: list[str] = []
-failed: list[str] = []
+from e2e_common import BASE, check, api, summary
+
+from e2e_common import api as _api
 
 
-def check(name: str, ok: bool, extra: str = ""):
-    (passed if ok else failed).append(name)
-    print(("  PASS " if ok else "  FAIL ") + name + (f"  [{extra}]" if extra else ""))
-
-
-def api(path: str, method: str = "GET", body: dict | None = None, token: str | None = None):
-    req = urllib.request.Request(API + path, method=method)
-    req.add_header("Content-Type", "application/json")
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
-    data = json.dumps(body).encode() if body is not None else None
-    with urllib.request.urlopen(req, data=data, timeout=20) as r:
-        return json.loads(r.read() or b"null")
-
-
+def api(path, method="GET", body=None, token=None):
+    """e2e_common.api 返回 (status, json)；本脚本只需要响应体。"""
+    return _api(path, method, body, token)[1]
 def main():
     global FLOW_ID
     # 登录拿 token（用于 API 侧验证）
@@ -240,10 +224,7 @@ def main():
         print(f"[cleanup] 删除失败: {e}")
 
     print()
-    print(f"===== Run 11 E2E: {len(passed)} passed, {len(failed)} failed =====")
-    if failed:
-        print("FAILED:", failed)
-        sys.exit(1)
+    sys.exit(summary("Run 11 E2E"))
 
 
 if __name__ == "__main__":

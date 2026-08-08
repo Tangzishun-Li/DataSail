@@ -12,33 +12,19 @@
 import json
 import sqlite3
 import sys
-import urllib.error
-import urllib.request
 
 from playwright.sync_api import sync_playwright
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5177"
-API = sys.argv[2] if len(sys.argv) > 2 else "http://127.0.0.1:8012"
+from e2e_common import BASE, check, api, summary
+
 META_DB = sys.argv[3] if len(sys.argv) > 3 else None
 
-passed: list[str] = []
-failed: list[str] = []
+from e2e_common import api as _api
 
 
-def check(name: str, ok: bool, extra: str = ""):
-    (passed if ok else failed).append(name)
-    print(("  PASS " if ok else "  FAIL ") + name + (f"  [{extra}]" if extra else ""))
-
-
-def api(path: str, method: str = "GET", body: dict | None = None):
-    req = urllib.request.Request(API + path, method=method)
-    req.add_header("Content-Type", "application/json")
-    data = json.dumps(body).encode() if body is not None else None
-    with urllib.request.urlopen(req, data=data, timeout=20) as r:
-        raw = r.read()
-        return json.loads(raw) if raw else {}
-
-
+def api(path, method="GET", body=None, token=None):
+    """e2e_common.api 返回 (status, json)；本脚本只需要响应体。"""
+    return _api(path, method, body, token)[1]
 HINT_TEXT = "默认账号 admin / admin123"
 
 
@@ -139,10 +125,7 @@ def main():
         check("全程无 JS 异常", len(page_errors) == 0, "; ".join(page_errors[:3]))
         browser.close()
 
-    print(f"\n结果: {len(passed)} 通过, {len(failed)} 失败")
-    if failed:
-        print("失败项:", "; ".join(failed))
-        sys.exit(1)
+    sys.exit(summary("Run 15 E2E"))
 
 
 if __name__ == "__main__":

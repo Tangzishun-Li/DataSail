@@ -2,33 +2,9 @@
 # Run 10 E2E 冒烟：多用户权限（用户管理页 + 登录态提示 + 归属隔离）
 # 前置：后端 :8000 + 前端 :5173 已运行（含最新代码）
 # 用法：/Users/litz/codespace/请帖/.venv/bin/python3 scripts/e2e_run10.py
-import json
-import urllib.error
-import urllib.request
-
 from playwright.sync_api import sync_playwright
 
-BASE = "http://localhost:5173"
-API = "http://127.0.0.1:8000"
-SHOTS = "/Users/litz/codespace/DataSail/docs/screenshots"
-
-results = []
-def check(name, cond, extra=""):
-    results.append((name, bool(cond)))
-    print(("  ok: " if cond else "  FAIL: ") + name + (f"  {extra}" if extra else ""))
-
-def api(path, method="GET", body=None, token=None):
-    req = urllib.request.Request(API + path, method=method)
-    req.add_header("Content-Type", "application/json")
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
-    data = json.dumps(body).encode() if body is not None else None
-    try:
-        with urllib.request.urlopen(req, data, timeout=10) as r:
-            return r.status, json.loads(r.read() or b"null")
-    except urllib.error.HTTPError as e:
-        return e.code, json.loads(e.read() or b"null")
-
+from e2e_common import BASE, SHOTS, check, api, summary
 USERNAME = "e2e-run10"
 
 def cleanup_user():
@@ -91,10 +67,7 @@ def main():
 
         browser.close()
 
-    ok = sum(1 for _, c in results if c)
-    print(f"\nE2E run10: {ok}/{len(results)} passed")
-    if ok != len(results):
-        raise SystemExit(1)
+    raise SystemExit(summary("E2E run10"))
 
 if __name__ == "__main__":
     main()
