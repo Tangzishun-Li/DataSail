@@ -1,0 +1,222 @@
+import { useEffect, useState } from 'react'
+import { getMe, usersApi } from '../api/client'
+import { ConfirmDialog, Modal } from '../components/ui'
+import type { User } from '../types'
+
+export default function UsersPage() {
+  const [users, setUsers] = useState<User[]>([])
+  const [form, setForm] = useState({ username: '', password: '', is_admin: false })
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  // 行内操作：重置密码 / 确认禁用
+  const [resetTarget, setResetTarget] = useState<User | null>(null)
+  const [resetPwd, setResetPwd] = useState('')
+  const [disableTarget, setDisableTarget] = useState<User | null>(null)
+  const me = getMe()
+
+  const load = async () => {
+    setUsers(await usersApi.list())
+  }
+  useEffect(() => {
+    load()
+  }, [])
+
+  const flash = (msg: string) => {
+    setNotice(msg)
+    setTimeout(() => setNotice(''), 3000)
+  }
+
+  const create = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setError('')
+    try {
+      await usersApi.create({
+        username: form.username.trim(),
+        password: form.password,
+        is_admin: form.is_admin,
+      })
+      setForm({ username: '', password: '', is_admin: false })
+      flash(`用户「${form.username.trim()}」创建成功`)
+      load()
+    } catch (err: any) {
+      setError(err.message || '创建失败')
+    }
+  }
+
+  const resetPassword = async () => {
+    if (!resetTarget || resetPwd.length < 6) return
+    try {
+      await usersApi.patch(resetTarget.id, { password: resetPwd })
+      flash(`已重置「${resetTarget.username}」的密码`)
+      setResetTarget(null)
+      setResetPwd('')
+    } catch (err: any) {
+      setError(err.message)
+    }
+  }
+
+  const toggleAdmin = async (u: User) => {
+    await usersApi.patch(u.id, { is_admin: !u.is_admin })
+    load()
+  }
+
+  const toggleActive = async (u: User) => {
+    await usersApi.patch(u.id, { is_active: !u.is_active })
+    setDisableTarget(null)
+    flash(u.is_active ? `已禁用「${u.username}」，其登录将立即失效` : `已启用「${u.username}」`)
+    load()
+  }
+
+  return (
+    <div className="mx-auto max-w-6xl p-6">
+      <h1 className="text-lg font-bold text-[#e4e4e7]">用户管理</h1>
+      <p className="mb-5 mt-0.5 text-xs text-[#6f6f78]">
+        管理员可创建用户、重置密码、调整角色与启停账号。普通用户登录后仅能看到自己创建的资源（数据源 / 流程 / API Key / 定时任务）。
+      </p>
+
+      {notice && <div className="card mb-4 border-[#22c55e]/40 p-3 text-xs text-[#86efac]">{notice}</div>}
+      {error && <div className="card mb-4 border-[#ef4444]/40 p-3 text-xs text-[#fca5a5]">{error}</div>}
+
+      <form onSubmit={create} className="card mb-5 grid gap-3 p-4 sm:grid-cols-[1fr_1fr_auto_auto]">
+        <input
+          className="input"
+          placeholder="用户名（必填）"
+          value={form.username}
+          onChange={(e) => setForm({ ...form, username: e.target.value })}
+          required
+        />
+        <input
+          className="input"
+          type="password"
+          placeholder="初始密码（至少 6 位）"
+          value={form.password}
+          onChange={(e) => setForm({ ...form, password: e.target.value })}
+          required
+          minLength={6}
+        />
+        <label className="flex cursor-pointer items-center gap-2 text-[13px] text-[#a1a1aa]">
+          <input
+            type="checkbox"
+            className="h-4 w-4 accent-[#3b82f6]"
+            checked={form.is_admin}
+            onChange={(e) => setForm({ ...form, is_admin: e.target.checked })}
+          />
+          管理员
+        </label>
+        <button type="submit" className="btn btn-primary">
+          创建用户
+        </button>
+      </form>
+
+      <div className="card overflow-x-auto">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>用户名</th>
+              <th>角色</th>
+              <th>状态</th>
+              <th>创建时间</th>
+              <th className="text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {users.map((u) => {
+              const isSelf = me?.id === u.id
+              return (
+                <tr key={u.id} className={isSelf ? 'bg-[#232327]/60' : ''}>
+                  <td className="text-[#6f6f78]">#{u.id}</td>
+                  <td className="font-medium text-[#e4e4e7]">
+                    {u.username}
+                    {isSelf && <span className="badge ml-2 bg-[#3b82f6]/20 text-[#93c5fd]">我</span>}
+                  </td>
+                  <td>
+                    <button
+                      onClick={() => toggleAdmin(u)}
+                      disabled={isSelf}
+                      title={isSelf ? '不能修改自己的角色' : u.is_admin ? '点击取消管理员' : '点击设为管理员'}
+                      className={`badge cursor-pointer ${u.is_admin ? 'badge-green' : ''}`}
+                    >
+                      {u.is_admin ? '管理员' : '普通用户'}
+                    </button>
+                  </td>
+                  <td>
+                    <button
+                      onClick={() => (u.is_active ? setDisableTarget(u) : toggleActive(u))}
+                      disabled={isSelf}
+                      title={isSelf ? '不能禁用自己' : u.is_active ? '点击禁用' : '点击启用'}
+                      className={`badge cursor-pointer ${!u.is_active ? 'badge-red' : 'badge-green'}`}
+                    >
+                      {u.is_active ? '启用' : '已禁用'}
+                    </button>
+                  </td>
+                  <td className="text-[#a1a1aa]">{u.created_at ? new Date(u.created_at).toLocaleString() : '-'}</td>
+                  <td className="text-right">
+                    <button
+                      onClick={() => {
+                        setResetTarget(u)
+                        setResetPwd('')
+                      }}
+                      className="btn btn-ghost px-2 py-1 text-[11px]"
+                    >
+                      重置密码
+                    </button>
+                  </td>
+                </tr>
+              )
+            })}
+            {users.length === 0 && (
+              <tr>
+                <td colSpan={6} className="py-10 text-center text-[#6f6f78]">
+                  暂无用户
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* 重置密码 */}
+      {resetTarget && (
+        <Modal
+          title={`重置密码 — ${resetTarget.username}`}
+          onClose={() => setResetTarget(null)}
+          footer={
+            <>
+              <button onClick={() => setResetTarget(null)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
+                取消
+              </button>
+              <button onClick={resetPassword} disabled={resetPwd.length < 6} className="btn btn-primary px-3 py-1.5 text-[13px]">
+                重置
+              </button>
+            </>
+          }
+        >
+          <label className="block">
+            <span className="label mb-1.5">新密码（至少 6 位）</span>
+            <input
+              type="password"
+              className="input"
+              value={resetPwd}
+              onChange={(e) => setResetPwd(e.target.value)}
+              autoFocus
+              minLength={6}
+            />
+          </label>
+        </Modal>
+      )}
+
+      {/* 禁用确认 */}
+      {disableTarget && (
+        <ConfirmDialog
+          title="禁用用户"
+          message={`禁用「${disableTarget.username}」后其将无法登录，已签发的登录态也会立即失效。确定禁用？`}
+          confirmText="禁用"
+          danger
+          onConfirm={() => toggleActive(disableTarget)}
+          onClose={() => setDisableTarget(null)}
+        />
+      )}
+    </div>
+  )
+}

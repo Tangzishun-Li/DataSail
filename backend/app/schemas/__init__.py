@@ -17,6 +17,33 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
 
 
+# ---------- 用户（二期：多用户权限） ----------
+
+class UserOut(BaseModel):
+    id: int
+    username: str
+    is_admin: bool = False
+    is_active: bool = True
+    created_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class UserCreate(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=6, max_length=128)
+    is_admin: bool = False
+
+
+class UserPatch(BaseModel):
+    """管理员操作：重置密码 / 改角色 / 禁用启用。"""
+
+    password: Optional[str] = Field(default=None, min_length=6, max_length=128)
+    is_admin: Optional[bool] = None
+    is_active: Optional[bool] = None
+
+
 class DataSourceCreate(BaseModel):
     name: str
     db_type: str = Field(pattern="^(mysql|postgresql|sqlite)$")
@@ -37,6 +64,7 @@ class DataSourceOut(BaseModel):
     database: str = ""
     username: str = ""
     options: dict[str, Any] = Field(default_factory=dict)
+    owner_id: Optional[int] = None
 
     class Config:
         from_attributes = True
@@ -62,6 +90,7 @@ class FlowOut(BaseModel):
     description: str = ""
     current_version: str = ""
     archived: bool = False
+    owner_id: Optional[int] = None
     updated_at: Optional[datetime] = None
 
     class Config:
@@ -87,6 +116,7 @@ class ApiKeyOut(BaseModel):
     expires_at: Optional[datetime] = None
     rate_limit_per_minute: int
     enabled: bool
+    owner_id: Optional[int] = None
     created_at: Optional[datetime] = None
 
     class Config:

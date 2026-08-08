@@ -1,4 +1,4 @@
-"""共享依赖：当前用户、数据源引擎映射。"""
+"""共享依赖：当前用户、数据源引擎映射、资源归属校验。"""
 from __future__ import annotations
 
 from fastapi import Depends, Header, HTTPException
@@ -21,6 +21,8 @@ def get_current_user(
     user = db.get(User, int(payload["sub"]))
     if not user:
         raise HTTPException(status_code=401, detail="用户不存在")
+    if not user.is_active:
+        raise HTTPException(status_code=401, detail="账号已被禁用")
     return user
 
 
@@ -28,6 +30,21 @@ def require_admin(user: User = Depends(get_current_user)) -> User:
     if not user.is_admin:
         raise HTTPException(status_code=403, detail="需要管理员权限")
     return user
+
+
+def can_access(user: User, resource) -> bool:
+    """管理员可见全部；普通用户仅可见自己创建的资源。"""
+    if user.is_admin:
+        return True
+    return resource.owner_id is not None and resource.owner_id == user.id
+
+
+def get_owned_or_404(db: Session, model, resource_id: int, user: User):
+    """按 id 取资源并做归属校验：不存在或无权访问统一 404（不泄露存在性）。"""
+    resource = db.get(model, resource_id)
+    if not resource or not can_access(user, resource):
+        raise HTTPException(status_code=404, detail="资源不存在")
+    return resource
 
 
 def resolve_api_key(

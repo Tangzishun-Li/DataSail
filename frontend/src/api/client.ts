@@ -49,6 +49,12 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
   if (token) headers['Authorization'] = `Bearer ${token}`
 
   const res = await fetch(apiBase + path, { ...options, headers })
+  if (res.status === 401 && !path.startsWith('/api/auth/login')) {
+    // 登录态失效（token 过期 / 账号被禁用）：清除并回到登录页
+    clearToken()
+    clearMe()
+    if (!window.location.hash.startsWith('#/login')) window.location.hash = '#/login'
+  }
   if (!res.ok) {
     let detail = res.statusText
     try {
@@ -71,12 +77,42 @@ export class ApiError extends Error {
   }
 }
 
+// ---------- 登录态（当前用户） ----------
+
+const ME_KEY = 'datasail_me'
+
+export function getMe(): { id: number; username: string; is_admin: boolean } | null {
+  try {
+    const raw = localStorage.getItem(ME_KEY)
+    return raw ? JSON.parse(raw) : null
+  } catch {
+    return null
+  }
+}
+
+export function setMe(me: { id: number; username: string; is_admin: boolean }) {
+  localStorage.setItem(ME_KEY, JSON.stringify(me))
+}
+
+export function clearMe() {
+  localStorage.removeItem(ME_KEY)
+}
+
 export const authApi = {
   login: (username: string, password: string) =>
     api<{ access_token: string }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     }),
+  me: () => api<{ id: number; username: string; is_admin: boolean; is_active: boolean }>('/api/auth/me'),
+}
+
+export const usersApi = {
+  list: () => api<{ id: number; username: string; is_admin: boolean; is_active: boolean; created_at: string | null }[]>('/api/users'),
+  create: (body: { username: string; password: string; is_admin?: boolean }) =>
+    api('/api/users', { method: 'POST', body: JSON.stringify(body) }),
+  patch: (id: number, body: { password?: string; is_admin?: boolean; is_active?: boolean }) =>
+    api(`/api/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
 }
 
 export const dataSourceApi = {

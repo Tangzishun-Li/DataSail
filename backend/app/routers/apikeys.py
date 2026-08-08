@@ -7,25 +7,27 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import ApiKey, Flow
+from ..models import ApiKey, Flow, User
 from ..schemas import ApiKeyCreate, ApiKeyCreated, ApiKeyOut
 from ..security import generate_api_key
-from .deps import get_current_user
+from .deps import get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/apikeys", tags=["apikeys"])
 
 
 @router.get("", response_model=list[ApiKeyOut])
-def list_keys(db: Session = Depends(get_db), _=Depends(get_current_user)):
-    return db.query(ApiKey).order_by(ApiKey.id.desc()).all()
+def list_keys(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    q = db.query(ApiKey)
+    if not user.is_admin:
+        q = q.filter(ApiKey.owner_id == user.id)
+    return q.order_by(ApiKey.id.desc()).all()
 
 
 @router.post("", response_model=ApiKeyCreated, status_code=201)
-def create_key(body: ApiKeyCreate, db: Session = Depends(get_db), _=Depends(get_current_user)):
+def create_key(body: ApiKeyCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     if body.flow_id is not None:
-        flow = db.get(Flow, body.flow_id)
-        if not flow:
-            raise HTTPException(status_code=404, detail="绑定的流程不存在")
+        # 绑定的流程必须在自己的可见范围内（管理员全量）
+        get_owned_or_404(db, Flow, body.flow_id, user)
     raw = generate_api_key()
     key_hash = hashlib.sha256(raw.encode()).hexdigest()
     api_key = ApiKey(
@@ -35,6 +37,7 @@ def create_key(body: ApiKeyCreate, db: Session = Depends(get_db), _=Depends(get_
         flow_id=body.flow_id,
         expires_at=body.expires_at,
         rate_limit_per_minute=body.rate_limit_per_minute,
+        owner_id=user.id,
     )
     db.add(api_key)
     db.commit()
@@ -43,10 +46,10 @@ def create_key(body: ApiKeyCreate, db: Session = Depends(get_db), _=Depends(get_
 
 
 @router.patch("/{key_id}", response_model=ApiKeyOut)
-def toggle_key(key_id: int, enabled: bool, db: Session = Depends(get_db), _=Depends(get_current_user)):
-    api_key = db.get(ApiKey, key_id)
-    if not api_key:
-        raise HTTPException(status_code=404, detail="API Key 不存在")
+def toggle_key(
+    key_id: int, enabled: bool, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+):
+    api_key = get_owned_or_404(db, ApiKey, key_id, user)
     api_key.enabled = enabled
     db.commit()
     db.refresh(api_key)
@@ -54,9 +57,7 @@ def toggle_key(key_id: int, enabled: bool, db: Session = Depends(get_db), _=Depe
 
 
 @router.delete("/{key_id}", status_code=204)
-def delete_key(key_id: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
-    api_key = db.get(ApiKey, key_id)
-    if not api_key:
-        raise HTTPException(status_code=404, detail="API Key 不存在")
+def delete_key(key_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    api_key = get_owned_or_404(db, ApiKey, key_id, user)
     db.delete(api_key)
     db.commit()

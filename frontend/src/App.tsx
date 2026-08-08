@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
-import { HashRouter, Navigate, NavLink, Route, Routes, useNavigate } from 'react-router-dom'
+import { HashRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import LoginPage from './pages/LoginPage'
 import FlowsPage from './pages/FlowsPage'
 import FlowEditorPage from './pages/FlowEditorPage'
@@ -8,8 +8,9 @@ import DataSourcesPage from './pages/DataSourcesPage'
 import ApiKeysPage from './pages/ApiKeysPage'
 import SchedulesPage from './pages/SchedulesPage'
 import MonitorPage from './pages/MonitorPage'
+import UsersPage from './pages/UsersPage'
 import DocsPage from './pages/DocsPage'
-import { clearToken, getToken, getApiBase } from './api/client'
+import { authApi, clearMe, clearToken, getApiBase, getMe, getToken } from './api/client'
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -74,12 +75,48 @@ const NAV = [
   { to: '/docs', label: '文档' },
 ]
 
+/* 当前登录用户 + 角色徽标（登录态提示） */
+function UserChip() {
+  const [me, setMe] = useState(getMe())
+
+  useEffect(() => {
+    if (!getToken()) return
+    authApi
+      .me()
+      .then((u) => {
+        setMe({ id: u.id, username: u.username, is_admin: u.is_admin })
+      })
+      .catch(() => {
+        /* 401 已在 api() 内统一处理（清 token 回登录页） */
+      })
+  }, [])
+
+  if (!me) return null
+  return (
+    <div
+      className="flex items-center gap-1.5 rounded-md border border-[#333338] bg-[#232327] px-2.5 py-1"
+      title={me.is_admin ? '管理员：可管理全部资源与用户' : '普通用户：仅可见自己创建的资源'}
+    >
+      <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#3b82f6]" />
+      <span className="text-[11px] font-medium text-[#e4e4e7]">{me.username}</span>
+      <span className={`text-[10px] ${me.is_admin ? 'text-[#86efac]' : 'text-[#a1a1aa]'}`}>
+        {me.is_admin ? '管理员' : '普通用户'}
+      </span>
+    </div>
+  )
+}
+
 function Layout() {
   const navigate = useNavigate()
+  const location = useLocation()
+  const me = getMe()
   const logout = () => {
     clearToken()
+    clearMe()
     navigate('/login')
   }
+  // 问题10：进入流程编辑器后隐藏全局 TAB（沉浸式编辑，避免误点跳转丢失编辑内容）
+  const inEditor = /^\/flows\/\d+/.test(location.pathname)
   const linkCls = ({ isActive }: { isActive: boolean }) =>
     `rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors ${
       isActive ? 'bg-[#2b2b30] text-[#e4e4e7]' : 'text-[#a1a1aa] hover:bg-[#232327] hover:text-[#e4e4e7]'
@@ -93,13 +130,20 @@ function Layout() {
             DataSail <span className="font-normal text-[#6f6f78]">数帆</span>
           </span>
         </div>
-        {NAV.map((n) => (
-          <NavLink key={n.to} to={n.to} className={linkCls}>
-            {n.label}
+        {!inEditor &&
+          NAV.map((n) => (
+            <NavLink key={n.to} to={n.to} className={linkCls}>
+              {n.label}
+            </NavLink>
+          ))}
+        {!inEditor && me?.is_admin && (
+          <NavLink to="/users" className={linkCls}>
+            用户管理
           </NavLink>
-        ))}
+        )}
         <div className="ml-auto flex items-center gap-2">
           <BackendStatus />
+          <UserChip />
           <button onClick={logout} className="btn btn-ghost px-3">
             退出登录
           </button>
@@ -114,6 +158,7 @@ function Layout() {
           <Route path="/apikeys" element={<ApiKeysPage />} />
           <Route path="/schedules" element={<SchedulesPage />} />
           <Route path="/monitor" element={<MonitorPage />} />
+          <Route path="/users" element={<UsersPage />} />
           <Route path="/docs" element={<DocsPage />} />
         </Routes>
       </main>

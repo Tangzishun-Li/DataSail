@@ -12,14 +12,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import Flow, FlowRun, FlowSchedule, FlowVersion
+from ..models import Flow, FlowRun, FlowSchedule, FlowVersion, User
 from ..scheduler import (
     execute_schedule,
     next_run_utc,
     validate_cron,
 )
 from ..schemas import ScheduleCreate, ScheduleOut, SchedulePatch
-from .deps import get_current_user
+from .deps import get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
 
@@ -37,14 +37,13 @@ def _row(s: FlowSchedule, flow_name: str = "") -> dict:
         "created_at": s.created_at.isoformat() if s.created_at else None,
         "updated_at": s.updated_at.isoformat() if s.updated_at else None,
         "flow_name": flow_name,
+        "owner_id": s.owner_id,
     }
 
 
-def _check_flow_version(db: Session, flow_id: int, version: str) -> Flow:
-    """流程必须存在、未归档，且版本必须已发布。"""
-    flow = db.get(Flow, flow_id)
-    if not flow:
-        raise HTTPException(status_code=404, detail="流程不存在")
+def _check_flow_version(db: Session, flow_id: int, version: str, user: User) -> Flow:
+    """流程必须存在、可见（归属校验）、未归档，且版本必须已发布。"""
+    flow = get_owned_or_404(db, Flow, flow_id, user)
     if flow.archived:
         raise HTTPException(status_code=400, detail="已归档的流程不能配置定时任务")
     v = (
@@ -91,8 +90,11 @@ def _apply_patch(s: FlowSchedule, body: SchedulePatch) -> None:
 
 
 @router.get("")
-def list_schedules(db: Session = Depends(get_db), _=Depends(get_current_user)):
-    items = db.query(FlowSchedule).order_by(FlowSchedule.id.desc()).all()
+def list_schedules(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    q = db.query(FlowSchedule)
+    if not user.is_admin:
+        q = q.filter(FlowSchedule.owner_id == user.id)
+    items = q.order_by(FlowSchedule.id.desc()).all()
     flow_names = {
         f.id: f.name for f in db.query(Flow).filter(Flow.id.in_([s.flow_id for s in items])).all()
     } if items else {}
@@ -100,8 +102,12 @@ def list_schedules(db: Session = Depends(get_db), _=Depends(get_current_user)):
 
 
 @router.post("", response_model=ScheduleOut, status_code=201)
-def create_schedule(body: ScheduleCreate, db: Session = Depends(get_db), _=Depends(get_current_user)):
-    flow = _check_flow_version(db, body.flow_id, body.version)
+def create_schedule(
+    body: ScheduleCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    flow = _check_flow_version(db, body.flow_id, body.version, user)
     _validate_cron_or_422(body.cron)
     now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
     s = FlowSchedule(
@@ -112,6 +118,7 @@ def create_schedule(body: ScheduleCreate, db: Session = Depends(get_db), _=Depen
         params=body.params,
         enabled=body.enabled,
         next_run_at=next_run_utc(body.cron, now_utc) if body.enabled else None,
+        owner_id=user.id,
     )
     db.add(s)
     db.commit()
@@ -124,13 +131,11 @@ def patch_schedule(
     schedule_id: int,
     body: SchedulePatch,
     db: Session = Depends(get_db),
-    _=Depends(get_current_user),
+    user: User = Depends(get_current_user),
 ):
-    s = db.get(FlowSchedule, schedule_id)
-    if not s:
-        raise HTTPException(status_code=404, detail="定时任务不存在")
+    s = get_owned_or_404(db, FlowSchedule, schedule_id, user)
     if body.version is not None and body.version != s.version:
-        _check_flow_version(db, s.flow_id, body.version)
+        _check_flow_version(db, s.flow_id, body.version, user)
     _apply_patch(s, body)
     db.commit()
     db.refresh(s)
@@ -139,20 +144,20 @@ def patch_schedule(
 
 
 @router.delete("/{schedule_id}", status_code=204)
-def delete_schedule(schedule_id: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
-    s = db.get(FlowSchedule, schedule_id)
-    if not s:
-        raise HTTPException(status_code=404, detail="定时任务不存在")
+def delete_schedule(
+    schedule_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+):
+    s = get_owned_or_404(db, FlowSchedule, schedule_id, user)
     db.delete(s)
     db.commit()
 
 
 @router.post("/{schedule_id}/run")
-def run_schedule_now(schedule_id: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
+def run_schedule_now(
+    schedule_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+):
     """立即运行一次（同步执行，不等待下次触发）。"""
-    s = db.get(FlowSchedule, schedule_id)
-    if not s:
-        raise HTTPException(status_code=404, detail="定时任务不存在")
+    s = get_owned_or_404(db, FlowSchedule, schedule_id, user)
     try:
         r = execute_schedule(db, s)
         return {"schedule_id": s.id, "ok": r["status"] == "ok", **r}
@@ -165,12 +170,10 @@ def schedule_runs(
     schedule_id: int,
     limit: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
-    _=Depends(get_current_user),
+    user: User = Depends(get_current_user),
 ):
     """该任务最近的历史运行（source=schedule）。"""
-    s = db.get(FlowSchedule, schedule_id)
-    if not s:
-        raise HTTPException(status_code=404, detail="定时任务不存在")
+    s = get_owned_or_404(db, FlowSchedule, schedule_id, user)
     rows = (
         db.query(FlowRun)
         .filter(FlowRun.flow_id == s.flow_id, FlowRun.source == "schedule")

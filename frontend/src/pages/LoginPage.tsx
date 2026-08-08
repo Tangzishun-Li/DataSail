@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { authApi, setToken } from '../api/client'
+import { authApi, setMe, setToken } from '../api/client'
 
 export default function LoginPage() {
   const [username, setUsername] = useState('admin')
@@ -16,6 +16,8 @@ export default function LoginPage() {
     try {
       const { access_token } = await authApi.login(username, password)
       setToken(access_token)
+      const me = await authApi.me() // 缓存登录态（用户名/角色），供顶栏展示
+      setMe({ id: me.id, username: me.username, is_admin: me.is_admin })
       navigate('/flows')
     } catch (err: any) {
       setError(err.message || '登录失败')

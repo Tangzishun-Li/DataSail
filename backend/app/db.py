@@ -1,7 +1,7 @@
 """元数据库：SQLAlchemy 2.x。生产 PostgreSQL，测试/本地 SQLite。"""
 from __future__ import annotations
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from .config import settings
@@ -39,11 +39,12 @@ def get_db():
 
 
 def init_db():
-    """建表 + 默认管理员。"""
+    """建表 + 轻量迁移（存量库补列）+ 默认管理员。"""
     from . import models  # noqa: F401  # 注册 ORM
     from .security import hash_password
 
     Base.metadata.create_all(bind=engine)
+    _migrate_columns()
     with SessionLocal() as db:
         if db.query(models.User).count() == 0:
             db.add(models.User(
@@ -52,3 +53,59 @@ def init_db():
                 is_admin=True,
             ))
             db.commit()
+        _backfill_owners(db)
+
+
+# 二期「多用户权限」新增列：存量库 create_all 不会补列，需要 ALTER TABLE
+_MIGRATE_COLUMNS = {
+    "users": {"is_active": "BOOLEAN NOT NULL DEFAULT 1"},
+    "datasources": {"owner_id": "INTEGER"},
+    "flows": {"owner_id": "INTEGER"},
+    "api_keys": {"owner_id": "INTEGER"},
+    "flow_schedules": {"owner_id": "INTEGER"},
+}
+
+
+def _existing_columns(conn, table: str) -> set[str]:
+    if engine.dialect.name == "postgresql":
+        rows = conn.execute(
+            text(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = :t"
+            ),
+            {"t": table},
+        )
+        return {r[0] for r in rows}
+    rows = conn.execute(text(f"PRAGMA table_info({table})"))
+    return {r[1] for r in rows}
+
+
+def _migrate_columns() -> None:
+    """为存量库补充二期新增列（幂等；新库 create_all 已含这些列，自动跳过）。"""
+    with engine.begin() as conn:
+        tables_sql = (
+            "SELECT name FROM sqlite_master WHERE type='table'"
+            if engine.dialect.name != "postgresql"
+            else "SELECT tablename AS name FROM pg_tables WHERE schemaname='public'"
+        )
+        tables = {r[0] for r in conn.execute(text(tables_sql))}
+        for table, cols in _MIGRATE_COLUMNS.items():
+            if table not in tables:
+                continue
+            existing = _existing_columns(conn, table)
+            for col, ddl in cols.items():
+                if col not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
+
+
+def _backfill_owners(db) -> None:
+    """存量资源（owner_id IS NULL）归属首个管理员，保证升级后仍可见、可管理。"""
+    from . import models
+
+    admin = db.query(models.User).filter(models.User.is_admin.is_(True)).order_by(models.User.id).first()
+    if admin is None:
+        return
+    for model in (models.DataSource, models.Flow, models.ApiKey, models.FlowSchedule):
+        db.query(model).filter(model.owner_id.is_(None)).update(
+            {model.owner_id: admin.id}, synchronize_session=False
+        )
+    db.commit()

@@ -22,7 +22,13 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(256))
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)  # 禁用后不能登录
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+def _owner_fk() -> Mapped[int | None]:
+    """资源归属：owner_id 为 NULL 表示存量数据（迁移后回填首个管理员）。"""
+    return mapped_column(ForeignKey("users.id"), nullable=True, index=True)
 
 
 class DataSource(Base):
@@ -37,7 +43,10 @@ class DataSource(Base):
     username: Mapped[str] = mapped_column(String(128), default="")
     password_encrypted: Mapped[str] = mapped_column(Text, default="")  # Fernet
     options: Mapped[dict] = mapped_column(JSON, default=dict)  # sqlite 路径等
+    owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+    owner: Mapped[User | None] = relationship()
 
 
 class Flow(Base):
@@ -49,8 +58,11 @@ class Flow(Base):
     dsl: Mapped[dict] = mapped_column(JSON)  # {nodes, edges}
     current_version: Mapped[str] = mapped_column(String(16), default="")
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+    owner: Mapped[User | None] = relationship()
 
     versions: Mapped[list["FlowVersion"]] = relationship(
         back_populates="flow", cascade="all, delete-orphan"
@@ -90,9 +102,11 @@ class ApiKey(Base):
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     rate_limit_per_minute: Mapped[int] = mapped_column(Integer, default=60)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
     flow: Mapped[Flow | None] = relationship(back_populates="api_keys")
+    owner: Mapped[User | None] = relationship()
 
 
 class FlowSchedule(Base):
@@ -112,10 +126,12 @@ class FlowSchedule(Base):
     params: Mapped[dict] = mapped_column(JSON, default=dict)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
 
     flow: Mapped[Flow] = relationship(back_populates="schedules")
+    owner: Mapped[User | None] = relationship()
 
 
 class FlowRun(Base):

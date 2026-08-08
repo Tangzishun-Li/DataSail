@@ -1,4 +1,4 @@
-"""流程管理：CRUD + 发布（版本化）+ debug run。"""
+"""流程管理：CRUD + 发布（版本化）+ debug run。归属隔离：普通用户仅见自己的流程。"""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -9,9 +9,9 @@ from ..db import get_db
 from ..engine.dsl import Edge, Flow as FlowModel, Node
 from ..engine.engine import Engine
 from ..engine.validator import validate
-from ..models import DataSource, Flow, FlowRun, FlowVersion
+from ..models import DataSource, Flow, FlowRun, FlowVersion, User
 from ..schemas import DebugRunRequest, FlowOut, FlowPatch, FlowSave
-from .deps import get_current_user
+from .deps import get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/flows", tags=["flows"])
 
@@ -21,8 +21,12 @@ def _next_version(current: str) -> str:
     return f"v{n + 1}"
 
 
-def _engine_for(db: Session) -> Engine:
-    datasources = db.query(DataSource).all()
+def _engine_for(db: Session, user: User) -> Engine:
+    """引擎映射只看用户可见的数据源（管理员全量，普通用户仅自己的）。"""
+    q = db.query(DataSource)
+    if not user.is_admin:
+        q = q.filter(DataSource.owner_id == user.id)
+    datasources = q.all()
     if not datasources:
         raise HTTPException(status_code=400, detail="请先创建至少一个数据源")
     engine_map = build_engine_map(datasources)
@@ -53,18 +57,20 @@ def _dsl_to_flow(flow: Flow, dsl: dict) -> FlowModel:
 def list_flows(
     archived: bool = False,
     db: Session = Depends(get_db),
-    _=Depends(get_current_user),
+    user: User = Depends(get_current_user),
 ):
     q = db.query(Flow)
+    if not user.is_admin:
+        q = q.filter(Flow.owner_id == user.id)
     if not archived:
         q = q.filter(Flow.archived.is_(False))
     return q.order_by(Flow.id.desc()).all()
 
 
 @router.post("", response_model=FlowOut, status_code=201)
-def create_flow(body: FlowSave, db: Session = Depends(get_db), _=Depends(get_current_user)):
+def create_flow(body: FlowSave, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     _dsl_to_flow(Flow(id=0, name=body.name), body.dsl)  # 先校验
-    flow = Flow(name=body.name, description=body.description, dsl=body.dsl)
+    flow = Flow(name=body.name, description=body.description, dsl=body.dsl, owner_id=user.id)
     db.add(flow)
     db.commit()
     db.refresh(flow)
@@ -72,26 +78,19 @@ def create_flow(body: FlowSave, db: Session = Depends(get_db), _=Depends(get_cur
 
 
 @router.get("/{flow_id}", response_model=FlowOut)
-def get_flow(flow_id: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
-    flow = db.get(Flow, flow_id)
-    if not flow:
-        raise HTTPException(status_code=404, detail="流程不存在")
-    return flow
+def get_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return get_owned_or_404(db, Flow, flow_id, user)
 
 
 @router.get("/{flow_id}/dsl")
-def get_flow_dsl(flow_id: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
-    flow = db.get(Flow, flow_id)
-    if not flow:
-        raise HTTPException(status_code=404, detail="流程不存在")
+def get_flow_dsl(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    flow = get_owned_or_404(db, Flow, flow_id, user)
     return flow.dsl
 
 
 @router.put("/{flow_id}", response_model=FlowOut)
-def update_flow(flow_id: int, body: FlowSave, db: Session = Depends(get_db), _=Depends(get_current_user)):
-    flow = db.get(Flow, flow_id)
-    if not flow:
-        raise HTTPException(status_code=404, detail="流程不存在")
+def update_flow(flow_id: int, body: FlowSave, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    flow = get_owned_or_404(db, Flow, flow_id, user)
     _dsl_to_flow(flow, body.dsl)  # 先校验
     flow.name = body.name
     flow.description = body.description
@@ -102,10 +101,8 @@ def update_flow(flow_id: int, body: FlowSave, db: Session = Depends(get_db), _=D
 
 
 @router.delete("/{flow_id}", status_code=204)
-def delete_flow(flow_id: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
-    flow = db.get(Flow, flow_id)
-    if not flow:
-        raise HTTPException(status_code=404, detail="流程不存在")
+def delete_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    flow = get_owned_or_404(db, Flow, flow_id, user)
     db.delete(flow)
     db.commit()
 
@@ -115,12 +112,10 @@ def patch_flow(
     flow_id: int,
     body: FlowPatch,
     db: Session = Depends(get_db),
-    _=Depends(get_current_user),
+    user: User = Depends(get_current_user),
 ):
     """列表页局部操作：重命名 / 改描述 / 归档 / 取消归档。"""
-    flow = db.get(Flow, flow_id)
-    if not flow:
-        raise HTTPException(status_code=404, detail="流程不存在")
+    flow = get_owned_or_404(db, Flow, flow_id, user)
     if body.name is not None:
         flow.name = body.name.strip() or flow.name
     if body.description is not None:
@@ -133,17 +128,16 @@ def patch_flow(
 
 
 @router.post("/{flow_id}/duplicate", response_model=FlowOut, status_code=201)
-def duplicate_flow(flow_id: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
+def duplicate_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """复制流程：新 id、新 dsl（节点 id 全部重生成，避免与源流程冲突）、草稿态。"""
-    flow = db.get(Flow, flow_id)
-    if not flow:
-        raise HTTPException(status_code=404, detail="流程不存在")
+    flow = get_owned_or_404(db, Flow, flow_id, user)
     dsl = _regen_ids(flow.dsl)
     copy = Flow(
         name=f"{flow.name}（副本）",
         description=flow.description,
         dsl=dsl,
         archived=False,
+        owner_id=user.id,
     )
     db.add(copy)
     db.commit()
@@ -185,10 +179,8 @@ def _regen_ids(dsl: dict) -> dict:
 
 
 @router.post("/{flow_id}/publish")
-def publish_flow(flow_id: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
-    flow = db.get(Flow, flow_id)
-    if not flow:
-        raise HTTPException(status_code=404, detail="流程不存在")
+def publish_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    flow = get_owned_or_404(db, Flow, flow_id, user)
     version = _next_version(flow.current_version)
     db.add(FlowVersion(flow_id=flow.id, version=version, dsl=flow.dsl))
     flow.current_version = version
@@ -197,10 +189,8 @@ def publish_flow(flow_id: int, db: Session = Depends(get_db), _=Depends(get_curr
 
 
 @router.get("/{flow_id}/versions")
-def list_versions(flow_id: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
-    flow = db.get(Flow, flow_id)
-    if not flow:
-        raise HTTPException(status_code=404, detail="流程不存在")
+def list_versions(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    flow = get_owned_or_404(db, Flow, flow_id, user)
     return [
         {"version": v.version, "created_at": v.created_at.isoformat() if v.created_at else None}
         for v in sorted(flow.versions, key=lambda x: x.version)
@@ -212,12 +202,10 @@ def debug_run(
     flow_id: int,
     body: DebugRunRequest,
     db: Session = Depends(get_db),
-    _=Depends(get_current_user),
+    user: User = Depends(get_current_user),
 ):
-    flow = db.get(Flow, flow_id)
-    if not flow:
-        raise HTTPException(status_code=404, detail="流程不存在")
-    engine = _engine_for(db)
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    engine = _engine_for(db, user)
     f = _dsl_to_flow(flow, flow.dsl)
     result = engine.run(f, body.params)
     node_outputs = {

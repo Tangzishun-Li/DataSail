@@ -56,6 +56,16 @@ export interface DataSource {
   database: string
   username: string
   options: Record<string, any>
+  owner_id?: number | null
+}
+
+// 当前登录用户（/api/auth/me）
+export interface User {
+  id: number
+  username: string
+  is_admin: boolean
+  is_active: boolean
+  created_at: string | null
 }
 
 export interface ApiKeyItem {
@@ -66,6 +76,7 @@ export interface ApiKeyItem {
   expires_at: string | null
   rate_limit_per_minute: number
   enabled: boolean
+  owner_id?: number | null
 }
 
 export interface DebugResult {
@@ -99,6 +110,7 @@ export interface ScheduleItem {
   next_run_at: string | null
   created_at: string | null
   updated_at: string | null
+  owner_id?: number | null
 }
 
 export interface ScheduleRun {
