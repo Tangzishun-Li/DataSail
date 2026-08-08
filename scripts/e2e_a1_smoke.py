@@ -7,11 +7,13 @@ P2 质感（attribution 隐藏 / 中文缩放控件 / 小地图 / 顶部压缩�
 （自带后端 :8001 + 前端 :5174 的隔离实例；测试数据自建自删）
 """
 import json
-import time
+import os
+import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:5174"
-API = "http://127.0.0.1:8001"
+# 端口可通过环境变量覆盖（并行 kanban worker 共享 8001/5174 时用独立端口隔离）
+BASE = os.environ.get("E2E_BASE", "http://127.0.0.1:5174")
+API = os.environ.get("E2E_API", "http://127.0.0.1:8001")
 
 from playwright.sync_api import sync_playwright
 
@@ -132,22 +134,97 @@ def main():
         check("P0-1 新建流程直接进入画布且带 1 个开始节点", node_count == 1 and "开始" in start_text, f"{node_count} 节点: {start_text[:20]}")
         check("P0-1 无 422 报错横幅", page.locator("text=创建失败").count() == 0)
 
-        # ---------- P1-4：删除所有节点 → 空画布引导 ----------
+        # ---------- P1-4：空画布引导 + 模板入口（C3 联动） ----------
         page.click(".react-flow__node >> nth=0")
         page.keyboard.press("Delete")
         page.wait_for_timeout(300)
         guide = page.locator("text=从左侧节点库拖入「数据查询」开始你的第一条数据流")
         check("P1-4 空画布中央引导可见", guide.count() == 1)
-        # 一键模板
+        # 一键模板（查询→过滤→输出）：4 节点 + 3 边 + toast「已应用模板」+ 浮层消失 + fitView
         page.click("button:has-text('使用示例模板')")
-        page.wait_for_timeout(400)
+        page.wait_for_selector(".react-flow__edge", timeout=10000)
+        page.wait_for_timeout(600)  # 等节点渲染 + 浮层淡出 + fitView
         n = page.locator(".react-flow__node").count()
+        m = page.locator(".react-flow__edge").count()
         labels = page.locator(".react-flow__node").all_inner_texts()
         check("P1-4 模板一键生成 4 节点骨架", n == 4 and any("数据查询" in t for t in labels) and any("数据转换" in t for t in labels), f"{n} 节点")
+        check("P1-4 模板生成 3 条连线", m == 3, f"{m} 边")
+        check("P1-4 应用模板后 toast「已应用模板」", page.locator("text=已应用模板").count() > 0)
+        page.wait_for_selector("text=从左侧节点库拖入", state="detached", timeout=5000)
+        check("P1-4 应用模板后引导浮层消失", True)
+        # fitView：全部节点落在画布可视区内（未 fit 时第 4 列会超出画布右缘）
+        fit_ok = page.evaluate(
+            """() => {
+              const pane = document.querySelector('.react-flow__pane').getBoundingClientRect()
+              return [...document.querySelectorAll('.react-flow__node')].every(el => {
+                const r = el.getBoundingClientRect()
+                return r.left >= pane.left - 8 && r.right <= pane.right + 8 && r.top >= pane.top - 8 && r.bottom <= pane.bottom + 8
+              })
+            }"""
+        )
+        check("P1-4 模板生成后视口 fitView（4 节点全部可见）", bool(fit_ok))
         # 保存模板流程（避免后续导航触发「未保存离开」弹窗挡住点击）
         ui_flow_id = int(page.url.rsplit("/", 1)[-1])
         page.keyboard.press("Control+s")
         page.wait_for_selector("text=已保存", timeout=5000)
+        # 查询模板：数据源为空 → 可读提示（不应 500 / KeyError）
+        try:
+            api(f"/api/flows/{ui_flow_id}/debug-run", "POST", {"params": {}}, token=token, expect=400)
+            check("P1-4 查询模板数据源为空 → 可读提示", False, "未返回 400")
+        except urllib.error.HTTPError as e2:
+            body = e2.read().decode("utf-8", "replace")
+            ok = e2.code == 400 and "数据源" in body and "未配置" in body
+            check("P1-4 查询模板数据源为空 → 可读提示（数据源未配置）", ok, f"{e2.code} {body[:140]}")
+        except AssertionError as e2:
+            em = str(e2)
+            check("P1-4 查询模板数据源为空 → 可读提示（数据源未配置）", "数据源" in em and "未配置" in em, em[-140:])
+        # 清空画布 → 常量模板：无需数据源即可试跑
+        while page.locator(".react-flow__node").count() > 0:
+            page.locator(".react-flow__node").first.click()
+            page.keyboard.press("Delete")
+            page.wait_for_timeout(120)
+        page.wait_for_selector("text=从左侧节点库拖入", timeout=5000)
+        page.click("button:has-text('常量数据演示')")
+        page.wait_for_timeout(500)
+        n2 = page.locator(".react-flow__node").count()
+        check("P1-4 常量模板生成 2 节点（常量→输出）", n2 == 2, f"{n2} 节点")
+        page.keyboard.press("Control+s")
+        page.wait_for_selector("text=已保存", timeout=5000)
+        r = api(f"/api/flows/{ui_flow_id}/debug-run", "POST", {"params": {}}, token=token, expect=200)
+        recs = r["output"] if isinstance(r["output"], list) else r["output"].get("records", [])
+        check("P1-4 常量模板无需数据源即可试跑", len(recs) == 1 and recs[0]["name"] == "示例", str(recs)[:80])
+        # 拖入第一个节点 → 浮层自动淡出消失（扩展断言：拖拽从节点库到画布可用）
+        while page.locator(".react-flow__node").count() > 0:
+            page.locator(".react-flow__node").first.click()
+            page.keyboard.press("Delete")
+            page.wait_for_timeout(120)
+        page.wait_for_selector("text=从左侧节点库拖入", timeout=5000)
+        src = page.locator("div[draggable='true']:has-text('数据查询')").first
+        canvas = page.locator(".react-flow__pane").first
+        sb = src.bounding_box()
+        cb = canvas.bounding_box()
+        page.mouse.move(sb["x"] + sb["width"] / 2, sb["y"] + sb["height"] / 2)
+        page.mouse.down()
+        # 落点避开中央引导卡片（左上区域），验证拖入画布后浮层自动消失
+        page.mouse.move(cb["x"] + cb["width"] * 0.18, cb["y"] + cb["height"] * 0.75, steps=12)
+        page.mouse.up()
+        page.wait_for_timeout(500)
+        n3 = page.locator(".react-flow__node").count()
+        guide_gone = page.locator("text=从左侧节点库拖入").count() == 0
+        check("P1-4 拖入第一个节点后浮层自动消失", n3 == 1 and guide_gone, f"{n3} 节点")
+        # 保存拖入后的画布（轮询 API 确认落库，避免匹配到上一条「已保存」残留 toast）
+        page.keyboard.press("Control+s")
+        saved_ok = False
+        for _ in range(25):
+            page.wait_for_timeout(200)
+            try:
+                d = api(f"/api/flows/{ui_flow_id}/dsl", token=token)
+            except Exception:
+                continue
+            if len(d.get("nodes", [])) == 1 and d["nodes"][0]["type"] == "sql_source":
+                saved_ok = True
+                break
+        check("P1-4 拖入节点后可正常保存（sql_source 默认 SQL 可落库）", saved_ok)
 
         # ---------- P2：attribution 隐藏 + 中文缩放控件 + 小地图 ----------
         attr = page.eval_on_selector_all(".react-flow__attribution", "els => els.map(e => ({display: getComputedStyle(e).display, text: e.textContent}))")
@@ -159,7 +236,7 @@ def main():
             "P2 小地图按节点类型着色",
             page.locator(".react-flow__minimap").count() == 1
             and page.eval_on_selector(".react-flow__minimap rect.react-flow__minimap-node", "e => getComputedStyle(e).fill")
-            == "rgb(16, 185, 129)",  # 开始节点 #10b981，非默认灰
+            == "rgb(59, 130, 246)",  # 当前画布为 P1-4 拖入的 sql_source 节点 #3b82f6，非默认灰
         )
 
         # ---------- P0-3：打开长流程 1:1 居中开始节点 ----------
@@ -226,7 +303,7 @@ def main():
         page.click("button[data-testid='ds-select'] + div button:has-text('v2')")
         page.wait_for_timeout(300)
         clip = page.evaluate("navigator.clipboard.readText()")
-        check("P0-2 编辑器复制 = origin/api/open/{id}/{v}（无 #/open 死链）", clip == f"http://127.0.0.1:5174/api/open/{flow_a['id']}/v2", clip)
+        check("P0-2 编辑器复制 = origin/api/open/{id}/{v}（无 #/open 死链）", clip == f"{BASE}/api/open/{flow_a['id']}/v2", clip)
         flash = page.locator("text=已复制 v2 调用地址")
         check("P0-2 文案如实「已复制 v2 调用地址」", flash.count() > 0)
         # 流程列表页复制端口
@@ -236,7 +313,7 @@ def main():
         row.locator("button:has-text('复制端口')").click()
         page.wait_for_timeout(300)
         clip2 = page.evaluate("navigator.clipboard.readText()")
-        check("P0-2 列表页复制 = 运行时 API base（非 tauri.localhost）", clip2 == f"http://127.0.0.1:5174/api/open/{flow_a['id']}/v2", clip2)
+        check("P0-2 列表页复制 = 运行时 API base（非 tauri.localhost）", clip2 == f"{BASE}/api/open/{flow_a['id']}/v2", clip2)
 
         # ---------- P2：顶部压缩（备注入标题栏，不再单独占行） ----------
         page.goto(BASE + f"/#/flows/{flow_a['id']}")

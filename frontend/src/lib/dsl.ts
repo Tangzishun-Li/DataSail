@@ -26,7 +26,8 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
     case 'start':
       return { params: [] }
     case 'sql_source':
-      return { datasource_id: null, sql: '', params: {} }
+      // P1-4：默认 SQL 用可保存可运行的占位（空 SQL 保存会被后端 422「SQL 不能为空」拒绝）
+      return { datasource_id: null, sql: 'SELECT 1', params: {} }
     case 'http_source':
       return { method: 'GET', url: '', headers: {}, body: '', params: {}, data_path: '', timeout: 10 }
     case 'csv_source':

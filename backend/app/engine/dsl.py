@@ -101,7 +101,8 @@ class StartConfig(BaseModel):
 
 
 class SqlSourceConfig(BaseModel):
-    datasource_id: int
+    # P1-4：模板骨架允许数据源为空（int | None），运行期由 provider 给出可读提示
+    datasource_id: int | None = None
     sql: str
     # 参数名 -> 来源表达式（如 "input.status" / "input.min_amount" / 常量）
     params: dict[str, str] = Field(default_factory=dict)
