@@ -11,7 +11,7 @@ import type { Connection, Edge, Node } from '@xyflow/react'
 import FlowNodeCard from './FlowNodeCard'
 import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
-import { dslToRf, newId, rfToDsl } from '../lib/dsl'
+import { conditionEdgeProps, dslToRf, newId, rfToDsl } from '../lib/dsl'
 import type { RFNodeData } from '../lib/dsl'
 import { applyLayout, needsLayout } from '../lib/layout'
 import type { DebugResult, FlowDSL } from '../types'
@@ -394,8 +394,7 @@ export default function FlowCanvas({
         e.id === id
           ? {
               ...e,
-              label: condition === true ? '是' : condition === false ? '否' : undefined,
-              style: condition === false ? { stroke: '#ef4444' } : condition === true ? { stroke: '#10b981' } : {},
+              ...conditionEdgeProps(condition),
             }
           : e
       )
