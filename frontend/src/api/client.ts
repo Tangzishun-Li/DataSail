@@ -1,4 +1,6 @@
 // API 客户端：JWT 管理 + fetch 封装
+import type { ScheduleItem, ScheduleRun } from '../types'
+
 const TOKEN_KEY = 'datasail_token'
 
 // API 地址解析优先级：
@@ -110,4 +112,13 @@ export const runsApi = {
   list: (flowId?: number, limit = 50) =>
     api(`/api/runs${flowId ? `?flow_id=${flowId}` : ''}${flowId ? '&' : '?'}limit=${limit}`),
   get: (id: number) => api(`/api/runs/${id}`),
+}
+
+export const scheduleApi = {
+  list: () => api<{ items: ScheduleItem[] }>('/api/schedules'),
+  create: (body: any) => api<ScheduleItem>('/api/schedules', { method: 'POST', body: JSON.stringify(body) }),
+  patch: (id: number, body: any) => api<ScheduleItem>(`/api/schedules/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  remove: (id: number) => api(`/api/schedules/${id}`, { method: 'DELETE' }),
+  runNow: (id: number) => api(`/api/schedules/${id}/run`, { method: 'POST' }),
+  runs: (id: number, limit = 20) => api<{ items: ScheduleRun[] }>(`/api/schedules/${id}/runs?limit=${limit}`),
 }

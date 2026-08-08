@@ -495,8 +495,8 @@ export default function FlowEditorPage() {
                           {r.created_at ? new Date(r.created_at).toLocaleString() : '—'}
                         </td>
                         <td className="px-3 py-2">
-                          <span className={`badge ${r.source === 'debug' ? '' : 'badge-blue'}`}>
-                            {r.source === 'debug' ? '试运行' : '开放端口'}
+                          <span className={`badge ${r.source === 'debug' ? '' : r.source === 'schedule' ? 'badge-violet' : 'badge-blue'}`}>
+                            {r.source === 'debug' ? '试运行' : r.source === 'schedule' ? '定时任务' : '开放端口'}
                           </span>
                         </td>
                         <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{r.version || '—'}</td>

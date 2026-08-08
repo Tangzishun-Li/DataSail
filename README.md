@@ -127,6 +127,30 @@ curl "http://localhost:8080/api/open/1/v1?status=PAID&format=csv" \
 **运行历史**：每次开放端口调用与画布试运行都会记录（参数只记名称不记值），
 流程编辑器「调用记录」按钮可查看 时间/来源/版本/状态/耗时/行数/错误，限流拒绝与执行失败也入账。
 
+### 定时任务
+
+发布后的流程可配置 cron 周期自动执行（如每日 09:00 同步昨日数据），结果同样写入运行历史：
+
+```bash
+# 创建定时任务（5 段 cron，Asia/Shanghai 时区；参数支持占位符）
+curl -X POST http://localhost:8080/api/schedules \
+  -H "Authorization: Bearer <登录token>" -H "Content-Type: application/json" \
+  -d '{
+    "name": "每日销量同步",
+    "flow_id": 1, "version": "v1",
+    "cron": "0 9 * * *",
+    "params": {"day": "{{yesterday}}"}
+  }'
+
+# 立即运行一次（不等到点，结果入运行历史）
+curl -X POST http://localhost:8080/api/schedules/1/run \
+  -H "Authorization: Bearer <登录token>"
+```
+
+- 触发机制：Celery beat 每 30s 扫描到期任务（`docker compose` 的 worker 已内置 beat；任务支持暂停/恢复）
+- 占位符：`{{today}}` / `{{yesterday}}` / `{{now}}` 每次运行前替换（日期口径 Asia/Shanghai），适合增量同步
+- 页面：顶部导航「定时任务」— 新建/编辑（cron 快捷预设 + 参数渲染预览）/ 立即运行 / 最近运行 / 暂停 / 删除
+
 ## 安全设计
 
 - **SQL 只读**：sqlparse 解析，只允许单条 SELECT，拦截 DDL/DML/多语句/危险函数，保存与执行双重校验
@@ -144,8 +168,9 @@ backend/app/
     nodes.py     #   节点执行器（含安全表达式求值）
     validator.py #   拓扑排序 + 循环检测
     engine.py    #   Engine.run 主入口
-  routers/       # auth / datasources / flows / apikeys / open / runs（运行历史）
-  tasks.py       # Celery 异步任务
+  routers/       # auth / datasources / flows / apikeys / open / runs（运行历史）/ schedules（定时任务）
+  scheduler.py   # 定时任务核心：cron 校验 / next_run_at / 参数占位符渲染 / 到期扫描执行
+  tasks.py       # Celery 异步任务 + beat 心跳（每 30s 扫描到期定时任务）
 frontend/src/
   components/    # NodePalette / FlowCanvas / PropertyPanel / FlowNodeCard / ui（现代化控件库）
   pages/         # Login / Flows / FlowEditor / DataSources / ApiKeys / Docs（内置文档）
@@ -161,12 +186,13 @@ desktop/         # Tauri 2 桌面客户端壳（加载 frontend 构建产物）
 
 ```bash
 cd backend
-uv run pytest          # 91 个测试
+uv run pytest          # 99 个测试
 cd frontend
 npm run test:layout    # 布局回归：真实 19 节点链零重叠 / 折行 / 高低混排 / 幂等
 ```
 
 - 引擎单测：每个节点类型（start/join/sort/limit/union/constant/script）+ 分支路由 + 参数注入 + SQL 注入防护
+- 定时任务单测：cron 校验/下次触发计算/占位符渲染/创建/启停/立即运行/到期扫描执行/级联删除
 - 集成测试：SQLite 模拟外部库 + httpx 测试客户端，覆盖 登录→数据源→流程→发布→Key→开放端口 全链路
 - 前端：`npx tsc --noEmit` + `npx vite build`；Playwright 无头冒烟（双轨编辑/未保存提醒/归档/文档/自动布局，0 JS error）
 - 布局保证：节点按拓扑分层排布，列宽/行高用「上一节点实际尺寸 + 间距」累计，任何高低宽窄组合都不重叠；
@@ -210,5 +236,6 @@ python3 setup_demo.py        # 搭建 18 节点长链 + 试运行 + 发布 v1/v2
 | 6 | UI 成熟化（深色主题/去 emoji）+ 新节点（start/join/sort/limit）+ 进销存验证 | ✅ |
 | 7 | 操作/UI 优化：现代化下拉、双轨编辑（可视化/JSON）、未保存提醒、流程操作（复制/归档）、内置文档、自动布局、新节点（union/constant/script）、思维链基准 | ✅ |
 | 8 | 开放数据端口增强：GET 调用（query 参数自动转类型）、分页（total/page/page_size）、CSV 导出（Accept/format）、运行历史（open/debug 记录 + 编辑器「调用记录」弹窗 + 级联清理） | ✅ |
+| 9 | 定时任务：cron 周期执行已发布流程（Celery beat 30s 心跳 + 立即运行 + 暂停/恢复 + 参数占位符 {{today}}/{{yesterday}}/{{now}} + 运行历史 source=schedule + 管理页） | ✅ |
 
-二期规划：多用户权限、运行监控图表、插件市场、定时任务。
+二期规划：多用户权限、运行监控图表、插件市场。

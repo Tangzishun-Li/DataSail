@@ -42,7 +42,8 @@ services:
 
   worker:
     build: ./backend
-    command: celery -A app.tasks.celery_app worker --loglevel=info
+    # -B：内嵌 Celery beat，驱动定时任务心跳（每 30s 扫描到期任务）
+    command: celery -A app.tasks.celery_app worker --loglevel=info -B
     environment:
       DATASAIL_DATABASE_URL: postgresql+psycopg://datasail:datasail@postgres:5432/datasail
       DATASAIL_REDIS_URL: redis://redis:6379/0

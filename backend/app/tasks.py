@@ -30,3 +30,19 @@ def run_flow_task(flow_dsl: dict, params: dict, datasource_engines: dict):
 
     engine_map = build_engine_map(datasource_engines)
     return run_flow_sync(flow_dsl, params, engine_map)
+
+
+@celery_app.task(name="datasail.schedule_tick")
+def schedule_tick():
+    """定时任务心跳：扫描到期任务并执行（Celery beat 每 30s 触发）。"""
+    from .scheduler import tick_due_schedules
+
+    return tick_due_schedules()
+
+
+celery_app.conf.beat_schedule = {
+    "datasail-schedule-tick": {
+        "task": "datasail.schedule_tick",
+        "schedule": 30.0,
+    },
+}

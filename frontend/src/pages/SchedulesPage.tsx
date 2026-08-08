@@ -1,0 +1,477 @@
+import { useEffect, useMemo, useState } from 'react'
+import { flowApi, scheduleApi } from '../api/client'
+import { ConfirmDialog, Modal, Select, Toggle } from '../components/ui'
+import type { ScheduleItem, ScheduleRun } from '../types'
+// 常用 cron 快捷预设
+const CRON_PRESETS: { label: string; expr: string }[] = [
+  { label: '每 5 分钟', expr: '*/5 * * * *' },
+  { label: '每小时', expr: '0 * * * *' },
+  { label: '每天 09:00', expr: '0 9 * * *' },
+  { label: '每周一 09:00', expr: '0 9 * * 1' },
+  { label: '每月 1 号 09:00', expr: '0 9 1 * *' },
+]
+
+// 与服务端一致的占位符渲染（Asia/Shanghai 口径由后端保证，这里仅预览）
+function renderParamsClient(params: Record<string, any>): Record<string, any> {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const now = new Date()
+  const fmtDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  const yesterday = new Date(now)
+  yesterday.setDate(now.getDate() - 1)
+  const mapping: Record<string, string> = {
+    '{{today}}': fmtDate(now),
+    '{{yesterday}}': fmtDate(yesterday),
+    '{{now}}': `${fmtDate(now)}T${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`,
+  }
+  const walk = (v: any): any => {
+    if (typeof v === 'string') {
+      let out = v
+      for (const [k, val] of Object.entries(mapping)) out = out.replaceAll(k, val)
+      return out
+    }
+    if (Array.isArray(v)) return v.map(walk)
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, val]) => [k, walk(val)]))
+    return v
+  }
+  return walk(params)
+}
+
+const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
+
+export default function SchedulesPage() {
+  const [items, setItems] = useState<ScheduleItem[]>([])
+  const [flows, setFlows] = useState<any[]>([])
+  const [versions, setVersions] = useState<{ version: string }[]>([])
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  // 表单（新建 / 编辑共用）
+  const [editing, setEditing] = useState<ScheduleItem | null>(null)
+  const [formOpen, setFormOpen] = useState(false)
+  const [form, setForm] = useState({
+    name: '',
+    flow_id: '',
+    version: '',
+    cron: '0 9 * * *',
+    params: '{}',
+    enabled: true,
+  })
+
+  // 弹窗
+  const [deleting, setDeleting] = useState<ScheduleItem | null>(null)
+  const [runLog, setRunLog] = useState<ScheduleItem | null>(null)
+  const [runs, setRuns] = useState<ScheduleRun[]>([])
+  const [runningId, setRunningId] = useState<number | null>(null)
+  const [toast, setToast] = useState('')
+
+  const publishedFlows = useMemo(() => flows.filter((f) => f.current_version), [flows])
+
+  const load = async () => {
+    const [s, f] = await Promise.all([scheduleApi.list(), flowApi.list()])
+    setItems(s.items)
+    setFlows(f)
+  }
+  useEffect(() => {
+    load().catch((e) => setError(e.message))
+  }, [])
+
+  const loadVersions = async (flowId: string) => {
+    if (!flowId) {
+      setVersions([])
+      return
+    }
+    const vs = await flowApi.versions(Number(flowId))
+    setVersions(vs)
+    if (vs.length > 0 && !form.version) setForm((f) => ({ ...f, version: vs[0].version }))
+  }
+
+  const openCreate = () => {
+    setEditing(null)
+    setForm({ name: '', flow_id: '', version: '', cron: '0 9 * * *', params: '{}', enabled: true })
+    setVersions([])
+    setFormOpen(true)
+  }
+
+  const openEdit = (s: ScheduleItem) => {
+    setEditing(s)
+    setForm({
+      name: s.name,
+      flow_id: String(s.flow_id),
+      version: s.version,
+      cron: s.cron,
+      params: JSON.stringify(s.params ?? {}, null, 2),
+      enabled: s.enabled,
+    })
+    loadVersions(String(s.flow_id))
+    setFormOpen(true)
+  }
+
+  const closeForm = () => {
+    if (!saving) setFormOpen(false)
+  }
+
+  const parseParams = (): Record<string, any> | null => {
+    try {
+      const v = JSON.parse(form.params || '{}')
+      if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error('必须是 JSON 对象')
+      return v
+    } catch (e: any) {
+      setError(`参数 JSON 无效：${e.message}`)
+      return null
+    }
+  }
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setError('')
+    const params = parseParams()
+    if (!params) return
+    if (!form.flow_id) {
+      setError('请选择流程')
+      return
+    }
+    if (!form.version) {
+      setError('请选择版本（流程需先发布）')
+      return
+    }
+    setSaving(true)
+    try {
+      const body = {
+        name: form.name,
+        flow_id: Number(form.flow_id),
+        version: form.version,
+        cron: form.cron,
+        params,
+        enabled: form.enabled,
+      }
+      if (editing) {
+        await scheduleApi.patch(editing.id, body)
+        setToast(`已更新「${form.name}」`)
+      } else {
+        await scheduleApi.create(body)
+        setToast(`已创建定时任务「${form.name}」`)
+      }
+      setFormOpen(false)
+      await load()
+    } catch (err: any) {
+      setError(err.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const toggle = async (s: ScheduleItem) => {
+    try {
+      await scheduleApi.patch(s.id, { enabled: !s.enabled })
+      setToast(!s.enabled ? `已启用「${s.name}」` : `已暂停「${s.name}」`)
+      await load()
+    } catch (err: any) {
+      setError(err.message)
+    }
+  }
+
+  const runNow = async (s: ScheduleItem) => {
+    setRunningId(s.id)
+    setError('')
+    try {
+      const r = await scheduleApi.runNow(s.id)
+      setToast(r.ok ? `「${s.name}」运行成功（${r.row_count} 行，${r.duration_ms} ms）` : `「${s.name}」运行失败：${r.error}`)
+      await load()
+    } catch (err: any) {
+      setError(`运行失败：${err.message}`)
+    } finally {
+      setRunningId(null)
+    }
+  }
+
+  const remove = async (s: ScheduleItem) => {
+    try {
+      await scheduleApi.remove(s.id)
+      setDeleting(null)
+      setToast(`已删除「${s.name}」`)
+      await load()
+    } catch (err: any) {
+      setError(err.message)
+    }
+  }
+
+  const openRuns = async (s: ScheduleItem) => {
+    setRunLog(s)
+    setRuns([])
+    try {
+      const r = await scheduleApi.runs(s.id)
+      setRuns(r.items)
+    } catch (err: any) {
+      setError(err.message)
+    }
+  }
+
+  const paramsPreview = useMemo(() => {
+    try {
+      return renderParamsClient(JSON.parse(form.params || '{}'))
+    } catch {
+      return null
+    }
+  }, [form.params])
+
+  const previewText = useMemo(() => {
+    if (paramsPreview === null) return ''
+    const s = JSON.stringify(paramsPreview, null, 2)
+    return s.length > 240 ? s.slice(0, 240) + '…' : s
+  }, [paramsPreview])
+
+  const modal = editing === null ? '创建定时任务' : `编辑定时任务「${editing.name}」`
+
+  return (
+    <div className="mx-auto max-w-6xl p-6">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-lg font-bold text-[#e4e4e7]">定时任务</h1>
+          <p className="mb-0 mt-0.5 text-xs text-[#6f6f78]">
+            按 cron 周期自动执行已发布的流程（Asia/Shanghai 时区），结果写入运行历史。
+            Docker 部署下由 Celery beat 每 30 秒扫描触发；参数支持
+            <code className="mx-1 rounded bg-[#232327] px-1 font-mono text-[#a1a1aa]">{'{{today}}'}</code>
+            <code className="mx-1 rounded bg-[#232327] px-1 font-mono text-[#a1a1aa]">{'{{yesterday}}'}</code>
+            <code className="mx-1 rounded bg-[#232327] px-1 font-mono text-[#a1a1aa]">{'{{now}}'}</code>
+            占位符（每次运行前替换为当天日期等）。
+          </p>
+        </div>
+        <button onClick={openCreate} className="btn btn-primary">
+          + 新建定时任务
+        </button>
+      </div>
+
+      {error && (
+        <div className="card mb-4 border-[#ef4444]/40 p-3 text-[13px] text-[#fca5a5]">
+          {error}
+          <button className="float-right text-[11px] text-[#fca5a5]/60 hover:text-[#fca5a5]" onClick={() => setError('')}>
+            关闭
+          </button>
+        </div>
+      )}
+
+      {toast && (
+        <div className="card mb-4 border-[#22c55e]/40 p-3 text-[13px] text-[#86efac]">
+          {toast}
+          <button className="float-right text-[11px] text-[#86efac]/60 hover:text-[#86efac]" onClick={() => setToast('')}>
+            关闭
+          </button>
+        </div>
+      )}
+
+      <div className="card overflow-x-auto">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>名称</th>
+              <th>流程 / 版本</th>
+              <th>cron</th>
+              <th>下次运行</th>
+              <th>状态</th>
+              <th className="text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((s) => (
+              <tr key={s.id}>
+                <td className="font-medium text-[#e4e4e7]">{s.name}</td>
+                <td>
+                  {s.flow_name} <span className="font-mono text-[11px] text-[#6f6f78]">#{s.flow_id} · {s.version}</span>
+                </td>
+                <td>
+                  <code className="rounded bg-[#232327] px-1.5 py-0.5 font-mono text-[11px] text-[#93c5fd]">{s.cron}</code>
+                </td>
+                <td className="text-[12px] text-[#a1a1aa]">{fmtTime(s.next_run_at)}</td>
+                <td>
+                  <button onClick={() => toggle(s)} className={`badge cursor-pointer ${s.enabled ? 'badge-green' : ''}`}>
+                    {s.enabled ? '启用' : '暂停'}
+                  </button>
+                </td>
+                <td className="text-right">
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      onClick={() => runNow(s)}
+                      disabled={runningId === s.id}
+                      className="btn btn-ok px-2 py-1 text-[11px]"
+                    >
+                      {runningId === s.id ? '运行中…' : '立即运行'}
+                    </button>
+                    <button onClick={() => openRuns(s)} className="btn btn-ghost px-2 py-1 text-[11px]">
+                      最近运行
+                    </button>
+                    <button onClick={() => openEdit(s)} className="btn btn-ghost px-2 py-1 text-[11px]">
+                      编辑
+                    </button>
+                    <button onClick={() => setDeleting(s)} className="btn btn-danger px-2 py-1 text-[11px]">
+                      删除
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+            {items.length === 0 && (
+              <tr>
+                <td colSpan={6} className="py-10 text-center text-[#6f6f78]">
+                  还没有定时任务。先发布一个流程，再点右上角「新建定时任务」让它按周期自动跑起来。
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* 新建 / 编辑弹窗 */}
+      {formOpen && (
+        <Modal
+          title={modal}
+          width={560}
+          onClose={closeForm}
+          footer={
+            <>
+              <button
+                onClick={closeForm}
+                className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]"
+              >
+                取消
+              </button>
+              <button
+                onClick={submit}
+                disabled={saving}
+                className="rounded-lg bg-[#3b82f6] px-4 py-1.5 text-[13px] font-medium text-white hover:bg-[#2563eb] disabled:opacity-50"
+              >
+                {saving ? '保存中…' : editing ? '保存修改' : '创建'}
+              </button>
+            </>
+          }
+        >
+          <div className="grid gap-3.5">
+            <div>
+              <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">任务名称</label>
+              <input
+                className="input"
+                placeholder="如：每日订单汇总同步"
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                required
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">流程（需已发布）</label>
+                <Select
+                  value={form.flow_id}
+                  options={publishedFlows.map((f) => String(f.id))}
+                  optionLabels={Object.fromEntries(publishedFlows.map((f) => [String(f.id), `#${f.id} ${f.name}`]))}
+                  placeholder={publishedFlows.length === 0 ? '（没有已发布流程）' : '选择流程…'}
+                  onChange={(v) => {
+                    setForm({ ...form, flow_id: v, version: '' })
+                    loadVersions(v)
+                  }}
+                />
+                {publishedFlows.length === 0 && (
+                  <div className="mt-1 text-[11px] text-[#f59e0b]">先去「流程」页发布一个流程版本</div>
+                )}
+              </div>
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">版本</label>
+                <Select
+                  value={form.version}
+                  options={versions.map((v) => v.version)}
+                  placeholder={form.flow_id ? '选择版本…' : '先选流程'}
+                  onChange={(v) => setForm({ ...form, version: v })}
+                  mono
+                />
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">cron 表达式（5 段：分 时 日 月 周）</label>
+              <div className="flex items-center gap-2">
+                <input
+                  className="input font-mono"
+                  placeholder="0 9 * * *"
+                  value={form.cron}
+                  onChange={(e) => setForm({ ...form, cron: e.target.value })}
+                  required
+                />
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {CRON_PRESETS.map((p) => (
+                  <button
+                    key={p.expr}
+                    type="button"
+                    onClick={() => setForm({ ...form, cron: p.expr })}
+                    className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                      form.cron === p.expr
+                        ? 'border-[#3b82f6]/60 bg-[#3b82f6]/15 text-[#93c5fd]'
+                        : 'border-[#333338] text-[#6f6f78] hover:border-[#4a4a52] hover:text-[#a1a1aa]'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">
+                参数（JSON，支持占位符）
+              </label>
+              <textarea
+                className="input h-24 w-full resize-y font-mono text-[12px]"
+                value={form.params}
+                onChange={(e) => setForm({ ...form, params: e.target.value })}
+                spellCheck={false}
+              />
+              {paramsPreview !== null && (
+                <div className="mt-1 rounded-md border border-[#333338] bg-[#151517] p-2">
+                  <div className="mb-0.5 text-[10px] text-[#6f6f78]">渲染预览（实际以服务端 Asia/Shanghai 时间为准）</div>
+                  <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-[#86efac]">{previewText}</pre>
+                </div>
+              )}
+            </div>
+            <div className="flex items-center justify-between rounded-lg border border-[#333338] bg-[#232327] px-3 py-2.5">
+              <span className="text-[13px] text-[#d4d4d8]">启用（保存后立即生效）</span>
+              <Toggle checked={form.enabled} onChange={(v) => setForm({ ...form, enabled: v })} />
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* 删除确认 */}
+      {deleting && (
+        <ConfirmDialog
+          title="删除定时任务"
+          message={`删除「${deleting.name}」？该任务将不再周期执行（历史运行记录保留）。`}
+          confirmText="删除"
+          danger
+          onConfirm={() => remove(deleting)}
+          onClose={() => setDeleting(null)}
+        />
+      )}
+
+      {/* 最近运行 */}
+      {runLog && (
+        <Modal title={`最近运行 · ${runLog.name}`} width={640} onClose={() => setRunLog(null)}>
+          <div className="space-y-2">
+            {runs.length === 0 && <div className="py-8 text-center text-[13px] text-[#6f6f78]">还没有运行记录（含手动「立即运行」）</div>}
+            {runs.map((r) => (
+              <div key={r.id} className="rounded-lg border border-[#333338] bg-[#232327] p-3">
+                <div className="flex items-center gap-2">
+                  <span className={`badge ${r.status === 'ok' ? 'badge-green' : 'badge-red'}`}>
+                    {r.status === 'ok' ? '成功' : r.status === 'error' ? '失败' : '限流'}
+                  </span>
+                  <span className="font-mono text-[11px] text-[#6f6f78]">{r.version}</span>
+                  <span className="text-[11px] text-[#a1a1aa]">{fmtTime(r.created_at)}</span>
+                  <span className="ml-auto text-[11px] text-[#a1a1aa]">
+                    {r.duration_ms} ms · {r.row_count} 行
+                    {r.params_keys.length > 0 && <> · 参数: {r.params_keys.join(', ')}</>}
+                  </span>
+                </div>
+                {r.error && <div className="mt-1.5 font-mono text-[11px] break-all text-[#fca5a5]">{r.error}</div>}
+              </div>
+            ))}
+          </div>
+        </Modal>
+      )}
+    </div>
+  )
+}

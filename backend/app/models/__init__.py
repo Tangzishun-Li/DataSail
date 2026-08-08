@@ -61,6 +61,9 @@ class Flow(Base):
     api_keys: Mapped[list["ApiKey"]] = relationship(
         back_populates="flow", cascade="all, delete-orphan"
     )
+    schedules: Mapped[list["FlowSchedule"]] = relationship(
+        back_populates="flow", cascade="all, delete-orphan"
+    )
 
 
 class FlowVersion(Base):
@@ -90,6 +93,29 @@ class ApiKey(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
     flow: Mapped[Flow | None] = relationship(back_populates="api_keys")
+
+
+class FlowSchedule(Base):
+    """定时任务：按 cron 周期执行已发布的流程版本（二期「定时任务」）。
+
+    next_run_at 由 scheduler 模块维护：创建/启用/每次执行后推进到下一个触发点。
+    params 为固定 JSON 参数模板，支持 {{today}} / {{yesterday}} / {{now}} 占位符。
+    """
+
+    __tablename__ = "flow_schedules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    flow_id: Mapped[int] = mapped_column(ForeignKey("flows.id"), index=True)
+    version: Mapped[str] = mapped_column(String(16))  # 已发布版本号
+    cron: Mapped[str] = mapped_column(String(64))  # 5 段 cron 表达式
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+    flow: Mapped[Flow] = relationship(back_populates="schedules")
 
 
 class FlowRun(Base):

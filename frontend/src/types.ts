@@ -72,7 +72,32 @@ export interface FlowRun {
   id: number
   flow_id: number | null
   version: string
-  source: 'open' | 'debug'
+  source: 'open' | 'debug' | 'schedule'
+  status: 'ok' | 'error' | 'rate_limited'
+  duration_ms: number
+  error: string
+  row_count: number
+  params_keys: string[]
+  created_at: string | null
+}
+
+export interface ScheduleItem {
+  id: number
+  name: string
+  flow_id: number
+  flow_name: string
+  version: string
+  cron: string
+  params: Record<string, any>
+  enabled: boolean
+  next_run_at: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface ScheduleRun {
+  id: number
+  version: string
   status: 'ok' | 'error' | 'rate_limited'
   duration_ms: number
   error: string

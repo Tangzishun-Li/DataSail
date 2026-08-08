@@ -1,0 +1,195 @@
+"""定时任务：CRUD + 立即运行 + 最近运行。
+
+- 任务绑定「已发布流程版本」（与开放端口同一套版本体系）
+- cron 按 Asia/Shanghai 时区解释，next_run_at 由 scheduler 维护
+- 立即运行同步执行（不依赖 Celery）；周期触发依赖 Celery beat（docker compose 已内置）
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
+
+from ..db import get_db
+from ..models import Flow, FlowRun, FlowSchedule, FlowVersion
+from ..scheduler import (
+    execute_schedule,
+    next_run_utc,
+    validate_cron,
+)
+from ..schemas import ScheduleCreate, ScheduleOut, SchedulePatch
+from .deps import get_current_user
+
+router = APIRouter(prefix="/api/schedules", tags=["schedules"])
+
+
+def _row(s: FlowSchedule, flow_name: str = "") -> dict:
+    return {
+        "id": s.id,
+        "name": s.name,
+        "flow_id": s.flow_id,
+        "version": s.version,
+        "cron": s.cron,
+        "params": s.params or {},
+        "enabled": s.enabled,
+        "next_run_at": s.next_run_at.isoformat() if s.next_run_at else None,
+        "created_at": s.created_at.isoformat() if s.created_at else None,
+        "updated_at": s.updated_at.isoformat() if s.updated_at else None,
+        "flow_name": flow_name,
+    }
+
+
+def _check_flow_version(db: Session, flow_id: int, version: str) -> Flow:
+    """流程必须存在、未归档，且版本必须已发布。"""
+    flow = db.get(Flow, flow_id)
+    if not flow:
+        raise HTTPException(status_code=404, detail="流程不存在")
+    if flow.archived:
+        raise HTTPException(status_code=400, detail="已归档的流程不能配置定时任务")
+    v = (
+        db.query(FlowVersion)
+        .filter(FlowVersion.flow_id == flow_id, FlowVersion.version == version)
+        .first()
+    )
+    if not v:
+        raise HTTPException(
+            status_code=400,
+            detail=f"版本 {version} 未发布（先在流程编辑器中发布）",
+        )
+    return flow
+
+
+def _validate_cron_or_422(expr: str) -> None:
+    """校验 cron，非法抛 HTTPException(422)（FastAPI 不会自动把 ValueError 变 422）。"""
+    try:
+        validate_cron(expr)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _apply_patch(s: FlowSchedule, body: SchedulePatch) -> None:
+    """字段级更新；cron / enabled 变化时重算 next_run_at。"""
+    was_enabled = s.enabled
+    if body.name is not None:
+        s.name = body.name.strip() or s.name
+    if body.version is not None:
+        s.version = body.version
+    if body.cron is not None:
+        _validate_cron_or_422(body.cron)
+        s.cron = body.cron.strip()
+    if body.params is not None:
+        s.params = body.params
+    if body.enabled is not None:
+        s.enabled = body.enabled
+    # 时间推进：cron 变化 / 从禁用恢复启用 → 从现在起算；禁用 → 置空
+    if body.cron is not None or (body.enabled is True and not was_enabled):
+        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        s.next_run_at = next_run_utc(s.cron, now_utc)
+    if body.enabled is False:
+        s.next_run_at = None
+
+
+@router.get("")
+def list_schedules(db: Session = Depends(get_db), _=Depends(get_current_user)):
+    items = db.query(FlowSchedule).order_by(FlowSchedule.id.desc()).all()
+    flow_names = {
+        f.id: f.name for f in db.query(Flow).filter(Flow.id.in_([s.flow_id for s in items])).all()
+    } if items else {}
+    return {"items": [_row(s, flow_names.get(s.flow_id, "")) for s in items]}
+
+
+@router.post("", response_model=ScheduleOut, status_code=201)
+def create_schedule(body: ScheduleCreate, db: Session = Depends(get_db), _=Depends(get_current_user)):
+    flow = _check_flow_version(db, body.flow_id, body.version)
+    _validate_cron_or_422(body.cron)
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    s = FlowSchedule(
+        name=body.name,
+        flow_id=body.flow_id,
+        version=body.version,
+        cron=body.cron.strip(),
+        params=body.params,
+        enabled=body.enabled,
+        next_run_at=next_run_utc(body.cron, now_utc) if body.enabled else None,
+    )
+    db.add(s)
+    db.commit()
+    db.refresh(s)
+    return _row(s, flow.name)
+
+
+@router.patch("/{schedule_id}", response_model=ScheduleOut)
+def patch_schedule(
+    schedule_id: int,
+    body: SchedulePatch,
+    db: Session = Depends(get_db),
+    _=Depends(get_current_user),
+):
+    s = db.get(FlowSchedule, schedule_id)
+    if not s:
+        raise HTTPException(status_code=404, detail="定时任务不存在")
+    if body.version is not None and body.version != s.version:
+        _check_flow_version(db, s.flow_id, body.version)
+    _apply_patch(s, body)
+    db.commit()
+    db.refresh(s)
+    flow = db.get(Flow, s.flow_id)
+    return _row(s, flow.name if flow else "")
+
+
+@router.delete("/{schedule_id}", status_code=204)
+def delete_schedule(schedule_id: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
+    s = db.get(FlowSchedule, schedule_id)
+    if not s:
+        raise HTTPException(status_code=404, detail="定时任务不存在")
+    db.delete(s)
+    db.commit()
+
+
+@router.post("/{schedule_id}/run")
+def run_schedule_now(schedule_id: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
+    """立即运行一次（同步执行，不等待下次触发）。"""
+    s = db.get(FlowSchedule, schedule_id)
+    if not s:
+        raise HTTPException(status_code=404, detail="定时任务不存在")
+    try:
+        r = execute_schedule(db, s)
+        return {"schedule_id": s.id, "ok": r["status"] == "ok", **r}
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"运行失败: {exc}") from exc
+
+
+@router.get("/{schedule_id}/runs")
+def schedule_runs(
+    schedule_id: int,
+    limit: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    _=Depends(get_current_user),
+):
+    """该任务最近的历史运行（source=schedule）。"""
+    s = db.get(FlowSchedule, schedule_id)
+    if not s:
+        raise HTTPException(status_code=404, detail="定时任务不存在")
+    rows = (
+        db.query(FlowRun)
+        .filter(FlowRun.flow_id == s.flow_id, FlowRun.source == "schedule")
+        .order_by(FlowRun.id.desc())
+        .limit(limit)
+        .all()
+    )
+    return {
+        "items": [
+            {
+                "id": r.id,
+                "version": r.version,
+                "status": r.status,
+                "duration_ms": r.duration_ms,
+                "error": r.error,
+                "row_count": r.row_count,
+                "params_keys": r.params_keys or [],
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ]
+    }

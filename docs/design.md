@@ -176,4 +176,25 @@ POST /api/open/{flow_id}/{version}      # ★ 开放数据端口（API Key 鉴�
 GET  /api/open/{flow_id}/{version}      # ★ GET 调用（query string = 流程参数）
 GET  /api/runs                          # 运行历史（?flow_id=&source=&status=&limit=&offset=）
 GET  /api/runs/{id}                     # 运行详情（试运行含 node_outputs）
+GET  /api/schedules                     # 定时任务列表
+POST /api/schedules                     # 创建（flow_id + 已发布 version + 5 段 cron + 参数模板）
+PATCH /api/schedules/{id}               # 改名 / 换版本 / 改 cron / 改参数 / 启停
+DELETE /api/schedules/{id}              # 删除
+POST /api/schedules/{id}/run            # 立即运行一次（同步，不依赖 Celery）
+GET  /api/schedules/{id}/runs           # 该任务最近运行（source=schedule）
 ```
+
+## 6. 定时任务（Run 9）
+
+- **模型**：`flow_schedules`（名称 / 流程 / 已发布版本 / 5 段 cron / 参数模板 / 启用 / next_run_at），
+  删除流程时级联清理。
+- **触发机制**：Celery beat 每 30s 触发 `datasail.schedule_tick`（docker-compose 的 worker 已带 `-B`），
+  扫描 `enabled AND next_run_at <= now` 的任务，逐个执行并记录 `flow_runs`（source=schedule），
+  无论成败都推进 next_run_at（worker 宕机期间错过的任务只补跑一次，不追债）。
+- **cron 时区**：按 Asia/Shanghai 解释（与业务库时区一致）；`next_run_at` 落库为 UTC。
+- **参数占位符**：每次运行前深遍历渲染字符串值：
+  `{{today}}`（当天 YYYY-MM-DD）、`{{yesterday}}`（前一天）、`{{now}}`（当前时间 ISO）。
+  典型用法：每日增量同步 `{"date": "{{yesterday}}"}`。
+- **立即运行**：`POST /api/schedules/{id}/run` 同步执行（无需 Celery 也可见效），同样写入运行历史。
+- **校验**：cron 必须为 5 段且 croniter 可解析（422）；版本必须已发布；已归档流程不可建任务。
+- **执行安全**：与开放端口同一套只读 SQL 校验（sqlguard）与参数绑定，无新增权限面。

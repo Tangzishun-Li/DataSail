@@ -1,0 +1,209 @@
+"""定时任务核心：cron 校验 / 下次触发计算 / 参数占位符渲染 / 到期扫描执行。
+
+时间口径：
+- cron 表达式按 Asia/Shanghai 时区解释（与 Celery beat 一致，业务库多为国内时区）
+- next_run_at 落库为 UTC（与其它模型一致，SQLite 存 naive 视作 UTC）
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from croniter import croniter
+
+TZ = ZoneInfo("Asia/Shanghai")
+UTC = timezone.utc
+
+
+def _sh_now() -> datetime:
+    """当前时间（Asia/Shanghai，带 tz）。"""
+    return datetime.now(TZ)
+
+
+def validate_cron(expr: str) -> None:
+    """校验 5 段 cron 表达式（分 时 日 月 周），非法抛 ValueError（带中文信息）。"""
+    expr = (expr or "").strip()
+    parts = expr.split()
+    if len(parts) != 5:
+        raise ValueError(f"cron 表达式必须为 5 段（分 时 日 月 周），当前 {len(parts)} 段: {expr}")
+    try:
+        croniter(expr, datetime.now(TZ))
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"cron 表达式无效: {expr}（{exc}）") from exc
+
+
+def next_run(cron_expr: str, after: datetime) -> datetime:
+    """after 之后的下一个触发点（返回带 Asia/Shanghai tz 的 datetime）。"""
+    it = croniter(cron_expr, after)
+    return it.get_next(datetime)
+
+
+def next_run_utc(cron_expr: str, after_utc: datetime) -> datetime:
+    """UTC 版：after_utc（naive 视为 UTC）之后的下一个触发点，返回 naive UTC。"""
+    if after_utc.tzinfo is None:
+        after_utc = after_utc.replace(tzinfo=UTC)
+    nxt = next_run(cron_expr, after_utc.astimezone(TZ))
+    return nxt.astimezone(UTC).replace(tzinfo=None)
+
+
+def render_params(params: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
+    """深遍历渲染字符串值中的日期占位符：
+
+    {{today}}     当天日期 YYYY-MM-DD（Asia/Shanghai）
+    {{yesterday}} 前一天日期 YYYY-MM-DD
+    {{now}}       当前时间 ISO（YYYY-MM-DDTHH:MM:SS）
+    """
+    now = now or _sh_now()
+    fmt_date = lambda d: d.strftime("%Y-%m-%d")  # noqa: E731
+    fmt_now = lambda d: d.strftime("%Y-%m-%dT%H:%M:%S")  # noqa: E731
+    mapping = {
+        "{{today}}": fmt_date(now),
+        "{{yesterday}}": fmt_date(now - timedelta(days=1)),
+        "{{now}}": fmt_now(now),
+    }
+
+    def walk(v: Any) -> Any:
+        if isinstance(v, str):
+            out = v
+            for k, val in mapping.items():
+                out = out.replace(k, val)
+            return out
+        if isinstance(v, list):
+            return [walk(i) for i in v]
+        if isinstance(v, dict):
+            return {k: walk(val) for k, val in v.items()}
+        return v
+
+    return walk(params)
+
+
+def _row_count(output: Any) -> int:
+    if isinstance(output, list):
+        return len(output)
+    if isinstance(output, dict) and isinstance(output.get("records"), list):
+        return len(output["records"])
+    return 0
+
+
+def execute_schedule(db, schedule) -> dict:
+    """执行一次定时任务：加载版本 → 校验 → 引擎执行 → 写运行历史 → 推进 next_run_at。
+
+    返回 {status, duration_ms, row_count, error}。推进采用「先推进再执行」：
+    tick 并发双跑的风险窗口极小，且执行失败不阻塞后续周期。
+    """
+    from .engine.dsl import Edge, Flow as FlowModel, Node
+    from .engine.engine import Engine
+    from .engine.sqlguard import validate_readonly_sql
+    from .engine.validator import validate
+    from .models import DataSource, Flow as FlowORM, FlowRun, FlowVersion
+
+    flow = db.get(FlowORM, schedule.flow_id)
+    if flow is None:
+        raise ValueError("流程不存在")
+    version_row = (
+        db.query(FlowVersion)
+        .filter(FlowVersion.flow_id == schedule.flow_id, FlowVersion.version == schedule.version)
+        .first()
+    )
+    if version_row is None:
+        raise ValueError(f"版本 {schedule.version} 不存在")
+
+    dsl = version_row.dsl
+    f = FlowModel(
+        id=flow.id,
+        name=flow.name,
+        nodes=[Node(**n) for n in dsl.get("nodes", [])],
+        edges=[Edge(**e) for e in dsl.get("edges", [])],
+    )
+    validate(f)
+    for n in f.nodes:
+        if n.type == "sql_source":
+            validate_readonly_sql(n.config.get("sql", ""))
+
+    params = render_params(schedule.params or {})
+    datasources = db.query(DataSource).all()
+    from .datasource import build_engine_map
+
+    engine_map = build_engine_map(datasources)
+    engine = Engine(connection_provider=lambda ds_id: engine_map[ds_id])
+    result = engine.run(f, params)
+
+    # 推进 next_run_at（无论成败都推进，避免卡死）
+    now_utc = datetime.now(UTC).replace(tzinfo=None)
+    schedule.next_run_at = next_run_utc(schedule.cron, now_utc)
+    db.add(
+        FlowRun(
+            flow_id=schedule.flow_id,
+            version=schedule.version,
+            source="schedule",
+            status="ok" if not result.error else "error",
+            duration_ms=result.duration_ms,
+            error=result.error or "",
+            row_count=_row_count(result.output),
+            params_keys=list(params.keys()),
+        )
+    )
+    db.commit()
+    return {
+        "status": "ok" if not result.error else "error",
+        "duration_ms": result.duration_ms,
+        "row_count": _row_count(result.output),
+        "error": result.error,
+    }
+
+
+def tick_due_schedules() -> dict:
+    """扫描并执行所有到期任务。Celery beat 每 30s 调用一次；测试可直接调用。"""
+    from .db import SessionLocal
+    from .models import FlowSchedule
+
+    executed: list[dict] = []
+    with SessionLocal() as db:
+        now_utc = datetime.now(UTC).replace(tzinfo=None)
+        due = (
+            db.query(FlowSchedule)
+            .filter(FlowSchedule.enabled.is_(True), FlowSchedule.next_run_at <= now_utc)
+            .all()
+        )
+        for s in due:
+            try:
+                r = execute_schedule(db, s)
+                r["schedule_id"] = s.id
+                r["flow_id"] = s.flow_id
+                executed.append(r)
+            except Exception as exc:  # noqa: BLE001
+                # 执行异常也推进时间，并记录失败（不阻断其它任务）
+                from .models import FlowRun
+
+                now_utc2 = datetime.now(UTC).replace(tzinfo=None)
+                s.next_run_at = next_run_utc(s.cron, now_utc2)
+                db.add(
+                    FlowRun(
+                        flow_id=s.flow_id,
+                        version=s.version,
+                        source="schedule",
+                        status="error",
+                        error=str(exc)[:2000],
+                    )
+                )
+                db.commit()
+                executed.append({"schedule_id": s.id, "flow_id": s.flow_id, "status": "error", "error": str(exc)})
+    return {"executed": executed, "count": len(executed)}
+
+
+def params_to_json_text(params: dict) -> str:
+    """参数 dict → 可编辑 JSON 文本（UI 编辑用）。"""
+    return json.dumps(params or {}, ensure_ascii=False, indent=2)
+
+
+def params_from_json_text(text: str) -> dict:
+    """JSON 文本 → 参数 dict；空文本视为 {}。"""
+    text = (text or "").strip()
+    if not text:
+        return {}
+    parsed = json.loads(text)
+    if not isinstance(parsed, dict):
+        raise ValueError("参数必须是 JSON 对象")
+    return parsed
