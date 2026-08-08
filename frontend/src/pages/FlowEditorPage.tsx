@@ -36,6 +36,8 @@ export default function FlowEditorPage() {
   const [paramErrors, setParamErrors] = useState<string[]>([])
   const [debugJson, setDebugJson] = useState('{}')
   const [leavePending, setLeavePending] = useState<{ target: string } | null>(null)
+  /** B4：保存并离开进行中（防止重复点击） */
+  const [leaveSaving, setLeaveSaving] = useState(false)
   const [layoutEpoch, setLayoutEpoch] = useState(0)
   const [runsOpen, setRunsOpen] = useState(false)
   const [runs, setRuns] = useState<FlowRun[] | null>(null)
@@ -124,14 +126,31 @@ export default function FlowEditorPage() {
 
   /* ---------- 未保存离开提醒（返回按钮 / 浏览器前进后退 / 关闭窗口） ---------- */
 
+  /** 真正执行离开：清 dirty 标记后跳转（放弃修改与保存成功后共用） */
+  const doLeave = (target: string) => {
+    dirtyRef.current = false
+    savedRef.current = snapshot()
+    setLeavePending(null)
+    if (target === 'back') navigate('/flows')
+    else window.location.hash = target
+  }
+
   const confirmLeave = () => {
-    if (leavePending) {
-      dirtyRef.current = false
-      savedRef.current = snapshot()
-      const target = leavePending.target
-      setLeavePending(null)
-      if (target === 'back') navigate('/flows')
-      else window.location.hash = target
+    if (leavePending) doLeave(leavePending.target)
+  }
+
+  /** B4：保存并离开——先落库，成功后走离开逻辑；失败则弹窗保持打开 */
+  const saveAndLeave = async () => {
+    if (!leavePending || leaveSaving) return
+    const target = leavePending.target
+    setLeaveSaving(true)
+    try {
+      await save({ silent: true })
+      doLeave(target)
+    } catch {
+      // save() 内部已 flash 失败原因；弹窗保持打开，用户可重试或改选放弃
+    } finally {
+      setLeaveSaving(false)
     }
   }
 
@@ -985,11 +1004,13 @@ export default function FlowEditorPage() {
         />
       )}
 
-      {/* 未保存离开确认 */}
+      {/* 未保存离开确认（B4：三选一——保存并离开 / 放弃修改并离开 / 取消） */}
       {leavePending && (
         <ConfirmDialog
           title="有未保存的修改"
-          message="当前流程尚未保存。离开后修改将丢失，确定要离开吗？"
+          message="当前流程尚未保存：可先保存再离开，或放弃修改直接离开。"
+          extraText="保存并离开"
+          onExtra={saveAndLeave}
           confirmText="放弃修改并离开"
           danger
           onConfirm={confirmLeave}
