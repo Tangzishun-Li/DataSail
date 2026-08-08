@@ -103,6 +103,13 @@ def main():
     check("P1-3 API: 28992.749999999996 → 28992.75", r["node_outputs"]["n1"]["records"][1]["amount"] == 28992.75)
     check("P1-3 API: 试运行中间输出无噪声", all(str(v).find("999999") < 0 and str(v).find("999996") < 0 for rec2 in r["node_outputs"]["n1"]["records"] for v in rec2.values()))
 
+    # P1-3 开放端口输出同样无噪声（发布 v1 已就绪 → 建 key → 调 /api/open）
+    key = api("/api/apikeys", "POST", {"name": "A1冒烟-噪声key", "flow_id": flow_a["id"], "rate_limit_per_minute": 60}, token=token, expect=201)
+    open_resp = api(f"/api/open/{flow_a['id']}/v1", "GET", token=key["key"], expect=200)
+    open_recs = open_resp["result"]["records"]
+    check("P1-3 API: 开放端口 12779.61 / 28992.75", open_recs[0]["amount"] == 12779.61 and open_recs[1]["amount"] == 28992.75, str(open_recs))
+    check("P1-3 API: 开放端口输出无 999999/999996 噪声尾", all(str(v).find("999999") < 0 and str(v).find("999996") < 0 for rec2 in open_recs for v in rec2.values()))
+
     # ---------- UI 冒烟 ----------
     with sync_playwright() as p:
         browser = p.chromium.launch()
