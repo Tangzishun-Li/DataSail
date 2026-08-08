@@ -85,19 +85,19 @@ export default function ShareDialog({
       onClose={onClose}
       footer={
         <>
-          <button onClick={onClose} className="rounded-md border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
+          <button onClick={onClose} className="btn-dialog">
             关闭
           </button>
           {fresh ? (
-            <button onClick={revoke} disabled={busy} className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-1.5 text-[13px] text-[#fca5a5] hover:bg-[#ef4444]/20 disabled:opacity-50">
+            <button onClick={revoke} disabled={busy} className="btn-dialog btn-dialog-danger">
               撤销分享
             </button>
           ) : info ? (
-            <button onClick={create} disabled={busy} className="rounded-md border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30] disabled:opacity-50">
+            <button onClick={create} disabled={busy} className="btn-dialog">
               重新生成链接
             </button>
           ) : (
-            <button onClick={create} disabled={busy} className="rounded-md bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white hover:bg-[#2563eb] disabled:opacity-50">
+            <button onClick={create} disabled={busy} className="btn-dialog btn-dialog-primary">
               {busy ? '生成中…' : '生成分享链接'}
             </button>
           )}
@@ -111,7 +111,7 @@ export default function ShareDialog({
         </p>
 
         {error && (
-          <div className="rounded-md border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{error}</div>
+          <div className="alert alert-error">{error}</div>
         )}
 
         {fresh && (

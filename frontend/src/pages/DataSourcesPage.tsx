@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { dataSourceApi } from '../api/client'
 import { ConfirmDialog, Select } from '../components/ui'
 import type { DataSource } from '../types'
@@ -14,8 +14,24 @@ export default function DataSourcesPage() {
   const [testing, setTesting] = useState<number | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [deleting, setDeleting] = useState<DataSource | null>(null)
+  const [loading, setLoading] = useState(true)
+  const msgTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const load = async () => setItems(await dataSourceApi.list())
+  const flashMsg = (m: { ok: boolean; text: string }) => {
+    setMsg(m)
+    if (msgTimer.current) clearTimeout(msgTimer.current)
+    msgTimer.current = setTimeout(() => setMsg(null), 6000)
+  }
+
+  const load = async () => {
+    try {
+      setItems(await dataSourceApi.list())
+    } catch (err: any) {
+      flashMsg({ ok: false, text: err.message || '加载失败' })
+    } finally {
+      setLoading(false)
+    }
+  }
   useEffect(() => {
     load()
   }, [])
@@ -29,7 +45,7 @@ export default function DataSourcesPage() {
       setForm(EMPTY)
       load()
     } catch (err: any) {
-      setMsg({ ok: false, text: err.message })
+      flashMsg({ ok: false, text: err.message })
     }
   }
 
@@ -37,9 +53,9 @@ export default function DataSourcesPage() {
     setTesting(id)
     try {
       const r = await dataSourceApi.test(id)
-      setMsg({ ok: true, text: `数据源 #${id}: ${r.message}` })
+      flashMsg({ ok: true, text: `数据源 #${id}: ${r.message}` })
     } catch (err: any) {
-      setMsg({ ok: false, text: `数据源 #${id}: ${err.message}` })
+      flashMsg({ ok: false, text: `数据源 #${id}: ${err.message}` })
     } finally {
       setTesting(null)
     }
@@ -55,7 +71,7 @@ export default function DataSourcesPage() {
 
   return (
     <div className="mx-auto max-w-6xl p-6">
-      <div className="mb-5 flex items-center justify-between">
+      <div className="page-head">
         <div>
           <h1 className="text-lg font-bold text-[#e4e4e7]">数据源</h1>
           <p className="mt-0.5 text-xs text-[#6f6f78]">连接外部业务库，供流程节点查询。连接密码加密存储。</p>
@@ -66,44 +82,46 @@ export default function DataSourcesPage() {
       </div>
 
       {msg && (
-        <div className={`mb-4 rounded-md border px-3 py-2 text-xs ${msg.ok ? 'border-[#22c55e]/30 bg-[#22c55e]/10 text-[#86efac]' : 'border-[#ef4444]/30 bg-[#ef4444]/10 text-[#fca5a5]'}`}>
-          {msg.text}
-        </div>
+        <div className={`alert mb-4 ${msg.ok ? 'alert-success' : 'alert-error'}`}>{msg.text}</div>
       )}
 
-      {showForm && (
-        <form onSubmit={create} className="card mb-6 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
-          <input className="input" placeholder="名称（必填）" value={form.name} onChange={(e) => set('name', e.target.value)} required />
-          <Select
-            value={form.db_type}
-            options={['mysql', 'postgresql', 'sqlite']}
-            optionLabels={DB_LABELS}
-            onChange={(v) => set('db_type', v)}
-            searchable={false}
-          />
-          {form.db_type === 'sqlite' ? (
-            <input className="input sm:col-span-2" placeholder="SQLite 文件路径（容器内）" value={form.options?.path || ''} onChange={(e) => set('options', { path: e.target.value })} />
-          ) : (
-            <>
-              <input className="input" placeholder="主机" value={form.host} onChange={(e) => set('host', e.target.value)} />
-              <input className="input" placeholder="端口" type="number" value={form.port} onChange={(e) => set('port', Number(e.target.value))} />
-              <input className="input" placeholder="数据库名" value={form.database} onChange={(e) => set('database', e.target.value)} />
-              <input className="input" placeholder="用户名" value={form.username} onChange={(e) => set('username', e.target.value)} />
-              <input className="input" placeholder="密码（加密存储）" type="password" value={form.password} onChange={(e) => set('password', e.target.value)} />
-            </>
-          )}
-          <button type="submit" className="btn btn-primary">
-            保存
-          </button>
-        </form>
-      )}
-
-      {items.length === 0 ? (
-        <div className="card border-dashed p-12 text-center">
-          <div className="text-sm text-[#a1a1aa]">还没有数据源</div>
-          <div className="mt-1 text-xs text-[#6f6f78]">新增一个 MySQL / PostgreSQL / SQLite 连接，供流程查询使用</div>
-        </div>
+      {loading ? (
+        <div className="loading">加载中…</div>
       ) : (
+        <>
+          {showForm && (
+            <form onSubmit={create} className="card mb-6 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+              <input className="input" placeholder="名称（必填）" value={form.name} onChange={(e) => set('name', e.target.value)} required />
+              <Select
+                value={form.db_type}
+                options={['mysql', 'postgresql', 'sqlite']}
+                optionLabels={DB_LABELS}
+                onChange={(v) => set('db_type', v)}
+                searchable={false}
+              />
+              {form.db_type === 'sqlite' ? (
+                <input className="input sm:col-span-2" placeholder="SQLite 文件路径（容器内）" value={form.options?.path || ''} onChange={(e) => set('options', { path: e.target.value })} />
+              ) : (
+                <>
+                  <input className="input" placeholder="主机" value={form.host} onChange={(e) => set('host', e.target.value)} />
+                  <input className="input" placeholder="端口" type="number" value={form.port} onChange={(e) => set('port', Number(e.target.value))} />
+                  <input className="input" placeholder="数据库名" value={form.database} onChange={(e) => set('database', e.target.value)} />
+                  <input className="input" placeholder="用户名" value={form.username} onChange={(e) => set('username', e.target.value)} />
+                  <input className="input" placeholder="密码（加密存储）" type="password" value={form.password} onChange={(e) => set('password', e.target.value)} />
+                </>
+              )}
+              <button type="submit" className="btn btn-primary">
+                保存
+              </button>
+            </form>
+          )}
+
+          {items.length === 0 ? (
+            <div className="card empty">
+              <div className="empty-title">还没有数据源</div>
+              <div className="empty-hint">新增一个 MySQL / PostgreSQL / SQLite 连接，供流程查询使用</div>
+            </div>
+          ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {items.map((ds) => (
             <div key={ds.id} className="card flex flex-col p-4">
@@ -133,7 +151,9 @@ export default function DataSourcesPage() {
               </div>
             </div>
           ))}
-        </div>
+          </div>
+          )}
+        </>
       )}
 
       {/* 删除确认 */}

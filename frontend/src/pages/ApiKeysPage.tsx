@@ -9,10 +9,19 @@ export default function ApiKeysPage() {
   const [form, setForm] = useState({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
   const [newKey, setNewKey] = useState('')
   const [deleting, setDeleting] = useState<ApiKeyItem | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
   const load = async () => {
-    setKeys(await apiKeyApi.list())
-    setFlows(await flowApi.list())
+    try {
+      setKeys(await apiKeyApi.list())
+      setFlows(await flowApi.list())
+      setError('')
+    } catch (err: any) {
+      setError(err.message || '加载失败')
+    } finally {
+      setLoading(false)
+    }
   }
   useEffect(() => {
     load()
@@ -45,20 +54,30 @@ export default function ApiKeysPage() {
 
   return (
     <div className="mx-auto max-w-6xl p-6">
-      <h1 className="text-lg font-bold text-[#e4e4e7]">API Key</h1>
-      <p className="mb-5 mt-0.5 text-xs text-[#6f6f78]">
-        调用开放端口 <code className="font-mono text-[#a1a1aa]">POST /api/open/&#123;flow_id&#125;/&#123;version&#125;</code>，请求头
-        <code className="font-mono text-[#a1a1aa]"> Authorization: Bearer &lt;API Key&gt;</code>。Key 与登录态完全隔离，调用方无需账号。
-      </p>
+      <div className="page-head">
+        <div>
+          <h1 className="text-lg font-bold text-[#e4e4e7]">API Key</h1>
+          <p className="mt-0.5 text-xs text-[#6f6f78]">
+            调用开放端口 <code className="code-chip">POST /api/open/&#123;flow_id&#125;/&#123;version&#125;</code>，请求头
+            <code className="code-chip"> Authorization: Bearer &lt;API Key&gt;</code>。Key 与登录态完全隔离，调用方无需账号。
+          </p>
+        </div>
+      </div>
+
+      {error && <div className="alert alert-error mb-4">{error}</div>}
 
       {newKey && (
-        <div className="card mb-4 border-[#22c55e]/40 p-4">
-          <div className="mb-1.5 text-xs font-semibold text-[#86efac]">Key 创建成功（仅显示一次，请立即保存）</div>
+        <div className="alert alert-success mb-4 flex-col items-stretch">
+          <div className="text-xs font-semibold text-[#86efac]">Key 创建成功（仅显示一次，请立即保存）</div>
           <code className="block break-all rounded-md bg-[#151517] p-2.5 font-mono text-[13px] text-[#e4e4e7]">{newKey}</code>
         </div>
       )}
 
-      <form onSubmit={create} className="card mb-5 grid gap-3 p-4 sm:grid-cols-5">
+      {loading ? (
+        <div className="loading">加载中…</div>
+      ) : (
+        <>
+          <form onSubmit={create} className="card mb-5 grid gap-3 p-4 sm:grid-cols-5">
         <input className="input" placeholder="Key 名称（必填）" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
         <Select
           value={form.flow_id}
@@ -128,6 +147,8 @@ export default function ApiKeysPage() {
           onConfirm={() => remove(deleting)}
           onClose={() => setDeleting(null)}
         />
+      )}
+        </>
       )}
     </div>
   )

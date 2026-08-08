@@ -91,7 +91,15 @@ export function Select({
 
   return (
     <div ref={ref} className="relative">
-      <button type="button" disabled={disabled} data-testid="ds-select" onClick={() => setOpen((v) => !v)} className={`${TRIGGER_CLS} ${open ? '!border-[#3b82f6]/60' : ''} ${mono ? 'font-mono text-xs' : ''}`}>
+      <button
+        type="button"
+        data-testid="ds-select"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => setOpen((v) => !v)}
+        className={`${TRIGGER_CLS} ${open ? '!border-[#3b82f6]/60' : ''} ${mono ? 'font-mono text-xs' : ''}`}
+      >
         <span className={`truncate ${current === undefined ? 'text-[#6f6f78]' : ''}`}>
           {current !== undefined ? (optionLabels?.[String(current)] ?? String(current)) : placeholder}
         </span>
@@ -124,7 +132,7 @@ export function Select({
                     setOpen(false)
                     setQuery('')
                   }}
-                  className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors ${
+                  className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]/40 ${
                     active ? 'bg-[#3b82f6]/15 text-[#93c5fd]' : 'text-[#d4d4d8] hover:bg-white/[0.05]'
                   } ${mono ? 'font-mono text-xs' : ''}`}
                 >
@@ -175,6 +183,7 @@ export function MultiSelect({
       <button
         type="button"
         data-testid="ds-multiselect"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className={`flex min-h-[32px] w-full flex-wrap items-center gap-1.5 rounded-lg border border-[#333338] bg-[#2b2b31] px-2 py-1 text-left transition-all hover:border-[#4a4a52] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]/40 ${open ? '!border-[#3b82f6]/60' : ''}`}
       >
@@ -191,6 +200,7 @@ export function MultiSelect({
                 e.stopPropagation()
                 toggle(v)
               }}
+              aria-label={`移除 ${optionLabels?.[String(v)] ?? String(v)}`}
               className="rounded-full p-0.5 text-[#93c5fd]/60 transition-colors hover:bg-[#3b82f6]/20 hover:text-[#93c5fd]"
               title="移除"
             >
@@ -234,7 +244,7 @@ export function MultiSelect({
                   key={String(o)}
                   type="button"
                   onClick={() => toggle(o)}
-                  className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors ${
+                  className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]/40 ${
                     checked ? 'bg-[#3b82f6]/10 text-[#e4e4e7]' : 'text-[#d4d4d8] hover:bg-white/[0.05]'
                   }`}
                 >
@@ -266,11 +276,14 @@ export function Menu({
     <div ref={ref} className="relative">
       <button
         type="button"
+        aria-label="更多操作"
+        aria-haspopup="menu"
+        aria-expanded={open}
         onClick={(e) => {
           e.stopPropagation()
           setOpen((v) => !v)
         }}
-        className="flex h-6 w-6 items-center justify-center rounded-md text-[#6f6f78] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
+        className="flex h-6 w-6 items-center justify-center rounded-md text-[#6f6f78] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]/40"
         title="更多操作"
       >
         <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor">
@@ -331,13 +344,21 @@ export function Modal({
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm" onMouseDown={onClose}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
         className="ds-modal-in flex max-h-[85vh] flex-col overflow-hidden rounded-xl border border-[#3a3a41] bg-[#1c1c1f] shadow-[0_24px_64px_rgba(0,0,0,.65)]"
         style={{ width }}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-[#333338] px-4 py-3">
           <div className="text-[14px] font-semibold text-[#e4e4e7]">{title}</div>
-          <button onClick={onClose} className="rounded-md p-1 text-[#6f6f78] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7]" title="关闭">
+          <button
+            onClick={onClose}
+            aria-label="关闭"
+            className="rounded-md p-1 text-[#6f6f78] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]/40"
+            title="关闭"
+          >
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
               <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
             </svg>
@@ -378,14 +399,11 @@ export function ConfirmDialog({
       onClose={onClose}
       footer={
         <>
-          <button onClick={onClose} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]">
+          <button onClick={onClose} className="btn-dialog">
             取消
           </button>
           {extraText && onExtra && (
-            <button
-              onClick={() => onExtra()}
-              className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]"
-            >
+            <button onClick={() => onExtra()} className="btn-dialog btn-dialog-primary">
               {extraText}
             </button>
           )}
@@ -394,9 +412,7 @@ export function ConfirmDialog({
               onConfirm()
               onClose()
             }}
-            className={`rounded-lg px-3 py-1.5 text-[13px] font-medium text-white transition-colors ${
-              danger ? 'bg-[#ef4444] hover:bg-[#dc2626]' : 'bg-[#3b82f6] hover:bg-[#2563eb]'
-            }`}
+            className={`btn-dialog ${danger ? 'btn-dialog-danger' : 'btn-dialog-primary'}`}
           >
             {confirmText}
           </button>
@@ -424,8 +440,9 @@ export function Segmented<T extends string>({
         <button
           key={o.value}
           type="button"
+          aria-pressed={value === o.value}
           onClick={() => onChange(o.value)}
-          className={`rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap transition-all duration-150 ${
+          className={`rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]/40 ${
             value === o.value
               ? 'bg-[#3b82f6] text-white shadow-[0_2px_8px_rgba(59,130,246,.35)]'
               : 'text-[#6f6f78] hover:text-[#a1a1aa]'

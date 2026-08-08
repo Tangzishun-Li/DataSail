@@ -74,6 +74,7 @@ export default function FlowsPage() {
   const [flows, setFlows] = useState<FlowItem[]>([])
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
+  const [loading, setLoading] = useState(true)
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [template, setTemplate] = useState<CreateTemplate>('blank')
@@ -99,6 +100,8 @@ export default function FlowsPage() {
         clearToken()
         navigate('/login')
       }
+    } finally {
+      setLoading(false)
     }
   }, [filter, navigate])
 
@@ -228,7 +231,7 @@ export default function FlowsPage() {
 
   return (
     <div className="mx-auto max-w-6xl p-6">
-      <div className="mb-5 flex items-center justify-between">
+      <div className="page-head">
         <div>
           <h1 className="text-lg font-bold text-[#e4e4e7]">流程</h1>
           <p className="mt-0.5 text-xs text-[#6f6f78]">用节点编排数据流：查询、转换、分支、输出，一键发布为开放 API</p>
@@ -318,20 +321,22 @@ export default function FlowsPage() {
         </form>
       )}
 
-      {error && <div className="mb-4 rounded-md border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{error}</div>}
-      {msg && <div className="mb-4 rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 px-3 py-2 text-xs text-[#86efac]">{msg}</div>}
+      {error && <div className="alert alert-error mb-4">{error}</div>}
+      {msg && <div className="alert alert-success mb-4">{msg}</div>}
 
-      {flows.length === 0 ? (
-        <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
-          <div className="text-sm text-[#a1a1aa]">{filter === 'archived' ? '没有归档的流程' : '还没有流程'}</div>
-          <div className="text-xs text-[#6f6f78]">
+      {loading ? (
+        <div className="loading">加载中…</div>
+      ) : flows.length === 0 ? (
+        <div className="card empty">
+          <div className="empty-title">{filter === 'archived' ? '没有归档的流程' : '还没有流程'}</div>
+          <div className="empty-hint">
             {filter === 'archived' ? '把不再使用的流程归档到这里，可随时取消归档' : '点击右上角「新建流程」，从左侧节点库拖入节点开始编排'}
           </div>
         </div>
       ) : filtered.length === 0 ? (
-        <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
-          <div className="text-sm text-[#a1a1aa]">没有匹配的流程</div>
-          <div className="text-xs text-[#6f6f78]">换个关键词，或切换筛选条件试试</div>
+        <div className="card empty">
+          <div className="empty-title">没有匹配的流程</div>
+          <div className="empty-hint">换个关键词，或切换筛选条件试试</div>
         </div>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -344,6 +349,7 @@ export default function FlowsPage() {
               }}
               role="link"
               tabIndex={0}
+              aria-label={`打开流程 ${f.name}`}
               className={`card card-hover flex cursor-pointer flex-col p-4 transition-colors ${f.archived ? 'opacity-70' : ''}`}
               title="打开流程"
             >
@@ -393,7 +399,7 @@ export default function FlowsPage() {
                       // 用运行时 API base 拼真实地址（桌面端 tauri.localhost 域名是死链）
                       navigator.clipboard?.writeText(openApiUrl(f.id, f.current_version))
                     }}
-                    className="rounded border border-[#333338] bg-[#232327] px-1.5 py-0.5 text-[10px] text-[#6f6f78] hover:text-[#e4e4e7]"
+                    className="btn btn-ghost px-1.5 py-0.5 text-[10px]"
                     title="复制开放端口调用地址"
                   >
                     复制端口
@@ -413,10 +419,10 @@ export default function FlowsPage() {
           onClose={() => setRenaming(null)}
           footer={
             <>
-              <button onClick={() => setRenaming(null)} className="rounded-md border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
+              <button onClick={() => setRenaming(null)} className="btn-dialog">
                 取消
               </button>
-              <button onClick={doRename} disabled={!renameText.trim()} className="rounded-md bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white hover:bg-[#2563eb] disabled:opacity-50">
+              <button onClick={doRename} disabled={!renameText.trim()} className="btn-dialog btn-dialog-primary">
                 保存
               </button>
             </>
@@ -454,7 +460,7 @@ export default function FlowsPage() {
           width={640}
           onClose={() => setTemplateOpen(false)}
           footer={
-            <button onClick={() => setTemplateOpen(false)} className="rounded-md border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
+            <button onClick={() => setTemplateOpen(false)} className="btn-dialog">
               取消
             </button>
           }

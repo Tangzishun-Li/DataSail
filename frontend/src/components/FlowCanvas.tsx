@@ -11,6 +11,7 @@ import type { Connection, Edge, Node } from '@xyflow/react'
 import FlowNodeCard from './FlowNodeCard'
 import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
+import { Modal } from './ui'
 import { dslToRf, newId, rfToDsl } from '../lib/dsl'
 import type { RFNodeData } from '../lib/dsl'
 import { applyLayout, needsLayout } from '../lib/layout'
@@ -944,63 +945,43 @@ export default function FlowCanvas({
 
         {/* Run 13：快捷键面板（Ctrl+/） */}
         {shortcutsOpen && (
-          <div
-            className="absolute inset-0 z-40 flex items-center justify-center bg-black/40"
-            onClick={() => setShortcutsOpen(false)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                setShortcutsOpen(false)
-                e.stopPropagation()
-              }
-            }}
-          >
-            <div
-              className="w-[440px] overflow-hidden rounded-xl border border-[#333338] bg-[#1c1c1f] shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between border-b border-[#333338] px-4 py-2.5">
-                <span className="text-[13px] font-semibold text-[#e4e4e7]">快捷键</span>
-                <button onClick={() => setShortcutsOpen(false)} className="btn btn-ghost px-2 py-1 text-[11px]">
-                  关闭
-                </button>
-              </div>
-              <div className="max-h-[60vh] overflow-y-auto p-4">
-                <ShortcutTable
-                  groups={[
-                    {
-                      title: '画布',
-                      items: [
-                        ['Ctrl/⌘ + F', '搜索并定位节点'],
-                        ['Ctrl/⌘ + /', '打开/关闭本面板'],
-                        ['Ctrl + 滚轮', '缩放画布'],
-                        ['双击空白', '适应画布'],
-                        ['Esc', '取消选中 / 关闭浮层'],
-                      ],
-                    },
-                    {
-                      title: '编辑',
-                      items: [
-                        ['Ctrl/⌘ + Z', '撤销'],
-                        ['Ctrl/⌘ + Shift + Z / Y', '重做'],
-                        ['Ctrl/⌘ + C / V', '复制 / 粘贴选中'],
-                        ['Ctrl/⌘ + D', '快速复制（复制并粘贴）'],
-                        ['Delete / Backspace', '删除选中'],
-                        ['Ctrl/⌘ + S', '保存流程'],
-                      ],
-                    },
-                    {
-                      title: '节点操作',
-                      items: [
-                        ['单击节点', '选中并打开属性面板'],
-                        ['左键拖拽', '框选多选'],
-                        ['右键节点', '复制 / 断开连线 / 删除'],
-                      ],
-                    },
-                  ]}
-                />
-              </div>
+          <Modal title="快捷键" width={440} onClose={() => setShortcutsOpen(false)}>
+            <div className="max-h-[60vh] overflow-y-auto">
+              <ShortcutTable
+                groups={[
+                  {
+                    title: '画布',
+                    items: [
+                      ['Ctrl/⌘ + F', '搜索并定位节点'],
+                      ['Ctrl/⌘ + /', '打开/关闭本面板'],
+                      ['Ctrl + 滚轮', '缩放画布'],
+                      ['双击空白', '适应画布'],
+                      ['Esc', '取消选中 / 关闭浮层'],
+                    ],
+                  },
+                  {
+                    title: '编辑',
+                    items: [
+                      ['Ctrl/⌘ + Z', '撤销'],
+                      ['Ctrl/⌘ + Shift + Z / Y', '重做'],
+                      ['Ctrl/⌘ + C / V', '复制 / 粘贴选中'],
+                      ['Ctrl/⌘ + D', '快速复制（复制并粘贴）'],
+                      ['Delete / Backspace', '删除选中'],
+                      ['Ctrl/⌘ + S', '保存流程'],
+                    ],
+                  },
+                  {
+                    title: '节点操作',
+                    items: [
+                      ['单击节点', '选中并打开属性面板'],
+                      ['左键拖拽', '框选多选'],
+                      ['右键节点', '复制 / 断开连线 / 删除'],
+                    ],
+                  },
+                ]}
+              />
             </div>
-          </div>
+          </Modal>
         )}
 
         {/* 节点右键菜单（复制 / 删除 / 断开连线） */}
@@ -1060,13 +1041,13 @@ export default function FlowCanvas({
               <div className="mt-4 flex justify-center gap-2">
                 <button
                   onClick={() => window.dispatchEvent(new CustomEvent('datasail:apply-template', { detail: 'query-filter-output' }))}
-                  className="rounded-md bg-[#3b82f6] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#2563eb]"
+                  className="btn-dialog btn-dialog-primary text-xs"
                 >
                   从模板创建：查询 → 过滤 → 输出
                 </button>
                 <button
                   onClick={() => window.dispatchEvent(new CustomEvent('datasail:apply-template', { detail: 'constant-output' }))}
-                  className="rounded-md border border-[#333338] bg-[#232327] px-3 py-1.5 text-xs text-[#d4d4d8] hover:bg-[#2b2b30]"
+                  className="btn-dialog text-xs"
                 >
                   常量数据演示
                 </button>
