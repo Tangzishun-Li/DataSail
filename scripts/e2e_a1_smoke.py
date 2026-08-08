@@ -271,6 +271,9 @@ def main():
             and page.eval_on_selector(".react-flow__minimap rect.react-flow__minimap-node", "e => getComputedStyle(e).fill")
             == "rgb(59, 130, 246)",  # 当前画布为 P1-4 拖入的 sql_source 节点 #3b82f6，非默认灰
         )
+        # P2 功能区工具按钮收窄 52→44px：试运行按钮宽度应 ≤ 48px（图标排版不破）
+        run_btn_w = page.eval_on_selector("button:has-text('试运行')", "e => e.getBoundingClientRect().width")
+        check("P2 功能区工具按钮 44px 紧凑布局（试运行 ≤ 48px）", run_btn_w <= 48, f"{run_btn_w:.0f}px")
 
         # ---------- P0-3：打开长流程 1:1 居中开始节点 ----------
         page.goto(BASE + f"/#/flows/{flow_c['id']}")

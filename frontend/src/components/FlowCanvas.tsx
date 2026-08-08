@@ -1304,7 +1304,7 @@ export default function FlowCanvas({
 /* ============ 自定义中文缩放控件（替代默认英文 Controls） ============ */
 function CustomControls({ onZoomIn, onZoomOut, onFit }: { onZoomIn: () => void; onZoomOut: () => void; onFit: () => void }) {
   const btn =
-    'flex h-7 w-7 items-center justify-center text-[#a1a1aa] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7] active:bg-[#3b82f6]/25 active:text-white'
+    'flex h-7 w-7 items-center justify-center text-[#a1a1aa] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7] active:bg-[#333338] active:text-[#e4e4e7]'
   return (
     <div className="absolute bottom-3 left-3 z-10 flex flex-col overflow-hidden rounded-lg border border-[#333338] bg-[#1c1c1f]/90 shadow-lg backdrop-blur">
       <button className={btn} onClick={onZoomIn} title="放大">
