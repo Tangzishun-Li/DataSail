@@ -1042,10 +1042,10 @@ function DebugPanel({
   onSelectNode: (id: string) => void
 }) {
   const output = debug.output?.records ?? []
-  // P1-2：nodeId → { 显示名, 类型 }；缺失的节点回退为「未知节点 (id)」
+  // P1-2：nodeId → { 显示名, 类型 }；缺失的节点回退「未知节点」，绝不把内部 id 摆到可见文本
   const nodeMeta = useMemo(() => {
     const m: Record<string, { label: string; type: string }> = {}
-    for (const n of nodes) m[n.id] = { label: n.label || NODE_META[n.type]?.label || n.id, type: n.type }
+    for (const n of nodes) m[n.id] = { label: n.label || NODE_META[n.type]?.label || '未知节点', type: n.type }
     return m
   }, [nodes])
   const cols = useMemo(() => {
@@ -1124,7 +1124,7 @@ function DebugPanel({
                       className="inline-block h-2 w-2 shrink-0 rounded-full"
                       style={{ background: meta ? NODE_META[meta.type as keyof typeof NODE_META]?.color ?? '#6f6f78' : '#6f6f78' }}
                     />
-                    <span className="truncate">{meta?.label ?? `未知节点 (${nid})`}</span>
+                    <span className="truncate">{meta?.label ?? '未知节点'}</span>
                     <span className="ml-auto shrink-0 whitespace-nowrap text-[#6f6f78]">
                       {df.records.length} 行 · {df.schema.length} 字段
                     </span>
@@ -1135,7 +1135,7 @@ function DebugPanel({
                         onSelectNode(nid)
                       }}
                       className="shrink-0 rounded border border-[#333338] bg-[#2b2b30] px-1.5 py-0.5 text-[10px] text-[#a1a1aa] hover:text-[#e4e4e7]"
-                      title={`定位画布节点 ${nid}`}
+                      title="定位到画布对应节点"
                     >
                       定位
                     </button>
