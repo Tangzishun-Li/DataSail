@@ -235,6 +235,20 @@ curl "http://127.0.0.1:8000/api/open/1/v1?status=PAID&min_amount=100"
 
 # 响应：{"records": [...], "count": N}`}</pre>
         </Card>
+        <Card title="OpenAPI 文档与在线调试台">
+          <p className={S.p}>
+            每个已发布版本自动生成 OpenAPI 3.0 文档（参数 schema 来自开始节点声明，示例值来自参数默认值，
+            响应 schema 来自输出节点字段），可直接导入 Postman / 生成 SDK：
+          </p>
+          <pre className={S.pre}>{`# OpenAPI 文档（API Key 或登录态均可访问，不占限流额度）：
+curl http://127.0.0.1:8000/api/open/1/v1/openapi.json \\
+  -H "Authorization: Bearer <API Key>"`}</pre>
+          <p className={S.p}>
+            不想写 curl？「API Key」页每行 Key 有「调试」按钮（或顶部「打开调试台」）：
+            参数表单由 openapi.json 自动生成并预填默认值，一键真实调用开放端口，展示
+            状态 / 耗时 / 行数 / 响应 JSON，可复制 curl；留空 Key 则用当前登录态调用，下方附调用历史。
+          </p>
+        </Card>
         <Card title="分页与 CSV 导出">
           <p className={S.p}>
             输出为记录列表时，请求可带 <span className={S.code}>?page=2&amp;page_size=10</span> 分页取数，
