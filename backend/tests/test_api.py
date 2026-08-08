@@ -157,6 +157,104 @@ def test_datasource_password_encrypted_at_rest(client, external_db, tmp_path):
         assert "SuperSecret" not in ds.password_encrypted
 
 
+def test_datasource_patch_update_and_password_semantics(client):
+    """PATCH：改主机/端口等字段；密码留空 = 保持不变，填新密码 = 重新加密；不回显密文。"""
+    token = _login(client)
+    headers = _auth(token)
+    r = client.post(
+        "/api/datasources",
+        json={
+            "name": "编辑前",
+            "db_type": "postgresql",
+            "host": "10.0.0.1",
+            "port": 5432,
+            "database": "mydb",
+            "username": "app",
+            "password": "OldPass!",
+        },
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    ds_id = r.json()["id"]
+
+    # 1) 密码留空 → 其余字段更新，密码保持原加密值
+    r = client.patch(
+        f"/api/datasources/{ds_id}",
+        json={"name": "编辑后", "host": "10.0.0.2", "port": 5433, "password": ""},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["name"] == "编辑后"
+    assert body["host"] == "10.0.0.2"
+    assert body["port"] == 5433
+    assert "password" not in body
+
+    from app.db import SessionLocal
+    from app.models import DataSource
+
+    with SessionLocal() as db:
+        ds = db.get(DataSource, ds_id)
+        assert ds.password_encrypted  # 仍是加密后的旧密码
+        assert "OldPass" not in ds.password_encrypted
+
+    # 2) 填新密码 → 重新加密存储
+    r = client.patch(f"/api/datasources/{ds_id}", json={"password": "NewPass!"}, headers=headers)
+    assert r.status_code == 200
+    with SessionLocal() as db:
+        ds = db.get(DataSource, ds_id)
+        assert "NewPass" not in ds.password_encrypted
+
+    # 3) 只传一个字段 → 其他字段不受影响
+    r = client.patch(f"/api/datasources/{ds_id}", json={"username": "root"}, headers=headers)
+    assert r.status_code == 200
+    assert r.json()["username"] == "root"
+    assert r.json()["host"] == "10.0.0.2"
+    assert r.json()["name"] == "编辑后"
+
+    # 4) 非法 db_type / 不存在的数据源 → 422 / 404
+    assert client.patch(f"/api/datasources/{ds_id}", json={"db_type": "oracle"}, headers=headers).status_code == 422
+    assert client.patch("/api/datasources/99999", json={"name": "x"}, headers=headers).status_code == 404
+
+
+def test_datasource_referencing_flows(client, external_db):
+    """GET /{id}/flows 返回 DSL 中 sql_source 节点引用该数据源的流程。"""
+    token = _login(client)
+    headers = _auth(token)
+    r = client.post(
+        "/api/datasources",
+        json={"name": "库", "db_type": "sqlite", "options": {"path": str(external_db)}},
+        headers=headers,
+    )
+    ds_id = r.json()["id"]
+
+    dsl_ref = {
+        "nodes": [
+            {"id": "n1", "type": "start", "label": "开始", "config": {"params": []}},
+            {"id": "n2", "type": "sql_source", "label": "查询", "config": {"datasource_id": ds_id, "sql": "SELECT * FROM customers"}},
+        ],
+        "edges": [],
+    }
+    r = client.post("/api/flows", json={"name": "引用流程", "dsl": dsl_ref}, headers=headers)
+    assert r.status_code == 201, r.text
+
+    dsl_other = {
+        "nodes": [
+            {"id": "n1", "type": "start", "label": "开始", "config": {"params": []}},
+            {"id": "n2", "type": "sql_source", "label": "查询", "config": {"datasource_id": 999, "sql": "SELECT 1"}},
+        ],
+        "edges": [],
+    }
+    client.post("/api/flows", json={"name": "无关流程", "dsl": dsl_other}, headers=headers)
+
+    r = client.get(f"/api/datasources/{ds_id}/flows", headers=headers)
+    assert r.status_code == 200
+    assert [f["name"] for f in r.json()] == ["引用流程"]
+
+    # 不存在的数据源 → 404
+    assert client.get("/api/datasources/99999/flows", headers=headers).status_code == 404
+
+
 # ---------- 流程 + 发布 ----------
 
 def test_empty_dsl_allowed_at_create_but_not_publish(client):
