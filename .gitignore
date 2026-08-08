@@ -26,3 +26,4 @@ examples/ecommerce/ecommerce.db
 
 # 系统
 .DS_Store
+.worktrees/

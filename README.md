@@ -95,9 +95,14 @@ npm run tauri build    # 发布：产出 DataSail.app（target/release/bundle/ma
 |------|------|
 | `start` | 开始：声明请求参数（名称/类型/必填/默认值），默认值自动注入 SQL 与表达式，试运行自动生成参数表单 |
 | `sql_source` | SQL 查询（参数模板 `{{name}}` 绑定参数，防注入；参数来自开始节点或请求体 `input.xxx`） |
+| `http_source` | HTTP 请求：调用外部 REST API（GET/POST/PUT…），URL/请求头/请求体支持 `{{参数}}` 模板，JSON 响应自动转数据帧，`data_path` 点分路径提取 |
+| `csv_source` | CSV 数据：粘贴 CSV 文本即成为数据源（无需数据库），支持分隔符/表头配置，单元格自动识别数值类型 |
 | `join` | 表连接：按 key 合并两个上游输出（INNER/LEFT），重名字段自动加前缀 |
 | `transform` | map / filter / aggregate / dedup / compute / sort（多字段升降序）/ limit（分页截断） |
 | `branch` | 条件路由：出边带 `condition: true/false`，逐条记录分流 |
+| `constant` | 常量数据：手工录入一组行，供 join/union 使用（支持粘贴 JSON 批量导入） |
+| `union` | 集合运算：多路输入合并 / 交集 / 差集 |
+| `script` | 脚本计算：逐条表达式顺序求值，后一条可用前一条结果 |
 | `output` | JSON 响应：字段裁剪 + 重命名 |
 
 > 注：流程建议使用**一个**输出节点；分支两条路径可汇入同一输出节点。

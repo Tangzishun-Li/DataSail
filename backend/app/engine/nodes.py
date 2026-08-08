@@ -6,18 +6,24 @@ SQL 模板参数 {{name}} 一律转成绑定参数，杜绝拼接注入。
 from __future__ import annotations
 
 import ast
+import csv
+import io
+import json
 import operator as _op
 import re
+import urllib.error
+import urllib.request
 from collections import Counter
 from functools import cmp_to_key
 from typing import Any, Callable, Protocol
+from urllib.parse import quote
 
 from sqlalchemy import create_engine, text
 
 from .dsl import (
-    Aggregation, BranchConfig, ColumnSchema, ComputeExpr, DataFrame, FilterRule,
-    JoinConfig, MapField, OutputConfig, SortField, SqlSourceConfig, StartConfig,
-    TransformConfig,
+    Aggregation, BranchConfig, ColumnSchema, ComputeExpr, CsvSourceConfig,
+    DataFrame, FilterRule, HttpSourceConfig, JoinConfig, MapField, OutputConfig,
+    SortField, SqlSourceConfig, StartConfig, TransformConfig,
 )
 from .sqlguard import validate_readonly_sql
 
@@ -194,6 +200,139 @@ def execute_sql_source(cfg: SqlSourceConfig, params: dict[str, Any], provider: C
         result = conn.execute(text(sql), binds)
         rows = result.mappings().all()
     records = [dict(r) for r in rows]
+    return DataFrame.from_records(records)
+
+
+# ---------- http_source ----------
+
+TEXT_PARAM_RE = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
+
+
+def render_text_template(template: str, param_map: dict[str, str], params: dict[str, Any]) -> str:
+    """把 {{name}} 直接替换为解析后的参数值（用于 URL / 请求头 / body 模板）。
+
+    注意：与 SQL 模板不同，这里不吞掉参数两侧的引号——JSON body 里的
+    "\"query\": \"{{kw}}\"" 会原样保留引号，只替换 {{kw}} 本体。
+    """
+
+    def _repl(m: re.Match) -> str:
+        name = m.group(1)
+        if name in param_map:
+            return str(resolve_value(param_map[name], params))
+        if name in params:
+            return str(params[name])
+        raise KeyError(f"缺少请求参数: {name}")
+
+    return TEXT_PARAM_RE.sub(_repl, template)
+
+
+def _get_path(obj: Any, path: str) -> Any:
+    """按点分路径取值：data.items → obj["data"]["items"]。数字段按列表下标。"""
+    cur = obj
+    for part in path.split("."):
+        part = part.strip()
+        if not part:
+            continue
+        if isinstance(cur, list) and part.isdigit():
+            cur = cur[int(part)]
+        elif isinstance(cur, dict):
+            if part not in cur:
+                raise ValueError(
+                    f"data_path 路径 {path!r} 中找不到键 {part!r}（可选键: {sorted(cur)[:8]}）"
+                )
+            cur = cur[part]
+        else:
+            raise ValueError(f"data_path 路径 {path!r} 无法解析（到 {part!r} 处中断）")
+    return cur
+
+
+def execute_http_source(cfg: HttpSourceConfig, params: dict[str, Any]) -> DataFrame:
+    url = render_text_template(cfg.url, cfg.params, params)
+    # URL 中的非 ASCII 字符（如中文参数值）百分号编码，避免请求行编码失败
+    url = quote(url, safe="/:?&=#%+,-.@~'")
+    headers = {k: render_text_template(v, cfg.params, params) for k, v in cfg.headers.items()}
+    data: bytes | None = None
+    if cfg.method in ("POST", "PUT", "PATCH") and cfg.body.strip():
+        body_text = render_text_template(cfg.body, cfg.params, params)
+        data = body_text.encode("utf-8")
+        headers.setdefault("Content-Type", "application/json")
+
+    req = urllib.request.Request(url, data=data, headers=headers, method=cfg.method)
+    try:
+        with urllib.request.urlopen(req, timeout=cfg.timeout) as resp:
+            raw = resp.read()
+            status = resp.status
+    except urllib.error.HTTPError as exc:
+        detail = exc.read()[:300].decode("utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {exc.code}: {exc.reason}（{detail}）") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"请求失败: {exc.reason}") from exc
+    except TimeoutError as exc:
+        raise RuntimeError(f"请求超时（{cfg.timeout}s）") from exc
+
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        snippet = raw[:200].decode("utf-8", errors="replace")
+        raise RuntimeError(f"响应不是合法 JSON（HTTP {status}）: {snippet}") from exc
+
+    if cfg.data_path.strip():
+        try:
+            payload = _get_path(payload, cfg.data_path.strip())
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+
+    if isinstance(payload, list):
+        records = [r for r in payload if isinstance(r, dict)]
+        if len(records) != len(payload):
+            raise RuntimeError("HTTP 响应数组含非对象元素，无法转为数据帧")
+    elif isinstance(payload, dict):
+        records = [payload]
+    else:
+        raise RuntimeError("HTTP 响应既不是对象也不是数组，无法转为数据帧")
+
+    return DataFrame.from_records(records)
+
+
+# ---------- csv_source ----------
+
+def _coerce_cell(value: str) -> Any:
+    s = value.strip()
+    if s == "":
+        return None
+    try:
+        return int(s)
+    except ValueError:
+        pass
+    try:
+        return float(s)
+    except ValueError:
+        pass
+    return s
+
+
+def execute_csv_source(cfg: CsvSourceConfig) -> DataFrame:
+    if not cfg.csv_text.strip():
+        return DataFrame.empty()
+    reader = csv.reader(io.StringIO(cfg.csv_text), delimiter=cfg.delimiter or ",")
+    rows = [r for r in reader if any(cell.strip() for cell in r)]
+    if not rows:
+        return DataFrame.empty()
+
+    if cfg.has_header:
+        header = [h.strip() for h in rows[0]]
+        body = rows[1:]
+    else:
+        width = max(len(r) for r in rows)
+        header = [f"col{i}" for i in range(width)]
+        body = rows
+
+    records: list[dict[str, Any]] = []
+    for r in body:
+        rec: dict[str, Any] = {}
+        for i, name in enumerate(header):
+            rec[name] = _coerce_cell(r[i]) if i < len(r) else None
+        records.append(rec)
     return DataFrame.from_records(records)
 
 
