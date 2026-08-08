@@ -1,22 +1,22 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { apiKeyApi, flowApi } from '../api/client'
 import { ConfirmDialog, Select } from '../components/ui'
+import { useFetch } from '../lib/useFetch'
 import type { ApiKeyItem } from '../types'
 
 export default function ApiKeysPage() {
-  const [keys, setKeys] = useState<ApiKeyItem[]>([])
-  const [flows, setFlows] = useState<any[]>([])
   const [form, setForm] = useState({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
   const [newKey, setNewKey] = useState('')
   const [deleting, setDeleting] = useState<ApiKeyItem | null>(null)
-
-  const load = async () => {
-    setKeys(await apiKeyApi.list())
-    setFlows(await flowApi.list())
-  }
-  useEffect(() => {
-    load()
-  }, [])
+  const { data, reload } = useFetch<{ keys: ApiKeyItem[]; flows: any[] }>(
+    async () => {
+      const [keys, flows] = await Promise.all([apiKeyApi.list(), flowApi.list()])
+      return { keys, flows }
+    },
+    [],
+  )
+  const keys = data?.keys ?? []
+  const flows = data?.flows ?? []
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -29,18 +29,18 @@ export default function ApiKeysPage() {
     const r = await apiKeyApi.create(body)
     setNewKey(r.key)
     setForm({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
-    load()
+    reload()
   }
 
   const toggle = async (k: ApiKeyItem) => {
     await apiKeyApi.toggle(k.id, !k.enabled)
-    load()
+    reload()
   }
 
   const remove = async (k: ApiKeyItem) => {
     await apiKeyApi.remove(k.id)
     setDeleting(null)
-    load()
+    reload()
   }
 
   return (

@@ -5,7 +5,7 @@ import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas from '../components/FlowCanvas'
 import ShareDialog from '../components/ShareDialog'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
-import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../api/client'
+import { dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
 import type { DebugResult, FlowDSL, FlowRun, NodeType, StartParam } from '../types'
 import { NODE_META } from '../types'
@@ -113,12 +113,8 @@ export default function FlowEditorPage() {
         .catch(() => setDatasources([]))
     } catch (err: any) {
       setMsg({ ok: false, text: err.message })
-      if (err instanceof ApiError && err.status === 401) {
-        clearToken()
-        navigate('/login')
-      }
     }
-  }, [flowId, navigate])
+  }, [flowId])
 
   useEffect(() => {
     load()
@@ -509,6 +505,20 @@ export default function FlowEditorPage() {
 
   const hasDsl = dsl !== null
 
+  /** 节点 id → {label, type}（试运行中间输出可读，问题5） */
+  const debugNodeMeta = useMemo(
+    () =>
+      dsl
+        ? Object.fromEntries(dsl.nodes.map((n) => [n.id, { label: n.label || NODE_META[n.type].label, type: n.type }]))
+        : undefined,
+    [dsl],
+  )
+  /** 节点 id → 显示名（画布着色悬浮提示用） */
+  const nodeLabelById = useMemo(
+    () => (debugNodeMeta ? Object.fromEntries(Object.entries(debugNodeMeta).map(([id, m]) => [id, m.label])) : undefined),
+    [debugNodeMeta],
+  )
+
   return (
     // 问题1：页面不再随侧栏高度滚动——编辑器内部各面板自己滚动，画布高度决定视口
     <div className="flex h-full flex-col overflow-hidden bg-[#151517]">
@@ -751,7 +761,7 @@ export default function FlowEditorPage() {
                   datasources={datasources}
                   flowId={flowId}
                   runResult={debug}
-                  nodeLabelById={dsl ? Object.fromEntries(dsl.nodes.map((n) => [n.id, n.label || NODE_META[n.type].label])) : undefined}
+                  nodeLabelById={nodeLabelById}
                 />
               </ReactFlowProvider>
             ) : (
@@ -798,11 +808,7 @@ export default function FlowEditorPage() {
             debug={debug}
             onClose={() => setDebug(null)}
             fieldNotes={fieldNotes}
-            nodeMeta={
-              dsl
-                ? Object.fromEntries(dsl.nodes.map((n) => [n.id, { label: n.label || NODE_META[n.type].label, type: n.type }]))
-                : undefined
-            }
+            nodeMeta={debugNodeMeta}
           />
         )}
       </div>
@@ -1514,17 +1520,17 @@ function TestCasesDialog({
   const [result, setResult] = useState<{ total: number; passed: number; failed: number; results: any[] } | null>(null)
   const [err, setErr] = useState('')
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setErr('')
     try {
       setCases(await testcaseApi.list(flowId))
     } catch (e: any) {
       setErr(e.message || '加载失败')
     }
-  }
+  }, [flowId])
   useEffect(() => {
     load()
-  }, [flowId])
+  }, [load])
 
   const saveCurrent = async () => {
     const n = name.trim()
@@ -1697,17 +1703,17 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setErr('')
     try {
       setInfo(await webhookApi.info(flowId))
     } catch {
       setInfo(null) // 404 = 尚未生成
     }
-  }
+  }, [flowId])
   useEffect(() => {
     load()
-  }, [flowId])
+  }, [load])
 
   const create = async () => {
     setBusy(true)

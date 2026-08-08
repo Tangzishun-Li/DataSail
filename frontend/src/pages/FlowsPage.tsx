@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ApiError, clearToken, flowApi, openApiUrl } from '../api/client'
+import { flowApi, openApiUrl } from '../api/client'
 import ShareDialog from '../components/ShareDialog'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { FLOW_TEMPLATES } from '../lib/templates'
+import { useFetch } from '../lib/useFetch'
 import type { FlowDSL } from '../types'
+
+/** 空数组稳定引用：useFetch 未加载完成时避免每次渲染产生新数组（useMemo 依赖抖动） */
+const EMPTY_FLOWS: FlowItem[] = []
 
 /** 新建流程模板：空白（带开始节点）/ 查询→过滤→输出骨架 / 常量→输出演示 */
 const CREATE_TEMPLATES = [
@@ -71,7 +75,6 @@ function formatTime(iso: string | null): string {
 type Filter = 'all' | 'published' | 'draft' | 'archived'
 
 export default function FlowsPage() {
-  const [flows, setFlows] = useState<FlowItem[]>([])
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
   const [creating, setCreating] = useState(false)
@@ -90,21 +93,12 @@ export default function FlowsPage() {
   const importRef = useRef<HTMLInputElement>(null)
   const navigate = useNavigate()
 
-  const load = useCallback(async () => {
-    try {
-      setFlows(await flowApi.list(filter === 'archived'))
-    } catch (err: any) {
-      setError(err.message)
-      if (err instanceof ApiError && err.status === 401) {
-        clearToken()
-        navigate('/login')
-      }
-    }
-  }, [filter, navigate])
-
-  useEffect(() => {
-    load()
-  }, [load])
+  const { data, reload } = useFetch<FlowItem[]>(
+    () => flowApi.list(filter === 'archived'),
+    [filter],
+    { onError: (msg) => setError(msg) },
+  )
+  const flows = data ?? EMPTY_FLOWS
 
   const createFlow = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -165,7 +159,7 @@ export default function FlowsPage() {
       setError('')
       setMsg(`导入成功：${r.flow.name}${warns}`)
       setTimeout(() => setMsg(''), 6000)
-      load()
+      reload()
     } catch (err: any) {
       setError(`导入失败：${err.message}`)
     } finally {
@@ -177,7 +171,7 @@ export default function FlowsPage() {
   const remove = async (f: FlowItem) => {
     try {
       await flowApi.remove(f.id)
-      load()
+      reload()
     } catch (err: any) {
       setError(`删除失败：${err.message}`)
     }
@@ -196,7 +190,7 @@ export default function FlowsPage() {
   const archive = async (f: FlowItem, archived: boolean) => {
     try {
       await flowApi.patch(f.id, { archived })
-      load()
+      reload()
     } catch (err: any) {
       setError(`操作失败：${err.message}`)
     }
@@ -207,7 +201,7 @@ export default function FlowsPage() {
     try {
       await flowApi.patch(renaming.id, { name: renameText.trim() })
       setRenaming(null)
-      load()
+      reload()
     } catch (err: any) {
       setError(`重命名失败：${err.message}`)
     }

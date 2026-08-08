@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { getMe, usersApi } from '../api/client'
 import { ConfirmDialog, Modal } from '../components/ui'
+import { useFetch } from '../lib/useFetch'
 import type { User } from '../types'
 
 export default function UsersPage() {
-  const [users, setUsers] = useState<User[]>([])
   const [form, setForm] = useState({ username: '', password: '', is_admin: false })
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -13,13 +13,8 @@ export default function UsersPage() {
   const [resetPwd, setResetPwd] = useState('')
   const [disableTarget, setDisableTarget] = useState<User | null>(null)
   const me = getMe()
-
-  const load = async () => {
-    setUsers(await usersApi.list())
-  }
-  useEffect(() => {
-    load()
-  }, [])
+  const { data, reload } = useFetch<User[]>(() => usersApi.list(), [])
+  const users = data ?? []
 
   const flash = (msg: string) => {
     setNotice(msg)
@@ -37,7 +32,7 @@ export default function UsersPage() {
       })
       setForm({ username: '', password: '', is_admin: false })
       flash(`用户「${form.username.trim()}」创建成功`)
-      load()
+      reload()
     } catch (err: any) {
       setError(err.message || '创建失败')
     }
@@ -57,14 +52,14 @@ export default function UsersPage() {
 
   const toggleAdmin = async (u: User) => {
     await usersApi.patch(u.id, { is_admin: !u.is_admin })
-    load()
+    reload()
   }
 
   const toggleActive = async (u: User) => {
     await usersApi.patch(u.id, { is_active: !u.is_active })
     setDisableTarget(null)
     flash(u.is_active ? `已禁用「${u.username}」，其登录将立即失效` : `已启用「${u.username}」`)
-    load()
+    reload()
   }
 
   return (

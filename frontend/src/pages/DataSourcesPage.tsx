@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { dataSourceApi } from '../api/client'
 import { ConfirmDialog, Select } from '../components/ui'
+import { useFetch } from '../lib/useFetch'
 import type { DataSource } from '../types'
 
 const EMPTY = { name: '', db_type: 'mysql', host: '', port: 3306, database: '', username: '', password: '', options: {} }
@@ -8,19 +9,16 @@ const EMPTY = { name: '', db_type: 'mysql', host: '', port: 3306, database: '', 
 const DB_LABELS: Record<string, string> = { mysql: 'MySQL', postgresql: 'PostgreSQL', sqlite: 'SQLite' }
 
 export default function DataSourcesPage() {
-  const [items, setItems] = useState<DataSource[]>([])
   const [form, setForm] = useState<any>(EMPTY)
   const [showForm, setShowForm] = useState(false)
   const [testing, setTesting] = useState<number | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [deleting, setDeleting] = useState<DataSource | null>(null)
+  // B3：删除前先查引用该数据源的流程，弹窗里列出影响面
   const [refs, setRefs] = useState<{ total: number; flows: { id: number; name: string }[] } | null>(null)
   const [refsLoading, setRefsLoading] = useState(false)
-
-  const load = async () => setItems(await dataSourceApi.list())
-  useEffect(() => {
-    load()
-  }, [])
+  const { data, reload } = useFetch<DataSource[]>(() => dataSourceApi.list(), [])
+  const items = data ?? []
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -29,7 +27,7 @@ export default function DataSourcesPage() {
       await dataSourceApi.create(form)
       setShowForm(false)
       setForm(EMPTY)
-      load()
+      reload()
     } catch (err: any) {
       setMsg({ ok: false, text: err.message })
     }
@@ -65,7 +63,7 @@ export default function DataSourcesPage() {
     await dataSourceApi.remove(ds.id)
     setDeleting(null)
     setRefs(null)
-    load()
+    reload()
   }
 
   const set = (k: string, v: any) => setForm({ ...form, [k]: v })

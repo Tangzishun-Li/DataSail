@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { statsApi } from '../api/client'
 import { Segmented } from '../components/ui'
+import { useFetch } from '../lib/useFetch'
 import type { StatsOverview } from '../types'
 
 // 运行监控页：全部图表用 CSS 自绘（零新依赖），数据来自 /api/stats/overview
@@ -145,28 +146,12 @@ function SourcesChart({ sources }: { sources: StatsOverview['sources'] }) {
 
 export default function MonitorPage() {
   const [days, setDays] = useState<'7' | '30'>('7')
-  const [data, setData] = useState<StatsOverview | null>(null)
   const [error, setError] = useState('')
-  const [loading, setLoading] = useState(true)
-
-  const load = useCallback(async () => {
-    try {
-      setError('')
-      const d = await statsApi.overview(Number(days))
-      setData(d)
-    } catch (e: any) {
-      setError(e.message)
-    } finally {
-      setLoading(false)
-    }
-  }, [days])
-
-  useEffect(() => {
-    setLoading(true)
-    load()
-    const t = setInterval(load, 30000) // 监控页 30s 自动刷新
-    return () => clearInterval(t)
-  }, [load])
+  const { data, loading, reload } = useFetch<StatsOverview>(
+    () => statsApi.overview(Number(days)),
+    [days],
+    { intervalMs: 30000, onError: (msg) => setError(msg) },
+  )
 
   const s = useMemo(() => data?.summary, [data])
 
@@ -180,7 +165,7 @@ export default function MonitorPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <button onClick={load} className="btn btn-ghost px-3" disabled={loading}>
+          <button onClick={reload} className="btn btn-ghost px-3" disabled={loading}>
             {loading ? '刷新中…' : '刷新'}
           </button>
           <Segmented

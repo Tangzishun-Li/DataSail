@@ -24,8 +24,8 @@ from sqlalchemy import create_engine, text
 from .dsl import (
     Aggregation, BranchConfig, ColumnSchema, ComputeExpr, CsvSourceConfig,
     DataFrame, ExcelSourceConfig, FilterRule, HttpSourceConfig, JoinConfig,
-    MapField, OutputConfig, SortField, SqlSourceConfig, StartConfig,
-    TransformConfig,
+    MapField, OutputConfig, ScriptConfig, SortField, SqlSourceConfig,
+    StartConfig, TransformConfig, UnionConfig,
 )
 from .sqlguard import validate_readonly_sql
 
@@ -126,7 +126,7 @@ def _eval_node(node: ast.AST, ctx: dict[str, Any]) -> Any:
         return _OPS[type(node.op)](_eval_node(node.operand, ctx))
     if isinstance(node, ast.BoolOp):
         vals = [_eval_node(v, ctx) for v in node.values]
-        return _OPS[type(node.op)](*vals) if len(vals) == 2 else (_OPS[type(node.op)](vals[0], vals[1]) if len(vals) == 2 else vals[0])
+        return _OPS[type(node.op)](vals[0], vals[1]) if len(vals) == 2 else vals[0]
     if isinstance(node, ast.Compare):
         left = _eval_node(node.left, ctx)
         for op_, comp in zip(node.ops, node.comparators):
@@ -689,16 +689,7 @@ def _transform_dedup(dedup_on: list[str], df: DataFrame) -> DataFrame:
 
 
 def _transform_compute(exprs: list[ComputeExpr], df: DataFrame, overlay: dict[str, Any] | None = None) -> DataFrame:
-    if not exprs:
-        return df
-    overlay = overlay or {}
-    out: list[dict] = []
-    for rec in df.records:
-        r = dict(rec)
-        for e in exprs:
-            r[e.as_] = safe_eval(e.expr, {**r, **overlay})
-        out.append(r)
-    return DataFrame.from_records(out)
+    return _apply_expressions(exprs, df, overlay)
 
 
 def _cast(v: Any, cast: str) -> Any:
@@ -743,18 +734,6 @@ def execute_output(cfg: OutputConfig, df: DataFrame) -> Any:
 
 
 # ---------- union / constant / script ----------
-
-def _align_schema(frames: list[DataFrame]) -> list[ColumnSchema]:
-    """多个数据帧按字段名对齐出统一 schema（缺字段补 null）。"""
-    names: list[str] = []
-    seen: set[str] = set()
-    for df in frames:
-        for c in df.schema:
-            if c.name not in seen:
-                seen.add(c.name)
-                names.append(c.name)
-    return [ColumnSchema(name=n, type="string") for n in names]
-
 
 def execute_union(cfg: UnionConfig, frames: list[DataFrame]) -> DataFrame:
     """集合运算：union / intersect / except（多输入）。"""
@@ -808,15 +787,22 @@ def execute_constant(cfg: ConstantConfig) -> DataFrame:
     return DataFrame.from_records(records)
 
 
-def execute_script(cfg: ScriptConfig, df: DataFrame, overlay: dict[str, Any] | None = None) -> DataFrame:
-    """脚本节点：逐条表达式顺序求值，后一条可引用前一条产出的字段。"""
-    if not cfg.expressions:
+def _apply_expressions(
+    exprs: list[ComputeExpr], df: DataFrame, overlay: dict[str, Any] | None = None
+) -> DataFrame:
+    """逐条表达式顺序求值，后一条可引用前一条产出的字段（compute / script 共用）。"""
+    if not exprs:
         return df
     overlay = overlay or {}
     out: list[dict] = []
     for rec in df.records:
         r = dict(rec)
-        for e in cfg.expressions:
+        for e in exprs:
             r[e.as_] = safe_eval(e.expr, {**r, **overlay})
         out.append(r)
     return DataFrame.from_records(out)
+
+
+def execute_script(cfg: ScriptConfig, df: DataFrame, overlay: dict[str, Any] | None = None) -> DataFrame:
+    """脚本节点：逐条表达式顺序求值（与 transform.compute 同一实现）。"""
+    return _apply_expressions(cfg.expressions, df, overlay)
