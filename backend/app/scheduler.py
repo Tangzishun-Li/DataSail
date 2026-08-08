@@ -133,6 +133,8 @@ def execute_schedule(db, schedule) -> dict:
     # 推进 next_run_at（无论成败都推进，避免卡死）
     now_utc = datetime.now(UTC).replace(tzinfo=None)
     schedule.next_run_at = next_run_utc(schedule.cron, now_utc)
+    from .runlog import build_snapshot
+
     db.add(
         FlowRun(
             flow_id=schedule.flow_id,
@@ -143,6 +145,7 @@ def execute_schedule(db, schedule) -> dict:
             error=result.error or "",
             row_count=_row_count(result.output),
             params_keys=list(params.keys()),
+            result_snapshot=build_snapshot(result.output),
         )
     )
     db.commit()

@@ -181,6 +181,7 @@ class FlowRun(Base):
     row_count: Mapped[int] = mapped_column(Integer, default=0)  # 输出行数（列表输出时）
     params_keys: Mapped[list] = mapped_column(JSON, default=list)  # 参数名列表
     node_outputs: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 试运行专用
+    result_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 结果摘要（D2 对比用）
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
 
     flow: Mapped[Flow | None] = relationship(back_populates="runs")

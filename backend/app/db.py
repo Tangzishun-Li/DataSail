@@ -63,6 +63,7 @@ _MIGRATE_COLUMNS = {
     "flows": {"owner_id": "INTEGER"},
     "api_keys": {"owner_id": "INTEGER"},
     "flow_schedules": {"owner_id": "INTEGER"},
+    "flow_runs": {"result_snapshot": "JSON"},
 }
 
 

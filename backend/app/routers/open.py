@@ -25,6 +25,7 @@ from ..engine.engine import Engine
 from ..engine.validator import validate
 from ..models import DataSource, Flow, FlowRun, FlowVersion
 from ..ratelimit import check_rate_limit
+from ..runlog import build_snapshot
 from .deps import resolve_api_key
 
 router = APIRouter(prefix="/api/open", tags=["open"])
@@ -46,6 +47,7 @@ def _record(
     row_count: int = 0,
     params_keys: list[str] | None = None,
     node_outputs: dict | None = None,
+    result_snapshot: dict | None = None,
 ) -> None:
     db.add(
         FlowRun(
@@ -59,6 +61,7 @@ def _record(
             row_count=row_count,
             params_keys=params_keys or [],
             node_outputs=node_outputs,
+            result_snapshot=result_snapshot,
         )
     )
     db.commit()
@@ -253,6 +256,7 @@ def _handle_open(
         duration_ms=executed["duration_ms"],
         row_count=row_count,
         params_keys=list(params.keys()),
+        result_snapshot=build_snapshot(output),
     )
 
     # CSV 导出优先（输出含记录列表时）

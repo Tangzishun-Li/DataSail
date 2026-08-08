@@ -192,6 +192,8 @@ export const runsApi = {
   list: (flowId?: number, limit = 50) =>
     api(`/api/runs${flowId ? `?flow_id=${flowId}` : ''}${flowId ? '&' : '?'}limit=${limit}`),
   get: (id: number) => api(`/api/runs/${id}`),
+  /** 两次运行结果对比（D2）：against 为对比对象（上一次运行 id） */
+  diff: (id: number, against: number) => api(`/api/runs/${id}/diff?against=${against}`),
 }
 
 export const scheduleApi = {

@@ -321,13 +321,17 @@ export function Modal({
   onClose: () => void
   width?: number
 }) {
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+  // 只注册一次（挂载时）：onClose 用 ref 取最新值，避免父组件高频重渲染时
+  // effect 反复注销/注册导致监听器在事件派发中途被移除（Escape 偶发失灵）
   useEffect(() => {
     const esc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') onCloseRef.current()
     }
     document.addEventListener('keydown', esc)
     return () => document.removeEventListener('keydown', esc)
-  }, [onClose])
+  }, [])
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm" onMouseDown={onClose}>
       <div
