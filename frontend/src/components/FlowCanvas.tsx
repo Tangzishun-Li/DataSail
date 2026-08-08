@@ -55,7 +55,62 @@ type CtxMenu = { x: number; y: number; nodeId: string } | null
 const OPEN_ZOOM = 1
 const FIT_MIN_ZOOM = 0.5
 const FIT_PADDING = 0.15
+
+/* P0-3 视口记忆：带版本号 + 容量上限 + 严格校验（防脏数据把画布带到天边） */
+const VIEWPORT_MEM_VERSION = 1
+const VIEWPORT_MEM_LIMIT = 50
 const viewportKey = (flowId: number) => `datasail:viewport:${flowId}`
+
+/** 读取视口记忆：版本不符 / NaN / 缩放越界一律视为脏数据丢弃 */
+function readViewportMemory(flowId: number): Viewport | null {
+  try {
+    const raw = localStorage.getItem(viewportKey(flowId))
+    if (!raw) return null
+    const vp = JSON.parse(raw) as Record<string, unknown>
+    if (!vp || typeof vp !== 'object') return null
+    // v 字段：当前版本 1；旧格式（无 v 字段但字段合法）向后兼容
+    if (vp.v !== undefined && vp.v !== VIEWPORT_MEM_VERSION) return null
+    const { x, y, zoom } = vp
+    if (typeof x !== 'number' || typeof y !== 'number' || typeof zoom !== 'number') return null
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(zoom)) return null
+    if (zoom < FIT_MIN_ZOOM || zoom > 2.5) return null
+    return { x, y, zoom }
+  } catch {
+    return null
+  }
+}
+
+/** 写入视口记忆：超容量上限时淘汰最旧的一条（按写入时间戳） */
+function writeViewportMemory(flowId: number, vp: Viewport) {
+  try {
+    const key = viewportKey(flowId)
+    const prefix = 'datasail:viewport:'
+    // 容量上限：超过 LIMIT 条时，删掉时间戳最早的一条（无时间戳的旧数据视为最旧）
+    const others: { key: string; ts: number }[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (!k || !k.startsWith(prefix) || k === key) continue
+      let ts = 0
+      try {
+        const v = JSON.parse(localStorage.getItem(k) ?? '{}') as Record<string, unknown>
+        ts = typeof v.ts === 'number' ? v.ts : 0
+      } catch {
+        ts = 0
+      }
+      others.push({ key: k, ts })
+    }
+    if (others.length >= VIEWPORT_MEM_LIMIT) {
+      others.sort((a, b) => a.ts - b.ts)
+      localStorage.removeItem(others[0].key)
+    }
+    localStorage.setItem(
+      key,
+      JSON.stringify({ v: VIEWPORT_MEM_VERSION, ts: Date.now(), x: vp.x, y: vp.y, zoom: vp.zoom }),
+    )
+  } catch {
+    /* localStorage 不可用时静默 */
+  }
+}
 
 export default function FlowCanvas({
   dsl,
@@ -150,17 +205,10 @@ export default function FlowCanvas({
     const t = setTimeout(() => {
       // 1) 视口记忆（localStorage 按 flowId 存 {x,y,zoom}，重开/刷新恢复）
       if (flowId) {
-        try {
-          const raw = localStorage.getItem(viewportKey(flowId))
-          if (raw) {
-            const vp = JSON.parse(raw) as Viewport
-            if (typeof vp.x === 'number' && typeof vp.y === 'number' && typeof vp.zoom === 'number' && vp.zoom >= 0.2) {
-              setViewport(vp, { duration: 0 })
-              return
-            }
-          }
-        } catch {
-          /* 损坏的缓存直接忽略 */
+        const vp = readViewportMemory(flowId)
+        if (vp) {
+          setViewport(vp, { duration: 0 })
+          return
         }
       }
       // 2) 「开始」节点 1:1 居中（长流程不再被 fit 成蚂蚁字）
@@ -180,11 +228,7 @@ export default function FlowCanvas({
   const onMoveEnd = useCallback(
     (_e: unknown, viewport: Viewport) => {
       if (!flowId) return
-      try {
-        localStorage.setItem(viewportKey(flowId), JSON.stringify({ x: viewport.x, y: viewport.y, zoom: viewport.zoom }))
-      } catch {
-        /* localStorage 不可用时静默 */
-      }
+      writeViewportMemory(flowId, viewport)
     },
     [flowId]
   )
@@ -885,6 +929,8 @@ export default function FlowCanvas({
           panOnScroll
           zoomOnPinch
           zoomOnScroll={false}
+          /* P0-3：双击交互完全由自定义逻辑接管（节点→1:1聚焦 / 空白→适应画布），禁用内置双击放大 */
+          zoomOnDoubleClick={false}
           /* 多选（Run 12）：左键拖动 = 框选多选，中键/右键拖动 = 平移 */
           selectionOnDrag
           panOnDrag={[1, 2]}
@@ -1169,7 +1215,7 @@ export default function FlowCanvas({
 /* ============ 自定义中文缩放控件（替代默认英文 Controls） ============ */
 function CustomControls({ onZoomIn, onZoomOut, onFit }: { onZoomIn: () => void; onZoomOut: () => void; onFit: () => void }) {
   const btn =
-    'flex h-7 w-7 items-center justify-center text-[#a1a1aa] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7]'
+    'flex h-7 w-7 items-center justify-center text-[#a1a1aa] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7] active:bg-[#3b82f6]/25 active:text-white'
   return (
     <div className="absolute bottom-3 left-3 z-10 flex flex-col overflow-hidden rounded-lg border border-[#333338] bg-[#1c1c1f]/90 shadow-lg backdrop-blur">
       <button className={btn} onClick={onZoomIn} title="放大">

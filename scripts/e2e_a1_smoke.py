@@ -46,6 +46,14 @@ def create_flow(token, name, dsl):
     return api("/api/flows", "POST", {"name": name, "description": "", "dsl": dsl}, token=token, expect=201)
 
 
+def read_viewport(page):
+    """读取 React Flow 当前视口（从 viewport 元素 translate/scale 解析 {x,y,z}）。"""
+    return page.eval_on_selector(
+        ".react-flow__viewport",
+        "e => { const s = e.getAttribute('style'); const m = s.match(/translate\\(([-\\d.]+)px, (-?[\\d.]+)px\\) scale\\(([\\d.]+)\\)/); return m ? {x: parseFloat(m[1]), y: parseFloat(m[2]), z: parseFloat(m[3])} : null }",
+    )
+
+
 def main():
     token = api("/api/auth/login", "POST", {"username": "admin", "password": "admin123"})["access_token"]
 
@@ -203,6 +211,51 @@ def main():
         vp2 = page.eval_on_selector(".react-flow__viewport", "e => { const s = e.getAttribute('style'); const m = s.match(/translate\\(([-\\d.]+)px, ([\\d.]+)px\\) scale\\(([\\d.]+)\\)/); return m ? {x: parseFloat(m[1]), y: parseFloat(m[2]), z: parseFloat(m[3])} : null }")
         ok_mem = vp2 and abs(vp2["z"] - vp_saved["z"]) < 0.08 and abs(vp2["x"] - vp_saved["x"]) < 10 and abs(vp2["y"] - vp_saved["y"]) < 10
         check("P0-3 视口记忆：刷新后恢复上次缩放与位置", bool(ok_mem), f"before z={vp_saved['z']} after z={vp2['z'] if vp2 else None}")
+
+        # ---------- P0-3 扩展：视口记忆按 flowId 隔离（B 与 C 互不串） ----------
+        # 此时 C 记忆 = 放大两档后的视口（z≈1.44）。打开 B（B 自己的记忆：无 start → fit 视口，
+        # z 远小于 1.44）后回到 C，C 应仍恢复自己的 1.44，而不是被 B 覆盖。
+        page.goto(BASE + f"/#/flows/{flow_b['id']}")
+        page.wait_for_selector(".react-flow__node", timeout=10000)
+        page.wait_for_timeout(900)
+        vp_b = read_viewport(page)
+        page.goto(BASE + f"/#/flows/{flow_c['id']}")
+        page.wait_for_selector(".react-flow__node", timeout=10000)
+        page.wait_for_timeout(900)
+        vp_c_back = read_viewport(page)
+        ok_iso = (
+            vp_b
+            and vp_c_back
+            and abs(vp_c_back["z"] - vp_saved["z"]) < 0.1  # C 恢复自己的记忆（1.44）
+            and abs(vp_b["z"] - vp_saved["z"]) > 0.3  # B 不是 C 的记忆（差异明显）
+        )
+        check("P0-3 视口记忆按 flowId 隔离（B 与 C 互不串）", bool(ok_iso), f"B z={vp_b['z'] if vp_b else None} C z={vp_c_back['z'] if vp_c_back else None}")
+
+        # ---------- P0-3 扩展：双击节点 → 1:1 聚焦该节点；双击空白 → 适应画布 ----------
+        # 双击「查询2」节点：zoom 回到 1.0 且该节点居中（节点中心 ≈ 画布中心）
+        node_q2 = page.locator(".react-flow__node:has-text('查询2')").first
+        node_q2.dblclick()
+        page.wait_for_timeout(700)  # 300ms 平滑过渡 + 余量
+        vp_focus = read_viewport(page)
+        q2_box = node_q2.bounding_box()
+        canvas_box = page.locator(".react-flow").first.bounding_box()
+        ccx = canvas_box["x"] + canvas_box["width"] / 2
+        ccy = canvas_box["y"] + canvas_box["height"] / 2
+        q2_cx = q2_box["x"] + q2_box["width"] / 2
+        q2_cy = q2_box["y"] + q2_box["height"] / 2
+        ok_focus = (
+            vp_focus
+            and 0.95 <= vp_focus["z"] <= 1.05
+            and abs(q2_cx - ccx) < 90
+            and abs(q2_cy - ccy) < 90
+        )
+        check("P0-3 双击节点 → 1:1 聚焦该节点（zoom≈1 且居中）", bool(ok_focus), f"z={vp_focus['z'] if vp_focus else None} q2=({q2_cx:.0f},{q2_cy:.0f}) c=({ccx:.0f},{ccy:.0f})")
+        # 双击空白处 → 适应画布：18 节点长链 fit 会被 minZoom 0.5 截断（不会压到 0.2 蚂蚁字）
+        page.dblclick(".react-flow__pane", position={"x": 8, "y": 8})
+        page.wait_for_timeout(700)
+        vp_fit = read_viewport(page)
+        ok_fit = vp_fit and 0.45 <= vp_fit["z"] <= 0.55
+        check("P0-3 双击空白 → 适应画布（minZoom 0.5 截断，非 0.2 蚂蚁字）", bool(ok_fit), f"z={vp_fit['z'] if vp_fit else None}")
 
         # ---------- P1-1：卡片无内部 ID ----------
         # sql_source 卡：显示数据源名称
