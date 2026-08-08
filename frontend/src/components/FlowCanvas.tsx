@@ -571,6 +571,17 @@ export default function FlowCanvas({
     if (searchOpen) setTimeout(() => searchInputRef.current?.focus(), 60)
   }, [searchOpen])
 
+  // 快捷键面板 / 搜索浮层：Esc 关闭（窗口级兜底，输入框内也生效）
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (shortcutsOpen) setShortcutsOpen(false)
+      if (searchOpen) setSearchOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [shortcutsOpen, searchOpen])
+
   // 节点悬浮：记录位置（用于 hover 数据预览浮层）；离开画布清除
   const onNodeMouseEnter = useCallback((_e: React.MouseEvent, node: Node) => {
     const el = document.querySelector(`[data-id="${node.id}"]`) as HTMLElement | null
@@ -933,7 +944,16 @@ export default function FlowCanvas({
 
         {/* Run 13：快捷键面板（Ctrl+/） */}
         {shortcutsOpen && (
-          <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/40" onClick={() => setShortcutsOpen(false)}>
+          <div
+            className="absolute inset-0 z-40 flex items-center justify-center bg-black/40"
+            onClick={() => setShortcutsOpen(false)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setShortcutsOpen(false)
+                e.stopPropagation()
+              }
+            }}
+          >
             <div
               className="w-[440px] overflow-hidden rounded-xl border border-[#333338] bg-[#1c1c1f] shadow-2xl"
               onClick={(e) => e.stopPropagation()}

@@ -141,7 +141,18 @@ def _execute(db: Session, flow_id: int, version: str, params: dict[str, Any], ou
     f = _build_flow(flow, dsl)
     datasources = db.query(DataSource).all()
     engine_map = build_engine_map(datasources)
-    engine = Engine(connection_provider=lambda ds_id: engine_map[ds_id])
+    from ..models import FileAsset
+
+    def _file_provider(file_id: int) -> bytes:
+        asset = db.get(FileAsset, file_id)
+        if asset is None:
+            raise RuntimeError(f"文件 #{file_id} 不存在")
+        return asset.content
+
+    engine = Engine(
+        connection_provider=lambda ds_id: engine_map[ds_id],
+        file_provider=_file_provider,
+    )
     result = engine.run(f, params)
     outputs = {nid: out for nid, out in result.outputs.items()}
     if output_node:

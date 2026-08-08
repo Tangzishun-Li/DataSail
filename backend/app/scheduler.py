@@ -128,9 +128,20 @@ def execute_schedule(db, schedule) -> dict:
     params = render_params(schedule.params or {})
     datasources = db.query(DataSource).all()
     from .datasource import build_engine_map
+    from .models import FileAsset
 
     engine_map = build_engine_map(datasources)
-    engine = Engine(connection_provider=lambda ds_id: engine_map[ds_id])
+
+    def _file_provider(file_id: int) -> bytes:
+        asset = db.get(FileAsset, file_id)
+        if asset is None:
+            raise RuntimeError(f"文件 #{file_id} 不存在")
+        return asset.content
+
+    engine = Engine(
+        connection_provider=lambda ds_id: engine_map[ds_id],
+        file_provider=_file_provider,
+    )
     result = engine.run(f, params)
 
     now_utc = datetime.now(UTC).replace(tzinfo=None)

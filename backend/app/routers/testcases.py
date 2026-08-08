@@ -51,9 +51,21 @@ def _row(c: FlowTestCase) -> dict:
 
 
 def _build_engine(db: Session, flow: Flow) -> Engine:
+    from ..models import FileAsset
+
     datasources = db.query(DataSource).all()
     engine_map = build_engine_map(datasources)
-    return Engine(connection_provider=lambda ds_id: engine_map[ds_id])
+
+    def _file_provider(file_id: int) -> bytes:
+        asset = db.get(FileAsset, file_id)
+        if asset is None:
+            raise RuntimeError(f"文件 #{file_id} 不存在")
+        return asset.content
+
+    return Engine(
+        connection_provider=lambda ds_id: engine_map[ds_id],
+        file_provider=_file_provider,
+    )
 
 
 def _load_dsl(flow: Flow) -> FlowModel:
