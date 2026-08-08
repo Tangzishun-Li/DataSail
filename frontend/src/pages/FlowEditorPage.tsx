@@ -1211,14 +1211,14 @@ function RibbonTool({
       onClick={onClick}
       disabled={disabled}
       title={hint ? `${label}（${hint}）` : label}
-      className={`flex min-w-[52px] flex-col items-center gap-0.5 rounded-md border px-2 py-1 transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+      className={`flex min-w-[44px] flex-col items-center gap-0.5 rounded-md border px-1.5 py-1 transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
         active
-          ? 'border-[#3b82f6]/50 bg-[#3b82f6]/15 text-[#93c5fd]'
+          ? 'border-[#3b82f6]/50 bg-[#3b82f6]/15 text-[#93c5fd] hover:bg-[#3b82f6]/25'
           : primary
             ? 'border-[#3b82f6]/50 bg-[#3b82f6]/15 text-[#93c5fd] hover:bg-[#3b82f6]/25'
             : danger
-              ? 'border-transparent text-[#f87171] hover:border-[#ef4444]/40 hover:bg-[#ef4444]/10'
-              : 'border-transparent text-[#c9c9d1] hover:border-[#3a3a41] hover:bg-[#232327]'
+              ? 'border-transparent text-[#f87171] hover:border-[#ef4444]/40 hover:bg-[#ef4444]/10 active:bg-[#ef4444]/15'
+              : 'border-transparent text-[#c9c9d1] hover:border-[#3a3a41] hover:bg-[#232327] active:bg-[#2b2b30]'
       }`}
     >
       <span className={`text-[#a1a1aa] ${active || primary ? '!text-[#93c5fd]' : danger ? '!text-[#f87171]' : ''}`}>{icon}</span>
