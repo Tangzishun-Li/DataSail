@@ -111,6 +111,8 @@ export const authApi = {
       body: JSON.stringify({ username, password }),
     }),
   me: () => api<{ id: number; username: string; is_admin: boolean; is_active: boolean }>('/api/auth/me'),
+  /** 首次启动判断：系统尚无任何用户（登录页据此仅在首启时提示默认账号） */
+  firstRun: () => api<{ first_run: boolean }>('/api/auth/first-run'),
 }
 
 export const usersApi = {

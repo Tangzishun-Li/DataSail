@@ -17,6 +17,12 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
 
 
+class FirstRunOut(BaseModel):
+    """首次启动状态：系统尚无任何用户（登录页据此仅在首启时展示默认账号提示）。"""
+
+    first_run: bool
+
+
 # ---------- 用户（二期：多用户权限） ----------
 
 class UserOut(BaseModel):
