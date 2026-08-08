@@ -76,6 +76,30 @@ class Flow(Base):
     schedules: Mapped[list["FlowSchedule"]] = relationship(
         back_populates="flow", cascade="all, delete-orphan"
     )
+    share: Mapped["FlowShare | None"] = relationship(
+        back_populates="flow", cascade="all, delete-orphan", uselist=False
+    )
+
+
+class FlowShare(Base):
+    """流程只读分享（C2）：token 只存哈希，可撤销，默认 7 天过期。
+
+    token 明文仅在创建时返回一次；GET /share/{token} 公开只读（不鉴权），
+    返回脱敏后的流程视图（不含数据源引用等敏感配置）。
+    """
+
+    __tablename__ = "flow_shares"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    flow_id: Mapped[int] = mapped_column(ForeignKey("flows.id"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True)  # sha256
+    token_prefix: Mapped[str] = mapped_column(String(16))  # 展示用前缀（前 8 位）
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_by: Mapped[int | None] = _owner_fk()
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+    flow: Mapped[Flow] = relationship(back_populates="share")
+    creator: Mapped[User | None] = relationship()
 
 
 class FlowVersion(Base):

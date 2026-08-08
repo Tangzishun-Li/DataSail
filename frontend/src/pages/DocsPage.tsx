@@ -17,7 +17,8 @@ const SECTIONS = [
   { id: 'sec-apikey', no: '05', title: 'API Key', sub: '作用域 · 过期 · 限流' },
   { id: 'sec-benchmark', no: '06', title: '思维链基准', sub: '18 节点电商经营分析' },
   { id: 'sec-interact', no: '07', title: '编辑体验', sub: '功能区 · 撤销重做 · 手势 · 字段字典' },
-  { id: 'sec-faq', no: '08', title: '常见问题', sub: '布局 / 保存 / 管理' },
+  { id: 'sec-share', no: '08', title: '导入导出与分享', sub: '跨环境迁移 · 只读链接' },
+  { id: 'sec-faq', no: '09', title: '常见问题', sub: '布局 / 保存 / 管理' },
 ]
 
 function Card({ title, children }: { title: string; children: React.ReactNode }) {
@@ -375,8 +376,26 @@ curl "http://127.0.0.1:8000/api/open/1/v1?status=PAID&format=csv" \\
           </p>
         </Card>
 
+        {/* 导入导出与分享 */}
+        <h2 id="sec-share" className={S.h2}>8. 导入导出与分享</h2>
+        <Card title="导出 / 导入（跨环境迁移）">
+          <p className={S.p}>
+            流程列表卡片菜单或编辑器「文件」功能区点<b className="text-[#e4e4e7]">导出</b>，下载 <span className={S.code}>.flow.json</span>
+            流程包：内含完整 DSL、<b className="text-[#e4e4e7]">字段字典</b>、<b className="text-[#e4e4e7]">备注</b>与<b className="text-[#e4e4e7]">版本说明</b>。
+            在目标环境（如生产服务器）点<b className="text-[#e4e4e7]">导入</b>即可创建新流程：名称冲突自动加后缀，
+            数据源引用若目标环境不可见会自动置空（导入后重新选择即可），DSL 完整性在导入时重新校验。
+          </p>
+        </Card>
+        <Card title="只读分享链接（团队复用）">
+          <p className={S.p}>
+            编辑器「文件」功能区或列表菜单点<b className="text-[#e4e4e7]">分享链接</b>，生成一个<b className="text-[#e4e4e7]">只读</b>链接：
+            任何人打开都能查看流程结构（数据源引用与敏感配置自动隐藏），默认 <b className="text-[#e4e4e7]">7 天</b>有效，
+            可随时撤销或重新生成（旧链接立即失效）。对方登录后可在分享页点「复制为我的流程」一键导入。
+          </p>
+        </Card>
+
         {/* 常见问题 */}
-        <h2 id="sec-faq" className={S.h2}>8. 常见问题</h2>
+        <h2 id="sec-faq" className={S.h2}>9. 常见问题</h2>
         <Card title="Q：节点位置乱/重叠怎么办？">
           <p className={S.p}>
             打开流程时自动检测重叠并整理；也可点画布右上角「自动整理」按拓扑分层排布（同级节点纵向排布、

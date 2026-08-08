@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 import { HashRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import LoginPage from './pages/LoginPage'
+import SharePage from './pages/SharePage'
 import FlowsPage from './pages/FlowsPage'
 import FlowEditorPage from './pages/FlowEditorPage'
 import DataSourcesPage from './pages/DataSourcesPage'
@@ -171,6 +172,8 @@ export default function App() {
     <HashRouter>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
+        {/* 只读分享视图：公开路由（不要求登录），token 鉴权在后端 */}
+        <Route path="/share/:token" element={<SharePage />} />
         <Route
           path="/*"
           element={
