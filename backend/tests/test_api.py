@@ -226,6 +226,48 @@ def test_flow_crud_publish_debug(client, external_db):
     assert [v["version"] for v in versions] == ["v1", "v2"]
 
 
+def test_version_dsl_retrieval_and_rollback(client, external_db):
+    """C4：取任意历史版本 DSL（预览用）+ 回滚 = 复制旧 DSL 为新草稿（不覆盖历史版本）。"""
+    token = _login(client)
+    headers = _auth(token)
+    client.post(
+        "/api/datasources",
+        json={"name": "库", "db_type": "sqlite", "options": {"path": str(external_db)}},
+        headers=headers,
+    )
+    flow_id = client.post("/api/flows", json={"name": "回滚测试", "dsl": _make_flow_dsl()}, headers=headers).json()["id"]
+
+    # 发布 v1
+    assert client.post(f"/api/flows/{flow_id}/publish", headers=headers).json()["version"] == "v1"
+    # 修改后发布 v2
+    dsl2 = _make_flow_dsl()
+    dsl2["nodes"][1]["config"]["rules"] = [{"expr": "amount >= 1000"}]
+    client.put(f"/api/flows/{flow_id}", json={"name": "回滚测试", "dsl": dsl2}, headers=headers)
+    assert client.post(f"/api/flows/{flow_id}/publish", headers=headers).json()["version"] == "v2"
+
+    # 任意历史版本 DSL 可读，且与当前版本不同
+    r = client.get(f"/api/flows/{flow_id}/versions/v1/dsl", headers=headers)
+    assert r.status_code == 200
+    v1_dsl = r.json()
+    assert v1_dsl["nodes"][1]["config"]["rules"] == [{"expr": "amount >= 500"}]
+    v2_dsl = client.get(f"/api/flows/{flow_id}/versions/v2/dsl", headers=headers).json()
+    assert v2_dsl["nodes"][1]["config"]["rules"] == [{"expr": "amount >= 1000"}]
+    # 不存在的版本 → 404
+    assert client.get(f"/api/flows/{flow_id}/versions/v99/dsl", headers=headers).status_code == 404
+
+    # 回滚：把 v1 DSL 写回当前草稿（PUT 保存），历史版本列表不受影响
+    r = client.put(f"/api/flows/{flow_id}", json={"name": "回滚测试", "dsl": v1_dsl}, headers=headers)
+    assert r.status_code == 200
+    versions = client.get(f"/api/flows/{flow_id}/versions", headers=headers).json()
+    assert [v["version"] for v in versions] == ["v1", "v2"]  # 不覆盖旧版本
+
+    # 回滚后再发布 → 生成新版本 v3，且 v1/v2 内容不变
+    r = client.post(f"/api/flows/{flow_id}/publish", headers=headers)
+    assert r.json()["version"] == "v3"
+    v1_after = client.get(f"/api/flows/{flow_id}/versions/v1/dsl", headers=headers).json()
+    assert v1_after["nodes"][1]["config"]["rules"] == [{"expr": "amount >= 500"}]
+
+
 def test_invalid_dsl_rejected(client, external_db):
     token = _login(client)
     bad_dsl = {

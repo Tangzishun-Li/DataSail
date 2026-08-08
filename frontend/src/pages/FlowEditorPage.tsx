@@ -4,7 +4,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas from '../components/FlowCanvas'
 import ShareDialog from '../components/ShareDialog'
-import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
+import { ConfirmDialog, Modal, Segmented, Toggle } from '../components/ui'
 import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
 import type { DebugResult, FlowDSL, FlowRun, NodeType, StartParam } from '../types'
@@ -55,6 +55,13 @@ export default function FlowEditorPage() {
   /* ---------- C2：分享弹窗 / 导入文件选择 ---------- */
   const [shareOpen, setShareOpen] = useState(false)
   const importFileRef = useRef<HTMLInputElement>(null)
+  /* ---------- C4：版本历史弹窗（预览旧 DSL + 一键回滚为新草稿） ---------- */
+  const [versionsOpen, setVersionsOpen] = useState(false)
+  const [selectedVersion, setSelectedVersion] = useState('')
+  const [previewDsl, setPreviewDsl] = useState<FlowDSL | null>(null)
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const [previewError, setPreviewError] = useState('')
+  const [rollbackConfirm, setRollbackConfirm] = useState<string | null>(null)
   const fieldNotesRef = useRef(fieldNotes)
   fieldNotesRef.current = fieldNotes
 
@@ -215,6 +222,53 @@ export default function FlowEditorPage() {
     } catch (err: any) {
       flash(false, `发布失败：${err.message}`)
     }
+  }
+
+  /* ---------- C4：版本历史（预览旧 DSL + 一键回滚为新草稿） ---------- */
+
+  const openVersions = async () => {
+    setVersionsOpen(true)
+    setPreviewError('')
+    // 默认预览当前发布版本（未发布则取列表最后一个）
+    const target = versions.find((v) => v.version === version) ?? versions[versions.length - 1]
+    if (target) await previewVersion(target.version)
+  }
+
+  const previewVersion = async (v: string) => {
+    setSelectedVersion(v)
+    setPreviewDsl(null)
+    setPreviewLoading(true)
+    setPreviewError('')
+    try {
+      const d = await flowApi.versionDsl(flowId, v)
+      setPreviewDsl(d)
+    } catch (err: any) {
+      setPreviewError(err.message || '加载失败')
+    } finally {
+      setPreviewLoading(false)
+    }
+  }
+
+  /** 一键回滚：复制所选版本 DSL 为当前草稿（不覆盖历史版本；保存+重新发布才生成新版本） */
+  const doRollback = () => {
+    const v = rollbackConfirm
+    setRollbackConfirm(null)
+    if (!v || !previewDsl) return
+    // 与 load() 一致：恢复字段字典；缺位置/叠放的旧 DSL 自动整理布局
+    const notes = previewDsl.field_notes ?? {}
+    setFieldNotes(notes)
+    let next: FlowDSL = { ...previewDsl, field_notes: notes }
+    if (needsLayout(next)) {
+      next = applyLayout(next)
+      setLayoutEpoch((e) => e + 1)
+    }
+    setDsl(next)
+    setMode('visual') // 回滚后回画布继续编辑
+    setVersionsOpen(false)
+    flash(
+      true,
+      `已回滚：${v} 的 DSL 已复制为当前草稿（未保存）。检查后保存并重新发布将生成新版本，旧版本 URL 不受影响。`
+    )
   }
 
   const openRuns = async () => {
@@ -477,24 +531,22 @@ export default function FlowEditorPage() {
               已发布 · {version}
             </span>
             {versions.length > 1 && (
-              <div className="w-44">
-                <Select
-                  value=""
-                  options={versions.map((v) => v.version)}
-                  optionLabels={Object.fromEntries(
-                    versions.map((v) => [v.version, `${v.version} · ${v.created_at ? new Date(v.created_at).toLocaleString() : ''}`]),
-                  )}
-                  onChange={(v) => {
-                    if (v) {
-                      // 复制真实调用地址（桌面端用运行时 API base，Web 用同源）——不再复制死链
-                      navigator.clipboard?.writeText(openApiUrl(flowId, v))
-                      flash(true, `已复制 ${v} 调用地址（POST /api/open/${flowId}/${v}）`)
-                    }
-                  }}
-                  placeholder={`版本历史 (${versions.length})`}
-                  searchable={false}
-                />
-              </div>
+              <button
+                onClick={openVersions}
+                className="flex items-center gap-1.5 rounded-md border border-[#333338] bg-[#232327] px-2.5 py-1 text-[11px] text-[#a1a1aa] transition-colors hover:border-[#4a4a52] hover:text-[#e4e4e7]"
+                title="版本历史：预览任意旧版本 DSL，一键回滚为新草稿（不覆盖历史版本 URL）"
+              >
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+                  <path
+                    d="M8 3.5V8l3 1.8M8 14A6 6 0 108 2a6 6 0 000 12z"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                版本历史 ({versions.length})
+              </button>
             )}
           </div>
         ) : (
@@ -757,6 +809,117 @@ export default function FlowEditorPage() {
             </button>
           </div>
         </div>
+      )}
+
+      {/* C4：版本历史弹窗——预览任意旧版本 DSL + 一键回滚为新草稿 */}
+      {versionsOpen && (
+        <Modal
+          title={`版本历史${name ? ` · ${name}` : ''}`}
+          width={860}
+          onClose={() => setVersionsOpen(false)}
+          footer={
+            <>
+              <button onClick={() => setVersionsOpen(false)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]">
+                关闭
+              </button>
+              <button
+                onClick={() => setRollbackConfirm(selectedVersion)}
+                disabled={!previewDsl}
+                className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb] disabled:cursor-not-allowed disabled:bg-[#2b2b30] disabled:text-[#6f6f78]"
+                title="复制所选版本的 DSL 为当前草稿（不覆盖历史版本）；保存后重新发布将生成新版本"
+              >
+                回滚为新版本
+              </button>
+            </>
+          }
+        >
+          <div className="flex gap-3">
+            {/* 左：版本列表 */}
+            <div className="w-56 shrink-0 space-y-1 overflow-y-auto pr-1" style={{ maxHeight: '50vh' }}>
+              {versions.map((v) => {
+                const isCurrent = v.version === version
+                const active = v.version === selectedVersion
+                return (
+                  <div
+                    key={v.version}
+                    className={`flex cursor-pointer items-center gap-2 rounded-md border px-2 py-1.5 transition-colors ${
+                      active
+                        ? 'border-[#3b82f6]/60 bg-[#3b82f6]/10'
+                        : 'border-[#333338] bg-[#232327] hover:border-[#4a4a52]'
+                    }`}
+                    onClick={() => previewVersion(v.version)}
+                    title="点击预览该版本 DSL"
+                  >
+                    <span className={`badge ${isCurrent ? 'badge-green' : ''}`}>{v.version}</span>
+                    <span className="min-w-0 flex-1 truncate text-[11px] text-[#a1a1aa]">
+                      {v.created_at ? new Date(v.created_at).toLocaleString() : '—'}
+                    </span>
+                    {isCurrent && <span className="text-[10px] text-[#86efac]">当前</span>}
+                    <button
+                      className="shrink-0 rounded p-0.5 text-[#6f6f78] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
+                      title={`复制 ${v.version} 调用地址`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        navigator.clipboard?.writeText(openApiUrl(flowId, v.version))
+                        flash(true, `已复制 ${v.version} 调用地址（POST /api/open/${flowId}/${v.version}）`)
+                      }}
+                    >
+                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+                        <path
+                          d="M6 6V4.5A1.5 1.5 0 017.5 3h5A1.5 1.5 0 0114 4.5v5a1.5 1.5 0 01-1.5 1.5H11M2.5 6h5A1.5 1.5 0 019 7.5v5A1.5 1.5 0 017.5 14h-5A1.5 1.5 0 011 12.5v-5A1.5 1.5 0 012.5 6z"
+                          stroke="currentColor"
+                          strokeWidth="1.3"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+            {/* 右：DSL 预览 */}
+            <div className="min-w-0 flex-1">
+              <div className="mb-1.5 flex items-center gap-2 text-[11px] text-[#6f6f78]">
+                <span className="font-medium uppercase tracking-wider">DSL 预览</span>
+                {selectedVersion && <span className="badge">{selectedVersion}</span>}
+                {previewDsl && (
+                  <span className="ml-auto">
+                    {previewDsl.nodes?.length ?? 0} 节点 · {previewDsl.edges?.length ?? 0} 连线
+                  </span>
+                )}
+              </div>
+              {previewLoading && (
+                <div className="rounded-md border border-[#333338] p-8 text-center text-xs text-[#6f6f78]">加载中…</div>
+              )}
+              {!previewLoading && previewError && (
+                <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">
+                  {previewError}
+                </div>
+              )}
+              {!previewLoading && !previewError && previewDsl && (
+                <pre className="max-h-[50vh] overflow-auto rounded-md border border-[#333338] bg-[#151517] p-3 font-mono text-[11px] leading-relaxed text-[#a1a1aa]">
+                  {JSON.stringify(previewDsl, null, 2)}
+                </pre>
+              )}
+              {!previewLoading && !previewError && !previewDsl && (
+                <div className="rounded-md border border-dashed border-[#333338] p-8 text-center text-xs text-[#6f6f78]">
+                  点击左侧版本查看 DSL 预览
+                </div>
+              )}
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* C4：回滚确认（一键回滚为新草稿） */}
+      {rollbackConfirm && (
+        <ConfirmDialog
+          title="回滚为新版本？"
+          message={`将 ${rollbackConfirm} 的 DSL 复制为当前草稿（替换现有画布内容，未保存的修改会丢失）。历史版本 ${rollbackConfirm} 不会被覆盖；保存后重新发布将生成新版本。`}
+          confirmText="回滚为新版本"
+          onConfirm={doRollback}
+          onClose={() => setRollbackConfirm(null)}
+        />
       )}
 
       {/* 调用记录弹窗 */}

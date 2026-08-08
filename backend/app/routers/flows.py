@@ -232,6 +232,20 @@ def list_versions(flow_id: int, db: Session = Depends(get_db), user: User = Depe
     ]
 
 
+@router.get("/{flow_id}/versions/{version}/dsl")
+def get_version_dsl(flow_id: int, version: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """取任意历史版本的 DSL（只读）：版本历史弹窗预览 / 一键回滚为当前草稿用。
+
+    回滚语义在前端：复制旧 DSL 为当前草稿（不覆盖历史版本），
+    生成新版本需再次发布（publish 会写新 FlowVersion）。
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    for v in flow.versions:
+        if v.version == version:
+            return v.dsl
+    raise HTTPException(status_code=404, detail=f"版本 {version} 不存在")
+
+
 @router.post("/{flow_id}/debug-run")
 def debug_run(
     flow_id: int,

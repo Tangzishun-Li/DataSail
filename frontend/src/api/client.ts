@@ -139,6 +139,8 @@ export const flowApi = {
   duplicate: (id: number) => api(`/api/flows/${id}/duplicate`, { method: 'POST' }),
   publish: (id: number) => api(`/api/flows/${id}/publish`, { method: 'POST' }),
   versions: (id: number) => api(`/api/flows/${id}/versions`),
+  /** C4：取任意历史版本的 DSL（只读，版本回滚预览用） */
+  versionDsl: (id: number, version: string) => api(`/api/flows/${id}/versions/${version}/dsl`),
   debugRun: (id: number, params: any) =>
     api(`/api/flows/${id}/debug-run`, { method: 'POST', body: JSON.stringify({ params }) }),
   // ---------- C2 导入 / 导出 / 只读分享 ----------
