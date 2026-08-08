@@ -5,14 +5,14 @@ import time
 from typing import Any, Callable
 
 from .dsl import (
-    BranchConfig, ConstantConfig, DataFrame, Flow, JoinConfig, Node, OutputConfig,
-    RunResult, ScriptConfig, SqlSourceConfig, StartConfig, TransformConfig,
-    UnionConfig,
+    BranchConfig, ConstantConfig, CsvSourceConfig, DataFrame, Flow,
+    HttpSourceConfig, JoinConfig, Node, OutputConfig, RunResult, ScriptConfig,
+    SqlSourceConfig, StartConfig, TransformConfig, UnionConfig,
 )
 from .nodes import (
-    ConnectionProvider, execute_branch, execute_constant, execute_join,
-    execute_output, execute_script, execute_sql_source, execute_start,
-    execute_transform, execute_union,
+    ConnectionProvider, execute_branch, execute_constant, execute_csv_source,
+    execute_http_source, execute_join, execute_output, execute_script,
+    execute_sql_source, execute_start, execute_transform, execute_union,
 )
 from .validator import incoming_edges, outgoing_edges, validate
 
@@ -53,6 +53,11 @@ class Engine:
                     out = execute_sql_source(
                         SqlSourceConfig(**node.config), effective_params, self.connection_provider
                     )
+                elif node.type == "http_source":
+                    effective_params = param_ctx if param_ctx else params
+                    out = execute_http_source(HttpSourceConfig(**node.config), effective_params)
+                elif node.type == "csv_source":
+                    out = execute_csv_source(CsvSourceConfig(**node.config))
                 elif node.type == "join":
                     jc = JoinConfig(**node.config)
                     out = execute_join(

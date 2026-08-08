@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 NodeType = Literal[
     "start", "sql_source", "join", "transform", "branch", "output",
-    "union", "constant", "script",
+    "union", "constant", "script", "http_source", "csv_source",
 ]
 
 
@@ -221,6 +221,38 @@ class ScriptConfig(BaseModel):
     """
 
     expressions: list[ComputeExpr] = Field(default_factory=list)
+
+
+class HttpSourceConfig(BaseModel):
+    """HTTP 请求节点：调用外部 REST API，JSON 响应自动转为数据帧。
+
+    url / headers / body 中可用 {{name}} 引用开始节点参数（经 params 映射取值）。
+    响应解析规则：
+      - data_path 为空时：JSON 数组 → 多行；JSON 对象 → 单行
+      - data_path 非空（如 "data.items"）：先按点路径提取再按上述规则解析
+    """
+
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "GET"
+    url: str
+    headers: dict[str, str] = Field(default_factory=dict)
+    body: str = ""
+    # 模板参数名 -> 来源表达式（"input.xxx" / 常量）
+    params: dict[str, str] = Field(default_factory=dict)
+    # 响应提取路径（点分路径，如 "data.items"；空 = 响应整体）
+    data_path: str = ""
+    timeout: float = 10.0
+
+
+class CsvSourceConfig(BaseModel):
+    """CSV 数据节点：粘贴 CSV 文本即成为数据源（无需数据库）。
+
+    has_header=True 时首行为列名；否则自动命名 col0/col1/...。
+    单元格自动识别类型（int / float / 原样字符串）。
+    """
+
+    csv_text: str = ""
+    delimiter: str = ","
+    has_header: bool = True
 
 
 class NodeConfig(BaseModel):

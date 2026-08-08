@@ -314,6 +314,10 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
           </>
         )}
 
+        {nodeType === 'http_source' && <HttpSourceEditor cfg={cfg} patchCfg={patchCfg} />}
+
+        {nodeType === 'csv_source' && <CsvSourceEditor cfg={cfg} patchCfg={patchCfg} />}
+
         {nodeType === 'join' && (
           <JoinEditor cfg={cfg} patchCfg={patchCfg} nodes={nodes} />
         )}
@@ -659,11 +663,126 @@ function UnionEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p
   )
 }
 
+/* ---------- HTTP 请求节点 ---------- */
+
+const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
+
+function HttpSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void }) {
+  const withBody = ['POST', 'PUT', 'PATCH'].includes(cfg.method ?? 'GET')
+  return (
+    <>
+      <SelectField
+        label="请求方法"
+        value={cfg.method ?? 'GET'}
+        options={HTTP_METHODS}
+        onChange={(v) => patchCfg({ method: v })}
+        mono
+      />
+      <Input
+        label="请求地址"
+        value={cfg.url}
+        onChange={(v) => patchCfg({ url: v })}
+        mono
+        placeholder="https://api.example.com/items?kw={{kw}}"
+        hint={'支持 {{参数名}} 模板；非 ASCII 字符（如中文）自动编码。'}
+      />
+      {withBody && (
+        <TextArea
+          label="请求体（JSON 字符串模板）"
+          value={cfg.body}
+          onChange={(v) => patchCfg({ body: v })}
+          rows={5}
+          placeholder='{ "query": "{{kw}}", "page": "{{page}}" }'
+          hint="POST/PUT/PATCH 时发送；未填写则不发送 body。"
+        />
+      )}
+      <JsonArea
+        label="请求头（可选）"
+        value={cfg.headers ?? {}}
+        onChange={(v) => patchCfg({ headers: v })}
+        rows={4}
+        placeholder='{ "Authorization": "Bearer {{token}}" }'
+        hint="键值均可使用 {{参数名}} 模板。"
+      />
+      <JsonArea
+        label="参数映射（可选）"
+        value={cfg.params ?? {}}
+        onChange={(v) => patchCfg({ params: v })}
+        rows={4}
+        placeholder='{ "kw": "input.kw" }'
+        hint='键 = 模板参数名，值 = 请求字段（"input.xxx"）或常量。留空则同名匹配请求字段。'
+      />
+      <Input
+        label="响应提取路径（可选）"
+        value={cfg.data_path}
+        onChange={(v) => patchCfg({ data_path: v })}
+        mono
+        placeholder="data.items"
+        hint="按点分路径从响应中提取数组/对象，如 data.items；留空用响应整体。"
+      />
+      <Input
+        label="超时（秒）"
+        value={cfg.timeout ?? 10}
+        onChange={(v) => patchCfg({ timeout: Number(v) || 10 })}
+        type="number"
+        hint="响应解析：JSON 数组 → 多行；JSON 对象 → 单行。"
+      />
+    </>
+  )
+}
+
+/* ---------- CSV 数据节点 ---------- */
+
+const CSV_DELIMITERS = [
+  { v: ',', label: '逗号 ,' },
+  { v: '\t', label: 'Tab（制表符）' },
+  { v: ';', label: '分号 ;' },
+  { v: '|', label: '竖线 |' },
+]
+
+function CsvSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void }) {
+  const fillSample = () =>
+    patchCfg({
+      csv_text:
+        'city,sales,quarter\nbeijing,1200,Q1\nshanghai,1800,Q1\nbeijing,1400,Q2\nshanghai,2100,Q2\n',
+    })
+  return (
+    <>
+      <TextArea
+        label="CSV 文本（粘贴即用）"
+        value={cfg.csv_text ?? ''}
+        onChange={(v) => patchCfg({ csv_text: v })}
+        rows={12}
+        placeholder={'city,sales\nbeijing,1200\nshanghai,1800'}
+        hint="首行作为列名（可关闭）；空单元格转为 null；数字自动识别为数值。"
+      />
+      <div className="flex items-center justify-between">
+        <SelectField
+          label="分隔符"
+          value={cfg.delimiter ?? ','}
+          options={CSV_DELIMITERS.map((d) => d.v)}
+          optionLabels={Object.fromEntries(CSV_DELIMITERS.map((d) => [d.v, d.label]))}
+          onChange={(v) => patchCfg({ delimiter: v })}
+        />
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-[#a1a1aa]">
+          <Toggle checked={!!cfg.has_header} onChange={(v) => patchCfg({ has_header: v })} />
+          首行为列名
+        </label>
+      </div>
+      <button onClick={fillSample} className="btn w-full justify-center !text-[11px]">
+        填入示例数据
+      </button>
+    </>
+  )
+}
+
 /* ---------- 常量数据节点 ---------- */
 
 function ConstantEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void }) {
   const fields: string[] = cfg.fields ?? []
   const rows: Record<string, any>[] = cfg.rows ?? []
+  const [jsonDraft, setJsonDraft] = useState('')
+  const [importErr, setImportErr] = useState('')
 
   const updateFields = (v: string) =>
     patchCfg({ fields: v.split(',').map((s: string) => s.trim()).filter(Boolean) })
@@ -695,6 +814,42 @@ function ConstantEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg:
         placeholder="id, name, qty"
         hint="先定义字段，再添加行；字段变更后按新字段补空值。"
       />
+      <div className="rounded-md border border-[#333338] bg-[#232327] p-2.5">
+        <div className="label !mb-1.5">粘贴 JSON 批量导入</div>
+        <textarea
+          className="input min-h-[72px] resize-y font-mono text-xs"
+          placeholder='[{"id": 1, "name": "苹果", "qty": 5}]'
+          value={jsonDraft}
+          onChange={(e) => setJsonDraft(e.target.value)}
+        />
+        {importErr && <div className="mt-1 text-[11px] text-[#f87171]">{importErr}</div>}
+        <button
+          onClick={() => {
+            try {
+              const data = JSON.parse(jsonDraft)
+              if (!Array.isArray(data) || data.some((r) => typeof r !== 'object' || r === null || Array.isArray(r))) {
+                setImportErr('请输入对象数组，如 [{"id": 1, "name": "a"}]')
+                return
+              }
+              const next = data as Record<string, any>[]
+              const flds = Array.from(new Set(next.flatMap((r) => Object.keys(r))))
+              const norm = next.map((r) => {
+                const nr: Record<string, any> = {}
+                for (const f of flds) nr[f] = r[f] ?? ''
+                return nr
+              })
+              patchCfg({ rows: norm, fields: flds })
+              setImportErr('')
+              setJsonDraft('')
+            } catch {
+              setImportErr('JSON 解析失败，请检查格式')
+            }
+          }}
+          className="btn mt-1.5 w-full justify-center !text-[11px]"
+        >
+          导入并替换数据行
+        </button>
+      </div>
       <div>
         <div className="mb-1.5 flex items-center justify-between">
           <span className="label !mb-0">数据行</span>

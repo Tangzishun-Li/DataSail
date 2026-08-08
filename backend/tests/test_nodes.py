@@ -1,6 +1,8 @@
 """执行引擎单测：每个节点类型 + 完整流程 + 分支路由 + 参数注入。"""
 from __future__ import annotations
 
+import json
+
 from app.engine import Engine, Flow, Node, Edge
 from app.engine.dsl import DataFrame
 from app.engine.nodes import (
@@ -632,3 +634,184 @@ def test_transform_limit_missing_param_raises():
         assert False, "应当抛 KeyError"
     except KeyError:
         pass
+
+
+# ---------- csv_source ----------
+
+def test_csv_source_basic():
+    from app.engine.dsl import CsvSourceConfig
+    from app.engine.nodes import execute_csv_source
+    cfg = CsvSourceConfig(
+        csv_text="id,name,amount\n1,apple,3.5\n2,banana,7\n3,,1.2\n",
+    )
+    df = execute_csv_source(cfg)
+    assert df.row_count == 3
+    assert [c.name for c in df.schema] == ["id", "name", "amount"]
+    assert df.records[0] == {"id": 1, "name": "apple", "amount": 3.5}
+    assert df.records[1]["amount"] == 7  # 整数自动识别
+    assert df.records[2]["name"] is None  # 空单元格 → null
+
+
+def test_csv_source_no_header_and_delimiter():
+    from app.engine.dsl import CsvSourceConfig
+    from app.engine.nodes import execute_csv_source
+    cfg = CsvSourceConfig(csv_text="a\t1\tx\nb\t2\ty\n", delimiter="\t", has_header=False)
+    df = execute_csv_source(cfg)
+    assert [c.name for c in df.schema] == ["col0", "col1", "col2"]
+    assert df.records[0] == {"col0": "a", "col1": 1, "col2": "x"}
+
+
+def test_csv_source_empty_and_blank_lines():
+    from app.engine.dsl import CsvSourceConfig
+    from app.engine.nodes import execute_csv_source
+    assert execute_csv_source(CsvSourceConfig(csv_text="")).row_count == 0
+    df = execute_csv_source(CsvSourceConfig(csv_text="a,b\n1,2\n\n3,4\n"))
+    assert df.row_count == 2
+
+
+def test_csv_source_through_engine_full_flow():
+    from app.engine.engine import Engine
+    f = _flow("csv-flow", [
+        Node(id="c", type="csv_source", config={
+            "csv_text": "city,sales\nbeijing,100\nshanghai,200\n",
+        }),
+        Node(id="t", type="transform", config={"operation": "aggregate", "group_by": [], "aggregations": [{"field": "sales", "func": "sum", "as": "total"}]}),
+        Node(id="o", type="output", config={}),
+    ], [
+        Edge(id="e1", source="c", target="t"),
+        Edge(id="e2", source="t", target="o"),
+    ])
+    engine = Engine(connection_provider=lambda ds_id: None)
+    result = engine.run(f)
+    assert result.error is None
+    assert result.output["records"][0]["total"] == 300
+
+
+# ---------- http_source ----------
+
+class _StubHttpServer:
+    """本地最小 HTTP 桩：返回固定 JSON，记录收到的请求。"""
+
+    def __init__(self, handler):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+
+        self.received: list[dict] = []
+
+        class H(BaseHTTPRequestHandler):
+            def _respond(self):
+                self.server.received.append({
+                    "path": self.path,
+                    "method": self.command,
+                    "body": self.rfile.read(int(self.headers.get("Content-Length", 0))).decode("utf-8", errors="replace"),
+                    "headers": dict(self.headers),
+                })
+                payload = handler(self)
+                data = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self): self._respond()
+            def do_POST(self): self._respond()
+
+            def log_message(self, *args):  # 静默
+                pass
+
+        self.server = HTTPServer(("127.0.0.1", 0), H)
+        self.server.received = self.received
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def url(self, path="/api"):  # noqa: A003
+        return f"http://127.0.0.1:{self.port}{path}"
+
+
+def test_http_source_get_array():
+    from app.engine.dsl import HttpSourceConfig
+    from app.engine.nodes import execute_http_source
+
+    def handler(req):
+        return [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}]
+
+    stub = _StubHttpServer(handler)
+    try:
+        df = execute_http_source(HttpSourceConfig(method="GET", url=stub.url(), timeout=5), {})
+        assert df.row_count == 2
+        assert df.records[0]["name"] == "a"
+    finally:
+        stub.close()
+
+
+def test_http_source_post_with_template_and_data_path():
+    import json as _json
+    from app.engine.dsl import HttpSourceConfig
+    from app.engine.nodes import execute_http_source
+
+    def handler(req):
+        return {"code": 0, "data": {"items": [{"q": 1}, {"q": 2}]}}
+
+    stub = _StubHttpServer(handler)
+    try:
+        cfg = HttpSourceConfig(
+            method="POST",
+            url=stub.url("/search?kw={{kw}}"),
+            headers={"X-Token": "{{token}}"},
+            body=_json.dumps({"query": "{{kw}}", "page": "{{page}}"}),
+            params={"kw": "input.kw", "token": "secret-1", "page": "2"},
+            data_path="data.items",
+            timeout=5,
+        )
+        df = execute_http_source(cfg, {"kw": "苹果", "page": 2})
+        assert df.row_count == 2
+        assert df.records[1]["q"] == 2
+        rec = stub.received[0]
+        # 非 ASCII 字符自动百分号编码
+        assert rec["path"] == "/search?kw=%E8%8B%B9%E6%9E%9C"
+        assert rec["headers"].get("X-Token") == "secret-1"
+        body = json.loads(rec["body"])
+        assert body == {"query": "苹果", "page": "2"}
+    finally:
+        stub.close()
+
+
+def test_http_source_object_single_row():
+    from app.engine.dsl import HttpSourceConfig
+    from app.engine.nodes import execute_http_source
+
+    def handler(req):
+        return {"name": "datasail", "version": 1}
+
+    stub = _StubHttpServer(handler)
+    try:
+        df = execute_http_source(HttpSourceConfig(url=stub.url(), timeout=5), {})
+        assert df.row_count == 1
+        assert df.records[0]["version"] == 1
+    finally:
+        stub.close()
+
+
+def test_http_source_error_propagates():
+    from app.engine.dsl import HttpSourceConfig
+    from app.engine.nodes import execute_http_source
+
+    def handler(req):
+        return {"bad": "not list nor dict content"}
+
+    stub = _StubHttpServer(handler)
+    try:
+        cfg = HttpSourceConfig(url=stub.url(), data_path="data.items", timeout=5)
+        try:
+            execute_http_source(cfg, {})
+            assert False, "应当抛错"
+        except RuntimeError as exc:
+            assert "data_path" in str(exc) or "无法解析" in str(exc)
+    finally:
+        stub.close()

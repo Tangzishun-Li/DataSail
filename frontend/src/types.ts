@@ -2,6 +2,8 @@
 export type NodeType =
   | 'start'
   | 'sql_source'
+  | 'http_source'
+  | 'csv_source'
   | 'join'
   | 'transform'
   | 'branch'
@@ -176,6 +178,8 @@ export interface NodeMeta {
 export const NODE_META: Record<NodeType, NodeMeta> = {
   start: { label: '开始', color: '#10b981', category: 'input', description: '声明请求参数（名称/类型/必填/默认值）' },
   sql_source: { label: '数据查询', color: '#3b82f6', category: 'input', description: 'SQL 查询外部数据库（只读）' },
+  http_source: { label: 'HTTP 请求', color: '#ec4899', category: 'input', description: '调用外部 REST API，JSON 响应转为数据帧' },
+  csv_source: { label: 'CSV 数据', color: '#6366f1', category: 'input', description: '粘贴 CSV 文本即成为数据源（无需建库）' },
   constant: { label: '常量数据', color: '#0ea5e9', category: 'input', description: '手工录入一组数据，供连接/合并使用' },
   join: { label: '表连接', color: '#06b6d4', category: 'process', description: '按 key 合并两个上游结果（inner/left）' },
   union: { label: '集合运算', color: '#14b8a6', category: 'process', description: '多路输入合并/交集/差集' },

@@ -13,7 +13,7 @@ const CASCADE_STEP = 28
 const CASCADE_WRAP = 6
 
 export default function NodePalette() {
-  const { screenToFlowPosition } = useReactFlow()
+  const { screenToFlowPosition, getNodes } = useReactFlow()
   const [query, setQuery] = useState('')
   const lastClickPos = useRef<{ x: number; y: number } | null>(null)
 
@@ -34,6 +34,24 @@ export default function NodePalette() {
           x: base.x + step * CASCADE_STEP,
           y: base.y + step * CASCADE_STEP,
         }
+        // Run 12：自动避让——与已有节点重叠时逐行下移，避免新节点盖住旧节点
+        const size = NODE_SIZE[type] ?? { w: 190, h: 80 }
+        const GAP = 24
+        const existing = getNodes().map((n) => ({
+          x: n.position.x,
+          y: n.position.y,
+          w: NODE_SIZE[(n.data as { nodeType?: NodeType })?.nodeType ?? 'start']?.w ?? 190,
+          h: NODE_SIZE[(n.data as { nodeType?: NodeType })?.nodeType ?? 'start']?.h ?? 80,
+        }))
+        const overlaps = (p: { x: number; y: number }) =>
+          existing.some(
+            (e) => p.x < e.x + e.w + GAP && p.x + size.w + GAP > e.x && p.y < e.y + e.h + GAP && p.y + size.h + GAP > e.y
+          )
+        let guard = 0
+        while (overlaps(position) && guard < 60) {
+          position = { x: position.x, y: position.y + size.h + GAP }
+          guard += 1
+        }
         clickCounter += 1
       }
       // 对齐 16px 网格
@@ -52,7 +70,7 @@ export default function NodePalette() {
       }
       window.dispatchEvent(new CustomEvent('datasail:add-node', { detail: node }))
     },
-    [screenToFlowPosition]
+    [screenToFlowPosition, getNodes]
   )
 
   const onDragStart = (event: React.DragEvent, type: NodeType) => {

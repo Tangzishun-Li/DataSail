@@ -12,7 +12,7 @@ import type { Connection, Edge, Node } from '@xyflow/react'
 import FlowNodeCard from './FlowNodeCard'
 import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
-import { dslToRf, rfToDsl } from '../lib/dsl'
+import { dslToRf, newId, rfToDsl } from '../lib/dsl'
 import type { RFNodeData } from '../lib/dsl'
 import { applyLayout, needsLayout } from '../lib/layout'
 import type { FlowDSL } from '../types'
@@ -86,13 +86,19 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fixEpoch, layoutEpoch])
 
-  // 外部 DSL -> 画布
+  // 外部 DSL -> 画布（仅响应「外部」变更：若传入 DSL 与当前画布内容一致，说明是
+  // 本组件 emit 经父组件回传的，跳过重建——否则每次编辑都重建节点对象，丢失
+  // React Flow 的 selected 选中标志，Ctrl+C/V/D 与框选多选会失效）
   useEffect(() => {
-    if (dsl) {
-      const { nodes: n, edges: e } = dslToRf(dsl)
-      setNodes(n)
-      setEdges(e)
-    }
+    if (!dsl) return
+    const mine = rfToDsl(nodesRef.current, edgesRef.current)
+    const same =
+      JSON.stringify(dsl.nodes) === JSON.stringify(mine.nodes) &&
+      JSON.stringify(dsl.edges) === JSON.stringify(mine.edges)
+    if (same) return
+    const { nodes: n, edges: e } = dslToRf(dsl)
+    setNodes(n)
+    setEdges(e)
   }, [dsl, setNodes, setEdges])
 
   const emit = useCallback(
@@ -294,21 +300,128 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
   )
 
   const deleteSelected = useCallback(() => {
-    if (!selected) return
+    // 批量删除：框选/点击选中的节点与连线（node.selected / edge.selected），
+    // 兼容面板单选的 selected 状态（点击时二者同步）
+    const selNodeIds = new Set(nodes.filter((n) => n.selected).map((n) => n.id))
+    const selEdgeIds = new Set(edges.filter((e) => e.selected).map((e) => e.id))
+    if (selected?.kind === 'node') selNodeIds.add(selected.id)
+    if (selected?.kind === 'edge') selEdgeIds.add(selected.id)
+    if (selNodeIds.size === 0 && selEdgeIds.size === 0) return
     pushHistory()
-    if (selected.kind === 'node') {
-      const next = nodes.filter((n) => n.id !== selected.id)
-      const nextEdges = edges.filter((e) => e.source !== selected.id && e.target !== selected.id)
+    const next = nodes.filter((n) => !selNodeIds.has(n.id))
+    const nextEdges = edges.filter(
+      (e) => !selEdgeIds.has(e.id) && !selNodeIds.has(e.source) && !selNodeIds.has(e.target)
+    )
+    setNodes(next)
+    setEdges(nextEdges)
+    emit(next, nextEdges)
+    setSelected(null)
+  }, [selected, setNodes, setEdges, emit, nodes, edges, pushHistory])
+
+  /* ---------- 复制 / 粘贴 / 快速复制（Ctrl/Cmd+C / V / D，框选多选后批量操作） ---------- */
+  const clipboardRef = useRef<{ nodes: Node[]; edges: Edge[] } | null>(null)
+
+  const copySelection = useCallback(() => {
+    const ns = nodes.filter((n) => n.selected)
+    const es = edges.filter((e) => e.selected)
+    if (!ns.length && !es.length) return false
+    clipboardRef.current = { nodes: ns, edges: es }
+    const payload = JSON.stringify({
+      app: 'datasail',
+      version: 1,
+      nodes: ns.map((n) => ({ ...n, selected: false })),
+      edges: es.map((e) => ({ ...e, selected: false })),
+    })
+    try {
+      navigator.clipboard?.writeText(payload).catch(() => {
+        /* 剪贴板不可用（如部分 WebView）时仅保留内部缓冲 */
+      })
+    } catch {
+      /* 同上 */
+    }
+    if (onValidationError) onValidationError(`已复制 ${ns.length} 个节点${es.length ? `、${es.length} 条连线` : ''}`)
+    return true
+  }, [nodes, edges, onValidationError])
+
+  const pasteNodes = useCallback(
+    (payload?: string) => {
+      let parsed: { app?: string; nodes?: Node[]; edges?: Edge[] } | null = null
+      if (payload) {
+        try {
+          parsed = JSON.parse(payload) as { app?: string; nodes?: Node[]; edges?: Edge[] }
+          if (parsed.app !== 'datasail' || !Array.isArray(parsed.nodes)) parsed = null
+        } catch {
+          parsed = null
+        }
+      }
+      if (!parsed && clipboardRef.current) parsed = { nodes: clipboardRef.current.nodes, edges: clipboardRef.current.edges }
+      if (!parsed?.nodes?.length) {
+        if (onValidationError) onValidationError('剪贴板中没有可粘贴的节点（先 Ctrl+C 复制）')
+        return
+      }
+      pushHistory()
+      const idMap = new Map<string, string>()
+      const remap = (id: string) => {
+        if (!idMap.has(id)) idMap.set(id, newId())
+        return idMap.get(id)!
+      }
+      const newNodes: Node[] = parsed.nodes.map((n) => ({
+        ...n,
+        id: remap(n.id),
+        position: { x: (n.position?.x ?? 0) + 32, y: (n.position?.y ?? 0) + 32 },
+        selected: false,
+      }))
+      const newEdges: Edge[] = (parsed.edges ?? []).map((e) => ({
+        ...e,
+        id: newId('e'),
+        source: remap(e.source),
+        target: remap(e.target),
+        selected: false,
+      }))
+      const next = [...nodes, ...newNodes]
+      const nextEdges = [...edges, ...newEdges]
       setNodes(next)
       setEdges(nextEdges)
       emit(next, nextEdges)
-    } else {
-      const next = edges.filter((e) => e.id !== selected.id)
-      setEdges(next)
-      emit(nodes, next)
+      setSelected({ kind: 'node', id: newNodes[0].id })
+      if (onValidationError) onValidationError(`已粘贴 ${newNodes.length} 个节点${newEdges.length ? `、${newEdges.length} 条连线` : ''}`)
+    },
+    [nodes, edges, setNodes, setEdges, emit, pushHistory, onValidationError]
+  )
+
+  const duplicateSelection = useCallback(() => {
+    if (copySelection()) pasteNodes()
+  }, [copySelection, pasteNodes])
+
+  // 快捷键：Ctrl/Cmd+C 复制、Ctrl/Cmd+V 粘贴、Ctrl/Cmd+D 快速复制（输入框内不劫持）
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      const tag = t?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return
+      const mod = e.metaKey || e.ctrlKey
+      if (!mod) return
+      const k = e.key.toLowerCase()
+      if (k === 'c') {
+        e.preventDefault()
+        copySelection()
+      } else if (k === 'v') {
+        e.preventDefault()
+        if (clipboardRef.current) pasteNodes()
+        else {
+          navigator.clipboard
+            ?.readText()
+            .then((t2) => pasteNodes(t2))
+            .catch(() => pasteNodes())
+        }
+      } else if (k === 'd') {
+        e.preventDefault()
+        duplicateSelection()
+      }
     }
-    setSelected(null)
-  }, [selected, setNodes, setEdges, emit, nodes, edges, pushHistory])
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [copySelection, pasteNodes, duplicateSelection])
 
   // Delete / Backspace 删除选中对象（避免在输入框内误删）
   useEffect(() => {
@@ -350,6 +463,8 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
       if (onValidationError) onValidationError('已按拓扑自动整理布局')
     }
     const onDeleteSelected = () => deleteSelected()
+    const onCopy = () => copySelection()
+    const onPaste = () => pasteNodes()
     const onTogglePalette = () => setPaletteOpen((v) => !v)
     const onTogglePanel = () => setPanelOpen((v) => !v)
     const onToggleMinimap = () => setMinimapOn((v) => !v)
@@ -357,6 +472,8 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
     window.addEventListener('datasail:redo', onRedo)
     window.addEventListener('datasail:auto-layout', onAutoLayout)
     window.addEventListener('datasail:delete-selected', onDeleteSelected)
+    window.addEventListener('datasail:copy', onCopy)
+    window.addEventListener('datasail:paste', onPaste)
     window.addEventListener('datasail:toggle-palette', onTogglePalette)
     window.addEventListener('datasail:toggle-panel', onTogglePanel)
     window.addEventListener('datasail:toggle-minimap', onToggleMinimap)
@@ -365,11 +482,13 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
       window.removeEventListener('datasail:redo', onRedo)
       window.removeEventListener('datasail:auto-layout', onAutoLayout)
       window.removeEventListener('datasail:delete-selected', onDeleteSelected)
+      window.removeEventListener('datasail:copy', onCopy)
+      window.removeEventListener('datasail:paste', onPaste)
       window.removeEventListener('datasail:toggle-palette', onTogglePalette)
       window.removeEventListener('datasail:toggle-panel', onTogglePanel)
       window.removeEventListener('datasail:toggle-minimap', onToggleMinimap)
     }
-  }, [undo, redo, onChange, onValidationError, deleteSelected])
+  }, [undo, redo, onChange, onValidationError, deleteSelected, copySelection, pasteNodes])
 
   // 面板开关状态变化 → 通知功能区按钮显示开关状态
   useEffect(() => {
@@ -432,12 +551,15 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
           snapToGrid
           snapGrid={SNAP_GRID}
           fitView
-          minZoom={0.2}
+          minZoom={0.5}
           maxZoom={2.5}
           /* 手势（问题2）：触控板双指滚动 = 平移（跟手）、捏合 = 缩放；鼠标点击拖动 = 平移、Ctrl+滚轮 = 缩放 */
           panOnScroll
           zoomOnPinch
           zoomOnScroll={false}
+          /* 多选（Run 12）：左键拖动 = 框选多选，中键/右键拖动 = 平移 */
+          selectionOnDrag
+          panOnDrag={[1, 2]}
           proOptions={{ hideAttribution: false }}
         >
           <Background gap={16} size={1} color="#2a2a30" />
@@ -453,9 +575,9 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
           )}
         </ReactFlow>
 
-        {/* 画布悬浮信息（只保留节点/连线计数，去掉冗长操作提示） */}
+        {/* 画布悬浮信息（只保留节点/连线计数与多选/复制提示） */}
         <div className="pointer-events-none absolute right-3 top-3 z-10 rounded-md border border-[#333338] bg-[#1c1c1f]/90 px-2.5 py-1.5 text-[10px] text-[#a1a1aa] shadow-lg backdrop-blur">
-          {nodeCount} 节点 · {edgeCount} 连线
+          {nodeCount} 节点 · {edgeCount} 连线 · 左键框选多选 · Ctrl+C/V/D 复制粘贴
         </div>
       </div>
 

@@ -8,7 +8,7 @@ from ..datasource import build_engine_map
 from ..db import get_db
 from ..engine.dsl import Edge, Flow as FlowModel, Node
 from ..engine.engine import Engine
-from ..engine.validator import validate
+from ..engine.validator import DslValidationError, topological_order, validate
 from ..models import DataSource, Flow, FlowRun, FlowVersion, User
 from ..schemas import DebugRunRequest, FlowOut, FlowPatch, FlowSave
 from .deps import get_current_user, get_owned_or_404
@@ -22,18 +22,26 @@ def _next_version(current: str) -> str:
 
 
 def _engine_for(db: Session, user: User) -> Engine:
-    """引擎映射只看用户可见的数据源（管理员全量，普通用户仅自己的）。"""
+    """引擎映射只看用户可见的数据源（管理员全量，普通用户仅自己的）。
+
+    惰性 provider：流程不含 sql_source（如 CSV/HTTP/常量流程）时无需任何数据源即可运行；
+    只有真正执行 sql_source 且数据源缺失/无权访问时才报错。
+    """
     q = db.query(DataSource)
     if not user.is_admin:
         q = q.filter(DataSource.owner_id == user.id)
     datasources = q.all()
-    if not datasources:
-        raise HTTPException(status_code=400, detail="请先创建至少一个数据源")
     engine_map = build_engine_map(datasources)
-    return Engine(connection_provider=lambda ds_id: engine_map[ds_id])
+
+    def provider(ds_id: int):
+        if ds_id not in engine_map:
+            raise RuntimeError(f"数据源 #{ds_id} 不存在或无权访问，请先到「数据源」页创建/检查")
+        return engine_map[ds_id]
+
+    return Engine(connection_provider=provider)
 
 
-def _dsl_to_flow(flow: Flow, dsl: dict) -> FlowModel:
+def _dsl_to_flow(flow: Flow, dsl: dict, allow_empty: bool = False) -> FlowModel:
     try:
         f = FlowModel(
             id=flow.id,
@@ -41,7 +49,15 @@ def _dsl_to_flow(flow: Flow, dsl: dict) -> FlowModel:
             nodes=[Node(**n) for n in dsl.get("nodes", [])],
             edges=[Edge(**e) for e in dsl.get("edges", [])],
         )
-        validate(f)
+        if not allow_empty:
+            validate(f)
+        else:
+            # 空 DSL（新建流程）：跳过「至少一个节点」校验，其余结构校验保留
+            ids = [n.id for n in f.nodes]
+            if len(ids) != len(set(ids)):
+                raise DslValidationError("节点 id 必须唯一")
+            if f.nodes:
+                topological_order(f)
         # 早拦截：所有 sql_source 节点的 SQL 必须是只读 SELECT
         from ..engine.sqlguard import validate_readonly_sql
 
@@ -69,7 +85,7 @@ def list_flows(
 
 @router.post("", response_model=FlowOut, status_code=201)
 def create_flow(body: FlowSave, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    _dsl_to_flow(Flow(id=0, name=body.name), body.dsl)  # 先校验
+    _dsl_to_flow(Flow(id=0, name=body.name), body.dsl, allow_empty=True)  # 先校验（允许空画布起步）
     flow = Flow(name=body.name, description=body.description, dsl=body.dsl, owner_id=user.id)
     db.add(flow)
     db.commit()
@@ -91,7 +107,7 @@ def get_flow_dsl(flow_id: int, db: Session = Depends(get_db), user: User = Depen
 @router.put("/{flow_id}", response_model=FlowOut)
 def update_flow(flow_id: int, body: FlowSave, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     flow = get_owned_or_404(db, Flow, flow_id, user)
-    _dsl_to_flow(flow, body.dsl)  # 先校验
+    _dsl_to_flow(flow, body.dsl, allow_empty=True)  # 先校验（允许空画布保存，校验后置到发布/试运行）
     flow.name = body.name
     flow.description = body.description
     flow.dsl = body.dsl

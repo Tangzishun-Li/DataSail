@@ -27,6 +27,11 @@ export function getApiBase(): string {
   return apiBase
 }
 
+/** 开放端口调用地址（跨 Web/桌面端一致）：{base}/api/open/{flowId}/{version} */
+export function openApiUrl(flowId: number, version: string): string {
+  return `${apiBase || window.location.origin}/api/open/${flowId}/${version}`
+}
+
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY)
 }

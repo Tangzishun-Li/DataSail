@@ -4,7 +4,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas from '../components/FlowCanvas'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
-import { ApiError, clearToken, flowApi, runsApi } from '../api/client'
+import { ApiError, clearToken, flowApi, openApiUrl, runsApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
 import type { DebugResult, FlowDSL, FlowRun, StartParam } from '../types'
 
@@ -419,8 +419,8 @@ export default function FlowEditorPage() {
                   )}
                   onChange={(v) => {
                     if (v) {
-                      navigator.clipboard?.writeText(`${window.location.origin}#/open?flow=${flowId}&version=${v}`)
-                      flash(true, `已复制 ${v} 开放端口地址`)
+                      navigator.clipboard?.writeText(openApiUrl(flowId, v))
+                      flash(true, `已复制 ${v} 调用地址（POST /api/open/${flowId}/${v}）`)
                     }
                   }}
                   placeholder={`版本历史 (${versions.length})`}

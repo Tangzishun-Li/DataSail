@@ -23,6 +23,10 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
       return { params: [] }
     case 'sql_source':
       return { datasource_id: null, sql: '', params: {} }
+    case 'http_source':
+      return { method: 'GET', url: '', headers: {}, body: '', params: {}, data_path: '', timeout: 10 }
+    case 'csv_source':
+      return { csv_text: '', delimiter: ',', has_header: true }
     case 'constant':
       return { fields: [], rows: [] }
     case 'join':

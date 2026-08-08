@@ -219,6 +219,39 @@ def test_invalid_dsl_rejected(client, external_db):
     assert r.status_code == 422
 
 
+def test_flow_create_empty_dsl_ok(client, external_db):
+    """P0-1 修复：新建流程允许空画布起步（「至少一个节点」校验推迟到发布/试运行）。"""
+    token = _login(client)
+    r = client.post("/api/flows", json={"name": "空画布", "dsl": {"nodes": [], "edges": []}}, headers=_auth(token))
+    assert r.status_code == 201, r.text
+    flow_id = r.json()["id"]
+    # 空流程可以保存（PUT 校验也放行空画布）
+    r = client.put(
+        f"/api/flows/{flow_id}",
+        json={"name": "空画布", "dsl": {"nodes": [], "edges": []}},
+        headers=_auth(token),
+    )
+    assert r.status_code == 200
+    # 但试运行仍会被「至少一个节点」拦截（校验后置，不是删除）
+    r = client.post(f"/api/flows/{flow_id}/debug-run", json={"params": {}}, headers=_auth(token))
+    assert r.status_code == 422
+    assert "至少需要一个节点" in r.json()["detail"]
+
+
+def test_flow_create_duplicate_ids_rejected(client, external_db):
+    """空画布放行不能放松结构校验：节点 id 重复仍然拒绝。"""
+    token = _login(client)
+    dup_dsl = {
+        "nodes": [
+            {"id": "a", "type": "constant", "config": {"fields": ["x"], "rows": [{"x": 1}]}},
+            {"id": "a", "type": "constant", "config": {"fields": ["x"], "rows": [{"x": 2}]}},
+        ],
+        "edges": [],
+    }
+    r = client.post("/api/flows", json={"name": "重复id", "dsl": dup_dsl}, headers=_auth(token))
+    assert r.status_code == 422
+
+
 def test_write_sql_rejected_at_save(client, external_db):
     """写 SQL 必须在保存/发布时就被拦截，而不是等运行才失败。"""
     token = _login(client)

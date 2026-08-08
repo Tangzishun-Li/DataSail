@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ApiError, clearToken, flowApi } from '../api/client'
+import { ApiError, clearToken, flowApi, openApiUrl } from '../api/client'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
+import { FLOW_TEMPLATES } from '../lib/templates'
+import type { FlowDSL } from '../types'
 
 interface FlowItem {
   id: number
@@ -38,6 +40,9 @@ export default function FlowsPage() {
   const [renaming, setRenaming] = useState<FlowItem | null>(null)
   const [renameText, setRenameText] = useState('')
   const [deleting, setDeleting] = useState<FlowItem | null>(null)
+  const [templateOpen, setTemplateOpen] = useState(false)
+  const [tplBusy, setTplBusy] = useState(false)
+  const fileRef = useRef<HTMLInputElement>(null)
   const navigate = useNavigate()
 
   const load = useCallback(async () => {
@@ -61,7 +66,15 @@ export default function FlowsPage() {
     if (!name.trim()) return
     setBusy(true)
     try {
-      const flow = await flowApi.create({ name: name.trim(), dsl: { nodes: [], edges: [] } })
+      // P0-1 修复：新建流程默认注入「开始」节点，避免空画布创建被后端「至少一个节点」校验拦截
+      const startNode = {
+        id: `n${Date.now().toString(36)}1`,
+        type: 'start' as const,
+        label: '开始',
+        config: { params: [] },
+        position: { x: 120, y: 160 },
+      }
+      const flow = await flowApi.create({ name: name.trim(), dsl: { nodes: [startNode], edges: [] } })
       setCreating(false)
       setName('')
       navigate(`/flows/${flow.id}`)
@@ -69,6 +82,60 @@ export default function FlowsPage() {
       setError(`创建失败：${err.message}`)
     } finally {
       setBusy(false)
+    }
+  }
+
+  /* ---------- Run 12：从模板创建 / 导入 JSON 流程 ---------- */
+
+  const createWithDsl = async (flowName: string, dsl: FlowDSL, description = '') => {
+    setTplBusy(true)
+    try {
+      const flow = await flowApi.create({ name: flowName, description, dsl })
+      setTemplateOpen(false)
+      navigate(`/flows/${flow.id}`)
+    } catch (err: any) {
+      setError(`创建失败：${err.message}`)
+    } finally {
+      setTplBusy(false)
+    }
+  }
+
+  const createFromTemplate = (key: string) => {
+    const tpl = FLOW_TEMPLATES.find((t) => t.key === key)
+    if (!tpl) return
+    // 深拷贝，避免多个流程共享同一对象引用
+    createWithDsl(tpl.name, JSON.parse(JSON.stringify(tpl.dsl)), tpl.description)
+  }
+
+  const importJsonFile = async (file: File) => {
+    try {
+      const text = await file.text()
+      const parsed = JSON.parse(text)
+      const nodes = parsed?.nodes
+      const edges = parsed?.edges ?? []
+      if (!Array.isArray(nodes) || !Array.isArray(edges) || nodes.length === 0) {
+        setError('导入失败：JSON 需包含 nodes（节点数组）与 edges（连线数组）')
+        return
+      }
+      if (nodes.some((n: any) => !n?.id || !n?.type)) {
+        setError('导入失败：每个节点需包含 id 与 type 字段')
+        return
+      }
+      const ids = nodes.map((n: any) => n.id)
+      if (new Set(ids).size !== ids.length) {
+        setError('导入失败：节点 id 存在重复')
+        return
+      }
+      for (const e of edges) {
+        if (!ids.includes(e?.source) || !ids.includes(e?.target)) {
+          setError(`导入失败：连线 ${e?.id ?? '?'} 引用了不存在的节点`)
+          return
+        }
+      }
+      const base = file.name.replace(/\.json$/i, '') || '导入的流程'
+      await createWithDsl(base, { nodes, edges })
+    } catch (err: any) {
+      setError(`导入失败：${err.message ?? '文件不是合法 JSON'}`)
     }
   }
 
@@ -131,12 +198,37 @@ export default function FlowsPage() {
           <h1 className="text-lg font-bold text-[#e4e4e7]">流程</h1>
           <p className="mt-0.5 text-xs text-[#6f6f78]">用节点编排数据流：查询、转换、分支、输出，一键发布为开放 API</p>
         </div>
-        <button onClick={() => setCreating(!creating)} className="btn btn-primary">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-            <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-          </svg>
-          新建流程
-        </button>
+        <div className="flex items-center gap-2">
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0]
+              if (f) importJsonFile(f)
+              e.target.value = ''
+            }}
+          />
+          <button onClick={() => fileRef.current?.click()} className="btn" title="从 JSON 文件导入流程（与「导出 JSON」配套）">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+              <path d="M8 2v8 M5 7l3 3 3-3 M2 13h12" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            导入 JSON
+          </button>
+          <button onClick={() => setTemplateOpen(true)} className="btn" title="从内置模板一键创建流程">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+              <path d="M2 3h12v10H2z M6 3v10 M2 8h4 M10 8h4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            从模板新建
+          </button>
+          <button onClick={() => setCreating(!creating)} className="btn btn-primary">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+              <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            </svg>
+            新建流程
+          </button>
+        </div>
       </div>
 
       {/* 统计 + 筛选 + 搜索 */}
@@ -248,10 +340,10 @@ export default function FlowsPage() {
                   <button
                     onClick={(e) => {
                       e.stopPropagation()
-                      navigator.clipboard?.writeText(`${window.location.origin}/api/open/${f.id}/${f.current_version}`)
+                      navigator.clipboard?.writeText(openApiUrl(f.id, f.current_version))
                     }}
                     className="rounded border border-[#333338] bg-[#232327] px-1.5 py-0.5 text-[10px] text-[#6f6f78] hover:text-[#e4e4e7]"
-                    title="复制开放端口地址"
+                    title="复制开放端口调用地址"
                   >
                     复制端口
                   </button>
@@ -260,6 +352,47 @@ export default function FlowsPage() {
             </div>
           ))}
         </div>
+      )}
+
+      {/* 模板库 */}
+      {templateOpen && (
+        <Modal
+          title="从模板新建流程"
+          width={640}
+          onClose={() => setTemplateOpen(false)}
+          footer={
+            <button onClick={() => setTemplateOpen(false)} className="rounded-md border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
+              取消
+            </button>
+          }
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            {FLOW_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.key}
+                onClick={() => createFromTemplate(tpl.key)}
+                disabled={tplBusy}
+                className="card card-hover flex flex-col items-start gap-1.5 p-4 text-left transition-colors disabled:opacity-60"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="text-[14px] font-semibold text-[#e4e4e7]">{tpl.name}</span>
+                  <span className="badge">{tpl.dsl.nodes.length} 节点</span>
+                </div>
+                <p className="text-xs leading-snug text-[#6f6f78]">{tpl.description}</p>
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {tpl.tags.map((tag) => (
+                    <span key={tag} className="rounded border border-[#333338] bg-[#232327] px-1.5 py-0.5 text-[10px] text-[#a1a1aa]">
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              </button>
+            ))}
+          </div>
+          <div className="mt-3 text-[11px] text-[#6f6f78]">
+            模板中的「数据查询」节点默认指向数据源 #1，创建后请在画布中换成你的数据源；HTTP/CSV 模板开箱即用。
+          </div>
+        </Modal>
       )}
 
       {/* 重命名 */}
