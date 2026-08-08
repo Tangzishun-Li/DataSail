@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import ApiKey, Flow, User
-from ..schemas import ApiKeyCreate, ApiKeyCreated, ApiKeyOut
+from ..schemas import ApiKeyCreate, ApiKeyCreated, ApiKeyOut, ApiKeyUpdate
 from ..security import generate_api_key
 from .deps import get_current_user, get_owned_or_404
 
@@ -46,11 +46,27 @@ def create_key(body: ApiKeyCreate, db: Session = Depends(get_db), user: User = D
 
 
 @router.patch("/{key_id}", response_model=ApiKeyOut)
-def toggle_key(
-    key_id: int, enabled: bool, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+def update_key(
+    key_id: int,
+    enabled: bool | None = None,
+    body: ApiKeyUpdate | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
+    """编辑 API Key：`?enabled=` 启停（旧用法），或 JSON body 修改 名称/作用域/限流/过期。
+
+    body 只应用显式提交的字段（exclude_unset）；expires_at 显式传 null 表示清除过期。
+    """
     api_key = get_owned_or_404(db, ApiKey, key_id, user)
-    api_key.enabled = enabled
+    if enabled is not None:
+        api_key.enabled = enabled
+    if body is not None:
+        updates = body.model_dump(exclude_unset=True)
+        if updates.get("flow_id") is not None:
+            # 绑定的流程必须在自己的可见范围内（管理员全量）
+            get_owned_or_404(db, Flow, updates["flow_id"], user)
+        for field, value in updates.items():
+            setattr(api_key, field, value)
     db.commit()
     db.refresh(api_key)
     return api_key

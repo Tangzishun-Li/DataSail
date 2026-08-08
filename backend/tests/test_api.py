@@ -330,6 +330,79 @@ def test_open_api_full_flow(client, external_db):
     assert result["records"][0]["customerName"] == "Alice"
 
 
+def test_api_key_edit_patch(client, external_db):
+    """A2: PATCH /api/apikeys/{id} 编辑 名称/限流/过期（Key 值不变），并兼容 ?enabled= 启停。"""
+    token = _login(client)
+    headers = _auth(token)
+    r = client.post(
+        "/api/apikeys",
+        json={"name": "原始", "rate_limit_per_minute": 10},
+        headers=headers,
+    )
+    assert r.status_code == 201
+    kid = r.json()["id"]
+    key_prefix = r.json()["key_prefix"]
+
+    # 1) 编辑：改名称 + 限流 + 过期时间；Key 前缀（明文值不可见，前缀代表同一把 Key）不变
+    r = client.patch(
+        f"/api/apikeys/{kid}",
+        json={"name": "改名", "rate_limit_per_minute": 500, "expires_at": "2030-01-01T00:00:00"},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["name"] == "改名"
+    assert body["rate_limit_per_minute"] == 500
+    assert body["expires_at"].startswith("2030-01-01")
+    assert body["key_prefix"] == key_prefix
+
+    # 2) 只传一个字段，其余不动；expires_at 显式 null → 清除过期（永久）
+    r = client.patch(f"/api/apikeys/{kid}", json={"expires_at": None}, headers=headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["expires_at"] is None
+    assert body["name"] == "改名"  # 未提交字段保持不变
+    assert body["rate_limit_per_minute"] == 500
+
+    # 3) 兼容旧用法：空 body + ?enabled= 启停
+    r = client.patch(f"/api/apikeys/{kid}?enabled=false", headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["enabled"] is False
+    r = client.patch(f"/api/apikeys/{kid}?enabled=true", headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["enabled"] is True
+
+    # 4) 不存在的 key / 他人 key（经 get_owned_or_404）→ 404
+    r = client.patch("/api/apikeys/99999", json={"name": "x"}, headers=headers)
+    assert r.status_code == 404
+
+    # 5) 编辑后仍可正常调用开放端口（Key 值未失效）
+    client.post(
+        "/api/datasources",
+        json={"name": "库", "db_type": "sqlite", "options": {"path": str(external_db)}},
+        headers=headers,
+    )
+    flow_id = client.post(
+        "/api/flows", json={"name": "流程", "dsl": _make_flow_dsl()}, headers=headers
+    ).json()["id"]
+    client.post(f"/api/flows/{flow_id}/publish", headers=headers)
+    r = client.post("/api/apikeys", json={"name": "绑定", "flow_id": flow_id}, headers=headers)
+    bind_id, raw_key = r.json()["id"], r.json()["key"]
+    client.post(
+        f"/api/open/{flow_id}/v1",
+        json={"city": "Beijing"},
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    r = client.patch(f"/api/apikeys/{bind_id}", json={"rate_limit_per_minute": 999}, headers=headers)
+    assert r.status_code == 200, r.text
+    r = client.post(
+        f"/api/open/{flow_id}/v1",
+        json={"city": "Beijing"},
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    assert r.status_code == 200, r.text
+
+
 def test_open_api_wrong_key(client, external_db):
     r = client.post(
         "/api/open/1/v1",

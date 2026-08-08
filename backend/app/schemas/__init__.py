@@ -123,6 +123,15 @@ class ApiKeyOut(BaseModel):
         from_attributes = True
 
 
+class ApiKeyUpdate(BaseModel):
+    """编辑 API Key：仅提交需要变更的字段；expires_at 显式传 null 表示清除过期（永久）。"""
+
+    name: Optional[str] = None
+    flow_id: Optional[int] = None  # 作用域：绑定流程（null = 不限流程）
+    expires_at: Optional[datetime] = None
+    rate_limit_per_minute: Optional[int] = None
+
+
 class ApiKeyCreated(ApiKeyOut):
     key: str  # 完整 Key，仅创建时返回
 
