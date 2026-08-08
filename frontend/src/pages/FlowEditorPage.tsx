@@ -373,7 +373,11 @@ export default function FlowEditorPage() {
     setDsl({ ...d, field_notes: fieldNotesRef.current })
   }, [])
 
-  /* ---------- 空画布模板（问题7：一键生成骨架） ---------- */
+  /* ---------- 空画布模板（问题7：一键生成骨架；P1-4：防冲突守卫 + toast + fitView） ---------- */
+  const TEMPLATE_LABELS: Record<string, string> = {
+    'query-filter-output': '查询 → 过滤 → 输出',
+    'constant-output': '常量数据演示',
+  }
   const onTemplateRef = useRef<(e: Event) => void>(() => {})
   const dslHolderRef = useRef<FlowDSL | null>(null)
   dslHolderRef.current = dsl
@@ -381,13 +385,21 @@ export default function FlowEditorPage() {
     onTemplateRef.current = (e: Event) => {
       const key = (e as CustomEvent).detail as string
       const tpl = TEMPLATES[key as keyof typeof TEMPLATES]
-      if (!tpl || !dslHolderRef.current) return
+      if (!tpl) return
+      // P1-4：画布非空时忽略模板应用（防双击按钮/重复事件把已有内容冲掉）
+      const current = dslHolderRef.current
+      if (!current || current.nodes.length > 0) {
+        flash(false, `画布已有 ${current?.nodes.length ?? 0} 个节点，请先清空再应用模板`)
+        return
+      }
       // 深拷贝模板（避免共享引用导致互相污染）
       const nodes = tpl.nodes.map((n) => ({ ...n, config: JSON.parse(JSON.stringify(n.config)) }))
       const next: FlowDSL = { nodes, edges: tpl.edges.map((e2) => ({ ...e2 })), field_notes: fieldNotesRef.current }
       setDsl(applyLayout(next))
       setLayoutEpoch((e) => e + 1)
-      flash(true, '已应用模板，调整后记得保存')
+      // P1-4：模板生成后视口 fitView（画布侧延时执行，等节点渲染完成）
+      window.dispatchEvent(new Event('datasail:fit-view'))
+      flash(true, `已应用模板（${TEMPLATE_LABELS[key] ?? key}）`)
     }
   }, [])
 

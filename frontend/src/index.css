@@ -301,6 +301,19 @@ select.input option {
 .node-flash {
   animation: node-flash 0.9s ease-out;
 }
+/* P1-4：空画布引导图标呼吸光晕（柔和、不抢戏） */
+@keyframes ds-guide-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(59, 130, 246, 0);
+  }
+  50% {
+    box-shadow: 0 0 26px 4px rgba(59, 130, 246, 0.16);
+  }
+}
+.ds-guide-glow {
+  animation: ds-guide-glow 3.2s ease-in-out infinite;
+}
 
 /* ============ React Flow 深色覆盖 ============ */
 .react-flow {

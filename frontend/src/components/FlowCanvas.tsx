@@ -11,11 +11,12 @@ import type { Connection, Edge, Node, Viewport } from '@xyflow/react'
 import FlowNodeCard from './FlowNodeCard'
 import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
-import { dslToRf, newId, rfToDsl } from '../lib/dsl'
+import { dslToRf, newId, nodeDefaults, rfToDsl } from '../lib/dsl'
 import type { RFNodeData } from '../lib/dsl'
-import { applyLayout, needsLayout } from '../lib/layout'
+import { applyLayout, NODE_SIZE, needsLayout } from '../lib/layout'
 import type { DebugResult, FlowDSL } from '../types'
 import { NODE_META } from '../types'
+import type { NodeType } from '../types'
 
 const nodeTypes = { flowNode: FlowNodeCard }
 
@@ -140,7 +141,7 @@ export default function FlowCanvas({
   const searchInputRef = useRef<HTMLInputElement>(null)
   /* Run 13：快捷键面板（Ctrl+/） */
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
-  const { getZoom, setCenter, setViewport, zoomIn, zoomOut, fitView } = useReactFlow()
+  const { getZoom, screenToFlowPosition, setCenter, setViewport, fitView, zoomIn, zoomOut } = useReactFlow()
 
   // 最新 nodes/edges 的 ref：事件处理器（如快速连点节点库）总能拿到最新值
   const nodesRef = useRef(nodes)
@@ -223,6 +224,22 @@ export default function FlowCanvas({
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusEpoch, flowId])
+
+  /* P1-4：模板一键生成后视口 fitView（等节点渲染 + 尺寸测量完成再执行；重复事件去抖） */
+  const fitTimerRef = useRef<number | null>(null)
+  useEffect(() => {
+    const onFitView = () => {
+      if (fitTimerRef.current !== null) window.clearTimeout(fitTimerRef.current)
+      fitTimerRef.current = window.setTimeout(() => {
+        fitView({ minZoom: FIT_MIN_ZOOM, padding: FIT_PADDING, duration: 300 })
+      }, 150)
+    }
+    window.addEventListener('datasail:fit-view', onFitView)
+    return () => {
+      window.removeEventListener('datasail:fit-view', onFitView)
+      if (fitTimerRef.current !== null) window.clearTimeout(fitTimerRef.current)
+    }
+  }, [fitView])
 
   // 平移/缩放结束 → 记忆视口（覆盖刷新/重开）
   const onMoveEnd = useCallback(
@@ -885,6 +902,45 @@ export default function FlowCanvas({
     [searchMatches, searchIndex, focusNodeById]
   )
 
+  /* P1-4：空画布引导浮层（0 节点淡入；拖入/模板生成后淡出 260ms 再卸载） */
+  const [guideVisible, setGuideVisible] = useState(false)
+  useEffect(() => {
+    if (nodeCount === 0) {
+      setGuideVisible(true)
+      return
+    }
+    const t = window.setTimeout(() => setGuideVisible(false), 260)
+    return () => window.clearTimeout(t)
+  }, [nodeCount])
+
+  /* P1-4：节点库拖入画布（修复：此前仅节点库自身可接收 drop，拖到画布无效） */
+  const onPaneDragOver = useCallback((e: React.DragEvent) => {
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'move'
+  }, [])
+
+  const onPaneDrop = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault()
+      const type = e.dataTransfer.getData('application/datasail-node') as NodeType
+      if (!type || !(type in NODE_META)) return
+      // 与 NodePalette 拖放一致：节点中心对准落点 + 16px 网格对齐
+      const p = screenToFlowPosition({ x: e.clientX, y: e.clientY })
+      const size = NODE_SIZE[type] ?? { w: 190, h: 80 }
+      const node = {
+        id: newId(),
+        type: 'flowNode' as const,
+        position: {
+          x: Math.round((p.x - size.w / 2) / 16) * 16,
+          y: Math.round((p.y - size.h / 2) / 16) * 16,
+        },
+        data: { label: NODE_META[type].label, nodeType: type, config: nodeDefaults(type) },
+      }
+      window.dispatchEvent(new CustomEvent('datasail:add-node', { detail: node }))
+    },
+    [screenToFlowPosition]
+  )
+
   return (
     <div className="flex h-full">
       {/* 左侧节点库（可折叠；自身滚动，不撑高页面） */}
@@ -932,6 +988,9 @@ export default function FlowCanvas({
           onNodeDragStart={onNodeDragStart}
           onNodeDragStop={onNodeDragStop}
           onMoveEnd={onMoveEnd}
+          /* P1-4：节点库拖拽入画布（此前 drop 只在节点库自身生效） */
+          onDragOver={onPaneDragOver}
+          onDrop={onPaneDrop}
           nodeTypes={nodeTypes}
           snapToGrid
           snapGrid={SNAP_GRID}
@@ -1148,32 +1207,50 @@ export default function FlowCanvas({
           </div>
         )}
 
-        {/* 空画布引导（问题7：0 节点时中央提示 + 模板入口；P1-4：一键示例模板） */}
-        {dsl && nodeCount === 0 && (
-          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
-            <div className="pointer-events-auto mx-6 max-w-sm rounded-xl border border-[#333338] bg-[#1c1c1f]/95 p-6 text-center shadow-2xl backdrop-blur">
-              <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-[#3b82f6]/30 bg-[#3b82f6]/10">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-                  <path d="M4 17 L10 7 L15 13 L20 5" stroke="#60a5fa" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </div>
-              <div className="text-sm font-semibold text-[#e4e4e7]">从左侧节点库拖入「数据查询」开始你的第一条数据流</div>
-              <div className="mt-1.5 text-xs leading-relaxed text-[#6f6f78]">
-                从左侧节点库开始你的第一条数据流：点击或拖入「数据查询」连接外部数据库；也可以先用「常量数据」快速试跑，不用建数据源。
-              </div>
-              <div className="mt-4 flex justify-center gap-2">
-                <button
-                  onClick={() => window.dispatchEvent(new CustomEvent('datasail:apply-template', { detail: 'query-filter-output' }))}
-                  className="rounded-md bg-[#3b82f6] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#2563eb]"
-                >
-                  使用示例模板（查询 → 过滤 → 输出）
-                </button>
-                <button
-                  onClick={() => window.dispatchEvent(new CustomEvent('datasail:apply-template', { detail: 'constant-output' }))}
-                  className="rounded-md border border-[#333338] bg-[#232327] px-3 py-1.5 text-xs text-[#d4d4d8] hover:bg-[#2b2b30]"
-                >
-                  常量数据演示
-                </button>
+        {/* 空画布引导（问题7：0 节点时中央提示 + 模板入口；P1-4：淡入淡出 + 渐变卡片 + 模板预览） */}
+        {dsl && guideVisible && (
+          <div
+            className={`pointer-events-none absolute inset-0 z-10 flex items-center justify-center transition-opacity duration-300 ${
+              nodeCount === 0 ? 'opacity-100' : 'pointer-events-none opacity-0'
+            }`}
+          >
+            {/* 径向微光背景（纯装饰，不拦截交互） */}
+            <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(59,130,246,0.07),transparent_65%)]" />
+            <div
+              className={`pointer-events-auto relative mx-6 w-[340px] rounded-2xl bg-gradient-to-b from-[#3b82f6]/30 via-[#2e2e35] to-[#232327] p-px shadow-2xl ${
+                nodeCount === 0 ? 'ds-pop' : ''
+              }`}
+            >
+              <div className="rounded-[15px] bg-[#1b1b20]/95 p-6 text-center backdrop-blur">
+                <div className="ds-guide-glow mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#3b82f6]/30 to-[#8b5cf6]/20 ring-1 ring-[#3b82f6]/30">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                    <path d="M4 17 L10 7 L15 13 L20 5" stroke="#93c5fd" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </div>
+                <div className="text-sm font-semibold text-[#e4e4e7]">从左侧节点库拖入「数据查询」开始你的第一条数据流</div>
+                <div className="mt-1.5 text-xs leading-relaxed text-[#6f6f78]">
+                  从左侧节点库开始你的第一条数据流：点击或拖入「数据查询」连接外部数据库；也可以先用「常量数据」快速试跑，不用建数据源。
+                </div>
+                <div className="mt-4 space-y-2.5">
+                  <button
+                    onClick={() => window.dispatchEvent(new CustomEvent('datasail:apply-template', { detail: 'query-filter-output' }))}
+                    className="w-full rounded-lg bg-gradient-to-r from-[#2563eb] to-[#3b82f6] px-3 py-2 text-xs font-semibold text-white shadow-lg shadow-[#3b82f6]/20 transition-all hover:brightness-110 hover:shadow-[#3b82f6]/35 active:scale-[0.98]"
+                  >
+                    使用示例模板（查询 → 过滤 → 输出）
+                  </button>
+                  <p className="text-[10px] leading-relaxed text-[#6f6f78]">
+                    生成 4 节点骨架：开始 → 数据查询 → 数据转换 → 输出，选好数据源即可运行
+                  </p>
+                  <button
+                    onClick={() => window.dispatchEvent(new CustomEvent('datasail:apply-template', { detail: 'constant-output' }))}
+                    className="w-full rounded-lg border border-[#3a3a41] bg-[#232327] px-3 py-2 text-xs font-medium text-[#d4d4d8] transition-all hover:border-[#4a4a52] hover:bg-[#2b2b30] active:scale-[0.98]"
+                  >
+                    常量数据演示
+                  </button>
+                  <p className="text-[10px] leading-relaxed text-[#6f6f78]">
+                    2 节点：常量数据 → 输出，无需任何数据源即可立即试跑
+                  </p>
+                </div>
               </div>
             </div>
           </div>

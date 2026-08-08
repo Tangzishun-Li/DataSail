@@ -286,6 +286,33 @@ def test_flow_create_empty_dsl_ok(client, external_db):
     assert "至少需要一个节点" in r.json()["detail"]
 
 
+def test_template_skeleton_null_datasource_readable_hint(client, external_db):
+    """P1-4：模板骨架（sql_source 数据源为空）可保存；试运行给出可读提示而非 Pydantic 报错。"""
+    token = _login(client)
+    dsl = {
+        "nodes": [
+            {"id": "n1", "type": "start", "label": "开始", "config": {"params": []}},
+            {"id": "n2", "type": "sql_source", "label": "数据查询", "config": {"datasource_id": None, "sql": "SELECT 1", "params": {}}},
+            {"id": "n3", "type": "output", "label": "输出", "config": {"fields": []}},
+        ],
+        "edges": [
+            {"id": "e1", "source": "n1", "target": "n2"},
+            {"id": "e2", "source": "n2", "target": "n3"},
+        ],
+    }
+    r = client.post("/api/flows", json={"name": "模板骨架", "dsl": dsl}, headers=_auth(token))
+    assert r.status_code == 201, r.text
+    flow_id = r.json()["id"]
+    # 保存放行（空数据源是合法中间态）
+    r = client.put(f"/api/flows/{flow_id}", json={"name": "模板骨架", "dsl": dsl}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    # 试运行 → 400 + 可读提示（不是 Pydantic 的 datasource_id 类型错误）
+    r = client.post(f"/api/flows/{flow_id}/debug-run", json={"params": {}}, headers=_auth(token))
+    assert r.status_code == 400, r.text
+    assert "数据源未配置" in r.json()["detail"]
+    assert "ValidationError" not in r.json()["detail"]
+
+
 def test_flow_create_duplicate_ids_rejected(client, external_db):
     """空画布放行不能放松结构校验：节点 id 重复仍然拒绝。"""
     token = _login(client)
