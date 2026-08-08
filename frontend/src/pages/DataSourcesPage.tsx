@@ -14,6 +14,8 @@ export default function DataSourcesPage() {
   const [testing, setTesting] = useState<number | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [deleting, setDeleting] = useState<DataSource | null>(null)
+  const [refs, setRefs] = useState<{ total: number; flows: { id: number; name: string }[] } | null>(null)
+  const [refsLoading, setRefsLoading] = useState(false)
 
   const load = async () => setItems(await dataSourceApi.list())
   useEffect(() => {
@@ -45,9 +47,24 @@ export default function DataSourcesPage() {
     }
   }
 
+  /** B3：点删除先查引用它的流程（后端扫描 flows.dsl），弹窗里列出影响面 */
+  const confirmDelete = async (ds: DataSource) => {
+    setDeleting(ds)
+    setRefs(null)
+    setRefsLoading(true)
+    try {
+      setRefs(await dataSourceApi.refs(ds.id))
+    } catch {
+      setRefs(null) // 查询失败则退化为现状文案，不阻断删除
+    } finally {
+      setRefsLoading(false)
+    }
+  }
+
   const remove = async (ds: DataSource) => {
     await dataSourceApi.remove(ds.id)
     setDeleting(null)
+    setRefs(null)
     load()
   }
 
@@ -127,7 +144,7 @@ export default function DataSourcesPage() {
                 <button onClick={() => test(ds.id)} disabled={testing === ds.id} className="btn flex-1 justify-center text-[11px]">
                   {testing === ds.id ? '测试中…' : '测试连接'}
                 </button>
-                <button onClick={() => setDeleting(ds)} className="btn btn-danger text-[11px]">
+                <button onClick={() => confirmDelete(ds)} className="btn btn-danger text-[11px]">
                   删除
                 </button>
               </div>
@@ -136,15 +153,41 @@ export default function DataSourcesPage() {
         </div>
       )}
 
-      {/* 删除确认 */}
+      {/* 删除确认：列出引用该数据源的流程（B3），无引用保持现状文案 */}
       {deleting && (
         <ConfirmDialog
           title="删除数据源"
-          message={`删除数据源「${deleting.name}」？引用它的流程查询节点将无法运行。`}
+          message={
+            refsLoading ? (
+              '正在查询引用该数据源的流程…'
+            ) : refs && refs.total > 0 ? (
+              <div>
+                <div>
+                  删除数据源「{deleting.name}」？以下 {refs.total} 个流程的查询节点引用了它，
+                  删除后将无法运行：
+                </div>
+                <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto">
+                  {refs.flows.map((f) => (
+                    <li
+                      key={f.id}
+                      className="rounded-md border border-[#333338] bg-[#232327] px-2 py-1 font-mono text-[12px] text-[#fca5a5]"
+                    >
+                      #{f.id} {f.name}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              `删除数据源「${deleting.name}」？引用它的流程查询节点将无法运行。`
+            )
+          }
           confirmText="删除"
           danger
           onConfirm={() => remove(deleting)}
-          onClose={() => setDeleting(null)}
+          onClose={() => {
+            setDeleting(null)
+            setRefs(null)
+          }}
         />
       )}
     </div>

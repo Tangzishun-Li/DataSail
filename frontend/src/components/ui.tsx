@@ -362,7 +362,7 @@ export function ConfirmDialog({
   onClose,
 }: {
   title: string
-  message: string
+  message: ReactNode
   confirmText?: string
   danger?: boolean
   /** 可选第三按钮（如「保存并离开」），点击后不自动关闭，由调用方自行处理 */

@@ -128,6 +128,8 @@ export const dataSourceApi = {
   create: (body: any) => api('/api/datasources', { method: 'POST', body: JSON.stringify(body) }),
   remove: (id: number) => api(`/api/datasources/${id}`, { method: 'DELETE' }),
   test: (id: number) => api(`/api/datasources/${id}/test`, { method: 'POST' }),
+  /** B3：删除前查询引用该数据源的流程（后端扫描 flows.dsl 的 datasource_id） */
+  refs: (id: number) => api<{ total: number; flows: { id: number; name: string }[] }>(`/api/datasources/${id}/refs`),
 }
 
 /** Run 13：Excel/CSV 文件资产（excel_source 节点数据来源） */
