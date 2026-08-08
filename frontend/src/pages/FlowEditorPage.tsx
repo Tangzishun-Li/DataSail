@@ -3,9 +3,12 @@ import type { ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas from '../components/FlowCanvas'
+import TemplatePickerModal from '../components/TemplatePickerModal'
+import type { TemplatePick } from '../components/TemplatePickerModal'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
 import { ApiError, clearToken, dataSourceApi, flowApi, getApiBase, runsApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
+import { bindTemplateDatasource, getTemplate } from '../lib/templates'
 import type { DebugResult, FlowDSL, FlowRun, NodeType, StartParam } from '../types'
 import { NODE_META } from '../types'
 
@@ -299,29 +302,39 @@ export default function FlowEditorPage() {
     setDsl({ ...d, field_notes: fieldNotesRef.current })
   }, [])
 
-  /* ---------- 空画布模板（问题7：一键生成骨架） ---------- */
+  /* ---------- 空画布模板（问题7：一键生成骨架 + C3：场景模板库） ---------- */
   const onTemplateRef = useRef<(e: Event) => void>(() => {})
+  const [pickerOpen, setPickerOpen] = useState(false)
   const dslHolderRef = useRef<FlowDSL | null>(null)
   dslHolderRef.current = dsl
   useEffect(() => {
     onTemplateRef.current = (e: Event) => {
       const key = (e as CustomEvent).detail as string
-      const tpl = TEMPLATES[key as keyof typeof TEMPLATES]
+      const tpl = getTemplate(key)
       if (!tpl || !dslHolderRef.current) return
-      // 深拷贝模板（避免共享引用导致互相污染）
-      const nodes = tpl.nodes.map((n) => ({ ...n, config: JSON.parse(JSON.stringify(n.config)) }))
-      const next: FlowDSL = { nodes, edges: tpl.edges.map((e2) => ({ ...e2 })), field_notes: fieldNotesRef.current }
-      setDsl(applyLayout(next))
-      setLayoutEpoch((e) => e + 1)
-      flash(true, '已应用模板，调整后记得保存')
+      applyTemplateToCanvas(tpl, null)
     }
   }, [])
+
+  /** 把模板应用到画布：深拷贝 + 绑定数据源 + 合并字段字典 + 自动布局 */
+  const applyTemplateToCanvas = (tpl: TemplatePick['tpl'], dsId: number | null) => {
+    const next = bindTemplateDatasource(tpl, dsId)
+    next.field_notes = { ...fieldNotesRef.current, ...tpl.field_notes }
+    setDsl(applyLayout(next))
+    setLayoutEpoch((e) => e + 1)
+    flash(true, `已应用模板「${tpl.name}」，调整后记得保存`)
+  }
 
   // 事件监听只注册一次，处理器走 ref（拿到最新 dsl）
   useEffect(() => {
     const fn = (e: Event) => onTemplateRef.current(e)
+    const openPicker = () => setPickerOpen(true)
     window.addEventListener('datasail:apply-template', fn)
-    return () => window.removeEventListener('datasail:apply-template', fn)
+    window.addEventListener('datasail:open-template-picker', openPicker)
+    return () => {
+      window.removeEventListener('datasail:apply-template', fn)
+      window.removeEventListener('datasail:open-template-picker', openPicker)
+    }
   }, [])
 
   // 撤销/重做可用性 + 节点库/属性面板/小地图开关状态（画布通过事件上报）
@@ -884,6 +897,17 @@ export default function FlowEditorPage() {
         </Modal>
       )}
 
+      {/* C3：场景模板库（空画布引导浮层联动，应用到画布） */}
+      <TemplatePickerModal
+        open={pickerOpen}
+        mode="apply"
+        onClose={() => setPickerOpen(false)}
+        onPick={(pick) => {
+          setPickerOpen(false)
+          applyTemplateToCanvas(pick.tpl, pick.dsId)
+        }}
+      />
+
       {/* 归档 / 删除确认 */}
       {confirmAction && (
         <ConfirmDialog
@@ -1177,30 +1201,4 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
   minimap: <RI d="M2 4a2 2 0 012-2h8a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2z M2 6h12" />,
   book: <RI d="M2 2h4a3 3 0 013 3v9a3 3 0 00-3-3H2z M14 2h-4a3 3 0 00-3 3v9a3 3 0 013-3h4z" />,
   db: <RI d="M2 4c0-1.1 2.7-2 6-2s6 .9 6 2-2.7 2-6 2-6-.9-6-2z M2 4v8c0 1.1 2.7 2 6 2s6-.9 6-2V4 M2 8c0 1.1 2.7 2 6 2s6-.9 6-2" />,
-}
-
-/* ============ 空画布模板（问题7：一键生成骨架） ============ */
-const TEMPLATES: Record<string, FlowDSL> = {
-  // 查询 → 过滤 → 输出 骨架（数据源待用户选择）
-  'query-filter-output': {
-    nodes: [
-      { id: 'n1', type: 'start', label: '开始', config: { params: [] } },
-      { id: 'n2', type: 'sql_source', label: '数据查询', config: { datasource_id: null, sql: 'SELECT * FROM your_table', params: {} } },
-      { id: 'n3', type: 'transform', label: '数据转换', config: { operation: 'filter', rules: [{ expr: '' }] } },
-      { id: 'n4', type: 'output', label: '输出', config: { fields: [] } },
-    ],
-    edges: [
-      { id: 'e1', source: 'n1', target: 'n2' },
-      { id: 'e2', source: 'n2', target: 'n3' },
-      { id: 'e3', source: 'n3', target: 'n4' },
-    ],
-  },
-  // 常量数据 → 输出（无数据源也能立即试跑）
-  'constant-output': {
-    nodes: [
-      { id: 'n1', type: 'constant', label: '常量数据', config: { fields: ['name', 'amount'], rows: [{ name: '示例', amount: 100 }] } },
-      { id: 'n2', type: 'output', label: '输出', config: { fields: [] } },
-    ],
-    edges: [{ id: 'e1', source: 'n1', target: 'n2' }],
-  },
 }

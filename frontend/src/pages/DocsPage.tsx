@@ -11,13 +11,14 @@ const S = {
 
 const SECTIONS = [
   { id: 'sec-quick', no: '01', title: '快速开始', sub: '5 分钟跑通第一个数据端口' },
-  { id: 'sec-datasource', no: '02', title: '数据源', sub: 'MySQL / PostgreSQL / SQLite' },
-  { id: 'sec-nodes', no: '03', title: '节点参考', sub: '9 种节点 · 傻瓜式 + 专业式' },
-  { id: 'sec-api', no: '04', title: '发布与开放 API', sub: '版本迭代 · curl 调用 · 错误码' },
-  { id: 'sec-apikey', no: '05', title: 'API Key', sub: '作用域 · 过期 · 限流' },
-  { id: 'sec-benchmark', no: '06', title: '思维链基准', sub: '18 节点电商经营分析' },
-  { id: 'sec-interact', no: '07', title: '编辑体验', sub: '功能区 · 撤销重做 · 手势 · 字段字典' },
-  { id: 'sec-faq', no: '08', title: '常见问题', sub: '布局 / 保存 / 管理' },
+  { id: 'sec-templates', no: '02', title: '流程模板库', sub: '8 个场景模板 · 一键新建' },
+  { id: 'sec-datasource', no: '03', title: '数据源', sub: 'MySQL / PostgreSQL / SQLite' },
+  { id: 'sec-nodes', no: '04', title: '节点参考', sub: '9 种节点 · 傻瓜式 + 专业式' },
+  { id: 'sec-api', no: '05', title: '发布与开放 API', sub: '版本迭代 · curl 调用 · 错误码' },
+  { id: 'sec-apikey', no: '06', title: 'API Key', sub: '作用域 · 过期 · 限流' },
+  { id: 'sec-benchmark', no: '07', title: '思维链基准', sub: '18 节点电商经营分析' },
+  { id: 'sec-interact', no: '08', title: '编辑体验', sub: '功能区 · 撤销重做 · 手势 · 字段字典' },
+  { id: 'sec-faq', no: '09', title: '常见问题', sub: '布局 / 保存 / 管理' },
 ]
 
 function Card({ title, children }: { title: string; children: React.ReactNode }) {
@@ -163,8 +164,34 @@ export default function DocsPage() {
           两种模式保存的是同一份 DSL，后端保存/执行时做同一套校验，都能跑通。
         </Card>
 
+        {/* 流程模板库 */}
+        <h2 id="sec-templates" className={S.h2}>2. 流程模板库（场景一键新建）</h2>
+        <Card title="内置 8 个场景模板 + 2 个上手模板">
+          <p className={S.p}>
+            空画布不知从哪下手？「流程」页右上角点 <b className="text-[#93c5fd]">从模板新建</b>，或在空画布中央点
+            <b className="text-[#93c5fd]"> 从场景模板新建</b>，按分类挑选完整流程（含开始参数、SQL 骨架、输出字段与字段字典）：
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-4 text-[13px] leading-relaxed text-[#d4d4d8]">
+            <li><b className="text-[#e4e4e7]">销售分析</b>：销售日报（按日汇总）/ 销售汇总（按月+分页）/ 商品 TopN / 订单毛利（成本×数量→毛利率）</li>
+            <li><b className="text-[#e4e4e7]">库存管理</b>：库存查询（按分类过滤）/ 库存预警（阈值条件分支双路合并）</li>
+            <li><b className="text-[#e4e4e7]">用户分析</b>：用户留存（两月对比 → 留存/新客/未活跃分层）</li>
+            <li><b className="text-[#e4e4e7]">对账稽核</b>：数据对账（入库/出库数量金额核对，标记账面异常）</li>
+            <li><b className="text-[#e4e4e7]">快速上手</b>：通用查询骨架 / 常量数据演示（无需数据源即可试跑）</li>
+          </ul>
+        </Card>
+        <Card title="数据源绑定与字段匹配">
+          <p className={S.p}>
+            场景模板的 SQL 节点使用占位数据源，创建时需下拉选择一个数据源（自动替换所有 SQL 节点的
+            <span className={S.code}>datasource_id</span>）；还没有数据源时弹窗会给出明确提示并可先跳过、创建后手动配置。
+          </p>
+          <p className={S.p}>
+            模板卡片标注了依赖表（如 <span className={S.code}>orders、products</span>）。若你的库表名/字段与模板不同，
+            创建后直接在 SQL 节点中修改即可；每个模板自带字段字典（字段名 → 中文名/业务说明），试运行结果表头与属性面板都会显示。
+          </p>
+        </Card>
+
         {/* 数据源 */}
-        <h2 id="sec-datasource" className={S.h2}>2. 数据源</h2>
+        <h2 id="sec-datasource" className={S.h2}>3. 数据源</h2>
         <Card title="支持的数据库">
           <p className={S.p}>MySQL、PostgreSQL、SQLite。连接密码用 Fernet 加密落库，列表页永不回显。</p>
           <p className={S.p}>
@@ -178,7 +205,7 @@ export default function DocsPage() {
         </Card>
 
         {/* 节点参考 */}
-        <h2 id="sec-nodes" className={S.h2}>3. 节点参考（9 种）</h2>
+        <h2 id="sec-nodes" className={S.h2}>4. 节点参考（9 种）</h2>
         <div className="grid gap-3 sm:grid-cols-2">
           <Card title="开始">
             声明请求参数（名称/类型/必填/默认值/说明）。试运行与开放 API 的表单都由它自动生成；
@@ -213,7 +240,7 @@ export default function DocsPage() {
         </div>
 
         {/* 发布与 API */}
-        <h2 id="sec-api" className={S.h2}>4. 发布与开放 API</h2>
+        <h2 id="sec-api" className={S.h2}>5. 发布与开放 API</h2>
         <Card title="版本自然迭代">
           <p className={S.p}>
             每次点「发布」自动迭代版本号：v1 → v2 → v3…，旧版本 URL 永久可用，互不影响（版本隔离）。
@@ -268,7 +295,7 @@ curl "http://127.0.0.1:8000/api/open/1/v1?status=PAID&format=csv" \\
         </Card>
 
         {/* API Key */}
-        <h2 id="sec-apikey" className={S.h2}>5. API Key</h2>
+        <h2 id="sec-apikey" className={S.h2}>6. API Key</h2>
         <Card title="与登录态完全隔离">
           <p className={S.p}>
             Key 与账号系统独立：调用方不需要账号，只拿 Key 就能调你的数据端口。
@@ -281,7 +308,7 @@ curl "http://127.0.0.1:8000/api/open/1/v1?status=PAID&format=csv" \\
         </Card>
 
         {/* 思维链示例 */}
-        <h2 id="sec-benchmark" className={S.h2}>6. 基准验证：加长版数据库思维链（思维导图）</h2>
+        <h2 id="sec-benchmark" className={S.h2}>7. 基准验证：加长版数据库思维链（思维导图）</h2>
         <p className={S.p}>
           用一条横跨 6 层、18 节点的「电商经营分析」思维链验证平台能力。节点按依赖分层自动布局，
           任何一层都不重叠——这正是自然语言自动生成流程时要求的「有条理」。
@@ -334,7 +361,7 @@ curl "http://127.0.0.1:8000/api/open/1/v1?status=PAID&format=csv" \\
         </Card>
 
         {/* 编辑体验（Run 10：功能区 / 撤销重做 / 手势 / 字段字典） */}
-        <h2 id="sec-interact" className={S.h2}>7. 编辑体验</h2>
+        <h2 id="sec-interact" className={S.h2}>8. 编辑体验</h2>
         <Card title="功能区：工具分类摆放（Office/WPS 风格）">
           <p className={S.p}>
             编辑器顶部按「文件 / 编辑 / 运行 / 视图 / 数据」分类摆放工具，不再把所有按钮堆在一行：
@@ -376,7 +403,7 @@ curl "http://127.0.0.1:8000/api/open/1/v1?status=PAID&format=csv" \\
         </Card>
 
         {/* 常见问题 */}
-        <h2 id="sec-faq" className={S.h2}>8. 常见问题</h2>
+        <h2 id="sec-faq" className={S.h2}>9. 常见问题</h2>
         <Card title="Q：节点位置乱/重叠怎么办？">
           <p className={S.p}>
             打开流程时自动检测重叠并整理；也可点画布右上角「自动整理」按拓扑分层排布（同级节点纵向排布、

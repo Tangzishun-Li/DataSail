@@ -645,12 +645,18 @@ export default function FlowCanvas({
               <div className="mt-1.5 text-xs leading-relaxed text-[#6f6f78]">
                 点击或拖入「数据查询」连接外部数据库；也可以先用「常量数据」快速试跑，不用建数据源。
               </div>
-              <div className="mt-4 flex justify-center gap-2">
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
                 <button
-                  onClick={() => window.dispatchEvent(new CustomEvent('datasail:apply-template', { detail: 'query-filter-output' }))}
+                  onClick={() => window.dispatchEvent(new CustomEvent('datasail:open-template-picker'))}
                   className="rounded-md bg-[#3b82f6] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#2563eb]"
                 >
-                  从模板创建：查询 → 过滤 → 输出
+                  从场景模板新建
+                </button>
+                <button
+                  onClick={() => window.dispatchEvent(new CustomEvent('datasail:apply-template', { detail: 'query-filter-output' }))}
+                  className="rounded-md border border-[#333338] bg-[#232327] px-3 py-1.5 text-xs text-[#d4d4d8] hover:bg-[#2b2b30]"
+                >
+                  查询 → 过滤 → 输出
                 </button>
                 <button
                   onClick={() => window.dispatchEvent(new CustomEvent('datasail:apply-template', { detail: 'constant-output' }))}

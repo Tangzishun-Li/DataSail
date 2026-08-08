@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ApiError, clearToken, flowApi, getApiBase } from '../api/client'
+import TemplatePickerModal from '../components/TemplatePickerModal'
+import type { TemplatePick } from '../components/TemplatePickerModal'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
+import { bindTemplateDatasource, getTemplate } from '../lib/templates'
 import type { FlowDSL } from '../types'
 
 /** 新建流程模板：空白（带开始节点）/ 查询→过滤→输出骨架 / 常量→输出演示 */
@@ -13,29 +16,10 @@ const CREATE_TEMPLATES = [
 type CreateTemplate = (typeof CREATE_TEMPLATES)[number]['key']
 
 function templateDsl(key: CreateTemplate): FlowDSL {
-  if (key === 'query-filter-output') {
-    return {
-      nodes: [
-        { id: 'n1', type: 'start', label: '开始', config: { params: [] } },
-        { id: 'n2', type: 'sql_source', label: '数据查询', config: { datasource_id: null, sql: 'SELECT * FROM your_table', params: {} } },
-        { id: 'n3', type: 'transform', label: '数据转换', config: { operation: 'filter', rules: [{ expr: '' }] } },
-        { id: 'n4', type: 'output', label: '输出', config: { fields: [] } },
-      ],
-      edges: [
-        { id: 'e1', source: 'n1', target: 'n2' },
-        { id: 'e2', source: 'n2', target: 'n3' },
-        { id: 'e3', source: 'n3', target: 'n4' },
-      ],
-    }
-  }
-  if (key === 'constant-output') {
-    return {
-      nodes: [
-        { id: 'n1', type: 'constant', label: '常量数据', config: { fields: ['name', 'amount'], rows: [{ name: '示例', amount: 100 }] } },
-        { id: 'n2', type: 'output', label: '输出', config: { fields: [] } },
-      ],
-      edges: [{ id: 'e1', source: 'n1', target: 'n2' }],
-    }
+  // 骨架类模板复用模板库（单一数据源，避免两处维护漂移）
+  if (key === 'query-filter-output' || key === 'constant-output') {
+    const tpl = getTemplate(key)
+    if (tpl) return bindTemplateDatasource(tpl, null)
   }
   // 空白：自动带「开始」节点（Coze/Dify 新建 workflow 都自带开始节点）
   return {
@@ -72,6 +56,7 @@ export default function FlowsPage() {
   const [flows, setFlows] = useState<FlowItem[]>([])
   const [error, setError] = useState('')
   const [creating, setCreating] = useState(false)
+  const [pickerOpen, setPickerOpen] = useState(false)
   const [name, setName] = useState('')
   const [template, setTemplate] = useState<CreateTemplate>('blank')
   const [busy, setBusy] = useState(false)
@@ -111,6 +96,25 @@ export default function FlowsPage() {
       navigate(`/flows/${flow.id}`)
     } catch (err: any) {
       setError(`创建失败：${err.message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** C3：从场景模板新建（模板 DSL 深拷贝 + 绑定所选数据源） */
+  const createFromTemplate = async (pick: TemplatePick) => {
+    setBusy(true)
+    try {
+      const dsl = bindTemplateDatasource(pick.tpl, pick.dsId)
+      const flow = await flowApi.create({
+        name: pick.name,
+        description: pick.tpl.description,
+        dsl,
+      })
+      setPickerOpen(false)
+      navigate(`/flows/${flow.id}`)
+    } catch (err: any) {
+      setError(`从模板创建失败：${err.message}`)
     } finally {
       setBusy(false)
     }
@@ -175,12 +179,20 @@ export default function FlowsPage() {
           <h1 className="text-lg font-bold text-[#e4e4e7]">流程</h1>
           <p className="mt-0.5 text-xs text-[#6f6f78]">用节点编排数据流：查询、转换、分支、输出，一键发布为开放 API</p>
         </div>
-        <button onClick={() => setCreating(!creating)} className="btn btn-primary">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-            <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-          </svg>
-          新建流程
-        </button>
+        <div className="flex items-center gap-2">
+          <button onClick={() => setPickerOpen(true)} className="btn">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+              <path d="M2 3h12v10H2z M2 6h12" stroke="currentColor" strokeWidth="1.4" />
+            </svg>
+            从模板新建
+          </button>
+          <button onClick={() => setCreating(!creating)} className="btn btn-primary">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+              <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            </svg>
+            新建流程
+          </button>
+        </div>
       </div>
 
       {/* 统计 + 筛选 + 搜索 */}
@@ -318,6 +330,15 @@ export default function FlowsPage() {
           ))}
         </div>
       )}
+
+      {/* 从模板新建（C3：场景模板库） */}
+      <TemplatePickerModal
+        open={pickerOpen}
+        mode="create"
+        busy={busy}
+        onClose={() => setPickerOpen(false)}
+        onPick={createFromTemplate}
+      />
 
       {/* 重命名 */}
       {renaming && (
