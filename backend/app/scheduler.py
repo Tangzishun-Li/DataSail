@@ -127,7 +127,7 @@ def execute_schedule(db, schedule) -> dict:
 
     params = render_params(schedule.params or {})
     datasources = db.query(DataSource).all()
-    from .datasource import build_engine_map
+    from .datasource import build_engine_map, safe_connection_provider
     from .models import FileAsset
 
     engine_map = build_engine_map(datasources)
@@ -139,7 +139,7 @@ def execute_schedule(db, schedule) -> dict:
         return asset.content
 
     engine = Engine(
-        connection_provider=lambda ds_id: engine_map[ds_id],
+        connection_provider=safe_connection_provider(engine_map),
         file_provider=_file_provider,
     )
     result = engine.run(f, params)

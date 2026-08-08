@@ -114,7 +114,9 @@ def list_flows(
 @router.post("", response_model=FlowOut, status_code=201)
 def create_flow(body: FlowSave, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     _dsl_to_flow(Flow(id=0, name=body.name), body.dsl, allow_empty=True)  # 先校验（允许空画布起步）
-    flow = Flow(name=body.name, description=body.description, dsl=body.dsl, owner_id=user.id)
+    # 边界：空/纯空白名称回退默认名，避免产生无名流程
+    name = body.name.strip() or "未命名流程"
+    flow = Flow(name=name, description=body.description, dsl=body.dsl, owner_id=user.id)
     db.add(flow)
     db.commit()
     db.refresh(flow)

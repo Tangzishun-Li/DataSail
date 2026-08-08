@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
-from ..datasource import build_engine_map
+from ..datasource import build_engine_map, safe_connection_provider
 from ..db import get_db
 from ..engine.dsl import Edge, Flow as FlowModel, Node
 from ..engine.engine import Engine
@@ -150,7 +150,7 @@ def _execute(db: Session, flow_id: int, version: str, params: dict[str, Any], ou
         return asset.content
 
     engine = Engine(
-        connection_provider=lambda ds_id: engine_map[ds_id],
+        connection_provider=safe_connection_provider(engine_map),
         file_provider=_file_provider,
     )
     result = engine.run(f, params)
