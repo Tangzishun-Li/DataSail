@@ -181,6 +181,8 @@ def _regen_ids(dsl: dict) -> dict:
 @router.post("/{flow_id}/publish")
 def publish_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     flow = get_owned_or_404(db, Flow, flow_id, user)
+    if not flow.dsl.get("nodes"):
+        raise HTTPException(status_code=400, detail="流程为空，无法发布：请先在画布中添加节点")
     version = _next_version(flow.current_version)
     db.add(FlowVersion(flow_id=flow.id, version=version, dsl=flow.dsl))
     flow.current_version = version
@@ -205,6 +207,8 @@ def debug_run(
     user: User = Depends(get_current_user),
 ):
     flow = get_owned_or_404(db, Flow, flow_id, user)
+    if not flow.dsl.get("nodes"):
+        raise HTTPException(status_code=400, detail="流程为空，无法试运行：请先在画布中添加节点")
     engine = _engine_for(db, user)
     f = _dsl_to_flow(flow, flow.dsl)
     result = engine.run(f, body.params)

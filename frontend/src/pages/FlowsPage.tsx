@@ -1,7 +1,48 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ApiError, clearToken, flowApi } from '../api/client'
+import { ApiError, clearToken, flowApi, getApiBase } from '../api/client'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
+import type { FlowDSL } from '../types'
+
+/** 新建流程模板：空白（带开始节点）/ 查询→过滤→输出骨架 / 常量→输出演示 */
+const CREATE_TEMPLATES = [
+  { key: 'blank', label: '空白（带开始节点）', hint: '从零开始编排' },
+  { key: 'query-filter-output', label: '查询 → 过滤 → 输出', hint: '数据查询骨架' },
+  { key: 'constant-output', label: '常量数据演示', hint: '无需数据源，立即试跑' },
+] as const
+type CreateTemplate = (typeof CREATE_TEMPLATES)[number]['key']
+
+function templateDsl(key: CreateTemplate): FlowDSL {
+  if (key === 'query-filter-output') {
+    return {
+      nodes: [
+        { id: 'n1', type: 'start', label: '开始', config: { params: [] } },
+        { id: 'n2', type: 'sql_source', label: '数据查询', config: { datasource_id: null, sql: 'SELECT * FROM your_table', params: {} } },
+        { id: 'n3', type: 'transform', label: '数据转换', config: { operation: 'filter', rules: [{ expr: '' }] } },
+        { id: 'n4', type: 'output', label: '输出', config: { fields: [] } },
+      ],
+      edges: [
+        { id: 'e1', source: 'n1', target: 'n2' },
+        { id: 'e2', source: 'n2', target: 'n3' },
+        { id: 'e3', source: 'n3', target: 'n4' },
+      ],
+    }
+  }
+  if (key === 'constant-output') {
+    return {
+      nodes: [
+        { id: 'n1', type: 'constant', label: '常量数据', config: { fields: ['name', 'amount'], rows: [{ name: '示例', amount: 100 }] } },
+        { id: 'n2', type: 'output', label: '输出', config: { fields: [] } },
+      ],
+      edges: [{ id: 'e1', source: 'n1', target: 'n2' }],
+    }
+  }
+  // 空白：自动带「开始」节点（Coze/Dify 新建 workflow 都自带开始节点）
+  return {
+    nodes: [{ id: 'n1', type: 'start', label: '开始', config: { params: [] } }],
+    edges: [],
+  }
+}
 
 interface FlowItem {
   id: number
@@ -32,6 +73,7 @@ export default function FlowsPage() {
   const [error, setError] = useState('')
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
+  const [template, setTemplate] = useState<CreateTemplate>('blank')
   const [busy, setBusy] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
@@ -61,9 +103,11 @@ export default function FlowsPage() {
     if (!name.trim()) return
     setBusy(true)
     try {
-      const flow = await flowApi.create({ name: name.trim(), dsl: { nodes: [], edges: [] } })
+      // 按模板创建：空白模板自动带「开始」节点（不再发空 DSL 导致 422）
+      const flow = await flowApi.create({ name: name.trim(), dsl: templateDsl(template) })
       setCreating(false)
       setName('')
+      setTemplate('blank')
       navigate(`/flows/${flow.id}`)
     } catch (err: any) {
       setError(`创建失败：${err.message}`)
@@ -168,14 +212,26 @@ export default function FlowsPage() {
       </div>
 
       {creating && (
-        <form onSubmit={createFlow} className="card mb-5 flex items-center gap-2 p-3">
+        <form onSubmit={createFlow} className="card mb-5 flex flex-wrap items-center gap-2 p-3">
           <input className="input max-w-sm" placeholder="流程名称，如：库存查询" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+          {/* 从模板创建（问题7：一键生成骨架） */}
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] text-[#6f6f78]">模板</span>
+            <Segmented<CreateTemplate>
+              value={template}
+              onChange={setTemplate}
+              options={CREATE_TEMPLATES.map((t) => ({ value: t.key, label: t.label }))}
+            />
+          </div>
           <button type="submit" disabled={busy || !name.trim()} className="btn btn-primary">
             {busy ? '创建中…' : '创建并打开'}
           </button>
           <button type="button" onClick={() => setCreating(false)} className="btn">
             取消
           </button>
+          <div className="w-full text-[11px] text-[#6f6f78]">
+            {CREATE_TEMPLATES.find((t) => t.key === template)?.hint} — 创建后可继续拖入节点调整
+          </div>
         </form>
       )}
 
@@ -248,10 +304,11 @@ export default function FlowsPage() {
                   <button
                     onClick={(e) => {
                       e.stopPropagation()
-                      navigator.clipboard?.writeText(`${window.location.origin}/api/open/${f.id}/${f.current_version}`)
+                      // 用运行时 API base 拼真实地址（桌面端 tauri.localhost 域名是死链）
+                      navigator.clipboard?.writeText(`${getApiBase() || window.location.origin}/api/open/${f.id}/${f.current_version}`)
                     }}
                     className="rounded border border-[#333338] bg-[#232327] px-1.5 py-0.5 text-[10px] text-[#6f6f78] hover:text-[#e4e4e7]"
-                    title="复制开放端口地址"
+                    title="复制开放端口调用地址"
                   >
                     复制端口
                   </button>

@@ -33,7 +33,9 @@ function NodeSummary({ data }: { data: RFNodeData }) {
     case 'sql_source':
       return (
         <div className="space-y-1">
-          <div className="text-[11px] text-[#6f6f78]">{cfg.datasource_id ? `数据源 #${cfg.datasource_id}` : '未选择数据源'}</div>
+          <div className="text-[11px] text-[#6f6f78]">
+            {cfg.datasource_id != null ? (data.dsName ? `数据源：${data.dsName}` : `数据源 #${cfg.datasource_id}`) : '未选择数据源'}
+          </div>
           {cfg.sql && (
             <div className="max-h-12 overflow-hidden break-words rounded bg-[#2b2b31] p-1.5 font-mono text-[10px] leading-snug text-[#a1a1aa]">
               {cfg.sql}
@@ -44,7 +46,9 @@ function NodeSummary({ data }: { data: RFNodeData }) {
     case 'join':
       return (
         <div className="break-words font-mono text-[10px] text-[#a1a1aa]">
-          {cfg.left_node} + {cfg.right_node}
+          <span className="text-[#d4d4d8]">{data.leftLabel || cfg.left_node}</span>
+          <span className="text-[#6f6f78]"> + </span>
+          <span className="text-[#d4d4d8]">{data.rightLabel || cfg.right_node}</span>
           <div className="break-words text-[#6f6f78]">
             {cfg.join_type === 'left' ? 'LEFT' : 'INNER'} JOIN on {cfg.left_key || '?'} = {cfg.right_key || '?'}
           </div>
