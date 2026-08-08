@@ -471,7 +471,9 @@ function JoinEditor({ cfg, patchCfg, nodes }: { cfg: Record<string, any>; patchC
     .filter((n) => n.id !== (cfg.left_node === n.id ? cfg.right_node : cfg.left_node))
     .map((n) => {
       const d = n.data as RFNodeData
-      return { id: n.id, label: `${n.id} · ${d.label}` }
+      // P1-1：选项显示「显示名（类型）」，内部 id 只做 value，不裸露给用户
+      const label = d.label || NODE_META[d.nodeType]?.label || n.id
+      return { id: n.id, label: `${label}（${NODE_META[d.nodeType]?.label ?? '节点'}）` }
     })
   const nodeLabels = Object.fromEntries(nodeOptions.map((o) => [o.id, o.label]))
 

@@ -8,6 +8,10 @@ export interface RFNodeData {
   label: string
   nodeType: NodeType
   config: Record<string, any>
+  /** P1-1：节点 id → 显示名（join 卡片解析左/右表用），dslToRf 时注入 */
+  nodeNames?: Record<string, string>
+  /** P1-1：数据源名称（sql_source 卡片用），dslToRf 时注入 */
+  datasourceName?: string
   [key: string]: any
 }
 
@@ -40,12 +44,24 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
   }
 }
 
-export function dslToRf(dsl: FlowDSL): { nodes: RFNode[]; edges: RFEdge[] } {
+export function dslToRf(dsl: FlowDSL, datasources?: { id: number; name: string }[]): { nodes: RFNode[]; edges: RFEdge[] } {
+  // P1-1：节点 id → 显示名（上游引用在卡片/面板上以显示名呈现，不再泄漏内部 id）
+  const nodeNames: Record<string, string> = {}
+  for (const n of dsl.nodes) nodeNames[n.id] = n.label || NODE_META[n.type].label
+  const dsNames: Record<number, string> = {}
+  for (const ds of datasources ?? []) dsNames[ds.id] = ds.name
+
   const nodes: RFNode[] = dsl.nodes.map((n, i) => ({
     id: n.id,
     type: 'flowNode',
     position: n.position ?? { x: 120 + (i % 4) * 60, y: 80 + Math.floor(i / 4) * 60 },
-    data: { label: n.label || NODE_META[n.type].label, nodeType: n.type, config: n.config } as RFNodeData,
+    data: {
+      label: n.label || NODE_META[n.type].label,
+      nodeType: n.type,
+      config: n.config,
+      nodeNames,
+      datasourceName: n.config?.datasource_id != null ? dsNames[n.config.datasource_id] : undefined,
+    } as RFNodeData,
   }))
   const edges: RFEdge[] = dsl.edges.map((e) => ({
     id: e.id,

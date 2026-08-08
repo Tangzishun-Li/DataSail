@@ -203,6 +203,31 @@ def test_flow_crud_publish_debug(client, external_db):
     assert [v["version"] for v in versions] == ["v1", "v2"]
 
 
+def test_empty_dsl_create_allowed_publish_debug_rejected(client):
+    """P0-1：空 DSL 允许创建/保存（新建流程/清空画布），「至少一个节点」推迟到发布/试运行强制。"""
+    token = _login(client)
+    headers = _auth(token)
+
+    # 创建空流程（前端新建时默认带「开始」节点，但后端也允许空 DSL 落库）
+    r = client.post("/api/flows", json={"name": "空流程", "dsl": {"nodes": [], "edges": []}}, headers=headers)
+    assert r.status_code == 201, r.text
+    flow_id = r.json()["id"]
+
+    # 发布被拒（422），提示「至少需要一个节点」
+    r = client.post(f"/api/flows/{flow_id}/publish", headers=headers)
+    assert r.status_code == 422, r.text
+    assert "至少需要一个节点" in r.json()["detail"]
+
+    # 试运行同样被拒
+    r = client.post(f"/api/flows/{flow_id}/debug-run", json={"params": {}}, headers=headers)
+    assert r.status_code == 422, r.text
+    assert "至少需要一个节点" in r.json()["detail"]
+
+    # 保存空 DSL（清空画布后保存）允许
+    r = client.put(f"/api/flows/{flow_id}", json={"name": "空流程", "dsl": {"nodes": [], "edges": []}}, headers=headers)
+    assert r.status_code == 200, r.text
+
+
 def test_invalid_dsl_rejected(client, external_db):
     token = _login(client)
     bad_dsl = {

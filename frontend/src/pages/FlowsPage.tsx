@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ApiError, clearToken, flowApi } from '../api/client'
+import { ApiError, clearToken, flowApi, getApiBase } from '../api/client'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
+import { newId } from '../lib/dsl'
+import { NODE_META } from '../types'
 
 interface FlowItem {
   id: number
@@ -38,6 +40,7 @@ export default function FlowsPage() {
   const [renaming, setRenaming] = useState<FlowItem | null>(null)
   const [renameText, setRenameText] = useState('')
   const [deleting, setDeleting] = useState<FlowItem | null>(null)
+  const [copiedId, setCopiedId] = useState<number | null>(null)
   const navigate = useNavigate()
 
   const load = useCallback(async () => {
@@ -61,7 +64,15 @@ export default function FlowsPage() {
     if (!name.trim()) return
     setBusy(true)
     try {
-      const flow = await flowApi.create({ name: name.trim(), dsl: { nodes: [], edges: [] } })
+      // 新建流程自带「开始」节点（Coze/Dify 惯例）：空画布从声明参数开始，避免空 DSL 无法保存
+      const startNode = {
+        id: newId(),
+        type: 'start',
+        label: NODE_META.start.label,
+        config: { params: [] },
+        position: { x: 120, y: 100 },
+      }
+      const flow = await flowApi.create({ name: name.trim(), dsl: { nodes: [startNode], edges: [] } })
       setCreating(false)
       setName('')
       navigate(`/flows/${flow.id}`)
@@ -248,12 +259,16 @@ export default function FlowsPage() {
                   <button
                     onClick={(e) => {
                       e.stopPropagation()
-                      navigator.clipboard?.writeText(`${window.location.origin}/api/open/${f.id}/${f.current_version}`)
+                      // 统一用运行时 API base（桌面 App 是 http://127.0.0.1:8000，Web 是同源）拼调用地址，杜绝 tauri.localhost 死链
+                      const url = `${getApiBase() || window.location.origin}/api/open/${f.id}/${f.current_version}`
+                      navigator.clipboard?.writeText(url)
+                      setCopiedId(f.id)
+                      setTimeout(() => setCopiedId((c) => (c === f.id ? null : c)), 2000)
                     }}
                     className="rounded border border-[#333338] bg-[#232327] px-1.5 py-0.5 text-[10px] text-[#6f6f78] hover:text-[#e4e4e7]"
-                    title="复制开放端口地址"
+                    title="复制开放端口调用地址"
                   >
-                    复制端口
+                    {copiedId === f.id ? '已复制 ✓' : '复制端口'}
                   </button>
                 )}
               </div>

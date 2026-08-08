@@ -17,7 +17,7 @@ from sqlalchemy import create_engine, text
 from .dsl import (
     Aggregation, BranchConfig, ColumnSchema, ComputeExpr, DataFrame, FilterRule,
     JoinConfig, MapField, OutputConfig, SortField, SqlSourceConfig, StartConfig,
-    TransformConfig,
+    TransformConfig, clean_value,
 )
 from .sqlguard import validate_readonly_sql
 
@@ -441,6 +441,9 @@ def _finalize(row: dict, aggs: list[Aggregation]) -> dict:
         if a.func == "avg":
             vals = out[key]
             out[key] = round(sum(vals) / len(vals), 6) if vals else None
+        elif a.func == "sum":
+            # P1-3：浮点累加也会产生噪声（28992.749999999996），统一保留 6 位
+            out[key] = round(out[key], 6)
         elif a.func == "count_distinct":
             out[key] = len(out[key])
     return out
@@ -569,9 +572,8 @@ def execute_constant(cfg: ConstantConfig) -> DataFrame:
     """常量节点：内联数据直接作为数据帧。"""
     records = [dict(r) for r in cfg.rows]
     if cfg.fields:
-        df = DataFrame.from_records(records)
-        # 按声明的字段顺序输出，缺字段补 null
-        out = [{f: r.get(f) for f in cfg.fields} for r in records]
+        # P1-3：直构 DataFrame 也走浮点清理（from_records 的 clean_records 不适用此路径）
+        out = [{f: clean_value(r.get(f)) for f in cfg.fields} for r in records]
         return DataFrame(
             schema=[ColumnSchema(name=f) for f in cfg.fields],
             records=out,
