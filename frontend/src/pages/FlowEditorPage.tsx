@@ -1003,13 +1003,25 @@ function DebugPanel({
   /** 节点 id → 显示名/类型（试运行中间输出可读，问题5） */
   nodeMeta?: Record<string, { label: string; type: NodeType }>
 }) {
-  const output = debug.output?.records ?? []
-  const cols = useMemo(() => {
-    if (!output.length) return []
+  // 稳定引用：debug 不变时 records 数组引用不变（否则 useMemo 每次渲染都会重算）
+  const output = useMemo(() => debug.output?.records ?? [], [debug])
+  // 全部列：跨所有记录取并集（不只从前 20 行采样，避免遗漏后续行才出现的字段）
+  const allCols = useMemo(() => {
     const names = new Set<string>()
-    for (const r of output.slice(0, 20)) for (const k of Object.keys(r)) names.add(k)
-    return [...names].slice(0, 8)
+    for (const r of output) for (const k of Object.keys(r)) names.add(k)
+    return [...names]
   }, [output])
+  // A3：默认仅展示 8 列 × 20 行；「查看全部」展开为全列 + 分段加载（200 行/段）
+  const [expanded, setExpanded] = useState(false)
+  const [rowLimit, setRowLimit] = useState(20)
+  useEffect(() => {
+    // 新的试运行结果到达时复位，避免旧结果的展开/分页残留
+    setExpanded(false)
+    setRowLimit(20)
+  }, [debug])
+  const truncated = allCols.length > 8 || output.length > 20
+  const cols = expanded ? allCols : allCols.slice(0, 8)
+  const visibleRows = expanded ? output.slice(0, rowLimit) : output.slice(0, 20)
 
   const focusNode = (nid: string) => window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: nid }))
 
@@ -1031,37 +1043,90 @@ function DebugPanel({
           {output.length === 0 ? (
             <div className="rounded-md border border-dashed border-[#333338] p-4 text-center text-xs text-[#6f6f78]">无记录</div>
           ) : (
-            <div className="overflow-x-auto rounded-md border border-[#333338]">
-              <table className="tbl !text-xs">
-                <thead>
-                  <tr>
-                    {cols.map((c) => (
-                      <th key={c} title={`字段名：${c}`}>
-                        {/* 问题9：表头显示字段中文备注（字段字典），原文小字在下 */}
-                        {fieldNotes?.[c] ? (
-                          <span className="block leading-tight">{fieldNotes[c]}</span>
-                        ) : null}
-                        <span className={`${fieldNotes?.[c] ? 'block font-mono text-[9px] font-normal text-[#6f6f78]' : 'font-mono'}`}>
-                          {c}
-                        </span>
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {output.slice(0, 20).map((r, i) => (
-                    <tr key={i}>
+            <>
+              {/* A3：截断提示 + 查看全部 / 导出（导出不受截断限制，导出完整数据） */}
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="text-[10px] leading-tight text-[#6f6f78]">
+                  {truncated
+                    ? expanded
+                      ? `已展开全部 ${allCols.length} 列 · 已加载 ${visibleRows.length} / ${output.length} 行`
+                      : `仅显示前 8 列 · 前 20 行（共 ${output.length} 行 ${allCols.length} 列）`
+                    : `共 ${output.length} 行 ${allCols.length} 列`}
+                </span>
+                <span className="flex shrink-0 gap-1">
+                  {truncated && (
+                    <button
+                      onClick={() => {
+                        if (expanded) {
+                          setExpanded(false)
+                          setRowLimit(20)
+                        } else {
+                          setExpanded(true)
+                          setRowLimit(200)
+                        }
+                      }}
+                      className="btn btn-ghost px-1.5 py-0.5 text-[10px]"
+                      title={expanded ? '收起，回到 8 列 × 20 行预览' : '展开全部列，全部行分段加载'}
+                    >
+                      {expanded ? '收起' : '查看全部'}
+                    </button>
+                  )}
+                  <button
+                    onClick={() => exportCsv(output, allCols, `试运行输出_${stamp()}.csv`)}
+                    className="btn btn-ghost px-1.5 py-0.5 text-[10px]"
+                    title={`导出全部 ${output.length} 行 × ${allCols.length} 列（不受截断限制）`}
+                  >
+                    导出 CSV
+                  </button>
+                  <button
+                    onClick={() => exportJson(output, `试运行输出_${stamp()}.json`)}
+                    className="btn btn-ghost px-1.5 py-0.5 text-[10px]"
+                    title={`导出全部 ${output.length} 行 × ${allCols.length} 列（不受截断限制）`}
+                  >
+                    导出 JSON
+                  </button>
+                </span>
+              </div>
+              <div className="overflow-x-auto rounded-md border border-[#333338]">
+                <table className="tbl !text-xs">
+                  <thead>
+                    <tr>
                       {cols.map((c) => (
-                        <td key={c} className="max-w-[140px] truncate font-mono text-[11px]">
-                          {/* 问题6：数值浮点噪声 → 千分位 + 最多 6 位小数 */}
-                          {formatCell(r[c])}
-                        </td>
+                        <th key={c} title={`字段名：${c}`}>
+                          {/* 问题9：表头显示字段中文备注（字段字典），原文小字在下 */}
+                          {fieldNotes?.[c] ? (
+                            <span className="block leading-tight">{fieldNotes[c]}</span>
+                          ) : null}
+                          <span className={`${fieldNotes?.[c] ? 'block font-mono text-[9px] font-normal text-[#6f6f78]' : 'font-mono'}`}>
+                            {c}
+                          </span>
+                        </th>
                       ))}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {visibleRows.map((r, i) => (
+                      <tr key={i}>
+                        {cols.map((c) => (
+                          <td key={c} className="max-w-[140px] truncate font-mono text-[11px]" title={cellText(r[c])}>
+                            {/* 问题6：数值浮点噪声 → 千分位 + 最多 6 位小数；title 悬浮显示完整原值 */}
+                            {formatCell(r[c])}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {expanded && output.length > rowLimit && (
+                <button
+                  onClick={() => setRowLimit((l) => l + 200)}
+                  className="mt-1.5 w-full rounded-md border border-[#333338] bg-[#232327] px-2 py-1.5 text-[11px] text-[#a1a1aa] hover:text-[#e4e4e7]"
+                >
+                  加载更多（已显示 {rowLimit} / {output.length} 行）
+                </button>
+              )}
+            </>
           )}
         </div>
 
@@ -1102,6 +1167,11 @@ function DebugPanel({
                       1
                     )}
                   </pre>
+                  {df.records.length > 15 && (
+                    <div className="border-t border-[#333338] px-2 py-1 text-[9px] text-[#6f6f78]">
+                      仅预览前 15 条（共 {df.records.length} 条）
+                    </div>
+                  )}
                 </details>
               )
             })}
@@ -1119,7 +1189,57 @@ function formatCell(v: any): string {
     const rounded = Number(v.toFixed(6))
     return rounded.toLocaleString('zh-CN', { maximumFractionDigits: 6 })
   }
-  return String(v ?? '')
+  return cellText(v)
+}
+
+/* ---------- A3：单元格完整文本 / 导出 CSV / JSON ---------- */
+
+/** 单元格的完整原值文本：对象/数组 JSON 序列化，其余直接转字符串（悬浮 title / 导出用） */
+function cellText(v: any): string {
+  if (v === null || v === undefined) return ''
+  if (typeof v === 'object') {
+    try {
+      return JSON.stringify(v)
+    } catch {
+      return String(v)
+    }
+  }
+  return String(v)
+}
+
+/** 当前时间戳（导出文件名用），如 20260809_143000 */
+function stamp(): string {
+  const d = new Date()
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
+}
+
+/** 触发浏览器下载（Blob + 临时 <a>） */
+function downloadFile(name: string, mime: string, content: BlobPart) {
+  const url = URL.createObjectURL(new Blob([content], { type: mime }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000)
+}
+
+/** 导出 CSV：BOM 让 Excel 正确识别 UTF-8 中文；含逗号/引号/换行的字段按 RFC4180 转义 */
+function exportCsv(rows: any[], cols: string[], filename: string) {
+  const esc = (v: any) => {
+    const s = cellText(v)
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+  }
+  const lines = [cols.map((c) => esc(c)).join(',')]
+  for (const r of rows) lines.push(cols.map((c) => esc(r[c])).join(','))
+  downloadFile(filename, 'text/csv;charset=utf-8', '\uFEFF' + lines.join('\r\n'))
+}
+
+/** 导出 JSON：完整原始记录（不受截断限制，保留浮点原值） */
+function exportJson(rows: any[], filename: string) {
+  downloadFile(filename, 'application/json;charset=utf-8', JSON.stringify(rows, null, 2))
 }
 
 /** 递归清理记录里的浮点噪声（JSON 预览用） */
