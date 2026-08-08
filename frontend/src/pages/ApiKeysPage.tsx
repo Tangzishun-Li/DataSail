@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { apiKeyApi, flowApi } from '../api/client'
 import { ConfirmDialog, Select } from '../components/ui'
+import { toast } from '../lib/toast'
 import type { ApiKeyItem } from '../types'
 
 export default function ApiKeysPage() {
@@ -26,21 +27,36 @@ export default function ApiKeysPage() {
       rate_limit_per_minute: Number(form.rate_limit_per_minute),
     }
     if (form.expires_at) body.expires_at = new Date(form.expires_at).toISOString()
-    const r = await apiKeyApi.create(body)
-    setNewKey(r.key)
-    setForm({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
-    load()
+    try {
+      const r = await apiKeyApi.create(body)
+      setNewKey(r.key)
+      setForm({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
+      toast.success(`已创建 Key「${body.name}」`)
+      load()
+    } catch (err: any) {
+      toast.error(`创建失败：${err.message}`)
+    }
   }
 
   const toggle = async (k: ApiKeyItem) => {
-    await apiKeyApi.toggle(k.id, !k.enabled)
-    load()
+    try {
+      await apiKeyApi.toggle(k.id, !k.enabled)
+      toast.success(k.enabled ? `已禁用 Key「${k.name}」` : `已启用 Key「${k.name}」`)
+      load()
+    } catch (err: any) {
+      toast.error(`操作失败：${err.message}`)
+    }
   }
 
   const remove = async (k: ApiKeyItem) => {
-    await apiKeyApi.remove(k.id)
-    setDeleting(null)
-    load()
+    try {
+      await apiKeyApi.remove(k.id)
+      setDeleting(null)
+      toast.success(`已删除 Key「${k.name}」`)
+      load()
+    } catch (err: any) {
+      toast.error(`删除失败：${err.message}`)
+    }
   }
 
   return (

@@ -1,13 +1,12 @@
 import { useEffect, useState } from 'react'
 import { getMe, usersApi } from '../api/client'
 import { ConfirmDialog, Modal } from '../components/ui'
+import { toast } from '../lib/toast'
 import type { User } from '../types'
 
 export default function UsersPage() {
   const [users, setUsers] = useState<User[]>([])
   const [form, setForm] = useState({ username: '', password: '', is_admin: false })
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   // 行内操作：重置密码 / 确认禁用
   const [resetTarget, setResetTarget] = useState<User | null>(null)
   const [resetPwd, setResetPwd] = useState('')
@@ -21,14 +20,8 @@ export default function UsersPage() {
     load()
   }, [])
 
-  const flash = (msg: string) => {
-    setNotice(msg)
-    setTimeout(() => setNotice(''), 3000)
-  }
-
   const create = async (e: React.FormEvent) => {
     e.preventDefault()
-    setError('')
     try {
       await usersApi.create({
         username: form.username.trim(),
@@ -36,10 +29,10 @@ export default function UsersPage() {
         is_admin: form.is_admin,
       })
       setForm({ username: '', password: '', is_admin: false })
-      flash(`用户「${form.username.trim()}」创建成功`)
+      toast.success(`用户「${form.username.trim()}」创建成功`)
       load()
     } catch (err: any) {
-      setError(err.message || '创建失败')
+      toast.error(err.message || '创建失败')
     }
   }
 
@@ -47,24 +40,33 @@ export default function UsersPage() {
     if (!resetTarget || resetPwd.length < 6) return
     try {
       await usersApi.patch(resetTarget.id, { password: resetPwd })
-      flash(`已重置「${resetTarget.username}」的密码`)
+      toast.success(`已重置「${resetTarget.username}」的密码`)
       setResetTarget(null)
       setResetPwd('')
     } catch (err: any) {
-      setError(err.message)
+      toast.error(err.message)
     }
   }
 
   const toggleAdmin = async (u: User) => {
-    await usersApi.patch(u.id, { is_admin: !u.is_admin })
-    load()
+    try {
+      await usersApi.patch(u.id, { is_admin: !u.is_admin })
+      toast.success(u.is_admin ? `已取消「${u.username}」的管理员` : `已设为「${u.username}」管理员`)
+      load()
+    } catch (err: any) {
+      toast.error(err.message)
+    }
   }
 
   const toggleActive = async (u: User) => {
-    await usersApi.patch(u.id, { is_active: !u.is_active })
-    setDisableTarget(null)
-    flash(u.is_active ? `已禁用「${u.username}」，其登录将立即失效` : `已启用「${u.username}」`)
-    load()
+    try {
+      await usersApi.patch(u.id, { is_active: !u.is_active })
+      setDisableTarget(null)
+      toast.success(u.is_active ? `已禁用「${u.username}」，其登录将立即失效` : `已启用「${u.username}」`)
+      load()
+    } catch (err: any) {
+      toast.error(err.message)
+    }
   }
 
   return (
@@ -73,9 +75,6 @@ export default function UsersPage() {
       <p className="mb-5 mt-0.5 text-xs text-[#6f6f78]">
         管理员可创建用户、重置密码、调整角色与启停账号。普通用户登录后仅能看到自己创建的资源（数据源 / 流程 / API Key / 定时任务）。
       </p>
-
-      {notice && <div className="card mb-4 border-[#22c55e]/40 p-3 text-xs text-[#86efac]">{notice}</div>}
-      {error && <div className="card mb-4 border-[#ef4444]/40 p-3 text-xs text-[#fca5a5]">{error}</div>}
 
       <form onSubmit={create} className="card mb-5 grid gap-3 p-4 sm:grid-cols-[1fr_1fr_auto_auto]">
         <input

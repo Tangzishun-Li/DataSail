@@ -12,6 +12,7 @@ import MonitorPage from './pages/MonitorPage'
 import UsersPage from './pages/UsersPage'
 import DocsPage from './pages/DocsPage'
 import { authApi, clearMe, clearToken, getApiBase, getMe, getToken } from './api/client'
+import { ToastHost } from './components/Toast'
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -170,6 +171,7 @@ function Layout() {
 export default function App() {
   return (
     <HashRouter>
+      <ToastHost />
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         {/* 只读分享视图：公开路由（不要求登录），token 鉴权在后端 */}

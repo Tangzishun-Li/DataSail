@@ -275,6 +275,16 @@ select.input option {
     transform: none;
   }
 }
+@keyframes ds-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
 .ds-pop {
   animation: ds-pop 0.16s cubic-bezier(0.2, 0.8, 0.3, 1);
   transform-origin: top center;
@@ -284,6 +294,9 @@ select.input option {
 }
 .ds-modal-in {
   animation: ds-modal-in 0.2s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+.ds-toast-in {
+  animation: ds-toast-in 0.18s cubic-bezier(0.2, 0.8, 0.3, 1);
 }
 
 /* ============ React Flow 深色覆盖 ============ */

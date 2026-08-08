@@ -7,10 +7,10 @@ import ShareDialog from '../components/ShareDialog'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
 import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
+import { toast } from '../lib/toast'
 import type { DebugResult, FlowDSL, FlowRun, NodeType, StartParam } from '../types'
 import { NODE_META } from '../types'
 
-type Msg = { ok: boolean; text: string }
 type EditorMode = 'visual' | 'json'
 /** Office 风格功能区标签页 */
 type RibbonTab = 'file' | 'edit' | 'run' | 'view' | 'data'
@@ -28,7 +28,6 @@ export default function FlowEditorPage() {
   const [mode, setMode] = useState<EditorMode>('visual')
   const [jsonText, setJsonText] = useState('')
   const [jsonError, setJsonError] = useState('')
-  const [msg, setMsg] = useState<Msg | null>(null)
   const [debug, setDebug] = useState<DebugResult | null>(null)
   const [running, setRunning] = useState(false)
   const [publishInfo, setPublishInfo] = useState<{ version: string; url: string } | null>(null)
@@ -73,10 +72,7 @@ export default function FlowEditorPage() {
     dirtyRef.current = dirty
   }, [dirty])
 
-  const flash = (ok: boolean, text: string) => {
-    setMsg({ ok, text })
-    setTimeout(() => setMsg((m) => (m && m.text === text ? null : m)), 4000)
-  }
+  const flash = (ok: boolean, text: string) => (ok ? toast.success(text) : toast.error(text))
 
   const load = useCallback(async () => {
     try {
@@ -105,7 +101,7 @@ export default function FlowEditorPage() {
         .then((list) => setDatasources((list ?? []).map((ds: any) => ({ id: ds.id, name: ds.name }))))
         .catch(() => setDatasources([]))
     } catch (err: any) {
-      setMsg({ ok: false, text: err.message })
+      toast.error(err.message)
       if (err instanceof ApiError && err.status === 401) {
         clearToken()
         navigate('/login')
@@ -624,12 +620,6 @@ export default function FlowEditorPage() {
           <button onClick={openNote} className="btn shrink-0 px-2 py-1 text-[11px]" title="编辑备注（弹窗内可写多行）">
             编辑
           </button>
-        </div>
-      )}
-
-      {msg && (
-        <div className={`border-b px-4 py-1.5 text-xs ${msg.ok ? 'border-[#22c55e]/30 bg-[#22c55e]/10 text-[#86efac]' : 'border-[#ef4444]/30 bg-[#ef4444]/10 text-[#fca5a5]'}`}>
-          {msg.text}
         </div>
       )}
 
