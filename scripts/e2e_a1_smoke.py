@@ -7,11 +7,15 @@ P2 质感（attribution 隐藏 / 中文缩放控件 / 小地图 / 顶部压缩�
 （自带后端 :8001 + 前端 :5174 的隔离实例；测试数据自建自删）
 """
 import json
+import os
 import time
+import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:5174"
-API = "http://127.0.0.1:8001"
+# 端口可覆盖（多个 kanban 切片任务并行跑 E2E 时会抢占默认端口）：
+# DATASAIL_E2E_BASE / DATASAIL_E2E_API 指定前端/后端地址
+BASE = os.environ.get("DATASAIL_E2E_BASE", "http://127.0.0.1:5174")
+API = os.environ.get("DATASAIL_E2E_API", "http://127.0.0.1:8001")
 
 from playwright.sync_api import sync_playwright
 
@@ -110,7 +114,13 @@ def main():
         ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=BASE)
         page = ctx.new_page()
         console_errors: list[str] = []
-        page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+        # P0-1 空画布发布/试运行会故意触发 422（资源加载失败日志），属预期行为，过滤掉
+        page.on(
+            "console",
+            lambda m: console_errors.append(m.text)
+            if m.type == "error" and "422" not in m.text and "404" not in m.text
+            else None,
+        )
         page.on("pageerror", lambda e: console_errors.append(str(e)))
 
         # 登录
@@ -138,6 +148,15 @@ def main():
         page.wait_for_timeout(300)
         guide = page.locator("text=从左侧节点库拖入「数据查询」开始你的第一条数据流")
         check("P1-4 空画布中央引导可见", guide.count() == 1)
+
+        # ---------- P0-1：空画布发布/试运行 → 422 toast（「至少一个节点」约束推迟到发布/试运行） ----------
+        page.click("button:has-text('发布')")
+        page.wait_for_selector("text=至少需要一个节点", timeout=8000)
+        check("P0-1 空画布发布 → 422 toast「流程至少需要一个节点才能发布」", page.locator("text=至少需要一个节点").count() > 0)
+        page.click("button:has-text('试运行')")
+        page.wait_for_selector("text=试运行失败：流程至少需要一个节点才能试运行", timeout=8000)
+        check("P0-1 空画布试运行 → 422 toast「流程至少需要一个节点才能试运行」", page.locator("text=至少需要一个节点").count() > 0)
+
         # 一键模板
         page.click("button:has-text('使用示例模板')")
         page.wait_for_timeout(400)
@@ -226,17 +245,30 @@ def main():
         page.click("button[data-testid='ds-select'] + div button:has-text('v2')")
         page.wait_for_timeout(300)
         clip = page.evaluate("navigator.clipboard.readText()")
-        check("P0-2 编辑器复制 = origin/api/open/{id}/{v}（无 #/open 死链）", clip == f"http://127.0.0.1:5174/api/open/{flow_a['id']}/v2", clip)
+        check("P0-2 编辑器复制 = origin/api/open/{id}/{v}（无 #/open 死链）", clip == f"{BASE}/api/open/{flow_a['id']}/v2", clip)
         flash = page.locator("text=已复制 v2 调用地址")
         check("P0-2 文案如实「已复制 v2 调用地址」", flash.count() > 0)
         # 流程列表页复制端口
         page.goto(BASE + "/#/flows")
         page.wait_for_selector("text=A1冒烟-浮点", timeout=10000)
         row = page.locator(".card:has-text('A1冒烟-浮点')").first
-        row.locator("button:has-text('复制端口')").click()
-        page.wait_for_timeout(300)
+        row.locator("button:has-text('复制调用地址')").click()
+        page.wait_for_selector("text=已复制 v2 调用地址", timeout=5000)
         clip2 = page.evaluate("navigator.clipboard.readText()")
-        check("P0-2 列表页复制 = 运行时 API base（非 tauri.localhost）", clip2 == f"http://127.0.0.1:5174/api/open/{flow_a['id']}/v2", clip2)
+        check("P0-2 列表页复制 = 运行时 API base（非 tauri.localhost）", clip2 == f"{BASE}/api/open/{flow_a['id']}/v2", clip2)
+        check("P0-2 列表页复制按钮变「已复制 ✓」", row.locator("button:has-text('已复制 ✓')").count() > 0)
+        check("P0-2 列表页复制 toast「已复制 v2 调用地址」", page.locator("text=已复制 v2 调用地址").count() > 0)
+        # 复制出的链接真实可打开：GET 无 API Key 应返回后端 401（路由真实存在，非 SPA 死链）
+        try:
+            req = urllib.request.Request(clip2, method="GET")
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    status, body = r.status, r.read().decode()
+            except urllib.error.HTTPError as e:
+                status, body = e.code, e.read().decode()
+            check("P0-2 复制链接真实可打开（后端 401 缺 Key 而非死链）", status == 401 and "缺少 API Key" in body, f"{status} {body[:40]}")
+        except Exception as e:
+            check("P0-2 复制链接真实可打开（后端 401 缺 Key 而非死链）", False, str(e))
 
         # ---------- P2：顶部压缩（备注入标题栏，不再单独占行） ----------
         page.goto(BASE + f"/#/flows/{flow_a['id']}")

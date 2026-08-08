@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ApiError, clearToken, flowApi, getApiBase } from '../api/client'
+import { ApiError, clearToken, flowApi, openApiUrl } from '../api/client'
 import ShareDialog from '../components/ShareDialog'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
+import { copyText } from '../lib/clipboard'
 import { FLOW_TEMPLATES } from '../lib/templates'
 import type { FlowDSL } from '../types'
 
@@ -214,6 +215,22 @@ export default function FlowsPage() {
     }
   }
 
+  /** P0-2：复制开放端口调用地址（桌面端运行时 API base / Web 同源），带成功/失败反馈 */
+  const copyEndpoint = async (f: FlowItem) => {
+    const url = openApiUrl(f.id, f.current_version)
+    const ok = await copyText(url)
+    if (ok) {
+      setCopiedId(f.id)
+      setError('')
+      setMsg(`已复制 ${f.current_version} 调用地址`)
+      setTimeout(() => setMsg(''), 4000)
+      setTimeout(() => setCopiedId((c) => (c === f.id ? null : c)), 2000)
+    } else {
+      // 剪贴板权限拒绝 / 降级也失败：把地址亮出来，用户可以手动复制
+      setError(`复制失败：浏览器未授权剪贴板，请手动复制 ${url}`)
+    }
+  }
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     return flows.filter((f) => {
@@ -391,16 +408,16 @@ export default function FlowsPage() {
                   <button
                     onClick={(e) => {
                       e.stopPropagation()
-                      // 统一用运行时 API base（桌面 App 是 http://127.0.0.1:8000，Web 是同源）拼调用地址，杜绝 tauri.localhost 死链
-                      const url = `${getApiBase() || window.location.origin}/api/open/${f.id}/${f.current_version}`
-                      navigator.clipboard?.writeText(url)
-                      setCopiedId(f.id)
-                      setTimeout(() => setCopiedId((c) => (c === f.id ? null : c)), 2000)
+                      copyEndpoint(f)
                     }}
-                    className="rounded border border-[#333338] bg-[#232327] px-1.5 py-0.5 text-[10px] text-[#6f6f78] hover:text-[#e4e4e7]"
+                    className={`rounded border px-1.5 py-0.5 text-[10px] ${
+                      copiedId === f.id
+                        ? 'border-[#22c55e]/40 bg-[#22c55e]/10 text-[#86efac]'
+                        : 'border-[#333338] bg-[#232327] text-[#6f6f78] hover:text-[#e4e4e7]'
+                    }`}
                     title="复制开放端口调用地址"
                   >
-                    {copiedId === f.id ? '已复制 ✓' : '复制端口'}
+                    {copiedId === f.id ? '已复制 ✓' : '复制调用地址'}
                   </button>
                 )}
               </div>

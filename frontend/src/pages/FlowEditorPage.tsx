@@ -7,6 +7,7 @@ import ShareDialog from '../components/ShareDialog'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
 import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
+import { copyText } from '../lib/clipboard'
 import { NODE_META } from '../types'
 import type { DebugResult, FlowDSL, FlowNode, FlowRun, StartParam } from '../types'
 
@@ -573,11 +574,13 @@ export default function FlowEditorPage() {
                   optionLabels={Object.fromEntries(
                     versions.map((v) => [v.version, `${v.version} · ${v.created_at ? new Date(v.created_at).toLocaleString() : ''}`]),
                   )}
-                  onChange={(v) => {
+                  onChange={async (v) => {
                     if (v) {
                       // 复制真实调用地址（桌面端用运行时 API base，Web 用同源）——不再复制死链
-                      navigator.clipboard?.writeText(openApiUrl(flowId, v))
-                      flash(true, `已复制 ${v} 调用地址（POST /api/open/${flowId}/${v}）`)
+                      const url = openApiUrl(flowId, v)
+                      const ok = await copyText(url)
+                      if (ok) flash(true, `已复制 ${v} 调用地址（POST /api/open/${flowId}/${v}）`)
+                      else flash(false, `复制失败：浏览器未授权剪贴板，请手动复制 ${url}`)
                     }
                   }}
                   placeholder={`版本历史 (${versions.length})`}
