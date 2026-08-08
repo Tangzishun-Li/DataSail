@@ -16,7 +16,8 @@ const SECTIONS = [
   { id: 'sec-api', no: '04', title: '发布与开放 API', sub: '版本迭代 · curl 调用 · 错误码' },
   { id: 'sec-apikey', no: '05', title: 'API Key', sub: '作用域 · 过期 · 限流' },
   { id: 'sec-benchmark', no: '06', title: '思维链基准', sub: '18 节点电商经营分析' },
-  { id: 'sec-faq', no: '07', title: '常见问题', sub: '布局 / 保存 / 管理' },
+  { id: 'sec-interact', no: '07', title: '编辑体验', sub: '功能区 · 撤销重做 · 手势 · 字段字典' },
+  { id: 'sec-faq', no: '08', title: '常见问题', sub: '布局 / 保存 / 管理' },
 ]
 
 function Card({ title, children }: { title: string; children: React.ReactNode }) {
@@ -332,8 +333,50 @@ curl "http://127.0.0.1:8000/api/open/1/v1?status=PAID&format=csv" \\
           </p>
         </Card>
 
+        {/* 编辑体验（Run 10：功能区 / 撤销重做 / 手势 / 字段字典） */}
+        <h2 id="sec-interact" className={S.h2}>7. 编辑体验</h2>
+        <Card title="功能区：工具分类摆放（Office/WPS 风格）">
+          <p className={S.p}>
+            编辑器顶部按「文件 / 编辑 / 运行 / 视图 / 数据」分类摆放工具，不再把所有按钮堆在一行：
+            <span className={S.code}>文件</span>＝保存 / 另存为副本 / 导出 JSON / 归档 / 删除；
+            <span className={S.code}>编辑</span>＝撤销 / 重做 / 自动整理 / 删除选中；
+            <span className={S.code}>运行</span>＝试运行 / 发布 / 调用记录 / 定时任务；
+            <span className={S.code}>视图</span>＝可视化/JSON 模式切换与节点库、属性面板、小地图开关；
+            <span className={S.code}>数据</span>＝字段字典 / 数据源管理。
+            进入编辑器后顶部导航标签自动隐藏（沉浸式编辑），返回列表或切换页面仍有未保存提醒。
+          </p>
+        </Card>
+        <Card title="撤销 / 重做">
+          <p className={S.p}>
+            <span className={S.code}>Ctrl/Cmd+Z</span> 撤销、<span className={S.code}>Ctrl/Cmd+Shift+Z</span>（或
+            <span className={S.code}>Ctrl/Cmd+Y</span>）重做，也可在「编辑」功能区点按钮。添加节点、连线、
+            拖动位置、删除、属性修改均可撤销（最多 60 步）。
+          </p>
+        </Card>
+        <Card title="画布手势（触控板 / 鼠标）">
+          <p className={S.p}>
+            触控板：<strong className="text-[#e4e4e7]">双指上下左右滑动</strong>＝平移画布（跟手），
+            <strong className="text-[#e4e4e7]">双指捏合</strong>＝缩放；
+            鼠标：<strong className="text-[#e4e4e7]">按住左键拖动</strong>＝平移，<strong className="text-[#e4e4e7]">Ctrl+滚轮</strong>＝缩放。
+            点击右下角<b className="text-[#e4e4e7]">小地图</b>任意位置可直接跳转到对应区域。
+          </p>
+        </Card>
+        <Card title="字段字典（字段太多不糊涂）">
+          <p className={S.p}>
+            在「数据」功能区打开<b className="text-[#e4e4e7]">字段字典</b>，给每个字段登记中文名/业务含义（如
+            <span className={S.code}>order_id</span> → 订单ID）。登记后三处可见：试运行结果<b className="text-[#e4e4e7]">表头</b>直接显示中文名（原文小字在下）、
+            画布<b className="text-[#e4e4e7]">属性面板</b>显示当前节点用到的字段备注、节点编辑时底部有「字段字典」入口。
+            字典随流程 DSL 一起保存，发布版本同样携带。
+          </p>
+        </Card>
+        <Card title="备注与多行文本">
+          <p className={S.p}>
+            流程备注栏：鼠标<b className="text-[#e4e4e7]">悬停</b>查看全文，<b className="text-[#e4e4e7]">点击</b>弹出多行编辑框，不占用画布空间。
+          </p>
+        </Card>
+
         {/* 常见问题 */}
-        <h2 id="sec-faq" className={S.h2}>7. 常见问题</h2>
+        <h2 id="sec-faq" className={S.h2}>8. 常见问题</h2>
         <Card title="Q：节点位置乱/重叠怎么办？">
           <p className={S.p}>
             打开流程时自动检测重叠并整理；也可点画布右上角「自动整理」按拓扑分层排布（同级节点纵向排布、

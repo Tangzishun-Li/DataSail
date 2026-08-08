@@ -138,7 +138,9 @@ export function autoLayout(dsl: FlowDSL, sizes?: Record<string, { w: number; h: 
 /** 把布局结果写回 DSL（返回新 DSL，不修改入参）；sizes 传实际测量尺寸时按真实尺寸排布 */
 export function applyLayout(dsl: FlowDSL, sizes?: Record<string, { w: number; h: number }>): FlowDSL {
   const positions = autoLayout(dsl, sizes)
+  // 注意保留 DSL 顶层多余键（如 field_notes 字段字典），只重排 nodes/edges
   return {
+    ...dsl,
     nodes: dsl.nodes.map((n) => ({ ...n, position: positions[n.id] ?? n.position })),
     edges: dsl.edges,
   }

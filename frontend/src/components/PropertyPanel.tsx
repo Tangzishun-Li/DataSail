@@ -14,6 +14,9 @@ interface Props {
   onUpdateNode: (id: string, patch: Partial<{ label: string; config: Record<string, any> }>) => void
   onUpdateEdgeCondition: (id: string, condition: boolean | undefined) => void
   onDelete: () => void
+  /** 字段字典：字段名 → 中文备注（问题9：节点编辑时也能看到字段含义） */
+  fieldNotes?: Record<string, string>
+  onOpenFieldNotes?: () => void
 }
 
 /* ---------- 基础控件 ---------- */
@@ -146,7 +149,7 @@ function JsonArea({ label, value, onChange, rows, placeholder, hint }: { label: 
 
 /* ---------- 主面板 ---------- */
 
-export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdateEdgeCondition, onDelete }: Props) {
+export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes }: Props) {
   const data = node?.data as RFNodeData | undefined
   const cfg = useMemo(() => data?.config || {}, [data?.config])
   const [datasources, setDatasources] = useState<{ id: number; name: string; db_type: string }[]>([])
@@ -161,6 +164,16 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
   const patchCfg = (patch: Record<string, any>) => {
     if (node) onUpdateNode(node.id, { config: { ...cfg, ...patch } })
   }
+
+  // 字段字典相关：本节点配置里出现过的字段（问题9c：节点编辑时可见字段中文备注）
+  // 注意：必须放在所有条件 return 之前（Hooks 顺序规则）
+  const relevantNotes = useMemo(() => {
+    if (!fieldNotes || !Object.keys(fieldNotes).length) return [] as [string, string][]
+    const blob = JSON.stringify(cfg)
+    return Object.entries(fieldNotes)
+      .filter(([f]) => f && blob.includes(f))
+      .slice(0, 12) as [string, string][]
+  }, [fieldNotes, cfg])
 
   if (!node && !edge) {
     return (
@@ -242,6 +255,7 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
 
   const nodeType = data!.nodeType
   const meta = NODE_META[nodeType]
+
   return (
     <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
       <div className="flex items-center gap-2 border-b border-[#333338] px-4 py-3">
@@ -348,6 +362,28 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
             placeholder='[{"field": "product_id", "as": "productId"}]'
             hint='{"field": 原字段, "as": 输出名称}'
           />
+        )}
+
+        {/* 字段字典：本节点用到的字段的中文备注（问题9c：编辑时也能看懂字段含义） */}
+        {relevantNotes.length > 0 && (
+          <div className="rounded-md border border-[#333338] bg-[#232327] p-3">
+            <div className="label !mb-1.5">字段备注（中文名）</div>
+            <div className="space-y-1">
+              {relevantNotes.map(([f, note]) => (
+                <div key={f} className="flex items-baseline gap-2 text-[11px]">
+                  <span className="shrink-0 font-mono text-[#93c5fd]">{f}</span>
+                  <span className="truncate text-[#a1a1aa]" title={note}>
+                    {note}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        {fieldNotes && Object.keys(fieldNotes).length > 0 && (
+          <button onClick={onOpenFieldNotes} className="btn w-full justify-center !text-[11px]">
+            字段字典（{Object.keys(fieldNotes).length} 条）
+          </button>
         )}
       </div>
       <div className="border-t border-[#333338] p-3">

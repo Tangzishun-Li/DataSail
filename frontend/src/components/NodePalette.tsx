@@ -82,7 +82,7 @@ export default function NodePalette() {
 
   return (
     <div
-      className="flex w-60 shrink-0 flex-col border-r border-[#333338] bg-[#1c1c1f]"
+      className="flex h-full w-60 shrink-0 flex-col border-r border-[#333338] bg-[#1c1c1f]"
       onDragOver={(e) => e.preventDefault()}
       onDrop={onDrop}
     >
@@ -95,7 +95,7 @@ export default function NodePalette() {
           onChange={(e) => setQuery(e.target.value)}
         />
       </div>
-      <div className="flex-1 space-y-3 overflow-y-auto p-3">
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
         {ORDER.map((cat) => {
           const types = groups[cat]
           if (types.length === 0) return null

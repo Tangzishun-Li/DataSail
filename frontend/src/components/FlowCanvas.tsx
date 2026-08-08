@@ -22,22 +22,30 @@ const nodeTypes = { flowNode: FlowNodeCard }
 // 画布吸附网格（ComfyUI 风格：16px 对齐）
 const SNAP_GRID: [number, number] = [16, 16]
 
+/** 撤销栈容量（超过则丢弃最旧状态） */
+const HISTORY_LIMIT = 60
+
 interface Props {
   dsl: FlowDSL | null
   onChange: (dsl: FlowDSL) => void
   onValidationError?: (msg: string) => void
   /** 父组件每次应用自动布局时 +1（打开流程/JSON 应用），触发一次「按实际节点尺寸自愈」 */
   layoutEpoch?: number
+  /** 字段字典：字段名 → 中文备注（问题9：画布属性面板可见） */
+  fieldNotes?: Record<string, string>
+  onOpenFieldNotes?: () => void
 }
 
-export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpoch = 0 }: Props) {
+type Snapshot = { nodes: Node[]; edges: Edge[] }
+
+export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpoch = 0, fieldNotes, onOpenFieldNotes }: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [selected, setSelected] = useState<{ kind: 'node' | 'edge'; id: string } | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(true)
   const [panelOpen, setPanelOpen] = useState(true)
   const [minimapOn, setMinimapOn] = useState(true)
-  const { getZoom } = useReactFlow()
+  const { getZoom, setCenter } = useReactFlow()
 
   // 最新 nodes/edges 的 ref：事件处理器（如快速连点节点库）总能拿到最新值
   const nodesRef = useRef(nodes)
@@ -94,6 +102,70 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
     [onChange]
   )
 
+  /* ---------- 撤销 / 重做（问题11：Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y + 功能区按钮） ----------
+   * 快照只存数组引用：所有修改都走不可变更新（spread 出新对象），旧快照不会被就地改动。
+   * 在每次「结构性修改」前入栈：添加节点 / 连线 / 拖拽落点 / 删除 / 属性修改 / 连线条件。 */
+  const undoRef = useRef<Snapshot[]>([])
+  const redoRef = useRef<Snapshot[]>([])
+  const [, setHistVersion] = useState(0)
+
+  const notifyHistory = useCallback(() => {
+    window.dispatchEvent(
+      new CustomEvent('datasail:history', {
+        detail: { canUndo: undoRef.current.length > 0, canRedo: redoRef.current.length > 0 },
+      }),
+    )
+  }, [])
+
+  const pushHistory = useCallback(() => {
+    undoRef.current.push({ nodes: nodesRef.current, edges: edgesRef.current })
+    if (undoRef.current.length > HISTORY_LIMIT) undoRef.current.shift()
+    redoRef.current = []
+    setHistVersion((v) => v + 1)
+  }, [])
+
+  const undo = useCallback(() => {
+    const prev = undoRef.current.pop()
+    if (!prev) return
+    redoRef.current.push({ nodes: nodesRef.current, edges: edgesRef.current })
+    setNodes(prev.nodes)
+    setEdges(prev.edges)
+    emit(prev.nodes, prev.edges)
+    setHistVersion((v) => v + 1)
+  }, [setNodes, setEdges, emit])
+
+  const redo = useCallback(() => {
+    const next = redoRef.current.pop()
+    if (!next) return
+    undoRef.current.push({ nodes: nodesRef.current, edges: edgesRef.current })
+    setNodes(next.nodes)
+    setEdges(next.edges)
+    emit(next.nodes, next.edges)
+    setHistVersion((v) => v + 1)
+  }, [setNodes, setEdges, emit])
+
+  // 快捷键：Ctrl/Cmd+Z 撤销、Ctrl/Cmd+Shift+Z 或 Ctrl/Cmd+Y 重做（输入框内不劫持）
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      const tag = t?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return
+      const mod = e.metaKey || e.ctrlKey
+      if (!mod) return
+      const k = e.key.toLowerCase()
+      if (k === 'z') {
+        e.preventDefault()
+        if (e.shiftKey) redo()
+        else undo()
+      } else if (k === 'y') {
+        e.preventDefault()
+        redo()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [undo, redo])
+
   /* ---------- 连线规则：改善拖动/连线体验 ---------- */
 
   const isValidConnection = useCallback(
@@ -144,13 +216,14 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
   const onConnect = useCallback(
     (conn: Connection) => {
       if (!isValidConnection(conn)) return
+      pushHistory()
       const edge: Edge = { id: `e${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, ...conn }
       const next = [...edges, edge]
       setEdges(next)
       emit(nodes, next)
       setSelected({ kind: 'edge', id: edge.id })
     },
-    [nodes, edges, setEdges, emit, isValidConnection]
+    [nodes, edges, setEdges, emit, isValidConnection, pushHistory]
   )
 
   const onNodeClick = useCallback((e: React.MouseEvent, node: Node) => {
@@ -166,10 +239,11 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
 
   const onPaneClick = useCallback(() => setSelected(null), [])
 
-  // 拖动结束：把位置写回 DSL（保存/重载后位置不丢）
+  // 拖动开始：先把当前位置入撤销栈（Undo 可回到拖动前位置）
   const onNodeDragStart = useCallback(() => {
     draggingRef.current = true
-  }, [])
+    pushHistory()
+  }, [pushHistory])
 
   const onNodeDragStop = useCallback(
     (_e: unknown, node: Node) => {
@@ -193,15 +267,17 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
   // 面板修改 → 同步画布 + DSL（用闭包取最新值，避免在 setState updater 内触发父组件更新）
   const updateNode = useCallback(
     (id: string, patch: Partial<{ label: string; config: Record<string, any> }>) => {
+      pushHistory()
       const next = nodes.map((n) => (n.id === id ? { ...n, data: { ...(n.data as any), ...patch } } : n))
       setNodes(next)
       emit(next, edges)
     },
-    [setNodes, emit, nodes, edges]
+    [setNodes, emit, nodes, edges, pushHistory]
   )
 
   const updateEdgeCondition = useCallback(
     (id: string, condition: boolean | undefined) => {
+      pushHistory()
       const next = edges.map((e) =>
         e.id === id
           ? {
@@ -214,11 +290,12 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
       setEdges(next)
       emit(nodes, next)
     },
-    [setEdges, emit, nodes, edges]
+    [setEdges, emit, nodes, edges, pushHistory]
   )
 
   const deleteSelected = useCallback(() => {
     if (!selected) return
+    pushHistory()
     if (selected.kind === 'node') {
       const next = nodes.filter((n) => n.id !== selected.id)
       const nextEdges = edges.filter((e) => e.source !== selected.id && e.target !== selected.id)
@@ -231,7 +308,7 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
       emit(nodes, next)
     }
     setSelected(null)
-  }, [selected, setNodes, setEdges, emit, nodes, edges])
+  }, [selected, setNodes, setEdges, emit, nodes, edges, pushHistory])
 
   // Delete / Backspace 删除选中对象（避免在输入框内误删）
   useEffect(() => {
@@ -252,6 +329,7 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
   useEffect(() => {
     const handler = (e: Event) => {
       const node = (e as CustomEvent).detail as Node
+      pushHistory()
       const next = [...nodesRef.current, node]
       setNodes(next)
       emit(next, edgesRef.current)
@@ -259,16 +337,60 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
     }
     window.addEventListener('datasail:add-node', handler)
     return () => window.removeEventListener('datasail:add-node', handler)
-  }, [setNodes, emit])
+  }, [setNodes, emit, pushHistory])
+
+  /* ---------- 功能区（Office 风格）事件总线：撤销/重做/自动整理/删除/面板开关 ---------- */
+  useEffect(() => {
+    const onUndo = () => undo()
+    const onRedo = () => redo()
+    const onAutoLayout = () => {
+      if (draggingRef.current) return
+      onChange(applyLayout(dslRef.current ?? { nodes: [], edges: [] }))
+      setFixEpoch((e) => e + 1)
+      if (onValidationError) onValidationError('已按拓扑自动整理布局')
+    }
+    const onDeleteSelected = () => deleteSelected()
+    const onTogglePalette = () => setPaletteOpen((v) => !v)
+    const onTogglePanel = () => setPanelOpen((v) => !v)
+    const onToggleMinimap = () => setMinimapOn((v) => !v)
+    window.addEventListener('datasail:undo', onUndo)
+    window.addEventListener('datasail:redo', onRedo)
+    window.addEventListener('datasail:auto-layout', onAutoLayout)
+    window.addEventListener('datasail:delete-selected', onDeleteSelected)
+    window.addEventListener('datasail:toggle-palette', onTogglePalette)
+    window.addEventListener('datasail:toggle-panel', onTogglePanel)
+    window.addEventListener('datasail:toggle-minimap', onToggleMinimap)
+    return () => {
+      window.removeEventListener('datasail:undo', onUndo)
+      window.removeEventListener('datasail:redo', onRedo)
+      window.removeEventListener('datasail:auto-layout', onAutoLayout)
+      window.removeEventListener('datasail:delete-selected', onDeleteSelected)
+      window.removeEventListener('datasail:toggle-palette', onTogglePalette)
+      window.removeEventListener('datasail:toggle-panel', onTogglePanel)
+      window.removeEventListener('datasail:toggle-minimap', onToggleMinimap)
+    }
+  }, [undo, redo, onChange, onValidationError, deleteSelected])
+
+  // 面板开关状态变化 → 通知功能区按钮显示开关状态
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent('datasail:ui-state', { detail: { paletteOpen, panelOpen, minimapOn } }),
+    )
+  }, [paletteOpen, panelOpen, minimapOn])
+
+  // 撤销/重做可用性 → 通知功能区按钮禁用态
+  useEffect(() => {
+    notifyHistory()
+  }, [notifyHistory])
 
   const nodeCount = nodes.length
   const edgeCount = edges.length
 
   return (
     <div className="flex h-full">
-      {/* 左侧节点库（可折叠） */}
+      {/* 左侧节点库（可折叠；自身滚动，不撑高页面） */}
       {paletteOpen ? (
-        <div className="relative">
+        <div className="relative h-full">
           <NodePalette />
           <button
             onClick={() => setPaletteOpen(false)}
@@ -312,42 +434,28 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
           fitView
           minZoom={0.2}
           maxZoom={2.5}
+          /* 手势（问题2）：触控板双指滚动 = 平移（跟手）、捏合 = 缩放；鼠标点击拖动 = 平移、Ctrl+滚轮 = 缩放 */
+          panOnScroll
+          zoomOnPinch
+          zoomOnScroll={false}
           proOptions={{ hideAttribution: false }}
         >
           <Background gap={16} size={1} color="#2a2a30" />
           <Controls showInteractive={false} />
-          {minimapOn && <MiniMap pannable zoomable className="!bg-[#1c1c1f]" />}
+          {minimapOn && (
+            <MiniMap
+              pannable
+              zoomable
+              /* 问题3：点击缩略图 → 画布跳转到对应位置 */
+              onClick={(_e, pos) => setCenter(pos.x, pos.y, { zoom: getZoom() || 1, duration: 300 })}
+              className="!bg-[#1c1c1f]"
+            />
+          )}
         </ReactFlow>
 
-        {/* 画布悬浮工具条 */}
-        <div className="pointer-events-none absolute right-3 top-3 z-10 flex flex-col items-end gap-1.5">
-          <button
-            onClick={() => {
-              onChange(applyLayout(dsl ?? { nodes: [], edges: [] }))
-              setFixEpoch((e) => e + 1)
-              if (onValidationError) onValidationError('已按拓扑自动整理布局')
-            }}
-            className="pointer-events-auto rounded-md border border-[#333338] bg-[#1c1c1f]/90 px-2.5 py-1 text-[10px] text-[#a1a1aa] shadow-lg backdrop-blur transition-colors hover:border-[#3b82f6] hover:text-[#93c5fd]"
-            title="按拓扑自动排列节点（不重叠、有条理）"
-          >
-            自动整理
-          </button>
-          <button
-            onClick={() => setMinimapOn((v) => !v)}
-            className={`pointer-events-auto rounded-md border px-2 py-1 text-[10px] transition-colors ${
-              minimapOn
-                ? 'border-[#333338] bg-[#1c1c1f]/90 text-[#a1a1aa] hover:text-[#e4e4e7]'
-                : 'border-[#333338] bg-[#1c1c1f]/70 text-[#6f6f78] hover:text-[#e4e4e7]'
-            }`}
-            title="切换小地图"
-          >
-            小地图 {minimapOn ? '开' : '关'}
-          </button>
-          <div className="rounded-md border border-[#333338] bg-[#1c1c1f]/90 px-2.5 py-1.5 text-[10px] text-[#a1a1aa] shadow-lg backdrop-blur">
-            {nodeCount} 节点 · {edgeCount} 连线
-            <span className="mx-1.5 text-[#3a3a41]">|</span>
-            拖拽连线 · Delete 删除 · 滚轮缩放
-          </div>
+        {/* 画布悬浮信息（只保留节点/连线计数，去掉冗长操作提示） */}
+        <div className="pointer-events-none absolute right-3 top-3 z-10 rounded-md border border-[#333338] bg-[#1c1c1f]/90 px-2.5 py-1.5 text-[10px] text-[#a1a1aa] shadow-lg backdrop-blur">
+          {nodeCount} 节点 · {edgeCount} 连线
         </div>
       </div>
 
@@ -361,6 +469,8 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
             onUpdateNode={updateNode}
             onUpdateEdgeCondition={updateEdgeCondition}
             onDelete={deleteSelected}
+            fieldNotes={fieldNotes}
+            onOpenFieldNotes={onOpenFieldNotes}
           />
           <button
             onClick={() => setPanelOpen(false)}

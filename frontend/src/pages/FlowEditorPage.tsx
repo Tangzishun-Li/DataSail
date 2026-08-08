@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas from '../components/FlowCanvas'
@@ -9,6 +10,8 @@ import type { DebugResult, FlowDSL, FlowRun, StartParam } from '../types'
 
 type Msg = { ok: boolean; text: string }
 type EditorMode = 'visual' | 'json'
+/** Office 风格功能区标签页 */
+type RibbonTab = 'file' | 'edit' | 'run' | 'view' | 'data'
 
 export default function FlowEditorPage() {
   const { id } = useParams<{ id: string }>()
@@ -36,12 +39,27 @@ export default function FlowEditorPage() {
   const [runs, setRuns] = useState<FlowRun[] | null>(null)
   const [runsError, setRunsError] = useState('')
 
+  /* ---------- Run 10 新增状态：功能区 / 字段字典 / 备注弹窗 / 撤销重做 / 归档删除 ---------- */
+  const [ribbonTab, setRibbonTab] = useState<RibbonTab>('run')
+  const [fieldNotes, setFieldNotes] = useState<Record<string, string>>({})
+  const [fieldNotesOpen, setFieldNotesOpen] = useState(false)
+  const [noteOpen, setNoteOpen] = useState(false)
+  const [canUndo, setCanUndo] = useState(false)
+  const [canRedo, setCanRedo] = useState(false)
+  const [uiState, setUiState] = useState({ paletteOpen: true, panelOpen: true, minimapOn: true })
+  const [confirmAction, setConfirmAction] = useState<null | 'archive' | 'delete'>(null)
+  const fieldNotesRef = useRef(fieldNotes)
+  fieldNotesRef.current = fieldNotes
+
   // 未保存状态追踪：name/description/dsl 任一变化即 dirty
   const savedRef = useRef('')
   const dirtyRef = useRef(false)
   const lastHashRef = useRef(window.location.hash)
 
-  const snapshot = useCallback(() => JSON.stringify({ name, description, dsl }), [name, description, dsl])
+  const snapshot = useCallback(
+    () => JSON.stringify({ name, description, dsl, fieldNotes }),
+    [name, description, dsl, fieldNotes]
+  )
   const dirty = dsl !== null && snapshot() !== savedRef.current
 
   useEffect(() => {
@@ -65,8 +83,12 @@ export default function FlowEditorPage() {
         d = applyLayout(d)
         setLayoutEpoch((e) => e + 1) // 触发画布按实际节点尺寸自愈
       }
+      // 字段字典：从 DSL 顶层键恢复（applyLayout 会保留多余键）
+      const notes = d.field_notes ?? {}
+      setFieldNotes(notes)
+      d = { ...d, field_notes: notes }
       setDsl(d)
-      savedRef.current = JSON.stringify({ name: flow.name, description: flow.description, dsl: d })
+      savedRef.current = JSON.stringify({ name: flow.name, description: flow.description, dsl: d, fieldNotes: notes })
       dirtyRef.current = false
       const vs = await flowApi.versions(flowId)
       setVersions(vs ?? [])
@@ -135,14 +157,14 @@ export default function FlowEditorPage() {
   const save = useCallback(async () => {
     if (!dsl) return
     try {
-      await flowApi.update(flowId, { name, description, dsl })
+      await flowApi.update(flowId, { name, description, dsl: { ...dsl, field_notes: fieldNotes } })
       savedRef.current = snapshot()
       dirtyRef.current = false
       flash(true, '已保存')
     } catch (err: any) {
       flash(false, `保存失败：${err.message}`)
     }
-  }, [dsl, flowId, name, description, snapshot])
+  }, [dsl, flowId, name, description, fieldNotes, snapshot])
 
   /* Ctrl/Cmd+S 保存 */
   useEffect(() => {
@@ -225,7 +247,10 @@ export default function FlowEditorPage() {
         setJsonError('DSL 必须是 { nodes: [...], edges: [...] } 结构')
         return
       }
-      setDsl(applyLayout(parsed)) // 自动布局：防止节点叠放
+      // 字段字典跟随 JSON 顶层键（可选）
+      const notes = parsed.field_notes ?? {}
+      setFieldNotes(notes)
+      setDsl({ ...applyLayout(parsed), field_notes: notes }) // 自动布局：防止节点叠放
       setLayoutEpoch((e) => e + 1) // 触发画布按实际节点尺寸自愈
       setMode('visual')
       flash(true, 'JSON 已应用并自动整理布局（记得保存）')
@@ -241,6 +266,102 @@ export default function FlowEditorPage() {
     } catch {
       /* 不打断输入 */
     }
+  }
+
+  /* ---------- Run 10：画布联动（字段字典合并 / 功能区事件） ---------- */
+
+  // 画布 emit 的 DSL 不含 field_notes（rfToDsl 只序列化 nodes/edges），这里补回去
+  const handleCanvasChange = useCallback((d: FlowDSL) => {
+    setDsl({ ...d, field_notes: fieldNotesRef.current })
+  }, [])
+
+  // 撤销/重做可用性 + 节点库/属性面板/小地图开关状态（画布通过事件上报）
+  useEffect(() => {
+    const onHistory = (e: Event) => {
+      const detail = (e as CustomEvent).detail as { canUndo: boolean; canRedo: boolean }
+      setCanUndo(detail.canUndo)
+      setCanRedo(detail.canRedo)
+    }
+    const onUiState = (e: Event) => {
+      const detail = (e as CustomEvent).detail as { paletteOpen: boolean; panelOpen: boolean; minimapOn: boolean }
+      setUiState(detail)
+    }
+    window.addEventListener('datasail:history', onHistory)
+    window.addEventListener('datasail:ui-state', onUiState)
+    return () => {
+      window.removeEventListener('datasail:history', onHistory)
+      window.removeEventListener('datasail:ui-state', onUiState)
+    }
+  }, [])
+
+  const canvasCmd = useCallback((name: string) => () => window.dispatchEvent(new Event(`datasail:${name}`)), [])
+
+  /* 文件类操作：另存为副本 / 导出 JSON / 归档 / 删除 */
+  const duplicateFlow = async () => {
+    try {
+      const copy = await flowApi.duplicate(flowId)
+      flash(true, '已创建副本，正在打开…')
+      navigate(`/flows/${copy.id}`)
+    } catch (err: any) {
+      flash(false, `复制失败：${err.message}`)
+    }
+  }
+
+  const exportJson = () => {
+    if (!dsl) return
+    const blob = new Blob([JSON.stringify({ ...dsl, field_notes: fieldNotes }, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${name || 'flow'}.dsl.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const doConfirmAction = async () => {
+    const action = confirmAction
+    setConfirmAction(null)
+    if (!action) return
+    try {
+      if (action === 'archive') {
+        await flowApi.patch(flowId, { archived: true })
+        flash(true, '已归档')
+      } else {
+        await flowApi.remove(flowId)
+        flash(true, '已删除')
+      }
+      navigate('/flows')
+    } catch (err: any) {
+      flash(false, `${action === 'archive' ? '归档' : '删除'}失败：${err.message}`)
+    }
+  }
+
+  /* 备注弹窗（问题7：点击展开多行编辑） */
+  const [noteDraft, setNoteDraft] = useState('')
+  const openNote = () => {
+    setNoteDraft(description)
+    setNoteOpen(true)
+  }
+  const saveNote = () => {
+    setDescription(noteDraft)
+    setNoteOpen(false)
+  }
+
+  /* 字段字典弹窗（问题9：字段名 → 中文名/业务备注） */
+  const [notesDraft, setNotesDraft] = useState<Record<string, string>>({})
+  const openFieldNotes = () => {
+    setNotesDraft({ ...fieldNotes })
+    setFieldNotesOpen(true)
+  }
+  const saveFieldNotes = () => {
+    const cleaned: Record<string, string> = {}
+    for (const [k, v] of Object.entries(notesDraft)) {
+      const key = k.trim()
+      if (key) cleaned[key] = v.trim()
+    }
+    setFieldNotes(cleaned)
+    setFieldNotesOpen(false)
+    flash(true, '字段字典已更新（记得保存）')
   }
 
   /* 开始节点声明的参数 → 试运行表单 */
@@ -265,17 +386,18 @@ export default function FlowEditorPage() {
   const hasDsl = dsl !== null
 
   return (
-    <div className="flex h-full flex-col bg-[#151517]">
-      {/* 顶部工具栏 */}
-      <div className="flex items-center gap-3 border-b border-[#333338] bg-[#1c1c1f] px-4 py-2">
-        <button onClick={backToFlows} className="btn btn-ghost -ml-2" title="返回流程列表">
+    // 问题1：页面不再随侧栏高度滚动——编辑器内部各面板自己滚动，画布高度决定视口
+    <div className="flex h-full flex-col overflow-hidden bg-[#151517]">
+      {/* 标题栏（问题10：沉浸式编辑——不再有跳转用的顶部 TAB，只保留返回/名称/版本） */}
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[#333338] bg-[#1c1c1f] px-3">
+        <button onClick={backToFlows} className="btn btn-ghost -ml-1 shrink-0 px-2" title="返回流程列表">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
             <path d="M10 3L5 8l5 5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
           返回
         </button>
         <input
-          className="w-64 rounded-md border border-transparent bg-transparent px-2 py-1 text-[15px] font-semibold text-[#e4e4e7] transition-colors hover:border-[#333338] focus:border-[#3b82f6] focus:outline-none"
+          className="w-56 rounded-md border border-transparent bg-transparent px-2 py-1 text-[14px] font-semibold text-[#e4e4e7] transition-colors hover:border-[#333338] focus:border-[#3b82f6] focus:outline-none"
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="流程名称"
@@ -288,7 +410,7 @@ export default function FlowEditorPage() {
               已发布 · {version}
             </span>
             {versions.length > 1 && (
-              <div className="w-52">
+              <div className="w-44">
                 <Select
                   value=""
                   options={versions.map((v) => v.version)}
@@ -312,47 +434,115 @@ export default function FlowEditorPage() {
             草稿
           </span>
         )}
-        {hasDsl && (
-          <span className="hidden text-[11px] text-[#6f6f78] md:inline">
-            {dsl!.nodes.length} 节点 · {dsl!.edges.length} 连线
+        {dirty && (
+          <span className="ml-1 rounded-md border border-[#fcd34d]/30 bg-[#fcd34d]/10 px-1.5 py-0.5 text-[10px] text-[#fcd34d]" title="有未保存的修改">
+            未保存
           </span>
         )}
-        <div className="ml-auto flex items-center gap-2">
-          {hasDsl && (
-            <Segmented<EditorMode>
-              value={mode}
-              onChange={switchMode}
-              options={[
-                { value: 'visual', label: '可视化' },
-                { value: 'json', label: 'JSON' },
-              ]}
-            />
-          )}
-          {dirty && <span className="text-[11px] text-[#fcd34d]" title="有未保存的修改">未保存</span>}
-          <button onClick={openRuns} className="btn" title="本流程的开放端口调用与试运行记录">
-            调用记录
-          </button>
-          <button onClick={save} className="btn" title="保存（Ctrl/Cmd+S）">
-            保存
-          </button>
-          <button onClick={publish} className="btn btn-ok" title="发布为新版本（自动迭代版本号）">
-            发布
-          </button>
-          <button onClick={runDebug} disabled={running} className="btn btn-primary">
-            {running ? '运行中…' : '试运行'}
-          </button>
+        {/* 功能区标签（问题12：Office/WPS 风格分类工具） */}
+        <div className="ml-auto flex h-full items-end gap-0.5">
+          {(RIB_TABS as { key: RibbonTab; label: string }[]).map((t) => (
+            <button
+              key={t.key}
+              onClick={() => setRibbonTab(t.key)}
+              className={`relative flex h-full items-center px-3 text-[12px] font-medium transition-colors ${
+                ribbonTab === t.key
+                  ? 'text-[#93c5fd] after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-full after:bg-[#3b82f6]'
+                  : 'text-[#6f6f78] hover:text-[#d4d4d8]'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* 流程描述：整行加宽（客户可写长备注） */}
+      {/* 功能区工具组（随标签切换，Office 风格分组） */}
       {hasDsl && (
-        <div className="border-b border-[#333338] bg-[#18181b] px-4 py-1.5">
-          <input
-            className="w-full rounded-md border border-transparent bg-transparent px-2 py-1 text-xs text-[#a1a1aa] transition-colors hover:border-[#333338] focus:border-[#3b82f6] focus:text-[#e4e4e7] focus:outline-none"
-            value={description}
-            placeholder="流程描述 / 备注（可写任意长度，例如：数据口径、上游依赖、注意事项…）"
-            onChange={(e) => setDescription(e.target.value)}
-          />
+        <div className="flex h-[52px] shrink-0 items-center gap-2 overflow-x-auto border-b border-[#333338] bg-[#18181b] px-3">
+          {ribbonTab === 'file' && (
+            <>
+              <RibbonGroup>
+                <RibbonTool icon={RIBBON_ICONS.save} label="保存" hint="Ctrl/Cmd+S" onClick={save} />
+                <RibbonTool icon={RIBBON_ICONS.copy} label="另存为副本" onClick={duplicateFlow} />
+                <RibbonTool icon={RIBBON_ICONS.export} label="导出 JSON" onClick={exportJson} />
+              </RibbonGroup>
+              <RibbonGroup>
+                <RibbonTool icon={RIBBON_ICONS.archive} label="归档" onClick={() => setConfirmAction('archive')} />
+                <RibbonTool icon={RIBBON_ICONS.trash} label="删除" danger onClick={() => setConfirmAction('delete')} />
+              </RibbonGroup>
+            </>
+          )}
+          {ribbonTab === 'edit' && (
+            <>
+              <RibbonGroup>
+                <RibbonTool icon={RIBBON_ICONS.undo} label="撤销" hint="Ctrl+Z" disabled={!canUndo} onClick={canvasCmd('undo')} />
+                <RibbonTool icon={RIBBON_ICONS.redo} label="重做" hint="Ctrl+Shift+Z" disabled={!canRedo} onClick={canvasCmd('redo')} />
+              </RibbonGroup>
+              <RibbonGroup>
+                <RibbonTool icon={RIBBON_ICONS.layout} label="自动整理" onClick={canvasCmd('auto-layout')} />
+                <RibbonTool icon={RIBBON_ICONS.delete} label="删除选中" hint="Delete" onClick={canvasCmd('delete-selected')} />
+              </RibbonGroup>
+            </>
+          )}
+          {ribbonTab === 'run' && (
+            <>
+              <RibbonGroup>
+                <RibbonTool icon={RIBBON_ICONS.play} label={running ? '运行中…' : '试运行'} primary onClick={runDebug} />
+                <RibbonTool icon={RIBBON_ICONS.publish} label="发布" onClick={publish} />
+              </RibbonGroup>
+              <RibbonGroup>
+                <RibbonTool icon={RIBBON_ICONS.runs} label="调用记录" onClick={openRuns} />
+                <RibbonTool icon={RIBBON_ICONS.clock} label="定时任务" onClick={() => navigate('/schedules')} />
+              </RibbonGroup>
+            </>
+          )}
+          {ribbonTab === 'view' && (
+            <>
+              <RibbonGroup>
+                <Segmented<EditorMode>
+                  value={mode}
+                  onChange={switchMode}
+                  options={[
+                    { value: 'visual', label: '可视化' },
+                    { value: 'json', label: 'JSON' },
+                  ]}
+                />
+              </RibbonGroup>
+              <RibbonGroup>
+                <RibbonTool icon={RIBBON_ICONS.palette} label={`节点库 ${uiState.paletteOpen ? '开' : '关'}`} onClick={canvasCmd('toggle-palette')} />
+                <RibbonTool icon={RIBBON_ICONS.panel} label={`属性 ${uiState.panelOpen ? '开' : '关'}`} onClick={canvasCmd('toggle-panel')} />
+                <RibbonTool icon={RIBBON_ICONS.minimap} label={`小地图 ${uiState.minimapOn ? '开' : '关'}`} onClick={canvasCmd('toggle-minimap')} />
+              </RibbonGroup>
+            </>
+          )}
+          {ribbonTab === 'data' && (
+            <>
+              <RibbonGroup>
+                <RibbonTool icon={RIBBON_ICONS.book} label="字段字典" hint={`${Object.keys(fieldNotes).length} 条`} onClick={openFieldNotes} />
+                <RibbonTool icon={RIBBON_ICONS.db} label="数据源管理" onClick={() => navigate('/datasources')} />
+              </RibbonGroup>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* 流程备注（问题7：悬停显示全文，点击弹出多行编辑框，不占用画布空间） */}
+      {hasDsl && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-[#333338] bg-[#18181b] px-4 py-1.5">
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" className="shrink-0 text-[#6f6f78]">
+            <path d="M2 12L6 3l4 9M3.4 9.4h5.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <button
+            onClick={openNote}
+            className="min-w-0 flex-1 truncate rounded-md border border-transparent px-2 py-1 text-left text-xs text-[#a1a1aa] transition-colors hover:border-[#333338] hover:bg-[#232327] hover:text-[#e4e4e7]"
+            title={description || '点击添加流程备注（数据口径、上游依赖、注意事项…）'}
+          >
+            {description || '点击添加备注：数据口径、上游依赖、注意事项…'}
+          </button>
+          <button onClick={openNote} className="btn shrink-0 px-2 py-1 text-[11px]" title="编辑备注（弹窗内可写多行）">
+            编辑
+          </button>
         </div>
       )}
 
@@ -365,7 +555,16 @@ export default function FlowEditorPage() {
       {/* 试运行参数栏 */}
       {hasDsl && mode === 'visual' && (
         <div className="flex flex-wrap items-center gap-2 border-b border-[#333338] bg-[#18181b] px-4 py-1.5">
-          <span className="text-[10px] font-medium uppercase tracking-wider text-[#6f6f78]">试运行参数</span>
+          {/* 问题6：解释「试运行参数」是什么 */}
+          <span className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-[#6f6f78]">
+            试运行参数
+            <span
+              className="inline-flex h-3.5 w-3.5 cursor-help items-center justify-center rounded-full border border-[#4a4a52] text-[9px] font-bold text-[#8a8a92]"
+              title="试运行参数 = 本次模拟调用传入流程的输入，由「开始」节点声明（名称/类型/必填/默认值）。发布后调用开放端口时，传入的就是同样的参数（POST 请求体或 GET query）。"
+            >
+              ?
+            </span>
+          </span>
           {startParams.length > 0 ? (
             <>
               {startParams.map((p) => (
@@ -398,7 +597,14 @@ export default function FlowEditorPage() {
           {hasDsl ? (
             mode === 'visual' ? (
               <ReactFlowProvider>
-                <FlowCanvas dsl={dsl} onChange={setDsl} onValidationError={(m) => flash(false, m)} layoutEpoch={layoutEpoch} />
+                <FlowCanvas
+                  dsl={dsl}
+                  onChange={handleCanvasChange}
+                  onValidationError={(m) => flash(false, m)}
+                  layoutEpoch={layoutEpoch}
+                  fieldNotes={fieldNotes}
+                  onOpenFieldNotes={openFieldNotes}
+                />
               </ReactFlowProvider>
             ) : (
               /* JSON 双轨：专业模式直接编辑 DSL */
@@ -439,7 +645,7 @@ export default function FlowEditorPage() {
           )}
         </div>
 
-        {debug && <DebugPanel debug={debug} onClose={() => setDebug(null)} />}
+        {debug && <DebugPanel debug={debug} onClose={() => setDebug(null)} fieldNotes={fieldNotes} />}
       </div>
 
       {/* 发布信息 */}
@@ -523,6 +729,114 @@ export default function FlowEditorPage() {
         </Modal>
       )}
 
+      {/* 备注编辑弹窗（问题7：多行备注，不占用画布） */}
+      {noteOpen && (
+        <Modal title="流程备注" width={560} onClose={() => setNoteOpen(false)}
+          footer={
+            <>
+              <button onClick={() => setNoteOpen(false)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]">
+                取消
+              </button>
+              <button onClick={saveNote} className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]">
+                保存备注
+              </button>
+            </>
+          }
+        >
+          <textarea
+            autoFocus
+            className="input min-h-[160px] w-full"
+            rows={8}
+            value={noteDraft}
+            placeholder="可写任意长度的备注：数据口径、上游依赖、注意事项…（悬停在备注栏上也可查看全文）"
+            onChange={(e) => setNoteDraft(e.target.value)}
+          />
+        </Modal>
+      )}
+
+      {/* 字段字典弹窗（问题9：字段名 → 中文名/业务备注的「备份表」） */}
+      {fieldNotesOpen && (
+        <Modal title="字段字典（字段名 → 中文名/业务备注）" width={620} onClose={() => setFieldNotesOpen(false)}
+          footer={
+            <>
+              <button onClick={() => setFieldNotesOpen(false)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]">
+                关闭
+              </button>
+              <button onClick={saveFieldNotes} className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]">
+                保存字典
+              </button>
+            </>
+          }
+        >
+          <div className="space-y-2">
+            <p className="text-xs text-[#6f6f78]">
+              给每个字段登记中文名/含义，之后在<strong className="text-[#a1a1aa]">试运行结果表头</strong>、
+              <strong className="text-[#a1a1aa]">画布属性面板</strong>和<strong className="text-[#a1a1aa]">节点编辑</strong>处都能看到，防止字段一多就糊涂。
+            </p>
+            <div className="max-h-[46vh] space-y-1.5 overflow-y-auto pr-1">
+              {Object.entries(notesDraft).map(([k, v]) => (
+                <div key={k} className="flex items-center gap-2">
+                  <input
+                    className="input w-44 shrink-0 font-mono text-xs"
+                    value={k}
+                    placeholder="字段名（如 order_id）"
+                    onChange={(e) => {
+                      const next: Record<string, string> = {}
+                      for (const [ok, ov] of Object.entries(notesDraft)) next[ok === k ? e.target.value : ok] = ov
+                      setNotesDraft(next)
+                    }}
+                  />
+                  <input
+                    className="input min-w-0 flex-1 text-xs"
+                    value={v}
+                    placeholder="中文名 / 业务含义（如：订单ID）"
+                    onChange={(e) => setNotesDraft({ ...notesDraft, [k]: e.target.value })}
+                  />
+                  <button
+                    onClick={() => {
+                      const next = { ...notesDraft }
+                      delete next[k]
+                      setNotesDraft(next)
+                    }}
+                    className="btn btn-ghost shrink-0 px-2 py-1 text-[11px]"
+                    title="删除此行"
+                  >
+                    删
+                  </button>
+                </div>
+              ))}
+              {Object.keys(notesDraft).length === 0 && (
+                <div className="rounded-md border border-dashed border-[#333338] p-4 text-center text-xs text-[#6f6f78]">
+                  还没有字段备注。点击下方「添加一行」开始登记。
+                </div>
+              )}
+            </div>
+            <button
+              onClick={() => setNotesDraft({ ...notesDraft, ['']: '' })}
+              className="btn w-full justify-center text-[12px]"
+            >
+              + 添加一行
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {/* 归档 / 删除确认 */}
+      {confirmAction && (
+        <ConfirmDialog
+          title={confirmAction === 'archive' ? '归档流程' : '删除流程'}
+          message={
+            confirmAction === 'archive'
+              ? '归档后流程从列表隐藏（可在「归档」视图中恢复）。确定归档吗？'
+              : '删除后流程、版本、调用记录与绑定的 API Key 将一并删除，且不可恢复。确定删除吗？'
+          }
+          confirmText={confirmAction === 'archive' ? '归档' : '删除'}
+          danger={confirmAction === 'delete'}
+          onConfirm={doConfirmAction}
+          onClose={() => setConfirmAction(null)}
+        />
+      )}
+
       {/* 未保存离开确认 */}
       {leavePending && (
         <ConfirmDialog
@@ -578,7 +892,7 @@ function DebugParamInput({
   )
 }
 
-function DebugPanel({ debug, onClose }: { debug: DebugResult; onClose: () => void }) {
+function DebugPanel({ debug, onClose, fieldNotes }: { debug: DebugResult; onClose: () => void; fieldNotes?: Record<string, string> }) {
   const output = debug.output?.records ?? []
   const cols = useMemo(() => {
     if (!output.length) return []
@@ -610,8 +924,14 @@ function DebugPanel({ debug, onClose }: { debug: DebugResult; onClose: () => voi
                 <thead>
                   <tr>
                     {cols.map((c) => (
-                      <th key={c} className="font-mono">
-                        {c}
+                      <th key={c} title={`字段名：${c}`}>
+                        {/* 问题9：表头显示字段中文备注（字段字典），原文小字在下 */}
+                        {fieldNotes?.[c] ? (
+                          <span className="block leading-tight">{fieldNotes[c]}</span>
+                        ) : null}
+                        <span className={`${fieldNotes?.[c] ? 'block font-mono text-[9px] font-normal text-[#6f6f78]' : 'font-mono'}`}>
+                          {c}
+                        </span>
                       </th>
                     ))}
                   </tr>
@@ -653,4 +973,85 @@ function DebugPanel({ debug, onClose }: { debug: DebugResult; onClose: () => voi
       </div>
     </div>
   )
+}
+
+/* ============ Office/WPS 风格功能区（问题12） ============ */
+
+const RIB_TABS = [
+  { key: 'file', label: '文件' },
+  { key: 'edit', label: '编辑' },
+  { key: 'run', label: '运行' },
+  { key: 'view', label: '视图' },
+  { key: 'data', label: '数据' },
+]
+
+/** 功能区工具按钮：图标 + 小标签 + 可选快捷键提示，像 Office 一样成组摆放 */
+function RibbonTool({
+  icon,
+  label,
+  onClick,
+  hint,
+  disabled,
+  danger,
+  primary,
+}: {
+  icon: ReactNode
+  label: string
+  onClick: () => void
+  hint?: string
+  disabled?: boolean
+  danger?: boolean
+  primary?: boolean
+}) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      title={hint ? `${label}（${hint}）` : label}
+      className={`flex min-w-[58px] flex-col items-center gap-0.5 rounded-md border px-2 py-1 transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+        primary
+          ? 'border-[#3b82f6]/50 bg-[#3b82f6]/15 text-[#93c5fd] hover:bg-[#3b82f6]/25'
+          : danger
+            ? 'border-transparent text-[#f87171] hover:border-[#ef4444]/40 hover:bg-[#ef4444]/10'
+            : 'border-transparent text-[#c9c9d1] hover:border-[#3a3a41] hover:bg-[#232327]'
+      }`}
+    >
+      <span className={`text-[#a1a1aa] ${primary ? '!text-[#93c5fd]' : danger ? '!text-[#f87171]' : ''}`}>{icon}</span>
+      <span className="whitespace-nowrap text-[10px] leading-none">{label}</span>
+      {hint && <span className="whitespace-nowrap text-[8px] leading-none text-[#6f6f78]">{hint}</span>}
+    </button>
+  )
+}
+
+/** 功能区分组：竖分隔线（Office 的「组」概念，不写字避免竖排文字） */
+function RibbonGroup({ children }: { children: ReactNode }) {
+  return <div className="flex h-full items-center gap-1.5 border-r border-[#2a2a30] pr-3 last:border-r-0">{children}</div>
+}
+
+/* 功能区图标（12px 线性图标，无 emoji） */
+const RI = ({ d, extra }: { d: string; extra?: string }) => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
+    <path d={d} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" {...(extra ? { opacity: extra } : {})} />
+  </svg>
+)
+
+const RIBBON_ICONS: Record<string, ReactNode> = {
+  save: <RI d="M3 2h8l2 2v10H3z M11 2v4H5V2 M5 14v-4h6v4" />,
+  copy: <RI d="M5 5h9v9H5z M2 11V2h9" />,
+  export: <RI d="M8 2v8 M5 7l3 3 3-3 M2 13h12" />,
+  archive: <RI d="M2 4h12v9H2z M2 4l1-2h10l1 2 M6 8h4" />,
+  trash: <RI d="M2 4h12 M6 4V2h4v2 M4 4l1 10h6l1-10 M6.5 7v4 M9.5 7v4" />,
+  undo: <RI d="M6 3L2 7l4 4 M2 7h7a5 5 0 015 5" />,
+  redo: <RI d="M10 3l4 4-4 4 M14 7H7a5 5 0 00-5 5" />,
+  layout: <RI d="M2 2h5v5H2z M9 2h5v5H9z M2 9h5v5H2z M9 9h5v5H9z" />,
+  delete: <RI d="M8 1v7 M8 8l4-4 M8 8L4 4 M8 8l4 4 M8 8L4 12" />,
+  play: <RI d="M4 2l10 6-10 6z" />,
+  publish: <RI d="M8 2v9 M5 5l3-3 3 3 M2 14h12" />,
+  runs: <RI d="M8 1a7 7 0 110 14A7 7 0 018 1 M8 4v4l3 2" />,
+  clock: <RI d="M8 1a7 7 0 110 14A7 7 0 018 1 M8 4v4l3 2" />,
+  palette: <RI d="M2 4h12v8H2z M5 9h.01 M8 9h.01 M11 9h.01 M6 12h4" />,
+  panel: <RI d="M2 2h12v12H2z M6 2v12" />,
+  minimap: <RI d="M2 4a2 2 0 012-2h8a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2z M2 6h12" />,
+  book: <RI d="M2 2h4a3 3 0 013 3v9a3 3 0 00-3-3H2z M14 2h-4a3 3 0 00-3 3v9a3 3 0 013-3h4z" />,
+  db: <RI d="M2 4c0-1.1 2.7-2 6-2s6 .9 6 2-2.7 2-6 2-6-.9-6-2z M2 4v8c0 1.1 2.7 2 6 2s6-.9 6-2V4 M2 8c0 1.1 2.7 2 6 2s6-.9 6-2" />,
 }
