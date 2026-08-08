@@ -9,6 +9,7 @@ export type NodeType =
   | 'union'
   | 'constant'
   | 'script'
+  | 'chart'
 
 export type NodeCategory = 'input' | 'process' | 'output'
 
@@ -80,7 +81,17 @@ export interface ApiKeyItem {
 }
 
 export interface DebugResult {
-  output: { records: any[]; count: number } | null
+  /** 最终输出：普通输出节点为 {records,count}；图表节点为 {schema,records,chart} */
+  output: {
+    records: any[]
+    count: number
+    chart?: {
+      type: 'bar' | 'line' | 'pie'
+      x: string
+      x_values: (string | number)[]
+      series: { field: string; label: string; values: (number | null)[] }[]
+    }
+  } | null
   duration_ms: number
   node_outputs: Record<string, { schema: { name: string; type: string }[]; records: any[] }>
 }
@@ -182,6 +193,7 @@ export const NODE_META: Record<NodeType, NodeMeta> = {
   transform: { label: '数据转换', color: '#22c55e', category: 'process', description: '过滤/映射/聚合/去重/计算/排序/分页' },
   script: { label: '脚本计算', color: '#84cc16', category: 'process', description: '逐条表达式顺序求值，后一条可用前一条结果（专业模式）' },
   branch: { label: '条件分支', color: '#f59e0b', category: 'process', description: 'if/else 路由（是/否出边）' },
+  chart: { label: '图表', color: '#f472b6', category: 'output', description: '数据聚合后直接出图（柱状/折线/饼图）' },
   output: { label: '输出', color: '#a78bfa', category: 'output', description: 'JSON 响应（字段裁剪/重命名）' },
 }
 

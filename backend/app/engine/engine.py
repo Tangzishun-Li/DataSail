@@ -5,12 +5,12 @@ import time
 from typing import Any, Callable
 
 from .dsl import (
-    BranchConfig, ConstantConfig, DataFrame, Flow, JoinConfig, Node, OutputConfig,
+    BranchConfig, ChartConfig, ConstantConfig, DataFrame, Flow, JoinConfig, Node, OutputConfig,
     RunResult, ScriptConfig, SqlSourceConfig, StartConfig, TransformConfig,
     UnionConfig,
 )
 from .nodes import (
-    ConnectionProvider, execute_branch, execute_constant, execute_join,
+    ConnectionProvider, execute_branch, execute_chart, execute_constant, execute_join,
     execute_output, execute_script, execute_sql_source, execute_start,
     execute_transform, execute_union,
 )
@@ -90,6 +90,12 @@ class Engine:
                     merged = _merge_inputs(inputs)
                     final_output = execute_output(OutputConfig(**node.config), merged)
                     out = merged
+                elif node.type == "chart":
+                    # 图表节点（输出类）：引擎侧聚合，最终输出含 chart 配置 JSON；
+                    # 节点自身输出帧 = 聚合后的数据帧（供 debug 面板/节点下方渲染）
+                    merged = _merge_inputs(inputs)
+                    final_output = execute_chart(ChartConfig(**node.config), merged)
+                    out = DataFrame.from_records(final_output["records"])
                 else:
                     raise ValueError(f"未知节点类型: {node.type}")
 

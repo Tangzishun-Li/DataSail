@@ -34,11 +34,13 @@ interface Props {
   /** 字段字典：字段名 → 中文备注（问题9：画布属性面板可见） */
   fieldNotes?: Record<string, string>
   onOpenFieldNotes?: () => void
+  /** 试运行各节点输出（B2：图表节点下方直接渲染图表） */
+  debugOutputs?: Record<string, { schema: { name: string; type: string }[]; records: any[] }>
 }
 
 type Snapshot = { nodes: Node[]; edges: Edge[] }
 
-export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpoch = 0, fieldNotes, onOpenFieldNotes }: Props) {
+export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpoch = 0, fieldNotes, onOpenFieldNotes, debugOutputs }: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [selected, setSelected] = useState<{ kind: 'node' | 'edge'; id: string } | null>(null)
@@ -94,6 +96,19 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
       setEdges(e)
     }
   }, [dsl, setNodes, setEdges])
+
+  // 试运行输出 → 注入节点 data.debug（图表节点下方渲染小图；不写回 DSL）
+  useEffect(() => {
+    if (!debugOutputs) return
+    setNodes((prev) =>
+      prev.map((n) => {
+        const d = n.data as RFNodeData
+        const out = debugOutputs[n.id]
+        if (out && d.debug !== out) return { ...n, data: { ...d, debug: out } }
+        return n
+      })
+    )
+  }, [debugOutputs, setNodes])
 
   const emit = useCallback(
     (ns: Node[], es: Edge[]) => {
@@ -464,6 +479,7 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
         <div className="relative h-full">
           <PropertyPanel
             nodes={nodes}
+            edges={edges}
             node={selectedNode}
             edge={selectedEdge}
             onUpdateNode={updateNode}

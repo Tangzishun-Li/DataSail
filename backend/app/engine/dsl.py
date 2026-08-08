@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 NodeType = Literal[
     "start", "sql_source", "join", "transform", "branch", "output",
-    "union", "constant", "script",
+    "union", "constant", "script", "chart",
 ]
 
 
@@ -221,6 +221,35 @@ class ScriptConfig(BaseModel):
     """
 
     expressions: list[ComputeExpr] = Field(default_factory=list)
+
+
+class ChartSeries(BaseModel):
+    """图表节点系列：一个数值字段对应一条柱/线/扇区。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+    field: str
+    # 聚合结果列名（默认即字段名）
+    as_: str = Field(default="", alias="as")
+    # 图例显示名（默认取 as_ 或 field）
+    label: str = ""
+
+
+class ChartConfig(BaseModel):
+    """图表节点（输出类）：输入数据帧 + 图表配置 → 引擎侧聚合出图。
+
+    chart_type: bar（柱状）/ line（折线）/ pie（饼图）
+    x_field:   x 轴分组字段（饼图为分类字段）
+    series:    数值字段列表（可多系列；pie 仅用第一个系列）
+    aggregate: 聚合方式，聚合发生在引擎侧（sum/avg/count/min/max）
+
+    输出结构 {schema, records, chart:{type, x, x_values, series[]}}，
+    其中 chart 为可直接交给前端渲染的配置 JSON。
+    """
+
+    chart_type: Literal["bar", "line", "pie"] = "bar"
+    x_field: str = ""
+    series: list[ChartSeries] = Field(default_factory=list)
+    aggregate: Literal["sum", "avg", "count", "min", "max"] = "sum"
 
 
 class NodeConfig(BaseModel):

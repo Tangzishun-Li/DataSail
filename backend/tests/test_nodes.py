@@ -632,3 +632,139 @@ def test_transform_limit_missing_param_raises():
         assert False, "应当抛 KeyError"
     except KeyError:
         pass
+
+
+# ---------- chart 节点（B2：图表可视化） ----------
+
+from app.engine.dsl import ChartConfig, ChartSeries
+from app.engine.nodes import execute_chart
+
+
+def _chart_df():
+    return DataFrame.from_records(
+        [
+            {"region": "east", "amount": 100, "orders": 2},
+            {"region": "east", "amount": 50, "orders": 3},
+            {"region": "west", "amount": 300, "orders": 1},
+            {"region": "north", "amount": 120.5, "orders": 5},
+            {"region": "north", "amount": 300, "orders": 1},
+        ]
+    )
+
+
+def test_chart_bar_sum_multi_series():
+    """柱状图：按 x 分组 sum 聚合，多系列各出一列数值。"""
+    cfg = ChartConfig(
+        chart_type="bar",
+        x_field="region",
+        series=[
+            ChartSeries(field="amount", as_="total_amount", label="总金额"),
+            ChartSeries(field="orders", as_="order_count", label="订单数"),
+        ],
+        aggregate="sum",
+    )
+    out = execute_chart(cfg, _chart_df())
+    assert out["chart"]["type"] == "bar"
+    assert out["chart"]["x"] == "region"
+    assert out["chart"]["x_values"] == ["east", "west", "north"]
+    s0, s1 = out["chart"]["series"]
+    assert s0["label"] == "总金额" and s0["values"] == [150, 300, 420.5]
+    assert s1["label"] == "订单数" and s1["values"] == [5, 1, 6]
+    # records = 聚合后的数据帧
+    assert out["records"][0] == {"region": "east", "total_amount": 150, "order_count": 5}
+    assert [c["name"] for c in out["schema"]] == ["region", "total_amount", "order_count"]
+
+
+def test_chart_aggregate_functions():
+    """聚合方式：avg/count/min/max。"""
+    df = DataFrame.from_records(
+        [{"g": "a", "v": 10}, {"g": "a", "v": 20}, {"g": "a", "v": None}, {"g": "b", "v": 5}]
+    )
+    for func, expect in [
+        ("avg", {"a": 15.0, "b": 5.0}),
+        ("count", {"a": 2, "b": 1}),   # count 只数非空
+        ("min", {"a": 10, "b": 5}),
+        ("max", {"a": 20, "b": 5}),
+        ("sum", {"a": 30, "b": 5}),
+    ]:
+        out = execute_chart(
+            ChartConfig(chart_type="line", x_field="g", series=[ChartSeries(field="v")], aggregate=func),
+            df,
+        )
+        values = out["chart"]["series"][0]["values"]
+        assert dict(zip(out["chart"]["x_values"], values)) == expect, func
+
+
+def test_chart_string_numbers_coerced():
+    """字符串数字（如 CSV 导入）也能参与数值聚合。"""
+    df = DataFrame.from_records([{"g": "a", "v": "1,200"}, {"g": "a", "v": "300"}, {"g": "b", "v": "x"}])
+    out = execute_chart(
+        ChartConfig(chart_type="bar", x_field="g", series=[ChartSeries(field="v")], aggregate="sum"),
+        df,
+    )
+    assert out["chart"]["series"][0]["values"] == [1500, None]
+
+
+def test_chart_pie_uses_first_series():
+    """饼图：只取第一个系列。"""
+    df = DataFrame.from_records([{"g": "a", "v": 1}, {"g": "b", "v": 2}, {"g": "a", "v": 3}])
+    out = execute_chart(
+        ChartConfig(
+            chart_type="pie",
+            x_field="g",
+            series=[ChartSeries(field="v", label="占比"), ChartSeries(field="v", as_="v2")],
+            aggregate="sum",
+        ),
+        df,
+    )
+    assert out["chart"]["type"] == "pie"
+    assert out["chart"]["x_values"] == ["a", "b"]
+    assert out["chart"]["series"][0]["values"] == [4, 2]
+    assert len(out["chart"]["series"]) == 2  # 配置仍含多系列，前端只用第一个
+
+
+def test_chart_empty_input():
+    """空输入：不报错，返回空图。"""
+    out = execute_chart(
+        ChartConfig(chart_type="bar", x_field="g", series=[ChartSeries(field="v")]),
+        DataFrame.empty(),
+    )
+    assert out["records"] == [] and out["chart"]["x_values"] == []
+    assert out["chart"]["series"][0]["values"] == []
+
+
+def test_chart_missing_config_raises():
+    try:
+        execute_chart(ChartConfig(x_field="", series=[]), _chart_df())
+        assert False, "应当报配置缺失"
+    except ValueError as exc:
+        assert "X 轴" in str(exc) or "系列" in str(exc)
+
+
+def test_full_flow_chart_node(engine):
+    """查询 → 聚合 → 图表节点：最终输出含 chart 配置。"""
+    flow = _flow(
+        "chart-flow",
+        [
+            Node(id="n1", type="sql_source", config={
+                "datasource_id": 1,
+                "sql": "SELECT user_id, amount, region FROM orders",
+                "params": {},
+            }),
+            Node(id="n2", type="chart", config={
+                "chart_type": "bar",
+                "x_field": "region",
+                "series": [{"field": "amount", "as": "total", "label": "销售额"}],
+                "aggregate": "sum",
+            }),
+        ],
+        [Edge(id="e1", source="n1", target="n2")],
+    )
+    result = engine.run(flow)
+    assert result.error is None, result.error
+    assert result.output["chart"]["type"] == "bar"
+    assert result.output["chart"]["x_values"] == ["east", "west", "north"]
+    assert result.output["chart"]["series"][0]["values"] == [249.0, 999.0, 420.5]
+    # 节点自身输出帧 = 聚合后的数据帧（debug 面板直接渲染）
+    node_df = result.node_outputs["n2"]
+    assert node_df.records == result.output["records"]

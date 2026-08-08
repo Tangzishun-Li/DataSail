@@ -35,6 +35,8 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
       return { expressions: [] }
     case 'branch':
       return { condition: '' }
+    case 'chart':
+      return { chart_type: 'bar', x_field: '', series: [], aggregate: 'sum' }
     case 'output':
       return { fields: [] }
   }
