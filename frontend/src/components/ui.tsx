@@ -356,6 +356,8 @@ export function ConfirmDialog({
   message,
   confirmText = '确认',
   danger = false,
+  extraText,
+  onExtra,
   onConfirm,
   onClose,
 }: {
@@ -363,6 +365,9 @@ export function ConfirmDialog({
   message: string
   confirmText?: string
   danger?: boolean
+  /** 可选第三按钮（如「保存并离开」），点击后不自动关闭，由调用方自行处理 */
+  extraText?: string
+  onExtra?: () => void
   onConfirm: () => void
   onClose: () => void
 }) {
@@ -376,6 +381,14 @@ export function ConfirmDialog({
           <button onClick={onClose} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]">
             取消
           </button>
+          {extraText && onExtra && (
+            <button
+              onClick={() => onExtra()}
+              className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]"
+            >
+              {extraText}
+            </button>
+          )}
           <button
             onClick={() => {
               onConfirm()
