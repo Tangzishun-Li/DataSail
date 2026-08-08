@@ -134,16 +134,21 @@ class ScheduleCreate(BaseModel):
     cron: str = Field(min_length=1, max_length=64)  # 5 段 cron，服务端校验
     params: dict[str, Any] = Field(default_factory=dict)  # 支持 {{today}} 等占位符
     enabled: bool = True
+    # Run 13：失败重试（0 = 不重试）
+    max_retries: int = Field(default=0, ge=0, le=10)
+    retry_delay_minutes: int = Field(default=5, ge=1, le=1440)
 
 
 class SchedulePatch(BaseModel):
-    """局部更新：改名 / 换版本 / 改 cron / 改参数 / 启停。"""
+    """局部更新：改名 / 换版本 / 改 cron / 改参数 / 启停 / 重试配置。"""
 
     name: str | None = None
     version: str | None = None
     cron: str | None = None
     params: dict[str, Any] | None = None
     enabled: bool | None = None
+    max_retries: int | None = Field(default=None, ge=0, le=10)
+    retry_delay_minutes: int | None = Field(default=None, ge=1, le=1440)
 
 
 class ScheduleOut(BaseModel):
@@ -154,6 +159,9 @@ class ScheduleOut(BaseModel):
     cron: str
     params: dict[str, Any] = Field(default_factory=dict)
     enabled: bool
+    max_retries: int = 0
+    retry_delay_minutes: int = 5
+    retries_used: int = 0
     next_run_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None

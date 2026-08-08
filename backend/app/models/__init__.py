@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Any
 
 from sqlalchemy import (
-    Boolean, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint,
+    Boolean, DateTime, ForeignKey, Integer, JSON, LargeBinary, String, Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -76,6 +78,12 @@ class Flow(Base):
     schedules: Mapped[list["FlowSchedule"]] = relationship(
         back_populates="flow", cascade="all, delete-orphan"
     )
+    testcases: Mapped[list["FlowTestCase"]] = relationship(
+        back_populates="flow", cascade="all, delete-orphan"
+    )
+    webhook: Mapped["FlowWebhook | None"] = relationship(
+        back_populates="flow", cascade="all, delete-orphan", uselist=False
+    )
     share: Mapped["FlowShare | None"] = relationship(
         back_populates="flow", cascade="all, delete-orphan", uselist=False
     )
@@ -138,6 +146,7 @@ class FlowSchedule(Base):
 
     next_run_at 由 scheduler 模块维护：创建/启用/每次执行后推进到下一个触发点。
     params 为固定 JSON 参数模板，支持 {{today}} / {{yesterday}} / {{now}} 占位符。
+    max_retries / retry_delay_minutes：失败重试（Run 13）；retries_used 为当前已用重试次数。
     """
 
     __tablename__ = "flow_schedules"
@@ -150,6 +159,10 @@ class FlowSchedule(Base):
     params: Mapped[dict] = mapped_column(JSON, default=dict)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Run 13：失败重试。max_retries=0 表示不重试；>0 时失败后延迟 retry_delay_minutes 再试
+    max_retries: Mapped[int] = mapped_column(Integer, default=0)
+    retry_delay_minutes: Mapped[int] = mapped_column(Integer, default=5)
+    retries_used: Mapped[int] = mapped_column(Integer, default=0)
     owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
@@ -158,10 +171,75 @@ class FlowSchedule(Base):
     owner: Mapped[User | None] = relationship()
 
 
+class FileAsset(Base):
+    """上传的文件资产（Run 13：Excel/CSV 数据源节点用）。
+
+    文件内容以二进制存库（BLOB），上限 10MB（由上传接口校验），
+    解析时从库里读出字节流交给 openpyxl/csv 解析成数据帧。
+    """
+
+    __tablename__ = "file_assets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    filename: Mapped[str] = mapped_column(String(256))  # 原始文件名（展示用）
+    content: Mapped[bytes] = mapped_column(LargeBinary)  # 文件字节
+    content_type: Mapped[str] = mapped_column(String(64), default="")
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    sheet_names: Mapped[list] = mapped_column(JSON, default=list)  # xlsx 的 sheet 名列表
+    owner_id: Mapped[int | None] = _owner_fk()
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+    owner: Mapped[User | None] = relationship()
+
+
+class FlowTestCase(Base):
+    """测试用例集（Run 13）：保存参数集 + 期望输出，一键回归对比。
+
+    params 为请求参数；expected 为期望输出（与输出节点形状一致：{records, count}
+    或裸列表），运行后逐字段对比并返回差异行。
+    """
+
+    __tablename__ = "flow_testcases"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    flow_id: Mapped[int] = mapped_column(ForeignKey("flows.id"), index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    expected: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 期望输出
+    owner_id: Mapped[int | None] = _owner_fk()
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+    flow: Mapped[Flow] = relationship(back_populates="testcases")
+    owner: Mapped[User | None] = relationship()
+
+
+class FlowWebhook(Base):
+    """Webhook 触发运行（Run 13）：无鉴权 URL 即可触发流程运行。
+
+    token 只存哈希；完整 URL 形如 {base}/api/webhook/{token}，
+    POST 该 URL 以请求体为参数运行流程最新已发布版本。
+    """
+
+    __tablename__ = "flow_webhooks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    flow_id: Mapped[int] = mapped_column(ForeignKey("flows.id"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    token_prefix: Mapped[str] = mapped_column(String(16))  # 展示用前缀
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[int | None] = _owner_fk()
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+    flow: Mapped[Flow] = relationship(back_populates="webhook")
+    creator: Mapped[User | None] = relationship()
+
+
 class FlowRun(Base):
     """运行历史：每次开放端口调用 / 试运行都记录（二期「运行监控」的第一块）。
 
     params_keys 只存参数名不存值，避免敏感数据落库；debug 试运行额外存 node_outputs。
+    Run 13：新增 params（完整入参，供运行详情页展示）与 node_durations（节点耗时瀑布）。
     """
 
     __tablename__ = "flow_runs"
@@ -174,13 +252,16 @@ class FlowRun(Base):
     api_key_id: Mapped[int | None] = mapped_column(
         ForeignKey("api_keys.id"), nullable=True
     )
-    source: Mapped[str] = mapped_column(String(16), default="open")  # open / debug
+    source: Mapped[str] = mapped_column(String(16), default="open")  # open / debug / schedule / webhook
     status: Mapped[str] = mapped_column(String(16), default="ok")  # ok / error / rate_limited
     duration_ms: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str] = mapped_column(Text, default="")
     row_count: Mapped[int] = mapped_column(Integer, default=0)  # 输出行数（列表输出时）
     params_keys: Mapped[list] = mapped_column(JSON, default=list)  # 参数名列表
+    params: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 完整入参（Run 13 运行详情页）
+    output: Mapped[Any | None] = mapped_column(JSON, nullable=True)  # 最终输出（Run 13 运行详情页）
     node_outputs: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 试运行专用
+    node_durations: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 节点耗时瀑布（Run 13）
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
 
     flow: Mapped[Flow | None] = relationship(back_populates="runs")
