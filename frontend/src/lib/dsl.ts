@@ -40,13 +40,29 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
   }
 }
 
-export function dslToRf(dsl: FlowDSL): { nodes: RFNode[]; edges: RFEdge[] } {
-  const nodes: RFNode[] = dsl.nodes.map((n, i) => ({
-    id: n.id,
-    type: 'flowNode',
-    position: n.position ?? { x: 120 + (i % 4) * 60, y: 80 + Math.floor(i / 4) * 60 },
-    data: { label: n.label || NODE_META[n.type].label, nodeType: n.type, config: n.config } as RFNodeData,
-  }))
+export function dslToRf(
+  dsl: FlowDSL,
+  datasources?: { id: number; name: string }[]
+): { nodes: RFNode[]; edges: RFEdge[] } {
+  const labelById = new Map(dsl.nodes.map((n) => [n.id, n.label || NODE_META[n.type].label]))
+  const dsNameById = new Map((datasources ?? []).map((d) => [d.id, d.name]))
+  const nodes: RFNode[] = dsl.nodes.map((n, i) => {
+    const data: RFNodeData = { label: n.label || NODE_META[n.type].label, nodeType: n.type, config: n.config }
+    // 卡片显示名解析：join 显示上游节点名、sql_source 显示数据源名（不泄漏 n4/#5 内部 ID）
+    if (n.type === 'join') {
+      data.leftLabel = labelById.get(n.config?.left_node) ?? n.config?.left_node ?? ''
+      data.rightLabel = labelById.get(n.config?.right_node) ?? n.config?.right_node ?? ''
+    }
+    if (n.type === 'sql_source' && n.config?.datasource_id != null) {
+      data.dsName = dsNameById.get(n.config.datasource_id) ?? `#${n.config.datasource_id}`
+    }
+    return {
+      id: n.id,
+      type: 'flowNode',
+      position: n.position ?? { x: 120 + (i % 4) * 60, y: 80 + Math.floor(i / 4) * 60 },
+      data,
+    }
+  })
   const edges: RFEdge[] = dsl.edges.map((e) => ({
     id: e.id,
     source: e.source,

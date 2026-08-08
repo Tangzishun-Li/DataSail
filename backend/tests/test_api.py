@@ -159,6 +159,29 @@ def test_datasource_password_encrypted_at_rest(client, external_db, tmp_path):
 
 # ---------- 流程 + 发布 ----------
 
+def test_empty_dsl_allowed_at_create_but_not_publish(client):
+    """新建流程允许空 DSL（画布从零开始），「至少一个节点」校验推迟到发布/试运行。"""
+    token = _login(client)
+    headers = _auth(token)
+    r = client.post("/api/flows", json={"name": "空流程", "dsl": {"nodes": [], "edges": []}}, headers=headers)
+    assert r.status_code == 201, r.text
+    flow_id = r.json()["id"]
+
+    # 发布空流程 → 400（明确提示）
+    r = client.post(f"/api/flows/{flow_id}/publish", headers=headers)
+    assert r.status_code == 400
+    assert "流程为空" in r.json()["detail"]
+
+    # 试运行空流程 → 400（明确提示，而不是 422 校验失败）
+    r = client.post(f"/api/flows/{flow_id}/debug-run", json={"params": {}}, headers=headers)
+    assert r.status_code == 400
+    assert "流程为空" in r.json()["detail"]
+
+    # 更新为空 DSL 同样允许（用户在画布删光节点后还能保存）
+    r = client.put(f"/api/flows/{flow_id}", json={"name": "空流程", "dsl": {"nodes": [], "edges": []}}, headers=headers)
+    assert r.status_code == 200, r.text
+
+
 def test_flow_crud_publish_debug(client, external_db):
     token = _login(client)
     headers = _auth(token)

@@ -4,9 +4,10 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas from '../components/FlowCanvas'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
-import { ApiError, clearToken, flowApi, runsApi } from '../api/client'
+import { ApiError, clearToken, dataSourceApi, flowApi, getApiBase, runsApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
-import type { DebugResult, FlowDSL, FlowRun, StartParam } from '../types'
+import type { DebugResult, FlowDSL, FlowRun, NodeType, StartParam } from '../types'
+import { NODE_META } from '../types'
 
 type Msg = { ok: boolean; text: string }
 type EditorMode = 'visual' | 'json'
@@ -38,6 +39,8 @@ export default function FlowEditorPage() {
   const [runsOpen, setRunsOpen] = useState(false)
   const [runs, setRuns] = useState<FlowRun[] | null>(null)
   const [runsError, setRunsError] = useState('')
+  /** 数据源列表：节点卡片显示数据源名称（不泄漏 #5 内部 ID） */
+  const [datasources, setDatasources] = useState<{ id: number; name: string }[]>([])
 
   /* ---------- Run 10 新增状态：功能区 / 字段字典 / 备注弹窗 / 撤销重做 / 归档删除 ---------- */
   const [ribbonTab, setRibbonTab] = useState<RibbonTab>('run')
@@ -92,6 +95,11 @@ export default function FlowEditorPage() {
       dirtyRef.current = false
       const vs = await flowApi.versions(flowId)
       setVersions(vs ?? [])
+      // 数据源列表（节点卡片显示名称用）
+      dataSourceApi
+        .list()
+        .then((list) => setDatasources((list ?? []).map((ds: any) => ({ id: ds.id, name: ds.name }))))
+        .catch(() => setDatasources([]))
     } catch (err: any) {
       setMsg({ ok: false, text: err.message })
       if (err instanceof ApiError && err.status === 401) {
@@ -154,17 +162,29 @@ export default function FlowEditorPage() {
 
   /* ---------- 保存 / 发布 / 试运行 ---------- */
 
-  const save = useCallback(async () => {
-    if (!dsl) return
-    try {
-      await flowApi.update(flowId, { name, description, dsl: { ...dsl, field_notes: fieldNotes } })
-      savedRef.current = snapshot()
-      dirtyRef.current = false
-      flash(true, '已保存')
-    } catch (err: any) {
-      flash(false, `保存失败：${err.message}`)
+  const save = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!dsl) return
+      try {
+        await flowApi.update(flowId, { name, description, dsl: { ...dsl, field_notes: fieldNotes } })
+        savedRef.current = snapshot()
+        dirtyRef.current = false
+        if (!opts?.silent) flash(true, '已保存')
+      } catch (err: any) {
+        flash(false, `保存失败：${err.message}`)
+        throw err
+      }
+    },
+    [dsl, flowId, name, description, fieldNotes, snapshot]
+  )
+
+  /** 运行/发布前自动保存（用户要求：运行前提前保存）——有未保存修改时先落库再执行 */
+  const ensureSaved = useCallback(async () => {
+    if (dirtyRef.current) {
+      await save({ silent: true })
+      flash(true, '已自动保存，开始运行')
     }
-  }, [dsl, flowId, name, description, fieldNotes, snapshot])
+  }, [save])
 
   /* Ctrl/Cmd+S 保存 */
   useEffect(() => {
@@ -180,6 +200,8 @@ export default function FlowEditorPage() {
 
   const publish = async () => {
     try {
+      // 运行前自动保存（用户要求：运行前提前保存）
+      await ensureSaved()
       const r = await flowApi.publish(flowId)
       setVersion(r.version)
       setPublishInfo(r)
@@ -221,6 +243,8 @@ export default function FlowEditorPage() {
     }
     setRunning(true)
     try {
+      // 运行前自动保存（用户要求：运行前提前保存）——试运行跑的是落库后的 DSL
+      await ensureSaved()
       const r = await flowApi.debugRun(flowId, params)
       setDebug(r)
     } catch (err: any) {
@@ -273,6 +297,31 @@ export default function FlowEditorPage() {
   // 画布 emit 的 DSL 不含 field_notes（rfToDsl 只序列化 nodes/edges），这里补回去
   const handleCanvasChange = useCallback((d: FlowDSL) => {
     setDsl({ ...d, field_notes: fieldNotesRef.current })
+  }, [])
+
+  /* ---------- 空画布模板（问题7：一键生成骨架） ---------- */
+  const onTemplateRef = useRef<(e: Event) => void>(() => {})
+  const dslHolderRef = useRef<FlowDSL | null>(null)
+  dslHolderRef.current = dsl
+  useEffect(() => {
+    onTemplateRef.current = (e: Event) => {
+      const key = (e as CustomEvent).detail as string
+      const tpl = TEMPLATES[key as keyof typeof TEMPLATES]
+      if (!tpl || !dslHolderRef.current) return
+      // 深拷贝模板（避免共享引用导致互相污染）
+      const nodes = tpl.nodes.map((n) => ({ ...n, config: JSON.parse(JSON.stringify(n.config)) }))
+      const next: FlowDSL = { nodes, edges: tpl.edges.map((e2) => ({ ...e2 })), field_notes: fieldNotesRef.current }
+      setDsl(applyLayout(next))
+      setLayoutEpoch((e) => e + 1)
+      flash(true, '已应用模板，调整后记得保存')
+    }
+  }, [])
+
+  // 事件监听只注册一次，处理器走 ref（拿到最新 dsl）
+  useEffect(() => {
+    const fn = (e: Event) => onTemplateRef.current(e)
+    window.addEventListener('datasail:apply-template', fn)
+    return () => window.removeEventListener('datasail:apply-template', fn)
   }, [])
 
   // 撤销/重做可用性 + 节点库/属性面板/小地图开关状态（画布通过事件上报）
@@ -419,8 +468,9 @@ export default function FlowEditorPage() {
                   )}
                   onChange={(v) => {
                     if (v) {
-                      navigator.clipboard?.writeText(`${window.location.origin}#/open?flow=${flowId}&version=${v}`)
-                      flash(true, `已复制 ${v} 开放端口地址`)
+                      // 复制真实调用地址（桌面端用运行时 API base，Web 用同源）——不再复制死链
+                      navigator.clipboard?.writeText(`${getApiBase() || window.location.origin}/api/open/${flowId}/${v}`)
+                      flash(true, `已复制 ${v} 调用地址`)
                     }
                   }}
                   placeholder={`版本历史 (${versions.length})`}
@@ -604,6 +654,8 @@ export default function FlowEditorPage() {
                   layoutEpoch={layoutEpoch}
                   fieldNotes={fieldNotes}
                   onOpenFieldNotes={openFieldNotes}
+                  datasources={datasources}
+                  flowId={flowId}
                 />
               </ReactFlowProvider>
             ) : (
@@ -645,7 +697,18 @@ export default function FlowEditorPage() {
           )}
         </div>
 
-        {debug && <DebugPanel debug={debug} onClose={() => setDebug(null)} fieldNotes={fieldNotes} />}
+        {debug && (
+          <DebugPanel
+            debug={debug}
+            onClose={() => setDebug(null)}
+            fieldNotes={fieldNotes}
+            nodeMeta={
+              dsl
+                ? Object.fromEntries(dsl.nodes.map((n) => [n.id, { label: n.label || NODE_META[n.type].label, type: n.type }]))
+                : undefined
+            }
+          />
+        )}
       </div>
 
       {/* 发布信息 */}
@@ -892,7 +955,18 @@ function DebugParamInput({
   )
 }
 
-function DebugPanel({ debug, onClose, fieldNotes }: { debug: DebugResult; onClose: () => void; fieldNotes?: Record<string, string> }) {
+function DebugPanel({
+  debug,
+  onClose,
+  fieldNotes,
+  nodeMeta,
+}: {
+  debug: DebugResult
+  onClose: () => void
+  fieldNotes?: Record<string, string>
+  /** 节点 id → 显示名/类型（试运行中间输出可读，问题5） */
+  nodeMeta?: Record<string, { label: string; type: NodeType }>
+}) {
   const output = debug.output?.records ?? []
   const cols = useMemo(() => {
     if (!output.length) return []
@@ -900,6 +974,8 @@ function DebugPanel({ debug, onClose, fieldNotes }: { debug: DebugResult; onClos
     for (const r of output.slice(0, 20)) for (const k of Object.keys(r)) names.add(k)
     return [...names].slice(0, 8)
   }, [output])
+
+  const focusNode = (nid: string) => window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: nid }))
 
   return (
     <div className="flex w-[380px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
@@ -941,7 +1017,8 @@ function DebugPanel({ debug, onClose, fieldNotes }: { debug: DebugResult; onClos
                     <tr key={i}>
                       {cols.map((c) => (
                         <td key={c} className="max-w-[140px] truncate font-mono text-[11px]">
-                          {String(r[c] ?? '')}
+                          {/* 问题6：数值浮点噪声 → 千分位 + 最多 6 位小数 */}
+                          {formatCell(r[c])}
                         </td>
                       ))}
                     </tr>
@@ -953,26 +1030,72 @@ function DebugPanel({ debug, onClose, fieldNotes }: { debug: DebugResult; onClos
         </div>
 
         <div>
-          <div className="label mb-1.5">各节点中间输出</div>
+          <div className="label mb-1.5">各节点中间输出（点击定位画布节点）</div>
           <div className="space-y-2">
-            {Object.entries(debug.node_outputs || {}).map(([nid, df]) => (
-              <details key={nid} className="group rounded-md border border-[#333338] bg-[#232327]">
-                <summary className="cursor-pointer px-3 py-2 text-xs text-[#a1a1aa] hover:text-[#e4e4e7]">
-                  <span className="font-mono">{nid}</span>
-                  <span className="ml-2 text-[#6f6f78]">
-                    {df.records.length} 行 · {df.schema.map((c) => c.name).join(', ')}
-                  </span>
-                </summary>
-                <pre className="max-h-48 overflow-auto border-t border-[#333338] p-2 font-mono text-[10px] leading-relaxed text-[#a1a1aa]">
-                  {JSON.stringify(df.records.slice(0, 15), null, 1)}
-                </pre>
-              </details>
-            ))}
+            {Object.entries(debug.node_outputs || {}).map(([nid, df]) => {
+              const meta = nodeMeta?.[nid]
+              const color = meta ? NODE_META[meta.type]?.color : '#6f6f78'
+              return (
+                <details key={nid} className="group rounded-md border border-[#333338] bg-[#232327]">
+                  <summary
+                    className="flex cursor-pointer items-center gap-2 px-3 py-2 text-xs text-[#a1a1aa] hover:text-[#e4e4e7]"
+                    title="点击查看该节点输出；点右侧定位按钮可高亮画布节点"
+                  >
+                    <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />
+                    {/* 问题5：显示节点显示名（替代裸 ID），ID 只做悬浮 */}
+                    <span className="truncate">{meta?.label ?? nid}</span>
+                    <span className="ml-auto shrink-0 text-[#6f6f78]">
+                      {df.records.length} 行 · {df.schema.length} 字段
+                    </span>
+                    <button
+                      onClick={(e) => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        focusNode(nid)
+                      }}
+                      className="shrink-0 rounded border border-[#333338] bg-[#2b2b30] px-1.5 py-0.5 text-[10px] text-[#a1a1aa] hover:text-[#e4e4e7]"
+                      title={`定位画布节点 ${nid}`}
+                    >
+                      定位
+                    </button>
+                  </summary>
+                  <pre className="max-h-48 overflow-auto border-t border-[#333338] p-2 font-mono text-[10px] leading-relaxed text-[#a1a1aa]">
+                    {JSON.stringify(
+                      df.records.slice(0, 15).map((r) => cleanNumbers(r)),
+                      null,
+                      1
+                    )}
+                  </pre>
+                </details>
+              )
+            })}
           </div>
         </div>
       </div>
     </div>
   )
+}
+
+/* ---------- 数值格式化（问题6：浮点噪声 → 千分位 + 最多 6 位小数） ---------- */
+function formatCell(v: any): string {
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    if (Number.isInteger(v) && Math.abs(v) < 1e15) return v.toLocaleString('zh-CN')
+    const rounded = Number(v.toFixed(6))
+    return rounded.toLocaleString('zh-CN', { maximumFractionDigits: 6 })
+  }
+  return String(v ?? '')
+}
+
+/** 递归清理记录里的浮点噪声（JSON 预览用） */
+function cleanNumbers(v: any): any {
+  if (typeof v === 'number' && Number.isFinite(v) && !Number.isInteger(v)) return Number(v.toFixed(6))
+  if (Array.isArray(v)) return v.map(cleanNumbers)
+  if (v && typeof v === 'object') {
+    const out: Record<string, any> = {}
+    for (const [k, val] of Object.entries(v)) out[k] = cleanNumbers(val)
+    return out
+  }
+  return v
 }
 
 /* ============ Office/WPS 风格功能区（问题12） ============ */
@@ -1054,4 +1177,30 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
   minimap: <RI d="M2 4a2 2 0 012-2h8a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2z M2 6h12" />,
   book: <RI d="M2 2h4a3 3 0 013 3v9a3 3 0 00-3-3H2z M14 2h-4a3 3 0 00-3 3v9a3 3 0 013-3h4z" />,
   db: <RI d="M2 4c0-1.1 2.7-2 6-2s6 .9 6 2-2.7 2-6 2-6-.9-6-2z M2 4v8c0 1.1 2.7 2 6 2s6-.9 6-2V4 M2 8c0 1.1 2.7 2 6 2s6-.9 6-2" />,
+}
+
+/* ============ 空画布模板（问题7：一键生成骨架） ============ */
+const TEMPLATES: Record<string, FlowDSL> = {
+  // 查询 → 过滤 → 输出 骨架（数据源待用户选择）
+  'query-filter-output': {
+    nodes: [
+      { id: 'n1', type: 'start', label: '开始', config: { params: [] } },
+      { id: 'n2', type: 'sql_source', label: '数据查询', config: { datasource_id: null, sql: 'SELECT * FROM your_table', params: {} } },
+      { id: 'n3', type: 'transform', label: '数据转换', config: { operation: 'filter', rules: [{ expr: '' }] } },
+      { id: 'n4', type: 'output', label: '输出', config: { fields: [] } },
+    ],
+    edges: [
+      { id: 'e1', source: 'n1', target: 'n2' },
+      { id: 'e2', source: 'n2', target: 'n3' },
+      { id: 'e3', source: 'n3', target: 'n4' },
+    ],
+  },
+  // 常量数据 → 输出（无数据源也能立即试跑）
+  'constant-output': {
+    nodes: [
+      { id: 'n1', type: 'constant', label: '常量数据', config: { fields: ['name', 'amount'], rows: [{ name: '示例', amount: 100 }] } },
+      { id: 'n2', type: 'output', label: '输出', config: { fields: [] } },
+    ],
+    edges: [{ id: 'e1', source: 'n1', target: 'n2' }],
+  },
 }

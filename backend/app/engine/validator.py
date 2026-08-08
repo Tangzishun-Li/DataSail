@@ -55,8 +55,6 @@ def validate(flow: Flow) -> list[Node]:
     ids = [n.id for n in flow.nodes]
     if len(ids) != len(set(ids)):
         raise DslValidationError("节点 id 必须唯一")
-    if not flow.nodes:
-        raise DslValidationError("流程至少需要一个节点")
     # join 节点：左/右表引用必须是流程内存在的节点 id
     id_set = set(ids)
     for n in flow.nodes:
