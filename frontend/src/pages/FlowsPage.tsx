@@ -323,14 +323,25 @@ export default function FlowsPage() {
 
       {flows.length === 0 ? (
         <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
-          <div className="text-sm text-[#a1a1aa]">{filter === 'archived' ? '没有归档的流程' : '还没有流程'}</div>
+          <div className="mb-1 flex h-12 w-12 items-center justify-center rounded-full border border-[#3b82f6]/25 bg-[#3b82f6]/10">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+              <path d="M4 17 L10 7 L15 13 L20 5" stroke="#60a5fa" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </div>
+          <div className="text-sm font-medium text-[#a1a1aa]">{filter === 'archived' ? '没有归档的流程' : '还没有流程'}</div>
           <div className="text-xs text-[#6f6f78]">
             {filter === 'archived' ? '把不再使用的流程归档到这里，可随时取消归档' : '点击右上角「新建流程」，从左侧节点库拖入节点开始编排'}
           </div>
         </div>
       ) : filtered.length === 0 ? (
         <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
-          <div className="text-sm text-[#a1a1aa]">没有匹配的流程</div>
+          <div className="mb-1 flex h-12 w-12 items-center justify-center rounded-full border border-[#333338] bg-[#232327]">
+            <svg width="20" height="20" viewBox="0 0 16 16" fill="none" className="text-[#6f6f78]">
+              <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.4" />
+              <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
+          </div>
+          <div className="text-sm font-medium text-[#a1a1aa]">没有匹配的流程</div>
           <div className="text-xs text-[#6f6f78]">换个关键词，或切换筛选条件试试</div>
         </div>
       ) : (

@@ -90,11 +90,13 @@ export default function ApiKeysPage() {
           <tbody>
             {keys.map((k) => (
               <tr key={k.id}>
-                <td className="font-medium text-[#e4e4e7]">{k.name}</td>
-                <td className="font-mono text-[11px] text-[#a1a1aa]">{k.key_prefix}…</td>
-                <td>{k.flow_id ? `流程 #${k.flow_id}` : '全部'}</td>
-                <td>{k.rate_limit_per_minute}/min</td>
-                <td>{k.expires_at ? new Date(k.expires_at).toLocaleString() : '永久'}</td>
+                <td className="max-w-[180px] truncate font-medium text-[#e4e4e7]" title={k.name}>
+                  {k.name}
+                </td>
+                <td className="whitespace-nowrap font-mono text-[11px] text-[#a1a1aa]">{k.key_prefix}…</td>
+                <td className="whitespace-nowrap">{k.flow_id ? `流程 #${k.flow_id}` : '全部'}</td>
+                <td className="whitespace-nowrap tabular-nums">{k.rate_limit_per_minute}/min</td>
+                <td className="whitespace-nowrap text-[12px] tabular-nums text-[#a1a1aa]">{k.expires_at ? new Date(k.expires_at).toLocaleString() : '永久'}</td>
                 <td>
                   <button onClick={() => toggle(k)} className={`badge cursor-pointer ${k.enabled ? 'badge-green' : ''}`}>
                     {k.enabled ? '启用' : '禁用'}
@@ -109,8 +111,14 @@ export default function ApiKeysPage() {
             ))}
             {keys.length === 0 && (
               <tr>
-                <td colSpan={7} className="py-10 text-center text-[#6f6f78]">
-                  还没有 API Key。创建一个 Key 来开放你的数据端口。
+                <td colSpan={7} className="py-12 text-center">
+                  <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-[#333338] bg-[#232327]">
+                    <svg width="17" height="17" viewBox="0 0 16 16" fill="none" className="text-[#6f6f78]">
+                      <path d="M8 1a7 7 0 110 14A7 7 0 018 1 M6.5 5h3 M8 3.5v3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </div>
+                  <div className="text-[13px] text-[#a1a1aa]">还没有 API Key</div>
+                  <div className="mt-1 text-[11px] text-[#6f6f78]">创建一个 Key 来开放你的数据端口。</div>
                 </td>
               </tr>
             )}

@@ -99,9 +99,15 @@ export default function DataSourcesPage() {
       )}
 
       {items.length === 0 ? (
-        <div className="card border-dashed p-12 text-center">
-          <div className="text-sm text-[#a1a1aa]">还没有数据源</div>
-          <div className="mt-1 text-xs text-[#6f6f78]">新增一个 MySQL / PostgreSQL / SQLite 连接，供流程查询使用</div>
+        <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
+          <div className="mb-1 flex h-12 w-12 items-center justify-center rounded-full border border-[#3b82f6]/25 bg-[#3b82f6]/10">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+              <ellipse cx="12" cy="5.5" rx="7" ry="2.5" stroke="#60a5fa" strokeWidth="1.6" />
+              <path d="M5 5.5v7c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-7 M5 12.5v7c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-7" stroke="#60a5fa" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+          </div>
+          <div className="text-sm font-medium text-[#a1a1aa]">还没有数据源</div>
+          <div className="text-xs text-[#6f6f78]">新增一个 MySQL / PostgreSQL / SQLite 连接，供流程查询使用</div>
         </div>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

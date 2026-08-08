@@ -28,8 +28,8 @@ function StatCard({ label, value, sub, tone }: { label: string; value: string; s
   return (
     <div className="card flex-1 p-4">
       <div className="text-[11px] text-[#6f6f78]">{label}</div>
-      <div className={`mt-1 text-[26px] font-bold leading-none ${color}`}>{value}</div>
-      <div className="mt-1.5 text-[11px] text-[#6f6f78]">{sub}</div>
+      <div className={`mt-1 text-[26px] font-bold leading-none tabular-nums tracking-tight ${color}`}>{value}</div>
+      <div className="mt-1.5 text-[11px] tabular-nums text-[#6f6f78]">{sub}</div>
     </div>
   )
 }
@@ -98,10 +98,10 @@ function TopFlowsChart({ flows }: { flows: StatsOverview['top_flows'] }) {
               <div style={{ width: `${(ok / max) * 100}%`, background: C.ok }} />
               {f.failures > 0 && <div style={{ width: `${(f.failures / max) * 100}%`, background: C.fail }} />}
             </div>
-            <div className="w-28 shrink-0 text-right text-[11px] text-[#a1a1aa]">
+            <div className="w-28 shrink-0 text-right text-[11px] tabular-nums text-[#a1a1aa]">
               <span className="font-medium text-[#e4e4e7]">{f.runs} 次</span> · 成功率 {fmtPct(f.success_rate)}
             </div>
-            <div className="w-16 shrink-0 text-right font-mono text-[11px] text-[#6f6f78]">{fmtMs(f.avg_duration_ms)}</div>
+            <div className="w-16 shrink-0 text-right font-mono text-[11px] tabular-nums text-[#6f6f78]">{fmtMs(f.avg_duration_ms)}</div>
           </div>
         )
       })}

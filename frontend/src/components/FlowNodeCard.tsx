@@ -6,8 +6,8 @@ import type { RFNodeData } from '../lib/dsl'
 export type RunStatus = 'ok' | 'error' | undefined
 
 const STATUS_BORDER: Record<'ok' | 'error', string> = {
-  ok: 'border-[#22c55e] ring-2 ring-[#22c55e]/20',
-  error: 'border-[#ef4444] ring-2 ring-[#ef4444]/25',
+  ok: 'border-[#22c55e] ring-2 ring-[#22c55e]/20 shadow-[0_2px_10px_rgba(0,0,0,0.45)]',
+  error: 'border-[#ef4444] ring-2 ring-[#ef4444]/25 shadow-[0_2px_10px_rgba(0,0,0,0.45)]',
 }
 
 export default function FlowNodeCard({ data, selected }: { data: RFNodeData; selected?: boolean }) {
@@ -32,12 +32,12 @@ export default function FlowNodeCard({ data, selected }: { data: RFNodeData; sel
   const status = data.runStatus as RunStatus
   return (
     <div
-      className={`rounded-lg border bg-[#232327] shadow-[0_2px_10px_rgba(0,0,0,0.45)] transition-colors ${
+      className={`rounded-lg border bg-[#232327] transition-all duration-150 ${
         selected
-          ? 'border-[#3b82f6] ring-2 ring-[#3b82f6]/25'
+          ? 'border-[#3b82f6] ring-2 ring-[#3b82f6]/25 shadow-[0_0_0_1px_rgba(59,130,246,0.35),0_4px_20px_rgba(59,130,246,0.22)]'
           : status
             ? STATUS_BORDER[status]
-            : 'border-[#333338] hover:border-[#4a4a52]'
+            : 'border-[#333338] shadow-[0_2px_10px_rgba(0,0,0,0.45)] hover:border-[#4a4a52] hover:shadow-[0_3px_14px_rgba(0,0,0,0.5)]'
       }`}
       style={{ minWidth: 190, maxWidth: 320 }}
     >

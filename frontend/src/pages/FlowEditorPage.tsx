@@ -847,8 +847,8 @@ export default function FlowEditorPage() {
                       <th className="px-3 py-2 font-medium">来源</th>
                       <th className="px-3 py-2 font-medium">版本</th>
                       <th className="px-3 py-2 font-medium">状态</th>
-                      <th className="px-3 py-2 font-medium">耗时</th>
-                      <th className="px-3 py-2 font-medium">行数</th>
+                      <th className="px-3 py-2 text-right font-medium">耗时</th>
+                      <th className="px-3 py-2 text-right font-medium">行数</th>
                       <th className="px-3 py-2 font-medium">参数</th>
                       <th className="px-3 py-2 font-medium">错误</th>
                     </tr>
@@ -875,8 +875,8 @@ export default function FlowEditorPage() {
                           {r.status === 'error' && <span className="text-[#fca5a5]">失败</span>}
                           {r.status === 'rate_limited' && <span className="text-[#fcd34d]">限流</span>}
                         </td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{r.duration_ms}ms</td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{r.row_count}</td>
+                        <td className="px-3 py-2 text-right font-mono text-[11px] tabular-nums text-[#a1a1aa]">{r.duration_ms}ms</td>
+                        <td className="px-3 py-2 text-right font-mono text-[11px] tabular-nums text-[#a1a1aa]">{r.row_count}</td>
                         <td className="max-w-[120px] truncate px-3 py-2 font-mono text-[11px] text-[#a1a1aa]" title={r.params_keys.join(', ')}>
                           {r.params_keys.join(', ') || '—'}
                         </td>
@@ -982,7 +982,10 @@ export default function FlowEditorPage() {
               onClick={() => setNotesDraft({ ...notesDraft, ['']: '' })}
               className="btn w-full justify-center text-[12px]"
             >
-              + 添加一行
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+                <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              </svg>
+              添加一行
             </button>
           </div>
         </Modal>
@@ -1634,7 +1637,7 @@ function TestCasesDialog({
                 <tr className="border-b border-[#333338] bg-[#232327] text-[10px] uppercase tracking-wider text-[#6f6f78]">
                   <th className="px-3 py-2 font-medium">用例</th>
                   <th className="px-3 py-2 font-medium">参数</th>
-                  <th className="px-3 py-2 font-medium">期望行数</th>
+                  <th className="px-3 py-2 text-right font-medium">期望行数</th>
                   <th className="px-3 py-2 font-medium">操作</th>
                 </tr>
               </thead>
@@ -1647,7 +1650,7 @@ function TestCasesDialog({
                     <td className="max-w-[200px] truncate px-3 py-2 font-mono text-[10px] text-[#a1a1aa]" title={JSON.stringify(c.params)}>
                       {Object.keys(c.params || {}).join(', ') || '—'}
                     </td>
-                    <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">
+                    <td className="px-3 py-2 text-right font-mono text-[11px] tabular-nums text-[#a1a1aa]">
                       {Array.isArray(c.expected) ? c.expected.length : c.expected?.count ?? '—'}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2">
@@ -1826,8 +1829,8 @@ function RunDetailDialog({
             </span>
             <span>来源：{run.source === 'debug' ? '试运行' : run.source === 'schedule' ? '定时任务' : run.source === 'webhook' ? 'Webhook' : '开放端口'}</span>
             <span>版本：{run.version || 'draft'}</span>
-            <span>耗时：{run.duration_ms}ms</span>
-            <span>输出行数：{run.row_count}</span>
+            <span className="tabular-nums">耗时：{run.duration_ms}ms</span>
+            <span className="tabular-nums">输出行数：{run.row_count}</span>
             <span>时间：{run.created_at ? new Date(run.created_at).toLocaleString() : '—'}</span>
           </div>
           {run.error && (
