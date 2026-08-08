@@ -30,7 +30,7 @@ from .deps import resolve_api_key
 router = APIRouter(prefix="/api/open", tags=["open"])
 
 # 保留参数：不进入流程参数，用于控制端口行为本身
-_RESERVED = {"page", "page_size", "format"}
+_RESERVED = {"page", "page_size", "format", "output"}
 
 
 def _record(
@@ -45,7 +45,10 @@ def _record(
     error: str = "",
     row_count: int = 0,
     params_keys: list[str] | None = None,
+    params: dict | None = None,
+    output: Any = None,
     node_outputs: dict | None = None,
+    node_durations: dict | None = None,
 ) -> None:
     db.add(
         FlowRun(
@@ -58,7 +61,10 @@ def _record(
             error=error[:2000],
             row_count=row_count,
             params_keys=params_keys or [],
+            params=params,
+            output=output,
             node_outputs=node_outputs,
+            node_durations=node_durations,
         )
     )
     db.commit()
@@ -125,16 +131,42 @@ def _build_flow(flow: Flow, dsl: dict) -> FlowModel:
         raise HTTPException(status_code=422, detail=f"DSL 校验失败: {exc}") from exc
 
 
-def _execute(db: Session, flow_id: int, version: str, params: dict[str, Any]) -> dict:
-    """加载版本 → 校验 → 执行。返回 {output, duration_ms, error}。"""
+def _execute(db: Session, flow_id: int, version: str, params: dict[str, Any], output_node: str | None = None) -> dict:
+    """加载版本 → 校验 → 执行。返回 {output, outputs, duration_ms, error}。
+
+    output_node 非空时（Run 13 多输出端点 ?output=<node_id>），返回指定输出节点的结果；
+    否则返回最后执行的输出节点（与旧行为一致）。
+    """
     flow, dsl = _load_version(db, flow_id, version)
     f = _build_flow(flow, dsl)
     datasources = db.query(DataSource).all()
     engine_map = build_engine_map(datasources)
-    engine = Engine(connection_provider=lambda ds_id: engine_map[ds_id])
+    from ..models import FileAsset
+
+    def _file_provider(file_id: int) -> bytes:
+        asset = db.get(FileAsset, file_id)
+        if asset is None:
+            raise RuntimeError(f"文件 #{file_id} 不存在")
+        return asset.content
+
+    engine = Engine(
+        connection_provider=lambda ds_id: engine_map[ds_id],
+        file_provider=_file_provider,
+    )
     result = engine.run(f, params)
+    outputs = {nid: out for nid, out in result.outputs.items()}
+    if output_node:
+        if output_node not in outputs:
+            raise HTTPException(
+                status_code=404,
+                detail=f"输出节点 {output_node} 不存在（可用输出: {sorted(outputs) or '无'}）",
+            )
+        output = outputs[output_node]
+    else:
+        output = result.output
     return {
-        "output": result.output,
+        "output": output,
+        "outputs": outputs,
         "duration_ms": result.duration_ms,
         "error": result.error,
     }
@@ -225,8 +257,9 @@ def _handle_open(
     fmt: str | None,
     page: int | None,
     page_size: int | None,
+    output_node: str | None = None,
 ) -> Response:
-    executed = _execute(db, flow_id, version, params)
+    executed = _execute(db, flow_id, version, params, output_node)
     error = executed["error"]
     if error:
         _record(
@@ -238,6 +271,7 @@ def _handle_open(
             duration_ms=executed["duration_ms"],
             error=error,
             params_keys=list(params.keys()),
+            params=params,
         )
         raise HTTPException(status_code=400, detail=error)
 
@@ -253,6 +287,8 @@ def _handle_open(
         duration_ms=executed["duration_ms"],
         row_count=row_count,
         params_keys=list(params.keys()),
+        params=params,
+        output=output,
     )
 
     # CSV 导出优先（输出含记录列表时）
@@ -266,6 +302,10 @@ def _handle_open(
         "duration_ms": executed["duration_ms"],
         **page_meta,
     }
+    # Run 13 多输出端点：列出全部输出节点（用 ?output=<node_id> 选取）
+    if executed["outputs"]:
+        meta["outputs"] = sorted(executed["outputs"])
+        meta["output"] = output_node or "last"
     return Response(
         content=json.dumps({"result": output, "meta": meta}, ensure_ascii=False),
         media_type="application/json",
@@ -288,10 +328,11 @@ def open_api_post(
     page: int | None = Query(default=None, ge=1),
     page_size: int | None = Query(default=None, ge=1, le=1000),
     fmt: str | None = Query(default=None),
+    output: str | None = Query(default=None, description="多输出端点：选取输出节点 id（Run 13）"),
 ):
     remaining = _check_key(api_key, flow_id, db)
     return _handle_open(
-        db, flow_id, version, body, api_key, remaining, accept, fmt, page, page_size
+        db, flow_id, version, body, api_key, remaining, accept, fmt, page, page_size, output
     )
 
 
@@ -311,6 +352,7 @@ def open_api_get(
     query = request.query_params
     params: dict[str, Any] = {}
     page = page_size = fmt = None
+    output = None
     for k, v in query.items():
         if k in _RESERVED:
             if k == "page":
@@ -325,9 +367,11 @@ def open_api_get(
                     page_size = None
             elif k == "format":
                 fmt = v
+            elif k == "output":
+                output = v
         else:
             params[k] = _parse_query_value(v)
     remaining = _check_key(api_key, flow_id, db)
     return _handle_open(
-        db, flow_id, version, params, api_key, remaining, accept, fmt, page, page_size
+        db, flow_id, version, params, api_key, remaining, accept, fmt, page, page_size, output
     )

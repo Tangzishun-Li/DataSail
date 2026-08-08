@@ -9,13 +9,16 @@ from .routers import (
     apikeys,
     auth,
     datasources,
+    files,
     flows,
     open as open_router,
     runs,
     schedules,
     shares,
     stats,
+    testcases,
     users,
+    webhooks,
 )
 
 app = FastAPI(
@@ -35,6 +38,7 @@ app.add_middleware(
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(datasources.router)
+app.include_router(files.router)
 app.include_router(flows.router)
 app.include_router(apikeys.router)
 app.include_router(open_router.router)
@@ -42,6 +46,8 @@ app.include_router(shares.router)
 app.include_router(runs.router)
 app.include_router(schedules.router)
 app.include_router(stats.router)
+app.include_router(testcases.router)
+app.include_router(webhooks.router)
 
 
 @app.on_event("startup")

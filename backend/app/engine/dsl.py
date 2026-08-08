@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 NodeType = Literal[
     "start", "sql_source", "join", "transform", "branch", "output",
     "union", "constant", "script", "http_source", "csv_source",
+    "excel_source", "note",
 ]
 
 
@@ -255,6 +256,30 @@ class CsvSourceConfig(BaseModel):
     has_header: bool = True
 
 
+class ExcelSourceConfig(BaseModel):
+    """Excel/CSV 文件数据节点（Run 13）：引用上传的文件资产，解析成数据帧。
+
+    file_id 指向 /api/files 上传的文件（xlsx / csv，上限 10MB）；
+    filename 保存原始文件名（决定解析方式：.csv 走 csv 模块，其余走 openpyxl）；
+    sheet 为空时取第一个 sheet（xlsx 专用，csv 忽略）；
+    has_header=True 时首行为列名。
+    """
+
+    file_id: int | None = None
+    filename: str = ""
+    sheet: str = ""
+    has_header: bool = True
+
+
+class NoteConfig(BaseModel):
+    """便签节点（Run 13）：纯注释，不参与数据流执行。
+
+    仅编辑态渲染；引擎执行时直接跳过（不产生数据帧、不参与拓扑）。
+    """
+
+    text: str = ""
+
+
 class NodeConfig(BaseModel):
     """任意节点类型共用的 config 容器（按 type 再解析为具体配置）。"""
 
@@ -293,7 +318,15 @@ class RunResult(BaseModel):
     flow_id: Optional[int] = None
     version: Optional[str] = None
     output: Any = None
+    # 多输出节点：node_id -> 该节点最终输出（Run 13：输出节点 CSV 下载 / 多输出端点）
+    outputs: dict[str, Any] = Field(default_factory=dict)
     # node_id -> 该节点的输出 DataFrame（debug run 用）
     node_outputs: dict[str, DataFrame] = Field(default_factory=dict)
+    # node_id -> 执行状态：ok / error（Run 13：试运行节点着色；未出现在字典里 = 未执行）
+    node_status: dict[str, str] = Field(default_factory=dict)
+    # node_id -> 错误信息（失败节点）
+    node_errors: dict[str, str] = Field(default_factory=dict)
+    # node_id -> 耗时毫秒（Run 13：运行详情页节点耗时瀑布）
+    node_durations: dict[str, int] = Field(default_factory=dict)
     duration_ms: int = 0
     error: Optional[str] = None

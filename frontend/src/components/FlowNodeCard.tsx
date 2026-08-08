@@ -2,12 +2,42 @@ import { Handle, Position } from '@xyflow/react'
 import { NODE_META } from '../types'
 import type { RFNodeData } from '../lib/dsl'
 
+/** 试运行着色：ok 绿 / error 红 / 未执行灰（Run 13） */
+export type RunStatus = 'ok' | 'error' | undefined
+
+const STATUS_BORDER: Record<'ok' | 'error', string> = {
+  ok: 'border-[#22c55e] ring-2 ring-[#22c55e]/20',
+  error: 'border-[#ef4444] ring-2 ring-[#ef4444]/25',
+}
+
 export default function FlowNodeCard({ data, selected }: { data: RFNodeData; selected?: boolean }) {
   const meta = NODE_META[data.nodeType]
+  // 便签节点：纯注释卡片，无连接点
+  if (data.nodeType === 'note') {
+    return (
+      <div
+        className={`w-44 rounded-lg border bg-[#fef9c3]/95 shadow-[0_2px_10px_rgba(0,0,0,0.45)] transition-colors ${
+          selected ? 'border-[#f59e0b] ring-2 ring-[#f59e0b]/30' : 'border-[#eab308]/40 hover:border-[#f59e0b]'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 border-b border-[#eab308]/20 px-3 py-1.5">
+          <span className="text-[11px] font-semibold text-[#854d0e]">{data.label || '便签'}</span>
+        </div>
+        <div className="whitespace-pre-wrap break-words px-3 py-2 text-xs leading-relaxed text-[#713f12]">
+          {data.config?.text || <span className="text-[#a16207]/60">双击编辑便签内容…</span>}
+        </div>
+      </div>
+    )
+  }
+  const status = data.runStatus as RunStatus
   return (
     <div
       className={`rounded-lg border bg-[#232327] shadow-[0_2px_10px_rgba(0,0,0,0.45)] transition-colors ${
-        selected ? 'border-[#3b82f6] ring-2 ring-[#3b82f6]/25' : 'border-[#333338] hover:border-[#4a4a52]'
+        selected
+          ? 'border-[#3b82f6] ring-2 ring-[#3b82f6]/25'
+          : status
+            ? STATUS_BORDER[status]
+            : 'border-[#333338] hover:border-[#4a4a52]'
       }`}
       style={{ minWidth: 190, maxWidth: 320 }}
     >
@@ -15,7 +45,18 @@ export default function FlowNodeCard({ data, selected }: { data: RFNodeData; sel
       <div className="flex items-center gap-2 border-b border-[#333338] px-3 py-2">
         <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: meta.color }} />
         <span className="truncate text-[13px] font-semibold text-[#e4e4e7]">{data.label || meta.label}</span>
-        <span className="ml-auto shrink-0 text-[10px] text-[#6f6f78]">{meta.label}</span>
+        {/* 试运行状态角标（Run 13：成功绿 / 失败红 / 无状态不显示） */}
+        {status && (
+          <span
+            className={`ml-auto shrink-0 rounded px-1 py-px text-[9px] font-medium ${
+              status === 'ok' ? 'bg-[#22c55e]/15 text-[#86efac]' : 'bg-[#ef4444]/15 text-[#fca5a5]'
+            }`}
+            title={status === 'ok' ? '本次试运行成功' : `本次试运行失败：${data.runError ?? ''}`}
+          >
+            {status === 'ok' ? '成功' : '失败'}
+          </span>
+        )}
+        <span className="shrink-0 text-[10px] text-[#6f6f78]">{meta.label}</span>
       </div>
       <div className="px-3 py-2 text-xs text-[#a1a1aa]">
         <NodeSummary data={data} />
@@ -41,6 +82,14 @@ function NodeSummary({ data }: { data: RFNodeData }) {
               {cfg.sql}
             </div>
           )}
+        </div>
+      )
+    case 'excel_source':
+      return (
+        <div className="space-y-1">
+          <div className="text-[11px] text-[#6f6f78]">{cfg.filename || (cfg.file_id != null ? `文件 #${cfg.file_id}` : '未选择文件')}</div>
+          {cfg.sheet && <div className="text-[10px] text-[#6f6f78]">sheet: {cfg.sheet}</div>}
+          {!cfg.file_id && <div className="text-[10px] text-[#fcd34d]">↑ 属性面板上传 Excel/CSV</div>}
         </div>
       )
     case 'join':

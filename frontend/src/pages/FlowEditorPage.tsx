@@ -5,7 +5,7 @@ import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas from '../components/FlowCanvas'
 import ShareDialog from '../components/ShareDialog'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
-import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi } from '../api/client'
+import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
 import type { DebugResult, FlowDSL, FlowRun, NodeType, StartParam } from '../types'
 import { NODE_META } from '../types'
@@ -57,6 +57,11 @@ export default function FlowEditorPage() {
   const importFileRef = useRef<HTMLInputElement>(null)
   const fieldNotesRef = useRef(fieldNotes)
   fieldNotesRef.current = fieldNotes
+  /* ---------- Run 13：测试用例集 / Webhook / 运行详情 ---------- */
+  const [testcasesOpen, setTestcasesOpen] = useState(false)
+  const [webhookOpen, setWebhookOpen] = useState(false)
+  const [runDetail, setRunDetail] = useState<FlowRun | null>(null)
+  const [runDetailLoading, setRunDetailLoading] = useState(false)
 
   // 未保存状态追踪：name/description/dsl 任一变化即 dirty
   const savedRef = useRef('')
@@ -226,6 +231,20 @@ export default function FlowEditorPage() {
       setRuns(data.items ?? [])
     } catch (err: any) {
       setRunsError(err.message || '加载失败')
+    }
+  }
+
+  /** Run 13：打开单次运行详情（拉取完整入参/出参/节点耗时） */
+  const openRunDetail = async (r: FlowRun) => {
+    setRunDetailLoading(true)
+    setRunDetail(r) // 先显示列表里的摘要，再补充详情
+    try {
+      const full = await runsApi.get(r.id)
+      setRunDetail(full)
+    } catch (err: any) {
+      flash(false, `加载运行详情失败：${err.message}`)
+    } finally {
+      setRunDetailLoading(false)
     }
   }
 
@@ -431,6 +450,25 @@ export default function FlowEditorPage() {
     flash(true, '字段字典已更新（记得保存）')
   }
 
+  /* Run 13：字段字典自动提取——从 SQL/表达式/输出字段正则扫描，补全缺失条目 */
+  const extractFieldsAuto = async () => {
+    try {
+      const r = await flowApi.extractFields(flowId)
+      const existing = new Set(Object.keys(notesDraft).map((k) => k.trim()).filter(Boolean))
+      const missing = r.fields.filter((f) => !existing.has(f.name))
+      if (!missing.length) {
+        flash(true, '没有新的可提取字段（都已登记）')
+        return
+      }
+      const next = { ...notesDraft }
+      for (const f of missing) next[f.name] = ''
+      setNotesDraft(next)
+      flash(true, `已提取 ${missing.length} 个字段，补充中文名后保存`)
+    } catch (err: any) {
+      flash(false, `提取失败：${err.message}`)
+    }
+  }
+
   /* 开始节点声明的参数 → 试运行表单 */
   const startParams = useMemo<StartParam[]>(() => {
     const start = dsl?.nodes.find((n) => n.type === 'start')
@@ -576,6 +614,12 @@ export default function FlowEditorPage() {
                 <RibbonTool icon={RIBBON_ICONS.runs} label="调用记录" onClick={openRuns} />
                 <RibbonTool icon={RIBBON_ICONS.clock} label="定时任务" onClick={() => navigate('/schedules')} />
               </RibbonGroup>
+              <RibbonGroup>
+                {/* Run 13：测试用例集（一键回归） */}
+                <RibbonTool icon={RIBBON_ICONS.vial} label="测试用例" onClick={() => setTestcasesOpen(true)} />
+                {/* Run 13：Webhook 触发 */}
+                <RibbonTool icon={RIBBON_ICONS.webhook} label="Webhook" onClick={() => setWebhookOpen(true)} />
+              </RibbonGroup>
             </>
           )}
           {ribbonTab === 'view' && (
@@ -687,6 +731,8 @@ export default function FlowEditorPage() {
                   onOpenFieldNotes={openFieldNotes}
                   datasources={datasources}
                   flowId={flowId}
+                  runResult={debug}
+                  nodeLabelById={dsl ? Object.fromEntries(dsl.nodes.map((n) => [n.id, n.label || NODE_META[n.type].label])) : undefined}
                 />
               </ReactFlowProvider>
             ) : (
@@ -790,13 +836,18 @@ export default function FlowEditorPage() {
                   </thead>
                   <tbody>
                     {runs.map((r) => (
-                      <tr key={r.id} className="border-b border-[#26262b] last:border-0">
+                      <tr
+                        key={r.id}
+                        className="cursor-pointer border-b border-[#26262b] transition-colors last:border-0 hover:bg-[#232327]"
+                        onClick={() => openRunDetail(r)}
+                        title="点击查看运行详情（入参/出参/节点耗时瀑布）"
+                      >
                         <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">
                           {r.created_at ? new Date(r.created_at).toLocaleString() : '—'}
                         </td>
                         <td className="px-3 py-2">
-                          <span className={`badge ${r.source === 'debug' ? '' : r.source === 'schedule' ? 'badge-violet' : 'badge-blue'}`}>
-                            {r.source === 'debug' ? '试运行' : r.source === 'schedule' ? '定时任务' : '开放端口'}
+                          <span className={`badge ${r.source === 'debug' ? '' : r.source === 'schedule' ? 'badge-violet' : r.source === 'webhook' ? 'badge-amber' : 'badge-blue'}`}>
+                            {r.source === 'debug' ? '试运行' : r.source === 'schedule' ? '定时任务' : r.source === 'webhook' ? 'Webhook' : '开放端口'}
                           </span>
                         </td>
                         <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{r.version || '—'}</td>
@@ -853,6 +904,9 @@ export default function FlowEditorPage() {
         <Modal title="字段字典（字段名 → 中文名/业务备注）" width={620} onClose={() => setFieldNotesOpen(false)}
           footer={
             <>
+              <button onClick={extractFieldsAuto} className="rounded-lg border border-[#3b82f6]/40 bg-[#3b82f6]/10 px-3 py-1.5 text-[13px] text-[#93c5fd] transition-colors hover:bg-[#3b82f6]/20" title="从 SQL / 表达式 / 输出字段正则扫描，自动补全缺失条目">
+                自动提取
+              </button>
               <button onClick={() => setFieldNotesOpen(false)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]">
                 关闭
               </button>
@@ -943,6 +997,29 @@ export default function FlowEditorPage() {
         />
       )}
 
+      {/* Run 13：测试用例集（保存参数集 + 期望输出，一键回归） */}
+      {testcasesOpen && (
+        <TestCasesDialog
+          flowId={flowId}
+          currentParams={startParams.length ? debugParams : (() => { try { return JSON.parse(debugJson || '{}') } catch { return {} } })()}
+          currentOutput={debug?.output ?? null}
+          onClose={() => setTestcasesOpen(false)}
+          flash={flash}
+        />
+      )}
+
+      {/* Run 13：Webhook 触发链接 */}
+      {webhookOpen && <WebhookDialog flowId={flowId} onClose={() => setWebhookOpen(false)} flash={flash} />}
+
+      {/* Run 13：运行详情（单次运行完整入参/出参/节点耗时瀑布） */}
+      {runDetail && (
+        <RunDetailDialog
+          run={runDetail}
+          loading={runDetailLoading}
+          onClose={() => setRunDetail(null)}
+        />
+      )}
+
       {/* 只读分享链接（C2） */}
       {shareOpen && (
         <ShareDialog flowId={flowId} flowName={name} onClose={() => setShareOpen(false)} onChanged={(m) => flash(true, m)} />
@@ -1025,13 +1102,39 @@ function DebugPanel({
 
   const focusNode = (nid: string) => window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: nid }))
 
+  /* Run 13：输出 CSV 下载（前端生成，含 BOM 方便 Excel 打开中文） */
+  const downloadCsv = () => {
+    if (!output.length) return
+    const names = new Set<string>()
+    for (const r of output) for (const k of Object.keys(r)) names.add(k)
+    const header = [...names]
+    const lines = [header.join(',')]
+    for (const r of output) {
+      lines.push(header.map((h) => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(','))
+    }
+    const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `datasail-output-${Date.now()}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
   return (
     <div className="flex w-[380px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
       <div className="flex items-center justify-between border-b border-[#333338] px-4 py-2.5">
         <span className="text-[13px] font-semibold text-[#e4e4e7]">试运行结果</span>
-        <button onClick={onClose} className="btn btn-ghost px-2 py-1 text-[11px]">
-          关闭
-        </button>
+        <div className="flex items-center gap-1.5">
+          {output.length > 0 && (
+            <button onClick={downloadCsv} className="btn px-2 py-1 text-[11px]" title="下载当前输出为 CSV（Excel 可直接打开）">
+              下载 CSV
+            </button>
+          )}
+          <button onClick={onClose} className="btn btn-ghost px-2 py-1 text-[11px]">
+            关闭
+          </button>
+        </div>
       </div>
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
         <div className="text-[11px] text-[#6f6f78]">
@@ -1335,6 +1438,9 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
   minimap: <RI d="M2 4a2 2 0 012-2h8a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2z M2 6h12" />,
   book: <RI d="M2 2h4a3 3 0 013 3v9a3 3 0 00-3-3H2z M14 2h-4a3 3 0 00-3 3v9a3 3 0 013-3h4z" />,
   db: <RI d="M2 4c0-1.1 2.7-2 6-2s6 .9 6 2-2.7 2-6 2-6-.9-6-2z M2 4v8c0 1.1 2.7 2 6 2s6-.9 6-2V4 M2 8c0 1.1 2.7 2 6 2s6-.9 6-2" />,
+  // Run 13：测试用例（烧瓶）/ Webhook（节点与钩子）
+  vial: <RI d="M6 2h4 M7 2v5L3 13a2 2 0 002 2h6a2 2 0 002-2L9 7V2 M5 11h6" />,
+  webhook: <RI d="M8 13a3 3 0 100-6 3 3 0 000 6z M8 13v3 M5.5 11L3 13 M11 9l4-4 M13 5h2v2" />,
 }
 
 /* ============ 空画布模板（问题7：一键生成骨架） ============ */
@@ -1361,4 +1467,415 @@ const TEMPLATES: Record<string, FlowDSL> = {
     ],
     edges: [{ id: 'e1', source: 'n1', target: 'n2' }],
   },
+}
+
+/* ============ Run 13：测试用例集弹窗（保存参数集 + 期望输出，一键回归） ============ */
+
+type TestCaseItem = { id: number; name: string; params: Record<string, any>; expected: any; created_at: string | null }
+
+function TestCasesDialog({
+  flowId,
+  currentParams,
+  currentOutput,
+  onClose,
+  flash,
+}: {
+  flowId: number
+  currentParams: Record<string, any>
+  currentOutput: any
+  onClose: () => void
+  flash: (ok: boolean, text: string) => void
+}) {
+  const [cases, setCases] = useState<TestCaseItem[] | null>(null)
+  const [name, setName] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [regressing, setRegressing] = useState(false)
+  const [result, setResult] = useState<{ total: number; passed: number; failed: number; results: any[] } | null>(null)
+  const [err, setErr] = useState('')
+
+  const load = async () => {
+    setErr('')
+    try {
+      setCases(await testcaseApi.list(flowId))
+    } catch (e: any) {
+      setErr(e.message || '加载失败')
+    }
+  }
+  useEffect(() => {
+    load()
+  }, [flowId])
+
+  const saveCurrent = async () => {
+    const n = name.trim()
+    if (!n) {
+      setErr('请输入用例名称')
+      return
+    }
+    setSaving(true)
+    setErr('')
+    try {
+      await testcaseApi.create(flowId, { name: n, params: currentParams, expected: currentOutput ?? undefined })
+      setName('')
+      flash(true, `已保存测试用例「${n}」（含当前参数与期望输出）`)
+      await load()
+    } catch (e: any) {
+      setErr(e.message || '保存失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const runAll = async () => {
+    setRegressing(true)
+    setErr('')
+    try {
+      const r = await testcaseApi.runAll(flowId)
+      setResult(r)
+      flash(true, `回归完成：${r.passed}/${r.total} 通过`)
+    } catch (e: any) {
+      setErr(e.message || '回归失败')
+    } finally {
+      setRegressing(false)
+    }
+  }
+
+  const runOne = async (id: number) => {
+    setErr('')
+    try {
+      const r = await testcaseApi.run(id)
+      const label = r.pass ? '通过' : `失败：${r.detail || r.error || ''}`
+      flash(r.pass, `用例「${r.name}」${label}`)
+    } catch (e: any) {
+      setErr(e.message || '运行失败')
+    }
+  }
+
+  const removeCase = async (id: number) => {
+    try {
+      await testcaseApi.remove(id)
+      await load()
+    } catch (e: any) {
+      setErr(e.message || '删除失败')
+    }
+  }
+
+  return (
+    <Modal title="测试用例集（保存参数 + 期望输出，一键回归）" width={760} onClose={onClose}>
+      <div className="space-y-3">
+        <p className="text-xs text-[#6f6f78]">
+          把当前试运行参数和输出保存为「用例」；流程改动后用「一键回归」对比，任何行为变化立即暴露。
+        </p>
+        {err && <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{err}</div>}
+
+        {/* 保存当前试运行 */}
+        <div className="flex gap-2 rounded-md border border-[#333338] bg-[#232327] p-3">
+          <input
+            className="input min-w-0 flex-1 text-xs"
+            placeholder="用例名称（如：默认参数、北上广过滤）"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+          <button onClick={saveCurrent} disabled={saving} className="btn btn-primary shrink-0 text-[11px]">
+            {saving ? '保存中…' : '保存当前参数+输出'}
+          </button>
+        </div>
+        <div className="flex items-center gap-2 text-[11px] text-[#6f6f78]">
+          <span>当前参数：{Object.keys(currentParams).length ? Object.keys(currentParams).join(', ') : '（无）'}</span>
+          <span>·</span>
+          <span>当前输出：{currentOutput?.count ?? 0} 条（保存后作为期望值）</span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button onClick={runAll} disabled={regressing || !cases?.length} className="btn btn-primary text-[11px]">
+            {regressing ? '回归中…' : `一键回归（${cases?.length ?? 0} 个用例）`}
+          </button>
+          {result && (
+            <span className="text-[11px]">
+              <span className="text-[#86efac]">{result.passed} 通过</span>
+              <span className="mx-1 text-[#6f6f78]">/</span>
+              <span className="text-[#fca5a5]">{result.failed} 失败</span>
+              <span className="ml-1 text-[#6f6f78]">共 {result.total} 个</span>
+            </span>
+          )}
+        </div>
+
+        {/* 用例列表 */}
+        {cases === null && <div className="py-4 text-center text-xs text-[#6f6f78]">加载中…</div>}
+        {cases !== null && cases.length === 0 && (
+          <div className="rounded-md border border-dashed border-[#333338] p-6 text-center text-xs text-[#6f6f78]">
+            还没有用例。先点「试运行」，再用上方输入框保存当前参数与输出。
+          </div>
+        )}
+        {cases !== null && cases.length > 0 && (
+          <div className="max-h-[40vh] overflow-y-auto rounded-md border border-[#333338]">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#333338] bg-[#232327] text-[10px] uppercase tracking-wider text-[#6f6f78]">
+                  <th className="px-3 py-2 font-medium">用例</th>
+                  <th className="px-3 py-2 font-medium">参数</th>
+                  <th className="px-3 py-2 font-medium">期望行数</th>
+                  <th className="px-3 py-2 font-medium">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {cases.map((c) => (
+                  <tr key={c.id} className="border-b border-[#26262b] last:border-0">
+                    <td className="max-w-[160px] truncate px-3 py-2" title={c.name}>
+                      {c.name}
+                    </td>
+                    <td className="max-w-[200px] truncate px-3 py-2 font-mono text-[10px] text-[#a1a1aa]" title={JSON.stringify(c.params)}>
+                      {Object.keys(c.params || {}).join(', ') || '—'}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">
+                      {Array.isArray(c.expected) ? c.expected.length : c.expected?.count ?? '—'}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2">
+                      <button onClick={() => runOne(c.id)} className="btn px-2 py-1 text-[10px]">
+                        运行
+                      </button>
+                      <button onClick={() => removeCase(c.id)} className="btn btn-ghost px-2 py-1 text-[10px] text-[#f87171]">
+                        删除
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* 回归结果明细 */}
+        {result && result.results.length > 0 && (
+          <div className="rounded-md border border-[#333338] bg-[#232327] p-3">
+            <div className="label !mb-1.5">回归明细</div>
+            <div className="space-y-1">
+              {result.results.map((r) => (
+                <div key={r.id} className="flex items-baseline gap-2 text-[11px]">
+                  <span className={r.pass ? 'text-[#86efac]' : 'text-[#fca5a5]'}>{r.pass ? '✓' : '✗'}</span>
+                  <span className="shrink-0 text-[#d4d4d8]">{r.name}</span>
+                  {r.error ? (
+                    <span className="truncate text-[#fca5a5]" title={r.error}>{r.error}</span>
+                  ) : (
+                    <span className="truncate text-[#a1a1aa]" title={r.detail}>{r.detail}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
+/* ============ Run 13：Webhook 触发链接弹窗 ============ */
+
+function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: () => void; flash: (ok: boolean, text: string) => void }) {
+  const [info, setInfo] = useState<{ token_prefix: string; enabled: boolean; url: string; created_at: string | null } | null>(null)
+  const [token, setToken] = useState<string | null>(null)
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const load = async () => {
+    setErr('')
+    try {
+      setInfo(await webhookApi.info(flowId))
+    } catch {
+      setInfo(null) // 404 = 尚未生成
+    }
+  }
+  useEffect(() => {
+    load()
+  }, [flowId])
+
+  const create = async () => {
+    setBusy(true)
+    setErr('')
+    try {
+      const r = await webhookApi.create(flowId)
+      setToken(r.token)
+      setInfo({ token_prefix: r.token.slice(0, 8), enabled: true, url: r.url, created_at: null })
+      flash(true, 'Webhook 已生成（旧链接已失效）')
+    } catch (e: any) {
+      setErr(e.message || '生成失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const revoke = async () => {
+    setBusy(true)
+    setErr('')
+    try {
+      await webhookApi.revoke(flowId)
+      setInfo(null)
+      setToken(null)
+      flash(true, 'Webhook 已撤销，旧链接立即失效')
+    } catch (e: any) {
+      setErr(e.message || '撤销失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const fullUrl = token ? `${window.location.origin}${token}` : null
+
+  return (
+    <Modal title="Webhook 触发运行" width={600} onClose={onClose}>
+      <div className="space-y-3">
+        <p className="text-xs text-[#6f6f78]">
+          生成一个无需鉴权的 URL：任何系统 <strong className="text-[#a1a1aa]">POST</strong> 该地址即可触发本流程
+          「最新已发布版本」运行，请求体即流程参数。适合对接第三方系统、脚本、低代码平台。
+        </p>
+        {err && <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{err}</div>}
+
+        {token && (
+          <div className="rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 p-3">
+            <div className="label !mb-1 !text-[#86efac]">完整触发地址（仅显示这一次，请妥善保存）</div>
+            <div className="flex gap-1.5">
+              <code className="min-w-0 flex-1 break-all rounded bg-[#232327] px-2 py-1.5 font-mono text-[11px] text-[#86efac]">
+                {fullUrl}
+              </code>
+              <button
+                onClick={() => {
+                  navigator.clipboard?.writeText(fullUrl ?? '')
+                  flash(true, '已复制 Webhook 地址')
+                }}
+                className="btn shrink-0 px-2 py-1 text-[11px]"
+              >
+                复制
+              </button>
+            </div>
+            <div className="mt-2 text-[11px] text-[#6f6f78]">
+              调用示例：curl -X POST {fullUrl} -H "Content-Type: application/json" -d {'{"city": "Beijing"}'}
+            </div>
+          </div>
+        )}
+
+        {!token && info && (
+          <div className="rounded-md border border-[#333338] bg-[#232327] p-3 text-[11px] text-[#a1a1aa]">
+            已有一个 Webhook（前缀 {info.token_prefix}，{info.enabled ? '启用中' : '已停用'}）。重新生成会替换旧链接。
+          </div>
+        )}
+
+        <div className="flex gap-2">
+          <button onClick={create} disabled={busy} className="btn btn-primary text-[11px]">
+            {token ? '重新生成（旧链接失效）' : info ? '重新生成' : '生成 Webhook'}
+          </button>
+          {info && (
+            <button onClick={revoke} disabled={busy} className="btn btn-danger text-[11px]">
+              撤销
+            </button>
+          )}
+        </div>
+        <div className="hint">Webhook 只运行「已发布」的最新版本；未发布流程请先发布。运行记录可在「调用记录」中查看（来源：Webhook）。</div>
+      </div>
+    </Modal>
+  )
+}
+
+/* ============ Run 13：运行详情（完整入参/出参/节点耗时瀑布） ============ */
+
+function RunDetailDialog({
+  run,
+  loading,
+  onClose,
+}: {
+  run: FlowRun
+  loading: boolean
+  onClose: () => void
+}) {
+  const output = run.output
+  const records = Array.isArray(output) ? output : (output as any)?.records ?? []
+  const durations = run.node_durations ?? {}
+  const entries = Object.entries(durations).sort((a, b) => b[1] - a[1])
+  const maxMs = Math.max(1, ...entries.map(([, ms]) => ms))
+  const params = run.params ?? {}
+
+  return (
+    <Modal title={`运行详情 #${run.id}`} width={820} onClose={onClose}>
+      {loading && <div className="py-6 text-center text-xs text-[#6f6f78]">加载中…</div>}
+      {!loading && (
+        <div className="space-y-4">
+          {/* 概览 */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-[#333338] bg-[#232327] px-3 py-2 text-[11px] text-[#a1a1aa]">
+            <span>
+              状态：
+              {run.status === 'ok' ? <span className="text-[#86efac]">成功</span> : run.status === 'error' ? <span className="text-[#fca5a5]">失败</span> : <span className="text-[#fcd34d]">限流</span>}
+            </span>
+            <span>来源：{run.source === 'debug' ? '试运行' : run.source === 'schedule' ? '定时任务' : run.source === 'webhook' ? 'Webhook' : '开放端口'}</span>
+            <span>版本：{run.version || 'draft'}</span>
+            <span>耗时：{run.duration_ms}ms</span>
+            <span>输出行数：{run.row_count}</span>
+            <span>时间：{run.created_at ? new Date(run.created_at).toLocaleString() : '—'}</span>
+          </div>
+          {run.error && (
+            <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">
+              错误：{run.error}
+            </div>
+          )}
+
+          {/* 完整入参 */}
+          <div>
+            <div className="label mb-1.5">完整入参</div>
+            {Object.keys(params).length === 0 ? (
+              <div className="rounded-md border border-dashed border-[#333338] p-3 text-center text-[11px] text-[#6f6f78]">无参数</div>
+            ) : (
+              <div className="overflow-x-auto rounded-md border border-[#333338]">
+                <table className="w-full text-left text-xs">
+                  <tbody>
+                    {Object.entries(params).map(([k, v]) => (
+                      <tr key={k} className="border-b border-[#26262b] last:border-0">
+                        <td className="w-40 px-3 py-1.5 font-mono text-[11px] text-[#93c5fd]">{k}</td>
+                        <td className="px-3 py-1.5 font-mono text-[11px] text-[#d4d4d8]">
+                          {typeof v === 'object' ? JSON.stringify(v) : String(v ?? '')}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* 节点耗时瀑布 */}
+          <div>
+            <div className="label mb-1.5">节点耗时瀑布（共 {entries.length} 个节点）</div>
+            {entries.length === 0 ? (
+              <div className="rounded-md border border-dashed border-[#333338] p-3 text-center text-[11px] text-[#6f6f78]">无节点耗时数据（仅试运行/定时任务/Webhook 记录）</div>
+            ) : (
+              <div className="space-y-1 rounded-md border border-[#333338] bg-[#232327] p-3">
+                {entries.map(([nid, ms]) => (
+                  <div key={nid} className="flex items-center gap-2 text-[11px]">
+                    <span className="w-10 shrink-0 font-mono text-[10px] text-[#6f6f78]">{ms}ms</span>
+                    <div className="h-3.5 min-w-0 flex-1 overflow-hidden rounded bg-[#2b2b31]">
+                      <div
+                        className="h-full rounded bg-gradient-to-r from-[#3b82f6]/70 to-[#22c55e]/70"
+                        style={{ width: `${Math.max(4, (ms / maxMs) * 100)}%` }}
+                      />
+                    </div>
+                    <span className="w-32 shrink-0 truncate text-right text-[#a1a1aa]">{nid}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 出参（最终输出） */}
+          <div>
+            <div className="label mb-1.5">出参（最终输出 · {records.length} 条）</div>
+            {records.length === 0 ? (
+              <div className="rounded-md border border-dashed border-[#333338] p-3 text-center text-[11px] text-[#6f6f78]">无输出记录</div>
+            ) : (
+              <div className="max-h-64 overflow-auto rounded-md border border-[#333338]">
+                <pre className="p-3 font-mono text-[10px] leading-relaxed text-[#a1a1aa]">
+                  {JSON.stringify(records.slice(0, 50), null, 1)}
+                </pre>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </Modal>
+  )
 }

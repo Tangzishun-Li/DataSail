@@ -2,17 +2,18 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 from .dsl import (
-    BranchConfig, ConstantConfig, CsvSourceConfig, DataFrame, Flow,
-    HttpSourceConfig, JoinConfig, Node, OutputConfig, RunResult, ScriptConfig,
-    SqlSourceConfig, StartConfig, TransformConfig, UnionConfig,
+    BranchConfig, ConstantConfig, CsvSourceConfig, DataFrame, ExcelSourceConfig,
+    Flow, HttpSourceConfig, JoinConfig, Node, OutputConfig, RunResult,
+    ScriptConfig, SqlSourceConfig, StartConfig, TransformConfig, UnionConfig,
 )
 from .nodes import (
-    ConnectionProvider, execute_branch, execute_constant, execute_csv_source,
-    execute_http_source, execute_join, execute_output, execute_script,
-    execute_sql_source, execute_start, execute_transform, execute_union,
+    ConnectionProvider, FileProvider, execute_branch, execute_constant,
+    execute_csv_source, execute_excel_source, execute_http_source, execute_join,
+    execute_output, execute_script, execute_sql_source, execute_start,
+    execute_transform, execute_union,
 )
 from .validator import incoming_edges, outgoing_edges, validate
 
@@ -24,8 +25,13 @@ class Engine:
     result = engine.run(flow, params={"status": "PAID", "min_amount": 100})
     """
 
-    def __init__(self, connection_provider: ConnectionProvider | Callable[[int], Any]):
+    def __init__(
+        self,
+        connection_provider: ConnectionProvider | Callable[[int], Any],
+        file_provider: FileProvider | Callable[[int], bytes] | None = None,
+    ):
         self.connection_provider = connection_provider
+        self.file_provider = file_provider
 
     # ---------- 主入口 ----------
 
@@ -43,63 +49,85 @@ class Engine:
             final_output: Any = None
 
             for node in ordered:
-                inputs = self._collect_inputs(flow, node, frames, routes)
-                if node.type == "start":
-                    out = execute_start(StartConfig(**node.config), params)
-                    param_ctx = out.records[0] if out.records else {}
-                elif node.type == "sql_source":
-                    # 参数以「开始」节点解析结果为准（含默认值与类型转换）
-                    effective_params = param_ctx if param_ctx else params
-                    out = execute_sql_source(
-                        SqlSourceConfig(**node.config), effective_params, self.connection_provider
-                    )
-                elif node.type == "http_source":
-                    effective_params = param_ctx if param_ctx else params
-                    out = execute_http_source(HttpSourceConfig(**node.config), effective_params)
-                elif node.type == "csv_source":
-                    out = execute_csv_source(CsvSourceConfig(**node.config))
-                elif node.type == "join":
-                    jc = JoinConfig(**node.config)
-                    out = execute_join(
-                        jc,
-                        _require_frame(frames, jc.left_node, "连接左表"),
-                        _require_frame(frames, jc.right_node, "连接右表"),
-                    )
-                elif node.type == "transform":
-                    out = execute_transform(
-                        TransformConfig(**node.config), _merge_inputs(inputs), param_ctx
-                    )
-                elif node.type == "branch":
-                    merged = _merge_inputs(inputs)
-                    true_frame, false_frame = execute_branch(
-                        BranchConfig(**node.config), merged, param_ctx
-                    )
-                    out = merged  # 分支节点自身透传（供 debug 查看）
-                    for e in outgoing_edges(flow, node.id):
-                        slot = f"{e.target}:in"
-                        if e.condition is True:
-                            routes[slot] = _concat_route(routes.get(slot), true_frame)
-                        elif e.condition is False:
-                            routes[slot] = _concat_route(routes.get(slot), false_frame)
-                        else:
-                            routes[slot] = _concat_route(routes.get(slot), merged)
-                elif node.type == "union":
-                    out = execute_union(UnionConfig(**node.config), inputs)
-                elif node.type == "constant":
-                    out = execute_constant(ConstantConfig(**node.config))
-                elif node.type == "script":
-                    out = execute_script(
-                        ScriptConfig(**node.config), _merge_inputs(inputs), param_ctx
-                    )
-                elif node.type == "output":
-                    merged = _merge_inputs(inputs)
-                    final_output = execute_output(OutputConfig(**node.config), merged)
-                    out = merged
-                else:
-                    raise ValueError(f"未知节点类型: {node.type}")
+                # 便签节点（Run 13）：纯注释，跳过执行（不产生数据帧）
+                if node.type == "note":
+                    result.node_status[node.id] = "ok"
+                    result.node_durations[node.id] = 0
+                    continue
+                node_t0 = time.perf_counter()
+                try:
+                    inputs = self._collect_inputs(flow, node, frames, routes)
+                    if node.type == "start":
+                        out = execute_start(StartConfig(**node.config), params)
+                        param_ctx = out.records[0] if out.records else {}
+                    elif node.type == "sql_source":
+                        # 参数以「开始」节点解析结果为准（含默认值与类型转换）
+                        effective_params = param_ctx if param_ctx else params
+                        out = execute_sql_source(
+                            SqlSourceConfig(**node.config), effective_params, _as_provider(self.connection_provider)
+                        )
+                    elif node.type == "http_source":
+                        effective_params = param_ctx if param_ctx else params
+                        out = execute_http_source(HttpSourceConfig(**node.config), effective_params)
+                    elif node.type == "csv_source":
+                        out = execute_csv_source(CsvSourceConfig(**node.config))
+                    elif node.type == "excel_source":
+                        if self.file_provider is None:
+                            raise RuntimeError("文件数据源节点需要 file_provider（当前环境未注入）")
+                        out = execute_excel_source(
+                            ExcelSourceConfig(**node.config), cast(FileProvider, self.file_provider)
+                        )
+                    elif node.type == "join":
+                        jc = JoinConfig(**node.config)
+                        out = execute_join(
+                            jc,
+                            _require_frame(frames, jc.left_node, "连接左表"),
+                            _require_frame(frames, jc.right_node, "连接右表"),
+                        )
+                    elif node.type == "transform":
+                        out = execute_transform(
+                            TransformConfig(**node.config), _merge_inputs(inputs), param_ctx
+                        )
+                    elif node.type == "branch":
+                        merged = _merge_inputs(inputs)
+                        true_frame, false_frame = execute_branch(
+                            BranchConfig(**node.config), merged, param_ctx
+                        )
+                        out = merged  # 分支节点自身透传（供 debug 查看）
+                        for e in outgoing_edges(flow, node.id):
+                            slot = f"{e.target}:in"
+                            if e.condition is True:
+                                routes[slot] = _concat_route(routes.get(slot), true_frame)
+                            elif e.condition is False:
+                                routes[slot] = _concat_route(routes.get(slot), false_frame)
+                            else:
+                                routes[slot] = _concat_route(routes.get(slot), merged)
+                    elif node.type == "union":
+                        out = execute_union(UnionConfig(**node.config), inputs)
+                    elif node.type == "constant":
+                        out = execute_constant(ConstantConfig(**node.config))
+                    elif node.type == "script":
+                        out = execute_script(
+                            ScriptConfig(**node.config), _merge_inputs(inputs), param_ctx
+                        )
+                    elif node.type == "output":
+                        merged = _merge_inputs(inputs)
+                        out = merged
+                        # Run 13：多输出端点——每个输出节点都收集最终结果
+                        result.outputs[node.id] = execute_output(OutputConfig(**node.config), merged)
+                        final_output = result.outputs[node.id]
+                    else:
+                        raise ValueError(f"未知节点类型: {node.type}")
 
-                frames[node.id] = out
-                result.node_outputs[node.id] = out
+                    frames[node.id] = out
+                    result.node_outputs[node.id] = out
+                    result.node_status[node.id] = "ok"
+                except Exception as exc:  # noqa: BLE001
+                    result.node_status[node.id] = "error"
+                    result.node_errors[node.id] = f"{type(exc).__name__}: {exc}"
+                    raise
+                finally:
+                    result.node_durations[node.id] = int((time.perf_counter() - node_t0) * 1000)
 
             result.output = final_output
             result.duration_ms = int((time.perf_counter() - t0) * 1000)
@@ -127,6 +155,9 @@ class Engine:
         inputs: list[DataFrame] = []
         for e in incoming_edges(flow, node.id):
             src_node = flow.node_map().get(e.source)
+            if src_node is not None and src_node.type == "note":
+                # 便签节点没有输出：从便签连出的边视为不存在（不阻塞下游）
+                continue
             if src_node is not None and src_node.type == "branch":
                 # 分支下游：从路由槽取（可能 true/false 都汇入）
                 slot = f"{node.id}:in"
@@ -163,3 +194,8 @@ def _concat_route(existing: DataFrame | None, new: DataFrame) -> DataFrame:
     if existing is None:
         return new
     return existing.concat(new)
+
+
+def _as_provider(fn: ConnectionProvider | Callable[[int], Any]) -> ConnectionProvider:
+    """类型收窄：运行时就是普通函数，cast 消除 Protocol 与 Callable 的联合类型告警。"""
+    return cast(ConnectionProvider, fn)

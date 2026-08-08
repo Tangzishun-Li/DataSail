@@ -14,6 +14,7 @@ import re
 import urllib.error
 import urllib.request
 from collections import Counter
+from datetime import date, datetime
 from functools import cmp_to_key
 from typing import Any, Callable, Protocol
 from urllib.parse import quote
@@ -22,8 +23,9 @@ from sqlalchemy import create_engine, text
 
 from .dsl import (
     Aggregation, BranchConfig, ColumnSchema, ComputeExpr, CsvSourceConfig,
-    DataFrame, FilterRule, HttpSourceConfig, JoinConfig, MapField, OutputConfig,
-    SortField, SqlSourceConfig, StartConfig, TransformConfig,
+    DataFrame, ExcelSourceConfig, FilterRule, HttpSourceConfig, JoinConfig,
+    MapField, OutputConfig, SortField, SqlSourceConfig, StartConfig,
+    TransformConfig,
 )
 from .sqlguard import validate_readonly_sql
 
@@ -34,6 +36,12 @@ class ConnectionProvider(Protocol):
     """根据 datasource_id 返回 SQLAlchemy Engine（由上层注入，便于测试）。"""
 
     def __call__(self, datasource_id: int) -> Any: ...
+
+
+class FileProvider(Protocol):
+    """根据 file_id 返回上传文件的字节内容（由上层注入，便于测试）。"""
+
+    def __call__(self, file_id: int) -> bytes: ...
 
 
 # ---------- 参数解析 ----------
@@ -334,6 +342,88 @@ def execute_csv_source(cfg: CsvSourceConfig) -> DataFrame:
             rec[name] = _coerce_cell(r[i]) if i < len(r) else None
         records.append(rec)
     return DataFrame.from_records(records)
+
+
+# ---------- excel_source（Run 13：Excel/CSV 文件数据源） ----------
+
+# 文件名后缀白名单（上传接口同样校验）
+EXCEL_EXTENSIONS = (".xlsx", ".xlsm", ".csv")
+
+
+def parse_excel_bytes(
+    content: bytes, filename: str, sheet: str = "", has_header: bool = True
+) -> DataFrame:
+    """把上传文件字节解析成数据帧。xlsx 用 openpyxl；csv 用内置 csv 模块。
+
+    解析规则与 csv_source 一致：首行可作列名、单元格自动识别 int/float/字符串。
+    sheet 为空取第一个 sheet（仅 xlsx）；超过 5 万行截断并保留提示字段。
+    """
+    lower = filename.lower()
+    if lower.endswith(".csv"):
+        text = content.decode("utf-8-sig", errors="replace")
+        return execute_csv_source(
+            CsvSourceConfig(csv_text=text, delimiter=",", has_header=has_header)
+        )
+    if not lower.endswith(EXCEL_EXTENSIONS):
+        raise RuntimeError(f"不支持的文件类型: {filename}（仅支持 .xlsx / .csv）")
+
+    import openpyxl
+
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"Excel 文件解析失败（不是有效的 .xlsx?）: {exc}") from exc
+    try:
+        ws = wb[sheet] if sheet and sheet in wb.sheetnames else wb[wb.sheetnames[0]]
+        rows: list[list[Any]] = []
+        for row in ws.iter_rows(values_only=True):
+            values = list(row)
+            if any(v is not None and str(v).strip() != "" for v in values):
+                rows.append(values)
+            if len(rows) > 50_000:
+                break
+    finally:
+        wb.close()
+
+    if not rows:
+        return DataFrame.empty()
+    if has_header:
+        header = [str(h).strip() if h is not None else f"col{i}" for i, h in enumerate(rows[0])]
+        body = rows[1:]
+    else:
+        width = max(len(r) for r in rows)
+        header = [f"col{i}" for i in range(width)]
+        body = rows
+
+    records: list[dict[str, Any]] = []
+    for r in body:
+        rec: dict[str, Any] = {}
+        for i, name in enumerate(header):
+            if i < len(r):
+                rec[name] = _coerce_xlsx_cell(r[i])
+            else:
+                rec[name] = None
+        records.append(rec)
+    return DataFrame.from_records(records)
+
+
+def _coerce_xlsx_cell(value: Any) -> Any:
+    """xlsx 单元格 → 标量。openpyxl 已带类型（数字/字符串/日期/布尔），
+    只做两件事：date/datetime → ISO 字符串；空字符串 → None。"""
+    if value is None:
+        return None
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, str):
+        return value.strip() if value.strip() else None
+    return value
+
+
+def execute_excel_source(cfg: ExcelSourceConfig, file_provider: FileProvider) -> DataFrame:
+    if not cfg.file_id:
+        raise RuntimeError("未选择文件：请先在属性面板上传 Excel/CSV 文件")
+    content = file_provider(cfg.file_id)
+    return parse_excel_bytes(content, cfg.filename or "data.xlsx", cfg.sheet, cfg.has_header)
 
 
 def execute_transform(cfg: TransformConfig, df: DataFrame, overlay: dict[str, Any] | None = None) -> DataFrame:

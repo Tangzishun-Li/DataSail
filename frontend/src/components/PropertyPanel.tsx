@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Edge, Node } from '@xyflow/react'
-import { dataSourceApi } from '../api/client'
+import { dataSourceApi, filesApi } from '../api/client'
 import { NODE_META } from '../types'
 import type { StartParam } from '../types'
 import type { RFNodeData } from '../lib/dsl'
@@ -317,6 +317,18 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
         {nodeType === 'http_source' && <HttpSourceEditor cfg={cfg} patchCfg={patchCfg} />}
 
         {nodeType === 'csv_source' && <CsvSourceEditor cfg={cfg} patchCfg={patchCfg} />}
+
+        {nodeType === 'excel_source' && <ExcelSourceEditor cfg={cfg} patchCfg={patchCfg} />}
+
+        {nodeType === 'note' && (
+          <TextArea
+            label="便签内容"
+            value={cfg.text}
+            onChange={(v) => patchCfg({ text: v })}
+            rows={6}
+            placeholder="写点备注：数据口径、待办、说明…（便签不参与数据流执行）"
+          />
+        )}
 
         {nodeType === 'join' && (
           <JoinEditor cfg={cfg} patchCfg={patchCfg} nodes={nodes} />
@@ -772,6 +784,139 @@ function CsvSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg
       <button onClick={fillSample} className="btn w-full justify-center !text-[11px]">
         填入示例数据
       </button>
+    </>
+  )
+}
+
+/* ---------- Excel/CSV 文件数据节点（Run 13） ---------- */
+
+function ExcelSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void }) {
+  const fileRef = useRef<HTMLInputElement>(null)
+  const [uploading, setUploading] = useState(false)
+  const [uploadErr, setUploadErr] = useState('')
+  const [preview, setPreview] = useState<{ schema: { name: string; type: string }[]; records: any[]; total: number } | null>(null)
+  const [previewErr, setPreviewErr] = useState('')
+
+  const fileId = cfg.file_id ?? null
+  const sheet = cfg.sheet ?? ''
+
+  const doUpload = async (f: File) => {
+    setUploading(true)
+    setUploadErr('')
+    try {
+      const r = await filesApi.upload(f)
+      patchCfg({
+        file_id: r.id,
+        filename: r.filename,
+        sheet_names: r.sheet_names ?? [],
+        sheet: r.sheet_names?.length ? r.sheet_names[0] : '',
+      })
+      loadPreview(r.id, r.sheet_names?.length ? r.sheet_names[0] : '')
+    } catch (err: any) {
+      setUploadErr(err.message || '上传失败')
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  const loadPreview = async (fid: number, sh: string) => {
+    setPreviewErr('')
+    setPreview(null)
+    try {
+      setPreview(await filesApi.preview(fid, sh, cfg.has_header ?? true))
+    } catch (err: any) {
+      setPreviewErr(err.message || '预览失败')
+    }
+  }
+
+  const switchSheet = (sh: string) => {
+    patchCfg({ sheet: sh })
+    if (fileId) loadPreview(fileId, sh)
+  }
+
+  return (
+    <>
+      <Field label="Excel / CSV 文件">
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".xlsx,.xlsm,.csv"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0]
+            if (f) doUpload(f)
+            if (fileRef.current) fileRef.current.value = ''
+          }}
+        />
+        <div className="flex gap-1.5">
+          <button onClick={() => fileRef.current?.click()} disabled={uploading} className="btn flex-1 justify-center !text-[11px]">
+            {uploading ? '上传中…' : cfg.filename ? '更换文件' : '上传文件'}
+          </button>
+          {fileId && (
+            <button
+              onClick={() => {
+                patchCfg({ file_id: null, filename: '', sheet: '' })
+                setPreview(null)
+              }}
+              className="btn btn-ghost !text-[11px]"
+              title="移除已选文件"
+            >
+              移除
+            </button>
+          )}
+        </div>
+        {uploadErr && <div className="mt-1 text-[11px] text-[#fca5a5]">{uploadErr}</div>}
+        {cfg.filename && (
+          <div className="mt-1.5 truncate font-mono text-[11px] text-[#86efac]" title={`文件 #${fileId}`}>
+            {cfg.filename}
+          </div>
+        )}
+        <div className="mt-1 hint">支持 .xlsx / .xlsm / .csv，上限 10MB；上传后即校验可解析。</div>
+      </Field>
+
+      {fileId && (
+        <>
+          <SelectField
+            label="工作表（sheet）"
+            value={sheet}
+            options={cfg.sheet_names ?? []}
+            onChange={switchSheet}
+            placeholder="第一个 sheet"
+          />
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-[#a1a1aa]">
+            <Toggle checked={!!cfg.has_header} onChange={(v) => patchCfg({ has_header: v })} />
+            首行为列名
+          </label>
+          {preview && (
+            <div>
+              <span className="label">前 {preview.records.length} 行预览（共 {preview.total} 行）</span>
+              <div className="overflow-x-auto rounded-md border border-[#333338]">
+                <table className="tbl !text-[10px]">
+                  <thead>
+                    <tr>
+                      {preview.schema.map((c) => (
+                        <th key={c.name}>{c.name}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {preview.records.map((r, i) => (
+                      <tr key={i}>
+                        {preview.schema.map((c) => (
+                          <td key={c.name} className="max-w-[90px] truncate font-mono">
+                            {r[c.name] === null || r[c.name] === undefined ? '' : String(r[c.name])}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+          {previewErr && <div className="text-[11px] text-[#fca5a5]">{previewErr}</div>}
+        </>
+      )}
     </>
   )
 }
