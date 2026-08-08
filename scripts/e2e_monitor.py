@@ -84,6 +84,11 @@ def seed_historical_runs(flow_id: int):
         print(f"  警告: 元数据库不存在，跳过历史直插: {META_DB}")
         return False
     conn = sqlite3.connect(META_DB, timeout=10)
+    # 清理孤儿运行记录（已删除流程的历史残留，如上次中断的 e2e 运行），保证计数确定
+    try:
+        conn.execute("DELETE FROM flow_runs WHERE flow_id NOT IN (SELECT id FROM flows)")
+    except sqlite3.Error as e:
+        print(f"  警告: 孤儿清理失败: {e}")
     now = datetime.now(timezone.utc)
     rows = []
     for days_ago in (1, 2):
@@ -109,14 +114,23 @@ with sync_playwright() as p:
     js_errors = []
     page.on("pageerror", lambda e: js_errors.append(str(e)))
 
-    # 0. 造数（API 层真实调用 + 直插历史）
+    # 0. 造数（API 层真实调用 + 直插历史）。先快照服务端基线，后续按增量断言，
+    #    避免被元数据库中他人/历史残留的运行记录干扰。
     token, flow_id, flow_name, key_ok, key_limit = seed_flow()
     check("预置流程并发布 v1", bool(flow_id))
+    _, base = api("/api/stats/overview?days=7", token=token)
+    B = base["summary"]
 
     # 3 次成功开放调用（east 2 行 / west 1 行 / east 2 行）
     for city, expect in [("east", 2), ("west", 1), ("east", 2)]:
         st, body = api(f"/api/open/{flow_id}/v1", "POST", {"city": city}, key=key_ok)
-        check(f"开放调用 city={city}", st == 200 and body["meta"]["row_count"] == expect if "meta" in body else st == 200, f"status={st}")
+        result = body.get("result") if isinstance(body, dict) else None
+        recs = result.get("records") if isinstance(result, dict) else None
+        n = len(recs) if isinstance(recs, list) else -1
+        check(f"开放调用 city={city}", st == 200 and n == expect, f"status={st} rows={n}")
+    # 1 次试运行（debug 来源；须在换坏 DSL 之前，debug 跑的是草稿）
+    st, dbg = api(f"/api/flows/{flow_id}/debug-run", "POST", {"params": {"city": "east"}}, token=token)
+    check("试运行 debug", st == 200 and dbg.get("output", {}).get("count") == 2, f"status={st}")
     # 1 次失败调用：发布 v2（SQL 引用不存在的表）→ 400 + error 记录
     bad_dsl = {
         "nodes": [
@@ -130,9 +144,6 @@ with sync_playwright() as p:
     api(f"/api/flows/{flow_id}/publish", "POST", token=token)
     st, _ = api(f"/api/open/{flow_id}/v2", "POST", {}, key=key_ok)
     check("失败调用（v2 坏 SQL → 400）", st == 400)
-    # 1 次试运行（debug 来源）
-    st, dbg = api(f"/api/flows/{flow_id}/debug-run", "POST", {"params": {"city": "east"}}, token=token)
-    check("试运行 debug", st == 200 and dbg.get("output", {}).get("count") == 2, f"status={st}")
     # 限流：1/min Key 第一次成功、第二次 429
     st1, _ = api(f"/api/open/{flow_id}/v1", "POST", {"city": "east"}, key=key_limit)
     st2, _ = api(f"/api/open/{flow_id}/v1", "POST", {"city": "east"}, key=key_limit)
@@ -140,13 +151,15 @@ with sync_playwright() as p:
     check("限流 Key 第二次 429", st2 == 429, f"status={st2}")
     seeded_hist = seed_historical_runs(flow_id)
 
-    # 1. 统计 API 自检（期望：open 成功 4 + 失败 1 + 限流 1 + debug 1 + 历史 2 = 9）
+    # 1. 统计 API 自检（期望增量：open 成功 4 + 失败 1 + 限流 1 + debug 1 + 历史 2 = +9）
     _, stats = api("/api/stats/overview?days=7", token=token)
     s = stats["summary"]
-    check("统计 API 总运行=9", s["runs"] == 9, f"runs={s['runs']}")
-    check("统计 API 失败=1 / 限流=1", s["failed"] == 1 and s["rate_limited"] == 1, f"failed={s['failed']} rate_limited={s['rate_limited']}")
-    check("统计 API 来源分布", {x["source"]: x["runs"] for x in stats["sources"]} == {"open": 8, "debug": 1, "schedule": 0}, str(stats["sources"]))
-    check("统计 API Top 流程", len(stats["top_flows"]) == 1 and stats["top_flows"][0]["flow_name"] == flow_name and stats["top_flows"][0]["failures"] == 1)
+    check("统计 API 增量总运行=+9", s["runs"] == B["runs"] + 9, f"base={B['runs']} now={s['runs']}")
+    check("统计 API 增量失败=+1 / 限流=+1", s["failed"] == B["failed"] + 1 and s["rate_limited"] == B["rate_limited"] + 1, f"failed={s['failed']} rate_limited={s['rate_limited']}")
+    exp_sources = {x["source"]: x["runs"] + {"open": 8, "debug": 1, "schedule": 0}[x["source"]] for x in base["sources"]}
+    check("统计 API 来源分布增量", {x["source"]: x["runs"] for x in stats["sources"]} == exp_sources, str(stats["sources"]))
+    tf = [t for t in stats["top_flows"] if t["flow_name"] == flow_name]
+    check("Top 流程增量（9 次 / 1 失败）", len(tf) == 1 and tf[0]["runs"] == 9 and tf[0]["failures"] == 1, str(tf))
     check("统计 API 按天序列连续", len(stats["daily"]) == 7 and stats["daily"][-1]["runs"] >= 7 and (not seeded_hist or stats["daily"][-2]["runs"] >= 1))
 
     # 2. 登录
@@ -163,7 +176,7 @@ with sync_playwright() as p:
     page.wait_for_selector("h1:has-text('运行监控')", timeout=10000)
     page.wait_for_timeout(1500)
     body_text = page.inner_text("body")
-    check("总运行次数=9", "总运行次数" in body_text and "9" in body_text)
+    check("总运行次数=9（Top 流程横条）", "总运行次数" in body_text and "9 次" in body_text)
     check("限流次数=1", "限流次数" in body_text and "1" in body_text)
     check("成功率展示", "成功率" in body_text and "%" in body_text)
     check("Top 流程名称", flow_name in body_text)
