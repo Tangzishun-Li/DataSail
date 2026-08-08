@@ -41,12 +41,29 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
 }
 
 export function dslToRf(dsl: FlowDSL): { nodes: RFNode[]; edges: RFEdge[] } {
-  const nodes: RFNode[] = dsl.nodes.map((n, i) => ({
-    id: n.id,
-    type: 'flowNode',
-    position: n.position ?? { x: 120 + (i % 4) * 60, y: 80 + Math.floor(i / 4) * 60 },
-    data: { label: n.label || NODE_META[n.type].label, nodeType: n.type, config: n.config } as RFNodeData,
-  }))
+  // 显示名索引：join 卡片显示「左表名 + 右表名」，而不是裸内部 id（n4/n6）
+  const labelById = new Map(dsl.nodes.map((n) => [n.id, n.label || NODE_META[n.type].label]))
+  const nodes: RFNode[] = dsl.nodes.map((n, i) => {
+    const data: RFNodeData = {
+      id: n.id, // 仅用于卡片 title 悬浮显示内部 ID
+      label: n.label || NODE_META[n.type].label,
+      nodeType: n.type,
+      config: n.config,
+    }
+    if (n.type === 'join') {
+      const cfg = n.config || {}
+      data.refLabels = {
+        left: labelById.get(cfg.left_node) || cfg.left_node || '?',
+        right: labelById.get(cfg.right_node) || cfg.right_node || '?',
+      }
+    }
+    return {
+      id: n.id,
+      type: 'flowNode',
+      position: n.position ?? { x: 120 + (i % 4) * 60, y: 80 + Math.floor(i / 4) * 60 },
+      data,
+    }
+  })
   const edges: RFEdge[] = dsl.edges.map((e) => ({
     id: e.id,
     source: e.source,

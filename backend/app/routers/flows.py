@@ -22,15 +22,25 @@ def _next_version(current: str) -> str:
 
 
 def _engine_for(db: Session, user: User) -> Engine:
-    """引擎映射只看用户可见的数据源（管理员全量，普通用户仅自己的）。"""
+    """引擎映射只看用户可见的数据源（管理员全量，普通用户仅自己的）。
+
+    不要求「至少一个数据源」：空画布 / 纯常量流程试运行不需要任何数据源；
+    真正执行到 sql_source 节点而数据源缺失时，由 provider 给出明确错误。
+    """
     q = db.query(DataSource)
     if not user.is_admin:
         q = q.filter(DataSource.owner_id == user.id)
     datasources = q.all()
-    if not datasources:
-        raise HTTPException(status_code=400, detail="请先创建至少一个数据源")
     engine_map = build_engine_map(datasources)
-    return Engine(connection_provider=lambda ds_id: engine_map[ds_id])
+
+    def provider(ds_id: int):
+        if not datasources:
+            raise RuntimeError("请先创建至少一个数据源")
+        if ds_id not in engine_map:
+            raise RuntimeError(f"数据源 #{ds_id} 不存在或无权访问（请在「数据源」页确认）")
+        return engine_map[ds_id]
+
+    return Engine(connection_provider=provider)
 
 
 def _dsl_to_flow(flow: Flow, dsl: dict) -> FlowModel:
@@ -181,6 +191,10 @@ def _regen_ids(dsl: dict) -> dict:
 @router.post("/{flow_id}/publish")
 def publish_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     flow = get_owned_or_404(db, Flow, flow_id, user)
+    # 「至少一个节点」在发布时强制（创建/编辑允许空 DSL，画布从空开始搭建）
+    nodes = (flow.dsl or {}).get("nodes") or []
+    if not nodes:
+        raise HTTPException(status_code=422, detail="流程至少需要一个节点才能发布")
     version = _next_version(flow.current_version)
     db.add(FlowVersion(flow_id=flow.id, version=version, dsl=flow.dsl))
     flow.current_version = version

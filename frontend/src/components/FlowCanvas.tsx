@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ReactFlow,
   Background,
-  Controls,
   MiniMap,
   useEdgesState,
   useNodesState,
@@ -12,10 +11,12 @@ import type { Connection, Edge, Node } from '@xyflow/react'
 import FlowNodeCard from './FlowNodeCard'
 import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
-import { dslToRf, rfToDsl } from '../lib/dsl'
+import { dslToRf, newId, rfToDsl } from '../lib/dsl'
 import type { RFNodeData } from '../lib/dsl'
-import { applyLayout, needsLayout } from '../lib/layout'
+import { applyLayout, needsLayout, NODE_SIZE } from '../lib/layout'
 import type { FlowDSL } from '../types'
+import { NODE_META } from '../types'
+import { dataSourceApi } from '../api/client'
 
 const nodeTypes = { flowNode: FlowNodeCard }
 
@@ -25,12 +26,19 @@ const SNAP_GRID: [number, number] = [16, 16]
 /** 撤销栈容量（超过则丢弃最旧状态） */
 const HISTORY_LIMIT = 60
 
+/** 打开/自动整理后的最小 fit 缩放：内容再宽也不缩成蚂蚁字（用户可手动再缩小探索） */
+const FIT_MIN_ZOOM = 0.5
+
 interface Props {
   dsl: FlowDSL | null
   onChange: (dsl: FlowDSL) => void
   onValidationError?: (msg: string) => void
   /** 父组件每次应用自动布局时 +1（打开流程/JSON 应用），触发一次「按实际节点尺寸自愈」 */
   layoutEpoch?: number
+  /** 父组件每次加载完成流程时 +1（切换流程/刷新），触发视口恢复或定位开始节点 */
+  loadEpoch?: number
+  /** 视口记忆的 localStorage 键（按 flowId 区分） */
+  viewportKey?: string
   /** 字段字典：字段名 → 中文备注（问题9：画布属性面板可见） */
   fieldNotes?: Record<string, string>
   onOpenFieldNotes?: () => void
@@ -38,14 +46,49 @@ interface Props {
 
 type Snapshot = { nodes: Node[]; edges: Edge[] }
 
-export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpoch = 0, fieldNotes, onOpenFieldNotes }: Props) {
+/** 视口记忆（localStorage）：{x, y, zoom} */
+function readSavedViewport(key?: string): { x: number; y: number; zoom: number } | null {
+  if (!key) return null
+  try {
+    const raw = localStorage.getItem(`datasail:viewport:${key}`)
+    if (!raw) return null
+    const v = JSON.parse(raw)
+    if (typeof v?.x === 'number' && typeof v?.y === 'number' && typeof v?.zoom === 'number') return v
+    return null
+  } catch {
+    return null
+  }
+}
+
+function writeSavedViewport(key: string | undefined, v: { x: number; y: number; zoom: number }) {
+  if (!key) return
+  try {
+    localStorage.setItem(`datasail:viewport:${key}`, JSON.stringify(v))
+  } catch {
+    /* 隐私模式等场景忽略 */
+  }
+}
+
+export default function FlowCanvas({
+  dsl,
+  onChange,
+  onValidationError,
+  layoutEpoch = 0,
+  loadEpoch = 0,
+  viewportKey,
+  fieldNotes,
+  onOpenFieldNotes,
+}: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [selected, setSelected] = useState<{ kind: 'node' | 'edge'; id: string } | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(true)
   const [panelOpen, setPanelOpen] = useState(true)
   const [minimapOn, setMinimapOn] = useState(true)
-  const { getZoom, setCenter } = useReactFlow()
+  const { getZoom, setCenter, setViewport, fitView, zoomIn, zoomOut } = useReactFlow()
+
+  // 数据源名（卡片显示「电商演示库」而不是「数据源 #5」）
+  const [dsNameById, setDsNameById] = useState<Record<number, string>>({})
 
   // 最新 nodes/edges 的 ref：事件处理器（如快速连点节点库）总能拿到最新值
   const nodesRef = useRef(nodes)
@@ -58,6 +101,18 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
   // 拖拽守卫：拖拽中/刚拖完不自动整理，避免与用户手动摆放打架
   const draggingRef = useRef(false)
   const lastDragEndRef = useRef(0)
+
+  /* ---------- 数据源名称（P1.4：节点卡片显示数据源名） ---------- */
+  useEffect(() => {
+    dataSourceApi
+      .list()
+      .then((list: any[]) => {
+        const m: Record<number, string> = {}
+        for (const ds of list) if (ds?.id != null && ds?.name) m[ds.id] = ds.name
+        setDsNameById(m)
+      })
+      .catch(() => setDsNameById({}))
+  }, [])
 
   /* ---------- 自愈布局：估算尺寸与实际渲染有偏差时，按真实尺寸重排（仅自动布局后触发一次） ---------- */
   const [fixEpoch, setFixEpoch] = useState(0)
@@ -86,14 +141,82 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fixEpoch, layoutEpoch])
 
-  // 外部 DSL -> 画布
+  // 外部 DSL -> 画布（注入数据源名等显示信息）
   useEffect(() => {
     if (dsl) {
       const { nodes: n, edges: e } = dslToRf(dsl)
-      setNodes(n)
+      const enriched = n.map((nd) => {
+        const d = nd.data as RFNodeData
+        if (d.nodeType === 'sql_source' && d.config?.datasource_id != null) {
+          const name = dsNameById[d.config.datasource_id]
+          if (name) return { ...nd, data: { ...d, datasourceName: name } }
+        }
+        return nd
+      })
+      setNodes(enriched)
       setEdges(e)
     }
-  }, [dsl, setNodes, setEdges])
+  }, [dsl, setNodes, setEdges, dsNameById])
+
+  /* ---------- 打开流程定位（P0.3）：
+   * 有视口记忆 → 恢复；否则定位「开始」节点（1:1 居中）；否则 fitView（最小缩放 0.5，不缩成蚂蚁字）。
+   * layoutEpoch 单独变化（自动整理/JSON 应用）→ 布局已变，直接适应画布。 */
+  const lastLoadEpochRef = useRef(0)
+  useEffect(() => {
+    if (!dsl || !dsl.nodes.length) return
+    const isLoad = loadEpoch !== lastLoadEpochRef.current
+    if (isLoad) lastLoadEpochRef.current = loadEpoch
+    const t = setTimeout(() => {
+      if (isLoad) {
+        const saved = readSavedViewport(viewportKey)
+        if (saved) {
+          setViewport(saved)
+        } else {
+          const start = dsl.nodes.find((n) => n.type === 'start')
+          if (start?.position) {
+            const size = NODE_SIZE.start ?? { w: 190, h: 76 }
+            setCenter(start.position.x + size.w / 2, start.position.y + size.h / 2, { zoom: 1, duration: 200 })
+          } else {
+            fitView({ minZoom: FIT_MIN_ZOOM, padding: 0.2, duration: 200 })
+          }
+        }
+      } else {
+        fitView({ minZoom: FIT_MIN_ZOOM, padding: 0.2, duration: 200 })
+      }
+    }, 60)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadEpoch, layoutEpoch])
+
+  // 视口记忆：平移/缩放后节流写入 localStorage（按 flowId 区分）
+  const viewportTimerRef = useRef<number | undefined>(undefined)
+  const onViewportChange = useCallback(
+    (v: { x: number; y: number; zoom: number }) => {
+      if (!viewportKey) return
+      window.clearTimeout(viewportTimerRef.current)
+      viewportTimerRef.current = window.setTimeout(() => writeSavedViewport(viewportKey, v), 400)
+    },
+    [viewportKey]
+  )
+
+  // 试运行面板点击节点 → 画布选中并居中（P1.5 高亮联动）
+  useEffect(() => {
+    const onFocus = (e: Event) => {
+      const id = (e as CustomEvent).detail as string
+      const node = nodesRef.current.find((n) => n.id === id)
+      if (!node) return
+      // 节点受控：selected 标记即 React Flow 的选中态（卡片描边 + .selected 类）
+      setNodes(nodesRef.current.map((n) => ({ ...n, selected: n.id === id })))
+      setSelected({ kind: 'node', id })
+      const size = NODE_SIZE[(node.data as RFNodeData)?.nodeType] ?? { w: 190, h: 80 }
+      setCenter(node.position.x + size.w / 2, node.position.y + size.h / 2, {
+        zoom: Math.max(getZoom() || 1, 0.9),
+        duration: 300,
+      })
+    }
+    window.addEventListener('datasail:focus-node', onFocus)
+    return () => window.removeEventListener('datasail:focus-node', onFocus)
+  }, [setNodes, setCenter, getZoom])
 
   const emit = useCallback(
     (ns: Node[], es: Edge[]) => {
@@ -113,7 +236,7 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
     window.dispatchEvent(
       new CustomEvent('datasail:history', {
         detail: { canUndo: undoRef.current.length > 0, canRedo: redoRef.current.length > 0 },
-      }),
+      })
     )
   }, [])
 
@@ -238,6 +361,21 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
   }, [])
 
   const onPaneClick = useCallback(() => setSelected(null), [])
+
+  // 双击节点：聚焦放大到 100%；双击空白：回到 fitView（P0.3 探索建议）
+  const onNodeDoubleClick = useCallback(
+    (e: React.MouseEvent, node: Node) => {
+      e.stopPropagation() // 防止冒泡到画布容器的 dblclick（fitView）
+      const size = NODE_SIZE[(node.data as RFNodeData)?.nodeType] ?? { w: 190, h: 80 }
+      setSelected({ kind: 'node', id: node.id })
+      setCenter(node.position.x + size.w / 2, node.position.y + size.h / 2, { zoom: 1, duration: 300 })
+    },
+    [setCenter]
+  )
+
+  const onPaneDoubleClick = useCallback(() => {
+    fitView({ minZoom: FIT_MIN_ZOOM, padding: 0.2, duration: 300 })
+  }, [fitView])
 
   // 拖动开始：先把当前位置入撤销栈（Undo 可回到拖动前位置）
   const onNodeDragStart = useCallback(() => {
@@ -374,7 +512,7 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
   // 面板开关状态变化 → 通知功能区按钮显示开关状态
   useEffect(() => {
     window.dispatchEvent(
-      new CustomEvent('datasail:ui-state', { detail: { paletteOpen, panelOpen, minimapOn } }),
+      new CustomEvent('datasail:ui-state', { detail: { paletteOpen, panelOpen, minimapOn } })
     )
   }, [paletteOpen, panelOpen, minimapOn])
 
@@ -385,6 +523,36 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
 
   const nodeCount = nodes.length
   const edgeCount = edges.length
+
+  /* ---------- 空画布引导（P1.7）：一键生成「查询 → 过滤 → 输出」骨架 ---------- */
+  const createSkeleton = useCallback(() => {
+    const hasDs = Object.keys(dsNameById).length > 0
+    const firstDsId = Number(Object.keys(dsNameById)[0])
+    const n1 = newId()
+    const n2 = newId()
+    const n3 = newId()
+    const mk = (id: string, nodeType: string, label: string, config: Record<string, any>, position: { x: number; y: number }): Node => ({
+      id,
+      type: 'flowNode',
+      position,
+      data: { id, label, nodeType, config } as RFNodeData,
+    })
+    const src = hasDs
+      ? mk(n1, 'sql_source', '数据查询', { datasource_id: firstDsId, sql: "SELECT 1 AS id, '示例' AS name", params: {} }, { x: 48, y: 96 })
+      : mk(n1, 'constant', '常量数据', { fields: ['id', 'name', 'amount'], rows: [{ id: 1, name: '示例', amount: 100 }] }, { x: 48, y: 96 })
+    const fil = mk(n2, 'transform', '数据转换', { operation: 'filter', rules: [{ expr: 'id > 0' }] }, { x: 48 + 224 + 64, y: 96 })
+    const out = mk(n3, 'output', '输出', { fields: [] }, { x: 48 + 224 + 64 + 216 + 64, y: 96 })
+    const stamp = Date.now().toString(36)
+    const es: Edge[] = [
+      { id: `e${stamp}a`, source: n1, target: n2 },
+      { id: `e${stamp}b`, source: n2, target: n3 },
+    ]
+    pushHistory()
+    setNodes([src, fil, out])
+    setEdges(es)
+    emit([src, fil, out], es)
+    setSelected({ kind: 'node', id: n3 })
+  }, [dsNameById, pushHistory, setNodes, setEdges, emit])
 
   return (
     <div className="flex h-full">
@@ -415,8 +583,8 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
         </button>
       )}
 
-      {/* 画布 */}
-      <div className="relative min-w-0 flex-1" onClick={onPaneClick}>
+      {/* 画布（双击空白 = 适应画布；节点双击会 stopPropagation 避免冲突） */}
+      <div className="relative min-w-0 flex-1" onClick={onPaneClick} onDoubleClick={onPaneDoubleClick}>
         <ReactFlow
           nodes={nodes}
           edges={edges}
@@ -426,28 +594,64 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
           isValidConnection={isValidConnection}
           onNodeClick={onNodeClick}
           onEdgeClick={onEdgeClick}
+          onNodeDoubleClick={onNodeDoubleClick}
           onNodeDragStart={onNodeDragStart}
           onNodeDragStop={onNodeDragStop}
+          onViewportChange={onViewportChange}
           nodeTypes={nodeTypes}
           snapToGrid
           snapGrid={SNAP_GRID}
-          fitView
           minZoom={0.2}
           maxZoom={2.5}
           /* 手势（问题2）：触控板双指滚动 = 平移（跟手）、捏合 = 缩放；鼠标点击拖动 = 平移、Ctrl+滚轮 = 缩放 */
           panOnScroll
           zoomOnPinch
           zoomOnScroll={false}
-          proOptions={{ hideAttribution: false }}
+          proOptions={{ hideAttribution: true }}
         >
           <Background gap={16} size={1} color="#2a2a30" />
-          <Controls showInteractive={false} />
+          {/* 自定义缩放控件（P2.10）：深色圆角 + 中文 title，替代默认英文 Controls */}
+          <div className="absolute bottom-4 left-4 z-10 flex flex-col overflow-hidden rounded-lg border border-[#333338] bg-[#1c1c1f]/90 shadow-lg backdrop-blur">
+            <button
+              onClick={() => zoomIn()}
+              className="flex h-8 w-8 items-center justify-center border-b border-[#333338] text-[#a1a1aa] transition-colors last:border-0 hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
+              title="放大"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </button>
+            <button
+              onClick={() => zoomOut()}
+              className="flex h-8 w-8 items-center justify-center border-b border-[#333338] text-[#a1a1aa] transition-colors last:border-0 hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
+              title="缩小"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                <path d="M3 8h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </button>
+            <button
+              onClick={() => fitView({ minZoom: FIT_MIN_ZOOM, padding: 0.2 })}
+              className="flex h-8 w-8 items-center justify-center text-[#a1a1aa] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
+              title="适应画布"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                <path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          </div>
           {minimapOn && (
             <MiniMap
               pannable
               zoomable
               /* 问题3：点击缩略图 → 画布跳转到对应位置 */
               onClick={(_e, pos) => setCenter(pos.x, pos.y, { zoom: getZoom() || 1, duration: 300 })}
+              /* P2.11：按节点类型着色 + 视口框高亮 */
+              nodeColor={(n) => NODE_META[(n.data as RFNodeData)?.nodeType]?.color ?? '#4a4a52'}
+              nodeStrokeColor="#3b82f6"
+              nodeStrokeWidth={1}
+              nodeBorderRadius={3}
+              maskColor="rgba(21,21,23,0.72)"
               className="!bg-[#1c1c1f]"
             />
           )}
@@ -457,6 +661,27 @@ export default function FlowCanvas({ dsl, onChange, onValidationError, layoutEpo
         <div className="pointer-events-none absolute right-3 top-3 z-10 rounded-md border border-[#333338] bg-[#1c1c1f]/90 px-2.5 py-1.5 text-[10px] text-[#a1a1aa] shadow-lg backdrop-blur">
           {nodeCount} 节点 · {edgeCount} 连线
         </div>
+
+        {/* 空画布引导（P1.7）：有流程但一个节点都没有时显示 */}
+        {dsl && dsl.nodes.length === 0 && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+            <div className="pointer-events-auto w-[440px] rounded-xl border border-[#333338] bg-[#1c1c1f]/95 p-6 text-center shadow-2xl backdrop-blur">
+              <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-[#3b82f6]/15 text-[#93c5fd]">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                  <path d="M3 17 L9 7 L14 13 L21 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </div>
+              <div className="text-sm font-semibold text-[#e4e4e7]">从零开始搭数据流</div>
+              <div className="mt-1.5 text-xs leading-relaxed text-[#6f6f78]">
+                从左侧节点库拖入「数据查询」开始你的第一条数据流；
+                也可以一键生成示例骨架，跑通了再改成你自己的查询。
+              </div>
+              <button onClick={createSkeleton} className="btn btn-primary mt-4 px-4 py-2 text-xs">
+                一键生成示例骨架（查询 → 过滤 → 输出）
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 右侧属性面板（可折叠，拉通到底） */}

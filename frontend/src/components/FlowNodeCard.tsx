@@ -6,7 +6,7 @@ export default function FlowNodeCard({ data, selected }: { data: RFNodeData; sel
   const meta = NODE_META[data.nodeType]
   return (
     <div
-      className={`rounded-lg border bg-[#232327] shadow-[0_2px_10px_rgba(0,0,0,0.45)] transition-colors ${
+      className={`rounded-lg border bg-[#232327] shadow-[0_1px_4px_rgba(0,0,0,0.35)] transition-colors ${
         selected ? 'border-[#3b82f6] ring-2 ring-[#3b82f6]/25' : 'border-[#333338] hover:border-[#4a4a52]'
       }`}
       style={{ minWidth: 190, maxWidth: 320 }}
@@ -15,7 +15,9 @@ export default function FlowNodeCard({ data, selected }: { data: RFNodeData; sel
       <div className="flex items-center gap-2 border-b border-[#333338] px-3 py-2">
         <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: meta.color }} />
         <span className="truncate text-[13px] font-semibold text-[#e4e4e7]">{data.label || meta.label}</span>
-        <span className="ml-auto shrink-0 text-[10px] text-[#6f6f78]">{meta.label}</span>
+        <span className="ml-auto shrink-0 text-[10px] text-[#6f6f78]" title={`内部 ID：${data.id}`}>
+          {meta.label}
+        </span>
       </div>
       <div className="px-3 py-2 text-xs text-[#a1a1aa]">
         <NodeSummary data={data} />
@@ -33,7 +35,9 @@ function NodeSummary({ data }: { data: RFNodeData }) {
     case 'sql_source':
       return (
         <div className="space-y-1">
-          <div className="text-[11px] text-[#6f6f78]">{cfg.datasource_id ? `数据源 #${cfg.datasource_id}` : '未选择数据源'}</div>
+          <div className="text-[11px] text-[#6f6f78]" title={`数据源 ID：${cfg.datasource_id ?? '未选择'}`}>
+            {cfg.datasource_id ? data.datasourceName || `数据源 #${cfg.datasource_id}` : '未选择数据源'}
+          </div>
           {cfg.sql && (
             <div className="max-h-12 overflow-hidden break-words rounded bg-[#2b2b31] p-1.5 font-mono text-[10px] leading-snug text-[#a1a1aa]">
               {cfg.sql}
@@ -43,8 +47,8 @@ function NodeSummary({ data }: { data: RFNodeData }) {
       )
     case 'join':
       return (
-        <div className="break-words font-mono text-[10px] text-[#a1a1aa]">
-          {cfg.left_node} + {cfg.right_node}
+        <div className="break-words text-[11px] text-[#a1a1aa]" title={`上游：${cfg.left_node} + ${cfg.right_node}`}>
+          {data.refLabels?.left || cfg.left_node || '?'} + {data.refLabels?.right || cfg.right_node || '?'}
           <div className="break-words text-[#6f6f78]">
             {cfg.join_type === 'left' ? 'LEFT' : 'INNER'} JOIN on {cfg.left_key || '?'} = {cfg.right_key || '?'}
           </div>

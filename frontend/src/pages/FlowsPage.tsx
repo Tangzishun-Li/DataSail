@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ApiError, clearToken, flowApi } from '../api/client'
+import { ApiError, clearToken, flowApi, getApiBase } from '../api/client'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
+import { newId } from '../lib/dsl'
 
 interface FlowItem {
   id: number
@@ -38,6 +39,8 @@ export default function FlowsPage() {
   const [renaming, setRenaming] = useState<FlowItem | null>(null)
   const [renameText, setRenameText] = useState('')
   const [deleting, setDeleting] = useState<FlowItem | null>(null)
+  /** 最近一次复制的流程 id（按钮短暂显示「已复制」） */
+  const [copiedId, setCopiedId] = useState<number | null>(null)
   const navigate = useNavigate()
 
   const load = useCallback(async () => {
@@ -61,7 +64,20 @@ export default function FlowsPage() {
     if (!name.trim()) return
     setBusy(true)
     try {
-      const flow = await flowApi.create({ name: name.trim(), dsl: { nodes: [], edges: [] } })
+      // 自动带一个「开始」节点（Coze/Dify 新建 workflow 的做法）：画布从起点开始搭建，不会一进编辑器就报 422
+      const dsl = {
+        nodes: [
+          {
+            id: newId(),
+            type: 'start',
+            label: '开始',
+            config: { params: [] },
+            position: { x: 48, y: 48 },
+          },
+        ],
+        edges: [],
+      }
+      const flow = await flowApi.create({ name: name.trim(), dsl })
       setCreating(false)
       setName('')
       navigate(`/flows/${flow.id}`)
@@ -70,6 +86,14 @@ export default function FlowsPage() {
     } finally {
       setBusy(false)
     }
+  }
+
+  /** 复制开放端口调用地址：统一用运行时 API base（桌面端 http://127.0.0.1:8000，浏览器同源），避免复制出 tauri.localhost 死链 */
+  const copyPortUrl = (f: FlowItem) => {
+    const base = getApiBase() || window.location.origin
+    navigator.clipboard?.writeText(`${base}/api/open/${f.id}/${f.current_version}`)
+    setCopiedId(f.id)
+    setTimeout(() => setCopiedId((cur) => (cur === f.id ? null : cur)), 1600)
   }
 
   const remove = async (f: FlowItem) => {
@@ -248,12 +272,12 @@ export default function FlowsPage() {
                   <button
                     onClick={(e) => {
                       e.stopPropagation()
-                      navigator.clipboard?.writeText(`${window.location.origin}/api/open/${f.id}/${f.current_version}`)
+                      copyPortUrl(f)
                     }}
                     className="rounded border border-[#333338] bg-[#232327] px-1.5 py-0.5 text-[10px] text-[#6f6f78] hover:text-[#e4e4e7]"
-                    title="复制开放端口地址"
+                    title="复制开放端口调用地址（供 API Key 调用）"
                   >
-                    复制端口
+                    {copiedId === f.id ? '已复制 ✓' : '复制端口'}
                   </button>
                 )}
               </div>
