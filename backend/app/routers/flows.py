@@ -97,6 +97,12 @@ def _dsl_to_flow(flow: Flow, dsl: dict, allow_empty: bool = False) -> FlowModel:
         raise HTTPException(status_code=422, detail=f"DSL 校验失败: {exc}") from exc
 
 
+def _require_nodes(dsl: dict, action: str) -> None:
+    """「至少一个节点」约束推迟到这里强制：发布 / 试运行。"""
+    if not (dsl or {}).get("nodes"):
+        raise HTTPException(status_code=422, detail=f"流程至少需要一个节点才能{action}")
+
+
 @router.get("", response_model=list[FlowOut])
 def list_flows(
     archived: bool = False,
@@ -225,8 +231,7 @@ def _regen_ids(dsl: dict) -> dict:
 @router.post("/{flow_id}/publish")
 def publish_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     flow = get_owned_or_404(db, Flow, flow_id, user)
-    if not flow.dsl.get("nodes"):
-        raise HTTPException(status_code=400, detail="流程为空，无法发布：请先在画布中添加节点")
+    _require_nodes(flow.dsl, "发布")
     version = _next_version(flow.current_version)
     db.add(FlowVersion(flow_id=flow.id, version=version, dsl=flow.dsl))
     flow.current_version = version
@@ -251,8 +256,7 @@ def debug_run(
     user: User = Depends(get_current_user),
 ):
     flow = get_owned_or_404(db, Flow, flow_id, user)
-    if not flow.dsl.get("nodes"):
-        raise HTTPException(status_code=400, detail="流程为空，无法试运行：请先在画布中添加节点")
+    _require_nodes(flow.dsl, "试运行")
     engine = _engine_for(db, user)
     f = _dsl_to_flow(flow, flow.dsl)
     result = engine.run(f, body.params)

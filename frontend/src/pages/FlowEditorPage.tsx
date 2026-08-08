@@ -7,8 +7,8 @@ import ShareDialog from '../components/ShareDialog'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
 import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
-import type { DebugResult, FlowDSL, FlowRun, NodeType, StartParam } from '../types'
 import { NODE_META } from '../types'
+import type { DebugResult, FlowDSL, FlowNode, FlowRun, StartParam } from '../types'
 
 type Msg = { ok: boolean; text: string }
 type EditorMode = 'visual' | 'json'
@@ -39,14 +39,18 @@ export default function FlowEditorPage() {
   /** B4：保存并离开进行中（防止重复点击） */
   const [leaveSaving, setLeaveSaving] = useState(false)
   const [layoutEpoch, setLayoutEpoch] = useState(0)
+  /** P0-3：视口策略触发计数（打开流程 / JSON 应用时 +1） */
+  const [focusEpoch, setFocusEpoch] = useState(0)
+  /** P1-1：数据源列表（画布卡片显示数据源名称） */
+  const [datasources, setDatasources] = useState<{ id: number; name: string }[]>([])
   const [runsOpen, setRunsOpen] = useState(false)
   const [runs, setRuns] = useState<FlowRun[] | null>(null)
   const [runsError, setRunsError] = useState('')
-  /** 数据源列表：节点卡片显示数据源名称（不泄漏 #5 内部 ID） */
-  const [datasources, setDatasources] = useState<{ id: number; name: string }[]>([])
 
   /* ---------- Run 10 新增状态：功能区 / 字段字典 / 备注弹窗 / 撤销重做 / 归档删除 ---------- */
   const [ribbonTab, setRibbonTab] = useState<RibbonTab>('run')
+  /** P2：试运行参数栏折叠（默认：声明了参数才展开） */
+  const [paramsOpen, setParamsOpen] = useState(false)
   const [fieldNotes, setFieldNotes] = useState<Record<string, string>>({})
   const [fieldNotesOpen, setFieldNotesOpen] = useState(false)
   const [noteOpen, setNoteOpen] = useState(false)
@@ -102,6 +106,7 @@ export default function FlowEditorPage() {
       setFieldNotes(notes)
       d = { ...d, field_notes: notes }
       setDsl(d)
+      setFocusEpoch((e) => e + 1) // P0-3：触发视口策略（记忆视口 > 开始节点 1:1 居中）
       savedRef.current = JSON.stringify({ name: flow.name, description: flow.description, dsl: d, fieldNotes: notes })
       dirtyRef.current = false
       const vs = await flowApi.versions(flowId)
@@ -123,6 +128,24 @@ export default function FlowEditorPage() {
   useEffect(() => {
     load()
   }, [load])
+
+  /* P1-1：数据源列表（画布卡片上把「数据源 #5」换成数据源名称） */
+  useEffect(() => {
+    dataSourceApi
+      .list()
+      .then((list) => setDatasources((list ?? []).map((ds: any) => ({ id: ds.id, name: ds.name }))))
+      .catch(() => setDatasources([]))
+  }, [])
+
+  /* 画布广播的消息条（如模板生成提示） */
+  useEffect(() => {
+    const onToast = (e: Event) => {
+      const { ok, text } = (e as CustomEvent).detail as { ok: boolean; text: string }
+      flash(ok, text)
+    }
+    window.addEventListener('datasail:toast', onToast)
+    return () => window.removeEventListener('datasail:toast', onToast)
+  }, [])
 
   /* ---------- 未保存离开提醒（返回按钮 / 浏览器前进后退 / 关闭窗口） ---------- */
 
@@ -280,7 +303,14 @@ export default function FlowEditorPage() {
     const errors = startParams.filter((p) => p.required && (params[p.name] === undefined || params[p.name] === null || params[p.name] === ''))
     setParamErrors(errors.map((p) => p.name))
     if (errors.length) {
+      // P2：参数栏折叠时自动展开，让用户看到缺了什么
+      setParamsOpen(true)
       flash(false, `缺少必填参数：${errors.map((p) => p.name).join('、')}`)
+      return
+    }
+    if (startParams.length && !paramsOpen) {
+      setParamsOpen(true)
+      flash(false, '请先填写试运行参数，再点「试运行」')
       return
     }
     setRunning(true)
@@ -318,6 +348,7 @@ export default function FlowEditorPage() {
       setFieldNotes(notes)
       setDsl({ ...applyLayout(parsed), field_notes: notes }) // 自动布局：防止节点叠放
       setLayoutEpoch((e) => e + 1) // 触发画布按实际节点尺寸自愈
+      setFocusEpoch((e) => e + 1) // P0-3：新内容重新走视口策略
       setMode('visual')
       flash(true, 'JSON 已应用并自动整理布局（记得保存）')
     } catch (err: any) {
@@ -496,6 +527,7 @@ export default function FlowEditorPage() {
 
   useEffect(() => {
     if (!startParams.length) return
+    setParamsOpen(true) // P2：声明了参数 → 参数栏默认展开
     setDebugParams((prev) => {
       const next: Record<string, any> = { ...prev }
       for (const p of startParams) {
@@ -564,6 +596,21 @@ export default function FlowEditorPage() {
             未保存
           </span>
         )}
+        {/* P2：备注并入标题栏（悬停看全文，点击弹出多行编辑），不再占一整行 */}
+        <button
+          onClick={openNote}
+          className={`relative flex h-6 items-center gap-1 rounded-md border px-2 text-[10px] transition-colors ${
+            description
+              ? 'border-[#3b82f6]/30 bg-[#3b82f6]/10 text-[#93c5fd] hover:bg-[#3b82f6]/20'
+              : 'border-[#333338] bg-transparent text-[#6f6f78] hover:bg-[#232327] hover:text-[#e4e4e7]'
+          }`}
+          title={description ? `备注：${description}` : '添加流程备注（数据口径、上游依赖、注意事项…）'}
+        >
+          <svg width="10" height="10" viewBox="0 0 16 16" fill="none">
+            <path d="M2 12L6 3l4 9M3.4 9.4h5.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          备注
+        </button>
         {/* 功能区标签（问题12：Office/WPS 风格分类工具） */}
         <div className="ml-auto flex h-full items-end gap-0.5">
           {(RIB_TABS as { key: RibbonTab; label: string }[]).map((t) => (
@@ -584,7 +631,7 @@ export default function FlowEditorPage() {
 
       {/* 功能区工具组（随标签切换，Office 风格分组） */}
       {hasDsl && (
-        <div className="flex h-[52px] shrink-0 items-center gap-2 overflow-x-auto border-b border-[#333338] bg-[#18181b] px-3">
+        <div className="flex h-11 shrink-0 items-center gap-2 overflow-x-auto border-b border-[#333338] bg-[#18181b] px-3">
           {ribbonTab === 'file' && (
             <>
               <RibbonGroup>
@@ -630,6 +677,13 @@ export default function FlowEditorPage() {
                 <RibbonTool icon={RIBBON_ICONS.publish} label="发布" onClick={publish} />
               </RibbonGroup>
               <RibbonGroup>
+                {/* P2：试运行参数栏折叠开关（默认声明了参数才展开） */}
+                <RibbonTool
+                  icon={RIBBON_ICONS.sliders}
+                  label="参数"
+                  active={paramsOpen}
+                  onClick={() => setParamsOpen((v) => !v)}
+                />
                 <RibbonTool icon={RIBBON_ICONS.runs} label="调用记录" onClick={openRuns} />
                 <RibbonTool icon={RIBBON_ICONS.clock} label="定时任务" onClick={() => navigate('/schedules')} />
               </RibbonGroup>
@@ -671,24 +725,7 @@ export default function FlowEditorPage() {
         </div>
       )}
 
-      {/* 流程备注（问题7：悬停显示全文，点击弹出多行编辑框，不占用画布空间） */}
-      {hasDsl && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-[#333338] bg-[#18181b] px-4 py-1.5">
-          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" className="shrink-0 text-[#6f6f78]">
-            <path d="M2 12L6 3l4 9M3.4 9.4h5.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          <button
-            onClick={openNote}
-            className="min-w-0 flex-1 truncate rounded-md border border-transparent px-2 py-1 text-left text-xs text-[#a1a1aa] transition-colors hover:border-[#333338] hover:bg-[#232327] hover:text-[#e4e4e7]"
-            title={description || '点击添加流程备注（数据口径、上游依赖、注意事项…）'}
-          >
-            {description || '点击添加备注：数据口径、上游依赖、注意事项…'}
-          </button>
-          <button onClick={openNote} className="btn shrink-0 px-2 py-1 text-[11px]" title="编辑备注（弹窗内可写多行）">
-            编辑
-          </button>
-        </div>
-      )}
+      {/* P2：备注已并入标题栏（图标按钮 + 悬停全文 + 点击弹窗），不再单独占行 */}
 
       {msg && (
         <div className={`border-b px-4 py-1.5 text-xs ${msg.ok ? 'border-[#22c55e]/30 bg-[#22c55e]/10 text-[#86efac]' : 'border-[#ef4444]/30 bg-[#ef4444]/10 text-[#fca5a5]'}`}>
@@ -696,8 +733,8 @@ export default function FlowEditorPage() {
         </div>
       )}
 
-      {/* 试运行参数栏 */}
-      {hasDsl && mode === 'visual' && (
+      {/* 试运行参数栏（P2：可折叠，声明了参数时默认展开；「参数」按钮可开关） */}
+      {hasDsl && mode === 'visual' && paramsOpen && (
         <div className="flex flex-wrap items-center gap-2 border-b border-[#333338] bg-[#18181b] px-4 py-1.5">
           {/* 问题6：解释「试运行参数」是什么 */}
           <span className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-[#6f6f78]">
@@ -752,6 +789,7 @@ export default function FlowEditorPage() {
                   flowId={flowId}
                   runResult={debug}
                   nodeLabelById={dsl ? Object.fromEntries(dsl.nodes.map((n) => [n.id, n.label || NODE_META[n.type].label])) : undefined}
+                  focusEpoch={focusEpoch}
                 />
               </ReactFlowProvider>
             ) : (
@@ -798,11 +836,8 @@ export default function FlowEditorPage() {
             debug={debug}
             onClose={() => setDebug(null)}
             fieldNotes={fieldNotes}
-            nodeMeta={
-              dsl
-                ? Object.fromEntries(dsl.nodes.map((n) => [n.id, { label: n.label || NODE_META[n.type].label, type: n.type }]))
-                : undefined
-            }
+            nodes={dsl?.nodes ?? []}
+            onSelectNode={(id) => window.dispatchEvent(new CustomEvent('datasail:select-node', { detail: { id } }))}
           />
         )}
       </div>
@@ -1093,16 +1128,25 @@ function DebugPanel({
   debug,
   onClose,
   fieldNotes,
-  nodeMeta,
+  nodes,
+  onSelectNode,
 }: {
   debug: DebugResult
   onClose: () => void
   fieldNotes?: Record<string, string>
-  /** 节点 id → 显示名/类型（试运行中间输出可读，问题5） */
-  nodeMeta?: Record<string, { label: string; type: NodeType }>
+  /** P1-2：画布节点（把中间输出的裸 id 换成显示名 + 类型色点） */
+  nodes: FlowNode[]
+  /** P1-2：点击节点输出 → 画布选中并居中该节点 */
+  onSelectNode: (id: string) => void
 }) {
   // 稳定引用：debug 不变时 records 数组引用不变（否则 useMemo 每次渲染都会重算）
   const output = useMemo(() => debug.output?.records ?? [], [debug])
+  // P1-2：nodeId → { 显示名, 类型 }；缺失的节点回退为「未知节点 (id)」
+  const nodeMeta = useMemo(() => {
+    const m: Record<string, { label: string; type: string }> = {}
+    for (const n of nodes) m[n.id] = { label: n.label || NODE_META[n.type]?.label || n.id, type: n.type }
+    return m
+  }, [nodes])
   // 全部列：跨所有记录取并集（不只从前 20 行采样，避免遗漏后续行才出现的字段）
   const allCols = useMemo(() => {
     const names = new Set<string>()
@@ -1120,8 +1164,6 @@ function DebugPanel({
   const truncated = allCols.length > 8 || output.length > 20
   const cols = expanded ? allCols : allCols.slice(0, 8)
   const visibleRows = expanded ? output.slice(0, rowLimit) : output.slice(0, 20)
-
-  const focusNode = (nid: string) => window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: nid }))
 
   /* Run 13：输出 CSV 下载（前端生成，含 BOM 方便 Excel 打开中文） */
   const downloadCsv = () => {
@@ -1258,25 +1300,28 @@ function DebugPanel({
           <div className="label mb-1.5">各节点中间输出（点击定位画布节点）</div>
           <div className="space-y-2">
             {Object.entries(debug.node_outputs || {}).map(([nid, df]) => {
-              const meta = nodeMeta?.[nid]
-              const color = meta ? NODE_META[meta.type]?.color : '#6f6f78'
+              const meta = nodeMeta[nid]
               return (
                 <details key={nid} className="group rounded-md border border-[#333338] bg-[#232327]">
+                  {/* P1-2：显示名 + 类型色点 + 「N 行 · M 字段」分隔；点击选中画布对应节点 */}
                   <summary
-                    className="flex cursor-pointer items-center gap-2 px-3 py-2 text-xs text-[#a1a1aa] hover:text-[#e4e4e7]"
-                    title="点击查看该节点输出；点右侧定位按钮可高亮画布节点"
+                    onClick={() => onSelectNode(nid)}
+                    className="flex cursor-pointer items-center gap-2 px-3 py-2 text-xs text-[#a1a1aa] hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
+                    title={`点击在画布中定位该节点${meta ? `（${meta.label}）` : ''}`}
                   >
-                    <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />
-                    {/* 问题5：显示节点显示名（替代裸 ID），ID 只做悬浮 */}
-                    <span className="truncate">{meta?.label ?? nid}</span>
-                    <span className="ml-auto shrink-0 text-[#6f6f78]">
+                    <span
+                      className="inline-block h-2 w-2 shrink-0 rounded-full"
+                      style={{ background: meta ? NODE_META[meta.type as keyof typeof NODE_META]?.color ?? '#6f6f78' : '#6f6f78' }}
+                    />
+                    <span className="truncate">{meta?.label ?? `未知节点 (${nid})`}</span>
+                    <span className="ml-auto shrink-0 whitespace-nowrap text-[#6f6f78]">
                       {df.records.length} 行 · {df.schema.length} 字段
                     </span>
                     <button
                       onClick={(e) => {
                         e.preventDefault()
                         e.stopPropagation()
-                        focusNode(nid)
+                        onSelectNode(nid)
                       }}
                       className="shrink-0 rounded border border-[#333338] bg-[#2b2b30] px-1.5 py-0.5 text-[10px] text-[#a1a1aa] hover:text-[#e4e4e7]"
                       title={`定位画布节点 ${nid}`}
@@ -1285,11 +1330,7 @@ function DebugPanel({
                     </button>
                   </summary>
                   <pre className="max-h-48 overflow-auto border-t border-[#333338] p-2 font-mono text-[10px] leading-relaxed text-[#a1a1aa]">
-                    {JSON.stringify(
-                      df.records.slice(0, 15).map((r) => cleanNumbers(r)),
-                      null,
-                      1
-                    )}
+                    {JSON.stringify(df.records.slice(0, 15).map((r) => cleanNumbers(r)), null, 1)}
                   </pre>
                   {df.records.length > 15 && (
                     <div className="border-t border-[#333338] px-2 py-1 text-[9px] text-[#6f6f78]">
@@ -1397,6 +1438,7 @@ function RibbonTool({
   disabled,
   danger,
   primary,
+  active,
 }: {
   icon: ReactNode
   label: string
@@ -1405,21 +1447,25 @@ function RibbonTool({
   disabled?: boolean
   danger?: boolean
   primary?: boolean
+  /** P2：开关态（如「参数」栏折叠开关） */
+  active?: boolean
 }) {
   return (
     <button
       onClick={onClick}
       disabled={disabled}
       title={hint ? `${label}（${hint}）` : label}
-      className={`flex min-w-[58px] flex-col items-center gap-0.5 rounded-md border px-2 py-1 transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
-        primary
-          ? 'border-[#3b82f6]/50 bg-[#3b82f6]/15 text-[#93c5fd] hover:bg-[#3b82f6]/25'
-          : danger
-            ? 'border-transparent text-[#f87171] hover:border-[#ef4444]/40 hover:bg-[#ef4444]/10'
-            : 'border-transparent text-[#c9c9d1] hover:border-[#3a3a41] hover:bg-[#232327]'
+      className={`flex min-w-[52px] flex-col items-center gap-0.5 rounded-md border px-2 py-1 transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+        active
+          ? 'border-[#3b82f6]/50 bg-[#3b82f6]/15 text-[#93c5fd]'
+          : primary
+            ? 'border-[#3b82f6]/50 bg-[#3b82f6]/15 text-[#93c5fd] hover:bg-[#3b82f6]/25'
+            : danger
+              ? 'border-transparent text-[#f87171] hover:border-[#ef4444]/40 hover:bg-[#ef4444]/10'
+              : 'border-transparent text-[#c9c9d1] hover:border-[#3a3a41] hover:bg-[#232327]'
       }`}
     >
-      <span className={`text-[#a1a1aa] ${primary ? '!text-[#93c5fd]' : danger ? '!text-[#f87171]' : ''}`}>{icon}</span>
+      <span className={`text-[#a1a1aa] ${active || primary ? '!text-[#93c5fd]' : danger ? '!text-[#f87171]' : ''}`}>{icon}</span>
       <span className="whitespace-nowrap text-[10px] leading-none">{label}</span>
       {hint && <span className="whitespace-nowrap text-[8px] leading-none text-[#6f6f78]">{hint}</span>}
     </button>
@@ -1454,6 +1500,7 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
   publish: <RI d="M8 2v9 M5 5l3-3 3 3 M2 14h12" />,
   runs: <RI d="M8 1a7 7 0 110 14A7 7 0 018 1 M8 4v4l3 2" />,
   clock: <RI d="M8 1a7 7 0 110 14A7 7 0 018 1 M8 4v4l3 2" />,
+  sliders: <RI d="M2 5h12M2 11h12 M6 3v4 M10 9v4" />,
   palette: <RI d="M2 4h12v8H2z M5 9h.01 M8 9h.01 M11 9h.01 M6 12h4" />,
   panel: <RI d="M2 2h12v12H2z M6 2v12" />,
   minimap: <RI d="M2 4a2 2 0 012-2h8a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2z M2 6h12" />,

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ApiError, clearToken, flowApi, openApiUrl } from '../api/client'
+import { ApiError, clearToken, flowApi, getApiBase } from '../api/client'
 import ShareDialog from '../components/ShareDialog'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { FLOW_TEMPLATES } from '../lib/templates'
@@ -88,6 +88,7 @@ export default function FlowsPage() {
   const [sharing, setSharing] = useState<FlowItem | null>(null)
   const [importing, setImporting] = useState(false)
   const importRef = useRef<HTMLInputElement>(null)
+  const [copiedId, setCopiedId] = useState<number | null>(null)
   const navigate = useNavigate()
 
   const load = useCallback(async () => {
@@ -390,13 +391,16 @@ export default function FlowsPage() {
                   <button
                     onClick={(e) => {
                       e.stopPropagation()
-                      // 用运行时 API base 拼真实地址（桌面端 tauri.localhost 域名是死链）
-                      navigator.clipboard?.writeText(openApiUrl(f.id, f.current_version))
+                      // 统一用运行时 API base（桌面 App 是 http://127.0.0.1:8000，Web 是同源）拼调用地址，杜绝 tauri.localhost 死链
+                      const url = `${getApiBase() || window.location.origin}/api/open/${f.id}/${f.current_version}`
+                      navigator.clipboard?.writeText(url)
+                      setCopiedId(f.id)
+                      setTimeout(() => setCopiedId((c) => (c === f.id ? null : c)), 2000)
                     }}
                     className="rounded border border-[#333338] bg-[#232327] px-1.5 py-0.5 text-[10px] text-[#6f6f78] hover:text-[#e4e4e7]"
                     title="复制开放端口调用地址"
                   >
-                    复制端口
+                    {copiedId === f.id ? '已复制 ✓' : '复制端口'}
                   </button>
                 )}
               </div>
