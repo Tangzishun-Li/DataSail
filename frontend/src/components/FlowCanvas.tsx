@@ -442,17 +442,29 @@ export default function FlowCanvas({
     fitView({ minZoom: FIT_MIN_ZOOM, padding: FIT_PADDING, duration: 300 })
   }, [fitView])
 
-  // P1-2：试运行面板点击节点输出 → 画布选中并居中该节点（反向联动）
+  // P1-2：试运行面板点击节点输出 → 画布选中并居中该节点（反向联动），卡片描边闪烁一次作定位反馈
   useEffect(() => {
     const handler = (e: Event) => {
       const { id } = (e as CustomEvent).detail as { id: string }
       const node = nodesRef.current.find((n) => n.id === id)
       if (!node) return
       focusNode(node)
+      // 打点驱动动画重启：data.flash 换成新时间戳 → 卡片以 key 重挂载 → CSS 动画重新播放
+      const flash = Date.now()
+      setNodes((ns) => ns.map((n) => (n.id === id ? { ...n, data: { ...n.data, flash } } : n)))
+      window.setTimeout(() => {
+        setNodes((ns) =>
+          ns.map((n) =>
+            n.id === id && (n.data as RFNodeData)?.flash === flash
+              ? { ...n, data: { ...n.data, flash: undefined } }
+              : n
+          )
+        )
+      }, 1000)
     }
     window.addEventListener('datasail:select-node', handler)
     return () => window.removeEventListener('datasail:select-node', handler)
-  }, [focusNode])
+  }, [focusNode, setNodes])
 
   // 拖动开始：先把当前位置入撤销栈（Undo 可回到拖动前位置）
   const onNodeDragStart = useCallback(() => {

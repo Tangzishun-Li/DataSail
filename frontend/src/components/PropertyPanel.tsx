@@ -488,7 +488,7 @@ function JoinEditor({ cfg, patchCfg, nodes }: { cfg: Record<string, any>; patchC
     .map((n) => {
       const d = n.data as RFNodeData
       // P1-1：选项显示「显示名（类型）」，内部 id 只做 value，不裸露给用户
-      const label = d.label || NODE_META[d.nodeType]?.label || n.id
+      const label = d.label || NODE_META[d.nodeType]?.label || '未知节点'
       return { id: n.id, label: `${label}（${NODE_META[d.nodeType]?.label ?? '节点'}）` }
     })
   const nodeLabels = Object.fromEntries(nodeOptions.map((o) => [o.id, o.label]))

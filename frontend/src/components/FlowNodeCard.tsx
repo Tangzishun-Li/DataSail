@@ -30,9 +30,14 @@ export default function FlowNodeCard({ data, selected }: { data: RFNodeData; sel
     )
   }
   const status = data.runStatus as RunStatus
+  // P1-2：定位反馈——data.flash 为时间戳时以 key 重挂载，触发描边闪烁动画（清除后回到静态 key，不反复重挂）
+  const flashKey = data.flash ?? 'static'
   return (
     <div
+      key={flashKey}
       className={`rounded-lg border bg-[#232327] shadow-[0_2px_10px_rgba(0,0,0,0.45)] transition-colors ${
+        data.flash ? 'node-flash' : ''
+      } ${
         selected
           ? 'border-[#3b82f6] ring-2 ring-[#3b82f6]/25'
           : status

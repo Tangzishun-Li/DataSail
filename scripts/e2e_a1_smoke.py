@@ -4,18 +4,20 @@ P0-1 新建流程带开始节点 / P0-2 复制端口真实调用地址 / P0-3 �
 P1-1 卡片无内部 ID / P1-2 试运行中间输出显示名 / P1-3 浮点噪声清理 / P1-4 空画布引导
 P2 质感（attribution 隐藏 / 中文缩放控件 / 小地图 / 顶部压缩）
 用法: /Users/litz/codespace/DataSail/.venv/bin/python scripts/e2e_a1_smoke.py
-（自带后端 :8001 + 前端 :5174 的隔离实例；测试数据自建自删）
+（默认后端 :8001 + 前端 :5174 的隔离实例；测试数据自建自删。
+  并行 worker 共用端口会互相踩 → 用 DS_E2E_API / DS_E2E_BASE 指到自己的实例）
 """
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
 
-# 端口可覆盖（多个 kanban 切片任务并行跑 E2E 时会抢占默认端口）：
-# DATASAIL_E2E_BASE / DATASAIL_E2E_API 指定前端/后端地址
-BASE = os.environ.get("DATASAIL_E2E_BASE", "http://127.0.0.1:5174")
-API = os.environ.get("DATASAIL_E2E_API", "http://127.0.0.1:8001")
+# 端口可注入：多个 A1 切片 worker 并行时共用 8001/5174 会互相踩（对方清理流程/重启 vite 即崩），
+# 用 DS_E2E_API / DS_E2E_BASE（或 DATASAIL_E2E_API / DATASAIL_E2E_BASE）指到自己的隔离实例
+BASE = os.environ.get("DS_E2E_BASE") or os.environ.get("DATASAIL_E2E_BASE") or "http://127.0.0.1:5174"
+API = os.environ.get("DS_E2E_API") or os.environ.get("DATASAIL_E2E_API") or "http://127.0.0.1:8001"
 
 from playwright.sync_api import sync_playwright
 
@@ -281,7 +283,7 @@ def main():
         joined = " | ".join(summaries)
         check("P1-2 中间输出显示节点显示名（常量数据/输出）", "常量数据" in joined and "输出" in joined, joined[:80])
         check("P1-2 中间输出格式「N 行 · M 字段」", "2 行 · 2 字段" in joined, joined[:80])
-        check("P1-2 中间输出无裸 id 行（n1 2 行歧义）", not any(s.startswith("n1 ") or s.startswith("n2 ") for s in summaries), joined[:80])
+        check("P1-2 中间输出无裸 id（n\\d+ 正则扫描全部条目）", not re.search(r"\bn\d+\b", joined), joined[:80])
         # 输出表格无浮点噪声（合并后走 main 的 formatCell 千分位显示：12,779.61）
         table_text = page.locator("table.tbl").first.inner_text()
         check("P1-3 UI 表格无 999999 噪声", ("12,779.61" in table_text or "12779.61" in table_text) and "999999" not in table_text and "999996" not in table_text, table_text[:80].replace("\n", " "))
@@ -291,7 +293,29 @@ def main():
         sel_text = page.locator(".react-flow__node.selected").first.inner_text() if page.locator(".react-flow__node.selected").count() else ""
         check("P1-2 点击中间输出定位画布节点", "常量数据" in sel_text, sel_text[:30])
 
+        # 试运行结束后面板保留结果：再点另一条输出仍可定位（P1-2）
+        page.click("details summary:has-text('输出')")
+        page.wait_for_timeout(500)
+        sel_text2 = page.locator(".react-flow__node.selected").first.inner_text() if page.locator(".react-flow__node.selected").count() else ""
+        check("P1-2 面板保留结果可再次点击定位（输出节点）", "输出" in sel_text2, sel_text2[:30])
+
+        # ---------- P1-2 join 流程：中间输出列表显示各节点显示名、无裸 id ----------
+        page.goto(BASE + f"/#/flows/{flow_b['id']}")
+        page.wait_for_selector(".react-flow__node", timeout=10000)
+        page.wait_for_timeout(400)
+        page.click("button:has-text('试运行')")
+        page.wait_for_selector("text=各节点中间输出", timeout=10000)
+        page.wait_for_timeout(500)
+        summaries_b = page.eval_on_selector_all("details summary", "els => els.map(e => e.innerText.replace(/\\s+/g, ' ').trim())")
+        joined_b = " | ".join(summaries_b)
+        check("P1-2 join 流程中间输出含各节点显示名", "左表常量" in joined_b and "右表常量" in joined_b and "表连接" in joined_b, joined_b[:100])
+        check("P1-2 join 流程中间输出无裸 id", not re.search(r"\bn\d+\b", joined_b), joined_b[:100])
+
         # ---------- P0-2：复制端口真实调用地址 ----------
+        # 回 flow_a 编辑器（join 面板检查把页面切走了；v2 下拉只在 flow_a 上）
+        page.goto(BASE + f"/#/flows/{flow_a['id']}")
+        page.wait_for_selector(".react-flow__node", timeout=10000)
+        page.wait_for_timeout(400)
         # 编辑器版本下拉复制（点开下拉 → 点 v2 选项）
         page.click("button[data-testid='ds-select']:has-text('版本历史')")
         page.wait_for_timeout(250)
