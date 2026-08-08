@@ -106,7 +106,7 @@ def list_schedules(db: Session = Depends(get_db), user: User = Depends(get_curre
     flow_names = {
         f.id: f.name for f in db.query(Flow).filter(Flow.id.in_([s.flow_id for s in items])).all()
     } if items else {}
-    return {"items": [_row(s, flow_names.get(s.flow_id, "")) for s in items]}
+    return [_row(s, flow_names.get(s.flow_id, "")) for s in items]
 
 
 @router.post("", response_model=ScheduleOut, status_code=201)
@@ -191,18 +191,16 @@ def schedule_runs(
         .limit(limit)
         .all()
     )
-    return {
-        "items": [
-            {
-                "id": r.id,
-                "version": r.version,
-                "status": r.status,
-                "duration_ms": r.duration_ms,
-                "error": r.error,
-                "row_count": r.row_count,
-                "params_keys": r.params_keys or [],
-                "created_at": r.created_at.isoformat() if r.created_at else None,
-            }
-            for r in rows
-        ]
-    }
+    return [
+        {
+            "id": r.id,
+            "version": r.version,
+            "status": r.status,
+            "duration_ms": r.duration_ms,
+            "error": r.error,
+            "row_count": r.row_count,
+            "params_keys": r.params_keys or [],
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in rows
+    ]

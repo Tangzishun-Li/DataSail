@@ -417,7 +417,7 @@ def test_schedule_retry_on_failure(client, tmp_path):
 
     # 查询任务：retries_used=1，next_run_at ≈ now+3min
     r = client.get("/api/schedules", headers=_auth(token))
-    sched = next(s for s in r.json()["items"] if s["id"] == sched_id)
+    sched = next(s for s in r.json() if s["id"] == sched_id)
     assert sched["retries_used"] == 1
     assert sched["max_retries"] == 2
 

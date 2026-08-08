@@ -64,13 +64,13 @@ export default function SchedulesPage() {
   const [runLog, setRunLog] = useState<ScheduleItem | null>(null)
   const [runs, setRuns] = useState<ScheduleRun[]>([])
   const [runningId, setRunningId] = useState<number | null>(null)
-  const [toast, setToast] = useState('')
+  const [notice, setNotice] = useState('')
 
   const publishedFlows = useMemo(() => flows.filter((f) => f.current_version), [flows])
 
   const load = async () => {
     const [s, f] = await Promise.all([scheduleApi.list(), flowApi.list()])
-    setItems(s.items)
+    setItems(s)
     setFlows(f)
   }
   useEffect(() => {
@@ -152,10 +152,10 @@ export default function SchedulesPage() {
       }
       if (editing) {
         await scheduleApi.patch(editing.id, body)
-        setToast(`已更新「${form.name}」`)
+        setNotice(`已更新「${form.name}」`)
       } else {
         await scheduleApi.create(body)
-        setToast(`已创建定时任务「${form.name}」`)
+        setNotice(`已创建定时任务「${form.name}」`)
       }
       setFormOpen(false)
       await load()
@@ -169,7 +169,7 @@ export default function SchedulesPage() {
   const toggle = async (s: ScheduleItem) => {
     try {
       await scheduleApi.patch(s.id, { enabled: !s.enabled })
-      setToast(!s.enabled ? `已启用「${s.name}」` : `已暂停「${s.name}」`)
+      setNotice(!s.enabled ? `已启用「${s.name}」` : `已暂停「${s.name}」`)
       await load()
     } catch (err: any) {
       setError(err.message)
@@ -181,7 +181,7 @@ export default function SchedulesPage() {
     setError('')
     try {
       const r = await scheduleApi.runNow(s.id)
-      setToast(r.ok ? `「${s.name}」运行成功（${r.row_count} 行，${r.duration_ms} ms）` : `「${s.name}」运行失败：${r.error}`)
+      setNotice(r.ok ? `「${s.name}」运行成功（${r.row_count} 行，${r.duration_ms} ms）` : `「${s.name}」运行失败：${r.error}`)
       await load()
     } catch (err: any) {
       setError(`运行失败：${err.message}`)
@@ -194,7 +194,7 @@ export default function SchedulesPage() {
     try {
       await scheduleApi.remove(s.id)
       setDeleting(null)
-      setToast(`已删除「${s.name}」`)
+      setNotice(`已删除「${s.name}」`)
       await load()
     } catch (err: any) {
       setError(err.message)
@@ -206,7 +206,7 @@ export default function SchedulesPage() {
     setRuns([])
     try {
       const r = await scheduleApi.runs(s.id)
-      setRuns(r.items)
+      setRuns(r)
     } catch (err: any) {
       setError(err.message)
     }
@@ -248,7 +248,7 @@ export default function SchedulesPage() {
       </div>
 
       {error && (
-        <div className="card mb-4 border-[#ef4444]/40 p-3 text-[13px] text-[#fca5a5]">
+        <div className="card mb-4 border-[#ef4444]/40 p-3 text-xs text-[#fca5a5]">
           {error}
           <button className="float-right text-[11px] text-[#fca5a5]/60 hover:text-[#fca5a5]" onClick={() => setError('')}>
             关闭
@@ -256,10 +256,10 @@ export default function SchedulesPage() {
         </div>
       )}
 
-      {toast && (
-        <div className="card mb-4 border-[#22c55e]/40 p-3 text-[13px] text-[#86efac]">
-          {toast}
-          <button className="float-right text-[11px] text-[#86efac]/60 hover:text-[#86efac]" onClick={() => setToast('')}>
+      {notice && (
+        <div className="card mb-4 border-[#22c55e]/40 p-3 text-xs text-[#86efac]">
+          {notice}
+          <button className="float-right text-[11px] text-[#86efac]/60 hover:text-[#86efac]" onClick={() => setNotice('')}>
             关闭
           </button>
         </div>

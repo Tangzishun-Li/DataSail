@@ -9,38 +9,52 @@ export default function ApiKeysPage() {
   const [form, setForm] = useState({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
   const [newKey, setNewKey] = useState('')
   const [deleting, setDeleting] = useState<ApiKeyItem | null>(null)
+  const [error, setError] = useState('')
 
   const load = async () => {
     setKeys(await apiKeyApi.list())
     setFlows(await flowApi.list())
   }
   useEffect(() => {
-    load()
+    load().catch((e: any) => setError(e.message))
   }, [])
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault()
-    const body: any = {
-      name: form.name,
-      flow_id: form.flow_id ? Number(form.flow_id) : null,
-      rate_limit_per_minute: Number(form.rate_limit_per_minute),
+    setError('')
+    try {
+      const body: any = {
+        name: form.name,
+        flow_id: form.flow_id ? Number(form.flow_id) : null,
+        rate_limit_per_minute: Number(form.rate_limit_per_minute),
+      }
+      if (form.expires_at) body.expires_at = new Date(form.expires_at).toISOString()
+      const r = await apiKeyApi.create(body)
+      setNewKey(r.key)
+      setForm({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
+      load()
+    } catch (err: any) {
+      setError(err.message)
     }
-    if (form.expires_at) body.expires_at = new Date(form.expires_at).toISOString()
-    const r = await apiKeyApi.create(body)
-    setNewKey(r.key)
-    setForm({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
-    load()
   }
 
   const toggle = async (k: ApiKeyItem) => {
-    await apiKeyApi.toggle(k.id, !k.enabled)
-    load()
+    try {
+      await apiKeyApi.patch(k.id, { enabled: !k.enabled })
+      load()
+    } catch (err: any) {
+      setError(err.message)
+    }
   }
 
   const remove = async (k: ApiKeyItem) => {
-    await apiKeyApi.remove(k.id)
-    setDeleting(null)
-    load()
+    try {
+      await apiKeyApi.remove(k.id)
+      setDeleting(null)
+      load()
+    } catch (err: any) {
+      setError(err.message)
+    }
   }
 
   return (
@@ -50,6 +64,8 @@ export default function ApiKeysPage() {
         调用开放端口 <code className="font-mono text-[#a1a1aa]">POST /api/open/&#123;flow_id&#125;/&#123;version&#125;</code>，请求头
         <code className="font-mono text-[#a1a1aa]"> Authorization: Bearer &lt;API Key&gt;</code>。Key 与登录态完全隔离，调用方无需账号。
       </p>
+
+      {error && <div className="card mb-4 border-[#ef4444]/40 p-3 text-xs text-[#fca5a5]">{error}</div>}
 
       {newKey && (
         <div className="card mb-4 border-[#22c55e]/40 p-4">

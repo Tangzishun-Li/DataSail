@@ -57,7 +57,7 @@ def delete_datasource(
 
 
 @router.post("/{ds_id}/test")
-def test_ds(ds_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def test_datasource(ds_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     ds = get_owned_or_404(db, DataSource, ds_id, user)
     ok, msg = test_connection(ds)
     if not ok:

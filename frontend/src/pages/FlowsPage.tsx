@@ -73,7 +73,7 @@ type Filter = 'all' | 'published' | 'draft' | 'archived'
 export default function FlowsPage() {
   const [flows, setFlows] = useState<FlowItem[]>([])
   const [error, setError] = useState('')
-  const [msg, setMsg] = useState('')
+  const [notice, setNotice] = useState('')
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [template, setTemplate] = useState<CreateTemplate>('blank')
@@ -163,8 +163,8 @@ export default function FlowsPage() {
       const r = await flowApi.import(file)
       const warns = r.warnings?.length ? `（${r.warnings.length} 项需注意：${r.warnings[0].message}）` : ''
       setError('')
-      setMsg(`导入成功：${r.flow.name}${warns}`)
-      setTimeout(() => setMsg(''), 6000)
+      setNotice(`导入成功：${r.flow.name}${warns}`)
+      setTimeout(() => setNotice(''), 6000)
       load()
     } catch (err: any) {
       setError(`导入失败：${err.message}`)
@@ -318,8 +318,8 @@ export default function FlowsPage() {
         </form>
       )}
 
-      {error && <div className="mb-4 rounded-md border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{error}</div>}
-      {msg && <div className="mb-4 rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 px-3 py-2 text-xs text-[#86efac]">{msg}</div>}
+      {error && <div className="card mb-4 border-[#ef4444]/40 p-3 text-xs text-[#fca5a5]">{error}</div>}
+      {notice && <div className="card mb-4 border-[#22c55e]/40 p-3 text-xs text-[#86efac]">{notice}</div>}
 
       {flows.length === 0 ? (
         <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
@@ -482,8 +482,8 @@ export default function FlowsPage() {
           flowName={sharing.name}
           onClose={() => setSharing(null)}
           onChanged={(m) => {
-            setMsg(m)
-            setTimeout(() => setMsg(''), 6000)
+            setNotice(m)
+            setTimeout(() => setNotice(''), 6000)
           }}
         />
       )}
