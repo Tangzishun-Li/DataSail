@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { getMe, usersApi } from '../api/client'
 import { ConfirmDialog, Modal } from '../components/ui'
+import { toast } from '../lib/toast'
 import type { User } from '../types'
 
 export default function UsersPage() {
@@ -56,15 +57,24 @@ export default function UsersPage() {
   }
 
   const toggleAdmin = async (u: User) => {
-    await usersApi.patch(u.id, { is_admin: !u.is_admin })
-    load()
+    try {
+      await usersApi.patch(u.id, { is_admin: !u.is_admin })
+      toast('ok', u.is_admin ? `已取消「${u.username}」的管理员角色` : `已设为管理员「${u.username}」`)
+      load()
+    } catch (err: any) {
+      toast('err', `操作失败：${err.message}`)
+    }
   }
 
   const toggleActive = async (u: User) => {
-    await usersApi.patch(u.id, { is_active: !u.is_active })
     setDisableTarget(null)
-    flash(u.is_active ? `已禁用「${u.username}」，其登录将立即失效` : `已启用「${u.username}」`)
-    load()
+    try {
+      await usersApi.patch(u.id, { is_active: !u.is_active })
+      toast('ok', u.is_active ? `已禁用「${u.username}」，其登录将立即失效` : `已启用「${u.username}」`)
+      load()
+    } catch (err: any) {
+      toast('err', `操作失败：${err.message}`)
+    }
   }
 
   return (
@@ -176,7 +186,7 @@ export default function UsersPage() {
         </table>
       </div>
 
-      {/* 重置密码 */}
+      {/* 重置密码（A4：Enter 直接提交） */}
       {resetTarget && (
         <Modal
           title={`重置密码 — ${resetTarget.username}`}
@@ -186,23 +196,36 @@ export default function UsersPage() {
               <button onClick={() => setResetTarget(null)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
                 取消
               </button>
-              <button onClick={resetPassword} disabled={resetPwd.length < 6} className="btn btn-primary px-3 py-1.5 text-[13px]">
+              <button
+                type="submit"
+                form="reset-pwd-form"
+                disabled={resetPwd.length < 6}
+                className="btn btn-primary px-3 py-1.5 text-[13px]"
+              >
                 重置
               </button>
             </>
           }
         >
-          <label className="block">
-            <span className="label mb-1.5">新密码（至少 6 位）</span>
-            <input
-              type="password"
-              className="input"
-              value={resetPwd}
-              onChange={(e) => setResetPwd(e.target.value)}
-              autoFocus
-              minLength={6}
-            />
-          </label>
+          <form
+            id="reset-pwd-form"
+            onSubmit={(e) => {
+              e.preventDefault()
+              resetPassword()
+            }}
+          >
+            <label className="block">
+              <span className="label mb-1.5">新密码（至少 6 位）</span>
+              <input
+                type="password"
+                className="input"
+                value={resetPwd}
+                onChange={(e) => setResetPwd(e.target.value)}
+                autoFocus
+                minLength={6}
+              />
+            </label>
+          </form>
         </Modal>
       )}
 

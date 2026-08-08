@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { dataSourceApi } from '../api/client'
 import { ConfirmDialog, Select } from '../components/ui'
+import { toast } from '../lib/toast'
 import type { DataSource } from '../types'
 
 const EMPTY = { name: '', db_type: 'mysql', host: '', port: 3306, database: '', username: '', password: '', options: {} }
@@ -14,6 +15,9 @@ export default function DataSourcesPage() {
   const [testing, setTesting] = useState<number | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [deleting, setDeleting] = useState<DataSource | null>(null)
+  /** A4：创建/删除 busy 态（防重复提交） */
+  const [saving, setSaving] = useState(false)
+  const [removing, setRemoving] = useState(false)
 
   const load = async () => setItems(await dataSourceApi.list())
   useEffect(() => {
@@ -23,13 +27,17 @@ export default function DataSourcesPage() {
   const create = async (e: React.FormEvent) => {
     e.preventDefault()
     setMsg(null)
+    setSaving(true)
     try {
       await dataSourceApi.create(form)
       setShowForm(false)
       setForm(EMPTY)
+      toast('ok', `已创建数据源「${form.name}」`)
       load()
     } catch (err: any) {
       setMsg({ ok: false, text: err.message })
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -46,9 +54,17 @@ export default function DataSourcesPage() {
   }
 
   const remove = async (ds: DataSource) => {
-    await dataSourceApi.remove(ds.id)
     setDeleting(null)
-    load()
+    setRemoving(true)
+    try {
+      await dataSourceApi.remove(ds.id)
+      toast('ok', `已删除数据源「${ds.name}」`)
+      load()
+    } catch (err: any) {
+      toast('err', `删除失败：${err.message}`)
+    } finally {
+      setRemoving(false)
+    }
   }
 
   const set = (k: string, v: any) => setForm({ ...form, [k]: v })
@@ -73,7 +89,7 @@ export default function DataSourcesPage() {
 
       {showForm && (
         <form onSubmit={create} className="card mb-6 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
-          <input className="input" placeholder="名称（必填）" value={form.name} onChange={(e) => set('name', e.target.value)} required />
+          <input className="input" placeholder="名称（必填）" value={form.name} onChange={(e) => set('name', e.target.value)} required autoFocus />
           <Select
             value={form.db_type}
             options={['mysql', 'postgresql', 'sqlite']}
@@ -92,8 +108,8 @@ export default function DataSourcesPage() {
               <input className="input" placeholder="密码（加密存储）" type="password" value={form.password} onChange={(e) => set('password', e.target.value)} />
             </>
           )}
-          <button type="submit" className="btn btn-primary">
-            保存
+          <button type="submit" disabled={saving} className="btn btn-primary">
+            {saving ? '保存中…' : '保存'}
           </button>
         </form>
       )}
@@ -127,7 +143,7 @@ export default function DataSourcesPage() {
                 <button onClick={() => test(ds.id)} disabled={testing === ds.id} className="btn flex-1 justify-center text-[11px]">
                   {testing === ds.id ? '测试中…' : '测试连接'}
                 </button>
-                <button onClick={() => setDeleting(ds)} className="btn btn-danger text-[11px]">
+                <button onClick={() => setDeleting(ds)} disabled={removing} className="btn btn-danger text-[11px]">
                   删除
                 </button>
               </div>

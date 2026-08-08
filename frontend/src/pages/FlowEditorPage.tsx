@@ -31,6 +31,8 @@ export default function FlowEditorPage() {
   const [msg, setMsg] = useState<Msg | null>(null)
   const [debug, setDebug] = useState<DebugResult | null>(null)
   const [running, setRunning] = useState(false)
+  /** A4：发布 busy 态——双击发布不再产生两个版本 */
+  const [publishing, setPublishing] = useState(false)
   const [publishInfo, setPublishInfo] = useState<{ version: string; url: string } | null>(null)
   const [debugParams, setDebugParams] = useState<Record<string, any>>({})
   const [paramErrors, setParamErrors] = useState<string[]>([])
@@ -227,6 +229,8 @@ export default function FlowEditorPage() {
   }, [save])
 
   const publish = async () => {
+    if (publishing) return
+    setPublishing(true)
     try {
       // 运行前自动保存（用户要求：运行前提前保存）
       await ensureSaved()
@@ -238,6 +242,8 @@ export default function FlowEditorPage() {
       flash(true, `已发布 ${r.version}（不影响旧版本 URL）`)
     } catch (err: any) {
       flash(false, `发布失败：${err.message}`)
+    } finally {
+      setPublishing(false)
     }
   }
 
@@ -281,6 +287,12 @@ export default function FlowEditorPage() {
     setParamErrors(errors.map((p) => p.name))
     if (errors.length) {
       flash(false, `缺少必填参数：${errors.map((p) => p.name).join('、')}`)
+      // A4：聚焦第一个错误参数输入框（错误可恢复——直接可改）
+      requestAnimationFrame(() => {
+        const el = document.querySelector<HTMLElement>('[data-invalid="true"]')
+        const inner = el?.querySelector<HTMLElement>('input,button') ?? el
+        inner?.focus()
+      })
       return
     }
     setRunning(true)
@@ -627,7 +639,7 @@ export default function FlowEditorPage() {
             <>
               <RibbonGroup>
                 <RibbonTool icon={RIBBON_ICONS.play} label={running ? '运行中…' : '试运行'} primary onClick={runDebug} />
-                <RibbonTool icon={RIBBON_ICONS.publish} label="发布" onClick={publish} />
+                <RibbonTool icon={RIBBON_ICONS.publish} label={publishing ? '发布中…' : '发布'} disabled={publishing} onClick={publish} />
               </RibbonGroup>
               <RibbonGroup>
                 <RibbonTool icon={RIBBON_ICONS.runs} label="调用记录" onClick={openRuns} />
@@ -1065,7 +1077,7 @@ function DebugParamInput({
   const cls = `input !w-40 font-mono text-xs ${invalid ? '!border-[#ef4444]' : ''}`
   if (param.type === 'boolean') {
     return (
-      <label className={`flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${invalid ? '!border-[#ef4444]' : 'border-[#333338] bg-[#232327]'} ${value ? 'text-[#86efac]' : 'text-[#6f6f78]'}`} title={param.description}>
+      <label data-invalid={invalid ? 'true' : undefined} className={`flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${invalid ? '!border-[#ef4444]' : 'border-[#333338] bg-[#232327]'} ${value ? 'text-[#86efac]' : 'text-[#6f6f78]'}`} title={param.description}>
         <Toggle checked={!!value} onChange={onChange} />
         {param.name}
         {param.required && <span className="text-[#ef4444]">*</span>}
@@ -1073,7 +1085,7 @@ function DebugParamInput({
     )
   }
   return (
-    <div className="flex items-center gap-1" title={param.description}>
+    <div data-invalid={invalid ? 'true' : undefined} className="flex items-center gap-1" title={param.description}>
       <span className="text-[11px] text-[#a1a1aa]">
         {param.name}
         {param.required && <span className="ml-0.5 text-[#ef4444]">*</span>}
@@ -1696,6 +1708,8 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
   const [token, setToken] = useState<string | null>(null)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  /** A4：撤销 / 重新生成都会让旧链接立即失效 → 先确认再执行 */
+  const [confirming, setConfirming] = useState<null | 'create' | 'revoke'>(null)
 
   const load = async () => {
     setErr('')
@@ -1710,6 +1724,7 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
   }, [flowId])
 
   const create = async () => {
+    setConfirming(null)
     setBusy(true)
     setErr('')
     try {
@@ -1725,6 +1740,7 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
   }
 
   const revoke = async () => {
+    setConfirming(null)
     setBusy(true)
     setErr('')
     try {
@@ -1780,17 +1796,41 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
         )}
 
         <div className="flex gap-2">
-          <button onClick={create} disabled={busy} className="btn btn-primary text-[11px]">
+          <button
+            onClick={() => {
+              // 已有 Webhook（含已生成未关闭的）：重生成会使旧链接失效 → 先确认；首次生成直接执行
+              if (token || info) setConfirming('create')
+              else create()
+            }}
+            disabled={busy}
+            className="btn btn-primary text-[11px]"
+          >
             {token ? '重新生成（旧链接失效）' : info ? '重新生成' : '生成 Webhook'}
           </button>
           {info && (
-            <button onClick={revoke} disabled={busy} className="btn btn-danger text-[11px]">
+            <button onClick={() => setConfirming('revoke')} disabled={busy} className="btn btn-danger text-[11px]">
               撤销
             </button>
           )}
         </div>
         <div className="hint">Webhook 只运行「已发布」的最新版本；未发布流程请先发布。运行记录可在「调用记录」中查看（来源：Webhook）。</div>
       </div>
+
+      {/* A4：撤销 / 重新生成确认（旧链接立即失效，破坏性操作需确认） */}
+      {confirming && (
+        <ConfirmDialog
+          title={confirming === 'revoke' ? '撤销 Webhook' : '重新生成 Webhook'}
+          message={
+            confirming === 'revoke'
+              ? '撤销后旧链接立即失效，所有依赖该地址的调用方将无法再触发本流程。确定撤销？'
+              : '重新生成后旧链接立即失效，所有依赖该地址的调用方将无法再触发本流程。确定重新生成？'
+          }
+          confirmText={confirming === 'revoke' ? '撤销' : '重新生成'}
+          danger
+          onConfirm={() => (confirming === 'revoke' ? revoke() : create())}
+          onClose={() => setConfirming(null)}
+        />
+      )}
     </Modal>
   )
 }

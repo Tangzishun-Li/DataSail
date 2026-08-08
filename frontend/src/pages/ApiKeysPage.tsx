@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { apiKeyApi, flowApi } from '../api/client'
 import { ConfirmDialog, Select } from '../components/ui'
+import { toast } from '../lib/toast'
 import type { ApiKeyItem } from '../types'
 
 export default function ApiKeysPage() {
@@ -9,6 +10,9 @@ export default function ApiKeysPage() {
   const [form, setForm] = useState({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
   const [newKey, setNewKey] = useState('')
   const [deleting, setDeleting] = useState<ApiKeyItem | null>(null)
+  /** A4：创建/删除/启停中的 busy 态（防重复提交 + 明确 loading） */
+  const [busy, setBusy] = useState(false)
+  const [toggling, setToggling] = useState<number | null>(null)
 
   const load = async () => {
     setKeys(await apiKeyApi.list())
@@ -26,21 +30,41 @@ export default function ApiKeysPage() {
       rate_limit_per_minute: Number(form.rate_limit_per_minute),
     }
     if (form.expires_at) body.expires_at = new Date(form.expires_at).toISOString()
-    const r = await apiKeyApi.create(body)
-    setNewKey(r.key)
-    setForm({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
-    load()
+    setBusy(true)
+    try {
+      const r = await apiKeyApi.create(body)
+      setNewKey(r.key)
+      setForm({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
+      load()
+    } catch (err: any) {
+      toast('err', `创建失败：${err.message}`)
+    } finally {
+      setBusy(false)
+    }
   }
 
   const toggle = async (k: ApiKeyItem) => {
-    await apiKeyApi.toggle(k.id, !k.enabled)
-    load()
+    setToggling(k.id)
+    try {
+      await apiKeyApi.toggle(k.id, !k.enabled)
+      toast('ok', `已${k.enabled ? '禁用' : '启用'} Key「${k.name}」`)
+      load()
+    } catch (err: any) {
+      toast('err', `操作失败：${err.message}`)
+    } finally {
+      setToggling(null)
+    }
   }
 
   const remove = async (k: ApiKeyItem) => {
-    await apiKeyApi.remove(k.id)
     setDeleting(null)
-    load()
+    try {
+      await apiKeyApi.remove(k.id)
+      toast('ok', `已删除 Key「${k.name}」`)
+      load()
+    } catch (err: any) {
+      toast('err', `删除失败：${err.message}`)
+    }
   }
 
   return (
@@ -59,7 +83,7 @@ export default function ApiKeysPage() {
       )}
 
       <form onSubmit={create} className="card mb-5 grid gap-3 p-4 sm:grid-cols-5">
-        <input className="input" placeholder="Key 名称（必填）" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
+        <input className="input" placeholder="Key 名称（必填）" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required autoFocus />
         <Select
           value={form.flow_id}
           options={['', ...flows.map((f) => String(f.id))]}
@@ -69,8 +93,8 @@ export default function ApiKeysPage() {
         />
         <input className="input" type="number" min={1} placeholder="每分钟限流" value={form.rate_limit_per_minute} onChange={(e) => setForm({ ...form, rate_limit_per_minute: Number(e.target.value) })} />
         <input className="input" type="datetime-local" value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} />
-        <button type="submit" className="btn btn-primary">
-          创建 Key
+        <button type="submit" disabled={busy} className="btn btn-primary">
+          {busy ? '创建中…' : '创建 Key'}
         </button>
       </form>
 
@@ -96,8 +120,8 @@ export default function ApiKeysPage() {
                 <td>{k.rate_limit_per_minute}/min</td>
                 <td>{k.expires_at ? new Date(k.expires_at).toLocaleString() : '永久'}</td>
                 <td>
-                  <button onClick={() => toggle(k)} className={`badge cursor-pointer ${k.enabled ? 'badge-green' : ''}`}>
-                    {k.enabled ? '启用' : '禁用'}
+                  <button onClick={() => toggle(k)} disabled={toggling === k.id} className={`badge cursor-pointer ${k.enabled ? 'badge-green' : ''}`}>
+                    {toggling === k.id ? '处理中…' : k.enabled ? '启用' : '禁用'}
                   </button>
                 </td>
                 <td className="text-right">
