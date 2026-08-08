@@ -167,15 +167,15 @@ def test_empty_dsl_allowed_at_create_but_not_publish(client):
     assert r.status_code == 201, r.text
     flow_id = r.json()["id"]
 
-    # 发布空流程 → 400（明确提示）
+    # 发布空流程 → 422（「至少一个节点」校验后置强制）
     r = client.post(f"/api/flows/{flow_id}/publish", headers=headers)
-    assert r.status_code == 400
-    assert "流程为空" in r.json()["detail"]
+    assert r.status_code == 422
+    assert "至少需要一个节点" in r.json()["detail"]
 
-    # 试运行空流程 → 400（明确提示，而不是 422 校验失败）
+    # 试运行空流程 → 422（明确提示，而不是静默通过）
     r = client.post(f"/api/flows/{flow_id}/debug-run", json={"params": {}}, headers=headers)
-    assert r.status_code == 400
-    assert "流程为空" in r.json()["detail"]
+    assert r.status_code == 422
+    assert "至少需要一个节点" in r.json()["detail"]
 
     # 更新为空 DSL 同样允许（用户在画布删光节点后还能保存）
     r = client.put(f"/api/flows/{flow_id}", json={"name": "空流程", "dsl": {"nodes": [], "edges": []}}, headers=headers)
@@ -226,6 +226,31 @@ def test_flow_crud_publish_debug(client, external_db):
     assert [v["version"] for v in versions] == ["v1", "v2"]
 
 
+def test_empty_dsl_create_allowed_publish_debug_rejected(client):
+    """P0-1：空 DSL 允许创建/保存（新建流程/清空画布），「至少一个节点」推迟到发布/试运行强制。"""
+    token = _login(client)
+    headers = _auth(token)
+
+    # 创建空流程（前端新建时默认带「开始」节点，但后端也允许空 DSL 落库）
+    r = client.post("/api/flows", json={"name": "空流程", "dsl": {"nodes": [], "edges": []}}, headers=headers)
+    assert r.status_code == 201, r.text
+    flow_id = r.json()["id"]
+
+    # 发布被拒（422），提示「至少需要一个节点」
+    r = client.post(f"/api/flows/{flow_id}/publish", headers=headers)
+    assert r.status_code == 422, r.text
+    assert "至少需要一个节点" in r.json()["detail"]
+
+    # 试运行同样被拒
+    r = client.post(f"/api/flows/{flow_id}/debug-run", json={"params": {}}, headers=headers)
+    assert r.status_code == 422, r.text
+    assert "至少需要一个节点" in r.json()["detail"]
+
+    # 保存空 DSL（清空画布后保存）允许
+    r = client.put(f"/api/flows/{flow_id}", json={"name": "空流程", "dsl": {"nodes": [], "edges": []}}, headers=headers)
+    assert r.status_code == 200, r.text
+
+
 def test_invalid_dsl_rejected(client, external_db):
     token = _login(client)
     bad_dsl = {
@@ -255,10 +280,10 @@ def test_flow_create_empty_dsl_ok(client, external_db):
         headers=_auth(token),
     )
     assert r.status_code == 200
-    # 但试运行仍会被拦截（校验后置，不是删除）：Run 12 双方合并后为空流程返回 400 提示
+    # 但试运行仍会被拦截（校验后置，不是删除）：统一走 422 强制
     r = client.post(f"/api/flows/{flow_id}/debug-run", json={"params": {}}, headers=_auth(token))
-    assert r.status_code == 400
-    assert "流程为空" in r.json()["detail"]
+    assert r.status_code == 422
+    assert "至少需要一个节点" in r.json()["detail"]
 
 
 def test_flow_create_duplicate_ids_rejected(client, external_db):

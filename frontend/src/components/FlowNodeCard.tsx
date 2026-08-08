@@ -33,8 +33,9 @@ function NodeSummary({ data }: { data: RFNodeData }) {
     case 'sql_source':
       return (
         <div className="space-y-1">
-          <div className="text-[11px] text-[#6f6f78]">
-            {cfg.datasource_id != null ? (data.dsName ? `数据源：${data.dsName}` : `数据源 #${cfg.datasource_id}`) : '未选择数据源'}
+          {/* P1-1：显示数据源名称而非「数据源 #5」；ID 只留 title 悬浮 */}
+          <div className="text-[11px] text-[#6f6f78]" title={cfg.datasource_id != null ? `数据源 #${cfg.datasource_id}` : undefined}>
+            {cfg.datasource_id != null ? data.datasourceName || `数据源 #${cfg.datasource_id}` : '未选择数据源'}
           </div>
           {cfg.sql && (
             <div className="max-h-12 overflow-hidden break-words rounded bg-[#2b2b31] p-1.5 font-mono text-[10px] leading-snug text-[#a1a1aa]">
@@ -44,11 +45,10 @@ function NodeSummary({ data }: { data: RFNodeData }) {
         </div>
       )
     case 'join':
+      // P1-1：左/右表以上游节点显示名呈现，内部 id 只留 title 悬浮
       return (
-        <div className="break-words font-mono text-[10px] text-[#a1a1aa]">
-          <span className="text-[#d4d4d8]">{data.leftLabel || cfg.left_node}</span>
-          <span className="text-[#6f6f78]"> + </span>
-          <span className="text-[#d4d4d8]">{data.rightLabel || cfg.right_node}</span>
+        <div className="break-words text-[11px] text-[#a1a1aa]" title={`左表 ${cfg.left_node} · 右表 ${cfg.right_node}`}>
+          {data.nodeNames?.[cfg.left_node] || cfg.left_node || '?'} + {data.nodeNames?.[cfg.right_node] || cfg.right_node || '?'}
           <div className="break-words text-[#6f6f78]">
             {cfg.join_type === 'left' ? 'LEFT' : 'INNER'} JOIN on {cfg.left_key || '?'} = {cfg.right_key || '?'}
           </div>

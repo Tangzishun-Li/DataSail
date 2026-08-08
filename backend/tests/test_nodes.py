@@ -815,3 +815,39 @@ def test_http_source_error_propagates():
             assert "data_path" in str(exc) or "无法解析" in str(exc)
     finally:
         stub.close()
+
+
+def test_float_noise_cleaned_at_ingestion():
+    """P1-3：SQLite REAL / 浮点累加噪声（12779.609999999999）入库即 round 6 位。"""
+    df = DataFrame.from_records(
+        [
+            {"margin": 12779.609999999999, "sum_noise": 28992.749999999996, "clean": 1},
+        ]
+    )
+    assert df.records[0]["margin"] == 12779.61
+    assert df.records[0]["sum_noise"] == 28992.75
+    assert df.records[0]["clean"] == 1
+
+
+def test_constant_node_cleans_float_noise():
+    """P1-3：常量节点声明 fields 直构 DataFrame 的路径同样清理浮点噪声。"""
+    from app.engine.dsl import ConstantConfig
+    from app.engine.nodes import execute_constant
+
+    cfg = ConstantConfig(
+        fields=["amount"],
+        rows=[{"amount": 12779.609999999999}],
+    )
+    out = execute_constant(cfg)
+    assert out.records[0]["amount"] == 12779.61
+
+
+def test_aggregate_sum_rounds_float_noise():
+    """P1-3：聚合 sum 的浮点累加噪声在 finalize 时清理。"""
+    from app.engine.dsl import Aggregation, TransformConfig
+    from app.engine.nodes import execute_transform
+
+    cfg = TransformConfig(operation="aggregate", group_by=[], aggregations=[Aggregation(field="amount", func="sum", as_="total")])
+    df = _df([{"amount": 0.1}, {"amount": 0.2}])
+    out = execute_transform(cfg, df)
+    assert out.records[0]["total"] == 0.3
