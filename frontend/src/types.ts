@@ -31,6 +31,12 @@ export interface FlowEdge {
 export interface FlowDSL {
   nodes: FlowNode[]
   edges: FlowEdge[]
+  /**
+   * 字段字典：字段名 → 中文名/业务备注（用户录入的"备份表"）。
+   * 随 DSL 一起存取（后端校验只读 nodes/edges，多余键原样持久化）；
+   * 在试运行结果表头、画布属性面板、节点编辑处可见。
+   */
+  field_notes?: Record<string, string>
 }
 
 export interface StartParam {
@@ -104,6 +110,47 @@ export interface ScheduleRun {
   row_count: number
   params_keys: string[]
   created_at: string | null
+}
+
+// ---------- 运行监控统计 ----------
+export interface StatsDaily {
+  date: string
+  runs: number
+  success: number
+  failed: number
+  rate_limited: number
+  avg_duration_ms: number
+}
+
+export interface StatsTopFlow {
+  flow_id: number
+  flow_name: string
+  runs: number
+  failures: number
+  success_rate: number
+  avg_duration_ms: number
+}
+
+export interface StatsSource {
+  source: 'open' | 'debug' | 'schedule'
+  runs: number
+}
+
+export interface StatsOverview {
+  days: number
+  window_start: string
+  window_end: string
+  summary: {
+    runs: number
+    success: number
+    failed: number
+    rate_limited: number
+    success_rate: number
+    avg_duration_ms: number
+  }
+  daily: StatsDaily[]
+  top_flows: StatsTopFlow[]
+  sources: StatsSource[]
 }
 
 export interface NodeMeta {

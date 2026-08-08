@@ -237,5 +237,6 @@ python3 setup_demo.py        # 搭建 18 节点长链 + 试运行 + 发布 v1/v2
 | 7 | 操作/UI 优化：现代化下拉、双轨编辑（可视化/JSON）、未保存提醒、流程操作（复制/归档）、内置文档、自动布局、新节点（union/constant/script）、思维链基准 | ✅ |
 | 8 | 开放数据端口增强：GET 调用（query 参数自动转类型）、分页（total/page/page_size）、CSV 导出（Accept/format）、运行历史（open/debug 记录 + 编辑器「调用记录」弹窗 + 级联清理） | ✅ |
 | 9 | 定时任务：cron 周期执行已发布流程（Celery beat 30s 心跳 + 立即运行 + 暂停/恢复 + 参数占位符 {{today}}/{{yesterday}}/{{now}} + 运行历史 source=schedule + 管理页） | ✅ |
+| 10 | 运行监控图表：统计 API（按天运行量/成功率/平均耗时，近 7/30 天；Top 流程调用量/失败数；来源分布 open/debug/schedule；限流次数）+「监控」页（CSS 自绘图表、30s 自动刷新）+ 监控 E2E 冒烟 | ✅ |
 
-二期规划：多用户权限、运行监控图表、插件市场。
+二期规划：多用户权限、插件市场。

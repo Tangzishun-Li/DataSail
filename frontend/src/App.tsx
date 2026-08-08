@@ -7,6 +7,7 @@ import FlowEditorPage from './pages/FlowEditorPage'
 import DataSourcesPage from './pages/DataSourcesPage'
 import ApiKeysPage from './pages/ApiKeysPage'
 import SchedulesPage from './pages/SchedulesPage'
+import MonitorPage from './pages/MonitorPage'
 import DocsPage from './pages/DocsPage'
 import { clearToken, getToken, getApiBase } from './api/client'
 
@@ -69,6 +70,7 @@ const NAV = [
   { to: '/datasources', label: '数据源' },
   { to: '/apikeys', label: 'API Key' },
   { to: '/schedules', label: '定时任务' },
+  { to: '/monitor', label: '监控' },
   { to: '/docs', label: '文档' },
 ]
 
@@ -111,6 +113,7 @@ function Layout() {
           <Route path="/datasources" element={<DataSourcesPage />} />
           <Route path="/apikeys" element={<ApiKeysPage />} />
           <Route path="/schedules" element={<SchedulesPage />} />
+          <Route path="/monitor" element={<MonitorPage />} />
           <Route path="/docs" element={<DocsPage />} />
         </Routes>
       </main>

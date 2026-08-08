@@ -1,5 +1,5 @@
 // API 客户端：JWT 管理 + fetch 封装
-import type { ScheduleItem, ScheduleRun } from '../types'
+import type { ScheduleItem, ScheduleRun, StatsOverview } from '../types'
 
 const TOKEN_KEY = 'datasail_token'
 
@@ -121,4 +121,8 @@ export const scheduleApi = {
   remove: (id: number) => api(`/api/schedules/${id}`, { method: 'DELETE' }),
   runNow: (id: number) => api(`/api/schedules/${id}/run`, { method: 'POST' }),
   runs: (id: number, limit = 20) => api<{ items: ScheduleRun[] }>(`/api/schedules/${id}/runs?limit=${limit}`),
+}
+
+export const statsApi = {
+  overview: (days = 7) => api<StatsOverview>(`/api/stats/overview?days=${days}`),
 }

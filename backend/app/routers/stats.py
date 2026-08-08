@@ -1,0 +1,151 @@
+"""运行监控统计：按天运行量/成功率/平均耗时、Top 流程、来源分布、限流次数。
+
+一期「运行监控」的聚合层：flow_runs 表已逐条记录每次 open/debug/schedule 运行，
+本模块按时间窗口（近 7/30 天）聚合出监控页所需指标。日期口径为 Asia/Shanghai
+自然日（与定时任务一致），created_at 落库为 UTC。
+"""
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta, timezone
+from statistics import mean
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.orm import Session
+
+from ..db import get_db
+from ..models import Flow, FlowRun, User
+from .deps import get_current_user
+
+router = APIRouter(prefix="/api/stats", tags=["stats"])
+
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+# 来源展示顺序（固定，便于前端渲染）
+SOURCE_ORDER = ["open", "debug", "schedule"]
+
+
+def _day_bucket(dt: datetime) -> date:
+    """created_at（UTC，SQLite 返回 naive）→ Asia/Shanghai 自然日。"""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(SHANGHAI).date()
+
+
+@router.get("/overview")
+def stats_overview(
+    days: int = Query(default=7, ge=1, le=90, description="统计窗口（近 N 天，含今天）"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """监控页总览：summary + 按天序列 + Top 流程 + 来源分布。
+
+    归属隔离：普通用户只统计自己流程的运行；管理员全量。
+    """
+    now_utc = datetime.now(timezone.utc)
+    today_sh = _day_bucket(now_utc)
+    window_start = today_sh - timedelta(days=days - 1)
+    # SQLite 列存 naive UTC；取 UTC 口径的宽松下限，避免 tz 比较
+    start_naive = now_utc.replace(tzinfo=None) - timedelta(days=days)
+
+    q = (
+        db.query(FlowRun, Flow.name)
+        .outerjoin(Flow, Flow.id == FlowRun.flow_id)
+        .filter(FlowRun.created_at >= start_naive)
+    )
+    if not user.is_admin:
+        q = q.filter(Flow.owner_id == user.id)
+    rows = q.all()
+
+    # 按上海自然日分桶（同时收集 summary / top flows / sources 所需中间态）
+    daily: dict[date, dict] = {}
+    flow_agg: dict[int, dict] = defaultdict(lambda: {"runs": 0, "ok": 0, "failures": 0, "rate_limited": 0, "durations": []})
+    sources: Counter[str] = Counter()
+    total = {"runs": 0, "ok": 0, "failures": 0, "rate_limited": 0, "durations": []}
+
+    for run, flow_name in rows:
+        d = _day_bucket(run.created_at)
+        if d < window_start or d > today_sh:
+            continue  # 窗口边界外的（含未来脏数据）不计入
+        b = daily.setdefault(d, {"runs": 0, "ok": 0, "failures": 0, "rate_limited": 0, "durations": []})
+        b["runs"] += 1
+        total["runs"] += 1
+        sources[run.source or "open"] += 1
+        dur = run.duration_ms or 0
+        if run.status == "ok":
+            b["ok"] += 1
+            total["ok"] += 1
+        elif run.status == "rate_limited":
+            b["rate_limited"] += 1
+            total["rate_limited"] += 1
+        else:
+            b["failures"] += 1
+            total["failures"] += 1
+        b["durations"].append(dur)
+        total["durations"].append(dur)
+
+        if run.flow_id is not None:
+            fa = flow_agg[run.flow_id]
+            fa["runs"] += 1
+            fa["durations"].append(dur)
+            if run.status == "ok":
+                fa["ok"] += 1
+            elif run.status == "rate_limited":
+                fa["rate_limited"] += 1
+            else:
+                fa["failures"] += 1
+            fa["flow_name"] = flow_name or f"#{run.flow_id}"
+
+    # 按天序列：补齐无数据日期，保证连续
+    daily_list = []
+    for i in range(days):
+        d = window_start + timedelta(days=i)
+        b = daily.get(d, {"runs": 0, "ok": 0, "failures": 0, "rate_limited": 0, "durations": []})
+        daily_list.append(
+            {
+                "date": d.isoformat(),
+                "runs": b["runs"],
+                "success": b["ok"],
+                "failed": b["failures"],
+                "rate_limited": b["rate_limited"],
+                "avg_duration_ms": round(mean(b["durations"])) if b["durations"] else 0,
+            }
+        )
+
+    runs_total = total["runs"]
+    top_flows = sorted(
+        (
+            {
+                "flow_id": fid,
+                "flow_name": fa["flow_name"],
+                "runs": fa["runs"],
+                "failures": fa["failures"],
+                "success_rate": round(fa["ok"] / fa["runs"], 4) if fa["runs"] else 0,
+                "avg_duration_ms": round(mean(fa["durations"])) if fa["durations"] else 0,
+            }
+            for fid, fa in flow_agg.items()
+        ),
+        key=lambda x: (x["runs"], x["failures"]),
+        reverse=True,
+    )[:10]
+
+    return {
+        "days": days,
+        "window_start": window_start.isoformat(),
+        "window_end": today_sh.isoformat(),
+        "summary": {
+            "runs": runs_total,
+            "success": total["ok"],
+            "failed": total["failures"],
+            "rate_limited": total["rate_limited"],
+            "success_rate": round(total["ok"] / runs_total, 4) if runs_total else 0,
+            "avg_duration_ms": round(mean(total["durations"])) if total["durations"] else 0,
+        },
+        "daily": daily_list,
+        "top_flows": top_flows,
+        "sources": [
+            {"source": s, "runs": sources.get(s, 0)}
+            for s in SOURCE_ORDER
+        ],
+    }
