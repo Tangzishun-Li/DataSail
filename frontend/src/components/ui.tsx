@@ -360,7 +360,7 @@ export function ConfirmDialog({
   onClose,
 }: {
   title: string
-  message: string
+  message: ReactNode
   confirmText?: string
   danger?: boolean
   onConfirm: () => void
