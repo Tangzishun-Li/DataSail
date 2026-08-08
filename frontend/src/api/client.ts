@@ -120,6 +120,7 @@ export const dataSourceApi = {
   create: (body: any) => api('/api/datasources', { method: 'POST', body: JSON.stringify(body) }),
   remove: (id: number) => api(`/api/datasources/${id}`, { method: 'DELETE' }),
   test: (id: number) => api(`/api/datasources/${id}/test`, { method: 'POST' }),
+  tables: (id: number) => api<{ tables: import('../types').TableSchema[] }>(`/api/datasources/${id}/tables`),
 }
 
 export const flowApi = {

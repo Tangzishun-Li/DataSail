@@ -59,6 +59,21 @@ export interface DataSource {
   owner_id?: number | null
 }
 
+// 表结构浏览器（GET /api/datasources/{id}/tables）
+export interface TableColumn {
+  name: string
+  type: string
+  nullable: boolean
+  primary_key: boolean
+  default: any
+}
+
+export interface TableSchema {
+  name: string
+  row_count: number | null
+  columns: TableColumn[]
+}
+
 // 当前登录用户（/api/auth/me）
 export interface User {
   id: number

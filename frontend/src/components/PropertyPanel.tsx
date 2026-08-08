@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Edge, Node } from '@xyflow/react'
 import { dataSourceApi } from '../api/client'
 import { NODE_META } from '../types'
-import type { StartParam } from '../types'
+import type { StartParam, TableSchema } from '../types'
 import type { RFNodeData } from '../lib/dsl'
 import { Select, Toggle } from './ui'
 
@@ -147,6 +147,324 @@ function JsonArea({ label, value, onChange, rows, placeholder, hint }: { label: 
   )
 }
 
+/* ---------- SQL 编辑器：轻量语法高亮 + 光标处插入（C1：写 SQL 不靠背字段名） ---------- */
+
+const SQL_KEYWORDS = new Set([
+  'select', 'from', 'where', 'and', 'or', 'not', 'in', 'like', 'between', 'is', 'null',
+  'group', 'by', 'having', 'order', 'limit', 'offset', 'join', 'inner', 'left', 'right',
+  'full', 'outer', 'on', 'as', 'distinct', 'union', 'all', 'case', 'when', 'then', 'else',
+  'end', 'exists', 'asc', 'desc', 'with', 'insert', 'update', 'delete', 'drop', 'alter',
+  'create', 'table', 'values', 'into', 'set', 'count', 'sum', 'avg', 'min', 'max',
+  'over', 'partition', 'cast', 'if', 'coalesce',
+])
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/** 简单 SQL 高亮：注释灰 / {{参数}} 琥珀 / 字符串绿 / 数字紫 / 关键字天蓝 / 已知表字段淡紫 */
+function highlightSql(sql: string, known: Set<string>): string {
+  // 字符串里的 {{参数}}（项目约定写法，如 '{{status}}'）也要单独着色 → 拆出来处理
+  const paramInString = /(\{\{\s*[a-zA-Z_][a-zA-Z0-9_]*\s*\}\})/g
+  const re =
+    /(--[^\n]*)|(\/\*[\s\S]*?\*\/)|('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")|(\b\d+(?:\.\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*)|(\s+)|([^\sA-Za-z0-9_]+)/g
+  let out = ''
+  let last = 0
+  let m: RegExpExecArray | null
+  while ((m = re.exec(sql))) {
+    out += escapeHtml(sql.slice(last, m.index))
+    const full = m[0]
+    if (m[1] || m[2]) {
+      out += `<span style="color:#6f6f78">${escapeHtml(full)}</span>`
+    } else if (m[3]) {
+      // 字符串：内部 {{参数}} 用琥珀色单独标出（split 会把捕获组 {{...}} 单独返回）
+      const parts = full.split(paramInString)
+      for (const p of parts) {
+        if (!p) continue
+        const isParam = p.startsWith('{{') && p.endsWith('}}')
+        out += isParam
+          ? `<span style="color:#fbbf24">${escapeHtml(p)}</span>`
+          : `<span style="color:#86efac">${escapeHtml(p)}</span>`
+      }
+    } else if (m[4]) {
+      out += `<span style="color:#f0abfc">${escapeHtml(full)}</span>`
+    } else if (m[5]) {
+      const color = SQL_KEYWORDS.has(m[5].toLowerCase())
+        ? '#7dd3fc'
+        : known.has(m[5])
+          ? '#c4b5fd'
+          : ''
+      out += color ? `<span style="color:${color}">${escapeHtml(full)}</span>` : escapeHtml(full)
+    } else {
+      out += escapeHtml(full)
+    }
+    last = m.index + full.length
+  }
+  return out + escapeHtml(sql.slice(last))
+}
+
+/** SQL 输入框：透明文字 textarea 叠在着色层 pre 之上，原生编辑体验 + 高亮 */
+function SqlEditor({
+  value,
+  onChange,
+  rows,
+  placeholder,
+  known,
+  insertRef,
+}: {
+  value: string
+  onChange: (v: string) => void
+  rows?: number
+  placeholder?: string
+  /** 已知标识符（表名/字段名）→ 淡紫高亮 */
+  known: Set<string>
+  /** 表结构树通过该 ref 调用 insertAtCursor */
+  insertRef: { current: ((text: string) => void) | null }
+}) {
+  const taRef = useRef<HTMLTextAreaElement>(null)
+  const preRef = useRef<HTMLPreElement>(null)
+  const posRef = useRef({ start: 0, end: 0 })
+  const touchedRef = useRef(false)
+
+  const track = () => {
+    touchedRef.current = true
+    const el = taRef.current
+    if (el) posRef.current = { start: el.selectionStart, end: el.selectionEnd }
+  }
+
+  const syncScroll = () => {
+    const ta = taRef.current
+    const pre = preRef.current
+    if (ta && pre) {
+      pre.scrollTop = ta.scrollTop
+      pre.scrollLeft = ta.scrollLeft
+    }
+  }
+
+  const insertAtCursor = useCallback(
+    (text: string) => {
+      const el = taRef.current
+      const cur = value ?? ''
+      // 焦点在 textarea 时用实时选区；否则用最近记录的光标位置（从未点进编辑器则插到末尾）
+      const pos =
+        el && document.activeElement === el
+          ? { start: el.selectionStart, end: el.selectionEnd }
+          : touchedRef.current
+            ? posRef.current
+            : { start: cur.length, end: cur.length }
+      const next = cur.slice(0, pos.start) + text + cur.slice(pos.end)
+      const caret = pos.start + text.length
+      posRef.current = { start: caret, end: caret }
+      touchedRef.current = true
+      onChange(next)
+      requestAnimationFrame(() => {
+        if (el) {
+          el.focus()
+          el.setSelectionRange(caret, caret)
+        }
+      })
+    },
+    [value, onChange],
+  )
+
+  useEffect(() => {
+    insertRef.current = insertAtCursor
+  })
+
+  const html = useMemo(() => highlightSql(value ?? '', known) || '\u00A0', [value, known])
+
+  return (
+    <div className="relative">
+      <pre
+        ref={preRef}
+        aria-hidden
+        className="sql-editor-overlay input pointer-events-none absolute inset-0 m-0 overflow-hidden"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+      <textarea
+        ref={taRef}
+        data-testid="sql-editor"
+        className="sql-editor-overlay sql-editor-input input relative resize-y overflow-auto"
+        rows={rows ?? 8}
+        value={value ?? ''}
+        placeholder={placeholder}
+        spellCheck={false}
+        onChange={(e) => onChange(e.target.value)}
+        onScroll={syncScroll}
+        onSelect={track}
+        onClick={track}
+        onKeyUp={track}
+      />
+    </div>
+  )
+}
+
+/* ---------- 数据查询节点编辑器：数据源 + 表结构树 + SQL ---------- */
+
+function SqlSourceEditor({
+  cfg,
+  patchCfg,
+  datasources,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  datasources: { id: number; name: string; db_type: string }[]
+}) {
+  const dsId: number | null = cfg.datasource_id ?? null
+  const [tables, setTables] = useState<TableSchema[] | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const insertRef = useRef<((text: string) => void) | null>(null)
+
+  const load = useCallback(() => {
+    if (!dsId) return
+    setLoading(true)
+    setError(null)
+    dataSourceApi
+      .tables(dsId)
+      .then((r) => {
+        setTables(r.tables)
+        // 加载完成后默认展开第一张表，减少一次点击
+        setExpanded((prev) => (prev.size ? prev : new Set(r.tables.slice(0, 1).map((t) => t.name))))
+      })
+      .catch((e: any) => {
+        setTables(null)
+        setError(e?.message || String(e))
+      })
+      .finally(() => setLoading(false))
+  }, [dsId])
+
+  // 切换数据源自动刷新表结构
+  useEffect(() => {
+    setTables(null)
+    setError(null)
+    setExpanded(new Set())
+    load()
+  }, [load])
+
+  const known = useMemo(() => {
+    const s = new Set<string>()
+    for (const t of tables ?? []) {
+      s.add(t.name)
+      for (const c of t.columns) s.add(c.name)
+    }
+    return s
+  }, [tables])
+
+  const toggle = (name: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(name)) next.delete(name)
+      else next.add(name)
+      return next
+    })
+
+  const insert = (text: string) => insertRef.current?.(text)
+
+  return (
+    <>
+      <Field label="数据源">
+        <Select
+          value={dsId ?? ''}
+          options={['', ...datasources.map((ds) => ds.id)]}
+          onChange={(v) => patchCfg({ datasource_id: v === '' ? null : Number(v) })}
+          placeholder="未选择"
+          optionLabels={{
+            ...Object.fromEntries(datasources.map((ds) => [ds.id, `#${ds.id} ${ds.name}（${ds.db_type}）`])),
+          }}
+        />
+        {datasources.length === 0 && <div className="mt-1 hint">暂无数据源，请先到「数据源」页创建。</div>}
+      </Field>
+
+      {/* 表结构侧栏：表 → 字段，点击插入光标处（数据来自所选数据源） */}
+      <div data-testid="schema-tree" className="rounded-md border border-[#333338] bg-[#232327] p-2.5">
+        <div className="mb-1 flex items-center justify-between">
+          <span className="label !mb-0">表结构</span>
+          <button
+            onClick={load}
+            disabled={!dsId || loading}
+            className="rounded border border-[#333338] bg-[#2a2a2f] px-1.5 py-0.5 text-[10px] text-[#a1a1aa] hover:text-[#e4e4e7] disabled:opacity-40"
+          >
+            {loading ? '加载中…' : '刷新'}
+          </button>
+        </div>
+        {!dsId ? (
+          <div className="hint">选择数据源后自动加载</div>
+        ) : error ? (
+          <div className="hint !text-[#fca5a5]">{error}</div>
+        ) : tables && tables.length === 0 ? (
+          <div className="hint">该数据源没有表</div>
+        ) : (
+          <div className="max-h-52 space-y-0.5 overflow-y-auto pr-1">
+            {(tables ?? []).map((t) => (
+              <div key={t.name}>
+                <div className="flex items-center gap-1 rounded px-1 py-0.5 hover:bg-[#2a2a2f]">
+                  <button
+                    onClick={() => toggle(t.name)}
+                    className="flex min-w-0 flex-1 items-center gap-1 text-left"
+                    title="展开 / 收起字段"
+                  >
+                    <span className="text-[9px] text-[#6f6f78]">{expanded.has(t.name) ? '▾' : '▸'}</span>
+                    <span className="truncate font-mono text-[11px] text-[#e4e4e7]">{t.name}</span>
+                    {t.row_count !== null && (
+                      <span className="badge shrink-0 !px-1 !py-0 !text-[9px]">{t.row_count} 行</span>
+                    )}
+                  </button>
+                  <button
+                    onClick={() => insert(`SELECT * FROM ${t.name}`)}
+                    className="shrink-0 rounded border border-[#3b82f6]/40 bg-[#3b82f6]/10 px-1.5 py-0.5 text-[10px] text-[#93c5fd] hover:bg-[#3b82f6]/20"
+                    title="生成 SELECT 模板（插入光标处）"
+                  >
+                    SELECT
+                  </button>
+                </div>
+                {expanded.has(t.name) && (
+                  <div className="ml-3.5 space-y-0.5 border-l border-[#333338] pl-2">
+                    {t.columns.map((c) => (
+                      <button
+                        key={c.name}
+                        onClick={() => insert(c.name)}
+                        className="flex w-full items-baseline gap-1.5 rounded px-1 py-0.5 text-left hover:bg-[#2a2a2f]"
+                        title={`${c.type}${c.primary_key ? ' · 主键' : ''}${c.nullable ? '' : ' · 非空'} — 点击插入`}
+                      >
+                        {c.primary_key && <span className="shrink-0 text-[9px] text-[#fcd34d]">🔑</span>}
+                        <span className="truncate font-mono text-[11px] text-[#93c5fd]">{c.name}</span>
+                        <span className="ml-auto shrink-0 truncate text-[9px] text-[#6f6f78]">{c.type}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="mt-1.5 hint">点击字段 / SELECT 按钮插入光标处；切换数据源自动刷新。</div>
+      </div>
+
+      <Field label="SQL（只读查询）" hint={'{{参数名}} 为绑定参数（防注入）；参数值来自请求体或「开始」节点。'}>
+        <SqlEditor
+          value={cfg.sql ?? ''}
+          onChange={(v) => patchCfg({ sql: v })}
+          rows={8}
+          placeholder={"SELECT * FROM orders WHERE status = '{{status}}'"}
+          known={known}
+          insertRef={insertRef}
+        />
+      </Field>
+
+      <JsonArea
+        label="参数映射（可选）"
+        value={cfg.params ?? {}}
+        onChange={(v) => patchCfg({ params: v })}
+        rows={5}
+        placeholder='{ "status": "input.status" }'
+        hint={'键 = SQL 参数名，值 = 请求字段（"input.xxx"）或常量。留空则同名匹配请求字段。'}
+      />
+    </>
+  )
+}
+
 /* ---------- 主面板 ---------- */
 
 export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes }: Props) {
@@ -281,38 +599,7 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
 
         {nodeType === 'start' && <StartEditor cfg={cfg} patchCfg={patchCfg} />}
 
-        {nodeType === 'sql_source' && (
-          <>
-            <Field label="数据源">
-              <Select
-                value={cfg.datasource_id ?? ''}
-                options={['', ...datasources.map((ds) => ds.id)]}
-                onChange={(v) => patchCfg({ datasource_id: v === '' ? null : Number(v) })}
-                placeholder="未选择"
-                optionLabels={{
-                  ...Object.fromEntries(datasources.map((ds) => [ds.id, `#${ds.id} ${ds.name}（${ds.db_type}）`])),
-                }}
-              />
-              {datasources.length === 0 && <div className="mt-1 hint">暂无数据源，请先到「数据源」页创建。</div>}
-            </Field>
-            <TextArea
-              label="SQL（只读查询）"
-              value={cfg.sql}
-              onChange={(v) => patchCfg({ sql: v })}
-              rows={8}
-              placeholder={"SELECT * FROM orders WHERE status = '{{status}}'"}
-              hint={'{{参数名}} 为绑定参数（防注入）；参数值来自请求体或「开始」节点。'}
-            />
-            <JsonArea
-              label="参数映射（可选）"
-              value={cfg.params ?? {}}
-              onChange={(v) => patchCfg({ params: v })}
-              rows={5}
-              placeholder='{ "status": "input.status" }'
-              hint={'键 = SQL 参数名，值 = 请求字段（"input.xxx"）或常量。留空则同名匹配请求字段。'}
-            />
-          </>
-        )}
+        {nodeType === 'sql_source' && <SqlSourceEditor cfg={cfg} patchCfg={patchCfg} datasources={datasources} />}
 
         {nodeType === 'join' && (
           <JoinEditor cfg={cfg} patchCfg={patchCfg} nodes={nodes} />
