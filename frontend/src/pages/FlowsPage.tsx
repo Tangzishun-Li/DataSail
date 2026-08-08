@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ApiError, clearToken, flowApi, getApiBase } from '../api/client'
+import ShareDialog from '../components/ShareDialog'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import type { FlowDSL } from '../types'
 
@@ -71,6 +72,7 @@ type Filter = 'all' | 'published' | 'draft' | 'archived'
 export default function FlowsPage() {
   const [flows, setFlows] = useState<FlowItem[]>([])
   const [error, setError] = useState('')
+  const [msg, setMsg] = useState('')
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [template, setTemplate] = useState<CreateTemplate>('blank')
@@ -80,6 +82,9 @@ export default function FlowsPage() {
   const [renaming, setRenaming] = useState<FlowItem | null>(null)
   const [renameText, setRenameText] = useState('')
   const [deleting, setDeleting] = useState<FlowItem | null>(null)
+  const [sharing, setSharing] = useState<FlowItem | null>(null)
+  const [importing, setImporting] = useState(false)
+  const importRef = useRef<HTMLInputElement>(null)
   const navigate = useNavigate()
 
   const load = useCallback(async () => {
@@ -135,6 +140,34 @@ export default function FlowsPage() {
     }
   }
 
+  /** 导出完整流程包（.flow.json）：后端打包 DSL + 字段字典 + 备注 + 版本说明 */
+  const exportFlow = async (f: FlowItem) => {
+    try {
+      await flowApi.download(f.id, f.name)
+      setError('')
+    } catch (err: any) {
+      setError(`导出失败：${err.message}`)
+    }
+  }
+
+  /** 导入流程包：校验通过后创建新流程（名称冲突自动加后缀） */
+  const onImportFile = async (file: File) => {
+    setImporting(true)
+    try {
+      const r = await flowApi.import(file)
+      const warns = r.warnings?.length ? `（${r.warnings.length} 项需注意：${r.warnings[0].message}）` : ''
+      setError('')
+      setMsg(`导入成功：${r.flow.name}${warns}`)
+      setTimeout(() => setMsg(''), 6000)
+      load()
+    } catch (err: any) {
+      setError(`导入失败：${err.message}`)
+    } finally {
+      setImporting(false)
+      if (importRef.current) importRef.current.value = ''
+    }
+  }
+
   const archive = async (f: FlowItem, archived: boolean) => {
     try {
       await flowApi.patch(f.id, { archived })
@@ -175,12 +208,31 @@ export default function FlowsPage() {
           <h1 className="text-lg font-bold text-[#e4e4e7]">流程</h1>
           <p className="mt-0.5 text-xs text-[#6f6f78]">用节点编排数据流：查询、转换、分支、输出，一键发布为开放 API</p>
         </div>
-        <button onClick={() => setCreating(!creating)} className="btn btn-primary">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-            <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-          </svg>
-          新建流程
-        </button>
+        <div className="flex items-center gap-2">
+          {/* 导入流程包（.flow.json）：跨环境迁移 / 复用他人分享 */}
+          <input
+            ref={importRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0]
+              if (f) onImportFile(f)
+            }}
+          />
+          <button onClick={() => importRef.current?.click()} disabled={importing} className="btn" title="导入 .flow.json 流程包（跨环境迁移 / 复用分享）">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+              <path d="M8 2v8M5 7l3 3 3-3M2 13h12" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            {importing ? '导入中…' : '导入'}
+          </button>
+          <button onClick={() => setCreating(!creating)} className="btn btn-primary">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+              <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            </svg>
+            新建流程
+          </button>
+        </div>
       </div>
 
       {/* 统计 + 筛选 + 搜索 */}
@@ -236,6 +288,7 @@ export default function FlowsPage() {
       )}
 
       {error && <div className="mb-4 rounded-md border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{error}</div>}
+      {msg && <div className="mb-4 rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 px-3 py-2 text-xs text-[#86efac]">{msg}</div>}
 
       {flows.length === 0 ? (
         <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
@@ -279,6 +332,8 @@ export default function FlowsPage() {
                     items={[
                       { key: 'open', label: '打开', onClick: () => navigate(`/flows/${f.id}`) },
                       { key: 'dup', label: '复制为副本', onClick: () => duplicate(f) },
+                      { key: 'export', label: '导出 .flow.json', onClick: () => exportFlow(f) },
+                      { key: 'share', label: '生成分享链接…', onClick: () => setSharing(f) },
                       {
                         key: 'rename',
                         label: '重命名',
@@ -358,6 +413,19 @@ export default function FlowsPage() {
           danger
           onConfirm={() => remove(deleting)}
           onClose={() => setDeleting(null)}
+        />
+      )}
+
+      {/* 生成分享链接（C2：只读、7 天过期、可撤销） */}
+      {sharing && (
+        <ShareDialog
+          flowId={sharing.id}
+          flowName={sharing.name}
+          onClose={() => setSharing(null)}
+          onChanged={(m) => {
+            setMsg(m)
+            setTimeout(() => setMsg(''), 6000)
+          }}
         />
       )}
     </div>

@@ -1,7 +1,14 @@
-"""流程管理：CRUD + 发布（版本化）+ debug run。归属隔离：普通用户仅见自己的流程。"""
+"""流程管理：CRUD + 发布（版本化）+ debug run + 导出/导入 + 只读分享。
+归属隔离：普通用户仅见自己的流程。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+import json
+import re
+import urllib.parse
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from ..datasource import build_engine_map
@@ -9,8 +16,18 @@ from ..db import get_db
 from ..engine.dsl import Edge, Flow as FlowModel, Node
 from ..engine.engine import Engine
 from ..engine.validator import validate
-from ..models import DataSource, Flow, FlowRun, FlowVersion, User
+from ..models import DataSource, Flow, FlowRun, FlowShare, FlowVersion, User
 from ..schemas import DebugRunRequest, FlowOut, FlowPatch, FlowSave
+from ..share import (
+    default_expiry,
+    hash_token,
+    is_expired,
+    make_share_token,
+    now_utc,
+    remap_datasource_refs,
+    sanitize_for_import,
+    sanitize_for_share,
+)
 from .deps import get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/flows", tags=["flows"])
@@ -243,3 +260,178 @@ def debug_run(
         "duration_ms": result.duration_ms,
         "node_outputs": node_outputs,
     }
+
+
+# ============ C2 流程导出 / 导入 / 只读分享 ============
+
+EXPORT_FORMAT = "datasail-flow"
+EXPORT_FORMAT_VERSION = 1
+
+
+def _safe_filename(name: str) -> str:
+    """文件名清洗：去掉路径分隔符与特殊字符，防止下载时被利用。"""
+    return re.sub(r"[^\w\u4e00-\u9fff.-]+", "_", name).strip("._") or "flow"
+
+
+@router.get("/{flow_id}/export")
+def export_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """导出完整流程包：DSL（含字段字典）+ 备注 + 版本说明，供跨环境迁移/备份。"""
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    payload = {
+        "format": EXPORT_FORMAT,
+        "format_version": EXPORT_FORMAT_VERSION,
+        "exported_at": now_utc().isoformat(),
+        "exported_by": user.username,
+        "flow": {
+            "name": flow.name,
+            "description": flow.description,
+            "dsl": flow.dsl,  # 含 field_notes（字段字典）
+            "current_version": flow.current_version,
+            "versions": [
+                {"version": v.version, "created_at": v.created_at.isoformat() if v.created_at else None}
+                for v in sorted(flow.versions, key=lambda x: x.version)
+            ],
+        },
+    }
+    return Response(
+        content=json.dumps(payload, ensure_ascii=False, indent=2),
+        media_type="application/json",
+        headers={
+            # 中文文件名用 RFC 5987 filename*（HTTP 头只能 latin-1，直接放中文会炸）
+            "Content-Disposition": (
+                f"attachment; filename=\"flow.json\"; filename*=UTF-8''"
+                f"{urllib.parse.quote(_safe_filename(flow.name))}"
+            )
+        },
+    )
+
+
+def _unique_import_name(db: Session, user: User, base: str) -> str:
+    """同 owner 命名空间内名称冲突自动加后缀：名称（导入）、名称（导入2）…"""
+    q = db.query(Flow.name)
+    if user.is_admin:
+        names = {r[0] for r in q.all()}
+    else:
+        names = {r[0] for r in q.filter(Flow.owner_id == user.id).all()}
+    if base not in names:
+        return base
+    candidates = [f"{base}（导入）"] + [f"{base}（导入{i}）" for i in range(2, 100)]
+    for candidate in candidates:
+        if candidate not in names:
+            return candidate
+    return f"{base}（导入{int(now_utc().timestamp())}）"
+
+
+def _extract_import_package(data: dict) -> tuple[str, str, dict]:
+    """从导入文件解析 (name, description, dsl)。
+
+    兼容三种形态：完整导出包（format=datasail-flow）/ 分享视图载荷
+    （{name, description, dsl}）/ 裸 DSL（{nodes, edges}）。
+    """
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=422, detail="导入文件不是有效的 JSON 对象")
+    dsl: Any = None
+    name = ""
+    description = ""
+    if data.get("format") == EXPORT_FORMAT:
+        flow_data = data.get("flow")
+        if not isinstance(flow_data, dict):
+            raise HTTPException(status_code=422, detail="导出包缺少 flow 字段")
+        dsl = flow_data.get("dsl")
+        name = str(flow_data.get("name") or "").strip()
+        description = str(flow_data.get("description") or "")
+    elif isinstance(data.get("dsl"), dict):
+        dsl = data["dsl"]
+        name = str(data.get("name") or "").strip()
+        description = str(data.get("description") or "")
+    elif isinstance(data.get("nodes"), list):
+        dsl = data
+    if not isinstance(dsl, dict) or not isinstance(dsl.get("nodes"), list):
+        raise HTTPException(status_code=422, detail="导入文件缺少 DSL（nodes/edges）")
+    return name or "导入的流程", description, dsl
+
+
+@router.post("/import", status_code=201)
+async def import_flow(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """导入流程包：校验 DSL 完整性 → 脱敏（敏感键 + 不可见数据源引用）
+    → 创建新流程（名称冲突自动加后缀，owner 为导入者）。"""
+    raw = await file.read()
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=f"导入文件不是有效的 JSON: {exc}") from exc
+
+    name, description, dsl = _extract_import_package(data)
+
+    # 1) 敏感键擦除（防凭据随导入文件进入系统）
+    dsl, warnings = sanitize_for_import(dsl)
+    # 2) 数据源引用重映射：仅保留导入者可见的数据源
+    q = db.query(DataSource)
+    if not user.is_admin:
+        q = q.filter(DataSource.owner_id == user.id)
+    visible = {ds.id for ds in q.all()}
+    dsl, ds_warnings = remap_datasource_refs(dsl, visible)
+    warnings.extend(ds_warnings)
+    # 3) DSL 完整性校验（拓扑/环/join 引用 + SQL 只读）
+    _dsl_to_flow(Flow(id=0, name=name), dsl)
+    # 4) 名称冲突自动加后缀
+    name = _unique_import_name(db, user, name)
+
+    flow = Flow(name=name, description=description, dsl=dsl, owner_id=user.id)
+    db.add(flow)
+    db.commit()
+    db.refresh(flow)
+    return {"flow": FlowOut.model_validate(flow), "warnings": warnings}
+
+
+@router.post("/{flow_id}/share")
+def share_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """生成只读分享链接（默认 7 天过期）。已有分享则直接替换（旧链接立即失效）。"""
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    token, prefix, token_hash = make_share_token()
+    # 每个流程同时只保留一个分享：重发即撤销旧链接
+    if flow.share:
+        db.delete(flow.share)
+        db.flush()
+    db.add(FlowShare(
+        flow_id=flow.id,
+        token_hash=token_hash,
+        token_prefix=prefix,
+        expires_at=default_expiry(),
+        created_by=user.id,
+    ))
+    db.commit()
+    share = db.query(FlowShare).filter(FlowShare.flow_id == flow.id).one()
+    return {
+        "token": token,
+        "url": f"/share/{token}",
+        "expires_at": share.expires_at.isoformat() if share.expires_at else None,
+    }
+
+
+@router.get("/{flow_id}/share")
+def get_share_info(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """当前分享状态（不含 token 明文，仅前缀与有效期）。"""
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    share = flow.share
+    if not share:
+        raise HTTPException(status_code=404, detail="尚未生成分享链接")
+    return {
+        "url": f"/share/{share.token_prefix}…",  # 仅展示前缀，完整链接需重新生成
+        "token_prefix": share.token_prefix,
+        "expires_at": share.expires_at.isoformat() if share.expires_at else None,
+        "created_at": share.created_at.isoformat() if share.created_at else None,
+    }
+
+
+@router.delete("/{flow_id}/share", status_code=204)
+def revoke_share(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """撤销分享：token 立即失效（幂等，无分享也返回 204）。"""
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    if flow.share:
+        db.delete(flow.share)
+        db.commit()

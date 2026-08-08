@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas from '../components/FlowCanvas'
+import ShareDialog from '../components/ShareDialog'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
 import { ApiError, clearToken, dataSourceApi, flowApi, getApiBase, runsApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
@@ -51,6 +52,9 @@ export default function FlowEditorPage() {
   const [canRedo, setCanRedo] = useState(false)
   const [uiState, setUiState] = useState({ paletteOpen: true, panelOpen: true, minimapOn: true })
   const [confirmAction, setConfirmAction] = useState<null | 'archive' | 'delete'>(null)
+  /* ---------- C2：分享弹窗 / 导入文件选择 ---------- */
+  const [shareOpen, setShareOpen] = useState(false)
+  const importFileRef = useRef<HTMLInputElement>(null)
   const fieldNotesRef = useRef(fieldNotes)
   fieldNotesRef.current = fieldNotes
 
@@ -345,7 +349,7 @@ export default function FlowEditorPage() {
 
   const canvasCmd = useCallback((name: string) => () => window.dispatchEvent(new Event(`datasail:${name}`)), [])
 
-  /* 文件类操作：另存为副本 / 导出 JSON / 归档 / 删除 */
+  /* 文件类操作：另存为副本 / 导出（后端打包）/ 导入 / 分享 / 归档 / 删除 */
   const duplicateFlow = async () => {
     try {
       const copy = await flowApi.duplicate(flowId)
@@ -356,15 +360,29 @@ export default function FlowEditorPage() {
     }
   }
 
-  const exportJson = () => {
-    if (!dsl) return
-    const blob = new Blob([JSON.stringify({ ...dsl, field_notes: fieldNotes }, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `${name || 'flow'}.dsl.json`
-    a.click()
-    URL.revokeObjectURL(url)
+  /** 导出完整流程包（.flow.json）：后端打包 DSL + 字段字典 + 备注 + 版本说明 */
+  const exportFlow = async () => {
+    try {
+      await ensureSaved() // 先把未保存的修改落库，导出的才是最新内容
+      await flowApi.download(flowId, name)
+      flash(true, '已导出 .flow.json（含字段字典/备注/版本说明）')
+    } catch (err: any) {
+      flash(false, `导出失败：${err.message}`)
+    }
+  }
+
+  /** 导入流程包：创建新流程后跳转过去（warnings 在跳转前提示） */
+  const importFlowFile = async (file: File) => {
+    try {
+      const r = await flowApi.import(file)
+      const warns = r.warnings?.length ? `，${r.warnings.length} 项需注意（${r.warnings[0].message}）` : ''
+      flash(true, `导入成功：${r.flow.name}${warns}`)
+      setTimeout(() => navigate(`/flows/${r.flow.id}`), 1200)
+    } catch (err: any) {
+      flash(false, `导入失败：${err.message}`)
+    } finally {
+      if (importFileRef.current) importFileRef.current.value = ''
+    }
   }
 
   const doConfirmAction = async () => {
@@ -515,12 +533,25 @@ export default function FlowEditorPage() {
               <RibbonGroup>
                 <RibbonTool icon={RIBBON_ICONS.save} label="保存" hint="Ctrl/Cmd+S" onClick={save} />
                 <RibbonTool icon={RIBBON_ICONS.copy} label="另存为副本" onClick={duplicateFlow} />
-                <RibbonTool icon={RIBBON_ICONS.export} label="导出 JSON" onClick={exportJson} />
+                <RibbonTool icon={RIBBON_ICONS.export} label="导出" hint=".flow.json" onClick={exportFlow} />
+                <RibbonTool icon={RIBBON_ICONS.import} label="导入" onClick={() => importFileRef.current?.click()} />
               </RibbonGroup>
               <RibbonGroup>
+                <RibbonTool icon={RIBBON_ICONS.share} label="分享链接" onClick={() => setShareOpen(true)} />
                 <RibbonTool icon={RIBBON_ICONS.archive} label="归档" onClick={() => setConfirmAction('archive')} />
                 <RibbonTool icon={RIBBON_ICONS.trash} label="删除" danger onClick={() => setConfirmAction('delete')} />
               </RibbonGroup>
+              {/* 导入文件选择（隐藏 input） */}
+              <input
+                ref={importFileRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0]
+                  if (f) importFlowFile(f)
+                }}
+              />
             </>
           )}
           {ribbonTab === 'edit' && (
@@ -911,6 +942,11 @@ export default function FlowEditorPage() {
           onClose={() => setLeavePending(null)}
         />
       )}
+
+      {/* 只读分享链接（C2） */}
+      {shareOpen && (
+        <ShareDialog flowId={flowId} flowName={name} onClose={() => setShareOpen(false)} onChanged={(m) => flash(true, m)} />
+      )}
     </div>
   )
 }
@@ -1162,6 +1198,8 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
   save: <RI d="M3 2h8l2 2v10H3z M11 2v4H5V2 M5 14v-4h6v4" />,
   copy: <RI d="M5 5h9v9H5z M2 11V2h9" />,
   export: <RI d="M8 2v8 M5 7l3 3 3-3 M2 13h12" />,
+  import: <RI d="M8 2v8 M5 7l3-3 3 3 M2 13h12" />,
+  share: <RI d="M6 5h7v7 M13 5L5 13 M11 9a2 2 0 11-3 3" />,
   archive: <RI d="M2 4h12v9H2z M2 4l1-2h10l1 2 M6 8h4" />,
   trash: <RI d="M2 4h12 M6 4V2h4v2 M4 4l1 10h6l1-10 M6.5 7v4 M9.5 7v4" />,
   undo: <RI d="M6 3L2 7l4 4 M2 7h7a5 5 0 015 5" />,

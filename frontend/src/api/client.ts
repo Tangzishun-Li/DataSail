@@ -42,9 +42,10 @@ export function clearToken() {
 export async function api<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   await apiReady
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
     ...(options.headers as Record<string, string>),
   }
+  // multipart（FormData）由浏览器自动带 boundary，不能手动设 Content-Type
+  if (!(options.body instanceof FormData)) headers['Content-Type'] = 'application/json'
   const token = getToken()
   if (token) headers['Authorization'] = `Bearer ${token}`
 
@@ -135,6 +136,44 @@ export const flowApi = {
   versions: (id: number) => api(`/api/flows/${id}/versions`),
   debugRun: (id: number, params: any) =>
     api(`/api/flows/${id}/debug-run`, { method: 'POST', body: JSON.stringify({ params }) }),
+  // ---------- C2 导入 / 导出 / 只读分享 ----------
+  /** 导出完整流程包（.flow.json），走带鉴权的 fetch 下载 */
+  download: async (id: number, name: string) => {
+    const res = await fetch(`${getApiBase()}/api/flows/${id}/export`, {
+      headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {},
+    })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        detail = (await res.json()).detail || detail
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(res.status, detail)
+    }
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${name || 'flow'}.flow.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  },
+  /** 导入流程包：multipart 上传，返回 {flow, warnings} */
+  import: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return api<{ flow: any; warnings: { node_id: string; message: string }[] }>('/api/flows/import', {
+      method: 'POST',
+      body: fd,
+    })
+  },
+  /** 生成/替换只读分享链接（返回 token 明文，仅此一次） */
+  share: (id: number) => api<{ token: string; url: string; expires_at: string | null }>(`/api/flows/${id}/share`, { method: 'POST' }),
+  /** 当前分享状态（仅前缀 + 有效期，无 token 明文） */
+  shareInfo: (id: number) => api<{ url: string; token_prefix: string; expires_at: string | null; created_at: string | null }>(`/api/flows/${id}/share`),
+  /** 撤销分享 */
+  revokeShare: (id: number) => api(`/api/flows/${id}/share`, { method: 'DELETE' }),
 }
 
 export const apiKeyApi = {

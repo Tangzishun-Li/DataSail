@@ -182,6 +182,12 @@ PATCH /api/schedules/{id}               # 改名 / 换版本 / 改 cron / 改参
 DELETE /api/schedules/{id}              # 删除
 POST /api/schedules/{id}/run            # 立即运行一次（同步，不依赖 Celery）
 GET  /api/schedules/{id}/runs           # 该任务最近运行（source=schedule）
+GET  /api/flows/{id}/export             # 导出 .flow.json 流程包（DSL+字段字典+备注+版本说明）
+POST /api/flows/import                  # 导入流程包（multipart file，校验+脱敏+重名加后缀）
+POST /api/flows/{id}/share              # 生成只读分享 token（默认 7 天，重发即替换）
+GET  /api/flows/{id}/share              # 当前分享状态（仅前缀+有效期）
+DELETE /api/flows/{id}/share            # 撤销分享（幂等）
+GET  /share/{token}                     # ★ 公开只读视图（无鉴权；数据源引用与敏感键脱敏）
 ```
 
 ## 6. 定时任务（Run 9）

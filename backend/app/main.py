@@ -13,6 +13,7 @@ from .routers import (
     open as open_router,
     runs,
     schedules,
+    shares,
     stats,
     users,
 )
@@ -37,6 +38,7 @@ app.include_router(datasources.router)
 app.include_router(flows.router)
 app.include_router(apikeys.router)
 app.include_router(open_router.router)
+app.include_router(shares.router)
 app.include_router(runs.router)
 app.include_router(schedules.router)
 app.include_router(stats.router)
