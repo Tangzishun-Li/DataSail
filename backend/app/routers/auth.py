@@ -1,12 +1,12 @@
 """认证：JWT 登录 + 当前用户信息。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import User
-from ..schemas import LoginRequest, TokenResponse, UserOut
+from ..schemas import FirstRunOut, LoginRequest, TokenResponse, UserOut
 from ..security import create_access_token, verify_password
 from .deps import get_current_user
 
@@ -29,3 +29,14 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
 def me(user: User = Depends(get_current_user)):
     """当前登录用户信息（前端登录态展示：用户名 / 角色）。"""
     return user
+
+
+@router.get("/first-run", response_model=FirstRunOut)
+def first_run(response: Response, db: Session = Depends(get_db)):
+    """首次启动判断：系统尚无任何用户时返回 first_run=true。
+
+    登录页据此仅在首次部署时展示默认账号提示（输入框不预填、正常状态下不泄露凭据）。
+    """
+    # no-store：该状态必须实时（用户表变化后提示应立即消失），不可被浏览器缓存
+    response.headers["Cache-Control"] = "no-store"
+    return FirstRunOut(first_run=db.query(User).count() == 0)

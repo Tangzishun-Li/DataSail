@@ -1,13 +1,22 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { authApi, setMe, setToken } from '../api/client'
 
 export default function LoginPage() {
-  const [username, setUsername] = useState('admin')
-  const [password, setPassword] = useState('admin123')
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [firstRun, setFirstRun] = useState(false)
   const navigate = useNavigate()
+
+  // 首次部署（系统尚无任何用户）时才提示默认账号；正常状态下不预填、不泄露凭据
+  useEffect(() => {
+    authApi
+      .firstRun()
+      .then((r) => setFirstRun(r.first_run))
+      .catch(() => setFirstRun(false))
+  }, [])
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -50,7 +59,9 @@ export default function LoginPage() {
           <button type="submit" disabled={loading} className="btn btn-primary w-full justify-center py-2">
             {loading ? '登录中…' : '登录'}
           </button>
-          <div className="text-center text-[11px] text-[#6f6f78]">默认账号 admin / admin123</div>
+          {firstRun && (
+            <div className="text-center text-[11px] text-[#6f6f78]">默认账号 admin / admin123</div>
+          )}
         </div>
       </form>
     </div>
