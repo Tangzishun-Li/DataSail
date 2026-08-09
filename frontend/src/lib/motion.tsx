@@ -1,422 +1,411 @@
-/**
- * ds-motion —— DataSail 轻量动效库（入场 / 过渡 / 骨架屏 / 数字滚动）
- * =====================================================================
- *
- * 设计约束：
- *  - 纯 TS + CSS，零第三方依赖（不装 framer-motion），包体 ~4KB。
- *  - 全部使用 transform / opacity 动画（GPU 合成），入场时长 120-350ms。
- *  - 全部自动尊重 prefers-reduced-motion：系统开启「减弱动态效果」时，
- *    JS 层直接渲染终态（不挂动画类），CSS 层再用媒体查询兜底强制终态。
- *  - keyframes 与 T1 的 ds-* 同族命名（ds-pop / ds-check / ds-modal-in 已由
- *    T1 合入 index.css；ds-fade-in / ds-slide-up / ds-shimmer 由本文件内联注入，
- *    若未来 T1 合并同名类，删除下方注入 CSS 即可无缝切换）。
- *
- * 使用示例（照抄即可）：
- * ---------------------------------------------------------------------
- * // 1) 视口进入检测（不带动画，只拿信号）
- * import { useInView } from '../lib/motion'
- * const ref = useRef<HTMLDivElement>(null)
- * const inView = useInView(ref, { once: true, threshold: 0.2 })
- *
- * // 2) 入场：元素进入视口时淡入/上滑
- * import { Reveal } from '../lib/motion'
- * <Reveal variant="slide-up" delay={120}>
- *   <div className="...">卡片内容</div>
- * </Reveal>
- * <Reveal variant="fade-in">...</Reveal>
- *
- * // 3) 列表级联入场：子项每 60ms 依次入场
- * import { Stagger } from '../lib/motion'
- * <Stagger step={60} variant="slide-up">
- *   <div>第 1 项</div>
- *   <div>第 2 项</div>
- *   <div>第 3 项</div>
- * </Stagger>
- *
- * // 4) 数字滚动：监控页指标卡
- * import { useCountUp } from '../lib/motion'
- * const { ref, display } = useCountUp(128, { duration: 900, decimals: 0 })
- * <div ref={ref} className="text-2xl font-semibold">{display}</div>
- * //   display 已按 decimals 格式化（"128"）；想要千分位自行 Intl.NumberFormat 包一层
- *
- * // 5) 骨架屏：加载态占位（shimmer 微光）
- * import { Skeleton } from '../lib/motion'
- * <div className="flex gap-3">
- *   <Skeleton w={40} h={40} r={10} />
- *   <div className="flex-1 space-y-2">
- *     <Skeleton h={14} w="60%" r={6} />
- *     <Skeleton h={14} w="80%" r={6} />
- *   </div>
- * </div>
- *
- * // 6) 直接使用 CSS 类（不经过组件，适合已有的静态元素）：
- * //    className="ds-fade-in"  或  className="ds-slide-up"
- * //    （T1 ds-* 同族命名，可直接与其他 ds-* 类混用）
- * ---------------------------------------------------------------------
- */
-/* oxlint-disable react/only-export-components -- 按任务要求：动效库单文件同时导出 hooks 与组件，混排是设计使然 */
-import { Children, useEffect, useRef, useState } from 'react'
-import type { CSSProperties, ElementType, Key, ReactElement, ReactNode, RefObject } from 'react'
+// ============================================================
+// DataSail 轻量动效库（UI-T3 动效体系）
+// ------------------------------------------------------------
+// 纯 TS + CSS 类，零第三方依赖（不装 framer-motion）；
+// 全部动画只动 transform/opacity（GPU 加速），时长 120-350ms；
+// 所有组件/hook 自动尊重 prefers-reduced-motion：直接渲染终态。
+//
+// 使用示例（其他子任务照抄即可）：
+//
+//   /* 1) 区块入场：进入视口时 ds-slide-up 滑入，可配 delay */
+//   import { Reveal } from '../lib/motion'
+//   <Reveal variant="slide-up" delay={80}>
+//     <div className="card p-4">区块内容</div>
+//   </Reveal>
+//
+//   /* 2) 指标卡数字滚动：视口进入后从 0 滚到目标值 */
+//   import { useCountUp, useInView } from '../lib/motion'
+//   const ref = useRef<HTMLDivElement | null>(null)
+//   const inView = useInView(ref, { once: true })
+//   const total = useCountUp(overview?.total_runs ?? 0, { duration: 600, enabled: inView })
+//   <div ref={ref} className="text-[26px] font-bold">{total.toLocaleString()}</div>
+//
+//   /* 3) 列表级联入场：每项依次延迟 delay ms */
+//   import { Stagger } from '../lib/motion'
+//   <Stagger delay={60} variant="fade">
+//     {items.map((it) => <Card key={it.id} {...it} />)}
+//   </Stagger>
+//
+//   /* 4) 骨架屏：数据加载中占位（shimmer 扫光） */
+//   import { Skeleton } from '../lib/motion'
+//   {loading ? <Skeleton w="100%" h={14} r={6} /> : <div>真实内容</div>}
+//
+//   /* 5) 纯 CSS 类直用（不进视口就播，适合弹层/页签切换） */
+//   import { motionClasses } from '../lib/motion'
+//   <div className={`${motionClasses.fadeIn} card`}>入场即播</div>
+//
+// 动效 CSS（@keyframes ds-fade-in / ds-slide-up / ds-skeleton-shimmer）
+// 由本文件在模块加载时注入一次，类名与 T1 的 ds-* 同族兼容。
+// ============================================================
 
-/* ============================ 内联样式注入 ============================ */
-const MOTION_STYLE_ID = 'ds-motion-styles'
+/* oxlint-disable react/only-export-components -- 动效库按任务要求单文件导出 hooks+组件；开发期编辑此文件触发全量刷新可接受 */
 
-const motionCss = `
-/* ---- ds-motion 内联 keyframes（与 T1 ds-* 同族命名，T1 未合并前由本文件注入） ---- */
+import {
+  Children,
+  isValidElement,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ElementType,
+  type ReactNode,
+  type RefObject,
+} from 'react'
+
+/* ================= 内联动效样式（只注入一次） ================= */
+
+const MOTION_CSS = `
+/* ---- UI-T3 动效体系：由 frontend/src/lib/motion.tsx 注入 ---- */
 @keyframes ds-fade-in {
   from { opacity: 0; }
-  to   { opacity: 1; }
+  to { opacity: 1; }
 }
 @keyframes ds-slide-up {
-  from { opacity: 0; transform: translateY(14px); }
-  to   { opacity: 1; transform: none; }
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
 }
-.ds-fade-in  { animation: ds-fade-in 0.28s cubic-bezier(0.2, 0.8, 0.3, 1) both; }
-.ds-slide-up { animation: ds-slide-up 0.32s cubic-bezier(0.2, 0.8, 0.3, 1) both; }
-
-/* ---- 骨架屏 shimmer ---- */
-@keyframes ds-shimmer {
-  from { background-position: 200% 0; }
-  to   { background-position: -200% 0; }
-}
+.ds-fade-in { animation: ds-fade-in 0.22s cubic-bezier(0.2, 0.8, 0.3, 1) both; }
+.ds-slide-up { animation: ds-slide-up 0.28s cubic-bezier(0.2, 0.8, 0.3, 1) both; }
+/* Reveal 隐藏态（与对应 keyframes 的 from 帧一致，入场无跳变） */
+.ds-reveal { opacity: 0; }
+.ds-reveal-up { opacity: 0; transform: translateY(12px); }
+/* 骨架屏 shimmer：伪元素 transform 平移（GPU 加速），不动 background-position */
 .ds-skeleton {
-  background: linear-gradient(100deg,
-    rgba(255, 255, 255, 0.05) 40%,
-    rgba(255, 255, 255, 0.12) 50%,
-    rgba(255, 255, 255, 0.05) 60%);
-  background-size: 200% 100%;
-  animation: ds-shimmer 1.4s linear infinite;
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-input, #2b2b31);
+  border-radius: 6px;
 }
-
-/* ---- 减弱动态效果：CSS 层兜底强制终态 ---- */
+.ds-skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-150%);
+  background: linear-gradient(100deg, transparent 20%, rgba(255, 255, 255, 0.07) 50%, transparent 80%);
+  animation: ds-skeleton-shimmer 1.5s ease-in-out infinite;
+}
+@keyframes ds-skeleton-shimmer {
+  to { transform: translateX(150%); }
+}
 @media (prefers-reduced-motion: reduce) {
-  .ds-fade-in, .ds-slide-up {
-    animation: none !important;
-    opacity: 1 !important;
-    transform: none !important;
-  }
-  .ds-skeleton { animation: none !important; }
+  .ds-reveal, .ds-reveal-up { opacity: 1; transform: none; }
+  .ds-skeleton::after { animation: none; }
+  .ds-fade-in, .ds-slide-up { animation-duration: 0.01ms !important; animation-delay: 0ms !important; }
 }
 `
 
-if (typeof document !== 'undefined' && !document.getElementById(MOTION_STYLE_ID)) {
+let stylesInjected = false
+function ensureStyles(): void {
+  if (stylesInjected || typeof document === 'undefined') return
+  stylesInjected = true
   const style = document.createElement('style')
-  style.id = MOTION_STYLE_ID
-  style.textContent = motionCss
+  style.id = 'ds-motion'
+  style.textContent = MOTION_CSS
   document.head.appendChild(style)
 }
+ensureStyles()
 
-/* ============================ 工具：减弱动态 ============================ */
+/* ================= 基础工具 ================= */
 
-/** 系统是否开启「减弱动态效果」（非 hook，适合在渲染期直接判断）。 */
-export function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+/** 轻量 className 合并（等价 clsx 的最小实现，零依赖） */
+const cx = (...parts: Array<string | undefined | null | false>): string => parts.filter(Boolean).join(' ')
+
+/** 可直接用于 className 的动效类名（纯 CSS 用法，不经过组件） */
+export const motionClasses = {
+  /** 淡入：0.22s */
+  fadeIn: 'ds-fade-in',
+  /** 上滑淡入：0.28s */
+  slideUp: 'ds-slide-up',
+  /** 骨架屏 shimmer 容器类 */
+  skeleton: 'ds-skeleton',
+  /** Reveal 淡入隐藏态（内部使用） */
+  reveal: 'ds-reveal',
+  /** Reveal 上滑隐藏态（内部使用） */
+  revealUp: 'ds-reveal-up',
+} as const
+
+/* ================= prefers-reduced-motion ================= */
+
+/** 系统是否开启「减弱动态效果」；跟随系统设置实时变化。 */
+export function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
   )
-}
-
-/** 响应式监听 prefers-reduced-motion；开启时所有动效组件直接渲染终态。 */
-export function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState<boolean>(prefersReducedMotion)
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)')
-    const onChange = (): void => setReduced(mq.matches)
+    const onChange = (e: MediaQueryListEvent) => setReduced(e.matches)
     mq.addEventListener('change', onChange)
+    setReduced(mq.matches)
     return () => mq.removeEventListener('change', onChange)
   }, [])
   return reduced
 }
 
-/* ============================ useInView ============================ */
+/* ================= useInView：视口进入检测 ================= */
 
 export interface InViewOptions {
-  /** 只触发一次（默认 true）：进入后断开观察器，inView 保持 true。 */
-  once?: boolean
-  /** 可见比例阈值，默认 0.15。 */
-  threshold?: number | number[]
-  /** 视口收缩/扩展边距，默认 '0px'（例：'-40px 0px' 可让元素进入 40px 后才触发）。 */
-  rootMargin?: string
-  /** 观察根元素，默认浏览器视口。 */
+  /** 观察根元素，默认视口 */
   root?: Element | null
+  /** 收缩/扩张视口边界的 margin，默认 '0px'。入场建议 '0px 0px -32px 0px'（进入 32px 才触发） */
+  rootMargin?: string
+  /** 可见比例阈值，默认 0（任意一像素可见即触发） */
+  threshold?: number | number[]
+  /** 是否只触发一次（默认 true；false 时离开视口会回到隐藏态，再进入重新播放） */
+  once?: boolean
 }
 
 /**
- * 视口进入检测（IntersectionObserver）。
- *  - 环境不支持 IO 时直接返回 true（保证内容不因动画而丢失）。
- *  - once=true（默认）：进入后断开，性能零开销。
+ * IntersectionObserver 视口进入检测。返回是否已进入视口。
+ * 系统开启「减弱动态效果」时直接返回 true（渲染终态，不做入场动画）。
+ * 注意：options 建议用稳定值或 useMemo 包裹，避免每帧重建 observer。
  */
-export function useInView<T extends Element>(ref: RefObject<T | null>, options?: InViewOptions): boolean {
-  const { once = true, threshold = 0.15, rootMargin = '0px', root = null } = options ?? {}
-  const [inView, setInView] = useState<boolean>(false)
+export function useInView<T extends Element = HTMLElement>(
+  ref: RefObject<T | null>,
+  options: InViewOptions = {},
+): boolean {
+  const { root = null, rootMargin = '0px', threshold = 0, once = true } = options
+  const reduced = usePrefersReducedMotion()
+  const [inView, setInView] = useState<boolean>(() => reduced)
 
   useEffect(() => {
+    if (reduced) {
+      setInView(true)
+      return
+    }
     const el = ref.current
     if (!el) return
     if (typeof IntersectionObserver === 'undefined') {
+      // 极老环境兜底：直接视为可见
       setInView(true)
       return
     }
     const io = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (once) {
-            if (entry.isIntersecting) {
-              setInView(true)
-              io.disconnect()
-            }
-          } else {
-            setInView(entry.isIntersecting)
+          if (entry.isIntersecting) {
+            setInView(true)
+            if (once) io.disconnect()
+          } else if (!once) {
+            setInView(false)
           }
         }
       },
-      { threshold, rootMargin, root },
+      { root, rootMargin, threshold },
     )
     io.observe(el)
     return () => io.disconnect()
-  }, [ref, once, threshold, rootMargin, root])
+    // 把 ref.current 放进依赖：元素晚挂载（条件渲染）时 effect 会重跑并补上 observer
+  }, [ref, ref.current, root, rootMargin, once, reduced, threshold])
 
   return inView
 }
 
-/* ============================ Reveal 入场 ============================ */
+/* ================= Reveal：进入视口入场 ================= */
 
-export type RevealVariant = 'fade-in' | 'slide-up'
+export type RevealVariant = 'fade' | 'slide-up'
 
 export interface RevealProps {
-  /** 入场变体：slide-up 上滑淡入（默认）/ fade-in 纯淡入。 */
-  variant?: RevealVariant
-  /** 额外延迟（ms），配合 Stagger 做级联；默认 0。 */
-  delay?: number
-  /** 只入场一次（默认 true）；false 时每次重新进入视口都重播。 */
-  once?: boolean
-  /** IntersectionObserver 可见比例阈值，默认 0.15。 */
-  threshold?: number
-  /** 视口收缩边距，默认 '0px'。 */
-  rootMargin?: string
-  /** 渲染标签，默认 div（列表语义需要可传 'li' / 'section' 等）。 */
+  /** 渲染的标签/组件，默认 div */
   as?: ElementType
+  /** 入场方式：'fade' 淡入 | 'slide-up' 上滑淡入（默认） */
+  variant?: RevealVariant
+  /** 延迟 ms，默认 0 */
+  delay?: number
+  /** 动画时长 ms，默认 280（规范区间 120-350） */
+  duration?: number
+  /** 只入场一次（默认 true；false 时离开视口隐藏、再进入重播） */
+  once?: boolean
+  /** 视口进入判定 margin，默认 '0px 0px -32px 0px' */
+  rootMargin?: string
+  /** 可见比例阈值 */
+  threshold?: number | number[]
   className?: string
   style?: CSSProperties
   children?: ReactNode
 }
 
+const HIDDEN_CLASS: Record<RevealVariant, string> = { fade: 'ds-reveal', 'slide-up': 'ds-reveal-up' }
+const VISIBLE_CLASS: Record<RevealVariant, string> = { fade: 'ds-fade-in', 'slide-up': 'ds-slide-up' }
+
 /**
- * 入场组件：子元素进入视口时挂载 ds-fade-in / ds-slide-up 类播放入场动画。
- * 未进入前保持 opacity:0（slide-up 额外预置位移），避免闪一下；
- * 开启减弱动态时直接渲染终态，永不隐藏。
+ * 视口入场容器：子元素进入视口时播放 ds-fade-in / ds-slide-up 入场动画。
+ * 未进入视口时保持隐藏态（opacity 0 / 上移 12px），与动画起始帧一致、无跳变。
+ * 自动尊重 prefers-reduced-motion（直接渲染终态）。
  */
 export function Reveal({
+  as: Tag = 'div',
   variant = 'slide-up',
   delay = 0,
+  duration = 280,
   once = true,
-  threshold = 0.15,
-  rootMargin = '0px',
-  as,
+  rootMargin = '0px 0px -32px 0px',
+  threshold,
   className,
   style,
   children,
 }: RevealProps) {
-  const ref = useRef<HTMLDivElement | null>(null)
-  const inView = useInView(ref, { once, threshold, rootMargin })
-  const reduced = useReducedMotion()
+  ensureStyles()
+  const ref = useRef<HTMLElement | null>(null)
+  const inView = useInView(ref, { once, rootMargin, threshold })
+  const reduced = usePrefersReducedMotion()
   const shown = reduced || inView
-
-  const Tag = as ?? 'div'
-  const hiddenStyle: CSSProperties =
-    variant === 'slide-up' ? { opacity: 0, transform: 'translateY(14px)' } : { opacity: 0 }
-
+  const animate = !reduced
+  const cls = animate ? (shown ? VISIBLE_CLASS[variant] : HIDDEN_CLASS[variant]) : undefined
+  const merged: CSSProperties | undefined =
+    animate && shown ? { ...style, animationDelay: `${delay}ms`, animationDuration: `${duration}ms` } : style
   return (
-    <Tag
-      ref={ref}
-      className={shown ? `ds-${variant}${className ? ` ${className}` : ''}` : className}
-      style={
-        shown
-          ? delay
-            ? { ...style, animationDelay: `${delay}ms` }
-            : style
-          : { ...style, ...hiddenStyle }
-      }
-    >
+    <Tag ref={ref} className={cx(cls, className)} style={merged}>
       {children}
     </Tag>
   )
 }
 
-/* ============================ Stagger 级联 ============================ */
+/* ================= useCountUp：数字滚动 ================= */
+
+export interface CountUpOptions {
+  /** 动画时长 ms，默认 500 */
+  duration?: number
+  /** 小数位，默认 0 */
+  decimals?: number
+  /** 起始值，默认 0 */
+  start?: number
+  /** 开始前延迟 ms，默认 0 */
+  delay?: number
+  /** 是否启用（默认 true；与 useInView 组合实现「滚动到才计数」） */
+  enabled?: boolean
+}
+
+/**
+ * 数字滚动 hook：target 变化时从上一数值 easeOutCubic 滚动到新值。
+ * 监控页指标卡用法：
+ *   const inView = useInView(ref, { once: true })
+ *   const total = useCountUp(data?.total ?? 0, { duration: 600, enabled: inView })
+ * 自动尊重 prefers-reduced-motion（直接返回 target）。
+ */
+export function useCountUp(target: number, options: CountUpOptions = {}): number {
+  const { duration = 500, decimals = 0, start = 0, delay = 0, enabled = true } = options
+  const reduced = usePrefersReducedMotion()
+  const [value, setValue] = useState<number>(() => (reduced ? target : start))
+  const prevTarget = useRef<number>(start)
+  const rafRef = useRef<number>(0)
+
+  useEffect(() => {
+    if (reduced) {
+      prevTarget.current = target
+      setValue(target)
+      return
+    }
+    if (!enabled) return
+    const from = prevTarget.current
+    const delta = target - from
+    if (delta === 0) {
+      setValue(target)
+      return
+    }
+    const round = (n: number) => Number(n.toFixed(decimals))
+    const timeout = window.setTimeout(() => {
+      const t0 = performance.now()
+      const tick = (now: number) => {
+        const p = Math.min(1, (now - t0) / duration)
+        const eased = 1 - Math.pow(1 - p, 3) // easeOutCubic
+        if (p < 1) {
+          setValue(round(from + delta * eased))
+          rafRef.current = requestAnimationFrame(tick)
+        } else {
+          prevTarget.current = target
+          setValue(target)
+        }
+      }
+      rafRef.current = requestAnimationFrame(tick)
+    }, delay)
+    return () => {
+      window.clearTimeout(timeout)
+      if (rafRef.current) cancelAnimationFrame(rafRef.current)
+    }
+  }, [target, duration, decimals, start, delay, enabled, reduced])
+
+  return value
+}
+
+/* ================= Skeleton：骨架屏 ================= */
+
+export interface SkeletonProps {
+  /** 宽度，number 为 px，默认 '100%' */
+  w?: number | string
+  /** 高度，number 为 px，默认 16 */
+  h?: number | string
+  /** 圆角，number 为 px，默认 6 */
+  r?: number | string
+  className?: string
+  style?: CSSProperties
+}
+
+/** 骨架屏占位块（shimmer 扫光，伪元素 transform 动画，GPU 加速）。 */
+export function Skeleton({ w = '100%', h = 16, r = 6, className, style }: SkeletonProps) {
+  ensureStyles()
+  return (
+    <div aria-hidden="true" className={cx('ds-skeleton', className)} style={{ width: w, height: h, borderRadius: r, ...style }} />
+  )
+}
+
+/**
+ * 骨架屏类名 hook：数据加载中给任意元素套 shimmer。
+ *   const sk = useSkeleton(loading)   // 'ds-skeleton' 或 null
+ *   <div className={sk ?? ''} style={{ width: 120, height: 14 }} />
+ */
+export function useSkeleton(active: boolean): string | null {
+  ensureStyles()
+  return active ? 'ds-skeleton' : null
+}
+
+/* ================= Stagger：列表级联入场 ================= */
 
 export interface StaggerProps {
-  /** 相邻项入场间隔（ms），默认 60。 */
-  step?: number
-  /** 首项统一前置延迟（ms），默认 0。 */
-  delay?: number
-  /** 级联变体，默认 slide-up。 */
-  variant?: RevealVariant
-  /** 只入场一次（默认 true）。 */
-  once?: boolean
-  /** 可见比例阈值，默认 0.15。 */
-  threshold?: number
-  /** 视口收缩边距，默认 '0px'。 */
-  rootMargin?: string
-  /** 容器标签，默认 div。 */
+  /** 渲染的标签/组件，默认 div */
   as?: ElementType
+  /** 相邻两项的入场间隔 ms，默认 60（第 n 项延迟 n*delay） */
+  delay?: number
+  /** 单项动画时长 ms，默认 280 */
+  duration?: number
+  /** 入场方式，默认 'slide-up' */
+  variant?: RevealVariant
+  /** 只入场一次（默认 true） */
+  once?: boolean
   className?: string
   style?: CSSProperties
   children?: ReactNode
 }
 
 /**
- * 列表级联入场容器：每个子项被 <Reveal> 包裹，按 i*step 依次延迟入场。
- * 注意：子项会被包一层 div（动画载体），flex/grid 的 gap 间距不受影响；
- * 若子项自身带 grid-area / col-span 定位，请改用逐个 <Reveal delay={i*step}>。
+ * 列表级联入场容器：每个直接子元素包一层 Reveal，依次延迟 delay ms 入场。
+ * 子元素保持原有 key；false/null/undefined 子项会被跳过（不占位）。
+ * 注意：子项必须是直接子元素（不要套 Fragment）。
  */
 export function Stagger({
-  step = 60,
-  delay = 0,
+  as: Tag = 'div',
+  delay = 60,
+  duration = 280,
   variant = 'slide-up',
   once = true,
-  threshold = 0.15,
-  rootMargin = '0px',
-  as,
   className,
   style,
   children,
 }: StaggerProps) {
-  const items = Children.toArray(children)
-  const Tag = as ?? 'div'
+  ensureStyles()
+  const items = Children.toArray(children) // toArray 已剔除 null/undefined/boolean 子项
   return (
     <Tag className={className} style={style}>
-      {items.map((child, i) => {
-        const childKey: Key | null =
-          typeof child === 'object' && child !== null ? (child as ReactElement).key : null
-        return (
-          <Reveal
-            key={childKey ?? i}
-            variant={variant}
-            delay={delay + i * step}
-            once={once}
-            threshold={threshold}
-            rootMargin={rootMargin}
-          >
-            {child}
-          </Reveal>
-        )
-      })}
+      {items.map((child, i) => (
+        <Reveal
+          key={isValidElement(child) && child.key != null ? child.key : i}
+          variant={variant}
+          delay={i * delay}
+          duration={duration}
+          once={once}
+        >
+          {child}
+        </Reveal>
+      ))}
     </Tag>
-  )
-}
-
-/* ============================ useCountUp 数字滚动 ============================ */
-
-/** 缓动：先快后慢（三次缓出），数字滚动最自然。 */
-export const easeOutCubic = (t: number): number => 1 - Math.pow(1 - t, 3)
-
-export interface CountUpOptions {
-  /** 滚动时长（ms），默认 800。 */
-  duration?: number
-  /** 小数位，默认 0。 */
-  decimals?: number
-  /** 进入视口后额外延迟（ms），默认 0。 */
-  delay?: number
-  /** 是否在元素进入视口后才开始（默认 true，指标卡场景）；false 则挂载即开始。 */
-  startOnInView?: boolean
-  /** 自定义缓动函数，默认 easeOutCubic。 */
-  easing?: (t: number) => number
-}
-
-export interface CountUpResult {
-  /** 挂到要滚动的元素上（useInView 的观察目标）。 */
-  ref: RefObject<HTMLDivElement | null>
-  /** 当前原始数值（未格式化）。 */
-  value: number
-  /** 已按 decimals 格式化好的字符串（直接渲染即可）。 */
-  display: string
-  /** 是否已滚动到目标并结束。 */
-  done: boolean
-}
-
-/**
- * 数字滚动 hook（监控页指标卡用）。
- *  - 默认元素进入视口后开始，一次到位；target 变化会从 0 重新滚动。
- *  - 减弱动态开启时直接输出终值。
- *  - 想要千分位：`new Intl.NumberFormat('zh-CN').format(value)`。
- */
-export function useCountUp(target: number, options?: CountUpOptions): CountUpResult {
-  const {
-    duration = 800,
-    decimals = 0,
-    delay = 0,
-    startOnInView = true,
-    easing = easeOutCubic,
-  } = options ?? {}
-  const reduced = useReducedMotion()
-  const ref = useRef<HTMLDivElement | null>(null)
-  const inView = useInView(ref, { once: true, threshold: 0.15 })
-  const [value, setValue] = useState<number>(0)
-  const [done, setDone] = useState<boolean>(false)
-
-  useEffect(() => {
-    if (reduced) {
-      setValue(target)
-      setDone(true)
-      return
-    }
-    if (startOnInView && !inView) return
-    if (duration <= 0) {
-      setValue(target)
-      setDone(true)
-      return
-    }
-    let raf = 0
-    let startTs: number | null = null
-    const tick = (ts: number): void => {
-      if (startTs === null) startTs = ts
-      const elapsed = ts - startTs - delay
-      if (elapsed < 0) {
-        raf = requestAnimationFrame(tick)
-        return
-      }
-      const t = Math.min(elapsed / duration, 1)
-      setValue(target * easing(t))
-      if (t < 1) {
-        raf = requestAnimationFrame(tick)
-      } else {
-        setDone(true)
-      }
-    }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
-  }, [target, duration, decimals, delay, startOnInView, inView, reduced, easing])
-
-  return { ref, value, display: value.toFixed(decimals), done }
-}
-
-/* ============================ Skeleton 骨架屏 ============================ */
-
-export interface SkeletonProps {
-  /** 宽度：数字按 px、字符串原样（如 '60%'），默认 '100%'。 */
-  w?: number | string
-  /** 高度：数字按 px、字符串原样，默认 16。 */
-  h?: number | string
-  /** 圆角：数字按 px、字符串原样，默认 8。 */
-  r?: number | string
-  className?: string
-  style?: CSSProperties
-}
-
-/**
- * 骨架屏占位块：深色主题 shimmer 微光（浅色主题下建议传入自定义浅灰背景 className 覆盖）。
- * 减弱动态开启时由 CSS 媒体查询停掉 shimmer。
- */
-export function Skeleton({ w = '100%', h = 16, r = 8, className, style }: SkeletonProps) {
-  const size = (v: number | string): string => (typeof v === 'number' ? `${v}px` : v)
-  return (
-    <div
-      aria-hidden="true"
-      className={`ds-skeleton${className ? ` ${className}` : ''}`}
-      style={{ width: size(w), height: size(h), borderRadius: size(r), ...style }}
-    />
   )
 }
