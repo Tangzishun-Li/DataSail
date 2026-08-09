@@ -289,6 +289,11 @@ class FlowRun(Base):
     api_key_id: Mapped[int | None] = mapped_column(
         ForeignKey("api_keys.id"), nullable=True
     )
+    # L3：定时任务归属（source=schedule 时非空），调度列表「上次运行」按任务精确关联；
+    # 存量库由 db._migrate_columns 补列（旧定时运行记录为 NULL，不回填）
+    schedule_id: Mapped[int | None] = mapped_column(
+        ForeignKey("flow_schedules.id"), nullable=True, index=True
+    )
     source: Mapped[str] = mapped_column(String(16), default="open")  # open / debug / schedule / webhook
     status: Mapped[str] = mapped_column(String(16), default="ok")  # ok / error / rate_limited
     duration_ms: Mapped[int] = mapped_column(Integer, default=0)

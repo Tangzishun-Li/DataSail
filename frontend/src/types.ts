@@ -307,6 +307,11 @@ export interface ScheduleItem {
   retry_delay_minutes: number
   retries_used: number
   next_run_at: string | null
+  /** L3：上次运行反馈（数据治理闭环）。last_status 取值 None（从未运行）/ running / ok / error / rate_limited / cancelled */
+  last_run_at: string | null
+  last_status: 'ok' | 'error' | 'rate_limited' | 'running' | 'cancelled' | null
+  last_duration_s: number | null
+  last_run_id: number | null
   created_at: string | null
   updated_at: string | null
   owner_id?: number | null
