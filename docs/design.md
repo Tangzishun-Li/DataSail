@@ -188,6 +188,10 @@ POST /api/datasources/{id}/test         # 测试连接
 GET  /api/flows                         # 流程列表
 POST /api/flows                         # 新建/保存 DSL
 POST /api/flows/{id}/publish            # 发布 → 生成新版本号
+GET  /api/flows/{id}/versions           # 版本历史
+GET  /api/flows/{id}/versions/{v}/dsl   # 取任意历史版本 DSL（只读，预览）
+GET  /api/flows/{id}/versions/{v}/diff?against=v1|current   # 版本对比：结构化 DSL diff（节点增删/字段级修改/边变化）
+POST /api/flows/{id}/rollback/{v}       # 一键回滚：用历史版本 DSL 替换当前草稿（不覆盖已发布版本，发布后生成新版本号）
 POST /api/flows/{id}/debug-run          # 试运行（返回每节点中间输出）
 GET  /api/apikeys                       # API Key 列表
 POST /api/apikeys                       # 创建（作用域=flow, 过期, 限流）

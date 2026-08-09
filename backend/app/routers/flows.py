@@ -2,12 +2,13 @@
 归属隔离：普通用户仅见自己的流程。"""
 from __future__ import annotations
 
+import copy
 import json
 import re
 import urllib.parse
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
@@ -254,6 +255,87 @@ def list_versions(flow_id: int, db: Session = Depends(get_db), user: User = Depe
         {"version": v.version, "created_at": v.created_at.isoformat() if v.created_at else None}
         for v in sorted(flow.versions, key=lambda x: x.version)
     ]
+
+
+@router.get("/{flow_id}/versions/{version}/dsl")
+def get_version_dsl(flow_id: int, version: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """取任意历史版本的 DSL（只读）：版本历史弹窗预览 / 一键回滚为当前草稿用。
+
+    回滚语义在前端：复制旧 DSL 为当前草稿（不覆盖历史版本），
+    生成新版本需再次发布（publish 会写新 FlowVersion）。
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    for v in flow.versions:
+        if v.version == version:
+            return v.dsl
+    raise HTTPException(status_code=404, detail=f"版本 {version} 不存在")
+
+
+def _load_version_dsl(db: Session, flow: Flow, version: str) -> dict:
+    """取某个版本的 DSL：'current' = 当前草稿，其余为已发布版本号。"""
+    if version == "current":
+        return flow.dsl
+    row = (
+        db.query(FlowVersion)
+        .filter(FlowVersion.flow_id == flow.id, FlowVersion.version == version)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail=f"版本 {version} 不存在")
+    return row.dsl
+
+
+@router.get("/{flow_id}/versions/{version}/diff")
+def diff_flow_version(
+    flow_id: int,
+    version: str,
+    against: str = Query(default="current"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """版本对比：diff 从 against 到 version 的 DSL 变更（结构化）。
+
+    - against 默认 current（当前草稿），也可传已发布版本号（v1/v2…）
+    - 返回：summary（三类变更计数）+ nodes（新增/删除/修改，修改含字段级 changes）+ edges
+    - 方向：against → version，即「to 版本新增 = added，to 版本删除 = removed」
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    from ..engine.diff import diff_dsl
+
+    a = _load_version_dsl(db, flow, against)
+    b = _load_version_dsl(db, flow, version)
+    return {"from_version": against, "to_version": version, **diff_dsl(a, b)}
+
+
+@router.post("/{flow_id}/rollback/{version}")
+def rollback_flow(
+    flow_id: int,
+    version: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """一键回滚：用历史版本 DSL 替换当前草稿（可继续编辑）。
+
+    - 不覆盖任何已发布版本：版本历史原样保留，旧版本 URL 不受影响
+    - 再次发布时按 current_version 迭代出新版本号（如回滚到 v1 后再发布 → v3）
+    - 字段字典（field_notes）是用户的「备注表」，历史版本未带时保留当前的
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    dsl = copy.deepcopy(_load_version_dsl(db, flow, version))
+    if "field_notes" not in dsl:
+        notes = flow.dsl.get("field_notes")
+        if notes:
+            dsl["field_notes"] = notes
+    _dsl_to_flow(flow, dsl)  # 校验：发布过的版本必然合法，防手改库的脏数据
+    flow.dsl = dsl
+    db.commit()
+    db.refresh(flow)
+    return {
+        "flow_id": flow.id,
+        "version": version,
+        "current_version": flow.current_version,
+        "dsl": flow.dsl,
+    }
 
 
 @router.post("/{flow_id}/debug-run")

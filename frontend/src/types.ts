@@ -137,6 +137,46 @@ export interface FlowRun {
   node_durations?: Record<string, number> | null
 }
 
+// ---------- 版本对比（C4：DSL diff） ----------
+export interface DslDiffChange {
+  field: string
+  /** 字段在对应版本不存在时省略该键 */
+  before?: any
+  after?: any
+}
+
+export interface DslDiffNode {
+  id: string
+  type: string
+  label: string
+  config?: Record<string, any>
+  changes?: DslDiffChange[]
+}
+
+export interface DslDiffEdge {
+  id: string
+  source: string
+  target: string
+  condition?: boolean
+  before?: { source: string; target: string; condition?: boolean }
+  after?: { source: string; target: string; condition?: boolean }
+}
+
+export interface DslDiffResult {
+  from_version: string
+  to_version: string
+  summary: {
+    nodes_added: number
+    nodes_removed: number
+    nodes_modified: number
+    edges_added: number
+    edges_removed: number
+    edges_modified: number
+  }
+  nodes: { added: DslDiffNode[]; removed: DslDiffNode[]; modified: DslDiffNode[] }
+  edges: { added: DslDiffEdge[]; removed: DslDiffEdge[]; modified: DslDiffEdge[] }
+}
+
 export interface ScheduleItem {
   id: number
   name: string

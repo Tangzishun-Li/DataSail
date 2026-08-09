@@ -9,7 +9,8 @@ import ShareDialog from '../components/ShareDialog'
 import { CanvasSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
 import TemplatePickerModal from '../components/TemplatePickerModal'
 import type { TemplatePick } from '../components/TemplatePickerModal'
-import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
+import VersionHistoryModal from '../components/VersionHistoryModal'
+import { ConfirmDialog, Modal, Segmented, Toggle } from '../components/ui'
 import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
 import { toast } from '../lib/toast'
@@ -92,6 +93,9 @@ export default function FlowEditorPage() {
   /* ---------- B1：发布/试运行前「体检」面板 ---------- */
   const [healthIssues, setHealthIssues] = useState<HealthIssue[] | null>(null)
   const [healthAction, setHealthAction] = useState<'run' | 'publish' | null>(null)
+  /* ---------- C4：版本历史弹窗（对比 diff / 预览旧 DSL / 一键回滚为新草稿） ---------- */
+  const [versionsOpen, setVersionsOpen] = useState(false)
+  const [rollbackConfirm, setRollbackConfirm] = useState<string | null>(null)
   const fieldNotesRef = useRef(fieldNotes)
   fieldNotesRef.current = fieldNotes
   /* ---------- Run 13：测试用例集 / Webhook / 运行详情 ---------- */
@@ -323,6 +327,49 @@ export default function FlowEditorPage() {
     setHealthAction(null)
     if (action === 'run') doRunDebug()
     else if (action === 'publish') doPublish()
+  }
+
+  /* ---------- C4：版本历史（对比 diff / 预览旧 DSL + 一键回滚为新草稿） ---------- */
+
+  const openVersions = () => {
+    setVersionsOpen(true)
+  }
+
+  /** 一键回滚：服务端用历史版本 DSL 替换当前草稿（不覆盖历史版本；重新发布才生成新版本） */
+  const doRollback = async () => {
+    const v = rollbackConfirm
+    setRollbackConfirm(null)
+    if (!v) return
+    try {
+      const r = await flowApi.rollback(flowId, v)
+      let d: FlowDSL = r.dsl
+      // 与 load() 一致：恢复字段字典；缺位置/叠放的旧 DSL 自动整理布局
+      const notes = d.field_notes ?? fieldNotesRef.current
+      let layoutApplied = false
+      if (needsLayout(d)) {
+        d = applyLayout(d)
+        setLayoutEpoch((e) => e + 1)
+        layoutApplied = true
+      }
+      d = { ...d, field_notes: notes }
+      setFieldNotes(notes)
+      setDsl(d)
+      setMode('visual') // 回滚后回画布继续编辑
+      setVersionsOpen(false)
+      if (layoutApplied) {
+        // 布局是编辑器侧产物：静默落库，保证草稿与画布一致（不误报「未保存」）
+        await flowApi.update(flowId, { name, description, dsl: d })
+      }
+      // 服务端已写草稿：编辑器与之一致，不算未保存
+      savedRef.current = JSON.stringify({ name, description, dsl: d, fieldNotes: notes })
+      dirtyRef.current = false
+      flash(
+        true,
+        `已回滚：${v} 的 DSL 已替换为当前草稿。检查后保存并重新发布将生成新版本，旧版本 URL 不受影响。`
+      )
+    } catch (err: any) {
+      flash(false, `回滚失败：${err.message}`)
+    }
   }
 
   const openRuns = async () => {
@@ -698,22 +745,23 @@ export default function FlowEditorPage() {
             <span className="badge badge-green" title="最新发布版本；再次点击发布将迭代为下一版本，旧版本 URL 不受影响">
               已发布 · {version}
             </span>
-            {/* 版本历史：只做查看（列表展示各版本发布时间）；预览旧 DSL / 一键回滚见 C4 */}
-            {versions.length > 1 && (
-              <div className="w-44">
-                <Select
-                  value=""
-                  options={versions.map((v) => v.version)}
-                  optionLabels={Object.fromEntries(
-                    versions.map((v) => [v.version, `${v.version} · ${v.created_at ? new Date(v.created_at).toLocaleString() : ''}`]),
-                  )}
-                  onChange={() => {
-                    /* 查看专用：选中版本不产生任何副作用（复制地址走右侧独立按钮；回滚见 C4） */
-                  }}
-                  placeholder={`版本历史 (${versions.length})`}
-                  searchable={false}
-                />
-              </div>
+            {versions.length > 0 && (
+              <button
+                onClick={openVersions}
+                className="flex items-center gap-1.5 rounded-md border border-[#333338] bg-[#232327] px-2.5 py-1 text-[11px] text-[#a1a1aa] transition-colors hover:border-[#4a4a52] hover:text-[#e4e4e7]"
+                title="版本历史：任意两版 DSL 对比、预览旧版本、一键回滚为新草稿（不覆盖历史版本 URL）"
+              >
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+                  <path
+                    d="M8 3.5V8l3 1.8M8 14A6 6 0 108 2a6 6 0 000 12z"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                版本历史 ({versions.length})
+              </button>
             )}
             {/* 复制调用地址：独立按钮，复制当前版本开放 API 地址（桌面端用运行时 API base，Web 用同源） */}
             <button
@@ -1124,6 +1172,28 @@ export default function FlowEditorPage() {
             })}
           </div>
         </Modal>
+      )}
+
+      {/* C4：版本历史弹窗——对比 diff / 预览旧 DSL / 一键回滚为新草稿（融合两张 C4 卡） */}
+      {versionsOpen && (
+        <VersionHistoryModal
+          flowId={flowId}
+          versions={versions}
+          currentVersion={version}
+          onClose={() => setVersionsOpen(false)}
+          onRollback={(v) => setRollbackConfirm(v)}
+        />
+      )}
+
+      {/* C4：回滚确认（一键回滚为新草稿） */}
+      {rollbackConfirm && (
+        <ConfirmDialog
+          title="回滚为新版本？"
+          message={`将 ${rollbackConfirm} 的 DSL 替换为当前草稿（替换现有画布内容，未保存的修改会丢失）。历史版本 ${rollbackConfirm} 不会被覆盖；保存后重新发布将生成新版本。`}
+          confirmText="回滚为新版本"
+          onConfirm={doRollback}
+          onClose={() => setRollbackConfirm(null)}
+        />
       )}
 
       {/* 调用记录弹窗 */}
