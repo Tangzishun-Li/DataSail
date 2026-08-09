@@ -157,6 +157,58 @@ def test_datasource_password_encrypted_at_rest(client, external_db, tmp_path):
         assert "SuperSecret" not in ds.password_encrypted
 
 
+def test_datasource_refs_lists_referencing_flows(client, external_db):
+    """B3：删除数据源前能列出引用它的流程（refs 接口扫描 flows.dsl 的 datasource_id）。"""
+    token = _login(client)
+    headers = _auth(token)
+
+    def _mk_ds(name: str) -> int:
+        r = client.post(
+            "/api/datasources",
+            json={"name": name, "db_type": "sqlite", "options": {"path": str(external_db)}},
+            headers=headers,
+        )
+        assert r.status_code == 201, r.text
+        return r.json()["id"]
+
+    ds_id = _mk_ds("引用库")
+    other_id = _mk_ds("无关库")
+
+    # 流程 A 引用 ds_id；流程 B 引用另一个数据源；流程 C 不引用任何数据源
+    dsl_a = _make_flow_dsl()
+    dsl_a["nodes"][0]["config"]["datasource_id"] = ds_id
+    dsl_b = _make_flow_dsl()
+    dsl_b["nodes"][0]["config"]["datasource_id"] = other_id
+    dsl_c = {"nodes": [], "edges": []}
+
+    flow_ids = {}
+    for name, dsl in [("引用流程A", dsl_a), ("无关流程B", dsl_b), ("空流程C", dsl_c)]:
+        r = client.post("/api/flows", json={"name": name, "dsl": dsl}, headers=headers)
+        assert r.status_code == 201, r.text
+        flow_ids[name] = r.json()["id"]
+
+    # 只列出真正引用它的流程，且带流程 id + 名称
+    r = client.get(f"/api/datasources/{ds_id}/refs", headers=headers)
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["total"] == 1
+    assert data["flows"] == [{"id": flow_ids["引用流程A"], "name": "引用流程A"}], data
+
+    # 另一个数据源的 refs 同样只列自己的引用者
+    r = client.get(f"/api/datasources/{other_id}/refs", headers=headers)
+    assert r.json()["flows"] == [{"id": flow_ids["无关流程B"], "name": "无关流程B"}]
+
+    # 已归档流程仍计入（归档不代表永久弃用）
+    r = client.patch(f"/api/flows/{flow_ids['引用流程A']}", json={"archived": True}, headers=headers)
+    assert r.status_code == 200, r.text
+    r = client.get(f"/api/datasources/{ds_id}/refs", headers=headers)
+    assert r.json()["total"] == 1
+
+    # 不存在的 / 无权访问的数据源 → 404
+    r = client.get("/api/datasources/99999/refs", headers=headers)
+    assert r.status_code == 404
+
+
 # ---------- 流程 + 发布 ----------
 
 def test_empty_dsl_allowed_at_create_but_not_publish(client):

@@ -11,7 +11,7 @@ import type { Connection, Edge, Node, Viewport } from '@xyflow/react'
 import FlowNodeCard from './FlowNodeCard'
 import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
-import { dslToRf, newId, nodeDefaults, rfToDsl } from '../lib/dsl'
+import { conditionEdgeProps, dslToRf, newId, nodeDefaults, rfToDsl } from '../lib/dsl'
 import type { RFNodeData } from '../lib/dsl'
 import { applyLayout, NODE_SIZE, needsLayout } from '../lib/layout'
 import type { DebugResult, FlowDSL } from '../types'
@@ -141,7 +141,7 @@ export default function FlowCanvas({
   const searchInputRef = useRef<HTMLInputElement>(null)
   /* Run 13：快捷键面板（Ctrl+/） */
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
-  const { getZoom, screenToFlowPosition, setCenter, setViewport, fitView, zoomIn, zoomOut } = useReactFlow()
+  const { getZoom, screenToFlowPosition, setCenter, setViewport, fitView, zoomIn, zoomOut, zoomTo } = useReactFlow()
 
   // 最新 nodes/edges 的 ref：事件处理器（如快速连点节点库）总能拿到最新值
   const nodesRef = useRef(nodes)
@@ -526,8 +526,7 @@ export default function FlowCanvas({
         e.id === id
           ? {
               ...e,
-              label: condition === true ? '是' : condition === false ? '否' : undefined,
-              style: condition === false ? { stroke: '#ef4444' } : condition === true ? { stroke: '#10b981' } : {},
+              ...conditionEdgeProps(condition),
             }
           : e
       )
@@ -789,6 +788,28 @@ export default function FlowCanvas({
     return () => window.removeEventListener('datasail:focus-node', onFocusNode)
   }, [setCenter, getZoom, setNodes])
 
+  /* ---------- C1：左下角缩放百分比显示（onMove 节流更新，避免高频 setState 重渲染） ---------- */
+  const [zoomPct, setZoomPct] = useState(() => Math.round((getZoom() || 1) * 100))
+  const zoomPctRef = useRef(zoomPct)
+  const lastZoomSyncRef = useRef(0)
+  const syncZoomPct = useCallback((zoom: number) => {
+    const pct = Math.round(zoom * 100)
+    zoomPctRef.current = pct
+    const now = Date.now()
+    if (now - lastZoomSyncRef.current >= 100) {
+      lastZoomSyncRef.current = now
+      setZoomPct(pct)
+    }
+  }, [])
+  /* C1：预设缩放（50% / 100%），立即更新显示 */
+  const zoomToPreset = useCallback(
+    (pct: number) => {
+      zoomTo(pct / 100, { duration: 200 })
+      zoomPctRef.current = Math.round(pct)
+      setZoomPct(Math.round(pct))
+    },
+    [zoomTo]
+  )
   // 节点库点击/拖放添加节点（ref 保证连续点击不丢节点）
   useEffect(() => {
     const handler = (e: Event) => {
@@ -951,6 +972,7 @@ export default function FlowCanvas({
             onClick={() => setPaletteOpen(false)}
             className="absolute -right-[9px] top-2 z-20 flex h-5 w-[18px] items-center justify-center rounded-r border border-l-0 border-[#333338] bg-[#232327] text-[#6f6f78] hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
             title="收起节点库"
+            aria-label="收起节点库"
           >
             <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
               <path d="M5 1L2 4l3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
@@ -962,6 +984,7 @@ export default function FlowCanvas({
           onClick={() => setPaletteOpen(true)}
           className="flex w-7 shrink-0 flex-col items-center gap-2 border-r border-[#333338] bg-[#1c1c1f] py-2 text-[#6f6f78] hover:text-[#e4e4e7]"
           title="展开节点库"
+          aria-label="展开节点库"
         >
           <svg width="10" height="10" viewBox="0 0 8 8" fill="none">
             <path d="M3 1l3 3-3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
@@ -987,7 +1010,11 @@ export default function FlowCanvas({
           onNodeDoubleClick={onNodeDoubleClick}
           onNodeDragStart={onNodeDragStart}
           onNodeDragStop={onNodeDragStop}
-          onMoveEnd={onMoveEnd}
+          onMove={(_e, vp) => syncZoomPct(vp.zoom)}
+          onMoveEnd={(_e, vp) => {
+            onMoveEnd(_e, vp)
+            syncZoomPct(vp.zoom)
+          }}
           /* P1-4：节点库拖拽入画布（此前 drop 只在节点库自身生效） */
           onDragOver={onPaneDragOver}
           onDrop={onPaneDrop}
@@ -1008,8 +1035,14 @@ export default function FlowCanvas({
           proOptions={{ hideAttribution: true }}
         >
           <Background gap={16} size={1} color="#2a2a30" />
-          {/* 问题10：自定义中文缩放控件（放大 / 缩小 / 适应画布），替代默认英文 Controls */}
-          <CustomControls onZoomIn={() => zoomIn()} onZoomOut={() => zoomOut()} onFit={() => fitView({ minZoom: 0.5, maxZoom: 1.5, padding: 0.1 })} />
+          {/* 问题10：自定义中文缩放控件（放大 / 缩小 / 适应画布 + C1 缩放百分比显示与预设），替代默认英文 Controls */}
+          <CustomControls
+            zoomPct={zoomPct}
+            onZoomIn={() => zoomIn()}
+            onZoomOut={() => zoomOut()}
+            onFit={() => fitView({ minZoom: 0.5, maxZoom: 1.5, padding: 0.1 })}
+            onZoomTo={zoomToPreset}
+          />
           {minimapOn && (
             <MiniMap
               pannable
@@ -1149,6 +1182,14 @@ export default function FlowCanvas({
                         ['Ctrl/⌘ + D', '快速复制（复制并粘贴）'],
                         ['Delete / Backspace', '删除选中'],
                         ['Ctrl/⌘ + S', '保存流程'],
+                        ['Ctrl/⌘ + Shift + L', '自动整理布局'],
+                      ],
+                    },
+                    {
+                      title: '运行',
+                      items: [
+                        ['Ctrl/⌘ + Enter', '试运行'],
+                        ['Ctrl/⌘ + Shift + S', '发布'],
                       ],
                     },
                     {
@@ -1279,6 +1320,7 @@ export default function FlowCanvas({
             onClick={() => setPanelOpen(false)}
             className="absolute -left-[9px] top-2 z-20 flex h-5 w-[18px] items-center justify-center rounded-l border border-r-0 border-[#333338] bg-[#232327] text-[#6f6f78] hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
             title="收起属性面板"
+            aria-label="收起属性面板"
           >
             <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
               <path d="M3 1l3 3-3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
@@ -1290,6 +1332,7 @@ export default function FlowCanvas({
           onClick={() => setPanelOpen(true)}
           className="flex w-7 shrink-0 flex-col items-center gap-2 border-l border-[#333338] bg-[#1c1c1f] py-2 text-[#6f6f78] hover:text-[#e4e4e7]"
           title="展开属性面板"
+          aria-label="展开属性面板"
         >
           <svg width="10" height="10" viewBox="0 0 8 8" fill="none">
             <path d="M5 1L2 4l3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
@@ -1301,28 +1344,56 @@ export default function FlowCanvas({
   )
 }
 
-/* ============ 自定义中文缩放控件（替代默认英文 Controls） ============ */
-function CustomControls({ onZoomIn, onZoomOut, onFit }: { onZoomIn: () => void; onZoomOut: () => void; onFit: () => void }) {
+/* ============ 自定义中文缩放控件（替代默认英文 Controls，含 C1 缩放百分比显示与 50%/100%/适应画布预设） ============ */
+function CustomControls({
+  zoomPct,
+  onZoomIn,
+  onZoomOut,
+  onFit,
+  onZoomTo,
+}: {
+  zoomPct: number
+  onZoomIn: () => void
+  onZoomOut: () => void
+  onFit: () => void
+  onZoomTo: (pct: number) => void
+}) {
   const btn =
-    'flex h-7 w-7 items-center justify-center text-[#a1a1aa] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7] active:bg-[#333338] active:text-[#e4e4e7]'
+    'flex h-7 w-14 items-center justify-center text-[#a1a1aa] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7] active:bg-[#333338] active:text-[#e4e4e7]'
+  const presetBtn =
+    'flex h-7 w-14 items-center justify-center text-[11px] text-[#a1a1aa] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7] active:bg-[#333338] active:text-[#e4e4e7]'
   return (
     <div className="absolute bottom-3 left-3 z-10 flex flex-col overflow-hidden rounded-lg border border-[#333338] bg-[#1c1c1f]/90 shadow-lg backdrop-blur">
-      <button className={btn} onClick={onZoomIn} title="放大">
+      <button className={btn} onClick={onZoomIn} title="放大（Ctrl+滚轮）" aria-label="放大">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
           <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
         </svg>
       </button>
       <div className="h-px bg-[#333338]" />
-      <button className={btn} onClick={onZoomOut} title="缩小">
+      <button className={btn} onClick={onZoomOut} title="缩小（Ctrl+滚轮）" aria-label="缩小">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
           <path d="M3 8h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
         </svg>
       </button>
       <div className="h-px bg-[#333338]" />
-      <button className={btn} onClick={onFit} title="适应画布">
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-          <path d="M2 6V2h4 M14 6V2h-4 M2 10v4h4 M14 10v4h-4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-        </svg>
+      {/* C1：当前缩放百分比（onMove 实时同步） */}
+      <div
+        className="flex h-7 w-14 items-center justify-center text-[11px] font-medium tabular-nums text-[#e4e4e7]"
+        title={`当前缩放 ${zoomPct}%`}
+      >
+        {zoomPct}%
+      </div>
+      <div className="h-px bg-[#333338]" />
+      <button className={presetBtn} onClick={() => onZoomTo(50)} title="缩放到 50%">
+        50%
+      </button>
+      <div className="h-px bg-[#333338]" />
+      <button className={presetBtn} onClick={() => onZoomTo(100)} title="回到 100%">
+        100%
+      </button>
+      <div className="h-px bg-[#333338]" />
+      <button className={presetBtn} onClick={onFit} title="适应画布" aria-label="适应画布">
+        适应画布
       </button>
     </div>
   )

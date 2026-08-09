@@ -76,11 +76,36 @@ export function dslToRf(dsl: FlowDSL, datasources?: { id: number; name: string }
     id: e.id,
     source: e.source,
     target: e.target,
-    label: e.condition === true ? '是' : e.condition === false ? '否' : undefined,
+    ...conditionEdgeProps(e.condition),
     markerEnd: { type: MarkerType.ArrowClosed },
-    style: e.condition === false ? { stroke: '#ef4444' } : e.condition === true ? { stroke: '#10b981' } : {},
   }))
   return { nodes, edges }
+}
+
+// 条件分支出边（是/否）的画布呈现：小标签 是=绿 / 否=红（白字彩色圆角胶囊），连线同色。
+// dslToRf 与 FlowCanvas 切换条件时共用，保证加载与编辑时样式一致。
+export const CONDITION_COLORS = { yes: '#10b981', no: '#ef4444' } as const
+
+export function conditionEdgeProps(condition: boolean | undefined) {
+  if (condition === undefined) {
+    return {
+      label: undefined,
+      style: {},
+      labelStyle: undefined,
+      labelBgStyle: undefined,
+      labelBgPadding: undefined,
+      labelBgBorderRadius: undefined,
+    }
+  }
+  const color = condition ? CONDITION_COLORS.yes : CONDITION_COLORS.no
+  return {
+    label: condition ? '是' : '否',
+    style: { stroke: color },
+    labelStyle: { fill: '#ffffff', fontSize: 11, fontWeight: 600 },
+    labelBgStyle: { fill: color },
+    labelBgPadding: [4, 7] as [number, number],
+    labelBgBorderRadius: 5,
+  }
 }
 
 export function rfToDsl(nodes: RFNode[], edges: RFEdge[]): FlowDSL {
