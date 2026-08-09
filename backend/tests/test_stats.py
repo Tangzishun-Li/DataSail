@@ -69,11 +69,21 @@ def test_overview_requires_auth(client):
 
 
 def test_overview_invalid_days(client, tmp_path):
+    """F6：days 白名单 {1,7,14,30,90}，白名单外一律 422。"""
     token = _login(client)
     h = _auth(token)
+    # 越界
     assert client.get("/api/stats/overview?days=0", headers=h).status_code == 422
     assert client.get("/api/stats/overview?days=91", headers=h).status_code == 422
-    assert client.get("/api/stats/overview?days=1", headers=h).status_code == 200
+    assert client.get("/api/stats/overview?days=-7", headers=h).status_code == 422
+    # 白名单外（1..90 之间但不在集合内）
+    assert client.get("/api/stats/overview?days=45", headers=h).status_code == 422
+    assert client.get("/api/stats/overview?days=2", headers=h).status_code == 422
+    # 白名单内
+    for d in (1, 7, 14, 30, 90):
+        r = client.get(f"/api/stats/overview?days={d}", headers=h)
+        assert r.status_code == 200, r.text
+        assert r.json()["days"] == d
 
 
 def test_overview_empty_db(client):
@@ -140,6 +150,30 @@ def test_overview_days_window(client):
     assert d30["daily"][-11]["runs"] == 1  # 10 天前
     assert d30["daily"][-30]["runs"] == 1  # 29 天前
     assert d30["daily"][-10]["runs"] == 0  # 9 天前无数据
+
+
+def test_overview_days_1_and_90_window(client):
+    """F6：days=1 只含今天、days=90 覆盖 89 天前；daily 序列长度与窗口一致。"""
+    token = _login(client)
+    db = db_module.SessionLocal()
+    _seed_run(db, status="ok", days_ago=0)
+    _seed_run(db, status="ok", days_ago=89)
+    db.close()
+
+    h = _auth(token)
+    d1 = client.get("/api/stats/overview?days=1", headers=h).json()
+    assert len(d1["daily"]) == 1
+    assert d1["summary"]["runs"] == 1  # 89 天前不在 1 天窗口
+
+    d90 = client.get("/api/stats/overview?days=90", headers=h).json()
+    assert len(d90["daily"]) == 90
+    assert d90["summary"]["runs"] == 2
+    assert d90["daily"][-1]["runs"] == 1  # 今天
+    assert d90["daily"][-90]["runs"] == 1  # 89 天前
+
+    d14 = client.get("/api/stats/overview?days=14", headers=h).json()
+    assert len(d14["daily"]) == 14
+    assert d14["summary"]["runs"] == 1  # 89 天前不在 14 天窗口
 
 
 def test_overview_top_flows(client):
