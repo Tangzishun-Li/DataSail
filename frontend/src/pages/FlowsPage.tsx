@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ApiError, clearToken, flowApi, openApiUrl } from '../api/client'
+import EmptyState from '../components/EmptyState'
 import ShareDialog from '../components/ShareDialog'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { FLOW_TEMPLATES } from '../lib/templates'
@@ -322,17 +323,26 @@ export default function FlowsPage() {
       {msg && <div className="mb-4 rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 px-3 py-2 text-xs text-[#86efac]">{msg}</div>}
 
       {flows.length === 0 ? (
-        <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
-          <div className="text-sm text-[#a1a1aa]">{filter === 'archived' ? '没有归档的流程' : '还没有流程'}</div>
-          <div className="text-xs text-[#6f6f78]">
-            {filter === 'archived' ? '把不再使用的流程归档到这里，可随时取消归档' : '点击右上角「新建流程」，从左侧节点库拖入节点开始编排'}
-          </div>
-        </div>
+        filter === 'archived' ? (
+          <EmptyState title="没有归档的流程" description="把不再使用的流程归档到这里，可随时取消归档" />
+        ) : (
+          <EmptyState
+            title="还没有流程"
+            description="从模板一键生成骨架，或从空白开始拖入节点编排；发布后即可开放为 API 端口。"
+            action={
+              <button onClick={() => setTemplateOpen(true)} className="btn btn-primary">
+                从模板新建
+              </button>
+            }
+            secondaryAction={
+              <button onClick={() => setCreating(true)} className="btn">
+                新建流程
+              </button>
+            }
+          />
+        )
       ) : filtered.length === 0 ? (
-        <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
-          <div className="text-sm text-[#a1a1aa]">没有匹配的流程</div>
-          <div className="text-xs text-[#6f6f78]">换个关键词，或切换筛选条件试试</div>
-        </div>
+        <EmptyState title="没有匹配的流程" description="换个关键词，或切换筛选条件试试" />
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {filtered.map((f) => (
