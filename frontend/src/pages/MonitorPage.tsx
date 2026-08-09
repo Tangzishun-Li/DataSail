@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { statsApi } from '../api/client'
+import EmptyState from '../components/EmptyState'
 import { Segmented } from '../components/ui'
 import type { StatsOverview } from '../types'
 
@@ -169,6 +171,42 @@ export default function MonitorPage() {
   }, [load])
 
   const s = useMemo(() => data?.summary, [data])
+  const navigate = useNavigate()
+
+  // D4：监控页无数据 → 引导去试运行
+  if (data && s && s.runs === 0) {
+    return (
+      <div className="mx-auto max-w-6xl p-6">
+        <div className="flex items-center justify-between">
+          <div>
+            <h1 className="text-lg font-bold text-[#e4e4e7]">运行监控</h1>
+            <p className="mb-0 mt-0.5 text-xs text-[#6f6f78]">
+              聚合运行历史（开放端口 / 试运行 / 定时任务），按 Asia/Shanghai 自然日统计；每 30 秒自动刷新。
+            </p>
+          </div>
+          <Segmented
+            value={days}
+            options={[
+              { value: '7', label: '近 7 天' },
+              { value: '30', label: '近 30 天' },
+            ]}
+            onChange={setDays}
+          />
+        </div>
+        <div className="mt-4">
+          <EmptyState
+            title="还没有运行记录"
+            description="去「流程」页点「试运行」跑一次，或发布流程后调用开放端口，统计图表会实时出现在这里。"
+            action={
+              <button onClick={() => navigate('/flows')} className="btn btn-primary">
+                去试运行
+              </button>
+            }
+          />
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="mx-auto max-w-6xl p-6">

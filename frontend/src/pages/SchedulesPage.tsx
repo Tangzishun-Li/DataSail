@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { flowApi, scheduleApi } from '../api/client'
+import EmptyState from '../components/EmptyState'
 import { ConfirmDialog, Modal, Select, Toggle } from '../components/ui'
 import type { ScheduleItem, ScheduleRun } from '../types'
 // 常用 cron 快捷预设
@@ -44,6 +46,7 @@ export default function SchedulesPage() {
   const [versions, setVersions] = useState<{ version: string }[]>([])
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+  const navigate = useNavigate()
 
   // 表单（新建 / 编辑共用）
   const [editing, setEditing] = useState<ScheduleItem | null>(null)
@@ -328,8 +331,25 @@ export default function SchedulesPage() {
             ))}
             {items.length === 0 && (
               <tr>
-                <td colSpan={7} className="py-10 text-center text-[#6f6f78]">
-                  还没有定时任务。先发布一个流程，再点右上角「新建定时任务」让它按周期自动跑起来。
+                <td colSpan={7}>
+                  <EmptyState
+                    bare
+                    compact
+                    title="还没有定时任务"
+                    description="先发布一个流程，再新建定时任务，让它按 cron 周期自动跑起来并记录运行历史。"
+                    action={
+                      <button onClick={openCreate} className="btn btn-primary">
+                        新建定时任务
+                      </button>
+                    }
+                    secondaryAction={
+                      publishedFlows.length === 0 ? (
+                        <button onClick={() => navigate('/flows')} className="btn">
+                          去发布流程
+                        </button>
+                      ) : undefined
+                    }
+                  />
                 </td>
               </tr>
             )}

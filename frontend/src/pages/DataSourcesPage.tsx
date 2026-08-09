@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { dataSourceApi } from '../api/client'
+import EmptyState from '../components/EmptyState'
 import { ConfirmDialog, Select } from '../components/ui'
 import type { DataSource } from '../types'
 
@@ -70,6 +71,13 @@ export default function DataSourcesPage() {
 
   const set = (k: string, v: any) => setForm({ ...form, [k]: v })
 
+  // D4：空状态「新增数据源」按钮 → 展开表单并滚动到可见
+  const formRef = useRef<HTMLFormElement>(null)
+  const openForm = () => {
+    setShowForm(true)
+    setTimeout(() => formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60)
+  }
+
   return (
     <div className="mx-auto max-w-6xl p-6">
       <div className="mb-5 flex items-center justify-between">
@@ -89,7 +97,7 @@ export default function DataSourcesPage() {
       )}
 
       {showForm && (
-        <form onSubmit={create} className="card mb-6 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+        <form ref={formRef} onSubmit={create} className="card mb-6 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
           <input className="input" placeholder="名称（必填）" value={form.name} onChange={(e) => set('name', e.target.value)} required />
           <Select
             value={form.db_type}
@@ -116,10 +124,15 @@ export default function DataSourcesPage() {
       )}
 
       {items.length === 0 ? (
-        <div className="card border-dashed p-12 text-center">
-          <div className="text-sm text-[#a1a1aa]">还没有数据源</div>
-          <div className="mt-1 text-xs text-[#6f6f78]">新增一个 MySQL / PostgreSQL / SQLite 连接，供流程查询使用</div>
-        </div>
+        <EmptyState
+          title="还没有数据源"
+          description="新增一个 MySQL / PostgreSQL / SQLite 连接，供流程查询节点使用。"
+          action={
+            <button onClick={openForm} className="btn btn-primary">
+              新增数据源
+            </button>
+          }
+        />
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {items.map((ds) => (

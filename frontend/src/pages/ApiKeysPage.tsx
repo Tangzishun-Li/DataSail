@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { apiKeyApi, flowApi } from '../api/client'
+import EmptyState from '../components/EmptyState'
 import { ConfirmDialog, Select } from '../components/ui'
 import type { ApiKeyItem } from '../types'
 
@@ -9,6 +11,7 @@ export default function ApiKeysPage() {
   const [form, setForm] = useState({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
   const [newKey, setNewKey] = useState('')
   const [deleting, setDeleting] = useState<ApiKeyItem | null>(null)
+  const navigate = useNavigate()
 
   const load = async () => {
     setKeys(await apiKeyApi.list())
@@ -109,8 +112,18 @@ export default function ApiKeysPage() {
             ))}
             {keys.length === 0 && (
               <tr>
-                <td colSpan={7} className="py-10 text-center text-[#6f6f78]">
-                  还没有 API Key。创建一个 Key 来开放你的数据端口。
+                <td colSpan={7}>
+                  <EmptyState
+                    bare
+                    compact
+                    title="还没有 API Key"
+                    description="先发布一个流程，再创建 Key 绑定开放端口；调用方凭 Key 即可访问，无需登录。"
+                    action={
+                      <button onClick={() => navigate('/flows')} className="btn btn-primary">
+                        去发布流程
+                      </button>
+                    }
+                  />
                 </td>
               </tr>
             )}
