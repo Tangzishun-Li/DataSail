@@ -1,8 +1,8 @@
 """运行监控统计：按天运行量/成功率/平均耗时、Top 流程、来源分布、限流次数。
 
 一期「运行监控」的聚合层：flow_runs 表已逐条记录每次 open/debug/schedule 运行，
-本模块按时间窗口（近 7/30 天）聚合出监控页所需指标。日期口径为 Asia/Shanghai
-自然日（与定时任务一致），created_at 落库为 UTC。
+本模块按时间窗口（近 1/7/14/30/90 天，F6 白名单）聚合出监控页所需指标。
+日期口径为 Asia/Shanghai 自然日（与定时任务一致），created_at 落库为 UTC。
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from statistics import mean
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -25,6 +25,9 @@ SHANGHAI = ZoneInfo("Asia/Shanghai")
 # 来源展示顺序（固定，便于前端渲染）
 SOURCE_ORDER = ["open", "debug", "schedule"]
 
+# F6：统计窗口白名单（近 N 天，含今天）；其余值 422
+ALLOWED_DAYS = (1, 7, 14, 30, 90)
+
 
 def _day_bucket(dt: datetime) -> date:
     """created_at（UTC，SQLite 返回 naive）→ Asia/Shanghai 自然日。"""
@@ -35,14 +38,20 @@ def _day_bucket(dt: datetime) -> date:
 
 @router.get("/overview")
 def stats_overview(
-    days: int = Query(default=7, ge=1, le=90, description="统计窗口（近 N 天，含今天）"),
+    days: int = Query(default=7, ge=1, le=90, description="统计窗口（近 N 天，含今天；仅支持 1/7/14/30/90，其余 422）"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     """监控页总览：summary + 按天序列 + Top 流程 + 来源分布。
 
+    F6：days 白名单 {1,7,14,30,90}（越界由 Query 校验 422，白名单外在此 422）。
     归属隔离：普通用户只统计自己流程的运行；管理员全量。
     """
+    if days not in ALLOWED_DAYS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"days 仅支持 {'/'.join(map(str, ALLOWED_DAYS))}（收到 {days}）",
+        )
     now_utc = datetime.now(timezone.utc)
     today_sh = _day_bucket(now_utc)
     window_start = today_sh - timedelta(days=days - 1)

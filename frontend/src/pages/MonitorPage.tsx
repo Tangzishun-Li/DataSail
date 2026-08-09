@@ -271,6 +271,67 @@ function SourcesChart({ sources }: { sources: StatsOverview['sources'] }) {
   )
 }
 
+/* ---------- F6：统计窗口切换（近 7 天 / 近 30 天 / 自定义，与 stats/overview?days=N 白名单一致） ---------- */
+const ALLOWED_DAYS = [1, 7, 14, 30, 90]
+
+const toDateInput = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+
+function RangeSwitcher({
+  rangeMode,
+  customStart,
+  customEnd,
+  onRangeChange,
+  onStartChange,
+  onEndChange,
+  onApply,
+}: {
+  rangeMode: '7' | '30' | 'custom'
+  customStart: string
+  customEnd: string
+  onRangeChange: (v: '7' | '30' | 'custom') => void
+  onStartChange: (v: string) => void
+  onEndChange: (v: string) => void
+  onApply: () => void
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Segmented
+        value={rangeMode}
+        options={[
+          { value: '7', label: '近 7 天' },
+          { value: '30', label: '近 30 天' },
+          { value: 'custom', label: '自定义' },
+        ]}
+        onChange={onRangeChange}
+      />
+      {rangeMode === 'custom' && (
+        <div className="flex items-center gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--bg-panel)] p-1">
+          <input
+            type="date"
+            className="input !w-[132px] !px-2 !py-0.5 !text-[11px]"
+            value={customStart}
+            max={customEnd || undefined}
+            onChange={(e) => onStartChange(e.target.value)}
+            title="开始日期（含）"
+          />
+          <span className="text-[11px] text-[var(--text-3)]">至</span>
+          <input
+            type="date"
+            className="input !w-[132px] !px-2 !py-0.5 !text-[11px]"
+            value={customEnd}
+            min={customStart || undefined}
+            onChange={(e) => onEndChange(e.target.value)}
+            title="结束日期（含）"
+          />
+          <button type="button" onClick={onApply} className="btn btn-primary px-2.5 !py-1 !text-[11px]">
+            应用
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 /* ---------- 运行状态徽章：成功绿 / 失败红 / 限流黄 / 运行中蓝 + 脉冲点 ---------- */
 function StatusBadge({ status }: { status: string }) {
   if (status === 'ok') return <span className="badge badge-green">成功</span>
@@ -595,7 +656,11 @@ function Pager({ page, totalPages, onPage }: { page: number; totalPages: number;
 
 export default function MonitorPage() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const [days, setDays] = useState<'7' | '30'>('7')
+  // F6：统计窗口 —— 预设 7/30 天，或自定义日期区间（应用后换算成 days 白名单值）
+  const [rangeMode, setRangeMode] = useState<'7' | '30' | 'custom'>('7')
+  const [windowDays, setWindowDays] = useState(7)
+  const [customStart, setCustomStart] = useState('')
+  const [customEnd, setCustomEnd] = useState('')
   const [data, setData] = useState<StatsOverview | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -654,17 +719,18 @@ export default function MonitorPage() {
     try {
       setError('')
       setRecentError('')
-      const [d, runs] = await Promise.all([statsApi.overview(Number(days)), runsApi.list({ limit: 20 })])
+      const [d, runs] = await Promise.all([statsApi.overview(windowDays), runsApi.list({ limit: 20 })])
       setData(d)
       setRecent(runs.items ?? [])
     } catch (e: any) {
-      setError(e.message)
+      // F6：非法 days 后端 422 → 明确提示（正常路径已被前端校验拦截，此为兜底）
+      setError(e?.status === 422 ? '统计窗口参数不合法：仅支持 1 / 7 / 14 / 30 / 90 天，请调整日期范围。' : e.message)
     } finally {
       setLoading(false)
     }
-  }, [days])
+  }, [windowDays])
 
-  /** W5：导出当前筛选窗口（近 7/30 天）的运行记录为 CSV。循环拉全量，上限 10000 条。 */
+  /** W5：导出当前筛选窗口（近 7/30 天或自定义）的运行记录为 CSV。循环拉全量，上限 10000 条。 */
   const [exporting, setExporting] = useState(false)
   const exportCsv = useCallback(async () => {
     if (exporting) return
@@ -673,7 +739,7 @@ export default function MonitorPage() {
       const rows: FlowRun[] = []
       let offset = 0
       for (;;) {
-        const page = await runsApi.list({ limit: EXPORT_PAGE, offset, days: Number(days) })
+        const page = await runsApi.list({ limit: EXPORT_PAGE, offset, days: windowDays })
         const items = (page.items ?? []) as FlowRun[]
         rows.push(...items)
         if (items.length < EXPORT_PAGE || rows.length >= EXPORT_MAX_ROWS) break
@@ -703,7 +769,53 @@ export default function MonitorPage() {
     } finally {
       setExporting(false)
     }
-  }, [days, exporting])
+  }, [windowDays, exporting])
+
+  /** F6：切换窗口 —— 预设直接改天数；自定义首次进入预填「近 7 天」日期便于微调。 */
+  const handleRangeChange = useCallback(
+    (v: '7' | '30' | 'custom') => {
+      setRangeMode(v)
+      if (v === '7') setWindowDays(7)
+      else if (v === '30') setWindowDays(30)
+      else if (!customStart || !customEnd) {
+        const end = new Date()
+        const start = new Date()
+        start.setDate(start.getDate() - 6)
+        setCustomStart(toDateInput(start))
+        setCustomEnd(toDateInput(end))
+      }
+    },
+    [customStart, customEnd]
+  )
+
+  /** F6：应用自定义日期区间 → 换算成 days 白名单值（1/7/14/30/90，上限 90 天）。 */
+  const applyCustom = useCallback(() => {
+    if (!customStart || !customEnd) {
+      toast.error('请先选择开始和结束日期')
+      return
+    }
+    const s = new Date(`${customStart}T00:00:00`)
+    const e = new Date(`${customEnd}T00:00:00`)
+    if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) {
+      toast.error('日期格式无效')
+      return
+    }
+    if (e < s) {
+      toast.error('结束日期不能早于开始日期')
+      return
+    }
+    const n = Math.round((e.getTime() - s.getTime()) / 86400000) + 1
+    if (n > 90) {
+      toast.error(`自定义范围最多 90 天（当前 ${n} 天），请缩短日期区间`)
+      return
+    }
+    if (!ALLOWED_DAYS.includes(n)) {
+      toast.error(`仅支持 ${ALLOWED_DAYS.join(' / ')} 天窗口（当前 ${n} 天），请调整日期`)
+      return
+    }
+    setWindowDays(n)
+    toast.success(`已应用自定义范围 ${customStart} ~ ${customEnd}（${n} 天）`)
+  }, [customStart, customEnd])
 
   useEffect(() => {
     setLoading(true)
@@ -770,7 +882,7 @@ export default function MonitorPage() {
 
   useEffect(() => {
     setPage(1)
-  }, [statusFilter, sourceFilter, flowFilter, days])
+  }, [statusFilter, sourceFilter, flowFilter, windowDays])
 
   const flowNameMap = useMemo(() => new Map(flows.map((f) => [f.id, f.name])), [flows])
 
@@ -824,13 +936,14 @@ export default function MonitorPage() {
             <button onClick={exportCsv} className="btn btn-ghost px-3" disabled={exporting || loading}>
               {exporting ? '导出中…' : '导出 CSV'}
             </button>
-            <Segmented
-              value={days}
-              options={[
-                { value: '7', label: '近 7 天' },
-                { value: '30', label: '近 30 天' },
-              ]}
-              onChange={setDays}
+            <RangeSwitcher
+              rangeMode={rangeMode}
+              customStart={customStart}
+              customEnd={customEnd}
+              onRangeChange={handleRangeChange}
+              onStartChange={setCustomStart}
+              onEndChange={setCustomEnd}
+              onApply={applyCustom}
             />
           </div>
         </div>
@@ -865,13 +978,14 @@ export default function MonitorPage() {
           <button onClick={exportCsv} className="btn btn-ghost px-3" disabled={exporting || loading}>
             {exporting ? '导出中…' : '导出 CSV'}
           </button>
-          <Segmented
-            value={days}
-            options={[
-              { value: '7', label: '近 7 天' },
-              { value: '30', label: '近 30 天' },
-            ]}
-            onChange={setDays}
+          <RangeSwitcher
+            rangeMode={rangeMode}
+            customStart={customStart}
+            customEnd={customEnd}
+            onRangeChange={handleRangeChange}
+            onStartChange={setCustomStart}
+            onEndChange={setCustomEnd}
+            onApply={applyCustom}
           />
         </div>
       </div>
@@ -1105,7 +1219,7 @@ export default function MonitorPage() {
           <div>
             <div className="text-[13px] font-medium text-[var(--text)]">运行历史</div>
             <div className="mt-0.5 text-[11px] text-[var(--text-3)]">
-              共 {runsTotal} 条{runsTotal > 500 && ' · 仅展示最近 500 条'}，与上方统计窗口（近 {days} 天）对齐
+              共 {runsTotal} 条{runsTotal > 500 && ' · 仅展示最近 500 条'}，与上方统计窗口（{windowDays} 天）对齐
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
