@@ -33,6 +33,16 @@ export interface FlowEdge {
   condition?: boolean
 }
 
+/** 画布节点分组（C5：框选成组）。仅前端可视组织；可选字段，老流程不写 groups 行为不变。 */
+export interface FlowGroup {
+  id: string
+  label: string
+  color: string
+  node_ids: string[]
+  /** 折叠成标题条（视图状态，随 DSL 持久化） */
+  collapsed?: boolean
+}
+
 export interface FlowDSL {
   nodes: FlowNode[]
   edges: FlowEdge[]
@@ -42,6 +52,8 @@ export interface FlowDSL {
    * 在试运行结果表头、画布属性面板、节点编辑处可见。
    */
   field_notes?: Record<string, string>
+  /** 节点分组（C5）：分组 id 唯一，node_ids 必须引用流程内存在的节点 */
+  groups?: FlowGroup[]
 }
 
 export interface StartParam {
@@ -127,6 +139,46 @@ export interface FlowRun {
   node_durations?: Record<string, number> | null
 }
 
+// ---------- 版本对比（C4：DSL diff） ----------
+export interface DslDiffChange {
+  field: string
+  /** 字段在对应版本不存在时省略该键 */
+  before?: any
+  after?: any
+}
+
+export interface DslDiffNode {
+  id: string
+  type: string
+  label: string
+  config?: Record<string, any>
+  changes?: DslDiffChange[]
+}
+
+export interface DslDiffEdge {
+  id: string
+  source: string
+  target: string
+  condition?: boolean
+  before?: { source: string; target: string; condition?: boolean }
+  after?: { source: string; target: string; condition?: boolean }
+}
+
+export interface DslDiffResult {
+  from_version: string
+  to_version: string
+  summary: {
+    nodes_added: number
+    nodes_removed: number
+    nodes_modified: number
+    edges_added: number
+    edges_removed: number
+    edges_modified: number
+  }
+  nodes: { added: DslDiffNode[]; removed: DslDiffNode[]; modified: DslDiffNode[] }
+  edges: { added: DslDiffEdge[]; removed: DslDiffEdge[]; modified: DslDiffEdge[] }
+}
+
 export interface ScheduleItem {
   id: number
   name: string
@@ -154,6 +206,47 @@ export interface ScheduleRun {
   row_count: number
   params_keys: string[]
   created_at: string | null
+}
+
+// ---------- 审计日志（D4：管理员可查关键操作留痕） ----------
+export interface AuditLogItem {
+  id: number
+  user_id: number | null
+  username: string
+  action: string
+  resource_type: string
+  resource_id: number | null
+  detail: Record<string, any>
+  ip: string
+  created_at: string | null
+}
+
+/** 操作 → 中文标签（与后端 action 取值对齐） */
+export const AUDIT_ACTION_LABEL: Record<string, string> = {
+  login: '登录',
+  login_failed: '登录失败',
+  logout: '登出',
+  create: '创建',
+  update: '编辑',
+  publish: '发布',
+  delete: '删除',
+  duplicate: '复制',
+  import: '导入',
+  share_create: '生成分享',
+  share_revoke: '撤销分享',
+  enable: '启用',
+  disable: '禁用',
+}
+
+/** 资源类型 → 中文标签（与后端 resource_type 取值对齐） */
+export const AUDIT_RESOURCE_LABEL: Record<string, string> = {
+  auth: '认证',
+  flow: '流程',
+  flow_share: '分享链接',
+  datasource: '数据源',
+  api_key: 'API Key',
+  user: '用户',
+  schedule: '定时任务',
 }
 
 // ---------- 运行监控统计 ----------

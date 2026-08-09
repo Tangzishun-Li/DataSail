@@ -50,8 +50,22 @@ def outgoing_edges(flow: Flow, node_id: str) -> list[Edge]:
     return [e for e in flow.edges if e.source == node_id]
 
 
+def validate_groups(flow: Flow) -> None:
+    """校验分组：group id 唯一；引用的节点必须存在于流程中。老流程无 groups 直接通过。"""
+    ids = [g.id for g in flow.groups]
+    if len(ids) != len(set(ids)):
+        raise DslValidationError("分组 id 必须唯一")
+    id_set = set(flow.node_map())
+    for g in flow.groups:
+        for ref in g.node_ids:
+            if ref not in id_set:
+                raise DslValidationError(
+                    f"分组「{g.label or g.id}」引用了不存在的节点: {ref}"
+                )
+
+
 def validate(flow: Flow) -> list[Node]:
-    """整体校验：节点 id 唯一 + 拓扑排序 + join 引用存在。
+    """整体校验：节点 id 唯一 + 拓扑排序 + join 引用存在 + 分组引用存在。
 
     注意：不校验「至少一个节点」——空 DSL 允许保存（新建流程/清空画布后保存），
     该约束推迟到发布 / 试运行阶段强制（见 routers/flows.py）。
@@ -69,4 +83,5 @@ def validate(flow: Flow) -> list[Node]:
                     raise DslValidationError(
                         f"连接节点「{n.label or n.id}」的{role}引用 {ref!r} 不存在"
                     )
+    validate_groups(flow)
     return topological_order(flow)

@@ -265,3 +265,28 @@ class FlowRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
 
     flow: Mapped[Flow | None] = relationship(back_populates="runs")
+
+
+class AuditLog(Base):
+    """审计日志（D4/E2）：关键操作留痕，管理员可查。
+
+    在 routers 的关键写操作处显式写入（不做全局中间件，避免误伤开放端口调用）。
+    detail 只存名称/ID 级别信息：密码、API Key 明文、参数值、SQL/DSL 一律不落库。
+    user_id 可空：登录失败（用户不存在）等匿名场景；username 冗余进 detail，
+    便于用户被删除后仍可追溯。
+    """
+
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True, index=True
+    )
+    action: Mapped[str] = mapped_column(String(32), index=True)  # login/logout/create/update/publish/delete/...
+    resource_type: Mapped[str] = mapped_column(String(32), index=True)  # auth/flow/datasource/api_key/user/schedule/...
+    resource_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
+    ip: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
+
+    user: Mapped[User | None] = relationship()

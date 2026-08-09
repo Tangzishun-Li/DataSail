@@ -9,7 +9,8 @@ import ShareDialog from '../components/ShareDialog'
 import { CanvasSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
 import TemplatePickerModal from '../components/TemplatePickerModal'
 import type { TemplatePick } from '../components/TemplatePickerModal'
-import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
+import VersionHistoryModal from '../components/VersionHistoryModal'
+import { ConfirmDialog, Modal, Segmented, Toggle } from '../components/ui'
 import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
 import { toast } from '../lib/toast'
@@ -84,12 +85,17 @@ export default function FlowEditorPage() {
   const [canRedo, setCanRedo] = useState(false)
   const [uiState, setUiState] = useState({ paletteOpen: true, panelOpen: true, minimapOn: true })
   const [confirmAction, setConfirmAction] = useState<null | 'archive' | 'delete'>(null)
+  /* ---------- C5：对齐菜单开关 ---------- */
+  const [alignOpen, setAlignOpen] = useState(false)
   /* ---------- C2：分享弹窗 / 导入文件选择 ---------- */
   const [shareOpen, setShareOpen] = useState(false)
   const importFileRef = useRef<HTMLInputElement>(null)
   /* ---------- B1：发布/试运行前「体检」面板 ---------- */
   const [healthIssues, setHealthIssues] = useState<HealthIssue[] | null>(null)
   const [healthAction, setHealthAction] = useState<'run' | 'publish' | null>(null)
+  /* ---------- C4：版本历史弹窗（对比 diff / 预览旧 DSL / 一键回滚为新草稿） ---------- */
+  const [versionsOpen, setVersionsOpen] = useState(false)
+  const [rollbackConfirm, setRollbackConfirm] = useState<string | null>(null)
   const fieldNotesRef = useRef(fieldNotes)
   fieldNotesRef.current = fieldNotes
   /* ---------- Run 13：测试用例集 / Webhook / 运行详情 ---------- */
@@ -186,6 +192,13 @@ export default function FlowEditorPage() {
     if (target === 'back') navigate('/flows')
     else window.location.hash = target
   }
+  // C5 对齐菜单：点击任意处关闭
+  useEffect(() => {
+    if (!alignOpen) return
+    const close = () => setAlignOpen(false)
+    window.addEventListener('click', close)
+    return () => window.removeEventListener('click', close)
+  }, [alignOpen])
 
   const confirmLeave = () => {
     if (leavePending) doLeave(leavePending.target)
@@ -314,6 +327,49 @@ export default function FlowEditorPage() {
     setHealthAction(null)
     if (action === 'run') doRunDebug()
     else if (action === 'publish') doPublish()
+  }
+
+  /* ---------- C4：版本历史（对比 diff / 预览旧 DSL + 一键回滚为新草稿） ---------- */
+
+  const openVersions = () => {
+    setVersionsOpen(true)
+  }
+
+  /** 一键回滚：服务端用历史版本 DSL 替换当前草稿（不覆盖历史版本；重新发布才生成新版本） */
+  const doRollback = async () => {
+    const v = rollbackConfirm
+    setRollbackConfirm(null)
+    if (!v) return
+    try {
+      const r = await flowApi.rollback(flowId, v)
+      let d: FlowDSL = r.dsl
+      // 与 load() 一致：恢复字段字典；缺位置/叠放的旧 DSL 自动整理布局
+      const notes = d.field_notes ?? fieldNotesRef.current
+      let layoutApplied = false
+      if (needsLayout(d)) {
+        d = applyLayout(d)
+        setLayoutEpoch((e) => e + 1)
+        layoutApplied = true
+      }
+      d = { ...d, field_notes: notes }
+      setFieldNotes(notes)
+      setDsl(d)
+      setMode('visual') // 回滚后回画布继续编辑
+      setVersionsOpen(false)
+      if (layoutApplied) {
+        // 布局是编辑器侧产物：静默落库，保证草稿与画布一致（不误报「未保存」）
+        await flowApi.update(flowId, { name, description, dsl: d })
+      }
+      // 服务端已写草稿：编辑器与之一致，不算未保存
+      savedRef.current = JSON.stringify({ name, description, dsl: d, fieldNotes: notes })
+      dirtyRef.current = false
+      flash(
+        true,
+        `已回滚：${v} 的 DSL 已替换为当前草稿。检查后保存并重新发布将生成新版本，旧版本 URL 不受影响。`
+      )
+    } catch (err: any) {
+      flash(false, `回滚失败：${err.message}`)
+    }
   }
 
   const openRuns = async () => {
@@ -689,22 +745,23 @@ export default function FlowEditorPage() {
             <span className="badge badge-green" title="最新发布版本；再次点击发布将迭代为下一版本，旧版本 URL 不受影响">
               已发布 · {version}
             </span>
-            {/* 版本历史：只做查看（列表展示各版本发布时间）；预览旧 DSL / 一键回滚见 C4 */}
-            {versions.length > 1 && (
-              <div className="w-44">
-                <Select
-                  value=""
-                  options={versions.map((v) => v.version)}
-                  optionLabels={Object.fromEntries(
-                    versions.map((v) => [v.version, `${v.version} · ${v.created_at ? new Date(v.created_at).toLocaleString() : ''}`]),
-                  )}
-                  onChange={() => {
-                    /* 查看专用：选中版本不产生任何副作用（复制地址走右侧独立按钮；回滚见 C4） */
-                  }}
-                  placeholder={`版本历史 (${versions.length})`}
-                  searchable={false}
-                />
-              </div>
+            {versions.length > 0 && (
+              <button
+                onClick={openVersions}
+                className="flex items-center gap-1.5 rounded-md border border-[#333338] bg-[#232327] px-2.5 py-1 text-[11px] text-[#a1a1aa] transition-colors hover:border-[#4a4a52] hover:text-[#e4e4e7]"
+                title="版本历史：任意两版 DSL 对比、预览旧版本、一键回滚为新草稿（不覆盖历史版本 URL）"
+              >
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+                  <path
+                    d="M8 3.5V8l3 1.8M8 14A6 6 0 108 2a6 6 0 000 12z"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                版本历史 ({versions.length})
+              </button>
             )}
             {/* 复制调用地址：独立按钮，复制当前版本开放 API 地址（桌面端用运行时 API base，Web 用同源） */}
             <button
@@ -799,6 +856,33 @@ export default function FlowEditorPage() {
               <RibbonGroup>
                 <RibbonTool icon={RIBBON_ICONS.layout} label="自动整理" hint="Ctrl/⌘+Shift+L" onClick={canvasCmd('auto-layout')} />
                 <RibbonTool icon={RIBBON_ICONS.delete} label="删除选中" hint="Delete" onClick={canvasCmd('delete-selected')} />
+              </RibbonGroup>
+              {/* C5：分组 + 批量操作 */}
+              <RibbonGroup>
+                <RibbonTool icon={RIBBON_ICONS.group} label="创建分组" onClick={canvasCmd('create-group')} />
+                <span className="relative" onClick={(e) => e.stopPropagation()}>
+                  <RibbonTool icon={RIBBON_ICONS.align} label="对齐" onClick={() => setAlignOpen((v) => !v)} />
+                  {alignOpen && (
+                    <div className="absolute left-0 top-full z-50 mt-1 w-36 overflow-hidden rounded-lg border border-[#333338] bg-[#232327] py-1 shadow-xl">
+                      {ALIGN_ITEMS.map((a) => (
+                        <button
+                          key={a.key}
+                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#d4d4d8] hover:bg-[#2b2b30]"
+                          onClick={() => {
+                            setAlignOpen(false)
+                            window.dispatchEvent(new CustomEvent('datasail:align', { detail: a.key }))
+                          }}
+                        >
+                          <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+                            <path d={a.icon} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                          {a.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </span>
+                <RibbonTool icon={RIBBON_ICONS.sublayout} label="组内整理" onClick={canvasCmd('layout-selection')} />
               </RibbonGroup>
             </>
           )}
@@ -1088,6 +1172,28 @@ export default function FlowEditorPage() {
             })}
           </div>
         </Modal>
+      )}
+
+      {/* C4：版本历史弹窗——对比 diff / 预览旧 DSL / 一键回滚为新草稿（融合两张 C4 卡） */}
+      {versionsOpen && (
+        <VersionHistoryModal
+          flowId={flowId}
+          versions={versions}
+          currentVersion={version}
+          onClose={() => setVersionsOpen(false)}
+          onRollback={(v) => setRollbackConfirm(v)}
+        />
+      )}
+
+      {/* C4：回滚确认（一键回滚为新草稿） */}
+      {rollbackConfirm && (
+        <ConfirmDialog
+          title="回滚为新版本？"
+          message={`将 ${rollbackConfirm} 的 DSL 替换为当前草稿（替换现有画布内容，未保存的修改会丢失）。历史版本 ${rollbackConfirm} 不会被覆盖；保存后重新发布将生成新版本。`}
+          confirmText="回滚为新版本"
+          onConfirm={doRollback}
+          onClose={() => setRollbackConfirm(null)}
+        />
       )}
 
       {/* 调用记录弹窗 */}
@@ -1770,6 +1876,9 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
   // Run 13：测试用例（烧瓶）/ Webhook（节点与钩子）
   vial: <RI d="M6 2h4 M7 2v5L3 13a2 2 0 002 2h6a2 2 0 002-2L9 7V2 M5 11h6" />,
   webhook: <RI d="M8 13a3 3 0 100-6 3 3 0 000 6z M8 13v3 M5.5 11L3 13 M11 9l4-4 M13 5h2v2" />,
+  group: <RI d="M3 3h10v10H3z M6 6h4v4H6z M2 14h2 M14 14h-2" />,
+  align: <RI d="M2 8h12 M8 2l4 6-4 6" />,
+  sublayout: <RI d="M3 3h4v4H3z M9 3h4v4H9z M3 9h4v4H3z M9 9h4v4H9z M13 13l2 2M15 13l-2 2" />,
 }
 /* ============ 空画布模板（问题7：一键生成骨架） ============ */
 
@@ -2187,4 +2296,15 @@ function RunDetailDialog({
       )}
     </Modal>
   )
+
 }
+
+/* C5 对齐菜单项 */
+const ALIGN_ITEMS: { key: string; label: string; icon: string }[] = [
+  { key: 'left', label: '左对齐', icon: 'M2 8h12 M5 4l-3 4 3 4 M14 4l-3 4 3 4' },
+  { key: 'right', label: '右对齐', icon: 'M2 8h12 M5 4l-3 4 3 4 M14 4l-3 4 3 4' },
+  { key: 'top', label: '顶对齐', icon: 'M8 2v12 M4 5l4-3 4 3 M4 14l4-3 4 3' },
+  { key: 'bottom', label: '底对齐', icon: 'M8 2v12 M4 5l4-3 4 3 M4 14l4-3 4 3' },
+  { key: 'centerH', label: '水平居中', icon: 'M2 8h12 M8 2l4 6-4 6' },
+  { key: 'centerV', label: '垂直居中', icon: 'M8 2v12 M2 8l6 4 6-4' },
+]

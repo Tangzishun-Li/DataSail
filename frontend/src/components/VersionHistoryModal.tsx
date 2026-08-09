@@ -1,0 +1,437 @@
+// 版本历史弹窗（C4 融合版）：发布版本列表 + 任意两版 DSL 对比（新增绿/删除红/修改黄）+ 旧 DSL 只读预览 + 一键回滚为新草稿
+// 本组件合并两张 C4 卡片能力：① 查看旧 DSL 预览 + 回滚为新草稿（t_60fedb1d）② DSL diff 高亮对比 + 回滚（t_da341fbd）
+import { useEffect, useMemo, useState } from 'react'
+import type { ReactNode } from 'react'
+import { flowApi, openApiUrl } from '../api/client'
+import type { DslDiffEdge, DslDiffNode, DslDiffResult, FlowDSL, NodeType } from '../types'
+import { NODE_META } from '../types'
+import { Modal, Segmented, Select } from './ui'
+
+type VersionItem = { version: string; created_at: string | null }
+
+const C = {
+  green: '#22c55e',
+  red: '#ef4444',
+  amber: '#f59e0b',
+  gray: '#6f6f78',
+}
+
+function fmtVal(v: any): string {
+  if (v === undefined) return '（无）'
+  if (typeof v === 'string') return v.length > 80 ? v.slice(0, 80) + '…' : v
+  if (typeof v === 'object') return JSON.stringify(v)
+  return String(v)
+}
+
+function nodeName(n: { id: string; type: string; label: string }): string {
+  return n.label || NODE_META[n.type as NodeType]?.label || n.id
+}
+
+function DiffSection({ title, color, children }: { title: string; color: string; children: ReactNode }) {
+  return (
+    <div className="overflow-hidden rounded-md border border-[#333338]">
+      <div className="border-b border-[#333338] bg-[#232327] px-3 py-1.5 text-[11px] font-semibold" style={{ color }}>
+        {title}
+      </div>
+      <div className="divide-y divide-[#26262b] bg-[#1e1e22]/60">{children}</div>
+    </div>
+  )
+}
+
+function NodeRow({ node, kind }: { node: DslDiffNode; kind: 'added' | 'removed' | 'modified' }) {
+  const color = C[kind === 'added' ? 'green' : kind === 'removed' ? 'red' : 'amber']
+  const hasConfig = node.config && Object.keys(node.config).length > 0
+  return (
+    <div className="px-3 py-2">
+      <div className="flex items-center gap-2">
+        <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />
+        <span className="min-w-0 flex-1 truncate text-[12px] text-[#e4e4e7]">
+          <span className="mr-1.5 font-mono text-[11px] text-[#8a8a92]">{node.id}</span>
+          {nodeName(node)}
+        </span>
+        <span className="badge shrink-0 !py-0.5 !text-[10px]">{node.type}</span>
+      </div>
+      {kind === 'modified' && node.changes && node.changes.length > 0 && (
+        <div className="mt-1.5 space-y-1 pl-4">
+          {node.changes.map((c, i) => (
+            <div key={i} className="flex items-baseline gap-2 font-mono text-[10px] leading-snug">
+              <span className="shrink-0 text-[#8a8a92]">{c.field}</span>
+              <span className="min-w-0 max-w-[220px] truncate text-[#f87171] line-through decoration-[#ef4444]/40" title={fmtVal(c.before)}>
+                {fmtVal(c.before)}
+              </span>
+              <span className="shrink-0 text-[#6f6f78]">→</span>
+              <span className="min-w-0 max-w-[220px] truncate text-[#86efac]" title={fmtVal(c.after)}>
+                {fmtVal(c.after)}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+      {hasConfig && kind !== 'modified' && (
+        <details className="mt-1 pl-4">
+          <summary className="cursor-pointer text-[10px] text-[#6f6f78] hover:text-[#a1a1aa]">配置</summary>
+          <pre className="mt-1 max-h-36 overflow-auto rounded bg-[#161618] p-2 font-mono text-[10px] leading-relaxed text-[#a1a1aa]">
+            {JSON.stringify(node.config, null, 1)}
+          </pre>
+        </details>
+      )}
+    </div>
+  )
+}
+
+function EdgeRow({ edge, kind }: { edge: DslDiffEdge; kind: 'added' | 'removed' | 'modified' }) {
+  const color = C[kind === 'added' ? 'green' : kind === 'removed' ? 'red' : 'amber']
+  const cond = (e: { source: string; target: string; condition?: boolean }) =>
+    e.condition !== undefined ? ` · ${e.condition ? 'true' : 'false'}` : ''
+  return (
+    <div className="flex items-center gap-2 px-3 py-2 text-[11px]">
+      <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />
+      <span className="font-mono text-[10px] text-[#8a8a92]">{edge.id}</span>
+      {kind === 'modified' && edge.before && edge.after ? (
+        <>
+          <span className="truncate font-mono text-[#f87171] line-through decoration-[#ef4444]/40">
+            {edge.before.source} → {edge.before.target}
+            {cond(edge.before)}
+          </span>
+          <span className="shrink-0 text-[#6f6f78]">→</span>
+          <span className="truncate font-mono text-[#86efac]">
+            {edge.after.source} → {edge.after.target}
+            {cond(edge.after)}
+          </span>
+        </>
+      ) : (
+        <span className="truncate font-mono text-[#d4d4d8]">
+          {edge.source} → {edge.target}
+          {cond(edge)}
+        </span>
+      )}
+    </div>
+  )
+}
+
+function SummaryChip({ color, children }: { color: string; children: ReactNode }) {
+  return (
+    <span
+      className="rounded-full border px-2 py-0.5 text-[11px] font-medium"
+      style={{ color, borderColor: `${color}55`, background: `${color}14` }}
+    >
+      {children}
+    </span>
+  )
+}
+
+type Tab = 'diff' | 'preview'
+
+export default function VersionHistoryModal({
+  flowId,
+  versions,
+  currentVersion,
+  onClose,
+  onRollback,
+}: {
+  flowId: number
+  versions: VersionItem[]
+  currentVersion: string
+  onClose: () => void
+  onRollback: (version: string) => void
+}) {
+  const [tab, setTab] = useState<Tab>('diff')
+  const [from, setFrom] = useState('current')
+  const [to, setTo] = useState('')
+  const [diff, setDiff] = useState<DslDiffResult | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [copied, setCopied] = useState<string | null>(null)
+  /** DSL 预览 tab：选中的版本 + 其只读 DSL */
+  const [selectedVersion, setSelectedVersion] = useState('')
+  const [previewDsl, setPreviewDsl] = useState<FlowDSL | null>(null)
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const [previewError, setPreviewError] = useState('')
+
+  const latest = versions[versions.length - 1]?.version ?? ''
+  const options = useMemo(() => ['current', ...versions.map((v) => v.version)], [versions])
+  const optionLabels = useMemo(
+    () => ({
+      current: '当前草稿',
+      ...Object.fromEntries(
+        versions.map((v) => [v.version, `${v.version} · ${v.created_at ? new Date(v.created_at).toLocaleString() : ''}`])
+      ),
+    }),
+    [versions]
+  )
+
+  const load = async (a: string, b: string) => {
+    if (!a || !b) return
+    setLoading(true)
+    setError('')
+    setDiff(null)
+    try {
+      setDiff(await flowApi.diffVersion(flowId, b, a))
+    } catch (err: any) {
+      setError(err.message || '对比失败')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const loadPreview = async (v: string) => {
+    setSelectedVersion(v)
+    setPreviewDsl(null)
+    setPreviewLoading(true)
+    setPreviewError('')
+    try {
+      setPreviewDsl(await flowApi.versionDsl(flowId, v))
+    } catch (err: any) {
+      setPreviewError(err.message || '加载失败')
+    } finally {
+      setPreviewLoading(false)
+    }
+  }
+
+  // 打开默认：当前草稿 vs 最新版本
+  useEffect(() => {
+    if (latest) load('current', latest)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flowId])
+
+  /** 左列点击：diff tab 下与最新版对比；preview tab 下预览该版本 DSL */
+  const selectVersion = (v: string) => {
+    if (tab === 'preview') {
+      loadPreview(v)
+      return
+    }
+    if (latest === v) {
+      setFrom('current')
+      setTo(v)
+      load('current', v)
+    } else {
+      setFrom(v)
+      setTo(latest)
+      load(v, latest)
+    }
+  }
+
+  const copyUrl = (v: string) => {
+    navigator.clipboard?.writeText(openApiUrl(flowId, v))
+    setCopied(v)
+    setTimeout(() => setCopied((c) => (c === v ? null : c)), 1500)
+  }
+
+  const s = diff?.summary
+  const totalChanges = s ? s.nodes_added + s.nodes_removed + s.nodes_modified + s.edges_added + s.edges_removed + s.edges_modified : 0
+
+  return (
+    <Modal title={`版本历史（${versions.length}）`} width={960} onClose={onClose}>
+      <div className="flex h-[62vh] min-h-[380px] gap-3">
+        {/* 左列：版本列表 */}
+        <div className="flex w-64 shrink-0 flex-col overflow-hidden rounded-md border border-[#333338]">
+          <div className="border-b border-[#333338] bg-[#232327] px-3 py-2 text-[11px] font-semibold text-[#a1a1aa]">
+            已发布版本
+          </div>
+          <div className="min-h-0 flex-1 divide-y divide-[#26262b] overflow-y-auto">
+            {versions.map((v) => (
+              <div
+                key={v.version}
+                data-version={v.version}
+                className={`cursor-pointer px-3 py-2 transition-colors ${
+                  selectedVersion === v.version || to === v.version ? 'bg-[#3b82f6]/10' : 'hover:bg-[#232327]'
+                }`}
+                onClick={() => selectVersion(v.version)}
+                title="点击查看该版本（对比或预览）"
+              >
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono text-[12px] font-semibold text-[#e4e4e7]">{v.version}</span>
+                  {v.version === currentVersion && <span className="badge badge-green !py-0 !text-[9px]">当前</span>}
+                  {v.version === latest && v.version !== currentVersion && (
+                    <span className="badge badge-blue !py-0 !text-[9px]">最新</span>
+                  )}
+                  <span className="ml-auto text-[10px] text-[#6f6f78]">
+                    {v.created_at ? new Date(v.created_at).toLocaleString() : ''}
+                  </span>
+                </div>
+                <div className="mt-1.5 flex items-center gap-1">
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      selectVersion(v.version)
+                    }}
+                    className="rounded border border-[#3b82f6]/40 bg-[#3b82f6]/10 px-1.5 py-0.5 text-[10px] text-[#93c5fd] transition-colors hover:bg-[#3b82f6]/20"
+                    title={`对比 ${v.version} 与${latest === v.version ? '当前草稿' : `最新版本 ${latest}`}`}
+                  >
+                    对比
+                  </button>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setTab('preview')
+                      loadPreview(v.version)
+                    }}
+                    className="rounded border border-[#333338] bg-[#2b2b31] px-1.5 py-0.5 text-[10px] text-[#a1a1aa] transition-colors hover:text-[#e4e4e7]"
+                    title={`预览 ${v.version} 的完整 DSL（只读）`}
+                  >
+                    预览
+                  </button>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onRollback(v.version)
+                    }}
+                    className="rounded border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-1.5 py-0.5 text-[10px] text-[#fcd34d] transition-colors hover:bg-[#f59e0b]/20"
+                    title={`用 ${v.version} 的流程定义替换当前草稿（可继续编辑后发布为新版本）`}
+                  >
+                    回滚
+                  </button>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      copyUrl(v.version)
+                    }}
+                    className="ml-auto rounded border border-[#333338] bg-[#2b2b31] px-1.5 py-0.5 text-[10px] text-[#a1a1aa] transition-colors hover:text-[#e4e4e7]"
+                    title={`复制 ${v.version} 的开放端口调用地址`}
+                  >
+                    {copied === v.version ? '已复制 ✓' : '复制地址'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* 右列：Segmented 切换 对比 / 预览 */}
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          <Segmented
+            value={tab}
+            onChange={(t) => {
+              setTab(t)
+              if (t === 'preview' && !selectedVersion) {
+                const target = versions.find((v) => v.version === currentVersion) ?? versions[versions.length - 1]
+                if (target) loadPreview(target.version)
+              }
+            }}
+            options={[
+              { value: 'diff', label: '版本对比' },
+              { value: 'preview', label: 'DSL 预览' },
+            ]}
+          />
+
+          {tab === 'diff' ? (
+            <>
+              <div className="flex items-center gap-2">
+                <div className="w-44 shrink-0">
+                  <Select value={from} options={options} optionLabels={optionLabels} onChange={(v) => { setFrom(v); load(v, to) }} />
+                </div>
+                <button
+                  onClick={() => { const t = to; setTo(from); setFrom(t); load(t, from) }}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#333338] bg-[#2b2b31] text-[#a1a1aa] transition-colors hover:border-[#4a4a52] hover:text-[#e4e4e7]"
+                  title="交换对比方向"
+                >
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+                    <path d="M2 4h11 M10 1l3 3-3 3 M14 12H3 M6 9l-3 3 3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+                <div className="w-44 shrink-0">
+                  <Select value={to} options={options} optionLabels={optionLabels} onChange={(v) => { setTo(v); load(from, v) }} />
+                </div>
+                <span className="min-w-0 flex-1 truncate text-[11px] text-[#6f6f78]">
+                  新增<strong className="mx-0.5 text-[#86efac]">绿</strong>·删除<strong className="mx-0.5 text-[#fca5a5]">红</strong>·修改<strong className="mx-0.5 text-[#fcd34d]">黄</strong>（画布坐标与字段字典不计入）
+                </span>
+              </div>
+
+              {loading && <div className="flex flex-1 items-center justify-center text-xs text-[#6f6f78]">对比中…</div>}
+              {error && (
+                <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{error}</div>
+              )}
+              {!loading && !error && diff && (
+                <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-[#a1a1aa]">
+                      <span className="font-mono text-[#e4e4e7]">{diff.from_version === 'current' ? '当前草稿' : diff.from_version}</span>
+                      {'  →  '}
+                      <span className="font-mono text-[#e4e4e7]">{diff.to_version === 'current' ? '当前草稿' : diff.to_version}</span>
+                    </span>
+                    {s && (
+                      <span className="flex flex-wrap gap-1">
+                        {s.nodes_added > 0 && <SummaryChip color={C.green}>+{s.nodes_added} 节点</SummaryChip>}
+                        {s.nodes_removed > 0 && <SummaryChip color={C.red}>-{s.nodes_removed} 节点</SummaryChip>}
+                        {s.nodes_modified > 0 && <SummaryChip color={C.amber}>{s.nodes_modified} 处节点修改</SummaryChip>}
+                        {s.edges_added > 0 && <SummaryChip color={C.green}>+{s.edges_added} 边</SummaryChip>}
+                        {s.edges_removed > 0 && <SummaryChip color={C.red}>-{s.edges_removed} 边</SummaryChip>}
+                        {s.edges_modified > 0 && <SummaryChip color={C.amber}>{s.edges_modified} 处边修改</SummaryChip>}
+                        {totalChanges === 0 && <SummaryChip color={C.gray}>两版完全一致</SummaryChip>}
+                      </span>
+                    )}
+                  </div>
+
+                  {totalChanges === 0 && (
+                    <div className="rounded-md border border-dashed border-[#333338] p-6 text-center text-xs text-[#6f6f78]">
+                      两个版本之间没有流程差异。
+                      <br />
+                      <span className="text-[10px]">画布坐标调整与字段字典（字段备注）变化不计入对比</span>
+                    </div>
+                  )}
+
+                  {s && s.nodes_added > 0 && (
+                    <DiffSection title={`新增节点（${s.nodes_added}）`} color={C.green}>
+                      {diff.nodes.added.map((n) => <NodeRow key={n.id} node={n} kind="added" />)}
+                    </DiffSection>
+                  )}
+                  {s && s.nodes_removed > 0 && (
+                    <DiffSection title={`删除节点（${s.nodes_removed}）`} color={C.red}>
+                      {diff.nodes.removed.map((n) => <NodeRow key={n.id} node={n} kind="removed" />)}
+                    </DiffSection>
+                  )}
+                  {s && s.nodes_modified > 0 && (
+                    <DiffSection title={`修改节点（${s.nodes_modified}）`} color={C.amber}>
+                      {diff.nodes.modified.map((n) => <NodeRow key={n.id} node={n} kind="modified" />)}
+                    </DiffSection>
+                  )}
+                  {(s && (s.edges_added > 0 || s.edges_removed > 0 || s.edges_modified > 0)) && (
+                    <DiffSection
+                      title={`边变化（${(s.edges_added || 0) + (s.edges_removed || 0) + (s.edges_modified || 0)}）`}
+                      color={C.gray}
+                    >
+                      {diff.edges.added.map((e) => <EdgeRow key={e.id} edge={e} kind="added" />)}
+                      {diff.edges.removed.map((e) => <EdgeRow key={e.id} edge={e} kind="removed" />)}
+                      {diff.edges.modified.map((e) => <EdgeRow key={e.id} edge={e} kind="modified" />)}
+                    </DiffSection>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
+            /* ---------- DSL 预览 tab：任意版本只读 JSON + 节点/连线统计 ---------- */
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="mb-1.5 flex items-center gap-2 text-[11px] text-[#6f6f78]">
+                <span className="font-medium uppercase tracking-wider">DSL 预览（只读）</span>
+                {selectedVersion && <span className="badge">{selectedVersion}</span>}
+                {previewDsl && (
+                  <span className="ml-auto">
+                    {previewDsl.nodes?.length ?? 0} 节点 · {previewDsl.edges?.length ?? 0} 连线
+                  </span>
+                )}
+              </div>
+              {previewLoading && (
+                <div className="rounded-md border border-[#333338] p-8 text-center text-xs text-[#6f6f78]">加载中…</div>
+              )}
+              {!previewLoading && previewError && (
+                <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">
+                  {previewError}
+                </div>
+              )}
+              {!previewLoading && !previewError && previewDsl && (
+                <pre className="min-h-0 flex-1 overflow-auto rounded-md border border-[#333338] bg-[#151517] p-3 font-mono text-[11px] leading-relaxed text-[#a1a1aa]">
+                  {JSON.stringify(previewDsl, null, 2)}
+                </pre>
+              )}
+              {!previewLoading && !previewError && !previewDsl && (
+                <div className="rounded-md border border-dashed border-[#333338] p-8 text-center text-xs text-[#6f6f78]">
+                  点击左侧版本（或「预览」按钮）查看该版本的完整 DSL
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </Modal>
+  )
+}
