@@ -42,6 +42,26 @@ function renderParamsClient(params: Record<string, any>): Record<string, any> {
 
 const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
 
+/* 最近运行弹窗内单条记录：状态徽章（成功绿/失败红/限流黄）+ 版本 + 时间 + 耗时/行数 */
+function RunLogRow({ r }: { r: ScheduleRun }) {
+  return (
+    <div className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] p-3 transition-colors hover:border-[var(--border-strong)]">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`badge ${r.status === 'ok' ? 'badge-green' : r.status === 'error' ? 'badge-red' : 'badge-amber'}`}>
+          {r.status === 'ok' ? '成功' : r.status === 'error' ? '失败' : '限流'}
+        </span>
+        <span className="code-chip">{r.version}</span>
+        <span className="text-[11px] text-[var(--text-2)]">{fmtTime(r.created_at)}</span>
+        <span className="tnum ml-auto text-right text-[11px] text-[var(--text-2)]">
+          {r.duration_ms} ms · {r.row_count} 行
+          {r.params_keys.length > 0 && <> · 参数: {r.params_keys.join(', ')}</>}
+        </span>
+      </div>
+      {r.error && <div className="mt-1.5 break-all font-mono text-[11px] text-[#fca5a5]">{r.error}</div>}
+    </div>
+  )
+}
+
 export default function SchedulesPage() {
   const navigate = useNavigate()
   const [items, setItems] = useState<ScheduleItem[]>([])
@@ -250,15 +270,15 @@ export default function SchedulesPage() {
 
   return (
     <div className="mx-auto max-w-6xl p-6">
-      <div className="flex items-center justify-between">
+      <div className="page-head">
         <div>
-          <h1 className="text-lg font-bold text-[#e4e4e7]">定时任务</h1>
-          <p className="mb-0 mt-0.5 text-xs text-[#6f6f78]">
+          <h1 className="text-lg font-bold text-[var(--text)]">定时任务</h1>
+          <p className="mb-0 mt-0.5 text-xs text-[var(--text-3)]">
             按 cron 周期自动执行已发布的流程（Asia/Shanghai 时区），结果写入运行历史。
             Docker 部署下由 Celery beat 每 30 秒扫描触发；参数支持
-            <code className="mx-1 rounded bg-[#232327] px-1 font-mono text-[#a1a1aa]">{'{{today}}'}</code>
-            <code className="mx-1 rounded bg-[#232327] px-1 font-mono text-[#a1a1aa]">{'{{yesterday}}'}</code>
-            <code className="mx-1 rounded bg-[#232327] px-1 font-mono text-[#a1a1aa]">{'{{now}}'}</code>
+            <code className="mx-1 rounded bg-[var(--bg2)] px-1 font-mono text-[var(--text-2)]">{'{{today}}'}</code>
+            <code className="mx-1 rounded bg-[var(--bg2)] px-1 font-mono text-[var(--text-2)]">{'{{yesterday}}'}</code>
+            <code className="mx-1 rounded bg-[var(--bg2)] px-1 font-mono text-[var(--text-2)]">{'{{now}}'}</code>
             占位符（每次运行前替换为当天日期等）。
           </p>
         </div>
@@ -281,94 +301,112 @@ export default function SchedulesPage() {
       ) : error && items.length === 0 ? (
         <LoadError message={`定时任务列表加载失败：${error}`} onRetry={load} />
       ) : (
-      <div className="card overflow-x-auto">
-        <table className="tbl">
-          <thead>
-            <tr>
-              <th>名称</th>
-              <th>流程 / 版本</th>
-              <th>cron</th>
-              <th>失败重试</th>
-              <th>下次运行</th>
-              <th>状态</th>
-              <th className="text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((s) => (
-              <tr key={s.id}>
-                <td className="font-medium text-[#e4e4e7]">{s.name}</td>
-                <td>
-                  {s.flow_name} <span className="font-mono text-[11px] text-[#6f6f78]">#{s.flow_id} · {s.version}</span>
-                </td>
-                <td>
-                  <code className="rounded bg-[#232327] px-1.5 py-0.5 font-mono text-[11px] text-[#93c5fd]">{s.cron}</code>
-                </td>
-                <td className="text-[12px] text-[#a1a1aa]">
-                  {s.max_retries > 0 ? (
-                    <span className="text-[#fcd34d]">
-                      最多 {s.max_retries} 次 · 间隔 {s.retry_delay_minutes} 分钟
-                      {s.retries_used > 0 && <span className="text-[#fca5a5]">（已用 {s.retries_used}）</span>}
-                    </span>
-                  ) : (
-                    <span className="text-[#6f6f78]">不重试</span>
-                  )}
-                </td>
-                <td className="text-[12px] text-[#a1a1aa]">{fmtTime(s.next_run_at)}</td>
-                <td>
-                  <button onClick={() => toggle(s)} className={`badge cursor-pointer ${s.enabled ? 'badge-green' : ''}`}>
-                    {s.enabled ? '启用' : '暂停'}
-                  </button>
-                </td>
-                <td className="text-right">
-                  <div className="flex items-center justify-end gap-1.5">
-                    <button
-                      onClick={() => runNow(s)}
-                      disabled={runningId === s.id}
-                      className="btn btn-ok px-2 py-1 text-[11px]"
-                    >
-                      {runningId === s.id ? '运行中…' : '立即运行'}
-                    </button>
-                    <button onClick={() => openRuns(s)} className="btn btn-ghost px-2 py-1 text-[11px]">
-                      最近运行
-                    </button>
-                    <button onClick={() => openEdit(s)} className="btn btn-ghost px-2 py-1 text-[11px]">
-                      编辑
-                    </button>
-                    <button onClick={() => setDeleting(s)} className="btn btn-danger px-2 py-1 text-[11px]">
-                      删除
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-            {items.length === 0 && (
+        <div className="card overflow-x-auto rounded-[14px]">
+          <table className="tbl">
+            <thead>
               <tr>
-                <td colSpan={7}>
-                  <EmptyState
-                    bare
-                    compact
-                    title="还没有定时任务"
-                    description="先发布一个流程，再新建定时任务，让它按 cron 周期自动跑起来并记录运行历史。"
-                    action={
-                      <button onClick={openCreate} className="btn btn-primary">
-                        新建定时任务
-                      </button>
-                    }
-                    secondaryAction={
-                      publishedFlows.length === 0 ? (
-                        <button onClick={() => navigate('/flows')} className="btn">
-                          去发布流程
-                        </button>
-                      ) : undefined
-                    }
-                  />
-                </td>
+                <th>名称</th>
+                <th>流程 / 版本</th>
+                <th>cron</th>
+                <th>失败重试</th>
+                <th>下次运行</th>
+                <th>状态</th>
+                <th className="text-right">操作</th>
               </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {items.map((s) => (
+                <tr key={s.id} className="odd:bg-white/[0.02]">
+                  <td className="font-medium text-[var(--text)]">{s.name}</td>
+                  <td>
+                    {s.flow_name} <span className="font-mono text-[11px] text-[var(--text-3)]">#{s.flow_id} · {s.version}</span>
+                  </td>
+                  <td>
+                    <code className="code-chip text-[#93c5fd]">{s.cron}</code>
+                  </td>
+                  <td>
+                    {s.max_retries > 0 ? (
+                      <span className="badge badge-amber">
+                        最多 {s.max_retries} 次 · 间隔 {s.retry_delay_minutes} 分钟
+                        {s.retries_used > 0 && <span className="text-[#fca5a5]">（已用 {s.retries_used}）</span>}
+                      </span>
+                    ) : (
+                      <span className="text-[12px] text-[var(--text-3)]">不重试</span>
+                    )}
+                  </td>
+                  <td>
+                    {s.next_run_at ? (
+                      <span className="badge badge-blue flex items-center gap-1.5 whitespace-nowrap">
+                        <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+                          <circle cx="8" cy="8" r="6.2" />
+                          <path d="M8 4.6V8l2.4 1.6" />
+                        </svg>
+                        {fmtTime(s.next_run_at)}
+                      </span>
+                    ) : (
+                      <span className="text-[12px] text-[var(--text-3)]">—</span>
+                    )}
+                  </td>
+                  <td>
+                    <div className="flex items-center gap-2">
+                      <Toggle checked={s.enabled} onChange={() => toggle(s)} title={s.enabled ? '暂停任务' : '启用任务'} />
+                      <button
+                        onClick={() => toggle(s)}
+                        className={`badge cursor-pointer transition-colors ${s.enabled ? 'badge-green' : ''}`}
+                      >
+                        {s.enabled ? '启用' : '暂停'}
+                      </button>
+                    </div>
+                  </td>
+                  <td className="text-right">
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        onClick={() => runNow(s)}
+                        disabled={runningId === s.id}
+                        className="btn btn-ok px-2 py-1 text-[11px]"
+                      >
+                        {runningId === s.id ? '运行中…' : '立即运行'}
+                      </button>
+                      <button onClick={() => openRuns(s)} className="btn btn-ghost px-2 py-1 text-[11px]">
+                        最近运行
+                      </button>
+                      <button onClick={() => openEdit(s)} className="btn btn-ghost px-2 py-1 text-[11px]">
+                        编辑
+                      </button>
+                      <button onClick={() => setDeleting(s)} className="btn btn-danger px-2 py-1 text-[11px]">
+                        删除
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {items.length === 0 && (
+                <tr>
+                  <td colSpan={7}>
+                    <EmptyState
+                      bare
+                      compact
+                      title="还没有定时任务"
+                      description="先发布一个流程，再新建定时任务，让它按 cron 周期自动跑起来并记录运行历史。"
+                      action={
+                        <button onClick={openCreate} className="btn btn-primary">
+                          新建定时任务
+                        </button>
+                      }
+                      secondaryAction={
+                        publishedFlows.length === 0 ? (
+                          <button onClick={() => navigate('/flows')} className="btn">
+                            去发布流程
+                          </button>
+                        ) : undefined
+                      }
+                    />
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       )}
 
       {/* 新建 / 编辑弹窗 */}
@@ -379,17 +417,10 @@ export default function SchedulesPage() {
           onClose={closeForm}
           footer={
             <>
-              <button
-                onClick={closeForm}
-                className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]"
-              >
+              <button onClick={closeForm} className="btn-dialog">
                 取消
               </button>
-              <button
-                onClick={submit}
-                disabled={saving}
-                className="rounded-lg bg-[#3b82f6] px-4 py-1.5 text-[13px] font-medium text-white hover:bg-[#2563eb] disabled:opacity-50"
-              >
+              <button onClick={submit} disabled={saving} className="btn-dialog btn-dialog-primary">
                 {saving ? '保存中…' : editing ? '保存修改' : '创建'}
               </button>
             </>
@@ -397,7 +428,7 @@ export default function SchedulesPage() {
         >
           <div className="grid gap-3.5">
             <div>
-              <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">任务名称</label>
+              <label className="label">任务名称</label>
               <input
                 className="input"
                 placeholder="如：每日订单汇总同步"
@@ -416,7 +447,7 @@ export default function SchedulesPage() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">流程（需已发布）</label>
+                <label className="label">流程（需已发布）</label>
                 <Select
                   value={form.flow_id}
                   options={publishedFlows.map((f) => String(f.id))}
@@ -432,7 +463,7 @@ export default function SchedulesPage() {
                 )}
               </div>
               <div>
-                <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">版本</label>
+                <label className="label">版本</label>
                 <Select
                   value={form.version}
                   options={versions.map((v) => v.version)}
@@ -443,7 +474,7 @@ export default function SchedulesPage() {
               </div>
             </div>
             <div>
-              <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">cron 表达式（5 段：分 时 日 月 周）</label>
+              <label className="label">cron 表达式（5 段：分 时 日 月 周）</label>
               <div className="flex items-center gap-2">
                 <input
                   className="input font-mono"
@@ -462,7 +493,7 @@ export default function SchedulesPage() {
                     className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
                       form.cron === p.expr
                         ? 'border-[#3b82f6]/60 bg-[#3b82f6]/15 text-[#93c5fd]'
-                        : 'border-[#333338] text-[#6f6f78] hover:border-[#4a4a52] hover:text-[#a1a1aa]'
+                        : 'border-[var(--border)] text-[var(--text-3)] hover:border-[var(--border-strong)] hover:text-[var(--text-2)]'
                     }`}
                   >
                     {p.label}
@@ -471,7 +502,7 @@ export default function SchedulesPage() {
               </div>
             </div>
             <div>
-              <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">
+              <label className="label">
                 参数（JSON，支持占位符）
               </label>
               <textarea
@@ -481,25 +512,25 @@ export default function SchedulesPage() {
                 spellCheck={false}
               />
               {paramsPreview !== null && (
-                <div className="mt-1 rounded-md border border-[#333338] bg-[#151517] p-2">
-                  <div className="mb-0.5 text-[10px] text-[#6f6f78]">渲染预览（实际以服务端 Asia/Shanghai 时间为准）</div>
+                <div className="mt-1 rounded-md border border-[var(--border)] bg-[var(--bg0)] p-2">
+                  <div className="mb-0.5 text-[10px] text-[var(--text-3)]">渲染预览（实际以服务端 Asia/Shanghai 时间为准）</div>
                   <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-[#86efac]">{previewText}</pre>
                 </div>
               )}
             </div>
-            <div className="flex items-center justify-between rounded-lg border border-[#333338] bg-[#232327] px-3 py-2.5">
-              <span className="text-[13px] text-[#d4d4d8]">启用（保存后立即生效）</span>
+            <div className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2.5">
+              <span className="text-[13px] text-[var(--text)]">启用（保存后立即生效）</span>
               <Toggle checked={form.enabled} onChange={(v) => setForm({ ...form, enabled: v })} />
             </div>
             {/* Run 13：失败重试 */}
-            <div className="rounded-lg border border-[#333338] bg-[#232327] p-3">
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] p-3">
               <div className="mb-2 flex items-center justify-between">
-                <span className="text-[13px] text-[#d4d4d8]">失败重试</span>
-                <span className="text-[11px] text-[#6f6f78]">执行失败后延迟重试，避免偶发失败漏跑</span>
+                <span className="text-[13px] text-[var(--text)]">失败重试</span>
+                <span className="text-[11px] text-[var(--text-3)]">执行失败后延迟重试，避免偶发失败漏跑</span>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">最大重试次数（0 = 不重试）</label>
+                  <label className="label">最大重试次数（0 = 不重试）</label>
                   <input
                     className="input"
                     type="number"
@@ -510,7 +541,7 @@ export default function SchedulesPage() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">重试间隔（分钟）</label>
+                  <label className="label">重试间隔（分钟）</label>
                   <input
                     className="input"
                     type="number"
@@ -559,24 +590,9 @@ export default function SchedulesPage() {
             ) : runsError ? (
               <LoadError compact message={`运行记录加载失败：${runsError}`} onRetry={() => openRuns(runLog)} />
             ) : runs.length === 0 ? (
-              <div className="py-8 text-center text-[13px] text-[#6f6f78]">还没有运行记录（含手动「立即运行」）</div>
+              <div className="py-8 text-center text-[13px] text-[var(--text-3)]">还没有运行记录（含手动「立即运行」）</div>
             ) : (
-              runs.map((r) => (
-                <div key={r.id} className="rounded-lg border border-[#333338] bg-[#232327] p-3">
-                  <div className="flex items-center gap-2">
-                    <span className={`badge ${r.status === 'ok' ? 'badge-green' : 'badge-red'}`}>
-                      {r.status === 'ok' ? '成功' : r.status === 'error' ? '失败' : '限流'}
-                    </span>
-                    <span className="font-mono text-[11px] text-[#6f6f78]">{r.version}</span>
-                    <span className="text-[11px] text-[#a1a1aa]">{fmtTime(r.created_at)}</span>
-                    <span className="ml-auto text-[11px] text-[#a1a1aa]">
-                      {r.duration_ms} ms · {r.row_count} 行
-                      {r.params_keys.length > 0 && <> · 参数: {r.params_keys.join(', ')}</>}
-                    </span>
-                  </div>
-                  {r.error && <div className="mt-1.5 font-mono text-[11px] break-all text-[#fca5a5]">{r.error}</div>}
-                </div>
-              ))
+              runs.map((r) => <RunLogRow key={r.id} r={r} />)
             )}
           </div>
         </Modal>
