@@ -8,7 +8,7 @@
 4) 输入 {{ 弹出字段候选下拉，↑↓ 高亮 + 回车插入 {{city}}，esc 关闭且不残留；
 5) 字段芯片点击：直接插入 {{sales}} 到光标处；
 6) 表达式可应用：JSON 合法自动应用 → 自动保存 → 试运行输出 upper({{city}})=SHANGHAI、
-   {{sales}}=1200（{{字段}} 与引擎语法一致，后端渲染为裸字段名求值）；
+   {{sales}} * 10 = 12000（{{字段}} 与引擎语法一致，后端渲染为裸字段名求值）；
 7) 全程 0 JS 错误；结束清理（删除临时流程）。
 
 用法: /Users/litz/codespace/DataSail/.venv/bin/python3 scripts/e2e_run20_c6.py [base_url] [api_url]
@@ -179,7 +179,7 @@ def main():
         page.wait_for_timeout(100)
         check("esc 后清除残留 {{，表达式未被破坏", "upper({{city}})" in expr_value(), expr_value().replace("\n", " ")[:80])
 
-        # ============ 8. 字段芯片点击 → 直接插入 {{sales}}（粘贴式构建第二表达式，避免逐键中间态） ============
+        # ============ 8. 字段芯片点击 → 直接插入 {{sales}}（光标位于数组闭合 ] 之前，补 "} 即可成合法 JSON） ============
         # 光标移到文档末尾、数组闭合 ] 之前（Meta+↓ 到末尾再 ←）
         page.evaluate(
             f"""() => {{
@@ -193,9 +193,13 @@ def main():
         page.locator(".expr-chip-field", has_text="sales").click()
         page.wait_for_timeout(150)
         check("字段芯片插入 {{sales}}", '{{sales}}' in expr_value(), expr_value().replace("\n", " ")[:90])
-        page.keyboard.insert_text('"}' )
+        # 注意：闭合 ] 原本就在文本里（光标在其前），这里只需补 "} —— 补 "}] 会产生重复 ] 的非法 JSON
+        page.keyboard.insert_text(' * 10"}')
         page.wait_for_timeout(300)
-        check("JSON 合法自动应用（表达式可应用）", '{{sales}}' in expr_value(), expr_value().replace("\n", " ")[:90])
+        json_ok = page.evaluate(
+            f"() => {{ try {{ JSON.parse(document.querySelector('{ta}').value); return true }} catch {{ return false }} }}"
+        )
+        check("JSON 合法自动应用（表达式可应用）", json_ok and '{{sales}}' in expr_value(), expr_value().replace("\n", " ")[:90])
 
         # ============ 9. 试运行#2（自动保存）→ {{字段}} 语法被引擎接受 ============
         run_btn.click()
@@ -207,18 +211,18 @@ def main():
         )
         check("试运行#2 成功：{{字段}} 语法被引擎接受（upper({{city}})=SHANGHAI）", True)
         has_sales2_cell = page.evaluate(
-            "() => Array.from(document.querySelectorAll('td')).some(td => td.textContent?.trim() === '1,200')"
+            "() => Array.from(document.querySelectorAll('td')).some(td => td.textContent?.trim() === '12,000')"
         )
-        check("输出含新列 sales2（{{sales}}=1,200）", has_sales2_cell)
+        check("输出含新列 sales2（{{sales}} * 10 = 12,000）", has_sales2_cell)
         check("输出含 city_upper 列", page.locator("text=city_upper").count() >= 1)
 
         # ============ 10. 配置已自动保存到节点 → 校验落库 DSL ============
         saved = api(f"/api/flows/{fid}/dsl", "GET", token=token)
         n2 = next(n for n in saved["nodes"] if n["id"] == "n2")
         exprs = n2["config"]["expressions"]
-        check("保存的配置含 upper({{city}}) 与 {{sales}}",
+        check("保存的配置含 upper({{city}}) 与 {{sales}} * 10",
               any(e["as"] == "city_upper" and e["expr"] == "upper({{city}})" for e in exprs)
-              and any(e["as"] == "sales2" and e["expr"] == "{{sales}}" for e in exprs),
+              and any(e["as"] == "sales2" and e["expr"] == "{{sales}} * 10" for e in exprs),
               json.dumps(exprs, ensure_ascii=False)[:120])
 
         # ============ 11. 全程 0 JS 错误 ============
