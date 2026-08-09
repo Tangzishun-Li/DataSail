@@ -106,6 +106,9 @@ class DataSourceOut(BaseModel):
     options: dict[str, Any] = Field(default_factory=dict)
     tags: list[str] = Field(default_factory=list)  # F4 数据源标签
     owner_id: int | None = None
+    # H3 数据源健康状态：最近一次测试连接结果（None = 从未测试；失败也记录）
+    last_tested_at: datetime | None = None
+    last_test_ok: bool | None = None
 
     @field_validator("tags", mode="before")
     @classmethod
