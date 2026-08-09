@@ -7,7 +7,10 @@
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",
-    "build": "tauri build"
+    "build": "tauri build",
+    "build:mac": "tauri build --bundles app,dmg",
+    "build:win": "tauri build --bundles msi,nsis",
+    "build:linux": "tauri build --bundles deb,appimage,rpm"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"
