@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
 from .db import init_db
+from .logging_config import setup_logging
 from .routers import (
     ai,
     apikeys,
@@ -25,6 +26,8 @@ from .routers import (
     users,
     webhooks,
 )
+
+setup_logging()  # W11：console + 轮转文件双写（logs/app.log），进程启动即生效
 
 logger = logging.getLogger("datasail")
 

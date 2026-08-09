@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy as _copy
 import json
+import logging
 import re
 import time as _time
 import urllib.parse
@@ -32,6 +33,8 @@ from ..share import (
 from .deps import get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/flows", tags=["flows"])
+
+logger = logging.getLogger(__name__)
 
 
 def _next_version(current: str) -> str:
@@ -77,6 +80,7 @@ def create_flow(body: FlowSave, request: Request, db: Session = Depends(get_db),
     write_audit(db, user, "create", "flow", flow.id, {"name": flow.name}, ip=client_ip(request))
     db.commit()
     db.refresh(flow)
+    logger.info("flow created flow_id=%s name=%r user=%s", flow.id, flow.name, user.username)
     return flow
 
 
@@ -101,6 +105,7 @@ def update_flow(flow_id: int, body: FlowSave, request: Request, db: Session = De
     write_audit(db, user, "update", "flow", flow.id, {"name": flow.name}, ip=client_ip(request))
     db.commit()
     db.refresh(flow)
+    logger.info("flow updated flow_id=%s name=%r user=%s", flow_id, flow.name, user.username)
     return flow
 
 
@@ -111,6 +116,7 @@ def delete_flow(flow_id: int, request: Request, db: Session = Depends(get_db), u
     db.delete(flow)
     write_audit(db, user, "delete", "flow", flow.id, {"name": name}, ip=client_ip(request))
     db.commit()
+    logger.info("flow deleted flow_id=%s name=%r user=%s", flow_id, flow.name, user.username)
 
 
 @router.patch("/{flow_id}", response_model=FlowOut)
@@ -211,6 +217,7 @@ def publish_flow(flow_id: int, request: Request, db: Session = Depends(get_db), 
         {"name": flow.name, "version": version}, ip=client_ip(request),
     )
     db.commit()
+    logger.info("flow published flow_id=%s version=%s user=%s", flow.id, version, user.username)
     return {"flow_id": flow.id, "version": version, "url": f"/api/open/{flow.id}/{version}"}
 
 
@@ -315,6 +322,12 @@ def debug_run(
     _require_nodes(flow.dsl, "试运行")
     engine = build_engine(db, user)
     f = _dsl_to_flow(flow, flow.dsl)
+    logger.info(
+        "debug run start flow_id=%s user=%s params=%s",
+        flow_id,
+        user.username,
+        sorted((body.params or {}).keys()),
+    )
     result = engine.run(f, body.params)
     node_outputs = {
         nid: {
@@ -352,7 +365,21 @@ def debug_run(
         node_durations=result.node_durations or None,
     )
     if result.error:
+        logger.warning(
+            "debug run end flow_id=%s user=%s status=error duration_ms=%s error=%s",
+            flow_id,
+            user.username,
+            result.duration_ms,
+            result.error[:300],
+        )
         raise HTTPException(status_code=400, detail=result.error)
+    logger.info(
+        "debug run end flow_id=%s user=%s status=ok duration_ms=%s rows=%s",
+        flow_id,
+        user.username,
+        result.duration_ms,
+        row_count,
+    )
     return {
         "output": result.output,
         "outputs": {nid: out for nid, out in result.outputs.items()},

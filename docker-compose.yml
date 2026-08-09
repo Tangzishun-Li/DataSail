@@ -29,6 +29,9 @@ services:
       DATASAIL_JWT_SECRET: ${DATASAIL_JWT_SECRET:-change-me-in-production}
       DATASAIL_ADMIN_USERNAME: ${DATASAIL_ADMIN_USERNAME:-admin}
       DATASAIL_ADMIN_PASSWORD: ${DATASAIL_ADMIN_PASSWORD:-admin123}
+    volumes:
+      # W11：日志落盘持久化（容器内 /app/logs = backend/logs，轮转保留 3 份），重启不丢
+      - applogs:/app/logs
     depends_on:
       postgres:
         condition: service_healthy
@@ -48,6 +51,9 @@ services:
       DATASAIL_DATABASE_URL: postgresql+psycopg://datasail:datasail@postgres:5432/datasail
       DATASAIL_REDIS_URL: redis://redis:6379/0
       DATASAIL_JWT_SECRET: ${DATASAIL_JWT_SECRET:-change-me-in-production}
+    volumes:
+      # W11：与 backend 共享日志卷（worker 进程同样写 /app/logs/app.log）
+      - applogs:/app/logs
     depends_on:
       redis:
         condition: service_healthy
@@ -61,3 +67,4 @@ services:
 
 volumes:
   pgdata:
+  applogs:

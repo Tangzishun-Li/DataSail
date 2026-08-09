@@ -4,6 +4,9 @@ from __future__ import annotations
 from celery import Celery
 
 from .config import settings
+from .logging_config import setup_logging
+
+setup_logging()  # W11：Celery worker 独立进程，同样需要日志落盘（不经过 app.main）
 
 celery_app = Celery("datasail", broker=settings.redis_url, backend=settings.redis_url)
 celery_app.conf.update(task_track_started=True, timezone="Asia/Shanghai")
