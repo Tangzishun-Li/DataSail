@@ -1,0 +1,221 @@
+"""站内通知（F7）：通知写入 / 去重 / API Key 预警扫描。
+
+写通知的三个事件源：
+- schedule_failed：定时任务执行失败且重试耗尽（scheduler.execute_schedule）
+- run_failed：开放端口调用失败（routers/open.py，仅已发布流程）
+- key_expiring：API Key 7 天内过期 / 已过期未禁用 / 近 24h 用量 ≥80% 日限流容量
+  （scan_key_warnings 扫描，挂在天tick 与启动时执行）
+
+去重策略：失败类通知按 (user, kind, schedule_id|flow_id) 1 小时内去重，
+避免重试风暴/短时间重复失败刷屏；Key 预警为状态类，按 (user, kind, title)
+7 天去重（title 含 key 前缀，天然按 Key 隔离），避免每 30s 扫描重复写入。
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy.orm import Session
+
+from .models import ApiKey, Flow, FlowRun, FlowSchedule, Notification
+
+logger = logging.getLogger(__name__)
+
+UTC = timezone.utc
+
+KIND_SCHEDULE_FAILED = "schedule_failed"
+KIND_KEY_EXPIRING = "key_expiring"
+KIND_RUN_FAILED = "run_failed"
+
+# 失败类通知去重窗口：同 schedule/flow 1 小时内只留一条
+_FAIL_DEDUPE_HOURS = 1
+# Key 预警去重窗口：状态类通知 7 天内不重复（覆盖「7 天内过期」整个预警期）
+_KEY_DEDUPE_DAYS = 7
+# Key 预警：7 天内过期 / 近 24h 用量达日容量 80%
+_EXPIRY_WINDOW_DAYS = 7
+_USAGE_WINDOW_HOURS = 24
+_USAGE_RATIO = 0.8
+
+
+def _now_utc() -> datetime:
+    """当前 UTC 时间（带 tz）。落库比较统一用 aware，避免与 ORM 对象上的 aware 值比较报错。"""
+    return datetime.now(UTC)
+
+
+def create_notification(
+    db: Session,
+    *,
+    user_id: int,
+    kind: str,
+    title: str,
+    body: str = "",
+    flow_id: int | None = None,
+    schedule_id: int | None = None,
+) -> Notification:
+    """写入一条站内通知（不提交，由调用方统一 commit；flush 保证同会话去重查询可见）。"""
+    n = Notification(
+        user_id=user_id,
+        kind=kind,
+        title=title,
+        body=body,
+        flow_id=flow_id,
+        schedule_id=schedule_id,
+    )
+    db.add(n)
+    db.flush()
+    return n
+
+
+def _has_recent(
+    db: Session,
+    *,
+    user_id: int,
+    kind: str,
+    title: str | None = None,
+    flow_id: int | None = None,
+    schedule_id: int | None = None,
+    hours: int,
+) -> bool:
+    """hours 小时内是否已存在同类通知（按给定维度匹配，None 维度不参与过滤）。"""
+    q = db.query(Notification.id).filter(
+        Notification.user_id == user_id,
+        Notification.kind == kind,
+        Notification.created_at >= _now_utc() - timedelta(hours=hours),
+    )
+    if title is not None:
+        q = q.filter(Notification.title == title)
+    if flow_id is not None:
+        q = q.filter(Notification.flow_id == flow_id)
+    if schedule_id is not None:
+        q = q.filter(Notification.schedule_id == schedule_id)
+    return db.query(q.exists()).scalar() is True
+
+
+def notify_schedule_failed(db: Session, schedule: FlowSchedule, error: str) -> None:
+    """定时任务执行失败（重试耗尽 / 未配置重试）：写站内通知，同任务 1 小时内去重。
+
+    资源已删（flow 不存在）时仍以 schedule 自身信息发通知；owner 缺失（存量数据
+    未回填）则跳过。
+    """
+    user_id = schedule.owner_id
+    if user_id is None:
+        return
+    if _has_recent(
+        db,
+        user_id=user_id,
+        kind=KIND_SCHEDULE_FAILED,
+        schedule_id=schedule.id,
+        hours=_FAIL_DEDUPE_HOURS,
+    ):
+        return
+    flow = db.get(Flow, schedule.flow_id)
+    flow_name = flow.name if flow else f"流程 #{schedule.flow_id}"
+    create_notification(
+        db,
+        user_id=user_id,
+        kind=KIND_SCHEDULE_FAILED,
+        title=f"定时任务「{schedule.name}」执行失败",
+        body=f"{flow_name}（{schedule.cron}）：{(error or '执行失败')[:200]}",
+        flow_id=schedule.flow_id,
+        schedule_id=schedule.id,
+    )
+    logger.info("notification created kind=schedule_failed schedule_id=%s user_id=%s", schedule.id, user_id)
+
+
+def notify_run_failed(db: Session, flow: Flow, *, version: str = "", error: str = "") -> None:
+    """开放端口调用失败（仅已发布流程，由调用方保证）：写站内通知，同流程 1 小时内去重。"""
+    user_id = flow.owner_id
+    if user_id is None or flow.archived:
+        return
+    if _has_recent(
+        db,
+        user_id=user_id,
+        kind=KIND_RUN_FAILED,
+        flow_id=flow.id,
+        hours=_FAIL_DEDUPE_HOURS,
+    ):
+        return
+    prefix = f"版本 {version}：" if version else ""
+    create_notification(
+        db,
+        user_id=user_id,
+        kind=KIND_RUN_FAILED,
+        title=f"流程「{flow.name}」开放端口运行失败",
+        body=f"{prefix}{(error or '执行失败')[:200]}",
+        flow_id=flow.id,
+    )
+    logger.info("notification created kind=run_failed flow_id=%s user_id=%s", flow.id, user_id)
+
+
+def scan_key_warnings(db: Session) -> list[dict]:
+    """扫描 API Key 写预警通知（状态类：同类通知 7 天内去重）。
+
+    - 启用中且 7 天内过期 → key_expiring「即将过期」
+    - 启用中且已过期 → key_expiring「已过期」（开放调用将直接失败）
+    - 近 24h 开放调用量 ≥ 日限流容量 80% → key_expiring「用量接近上限」
+
+    用量口径：flow_runs 中 source=open 且 api_key_id 匹配的近 24h 成功+失败调用数
+    （限流拒绝也有记录，一并计入）。返回本次新写入的通知摘要（测试用）。
+    """
+    created: list[dict] = []
+    now = _now_utc()
+    keys = (
+        db.query(ApiKey)
+        .filter(ApiKey.enabled.is_(True))
+        .all()
+    )
+    for k in keys:
+        if k.owner_id is None:
+            continue  # 存量 Key（未回填归属）：不打扰任何用户
+        prefix = k.key_prefix or ""
+        if k.expires_at is not None:
+            exp = k.expires_at
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=UTC)
+            if exp < now:
+                title = f"API Key「{k.name}」已过期（{prefix}…）"
+                body = "该 Key 已过期，开放端口调用将直接失败，请停用或重新生成。"
+                if not _has_recent(
+                    db, user_id=k.owner_id, kind=KIND_KEY_EXPIRING, title=title, hours=_KEY_DEDUPE_DAYS * 24
+                ):
+                    create_notification(
+                        db, user_id=k.owner_id, kind=KIND_KEY_EXPIRING, title=title, body=body
+                    )
+                    created.append({"key_id": k.id, "reason": "expired"})
+            elif exp <= now + timedelta(days=_EXPIRY_WINDOW_DAYS):
+                days = max(1, (exp - now).days + (1 if (exp - now).seconds > 0 else 0))
+                title = f"API Key「{k.name}」即将过期（{prefix}…）"
+                body = f"剩余 {days} 天（{exp.isoformat()}），请及时续期或重新生成 Key。"
+                if not _has_recent(
+                    db, user_id=k.owner_id, kind=KIND_KEY_EXPIRING, title=title, hours=_KEY_DEDUPE_DAYS * 24
+                ):
+                    create_notification(
+                        db, user_id=k.owner_id, kind=KIND_KEY_EXPIRING, title=title, body=body
+                    )
+                    created.append({"key_id": k.id, "reason": "expiring"})
+        # 用量预警：近 24h 调用量 ≥ 80% × 每分钟限流 × 1440 分钟
+        daily_capacity = k.rate_limit_per_minute * 1440
+        if daily_capacity > 0:
+            used = (
+                db.query(FlowRun)
+                .filter(
+                    FlowRun.api_key_id == k.id,
+                    FlowRun.source == "open",
+                    FlowRun.created_at >= now - timedelta(hours=_USAGE_WINDOW_HOURS),
+                )
+                .count()
+            )
+            if used >= daily_capacity * _USAGE_RATIO:
+                pct = round(used / daily_capacity * 100)
+                title = f"API Key「{k.name}」调用量接近限流上限（{prefix}…）"
+                body = f"近 24 小时调用 {used} 次，已达日容量 {daily_capacity} 的 {pct}%，请注意扩容或调整限流。"
+                if not _has_recent(
+                    db, user_id=k.owner_id, kind=KIND_KEY_EXPIRING, title=title, hours=_KEY_DEDUPE_DAYS * 24
+                ):
+                    create_notification(
+                        db, user_id=k.owner_id, kind=KIND_KEY_EXPIRING, title=title, body=body
+                    )
+                    created.append({"key_id": k.id, "reason": "usage"})
+    if created:
+        logger.info("notification created kind=key_expiring count=%s", len(created))
+    return created

@@ -1,0 +1,88 @@
+"""站内通知（F7）：列表 / 未读数 / 标记已读。仅本人可见（管理员也不例外）。
+
+通知只由系统事件写入（notify.py），无对外创建接口；越权防护：
+- 列表/未读数按 user_id 过滤当前用户；
+- 标记已读时校验归属，他人通知一律 404（不泄露存在性）。
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
+
+from ..db import get_db
+from ..models import Notification, User
+from .deps import get_current_user
+
+router = APIRouter(prefix="/api/notifications", tags=["notifications"])
+
+
+def _row(n: Notification) -> dict:
+    return {
+        "id": n.id,
+        "kind": n.kind,
+        "title": n.title,
+        "body": n.body,
+        "flow_id": n.flow_id,
+        "schedule_id": n.schedule_id,
+        "read": n.read_at is not None,
+        "created_at": n.created_at.isoformat() if n.created_at else None,
+    }
+
+
+@router.get("")
+def list_notifications(
+    limit: int = Query(default=50, ge=1, le=200),
+    unread_only: int = Query(default=0, ge=0, le=1),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """通知列表（新 → 旧）。unread_only=1 只返回未读。仅本人可见。"""
+    q = db.query(Notification).filter(Notification.user_id == user.id)
+    if unread_only:
+        q = q.filter(Notification.read_at.is_(None))
+    rows = q.order_by(Notification.id.desc()).limit(limit).all()
+    return [_row(n) for n in rows]
+
+
+@router.get("/unread-count")
+def unread_count(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """未读数（顶栏铃铛红点）。"""
+    n = (
+        db.query(Notification)
+        .filter(Notification.user_id == user.id, Notification.read_at.is_(None))
+        .count()
+    )
+    return {"count": n}
+
+
+@router.post("/{notification_id}/read")
+def mark_read(
+    notification_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """标记单条已读（幂等）。他人的通知统一 404。"""
+    n = db.get(Notification, notification_id)
+    if not n or n.user_id != user.id:
+        raise HTTPException(status_code=404, detail="通知不存在")
+    if n.read_at is None:
+        n.read_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        db.commit()
+    return {"ok": True}
+
+
+@router.post("/read-all")
+def mark_all_read(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """全部标为已读，返回本次更新条数。"""
+    updated = (
+        db.query(Notification)
+        .filter(Notification.user_id == user.id, Notification.read_at.is_(None))
+        .update(
+            {Notification.read_at: datetime.now(timezone.utc).replace(tzinfo=None)},
+            synchronize_session=False,
+        )
+    )
+    db.commit()
+    return {"updated": updated}
