@@ -89,21 +89,65 @@ npm run dev   # http://localhost:5173，/api 代理到 8000
 
 ### 方式三：桌面客户端（Tauri）
 
-同一前端打包为 macOS 桌面 App（Tauri 2，webview 加载 React 构建产物，与 Web 版完全同源）：
+同一前端打包为桌面 App（Tauri 2，webview 加载 React 构建产物，与 Web 版完全同源），支持 **macOS / Windows / Linux** 三大平台：
+
+**多平台构建总览**
+
+| 平台 | 产物 | 构建环境 |
+|------|------|----------|
+| macOS | `.app` / `.dmg` | 本机构建（Apple Silicon / Intel 均可） |
+| Windows | `.msi` / `.exe`（NSIS） | 需 Windows 机器或虚拟机 |
+| Linux | `.deb` / `.AppImage` / `.rpm` | 需 Linux 机器 |
+
+**一键脚本**（推荐）
 
 ```bash
-# 一键启动（自动拉起后端 + 打开 App）——日常使用只需这一条
-bash scripts/open-desktop.sh
-
-# 手动构建
-# 前置：Rust 工具链（rustup/cargo）+ Node 22+
-cd desktop
-npm install
-npm run tauri dev      # 开发模式：自动起 vite dev server + 应用窗口
-npm run tauri build    # 发布：产出 DataSail.app（target/release/bundle/macos/）
+bash scripts/build-desktop.sh   # macOS / Linux
+scripts/build-desktop.ps1       # Windows（PowerShell 运行）
+bash scripts/build-all.sh       # 桌面端 + Docker 镜像全部构建
 ```
 
-`scripts/open-desktop.sh` 会先检查 `http://127.0.0.1:8000/api/health`，后端未运行时自动用 `backend/.venv` 启动，再打开 `DataSail.app`。构建后也可以直接把 `desktop/src-tauri/target/release/bundle/macos/DataSail.app` 拖到「应用程序」或桌面双击使用。
+**手动构建**
+
+```bash
+cd desktop
+npm install
+npm run tauri build    # 发布：默认构建 tauri.conf.json 配置的所有平台 targets
+npm run tauri dev      # 开发模式：自动起 vite dev server + 应用窗口
+```
+
+**快捷脚本**（构建单平台产物；若 desktop/package.json 尚未添加 `build:mac` 等脚本，用下方等价命令，以实际 package.json 为准）
+
+```bash
+cd desktop
+npm run build:mac      # macOS：.app + .dmg
+npm run build:win      # Windows：.msi + .exe（NSIS）
+npm run build:linux    # Linux：.deb + .AppImage + .rpm
+
+# 等价手动命令：npx tauri build --bundles <目标>
+npx tauri build --bundles app,dmg           # macOS
+npx tauri build --bundles msi,nsis          # Windows
+npx tauri build --bundles deb,appimage,rpm  # Linux
+```
+
+**各平台前置条件**（均需 Rust 工具链 rustup/cargo + Node 22+）
+
+- **macOS**：Xcode Command Line Tools（`xcode-select --install`）
+- **Windows**：Microsoft C++ Build Tools（勾选「使用 C++ 的桌面开发」工作负载）；不需要 WebKit——Tauri 2 在 Windows 使用系统自带的 WebView2。详细步骤见 [docs/build-windows.md](docs/build-windows.md)
+- **Linux**：WebKitGTK 4.1 等系统依赖（libwebkit2gtk-4.1-dev / libgtk-3-dev / librsvg2-dev 等），发行版差异详见 [docs/build-linux.md](docs/build-linux.md)
+
+**桌面端启动器**（自动拉起后端 + 打开 App，日常使用只需这一条）
+
+```bash
+bash scripts/open-desktop.sh    # macOS / Linux（自动识别平台）
+scripts/open-desktop.ps1        # Windows（PowerShell）
+```
+
+`scripts/open-desktop.sh` 会先检查 `http://127.0.0.1:8000/api/health`，后端未运行时自动用 `backend/.venv` 启动，再打开对应平台的 App。macOS 构建后也可以直接把 `desktop/src-tauri/target/release/bundle/macos/DataSail.app` 拖到「应用程序」或桌面双击使用。
+
+**Docker 多架构部署**：Docker 镜像支持 **amd64 / arm64 双架构**（NAS 部署友好），构建与推送步骤见 [docs/build-docker.md](docs/build-docker.md)。
+
+> **本项目不依赖 CI/CD**：仓库中没有 GitHub Actions 等任何自动化流水线，全部产物由**本地脚本**构建（用户要求，规避 GitHub Actions 免费额度限流）；构建、发布、部署均在本机手动执行。
 
 桌面 App 的后端地址解析优先级：
 
