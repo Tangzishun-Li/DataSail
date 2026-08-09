@@ -1022,7 +1022,7 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
           )}
 
           {nodeType === 'join' && (
-            <JoinEditor cfg={cfg} patchCfg={patchCfg} nodes={nodes} />
+            <JoinEditor cfg={cfg} patchCfg={patchCfg} nodes={nodes} edges={edges} datasources={datasources} />
           )}
 
           {nodeType === 'transform' && (
@@ -1248,7 +1248,19 @@ function MockEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p:
 
 /* ---------- 连接节点：左右表选择 ---------- */
 
-function JoinEditor({ cfg, patchCfg, nodes }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void; nodes: Node[] }) {
+function JoinEditor({
+  cfg,
+  patchCfg,
+  nodes,
+  edges,
+  datasources,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  nodes: Node[]
+  edges: Edge[]
+  datasources: { id: number; name: string }[]
+}) {
   const nodeOptions = nodes
     .filter((n) => n.id !== (cfg.left_node === n.id ? cfg.right_node : cfg.left_node))
     .map((n) => {
@@ -1258,6 +1270,21 @@ function JoinEditor({ cfg, patchCfg, nodes }: { cfg: Record<string, any>; patchC
       return { id: n.id, label: `${label}（${NODE_META[d.nodeType]?.label ?? '节点'}）` }
     })
   const nodeLabels = Object.fromEntries(nodeOptions.map((o) => [o.id, o.label]))
+
+  // F5：左右两侧沿入边回溯「最终数据源」，识别跨库/跨源连接
+  const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes])
+  const srcInfo = useMemo(() => {
+    const left = traceUpstreamSource(cfg.left_node, byId, edges, datasources)
+    const right = traceUpstreamSource(cfg.right_node, byId, edges, datasources)
+    const resolvable = !!(cfg.left_node && cfg.right_node && left && right)
+    // 两侧都解析到同一数据源 → 单库连接，零干扰不提示
+    const sameSource =
+      resolvable &&
+      left!.kind === 'datasource' &&
+      right!.kind === 'datasource' &&
+      left!.id === right!.id
+    return { left, right, resolvable, sameSource }
+  }, [cfg.left_node, cfg.right_node, byId, edges, datasources])
 
   return (
     <>
@@ -1281,6 +1308,30 @@ function JoinEditor({ cfg, patchCfg, nodes }: { cfg: Record<string, any>; patchC
           mono
         />
       </Field>
+
+      {!srcInfo.resolvable && (
+        <div className="hint">请先连接左右输入：选择左/右表节点，并确认其上游已连线。</div>
+      )}
+      {srcInfo.resolvable && !srcInfo.sameSource && (
+        <div
+          data-testid="join-cross-source-warning"
+          className="rounded-md border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-2.5 py-2"
+        >
+          <div className="text-[11px] leading-relaxed text-[#fcd34d]">
+            ⚠ 跨库/跨源连接：字段名冲突与类型差异可能导致结果异常，建议先转换统一
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            <span className="badge badge-blue" title="左表最终数据源">
+              左 · {srcInfo.left!.name}
+            </span>
+            <span className="text-[10px] text-[var(--text-3)]">×</span>
+            <span className="badge badge-amber" title="右表最终数据源">
+              右 · {srcInfo.right!.name}
+            </span>
+          </div>
+        </div>
+      )}
+
       <SelectField
         label="连接类型"
         value={cfg.join_type}
@@ -1292,7 +1343,7 @@ function JoinEditor({ cfg, patchCfg, nodes }: { cfg: Record<string, any>; patchC
         <Input label="左表 Key" value={cfg.left_key} onChange={(v) => patchCfg({ left_key: v })} mono placeholder="product_id" />
         <Input label="右表 Key" value={cfg.right_key} onChange={(v) => patchCfg({ right_key: v })} mono placeholder="id" />
       </div>
-      <Input label="右表字段前缀（可选）" value={cfg.right_prefix} onChange={(v) => patchCfg({ right_prefix: v })} mono placeholder="如 inv_" hint="留空时：与左表重名字段自动加 r_ 前缀，join key 列不输出。" />
+      <Input label="右表字段前缀（可选）" value={cfg.right_prefix} onChange={(v) => patchCfg({ right_prefix: v })} mono placeholder="如 inv_" hint="留空时：与左表重名字段自动加 r_ 前缀，重命名后仍冲突追加 _2 序号；join key 列不输出。" />
       <div className="hint">左右表须与当前节点连线，且位于其上游；未连线会执行报错。</div>
     </>
   )
@@ -2061,6 +2112,74 @@ function collectUpstreamFields(nodes: Node[], edges: Edge[], nodeId: string): st
   }
   visit(nodeId)
   return fields
+}
+
+/* ---------- F5：join 跨库/跨源识别 ---------- */
+
+/** join 一侧解析到的最终数据源信息。null = 沿入边回溯不到任何数据源节点（未选择/未连线）。 */
+type JoinSourceInfo =
+  | { kind: 'datasource'; id: number; name: string }
+  | { kind: 'file'; name: string }
+  | { kind: 'http'; name: string }
+  | { kind: 'mixed'; name: string }
+  | { kind: 'unknown'; name: string }
+  | null
+
+/** 沿入边回溯节点链，解析「最终数据源」：sql_source → 数据源 id/名称；
+ * csv_source/excel_source → 文件类；http_source → 外部接口；constant/start → 合成数据（未知来源）。
+ * 中间经过 transform/script 等处理节点时沿入边继续回溯；多路输入来源不一致 → mixed。
+ * 与 collectUpstreamFields 同款守卫：seen 防环、note 无输出直接跳过。 */
+function traceUpstreamSource(
+  nodeId: string | undefined,
+  byId: Map<string, Node>,
+  edges: Edge[],
+  datasources: { id: number; name: string }[],
+  seen: Set<string> = new Set(),
+): JoinSourceInfo {
+  if (!nodeId || seen.has(nodeId)) return null
+  seen.add(nodeId)
+  const node = byId.get(nodeId)
+  if (!node) return null
+  const d = node.data as RFNodeData | undefined
+  const cfg = d?.config || {}
+  switch (d?.nodeType) {
+    case 'sql_source': {
+      const dsId = cfg.datasource_id
+      if (dsId == null) return { kind: 'unknown', name: '未选数据源' }
+      const ds = datasources.find((x) => x.id === dsId)
+      return { kind: 'datasource', id: dsId, name: ds ? ds.name : `数据源 #${dsId}` }
+    }
+    case 'csv_source':
+      return { kind: 'file', name: 'CSV 文本' }
+    case 'excel_source':
+      return { kind: 'file', name: cfg.filename || 'Excel 文件' }
+    case 'http_source':
+      return { kind: 'http', name: cfg.url || 'HTTP 接口' }
+    case 'constant':
+      return { kind: 'unknown', name: '常量数据' }
+    case 'start':
+      return { kind: 'unknown', name: '开始参数' }
+    case 'join':
+      return { kind: 'unknown', name: '连接结果' }
+    case 'note':
+      return null
+    default: {
+      // transform / union / script / validate / window / chart / output / branch：沿入边继续回溯
+      const inputs = edges.filter((e) => e.target === nodeId && e.source !== nodeId)
+      if (inputs.length === 0) return null
+      const found: NonNullable<JoinSourceInfo>[] = []
+      for (const e of inputs) {
+        const s = traceUpstreamSource(e.source, byId, edges, datasources, seen)
+        if (s) found.push(s)
+      }
+      if (found.length === 0) return null
+      const key = (s: NonNullable<JoinSourceInfo>) =>
+        s.kind === 'datasource' ? `ds:${s.id}` : `${s.kind}:${s.name}`
+      const uniq = [...new Map(found.map((s) => [key(s), s])).values()]
+      if (uniq.length === 1) return uniq[0]
+      return { kind: 'mixed', name: uniq.map((s) => s.name).join(' + ') }
+    }
+  }
 }
 
 /** 上游字段提示条：点击填充当前输入框 */
