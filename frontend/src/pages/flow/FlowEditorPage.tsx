@@ -116,6 +116,10 @@ export default function FlowEditorPage() {
     dirtyRef.current = dirty
   }, [dirty])
 
+  /** 保存完成时 +1：强制重渲染刷新「未保存」标记（savedRef 是 ref，不会自行触发渲染） */
+  const [saveEpoch, setSaveEpoch] = useState(0)
+  void saveEpoch // 仅作渲染触发信号（值本身无意义）
+
   const flash = (ok: boolean, text: string) => (ok ? toast.success(text) : toast.error(text))
 
   const load = useCallback(async () => {
@@ -252,6 +256,7 @@ export default function FlowEditorPage() {
         await flowApi.update(flowId, { name, description, dsl: { ...dsl, field_notes: fieldNotes } })
         savedRef.current = snapshot()
         dirtyRef.current = false
+        setSaveEpoch((e) => e + 1) // 强制重渲染刷新「未保存」标记
         if (!opts?.silent) flash(true, '已保存')
       } catch (err: any) {
         flash(false, `保存失败：${err.message}`)

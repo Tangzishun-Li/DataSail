@@ -197,7 +197,7 @@ export default function DataSourcesPage() {
       {showForm && (
         <Modal title={editing ? `编辑数据源「${editing.name}」` : '新增数据源'} width={560} onClose={closeForm}>
           <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
-            <input className="input sm:col-span-2" placeholder="名称（必填）" value={form.name} onChange={(e) => set('name', e.target.value)} required />
+            <input autoFocus className="input sm:col-span-2" placeholder="名称（必填）" value={form.name} onChange={(e) => set('name', e.target.value)} required />
             <Select
               value={form.db_type}
               options={['mysql', 'postgresql', 'sqlite']}
