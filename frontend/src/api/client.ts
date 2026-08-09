@@ -1,5 +1,5 @@
 // API 客户端：JWT 管理 + fetch 封装
-import type { ScheduleItem, ScheduleRun, StatsOverview } from '../types'
+import type { DataSource, ScheduleItem, ScheduleRun, StatsOverview } from '../types'
 
 const TOKEN_KEY = 'datasail_token'
 
@@ -124,12 +124,14 @@ export const usersApi = {
 }
 
 export const dataSourceApi = {
-  list: () => api('/api/datasources'),
+  list: () => api<DataSource[]>('/api/datasources'),
   create: (body: any) => api('/api/datasources', { method: 'POST', body: JSON.stringify(body) }),
+  patch: (id: number, body: any) => api(`/api/datasources/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   remove: (id: number) => api(`/api/datasources/${id}`, { method: 'DELETE' }),
   test: (id: number) => api(`/api/datasources/${id}/test`, { method: 'POST' }),
   /** B3：删除前查询引用该数据源的流程（后端扫描 flows.dsl 的 datasource_id） */
   refs: (id: number) => api<{ total: number; flows: { id: number; name: string }[] }>(`/api/datasources/${id}/refs`),
+  referencingFlows: (id: number) => api<{ id: number; name: string }[]>(`/api/datasources/${id}/flows`),
 }
 
 /** Run 13：Excel/CSV 文件资产（excel_source 节点数据来源） */
