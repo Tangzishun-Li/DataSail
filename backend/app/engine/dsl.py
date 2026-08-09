@@ -370,9 +370,16 @@ class NoteConfig(BaseModel):
     """便签节点（Run 13）：纯注释，不参与数据流执行。
 
     仅编辑态渲染；引擎执行时直接跳过（不产生数据帧、不参与拓扑）。
+    color / font_size 为画布样式偏好（前端透传，引擎不读取）。
     """
 
     text: str = ""
+    # 预设底色：yellow / pink / blue / green
+    color: str = "yellow"
+    # 字号：sm / md / lg
+    font_size: str = "md"
+
+
 class ChartSeries(BaseModel):
     """图表节点系列：一个数值字段对应一条柱/线/扇区。"""
 

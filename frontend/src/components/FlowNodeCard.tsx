@@ -1,7 +1,7 @@
 import { Handle, Position } from '@xyflow/react'
 import { lazy, Suspense } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
-import { NODE_META } from '../types'
+import { NOTE_COLORS, NOTE_FONT_SIZES, NODE_META } from '../types'
 import type { NodeType } from '../types'
 import type { RFNodeData } from '../lib/dsl'
 import type { ChartSpec } from './ChartView'
@@ -191,8 +191,10 @@ ensureNodeStyles()
 export default function FlowNodeCard({ data, selected }: { data: RFNodeData; selected?: boolean }) {
   const meta = NODE_META[data.nodeType]
   const accent = nodeAccent(data.nodeType)
-  // 便签节点：纯注释卡片，无连接点
+  // 便签节点：纯注释卡片，无连接点；底色/字号来自 config（C9）
   if (data.nodeType === 'note') {
+    const c = NOTE_COLORS[data.config?.color] ?? NOTE_COLORS.yellow
+    const fs = NOTE_FONT_SIZES[data.config?.font_size] ?? NOTE_FONT_SIZES.md
     return (
       <div
         className={`ds-node-card w-44 rounded-[12px] border bg-[#26262b]/95 ${selected ? 'ds-node-select' : 'ds-node-enter'} ${
@@ -205,17 +207,22 @@ export default function FlowNodeCard({ data, selected }: { data: RFNodeData; sel
                 boxShadow: '0 0 0 1px rgba(59,130,246,0.4), 0 0 24px rgba(59,130,246,0.28), 0 4px 16px rgba(0,0,0,0.45)',
               }
             : {
-                borderColor: `${accent}59`,
+                borderColor: c.border,
                 boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.04), 0 2px 10px rgba(0,0,0,0.45)',
               }
         }
       >
-        <div className="flex items-center gap-1.5 border-b px-3 py-1.5" style={{ borderColor: `${accent}26` }}>
+        <div className="flex items-center gap-1.5 border-b px-3 py-1.5" style={{ borderColor: `${c.border}33` }}>
           <NodeIcon type="note" accent={accent} />
-          <span className="truncate text-[13px] font-semibold text-[var(--text)]">{data.label || '便签'}</span>
+          <span className="truncate text-[13px] font-semibold" style={{ color: c.text }}>
+            {data.label || '便签'}
+          </span>
         </div>
-        <div className="whitespace-pre-wrap break-words px-3 py-2 text-xs leading-relaxed text-[var(--text-2)]">
-          {data.config?.text || <span className="text-[var(--text-3)]">双击编辑便签内容…</span>}
+        <div
+          className={`whitespace-pre-wrap break-words px-3 py-2 leading-relaxed ${fs.cls}`}
+          style={{ color: c.text }}
+        >
+          {data.config?.text || <span className="opacity-60">双击编辑便签内容…</span>}
         </div>
       </div>
     )
