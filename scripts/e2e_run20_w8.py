@@ -227,7 +227,10 @@ def main():
             toggle.click()
             page.wait_for_selector('[data-testid="mock-toggle"] button[role="switch"][aria-checked="true"]', timeout=5000)
             check("重新打开开关 → 默认 10 行", True)
-            rows_input = page.locator("input[type=number]").first
+            # 行数输入（W1 合并后 sql_source 面板多了 缓存/超时/上限 等 number 输入，
+            # 不能再用 input[type=number] 第一个——精确锚定「示例数据（mock）」区块内的行数输入；
+            # 注意：区块 data-testid 含全角括号，CSS 属性选择器匹配不到，必须用 XPath）
+            rows_input = page.locator('xpath=//button[@data-testid="ds-section-示例数据（mock）"]/ancestor::div[1]//input[@type="number"]')
             rows_input.fill("5")
             check("行数输入生效", rows_input.input_value() == "5", rows_input.input_value())
 
