@@ -27,6 +27,14 @@ def _sh_now() -> datetime:
     return datetime.now(TZ)
 
 
+def _snapshots(params: dict | None, output: Any) -> tuple[dict | None, Any]:
+    """S2：脱敏入参快照 + 输出预览（延迟 import，避免与 models 循环依赖）。"""
+    from .run_snapshot import output_preview as build_output_preview
+    from .run_snapshot import request_params_snapshot
+
+    return request_params_snapshot(params), build_output_preview(output)
+
+
 def validate_cron(expr: str) -> None:
     """校验 5 段 cron 表达式（分 时 日 月 周），非法抛 ValueError（带中文信息）。"""
     expr = (expr or "").strip()
@@ -135,6 +143,8 @@ def execute_schedule(db, schedule) -> dict:
         schedule.retries_used = 0
         schedule.next_run_at = next_run_utc(schedule.cron, now_utc)
 
+    # S2：定时任务同样打详情快照（脱敏入参 / 输出预览）
+    _masked_params, _preview = _snapshots(params, result.output)
     record_run(
         db,
         flow_id=schedule.flow_id,
@@ -147,6 +157,8 @@ def execute_schedule(db, schedule) -> dict:
         params_keys=list(params.keys()),
         params=params,
         node_durations=result.node_durations,
+        request_params_masked=_masked_params,
+        output_preview=_preview,
     )
     db.commit()
     if result.error:

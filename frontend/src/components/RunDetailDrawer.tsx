@@ -1,0 +1,292 @@
+import { useEffect, useMemo } from 'react'
+import EmptyState from './EmptyState'
+import { LoadError, SkeletonBlock } from './Skeleton'
+import type { FlowRun } from '../types'
+
+/**
+ * S2 运行详情抽屉：单次调用「发了什么参数（脱敏）、返回什么、多久」。
+ *
+ * - 右侧滑出 + 遮罩点击/Esc 关闭；
+ * - 请求参数只读 JSON（脱敏快照 request_params_masked，敏感键永远显示 ******）；
+ * - 响应预览表格（前 10 行，沿用试运行结果面板的表格样式）；
+ * - 耗时/状态徽标、错误红色块；
+ * - 历史数据（has_detail=false，无快照字段）→ EmptyState「该版本未记录详情」。
+ */
+const SOURCE_LABEL: Record<string, string> = {
+  open: '开放端口',
+  debug: '试运行',
+  schedule: '定时任务',
+  webhook: 'Webhook',
+}
+
+const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms} ms`)
+
+function StatusBadge({ status }: { status: FlowRun['status'] }) {
+  if (status === 'ok') return <span className="badge badge-green">成功</span>
+  if (status === 'error') return <span className="badge badge-red">失败</span>
+  return <span className="badge badge-amber">限流</span>
+}
+
+const cellText = (v: unknown) => {
+  if (v === null || v === undefined) return ''
+  return typeof v === 'object' ? JSON.stringify(v) : String(v)
+}
+
+/** 响应预览表格：记录型输出（{records, total}）渲染前 10 行；其它形状 JSON 展示 */
+function PreviewBlock({ preview }: { preview: any }) {
+  const records = Array.isArray(preview?.records) ? preview.records : null
+  const cols = useMemo(() => {
+    if (!records) return []
+    const set = new Set<string>()
+    for (const r of records) for (const k of Object.keys(r ?? {})) set.add(k)
+    return [...set]
+  }, [records])
+
+  if (!records) {
+    return (
+      <div className="max-h-64 overflow-auto rounded-md border border-[#333338] bg-[#151517] p-3">
+        <pre className="font-mono text-[10px] leading-relaxed text-[#a1a1aa]">
+          {preview === null || preview === undefined ? '无输出' : JSON.stringify(preview, null, 1)}
+        </pre>
+      </div>
+    )
+  }
+  if (records.length === 0) {
+    return (
+      <div className="rounded-md border border-dashed border-[#333338] p-4 text-center text-[11px] text-[#6f6f78]">
+        无输出记录
+      </div>
+    )
+  }
+  return (
+    <div className="overflow-x-auto rounded-md border border-[#333338]">
+      <table className="tbl !text-xs">
+        <thead>
+          <tr>
+            {cols.map((c) => (
+              <th key={c} className="font-mono">
+                {c}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {records.map((r: any, i: number) => (
+            <tr key={i}>
+              {cols.map((c) => (
+                <td key={c} className="max-w-[140px] truncate font-mono text-[11px]" title={cellText(r?.[c])}>
+                  {cellText(r?.[c])}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+export default function RunDetailDrawer({
+  run,
+  loading,
+  error,
+  onRetry,
+  onClose,
+}: {
+  run: FlowRun | null
+  loading: boolean
+  error: string
+  onRetry: () => void
+  onClose: () => void
+}) {
+  // Esc 关闭：用 capture 阶段监听，避免与 Modal 等 bubble 监听器同处一个派发队列时
+  // 被 React 的同步 flush（先注册者 setState 触发重渲染 → 中途移除后注册者监听器）吞掉。
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    document.addEventListener('keydown', esc, true)
+    return () => document.removeEventListener('keydown', esc, true)
+  }, [onClose])
+
+  const params = run?.request_params_masked
+  const paramsTruncated = !!(params && (params as any).__truncated__)
+  const paramsKeys = paramsTruncated ? (params as any).keys ?? [] : []
+  const preview = run?.output_preview
+  const previewTotal = typeof preview?.total === 'number' ? preview.total : null
+  const durations = run?.node_durations ?? {}
+  const waterfall = Object.entries(durations).sort((a, b) => b[1] - a[1])
+  const maxMs = Math.max(1, ...waterfall.map(([, ms]) => ms))
+  const output = run?.output
+  const hasFullOutput = output !== undefined && output !== null
+
+  return (
+    <div
+      className="fixed inset-0 z-[100] flex justify-end bg-black/60 backdrop-blur-sm"
+      onMouseDown={onClose}
+      data-testid="run-detail-drawer"
+    >
+      <div
+        className="ds-drawer-in motion-reduce:animate-none flex h-full w-[600px] max-w-[94vw] flex-col border-l border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_97%,transparent)] shadow-[-24px_0_60px_rgba(0,0,0,.5)] backdrop-blur-xl"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        {/* 头部 */}
+        <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
+          <div>
+            <div className="text-[14px] font-semibold text-[var(--text)]">运行详情 #{run?.id ?? '—'}</div>
+            <div className="mt-0.5 text-[11px] text-[var(--text-3)]">
+              {run?.flow_name ? `${run.flow_name} · ` : ''}
+              {run ? SOURCE_LABEL[run.source] ?? run.source : ''}
+              {run?.version ? ` · ${run.version}` : ''}
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className="rounded-md p-1 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] active:scale-90"
+            title="关闭（Esc）"
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+              <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
+
+        {/* 内容 */}
+        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
+          {loading ? (
+            <div className="space-y-3" data-testid="run-detail-skeleton">
+              {[0, 1, 2, 3].map((i) => (
+                <SkeletonBlock key={i} className="h-16 w-full" />
+              ))}
+            </div>
+          ) : (
+            <>
+              {error && <LoadError compact message={`详情加载失败：${error}`} onRetry={onRetry} />}
+
+              {run && (
+                <>
+                  {/* 概览徽标 */}
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md border border-[#333338] bg-[#232327] px-3 py-2 text-[11px] text-[#a1a1aa]">
+                    <span className="flex items-center gap-1.5">
+                      <StatusBadge status={run.status} />
+                    </span>
+                    <span>
+                      耗时：<span className="font-mono text-[#e4e4e7]">{fmtMs(run.duration_ms)}</span>
+                    </span>
+                    <span>
+                      输出：<span className="font-mono text-[#e4e4e7]">{run.row_count}</span> 行
+                    </span>
+                    <span>
+                      时间：
+                      <span className="font-mono text-[#e4e4e7]">
+                        {run.started_at || run.created_at ? new Date(run.started_at || run.created_at!).toLocaleString() : '—'}
+                      </span>
+                    </span>
+                  </div>
+
+                  {/* 错误信息（红色块） */}
+                  {run.error && (
+                    <div
+                      className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]"
+                      data-testid="run-detail-error"
+                    >
+                      错误：{run.error}
+                    </div>
+                  )}
+
+                  {run.has_detail === false ? (
+                    <EmptyState
+                      bare
+                      compact
+                      title="该版本未记录详情"
+                      description="这条运行记录产生于详情快照功能上线之前，只保留了基础信息（状态/耗时/行数），没有请求参数与响应预览。之后的运行会自动记录。"
+                    />
+                  ) : (
+                    <>
+                      {/* 请求参数（只读 JSON，脱敏） */}
+                      <div>
+                        <div className="label mb-1.5">请求参数</div>
+                        {paramsTruncated ? (
+                          <div className="space-y-1.5">
+                            <div className="rounded-md border border-dashed border-[#f59e0b]/40 bg-[#f59e0b]/5 px-3 py-2 text-[11px] text-[#fcd34d]">
+                              参数较大（序列化超过 64KB），仅记录参数名，不保存参数值：
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {paramsKeys.map((k: string) => (
+                                <span key={k} className="rounded bg-[#232327] px-2 py-1 font-mono text-[10px] text-[#93c5fd]">
+                                  {k}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        ) : params && Object.keys(params).length > 0 ? (
+                          <div className="max-h-64 overflow-auto rounded-md border border-[#333338] bg-[#151517] p-3">
+                            <pre className="font-mono text-[10px] leading-relaxed text-[#d4d4d8]">
+                              {JSON.stringify(params, null, 2)}
+                            </pre>
+                          </div>
+                        ) : (
+                          <div className="rounded-md border border-dashed border-[#333338] p-3 text-center text-[11px] text-[#6f6f78]">
+                            无参数
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 响应预览（前 10 行） */}
+                      <div>
+                        <div className="label mb-1.5">
+                          响应预览
+                          {previewTotal !== null && (
+                            <span className="ml-1 font-normal text-[#6f6f78]">
+                              （共 {previewTotal} 行，预览前 {Array.isArray(preview?.records) ? preview.records.length : 0} 行）
+                            </span>
+                          )}
+                        </div>
+                        <PreviewBlock preview={preview} />
+                      </div>
+
+                      {/* 节点耗时瀑布（Run 13 兼容：试运行/定时任务有记录时展示） */}
+                      {waterfall.length > 0 && (
+                        <div>
+                          <div className="label mb-1.5">节点耗时瀑布（共 {waterfall.length} 个节点）</div>
+                          <div className="space-y-1 rounded-md border border-[#333338] bg-[#232327] p-3">
+                            {waterfall.map(([nid, ms]) => (
+                              <div key={nid} className="flex items-center gap-2 text-[11px]">
+                                <span className="w-12 shrink-0 font-mono text-[10px] text-[#6f6f78]">{ms}ms</span>
+                                <div className="h-3.5 min-w-0 flex-1 overflow-hidden rounded bg-[#2b2b31]">
+                                  <div
+                                    className="h-full rounded bg-gradient-to-r from-[#3b82f6]/70 to-[#22c55e]/70"
+                                    style={{ width: `${Math.max(4, (ms / maxMs) * 100)}%` }}
+                                  />
+                                </div>
+                                <span className="w-32 shrink-0 truncate text-right text-[#a1a1aa]">{nid}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 完整输出 JSON（Run 13 兼容：默认折叠） */}
+                      {hasFullOutput && (
+                        <details className="group rounded-md border border-[#333338] bg-[#232327]">
+                          <summary className="cursor-pointer select-none px-3 py-2 text-[12px] text-[#a1a1aa] transition-colors hover:text-[#e4e4e7]">
+                            完整输出 JSON
+                          </summary>
+                          <div className="max-h-72 overflow-auto border-t border-[#333338] p-3">
+                            <pre className="font-mono text-[10px] leading-relaxed text-[#a1a1aa]">
+                              {JSON.stringify(output, null, 1)}
+                            </pre>
+                          </div>
+                        </details>
+                      )}
+                    </>
+                  )}
+                </>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

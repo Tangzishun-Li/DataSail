@@ -24,6 +24,8 @@ from ..db import get_db
 from ..engine.dsl import Flow as FlowModel
 from ..models import Flow, FlowVersion, User
 from ..ratelimit import check_rate_limit
+from ..run_snapshot import output_preview as build_output_preview
+from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run
 from ..runlog import build_snapshot
 from .deps import can_access, resolve_open_caller
@@ -57,7 +59,7 @@ def _record(
     node_durations: dict | None = None,
     result_snapshot: dict | None = None,
 ) -> None:
-    """写一条运行历史（A5 统一走 runner.record_run：error 截断 + D2 快照自动构建）。"""
+    """写一条运行历史（A5 统一走 runner.record_run：error 截断 + D2 快照自动构建；S2 脱敏入参/输出预览）。"""
     record_run(
         db,
         flow_id=flow_id,
@@ -74,6 +76,9 @@ def _record(
         node_outputs=node_outputs,
         node_durations=node_durations,
         result_snapshot=result_snapshot,
+        # S2：执行路径统一在此打快照（脱敏入参 / 输出预览）
+        request_params_masked=request_params_snapshot(params),
+        output_preview=build_output_preview(output),
     )
 
 

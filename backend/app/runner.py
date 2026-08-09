@@ -119,11 +119,14 @@ def record_run(
     node_durations: dict | None = None,
     api_key_id: int | None = None,
     result_snapshot: dict | None = None,
+    request_params_masked: dict | None = None,
+    output_preview: Any = None,
 ) -> FlowRun:
     """写一条运行历史并提交。error 统一截断到 2000 字符（防脏数据撑库）。
 
     result_snapshot 缺省时按输出自动构建（D2 数据对账：≤100 行存全量，
     超出存前 100 行 + 列 hash/min/max；非列表输出不落快照）。
+    request_params_masked / output_preview 为 S2 运行详情快照（脱敏入参/输出预览）。
     """
     if result_snapshot is None and output is not None:
         result_snapshot = build_snapshot(output)
@@ -142,6 +145,8 @@ def record_run(
         node_outputs=node_outputs,
         node_durations=node_durations,
         result_snapshot=result_snapshot,
+        request_params_masked=request_params_masked,
+        output_preview=output_preview,
     )
     db.add(run)
     db.commit()
