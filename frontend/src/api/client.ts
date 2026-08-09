@@ -304,12 +304,16 @@ export const openApiApi = {
 }
 
 export const runsApi = {
-  list: (flowId?: number, limit = 50, source?: string) => {
-    const q = new URLSearchParams()
-    if (flowId != null) q.set('flow_id', String(flowId))
-    if (source) q.set('source', source)
-    q.set('limit', String(limit))
-    return api(`/api/runs?${q.toString()}`)
+  /** W5：运行历史列表。days=近 N 天窗口（与监控页一致）；导出用 limit+offset 循环拉全量 */
+  list: (opts: { flowId?: number; limit?: number; offset?: number; days?: number; source?: string } = {}) => {
+    const p = new URLSearchParams()
+    if (opts.flowId) p.set('flow_id', String(opts.flowId))
+    if (opts.limit) p.set('limit', String(opts.limit))
+    if (opts.offset) p.set('offset', String(opts.offset))
+    if (opts.days) p.set('days', String(opts.days))
+    if (opts.source) p.set('source', opts.source)
+    const qs = p.toString()
+    return api(`/api/runs${qs ? `?${qs}` : ''}`)
   },
   get: (id: number) => api(`/api/runs/${id}`),
   /** 两次运行结果对比（D2）：against 为对比对象（上一次运行 id） */

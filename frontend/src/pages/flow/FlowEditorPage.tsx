@@ -483,7 +483,7 @@ export default function FlowEditorPage() {
     setRuns(null)
     setRunsError('')
     try {
-      const data = await runsApi.list(flowId, 50)
+      const data = await runsApi.list({ flowId, limit: 50 })
       setRuns(data.items ?? [])
     } catch (err: any) {
       setRunsError(err.message || '加载失败')

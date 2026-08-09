@@ -6,6 +6,7 @@ import RunDetailDrawer from '../components/RunDetailDrawer'
 import { LoadError, SkeletonBlock, TableSkeleton } from '../components/Skeleton'
 import { Modal, Segmented, Select, Toggle } from '../components/ui'
 import { motionClasses, useCountUp, useInView } from '../lib/motion'
+import { toast } from '../lib/toast'
 import type { FlowRun, RunDiff, RunDiffRow, StatsOverview } from '../types'
 
 // 运行监控页：统计卡 + 图表（CSS 自绘，零新依赖）+ 运行历史表格，数据来自 /api/stats/overview 与 /api/runs
@@ -30,6 +31,46 @@ const SOURCE_BADGE: Record<string, string> = {
   schedule: 'badge-violet',
   webhook: 'badge-amber',
 }
+
+const STATUS_LABEL: Record<string, string> = {
+  ok: '成功',
+  error: '失败',
+  rate_limited: '限流',
+}
+
+/* ---------- W5 CSV 导出：前端拼 CSV（UTF-8 带 BOM，Excel 打开中文不乱码） ---------- */
+const EXPORT_MAX_ROWS = 10000 // 导出条数上限
+const EXPORT_PAGE = 500 // 后端单页上限
+
+const csvCell = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`
+
+const fmtCsvTime = (iso?: string | null) => {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
+}
+
+const buildCsv = (rows: FlowRun[]) => {
+  const header = ['时间', '流程名', '版本', '状态', '行数', '耗时(ms)', '触发方式']
+  const lines = [header.map(csvCell).join(',')]
+  for (const r of rows) {
+    lines.push(
+      [
+        csvCell(fmtCsvTime(r.created_at)),
+        csvCell(r.flow_name || (r.flow_id ? `#${r.flow_id}` : '')),
+        csvCell(r.version),
+        csvCell(STATUS_LABEL[r.status] ?? r.status),
+        csvCell(r.row_count),
+        csvCell(r.duration_ms),
+        csvCell(SOURCE_LABEL[r.source] ?? r.source),
+      ].join(',')
+    )
+  }
+  return '\uFEFF' + lines.join('\r\n')
+}
+
+const pad2 = (n: number) => String(n).padStart(2, '0')
 
 const fmtPct = (r: number) => `${(r * 100).toFixed(1)}%`
 const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms} ms`)
@@ -599,7 +640,7 @@ export default function MonitorPage() {
     setRunsLoading(true)
     setRunsError('')
     try {
-      const r = await runsApi.list(undefined, 500)
+      const r = await runsApi.list({ limit: 500 })
       setRuns(r.items)
       setRunsTotal(r.total ?? r.items.length)
     } catch (e: any) {
@@ -613,7 +654,7 @@ export default function MonitorPage() {
     try {
       setError('')
       setRecentError('')
-      const [d, runs] = await Promise.all([statsApi.overview(Number(days)), runsApi.list(undefined, 20)])
+      const [d, runs] = await Promise.all([statsApi.overview(Number(days)), runsApi.list({ limit: 20 })])
       setData(d)
       setRecent(runs.items ?? [])
     } catch (e: any) {
@@ -622,6 +663,47 @@ export default function MonitorPage() {
       setLoading(false)
     }
   }, [days])
+
+  /** W5：导出当前筛选窗口（近 7/30 天）的运行记录为 CSV。循环拉全量，上限 10000 条。 */
+  const [exporting, setExporting] = useState(false)
+  const exportCsv = useCallback(async () => {
+    if (exporting) return
+    setExporting(true)
+    try {
+      const rows: FlowRun[] = []
+      let offset = 0
+      for (;;) {
+        const page = await runsApi.list({ limit: EXPORT_PAGE, offset, days: Number(days) })
+        const items = (page.items ?? []) as FlowRun[]
+        rows.push(...items)
+        if (items.length < EXPORT_PAGE || rows.length >= EXPORT_MAX_ROWS) break
+        offset += EXPORT_PAGE
+      }
+      if (rows.length === 0) {
+        toast.info('无数据可导出')
+        return
+      }
+      const truncated = rows.length > EXPORT_MAX_ROWS
+      const csv = buildCsv(rows.slice(0, EXPORT_MAX_ROWS))
+      const now = new Date()
+      const filename = `runs_${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}_${pad2(now.getHours())}${pad2(now.getMinutes())}.csv`
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+      toast.success(`已导出 ${Math.min(rows.length, EXPORT_MAX_ROWS)} 条运行记录`)
+      if (truncated) toast.info('仅导出前 10000 条')
+    } catch (err: any) {
+      toast.error(`导出失败：${err.message}`)
+    } finally {
+      setExporting(false)
+    }
+  }, [days, exporting])
 
   useEffect(() => {
     setLoading(true)
@@ -738,14 +820,19 @@ export default function MonitorPage() {
               聚合运行历史（开放端口 / 试运行 / 定时任务），按 Asia/Shanghai 自然日统计；每 30 秒自动刷新。
             </p>
           </div>
-          <Segmented
-            value={days}
-            options={[
-              { value: '7', label: '近 7 天' },
-              { value: '30', label: '近 30 天' },
-            ]}
-            onChange={setDays}
-          />
+          <div className="flex items-center gap-2">
+            <button onClick={exportCsv} className="btn btn-ghost px-3" disabled={exporting || loading}>
+              {exporting ? '导出中…' : '导出 CSV'}
+            </button>
+            <Segmented
+              value={days}
+              options={[
+                { value: '7', label: '近 7 天' },
+                { value: '30', label: '近 30 天' },
+              ]}
+              onChange={setDays}
+            />
+          </div>
         </div>
         <div className="mt-4">
           <EmptyState
@@ -774,6 +861,9 @@ export default function MonitorPage() {
         <div className="flex items-center gap-2">
           <button onClick={load} className="btn btn-ghost px-3" disabled={loading}>
             {loading ? '刷新中…' : '刷新'}
+          </button>
+          <button onClick={exportCsv} className="btn btn-ghost px-3" disabled={exporting || loading}>
+            {exporting ? '导出中…' : '导出 CSV'}
           </button>
           <Segmented
             value={days}

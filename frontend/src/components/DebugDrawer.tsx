@@ -221,7 +221,7 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
         rawText,
       })
       // 刷新调用历史
-      const runs = await runsApi.list(flowId, 8, 'open')
+      const runs = await runsApi.list({ flowId, limit: 8, source: 'open' })
       setHistory(runs.items ?? [])
     } catch (e: any) {
       setResult({ status: 0, remaining: null, data: null, isError: true, rawText: String(e?.message ?? e) })

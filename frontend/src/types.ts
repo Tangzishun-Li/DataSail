@@ -163,7 +163,7 @@ export interface NodeOutputFrame {
 export interface FlowRun {
   id: number
   flow_id: number | null
-  /** S2：列表行附带流程名（监控页最近运行展示；流程已删时为 null） */
+  /** S2：列表行附带流程名（监控页最近运行展示；导出 CSV 用，流程已删时为 null） */
   flow_name?: string | null
   version: string
   source: 'open' | 'debug' | 'schedule' | 'webhook'
