@@ -382,6 +382,62 @@ export default function FlowEditorPage() {
     }
   }, [save])
 
+  /* ---------- F3：编辑防抖自动保存（dirty 后 9s 不动自动落库；静默成功，失败 toast + 保持 dirty） ---------- */
+  const AUTO_SAVE_DELAY = 9000
+  /** 自动保存失败后的重试间隔（失败时 dirty 保持，定时重试直至成功或用户手动保存） */
+  const AUTO_SAVE_RETRY_DELAY = 10000
+  const autoSaveTimerRef = useRef<number | null>(null)
+  /** 自动保存请求进行中：慢网络期间不重复触发（避免 PATCH/PUT 堆积） */
+  const autoSaveBusyRef = useRef(false)
+
+  /** 取消未触发的自动保存定时器（保存成功 / 组件卸载时由 effect 清理调用） */
+  const clearAutoSaveTimer = useCallback(() => {
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current)
+      autoSaveTimerRef.current = null
+    }
+  }, [])
+
+  /** F3：静默落库当前草稿。失败由 save() toast 报错且不吞（dirty 保持，稍后自动重试） */
+  const autoSave = useCallback(async () => {
+    if (autoSaveBusyRef.current) return
+    autoSaveBusyRef.current = true
+    try {
+      await save({ silent: true })
+    } catch {
+      // save() 已 flash「保存失败」；dirty 保持。若当前没有别的定时器在排（用户编辑会由 effect 重排），
+      // 10s 后自动重试，避免失败后改动被静默搁置
+      if (dirtyRef.current && autoSaveTimerRef.current === null) {
+        autoSaveTimerRef.current = window.setTimeout(() => {
+          autoSaveTimerRef.current = null
+          void autoSave()
+        }, AUTO_SAVE_RETRY_DELAY)
+      }
+    } finally {
+      autoSaveBusyRef.current = false
+    }
+  }, [save])
+
+  // F3：dirty 期间每次内容变化都重置 9s 定时器（停止编辑后才真正落库，中文输入法 composition 天然不打断）；
+  // 手动/自动保存成功后 dirty=false → key 置空 → 清理未触发的定时器；组件卸载同理，不会在离开后落库
+  const autoSaveKey = dirty ? snapshot() : ''
+  useEffect(() => {
+    if (!autoSaveKey) return
+    clearAutoSaveTimer()
+    const fire = () => {
+      autoSaveTimerRef.current = null
+      if (!dirtyRef.current) return // 定时器等待期间已被手动保存清掉，无需再存
+      if (autoSaveBusyRef.current) {
+        // 上一轮仍在飞行（慢网络 + 期间继续编辑）：1s 后重试，不丢最新改动
+        autoSaveTimerRef.current = window.setTimeout(fire, 1000)
+        return
+      }
+      void autoSave()
+    }
+    autoSaveTimerRef.current = window.setTimeout(fire, AUTO_SAVE_DELAY)
+    return clearAutoSaveTimer
+  }, [autoSaveKey, autoSave, clearAutoSaveTimer])
+
   /* Ctrl/Cmd+S 保存（Shift 留给「发布 Ctrl/Cmd+Shift+S」，见下方快捷键组） */
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
