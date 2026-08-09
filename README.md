@@ -5,6 +5,7 @@
 1. **连接外部数据库** — MySQL / PostgreSQL / SQLite（密码 Fernet 加密存储）
 2. **可视化流程编排** — React Flow 画布：查询 → 过滤 → 聚合 → 转换 → 输出
 3. **一键发布为 REST API** — 独立 API Key 鉴权、作用域、过期、限流、版本管理
+4. **SQL 节点支持 TTL 结果缓存** — 相同参数组合在缓存有效期（秒）内复用查询结果，定时任务/开放端口高频调用不再重复压库
 
 ## 快速开始
 
@@ -94,7 +95,7 @@ npm run tauri build    # 发布：产出 DataSail.app（target/release/bundle/ma
 | 类型 | 作用 |
 |------|------|
 | `start` | 开始：声明请求参数（名称/类型/必填/默认值），默认值自动注入 SQL 与表达式，试运行自动生成参数表单 |
-| `sql_source` | SQL 查询（参数模板 `{{name}}` 绑定参数，防注入；参数来自开始节点或请求体 `input.xxx`） |
+| `sql_source` | SQL 查询（参数模板 `{{name}}` 绑定参数，防注入；参数来自开始节点或请求体 `input.xxx`；`cache_ttl` 秒内同参数结果缓存复用） |
 | `http_source` | HTTP 请求：调用外部 REST API（GET/POST/PUT…），URL/请求头/请求体支持 `{{参数}}` 模板，JSON 响应自动转数据帧，`data_path` 点分路径提取 |
 | `csv_source` | CSV 数据：粘贴 CSV 文本即成为数据源（无需数据库），支持分隔符/表头配置，单元格自动识别数值类型 |
 | `join` | 表连接：按 key 合并两个上游输出（INNER/LEFT），重名字段自动加前缀 |

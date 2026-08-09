@@ -1873,6 +1873,15 @@ function DebugPanel({
                       style={{ background: meta ? NODE_META[meta.type as keyof typeof NODE_META]?.color ?? '#6f6f78' : '#6f6f78' }}
                     />
                     <span className="truncate">{meta?.label ?? '未知节点'}</span>
+                    {/* E3：该节点本次命中结果缓存 → 绿色小标签 */}
+                    {df.cached && (
+                      <span
+                        className="shrink-0 rounded bg-[#16a34a]/20 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#86efac]"
+                        title="本次运行命中结果缓存：相同参数组合在 TTL 内复用查询结果，未重复访问数据库"
+                      >
+                        缓存命中
+                      </span>
+                    )}
                     <span className="ml-auto shrink-0 whitespace-nowrap text-[#6f6f78]">
                       {df.records.length} 行 · {df.schema.length} 字段
                     </span>

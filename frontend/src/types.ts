@@ -130,7 +130,7 @@ export interface DebugResult {
     }
   } | null
   duration_ms: number
-  node_outputs: Record<string, { schema: { name: string; type: string }[]; records: any[] }>
+  node_outputs: Record<string, NodeOutputFrame>
   /** Run 13：node_id -> ok/error（着色：绿/红/灰） */
   node_status?: Record<string, 'ok' | 'error'>
   node_errors?: Record<string, string>
@@ -138,6 +138,13 @@ export interface DebugResult {
   node_durations?: Record<string, number>
   /** Run 13：多输出节点（node_id -> 最终输出） */
   outputs?: Record<string, { records: any[]; count: number } | any[] | null>
+}
+
+/** 节点中间输出帧（E3：cached = 该节点本次是否命中结果缓存） */
+export interface NodeOutputFrame {
+  schema: { name: string; type: string }[]
+  records: any[]
+  cached?: boolean
 }
 
 export interface FlowRun {
@@ -155,7 +162,7 @@ export interface FlowRun {
   /** Run 13 运行详情：完整入参 / 出参 / 节点耗时 */
   params?: Record<string, any> | null
   output?: any
-  node_outputs?: Record<string, { schema: { name: string; type: string }[]; records: any[] }> | null
+  node_outputs?: Record<string, NodeOutputFrame> | null
   node_durations?: Record<string, number> | null
 }
 
