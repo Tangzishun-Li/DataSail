@@ -6,7 +6,7 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from .config import settings
+from .config import APP_VERSION, settings
 from .db import init_db
 from .logging_config import setup_logging
 from .routers import (
@@ -18,6 +18,7 @@ from .routers import (
     files,
     flows,
     me,
+    meta,
     open as open_router,
     runs,
     schedules,
@@ -35,7 +36,7 @@ logger = logging.getLogger("datasail")
 app = FastAPI(
     title="DataSail 数帆",
     description="面向数据库处理的低代码平台：连接数据源 → 可视化编排 → 发布为开放 API",
-    version="0.1.0",
+    version=APP_VERSION,
 )
 
 
@@ -62,6 +63,7 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(me.router)
+app.include_router(meta.router)
 app.include_router(users.router)
 app.include_router(audit.router)
 app.include_router(datasources.router)

@@ -8,9 +8,19 @@ from pydantic_settings import BaseSettings
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# 应用元信息（版本号唯一来源：前端 /api/meta、main.py FastAPI version 均从这里读）
+APP_NAME = "DataSail"
+APP_VERSION = "0.2.0"
+
 
 class Settings(BaseSettings):
     app_name: str = "DataSail"
+    # 运行环境标识（development / production / test），经 /api/meta 暴露给前端
+    environment: str = "development"
+    # 更新检查源：指向自托管静态目录里的 JSON（{latest_version, notes?}），
+    # 留空时 /api/meta/updates 返回 501「未配置更新源」。
+    # 发布流程见 docs/update.md。
+    update_url: str = ""
     # 元数据库：默认 SQLite（本地/测试），生产用 PostgreSQL
     database_url: str = f"sqlite:///{BASE_DIR}/datasail.db"
     # Fernet 密钥（加密数据源密码）。留空则自动生成并持久化到 .secret_key
