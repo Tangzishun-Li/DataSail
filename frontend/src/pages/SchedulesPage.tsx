@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { flowApi, scheduleApi } from '../api/client'
 import { ConfirmDialog, Modal, Select, Toggle } from '../components/ui'
 import type { ScheduleItem, ScheduleRun } from '../types'
@@ -39,6 +40,7 @@ function renderParamsClient(params: Record<string, any>): Record<string, any> {
 const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
 
 export default function SchedulesPage() {
+  const navigate = useNavigate()
   const [items, setItems] = useState<ScheduleItem[]>([])
   const [flows, setFlows] = useState<any[]>([])
   const [versions, setVersions] = useState<{ version: string }[]>([])
@@ -498,7 +500,19 @@ export default function SchedulesPage() {
 
       {/* 最近运行 */}
       {runLog && (
-        <Modal title={`最近运行 · ${runLog.name}`} width={640} onClose={() => setRunLog(null)}>
+        <Modal
+          title={`最近运行 · ${runLog.name}`}
+          width={640}
+          onClose={() => setRunLog(null)}
+          footer={
+            <button
+              onClick={() => navigate(`/monitor?flow_id=${runLog.flow_id}`)}
+              className="btn btn-primary px-3 py-1.5 text-[13px]"
+            >
+              查看运行趋势 →
+            </button>
+          }
+        >
           <div className="space-y-2">
             {runs.length === 0 && <div className="py-8 text-center text-[13px] text-[#6f6f78]">还没有运行记录（含手动「立即运行」）</div>}
             {runs.map((r) => (
