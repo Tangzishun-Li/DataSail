@@ -1,6 +1,8 @@
 """共享依赖：当前用户、数据源引擎映射、资源归属校验。"""
 from __future__ import annotations
 
+import hashlib
+
 from fastapi import Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
@@ -59,12 +61,15 @@ def resolve_api_key(
         token = x_api_key
     if not token:
         raise HTTPException(status_code=401, detail="缺少 API Key")
-    import hashlib
-
     key_hash = hashlib.sha256(token.encode()).hexdigest()
     api_key = db.query(ApiKey).filter(ApiKey.key_hash == key_hash).first()
     if not api_key:
         raise HTTPException(status_code=401, detail="API Key 无效")
+    # 归属账号校验：账号被删除/禁用后，其 API Key 必须一并失效（否则禁用用户
+    # 仍能通过 Key 调开放端口，形成越权通道）
+    owner = db.get(User, api_key.owner_id) if api_key.owner_id is not None else None
+    if owner is None or not owner.is_active:
+        raise HTTPException(status_code=403, detail="API Key 已失效（所属账号被禁用）")
     return api_key
 
 

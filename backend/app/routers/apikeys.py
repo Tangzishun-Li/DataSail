@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api/apikeys", tags=["apikeys"])
 
 
 @router.get("", response_model=list[ApiKeyOut])
-def list_keys(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def list_api_keys(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     q = db.query(ApiKey)
     if not user.is_admin:
         q = q.filter(ApiKey.owner_id == user.id)
@@ -25,7 +25,7 @@ def list_keys(db: Session = Depends(get_db), user: User = Depends(get_current_us
 
 
 @router.post("", response_model=ApiKeyCreated, status_code=201)
-def create_key(body: ApiKeyCreate, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def create_api_key(body: ApiKeyCreate, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     if body.flow_id is not None:
         # 绑定的流程必须在自己的可见范围内（管理员全量）
         get_owned_or_404(db, Flow, body.flow_id, user)
@@ -85,7 +85,7 @@ def update_key(
 
 
 @router.delete("/{key_id}", status_code=204)
-def delete_key(key_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def delete_api_key(key_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     api_key = get_owned_or_404(db, ApiKey, key_id, user)
     name = api_key.name
     db.delete(api_key)

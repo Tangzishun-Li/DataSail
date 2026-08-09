@@ -2,9 +2,10 @@
 归属隔离：普通用户仅见自己的流程。"""
 from __future__ import annotations
 
-import copy
+import copy as _copy
 import json
 import re
+import time as _time
 import urllib.parse
 from typing import Any
 
@@ -13,13 +14,10 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
-from ..datasource import build_engine_map
 from ..db import get_db
-from ..engine.dsl import Edge, Flow as FlowModel, FlowGroup, Node
-from ..engine.engine import Engine
-from ..engine.validator import DslValidationError, topological_order, validate, validate_groups
-from ..models import DataSource, Flow, FlowRun, FlowShare, FlowVersion, User
-from ..runlog import build_snapshot
+from ..engine.dsl import Flow as FlowModel
+from ..models import DataSource, Flow, FlowShare, FlowVersion, User
+from ..runner import build_engine, build_flow_model, record_run
 from ..schemas import DebugRunRequest, FlowOut, FlowPatch, FlowSave
 from ..share import (
     default_expiry,
@@ -41,71 +39,9 @@ def _next_version(current: str) -> str:
     return f"v{n + 1}"
 
 
-def _engine_for(db: Session, user: User) -> Engine:
-    """引擎映射只看用户可见的数据源（管理员全量，普通用户仅自己的）。
-
-    惰性 provider：流程不含 sql_source（如 CSV/HTTP/常量流程）时无需任何数据源即可运行；
-    只有真正执行 sql_source 且数据源缺失/无权访问时才报错。
-    file_provider：excel_source 节点从 file_assets 表按 id 取字节（归属隔离同上）。
-    """
-    q = db.query(DataSource)
-    if not user.is_admin:
-        q = q.filter(DataSource.owner_id == user.id)
-    datasources = q.all()
-    engine_map = build_engine_map(datasources)
-
-    from ..models import FileAsset
-
-    def provider(ds_id: int):
-        # P1-4：模板骨架的「数据查询」节点数据源为空 → 给出可读提示，而不是 #None 报错
-        if ds_id is None:
-            raise RuntimeError("数据源未配置：请在「数据查询」节点的属性面板中选择数据源后重试")
-        if ds_id not in engine_map:
-            raise RuntimeError(f"数据源 #{ds_id} 不存在或无权访问，请先到「数据源」页创建/检查")
-        return engine_map[ds_id]
-
-    def file_provider(file_id: int):
-        asset = db.get(FileAsset, file_id)
-        if asset is None:
-            raise RuntimeError(f"文件 #{file_id} 不存在")
-        if not user.is_admin and asset.owner_id != user.id:
-            raise RuntimeError(f"文件 #{file_id} 不存在或无权访问")
-        return asset.content
-
-    return Engine(connection_provider=provider, file_provider=file_provider)
-
-
 def _dsl_to_flow(flow: Flow, dsl: dict, allow_empty: bool = False) -> FlowModel:
     try:
-        f = FlowModel(
-            id=flow.id,
-            name=flow.name,
-            nodes=[Node(**n) for n in dsl.get("nodes", [])],
-            edges=[Edge(**e) for e in dsl.get("edges", [])],
-            groups=[FlowGroup(**g) for g in dsl.get("groups", [])],
-        )
-        if not allow_empty:
-            validate(f)
-        else:
-            # 空 DSL（新建流程）：跳过「至少一个节点」校验，其余结构校验保留
-            ids = [n.id for n in f.nodes]
-            if len(ids) != len(set(ids)):
-                raise DslValidationError("节点 id 必须唯一")
-            if f.nodes:
-                topological_order(f)
-            validate_groups(f)
-        # 早拦截：所有 sql_source 节点的 SQL 必须是只读 SELECT
-
-        # 早拦截：所有 sql_source 节点的 SQL 必须是只读 SELECT；window 节点配置形状必须合法
-        from ..engine.sqlguard import validate_readonly_sql
-        from ..engine.validator import validate_window_node
-
-        for n in f.nodes:
-            if n.type == "sql_source":
-                validate_readonly_sql(n.config.get("sql", ""))
-            elif n.type == "window":
-                validate_window_node(n, [e for e in f.edges if e.target == n.id])
-        return f
+        return build_flow_model(flow.id, flow.name, dsl, allow_empty=allow_empty)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=f"DSL 校验失败: {exc}") from exc
 
@@ -133,7 +69,9 @@ def list_flows(
 @router.post("", response_model=FlowOut, status_code=201)
 def create_flow(body: FlowSave, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     _dsl_to_flow(Flow(id=0, name=body.name), body.dsl, allow_empty=True)  # 先校验（允许空画布起步）
-    flow = Flow(name=body.name, description=body.description, dsl=body.dsl, owner_id=user.id)
+    # 边界：空/纯空白名称回退默认名，避免产生无名流程
+    name = body.name.strip() or "未命名流程"
+    flow = Flow(name=name, description=body.description, dsl=body.dsl, owner_id=user.id)
     db.add(flow)
     db.flush()
     write_audit(db, user, "create", "flow", flow.id, {"name": flow.name}, ip=client_ip(request))
@@ -230,9 +168,6 @@ def duplicate_flow(flow_id: int, request: Request, db: Session = Depends(get_db)
 
 def _regen_ids(dsl: dict) -> dict:
     """深拷贝并重生成所有节点/连线 id；连线引用同步映射。"""
-    import copy as _copy
-    import time as _time
-
     d = _copy.deepcopy(dsl)
     mapping: dict[str, str] = {}
     nodes: list[dict] = []
@@ -352,7 +287,7 @@ def rollback_flow(
     - 字段字典（field_notes）是用户的「备注表」，历史版本未带时保留当前的
     """
     flow = get_owned_or_404(db, Flow, flow_id, user)
-    dsl = copy.deepcopy(_load_version_dsl(db, flow, version))
+    dsl = _copy.deepcopy(_load_version_dsl(db, flow, version))
     if "field_notes" not in dsl:
         notes = flow.dsl.get("field_notes")
         if notes:
@@ -378,7 +313,7 @@ def debug_run(
 ):
     flow = get_owned_or_404(db, Flow, flow_id, user)
     _require_nodes(flow.dsl, "试运行")
-    engine = _engine_for(db, user)
+    engine = build_engine(db, user)
     f = _dsl_to_flow(flow, flow.dsl)
     result = engine.run(f, body.params)
     node_outputs = {
@@ -396,25 +331,21 @@ def debug_run(
     elif isinstance(result.output, dict) and isinstance(result.output.get("records"), list):
         row_count = len(result.output["records"])
     # 试运行同样写入运行历史（status=error 也记录，方便排查）
-    db.add(
-        FlowRun(
-            flow_id=flow_id,
-            version="draft",
-            source="debug",
-            status="ok" if not result.error else "error",
-            duration_ms=result.duration_ms,
-            error=result.error or "",
-            row_count=row_count,
-            params_keys=list((body.params or {}).keys()),
-            params=body.params or None,
-            output=result.output,
-            node_outputs=node_outputs,
-            node_durations=result.node_durations or None,
-
-            result_snapshot=build_snapshot(result.output),
-        )
+    record_run(
+        db,
+        flow_id=flow_id,
+        version="draft",
+        source="debug",
+        status="ok" if not result.error else "error",
+        duration_ms=result.duration_ms,
+        error=result.error or "",
+        row_count=row_count,
+        params_keys=list((body.params or {}).keys()),
+        params=body.params or None,
+        output=result.output,
+        node_outputs=node_outputs,
+        node_durations=result.node_durations or None,
     )
-    db.commit()
     if result.error:
         raise HTTPException(status_code=400, detail=result.error)
     return {
@@ -472,6 +403,14 @@ def export_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depend
     )
 
 
+def _visible_datasources(db: Session, user: User) -> list[DataSource]:
+    """用户可见的数据源：管理员全量，普通用户仅自己的。"""
+    q = db.query(DataSource)
+    if not user.is_admin:
+        q = q.filter(DataSource.owner_id == user.id)
+    return q.all()
+
+
 def _unique_import_name(db: Session, user: User, base: str) -> str:
     """同 owner 命名空间内名称冲突自动加后缀：名称（导入）、名称（导入2）…"""
     q = db.query(Flow.name)
@@ -519,8 +458,8 @@ def _extract_import_package(data: dict) -> tuple[str, str, dict]:
 
 @router.post("/import", status_code=201)
 async def import_flow(
+    request: Request,
     file: UploadFile = File(...),
-    request: Request = None,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -537,10 +476,7 @@ async def import_flow(
     # 1) 敏感键擦除（防凭据随导入文件进入系统）
     dsl, warnings = sanitize_for_import(dsl)
     # 2) 数据源引用重映射：仅保留导入者可见的数据源
-    q = db.query(DataSource)
-    if not user.is_admin:
-        q = q.filter(DataSource.owner_id == user.id)
-    visible = {ds.id for ds in q.all()}
+    visible = {ds.id for ds in _visible_datasources(db, user)}
     dsl, ds_warnings = remap_datasource_refs(dsl, visible)
     warnings.extend(ds_warnings)
     # 3) DSL 完整性校验（拓扑/环/join 引用 + SQL 只读）

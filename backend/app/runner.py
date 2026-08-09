@@ -1,0 +1,145 @@
+"""流程运行通用逻辑：DSL → FlowModel 构建校验、引擎构造、运行历史落库。
+
+曾被 flows / open / webhooks / scheduler / testcases 五个模块各自复制一份，
+这里统一收敛，保证校验口径与落库字段一致：
+
+- build_flow_model：dict DSL → FlowModel + 拓扑/引用校验 + SQL 只读校验
+  （抛 DslValidationError / SqlGuardError，HTTP 层自行决定如何包装）
+- build_engine：按数据源可见范围构造 Engine（file_provider 一并注入）
+- record_run / row_count：运行历史写入与输出行数统计
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from .datasource import build_engine_map
+from .engine.dsl import Edge, Flow as FlowModel, FlowGroup, Node
+from .engine.engine import Engine
+from .engine.sqlguard import validate_readonly_sql
+from .engine.validator import DslValidationError, topological_order, validate, validate_groups, validate_window_node
+from .models import DataSource, FileAsset, FlowRun
+from .runlog import build_snapshot
+
+
+def build_flow_model(
+    flow_id: int,
+    name: str,
+    dsl: dict,
+    allow_empty: bool = False,
+) -> FlowModel:
+    """dict DSL → FlowModel，并做与保存口径一致的校验。
+
+    allow_empty=True（新建/保存草稿）：跳过「至少一个节点」结构校验，
+    其余校验（节点 id 唯一、拓扑、SQL 只读）保留。
+    校验失败抛 DslValidationError / SqlGuardError，由调用方包装成 HTTP 错误。
+    """
+    f = FlowModel(
+        id=flow_id,
+        name=name,
+        nodes=[Node(**n) for n in dsl.get("nodes", [])],
+        edges=[Edge(**e) for e in dsl.get("edges", [])],
+        groups=[FlowGroup(**g) for g in dsl.get("groups", [])],
+    )
+    if not allow_empty:
+        validate(f)
+    else:
+        ids = [n.id for n in f.nodes]
+        if len(ids) != len(set(ids)):
+            raise DslValidationError("节点 id 必须唯一")
+        if f.nodes:
+            topological_order(f)
+        validate_groups(f)
+    # 早拦截：所有 sql_source 节点的 SQL 必须是只读 SELECT；window 节点配置形状必须合法
+    for n in f.nodes:
+        if n.type == "sql_source":
+            validate_readonly_sql(n.config.get("sql", ""))
+        elif n.type == "window":
+            validate_window_node(n, [e for e in f.edges if e.target == n.id])
+    return f
+
+
+def build_engine(db: Session, user: Any = None) -> Engine:
+    """构造执行引擎：数据源按用户可见范围（user=None 时全量，开放端口/定时任务用）。
+
+    惰性 provider：流程不含 sql_source / excel_source 时无需任何数据源即可运行；
+    只有真正执行且数据源缺失/无权访问时才报错。
+    """
+    q = db.query(DataSource)
+    if user is not None and not user.is_admin:
+        q = q.filter(DataSource.owner_id == user.id)
+    engine_map = build_engine_map(q.all())
+
+    def provider(ds_id: int):
+        # P1-4：模板骨架的「数据查询」节点数据源为空 → 给出可读提示，而不是 #None 报错
+        if ds_id is None:
+            raise RuntimeError("数据源未配置：请在「数据查询」节点的属性面板中选择数据源后重试")
+        if ds_id not in engine_map:
+            raise RuntimeError(f"数据源 #{ds_id} 不存在或无权访问，请先到「数据源」页创建/检查")
+        return engine_map[ds_id]
+
+    def file_provider(file_id: int):
+        asset = db.get(FileAsset, file_id)
+        if asset is None:
+            raise RuntimeError(f"文件 #{file_id} 不存在")
+        if user is not None and not user.is_admin and asset.owner_id != user.id:
+            raise RuntimeError(f"文件 #{file_id} 不存在或无权访问")
+        return asset.content
+
+    return Engine(connection_provider=provider, file_provider=file_provider)
+
+
+def row_count(output: Any) -> int:
+    """流程输出 → 行数（兼容裸列表与输出节点 {records, count} 两种形状）。"""
+    if isinstance(output, list):
+        return len(output)
+    if isinstance(output, dict) and isinstance(output.get("records"), list):
+        return len(output["records"])
+    return 0
+
+
+def record_run(
+    db: Session,
+    *,
+    flow_id: int | None,
+    version: str,
+    source: str,
+    status: str = "ok",
+    duration_ms: int = 0,
+    error: str = "",
+    row_count: int = 0,
+    params_keys: list[str] | None = None,
+    params: dict | None = None,
+    output: Any = None,
+    node_outputs: dict | None = None,
+    node_durations: dict | None = None,
+    api_key_id: int | None = None,
+    result_snapshot: dict | None = None,
+) -> FlowRun:
+    """写一条运行历史并提交。error 统一截断到 2000 字符（防脏数据撑库）。
+
+    result_snapshot 缺省时按输出自动构建（D2 数据对账：≤100 行存全量，
+    超出存前 100 行 + 列 hash/min/max；非列表输出不落快照）。
+    """
+    if result_snapshot is None and output is not None:
+        result_snapshot = build_snapshot(output)
+    run = FlowRun(
+        flow_id=flow_id,
+        version=version,
+        api_key_id=api_key_id,
+        source=source,
+        status=status,
+        duration_ms=duration_ms,
+        error=error[:2000],
+        row_count=row_count,
+        params_keys=params_keys or [],
+        params=params,
+        output=output,
+        node_outputs=node_outputs,
+        node_durations=node_durations,
+        result_snapshot=result_snapshot,
+    )
+    db.add(run)
+    db.commit()
+    return run

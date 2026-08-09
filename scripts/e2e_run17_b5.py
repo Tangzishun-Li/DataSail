@@ -154,6 +154,8 @@ def main():
         url2 = dlg.locator("input[readonly]").first.input_value()
         check("列表页弹窗可生成链接", url2.startswith(BASE + "/share/"))
         dlg.locator("button:has-text('撤销')").first.click()
+        # A4：破坏性操作需确认 → 确认框确认后回到「尚未分享」
+        dlg.locator(".ds-modal-in button:has-text('撤销')").last.click()
         dlg.locator("text=尚未分享").wait_for(timeout=5000)
         check("列表页弹窗可直接撤销", dlg.locator("text=尚未分享").count() > 0)
         dlg.locator("button:has-text('关闭')").first.click()

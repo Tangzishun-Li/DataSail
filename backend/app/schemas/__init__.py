@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -30,7 +30,7 @@ class UserOut(BaseModel):
     username: str
     is_admin: bool = False
     is_active: bool = True
-    created_at: Optional[datetime] = None
+    created_at: datetime | None = None
 
     class Config:
         from_attributes = True
@@ -45,9 +45,9 @@ class UserCreate(BaseModel):
 class UserPatch(BaseModel):
     """管理员操作：重置密码 / 改角色 / 禁用启用。"""
 
-    password: Optional[str] = Field(default=None, min_length=6, max_length=128)
-    is_admin: Optional[bool] = None
-    is_active: Optional[bool] = None
+    password: str | None = Field(default=None, min_length=6, max_length=128)
+    is_admin: bool | None = None
+    is_active: bool | None = None
 
 
 class DataSourceCreate(BaseModel):
@@ -88,7 +88,7 @@ class DataSourceOut(BaseModel):
     database: str = ""
     username: str = ""
     options: dict[str, Any] = Field(default_factory=dict)
-    owner_id: Optional[int] = None
+    owner_id: int | None = None
 
     class Config:
         from_attributes = True
@@ -114,8 +114,8 @@ class FlowOut(BaseModel):
     description: str = ""
     current_version: str = ""
     archived: bool = False
-    owner_id: Optional[int] = None
-    updated_at: Optional[datetime] = None
+    owner_id: int | None = None
+    updated_at: datetime | None = None
 
     class Config:
         from_attributes = True
@@ -127,8 +127,8 @@ class DebugRunRequest(BaseModel):
 
 class ApiKeyCreate(BaseModel):
     name: str
-    flow_id: Optional[int] = None  # 作用域：绑定流程
-    expires_at: Optional[datetime] = None
+    flow_id: int | None = None  # 作用域：绑定流程
+    expires_at: datetime | None = None
     rate_limit_per_minute: int = 60
 
 
@@ -136,12 +136,12 @@ class ApiKeyOut(BaseModel):
     id: int
     name: str
     key_prefix: str
-    flow_id: Optional[int] = None
-    expires_at: Optional[datetime] = None
+    flow_id: int | None = None
+    expires_at: datetime | None = None
     rate_limit_per_minute: int
     enabled: bool
-    owner_id: Optional[int] = None
-    created_at: Optional[datetime] = None
+    owner_id: int | None = None
+    created_at: datetime | None = None
 
     class Config:
         from_attributes = True
@@ -150,14 +150,20 @@ class ApiKeyOut(BaseModel):
 class ApiKeyUpdate(BaseModel):
     """编辑 API Key：仅提交需要变更的字段；expires_at 显式传 null 表示清除过期（永久）。"""
 
-    name: Optional[str] = None
-    flow_id: Optional[int] = None  # 作用域：绑定流程（null = 不限流程）
-    expires_at: Optional[datetime] = None
-    rate_limit_per_minute: Optional[int] = None
+    name: str | None = None
+    flow_id: int | None = None  # 作用域：绑定流程（null = 不限流程）
+    expires_at: datetime | None = None
+    rate_limit_per_minute: int | None = None
 
 
 class ApiKeyCreated(ApiKeyOut):
     key: str  # 完整 Key，仅创建时返回
+
+
+class ApiKeyPatch(BaseModel):
+    """局部更新：启停（与 users/flows/schedules 的 PATCH 风格一致，body 传字段）。"""
+
+    enabled: bool | None = None
 
 
 class ScheduleCreate(BaseModel):
@@ -195,9 +201,9 @@ class ScheduleOut(BaseModel):
     max_retries: int = 0
     retry_delay_minutes: int = 5
     retries_used: int = 0
-    next_run_at: Optional[datetime] = None
-    created_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
+    next_run_at: datetime | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
     flow_name: str = ""
 
     class Config:

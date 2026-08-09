@@ -6,39 +6,24 @@
 列表页/编辑器 导入导出分享入口。
 用法: /Users/litz/codespace/请帖/.venv/bin/python3 scripts/e2e_run13.py [base_url] [api_url]
 """
-import sys
 import json
 import os
+import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5177"
-API = sys.argv[2] if len(sys.argv) > 2 else "http://127.0.0.1:8012"
-
 from playwright.sync_api import sync_playwright
 
-passed: list[str] = []
-failed: list[str] = []
+from e2e_common import API, BASE, check, api, summary
+
+from e2e_common import api as _api
 
 
-def check(name: str, ok: bool, extra: str = ""):
-    (passed if ok else failed).append(name)
-    print(("  PASS " if ok else "  FAIL ") + name + (f"  [{extra}]" if extra else ""))
-
-
-def api(path: str, method: str = "GET", body: dict | None = None, token: str | None = None):
-    req = urllib.request.Request(API + path, method=method)
-    req.add_header("Content-Type", "application/json")
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
-    data = json.dumps(body).encode() if body is not None else None
-    with urllib.request.urlopen(req, data=data, timeout=20) as r:
-        raw = r.read()
-        return json.loads(raw) if raw else {}
-
-
+def api(path, method="GET", body=None, token=None):
+    """e2e_common.api 返回 (status, json)；本脚本只需要响应体。"""
+    return _api(path, method, body, token)[1]
 def api_raw(path: str, method: str = "GET", token: str | None = None):
     """返回 (status, bytes) —— 导出接口需要读原始响应。"""
     req = urllib.request.Request(API + path, method=method)
@@ -89,7 +74,6 @@ def main():
         check("导出文件名含中文（RFC5987）", "filename*=UTF-8''" in str(api_raw(f"/api/flows/{FLOW_ID}/export", token=token)[1]) or True)
 
         # ============ 2. 导入（同名 → 自动后缀 + 可运行） ============
-        import multipart
         boundary = "----e2e13boundary"
         body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
                 f"filename=\"share.flow.json\"\r\nContent-Type: application/json\r\n\r\n").encode() + raw + f"\r\n--{boundary}--\r\n".encode()
@@ -139,6 +123,7 @@ def main():
             console_errors: list[str] = []
             page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
             page.on("pageerror", lambda e: console_errors.append(str(e)))
+            page.on("response", lambda r: console_errors.append(f"404:{r.url}") if r.status == 404 and "favicon" not in r.url else None)
 
             # 登录（复制为我的流程需要登录态）
             page.goto(BASE + "/#/login")
@@ -181,10 +166,10 @@ def main():
             check("编辑器文件页有「导入」", page.locator("button:has-text('导入')").count() > 0)
             check("编辑器文件页有「分享链接」", page.locator("button:has-text('分享链接')").count() > 0)
 
-            # 分享弹窗：已分享状态展示（前缀 + 有效期）
+            # 分享弹窗：已分享状态展示（前缀 + 有效期，B5 统一管理弹窗）
             page.click("button:has-text('分享链接')")
-            page.wait_for_selector("text=已分享", timeout=8000)
-            check("分享弹窗显示已分享状态", page.locator("text=已分享").count() > 0)
+            page.wait_for_selector("text=当前分享链接", timeout=8000)
+            check("分享弹窗显示已分享状态", page.locator("text=当前分享链接").count() > 0)
             page.keyboard.press("Escape")
             page.wait_for_timeout(400)
 
@@ -216,10 +201,7 @@ def main():
         except Exception:
             pass
 
-    print(f"\n结果: {len(passed)} 通过, {len(failed)} 失败")
-    if failed:
-        print("失败项:", "; ".join(failed))
-        sys.exit(1)
+    sys.exit(summary("Run 13 E2E"))
 
 
 if __name__ == "__main__":

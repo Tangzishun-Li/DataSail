@@ -4,34 +4,19 @@
 用法: /Users/litz/codespace/请帖/.venv/bin/python3 scripts/e2e_run12.py [base_url] [api_url]
 """
 import sys
-import json
 import time
-import urllib.request
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5176"
-API = sys.argv[2] if len(sys.argv) > 2 else "http://127.0.0.1:8011"
 
 from playwright.sync_api import sync_playwright
 
-passed: list[str] = []
-failed: list[str] = []
+from e2e_common import BASE, check, api, summary
+
+from e2e_common import api as _api
 
 
-def check(name: str, ok: bool, extra: str = ""):
-    (passed if ok else failed).append(name)
-    print(("  PASS " if ok else "  FAIL ") + name + (f"  [{extra}]" if extra else ""))
-
-
-def api(path: str, method: str = "GET", body: dict | None = None, token: str | None = None):
-    req = urllib.request.Request(API + path, method=method)
-    req.add_header("Content-Type", "application/json")
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
-    data = json.dumps(body).encode() if body is not None else None
-    with urllib.request.urlopen(req, data=data, timeout=20) as r:
-        return json.loads(r.read() or b"null")
-
-
+def api(path, method="GET", body=None, token=None):
+    """e2e_common.api 返回 (status, json)；本脚本只需要响应体。"""
+    return _api(path, method, body, token)[1]
 def main():
     token = api("/api/auth/login", "POST", {"username": "admin", "password": "admin123"})["access_token"]
 
@@ -129,17 +114,20 @@ def main():
             check("React Flow 水印已隐藏", page.locator(".react-flow__attribution").count() == 0)
             # 中文缩放控件
             check("中文缩放控件（放大/缩小/适应画布）", page.locator("button[title*='放大']").count() > 0 and page.locator("button[title*='适应画布']").count() > 0)
-            # 右键菜单：复制节点
+            # 右键菜单：复制节点（main 侧菜单项为「复制」，自带复制+粘贴；「复制节点 ID」是调试项勿点）
             page.click(".react-flow__node >> nth=0", button="right")
             page.wait_for_timeout(300)
-            check("节点右键菜单出现", page.locator("text=复制节点").count() > 0)
-            page.click("text=复制节点")
+            check("节点右键菜单出现", page.locator("text=复制").count() > 0)
+            page.get_by_role("button", name="复制", exact=True).first.click()
             page.wait_for_timeout(500)
             n_nodes = page.locator(".react-flow__node").count()
             check("右键复制节点生效（2→3）", n_nodes == 3, f"nodes={n_nodes}")
 
             # 试运行（点击功能区「试运行」）——运行前自动保存
             page.click("button:has-text('试运行'):not([disabled])")
+            # B1 体检：复制出的「常量数据 副本」是孤立节点 → 体检面板拦截，点「忽略并继续」放行
+            if page.locator("text=忽略并继续").count() > 0:
+                page.click("button:has-text('忽略并继续')")
             page.wait_for_timeout(2500)
             check("试运行成功（结果面板出现）", page.locator("text=试运行结果").count() > 0)
             # 中间输出显示节点名（非裸 ID）
@@ -162,26 +150,30 @@ def main():
             dirty_before = page.locator("text=未保存").count()
             check("修改后出现「未保存」标记", dirty_before > 0)
             page.click("button:has-text('试运行'):not([disabled])")
+            if page.locator("text=忽略并继续").count() > 0:
+                page.click("button:has-text('忽略并继续')")
             page.wait_for_timeout(2000)
             check("试运行前自动保存（未保存标记消失）", page.locator("text=未保存").count() == 0)
 
             # ---- 6. 发布 + 版本下拉复制真实地址 ----
             page.click("button:has-text('发布')")
+            if page.locator("text=忽略并继续").count() > 0:
+                page.click("button:has-text('忽略并继续')")
             page.wait_for_timeout(1500)
             check("发布成功出现版本提示", page.locator("text=已发布 v1").count() > 0)
             # 再发布一次 → 版本历史下拉出现（≥2 版本）
             page.click("button:has-text('发布')")
+            if page.locator("text=忽略并继续").count() > 0:
+                page.click("button:has-text('忽略并继续')")
             page.wait_for_timeout(1500)
-            # 版本下拉 → 复制真实调用地址（含 /api/open/）
-            page.click("text=版本历史")
-            page.wait_for_timeout(500)
-            page.click(".ds-pop button:has-text('v1')")
+            # 复制调用地址：独立按钮（b334f0b 后版本下拉改纯查看，复制走右侧独立按钮）
+            page.click("button:has-text('复制调用地址')")
             page.wait_for_timeout(500)
             try:
                 clip = page.evaluate("navigator.clipboard.readText()")
             except Exception:
                 clip = ""
-            check("版本下拉复制真实调用地址（非 #/open 死链）", f"/api/open/{FLOW_ID}/v1" in clip, clip)
+            check("版本下拉复制真实调用地址（非 #/open 死链）", f"/api/open/{FLOW_ID}/" in clip, clip)
 
             # ---- 7. 视口记忆 ----
             page.evaluate("localStorage.setItem('datasail:viewport:%d', JSON.stringify({x: 123, y: 456, zoom: 1.7}))" % FLOW_ID)
@@ -204,10 +196,7 @@ def main():
         except Exception:
             pass
 
-    print(f"\n结果: {len(passed)} 通过, {len(failed)} 失败")
-    if failed:
-        print("失败项:", "; ".join(failed))
-        sys.exit(1)
+    sys.exit(summary("Run 12 E2E"))
 
 
 if __name__ == "__main__":

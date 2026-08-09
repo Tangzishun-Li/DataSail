@@ -342,7 +342,7 @@ def main():
         run = api(f"/api/schedules/{sched['id']}/run", "POST", token=token)
         check("失败触发重试（retrying=true）", run and run.get("retrying") is True, f"status={run and run.get('status')}")
         schedules = api("/api/schedules", token=token)
-        my_sched = next((s for s in schedules["items"] if s["id"] == sched["id"]), None)
+        my_sched = next((s for s in schedules if s["id"] == sched["id"]), None)
         check("retries_used=1 且 max_retries=2", my_sched and my_sched["retries_used"] == 1 and my_sched["max_retries"] == 2, f"used={my_sched and my_sched['retries_used']}")
         api(f"/api/schedules/{sched['id']}", "DELETE", token=token)
         api(f"/api/flows/{bad_flow_id}", "DELETE", token=token)

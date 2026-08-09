@@ -10,7 +10,7 @@ import time
 import urllib.request
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5174"
-API = "http://127.0.0.1:8000"
+API = sys.argv[2] if len(sys.argv) > 2 else "http://127.0.0.1:8000"
 
 from playwright.sync_api import sync_playwright
 
@@ -38,7 +38,7 @@ def main():
 
     # 测试数据源：进销存演示库（库存预警模板的真实数据）
     import os
-    db_path = os.path.abspath("examples/inventory/inventory.db")
+    db_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "examples/inventory/inventory.db"))
     ds = api("/api/datasources", "POST",
              {"name": "C3 E2E 进销存", "db_type": "sqlite", "host": "", "port": 0,
               "database": "", "username": "", "password": "",
@@ -92,6 +92,8 @@ def main():
             check("创建后进入画布且模板节点齐全", node_count == 7, f"{node_count} 节点")
 
             # ---- 4. 试运行出结果（阈值 20：奥利奥 15 / 火腿肠 7 预警，其余正常） ----
+            # P2：模板声明了 threshold 参数，参数栏自动展开——等它出现再点试运行（否则被「请先填写试运行参数」拦下）
+            page.wait_for_selector("text=试运行参数", timeout=10000)
             page.click("button:has-text('试运行')")
             page.wait_for_selector("text=库存低于阈值，请补货", timeout=15000)
             page.wait_for_timeout(800)
@@ -101,14 +103,11 @@ def main():
             page.screenshot(path="/tmp/c3_template_run.png", full_page=False)
 
             # ---- 5. 空画布引导联动（apply 模式） ----
+            # 合并后 UI：空画布直接提供「使用示例模板 / 常量数据演示」按钮（dispatch apply-template 事件），无中间弹窗
             page.goto(BASE + f"/#/flows/{EMPTY_ID}")
             page.wait_for_selector("text=从左侧节点库开始你的第一条数据流", timeout=10000)
-            page.click("button:has-text('从场景模板新建')")
-            page.wait_for_selector("text=选择场景模板", timeout=5000)
-            page.click("button:has-text('快速上手')")
-            page.click(".ds-modal-in button:has-text('常量数据演示')")
-            page.click("button:has-text('应用到画布')")
-            page.wait_for_timeout(1200)
+            page.click("button:has-text('常量数据演示')")
+            page.wait_for_timeout(1500)
             apply_count = page.locator(".react-flow__node").count()
             check("空画布引导 → 模板应用（2 节点）", apply_count == 2, f"{apply_count} 节点")
 
