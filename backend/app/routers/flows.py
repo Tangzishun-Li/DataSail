@@ -16,11 +16,12 @@ from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
 from ..db import get_db
+from ..engine.diff import diff_dsl
 from ..engine.dsl import Flow as FlowModel
 from ..models import DataSource, Flow, FlowShare, FlowVersion, User
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
-from ..runner import build_engine, build_flow_model, record_run
+from ..runner import build_engine, build_flow_model, record_run, row_count
 from ..schemas import DebugRunRequest, FlowOut, FlowPatch, FlowSave, StarPatch
 from ..share import (
     default_expiry,
@@ -304,8 +305,6 @@ def diff_flow_version(
     - 方向：against → version，即「to 版本新增 = added，to 版本删除 = removed」
     """
     flow = get_owned_or_404(db, Flow, flow_id, user)
-    from ..engine.diff import diff_dsl
-
     a = _load_version_dsl(db, flow, against)
     b = _load_version_dsl(db, flow, version)
     return {"from_version": against, "to_version": version, **diff_dsl(a, b)}
@@ -374,11 +373,6 @@ def debug_run(
         }
         for nid, df in result.node_outputs.items()
     }
-    row_count = 0
-    if isinstance(result.output, list):
-        row_count = len(result.output)
-    elif isinstance(result.output, dict) and isinstance(result.output.get("records"), list):
-        row_count = len(result.output["records"])
     # 试运行同样写入运行历史（status=error 也记录，方便排查）
     record_run(
         db,
@@ -388,7 +382,7 @@ def debug_run(
         status="ok" if not result.error else "error",
         duration_ms=result.duration_ms,
         error=result.error or "",
-        row_count=row_count,
+        row_count=row_count(result.output),
         params_keys=list((body.params or {}).keys()),
         params=body.params or None,
         output=result.output,
