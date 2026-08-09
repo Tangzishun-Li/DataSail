@@ -2,13 +2,21 @@
 
 W5：列表接口增加 flow_name（导出 CSV 需要流程名）与 days 窗口参数
 （近 N 天，Asia/Shanghai 自然日含今天，与 /api/stats/overview 口径一致）。
+
+I4：单次运行结果导出（GET /api/runs/{run_id}/export?format=csv|json）——
+快照 complete 导全部行，否则导预览行 + meta 截断标记（供 UI 提示「结果过大仅导出预览」）。
 """
 from __future__ import annotations
 
+import csv
+import io
+import json
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -131,3 +139,80 @@ def diff_run(
     result["run_id"] = cur.id
     result["against_id"] = prev.id
     return result
+
+
+# ---------- I4 运行结果导出 ----------
+
+
+def _export_cell(v: Any) -> Any:
+    """CSV 单元格：None → 空串；对象 → JSON 文本（与 open.py 开放端口导出同口径）。"""
+    if v is None:
+        return ""
+    if isinstance(v, (dict, list)):
+        return json.dumps(v, ensure_ascii=False)
+    return v
+
+
+def _snapshot_to_csv(snap: dict) -> str:
+    """快照行 → CSV 文本（utf-8-sig BOM 由响应层加，Excel 中文兼容，参考 open.py _to_csv）。"""
+    rows = snap.get("rows") or []
+    fields = snap.get("columns") or []
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(fields)
+    for rec in rows:
+        w.writerow([_export_cell(rec.get(f)) for f in fields])
+    return buf.getvalue()
+
+
+def _export_meta(r: FlowRun, snap: dict) -> dict:
+    """导出元信息：行数 / 列 / 截断标记 / 每列统计，供 UI 提示「结果过大仅导出预览」。"""
+    rows = snap.get("rows") or []
+    return {
+        "run_id": r.id,
+        "flow_id": r.flow_id,
+        "flow_name": r.flow.name if r.flow else "",
+        "source": r.source,
+        "status": r.status,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+        "row_count": snap.get("row_count", len(rows)),
+        "exported_rows": len(rows),
+        "columns": snap.get("columns", []),
+        "truncated": not snap.get("complete", True),
+        "col_stats": snap.get("col_stats"),
+    }
+
+
+@router.get("/{run_id}/export")
+def export_run(
+    run_id: int,
+    fmt: str = Query(default="csv", alias="format", description="导出格式：csv / json"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """运行结果导出：快照完整（complete）导全部行；不完整导预览行并附截断标记。
+
+    - CSV：utf-8-sig BOM（Excel 中文兼容），meta 放 X-DataSail-Export-Meta 响应头（文件本身保持纯数据）；
+    - JSON：{records, meta}，meta 含行数 / 列 / truncated / 每列统计。
+    """
+    if fmt not in ("csv", "json"):
+        raise HTTPException(status_code=422, detail="format 仅支持 csv / json")
+    r = _get_visible_run(db, user, run_id)
+    snap = r.result_snapshot
+    if not snap:
+        raise HTTPException(status_code=404, detail="该运行无结果快照，无法导出")
+    meta = _export_meta(r, snap)
+    if fmt == "json":
+        return JSONResponse(
+            content={"records": snap.get("rows") or [], "meta": meta},
+            headers={"Content-Disposition": f'attachment; filename="run_{r.id}.json"'},
+        )
+    body = "\ufeff" + _snapshot_to_csv(snap)
+    return Response(
+        content=body,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="run_{r.id}.csv"',
+            "X-DataSail-Export-Meta": json.dumps(meta, ensure_ascii=True),
+        },
+    )
