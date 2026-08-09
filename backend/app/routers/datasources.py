@@ -1,6 +1,8 @@
 """数据源管理：CRUD + 测试连接 + 引用查询。密码 Fernet 加密存储（审计日志不落密码）。"""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
@@ -147,11 +149,21 @@ def referencing_flows(
 
 @router.post("/{ds_id}/test")
 def test_datasource(ds_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """测试连接并落库健康状态（H3）：成功/失败都记录 last_tested_at / last_test_ok。"""
     ds = get_owned_or_404(db, DataSource, ds_id, user)
     ok, msg = test_connection(ds)
+    ds.last_tested_at = datetime.now(timezone.utc)
+    ds.last_test_ok = ok
+    db.commit()
+    db.refresh(ds)
+    tested_at = ds.last_tested_at.isoformat() if ds.last_tested_at else None
     if not ok:
-        raise HTTPException(status_code=400, detail=msg)
-    return {"ok": True, "message": msg}
+        # 失败保持 400（既有契约），detail 带结构化信息供前端即时刷新徽标
+        raise HTTPException(
+            status_code=400,
+            detail={"ok": False, "message": msg, "tested_at": tested_at},
+        )
+    return {"ok": True, "message": msg, "tested_at": tested_at}
 
 
 @router.get("/{ds_id}/tables")
