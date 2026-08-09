@@ -323,8 +323,8 @@ export default function FlowsPage() {
 
       {flows.length === 0 ? (
         <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
-          <div className="mb-1 flex h-12 w-12 items-center justify-center rounded-full border border-[#3b82f6]/25 bg-[#3b82f6]/10">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+          <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-[#3b82f6]/30 bg-[#3b82f6]/10">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
               <path d="M4 17 L10 7 L15 13 L20 5" stroke="#60a5fa" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </div>
@@ -335,10 +335,10 @@ export default function FlowsPage() {
         </div>
       ) : filtered.length === 0 ? (
         <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
-          <div className="mb-1 flex h-12 w-12 items-center justify-center rounded-full border border-[#333338] bg-[#232327]">
-            <svg width="20" height="20" viewBox="0 0 16 16" fill="none" className="text-[#6f6f78]">
-              <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.4" />
-              <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-[#3b82f6]/30 bg-[#3b82f6]/10">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+              <circle cx="10.5" cy="10.5" r="5.5" stroke="#60a5fa" strokeWidth="1.8" />
+              <path d="M14.5 14.5L20 20" stroke="#60a5fa" strokeWidth="1.8" strokeLinecap="round" />
             </svg>
           </div>
           <div className="text-sm font-medium text-[#a1a1aa]">没有匹配的流程</div>

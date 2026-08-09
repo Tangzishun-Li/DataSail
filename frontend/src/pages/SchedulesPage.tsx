@@ -334,9 +334,10 @@ export default function SchedulesPage() {
             {items.length === 0 && (
               <tr>
                 <td colSpan={7} className="py-12 text-center">
-                  <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-[#333338] bg-[#232327]">
-                    <svg width="17" height="17" viewBox="0 0 16 16" fill="none" className="text-[#6f6f78]">
-                      <path d="M8 1a7 7 0 110 14A7 7 0 018 1 M8 4v4l3 2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                  <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-[#3b82f6]/30 bg-[#3b82f6]/10">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+                      <circle cx="12" cy="12" r="9" stroke="#60a5fa" strokeWidth="1.8" />
+                      <path d="M12 6.5v5.5l3.5 2" stroke="#60a5fa" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
                   </div>
                   <div className="text-[13px] text-[#a1a1aa]">还没有定时任务</div>
