@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class LoginRequest(BaseModel):
@@ -73,6 +73,7 @@ class DataSourceCreate(BaseModel):
     username: str = ""
     password: str = ""
     options: dict[str, Any] = Field(default_factory=dict)
+    tags: list[str] = Field(default_factory=list)  # F4 数据源标签：非字符串数组 422
 
 
 class DataSourcePatch(BaseModel):
@@ -86,6 +87,7 @@ class DataSourcePatch(BaseModel):
     username: str | None = None
     password: str | None = None
     options: dict[str, Any] | None = None
+    tags: list[str] | None = None  # F4 数据源标签：局部更新，传 null/缺省 = 不变
 
 
 class FlowRef(BaseModel):
@@ -102,7 +104,14 @@ class DataSourceOut(BaseModel):
     database: str = ""
     username: str = ""
     options: dict[str, Any] = Field(default_factory=dict)
+    tags: list[str] = Field(default_factory=list)  # F4 数据源标签
     owner_id: int | None = None
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _tags_none_to_empty(cls, v):
+        """存量库迁移行 tags 列为 NULL：对外统一序列化为 []，不 500。"""
+        return v if v is not None else []
 
     class Config:
         from_attributes = True

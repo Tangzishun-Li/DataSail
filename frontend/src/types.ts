@@ -77,6 +77,7 @@ export interface DataSource {
   database: string
   username: string
   options: Record<string, any>
+  tags?: string[]
   owner_id?: number | null
 }
 
