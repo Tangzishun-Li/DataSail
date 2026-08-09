@@ -16,14 +16,45 @@ interface ShareData {
   created_at: string | null
 }
 
+/* 品牌 Logo：渐变底 + 数据帆 */
 function Logo() {
   return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path d="M3 17 L9 7 L14 13 L21 4" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M3 21 L21 21" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" opacity="0.5" />
-    </svg>
+    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-[var(--accent)] to-[var(--accent-dim)] shadow-[0_0_0_1px_rgba(59,130,246,0.35),0_2px_8px_rgba(59,130,246,0.25)]">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden>
+        <path d="M3 17 L9 7 L14 13 L21 4" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M3 21 L21 21" stroke="#fff" strokeWidth="2" strokeLinecap="round" opacity="0.6" />
+      </svg>
+    </span>
   )
 }
+
+const ClockIcon = () => (
+  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden>
+    <circle cx="8" cy="8" r="6.2" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M8 4.8V8l2.2 1.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </svg>
+)
+
+const LockIcon = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden className="mt-px shrink-0">
+    <rect x="3" y="7" width="10" height="7" rx="1.8" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </svg>
+)
+
+const CheckIcon = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden className="ds-check mt-px shrink-0">
+    <circle cx="8" cy="8" r="6.2" stroke="#22c55e" strokeWidth="1.3" />
+    <path d="M5 8.2 7.2 10.4 11 6" stroke="#22c55e" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+)
+
+const Spinner = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden className="ds-spin-slow shrink-0">
+    <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.6" opacity="0.25" />
+    <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+  </svg>
+)
 
 /** 节点摘要：分享视图卡片上的一行说明 */
 function nodeSummary(node: { id: string; type: NodeType; label: string; config: Record<string, any> }): string {
@@ -152,22 +183,26 @@ export default function SharePage() {
   }
 
   const fmtExpiry = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
+  const loggedIn = !!getToken()
 
   return (
-    <div className="flex h-full flex-col bg-[#151517]">
-      {/* 顶栏 */}
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-[#333338] bg-[#1c1c1f] px-4">
-        <div className="flex items-center gap-2">
-          <Logo />
-          <span className="text-[14px] font-bold tracking-wide text-[#e4e4e7]">
-            DataSail <span className="font-normal text-[#6f6f78]">数帆</span>
+    <div className="flex h-full flex-col bg-[var(--bg0)]">
+      {/* 品牌顶栏 */}
+      <header className="flex h-12 shrink-0 items-center gap-3 border-b border-[var(--border)] bg-[var(--bg1)]/90 px-4 backdrop-blur">
+        <Logo />
+        <span className="text-[14px] font-bold tracking-wide text-[var(--text)]">
+          DataSail <span className="font-normal text-[var(--text-3)]">数帆</span>
+        </span>
+        <span className="badge badge-blue ml-1">只读分享</span>
+        {data && (
+          <span className="ml-2 hidden items-center gap-1.5 text-[11px] text-[var(--text-3)] sm:flex">
+            <ClockIcon />
+            有效期至 {fmtExpiry(data.expires_at)}
           </span>
-        </div>
-        <span className="badge badge-blue ml-2">只读分享</span>
+        )}
         <div className="ml-auto flex items-center gap-2">
-          {data && <span className="text-[11px] text-[#6f6f78]">有效期至 {fmtExpiry(data.expires_at)}</span>}
-          <button onClick={() => (getToken() ? navigate('/flows') : navigate('/login'))} className="btn btn-ghost px-3">
-            {getToken() ? '进入控制台' : '登录'}
+          <button onClick={() => (loggedIn ? navigate('/flows') : navigate('/login'))} className="btn btn-ghost px-3">
+            {loggedIn ? '进入控制台' : '登录'}
           </button>
         </div>
       </header>
@@ -175,46 +210,84 @@ export default function SharePage() {
       <main className="min-h-0 flex-1 overflow-auto">
         <div className="mx-auto max-w-4xl p-6">
           {error && (
-            <div className="card empty">
+            <div className="card empty ds-fade-in rounded-xl">
+              <span className="flex h-12 w-12 items-center justify-center rounded-full border border-[#ef4444]/30 bg-[#ef4444]/10 text-[#fca5a5]">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden>
+                  <path
+                    d="M12 3 21 19.5H3L12 3Z"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinejoin="round"
+                  />
+                  <path d="M12 9.5v4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                  <circle cx="12" cy="16.6" r="1" fill="currentColor" />
+                </svg>
+              </span>
               <div className="empty-title">分享链接不可用</div>
               <div className="empty-hint">{error}（可能已过期、被撤销或地址有误）</div>
+              <button
+                onClick={() => (loggedIn ? navigate('/flows') : navigate('/login'))}
+                className="btn btn-ghost mt-1 px-4"
+              >
+                {loggedIn ? '返回控制台' : '去登录'}
+              </button>
             </div>
           )}
 
+          {!data && !error && <div className="loading">加载分享内容…</div>}
+
           {data && (
             <>
-              {/* 标题区 */}
+              {/* 标题区：流程名 + 版本徽章 + 主操作 */}
               <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <h1 className="truncate text-lg font-bold text-[#e4e4e7]">{data.name}</h1>
-                  {data.description && <p className="mt-1 text-xs leading-relaxed text-[#6f6f78]">{data.description}</p>}
+                  <h1 className="flex flex-wrap items-center gap-2.5 text-[19px] font-bold tracking-tight text-[var(--text)]">
+                    <span className="truncate">{data.name}</span>
+                    {data.current_version && (
+                      <span className="badge badge-green shrink-0 rounded-md px-2 py-0.5 font-mono text-[11px]">
+                        {data.current_version}
+                      </span>
+                    )}
+                  </h1>
+                  {data.description && (
+                    <p className="mt-1.5 max-w-xl text-[12px] leading-relaxed text-[var(--text-3)]">{data.description}</p>
+                  )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  {data.current_version && <span className="badge badge-green">{data.current_version}</span>}
-                  <button onClick={copyToMine} disabled={copying} className="btn btn-primary">
-                    {copying ? '复制中…' : getToken() ? '复制为我的流程' : '登录后复制为我的流程'}
+                  <button onClick={copyToMine} disabled={copying} className="btn btn-primary px-4">
+                    {copying ? <Spinner /> : (
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
+                        <rect x="5.5" y="5.5" width="8" height="8" rx="1.6" stroke="currentColor" strokeWidth="1.3" />
+                        <path d="M10.5 5.5v-1A1.5 1.5 0 0 0 9 3H4.5A1.5 1.5 0 0 0 3 4.5V9a1.5 1.5 0 0 0 1.5 1.5h1" stroke="currentColor" strokeWidth="1.3" />
+                      </svg>
+                    )}
+                    {copying ? '复制中…' : loggedIn ? '复制为我的流程' : '登录后复制为我的流程'}
                   </button>
                 </div>
               </div>
 
               {copiedMsg && (
-                <div className="alert alert-success mb-4">{copiedMsg}</div>
+                <div className="alert alert-success ds-toast-in mb-4 rounded-lg">
+                  <CheckIcon />
+                  {copiedMsg}
+                </div>
               )}
 
-              {/* 只读提示 + 数据源提示 */}
-              <div className="alert alert-info mb-4">
+              {/* 只读提示条 */}
+              <div className="alert alert-info mb-4 rounded-lg">
+                <LockIcon />
                 这是只读视图：可查看流程结构并复制为自己的流程。涉及数据源的节点在复制后需重新选择数据源。
               </div>
 
               {/* 拓扑分列图 */}
               {data.dsl?.nodes?.length ? (
-                <div className="overflow-x-auto rounded-lg border border-[#333338] bg-[#18181b] p-5">
+                <div className="overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--bg-inset)] p-5">
                   <div className="flex w-max items-start gap-3">
                     {depths.map((d, ci) => (
                       <div key={ci} className="flex items-start gap-3">
                         {ci > 0 && (
-                          <div className="mt-8 flex items-center text-[#4a4a52]">
-                            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                          <div className="mt-8 flex items-center text-[var(--border-strong)]">
+                            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
                               <path d="M2 8h10M9 4.5L12.5 8 9 11.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
                             </svg>
                           </div>
@@ -229,23 +302,39 @@ export default function SharePage() {
                               const warns = warningsByNode.get(n.id) ?? []
                               const outTargets = (data.dsl?.edges ?? []).filter((e) => e.source === n.id).map((e) => nodeMap.get(e.target)?.label ?? e.target)
                               return (
-                                <div key={n.id} className="w-60 rounded-lg border border-[#333338] bg-[#232327] p-3">
+                                <div
+                                  key={n.id}
+                                  className="w-60 rounded-xl border border-[var(--border)] bg-[var(--bg2)] p-3 shadow-[var(--shadow-low)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--border-strong)] hover:shadow-[var(--shadow-md)]"
+                                >
                                   <div className="flex items-center gap-1.5">
-                                    <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: meta.color }} />
-                                    <span className="truncate text-[13px] font-semibold text-[#e4e4e7]">{node.label || meta.label}</span>
-                                    <span className="ml-auto shrink-0 rounded border border-[#333338] bg-[#1c1c1f] px-1 py-px text-[9px] text-[#6f6f78]">
+                                    <span
+                                      className="inline-block h-2 w-2 shrink-0 rounded-full"
+                                      style={{ background: meta.color, boxShadow: `0 0 6px ${meta.color}66` }}
+                                    />
+                                    <span className="truncate text-[13px] font-semibold text-[var(--text)]">{node.label || meta.label}</span>
+                                    <span className="ml-auto shrink-0 rounded-md border border-[var(--border)] bg-[var(--bg1)] px-1.5 py-px font-mono text-[9px] text-[var(--text-3)]">
                                       {meta.label}
                                     </span>
                                   </div>
-                                  <div className="mt-1.5 line-clamp-3 text-[11px] leading-snug text-[#8a8a92]">{nodeSummary(node)}</div>
+                                  <div className="mt-1.5 line-clamp-3 text-[11px] leading-snug text-[var(--text-2)]">{nodeSummary(node)}</div>
                                   {warns.map((w, i) => (
-                                    <div key={i} className="mt-1.5 rounded border border-[#fcd34d]/25 bg-[#fcd34d]/8 px-1.5 py-0.5 text-[10px] text-[#fcd34d]">
+                                    <div
+                                      key={i}
+                                      className="mt-1.5 flex items-start gap-1 rounded-md border border-[#fcd34d]/25 bg-[#fcd34d]/8 px-1.5 py-1 text-[10px] leading-snug text-[#fcd34d]"
+                                    >
+                                      <svg width="9" height="9" viewBox="0 0 16 16" fill="none" aria-hidden className="mt-px shrink-0">
+                                        <path d="M8 2 14 13H2L8 2Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+                                        <path d="M8 6.5v3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                                      </svg>
                                       {w}
                                     </div>
                                   ))}
                                   {outTargets.length > 0 && (
-                                    <div className="mt-2 border-t border-[#2a2a30] pt-1.5 text-[10px] text-[#6f6f78]">
-                                      → {outTargets.join('、')}
+                                    <div className="mt-2 flex items-center gap-1 border-t border-[var(--border-soft)] pt-1.5 text-[10px] text-[var(--text-3)]">
+                                      <svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden className="shrink-0">
+                                        <path d="M2 8h10M9 4.5L12.5 8 9 11.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                                      </svg>
+                                      <span className="truncate">{outTargets.join('、')}</span>
                                     </div>
                                   )}
                                 </div>
@@ -257,18 +346,33 @@ export default function SharePage() {
                   </div>
                 </div>
               ) : (
-                <div className="card empty">
+                <div className="card empty rounded-xl">
+                  <span className="flex h-12 w-12 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--bg2)] text-[var(--text-3)]">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden>
+                      <rect x="3" y="4" width="18" height="14" rx="2.5" stroke="currentColor" strokeWidth="1.5" />
+                      <path d="M3 9h18" stroke="currentColor" strokeWidth="1.5" />
+                    </svg>
+                  </span>
                   <div className="empty-hint">该流程画布为空</div>
                 </div>
               )}
 
               {/* 字段字典 */}
               {data.dsl?.field_notes && Object.keys(data.dsl.field_notes).length > 0 && (
-                <div className="card mt-4 p-4">
-                  <div className="mb-2 text-[12px] font-semibold text-[#e4e4e7]">字段字典</div>
+                <div className="card mt-4 rounded-xl p-4">
+                  <div className="mb-2 flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text)]">
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden className="text-[var(--accent)]">
+                      <path d="M3 8h10M8 3v10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                      <circle cx="8" cy="8" r="6.2" stroke="currentColor" strokeWidth="1.2" opacity="0.5" />
+                    </svg>
+                    字段字典
+                  </div>
                   <div className="flex flex-wrap gap-1.5">
                     {Object.entries(data.dsl.field_notes).map(([k, v]) => (
-                      <span key={k} className="rounded border border-[#333338] bg-[#232327] px-1.5 py-0.5 text-[11px] text-[#a1a1aa]">
+                      <span
+                        key={k}
+                        className="rounded-md border border-[var(--border)] bg-[var(--bg1)] px-1.5 py-0.5 text-[11px] text-[var(--text-2)]"
+                      >
                         <span className="font-mono text-[#93c5fd]">{k}</span> = {v}
                       </span>
                     ))}
