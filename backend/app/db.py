@@ -65,7 +65,8 @@ _MIGRATE_COLUMNS = {
         "email": "VARCHAR(128)",
     },
     "datasources": {"owner_id": "INTEGER"},
-    "flows": {"owner_id": "INTEGER"},
+    # F9：流程星标收藏（列表置顶）
+    "flows": {"owner_id": "INTEGER", "starred": "BOOLEAN NOT NULL DEFAULT 0"},
     "api_keys": {"owner_id": "INTEGER"},
     # Run 13：定时任务失败重试
     "flow_schedules": {

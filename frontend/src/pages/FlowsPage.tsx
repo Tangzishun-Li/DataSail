@@ -41,6 +41,8 @@ interface FlowItem {
   description: string
   current_version: string
   archived: boolean
+  /** F9：星标收藏（列表置顶） */
+  starred: boolean
   updated_at: string | null
 }
 
@@ -268,6 +270,30 @@ export default function FlowsPage() {
     }
   }
 
+  /* ---------- F9：星标收藏（乐观更新 + 失败回滚） ---------- */
+
+  const [starring, setStarring] = useState<Set<number>>(new Set())
+
+  const toggleStar = async (f: FlowItem) => {
+    if (starring.has(f.id)) return
+    const next = !f.starred
+    setStarring((s) => new Set(s).add(f.id))
+    // 乐观更新：立即切换星标并触发置顶重排；失败回滚并 toast
+    setFlows((prev) => prev.map((x) => (x.id === f.id ? { ...x, starred: next } : x)))
+    try {
+      await flowApi.star(f.id, next)
+    } catch (err: any) {
+      setFlows((prev) => prev.map((x) => (x.id === f.id ? { ...x, starred: !next } : x)))
+      toast.error(`星标操作失败：${err.message}`)
+    } finally {
+      setStarring((s) => {
+        const n = new Set(s)
+        n.delete(f.id)
+        return n
+      })
+    }
+  }
+
   const doRename = async () => {
     if (!renaming || !renameText.trim()) return
     try {
@@ -297,11 +323,17 @@ export default function FlowsPage() {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return flows.filter((f) => {
+    const list = flows.filter((f) => {
       if (filter === 'published' && !f.current_version) return false
       if (filter === 'draft' && f.current_version) return false
       if (!q) return true
       return f.name.toLowerCase().includes(q) || (f.description || '').toLowerCase().includes(q)
+    })
+    // F9：星标置顶——星标内按 updated_at 倒序，未星标保持原顺序随后（sort 稳定）
+    return [...list].sort((a, b) => {
+      if (a.starred !== b.starred) return a.starred ? -1 : 1
+      if (a.starred) return (b.updated_at || '').localeCompare(a.updated_at || '')
+      return 0
     })
   }, [flows, query, filter])
 
@@ -528,6 +560,25 @@ export default function FlowsPage() {
                       {f.name}
                     </Link>
                     <div className="flex shrink-0 items-center gap-1.5">
+                      {/* F9：星标收藏——常显，点击乐观切换 + 置顶重排 */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          toggleStar(f)
+                        }}
+                        disabled={starring.has(f.id)}
+                        title={f.starred ? '取消星标' : '星标收藏（列表置顶）'}
+                        aria-label={f.starred ? `取消星标 ${f.name}` : `星标 ${f.name}`}
+                        aria-pressed={f.starred}
+                        className={`shrink-0 rounded p-0.5 text-sm leading-none transition-all duration-150 motion-reduce:transition-none disabled:opacity-40 ${
+                          f.starred
+                            ? 'text-[var(--warn)] hover:scale-110 hover:text-[var(--warn-dim)]'
+                            : 'text-[var(--text-3)] opacity-50 hover:scale-110 hover:text-[var(--warn)] hover:opacity-100'
+                        }`}
+                      >
+                        {f.starred ? '★' : '☆'}
+                      </button>
                       <span className="flex items-center gap-1.5">
                         <span
                           aria-hidden="true"
