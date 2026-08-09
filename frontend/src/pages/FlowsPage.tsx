@@ -122,6 +122,26 @@ export default function FlowsPage() {
   const [busy, setBusy] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
+  /** K1：名称搜索 300ms 防抖——本地过滤（与 all/published/draft/archived 筛选叠加），
+   * 输入即时回显、过滤用防抖值，避免大列表每键重算 */
+  const [debouncedQuery, setDebouncedQuery] = useState('')
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQuery(query), 300)
+    return () => clearTimeout(t)
+  }, [query])
+  /** K1：多选批量管理——selected 为选中 id 集合（跨页保留）；有选中时批量工具栏出现，
+   * 此时卡片点击切换为勾选（防批量操作途中误导航） */
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [batchDeleting, setBatchDeleting] = useState(false)
+  const [batchBusy, setBatchBusy] = useState(false)
+  const toggleSelect = (id: number) =>
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  const clearSelection = () => setSelected(new Set())
   const [renaming, setRenaming] = useState<FlowItem | null>(null)
   const [renameText, setRenameText] = useState('')
   const [deleting, setDeleting] = useState<FlowItem | null>(null)
@@ -337,7 +357,7 @@ export default function FlowsPage() {
   }
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
+    const q = debouncedQuery.trim().toLowerCase()
     const list = flows.filter((f) => {
       if (filter === 'published' && !f.current_version) return false
       if (filter === 'draft' && f.current_version) return false
@@ -350,7 +370,7 @@ export default function FlowsPage() {
       if (a.starred) return (b.updated_at || '').localeCompare(a.updated_at || '')
       return 0
     })
-  }, [flows, query, filter])
+  }, [flows, debouncedQuery, filter])
 
   /* S1 分页：搜索/筛选变化回第一页；页码越界自动收敛 */
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize))
@@ -361,6 +381,70 @@ export default function FlowsPage() {
     if (page > totalPages) setPage(totalPages)
   }, [page, totalPages])
   const paged = filtered.slice((page - 1) * pageSize, page * pageSize)
+
+  /* K1：列表刷新后修剪选中集（已删除/已不在列表的 id 自动剔除） */
+  useEffect(() => {
+    setSelected((prev) => {
+      const alive = new Set(flows.map((f) => f.id))
+      const next = new Set([...prev].filter((id) => alive.has(id)))
+      return next.size === prev.size ? prev : next
+    })
+  }, [flows])
+
+  /* K1：全选本页（跨页保留其余选中）；表头 checkbox 支持半选（indeterminate） */
+  const pagedIds = paged.map((f) => f.id)
+  const selectedOnPage = pagedIds.filter((id) => selected.has(id)).length
+  const allPagedSelected = pagedIds.length > 0 && selectedOnPage === pagedIds.length
+  const selectAllRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (selectAllRef.current) selectAllRef.current.indeterminate = selectedOnPage > 0 && !allPagedSelected
+  }, [selectedOnPage, allPagedSelected])
+  const toggleSelectAllPage = () => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (allPagedSelected) pagedIds.forEach((id) => next.delete(id))
+      else pagedIds.forEach((id) => next.add(id))
+      return next
+    })
+  }
+
+  /* K1：批量删除——后端逐条校验归属（越权/不存在跳过），{deleted, skipped} 精确反馈 */
+  const batchRemove = async () => {
+    const ids = [...selected]
+    if (!ids.length) return
+    setBatchBusy(true)
+    try {
+      const r = await flowApi.batchDelete(ids)
+      const skippedNames = r.skipped.map((s) => flows.find((f) => f.id === s.id)?.name ?? `#${s.id}`)
+      const suffix = skippedNames.length ? `，${skippedNames.length} 项跳过（${skippedNames.join('、')}）` : ''
+      toast.success(`已删除 ${r.deleted} 个流程${suffix}`)
+      clearSelection()
+      load()
+    } catch (err: any) {
+      toast.error(`批量删除失败：${err.message}`)
+    } finally {
+      setBatchBusy(false)
+      setBatchDeleting(false)
+    }
+  }
+
+  /* K1：批量导出 DSL——逐条复用单流程导出逻辑，打包为单个 JSON 下载（每项仍可单独导入） */
+  const exportSelected = async () => {
+    const items = [...selected].map((id) => ({
+      id,
+      name: flows.find((f) => f.id === id)?.name ?? `#${id}`,
+    }))
+    if (!items.length) return
+    setBatchBusy(true)
+    try {
+      await flowApi.batchExport(items)
+      toast.success(`已导出 ${items.length} 个流程包（flows-batch JSON）`)
+    } catch (err: any) {
+      toast.error(`批量导出失败：${err.message}`)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
 
   const publishedCount = flows.filter((f) => f.current_version).length
   const archivedCount = flows.filter((f) => f.archived).length
@@ -473,6 +557,47 @@ export default function FlowsPage() {
         </div>
       </div>
 
+      {/* K1：批量工具栏——有选中时出现：全选本页 / 已选计数 / 清空 / 批量删除 / 批量导出 DSL */}
+      {selected.size > 0 && (
+        <div
+          data-testid="batch-toolbar"
+          className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent)_7%,transparent)] px-3 py-2"
+        >
+          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-2)]">
+            <input
+              ref={selectAllRef}
+              type="checkbox"
+              checked={allPagedSelected}
+              onChange={toggleSelectAllPage}
+              aria-label="全选本页"
+              className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent)]"
+            />
+            全选本页
+          </label>
+          <span className="tnum text-xs font-semibold text-[var(--accent)]">已选 {selected.size} 项</span>
+          <button onClick={clearSelection} disabled={batchBusy} className="btn px-2.5 py-1 text-[11px]">
+            清空
+          </button>
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              onClick={exportSelected}
+              disabled={batchBusy}
+              className="btn px-2.5 py-1 text-[11px]"
+              title="逐条复用单流程导出逻辑，打包为单个 JSON 下载"
+            >
+              {batchBusy ? '处理中…' : '批量导出 DSL'}
+            </button>
+            <button
+              onClick={() => setBatchDeleting(true)}
+              disabled={batchBusy}
+              className="btn btn-primary bg-[var(--danger)]! px-2.5 py-1 text-[11px] hover:bg-[color-mix(in_srgb,var(--danger)_85%,black)]!"
+            >
+              批量删除
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 新建流程（T2 Modal：名称 + 模板 + 创建按钮） */}
       {creating && (
         <Modal title="新建流程" width={520} onClose={() => setCreating(false)}>
@@ -550,7 +675,15 @@ export default function FlowsPage() {
           />
         )
       ) : filtered.length === 0 ? (
-        <EmptyState title="没有匹配的流程" description="换个关键词，或切换筛选条件试试" />
+        <EmptyState
+          title="没有匹配的流程"
+          description="换个关键词，或切换筛选条件试试"
+          action={
+            <button onClick={() => setQuery('')} className="btn">
+              清空搜索
+            </button>
+          }
+        />
       ) : (
         /* T3 Stagger：卡片级联入场（每项 30ms 延迟）；key 随列表 id 集合变化，使列表重载时重放入场，
            搜索/筛选过程中已挂载卡片保持不动、新匹配卡片自然滑入。
@@ -566,16 +699,31 @@ export default function FlowsPage() {
           {paged.map((f) => (
             <div
               key={f.id}
-              onClick={() => navigate(`/flows/${f.id}`)}
+              onClick={() => (selected.size > 0 ? toggleSelect(f.id) : navigate(`/flows/${f.id}`))}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') navigate(`/flows/${f.id}`)
+                if (e.key === 'Enter') {
+                  if (selected.size > 0) toggleSelect(f.id)
+                  else navigate(`/flows/${f.id}`)
+                }
               }}
               role="link"
               tabIndex={0}
-              className={`group card card-hover flex h-full cursor-pointer flex-col rounded-[14px]! p-4 ${f.archived ? 'opacity-70' : ''}`}
+              className={`group card card-hover flex h-full cursor-pointer flex-col rounded-[14px]! p-4 ${
+                f.archived ? 'opacity-70' : ''
+              } ${selected.has(f.id) ? 'border-[var(--accent)]! shadow-[0_0_0_1px_var(--accent)]' : ''}`}
               title="打开流程"
             >
               <div className="flex items-start gap-3">
+                {/* K1：多选——勾选与卡片导航互不干扰（checkbox 点击不冒泡） */}
+                <input
+                  type="checkbox"
+                  checked={selected.has(f.id)}
+                  onChange={() => toggleSelect(f.id)}
+                  onClick={(e) => e.stopPropagation()}
+                  aria-label={`选择 ${f.name}`}
+                  data-testid={`flow-check-${f.id}`}
+                  className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[var(--accent)]"
+                />
                 <FlowCardIcon dimmed={f.archived} />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
@@ -740,6 +888,32 @@ export default function FlowsPage() {
           danger
           onConfirm={() => remove(deleting)}
           onClose={() => setDeleting(null)}
+        />
+      )}
+
+      {/* K1：批量删除确认——列出全部选中名称（可滚动），删除计数以后端返回为准 */}
+      {batchDeleting && (
+        <ConfirmDialog
+          title={`批量删除 ${selected.size} 个流程`}
+          message={
+            <div>
+              <p>将删除以下流程（所有版本与绑定的 API Key 将一并删除，且不可恢复）：</p>
+              <ul className="mt-2 max-h-44 space-y-1 overflow-y-auto rounded-md border border-[var(--border)] bg-[var(--bg2)] p-2 text-xs">
+                {[...selected]
+                  .map((id) => flows.find((f) => f.id === id))
+                  .filter((f): f is FlowItem => Boolean(f))
+                  .map((f) => (
+                    <li key={f.id} className="truncate text-[var(--text-2)]">
+                      {f.name}
+                    </li>
+                  ))}
+              </ul>
+            </div>
+          }
+          confirmText={`删除 ${selected.size} 个流程`}
+          danger
+          onConfirm={batchRemove}
+          onClose={() => setBatchDeleting(false)}
         />
       )}
 

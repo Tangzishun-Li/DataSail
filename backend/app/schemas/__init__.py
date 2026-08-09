@@ -140,6 +140,12 @@ class StarPatch(BaseModel):
     starred: bool
 
 
+class BatchFlowDeleteRequest(BaseModel):
+    """K1 批量删除流程：ids 去重后逐条校验归属，越权/不存在跳过不报错。"""
+
+    ids: list[int]
+
+
 class FlowOut(BaseModel):
     id: int
     name: str

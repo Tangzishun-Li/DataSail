@@ -353,6 +353,46 @@ export const flowApi = {
       body: fd,
     })
   },
+  /** K1 批量删除：逐条校验归属，越权/不存在跳过，返回 {deleted, skipped} */
+  batchDelete: (ids: number[]) =>
+    api<{ deleted: number; skipped: { id: number; reason: string }[] }>('/api/flows/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+  /** K1 批量导出：逐条拉取单流程导出包（复用 /export 逻辑），打包为单个 JSON 下载
+   * （flows 数组内每项即标准 .flow.json 包，可单独再导入） */
+  batchExport: async (items: { id: number; name: string }[]) => {
+    const parts: unknown[] = []
+    for (const { id, name } of items) {
+      const res = await fetch(`${getApiBase()}/api/flows/${id}/export`, {
+        headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {},
+      })
+      if (!res.ok) {
+        let detail = res.statusText
+        try {
+          detail = (await res.json()).detail || detail
+        } catch {
+          /* ignore */
+        }
+        throw new ApiError(res.status, `「${name}」导出失败：${detail}`)
+      }
+      parts.push(await res.json())
+    }
+    const payload = {
+      format: 'datasail-flow-batch',
+      format_version: 1,
+      exported_at: new Date().toISOString(),
+      count: parts.length,
+      flows: parts,
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `flows-batch-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  },
   /** 生成/替换只读分享链接（返回 token 明文，仅此一次） */
   share: (id: number) => api<{ token: string; url: string; expires_at: string | null }>(`/api/flows/${id}/share`, { method: 'POST' }),
   /** 当前分享状态（仅前缀 + 有效期，无 token 明文） */
