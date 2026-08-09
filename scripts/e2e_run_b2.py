@@ -90,8 +90,12 @@ def main():
 
             # ============ 流程 A：无开始节点 ============
             page.goto(f"{BASE}/#/flows/{F1}")
-            page.wait_for_selector("text=试运行参数", timeout=10000)
+            page.wait_for_selector("text=参数", timeout=10000)
             page.wait_for_timeout(800)  # 等 DSL 加载
+            # P2：参数栏默认折叠，先点功能区「参数」按钮展开
+            page.click("button:has-text('参数'):not([disabled])")
+            page.wait_for_selector("text=试运行参数", timeout=10000)
+            page.wait_for_timeout(300)
 
             json_input = page.locator("input[placeholder='{\"status\": \"PAID\", \"page\": 1}']")
             check("无开始节点时显示裸 JSON 输入框", json_input.count() == 1)

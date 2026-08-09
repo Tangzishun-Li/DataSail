@@ -13,6 +13,9 @@ FORBIDDEN_KEYWORDS = {
     "GRANT", "REVOKE", "MERGE", "REPLACE", "UPSERT", "CALL", "EXEC",
     "EXECUTE", "VACUUM", "ATTACH", "DETACH", "REINDEX", "COPY", "LOAD",
     "SET", "USE", "COMMENT",
+    # INTO：MySQL 的 SELECT ... INTO <table> 会建表/写数据（OUTFILE/DUMPFILE/
+    # 用户变量已在上方短语规则拦截），只读 SQL 中没有任何合法的 INTO 用法
+    "INTO",
 }
 
 # 危险子句（出现在 SELECT 内部也要拦截）

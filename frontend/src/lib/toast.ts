@@ -19,8 +19,14 @@ function show(type: ToastType, text: string, duration?: number) {
   )
 }
 
-export const toast = {
-  success: (text: string, duration?: number) => show('success', text, duration),
-  error: (text: string, duration?: number) => show('error', text, duration),
-  info: (text: string, duration?: number) => show('info', text, duration),
-}
+// 兼容审计批次（A4）的函数式调用：toast('ok'|'err', text)；新代码用 toast.success/error/info
+export const toast = Object.assign(
+  function toast(kind: 'ok' | 'err' | 'success' | 'error' | 'info', text: string, duration?: number) {
+    show(kind === 'ok' ? 'success' : kind === 'err' ? 'error' : kind, text, duration)
+  },
+  {
+    success: (text: string, duration?: number) => show('success', text, duration),
+    error: (text: string, duration?: number) => show('error', text, duration),
+    info: (text: string, duration?: number) => show('info', text, duration),
+  }
+)

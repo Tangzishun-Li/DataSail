@@ -19,15 +19,13 @@ from typing import Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
-from ..datasource import build_engine_map
 from ..db import get_db
-from ..engine.dsl import Edge, Flow as FlowModel, Node
-from ..engine.engine import Engine
-from ..engine.validator import validate
-from ..models import DataSource, Flow, FlowRun, FlowVersion
+from ..engine.dsl import Flow as FlowModel
+from ..models import Flow, FlowVersion, User
 from ..ratelimit import check_rate_limit
+from ..runner import build_engine, build_flow_model, record_run
 from ..runlog import build_snapshot
-from .deps import can_access, resolve_api_key, resolve_open_caller
+from .deps import can_access, resolve_open_caller
 
 router = APIRouter(prefix="/api/open", tags=["open"])
 
@@ -43,7 +41,7 @@ def _record(
     *,
     flow_id: int | None,
     version: str,
-    api_key_id: int | None,
+    api_key_id: int | None = None,
     source: str = "open",
     status: str = "ok",
     duration_ms: int = 0,
@@ -54,35 +52,37 @@ def _record(
     output: Any = None,
     node_outputs: dict | None = None,
     node_durations: dict | None = None,
-
     result_snapshot: dict | None = None,
 ) -> None:
-    db.add(
-        FlowRun(
-            flow_id=flow_id,
-            version=version,
-            api_key_id=api_key_id,
-            source=source,
-            status=status,
-            duration_ms=duration_ms,
-            error=error[:2000],
-            row_count=row_count,
-            params_keys=params_keys or [],
-            params=params,
-            output=output,
-            node_outputs=node_outputs,
-            node_durations=node_durations,
-
-            result_snapshot=result_snapshot,
-        )
+    """写一条运行历史（A5 统一走 runner.record_run：error 截断 + D2 快照自动构建）。"""
+    record_run(
+        db,
+        flow_id=flow_id,
+        version=version,
+        api_key_id=api_key_id,
+        source=source,
+        status=status,
+        duration_ms=duration_ms,
+        error=error,
+        row_count=row_count,
+        params_keys=params_keys,
+        params=params,
+        output=output,
+        node_outputs=node_outputs,
+        node_durations=node_durations,
+        result_snapshot=result_snapshot,
     )
-    db.commit()
 
 
 def _check_key_valid(api_key, flow_id: int, db: Session) -> None:
     """Key 有效性 + 作用域（不占限流额度）。失败抛 HTTPException。"""
     if not api_key.enabled:
         raise HTTPException(status_code=403, detail="API Key 已禁用")
+    # A7：归属账号被删除/禁用后，其 API Key 必须一并失效（否则禁用用户
+    # 仍能通过 Key 调开放端口，形成越权通道）
+    owner = db.get(User, api_key.owner_id) if api_key.owner_id is not None else None
+    if owner is None or not owner.is_active:
+        raise HTTPException(status_code=403, detail="API Key 已失效（所属账号被禁用）")
     if api_key.expires_at:
         exp = api_key.expires_at
         if exp.tzinfo is None:  # SQLite 返回 naive datetime，视为 UTC
@@ -100,11 +100,12 @@ def _check_key(api_key, flow_id: int, db: Session) -> int:
         f"key:{api_key.key_hash[:16]}", api_key.rate_limit_per_minute
     )
     if not allowed:
-        _record(
+        record_run(
             db,
             flow_id=api_key.flow_id,  # 限流发生在取版本前，用作用域绑定的流程兜底
             version="",
             api_key_id=api_key.id,
+            source="open",
             status="rate_limited",
             params_keys=[],
         )
@@ -164,19 +165,7 @@ def _load_version(db: Session, flow_id: int, version: str) -> tuple[Flow, dict]:
 
 def _build_flow(flow: Flow, dsl: dict) -> FlowModel:
     try:
-        f = FlowModel(
-            id=flow.id,
-            name=flow.name,
-            nodes=[Node(**n) for n in dsl.get("nodes", [])],
-            edges=[Edge(**e) for e in dsl.get("edges", [])],
-        )
-        validate(f)
-        from ..engine.sqlguard import validate_readonly_sql
-
-        for n in f.nodes:
-            if n.type == "sql_source":
-                validate_readonly_sql(n.config.get("sql", ""))
-        return f
+        return build_flow_model(flow.id, flow.name, dsl)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=f"DSL 校验失败: {exc}") from exc
 
@@ -189,20 +178,7 @@ def _execute(db: Session, flow_id: int, version: str, params: dict[str, Any], ou
     """
     flow, dsl = _load_version(db, flow_id, version)
     f = _build_flow(flow, dsl)
-    datasources = db.query(DataSource).all()
-    engine_map = build_engine_map(datasources)
-    from ..models import FileAsset
-
-    def _file_provider(file_id: int) -> bytes:
-        asset = db.get(FileAsset, file_id)
-        if asset is None:
-            raise RuntimeError(f"文件 #{file_id} 不存在")
-        return asset.content
-
-    engine = Engine(
-        connection_provider=lambda ds_id: engine_map[ds_id],
-        file_provider=_file_provider,
-    )
+    engine = build_engine(db)
     result = engine.run(f, params)
     outputs = {nid: out for nid, out in result.outputs.items()}
     if output_node:
@@ -313,11 +289,12 @@ def _handle_open(
     executed = _execute(db, flow_id, version, params, output_node)
     error = executed["error"]
     if error:
-        _record(
+        record_run(
             db,
             flow_id=flow_id,
             version=version,
             api_key_id=api_key_id,
+            source="open",
             status="error",
             duration_ms=executed["duration_ms"],
             error=error,
@@ -329,11 +306,12 @@ def _handle_open(
     output = executed["output"]
     records, wrapped = _extract_records(output)
     row_count = len(records) if records is not None else 0
-    _record(
+    record_run(
         db,
         flow_id=flow_id,
         version=version,
         api_key_id=api_key_id,
+        source="open",
         status="ok",
         duration_ms=executed["duration_ms"],
         row_count=row_count,

@@ -55,7 +55,7 @@ export default function LoginPage() {
             <span className="label mb-1.5">密码</span>
             <input type="password" className="input" value={password} onChange={(e) => setPassword(e.target.value)} />
           </label>
-          {error && <div className="rounded-md border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{error}</div>}
+          {error && <div className="alert alert-error">{error}</div>}
           <button type="submit" disabled={loading} className="btn btn-primary w-full justify-center py-2">
             {loading ? '登录中…' : '登录'}
           </button>

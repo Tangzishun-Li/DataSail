@@ -82,9 +82,9 @@ def main():
         check("数据源空状态提供「新增数据源」按钮", es_ds.count() >= 1, f"count={es_ds.count()}")
         es_ds.first.click()
         page.wait_for_selector("input[placeholder='名称（必填）']", timeout=5000)
-        check("「新增数据源」展开连接表单", True)
-        # 收起表单，避免遮挡后续页面
-        page.click("button:has-text('收起表单')")
+        check("「新增数据源」展开连接表单（弹窗）", True)
+        # 关闭弹窗，避免遮挡后续页面（a1-patch 后表单为 Modal，无「收起表单」切换）
+        page.click("button:has-text('取消')")
 
         # ============ 3. API Key 页空状态：引导文案 + 跳流程页 ============
         goto("apikeys")

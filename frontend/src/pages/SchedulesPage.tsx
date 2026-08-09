@@ -81,7 +81,7 @@ export default function SchedulesPage() {
     setError('')
     try {
       const [s, f] = await Promise.all([scheduleApi.list(), flowApi.list()])
-      setItems(s.items)
+      setItems(s)
       setFlows(f)
     } catch (e: any) {
       setError(e.message)
@@ -223,7 +223,7 @@ export default function SchedulesPage() {
     setRunsLoading(true)
     try {
       const r = await scheduleApi.runs(s.id)
-      setRuns(r.items)
+      setRuns(r)
     } catch (err: any) {
       toast.error(err.message)
       setRunsError(err.message)
@@ -403,6 +403,14 @@ export default function SchedulesPage() {
                 placeholder="如：每日订单汇总同步"
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
+                autoFocus
+                onKeyDown={(e) => {
+                  // A4：弹窗内 Enter = 提交（与审计批次行为一致）
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void submit(e)
+                  }
+                }}
                 required
               />
             </div>

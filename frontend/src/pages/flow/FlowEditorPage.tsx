@@ -3,25 +3,25 @@ import { lazy, Suspense } from 'react'
 import type { ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
-import FlowCanvas from '../components/FlowCanvas'
-import JsonEditor from '../components/JsonEditor'
-import ShareDialog from '../components/ShareDialog'
-import { CanvasSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
-import TemplatePickerModal from '../components/TemplatePickerModal'
-import type { TemplatePick } from '../components/TemplatePickerModal'
-import VersionHistoryModal from '../components/VersionHistoryModal'
-import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
-import { aiApi, ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../api/client'
-import { applyLayout, needsLayout } from '../lib/layout'
-import { toast } from '../lib/toast'
-import { checkFlowHealth } from '../lib/healthcheck'
-import type { HealthIssue } from '../lib/healthcheck'
-import { bindTemplateDatasource, getTemplate } from '../lib/templates'
-import { NODE_META } from '../types'
-import type { DebugResult, FlowDSL, FlowNode, FlowRun, RunDiff, RunDiffRow, StartParam } from '../types'
+import FlowCanvas from '../../components/FlowCanvas'
+import JsonEditor from '../../components/JsonEditor'
+import ShareDialog from '../../components/ShareDialog'
+import { CanvasSkeleton, LoadError, TableSkeleton } from '../../components/Skeleton'
+import TemplatePickerModal from '../../components/TemplatePickerModal'
+import type { TemplatePick } from '../../components/TemplatePickerModal'
+import VersionHistoryModal from '../../components/VersionHistoryModal'
+import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../../components/ui'
+import { aiApi, ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../../api/client'
+import { applyLayout, needsLayout } from '../../lib/layout'
+import { toast } from '../../lib/toast'
+import { checkFlowHealth } from '../../lib/healthcheck'
+import type { HealthIssue } from '../../lib/healthcheck'
+import { bindTemplateDatasource, getTemplate } from '../../lib/templates'
+import { NODE_META } from '../../types'
+import type { DebugResult, FlowDSL, FlowNode, FlowRun, RunDiff, RunDiffRow, StartParam } from '../../types'
 
 // 按需加载 ECharts：只有试运行结果是图表节点时才拉取（避免全量打包爆体积）
-const ChartView = lazy(() => import('../components/ChartView'))
+const ChartView = lazy(() => import('../../components/ChartView'))
 
 type EditorMode = 'visual' | 'json'
 /** Office 风格功能区标签页 */
@@ -65,6 +65,8 @@ export default function FlowEditorPage() {
   const [jsonError, setJsonError] = useState('')
   const [debug, setDebug] = useState<DebugResult | null>(null)
   const [running, setRunning] = useState(false)
+  /** A4：发布中按钮禁用态（防止重复发布） */
+  const [publishing, setPublishing] = useState(false)
   const [publishInfo, setPublishInfo] = useState<{ version: string; url: string } | null>(null)
   const [debugParams, setDebugParams] = useState<Record<string, any>>({})
   const [paramErrors, setParamErrors] = useState<string[]>([])
@@ -141,6 +143,9 @@ export default function FlowEditorPage() {
   // 未保存状态追踪：name/description/dsl 任一变化即 dirty
   const savedRef = useRef('')
   const dirtyRef = useRef(false)
+  /** 保存完成时 +1：强制重渲染刷新「未保存」标记（savedRef 是 ref，不会自行触发渲染） */
+  const [saveEpoch, setSaveEpoch] = useState(0)
+  void saveEpoch // 仅作渲染触发信号（值本身无意义）
   const lastHashRef = useRef(window.location.hash)
 
   const snapshot = useCallback(
@@ -260,8 +265,12 @@ export default function FlowEditorPage() {
   /* 画布广播的消息条（如模板生成提示） */
   useEffect(() => {
     const onToast = (e: Event) => {
-      const { ok, text } = (e as CustomEvent).detail as { ok: boolean; text: string }
-      flash(ok, text)
+      const detail = (e as CustomEvent).detail as { ok?: boolean; text?: string; type?: string }
+      // 形状守卫：新版 toast 事件（{type,text}）由 ToastHost 直接渲染；
+      // FEP 只转发画布遗留的 {ok,text} 广播 —— 否则 show→dispatch→listener→flash→show 无限递归（Maximum call stack）
+      if (detail && typeof detail.ok === 'boolean' && typeof detail.text === 'string') {
+        flash(detail.ok, detail.text)
+      }
     }
     window.addEventListener('datasail:toast', onToast)
     return () => window.removeEventListener('datasail:toast', onToast)
@@ -347,6 +356,7 @@ export default function FlowEditorPage() {
         await flowApi.update(flowId, { name, description, dsl: { ...dsl, field_notes: fieldNotes } })
         savedRef.current = snapshot()
         dirtyRef.current = false
+        setSaveEpoch((e) => e + 1) // 强制重渲染刷新「未保存」标记
         if (!opts?.silent) flash(true, '已保存')
       } catch (err: any) {
         flash(false, `保存失败：${err.message}`)
@@ -377,6 +387,7 @@ export default function FlowEditorPage() {
   }, [save])
 
   const doPublish = async () => {
+    setPublishing(true)
     try {
       // 运行前自动保存（用户要求：运行前提前保存）
       await ensureSaved()
@@ -388,6 +399,8 @@ export default function FlowEditorPage() {
       flash(true, `已发布 ${r.version}（不影响旧版本 URL）`)
     } catch (err: any) {
       flash(false, `发布失败：${err.message}`)
+    } finally {
+      setPublishing(false)
     }
   }
 
@@ -524,9 +537,13 @@ export default function FlowEditorPage() {
     const errors = startParams.filter((p) => p.required && (params[p.name] === undefined || params[p.name] === null || params[p.name] === ''))
     setParamErrors(errors.map((p) => p.name))
     if (errors.length) {
-      // P2：参数栏折叠时自动展开，让用户看到缺了什么
+      // P2：参数栏折叠时自动展开，让用户看到缺了什么；A4：聚焦第一个错误字段
       setParamsOpen(true)
       flash(false, `缺少必填参数：${errors.map((p) => p.name).join('、')}`)
+      requestAnimationFrame(() => {
+        const el = document.querySelector<HTMLInputElement>('[data-invalid="true"]')
+        el?.focus()
+      })
       return
     }
     if (startParams.length && !paramsOpen) {
@@ -1099,8 +1116,8 @@ export default function FlowEditorPage() {
           {ribbonTab === 'run' && (
             <>
               <RibbonGroup>
-                <RibbonTool icon={RIBBON_ICONS.play} label={running ? '运行中…' : '试运行'} hint="Ctrl/⌘+Enter" primary onClick={runDebug} />
-                <RibbonTool icon={RIBBON_ICONS.publish} label="发布" hint="Ctrl/⌘+Shift+S" onClick={publish} />
+                <RibbonTool icon={RIBBON_ICONS.play} label={running ? '运行中…' : '试运行'} hint="Ctrl/⌘+Enter" primary onClick={() => runDebug()} />
+                <RibbonTool icon={RIBBON_ICONS.publish} label={publishing ? '发布中…' : '发布'} hint="Ctrl/⌘+Shift+S" disabled={publishing} onClick={publish} />
               </RibbonGroup>
               <RibbonGroup>
                 {/* P2：试运行参数栏折叠开关（默认声明了参数才展开） */}
@@ -1973,6 +1990,7 @@ function DebugParamInput({
       </span>
       <input
         className={cls}
+        data-invalid={invalid ? 'true' : undefined}
         type={param.type === 'integer' || param.type === 'float' ? 'number' : 'text'}
         value={value ?? ''}
         placeholder={param.default !== null && param.default !== undefined ? `默认 ${param.default}` : param.type}
@@ -2644,6 +2662,8 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
   const [token, setToken] = useState<string | null>(null)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  /** A4：破坏性操作（重新生成/撤销）需二次确认 */
+  const [confirm, setConfirm] = useState<'regenerate' | 'revoke' | null>(null)
 
   const load = async () => {
     setErr('')
@@ -2728,17 +2748,48 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
         )}
 
         <div className="flex gap-2">
-          <button onClick={create} disabled={busy} className="btn btn-primary text-[11px]">
+          <button
+            onClick={() => (token || info ? setConfirm('regenerate') : void create())}
+            disabled={busy}
+            className="btn btn-primary text-[11px]"
+          >
             {token ? '重新生成（旧链接失效）' : info ? '重新生成' : '生成 Webhook'}
           </button>
           {info && (
-            <button onClick={revoke} disabled={busy} className="btn btn-danger text-[11px]">
+            <button onClick={() => setConfirm('revoke')} disabled={busy} className="btn btn-danger text-[11px]">
               撤销
             </button>
           )}
         </div>
         <div className="hint">Webhook 只运行「已发布」的最新版本；未发布流程请先发布。运行记录可在「调用记录」中查看（来源：Webhook）。</div>
       </div>
+
+      {/* A4：重新生成 / 撤销 二次确认 */}
+      {confirm && (
+        <Modal title={confirm === 'regenerate' ? '重新生成 Webhook' : '撤销 Webhook'} onClose={() => setConfirm(null)}>
+          <div className="p-4">
+            <p className="text-[13px] leading-relaxed text-[#d4d4d8]">
+              {confirm === 'regenerate'
+                ? '重新生成后，旧链接将立即失效。确定要重新生成 Webhook 吗？'
+                : '撤销后，当前 Webhook 链接将立即失效。确定要撤销吗？'}
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button onClick={() => setConfirm(null)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
+                取消
+              </button>
+              <button
+                onClick={() => {
+                  setConfirm(null)
+                  void (confirm === 'regenerate' ? create() : revoke())
+                }}
+                className="rounded-lg bg-[#3b82f6] px-4 py-1.5 text-[13px] font-medium text-white hover:bg-[#2563eb]"
+              >
+                确认{confirm === 'regenerate' ? '重新生成' : '撤销'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </Modal>
   )
 }

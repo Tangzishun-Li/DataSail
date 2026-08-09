@@ -5,7 +5,7 @@
 // 因此历史分享只展示前缀与创建/过期时间，完整链接需重新生成后才能再次复制。
 import { useCallback, useEffect, useState } from 'react'
 import { flowApi, getApiBase } from '../api/client'
-import { Modal } from './ui'
+import { ConfirmDialog, Modal } from './ui'
 
 interface ShareInfo {
   token_prefix: string
@@ -29,6 +29,8 @@ export default function ShareDialog({
   const [fresh, setFresh] = useState<{ token: string; expires_at: string | null } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  /** A4：撤销分享（旧链接立即失效）需确认 */
+  const [confirmRevoke, setConfirmRevoke] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -69,6 +71,7 @@ export default function ShareDialog({
   }
 
   const revoke = async () => {
+    setConfirmRevoke(false)
     setBusy(true)
     setError('')
     try {
@@ -93,19 +96,19 @@ export default function ShareDialog({
       onClose={onClose}
       footer={
         <>
-          <button onClick={onClose} className="rounded-md border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
+          <button onClick={onClose} className="btn-dialog">
             关闭
           </button>
           {fresh ? (
-            <button onClick={revoke} disabled={busy} className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-1.5 text-[13px] text-[#fca5a5] hover:bg-[#ef4444]/20 disabled:opacity-50">
+            <button onClick={() => setConfirmRevoke(true)} disabled={busy} className="btn-dialog btn-dialog-danger">
               撤销分享
             </button>
           ) : info ? (
-            <button onClick={create} disabled={busy} className="rounded-md border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30] disabled:opacity-50">
+            <button onClick={() => setConfirmRevoke(true)} disabled={busy} className="btn-dialog">
               重新生成链接
             </button>
           ) : (
-            <button onClick={create} disabled={busy} className="rounded-md bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white hover:bg-[#2563eb] disabled:opacity-50">
+            <button onClick={create} disabled={busy} className="btn-dialog btn-dialog-primary">
               {busy ? '生成中…' : '生成分享链接'}
             </button>
           )}
@@ -120,7 +123,7 @@ export default function ShareDialog({
         </p>
 
         {error && (
-          <div className="rounded-md border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{error}</div>
+          <div className="alert alert-error">{error}</div>
         )}
 
         {/* 刚生成的链接（仅显示一次，可复制） */}
@@ -184,6 +187,22 @@ export default function ShareDialog({
           </div>
         )}
       </div>
+
+      {/* A4：撤销 / 重新生成确认（旧链接立即失效） */}
+      {confirmRevoke && (
+        <ConfirmDialog
+          title={fresh ? '撤销分享' : '重新生成分享链接'}
+          message={
+            fresh
+              ? '撤销后旧链接立即失效，已拿到链接的人将无法再查看。确定撤销？'
+              : '重新生成后旧链接立即失效，已拿到链接的人将无法再查看。确定重新生成？'
+          }
+          confirmText={fresh ? '撤销' : '重新生成'}
+          danger
+          onConfirm={revoke}
+          onClose={() => setConfirmRevoke(false)}
+        />
+      )}
     </Modal>
   )
 }
