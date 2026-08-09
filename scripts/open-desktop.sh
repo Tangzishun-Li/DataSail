@@ -4,15 +4,42 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-APP="desktop/src-tauri/target/release/bundle/macos/DataSail.app"
-if [ ! -d "$APP" ]; then
-  echo "未找到 $APP，先执行桌面端构建：cd desktop && npx tauri build"
-  exit 1
-fi
+OS="$(uname -s)"
+
+# 1) 按平台定位桌面端产物（构建输出目录：target/release/bundle/<platform>）
+case "$OS" in
+  Darwin)
+    APP="desktop/src-tauri/target/release/bundle/macos/DataSail.app"
+    if [ ! -d "$APP" ]; then
+      echo "未找到 ${APP}，先执行桌面端构建：cd desktop && npx tauri build"
+      exit 1
+    fi
+    ;;
+  Linux)
+    BUNDLE_DIR="desktop/src-tauri/target/release/bundle"
+    shopt -s nullglob
+    APPIMAGE_CANDIDATES=("$BUNDLE_DIR"/appimage/*.AppImage)
+    DEB_CANDIDATES=("$BUNDLE_DIR"/deb/*.deb)
+    shopt -u nullglob
+    if [ "${#APPIMAGE_CANDIDATES[@]}" -gt 0 ]; then
+      APP="${APPIMAGE_CANDIDATES[0]}"
+      chmod +x "$APP"  # AppImage 需要可执行权限
+    elif [ "${#DEB_CANDIDATES[@]}" -gt 0 ]; then
+      APP="${DEB_CANDIDATES[0]}"
+    else
+      echo "未找到 $BUNDLE_DIR 下的 .AppImage 或 .deb，先执行桌面端构建：cd desktop && npm run tauri build -- --bundles deb,appimage"
+      exit 1
+    fi
+    ;;
+  *)
+    echo "不支持的系统：${OS}（Windows 请使用 scripts/build-desktop.ps1 / scripts/open-desktop.ps1）"
+    exit 1
+    ;;
+esac
 
 BACKEND_URL="${DATASAIL_API_BASE:-http://127.0.0.1:8000}"
 
-# 1) 后端健康检查：不在跑就启动（优先 backend/.venv，其次 uv run）
+# 2) 后端健康检查：不在跑就启动（优先 backend/.venv，其次 uv run）
 if curl -s -m 2 "$BACKEND_URL/api/health" >/dev/null 2>&1; then
   echo "[ok] 后端已在运行：$BACKEND_URL"
 else
@@ -39,6 +66,22 @@ else
   fi
 fi
 
-# 2) 打开桌面 App
-echo "[ok] 打开 DataSail.app（登录 admin/admin123）"
-open "$APP"
+# 3) 打开桌面 App
+case "$OS" in
+  Darwin)
+    echo "[ok] 打开 DataSail.app（登录 admin/admin123）"
+    open "$APP"
+    ;;
+  Linux)
+    echo "[ok] 打开 DataSail（登录 admin/admin123）"
+    if ! command -v xdg-open >/dev/null 2>&1; then
+      echo "[!!] 未找到 xdg-open，请安装 xdg-utils（Debian/Ubuntu: sudo apt install xdg-utils）"
+      exit 1
+    fi
+    # .AppImage 已 chmod +x，xdg-open 直接运行；.deb 会唤起系统安装器/默认关联应用
+    xdg-open "$APP" >/dev/null 2>&1 || {
+      echo "[!!] xdg-open 启动失败：$APP"
+      exit 1
+    }
+    ;;
+esac
