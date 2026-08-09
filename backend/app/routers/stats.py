@@ -158,3 +158,66 @@ def stats_overview(
             for s in SOURCE_ORDER
         ],
     }
+
+
+@router.get("/trend")
+def stats_trend(
+    days: int = Query(default=7, ge=1, le=90, description="趋势窗口（近 N 天，含今天；仅支持 1/7/14/30/90，其余 422）"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """监控页「运行趋势」迷你柱状图数据：按天 [{date, runs, success, failed, avg_ms}]。
+
+    J4：与 /overview 同窗口（ALLOWED_DAYS 白名单）、同归属隔离、同状态口径
+    （rate_limited 计入 runs 但不计 success/failed，保证 success_rate = success/runs
+    与总览一致）；量小直接按行聚合，复用 _day_bucket 做上海自然日分桶。
+    """
+    if days not in ALLOWED_DAYS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"days 仅支持 {'/'.join(map(str, ALLOWED_DAYS))}（收到 {days}）",
+        )
+    now_utc = datetime.now(timezone.utc)
+    today_sh = _day_bucket(now_utc)
+    window_start = today_sh - timedelta(days=days - 1)
+    # SQLite 列存 naive UTC；取 UTC 口径的宽松下限，避免 tz 比较
+    start_naive = now_utc.replace(tzinfo=None) - timedelta(days=days)
+
+    q = (
+        db.query(FlowRun)
+        .outerjoin(Flow, Flow.id == FlowRun.flow_id)
+        .filter(FlowRun.created_at >= start_naive)
+    )
+    if not user.is_admin:
+        q = q.filter(Flow.owner_id == user.id)
+    rows = q.all()
+
+    # 按上海自然日分桶（runs/success/failed/durations），rate_limited 只计入 runs
+    daily: dict[date, dict] = {}
+    for run in rows:
+        d = _day_bucket(run.created_at)
+        if d < window_start or d > today_sh:
+            continue  # 窗口边界外的（含未来脏数据）不计入
+        b = daily.setdefault(d, {"runs": 0, "success": 0, "failed": 0, "durations": []})
+        b["runs"] += 1
+        if run.status == "ok":
+            b["success"] += 1
+        elif run.status != "rate_limited":
+            b["failed"] += 1
+        b["durations"].append(run.duration_ms or 0)
+
+    # 补齐无数据日期，保证连续序列
+    result = []
+    for i in range(days):
+        d = window_start + timedelta(days=i)
+        b = daily.get(d, {"runs": 0, "success": 0, "failed": 0, "durations": []})
+        result.append(
+            {
+                "date": d.isoformat(),
+                "runs": b["runs"],
+                "success": b["success"],
+                "failed": b["failed"],
+                "avg_ms": round(mean(b["durations"])) if b["durations"] else 0,
+            }
+        )
+    return result

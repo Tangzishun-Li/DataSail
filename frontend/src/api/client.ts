@@ -12,6 +12,7 @@ import type {
   ScheduleItem,
   ScheduleRun,
   StatsOverview,
+  StatsTrendItem,
 } from '../types'
 
 const TOKEN_KEY = 'datasail_token'
@@ -484,6 +485,7 @@ export const scheduleApi = {
 
 export const statsApi = {
   overview: (days = 7) => api<StatsOverview>(`/api/stats/overview?days=${days}`),
+  trend: (days = 7) => api<StatsTrendItem[]>(`/api/stats/trend?days=${days}`),
 }
 
 // ---------- D4 审计日志（仅管理员） ----------

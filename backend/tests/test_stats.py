@@ -217,3 +217,76 @@ def test_overview_sources_distribution(client):
         {"source": "debug", "runs": 1},
         {"source": "schedule", "runs": 1},
     ]
+
+
+# ---------- J4：运行趋势 /api/stats/trend ----------
+
+def test_trend_requires_auth(client):
+    assert client.get("/api/stats/trend").status_code == 401
+
+
+def test_trend_invalid_days(client):
+    """J4：days 白名单 {1,7,14,30,90}（与 overview 一致），白名单外一律 422。"""
+    token = _login(client)
+    h = _auth(token)
+    for bad in (0, 91, -7, 2, 45):
+        assert client.get(f"/api/stats/trend?days={bad}", headers=h).status_code == 422
+    for d in (1, 7, 14, 30, 90):
+        r = client.get(f"/api/stats/trend?days={d}", headers=h)
+        assert r.status_code == 200, r.text
+        assert len(r.json()) == d
+
+
+def test_trend_daily_aggregation(client):
+    """J4：7 天聚合正确——success/failed/avg_ms 口径与 overview 一致（rate_limited 不计 failed）。"""
+    token = _login(client)
+    db = db_module.SessionLocal()
+    _seed_run(db, status="ok", duration_ms=100, days_ago=0)
+    _seed_run(db, status="ok", duration_ms=300, days_ago=0)
+    _seed_run(db, status="error", duration_ms=50, days_ago=0)
+    _seed_run(db, status="ok", duration_ms=200, days_ago=1)
+    _seed_run(db, status="rate_limited", duration_ms=0, days_ago=1)
+    _seed_run(db, status="ok", duration_ms=400, days_ago=2)
+    db.close()
+
+    trend = client.get("/api/stats/trend?days=7", headers=_auth(token)).json()
+    assert len(trend) == 7
+    today = trend[-1]
+    assert today["runs"] == 3 and today["success"] == 2 and today["failed"] == 1
+    assert today["avg_ms"] == round((100 + 300 + 50) / 3)
+    yesterday = trend[-2]
+    # rate_limited 计入 runs，但不计 success/failed；avg 含全部运行（rate_limited 0ms）
+    assert yesterday["runs"] == 2 and yesterday["success"] == 1 and yesterday["failed"] == 0
+    assert yesterday["avg_ms"] == round((200 + 0) / 2)
+    assert trend[-3]["runs"] == 1 and trend[-3]["success"] == 1 and trend[-3]["avg_ms"] == 400
+    assert trend[0]["runs"] == 0 and trend[0]["avg_ms"] == 0  # 空桶补齐
+
+
+def test_trend_30_days_window(client):
+    """J4：30 天窗口——7 天窗口外、30 天内的记录计入，序列长度与位置正确。"""
+    token = _login(client)
+    db = db_module.SessionLocal()
+    _seed_run(db, status="ok", duration_ms=100, days_ago=10)
+    _seed_run(db, status="error", duration_ms=250, days_ago=29)
+    db.close()
+
+    trend = client.get("/api/stats/trend?days=30", headers=_auth(token)).json()
+    assert len(trend) == 30
+    assert trend[-11]["runs"] == 1 and trend[-11]["success"] == 1  # 10 天前
+    assert trend[-30]["runs"] == 1 and trend[-30]["failed"] == 1
+    assert trend[-30]["avg_ms"] == 250  # 29 天前
+    assert trend[-10]["runs"] == 0  # 9 天前无数据
+
+    d7 = client.get("/api/stats/trend?days=7", headers=_auth(token)).json()
+    assert all(x["runs"] == 0 for x in d7)  # 两条记录都在 7 天窗口外
+
+
+def test_trend_empty_db(client):
+    """J4：空库 → 连续补零序列，前端可据 runs==0 显示占位文案。"""
+    token = _login(client)
+    trend = client.get("/api/stats/trend?days=7", headers=_auth(token)).json()
+    assert len(trend) == 7
+    assert all(
+        t["runs"] == 0 and t["success"] == 0 and t["failed"] == 0 and t["avg_ms"] == 0
+        for t in trend
+    )

@@ -405,6 +405,15 @@ export interface StatsOverview {
   sources: StatsSource[]
 }
 
+// J4：运行趋势（/api/stats/trend）单日数据点
+export interface StatsTrendItem {
+  date: string
+  runs: number
+  success: number
+  failed: number
+  avg_ms: number
+}
+
 export interface NodeMeta {
   label: string
   color: string
