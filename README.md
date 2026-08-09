@@ -186,7 +186,11 @@ desktop/         # Tauri 2 桌面客户端壳（加载 frontend 构建产物）
   src-tauri/     # Rust：窗口 + get_api_base/log_msg 命令 + 页面加载诊断
 ```
 
-详细设计见 [docs/design.md](docs/design.md)。
+## 文档
+
+- [设计文档](docs/design.md) — 架构与实现细节
+- [版本变更记录](CHANGELOG.md) — 逐版本 Added/Changed/Fixed 变更历史
+- [版本发布规范](docs/versioning.md) — 语义化版本规则、版本号单一来源约定、发布流程
 
 ## 测试
 
