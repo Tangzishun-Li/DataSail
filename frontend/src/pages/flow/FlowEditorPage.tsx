@@ -1463,7 +1463,7 @@ export default function FlowEditorPage() {
             >
               复制
             </button>
-            <span className="shrink-0 text-[#6f6f78]">支持 GET · 分页(?page&page_size) · CSV 导出(Accept: text/csv) · 图表(?format=chart)，详见「文档」</span>
+            <span className="shrink-0 text-[#6f6f78]">支持 GET · 分页(?page&page_size) · 大结果用 stream=1（超 1 万行截断，配合 CSV 导出全量） · CSV 导出(Accept: text/csv) · 图表(?format=chart)，详见「文档」</span>
             <button onClick={() => setPublishInfo(null)} className="btn btn-ghost ml-auto shrink-0 px-2 text-[11px]">
               关闭
             </button>
