@@ -9,10 +9,10 @@ import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/u
 import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
 import { copyText } from '../lib/clipboard'
+import { toast } from '../lib/toast'
 import { NODE_META } from '../types'
-import type { DebugResult, FlowDSL, FlowNode, FlowRun, StartParam } from '../types'
+import type { DebugResult, FlowDSL, FlowNode, FlowRun, NodeType, StartParam } from '../types'
 
-type Msg = { ok: boolean; text: string }
 type EditorMode = 'visual' | 'json'
 /** Office 风格功能区标签页 */
 type RibbonTab = 'file' | 'edit' | 'run' | 'view' | 'data'
@@ -42,7 +42,6 @@ export default function FlowEditorPage() {
   const [mode, setMode] = useState<EditorMode>('visual')
   const [jsonText, setJsonText] = useState('')
   const [jsonError, setJsonError] = useState('')
-  const [msg, setMsg] = useState<Msg | null>(null)
   const [debug, setDebug] = useState<DebugResult | null>(null)
   const [running, setRunning] = useState(false)
   const [publishInfo, setPublishInfo] = useState<{ version: string; url: string } | null>(null)
@@ -100,10 +99,7 @@ export default function FlowEditorPage() {
     dirtyRef.current = dirty
   }, [dirty])
 
-  const flash = (ok: boolean, text: string) => {
-    setMsg({ ok, text })
-    setTimeout(() => setMsg((m) => (m && m.text === text ? null : m)), 4000)
-  }
+  const flash = (ok: boolean, text: string) => (ok ? toast.success(text) : toast.error(text))
 
   const load = useCallback(async () => {
     try {
@@ -133,7 +129,7 @@ export default function FlowEditorPage() {
         .then((list) => setDatasources((list ?? []).map((ds: any) => ({ id: ds.id, name: ds.name }))))
         .catch(() => setDatasources([]))
     } catch (err: any) {
-      setMsg({ ok: false, text: err.message })
+      toast.error(err.message)
       if (err instanceof ApiError && err.status === 401) {
         clearToken()
         navigate('/login')

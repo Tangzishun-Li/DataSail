@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { flowApi, scheduleApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { ConfirmDialog, Modal, Select, Toggle } from '../components/ui'
+import { toast } from '../lib/toast'
 import type { ScheduleItem, ScheduleRun } from '../types'
 // 常用 cron 快捷预设
 const CRON_PRESETS: { label: string; expr: string }[] = [
@@ -45,7 +46,6 @@ export default function SchedulesPage() {
   const [items, setItems] = useState<ScheduleItem[]>([])
   const [flows, setFlows] = useState<any[]>([])
   const [versions, setVersions] = useState<{ version: string }[]>([])
-  const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
 
   // 表单（新建 / 编辑共用）
@@ -67,7 +67,6 @@ export default function SchedulesPage() {
   const [runLog, setRunLog] = useState<ScheduleItem | null>(null)
   const [runs, setRuns] = useState<ScheduleRun[]>([])
   const [runningId, setRunningId] = useState<number | null>(null)
-  const [toast, setToast] = useState('')
 
   const publishedFlows = useMemo(() => flows.filter((f) => f.current_version), [flows])
 
@@ -77,7 +76,7 @@ export default function SchedulesPage() {
     setFlows(f)
   }
   useEffect(() => {
-    load().catch((e) => setError(e.message))
+    load().catch((e) => toast.error(e.message))
   }, [])
 
   const loadVersions = async (flowId: string) => {
@@ -123,22 +122,21 @@ export default function SchedulesPage() {
       if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error('必须是 JSON 对象')
       return v
     } catch (e: any) {
-      setError(`参数 JSON 无效：${e.message}`)
+      toast.error(`参数 JSON 无效：${e.message}`)
       return null
     }
   }
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    setError('')
     const params = parseParams()
     if (!params) return
     if (!form.flow_id) {
-      setError('请选择流程')
+      toast.error('请选择流程')
       return
     }
     if (!form.version) {
-      setError('请选择版本（流程需先发布）')
+      toast.error('请选择版本（流程需先发布）')
       return
     }
     setSaving(true)
@@ -155,15 +153,15 @@ export default function SchedulesPage() {
       }
       if (editing) {
         await scheduleApi.patch(editing.id, body)
-        setToast(`已更新「${form.name}」`)
+        toast.success(`已更新「${form.name}」`)
       } else {
         await scheduleApi.create(body)
-        setToast(`已创建定时任务「${form.name}」`)
+        toast.success(`已创建定时任务「${form.name}」`)
       }
       setFormOpen(false)
       await load()
     } catch (err: any) {
-      setError(err.message)
+      toast.error(err.message)
     } finally {
       setSaving(false)
     }
@@ -172,22 +170,22 @@ export default function SchedulesPage() {
   const toggle = async (s: ScheduleItem) => {
     try {
       await scheduleApi.patch(s.id, { enabled: !s.enabled })
-      setToast(!s.enabled ? `已启用「${s.name}」` : `已暂停「${s.name}」`)
+      toast.success(!s.enabled ? `已启用「${s.name}」` : `已暂停「${s.name}」`)
       await load()
     } catch (err: any) {
-      setError(err.message)
+      toast.error(err.message)
     }
   }
 
   const runNow = async (s: ScheduleItem) => {
     setRunningId(s.id)
-    setError('')
     try {
       const r = await scheduleApi.runNow(s.id)
-      setToast(r.ok ? `「${s.name}」运行成功（${r.row_count} 行，${r.duration_ms} ms）` : `「${s.name}」运行失败：${r.error}`)
+      if (r.ok) toast.success(`「${s.name}」运行成功（${r.row_count} 行，${r.duration_ms} ms）`)
+      else toast.error(`「${s.name}」运行失败：${r.error}`)
       await load()
     } catch (err: any) {
-      setError(`运行失败：${err.message}`)
+      toast.error(`运行失败：${err.message}`)
     } finally {
       setRunningId(null)
     }
@@ -197,10 +195,10 @@ export default function SchedulesPage() {
     try {
       await scheduleApi.remove(s.id)
       setDeleting(null)
-      setToast(`已删除「${s.name}」`)
+      toast.success(`已删除「${s.name}」`)
       await load()
     } catch (err: any) {
-      setError(err.message)
+      toast.error(err.message)
     }
   }
 
@@ -211,7 +209,7 @@ export default function SchedulesPage() {
       const r = await scheduleApi.runs(s.id)
       setRuns(r.items)
     } catch (err: any) {
-      setError(err.message)
+      toast.error(err.message)
     }
   }
 
@@ -249,24 +247,6 @@ export default function SchedulesPage() {
           + 新建定时任务
         </button>
       </div>
-
-      {error && (
-        <div className="card mb-4 border-[#ef4444]/40 p-3 text-[13px] text-[#fca5a5]">
-          {error}
-          <button className="float-right text-[11px] text-[#fca5a5]/60 hover:text-[#fca5a5]" onClick={() => setError('')}>
-            关闭
-          </button>
-        </div>
-      )}
-
-      {toast && (
-        <div className="card mb-4 border-[#22c55e]/40 p-3 text-[13px] text-[#86efac]">
-          {toast}
-          <button className="float-right text-[11px] text-[#86efac]/60 hover:text-[#86efac]" onClick={() => setToast('')}>
-            关闭
-          </button>
-        </div>
-      )}
 
       <div className="card overflow-x-auto">
         <table className="tbl">

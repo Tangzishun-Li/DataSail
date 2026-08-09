@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { dataSourceApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { ConfirmDialog, Select } from '../components/ui'
+import { toast } from '../lib/toast'
 import type { DataSource } from '../types'
 
 const EMPTY = { name: '', db_type: 'mysql', host: '', port: 3306, database: '', username: '', password: '', options: {} }
@@ -13,7 +14,6 @@ export default function DataSourcesPage() {
   const [form, setForm] = useState<any>(EMPTY)
   const [showForm, setShowForm] = useState(false)
   const [testing, setTesting] = useState<number | null>(null)
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [deleting, setDeleting] = useState<DataSource | null>(null)
   const [refs, setRefs] = useState<{ total: number; flows: { id: number; name: string }[] } | null>(null)
   const [refsLoading, setRefsLoading] = useState(false)
@@ -25,14 +25,14 @@ export default function DataSourcesPage() {
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault()
-    setMsg(null)
     try {
       await dataSourceApi.create(form)
       setShowForm(false)
       setForm(EMPTY)
+      toast.success(`已创建数据源「${form.name}」`)
       load()
     } catch (err: any) {
-      setMsg({ ok: false, text: err.message })
+      toast.error(err.message)
     }
   }
 
@@ -40,9 +40,9 @@ export default function DataSourcesPage() {
     setTesting(id)
     try {
       const r = await dataSourceApi.test(id)
-      setMsg({ ok: true, text: `数据源 #${id}: ${r.message}` })
+      toast.success(`数据源 #${id}: ${r.message}`)
     } catch (err: any) {
-      setMsg({ ok: false, text: `数据源 #${id}: ${err.message}` })
+      toast.error(`数据源 #${id}: ${err.message}`)
     } finally {
       setTesting(null)
     }
@@ -63,10 +63,15 @@ export default function DataSourcesPage() {
   }
 
   const remove = async (ds: DataSource) => {
-    await dataSourceApi.remove(ds.id)
-    setDeleting(null)
-    setRefs(null)
-    load()
+    try {
+      await dataSourceApi.remove(ds.id)
+      setDeleting(null)
+      setRefs(null)
+      toast.success(`已删除数据源「${ds.name}」`)
+      load()
+    } catch (err: any) {
+      toast.error(`删除失败：${err.message}`)
+    }
   }
 
   const set = (k: string, v: any) => setForm({ ...form, [k]: v })
@@ -89,12 +94,6 @@ export default function DataSourcesPage() {
           {showForm ? '收起表单' : '新增数据源'}
         </button>
       </div>
-
-      {msg && (
-        <div className={`mb-4 rounded-md border px-3 py-2 text-xs ${msg.ok ? 'border-[#22c55e]/30 bg-[#22c55e]/10 text-[#86efac]' : 'border-[#ef4444]/30 bg-[#ef4444]/10 text-[#fca5a5]'}`}>
-          {msg.text}
-        </div>
-      )}
 
       {showForm && (
         <form ref={formRef} onSubmit={create} className="card mb-6 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">

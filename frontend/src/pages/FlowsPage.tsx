@@ -5,6 +5,7 @@ import EmptyState from '../components/EmptyState'
 import ShareDialog from '../components/ShareDialog'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { copyText } from '../lib/clipboard'
+import { toast } from '../lib/toast'
 import { FLOW_TEMPLATES } from '../lib/templates'
 import type { FlowDSL } from '../types'
 
@@ -74,8 +75,6 @@ type Filter = 'all' | 'published' | 'draft' | 'archived'
 
 export default function FlowsPage() {
   const [flows, setFlows] = useState<FlowItem[]>([])
-  const [error, setError] = useState('')
-  const [msg, setMsg] = useState('')
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [template, setTemplate] = useState<CreateTemplate>('blank')
@@ -97,7 +96,7 @@ export default function FlowsPage() {
     try {
       setFlows(await flowApi.list(filter === 'archived'))
     } catch (err: any) {
-      setError(err.message)
+      toast.error(err.message)
       if (err instanceof ApiError && err.status === 401) {
         clearToken()
         navigate('/login')
@@ -121,7 +120,7 @@ export default function FlowsPage() {
       setTemplate('blank')
       navigate(`/flows/${flow.id}`)
     } catch (err: any) {
-      setError(`创建失败：${err.message}`)
+      toast.error(`创建失败：${err.message}`)
     } finally {
       setBusy(false)
     }
@@ -136,7 +135,7 @@ export default function FlowsPage() {
       setTemplateOpen(false)
       navigate(`/flows/${flow.id}`)
     } catch (err: any) {
-      setError(`创建失败：${err.message}`)
+      toast.error(`创建失败：${err.message}`)
     } finally {
       setTplBusy(false)
     }
@@ -154,9 +153,8 @@ export default function FlowsPage() {
   const exportFlow = async (f: FlowItem) => {
     try {
       await flowApi.download(f.id, f.name)
-      setError('')
     } catch (err: any) {
-      setError(`导出失败：${err.message}`)
+      toast.error(`导出失败：${err.message}`)
     }
   }
 
@@ -165,12 +163,10 @@ export default function FlowsPage() {
     try {
       const r = await flowApi.import(file)
       const warns = r.warnings?.length ? `（${r.warnings.length} 项需注意：${r.warnings[0].message}）` : ''
-      setError('')
-      setMsg(`导入成功：${r.flow.name}${warns}`)
-      setTimeout(() => setMsg(''), 6000)
+      toast.success(`导入成功：${r.flow.name}${warns}`)
       load()
     } catch (err: any) {
-      setError(`导入失败：${err.message}`)
+      toast.error(`导入失败：${err.message}`)
     } finally {
       setImporting(false)
       if (importRef.current) importRef.current.value = ''
@@ -182,17 +178,16 @@ export default function FlowsPage() {
       await flowApi.remove(f.id)
       load()
     } catch (err: any) {
-      setError(`删除失败：${err.message}`)
+      toast.error(`删除失败：${err.message}`)
     }
   }
 
   const duplicate = async (f: FlowItem) => {
     try {
       const copy = await flowApi.duplicate(f.id)
-      setError('')
       navigate(`/flows/${copy.id}`)
     } catch (err: any) {
-      setError(`复制失败：${err.message}`)
+      toast.error(`复制失败：${err.message}`)
     }
   }
 
@@ -201,7 +196,7 @@ export default function FlowsPage() {
       await flowApi.patch(f.id, { archived })
       load()
     } catch (err: any) {
-      setError(`操作失败：${err.message}`)
+      toast.error(`操作失败：${err.message}`)
     }
   }
 
@@ -212,7 +207,7 @@ export default function FlowsPage() {
       setRenaming(null)
       load()
     } catch (err: any) {
-      setError(`重命名失败：${err.message}`)
+      toast.error(`重命名失败：${err.message}`)
     }
   }
 
@@ -336,9 +331,6 @@ export default function FlowsPage() {
           </div>
         </form>
       )}
-
-      {error && <div className="mb-4 rounded-md border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{error}</div>}
-      {msg && <div className="mb-4 rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 px-3 py-2 text-xs text-[#86efac]">{msg}</div>}
 
       {flows.length === 0 ? (
         filter === 'archived' ? (
@@ -512,10 +504,7 @@ export default function FlowsPage() {
           flowId={sharing.id}
           flowName={sharing.name}
           onClose={() => setSharing(null)}
-          onChanged={(m) => {
-            setMsg(m)
-            setTimeout(() => setMsg(''), 6000)
-          }}
+          onChanged={(m) => toast.success(m)}
         />
       )}
     </div>
