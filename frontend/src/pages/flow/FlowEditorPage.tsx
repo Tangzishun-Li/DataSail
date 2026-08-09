@@ -1103,7 +1103,7 @@ export default function FlowEditorPage() {
           {ribbonTab === 'run' && (
             <>
               <RibbonGroup>
-                <RibbonTool icon={RIBBON_ICONS.play} label={running ? '运行中…' : '试运行'} hint="Ctrl/⌘+Enter" primary onClick={runDebug} />
+                <RibbonTool icon={RIBBON_ICONS.play} label={running ? '运行中…' : '试运行'} hint="Ctrl/⌘+Enter" primary onClick={() => runDebug()} />
                 <RibbonTool icon={RIBBON_ICONS.publish} label="发布" hint="Ctrl/⌘+Shift+S" onClick={publish} />
               </RibbonGroup>
               <RibbonGroup>
