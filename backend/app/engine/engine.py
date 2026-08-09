@@ -63,8 +63,13 @@ class Engine:
                     elif node.type == "sql_source":
                         # 参数以「开始」节点解析结果为准（含默认值与类型转换）
                         effective_params = param_ctx if param_ctx else params
+                        sql_cfg = SqlSourceConfig(**node.config)
+                        # W8：mock 模式（mock_rows > 0）不连库，标记供试运行「示例数据」徽标
+                        if sql_cfg.mock_rows > 0:
+                            result.node_mocked[node.id] = True
                         out = execute_sql_source(
-                            SqlSourceConfig(**node.config), effective_params, _as_provider(self.connection_provider)
+                            sql_cfg, effective_params, _as_provider(self.connection_provider),
+                            result.flow_id, node.id,
                         )
                     elif node.type == "http_source":
                         effective_params = param_ctx if param_ctx else params

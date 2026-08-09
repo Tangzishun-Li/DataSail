@@ -90,10 +90,11 @@ def _dsl_to_flow(flow: Flow, dsl: dict, allow_empty: bool = False) -> FlowModel:
             if f.nodes:
                 topological_order(f)
         # 早拦截：所有 sql_source 节点的 SQL 必须是只读 SELECT
+        # （W8：mock 模式 SQL 不参与执行——留空/占位也合法，跳过校验）
         from ..engine.sqlguard import validate_readonly_sql
 
         for n in f.nodes:
-            if n.type == "sql_source":
+            if n.type == "sql_source" and not (n.config.get("mock_rows") or 0) > 0:
                 validate_readonly_sql(n.config.get("sql", ""))
         return f
     except Exception as exc:  # noqa: BLE001
@@ -264,7 +265,12 @@ def debug_run(
     f = _dsl_to_flow(flow, flow.dsl)
     result = engine.run(f, body.params)
     node_outputs = {
-        nid: {"schema": [c.model_dump() for c in df.schema], "records": df.records}
+        nid: {
+            "schema": [c.model_dump() for c in df.schema],
+            "records": df.records,
+            # W8：该节点本次是否使用示例数据（mock）模式（试运行「示例数据」徽标）
+            "mocked": result.node_mocked.get(nid, False),
+        }
         for nid, df in result.node_outputs.items()
     }
     row_count = 0

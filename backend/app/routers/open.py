@@ -125,7 +125,8 @@ def _build_flow(flow: Flow, dsl: dict) -> FlowModel:
         from ..engine.sqlguard import validate_readonly_sql
 
         for n in f.nodes:
-            if n.type == "sql_source":
+            # W8：mock 模式 SQL 不参与执行——留空/占位也合法，跳过只读校验
+            if n.type == "sql_source" and not (n.config.get("mock_rows") or 0) > 0:
                 validate_readonly_sql(n.config.get("sql", ""))
         return f
     except Exception as exc:  # noqa: BLE001

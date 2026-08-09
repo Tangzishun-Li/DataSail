@@ -10,17 +10,15 @@ import { CanvasSkeleton, LoadError, TableSkeleton } from '../components/Skeleton
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
 import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
-import { copyText } from '../lib/clipboard'
 import { toast } from '../lib/toast'
 import { checkFlowHealth } from '../lib/healthcheck'
 import type { HealthIssue } from '../lib/healthcheck'
 import { NODE_META } from '../types'
-import type { DebugResult, FlowDSL, FlowNode, FlowRun, NodeType, StartParam } from '../types'
+import type { DebugResult, FlowDSL, FlowNode, FlowRun, StartParam } from '../types'
 
 // 按需加载 ECharts：只有试运行结果是图表节点时才拉取（避免全量打包爆体积）
 const ChartView = lazy(() => import('../components/ChartView'))
 
-type Msg = { ok: boolean; text: string }
 type EditorMode = 'visual' | 'json'
 /** Office 风格功能区标签页 */
 type RibbonTab = 'file' | 'edit' | 'run' | 'view' | 'data'
@@ -165,15 +163,11 @@ export default function FlowEditorPage() {
       .catch(() => setDatasources([]))
   }, [])
 
-  /* 画布广播的消息条（如模板生成提示） */
-  useEffect(() => {
-    const onToast = (e: Event) => {
-      const { ok, text } = (e as CustomEvent).detail as { ok: boolean; text: string }
-      flash(ok, text)
-    }
-    window.addEventListener('datasail:toast', onToast)
-    return () => window.removeEventListener('datasail:toast', onToast)
-  }, [])
+  /* 画布广播的消息条（如模板生成提示）——
+     注意：已随全局 toast 系统（lib/toast.ts）弃用。旧版画布以 {ok,text} 派发
+     'datasail:toast'，现 toast.ts 以 {type,text} 复用同名事件；若继续在此监听并
+     转调 flash() 会形成 事件→toast→事件 无限递归（RangeError: Maximum call stack）。
+     画布提示一律走 toast 直发，不再需要中转监听。 */
 
   /* ---------- 未保存离开提醒（返回按钮 / 浏览器前进后退 / 关闭窗口） ---------- */
 
@@ -853,12 +847,6 @@ export default function FlowEditorPage() {
       )}
 
       {/* P2：备注已并入标题栏（图标按钮 + 悬停全文 + 点击弹窗），不再单独占行 */}
-
-      {msg && (
-        <div className={`border-b px-4 py-1.5 text-xs ${msg.ok ? 'border-[#22c55e]/30 bg-[#22c55e]/10 text-[#86efac]' : 'border-[#ef4444]/30 bg-[#ef4444]/10 text-[#fca5a5]'}`}>
-          {msg.text}
-        </div>
-      )}
 
       {/* 试运行参数栏（P2：可折叠，声明了参数时默认展开；「参数」按钮可开关） */}
       {hasDsl && mode === 'visual' && paramsOpen && (
@@ -1565,6 +1553,15 @@ function DebugPanel({
                       style={{ background: meta ? NODE_META[meta.type as keyof typeof NODE_META]?.color ?? '#6f6f78' : '#6f6f78' }}
                     />
                     <span className="truncate">{meta?.label ?? '未知节点'}</span>
+                    {/* W8：该节点本次使用示例数据（mock）→ 蓝色小徽标（与 E3 缓存徽标同风格） */}
+                    {df.mocked && (
+                      <span
+                        className="shrink-0 rounded bg-[#0ea5e9]/20 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#7dd3fc]"
+                        title="该节点本次试运行使用示例数据（mock），未连接数据库"
+                      >
+                        示例数据
+                      </span>
+                    )}
                     <span className="ml-auto shrink-0 whitespace-nowrap text-[#6f6f78]">
                       {df.records.length} 行 · {df.schema.length} 字段
                     </span>

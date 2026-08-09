@@ -312,6 +312,8 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
               placeholder='{ "status": "input.status" }'
               hint={'键 = SQL 参数名，值 = 请求字段（"input.xxx"）或常量。留空则同名匹配请求字段。'}
             />
+            {/* W8：示例数据（mock）模式——无库环境跑通流程 */}
+            <MockEditor cfg={cfg} patchCfg={patchCfg} />
           </>
         )}
 
@@ -481,6 +483,68 @@ function StartEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p
           </div>
         </div>
       ))}
+    </div>
+  )
+}
+
+/* ---------- SQL 节点：示例数据（mock）模式编辑器（W8：无库跑通流程） ---------- */
+
+const MOCK_TYPES = ['string', 'number', 'date', 'bool']
+
+function MockEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void }) {
+  const enabled = (cfg.mock_rows ?? 0) > 0
+  const columns: { name: string; type: string }[] = cfg.mock_columns ?? []
+
+  const updateCol = (i: number, patch: Partial<{ name: string; type: string }>) => {
+    const next = columns.map((c, idx) => (idx === i ? { ...c, ...patch } : c))
+    patchCfg({ mock_columns: next })
+  }
+  const removeCol = (i: number) => patchCfg({ mock_columns: columns.filter((_, idx) => idx !== i) })
+  const addCol = () =>
+    patchCfg({ mock_columns: [...columns, { name: `col${columns.length + 1}`, type: 'string' }] })
+
+  return (
+    <div className="rounded-md border border-[#333338] bg-[#232327] p-2.5">
+      <div className="flex items-center justify-between">
+        <span className="label !mb-0">试运行用示例数据</span>
+        <span data-testid="mock-toggle">
+          <Toggle checked={enabled} onChange={(v) => patchCfg({ mock_rows: v ? 10 : 0 })} title="开启后试运行/发布不连接数据库，按字段字典生成 N 行假数据" />
+        </span>
+      </div>
+      {enabled && (
+        <div className="mt-2 space-y-2">
+          <Input
+            label="行数"
+            value={cfg.mock_rows}
+            onChange={(v) => patchCfg({ mock_rows: Math.max(1, Math.floor(Number(v) || 1)) })}
+            type="number"
+            hint="不连数据库生成 N 行示例数据；同流程同节点每次结果一致（种子 = 流程+节点），可复现。"
+          />
+          <div className="flex items-center justify-between">
+            <span className="label !mb-0">字段字典</span>
+            <button onClick={addCol} className="btn px-2 py-1 text-[11px]">
+              + 添加字段
+            </button>
+          </div>
+          {columns.length === 0 && (
+            <div className="hint">未声明时按 SQL SELECT 列表解析列名（类型默认 string）。</div>
+          )}
+          {columns.map((c, i) => (
+            <div key={i} className="flex items-center gap-1.5">
+              <input
+                className="input min-w-0 flex-1 font-mono text-xs"
+                placeholder="字段名"
+                value={c.name ?? ''}
+                onChange={(e) => updateCol(i, { name: e.target.value })}
+              />
+              <Select value={c.type ?? 'string'} options={MOCK_TYPES} onChange={(v) => updateCol(i, { type: v })} mono />
+              <button onClick={() => removeCol(i)} className="btn btn-danger px-2 py-1 text-[11px]" title="删除字段">
+                删除
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

@@ -107,6 +107,20 @@ class SqlSourceConfig(BaseModel):
     sql: str
     # 参数名 -> 来源表达式（如 "input.status" / "input.min_amount" / 常量）
     params: dict[str, str] = Field(default_factory=dict)
+    # W8：示例数据（mock）模式——mock_rows > 0 时不连接数据库，
+    # 按 mock_columns 字段字典生成 N 行确定性假数据（种子 = flow_id+node_id，可复现）
+    mock_rows: int = Field(default=0, ge=0)
+    mock_columns: list["MockColumn"] = Field(default_factory=list)
+
+
+class MockColumn(BaseModel):
+    """示例数据模式的字段字典：name + 类型（string/number/date/bool）。
+
+    mock_columns 未声明时，引擎从 SQL SELECT 投影列表解析列名（类型默认 string）。
+    """
+
+    name: str
+    type: Literal["string", "number", "date", "bool"] = "string"
 
 
 class MapField(BaseModel):
@@ -373,5 +387,7 @@ class RunResult(BaseModel):
     node_errors: dict[str, str] = Field(default_factory=dict)
     # node_id -> 耗时毫秒（Run 13：运行详情页节点耗时瀑布）
     node_durations: dict[str, int] = Field(default_factory=dict)
+    # W8: node_id -> 该节点本次是否使用示例数据（mock）模式（试运行「示例数据」徽标）
+    node_mocked: dict[str, bool] = Field(default_factory=dict)
     duration_ms: int = 0
     error: Optional[str] = None

@@ -127,6 +127,8 @@ export function checkFlowHealth(dsl: FlowDSL): HealthIssue[] {
     switch (n.type) {
       case 'sql_source': {
         const cfg = n.config ?? {}
+        // W8：示例数据（mock）模式不连库——数据源/SQL/参数映射均不参与运行，跳过对应体检
+        if (Number(cfg.mock_rows ?? 0) > 0) break
         if (cfg.datasource_id == null || cfg.datasource_id === '') {
           issues.push({ nodeId: n.id, message: `「${label}」未选择数据源` })
         }

@@ -84,6 +84,13 @@ export interface ApiKeyItem {
   owner_id?: number | null
 }
 
+/** 节点中间输出帧（W8：mocked = 该节点本次是否使用示例数据 mock 模式） */
+export interface NodeOutputFrame {
+  schema: { name: string; type: string }[]
+  records: any[]
+  mocked?: boolean
+}
+
 export interface DebugResult {
   /** 最终输出：普通输出节点为 {records,count}；图表节点为 {schema,records,chart} */
   output: {
@@ -97,7 +104,7 @@ export interface DebugResult {
     }
   } | null
   duration_ms: number
-  node_outputs: Record<string, { schema: { name: string; type: string }[]; records: any[] }>
+  node_outputs: Record<string, NodeOutputFrame>
   /** Run 13：node_id -> ok/error（着色：绿/红/灰） */
   node_status?: Record<string, 'ok' | 'error'>
   node_errors?: Record<string, string>
@@ -121,7 +128,7 @@ export interface FlowRun {
   /** Run 13 运行详情：完整入参 / 出参 / 节点耗时 */
   params?: Record<string, any> | null
   output?: any
-  node_outputs?: Record<string, { schema: { name: string; type: string }[]; records: any[] }> | null
+  node_outputs?: Record<string, NodeOutputFrame> | null
   node_durations?: Record<string, number> | null
 }
 
