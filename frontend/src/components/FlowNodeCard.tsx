@@ -1,6 +1,8 @@
 import { Handle, Position } from '@xyflow/react'
 import { lazy, Suspense } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import { NODE_META } from '../types'
+import type { NodeType } from '../types'
 import type { RFNodeData } from '../lib/dsl'
 import type { ChartSpec } from './ChartView'
 
@@ -10,26 +12,210 @@ const ChartView = lazy(() => import('./ChartView'))
 /** 试运行着色：ok 绿 / error 红 / 未执行灰（Run 13） */
 export type RunStatus = 'ok' | 'error' | undefined
 
-const STATUS_BORDER: Record<'ok' | 'error', string> = {
-  ok: 'border-[#22c55e] ring-2 ring-[#22c55e]/20 shadow-[0_2px_10px_rgba(0,0,0,0.45)]',
-  error: 'border-[#ef4444] ring-2 ring-[#ef4444]/25 shadow-[0_2px_10px_rgba(0,0,0,0.45)]',
+/* ---------- UI-T6：节点类型强调色（画布专用，不改全局 NODE_META） ----------
+ * 按任务规范重绘 6 类核心节点：sql_source 蓝 / transform 紫 / branch 橙 /
+ * output 绿 / start 青 / note 灰；其余类型沿用 NODE_META 现有色。
+ */
+const TYPE_ACCENT: Partial<Record<NodeType, string>> = {
+  sql_source: '#3b82f6', // 蓝
+  transform: '#8b5cf6', // 紫
+  branch: '#f59e0b', // 橙
+  output: '#22c55e', // 绿
+  start: '#06b6d4', // 青
+  note: '#71717a', // 灰
 }
+
+/** 节点类型 → 强调色（FlowCanvas 小地图着色共用，保证卡片与 MiniMap 一致） */
+export function nodeAccent(type: NodeType): string {
+  const meta = NODE_META[type]
+  return TYPE_ACCENT[type] ?? (meta ? meta.color : '#3f3f46')
+}
+
+/* ---------- 节点图标（内联 SVG，14px 网格，随强调色渲染） ---------- */
+const NODE_ICONS: Record<string, ReactNode> = {
+  start: <path d="M5 3l6 4-6 4z" />,
+  sql_source: (
+    <>
+      <ellipse cx="7" cy="4" rx="4.5" ry="2" />
+      <path d="M2.5 4v6c0 1.1 2 2 4.5 2s4.5-.9 4.5-2V4" />
+      <path d="M2.5 7c0 1.1 2 2 4.5 2s4.5-.9 4.5-2" />
+    </>
+  ),
+  http_source: (
+    <>
+      <circle cx="7" cy="7" r="4.5" />
+      <path d="M2.5 7h9" />
+      <path d="M7 2.5c-2 1.8-2 7.2 0 9M7 2.5c2 1.8 2 7.2 0 9" />
+    </>
+  ),
+  csv_source: (
+    <>
+      <path d="M2.5 3h9v8h-9z" />
+      <path d="M2.5 5.5h9" />
+      <path d="M6.5 5.5v5.5" />
+    </>
+  ),
+  excel_source: (
+    <>
+      <path d="M4 2.5h4L11 5.5v6H4z" />
+      <path d="M8 2.5V5.5h3" />
+      <path d="M5.5 8h4M5.5 10h4" />
+    </>
+  ),
+  constant: <path d="M5.5 2.5v9M8.5 2.5v9M2.5 5h9M2.5 9h9" />,
+  join: (
+    <>
+      <path d="M2.5 2.5V6a2.5 2.5 0 0 0 2.5 2.5H7" />
+      <path d="M11.5 2.5V6a2.5 2.5 0 0 1-2.5 2.5H7" />
+      <path d="M7 8.5V11" />
+      <path d="M5 11l2 2 2-2" />
+    </>
+  ),
+  union: (
+    <>
+      <circle cx="5.6" cy="7" r="3" />
+      <circle cx="8.4" cy="7" r="3" />
+    </>
+  ),
+  transform: <path d="M2.5 2.5h9L7.5 7.2v3.3l-1 1.5V7.2z" />,
+  script: <path d="M5 3.5L2 7l3 3.5M9 3.5L12 7l-3 3.5" />,
+  branch: (
+    <>
+      <path d="M7 2v3.5" />
+      <path d="M3.5 5.5h7" />
+      <path d="M3.5 5.5V7a2 2 0 0 0 2 2H7" />
+      <path d="M10.5 5.5V7a2 2 0 0 1-2 2H7" />
+    </>
+  ),
+  chart: (
+    <>
+      <path d="M2.5 11.5v-3M6.5 11.5v-5.5M10.5 11.5v-4" />
+      <path d="M2 13h10" />
+    </>
+  ),
+  validate: (
+    <>
+      <circle cx="7" cy="7" r="4.5" />
+      <path d="M5 7.2l1.5 1.5L9.5 5.8" />
+    </>
+  ),
+  window: (
+    <>
+      <path d="M2.5 3h9v7.5h-9z" />
+      <path d="M2.5 5.8h9" />
+      <path d="M5.2 5.8v4.7M8.8 5.8v4.7" />
+    </>
+  ),
+  output: (
+    <>
+      <path d="M7 2v6M4.5 5.5L7 8l2.5-2.5" />
+      <path d="M2.5 11.5h9" />
+    </>
+  ),
+  note: (
+    <>
+      <path d="M3 2.5h8v7L8 12.5H3z" />
+      <path d="M11 9.5H8v3" />
+    </>
+  ),
+}
+
+const DEFAULT_ICON = <path d="M7 2.5L11.5 7 7 11.5 2.5 7z" />
+
+function NodeIcon({ type, accent }: { type: NodeType; accent: string }) {
+  return (
+    <span
+      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[8px]"
+      style={{
+        color: accent,
+        border: `1px solid ${accent}40`,
+        background: `linear-gradient(135deg, ${accent}3d 0%, ${accent}12 100%)`,
+        boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.08)',
+      }}
+      aria-hidden="true"
+    >
+      <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+        {NODE_ICONS[type] ?? DEFAULT_ICON}
+      </svg>
+    </span>
+  )
+}
+
+/* ---------- UI-T6：节点卡片动效（本组件自注入，随组件加载生效） ---------- */
+let nodeStylesInjected = false
+function ensureNodeStyles() {
+  if (nodeStylesInjected || typeof document === 'undefined') return
+  nodeStylesInjected = true
+  const style = document.createElement('style')
+  style.id = 'ds-node-card-styles'
+  style.textContent = `
+/* ---- UI-T6 节点卡片：入场 / 选中微弹 / 删除淡出 / hover 上浮 ---- */
+.ds-node-card {
+  transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.ds-node-card:hover {
+  transform: translateY(-2px);
+}
+@keyframes ds-node-enter {
+  from { opacity: 0; transform: scale(0.94); }
+}
+.ds-node-enter {
+  animation: ds-node-enter 0.2s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+@keyframes ds-node-select {
+  0% { opacity: 0.55; transform: scale(0.965); }
+  60% { transform: scale(1.015); }
+  100% { transform: none; }
+}
+.ds-node-select {
+  animation: ds-node-select 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+@keyframes ds-node-leave {
+  to { opacity: 0; transform: scale(0.94); }
+}
+.ds-node-leave {
+  animation: ds-node-leave 0.16s ease forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ds-node-card { transition: none; }
+  .ds-node-card:hover { transform: none; }
+  .ds-node-enter, .ds-node-select, .ds-node-leave { animation: none !important; }
+}
+`
+  document.head.appendChild(style)
+}
+ensureNodeStyles()
 
 export default function FlowNodeCard({ data, selected }: { data: RFNodeData; selected?: boolean }) {
   const meta = NODE_META[data.nodeType]
+  const accent = nodeAccent(data.nodeType)
   // 便签节点：纯注释卡片，无连接点
   if (data.nodeType === 'note') {
     return (
       <div
-        className={`w-44 rounded-lg border bg-[#fef9c3]/95 shadow-[0_2px_10px_rgba(0,0,0,0.45)] transition-colors ${
-          selected ? 'border-[#f59e0b] ring-2 ring-[#f59e0b]/30' : 'border-[#eab308]/40 hover:border-[#f59e0b]'
+        className={`ds-node-card w-44 rounded-[12px] border bg-[#26262b]/95 ${selected ? 'ds-node-select' : 'ds-node-enter'} ${
+          data.leaving ? 'ds-node-leave' : ''
         }`}
+        style={
+          selected
+            ? {
+                borderColor: '#3b82f6',
+                boxShadow: '0 0 0 1px rgba(59,130,246,0.4), 0 0 24px rgba(59,130,246,0.28), 0 4px 16px rgba(0,0,0,0.45)',
+              }
+            : {
+                borderColor: `${accent}59`,
+                boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.04), 0 2px 10px rgba(0,0,0,0.45)',
+              }
+        }
       >
-        <div className="flex items-center gap-1.5 border-b border-[#eab308]/20 px-3 py-1.5">
-          <span className="text-[11px] font-semibold text-[#854d0e]">{data.label || '便签'}</span>
+        <div className="flex items-center gap-1.5 border-b px-3 py-1.5" style={{ borderColor: `${accent}26` }}>
+          <NodeIcon type="note" accent={accent} />
+          <span className="truncate text-[13px] font-semibold text-[var(--text)]">{data.label || '便签'}</span>
         </div>
-        <div className="whitespace-pre-wrap break-words px-3 py-2 text-xs leading-relaxed text-[#713f12]">
-          {data.config?.text || <span className="text-[#a16207]/60">双击编辑便签内容…</span>}
+        <div className="whitespace-pre-wrap break-words px-3 py-2 text-xs leading-relaxed text-[var(--text-2)]">
+          {data.config?.text || <span className="text-[var(--text-3)]">双击编辑便签内容…</span>}
         </div>
       </div>
     )
@@ -38,43 +224,71 @@ export default function FlowNodeCard({ data, selected }: { data: RFNodeData; sel
   // P1-2：定位反馈——data.flash 为时间戳时以 key 重挂载，触发描边闪烁动画（清除后回到静态 key，不反复重挂）
   const flashKey = data.flash ?? 'static'
   const chartSpec = nodeChartSpec(data)
+
+  // 状态边框 + 光晕：选中(蓝) > 试运行(绿/红) > 类型色（细边框 + 微弱内发光）
+  let borderColor = `${accent}40`
+  let boxShadow = 'inset 0 1px 0 rgba(255,255,255,0.045), 0 2px 10px rgba(0,0,0,0.45)'
+  if (selected) {
+    borderColor = '#3b82f6'
+    boxShadow = '0 0 0 1px rgba(59,130,246,0.4), 0 0 24px rgba(59,130,246,0.26), 0 4px 16px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.05)'
+  } else if (status === 'ok') {
+    borderColor = 'rgba(34,197,94,0.55)'
+    boxShadow = 'inset 0 1px 0 rgba(255,255,255,0.045), 0 0 18px rgba(34,197,94,0.13), 0 2px 10px rgba(0,0,0,0.45)'
+  } else if (status === 'error') {
+    borderColor = 'rgba(239,68,68,0.55)'
+    boxShadow = 'inset 0 1px 0 rgba(255,255,255,0.045), 0 0 18px rgba(239,68,68,0.15), 0 2px 10px rgba(0,0,0,0.45)'
+  }
+  const cardStyle: CSSProperties = {
+    minWidth: 190,
+    maxWidth: 320,
+    borderColor,
+    boxShadow,
+  }
+
   return (
     <div
       key={flashKey}
-      className={`rounded-lg border bg-[#232327] shadow-[0_2px_10px_rgba(0,0,0,0.45)] transition-colors ${
-        data.flash ? 'node-flash' : ''
-      } ${
-        selected
-          ? 'border-[#3b82f6] ring-2 ring-[#3b82f6]/25 shadow-[0_0_0_1px_rgba(59,130,246,0.35),0_4px_20px_rgba(59,130,246,0.22)]'
-          : status
-            ? STATUS_BORDER[status]
-            : 'border-[#333338] shadow-[0_2px_10px_rgba(0,0,0,0.45)] hover:border-[#4a4a52] hover:shadow-[0_3px_14px_rgba(0,0,0,0.5)]'
-      }`}
-      style={{ minWidth: 190, maxWidth: 320 }}
+      data-node-type={data.nodeType}
+      className={`ds-node-card relative rounded-[12px] border bg-[var(--bg2)] ${data.flash ? 'node-flash' : ''} ${
+        selected ? 'ds-node-select' : 'ds-node-enter'
+      } ${data.leaving ? 'ds-node-leave' : ''} ${selected ? 'ring-2 ring-[#3b82f6]/25' : ''}`}
+      style={cardStyle}
     >
       <Handle type="target" position={Position.Left} />
-      <div className="flex items-center gap-2 border-b border-[#333338] px-3 py-2">
-        <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: meta.color }} />
-        <span className="truncate text-[13px] font-semibold text-[#e4e4e7]">{data.label || meta.label}</span>
+      {/* UI-T6：试运行状态点（左上角，成功绿/失败红 + 脉冲），保留右上角文字角标 */}
+      {status && (
+        <span
+          className="ds-pulse-dot absolute -left-1 -top-1 z-10 ring-2 ring-[#151517]"
+          title={status === 'ok' ? '本次试运行成功' : `本次试运行失败：${data.runError ?? ''}`}
+          style={
+            {
+              background: status === 'ok' ? '#22c55e' : '#ef4444',
+              '--accent-glow': status === 'ok' ? 'rgba(34,197,94,0.5)' : 'rgba(239,68,68,0.5)',
+            } as CSSProperties
+          }
+        />
+      )}
+      <div className="flex items-center gap-2 border-b px-3 py-2" style={{ borderColor: `${accent}26` }}>
+        <NodeIcon type={data.nodeType} accent={accent} />
+        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--text)]">{data.label || meta.label}</span>
         {/* 试运行状态角标（Run 13：成功绿 / 失败红 / 无状态不显示） */}
         {status && (
           <span
-            className={`ml-auto shrink-0 rounded px-1 py-px text-[9px] font-medium ${
+            className={`shrink-0 rounded px-1 py-px text-[9px] font-medium ${
               status === 'ok' ? 'bg-[#22c55e]/15 text-[#86efac]' : 'bg-[#ef4444]/15 text-[#fca5a5]'
             }`}
-            title={status === 'ok' ? '本次试运行成功' : `本次试运行失败：${data.runError ?? ''}`}
           >
             {status === 'ok' ? '成功' : '失败'}
           </span>
         )}
-        <span className="shrink-0 text-[10px] text-[#6f6f78]">{meta.label}</span>
+        <span className="shrink-0 text-[10px] text-[var(--text-3)]">{meta.label}</span>
       </div>
-      <div className="px-3 py-2 text-xs text-[#a1a1aa]">
+      <div className="px-3 py-2 text-xs text-[var(--text-2)]">
         <NodeSummary data={data} />
       </div>
       {/* B2：试运行后图表节点直接在卡片下方渲染小图 */}
       {chartSpec && (
-        <div className="border-t border-[#333338] px-2 pb-1 pt-1.5">
+        <div className="border-t px-2 pb-1 pt-1.5" style={{ borderColor: `${accent}1f` }}>
           <Suspense fallback={<div className="h-[96px]" />}>
             <ChartView chart={chartSpec} compact />
           </Suspense>
@@ -115,16 +329,16 @@ function NodeSummary({ data }: { data: RFNodeData }) {
   const cfg = data.config || {}
   switch (data.nodeType) {
     case 'start':
-      return <div className="text-[11px] text-[#6f6f78]">{(cfg.params || []).length} 个参数</div>
+      return <div className="text-[11px] text-[var(--text-3)]">{(cfg.params || []).length} 个参数</div>
     case 'sql_source':
       return (
         <div className="space-y-1">
           {/* P1-1：显示数据源名称而非「数据源 #5」；ID 只留 title 悬浮 */}
-          <div className="text-[11px] text-[#6f6f78]" title={cfg.datasource_id != null ? `数据源 #${cfg.datasource_id}` : undefined}>
+          <div className="text-[11px] text-[var(--text-3)]" title={cfg.datasource_id != null ? `数据源 #${cfg.datasource_id}` : undefined}>
             {cfg.datasource_id != null ? data.datasourceName || `数据源 #${cfg.datasource_id}` : '未选择数据源'}
           </div>
           {cfg.sql && (
-            <div className="max-h-12 overflow-hidden break-words rounded bg-[#2b2b31] p-1.5 font-mono text-[10px] leading-snug text-[#a1a1aa]">
+            <div className="max-h-12 overflow-hidden break-words rounded bg-[var(--bg-input)] p-1.5 font-mono text-[10px] leading-snug text-[var(--text-2)]">
               {cfg.sql}
             </div>
           )}
@@ -133,30 +347,30 @@ function NodeSummary({ data }: { data: RFNodeData }) {
     case 'excel_source':
       return (
         <div className="space-y-1">
-          <div className="text-[11px] text-[#6f6f78]">{cfg.filename || (cfg.file_id != null ? `文件 #${cfg.file_id}` : '未选择文件')}</div>
-          {cfg.sheet && <div className="text-[10px] text-[#6f6f78]">sheet: {cfg.sheet}</div>}
+          <div className="text-[11px] text-[var(--text-3)]">{cfg.filename || (cfg.file_id != null ? `文件 #${cfg.file_id}` : '未选择文件')}</div>
+          {cfg.sheet && <div className="text-[10px] text-[var(--text-3)]">sheet: {cfg.sheet}</div>}
           {!cfg.file_id && <div className="text-[10px] text-[#fcd34d]">↑ 属性面板上传 Excel/CSV</div>}
         </div>
       )
     case 'join':
       // P1-1：左/右表以上游节点显示名呈现，内部 id 只留 title 悬浮
       return (
-        <div className="break-words text-[11px] text-[#a1a1aa]" title={`左表 ${cfg.left_node} · 右表 ${cfg.right_node}`}>
+        <div className="break-words text-[11px] text-[var(--text-2)]" title={`左表 ${cfg.left_node} · 右表 ${cfg.right_node}`}>
           {data.nodeNames?.[cfg.left_node] || cfg.left_node || '?'} + {data.nodeNames?.[cfg.right_node] || cfg.right_node || '?'}
-          <div className="break-words text-[#6f6f78]">
+          <div className="break-words text-[var(--text-3)]">
             {cfg.join_type === 'left' ? 'LEFT' : 'INNER'} JOIN on {cfg.left_key || '?'} = {cfg.right_key || '?'}
           </div>
         </div>
       )
     case 'transform':
-      return <div className="text-[11px] text-[#6f6f78]">{OP_LABEL[cfg.operation] || cfg.operation}</div>
+      return <div className="text-[11px] text-[var(--text-3)]">{OP_LABEL[cfg.operation] || cfg.operation}</div>
     case 'window': {
       const fnLabel = WINDOW_LABEL[cfg.function] || cfg.function || '未设置函数'
       const parts = cfg.partition_by?.length ? `按 ${(cfg.partition_by || []).join(', ')} 分区` : '全表'
       return (
-        <div className="break-words text-[11px] text-[#a1a1aa]">
+        <div className="break-words text-[11px] text-[var(--text-2)]">
           {fnLabel}
-          <div className="text-[#6f6f78]">
+          <div className="text-[var(--text-3)]">
             {parts}
             {cfg.alias ? ` → ${cfg.alias}` : ''}
           </div>
@@ -164,11 +378,11 @@ function NodeSummary({ data }: { data: RFNodeData }) {
       )
     }
     case 'branch':
-      return <div className="max-h-10 overflow-hidden break-words font-mono text-[10px] text-[#a1a1aa]">{cfg.condition || '未设置条件'}</div>
+      return <div className="max-h-10 overflow-hidden break-words font-mono text-[10px] text-[var(--text-2)]">{cfg.condition || '未设置条件'}</div>
     case 'chart': {
       const series = cfg.series || []
       return (
-        <div className="text-[11px] text-[#6f6f78]">
+        <div className="text-[11px] text-[var(--text-3)]">
           {CHART_TYPE_LABEL[cfg.chart_type] || cfg.chart_type}
           {cfg.x_field ? ` · x=${cfg.x_field}` : ' · 未配置'}
           {series.length ? ` · ${series.length} 系列` : ''} · {AGG_LABEL[cfg.aggregate] || cfg.aggregate}
@@ -178,12 +392,12 @@ function NodeSummary({ data }: { data: RFNodeData }) {
 
     case 'validate':
       return (
-        <div className="text-[11px] text-[#6f6f78]">
+        <div className="text-[11px] text-[var(--text-3)]">
           {(cfg.rules || []).length} 条规则 · {cfg.mode === 'rows' ? '异常行' : '校验报告'}
         </div>
       )
     case 'output':
-      return <div className="text-[11px] text-[#6f6f78]">{(cfg.fields || []).length ? `${(cfg.fields || []).length} 个输出字段` : '输出全部字段'}</div>
+      return <div className="text-[11px] text-[var(--text-3)]">{(cfg.fields || []).length ? `${(cfg.fields || []).length} 个输出字段` : '输出全部字段'}</div>
     default:
       return null
   }

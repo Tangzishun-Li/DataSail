@@ -3,9 +3,10 @@ import { Link, useNavigate } from 'react-router-dom'
 import { ApiError, clearToken, flowApi, openApiUrl } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import ShareDialog from '../components/ShareDialog'
-import { CardListSkeleton, LoadError } from '../components/Skeleton'
+import { LoadError } from '../components/Skeleton'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { copyText } from '../lib/clipboard'
+import { Skeleton, Stagger, useCountUp } from '../lib/motion'
 import { toast } from '../lib/toast'
 import { FLOW_TEMPLATES, bindTemplateDatasource, getTemplate } from '../lib/templates'
 import TemplatePickerModal from '../components/TemplatePickerModal'
@@ -56,6 +57,52 @@ function formatTime(iso: string | null): string {
 }
 
 type Filter = 'all' | 'published' | 'draft' | 'archived'
+
+/** 流程卡片图标：统一品牌渐变（accent → violet）小方片 + 流程线框 */
+function FlowCardIcon({ dimmed }: { dimmed?: boolean }) {
+  return (
+    <div
+      aria-hidden="true"
+      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[linear-gradient(135deg,var(--accent)_0%,#8b5cf6_100%)] shadow-[0_2px_10px_rgba(59,130,246,0.35)] transition-opacity duration-200 ${
+        dimmed ? 'opacity-50' : ''
+      } motion-reduce:transition-none`}
+    >
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+        <circle cx="4" cy="4" r="1.8" stroke="white" strokeWidth="1.4" />
+        <rect x="9.4" y="2.6" width="4.6" height="3.4" rx="1.1" stroke="white" strokeWidth="1.3" />
+        <path d="M5.8 4h3.6M4 5.8v4.4a1.8 1.8 0 001.8 1.8h3.6" stroke="white" strokeWidth="1.3" strokeLinecap="round" />
+        <circle cx="9.4" cy="12" r="1.8" stroke="white" strokeWidth="1.4" />
+      </svg>
+    </div>
+  )
+}
+
+/** 加载骨架屏（T3 <Skeleton> shimmer）：与新版卡片布局对齐 */
+function FlowsGridSkeleton({ count = 6 }: { count?: number }) {
+  return (
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" data-testid="skeleton" role="status" aria-busy="true" aria-label="加载中">
+      {Array.from({ length: count }).map((_, i) => (
+        <div key={i} className="card rounded-[14px]! p-4">
+          <div className="flex items-start gap-3">
+            <Skeleton w={36} h={36} r={10} />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <Skeleton w="62%" h={15} r={6} />
+                <Skeleton w={46} h={18} r={9} />
+              </div>
+              <Skeleton w="100%" h={11} r={6} className="mt-2.5" />
+              <Skeleton w="82%" h={11} r={6} className="mt-1.5" />
+              <div className="mt-3 flex items-center justify-between border-t border-[var(--border)] pt-2.5">
+                <Skeleton w={110} h={10} r={5} />
+                <Skeleton w={56} h={10} r={5} />
+              </div>
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
 
 export default function FlowsPage() {
   const [flows, setFlows] = useState<FlowItem[]>([])
@@ -191,6 +238,7 @@ export default function FlowsPage() {
   const remove = async (f: FlowItem) => {
     try {
       await flowApi.remove(f.id)
+      toast.success(`流程「${f.name}」已删除`)
       load()
     } catch (err: any) {
       toast.error(`删除失败：${err.message}`)
@@ -209,6 +257,7 @@ export default function FlowsPage() {
   const archive = async (f: FlowItem, archived: boolean) => {
     try {
       await flowApi.patch(f.id, { archived })
+      toast.success(archived ? `流程「${f.name}」已归档` : `流程「${f.name}」已取消归档`)
       load()
     } catch (err: any) {
       toast.error(`操作失败：${err.message}`)
@@ -254,13 +303,15 @@ export default function FlowsPage() {
 
   const publishedCount = flows.filter((f) => f.current_version).length
   const archivedCount = flows.filter((f) => f.archived).length
+  /** T3 useCountUp：流程总数 0→N 滚动（prefers-reduced-motion 时直出终值） */
+  const totalCount = useCountUp(flows.length, { duration: 600 })
 
   return (
     <div className="mx-auto max-w-6xl p-6">
       <div className="mb-5 flex items-center justify-between">
         <div>
-          <h1 className="text-lg font-bold text-[#e4e4e7]">流程</h1>
-          <p className="mt-0.5 text-xs text-[#6f6f78]">用节点编排数据流：查询、转换、分支、输出，一键发布为开放 API</p>
+          <h1 className="text-lg font-bold text-[var(--text)]">流程</h1>
+          <p className="mt-0.5 text-xs text-[var(--text-3)]">用节点编排数据流：查询、转换、分支、输出，一键发布为开放 API</p>
         </div>
         <div className="flex items-center gap-2">
           {/* 导入流程包（.flow.json）：跨环境迁移 / 复用他人分享 */}
@@ -298,10 +349,10 @@ export default function FlowsPage() {
       {/* 统计 + 筛选 + 搜索 */}
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <div className="flex items-center gap-1.5">
-          <span className="badge">{flows.length} 个流程</span>
-          <span className="badge badge-blue">{publishedCount} 已发布</span>
-          <span className="badge">{flows.length - publishedCount} 草稿</span>
-          {archivedCount > 0 && <span className="badge">{archivedCount} 已归档</span>}
+          <span className="badge tnum">{totalCount} 个流程</span>
+          <span className="badge badge-blue tnum">{publishedCount} 已发布</span>
+          <span className="badge badge-amber tnum">{flows.length - publishedCount} 草稿</span>
+          {archivedCount > 0 && <span className="badge tnum">{archivedCount} 已归档</span>}
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <Segmented<Filter>
@@ -314,44 +365,96 @@ export default function FlowsPage() {
               { value: 'archived', label: `归档${archivedCount ? ` ${archivedCount}` : ''}` },
             ]}
           />
-          <input
-            className="input w-44"
-            placeholder="搜索流程…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
+          <div className="relative">
+            <svg
+              aria-hidden="true"
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+              width="12"
+              height="12"
+              viewBox="0 0 16 16"
+              fill="none"
+            >
+              <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+              <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+            <input
+              className={`input w-44 pl-7 ${query ? 'pr-7' : ''}`}
+              placeholder="搜索流程…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                title="清空搜索"
+                aria-label="清空搜索"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+              >
+                <svg width="9" height="9" viewBox="0 0 9 9" fill="none">
+                  <path d="M2 2L7 7M7 2L2 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
+      {/* 新建流程（T2 Modal：名称 + 模板 + 创建按钮） */}
       {creating && (
-        <form onSubmit={createFlow} className="card mb-5 flex flex-wrap items-center gap-2 p-3">
-          <input className="input max-w-sm" placeholder="流程名称，如：库存查询" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
-          {/* 从模板创建（问题7：一键生成骨架） */}
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-[#6f6f78]">模板</span>
-            <Segmented<CreateTemplate>
-              value={template}
-              onChange={setTemplate}
-              options={CREATE_TEMPLATES.map((t) => ({ value: t.key, label: t.label }))}
-            />
-          </div>
-          <button type="submit" disabled={busy || !name.trim()} className="btn btn-primary">
-            {busy ? '创建中…' : '创建并打开'}
-          </button>
-          <button type="button" onClick={() => setCreating(false)} className="btn">
-            取消
-          </button>
-          <div className="w-full text-[11px] text-[#6f6f78]">
-            {CREATE_TEMPLATES.find((t) => t.key === template)?.hint} — 创建后可继续拖入节点调整
-          </div>
-        </form>
+        <Modal title="新建流程" width={520} onClose={() => setCreating(false)}>
+          <form onSubmit={createFlow} className="flex flex-col gap-3">
+            <div>
+              <label className="label" htmlFor="create-flow-name">
+                流程名称
+              </label>
+              <input
+                id="create-flow-name"
+                className="input"
+                placeholder="流程名称，如：库存查询"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                autoFocus
+              />
+            </div>
+            <div>
+              <span className="label">模板</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Segmented<CreateTemplate>
+                  value={template}
+                  onChange={setTemplate}
+                  options={CREATE_TEMPLATES.map((t) => ({ value: t.key, label: t.label }))}
+                />
+              </div>
+            </div>
+            <div className="text-[11px] text-[var(--text-3)]">
+              {CREATE_TEMPLATES.find((t) => t.key === template)?.hint} — 创建后可继续拖入节点调整
+            </div>
+            <div className="flex justify-end gap-2 border-t border-[var(--border)] pt-3">
+              <button type="button" onClick={() => setCreating(false)} className="btn">
+                取消
+              </button>
+              <button type="submit" disabled={busy || !name.trim()} className="btn btn-primary">
+                {busy ? '创建中…' : '创建并打开'}
+              </button>
+            </div>
+          </form>
+        </Modal>
       )}
 
-      {error && <div className="mb-4 rounded-md border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{error}</div>}
-      {msg && <div className="mb-4 rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 px-3 py-2 text-xs text-[#86efac]">{msg}</div>}
+      {error && (
+        <div className="mb-4 rounded-md border border-[color-mix(in_srgb,var(--danger)_30%,transparent)] bg-[var(--danger-soft)] px-3 py-2 text-xs text-[#fca5a5]">
+          {error}
+        </div>
+      )}
+      {msg && (
+        <div className="mb-4 rounded-md border border-[color-mix(in_srgb,var(--ok)_30%,transparent)] bg-[var(--ok-soft)] px-3 py-2 text-xs text-[#86efac]">
+          {msg}
+        </div>
+      )}
 
       {loading && flows.length === 0 ? (
-        <CardListSkeleton count={6} />
+        <FlowsGridSkeleton count={6} />
       ) : loadError && flows.length === 0 ? (
         <LoadError message={`流程列表加载失败：${loadError}`} onRetry={load} />
       ) : flows.length === 0 ? (
@@ -376,7 +479,17 @@ export default function FlowsPage() {
       ) : filtered.length === 0 ? (
         <EmptyState title="没有匹配的流程" description="换个关键词，或切换筛选条件试试" />
       ) : (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        /* T3 Stagger：卡片级联入场（每项 30ms 延迟）；key 随列表 id 集合变化，使列表重载时重放入场，
+           搜索/筛选过程中已挂载卡片保持不动、新匹配卡片自然滑入。
+           [&>div:has(.ds-pop)]:z-20：T3 ds-slide-up 包装层因 fill-mode 保留 transform
+           形成层叠上下文，会把 Menu 弹层（z-50）困在卡片内、被下一张卡片盖住；
+           弹层打开时抬高所在包装层，保证归档/删除等底部项可点。 */
+        <Stagger
+          key={flows.map((f) => f.id).join(',')}
+          delay={30}
+          variant="slide-up"
+          className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 [&>div:has(.ds-pop)]:z-20"
+        >
           {filtered.map((f) => (
             <div
               key={f.id}
@@ -386,68 +499,84 @@ export default function FlowsPage() {
               }}
               role="link"
               tabIndex={0}
-              className={`card card-hover flex cursor-pointer flex-col p-4 transition-colors ${f.archived ? 'opacity-70' : ''}`}
+              className={`group card card-hover flex h-full cursor-pointer flex-col rounded-[14px]! p-4 ${f.archived ? 'opacity-70' : ''}`}
               title="打开流程"
             >
-              <div className="flex items-start justify-between gap-2">
-                <Link
-                  to={`/flows/${f.id}`}
-                  onClick={(e) => e.stopPropagation()}
-                  className="truncate text-[15px] font-semibold text-[#e4e4e7] hover:text-[#60a5fa]"
-                >
-                  {f.name}
-                </Link>
-                <div className="flex shrink-0 items-center gap-1">
-                  <span className={`badge ${f.current_version ? 'badge-green' : ''}`}>
-                    {f.archived ? '已归档' : f.current_version ? f.current_version : '草稿'}
-                  </span>
-                  <Menu
-                    items={[
-                      { key: 'open', label: '打开', onClick: () => navigate(`/flows/${f.id}`) },
-                      { key: 'dup', label: '复制为副本', onClick: () => duplicate(f) },
-                      { key: 'export', label: '导出 .flow.json', onClick: () => exportFlow(f) },
-                      { key: 'share', label: '管理分享链接…', onClick: () => setSharing(f) },
-                      {
-                        key: 'rename',
-                        label: '重命名',
-                        onClick: () => {
-                          setRenameText(f.name)
-                          setRenaming(f)
-                        },
-                      },
-                      ...(f.archived
-                        ? [{ key: 'unarchive', label: '取消归档', onClick: () => archive(f, false) }]
-                        : [{ key: 'archive', label: '归档', onClick: () => archive(f, true) }]),
-                      { key: 'delete', label: '删除…', danger: true, onClick: () => setDeleting(f) },
-                    ]}
-                  />
+              <div className="flex items-start gap-3">
+                <FlowCardIcon dimmed={f.archived} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <Link
+                      to={`/flows/${f.id}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="truncate text-[15px] font-semibold text-[var(--text)] transition-colors hover:text-[var(--accent-hover)]"
+                    >
+                      {f.name}
+                    </Link>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span className="flex items-center gap-1.5">
+                        <span
+                          aria-hidden="true"
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            f.archived ? 'bg-[var(--text-3)]' : f.current_version ? 'bg-[var(--ok)]' : 'bg-[var(--warn)]'
+                          }`}
+                        />
+                        <span className={`badge ${f.current_version ? 'badge-green' : ''}`}>
+                          {f.archived ? '已归档' : f.current_version ? f.current_version : '草稿'}
+                        </span>
+                      </span>
+                      {/* 行内操作：hover / 键盘聚焦时才淡入 */}
+                      <div className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none">
+                        <Menu
+                          items={[
+                            { key: 'open', label: '打开', onClick: () => navigate(`/flows/${f.id}`) },
+                            { key: 'dup', label: '复制为副本', onClick: () => duplicate(f) },
+                            { key: 'export', label: '导出 .flow.json', onClick: () => exportFlow(f) },
+                            { key: 'share', label: '管理分享链接…', onClick: () => setSharing(f) },
+                            {
+                              key: 'rename',
+                              label: '重命名',
+                              onClick: () => {
+                                setRenameText(f.name)
+                                setRenaming(f)
+                              },
+                            },
+                            ...(f.archived
+                              ? [{ key: 'unarchive', label: '取消归档', onClick: () => archive(f, false) }]
+                              : [{ key: 'archive', label: '归档', onClick: () => archive(f, true) }]),
+                            { key: 'delete', label: '删除…', danger: true, onClick: () => setDeleting(f) },
+                          ]}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  <p className="mt-1.5 line-clamp-2 min-h-[2em] text-xs leading-snug text-[var(--text-3)]">{f.description || '暂无描述'}</p>
+                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--text-3)]">
+                    <span className="truncate">
+                      #{f.id} · 更新于 {formatTime(f.updated_at)}
+                    </span>
+                    {f.current_version && !f.archived && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          copyEndpoint(f)
+                        }}
+                        className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] transition-all duration-150 motion-reduce:transition-none ${
+                          copiedId === f.id
+                            ? 'border-[color-mix(in_srgb,var(--ok)_40%,transparent)] bg-[var(--ok-soft)] text-[#86efac] opacity-100'
+                            : 'border-[var(--border)] bg-[var(--bg2)] text-[var(--text-3)] opacity-0 hover:text-[var(--text)] group-hover:opacity-100 focus-visible:opacity-100'
+                        }`}
+                        title="复制开放端口调用地址"
+                      >
+                        {copiedId === f.id ? '已复制 ✓' : '复制调用地址'}
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-              <p className="mt-1 line-clamp-2 min-h-[2em] text-xs leading-snug text-[#6f6f78]">{f.description || '暂无描述'}</p>
-              <div className="mt-3 flex items-center justify-between border-t border-[#333338] pt-2.5 text-[11px] text-[#6f6f78]">
-                <span>
-                  #{f.id} · 更新于 {formatTime(f.updated_at)}
-                </span>
-                {f.current_version && !f.archived && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      copyEndpoint(f)
-                    }}
-                    className={`rounded border px-1.5 py-0.5 text-[10px] ${
-                      copiedId === f.id
-                        ? 'border-[#22c55e]/40 bg-[#22c55e]/10 text-[#86efac]'
-                        : 'border-[#333338] bg-[#232327] text-[#6f6f78] hover:text-[#e4e4e7]'
-                    }`}
-                    title="复制开放端口调用地址"
-                  >
-                    {copiedId === f.id ? '已复制 ✓' : '复制调用地址'}
-                  </button>
-                )}
               </div>
             </div>
           ))}
-        </div>
+        </Stagger>
       )}
 
       {/* 从模板新建（C3：场景模板库） */}
@@ -467,10 +596,10 @@ export default function FlowsPage() {
           onClose={() => setRenaming(null)}
           footer={
             <>
-              <button onClick={() => setRenaming(null)} className="rounded-md border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
+              <button onClick={() => setRenaming(null)} className="btn">
                 取消
               </button>
-              <button onClick={doRename} disabled={!renameText.trim()} className="rounded-md bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white hover:bg-[#2563eb] disabled:opacity-50">
+              <button onClick={doRename} disabled={!renameText.trim()} className="btn btn-primary">
                 保存
               </button>
             </>
@@ -508,7 +637,7 @@ export default function FlowsPage() {
           width={640}
           onClose={() => setTemplateOpen(false)}
           footer={
-            <button onClick={() => setTemplateOpen(false)} className="rounded-md border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
+            <button onClick={() => setTemplateOpen(false)} className="btn">
               取消
             </button>
           }
@@ -519,10 +648,10 @@ export default function FlowsPage() {
                 key={tpl.key}
                 onClick={() => createFromLegacyTemplate(tpl.key)}
                 disabled={tplBusy}
-                className="rounded-lg border border-[#333338] bg-[#232327] p-3 text-left transition-colors hover:border-[#3b82f6]/50 hover:bg-[#2b2b30] disabled:opacity-50"
+                className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] p-3 text-left transition-colors hover:border-[color-mix(in_srgb,var(--accent)_50%,transparent)] hover:bg-[var(--bg3)] disabled:opacity-50"
               >
-                <div className="text-[13px] font-semibold text-[#e4e4e7]">{tpl.name}</div>
-                <div className="mt-0.5 text-[11px] leading-snug text-[#6f6f78]">{tpl.description}</div>
+                <div className="text-[13px] font-semibold text-[var(--text)]">{tpl.name}</div>
+                <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-3)]">{tpl.description}</div>
               </button>
             ))}
           </div>

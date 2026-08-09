@@ -5,7 +5,8 @@ import { dataSourceApi, filesApi } from '../api/client'
 import { NODE_META } from '../types'
 import type { StartParam, TableSchema } from '../types'
 import type { RFNodeData } from '../lib/dsl'
-import { MultiSelect, Select, Toggle } from './ui'
+import { MultiSelect, Segmented, Select, Toggle } from './ui'
+import { Skeleton } from '../lib/motion'
 
 interface Props {
   nodes: Node[]
@@ -37,6 +38,64 @@ function Field({ label, children, hint }: { label: string; children: ReactNode; 
   )
 }
 
+/* ---------- 现代小节头：左侧色条 + 标题 + 折叠动画（150ms，尊重 prefers-reduced-motion） ---------- */
+
+function Section({
+  title,
+  accent = 'var(--accent)',
+  defaultOpen = true,
+  right,
+  children,
+}: {
+  title: string
+  accent?: string
+  defaultOpen?: boolean
+  right?: ReactNode
+  children: ReactNode
+}) {
+  const [open, setOpen] = useState(defaultOpen)
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        data-testid={`ds-section-${title}`}
+        className="group flex w-full items-center gap-2 rounded-md py-0.5 pl-1 pr-1 text-left transition-colors hover:bg-[color-mix(in_srgb,white_4%,transparent)]"
+      >
+        <span
+          className="h-3.5 w-[3px] shrink-0 rounded-full transition-opacity group-hover:opacity-80"
+          style={{ background: accent }}
+        />
+        <span className="text-[12px] font-semibold text-[var(--text-2)] transition-colors group-hover:text-[var(--text)]">
+          {title}
+        </span>
+        {right && <span className="ml-auto shrink-0">{right}</span>}
+        <svg
+          width="10"
+          height="10"
+          viewBox="0 0 10 10"
+          fill="none"
+          className={`shrink-0 text-[var(--text-3)] transition-transform duration-150 motion-reduce:transition-none ${
+            open ? 'rotate-180' : ''
+          }`}
+        >
+          <path d="M2 3.5L5 6.5L8 3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      <div
+        className={`grid transition-[grid-template-rows] duration-150 motion-reduce:transition-none ${
+          open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
+        }`}
+      >
+        <div className="min-h-0 overflow-hidden">
+          <div className="pt-2">{children}</div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function Input({
   label,
   value,
@@ -45,6 +104,7 @@ function Input({
   placeholder,
   type,
   hint,
+  error,
 }: {
   label?: string
   value: any
@@ -53,16 +113,28 @@ function Input({
   placeholder?: string
   type?: string
   hint?: string
+  /** 必填缺失 / 非法输入：红框 + 错误信息 */
+  error?: string | null
 }) {
   return (
     <Field label={label || ''} hint={hint}>
       <input
-        className={`input ${mono ? 'font-mono text-xs' : ''}`}
+        className={`input ${mono ? 'font-mono text-xs' : ''} ${error ? '!border-[var(--danger)]' : ''}`}
         type={type}
         value={value ?? ''}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
       />
+      {error && (
+        <div className="mt-1 flex items-center gap-1 text-[11px] text-[#f87171]">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" className="shrink-0">
+            <circle cx="5" cy="5" r="4" stroke="currentColor" strokeWidth="1.1" />
+            <path d="M5 3v2.4" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+            <circle cx="5" cy="7" r="0.7" fill="currentColor" />
+          </svg>
+          {error}
+        </div>
+      )}
     </Field>
   )
 }
@@ -273,13 +345,13 @@ function JsonArea({
       {expr && (
         <div className="mb-1.5 space-y-1">
           <div className="flex flex-wrap items-center gap-1">
-            <span className="shrink-0 text-[10px] text-[#6f6f78]">字段</span>
+            <span className="shrink-0 text-[10px] text-[var(--text-3)]">字段</span>
             {expr.fields.length ? (
               expr.fields.slice(0, 24).map((f) => (
                 <button
                   key={f}
                   type="button"
-                  className="expr-chip expr-chip-field rounded border border-[#333338] bg-[#232327] px-1.5 py-px font-mono text-[10px] text-[#93c5fd] transition-colors hover:border-[#3b82f6]/60 hover:text-[#bfdbfe] active:bg-[#2b2b30]"
+                  className="expr-chip expr-chip-field rounded border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-px font-mono text-[10px] text-[#93c5fd] transition-colors hover:border-[#3b82f6]/60 hover:text-[#bfdbfe] active:bg-[var(--bg-hover)]"
                   title={`在光标处插入 {{${f}}}`}
                   onClick={() => insertAtCursor(`{{${f}}}`)}
                 >
@@ -293,12 +365,12 @@ function JsonArea({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1">
-            <span className="shrink-0 text-[10px] text-[#6f6f78]">函数</span>
+            <span className="shrink-0 text-[10px] text-[var(--text-3)]">函数</span>
             {expr.functions.map((fn) => (
               <button
                 key={fn.name}
                 type="button"
-                className="expr-chip expr-chip-fn rounded border border-[#333338] bg-[#232327] px-1.5 py-px font-mono text-[10px] text-[#86efac] transition-colors hover:border-[#22c55e]/60 hover:text-[#bbf7d0] active:bg-[#2b2b30]"
+                className="expr-chip expr-chip-fn rounded border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-px font-mono text-[10px] text-[#86efac] transition-colors hover:border-[#22c55e]/60 hover:text-[#bbf7d0] active:bg-[var(--bg-hover)]"
                 title={fn.desc}
                 onClick={() => insertAtCursor(`${fn.name}()`, fn.name.length + 1)}
               >
@@ -351,7 +423,7 @@ function JsonArea({
       />
       {trigger && candidates.length > 0 && anchor && (
         <div
-          className="expr-popup z-50 overflow-y-auto rounded-md border border-[#333338] bg-[#1f1f23] p-1 shadow-xl"
+          className="expr-popup z-50 overflow-y-auto rounded-md border border-[var(--border)] bg-[var(--bg-panel)] p-1 shadow-xl"
           style={{ position: 'fixed', top: anchor.top, left: anchor.left, width: anchor.width, maxHeight: 208 }}
           onMouseDown={(e) => e.preventDefault()}
         >
@@ -360,7 +432,7 @@ function JsonArea({
               key={f}
               type="button"
               className={`block w-full truncate rounded px-2 py-1 text-left font-mono text-[11px] ${
-                i === sel ? 'bg-[#3b82f6]/20 text-[#bfdbfe]' : 'text-[#a1a1aa] hover:bg-[#2b2b30]'
+                i === sel ? 'bg-[#3b82f6]/20 text-[#bfdbfe]' : 'text-[var(--text-2)] hover:bg-[var(--bg-hover)]'
               }`}
               onMouseEnter={() => setSel(i)}
               onClick={() => pickCandidate(f)}
@@ -532,10 +604,13 @@ function SqlSourceEditor({
   cfg,
   patchCfg,
   datasources,
+  datasourcesLoading = false,
 }: {
   cfg: Record<string, any>
   patchCfg: (p: Record<string, any>) => void
   datasources: { id: number; name: string; db_type: string }[]
+  /** 数据源列表异步加载中：数据源下拉显示骨架屏 */
+  datasourcesLoading?: boolean
 }) {
   const dsId: number | null = cfg.datasource_id ?? null
   const [tables, setTables] = useState<TableSchema[] | null>(null)
@@ -591,111 +666,125 @@ function SqlSourceEditor({
 
   return (
     <>
-      <Field label="数据源">
-        <Select
-          value={dsId ?? ''}
-          options={['', ...datasources.map((ds) => ds.id)]}
-          onChange={(v) => patchCfg({ datasource_id: v === '' ? null : Number(v) })}
-          placeholder="未选择"
-          optionLabels={{
-            ...Object.fromEntries(datasources.map((ds) => [ds.id, `#${ds.id} ${ds.name}（${ds.db_type}）`])),
-          }}
-        />
-        {datasources.length === 0 && <div className="mt-1 hint">暂无数据源，请先到「数据源」页创建。</div>}
-      </Field>
+      <Section title="数据源" accent="#3b82f6">
+        <Field label="数据源">
+          {datasourcesLoading && datasources.length === 0 ? (
+            <Skeleton h={34} r={10} />
+          ) : (
+            <Select
+              value={dsId ?? ''}
+              options={['', ...datasources.map((ds) => ds.id)]}
+              onChange={(v) => patchCfg({ datasource_id: v === '' ? null : Number(v) })}
+              placeholder="未选择"
+              optionLabels={{
+                ...Object.fromEntries(datasources.map((ds) => [ds.id, `#${ds.id} ${ds.name}（${ds.db_type}）`])),
+              }}
+            />
+          )}
+          {!datasourcesLoading && datasources.length === 0 && (
+            <div className="mt-1 hint">暂无数据源，请先到「数据源」页创建。</div>
+          )}
+        </Field>
 
-      {/* 表结构侧栏：表 → 字段，点击插入光标处（数据来自所选数据源） */}
-      <div data-testid="schema-tree" className="rounded-md border border-[#333338] bg-[#232327] p-2.5">
-        <div className="mb-1 flex items-center justify-between">
-          <span className="label !mb-0">表结构</span>
-          <button
-            onClick={load}
-            disabled={!dsId || loading}
-            className="rounded border border-[#333338] bg-[#2a2a2f] px-1.5 py-0.5 text-[10px] text-[#a1a1aa] hover:text-[#e4e4e7] disabled:opacity-40"
-          >
-            {loading ? '加载中…' : '刷新'}
-          </button>
-        </div>
-        {!dsId ? (
-          <div className="hint">选择数据源后自动加载</div>
-        ) : error ? (
-          <div className="hint !text-[#fca5a5]">{error}</div>
-        ) : tables && tables.length === 0 ? (
-          <div className="hint">该数据源没有表</div>
-        ) : (
-          <div className="max-h-52 space-y-0.5 overflow-y-auto pr-1">
-            {(tables ?? []).map((t) => (
-              <div key={t.name}>
-                <div className="flex items-center gap-1 rounded px-1 py-0.5 hover:bg-[#2a2a2f]">
-                  <button
-                    onClick={() => toggle(t.name)}
-                    className="flex min-w-0 flex-1 items-center gap-1 text-left"
-                    title="展开 / 收起字段"
-                  >
-                    <span className="text-[9px] text-[#6f6f78]">{expanded.has(t.name) ? '▾' : '▸'}</span>
-                    <span className="truncate font-mono text-[11px] text-[#e4e4e7]">{t.name}</span>
-                    {t.row_count !== null && (
-                      <span className="badge shrink-0 !px-1 !py-0 !text-[9px]">{t.row_count} 行</span>
-                    )}
-                  </button>
-                  <button
-                    onClick={() => insert(`SELECT * FROM ${t.name}`)}
-                    className="shrink-0 rounded border border-[#3b82f6]/40 bg-[#3b82f6]/10 px-1.5 py-0.5 text-[10px] text-[#93c5fd] hover:bg-[#3b82f6]/20"
-                    title="生成 SELECT 模板（插入光标处）"
-                  >
-                    SELECT
-                  </button>
-                </div>
-                {expanded.has(t.name) && (
-                  <div className="ml-3.5 space-y-0.5 border-l border-[#333338] pl-2">
-                    {t.columns.map((c) => (
-                      <button
-                        key={c.name}
-                        onClick={() => insert(c.name)}
-                        className="flex w-full items-baseline gap-1.5 rounded px-1 py-0.5 text-left hover:bg-[#2a2a2f]"
-                        title={`${c.type}${c.primary_key ? ' · 主键' : ''}${c.nullable ? '' : ' · 非空'} — 点击插入`}
-                      >
-                        {c.primary_key && <span className="shrink-0 text-[9px] text-[#fcd34d]">🔑</span>}
-                        <span className="truncate font-mono text-[11px] text-[#93c5fd]">{c.name}</span>
-                        <span className="ml-auto shrink-0 truncate text-[9px] text-[#6f6f78]">{c.type}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
+        {/* 表结构侧栏：表 → 字段，点击插入光标处（数据来自所选数据源） */}
+        <div data-testid="schema-tree" className="mt-2 rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2.5">
+          <div className="mb-1 flex items-center justify-between">
+            <span className="label !mb-0">表结构</span>
+            <button
+              onClick={load}
+              disabled={!dsId || loading}
+              className="rounded border border-[var(--border)] bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)] hover:text-[var(--text)] disabled:opacity-40"
+            >
+              {loading ? '加载中…' : '刷新'}
+            </button>
           </div>
-        )}
-        <div className="mt-1.5 hint">点击字段 / SELECT 按钮插入光标处；切换数据源自动刷新。</div>
-      </div>
+          {!dsId ? (
+            <div className="hint">选择数据源后自动加载</div>
+          ) : error ? (
+            <div className="hint !text-[#fca5a5]">{error}</div>
+          ) : tables && tables.length === 0 ? (
+            <div className="hint">该数据源没有表</div>
+          ) : (
+            <div className="max-h-52 space-y-0.5 overflow-y-auto pr-1">
+              {(tables ?? []).map((t) => (
+                <div key={t.name}>
+                  <div className="flex items-center gap-1 rounded px-1 py-0.5 hover:bg-[var(--bg-hover)]">
+                    <button
+                      onClick={() => toggle(t.name)}
+                      className="flex min-w-0 flex-1 items-center gap-1 text-left"
+                      title="展开 / 收起字段"
+                    >
+                      <span className="text-[9px] text-[var(--text-3)]">{expanded.has(t.name) ? '▾' : '▸'}</span>
+                      <span className="truncate font-mono text-[11px] text-[var(--text)]">{t.name}</span>
+                      {t.row_count !== null && (
+                        <span className="badge shrink-0 !px-1 !py-0 !text-[9px]">{t.row_count} 行</span>
+                      )}
+                    </button>
+                    <button
+                      onClick={() => insert(`SELECT * FROM ${t.name}`)}
+                      className="shrink-0 rounded border border-[#3b82f6]/40 bg-[#3b82f6]/10 px-1.5 py-0.5 text-[10px] text-[#93c5fd] hover:bg-[#3b82f6]/20"
+                      title="生成 SELECT 模板（插入光标处）"
+                    >
+                      SELECT
+                    </button>
+                  </div>
+                  {expanded.has(t.name) && (
+                    <div className="ml-3.5 space-y-0.5 border-l border-[var(--border)] pl-2">
+                      {t.columns.map((c) => (
+                        <button
+                          key={c.name}
+                          onClick={() => insert(c.name)}
+                          className="flex w-full items-baseline gap-1.5 rounded px-1 py-0.5 text-left hover:bg-[var(--bg-hover)]"
+                          title={`${c.type}${c.primary_key ? ' · 主键' : ''}${c.nullable ? '' : ' · 非空'} — 点击插入`}
+                        >
+                          {c.primary_key && <span className="shrink-0 text-[9px] text-[#fcd34d]">🔑</span>}
+                          <span className="truncate font-mono text-[11px] text-[#93c5fd]">{c.name}</span>
+                          <span className="ml-auto shrink-0 truncate text-[9px] text-[var(--text-3)]">{c.type}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="mt-1.5 hint">点击字段 / SELECT 按钮插入光标处；切换数据源自动刷新。</div>
+        </div>
+      </Section>
 
-      <Field label="SQL（只读查询）" hint={'{{参数名}} 为绑定参数（防注入）；参数值来自请求体或「开始」节点。'}>
-        <SqlEditor
-          value={cfg.sql ?? ''}
-          onChange={(v) => patchCfg({ sql: v })}
-          rows={8}
-          placeholder={"SELECT * FROM orders WHERE status = '{{status}}'"}
-          known={known}
-          insertRef={insertRef}
+      <Section title="SQL" accent="#22c55e">
+        <Field label="SQL（只读查询）" hint={'{{参数名}} 为绑定参数（防注入）；参数值来自请求体或「开始」节点。'}>
+          <SqlEditor
+            value={cfg.sql ?? ''}
+            onChange={(v) => patchCfg({ sql: v })}
+            rows={8}
+            placeholder={"SELECT * FROM orders WHERE status = '{{status}}'"}
+            known={known}
+            insertRef={insertRef}
+          />
+        </Field>
+      </Section>
+
+      <Section title="参数映射" accent="#f59e0b">
+        <JsonArea
+          label="参数映射（可选）"
+          value={cfg.params ?? {}}
+          onChange={(v) => patchCfg({ params: v })}
+          rows={5}
+          placeholder='{ "status": "input.status" }'
+          hint={'键 = SQL 参数名，值 = 请求字段（"input.xxx"）或常量。留空则同名匹配请求字段。'}
         />
-      </Field>
+      </Section>
 
-      <JsonArea
-        label="参数映射（可选）"
-        value={cfg.params ?? {}}
-        onChange={(v) => patchCfg({ params: v })}
-        rows={5}
-        placeholder='{ "status": "input.status" }'
-        hint={'键 = SQL 参数名，值 = 请求字段（"input.xxx"）或常量。留空则同名匹配请求字段。'}
-      />
-
-      <Field label="结果缓存（秒）" hint="0 = 关闭。开启后相同参数组合在有效期内复用查询结果，定时任务/开放端口高频调用不再重复压库。">
-        <Input
-          value={cfg.cache_ttl ?? 0}
-          onChange={(v) => patchCfg({ cache_ttl: v === '' ? 0 : Math.max(0, Math.floor(Number(v) || 0)) })}
-          type="number"
-        />
-      </Field>
+      <Section title="结果缓存" accent="#14b8a6">
+        <Field label="结果缓存（秒）" hint="0 = 关闭。开启后相同参数组合在有效期内复用查询结果，定时任务/开放端口高频调用不再重复压库。">
+          <Input
+            value={cfg.cache_ttl ?? 0}
+            onChange={(v) => patchCfg({ cache_ttl: v === '' ? 0 : Math.max(0, Math.floor(Number(v) || 0)) })}
+            type="number"
+          />
+        </Field>
+      </Section>
     </>
   )
 }
@@ -706,12 +795,25 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
   const data = node?.data as RFNodeData | undefined
   const cfg = useMemo(() => data?.config || {}, [data?.config])
   const [datasources, setDatasources] = useState<{ id: number; name: string; db_type: string }[]>([])
+  const [datasourcesLoading, setDatasourcesLoading] = useState(true)
 
   useEffect(() => {
+    let alive = true
+    setDatasourcesLoading(true)
     dataSourceApi
       .list()
-      .then(setDatasources)
-      .catch(() => setDatasources([]))
+      .then((ds) => {
+        if (alive) setDatasources(ds)
+      })
+      .catch(() => {
+        if (alive) setDatasources([])
+      })
+      .finally(() => {
+        if (alive) setDatasourcesLoading(false)
+      })
+    return () => {
+      alive = false
+    }
   }, [])
 
   const patchCfg = (patch: Record<string, any>) => {
@@ -730,31 +832,44 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
 
   if (!node && !edge) {
     return (
-      <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
-        <div className="border-b border-[#333338] px-4 py-3">
-          <div className="text-[13px] font-semibold text-[#e4e4e7]">属性</div>
+      <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-panel)]">
+        <div className="border-b border-[var(--border)] px-4 py-3">
+          <div className="text-[13px] font-semibold text-[var(--text)]">属性</div>
         </div>
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-5 text-center">
-          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" opacity="0.35">
-            <rect x="4" y="4" width="7" height="7" rx="1.5" stroke="#a1a1aa" strokeWidth="1.5" />
-            <rect x="13" y="13" width="7" height="7" rx="1.5" stroke="#a1a1aa" strokeWidth="1.5" />
-            <path d="M11 7.5h2a3 3 0 0 1 3 3v2.5" stroke="#a1a1aa" strokeWidth="1.5" strokeLinecap="round" />
-          </svg>
-          <div className="text-xs leading-relaxed text-[#6f6f78]">
-            点击节点或连线查看 / 编辑属性
-            <br />
-            节点自动对齐 16px 网格
-            <br />
-            Delete 删除选中 · 拖拽空白处平移画布
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4">
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-2 text-center">
+            <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--bg-card)] shadow-[var(--shadow-low)]">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" className="text-[var(--text-3)]">
+                <rect x="4" y="4" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
+                <rect x="13" y="13" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
+                <path d="M11 7.5h2a3 3 0 0 1 3 3v2.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </div>
+            <div className="text-[13px] font-medium text-[var(--text-2)]">未选中节点或连线</div>
+            <div className="text-xs leading-relaxed text-[var(--text-3)]">
+              点击节点或连线查看 / 编辑属性
+              <br />
+              节点自动对齐 16px 网格
+              <br />
+              Delete 删除选中 · 拖拽空白处平移画布
+            </div>
           </div>
-          <div className="w-full border-t border-[#333338] pt-3 text-left">
-            <div className="label !mb-1.5">节点一览</div>
+          <div className="card mt-4 p-3">
+            <div className="mb-2 flex items-center gap-1.5">
+              <span className="label !mb-0">节点一览</span>
+              <span className="ml-auto rounded-full border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-px text-[9px] tabular-nums text-[var(--text-3)]">
+                {Object.keys(NODE_META).length}
+              </span>
+            </div>
             <div className="grid grid-cols-1 gap-1">
               {(Object.keys(NODE_META) as Array<keyof typeof NODE_META>).map((t) => (
-                <div key={t} className="flex items-center gap-2 text-[11px] text-[#a1a1aa]">
-                  <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: NODE_META[t].color }} />
+                <div key={t} className="flex items-center gap-2 text-[11px] text-[var(--text-2)]">
+                  <span
+                    className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ background: NODE_META[t].color, boxShadow: `0 0 4px ${NODE_META[t].color}55` }}
+                  />
                   {NODE_META[t].label}
-                  <span className="ml-auto truncate text-[10px] text-[#6f6f78]">{NODE_META[t].description}</span>
+                  <span className="ml-auto truncate text-[10px] text-[var(--text-3)]">{NODE_META[t].description}</span>
                 </div>
               ))}
             </div>
@@ -766,38 +881,28 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
 
   if (edge) {
     return (
-      <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
-        <div className="border-b border-[#333338] px-4 py-3">
-          <div className="text-[13px] font-semibold text-[#e4e4e7]">连线属性</div>
-          <div className="mt-0.5 font-mono text-[11px] text-[#6f6f78]">
+      <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-panel)]">
+        <div className="border-b border-[var(--border)] px-4 py-3">
+          <div className="text-[13px] font-semibold text-[var(--text)]">连线属性</div>
+          <div className="mt-0.5 font-mono text-[11px] text-[var(--text-3)]">
             {edge.source} → {edge.target}
           </div>
         </div>
-        <div className="space-y-4 p-4">
-          <div>
-            <span className="label">分支条件</span>
-            <div className="flex gap-1.5">
-              {(
-                [
-                  ['none', '无条件'],
-                  ['true', '是'],
-                  ['false', '否'],
-                ] as const
-              ).map(([v, label]) => {
-                const cur = edge.label === '是' ? 'true' : edge.label === '否' ? 'false' : 'none'
-                return (
-                  <button
-                    key={v}
-                    onClick={() => onUpdateEdgeCondition(edge.id, v === 'true' ? true : v === 'false' ? false : undefined)}
-                    className={`btn flex-1 justify-center ${cur === v ? 'btn-primary' : ''}`}
-                  >
-                    {label}
-                  </button>
-                )
-              })}
-            </div>
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+          <Section title="分支条件" accent="#f59e0b">
+            <Segmented
+              value={edge.label === '是' ? 'true' : edge.label === '否' ? 'false' : 'none'}
+              options={[
+                { value: 'none', label: '无条件' },
+                { value: 'true', label: '是' },
+                { value: 'false', label: '否' },
+              ]}
+              onChange={(v) => onUpdateEdgeCondition(edge.id, v === 'true' ? true : v === 'false' ? false : undefined)}
+            />
             <div className="mt-2 hint">只有「条件分支」节点的出边需要设置是/否；其余连线保持「无条件」。</div>
-          </div>
+          </Section>
+        </div>
+        <div className="border-t border-[var(--border)] p-3">
           <button onClick={onDelete} className="btn btn-danger w-full justify-center">
             删除连线
           </button>
@@ -810,119 +915,133 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
   const meta = NODE_META[nodeType]
 
   return (
-    <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
-      <div className="flex items-center gap-2 border-b border-[#333338] px-4 py-3">
-        <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: meta.color }} />
-        <span className="text-[13px] font-semibold text-[#e4e4e7]">节点属性</span>
-        <span className="badge ml-auto">{meta.label}</span>
+    <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-panel)]">
+      <div className="flex items-center gap-2 border-b border-[var(--border)] px-4 py-3">
+        <span
+          className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+          style={{ background: meta.color, boxShadow: `0 0 8px ${meta.color}66` }}
+        />
+        <span className="truncate text-[13px] font-semibold text-[var(--text)]">节点属性</span>
+        <span className="badge ml-auto shrink-0 !text-[10px]">{meta.label}</span>
       </div>
-      <div className="border-b border-[#333338] px-4 pb-2.5 pt-2">
+      <div className="border-b border-[var(--border)] px-4 pb-2.5 pt-2">
         <div className="flex items-center justify-between">
           <span className="label !mb-0">节点 ID（join 配置用）</span>
           <button
             onClick={() => navigator.clipboard?.writeText(node!.id)}
-            className="rounded border border-[#333338] bg-[#232327] px-1.5 py-0.5 text-[10px] text-[#6f6f78] hover:text-[#e4e4e7]"
+            className="rounded border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] text-[var(--text-3)] hover:text-[var(--text)]"
             title="复制节点 ID"
           >
             复制
           </button>
         </div>
-        <div className="mt-1 truncate font-mono text-[10px] text-[#a1a1aa]">{node!.id}</div>
+        <div className="mt-1 truncate font-mono text-[10px] text-[var(--text-2)]">{node!.id}</div>
       </div>
-      <div className="flex-1 space-y-4 overflow-y-auto p-4">
-        <Input label="显示名称" value={data?.label} onChange={(v) => node && onUpdateNode(node.id, { label: v })} />
+      {/* 切换节点时内容淡入（80ms；prefers-reduced-motion 下全局静默） */}
+      <div
+        key={node!.id}
+        className="ds-fade-in min-h-0 flex-1 space-y-4 overflow-y-auto p-4"
+        style={{ animationDuration: '80ms' }}
+      >
+        <Section title="基本信息" accent="#3b82f6">
+          <Input label="显示名称" value={data?.label} onChange={(v) => node && onUpdateNode(node.id, { label: v })} />
+        </Section>
 
-        {nodeType === 'start' && <StartEditor cfg={cfg} patchCfg={patchCfg} />}
+        <Section title="节点配置" accent={meta.color}>
+          {nodeType === 'start' && <StartEditor cfg={cfg} patchCfg={patchCfg} />}
 
-        {nodeType === 'sql_source' && <SqlSourceEditor cfg={cfg} patchCfg={patchCfg} datasources={datasources} />}
+          {nodeType === 'sql_source' && (
+            <SqlSourceEditor cfg={cfg} patchCfg={patchCfg} datasources={datasources} datasourcesLoading={datasourcesLoading} />
+          )}
 
-        {nodeType === 'http_source' && <HttpSourceEditor cfg={cfg} patchCfg={patchCfg} />}
+          {nodeType === 'http_source' && <HttpSourceEditor cfg={cfg} patchCfg={patchCfg} />}
 
-        {nodeType === 'csv_source' && <CsvSourceEditor cfg={cfg} patchCfg={patchCfg} />}
+          {nodeType === 'csv_source' && <CsvSourceEditor cfg={cfg} patchCfg={patchCfg} />}
 
-        {nodeType === 'excel_source' && <ExcelSourceEditor cfg={cfg} patchCfg={patchCfg} />}
+          {nodeType === 'excel_source' && <ExcelSourceEditor cfg={cfg} patchCfg={patchCfg} />}
 
-        {nodeType === 'note' && (
-          <TextArea
-            label="便签内容"
-            value={cfg.text}
-            onChange={(v) => patchCfg({ text: v })}
-            rows={6}
-            placeholder="写点备注：数据口径、待办、说明…（便签不参与数据流执行）"
-          />
-        )}
-
-        {nodeType === 'join' && (
-          <JoinEditor cfg={cfg} patchCfg={patchCfg} nodes={nodes} />
-        )}
-
-        {nodeType === 'transform' && (
-          <TransformEditor cfg={cfg} patchCfg={patchCfg} nodeId={node!.id} edges={edges} schemasByNode={schemasByNode} />
-        )}
-
-        {nodeType === 'window' && (
-          <WindowEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields ?? []} />
-        )}
-
-        {nodeType === 'branch' && (
-          <>
+          {nodeType === 'note' && (
             <TextArea
-              label="条件表达式（逐条记录求值）"
-              value={cfg.condition}
-              onChange={(v) => patchCfg({ condition: v })}
-              rows={4}
-              placeholder="stock < 20"
-              hint="可引用记录字段与「开始」节点参数；支持比较/算术/布尔运算。"
+              label="便签内容"
+              value={cfg.text}
+              onChange={(v) => patchCfg({ text: v })}
+              rows={6}
+              placeholder="写点备注：数据口径、待办、说明…（便签不参与数据流执行）"
             />
-            <div className="rounded-md border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-3 py-2 text-[11px] leading-relaxed text-[#fcd34d]">
-              连出两条边后，选中连线在「连线属性」中分别设为「是」「否」。
-            </div>
-          </>
-        )}
+          )}
 
-        {nodeType === 'union' && <UnionEditor cfg={cfg} patchCfg={patchCfg} />}
+          {nodeType === 'join' && (
+            <JoinEditor cfg={cfg} patchCfg={patchCfg} nodes={nodes} />
+          )}
 
-        {nodeType === 'constant' && <ConstantEditor cfg={cfg} patchCfg={patchCfg} />}
+          {nodeType === 'transform' && (
+            <TransformEditor cfg={cfg} patchCfg={patchCfg} nodeId={node!.id} edges={edges} schemasByNode={schemasByNode} />
+          )}
 
-        {nodeType === 'script' && (
-          <JsonArea
-            label="计算表达式（顺序执行，可用前一条结果）"
-            value={cfg.expressions ?? []}
-            onChange={(v) => patchCfg({ expressions: v })}
-            rows={8}
-            placeholder='[{"as": "gross", "expr": "price * qty"}, {"as": "tax", "expr": "gross * 0.06"}]'
-            hint="expr 可引用记录字段、开始节点参数与内置函数；每条按顺序求值，后一条可引用前一条产出的字段。"
-          />
-        )}
+          {nodeType === 'window' && (
+            <WindowEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields ?? []} />
+          )}
 
-        {nodeType === 'validate' && (
-          <ValidateEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
-        )}
+          {nodeType === 'branch' && (
+            <>
+              <TextArea
+                label="条件表达式（逐条记录求值）"
+                value={cfg.condition}
+                onChange={(v) => patchCfg({ condition: v })}
+                rows={4}
+                placeholder="stock < 20"
+                hint="可引用记录字段与「开始」节点参数；支持比较/算术/布尔运算。"
+              />
+              <div className="rounded-md border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-3 py-2 text-[11px] leading-relaxed text-[#fcd34d]">
+                连出两条边后，选中连线在「连线属性」中分别设为「是」「否」。
+              </div>
+            </>
+          )}
 
-        {nodeType === 'output' && (
-          <JsonArea
-            label="输出字段（空数组 = 全部字段）"
-            value={cfg.fields ?? []}
-            onChange={(v) => patchCfg({ fields: v })}
-            rows={8}
-            placeholder='[{"field": "product_id", "as": "productId"}]'
-            hint='{"field": 原字段, "as": 输出名称}'
-          />
-        )}
+          {nodeType === 'union' && <UnionEditor cfg={cfg} patchCfg={patchCfg} />}
 
-        {nodeType === 'chart' && (
-          <ChartEditor cfg={cfg} patchCfg={patchCfg} nodes={nodes} edges={edges} nodeId={node!.id} />
-        )}
+          {nodeType === 'constant' && <ConstantEditor cfg={cfg} patchCfg={patchCfg} />}
+
+          {nodeType === 'script' && (
+            <JsonArea
+              label="计算表达式（顺序执行，可用前一条结果）"
+              value={cfg.expressions ?? []}
+              onChange={(v) => patchCfg({ expressions: v })}
+              rows={8}
+              placeholder='[{"as": "gross", "expr": "price * qty"}, {"as": "tax", "expr": "gross * 0.06"}]'
+              hint="expr 可引用记录字段、开始节点参数与内置函数；每条按顺序求值，后一条可引用前一条产出的字段。"
+            />
+          )}
+
+          {nodeType === 'validate' && (
+            <ValidateEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
+          )}
+
+          {nodeType === 'output' && (
+            <JsonArea
+              label="输出字段（空数组 = 全部字段）"
+              value={cfg.fields ?? []}
+              onChange={(v) => patchCfg({ fields: v })}
+              rows={8}
+              placeholder='[{"field": "product_id", "as": "productId"}]'
+              hint='{"field": 原字段, "as": 输出名称}'
+            />
+          )}
+
+          {nodeType === 'chart' && (
+            <ChartEditor cfg={cfg} patchCfg={patchCfg} nodes={nodes} edges={edges} nodeId={node!.id} />
+          )}
+        </Section>
 
         {/* 字段字典：本节点用到的字段的中文备注（问题9c：编辑时也能看懂字段含义） */}
         {relevantNotes.length > 0 && (
-          <div className="rounded-md border border-[#333338] bg-[#232327] p-3">
+          <div className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-3">
             <div className="label !mb-1.5">字段备注（中文名）</div>
             <div className="space-y-1">
               {relevantNotes.map(([f, note]) => (
                 <div key={f} className="flex items-baseline gap-2 text-[11px]">
                   <span className="shrink-0 font-mono text-[#93c5fd]">{f}</span>
-                  <span className="truncate text-[#a1a1aa]" title={note}>
+                  <span className="truncate text-[var(--text-2)]" title={note}>
                     {note}
                   </span>
                 </div>
@@ -936,7 +1055,7 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
           </button>
         )}
       </div>
-      <div className="border-t border-[#333338] p-3">
+      <div className="border-t border-[var(--border)] p-3">
         <button onClick={onDelete} className="btn btn-danger w-full justify-center">
           删除节点
         </button>
@@ -970,10 +1089,10 @@ function StartEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p
       </div>
       {params.length === 0 && <div className="hint">{'声明此流程对外开放的请求参数。SQL 中的 {{name}} 与表达式可直接引用参数名。'}</div>}
       {params.map((p, i) => (
-        <div key={i} className="rounded-md border border-[#333338] bg-[#232327] p-2.5">
+        <div key={i} className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2.5">
           <div className="mb-2 flex items-center gap-1.5">
             <input
-              className="input flex-1 font-mono text-xs"
+              className={`input flex-1 font-mono text-xs ${!p.name.trim() ? '!border-[var(--danger)]' : ''}`}
               placeholder="参数名"
               value={p.name}
               onChange={(e) => update(i, { name: e.target.value })}
@@ -989,7 +1108,7 @@ function StartEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p
               onChange={(v) => update(i, { type: v as StartParam['type'] })}
               mono
             />
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-[#a1a1aa]">
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-2)]">
               <Toggle checked={!!p.required} onChange={(v) => update(i, { required: v })} />
               必填
             </label>
@@ -1345,7 +1464,14 @@ function WindowEditor({
         <div className="hint">空值恒排最后（升降序一致）；多字段按顺序生效。</div>
       </div>
 
-      <Input label="输出列名 alias（必填）" value={cfg.alias} onChange={(v) => patchCfg({ alias: v })} mono placeholder="如 rank_no / prev_sales" />
+      <Input
+        label="输出列名 alias（必填）"
+        value={cfg.alias}
+        onChange={(v) => patchCfg({ alias: v })}
+        mono
+        placeholder="如 rank_no / prev_sales"
+        error={!String(cfg.alias ?? '').trim() ? '必填：输出列名，引擎按此列名输出结果字段' : null}
+      />
 
       {isLagLead && (
         <>
@@ -1496,7 +1622,7 @@ function CsvSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg
           optionLabels={Object.fromEntries(CSV_DELIMITERS.map((d) => [d.v, d.label]))}
           onChange={(v) => patchCfg({ delimiter: v })}
         />
-        <label className="flex cursor-pointer items-center gap-2 text-xs text-[#a1a1aa]">
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-2)]">
           <Toggle checked={!!cfg.has_header} onChange={(v) => patchCfg({ has_header: v })} />
           首行为列名
         </label>
@@ -1603,14 +1729,14 @@ function ExcelSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchC
             onChange={switchSheet}
             placeholder="第一个 sheet"
           />
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-[#a1a1aa]">
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-2)]">
             <Toggle checked={!!cfg.has_header} onChange={(v) => patchCfg({ has_header: v })} />
             首行为列名
           </label>
           {preview && (
             <div>
               <span className="label">前 {preview.records.length} 行预览（共 {preview.total} 行）</span>
-              <div className="overflow-x-auto rounded-md border border-[#333338]">
+              <div className="overflow-x-auto rounded-md border border-[var(--border)]">
                 <table className="tbl !text-[10px]">
                   <thead>
                     <tr>
@@ -1679,7 +1805,7 @@ function ConstantEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg:
         placeholder="id, name, qty"
         hint="先定义字段，再添加行；字段变更后按新字段补空值。"
       />
-      <div className="rounded-md border border-[#333338] bg-[#232327] p-2.5">
+      <div className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2.5">
         <div className="label !mb-1.5">粘贴 JSON 批量导入</div>
         <textarea
           className="input min-h-[72px] resize-y font-mono text-xs"
@@ -1725,7 +1851,7 @@ function ConstantEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg:
         {rows.length === 0 && <div className="hint">暂无数据行。常用于：手工字典表、固定档位、阈值列表等，供 join/union 使用。</div>}
         <div className="space-y-1.5">
           {rows.map((r, i) => (
-            <div key={i} className="rounded-md border border-[#333338] bg-[#232327] p-2">
+            <div key={i} className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 {fields.map((f) => (
                   <input
@@ -1834,7 +1960,7 @@ function FieldHints({ hints, onPick, empty }: { hints: string[]; onPick: (f: str
           key={f}
           type="button"
           onClick={() => onPick(f)}
-          className="rounded border border-[#333338] bg-[#232327] px-1.5 py-0.5 font-mono text-[10px] text-[#93c5fd] transition-colors hover:border-[#3b82f6]/50 hover:bg-[#3b82f6]/10"
+          className="rounded border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-0.5 font-mono text-[10px] text-[#93c5fd] transition-colors hover:border-[#3b82f6]/50 hover:bg-[#3b82f6]/10"
           title="来自上游节点的输出字段，点击填入"
         >
           {f}
@@ -1894,7 +2020,7 @@ function ChartEditor({
         {series.length === 0 && <div className="hint">至少一个数值字段，如 amount / 销售额。</div>}
         <div className="space-y-1.5">
           {series.map((s, i) => (
-            <div key={i} className="rounded-md border border-[#333338] bg-[#232327] p-2">
+            <div key={i} className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2">
               <div className="flex items-center gap-1.5">
                 <input
                   className="input min-w-0 flex-1 font-mono text-xs"
@@ -1967,22 +2093,14 @@ function ValidateEditor({
   return (
     <>
       <Field label="输出模式">
-        <div className="flex gap-1.5">
-          {(
-            [
-              ['report', '校验报告'],
-              ['rows', '异常行'],
-            ] as const
-          ).map(([v, label]) => (
-            <button
-              key={v}
-              onClick={() => patchCfg({ mode: v })}
-              className={`btn flex-1 justify-center ${mode === v ? 'btn-primary' : ''}`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          value={mode === 'rows' ? 'rows' : 'report'}
+          options={[
+            { value: 'report', label: '校验报告' },
+            { value: 'rows', label: '异常行' },
+          ]}
+          onChange={(v) => patchCfg({ mode: v })}
+        />
         <div className="mt-1 hint">报告 = 每规则一行统计（通过/失败数）；异常行 = 只输出未通过的数据（追加 _errors 列）。</div>
       </Field>
 
@@ -1994,9 +2112,9 @@ function ValidateEditor({
       </div>
       {rules.length === 0 && <div className="hint">添加规则后试运行：不满足规则的记录会被统计 / 标记。</div>}
       {rules.map((r, i) => (
-        <div key={i} className="space-y-1.5 rounded-md border border-[#333338] bg-[#232327] p-2.5">
+        <div key={i} className="space-y-1.5 rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2.5">
           <div className="flex items-center gap-1.5">
-            <span className="shrink-0 text-[10px] text-[#6f6f78]">#{i + 1}</span>
+            <span className="shrink-0 text-[10px] text-[var(--text-3)]">#{i + 1}</span>
             <RuleFieldPicker value={r.field ?? ''} upstreamFields={upstreamFields} onChange={(v) => update(i, { field: v })} />
             <button onClick={() => remove(i)} className="btn btn-danger shrink-0 px-2 py-1 text-[11px]" title="删除规则">
               删
