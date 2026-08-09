@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run 19 E2E 冒烟：C6 transform 表达式增强（字段选择器 + 函数提示 + {{ 候选下拉）
+"""Run 20 E2E 冒烟：C6 transform 表达式增强（字段选择器 + 函数提示 + {{ 候选下拉）
 
 覆盖：
 1) 无上游 schema 时：字段条显示「未取得上游字段」兜底提示，函数条 14 个内置函数；
@@ -11,7 +11,7 @@
    {{sales}}=1200（{{字段}} 与引擎语法一致，后端渲染为裸字段名求值）；
 7) 全程 0 JS 错误；结束清理（删除临时流程）。
 
-用法: /Users/litz/codespace/DataSail/.venv/bin/python3 scripts/e2e_run19_c6.py [base_url] [api_url]
+用法: /Users/litz/codespace/DataSail/.venv/bin/python3 scripts/e2e_run20_c6.py [base_url] [api_url]
 """
 import json
 import sys
