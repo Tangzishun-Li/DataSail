@@ -437,6 +437,23 @@ export const runsApi = {
     if (body.before) payload.before = body.before
     if (body.keepRecent != null) payload.keep_recent = body.keepRecent
     return api<{ deleted: number }>('/api/runs/cleanup', { method: 'POST', body: JSON.stringify(payload) })
+  /** I4：运行结果导出（csv/json）。返回原始 Response：blob 下载 + X-DataSail-Export-Meta 头（截断提示） */
+  exportRun: async (id: number, format: 'csv' | 'json') => {
+    await apiReady
+    const headers: Record<string, string> = {}
+    const token = getToken()
+    if (token) headers['Authorization'] = `Bearer ${token}`
+    const res = await fetch(`${apiBase}/api/runs/${id}/export?format=${format}`, { headers })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        detail = (await res.json()).detail || detail
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(res.status, detail)
+    }
+    return res
   },
 }
 

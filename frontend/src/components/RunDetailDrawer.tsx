@@ -1,6 +1,8 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import EmptyState from './EmptyState'
 import { LoadError, SkeletonBlock } from './Skeleton'
+import { ApiError, runsApi } from '../api/client'
+import { toast } from '../lib/toast'
 import type { FlowRun } from '../types'
 
 /**
@@ -30,6 +32,16 @@ function StatusBadge({ status }: { status: FlowRun['status'] }) {
 const cellText = (v: unknown) => {
   if (v === null || v === undefined) return ''
   return typeof v === 'object' ? JSON.stringify(v) : String(v)
+}
+
+/** I4：解析导出响应头里的元信息（截断标记 / 行数），失败静默降级为 null */
+function parseExportMeta(raw: string | null): { truncated?: boolean; row_count?: number; exported_rows?: number } | null {
+  if (!raw) return null
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return null
+  }
 }
 
 /** 响应预览表格：记录型输出（{records, total}）渲染前 10 行；其它形状 JSON 展示 */
@@ -120,6 +132,33 @@ export default function RunDetailDrawer({
   const output = run?.output
   const hasFullOutput = output !== undefined && output !== null
 
+  // I4 导出：blob 下载 run_{id}.{ext}；快照截断时按响应头提示「结果过大仅导出预览」
+  const [exporting, setExporting] = useState<'csv' | 'json' | null>(null)
+  const doExport = async (fmt: 'csv' | 'json') => {
+    if (!run) return
+    setExporting(fmt)
+    try {
+      const res = await runsApi.exportRun(run.id, fmt)
+      const meta = parseExportMeta(res.headers.get('X-DataSail-Export-Meta'))
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `run_${run.id}.${fmt}`
+      a.click()
+      URL.revokeObjectURL(url)
+      if (meta?.truncated) {
+        toast.info(`结果过大（共 ${meta.row_count} 行），仅导出前 ${meta.exported_rows} 行预览`)
+      } else {
+        toast.success(`已导出 ${meta?.exported_rows ?? run.row_count} 行${fmt === 'csv' ? ' CSV' : ' JSON'}`)
+      }
+    } catch (e) {
+      toast.error(`导出失败：${e instanceof ApiError ? e.message : '网络错误'}`)
+    } finally {
+      setExporting(null)
+    }
+  }
+
   return (
     <div
       className="fixed inset-0 z-[100] flex justify-end bg-black/60 backdrop-blur-sm"
@@ -183,6 +222,28 @@ export default function RunDetailDrawer({
                       </span>
                     </span>
                   </div>
+
+                  {/* I4：导出结果（快照非空才显示；blob 下载 run_{id}.csv / run_{id}.json） */}
+                  {run.has_snapshot && (
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        data-testid="run-export-csv"
+                        onClick={() => doExport('csv')}
+                        disabled={exporting !== null}
+                        className="btn btn-ghost px-2.5 py-1 text-[11px]"
+                      >
+                        {exporting === 'csv' ? '导出中…' : '导出 CSV'}
+                      </button>
+                      <button
+                        data-testid="run-export-json"
+                        onClick={() => doExport('json')}
+                        disabled={exporting !== null}
+                        className="btn btn-ghost px-2.5 py-1 text-[11px]"
+                      >
+                        {exporting === 'json' ? '导出中…' : '导出 JSON'}
+                      </button>
+                    </div>
+                  )}
 
                   {/* 错误信息（红色块） */}
                   {run.error && (
