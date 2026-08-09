@@ -20,6 +20,9 @@
 
 ## 运行步骤
 
+三个流程的 DSL 见 [flows/](flows/) 下的 `stock_query.json / stock_alert.json / sales_summary.json`，
+可在流程页直接「导入」（导入后数据源引用置空，需重新选择；`setup_demo.py` 会自动替换占位符）。
+
 ```bash
 # 0. 前置：后端已启动（docker compose up 或本地 uvicorn）
 

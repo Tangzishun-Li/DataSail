@@ -1,0 +1,46 @@
+{
+  "name": "库存查询",
+  "description": "按分类查当前库存与库存金额（进销存-查询）",
+  "example_run": {
+    "params": { "category_filter": "饮料" },
+    "expect": { "min_rows": 2, "note": "饮料分类 2 行：可口可乐 stock 175、农夫山泉 stock 137" }
+  },
+  "dsl": {
+    "nodes": [
+      { "id": "start", "type": "start", "label": "开始", "position": { "x": 40, "y": 200 }, "config": { "params": [
+        { "name": "category_filter", "type": "string", "required": false, "default": "", "description": "按分类过滤（饮料/零食/日用/食品），留空查全部" }
+      ] } },
+      { "id": "stock_query", "type": "sql_source", "label": "库存汇总查询", "position": { "x": 260, "y": 200 }, "config": {
+        "datasource_id": -1,
+        "sql": "SELECT p.id, p.name, p.category, p.cost_price, p.sale_price,\n    COALESCE(pi_sum.qty, 0) AS in_qty,\n    COALESCE(so_sum.qty, 0) AS out_qty\nFROM products p\nLEFT JOIN (SELECT product_id, SUM(qty) AS qty FROM purchase_in GROUP BY product_id) pi_sum\n    ON pi_sum.product_id = p.id\nLEFT JOIN (SELECT product_id, SUM(qty) AS qty FROM sale_out GROUP BY product_id) so_sum\n    ON so_sum.product_id = p.id",
+        "params": {}
+      } },
+      { "id": "calc", "type": "transform", "label": "计算库存", "position": { "x": 480, "y": 200 }, "config": {
+        "operation": "compute",
+        "expressions": [
+          { "as": "stock", "expr": "in_qty - out_qty" },
+          { "as": "stock_value", "expr": "stock * cost_price" }
+        ]
+      } },
+      { "id": "filter_cat", "type": "transform", "label": "分类过滤", "position": { "x": 700, "y": 200 }, "config": {
+        "operation": "filter",
+        "rules": [{ "expr": "stock > 0" }, { "expr": "category_filter == '' or category == category_filter" }]
+      } },
+      { "id": "out", "type": "output", "label": "输出", "position": { "x": 920, "y": 200 }, "config": { "fields": [
+        { "field": "id", "as": "productId" },
+        { "field": "name", "as": "name" },
+        { "field": "category", "as": "category" },
+        { "field": "stock", "as": "stock" },
+        { "field": "cost_price", "as": "costPrice" },
+        { "field": "sale_price", "as": "salePrice" },
+        { "field": "stock_value", "as": "stockValue" }
+      ] } }
+    ],
+    "edges": [
+      { "id": "e1", "source": "start", "target": "stock_query" },
+      { "id": "e2", "source": "stock_query", "target": "calc" },
+      { "id": "e3", "source": "calc", "target": "filter_cat" },
+      { "id": "e4", "source": "filter_cat", "target": "out" }
+    ]
+  }
+}

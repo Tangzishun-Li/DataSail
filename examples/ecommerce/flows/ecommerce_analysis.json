@@ -1,0 +1,127 @@
+{
+  "name": "电商经营分析（思维链基准）",
+  "description": "18 节点长链：订单×商品×用户 → 毛利计算 → 阈值分支 → 双路合并 → TopN。打开时自动分层布局。",
+  "example_run": {
+    "params": { "month": "2026-01", "threshold": 5000, "top_n": 5 },
+    "expect": { "min_rows": 5, "note": "TopN=5 输出 5 条，按销售额降序" }
+  },
+  "dsl": {
+    "nodes": [
+      { "id": "n1", "type": "start", "label": "开始", "config": { "params": [
+        { "name": "month", "type": "string", "required": true, "default": "2026-01", "description": "统计月份（YYYY-MM）" },
+        { "name": "threshold", "type": "float", "required": false, "default": 5000, "description": "重点商品销售额阈值" },
+        { "name": "top_n", "type": "integer", "required": false, "default": 10, "description": "输出条数" }
+      ] } },
+      { "id": "n2", "type": "sql_source", "label": "订单明细", "config": {
+        "datasource_id": -1,
+        "sql": "SELECT o.id, o.product_id, o.user_id, o.qty, o.amount, o.status, o.order_month FROM orders o WHERE o.order_month = '{{month}}'",
+        "params": { "month": "input.month" }
+      } },
+      { "id": "n3", "type": "transform", "label": "过滤已支付", "config": { "operation": "filter", "rules": [{ "expr": "status == 'PAID'" }] } },
+      { "id": "n4", "type": "transform", "label": "月度聚合", "config": {
+        "operation": "aggregate",
+        "group_by": ["product_id", "user_id"],
+        "aggregations": [
+          { "field": "amount", "func": "sum", "as": "amount" },
+          { "field": "qty", "func": "sum", "as": "qty" },
+          { "field": "id", "func": "count", "as": "order_cnt" }
+        ]
+      } },
+      { "id": "n5", "type": "sql_source", "label": "商品目录", "config": {
+        "datasource_id": -1,
+        "sql": "SELECT id, name, category, cost_price, sale_price FROM products",
+        "params": {}
+      } },
+      { "id": "n6", "type": "transform", "label": "类目映射", "config": {
+        "operation": "map",
+        "fields": [
+          { "field": "id", "as": "pid" },
+          { "field": "name", "as": "product_name" },
+          { "field": "category", "as": "category" },
+          { "field": "cost_price", "as": "cost_price" }
+        ]
+      } },
+      { "id": "n7", "type": "sql_source", "label": "用户画像", "config": {
+        "datasource_id": -1,
+        "sql": "SELECT id, name, vip, city FROM users",
+        "params": {}
+      } },
+      { "id": "n8", "type": "transform", "label": "高价值用户", "config": { "operation": "filter", "rules": [{ "expr": "vip == 1" }] } },
+      { "id": "n9", "type": "join", "label": "订单×商品", "config": {
+        "left_node": "n4", "right_node": "n6", "join_type": "inner",
+        "left_key": "product_id", "right_key": "pid", "right_prefix": ""
+      } },
+      { "id": "n10", "type": "join", "label": "订单×用户", "config": {
+        "left_node": "n9", "right_node": "n8", "join_type": "inner",
+        "left_key": "user_id", "right_key": "id", "right_prefix": ""
+      } },
+      { "id": "n11", "type": "script", "label": "毛利计算", "config": { "expressions": [
+        { "as": "gross", "expr": "amount" },
+        { "as": "cost", "expr": "cost_price * qty" },
+        { "as": "margin", "expr": "gross - cost" },
+        { "as": "margin_rate", "expr": "round(margin / gross * 100, 1)" }
+      ] } },
+      { "id": "n12", "type": "transform", "label": "销售额分层", "config": {
+        "operation": "aggregate",
+        "group_by": ["product_name", "category"],
+        "aggregations": [
+          { "field": "gross", "func": "sum", "as": "sales" },
+          { "field": "qty", "func": "sum", "as": "qty" },
+          { "field": "margin", "func": "sum", "as": "margin" },
+          { "field": "order_cnt", "func": "sum", "as": "order_cnt" }
+        ]
+      } },
+      { "id": "n13", "type": "branch", "label": "销售额阈值", "config": { "condition": "sales >= threshold", "variables": {} } },
+      { "id": "n14", "type": "transform", "label": "重点商品标记", "config": {
+        "operation": "compute",
+        "expressions": [{ "as": "label", "expr": "'重点'" }, { "as": "priority", "expr": "1" }]
+      } },
+      { "id": "n15", "type": "transform", "label": "潜力商品标记", "config": {
+        "operation": "compute",
+        "expressions": [{ "as": "label", "expr": "'潜力'" }, { "as": "priority", "expr": "0" }]
+      } },
+      { "id": "n16", "type": "union", "label": "合并两路", "config": { "operation": "union" } },
+      { "id": "n17", "type": "transform", "label": "按销售额排序", "config": {
+        "operation": "sort",
+        "sort_by": [{ "field": "sales", "order": "desc" }, { "field": "label", "order": "asc" }]
+      } },
+      { "id": "n18", "type": "transform", "label": "TopN 截取", "config": {
+        "operation": "limit",
+        "limit": "input.top_n",
+        "offset": 0
+      } },
+      { "id": "n19", "type": "output", "label": "输出", "config": { "fields": [
+        { "field": "product_name", "as": "product" },
+        { "field": "category", "as": "category" },
+        { "field": "label", "as": "label" },
+        { "field": "sales", "as": "sales" },
+        { "field": "qty", "as": "qty" },
+        { "field": "margin", "as": "margin" },
+        { "field": "order_cnt", "as": "order_cnt" }
+      ] } }
+    ],
+    "edges": [
+      { "id": "e1", "source": "n1", "target": "n2" },
+      { "id": "e2", "source": "n2", "target": "n3" },
+      { "id": "e3", "source": "n3", "target": "n4" },
+      { "id": "e4", "source": "n1", "target": "n5" },
+      { "id": "e5", "source": "n5", "target": "n6" },
+      { "id": "e6", "source": "n1", "target": "n7" },
+      { "id": "e7", "source": "n7", "target": "n8" },
+      { "id": "e8", "source": "n4", "target": "n9" },
+      { "id": "e9", "source": "n6", "target": "n9" },
+      { "id": "e10", "source": "n9", "target": "n10" },
+      { "id": "e11", "source": "n8", "target": "n10" },
+      { "id": "e12", "source": "n10", "target": "n11" },
+      { "id": "e13", "source": "n11", "target": "n12" },
+      { "id": "e14", "source": "n12", "target": "n13" },
+      { "id": "e15", "source": "n13", "target": "n14", "condition": true },
+      { "id": "e16", "source": "n13", "target": "n15", "condition": false },
+      { "id": "e17", "source": "n14", "target": "n16" },
+      { "id": "e18", "source": "n15", "target": "n16" },
+      { "id": "e19", "source": "n16", "target": "n17" },
+      { "id": "e20", "source": "n17", "target": "n18" },
+      { "id": "e21", "source": "n18", "target": "n19" }
+    ]
+  }
+}
