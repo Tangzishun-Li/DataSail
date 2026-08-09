@@ -16,6 +16,7 @@ import SettingsPage from './pages/SettingsPage'
 import { ME_UPDATED_EVENT, authApi, clearMe, clearToken, getApiBase, getMe, getToken, setMe } from './api/client'
 import { ToastHost } from './components/Toast'
 import ErrorBoundary from './components/ErrorBoundary'
+import AboutDialog from './components/AboutDialog'
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -242,6 +243,7 @@ function Layout() {
   const navigate = useNavigate()
   const location = useLocation()
   const me = getMe()
+  const [aboutOpen, setAboutOpen] = useState(false)
   const logout = () => {
     // 先向后端留登出审计痕迹（尽力而为，失败也照常清理本地登录态）
     authApi.logout().catch(() => {})
@@ -327,12 +329,16 @@ function Layout() {
           </NavLink>
           <BackendStatus />
           <UserChip />
+          <button onClick={() => setAboutOpen(true)} className="btn btn-ghost gap-1.5 px-3 text-[12px]" title="版本信息与更新检查">
+            关于
+          </button>
           <button onClick={logout} className="btn btn-ghost gap-1.5 px-3 text-[12px]">
             <IconLogout className="h-3.5 w-3.5" />
             退出登录
           </button>
         </div>
       </header>
+      {aboutOpen && <AboutDialog onClose={() => setAboutOpen(false)} />}
       <main className="min-h-0 flex-1 overflow-auto bg-(--bg0)">
         {/* 页面切换轻量 fade（T3 ds-fade-in，80ms；key=pathname 触发重播）+ W10 页内级错误边界：页面崩溃只替换内容区，顶栏导航保持可用（resetKey=pathname 导航即复位） */}
         <div key={location.pathname} className="ds-fade-in h-full" style={{ animationDuration: '80ms' }}>
