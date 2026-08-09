@@ -11,6 +11,8 @@ import type { ReactNode } from 'react'
 interface EmptyStateProps {
   title: string
   description?: ReactNode
+  /** 标题上方的图标（可选；如空状态插画、警示图标） */
+  icon?: ReactNode
   /** 主操作按钮（<button> 元素，由调用方绑定动作） */
   action?: ReactNode
   /** 次要操作按钮 */
@@ -25,6 +27,7 @@ interface EmptyStateProps {
 export default function EmptyState({
   title,
   description,
+  icon,
   action,
   secondaryAction,
   bare = false,
@@ -37,6 +40,7 @@ export default function EmptyState({
         compact ? 'px-4 py-10' : 'px-6 py-14'
       } ${className}`}
     >
+      {icon && <div className="mb-1">{icon}</div>}
       <div className="text-sm font-medium text-[var(--text-2)]">{title}</div>
       {description && (
         <div className="max-w-md text-xs leading-relaxed text-[var(--text-3)]">{description}</div>
