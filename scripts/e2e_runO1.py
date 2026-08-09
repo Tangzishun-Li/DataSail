@@ -41,7 +41,7 @@ def main():
     # ---- 后端接口（公开，无需登录） ----
     meta = api("/api/meta")
     check("meta 公开返回产品名 DataSail", meta.get("name") == "DataSail", str(meta.get("name")))
-    check("meta 版本为 0.2.0", meta.get("version") == "0.2.0", str(meta.get("version")))
+    check("meta 版本为 1.0.0", meta.get("version") == "1.0.0", str(meta.get("version")))
     check("meta 含 environment", isinstance(meta.get("environment"), str) and bool(meta["environment"]))
 
     try:
@@ -76,7 +76,7 @@ def main():
             modal = page.locator(".ds-modal-in")
             check("弹窗展示产品名行", modal.locator("text=产品名").count() == 1)
             check("弹窗展示当前版本行", modal.locator("text=当前版本").count() == 1)
-            check("弹窗版本值为 0.2.0（后端 /api/meta）", modal.locator("text=0.2.0").count() >= 1)
+            check("弹窗版本值为 1.0.0（后端 /api/meta）", modal.locator("text=1.0.0").count() >= 1)
             check("弹窗展示前端构建版本行", modal.locator("text=前端构建版本").count() == 1)
             check("弹窗展示后端地址行", modal.locator("text=后端地址").count() == 1)
 
