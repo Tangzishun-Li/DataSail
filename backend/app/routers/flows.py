@@ -2,8 +2,10 @@
 归属隔离：普通用户仅见自己的流程。"""
 from __future__ import annotations
 
+import copy
 import json
 import re
+import time
 import urllib.parse
 from typing import Any
 
@@ -191,13 +193,10 @@ def duplicate_flow(flow_id: int, db: Session = Depends(get_db), user: User = Dep
 
 def _regen_ids(dsl: dict) -> dict:
     """深拷贝并重生成所有节点/连线 id；连线引用同步映射。"""
-    import copy as _copy
-    import time as _time
-
-    d = _copy.deepcopy(dsl)
+    d = copy.deepcopy(dsl)
     mapping: dict[str, str] = {}
     nodes: list[dict] = []
-    stamp = int(_time.time() * 1000)
+    stamp = int(time.time() * 1000)
     for i, n in enumerate(d.get("nodes", [])):
         old = n["id"]
         new = f"n{stamp}{i}"

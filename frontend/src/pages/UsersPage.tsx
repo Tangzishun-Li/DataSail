@@ -18,7 +18,7 @@ export default function UsersPage() {
     setUsers(await usersApi.list())
   }
   useEffect(() => {
-    load()
+    load().catch((e: any) => setError(e.message))
   }, [])
 
   const flash = (msg: string) => {

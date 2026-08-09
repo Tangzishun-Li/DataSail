@@ -195,7 +195,7 @@ export default function MonitorPage() {
       </div>
 
       {error && (
-        <div className="card mb-4 mt-4 border-[#ef4444]/40 p-3 text-[13px] text-[#fca5a5]">
+        <div className="card mb-4 mt-4 border-[#ef4444]/40 p-3 text-xs text-[#fca5a5]">
           {error}
           <button className="float-right text-[11px] text-[#fca5a5]/60 hover:text-[#fca5a5]" onClick={() => setError('')}>
             关闭

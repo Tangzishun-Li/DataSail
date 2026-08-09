@@ -10,7 +10,6 @@ import { applyLayout, needsLayout } from '../lib/layout'
 import type { DebugResult, FlowDSL, FlowRun, NodeType, StartParam } from '../types'
 import { NODE_META } from '../types'
 
-type Msg = { ok: boolean; text: string }
 type EditorMode = 'visual' | 'json'
 /** Office 风格功能区标签页 */
 type RibbonTab = 'file' | 'edit' | 'run' | 'view' | 'data'
@@ -28,7 +27,8 @@ export default function FlowEditorPage() {
   const [mode, setMode] = useState<EditorMode>('visual')
   const [jsonText, setJsonText] = useState('')
   const [jsonError, setJsonError] = useState('')
-  const [msg, setMsg] = useState<Msg | null>(null)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [debug, setDebug] = useState<DebugResult | null>(null)
   const [running, setRunning] = useState(false)
   const [publishInfo, setPublishInfo] = useState<{ version: string; url: string } | null>(null)
@@ -81,8 +81,13 @@ export default function FlowEditorPage() {
   }, [dirty])
 
   const flash = (ok: boolean, text: string) => {
-    setMsg({ ok, text })
-    setTimeout(() => setMsg((m) => (m && m.text === text ? null : m)), 4000)
+    if (ok) {
+      setNotice(text)
+      setTimeout(() => setNotice((v) => (v === text ? '' : v)), 4000)
+    } else {
+      setError(text)
+      setTimeout(() => setError((v) => (v === text ? '' : v)), 4000)
+    }
   }
 
   const load = useCallback(async () => {
@@ -112,7 +117,7 @@ export default function FlowEditorPage() {
         .then((list) => setDatasources((list ?? []).map((ds: any) => ({ id: ds.id, name: ds.name }))))
         .catch(() => setDatasources([]))
     } catch (err: any) {
-      setMsg({ ok: false, text: err.message })
+      setError(err.message)
       if (err instanceof ApiError && err.status === 401) {
         clearToken()
         navigate('/login')
@@ -719,9 +724,14 @@ export default function FlowEditorPage() {
         </div>
       )}
 
-      {msg && (
-        <div className={`border-b px-4 py-1.5 text-xs ${msg.ok ? 'border-[#22c55e]/30 bg-[#22c55e]/10 text-[#86efac]' : 'border-[#ef4444]/30 bg-[#ef4444]/10 text-[#fca5a5]'}`}>
-          {msg.text}
+      {error && (
+        <div className="border-b border-[#ef4444]/30 bg-[#ef4444]/10 px-4 py-1.5 text-xs text-[#fca5a5]">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="border-b border-[#22c55e]/30 bg-[#22c55e]/10 px-4 py-1.5 text-xs text-[#86efac]">
+          {notice}
         </div>
       )}
 
@@ -1541,14 +1551,14 @@ function TestCasesDialog({
   const [saving, setSaving] = useState(false)
   const [regressing, setRegressing] = useState(false)
   const [result, setResult] = useState<{ total: number; passed: number; failed: number; results: any[] } | null>(null)
-  const [err, setErr] = useState('')
+  const [error, setError] = useState('')
 
   const load = async () => {
-    setErr('')
+    setError('')
     try {
       setCases(await testcaseApi.list(flowId))
     } catch (e: any) {
-      setErr(e.message || '加载失败')
+      setError(e.message || '加载失败')
     }
   }
   useEffect(() => {
@@ -1558,18 +1568,18 @@ function TestCasesDialog({
   const saveCurrent = async () => {
     const n = name.trim()
     if (!n) {
-      setErr('请输入用例名称')
+      setError('请输入用例名称')
       return
     }
     setSaving(true)
-    setErr('')
+    setError('')
     try {
       await testcaseApi.create(flowId, { name: n, params: currentParams, expected: currentOutput ?? undefined })
       setName('')
       flash(true, `已保存测试用例「${n}」（含当前参数与期望输出）`)
       await load()
     } catch (e: any) {
-      setErr(e.message || '保存失败')
+      setError(e.message || '保存失败')
     } finally {
       setSaving(false)
     }
@@ -1577,26 +1587,26 @@ function TestCasesDialog({
 
   const runAll = async () => {
     setRegressing(true)
-    setErr('')
+    setError('')
     try {
       const r = await testcaseApi.runAll(flowId)
       setResult(r)
       flash(true, `回归完成：${r.passed}/${r.total} 通过`)
     } catch (e: any) {
-      setErr(e.message || '回归失败')
+      setError(e.message || '回归失败')
     } finally {
       setRegressing(false)
     }
   }
 
   const runOne = async (id: number) => {
-    setErr('')
+    setError('')
     try {
       const r = await testcaseApi.run(id)
       const label = r.pass ? '通过' : `失败：${r.detail || r.error || ''}`
       flash(r.pass, `用例「${r.name}」${label}`)
     } catch (e: any) {
-      setErr(e.message || '运行失败')
+      setError(e.message || '运行失败')
     }
   }
 
@@ -1605,7 +1615,7 @@ function TestCasesDialog({
       await testcaseApi.remove(id)
       await load()
     } catch (e: any) {
-      setErr(e.message || '删除失败')
+      setError(e.message || '删除失败')
     }
   }
 
@@ -1615,7 +1625,7 @@ function TestCasesDialog({
         <p className="text-xs text-[#6f6f78]">
           把当前试运行参数和输出保存为「用例」；流程改动后用「一键回归」对比，任何行为变化立即暴露。
         </p>
-        {err && <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{err}</div>}
+        {error && <div className="card mb-4 border-[#ef4444]/40 p-3 text-xs text-[#fca5a5]">{error}</div>}
 
         {/* 保存当前试运行 */}
         <div className="flex gap-2 rounded-md border border-[#333338] bg-[#232327] p-3">
@@ -1723,11 +1733,11 @@ function TestCasesDialog({
 function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: () => void; flash: (ok: boolean, text: string) => void }) {
   const [info, setInfo] = useState<{ token_prefix: string; enabled: boolean; url: string; created_at: string | null } | null>(null)
   const [token, setToken] = useState<string | null>(null)
-  const [err, setErr] = useState('')
+  const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
   const load = async () => {
-    setErr('')
+    setError('')
     try {
       setInfo(await webhookApi.info(flowId))
     } catch {
@@ -1740,14 +1750,14 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
 
   const create = async () => {
     setBusy(true)
-    setErr('')
+    setError('')
     try {
       const r = await webhookApi.create(flowId)
       setToken(r.token)
       setInfo({ token_prefix: r.token.slice(0, 8), enabled: true, url: r.url, created_at: null })
       flash(true, 'Webhook 已生成（旧链接已失效）')
     } catch (e: any) {
-      setErr(e.message || '生成失败')
+      setError(e.message || '生成失败')
     } finally {
       setBusy(false)
     }
@@ -1755,14 +1765,14 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
 
   const revoke = async () => {
     setBusy(true)
-    setErr('')
+    setError('')
     try {
       await webhookApi.revoke(flowId)
       setInfo(null)
       setToken(null)
       flash(true, 'Webhook 已撤销，旧链接立即失效')
     } catch (e: any) {
-      setErr(e.message || '撤销失败')
+      setError(e.message || '撤销失败')
     } finally {
       setBusy(false)
     }
@@ -1777,7 +1787,7 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
           生成一个无需鉴权的 URL：任何系统 <strong className="text-[#a1a1aa]">POST</strong> 该地址即可触发本流程
           「最新已发布版本」运行，请求体即流程参数。适合对接第三方系统、脚本、低代码平台。
         </p>
-        {err && <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{err}</div>}
+        {error && <div className="card mb-4 border-[#ef4444]/40 p-3 text-xs text-[#fca5a5]">{error}</div>}
 
         {token && (
           <div className="rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 p-3">

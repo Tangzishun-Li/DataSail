@@ -84,7 +84,7 @@ export default function SharePage() {
   const [data, setData] = useState<ShareData | null>(null)
   const [error, setError] = useState('')
   const [copying, setCopying] = useState(false)
-  const [copiedMsg, setCopiedMsg] = useState('')
+  const [notice, setNotice] = useState('')
 
   const load = useCallback(async () => {
     if (!token) return
@@ -140,7 +140,7 @@ export default function SharePage() {
         type: 'application/json',
       })
       const r = await flowApi.import(file)
-      setCopiedMsg(`已复制为「${r.flow.name}」`)
+      setNotice(`已复制为「${r.flow.name}」`)
       setTimeout(() => navigate(`/flows/${r.flow.id}`), 1200)
     } catch (err: any) {
       setError(`复制失败：${err.message}`)
@@ -195,8 +195,8 @@ export default function SharePage() {
                 </div>
               </div>
 
-              {copiedMsg && (
-                <div className="mb-4 rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 px-3 py-2 text-xs text-[#86efac]">{copiedMsg}</div>
+              {notice && (
+                <div className="card mb-4 border-[#22c55e]/40 p-3 text-xs text-[#86efac]">{notice}</div>
               )}
 
               {/* 只读提示 + 数据源提示 */}

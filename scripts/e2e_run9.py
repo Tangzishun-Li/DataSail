@@ -45,7 +45,7 @@ def seed_published_flow():
             api(f"/api/datasources/{d['id']}", "DELETE", token=token)
     # 清理残留定时任务（级联删除会带走，但防止旧版残留）
     _, scheds = api("/api/schedules", token=token)
-    for s in scheds.get("items", []):
+    for s in scheds or []:
         if "e2e-run9" in s["name"]:
             api(f"/api/schedules/{s['id']}", "DELETE", token=token)
     # 建演示数据源 + 流程

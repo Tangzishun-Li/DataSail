@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import ApiKey, Flow, User
-from ..schemas import ApiKeyCreate, ApiKeyCreated, ApiKeyOut
+from ..schemas import ApiKeyCreate, ApiKeyCreated, ApiKeyOut, ApiKeyPatch
 from ..security import generate_api_key
 from .deps import get_current_user, get_owned_or_404
 
@@ -16,7 +16,7 @@ router = APIRouter(prefix="/api/apikeys", tags=["apikeys"])
 
 
 @router.get("", response_model=list[ApiKeyOut])
-def list_keys(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def list_api_keys(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     q = db.query(ApiKey)
     if not user.is_admin:
         q = q.filter(ApiKey.owner_id == user.id)
@@ -24,7 +24,7 @@ def list_keys(db: Session = Depends(get_db), user: User = Depends(get_current_us
 
 
 @router.post("", response_model=ApiKeyCreated, status_code=201)
-def create_key(body: ApiKeyCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def create_api_key(body: ApiKeyCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     if body.flow_id is not None:
         # 绑定的流程必须在自己的可见范围内（管理员全量）
         get_owned_or_404(db, Flow, body.flow_id, user)
@@ -46,18 +46,22 @@ def create_key(body: ApiKeyCreate, db: Session = Depends(get_db), user: User = D
 
 
 @router.patch("/{key_id}", response_model=ApiKeyOut)
-def toggle_key(
-    key_id: int, enabled: bool, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+def patch_api_key(
+    key_id: int,
+    body: ApiKeyPatch,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     api_key = get_owned_or_404(db, ApiKey, key_id, user)
-    api_key.enabled = enabled
+    if body.enabled is not None:
+        api_key.enabled = body.enabled
     db.commit()
     db.refresh(api_key)
     return api_key
 
 
 @router.delete("/{key_id}", status_code=204)
-def delete_key(key_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def delete_api_key(key_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     api_key = get_owned_or_404(db, ApiKey, key_id, user)
     db.delete(api_key)
     db.commit()

@@ -12,26 +12,28 @@ export default function DataSourcesPage() {
   const [form, setForm] = useState<any>(EMPTY)
   const [showForm, setShowForm] = useState(false)
   const [testing, setTesting] = useState<number | null>(null)
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [deleting, setDeleting] = useState<DataSource | null>(null)
   const [refs, setRefs] = useState<{ total: number; flows: { id: number; name: string }[] } | null>(null)
   const [refsLoading, setRefsLoading] = useState(false)
 
   const load = async () => setItems(await dataSourceApi.list())
   useEffect(() => {
-    load()
+    load().catch((e: any) => setError(e.message))
   }, [])
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault()
-    setMsg(null)
+    setError('')
     try {
       await dataSourceApi.create(form)
       setShowForm(false)
       setForm(EMPTY)
+      setNotice(`数据源「${form.name}」已创建`)
       load()
     } catch (err: any) {
-      setMsg({ ok: false, text: err.message })
+      setError(err.message)
     }
   }
 
@@ -39,9 +41,9 @@ export default function DataSourcesPage() {
     setTesting(id)
     try {
       const r = await dataSourceApi.test(id)
-      setMsg({ ok: true, text: `数据源 #${id}: ${r.message}` })
+      setNotice(`数据源 #${id}: ${r.message}`)
     } catch (err: any) {
-      setMsg({ ok: false, text: `数据源 #${id}: ${err.message}` })
+      setError(`数据源 #${id}: ${err.message}`)
     } finally {
       setTesting(null)
     }
@@ -62,10 +64,15 @@ export default function DataSourcesPage() {
   }
 
   const remove = async (ds: DataSource) => {
-    await dataSourceApi.remove(ds.id)
-    setDeleting(null)
-    setRefs(null)
-    load()
+    try {
+      await dataSourceApi.remove(ds.id)
+      setDeleting(null)
+      setRefs(null)
+      setNotice(`已删除数据源「${ds.name}」`)
+      load()
+    } catch (err: any) {
+      setError(err.message)
+    }
   }
 
   const set = (k: string, v: any) => setForm({ ...form, [k]: v })
@@ -82,10 +89,11 @@ export default function DataSourcesPage() {
         </button>
       </div>
 
-      {msg && (
-        <div className={`mb-4 rounded-md border px-3 py-2 text-xs ${msg.ok ? 'border-[#22c55e]/30 bg-[#22c55e]/10 text-[#86efac]' : 'border-[#ef4444]/30 bg-[#ef4444]/10 text-[#fca5a5]'}`}>
-          {msg.text}
-        </div>
+      {error && (
+        <div className="card mb-4 border-[#ef4444]/40 p-3 text-xs text-[#fca5a5]">{error}</div>
+      )}
+      {notice && (
+        <div className="card mb-4 border-[#22c55e]/40 p-3 text-xs text-[#86efac]">{notice}</div>
       )}
 
       {showForm && (

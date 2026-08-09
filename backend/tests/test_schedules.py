@@ -178,7 +178,7 @@ def test_schedule_crud_and_run_now(client, external_db):
     # 列表
     r = client.get("/api/schedules", headers=_auth(token))
     assert r.status_code == 200
-    assert len(r.json()["items"]) == 1
+    assert len(r.json()) == 1
 
     # 禁用 → next_run_at 清空；再启用 → 恢复
     r = client.patch(f"/api/schedules/{sid}", json={"enabled": False}, headers=_auth(token))
@@ -203,7 +203,7 @@ def test_schedule_crud_and_run_now(client, external_db):
     # 历史运行（source=schedule）
     r = client.get(f"/api/schedules/{sid}/runs", headers=_auth(token))
     assert r.status_code == 200
-    runs = r.json()["items"]
+    runs = r.json()
     assert len(runs) == 1
     assert runs[0]["status"] == "ok"
     assert runs[0]["row_count"] == 2
@@ -224,7 +224,7 @@ def test_schedule_run_error_records_failure(client, external_db):
     # 删除流程（级联删版本）→ 再运行应失败
     assert client.delete(f"/api/flows/{flow_id}", headers=_auth(token)).status_code == 204
     # 级联删除：定时任务一并消失
-    assert client.get("/api/schedules", headers=_auth(token)).json()["items"] == []
+    assert client.get("/api/schedules", headers=_auth(token)).json() == []
     assert client.post(f"/api/schedules/{sid}/run", headers=_auth(token)).status_code == 404
 
 
@@ -250,7 +250,7 @@ def test_schedule_tick_executes_due(client, external_db):
 
     # 运行已记录，next_run_at 已推进到未来
     r = client.get(f"/api/schedules/{sid}/runs", headers=_auth(token))
-    assert len(r.json()["items"]) == 1
+    assert len(r.json()) == 1
     with db_module.SessionLocal() as db:
         s = db.get(FlowSchedule, sid)
         assert s.next_run_at > datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
