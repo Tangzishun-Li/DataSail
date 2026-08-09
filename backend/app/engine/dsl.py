@@ -107,6 +107,8 @@ class SqlSourceConfig(BaseModel):
     sql: str
     # 参数名 -> 来源表达式（如 "input.status" / "input.min_amount" / 常量）
     params: dict[str, str] = Field(default_factory=dict)
+    # E3：结果缓存有效期（秒），0 = 关闭；同参数组合在 TTL 内复用结果，避免重复压库
+    cache_ttl: int = Field(default=0, ge=0)
 
 
 class MapField(BaseModel):
@@ -343,5 +345,7 @@ class RunResult(BaseModel):
     node_errors: dict[str, str] = Field(default_factory=dict)
     # node_id -> 耗时毫秒（Run 13：运行详情页节点耗时瀑布）
     node_durations: dict[str, int] = Field(default_factory=dict)
+    # E3: node_id -> 该节点是否命中结果缓存（试运行「缓存命中」徽标）
+    node_cached: dict[str, bool] = Field(default_factory=dict)
     duration_ms: int = 0
     error: Optional[str] = None

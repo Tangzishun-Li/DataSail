@@ -264,7 +264,12 @@ def debug_run(
     f = _dsl_to_flow(flow, flow.dsl)
     result = engine.run(f, body.params)
     node_outputs = {
-        nid: {"schema": [c.model_dump() for c in df.schema], "records": df.records}
+        nid: {
+            "schema": [c.model_dump() for c in df.schema],
+            "records": df.records,
+            # E3：该节点本次是否命中结果缓存（试运行面板「缓存命中」徽标）
+            "cached": result.node_cached.get(nid, False),
+        }
         for nid, df in result.node_outputs.items()
     }
     row_count = 0

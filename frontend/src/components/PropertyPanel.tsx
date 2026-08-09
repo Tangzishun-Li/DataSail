@@ -311,6 +311,13 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
               placeholder='{ "status": "input.status" }'
               hint={'键 = SQL 参数名，值 = 请求字段（"input.xxx"）或常量。留空则同名匹配请求字段。'}
             />
+            <Input
+              label="结果缓存（秒）"
+              value={cfg.cache_ttl ?? 0}
+              onChange={(v) => patchCfg({ cache_ttl: v === '' ? 0 : Math.max(0, Math.floor(Number(v) || 0)) })}
+              type="number"
+              hint="0 = 关闭。开启后相同参数组合在有效期内复用查询结果，定时任务/开放端口高频调用不再重复压库。"
+            />
           </>
         )}
 
