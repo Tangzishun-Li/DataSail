@@ -125,6 +125,9 @@ def main():
 
             # 试运行（点击功能区「试运行」）——运行前自动保存
             page.click("button:has-text('试运行'):not([disabled])")
+            # B1 体检：复制出的「常量数据 副本」是孤立节点 → 体检面板拦截，点「忽略并继续」放行
+            if page.locator("text=忽略并继续").count() > 0:
+                page.click("button:has-text('忽略并继续')")
             page.wait_for_timeout(2500)
             check("试运行成功（结果面板出现）", page.locator("text=试运行结果").count() > 0)
             # 中间输出显示节点名（非裸 ID）
@@ -147,26 +150,30 @@ def main():
             dirty_before = page.locator("text=未保存").count()
             check("修改后出现「未保存」标记", dirty_before > 0)
             page.click("button:has-text('试运行'):not([disabled])")
+            if page.locator("text=忽略并继续").count() > 0:
+                page.click("button:has-text('忽略并继续')")
             page.wait_for_timeout(2000)
             check("试运行前自动保存（未保存标记消失）", page.locator("text=未保存").count() == 0)
 
             # ---- 6. 发布 + 版本下拉复制真实地址 ----
             page.click("button:has-text('发布')")
+            if page.locator("text=忽略并继续").count() > 0:
+                page.click("button:has-text('忽略并继续')")
             page.wait_for_timeout(1500)
             check("发布成功出现版本提示", page.locator("text=已发布 v1").count() > 0)
             # 再发布一次 → 版本历史下拉出现（≥2 版本）
             page.click("button:has-text('发布')")
+            if page.locator("text=忽略并继续").count() > 0:
+                page.click("button:has-text('忽略并继续')")
             page.wait_for_timeout(1500)
-            # 版本下拉 → 复制真实调用地址（含 /api/open/）
-            page.click("text=版本历史")
-            page.wait_for_timeout(500)
-            page.click(".ds-pop button:has-text('v1')")
+            # 复制调用地址：独立按钮（b334f0b 后版本下拉改纯查看，复制走右侧独立按钮）
+            page.click("button:has-text('复制调用地址')")
             page.wait_for_timeout(500)
             try:
                 clip = page.evaluate("navigator.clipboard.readText()")
             except Exception:
                 clip = ""
-            check("版本下拉复制真实调用地址（非 #/open 死链）", f"/api/open/{FLOW_ID}/v1" in clip, clip)
+            check("版本下拉复制真实调用地址（非 #/open 死链）", f"/api/open/{FLOW_ID}/" in clip, clip)
 
             # ---- 7. 视口记忆 ----
             page.evaluate("localStorage.setItem('datasail:viewport:%d', JSON.stringify({x: 123, y: 456, zoom: 1.7}))" % FLOW_ID)

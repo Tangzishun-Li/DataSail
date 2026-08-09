@@ -91,7 +91,10 @@ def main():
         )
         check("编辑器页面不随侧栏高度滚动", no_scroll)
 
-        # 问题6：试运行参数栏带解释 tooltip
+        # 问题6：试运行参数栏带解释 tooltip（P2：无参数流程参数栏默认折叠，先点「参数」展开）
+        if page.locator("span[title*='试运行参数 =']").count() == 0:
+            page.get_by_role("button", name="参数", exact=True).click()
+            page.wait_for_timeout(400)
         check("试运行参数带说明 tooltip", page.locator("span[title*='试运行参数 =']").count() > 0 or page.locator("[title*='模拟调用']").count() > 0)
 
         # 问题7：备注点击弹出多行编辑框（先回到「运行」标签，避免误点功能区）

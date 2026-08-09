@@ -88,8 +88,9 @@ def main():
         page.goto(BASE + "/#/flows")
         page.wait_for_selector("text=从模板新建", timeout=10000)
 
-        # ---- 从模板创建「CSV 快速分析」 ----
+        # ---- 从模板创建「CSV 快速分析」（快速上手分类下，先切分类再点卡片） ----
         page.click("button:has-text('从模板新建')")
+        page.click("button:has-text('快速上手')")
         page.wait_for_selector("text=CSV 快速分析", timeout=10000)
         check("模板弹窗展示 5 个模板", page.locator("button:has-text('销售汇总')").count() > 0 and page.locator("button:has-text('API 数据演示')").count() > 0)
         page.click("button:has-text('CSV 快速分析')")
