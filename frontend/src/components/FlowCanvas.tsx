@@ -51,6 +51,30 @@ type CtxMenu = { x: number; y: number; nodeId: string } | null
 
 const VIEWPORT_KEY = (flowId: number) => `datasail:viewport:${flowId}`
 
+/* ---------- C6：剪贴板来源标记（localStorage）——复制时记录来源流程，粘贴时检测跨流程误操作 ---------- */
+const CLIPBOARD_SRC_KEY = 'datasail:clipboard-src'
+
+function markClipboardSource(flowId?: number) {
+  if (typeof flowId !== 'number' || !Number.isFinite(flowId)) return
+  try {
+    localStorage.setItem(CLIPBOARD_SRC_KEY, JSON.stringify({ flowId, ts: Date.now() }))
+  } catch {
+    /* 隐私模式等场景忽略 */
+  }
+}
+
+function readClipboardSource(): { flowId: number; ts: number } | null {
+  try {
+    const raw = localStorage.getItem(CLIPBOARD_SRC_KEY)
+    if (!raw) return null
+    const v = JSON.parse(raw)
+    if (typeof v?.flowId === 'number' && Number.isFinite(v.flowId) && typeof v?.ts === 'number') return v
+  } catch {
+    /* 损坏的缓存直接忽略 */
+  }
+  return null
+}
+
 export default function FlowCanvas({
   dsl,
   onChange,
@@ -431,6 +455,8 @@ export default function FlowCanvas({
     const es = edges.filter((e) => e.selected)
     if (!ns.length && !es.length) return false
     clipboardRef.current = { nodes: ns, edges: es }
+    // C6：记录剪贴板来源流程（localStorage），供跨流程粘贴检测
+    markClipboardSource(flowId)
     const payload = JSON.stringify({
       app: 'datasail',
       version: 1,
@@ -446,7 +472,7 @@ export default function FlowCanvas({
     }
     if (onValidationError) onValidationError(`已复制 ${ns.length} 个节点${es.length ? `、${es.length} 条连线` : ''}`)
     return true
-  }, [nodes, edges, onValidationError])
+  }, [nodes, edges, flowId, onValidationError])
 
   const pasteNodes = useCallback(
     (payload?: string) => {
@@ -462,6 +488,12 @@ export default function FlowCanvas({
       if (!parsed && clipboardRef.current) parsed = { nodes: clipboardRef.current.nodes, edges: clipboardRef.current.edges }
       if (!parsed?.nodes?.length) {
         if (onValidationError) onValidationError('剪贴板中没有可粘贴的节点（先 Ctrl+C 复制）')
+        return
+      }
+      // C6：跨流程粘贴检测——剪贴板内容来自其他流程时阻止并提示（不再静默失败）
+      const src = readClipboardSource()
+      if (src && typeof flowId === 'number' && Number.isFinite(flowId) && src.flowId !== flowId) {
+        if (onValidationError) onValidationError('剪贴板内容来自其他流程，可在原流程粘贴后另存/导出导入')
         return
       }
       pushHistory()
@@ -491,7 +523,7 @@ export default function FlowCanvas({
       setSelected({ kind: 'node', id: newNodes[0].id })
       if (onValidationError) onValidationError(`已粘贴 ${newNodes.length} 个节点${newEdges.length ? `、${newEdges.length} 条连线` : ''}`)
     },
-    [nodes, edges, setNodes, setEdges, emit, pushHistory, onValidationError]
+    [nodes, edges, setNodes, setEdges, emit, pushHistory, onValidationError, flowId]
   )
 
   const duplicateSelection = useCallback(() => {
