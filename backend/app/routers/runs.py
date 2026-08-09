@@ -5,12 +5,15 @@ W5：列表接口增加 flow_name（导出 CSV 需要流程名）与 days 窗口
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..models import Flow, FlowRun, User
 from ..runlog import compare_snapshots
@@ -18,7 +21,21 @@ from .deps import get_current_user
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
 
+logger = logging.getLogger(__name__)
+
 SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+class CleanupBody(BaseModel):
+    """批量清理运行历史：保留最近 keep_recent 条（默认 100），删除其余。
+
+    flow_id 限定单个流程；before 限定只删除早于该时刻的记录
+    （ISO 8601，带时区按 UTC 归一，naive 视为 UTC——DB 列口径）。
+    """
+
+    flow_id: int | None = None
+    before: datetime | None = None
+    keep_recent: int = Field(default=100, ge=0, le=100000)
 
 
 def _row(r: FlowRun, flow_name: str | None = None) -> dict:
@@ -61,6 +78,28 @@ def _get_visible_run(db: Session, user: User, run_id: int) -> FlowRun:
         if not flow or flow.owner_id != user.id:
             raise HTTPException(status_code=404, detail="运行记录不存在")
     return r
+
+
+def _get_owned_run_or_403(db: Session, user: User, run_id: int) -> FlowRun:
+    """删除用校验：不存在 404；他人流程的运行 403（写操作明确拒绝，与读接口
+    的「统一 404 不泄露存在性」区分，便于前端提示无权删除）。"""
+    r = db.get(FlowRun, run_id)
+    if not r:
+        raise HTTPException(status_code=404, detail="运行记录不存在")
+    if not user.is_admin:
+        if r.flow_id is None:
+            raise HTTPException(status_code=403, detail="无权删除该运行记录")
+        flow = db.get(Flow, r.flow_id)
+        if not flow or flow.owner_id != user.id:
+            raise HTTPException(status_code=403, detail="无权删除该运行记录")
+    return r
+
+
+def _to_utc_naive(dt: datetime) -> datetime:
+    """ISO 时间统一转 UTC naive（DB 列口径）：带时区转 UTC 后去 tz，naive 按 UTC 处理。"""
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
 
 
 @router.get("")
@@ -131,3 +170,71 @@ def diff_run(
     result["run_id"] = cur.id
     result["against_id"] = prev.id
     return result
+
+
+@router.delete("/{run_id}", status_code=204)
+def delete_run(
+    run_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """H1：删除单条运行记录。
+
+    result_snapshot / node_outputs 等关联数据均为 FlowRun 行内 JSON 列，
+    随行物理删除；403 守卫：仅本人流程的运行可删（管理员全量），
+    不存在返回 404（幂等：重复删除同一 id 返回 404 而非 204）。
+    """
+    r = _get_owned_run_or_403(db, user, run_id)
+    write_audit(
+        db, user, "delete", "run", r.id,
+        {"flow_id": r.flow_id, "source": r.source, "status": r.status},
+        ip=client_ip(request),
+    )
+    db.delete(r)
+    db.commit()
+    logger.info("run deleted run_id=%s flow_id=%s user=%s", run_id, r.flow_id, user.username)
+
+
+@router.post("/cleanup")
+def cleanup_runs(
+    body: CleanupBody,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """H1：批量清理运行历史——保留最近 keep_recent 条（默认 100），删除其余。
+
+    flow_id / before 为附加筛选；普通用户仅作用于自己流程的运行（管理员全量）。
+    幂等：首次清理后剩余 ≤ keep_recent，再次调用 deleted 恒为 0。
+    """
+    q = db.query(FlowRun)
+    if not user.is_admin:
+        # 与列表接口口径一致：普通用户只能看到自己流程的运行（内连接天然排除
+        # flow_id 为空的历史孤儿记录）
+        q = q.join(Flow, Flow.id == FlowRun.flow_id).filter(Flow.owner_id == user.id)
+    if body.flow_id is not None:
+        q = q.filter(FlowRun.flow_id == body.flow_id)
+    if body.before is not None:
+        q = q.filter(FlowRun.created_at < _to_utc_naive(body.before))
+    rows = q.order_by(FlowRun.id.desc()).all()
+    victims = rows[body.keep_recent:]
+    for r in victims:
+        db.delete(r)
+    write_audit(
+        db, user, "delete", "run", None,
+        {
+            "count": len(victims),
+            "flow_id": body.flow_id,
+            "before": body.before.isoformat() if body.before else None,
+            "keep_recent": body.keep_recent,
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
+    logger.info(
+        "runs cleanup user=%s deleted=%s flow_id=%s before=%s keep_recent=%s",
+        user.username, len(victims), body.flow_id,
+        body.before.isoformat() if body.before else None, body.keep_recent,
+    )
+    return {"deleted": len(victims)}

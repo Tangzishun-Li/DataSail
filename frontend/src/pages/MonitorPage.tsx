@@ -4,7 +4,7 @@ import { flowApi, runsApi, statsApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import RunDetailDrawer from '../components/RunDetailDrawer'
 import { LoadError, SkeletonBlock, TableSkeleton } from '../components/Skeleton'
-import { Modal, Segmented, Select, Toggle } from '../components/ui'
+import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
 import { motionClasses, useCountUp, useInView } from '../lib/motion'
 import { toast } from '../lib/toast'
 import type { FlowRun, RunDiff, RunDiffRow, StatsOverview } from '../types'
@@ -687,6 +687,15 @@ export default function MonitorPage() {
   const [diffLoading, setDiffLoading] = useState(false)
   const [diffOnlyChanged, setDiffOnlyChanged] = useState(true)
 
+  // H1：单条删除 / 批量清理运行历史
+  const [deletingRun, setDeletingRun] = useState<FlowRun | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [cleanupOpen, setCleanupOpen] = useState(false)
+  const [cleanupKeep, setCleanupKeep] = useState('100')
+  const [cleanupBefore, setCleanupBefore] = useState('')
+  const [cleanupStep, setCleanupStep] = useState<'form' | 'confirm'>('form')
+  const [cleaning, setCleaning] = useState(false)
+
   // S2：最近运行列表（全部来源，点行进详情抽屉）
   const [recent, setRecent] = useState<FlowRun[] | null>(null)
   const [recentError, setRecentError] = useState('')
@@ -921,6 +930,47 @@ export default function MonitorPage() {
     }
   }
 
+  /** H1：删除单条运行记录（确认弹窗 → 调接口 → 刷新列表与统计） */
+  const doDeleteRun = useCallback(async () => {
+    if (!deletingRun || deleting) return
+    setDeleting(true)
+    try {
+      await runsApi.remove(deletingRun.id)
+      toast.success(`已删除运行记录 #${deletingRun.id}`)
+      setDeletingRun(null)
+      loadRuns()
+      load()
+    } catch (e: any) {
+      toast.error(e.status === 403 ? '无权删除该运行记录' : `删除失败：${e.message}`)
+    } finally {
+      setDeleting(false)
+    }
+  }, [deletingRun, loadRuns, load])
+
+  /** H1：批量清理运行历史——保留最近 N 条（可选早于某日期），二次确认后执行并展示删除数量 */
+  const doCleanup = useCallback(async () => {
+    const keep = cleanupKeep.trim() === '' ? 100 : Number(cleanupKeep)
+    if (!Number.isInteger(keep) || keep < 0 || keep > 100000) {
+      toast.error('保留条数需为 0 ~ 100000 的整数')
+      return
+    }
+    setCleaning(true)
+    try {
+      const body: { keepRecent: number; before?: string } = { keepRecent: keep }
+      if (cleanupBefore) body.before = new Date(`${cleanupBefore}T00:00:00`).toISOString()
+      const { deleted } = await runsApi.cleanup(body)
+      toast.success(deleted > 0 ? `已清理 ${deleted} 条运行记录` : '没有需要清理的运行记录')
+      setCleanupOpen(false)
+      setCleanupStep('form')
+      loadRuns()
+      load()
+    } catch (e: any) {
+      toast.error(`清理失败：${e.message}`)
+    } finally {
+      setCleaning(false)
+    }
+  }, [cleanupKeep, cleanupBefore, loadRuns, load])
+
   // D4：监控页无数据 → 引导去试运行
   if (data && s && s.runs === 0) {
     return (
@@ -977,6 +1027,17 @@ export default function MonitorPage() {
           </button>
           <button onClick={exportCsv} className="btn btn-ghost px-3" disabled={exporting || loading}>
             {exporting ? '导出中…' : '导出 CSV'}
+          </button>
+          <button
+            onClick={() => {
+              setCleanupStep('form')
+              setCleanupOpen(true)
+            }}
+            className="btn btn-ghost px-3 text-[var(--danger)]"
+            title="批量清理运行历史（保留最近 N 条）"
+            data-testid="btn-cleanup"
+          >
+            清理历史
           </button>
           <RangeSwitcher
             rangeMode={rangeMode}
@@ -1332,6 +1393,16 @@ export default function MonitorPage() {
                         >
                           对比
                         </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setDeletingRun(r)
+                          }}
+                          title="删除该运行记录（不可恢复）"
+                          className="btn btn-ghost px-2 py-1 text-[11px] text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                        >
+                          删除
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -1382,6 +1453,91 @@ export default function MonitorPage() {
           onRetry={() => runDetail && openRunDetail(runDetail)}
           onClose={() => setRunDetail(null)}
         />
+      )}
+
+      {/* H1：删除单条运行确认弹窗（防误删） */}
+      {deletingRun && (
+        <ConfirmDialog
+          title="删除运行记录"
+          danger
+          confirmText="删除"
+          message={
+            <>
+              确定删除运行记录 <span className="font-mono">#{deletingRun.id}</span>
+              {deletingRun.flow_name ? `（${deletingRun.flow_name}）` : ''}？此操作不可恢复，
+              运行详情 / 结果快照 / 节点输出将一并删除。
+            </>
+          }
+          onConfirm={doDeleteRun}
+          onClose={() => setDeletingRun(null)}
+        />
+      )}
+
+      {/* H1：批量清理运行历史弹窗（保留条数 + 可选早于日期 → 二次确认 → 显示删除数量） */}
+      {cleanupOpen && (
+        <Modal title="清理运行历史" width={440} onClose={() => setCleanupOpen(false)}>
+          {cleanupStep === 'form' ? (
+            <div className="space-y-4">
+              <div>
+                <div className="label mb-1.5">保留最近（条）</div>
+                <input
+                  type="number"
+                  min={0}
+                  max={100000}
+                  className="input w-full"
+                  value={cleanupKeep}
+                  onChange={(e) => setCleanupKeep(e.target.value)}
+                  placeholder="默认 100"
+                  data-testid="cleanup-keep"
+                />
+                <div className="mt-1 text-[11px] leading-relaxed text-[var(--text-3)]">
+                  仅保留最近 N 条运行记录，更早的将被永久删除（含结果快照 / 节点输出）。
+                </div>
+              </div>
+              <div>
+                <div className="label mb-1.5">早于（可选）</div>
+                <input
+                  type="date"
+                  className="input w-full"
+                  value={cleanupBefore}
+                  onChange={(e) => setCleanupBefore(e.target.value)}
+                  title="只删除该日期之前的运行记录"
+                  data-testid="cleanup-before"
+                />
+                <div className="mt-1 text-[11px] leading-relaxed text-[var(--text-3)]">不填则对全部历史生效。</div>
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button className="btn btn-ghost" onClick={() => setCleanupOpen(false)}>
+                  取消
+                </button>
+                <button className="btn btn-primary" onClick={() => setCleanupStep('confirm')} data-testid="cleanup-next">
+                  下一步
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="rounded-md border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-2 text-[13px] leading-relaxed text-[#fca5a5]">
+                此操作不可恢复：将保留最近 <span className="font-mono">{cleanupKeep.trim() === '' ? 100 : cleanupKeep}</span> 条
+                {cleanupBefore ? `，并删除 ${cleanupBefore} 之前的记录` : '运行记录'}，
+                其余运行记录（含结果快照、节点输出等）将被永久删除。
+              </div>
+              <div className="flex justify-end gap-2">
+                <button className="btn btn-ghost" onClick={() => setCleanupStep('form')} disabled={cleaning}>
+                  返回
+                </button>
+                <button
+                  className="btn btn-primary !bg-[var(--danger)] hover:!bg-[color-mix(in_srgb,var(--danger)_85%,black)]"
+                  onClick={doCleanup}
+                  disabled={cleaning}
+                  data-testid="cleanup-confirm"
+                >
+                  {cleaning ? '清理中…' : '确认清理'}
+                </button>
+              </div>
+            </div>
+          )}
+        </Modal>
       )}
     </div>
   )
