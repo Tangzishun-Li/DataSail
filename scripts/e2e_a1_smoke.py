@@ -263,17 +263,18 @@ def main():
         attr = page.eval_on_selector_all(".react-flow__attribution", "els => els.map(e => ({display: getComputedStyle(e).display, text: e.textContent}))")
         hidden = len(attr) == 0 or all(a["display"] == "none" or not a["text"].strip() for a in attr)
         check("P2 React Flow attribution 隐藏", hidden, str(attr))
-        zoom_titles = page.eval_on_selector_all("button[title='放大'], button[title='缩小'], button[title='适应画布']", "els => els.map(e => e.title)")
-        check("P2 中文缩放控件（放大/缩小/适应画布）", sorted(zoom_titles) == ["放大", "缩小", "适应画布"], str(zoom_titles))
+        zoom_titles = page.eval_on_selector_all("button[title^='放大'], button[title^='缩小'], button[title='适应画布']", "els => els.map(e => e.title)")
+        check("P2 中文缩放控件（放大/缩小/适应画布）", sorted(zoom_titles) == ["放大（Ctrl+滚轮）", "缩小（Ctrl+滚轮）", "适应画布"], str(zoom_titles))
         check(
             "P2 小地图按节点类型着色",
             page.locator(".react-flow__minimap").count() == 1
             and page.eval_on_selector(".react-flow__minimap rect.react-flow__minimap-node", "e => getComputedStyle(e).fill")
             == "rgb(59, 130, 246)",  # 当前画布为 P1-4 拖入的 sql_source 节点 #3b82f6，非默认灰
         )
-        # P2 功能区工具按钮收窄 52→44px：试运行按钮宽度应 ≤ 48px（图标排版不破）
-        run_btn_w = page.eval_on_selector("button:has-text('试运行')", "e => e.getBoundingClientRect().width")
-        check("P2 功能区工具按钮 44px 紧凑布局（试运行 ≤ 48px）", run_btn_w <= 48, f"{run_btn_w:.0f}px")
+        # P2 功能区工具按钮收窄 52→44px：RibbonTool min-width 应为 44px（D3 快捷键 hint 文本会
+        # 按内容撑宽按钮本体，因此断言紧凑布局的 min-width，而非总宽度）
+        run_min_w = page.eval_on_selector("button:has-text('试运行')", "e => getComputedStyle(e).minWidth")
+        check("P2 功能区工具按钮 44px 紧凑布局（min-width=44px）", run_min_w == "44px", run_min_w)
 
         # ---------- P0-3：打开长流程 1:1 居中开始节点 ----------
         page.goto(BASE + f"/#/flows/{flow_c['id']}")
@@ -287,8 +288,8 @@ def main():
         check("P0-3 长流程打开即 1:1（zoom≈1，非 0.22 蚂蚁字）", ok_zoom, str(vp))
         check("P0-3 视口居中「开始」节点", ok_center, str(vp))
         # 视口记忆：用中文缩放控件放大两档 → 刷新应恢复
-        page.click("button[title='放大']")
-        page.click("button[title='放大']")
+        page.click("button[title^='放大']")
+        page.click("button[title^='放大']")
         page.wait_for_timeout(600)
         vp_saved = page.eval_on_selector(".react-flow__viewport", "e => { const s = e.getAttribute('style'); const m = s.match(/translate\\(([-\\d.]+)px, ([\\d.]+)px\\) scale\\(([\\d.]+)\\)/); return m ? {x: parseFloat(m[1]), y: parseFloat(m[2]), z: parseFloat(m[3])} : null }")
         page.reload()

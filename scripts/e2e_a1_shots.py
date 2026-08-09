@@ -101,8 +101,8 @@ def main():
         page.screenshot(path=os.path.join(OUT, "3_long_flow_zoom1.png"))
 
         # 4) 中文缩放控件 + 小地图（点「缩小」控件两次让控件/小地图完整入镜）
-        page.click("button[title='缩小']")
-        page.click("button[title='缩小']")
+        page.click("button[title^='缩小']")
+        page.click("button[title^='缩小']")
         page.wait_for_timeout(600)
         page.screenshot(path=os.path.join(OUT, "4_controls_minimap.png"))
 
