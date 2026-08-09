@@ -115,11 +115,22 @@ export interface ApiKeyItem {
   owner_id?: number | null
 }
 
+/** 单节点输出帧：schema + records；W1 起含截断标记（_truncated + warning 文案） */
+export interface NodeOutputFrame {
+  schema: { name: string; type: string }[]
+  records: any[]
+  _truncated?: boolean
+  warning?: string
+}
+
 export interface DebugResult {
   /** 最终输出：普通输出节点为 {records,count}；图表节点为 {schema,records,chart} */
   output: {
     records: any[]
     count: number
+    /** W1：结果被 max_rows 截断时标记 + 提示文案 */
+    _truncated?: boolean
+    warning?: string
     chart?: {
       type: 'bar' | 'line' | 'pie'
       x: string

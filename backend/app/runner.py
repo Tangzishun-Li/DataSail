@@ -18,7 +18,7 @@ from .datasource import build_engine_map
 from .engine.dsl import Edge, Flow as FlowModel, FlowGroup, Node
 from .engine.engine import Engine
 from .engine.sqlguard import validate_readonly_sql
-from .engine.validator import DslValidationError, topological_order, validate, validate_groups, validate_window_node
+from .engine.validator import DslValidationError, topological_order, validate, validate_groups, validate_sql_source_node, validate_window_node
 from .models import DataSource, FileAsset, FlowRun
 from .runlog import build_snapshot
 
@@ -51,10 +51,11 @@ def build_flow_model(
         if f.nodes:
             topological_order(f)
         validate_groups(f)
-    # 早拦截：所有 sql_source 节点的 SQL 必须是只读 SELECT；window 节点配置形状必须合法
+    # 早拦截：所有 sql_source 节点的 SQL 必须是只读 SELECT，timeout/max_rows 配置合法（≥0）；window 节点配置形状必须合法
     for n in f.nodes:
         if n.type == "sql_source":
             validate_readonly_sql(n.config.get("sql", ""))
+            validate_sql_source_node(n)
         elif n.type == "window":
             validate_window_node(n, [e for e in f.edges if e.target == n.id])
     return f

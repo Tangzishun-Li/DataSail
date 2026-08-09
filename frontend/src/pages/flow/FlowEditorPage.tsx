@@ -2188,6 +2188,12 @@ function DebugPanel({
 
         <div>
           <div className="label mb-1.5">最终输出</div>
+          {/* W1：SQL 结果超过行数上限被截断 → 明确提示（_truncated + warning 来自后端） */}
+          {debug.output?._truncated && (
+            <div className="mb-1.5 rounded-md border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-3 py-2 text-[11px] leading-relaxed text-[#fcd34d]">
+              ⚠ {debug.output.warning || '结果行数超限已被截断'}
+            </div>
+          )}
           {output.length === 0 ? (
             <div className="rounded-md border border-dashed border-[#333338] p-4 text-center text-xs text-[#6f6f78]">无记录</div>
           ) : (
@@ -2321,6 +2327,12 @@ function DebugPanel({
                       定位
                     </button>
                   </summary>
+                  {/* W1：SQL 结果超过行数上限被截断 → 明确提示（_truncated + warning 来自后端） */}
+                  {df._truncated && (
+                    <div className="border-t border-[#f59e0b]/30 bg-[#f59e0b]/10 px-2 py-1 text-[10px] leading-relaxed text-[#fcd34d]">
+                      ⚠ {df.warning || '结果行数超限已被截断'}
+                    </div>
+                  )}
                   <pre className="max-h-48 overflow-auto border-t border-[#333338] p-2 font-mono text-[10px] leading-relaxed text-[#a1a1aa]">
                     {JSON.stringify(df.records.slice(0, 15).map((r) => cleanNumbers(r)), null, 1)}
                   </pre>

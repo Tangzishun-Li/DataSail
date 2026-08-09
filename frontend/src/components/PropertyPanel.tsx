@@ -785,6 +785,25 @@ function SqlSourceEditor({
           />
         </Field>
       </Section>
+
+      <Section title="引擎护栏" accent="#ef4444">
+        <div className="grid grid-cols-2 gap-2">
+          <Field label="执行超时（秒）" hint="0 = 不限">
+            <Input
+              value={cfg.timeout ?? 30}
+              onChange={(v) => patchCfg({ timeout: Math.max(0, Number(v) || 0) })}
+              type="number"
+            />
+          </Field>
+          <Field label="行数上限" hint="0 = 不限，超出截断并提示">
+            <Input
+              value={cfg.max_rows ?? 50000}
+              onChange={(v) => patchCfg({ max_rows: Math.max(0, Number(v) || 0) })}
+              type="number"
+            />
+          </Field>
+        </div>
+      </Section>
     </>
   )
 }
