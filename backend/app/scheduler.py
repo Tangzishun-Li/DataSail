@@ -150,6 +150,7 @@ def execute_schedule(db, schedule) -> dict:
         flow_id=schedule.flow_id,
         version=schedule.version,
         source="schedule",
+        schedule_id=schedule.id,
         status="ok" if not result.error else "error",
         duration_ms=result.duration_ms,
         error=result.error or "",
@@ -232,6 +233,7 @@ def tick_due_schedules() -> dict:
                     flow_id=s.flow_id,
                     version=s.version,
                     source="schedule",
+                    schedule_id=s.id,
                     status="error",
                     error=str(exc),
                 )

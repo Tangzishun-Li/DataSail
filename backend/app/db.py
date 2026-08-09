@@ -96,7 +96,9 @@ _MIGRATE_COLUMNS = {
         "retries_used": "INTEGER NOT NULL DEFAULT 0",
     },
     # Run 13：运行详情页（完整入参 / 节点耗时瀑布）+ S2 运行详情快照 + D2 数据对账快照
+    # L3：定时任务归属列（存量库补列；旧定时运行记录为 NULL，不回填）
     "flow_runs": {
+        "schedule_id": "INTEGER",
         "params": "JSON",
         "output": "JSON",
         "node_durations": "JSON",

@@ -238,6 +238,14 @@ class ScheduleOut(BaseModel):
     retry_delay_minutes: int = 5
     retries_used: int = 0
     next_run_at: datetime | None = None
+    # L3：上次运行反馈（数据治理闭环最后一环）。last_status 取值
+    # None（从未运行）/ running / ok / error / rate_limited / cancelled；
+    # 当前引擎运行记录在完成后落库，故实际由后端产出 None/ok/error/rate_limited，
+    # running/cancelled 为前端兼容预留。last_run_id 供点击徽标直达运行详情。
+    last_run_at: datetime | None = None
+    last_status: str | None = None
+    last_duration_s: float | None = None
+    last_run_id: int | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
     flow_name: str = ""
