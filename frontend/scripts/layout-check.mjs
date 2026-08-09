@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 execSync('npx esbuild src/lib/layout.ts --bundle --format=esm --outfile=/tmp/ds_layout.mjs', { cwd: root, stdio: 'pipe' })
-const { autoLayout, needsLayout, NODE_SIZE } = await import('/tmp/ds_layout.mjs')
+const { autoLayout, needsLayout, NODE_SIZE, layoutSubgraph } = await import('/tmp/ds_layout.mjs')
 
 const FIXTURE = {
   nodes: [
@@ -139,6 +139,37 @@ console.log('5) 幂等')
 const pos2 = autoLayout(laid)
 const stable = laid.nodes.every((n) => pos2[n.id] && pos2[n.id].x === n.position.x && pos2[n.id].y === n.position.y)
 stable ? ok('二次布局位置不变') : fail('布局不幂等')
+
+// ---- 6. C5 组内自动布局 layoutSubgraph：子图零重叠 + 平移到原包围盒 ----
+console.log('6) layoutSubgraph（分组子图重排）')
+const messy = {
+  nodes: FIXTURE.nodes.map((n) => ({
+    ...n,
+    position: { x: 40 + ((n.id.charCodeAt(1) * 37) % 300), y: 60 + ((n.id.charCodeAt(1) * 53) % 240) },
+  })),
+  edges: FIXTURE.edges,
+}
+const subIds = ['n2', 'n3', 'n4', 'n5', 'n6', 'n9', 'n10', 'n11'] // 中段子链
+const spos = layoutSubgraph(messy, subIds)
+const srects = subIds.map((id) => ({
+  id,
+  x: spos[id].x,
+  y: spos[id].y,
+  ...NODE_SIZE[messy.nodes.find((n) => n.id === id).type],
+}))
+overlaps(srects).length ? fail('子图重排后仍重叠') : ok('子图零重叠')
+const origMinX = Math.min(...subIds.map((id) => messy.nodes.find((n) => n.id === id).position.x))
+const origMinY = Math.min(...subIds.map((id) => messy.nodes.find((n) => n.id === id).position.y))
+const newMinX = Math.min(...srects.map((r) => r.x))
+const newMinY = Math.min(...srects.map((r) => r.y))
+newMinX === origMinX && newMinY === origMinY
+  ? ok(`子图左上角保持原位（${origMinX}, ${origMinY}）`)
+  : fail(`子图平移偏离：原 (${origMinX}, ${origMinY}) → 新 (${newMinX}, ${newMinY})`)
+// 非成员节点位置不受影响
+const outside = messy.nodes.filter((n) => !subIds.includes(n.id))
+outside.every((n) => spos[n.id] === undefined)
+  ? ok('非成员节点不受影响')
+  : fail('layoutSubgraph 污染了非成员节点')
 
 console.log(failures ? `\n${failures} 项失败` : '\n全部通过')
 process.exit(failures ? 1 : 0)

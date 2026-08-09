@@ -1,0 +1,277 @@
+'''validate（E1 数据校验）与 window（E2 窗口函数）节点执行器。
+自 main 的 E1/E2 批次移植（main 侧实现位于单文件 nodes.py，A6 拆包后补回）。'''
+from __future__ import annotations
+
+import re
+from functools import cmp_to_key
+from typing import Any, Callable
+
+from ..dsl import (
+    ColumnSchema, DataFrame, ValidateConfig, ValidateRule, WindowConfig, WindowOrderField,
+)
+
+# ---------- validate（E1：数据校验节点） ----------
+
+
+def execute_validate(cfg: ValidateConfig, df: DataFrame) -> DataFrame:
+    """数据校验节点：按规则逐行检查，拒绝脏数据。
+
+    mode='report'：校验报告帧，每规则一行（field/rule/type/pass_count/fail_count/sample_fail_values）；
+    mode='rows'：异常行（原字段 + _errors 列，逗号分隔错误信息）；全部通过时输出空帧但保留 schema。
+
+    规则语义（value 取记录字段，缺失视为 None）：
+      - not_null: None / 空字符串 判失败
+      - type:     params.expect ∈ integer/float/string/boolean（bool 不算 integer/float）
+      - range:    params.min / params.max 闭区间，至少一侧；非数值判失败
+      - enum:     params.values 白名单，值不在其中判失败
+      - regex:    params.pattern 用 re.search 匹配字符串；非字符串判失败
+    """
+    if cfg.mode == "rows":
+        return _validate_rows(cfg, df)
+    return _validate_report(cfg, df)
+
+
+def _validate_report(cfg: ValidateConfig, df: DataFrame) -> DataFrame:
+    records: list[dict[str, Any]] = []
+    for rule in cfg.rules:
+        compiled = _compile_rule(rule)
+        fail_values: list[Any] = []
+        pass_count = fail_count = 0
+        for rec in df.records:
+            if _check_rule(compiled, rec.get(rule.field)):
+                pass_count += 1
+            else:
+                fail_count += 1
+                if len(fail_values) < 5:
+                    fail_values.append(rec.get(rule.field))
+        records.append({
+            "field": rule.field,
+            "rule": rule.type,
+            "type": _rule_param_summary(rule),
+            "pass_count": pass_count,
+            "fail_count": fail_count,
+            "sample_fail_values": fail_values,
+        })
+    return DataFrame.from_records(records)
+
+
+def _validate_rows(cfg: ValidateConfig, df: DataFrame) -> DataFrame:
+    compiled = [_compile_rule(r) for r in cfg.rules]
+    out: list[dict[str, Any]] = []
+    for rec in df.records:
+        errors: list[str] = []
+        for rule, checker in zip(cfg.rules, compiled):
+            if not _check_rule(checker, rec.get(rule.field)):
+                errors.append(_rule_message(rule, rec.get(rule.field)))
+        if errors:
+            row = dict(rec)
+            row["_errors"] = ", ".join(errors)
+            out.append(row)
+    # 全部通过：输出空帧但保留 schema（含 _errors 列，与有异常时的形状一致）
+    names = [c.name for c in df.schema] + ["_errors"]
+    if out:
+        return DataFrame.from_records(out)
+    return DataFrame(
+        schema=[ColumnSchema(name=n, type="string" if n == "_errors" else _schema_type(n, df)) for n in names],
+        records=[],
+    )
+
+
+def _schema_type(name: str, df: DataFrame) -> str:
+    for c in df.schema:
+        if c.name == name:
+            return c.type
+    return "string"
+
+
+def _compile_rule(rule: ValidateRule) -> dict[str, Any]:
+    """预编译规则参数：正则提前编译，非法 pattern 直接给出可读错误。"""
+    compiled: dict[str, Any] = {"rule": rule, "expect": rule.params.get("expect")}
+    if rule.type == "regex":
+        pattern = rule.params.get("pattern", "")
+        try:
+            compiled["regex"] = re.compile(pattern)
+        except re.error as exc:
+            raise ValueError(f"校验规则「{rule.field}」的正则不合法: {pattern!r}（{exc}）") from exc
+    return compiled
+
+
+def _check_rule(compiled: dict[str, Any], value: Any) -> bool:
+    rule: ValidateRule = compiled["rule"]
+    t = rule.type
+    if t == "not_null":
+        return not (value is None or (isinstance(value, str) and not value.strip()))
+    if t == "type":
+        return _matches_expected_type(value, compiled.get("expect"))
+    if t == "range":
+        if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        params = rule.params
+        if params.get("min") is not None and value < params["min"]:
+            return False
+        if params.get("max") is not None and value > params["max"]:
+            return False
+        return True
+    if t == "enum":
+        return value in (rule.params.get("values") or [])
+    if t == "regex":
+        if value is None or not isinstance(value, str):
+            return False
+        return compiled["regex"].search(value) is not None
+    return False
+
+
+def _matches_expected_type(value: Any, expect: Any) -> bool:
+    if value is None:
+        return False
+    if expect == "boolean":
+        return isinstance(value, bool)
+    if isinstance(value, bool):
+        return False  # bool 不算 integer/float/string
+    if expect == "integer":
+        return isinstance(value, int)
+    if expect == "float":
+        return isinstance(value, (int, float))
+    if expect == "string":
+        return isinstance(value, str)
+    return False  # 未知期望类型：一律判失败（validator 已拦，双保险）
+
+
+def _rule_param_summary(rule: ValidateRule) -> str:
+    p = rule.params
+    if rule.type == "not_null":
+        return "-"
+    if rule.type == "type":
+        return f"expect={p.get('expect', '?')}"
+    if rule.type == "range":
+        parts = []
+        if p.get("min") is not None:
+            parts.append(f"min={p['min']}")
+        if p.get("max") is not None:
+            parts.append(f"max={p['max']}")
+        return ", ".join(parts) or "-"
+    if rule.type == "enum":
+        values = p.get("values") or []
+        return f"values={values}（{len(values)}项）"
+    if rule.type == "regex":
+        return f"pattern={p.get('pattern', '')}"
+    return "-"
+
+
+def _rule_message(rule: ValidateRule, value: Any) -> str:
+    """规则失败信息：优先用自定义 msg，否则按规则类型生成。"""
+    if rule.msg.strip():
+        return rule.msg.strip()
+    field = rule.field
+    p = rule.params
+    if rule.type == "not_null":
+        return f"字段 {field} 不能为空"
+    if rule.type == "type":
+        return f"字段 {field} 需要 {p.get('expect', '?')} 类型"
+    if rule.type == "range":
+        parts = []
+        if p.get("min") is not None:
+            parts.append(f"≥ {p['min']}")
+        if p.get("max") is not None:
+            parts.append(f"≤ {p['max']}")
+        return f"字段 {field} 需满足 {', '.join(parts)}"
+    if rule.type == "enum":
+        return f"字段 {field} 必须是 {p.get('values') or []} 之一"
+    if rule.type == "regex":
+        return f"字段 {field} 不符合格式要求"
+    return f"字段 {field} 校验未通过"
+
+
+# ---------- window（Run 16 E2：窗口函数节点） ----------
+
+
+def _window_cmp(order: list[WindowOrderField]) -> Callable[[dict, dict], int]:
+    """窗口排序比较器：与 _transform_sort 同约定（None 恒排最后，升降序一致）。"""
+
+    def _cmp(a: dict, b: dict) -> int:
+        for o in order:
+            va, vb = a.get(o.field), b.get(o.field)
+            if va is None and vb is None:
+                continue
+            if va is None:
+                return 1  # None 恒排最后（升降序一致）
+            if vb is None:
+                return -1
+            try:
+                if va == vb:
+                    continue
+                less = va < vb
+            except TypeError:
+                less = str(va) < str(vb)
+            if o.direction == "desc":
+                less = not less
+            return -1 if less else 1
+        return 0
+
+    return _cmp
+
+
+def execute_window(cfg: WindowConfig, df: DataFrame) -> DataFrame:
+    """窗口函数节点：over() 分区排序语义（row_number/rank/dense_rank/lag/lead）。
+
+    - 分区（partition_by 为空 = 全表一个分区）内按 order_by 排序后计算；
+    - rank 并列同号、后续跳号；dense_rank 并列同号、后续不跳号；
+    - lag/lead 取排序后前/后 offset 行 field 的值，越界填 default；
+    - 输出保持输入行序（与 SQL 窗口一致：只追加列，不重排行）；
+    - 浮点值沿用 DataFrame.from_records 的 round 6 位清理。
+    """
+    known = {c.name for c in df.schema}
+    checked_fields = list(cfg.partition_by) + [o.field for o in cfg.order_by]
+    if cfg.function in ("lag", "lead") and cfg.field.strip():
+        checked_fields.append(cfg.field)
+    unknown = [f for f in checked_fields if f not in known]
+    if unknown:
+        raise ValueError(
+            f"窗口函数字段不存在于上游数据: {', '.join(unknown)}"
+            f"（可用字段: {', '.join(sorted(known)) or '无'}）"
+        )
+    if cfg.alias in known:
+        raise ValueError(f"输出列名 {cfg.alias!r} 与上游字段重名，请换一个别名")
+
+    # 分区（保持首次出现顺序）；行元组 = (原输入下标, 记录)，输出严格按输入行序
+    partitions: dict[tuple, list[tuple[int, dict]]] = {}
+    order_seen: list[tuple] = []
+    for i, rec in enumerate(df.records):
+        key = tuple(rec.get(f) for f in cfg.partition_by)
+        if key not in partitions:
+            partitions[key] = []
+            order_seen.append(key)
+        partitions[key].append((i, rec))
+
+    cmp_fn = _window_cmp(cfg.order_by)
+    fn = cfg.function
+    # lag/lead 的取值字段：显式 field 优先，否则取第一个排序字段
+    value_field = cfg.field.strip() or (cfg.order_by[0].field if cfg.order_by else "")
+
+    values: dict[int, Any] = {}
+    for key in order_seen:
+        rows = partitions[key]
+        n = len(rows)
+        # 分区内排序：只排原下标，输出仍按输入行序（与 SQL 窗口一致：不重排行）
+        if cfg.order_by and n > 1:
+            idx_sorted = sorted(range(n), key=cmp_to_key(lambda a, b: cmp_fn(rows[a][1], rows[b][1])))
+        else:
+            idx_sorted = list(range(n))
+        if fn == "row_number":
+            for pos, k in enumerate(idx_sorted):
+                values[rows[k][0]] = pos + 1
+        elif fn in ("rank", "dense_rank"):
+            rank = 0
+            prev_k: int | None = None
+            for pos, k in enumerate(idx_sorted):
+                if prev_k is None or cmp_fn(rows[prev_k][1], rows[k][1]) != 0:
+                    # rank：并列组内同号，下一组跳号到「1 + 前面行数」；dense_rank 只 +1
+                    rank = pos + 1 if fn == "rank" else rank + 1
+                values[rows[k][0]] = rank
+                prev_k = k
+        else:  # lag / lead
+            off = cfg.offset
+            for pos, k in enumerate(idx_sorted):
+                j = pos - off if fn == "lag" else pos + off
+                values[rows[k][0]] = rows[idx_sorted[j]][1].get(value_field) if 0 <= j < n else cfg.default
+    return DataFrame.from_records([{**rec, cfg.alias: values[i]} for i, rec in enumerate(df.records)])

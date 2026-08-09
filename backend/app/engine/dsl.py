@@ -11,6 +11,10 @@ NodeType = Literal[
     "start", "sql_source", "join", "transform", "branch", "output",
     "union", "constant", "script", "http_source", "csv_source",
     "excel_source", "note", "chart",
+
+    "excel_source", "note", "validate",
+
+    "excel_source", "note", "window",
 ]
 
 
@@ -107,6 +111,8 @@ class SqlSourceConfig(BaseModel):
     sql: str
     # 参数名 -> 来源表达式（如 "input.status" / "input.min_amount" / 常量）
     params: dict[str, str] = Field(default_factory=dict)
+    # E3：结果缓存有效期（秒），0 = 关闭；同参数组合在 TTL 内复用结果，避免重复压库
+    cache_ttl: int = Field(default=0, ge=0)
 
 
 class MapField(BaseModel):
@@ -239,6 +245,56 @@ class ScriptConfig(BaseModel):
     expressions: list[ComputeExpr] = Field(default_factory=list)
 
 
+class WindowOrderField(BaseModel):
+    """窗口节点排序键：单行 {field, direction}。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+    field: str
+    direction: Literal["asc", "desc"] = "asc"
+
+
+class WindowConfig(BaseModel):
+    """窗口函数节点：over() 分区排序语义。
+
+    function:
+      - row_number: 分区内 1 起连续编号（唯一）
+      - rank:       并列同号、后续跳号（1,1,3）
+      - dense_rank: 并列同号、后续不跳号（1,1,2）
+      - lag:        取排序后前 offset 行 field 的值（越界填 default）
+      - lead:       取排序后后 offset 行 field 的值（越界填 default）
+    partition_by 为空 = 全表一个分区；order_by 为空 = 保持输入行序（rank 全并列）。
+    lag/lead 的 field 为空时取第一个排序字段；两者都为空则报错。
+    输出 = 原帧 + 追加 alias 列，行序与输入一致（与 SQL 窗口一致）。
+    """
+
+    function: Literal["row_number", "rank", "dense_rank", "lag", "lead"]
+    partition_by: list[str] = Field(default_factory=list)
+    order_by: list[WindowOrderField] = Field(default_factory=list)
+    # 输出列名（必填）
+    alias: str = ""
+    # lag/lead 专属：取值字段（空 = 第一个排序字段）与偏移/缺省值
+    field: str = ""
+    offset: int = 1
+    default: Any = None
+
+    @model_validator(mode="after")
+    def _check(self):
+        if not self.alias.strip():
+            raise ValueError("窗口函数节点缺少输出列名（alias 必填）")
+        if self.function in ("lag", "lead"):
+            if self.offset < 1:
+                raise ValueError(f"{self.function} 的 offset 必须 ≥ 1，收到: {self.offset}")
+            if not self.field.strip() and not self.order_by:
+                raise ValueError(f"{self.function} 需要取值字段 field 或排序字段 order_by（至少一项）")
+        for f in self.partition_by:
+            if not f.strip():
+                raise ValueError("分区字段（partition_by）不能包含空字段名")
+        for o in self.order_by:
+            if not o.field.strip():
+                raise ValueError("排序字段（order_by）不能包含空字段名")
+        return self
+
+
 class HttpSourceConfig(BaseModel):
     """HTTP 请求节点：调用外部 REST API，JSON 响应自动转为数据帧。
 
@@ -325,6 +381,39 @@ class ChartConfig(BaseModel):
 
 
 
+ValidateRuleType = Literal["not_null", "type", "range", "enum", "regex"]
+
+
+class ValidateRule(BaseModel):
+    """数据校验规则（E1）。
+
+    field: 待校验字段；type: 规则类型；params: 随类型变化的参数；msg: 自定义失败信息。
+      - not_null: 无参数（字段值不能为 None/空）
+      - type:     params.expect ∈ integer/float/string/boolean（期望数据类型）
+      - range:    params.min / params.max 至少其一（数值区间，闭区间）
+      - enum:     params.values 非空数组（允许值白名单）
+      - regex:    params.pattern 合法正则（字符串匹配，re.search 语义）
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+    field: str
+    type: ValidateRuleType
+    params: dict[str, Any] = Field(default_factory=dict)
+    msg: str = ""
+
+
+class ValidateConfig(BaseModel):
+    """数据校验节点（E1）：拒绝脏数据。
+
+    mode:
+      - report: 输出校验报告帧（每规则一行：field/rule/type/通过数/失败数/示例失败值）
+      - rows:   输出异常行（原字段 + _errors 列，逗号分隔错误信息；全通过时输出空帧但保留 schema）
+    """
+
+    mode: Literal["report", "rows"] = "report"
+    rules: list[ValidateRule] = Field(default_factory=list)
+
+
 class NodeConfig(BaseModel):
     """任意节点类型共用的 config 容器（按 type 再解析为具体配置）。"""
 
@@ -346,12 +435,23 @@ class Edge(BaseModel):
     condition: Optional[bool] = None
 
 
+class FlowGroup(BaseModel):
+    """画布节点分组（仅前端可视组织，引擎执行忽略）。可选字段，老流程不写 groups 行为不变。"""
+
+    id: str
+    label: str = "分组"
+    color: str = "#3b82f6"
+    node_ids: list[str] = Field(default_factory=list)
+    collapsed: bool = False
+
+
 class Flow(BaseModel):
     id: Optional[int] = None
     name: str
     description: str = ""
     nodes: list[Node]
     edges: list[Edge]
+    groups: list[FlowGroup] = Field(default_factory=list)
 
     def node_map(self) -> dict[str, Node]:
         return {n.id: n for n in self.nodes}
@@ -373,5 +473,7 @@ class RunResult(BaseModel):
     node_errors: dict[str, str] = Field(default_factory=dict)
     # node_id -> 耗时毫秒（Run 13：运行详情页节点耗时瀑布）
     node_durations: dict[str, int] = Field(default_factory=dict)
+    # E3: node_id -> 该节点是否命中结果缓存（试运行「缓存命中」徽标）
+    node_cached: dict[str, bool] = Field(default_factory=dict)
     duration_ms: int = 0
     error: Optional[str] = None

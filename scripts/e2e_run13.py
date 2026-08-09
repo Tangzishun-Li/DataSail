@@ -14,7 +14,6 @@ import time
 import urllib.error
 import urllib.request
 
-
 from playwright.sync_api import sync_playwright
 
 from e2e_common import API, BASE, check, api, summary

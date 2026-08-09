@@ -15,11 +15,12 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from .datasource import build_engine_map
-from .engine.dsl import Edge, Flow as FlowModel, Node
+from .engine.dsl import Edge, Flow as FlowModel, FlowGroup, Node
 from .engine.engine import Engine
 from .engine.sqlguard import validate_readonly_sql
-from .engine.validator import DslValidationError, topological_order, validate
+from .engine.validator import DslValidationError, topological_order, validate, validate_groups, validate_window_node
 from .models import DataSource, FileAsset, FlowRun
+from .runlog import build_snapshot
 
 
 def build_flow_model(
@@ -39,6 +40,7 @@ def build_flow_model(
         name=name,
         nodes=[Node(**n) for n in dsl.get("nodes", [])],
         edges=[Edge(**e) for e in dsl.get("edges", [])],
+        groups=[FlowGroup(**g) for g in dsl.get("groups", [])],
     )
     if not allow_empty:
         validate(f)
@@ -48,10 +50,13 @@ def build_flow_model(
             raise DslValidationError("节点 id 必须唯一")
         if f.nodes:
             topological_order(f)
-    # 早拦截：所有 sql_source 节点的 SQL 必须是只读 SELECT
+        validate_groups(f)
+    # 早拦截：所有 sql_source 节点的 SQL 必须是只读 SELECT；window 节点配置形状必须合法
     for n in f.nodes:
         if n.type == "sql_source":
             validate_readonly_sql(n.config.get("sql", ""))
+        elif n.type == "window":
+            validate_window_node(n, [e for e in f.edges if e.target == n.id])
     return f
 
 
@@ -110,8 +115,15 @@ def record_run(
     node_outputs: dict | None = None,
     node_durations: dict | None = None,
     api_key_id: int | None = None,
+    result_snapshot: dict | None = None,
 ) -> FlowRun:
-    """写一条运行历史并提交。error 统一截断到 2000 字符（防脏数据撑库）。"""
+    """写一条运行历史并提交。error 统一截断到 2000 字符（防脏数据撑库）。
+
+    result_snapshot 缺省时按输出自动构建（D2 数据对账：≤100 行存全量，
+    超出存前 100 行 + 列 hash/min/max；非列表输出不落快照）。
+    """
+    if result_snapshot is None and output is not None:
+        result_snapshot = build_snapshot(output)
     run = FlowRun(
         flow_id=flow_id,
         version=version,
@@ -126,6 +138,7 @@ def record_run(
         output=output,
         node_outputs=node_outputs,
         node_durations=node_durations,
+        result_snapshot=result_snapshot,
     )
     db.add(run)
     db.commit()

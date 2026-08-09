@@ -1,11 +1,12 @@
-"""API Key 管理：作用域（绑定流程）、过期、限流。"""
+"""API Key 管理：作用域（绑定流程）、过期、限流。审计只记名称不落 Key 明文。"""
 from __future__ import annotations
 
 import hashlib
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
+from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..models import ApiKey, Flow, User
 from ..schemas import ApiKeyCreate, ApiKeyCreated, ApiKeyOut, ApiKeyUpdate
@@ -24,7 +25,7 @@ def list_api_keys(db: Session = Depends(get_db), user: User = Depends(get_curren
 
 
 @router.post("", response_model=ApiKeyCreated, status_code=201)
-def create_api_key(body: ApiKeyCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def create_api_key(body: ApiKeyCreate, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     if body.flow_id is not None:
         # 绑定的流程必须在自己的可见范围内（管理员全量）
         get_owned_or_404(db, Flow, body.flow_id, user)
@@ -40,6 +41,12 @@ def create_api_key(body: ApiKeyCreate, db: Session = Depends(get_db), user: User
         owner_id=user.id,
     )
     db.add(api_key)
+    db.flush()
+    # 只记名称/作用域，Key 明文绝不落审计
+    write_audit(
+        db, user, "create", "api_key", api_key.id,
+        {"name": api_key.name, "flow_id": api_key.flow_id}, ip=client_ip(request),
+    )
     db.commit()
     db.refresh(api_key)
     return ApiKeyCreated(**ApiKeyOut.model_validate(api_key).model_dump(), key=raw)
@@ -48,6 +55,7 @@ def create_api_key(body: ApiKeyCreate, db: Session = Depends(get_db), user: User
 @router.patch("/{key_id}", response_model=ApiKeyOut)
 def update_key(
     key_id: int,
+    request: Request,
     enabled: bool | None = None,
     body: ApiKeyUpdate | None = None,
     db: Session = Depends(get_db),
@@ -60,6 +68,10 @@ def update_key(
     api_key = get_owned_or_404(db, ApiKey, key_id, user)
     if enabled is not None:
         api_key.enabled = enabled
+        write_audit(
+            db, user, "enable" if enabled else "disable", "api_key", api_key.id,
+            {"name": api_key.name}, ip=client_ip(request),
+        )
     if body is not None:
         updates = body.model_dump(exclude_unset=True)
         if updates.get("flow_id") is not None:
@@ -73,7 +85,9 @@ def update_key(
 
 
 @router.delete("/{key_id}", status_code=204)
-def delete_api_key(key_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def delete_api_key(key_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     api_key = get_owned_or_404(db, ApiKey, key_id, user)
+    name = api_key.name
     db.delete(api_key)
+    write_audit(db, user, "delete", "api_key", api_key.id, {"name": name}, ip=client_ip(request))
     db.commit()

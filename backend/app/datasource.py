@@ -1,9 +1,10 @@
 """数据源连接管理：根据 ORM 记录构建 SQLAlchemy Engine。"""
 from __future__ import annotations
 
+from typing import Any
 from urllib.parse import quote_plus
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 
 from .security import decrypt_secret
 
@@ -62,3 +63,35 @@ def safe_connection_provider(engine_map: dict[int, object]):
         return engine
 
     return provider
+
+
+def list_table_structure(ds) -> list[dict[str, Any]]:
+    """列出数据源的表结构：表名 + 每表字段（名称/类型/可空/主键/默认值）+ 行数。
+
+    用 SQLAlchemy Inspector 统一三种方言（mysql/pg 走 information_schema，
+    sqlite 走 sqlite_master + PRAGMA table_info），单条代码路径无需分叉。
+    行数用 COUNT(*) 统计，单表失败时置 null 不阻断整体返回。
+    """
+    engine = build_engine_from_record(ds)
+    quote = engine.dialect.identifier_preparer.quote
+    inspector = inspect(engine)
+    tables: list[dict[str, Any]] = []
+    for name in inspector.get_table_names():
+        columns = [
+            {
+                "name": col["name"],
+                "type": str(col["type"]),
+                "nullable": bool(col.get("nullable", True)),
+                "primary_key": bool(col.get("primary_key", False)),
+                "default": col.get("default"),
+            }
+            for col in inspector.get_columns(name)
+        ]
+        row_count: int | None = None
+        try:
+            with engine.connect() as conn:
+                row_count = conn.execute(text(f"SELECT COUNT(*) FROM {quote(name)}")).scalar_one()
+        except Exception:  # noqa: BLE001 —— 行数失败不阻断表结构
+            row_count = None
+        tables.append({"name": name, "row_count": row_count, "columns": columns})
+    return tables
