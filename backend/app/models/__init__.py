@@ -63,6 +63,8 @@ class Flow(Base):
     dsl: Mapped[dict] = mapped_column(JSON)  # {nodes, edges}
     current_version: Mapped[str] = mapped_column(String(16), default="")
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    # F9：星标收藏（列表置顶），仅 UI 状态，不影响权限/运行语义
+    starred: Mapped[bool] = mapped_column(Boolean, default=False)
     owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)

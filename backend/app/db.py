@@ -72,7 +72,8 @@ _MIGRATE_COLUMNS = {
     },
     # F4 数据源标签：存量库补列（JSON 列表，默认 []）
     "datasources": {"owner_id": "INTEGER", "tags": "JSON"},
-    "flows": {"owner_id": "INTEGER"},
+    # F9：流程星标收藏（列表置顶）
+    "flows": {"owner_id": "INTEGER", "starred": "BOOLEAN NOT NULL DEFAULT 0"},
     "api_keys": {"owner_id": "INTEGER"},
     # Run 13：定时任务失败重试
     "flow_schedules": {
