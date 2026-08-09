@@ -83,10 +83,18 @@ export interface ApiKeyItem {
   owner_id?: number | null
 }
 
+/** 单节点输出帧：schema + records；W1 起含截断标记（_truncated + warning 文案） */
+export interface NodeOutputFrame {
+  schema: { name: string; type: string }[]
+  records: any[]
+  _truncated?: boolean
+  warning?: string
+}
+
 export interface DebugResult {
-  output: { records: any[]; count: number } | null
+  output: { records: any[]; count: number; _truncated?: boolean; warning?: string } | null
   duration_ms: number
-  node_outputs: Record<string, { schema: { name: string; type: string }[]; records: any[] }>
+  node_outputs: Record<string, NodeOutputFrame>
   /** Run 13：node_id -> ok/error（着色：绿/红/灰） */
   node_status?: Record<string, 'ok' | 'error'>
   node_errors?: Record<string, string>
@@ -110,7 +118,7 @@ export interface FlowRun {
   /** Run 13 运行详情：完整入参 / 出参 / 节点耗时 */
   params?: Record<string, any> | null
   output?: any
-  node_outputs?: Record<string, { schema: { name: string; type: string }[]; records: any[] }> | null
+  node_outputs?: Record<string, NodeOutputFrame> | null
   node_durations?: Record<string, number> | null
 }
 

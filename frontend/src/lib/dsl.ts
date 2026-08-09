@@ -27,7 +27,8 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
       return { params: [] }
     case 'sql_source':
       // P1-4：默认 SQL 用可保存可运行的占位（空 SQL 保存会被后端 422「SQL 不能为空」拒绝）
-      return { datasource_id: null, sql: 'SELECT 1', params: {} }
+      // W1：默认护栏 timeout=30s / max_rows=5 万（0 = 不限）
+      return { datasource_id: null, sql: 'SELECT 1', params: {}, timeout: 30, max_rows: 50000 }
     case 'http_source':
       return { method: 'GET', url: '', headers: {}, body: '', params: {}, data_path: '', timeout: 10 }
     case 'csv_source':

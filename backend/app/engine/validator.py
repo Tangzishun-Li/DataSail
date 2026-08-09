@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 
-from .dsl import Edge, Flow, Node
+from .dsl import Edge, Flow, Node, SqlSourceConfig
 
 
 class DslValidationError(Exception):
@@ -50,8 +50,19 @@ def outgoing_edges(flow: Flow, node_id: str) -> list[Edge]:
     return [e for e in flow.edges if e.source == node_id]
 
 
+def validate_sql_source_node(node: Node) -> None:
+    """保存路径早拦截：sql_source 配置形状必须合法（timeout/max_rows 为数字且 ≥0）。
+
+    pydantic 的 ge=0 会拒绝负值（如 timeout=-1），抛 ValidationError → 上层转 422。
+    """
+    try:
+        SqlSourceConfig(**node.config)
+    except Exception as exc:  # noqa: BLE001 — pydantic ValidationError
+        raise DslValidationError(f"节点「{node.label or node.id}」配置无效: {exc}") from exc
+
+
 def validate(flow: Flow) -> list[Node]:
-    """整体校验：节点 id 唯一 + 拓扑排序 + join 引用存在。
+    """整体校验：节点 id 唯一 + 拓扑排序 + join 引用存在 + sql_source 配置合法。
 
     注意：不校验「至少一个节点」——空 DSL 允许保存（新建流程/清空画布后保存），
     该约束推迟到发布 / 试运行阶段强制（见 routers/flows.py）。
@@ -69,4 +80,6 @@ def validate(flow: Flow) -> list[Node]:
                     raise DslValidationError(
                         f"连接节点「{n.label or n.id}」的{role}引用 {ref!r} 不存在"
                     )
+        elif n.type == "sql_source":
+            validate_sql_source_node(n)
     return topological_order(flow)

@@ -122,10 +122,12 @@ def _build_flow(flow: Flow, dsl: dict) -> FlowModel:
         )
         validate(f)
         from ..engine.sqlguard import validate_readonly_sql
+        from ..engine.validator import validate_sql_source_node
 
         for n in f.nodes:
             if n.type == "sql_source":
                 validate_readonly_sql(n.config.get("sql", ""))
+                validate_sql_source_node(n)
         return f
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=f"DSL 校验失败: {exc}") from exc
@@ -154,6 +156,10 @@ def _execute(db: Session, flow_id: int, version: str, params: dict[str, Any], ou
         file_provider=_file_provider,
     )
     result = engine.run(f, params)
+    # W1：SQL 节点结果被 max_rows 截断 → 按节点收集提示文案，随响应 meta 透出
+    warnings = {
+        nid: df.warning for nid, df in result.node_outputs.items() if df.truncated
+    }
     outputs = {nid: out for nid, out in result.outputs.items()}
     if output_node:
         if output_node not in outputs:
@@ -169,6 +175,7 @@ def _execute(db: Session, flow_id: int, version: str, params: dict[str, Any], ou
         "outputs": outputs,
         "duration_ms": result.duration_ms,
         "error": result.error,
+        "warnings": warnings,
     }
 
 
@@ -302,6 +309,9 @@ def _handle_open(
         "duration_ms": executed["duration_ms"],
         **page_meta,
     }
+    # W1：SQL 结果被截断时明确提示（node_id -> 「结果超过 N 行已截断」）
+    if executed["warnings"]:
+        meta["warnings"] = executed["warnings"]
     # Run 13 多输出端点：列出全部输出节点（用 ?output=<node_id> 选取）
     if executed["outputs"]:
         meta["outputs"] = sorted(executed["outputs"])

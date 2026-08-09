@@ -311,6 +311,23 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
               placeholder='{ "status": "input.status" }'
               hint={'键 = SQL 参数名，值 = 请求字段（"input.xxx"）或常量。留空则同名匹配请求字段。'}
             />
+            {/* W1 引擎护栏：执行超时 / 结果行数上限（0 = 不限，负数会被后端 422） */}
+            <div className="grid grid-cols-2 gap-2">
+              <Input
+                label="执行超时（秒）"
+                value={cfg.timeout ?? 30}
+                onChange={(v) => patchCfg({ timeout: Math.max(0, Number(v) || 0) })}
+                type="number"
+                hint="0 = 不限"
+              />
+              <Input
+                label="行数上限"
+                value={cfg.max_rows ?? 50000}
+                onChange={(v) => patchCfg({ max_rows: Math.max(0, Number(v) || 0) })}
+                type="number"
+                hint="0 = 不限"
+              />
+            </div>
           </>
         )}
 

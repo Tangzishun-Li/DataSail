@@ -89,12 +89,14 @@ def _dsl_to_flow(flow: Flow, dsl: dict, allow_empty: bool = False) -> FlowModel:
                 raise DslValidationError("节点 id 必须唯一")
             if f.nodes:
                 topological_order(f)
-        # 早拦截：所有 sql_source 节点的 SQL 必须是只读 SELECT
+        # 早拦截：sql_source 节点的 SQL 必须是只读 SELECT，且 timeout/max_rows 配置合法（≥0）
         from ..engine.sqlguard import validate_readonly_sql
+        from ..engine.validator import validate_sql_source_node
 
         for n in f.nodes:
             if n.type == "sql_source":
                 validate_readonly_sql(n.config.get("sql", ""))
+                validate_sql_source_node(n)
         return f
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=f"DSL 校验失败: {exc}") from exc
@@ -264,7 +266,13 @@ def debug_run(
     f = _dsl_to_flow(flow, flow.dsl)
     result = engine.run(f, body.params)
     node_outputs = {
-        nid: {"schema": [c.model_dump() for c in df.schema], "records": df.records}
+        nid: {
+            "schema": [c.model_dump() for c in df.schema],
+            "records": df.records,
+            # W1：结果被 max_rows 截断时标记 + 提示文案（试运行面板可见）
+            "_truncated": df.truncated,
+            "warning": df.warning,
+        }
         for nid, df in result.node_outputs.items()
     }
     row_count = 0
