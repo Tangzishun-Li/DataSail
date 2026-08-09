@@ -123,6 +123,20 @@ class SqlSourceConfig(BaseModel):
     # W1 SQL 护栏：执行超时（秒，0=不限，默认 30）；结果行数上限（0=不限，默认 5 万，超出截断并提示）
     timeout: float = Field(default=30.0, ge=0)
     max_rows: int = Field(default=50000, ge=0)
+    # W8：示例数据（mock）模式——mock_rows > 0 时不连接数据库，
+    # 按 mock_columns 字段字典生成 N 行确定性假数据（种子 = flow_id+node_id，可复现）
+    mock_rows: int = Field(default=0, ge=0)
+    mock_columns: list["MockColumn"] = Field(default_factory=list)
+
+
+class MockColumn(BaseModel):
+    """示例数据模式的字段字典：name + 类型（string/number/date/bool）。
+
+    mock_columns 未声明时，引擎从 SQL SELECT 投影列表解析列名（类型默认 string）。
+    """
+
+    name: str
+    type: Literal["string", "number", "date", "bool"] = "string"
 
 
 class MapField(BaseModel):
@@ -485,5 +499,7 @@ class RunResult(BaseModel):
     node_durations: dict[str, int] = Field(default_factory=dict)
     # E3: node_id -> 该节点是否命中结果缓存（试运行「缓存命中」徽标）
     node_cached: dict[str, bool] = Field(default_factory=dict)
+    # W8: node_id -> 该节点本次是否使用示例数据（mock）模式（试运行「示例数据」徽标）
+    node_mocked: dict[str, bool] = Field(default_factory=dict)
     duration_ms: int = 0
     error: Optional[str] = None

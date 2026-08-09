@@ -325,6 +325,8 @@ def debug_run(
             # W1：结果被 max_rows 截断时标记 + 提示文案（试运行面板可见）
             "_truncated": df.truncated,
             "warning": df.warning,
+            # W8：该节点本次是否使用示例数据（mock）模式（试运行「示例数据」徽标）
+            "mocked": result.node_mocked.get(nid, False),
         }
         for nid, df in result.node_outputs.items()
     }

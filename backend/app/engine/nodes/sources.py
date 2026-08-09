@@ -5,16 +5,21 @@ from __future__ import annotations
 import csv
 import io
 import json
+import random
 import urllib.error
 import urllib.request
+from datetime import date, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
+import sqlparse
 from sqlalchemy import text
+from sqlparse import sql as _sql
+from sqlparse.tokens import DML, Keyword, Punctuation, Wildcard
 
 from ..dsl import (
     ColumnSchema, ConstantConfig, CsvSourceConfig, DataFrame, ExcelSourceConfig,
-    HttpSourceConfig, SqlSourceConfig, StartConfig, clean_value,
+    HttpSourceConfig, MockColumn, SqlSourceConfig, StartConfig, clean_value,
 )
 from ..sqlguard import validate_readonly_sql
 from .common import (
@@ -47,7 +52,21 @@ def execute_start(cfg: StartConfig, params: dict[str, Any]) -> DataFrame:
     return DataFrame.from_records([out])
 
 
-def execute_sql_source(cfg: SqlSourceConfig, params: dict[str, Any], provider: ConnectionProvider) -> DataFrame:
+def execute_sql_source(
+    cfg: SqlSourceConfig,
+    params: dict[str, Any],
+    provider: ConnectionProvider,
+    flow_id: int | None = None,
+    node_id: str | None = None,
+) -> DataFrame:
+    """SQL 数据源执行。
+
+    W8 示例数据（mock）模式：cfg.mock_rows > 0 时不连接数据库，按字段字典
+    （cfg.mock_columns，缺省从 SQL SELECT 列表解析列名）生成 N 行确定性假数据，
+    种子 = flow_id + node_id，同参同结果、可复现。
+    """
+    if cfg.mock_rows > 0:
+        return execute_sql_source_mock(cfg, flow_id, node_id)
     validate_readonly_sql(cfg.sql)
     sql, binds = render_sql_template(cfg.sql, cfg.params, params)
     engine = provider(cfg.datasource_id)
@@ -78,6 +97,103 @@ def execute_sql_source(cfg: SqlSourceConfig, params: dict[str, Any], provider: C
         df.truncated = True
         df.warning = f"结果超过 {max_rows} 行已截断"
     return df
+
+
+# ---------- sql_source mock（W8：示例数据模式，无库跑通流程） ----------
+
+def parse_select_columns(sql: str) -> list[str]:
+    """从 SELECT 投影列表解析列名（mock 模式未声明字段字典时的兜底）。
+
+    支持：裸列名、表前缀列（t.amount → amount）、别名（x AS y / x y → y）、
+    函数/表达式（COUNT(*) → count）。解析失败或 SELECT * 返回空列表。
+    """
+    if not sql or not sql.strip():
+        return []
+    try:
+        stmt = sqlparse.parse(sql)[0]
+    except Exception:  # noqa: BLE001 —— 解析失败不影响 mock 生成（字段字典缺省为空）
+        return []
+    tokens = [t for t in stmt.tokens if not t.is_whitespace and not _is_comment(t)]
+    sel_idx = next(
+        (i for i, t in enumerate(tokens) if t.ttype is DML and t.value.upper() == "SELECT"),
+        None,
+    )
+    if sel_idx is None:
+        return []
+
+    def _name(tok) -> str | None:
+        if tok.ttype is Wildcard:
+            return None
+        alias = tok.get_alias() if isinstance(tok, (_sql.Identifier, _sql.IdentifierList)) else None
+        raw = alias or (tok.get_real_name() or tok.get_name() if isinstance(tok, _sql.Identifier) else None)
+        if not raw:
+            return None
+        return raw.strip().strip('"`[]\'').rstrip("]").strip()
+
+    for t in tokens[sel_idx + 1:]:
+        # SELECT 后第一个有效 token 即投影列表；遇到 FROM/关键字说明没有投影列
+        if t.ttype in (Keyword, DML) and t.value.upper() in ("FROM", "INTO", "WHERE", "GROUP", "ORDER", "LIMIT"):
+            break
+        if isinstance(t, _sql.IdentifierList):
+            names: list[str] = []
+            for item in t.tokens:
+                if item.is_whitespace or (item.ttype is Punctuation and item.value == ","):
+                    continue
+                if item.ttype in (Keyword, DML):  # 子查询等复杂结构：直接跳过该 token
+                    continue
+                n = _name(item)
+                if n is not None:
+                    names.append(n)
+            return names
+        n = _name(t)
+        if n is not None:
+            return [n]
+        # 非 Identifier 的裸 token（如 * 或表达式）：不再深入，交给后续投影 token
+        if t.ttype not in (Keyword, DML):
+            continue
+        break
+    return []
+
+
+def _is_comment(t) -> bool:
+    return t.ttype in (sqlparse.tokens.Comment.Single, sqlparse.tokens.Comment.Multi) or (
+        getattr(t, "ttype", None) is not None and "Comment" in str(t.ttype)
+    )
+
+
+def _mock_columns(cfg: SqlSourceConfig) -> list[MockColumn]:
+    """字段字典：优先 cfg.mock_columns，缺省从 SQL SELECT 列表解析（类型默认 string）。"""
+    if cfg.mock_columns:
+        return list(cfg.mock_columns)
+    names = parse_select_columns(cfg.sql) or ["col"]
+    return [MockColumn(name=n, type="string") for n in names]
+
+
+def _mock_value(col_type: str, name: str, idx: int, rng: random.Random, today: date) -> Any:
+    """按字段类型生成假值：数字范围合理、日期近 90 天、字符串「字段名_序号」。"""
+    if col_type == "number":
+        return rng.randint(1, 9999)
+    if col_type == "date":
+        return (today - timedelta(days=rng.randint(0, 90))).isoformat()
+    if col_type == "bool":
+        return rng.choice([True, False])
+    return f"{name}_{idx}"
+
+
+def execute_sql_source_mock(cfg: SqlSourceConfig, flow_id: int | None, node_id: str | None) -> DataFrame:
+    """生成 N 行确定性假数据，不连接数据库。
+
+    种子 = flow_id + node_id：同一流程同一节点每次生成完全一致的结果，
+    换节点/换流程则数据不同（演示时可观察差异）。
+    """
+    columns = _mock_columns(cfg)
+    rng = random.Random(f"{flow_id}:{node_id}")
+    today = datetime.now().date()
+    records = [
+        {c.name: _mock_value(c.type, c.name, i, rng, today) for c in columns}
+        for i in range(cfg.mock_rows)
+    ]
+    return DataFrame.from_records(records)
 
 
 def _set_statement_timeout(conn, timeout_s: float | None) -> None:

@@ -2312,6 +2312,15 @@ function DebugPanel({
                         缓存命中
                       </span>
                     )}
+                    {/* W8：该节点本次使用示例数据（mock）→ 蓝色小徽标（与 E3 缓存徽标同风格） */}
+                    {df.mocked && (
+                      <span
+                        className="shrink-0 rounded bg-[#0ea5e9]/20 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#7dd3fc]"
+                        title="该节点本次试运行使用示例数据（mock），未连接数据库"
+                      >
+                        示例数据
+                      </span>
+                    )}
                     <span className="ml-auto shrink-0 whitespace-nowrap text-[#6f6f78]">
                       {df.records.length} 行 · {df.schema.length} 字段
                     </span>
