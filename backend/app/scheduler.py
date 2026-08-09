@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -14,6 +15,8 @@ from zoneinfo import ZoneInfo
 from croniter import croniter
 
 from .runner import build_engine, build_flow_model, record_run, row_count
+
+logger = logging.getLogger(__name__)
 
 TZ = ZoneInfo("Asia/Shanghai")
 UTC = timezone.utc
@@ -103,6 +106,12 @@ def execute_schedule(db, schedule) -> dict:
     if version_row is None:
         raise ValueError(f"版本 {schedule.version} 不存在")
 
+    logger.info(
+        "schedule run start schedule_id=%s flow_id=%s version=%s",
+        schedule.id,
+        schedule.flow_id,
+        schedule.version,
+    )
     f = build_flow_model(flow.id, flow.name, version_row.dsl)
     params = render_params(schedule.params or {})
     engine = build_engine(db)
@@ -139,6 +148,26 @@ def execute_schedule(db, schedule) -> dict:
         params=params,
         node_durations=result.node_durations,
     )
+    db.commit()
+    if result.error:
+        logger.warning(
+            "schedule run failed schedule_id=%s flow_id=%s version=%s status=error duration_ms=%s error=%s retrying=%s",
+            schedule.id,
+            schedule.flow_id,
+            schedule.version,
+            result.duration_ms,
+            result.error[:300],
+            retrying,
+        )
+    else:
+        logger.info(
+            "schedule run end schedule_id=%s flow_id=%s version=%s status=ok duration_ms=%s rows=%s",
+            schedule.id,
+            schedule.flow_id,
+            schedule.version,
+            result.duration_ms,
+            row_count(result.output),
+        )
     return {
         "status": "ok" if not result.error else "error",
         "duration_ms": result.duration_ms,
@@ -170,6 +199,14 @@ def tick_due_schedules() -> dict:
                 executed.append(r)
             except Exception as exc:  # noqa: BLE001
                 # 执行异常也推进时间，并记录失败（不阻断其它任务）
+                from .models import FlowRun
+
+                logger.error(
+                    "schedule tick exception schedule_id=%s flow_id=%s error=%s",
+                    s.id,
+                    s.flow_id,
+                    str(exc)[:300],
+                )
                 now_utc2 = datetime.now(UTC).replace(tzinfo=None)
                 s.next_run_at = next_run_utc(s.cron, now_utc2)
                 record_run(

@@ -1,5 +1,7 @@
-"""认证：JWT 登录 + 当前用户信息 + 登出（审计留痕；W9：登录失败限速）。"""
+"""认证：JWT 登录 + 当前用户信息 + 登出（审计留痕；W9：登录失败限速；W11：日志留痕）。"""
 from __future__ import annotations
+
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
@@ -17,6 +19,8 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 # 锁定期间统一文案：不区分账号/IP 维度，避免暴露限速策略细节
 _LOCKED_DETAIL = "尝试过于频繁，请 15 分钟后再试"
 
+logger = logging.getLogger(__name__)
+
 
 @router.post("/login", response_model=TokenResponse)
 def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
@@ -32,6 +36,8 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.username == body.username).first()
     if not user or not verify_password(body.password, user.password_hash):
         record_failure(body.username, ip)
+        # W11 与 W9 审计呼应：只记用户名与失败原因，绝不记录密码原文
+        logger.warning("login failed user=%s reason=bad_credentials", body.username)
         write_audit(
             db, user, "login_failed", RESOURCE_AUTH,
             detail={"username": body.username, "reason": "bad_credentials"}, ip=ip,
@@ -40,6 +46,7 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     if not user.is_active:
         record_failure(body.username, ip)
+        logger.warning("login failed user=%s reason=disabled", body.username)
         write_audit(
             db, user, "login_failed", RESOURCE_AUTH,
             detail={"username": body.username, "reason": "disabled"}, ip=ip,
@@ -48,6 +55,7 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=403, detail="账号已被禁用，请联系管理员")
     # 登录成功：清零账号维度计数（IP 维度保留），并留痕
     clear_username(body.username)
+    logger.info("login success user=%s", body.username)
     write_audit(db, user, "login", RESOURCE_AUTH, detail={"username": user.username}, ip=ip)
     db.commit()
     return TokenResponse(

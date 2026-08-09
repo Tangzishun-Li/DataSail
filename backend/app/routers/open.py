@@ -13,6 +13,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
@@ -28,6 +29,8 @@ from ..runlog import build_snapshot
 from .deps import can_access, resolve_open_caller
 
 router = APIRouter(prefix="/api/open", tags=["open"])
+
+logger = logging.getLogger(__name__)
 
 # 保留参数：不进入流程参数，用于控制端口行为本身
 _RESERVED = {"page", "page_size", "format", "output"}
@@ -100,6 +103,11 @@ def _check_key(api_key, flow_id: int, db: Session) -> int:
         f"key:{api_key.key_hash[:16]}", api_key.rate_limit_per_minute
     )
     if not allowed:
+        logger.warning(
+            "open api call rate_limited flow_id=%s api_key_id=%s",
+            api_key.flow_id,
+            api_key.id,
+        )
         record_run(
             db,
             flow_id=api_key.flow_id,  # 限流发生在取版本前，用作用域绑定的流程兜底
@@ -294,6 +302,14 @@ def _handle_open(
     executed = _execute(db, flow_id, version, params, output_node)
     error = executed["error"]
     if error:
+        logger.warning(
+            "open api call flow_id=%s version=%s status=error duration_ms=%s api_key_id=%s error=%s",
+            flow_id,
+            version,
+            executed["duration_ms"],
+            api_key.id,
+            error[:300],
+        )
         record_run(
             db,
             flow_id=flow_id,
@@ -311,6 +327,14 @@ def _handle_open(
     output = executed["output"]
     records, wrapped = _extract_records(output)
     row_count = len(records) if records is not None else 0
+    logger.info(
+        "open api call flow_id=%s version=%s status=ok duration_ms=%s rows=%s api_key_id=%s",
+        flow_id,
+        version,
+        executed["duration_ms"],
+        row_count,
+        api_key_id,
+    )
     record_run(
         db,
         flow_id=flow_id,
