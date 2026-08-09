@@ -150,4 +150,8 @@ def record_run(
     )
     db.add(run)
     db.commit()
+    # I1 SSE：运行落库后发布事件（完成/失败），监控页实时刷新不再等 30s 轮询
+    from .events import publish_run
+
+    publish_run(db, run)
     return run
