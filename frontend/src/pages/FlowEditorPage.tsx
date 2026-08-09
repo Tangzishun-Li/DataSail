@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense } from 'react'
 import type { ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
@@ -16,6 +17,10 @@ import type { HealthIssue } from '../lib/healthcheck'
 import { NODE_META } from '../types'
 import type { DebugResult, FlowDSL, FlowNode, FlowRun, NodeType, StartParam } from '../types'
 
+// 按需加载 ECharts：只有试运行结果是图表节点时才拉取（避免全量打包爆体积）
+const ChartView = lazy(() => import('../components/ChartView'))
+
+type Msg = { ok: boolean; text: string }
 type EditorMode = 'visual' | 'json'
 /** Office 风格功能区标签页 */
 type RibbonTab = 'file' | 'edit' | 'run' | 'view' | 'data'
@@ -339,7 +344,6 @@ export default function FlowEditorPage() {
   }
 
   const doRunDebug = async () => {
->>>>>>> data/t_55ad9155-ui-b1
     let params = debugParams
     if (!startParams.length) {
       const err = validateDebugJson(debugJson)
@@ -405,7 +409,6 @@ export default function FlowEditorPage() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
->>>>>>> data/t_55ad9155-ui-b1
 
   /* ---------- JSON 双轨（专业模式） ---------- */
 
@@ -949,6 +952,7 @@ export default function FlowEditorPage() {
                   runResult={debug}
                   nodeLabelById={dsl ? Object.fromEntries(dsl.nodes.map((n) => [n.id, n.label || NODE_META[n.type].label])) : undefined}
                   focusEpoch={focusEpoch}
+                  debugOutputs={debug?.node_outputs}
                 />
               </ReactFlowProvider>
             ) : (
@@ -1011,7 +1015,7 @@ export default function FlowEditorPage() {
             >
               复制
             </button>
-            <span className="shrink-0 text-[#6f6f78]">支持 GET · 分页(?page&page_size) · CSV 导出(Accept: text/csv)，详见「文档」</span>
+            <span className="shrink-0 text-[#6f6f78]">支持 GET · 分页(?page&page_size) · CSV 导出(Accept: text/csv) · 图表(?format=chart)，详见「文档」</span>
             <button onClick={() => setPublishInfo(null)} className="btn btn-ghost ml-auto shrink-0 px-2 text-[11px]">
               关闭
             </button>
@@ -1432,8 +1436,24 @@ function DebugPanel({
       </div>
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
         <div className="text-[11px] text-[#6f6f78]">
-          耗时 {debug.duration_ms} ms · 输出 {debug.output?.count ?? 0} 条
+          耗时 {debug.duration_ms} ms · 输出 {debug.output?.count ?? debug.output?.records.length ?? 0} 条
+          {debug.output?.chart ? ' · 图表节点输出' : ''}
         </div>
+
+        {/* B2：图表节点试运行直接出图（引擎侧聚合结果渲染） */}
+        {debug.output?.chart && (
+          <div>
+            <div className="label mb-1.5">图表预览</div>
+            <div className="rounded-md border border-[#333338] bg-[#151517] p-2">
+              <Suspense fallback={<div className="h-[260px] animate-pulse bg-[#1c1c1f]" />}>
+                <ChartView chart={debug.output.chart} />
+              </Suspense>
+            </div>
+            <div className="mt-1.5 hint">
+              发布后开放端口 ?format=chart 返回同样的图表配置 JSON，前端可直接复用渲染。
+            </div>
+          </div>
+        )}
 
         <div>
           <div className="label mb-1.5">最终输出</div>

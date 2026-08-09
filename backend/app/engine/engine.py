@@ -7,12 +7,12 @@ from typing import Any, Callable, cast
 from .dsl import (
     BranchConfig, ConstantConfig, CsvSourceConfig, DataFrame, ExcelSourceConfig,
     Flow, HttpSourceConfig, JoinConfig, Node, OutputConfig, RunResult,
-    ScriptConfig, SqlSourceConfig, StartConfig, TransformConfig, UnionConfig,
+    ScriptConfig, SqlSourceConfig, StartConfig, TransformConfig, UnionConfig, ChartConfig,
 )
 from .nodes import (
     ConnectionProvider, FileProvider, execute_branch, execute_constant,
     execute_csv_source, execute_excel_source, execute_http_source, execute_join,
-    execute_output, execute_script, execute_sql_source, execute_start,
+    execute_output, execute_chart, execute_script, execute_sql_source, execute_start,
     execute_transform, execute_union,
 )
 from .validator import incoming_edges, outgoing_edges, validate
@@ -116,6 +116,13 @@ class Engine:
                         # Run 13：多输出端点——每个输出节点都收集最终结果
                         result.outputs[node.id] = execute_output(OutputConfig(**node.config), merged)
                         final_output = result.outputs[node.id]
+                    elif node.type == "chart":
+                        # 图表节点（输出类）：引擎侧聚合，最终输出含 chart 配置 JSON；
+                        # 节点自身输出帧 = 聚合后的数据帧（供 debug 面板/节点下方渲染）
+                        merged = _merge_inputs(inputs)
+                        final_output = execute_chart(ChartConfig(**node.config), merged)
+                        result.outputs[node.id] = final_output
+                        out = DataFrame.from_records(final_output["records"])
                     else:
                         raise ValueError(f"未知节点类型: {node.type}")
 

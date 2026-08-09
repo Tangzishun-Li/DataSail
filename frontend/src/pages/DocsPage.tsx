@@ -179,7 +179,7 @@ export default function DocsPage() {
         </Card>
 
         {/* 节点参考 */}
-        <h2 id="sec-nodes" className={S.h2}>3. 节点参考（9 种）</h2>
+        <h2 id="sec-nodes" className={S.h2}>3. 节点参考（10 种）</h2>
         <div className="grid gap-3 sm:grid-cols-2">
           <Card title="开始">
             声明请求参数（名称/类型/必填/默认值/说明）。试运行与开放 API 的表单都由它自动生成；
@@ -207,6 +207,13 @@ export default function DocsPage() {
           </Card>
           <Card title="条件分支">
             if/else 路由：连两条出边并在连线属性中分别设「是」「否」。
+          </Card>
+          <Card title="图表">
+            数据处理完直接在画布里出图（对标 DataEase/Tableau 的「数据即视图」）：
+            配置图表类型（柱状/折线/饼图）、X 轴分组字段、数值系列（可多系列）与聚合方式
+            （求和/平均/计数/最小/最大）。聚合发生在引擎侧（纯数据计算，无 UI 依赖），
+            试运行后图表节点卡片下方与结果面板直接渲染图表；发布后开放端口
+            <span className={S.code}>?format=chart</span> 返回同样的图表配置 JSON，前端可复用渲染。
           </Card>
           <Card title="输出">
             最终 JSON 响应：字段裁剪与重命名（空数组 = 全部字段）。
@@ -250,6 +257,23 @@ curl -X POST "http://127.0.0.1:8000/api/open/1/v1?page=2&page_size=20" \\
 curl "http://127.0.0.1:8000/api/open/1/v1?status=PAID&format=csv" \\
   -H "Authorization: Bearer ***" -o orders.csv
 # 或用请求头：-H "Accept: text/csv"`}</pre>
+        </Card>
+        <Card title="图表导出（?format=chart）">
+          <p className={S.p}>
+            流程最终输出为「图表」节点时，请求带 <span className={S.code}>?format=chart</span>
+            （POST/GET 均可），响应 <span className={S.code}>result</span> 为图表配置 JSON：
+            类型 / X 轴值与系列数值均已按配置聚合好，前端拿到即可直接渲染（如 ECharts），无需再算。
+          </p>
+          <pre className={S.pre}>{`# 图表配置 JSON（聚合结果，可直接喂给前端图表库）：
+curl "http://127.0.0.1:8000/api/open/1/v1?format=chart" \\
+  -H "Authorization: Bearer ***"
+
+# → result: {
+#     "type": "bar",
+#     "x": "city",
+#     "x_values": ["Beijing", "Shanghai"],
+#     "series": [{"field": "total", "label": "销售额", "values": [2230.0, 300.0]}]
+#   }`}</pre>
         </Card>
         <Card title="运行历史（监控）">
           <p className={S.p}>

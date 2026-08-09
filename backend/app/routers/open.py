@@ -5,6 +5,7 @@
 - GET：query string 即流程参数（?status=PAID&ids=["1","2"]，JSON 可解析的值自动转类型）
 - 分页：?page=2&page_size=10，仅当流程输出为列表时生效，meta 返回 total/page/page_size
 - CSV 导出：Accept: text/csv 或 ?format=csv，输出列表时返回 CSV 下载文件
+- 图表导出：?format=chart，流程最终输出为「图表」节点时返回 chart 配置 JSON（前端可直接渲染）
 - 运行历史：每次调用（含限流拒绝）写入 flow_runs 表，供「运行监控」查询
 """
 from __future__ import annotations
@@ -291,6 +292,26 @@ def _handle_open(
         output=output,
     )
 
+    # chart 导出：流程最终输出为「图表」节点时，返回可复用渲染的 chart 配置 JSON
+    if fmt == "chart":
+        chart = output.get("chart") if isinstance(output, dict) else None
+        if not chart:
+            raise HTTPException(
+                status_code=422,
+                detail="该流程输出不是图表：请在流程中使用「图表」节点作为最终输出（或去掉 format=chart）",
+            )
+        meta: dict[str, Any] = {
+            "flow_id": flow_id,
+            "version": version,
+            "duration_ms": executed["duration_ms"],
+            "format": "chart",
+        }
+        return Response(
+            content=json.dumps({"result": chart, "meta": meta}, ensure_ascii=False),
+            media_type="application/json",
+            headers={"X-RateLimit-Remaining": str(remaining)},
+        )
+
     # CSV 导出优先（输出含记录列表时）
     if records is not None and _wants_csv(accept, fmt):
         return _csv_response(records, flow_id, version)
@@ -327,7 +348,7 @@ def open_api_post(
     accept: str = Header(default=""),
     page: int | None = Query(default=None, ge=1),
     page_size: int | None = Query(default=None, ge=1, le=1000),
-    fmt: str | None = Query(default=None),
+    fmt: str | None = Query(default=None, alias="format"),
     output: str | None = Query(default=None, description="多输出端点：选取输出节点 id（Run 13）"),
 ):
     remaining = _check_key(api_key, flow_id, db)

@@ -45,6 +45,8 @@ interface Props {
   nodeLabelById?: Record<string, string>
   /** P0-3：父组件每次打开/加载流程时 +1，触发一次「视口策略」：记忆视口 > 1:1 居中开始节点 */
   focusEpoch?: number
+  /** 试运行各节点输出（B2：图表节点下方直接渲染图表） */
+  debugOutputs?: Record<string, { schema: { name: string; type: string }[]; records: any[] }>
 }
 
 type Snapshot = { nodes: Node[]; edges: Edge[] }
@@ -153,6 +155,8 @@ export default function FlowCanvas({
   nodeLabelById,
   focusEpoch = 0,
 }: Props) {
+  /** 试运行各节点输出（B2：图表节点下方直接渲染图表） */
+  debugOutputs?: Record<string, { schema: { name: string; type: string }[]; records: any[] }>
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [selected, setSelected] = useState<{ kind: 'node' | 'edge'; id: string } | null>(null)
@@ -276,6 +280,19 @@ export default function FlowCanvas({
     },
     [flowId]
   )
+
+  // 试运行输出 → 注入节点 data.debug（图表节点下方渲染小图；不写回 DSL）
+  useEffect(() => {
+    if (!debugOutputs) return
+    setNodes((prev) =>
+      prev.map((n) => {
+        const d = n.data as RFNodeData
+        const out = debugOutputs[n.id]
+        if (out && d.debug !== out) return { ...n, data: { ...d, debug: out } }
+        return n
+      })
+    )
+  }, [debugOutputs, setNodes])
 
   const emit = useCallback(
     (ns: Node[], es: Edge[]) => {
@@ -1429,6 +1446,7 @@ export default function FlowCanvas({
         <div className="relative h-full">
           <PropertyPanel
             nodes={nodes}
+            edges={edges}
             node={selectedNode}
             edge={selectedEdge}
             onUpdateNode={updateNode}
