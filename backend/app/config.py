@@ -15,8 +15,12 @@ class Settings(BaseSettings):
     # Fernet 密钥（加密数据源密码）。留空则自动生成并持久化到 .secret_key
     secret_key: str = ""
     # JWT
-    jwt_secret: str = "dev-secret-change-me"
+    jwt_secret: str = "dev-secret-change-me-in-production-please"
     jwt_expire_minutes: int = 60 * 24
+    # CORS：逗号分隔的允许来源；留空 = "*"（开发默认）。
+    # 生产环境务必设置（如 https://app.example.com），且只有显式来源列表时
+    # 才允许携带凭据（cors_allow_credentials 自动推导，见 main.py）
+    cors_origins: str = ""
     # Redis（Celery broker + 限流计数）。无 Redis 时限流降级内存
     redis_url: str = "redis://localhost:6379/0"
     # 默认管理员（首次启动自动创建）
