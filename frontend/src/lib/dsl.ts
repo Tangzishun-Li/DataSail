@@ -46,6 +46,16 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
       return { expressions: [] }
     case 'branch':
       return { condition: '' }
+    case 'window':
+      return {
+        function: 'row_number',
+        partition_by: [],
+        order_by: [{ field: '', direction: 'asc' }],
+        alias: '',
+        field: '',
+        offset: 1,
+        default: null,
+      }
     case 'output':
       return { fields: [] }
     case 'note':

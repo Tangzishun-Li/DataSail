@@ -110,6 +110,19 @@ function NodeSummary({ data }: { data: RFNodeData }) {
       )
     case 'transform':
       return <div className="text-[11px] text-[#6f6f78]">{OP_LABEL[cfg.operation] || cfg.operation}</div>
+    case 'window': {
+      const fnLabel = WINDOW_LABEL[cfg.function] || cfg.function || '未设置函数'
+      const parts = cfg.partition_by?.length ? `按 ${(cfg.partition_by || []).join(', ')} 分区` : '全表'
+      return (
+        <div className="break-words text-[11px] text-[#a1a1aa]">
+          {fnLabel}
+          <div className="text-[#6f6f78]">
+            {parts}
+            {cfg.alias ? ` → ${cfg.alias}` : ''}
+          </div>
+        </div>
+      )
+    }
     case 'branch':
       return <div className="max-h-10 overflow-hidden break-words font-mono text-[10px] text-[#a1a1aa]">{cfg.condition || '未设置条件'}</div>
     case 'output':
@@ -127,4 +140,12 @@ const OP_LABEL: Record<string, string> = {
   compute: '字段计算',
   sort: '排序',
   limit: '分页/截断',
+}
+
+const WINDOW_LABEL: Record<string, string> = {
+  row_number: '编号 row_number',
+  rank: '排名 rank',
+  dense_rank: '排名 dense_rank',
+  lag: '前一行 lag',
+  lead: '后一行 lead',
 }

@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 NodeType = Literal[
     "start", "sql_source", "join", "transform", "branch", "output",
     "union", "constant", "script", "http_source", "csv_source",
-    "excel_source", "note",
+    "excel_source", "note", "window",
 ]
 
 
@@ -237,6 +237,56 @@ class ScriptConfig(BaseModel):
     """
 
     expressions: list[ComputeExpr] = Field(default_factory=list)
+
+
+class WindowOrderField(BaseModel):
+    """窗口节点排序键：单行 {field, direction}。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+    field: str
+    direction: Literal["asc", "desc"] = "asc"
+
+
+class WindowConfig(BaseModel):
+    """窗口函数节点：over() 分区排序语义。
+
+    function:
+      - row_number: 分区内 1 起连续编号（唯一）
+      - rank:       并列同号、后续跳号（1,1,3）
+      - dense_rank: 并列同号、后续不跳号（1,1,2）
+      - lag:        取排序后前 offset 行 field 的值（越界填 default）
+      - lead:       取排序后后 offset 行 field 的值（越界填 default）
+    partition_by 为空 = 全表一个分区；order_by 为空 = 保持输入行序（rank 全并列）。
+    lag/lead 的 field 为空时取第一个排序字段；两者都为空则报错。
+    输出 = 原帧 + 追加 alias 列，行序与输入一致（与 SQL 窗口一致）。
+    """
+
+    function: Literal["row_number", "rank", "dense_rank", "lag", "lead"]
+    partition_by: list[str] = Field(default_factory=list)
+    order_by: list[WindowOrderField] = Field(default_factory=list)
+    # 输出列名（必填）
+    alias: str = ""
+    # lag/lead 专属：取值字段（空 = 第一个排序字段）与偏移/缺省值
+    field: str = ""
+    offset: int = 1
+    default: Any = None
+
+    @model_validator(mode="after")
+    def _check(self):
+        if not self.alias.strip():
+            raise ValueError("窗口函数节点缺少输出列名（alias 必填）")
+        if self.function in ("lag", "lead"):
+            if self.offset < 1:
+                raise ValueError(f"{self.function} 的 offset 必须 ≥ 1，收到: {self.offset}")
+            if not self.field.strip() and not self.order_by:
+                raise ValueError(f"{self.function} 需要取值字段 field 或排序字段 order_by（至少一项）")
+        for f in self.partition_by:
+            if not f.strip():
+                raise ValueError("分区字段（partition_by）不能包含空字段名")
+        for o in self.order_by:
+            if not o.field.strip():
+                raise ValueError("排序字段（order_by）不能包含空字段名")
+        return self
 
 
 class HttpSourceConfig(BaseModel):

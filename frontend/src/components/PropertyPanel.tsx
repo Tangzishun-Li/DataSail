@@ -5,7 +5,7 @@ import { dataSourceApi, filesApi } from '../api/client'
 import { NODE_META } from '../types'
 import type { StartParam } from '../types'
 import type { RFNodeData } from '../lib/dsl'
-import { Select, Toggle } from './ui'
+import { MultiSelect, Select, Toggle } from './ui'
 
 interface Props {
   nodes: Node[]
@@ -17,6 +17,8 @@ interface Props {
   /** 字段字典：字段名 → 中文备注（问题9：节点编辑时也能看到字段含义） */
   fieldNotes?: Record<string, string>
   onOpenFieldNotes?: () => void
+  /** E2：上游节点最近一次试运行的输出字段（窗口函数节点分区/排序字段选择用） */
+  upstreamFields?: string[]
 }
 
 /* ---------- 基础控件 ---------- */
@@ -149,7 +151,7 @@ function JsonArea({ label, value, onChange, rows, placeholder, hint }: { label: 
 
 /* ---------- 主面板 ---------- */
 
-export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes }: Props) {
+export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes, upstreamFields }: Props) {
   const data = node?.data as RFNodeData | undefined
   const cfg = useMemo(() => data?.config || {}, [data?.config])
   const [datasources, setDatasources] = useState<{ id: number; name: string; db_type: string }[]>([])
@@ -336,6 +338,10 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
 
         {nodeType === 'transform' && (
           <TransformEditor cfg={cfg} patchCfg={patchCfg} />
+        )}
+
+        {nodeType === 'window' && (
+          <WindowEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields ?? []} />
         )}
 
         {nodeType === 'branch' && (
@@ -647,6 +653,156 @@ function TransformEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg
           <Input label="跳过 offset" value={cfg.offset} onChange={(v) => patchCfg({ offset: Number(v) || 0 })} type="number" />
         </div>
       )}
+    </>
+  )
+}
+
+/* ---------- 窗口函数节点（Run 16 E2） ---------- */
+
+const WINDOW_FUNCTIONS = ['row_number', 'rank', 'dense_rank', 'lag', 'lead']
+const WINDOW_FUNC_LABELS: Record<string, string> = {
+  row_number: '编号 row_number（1,2,3…）',
+  rank: '排名 rank（并列跳号）',
+  dense_rank: '排名 dense_rank（并列不跳号）',
+  lag: '前一行 lag（环比昨日）',
+  lead: '后一行 lead',
+}
+
+interface WindowOrderRow {
+  field: string
+  direction: string
+}
+
+/** 上游字段选择器：有试运行 schema 时用下拉，否则退回手输 */
+function FieldPicker({
+  label,
+  value,
+  onChange,
+  options,
+  placeholder,
+  hint,
+}: {
+  label: string
+  value: string
+  onChange: (v: string) => void
+  options: string[]
+  placeholder?: string
+  hint?: string
+}) {
+  if (options.length > 0) {
+    return (
+      <SelectField
+        label={label}
+        value={value}
+        options={['', ...options]}
+        onChange={(v) => onChange(String(v))}
+        placeholder={placeholder ?? '选择字段…'}
+        mono
+      />
+    )
+  }
+  return <Input label={label} value={value} onChange={onChange} mono placeholder={placeholder} hint={hint} />
+}
+
+function WindowEditor({
+  cfg,
+  patchCfg,
+  upstreamFields,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  upstreamFields: string[]
+}) {
+  const fn = cfg.function ?? 'row_number'
+  const isLagLead = fn === 'lag' || fn === 'lead'
+  const orderBy: WindowOrderRow[] = cfg.order_by ?? []
+  const updateOrder = (i: number, patch: Partial<WindowOrderRow>) => {
+    const next = orderBy.map((s, idx) => (idx === i ? { ...s, ...patch } : s))
+    patchCfg({ order_by: next })
+  }
+  return (
+    <>
+      <SelectField
+        label="函数"
+        value={fn}
+        options={WINDOW_FUNCTIONS}
+        optionLabels={WINDOW_FUNC_LABELS}
+        onChange={(v) => patchCfg({ function: v })}
+      />
+
+      {upstreamFields.length > 0 ? (
+        <Field label="分区字段（可多选，空 = 全表一个分区）">
+          <MultiSelect
+            value={cfg.partition_by ?? []}
+            options={upstreamFields}
+            onChange={(v) => patchCfg({ partition_by: v.map(String) })}
+            placeholder="选择分区字段…"
+          />
+        </Field>
+      ) : (
+        <Input
+          label="分区字段（逗号分隔，空 = 全表一个分区）"
+          value={(cfg.partition_by ?? []).join(',')}
+          onChange={(v) => patchCfg({ partition_by: v.split(',').map((s: string) => s.trim()).filter(Boolean) })}
+          mono
+          hint="先试运行一次，即可从上游输出字段中直接点选。"
+        />
+      )}
+
+      <div className="space-y-2">
+        <span className="label">排序字段（分区内按此排序，可多行）</span>
+        {orderBy.map((s, i) => (
+          <div key={i} className="flex items-center gap-1.5">
+            <FieldPicker
+              label=""
+              value={s.field}
+              onChange={(v) => updateOrder(i, { field: v })}
+              options={upstreamFields}
+              placeholder="字段名"
+            />
+            <Select
+              value={s.direction}
+              options={['asc', 'desc']}
+              onChange={(v) => updateOrder(i, { direction: String(v) })}
+              optionLabels={{ asc: '升序', desc: '降序' }}
+            />
+            <button
+              onClick={() => patchCfg({ order_by: orderBy.filter((_: any, idx: number) => idx !== i) })}
+              className="btn btn-danger px-2 py-1 text-[11px]"
+            >
+              删
+            </button>
+          </div>
+        ))}
+        <button
+          onClick={() => patchCfg({ order_by: [...orderBy, { field: '', direction: 'asc' }] })}
+          className="btn w-full justify-center text-[11px]"
+        >
+          + 添加排序字段
+        </button>
+        <div className="hint">空值恒排最后（升降序一致）；多字段按顺序生效。</div>
+      </div>
+
+      <Input label="输出列名 alias（必填）" value={cfg.alias} onChange={(v) => patchCfg({ alias: v })} mono placeholder="如 rank_no / prev_sales" />
+
+      {isLagLead && (
+        <>
+          <FieldPicker
+            label="取值字段（空 = 第一个排序字段）"
+            value={cfg.field ?? ''}
+            onChange={(v) => patchCfg({ field: v })}
+            options={upstreamFields}
+            placeholder="要取前/后行值的字段"
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <Input label="偏移 offset" value={cfg.offset ?? 1} onChange={(v) => patchCfg({ offset: Number(v) || 1 })} type="number" hint="往前/后数几行（≥1）" />
+            <Input label="缺省 default" value={cfg.default ?? ''} onChange={(v) => patchCfg({ default: v })} placeholder="null" hint="越界时填充的值（默认 null）" />
+          </div>
+        </>
+      )}
+      <div className="rounded-md border border-[#f97316]/30 bg-[#f97316]/10 px-3 py-2 text-[11px] leading-relaxed text-[#fdba74]">
+        典型用法：分组 TopN = row_number 分区排序后接「数据转换 · 分页」；环比 = lag 按日期排序取上一行销量。
+      </div>
     </>
   )
 }

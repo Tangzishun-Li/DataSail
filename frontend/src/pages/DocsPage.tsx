@@ -12,7 +12,7 @@ const S = {
 const SECTIONS = [
   { id: 'sec-quick', no: '01', title: '快速开始', sub: '5 分钟跑通第一个数据端口' },
   { id: 'sec-datasource', no: '02', title: '数据源', sub: 'MySQL / PostgreSQL / SQLite' },
-  { id: 'sec-nodes', no: '03', title: '节点参考', sub: '9 种节点 · 傻瓜式 + 专业式' },
+  { id: 'sec-nodes', no: '03', title: '节点参考', sub: '10 种节点 · 傻瓜式 + 专业式' },
   { id: 'sec-api', no: '04', title: '发布与开放 API', sub: '版本迭代 · curl 调用 · 错误码' },
   { id: 'sec-apikey', no: '05', title: 'API Key', sub: '作用域 · 过期 · 限流' },
   { id: 'sec-benchmark', no: '06', title: '思维链基准', sub: '18 节点电商经营分析' },
@@ -179,7 +179,7 @@ export default function DocsPage() {
         </Card>
 
         {/* 节点参考 */}
-        <h2 id="sec-nodes" className={S.h2}>3. 节点参考（9 种）</h2>
+        <h2 id="sec-nodes" className={S.h2}>3. 节点参考（10 种）</h2>
         <div className="grid gap-3 sm:grid-cols-2">
           <Card title="开始">
             声明请求参数（名称/类型/必填/默认值/说明）。试运行与开放 API 的表单都由它自动生成；
@@ -207,6 +207,11 @@ export default function DocsPage() {
           </Card>
           <Card title="条件分支">
             if/else 路由：连两条出边并在连线属性中分别设「是」「否」。
+          </Card>
+          <Card title="窗口函数">
+            over() 分区排序：row_number 编号 / rank、dense_rank 排名（并列跳号或不跳号）/
+            lag、lead 取前后行（环比）。分区内排序后计算，输出保持原行序并追加一列，
+            可配合「数据转换 · 分页」做分组 TopN。
           </Card>
           <Card title="输出">
             最终 JSON 响应：字段裁剪与重命名（空数组 = 全部字段）。

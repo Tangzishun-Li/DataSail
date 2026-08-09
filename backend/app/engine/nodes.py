@@ -25,7 +25,7 @@ from .dsl import (
     Aggregation, BranchConfig, ColumnSchema, ComputeExpr, CsvSourceConfig,
     DataFrame, ExcelSourceConfig, FilterRule, HttpSourceConfig, JoinConfig,
     MapField, OutputConfig, SortField, SqlSourceConfig, StartConfig,
-    TransformConfig, clean_value,
+    TransformConfig, WindowConfig, WindowOrderField, clean_value,
 )
 from .sqlguard import validate_readonly_sql
 
@@ -822,3 +822,97 @@ def execute_script(cfg: ScriptConfig, df: DataFrame, overlay: dict[str, Any] | N
             r[e.as_] = safe_eval(e.expr, {**r, **overlay})
         out.append(r)
     return DataFrame.from_records(out)
+
+
+# ---------- window（Run 16 E2：窗口函数节点） ----------
+
+def _window_cmp(order: list[WindowOrderField]) -> Callable[[dict, dict], int]:
+    """窗口排序比较器：与 _transform_sort 同约定（None 恒排最后，升降序一致）。"""
+
+    def _cmp(a: dict, b: dict) -> int:
+        for o in order:
+            va, vb = a.get(o.field), b.get(o.field)
+            if va is None and vb is None:
+                continue
+            if va is None:
+                return 1  # None 恒排最后（升降序一致）
+            if vb is None:
+                return -1
+            try:
+                if va == vb:
+                    continue
+                less = va < vb
+            except TypeError:
+                less = str(va) < str(vb)
+            if o.direction == "desc":
+                less = not less
+            return -1 if less else 1
+        return 0
+
+    return _cmp
+
+
+def execute_window(cfg: WindowConfig, df: DataFrame) -> DataFrame:
+    """窗口函数节点：over() 分区排序语义（row_number/rank/dense_rank/lag/lead）。
+
+    - 分区（partition_by 为空 = 全表一个分区）内按 order_by 排序后计算；
+    - rank 并列同号、后续跳号；dense_rank 并列同号、后续不跳号；
+    - lag/lead 取排序后前/后 offset 行 field 的值，越界填 default；
+    - 输出保持输入行序（与 SQL 窗口一致：只追加列，不重排行）；
+    - 浮点值沿用 DataFrame.from_records 的 round 6 位清理。
+    """
+    known = {c.name for c in df.schema}
+    checked_fields = list(cfg.partition_by) + [o.field for o in cfg.order_by]
+    if cfg.function in ("lag", "lead") and cfg.field.strip():
+        checked_fields.append(cfg.field)
+    unknown = [f for f in checked_fields if f not in known]
+    if unknown:
+        raise ValueError(
+            f"窗口函数字段不存在于上游数据: {', '.join(unknown)}"
+            f"（可用字段: {', '.join(sorted(known)) or '无'}）"
+        )
+    if cfg.alias in known:
+        raise ValueError(f"输出列名 {cfg.alias!r} 与上游字段重名，请换一个别名")
+
+    # 分区（保持首次出现顺序）；行元组 = (原输入下标, 记录)，输出严格按输入行序
+    partitions: dict[tuple, list[tuple[int, dict]]] = {}
+    order_seen: list[tuple] = []
+    for i, rec in enumerate(df.records):
+        key = tuple(rec.get(f) for f in cfg.partition_by)
+        if key not in partitions:
+            partitions[key] = []
+            order_seen.append(key)
+        partitions[key].append((i, rec))
+
+    cmp_fn = _window_cmp(cfg.order_by)
+    fn = cfg.function
+    # lag/lead 的取值字段：显式 field 优先，否则取第一个排序字段
+    value_field = cfg.field.strip() or (cfg.order_by[0].field if cfg.order_by else "")
+
+    values: dict[int, Any] = {}
+    for key in order_seen:
+        rows = partitions[key]
+        n = len(rows)
+        # 分区内排序：只排原下标，输出仍按输入行序（与 SQL 窗口一致：不重排行）
+        if cfg.order_by and n > 1:
+            idx_sorted = sorted(range(n), key=cmp_to_key(lambda a, b: cmp_fn(rows[a][1], rows[b][1])))
+        else:
+            idx_sorted = list(range(n))
+        if fn == "row_number":
+            for pos, k in enumerate(idx_sorted):
+                values[rows[k][0]] = pos + 1
+        elif fn in ("rank", "dense_rank"):
+            rank = 0
+            prev_k: int | None = None
+            for pos, k in enumerate(idx_sorted):
+                if prev_k is None or cmp_fn(rows[prev_k][1], rows[k][1]) != 0:
+                    # rank：并列组内同号，下一组跳号到「1 + 前面行数」；dense_rank 只 +1
+                    rank = pos + 1 if fn == "rank" else rank + 1
+                values[rows[k][0]] = rank
+                prev_k = k
+        else:  # lag / lead
+            off = cfg.offset
+            for pos, k in enumerate(idx_sorted):
+                j = pos - off if fn == "lag" else pos + off
+                values[rows[k][0]] = rows[idx_sorted[j]][1].get(value_field) if 0 <= j < n else cfg.default
+    return DataFrame.from_records([{**rec, cfg.alias: values[i]} for i, rec in enumerate(df.records)])

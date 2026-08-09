@@ -508,6 +508,24 @@ export default function FlowCanvas({
     [selected, edges]
   )
 
+  // E2：选中节点的上游输出字段（来自最近一次试运行的 node_outputs；无试运行数据则为空 → 面板退回手输）
+  const upstreamFields = useMemo(() => {
+    if (!selectedNode || !runResult?.node_outputs) return []
+    const srcIds = edges.filter((e) => e.target === selectedNode.id).map((e) => e.source)
+    const fields: string[] = []
+    const seen = new Set<string>()
+    for (const sid of srcIds) {
+      const df = runResult.node_outputs[sid]
+      for (const c of df?.schema ?? []) {
+        if (!seen.has(c.name)) {
+          seen.add(c.name)
+          fields.push(c.name)
+        }
+      }
+    }
+    return fields
+  }, [selectedNode, runResult, edges])
+
   // 面板修改 → 同步画布 + DSL（用闭包取最新值，避免在 setState updater 内触发父组件更新）
   const updateNode = useCallback(
     (id: string, patch: Partial<{ label: string; config: Record<string, any> }>) => {
@@ -1315,6 +1333,7 @@ export default function FlowCanvas({
             onDelete={deleteSelected}
             fieldNotes={fieldNotes}
             onOpenFieldNotes={onOpenFieldNotes}
+            upstreamFields={upstreamFields}
           />
           <button
             onClick={() => setPanelOpen(false)}
