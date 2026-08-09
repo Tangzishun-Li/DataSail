@@ -53,7 +53,7 @@ def create_api_key(body: ApiKeyCreate, request: Request, db: Session = Depends(g
 
 
 @router.patch("/{key_id}", response_model=ApiKeyOut)
-def update_key(
+def patch_api_key(
     key_id: int,
     request: Request,
     enabled: bool | None = None,
