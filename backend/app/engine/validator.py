@@ -51,7 +51,11 @@ def outgoing_edges(flow: Flow, node_id: str) -> list[Edge]:
 
 
 def validate(flow: Flow) -> list[Node]:
-    """整体校验：节点 id 唯一 + 拓扑排序 + join 引用存在。"""
+    """整体校验：节点 id 唯一 + 拓扑排序 + join 引用存在。
+
+    注意：不校验「至少一个节点」——空 DSL 允许保存（新建流程/清空画布后保存），
+    该约束推迟到发布 / 试运行阶段强制（见 routers/flows.py）。
+    """
     ids = [n.id for n in flow.nodes]
     if len(ids) != len(set(ids)):
         raise DslValidationError("节点 id 必须唯一")
