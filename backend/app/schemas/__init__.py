@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -28,8 +28,8 @@ class FirstRunOut(BaseModel):
 class UserOut(BaseModel):
     id: int
     username: str
-    nickname: Optional[str] = None
-    email: Optional[str] = None
+    nickname: str | None = None
+    email: str | None = None
     is_admin: bool = False
     is_active: bool = True
     created_at: datetime | None = None
@@ -41,8 +41,8 @@ class UserOut(BaseModel):
 class MePatch(BaseModel):
     """当前用户修改自己的资料：昵称 / 邮箱（缺省字段保持不变；空字符串视为清除）。"""
 
-    nickname: Optional[str] = Field(default=None, max_length=64)
-    email: Optional[str] = Field(default=None, max_length=128)
+    nickname: str | None = Field(default=None, max_length=64)
+    email: str | None = Field(default=None, max_length=128)
 
 
 class PasswordChange(BaseModel):

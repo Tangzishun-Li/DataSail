@@ -91,8 +91,6 @@ def resolve_open_caller(
     if not token:
         raise HTTPException(status_code=401, detail="缺少 API Key 或登录凭证")
     # 1) API Key 优先（哈希查找）
-    import hashlib
-
     key_hash = hashlib.sha256(token.encode()).hexdigest()
     api_key = db.query(ApiKey).filter(ApiKey.key_hash == key_hash).first()
     if api_key:
