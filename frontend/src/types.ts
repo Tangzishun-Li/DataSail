@@ -129,6 +129,7 @@ export interface FlowRun {
   error: string
   row_count: number
   params_keys: string[]
+  has_snapshot: boolean
   created_at: string | null
   /** Run 13 运行详情：完整入参 / 出参 / 节点耗时 */
   params?: Record<string, any> | null
@@ -175,6 +176,32 @@ export interface DslDiffResult {
   }
   nodes: { added: DslDiffNode[]; removed: DslDiffNode[]; modified: DslDiffNode[] }
   edges: { added: DslDiffEdge[]; removed: DslDiffEdge[]; modified: DslDiffEdge[] }
+}
+
+/** 两次运行结果对比（D2） */
+export interface RunDiffRow {
+  state: 'added' | 'removed' | 'modified' | 'unchanged'
+  old: Record<string, any> | null
+  new: Record<string, any> | null
+}
+
+export interface RunDiff {
+  run_id: number
+  against_id: number
+  summary: {
+    old_row_count: number
+    new_row_count: number
+    added: number | null
+    removed: number | null
+    modified: number | null
+    unchanged: number | null
+    columns: string[]
+    key: string | null
+    full: boolean
+    col_changed: string[]
+  }
+  rows: RunDiffRow[]
+  note: string | null
 }
 
 export interface ScheduleItem {

@@ -262,6 +262,8 @@ class FlowRun(Base):
     output: Mapped[Any | None] = mapped_column(JSON, nullable=True)  # 最终输出（Run 13 运行详情页）
     node_outputs: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 试运行专用
     node_durations: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 节点耗时瀑布（Run 13）
+
+    result_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 结果摘要（D2 对比用）
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
 
     flow: Mapped[Flow | None] = relationship(back_populates="runs")

@@ -18,7 +18,7 @@ import { checkFlowHealth } from '../lib/healthcheck'
 import type { HealthIssue } from '../lib/healthcheck'
 import { bindTemplateDatasource, getTemplate } from '../lib/templates'
 import { NODE_META } from '../types'
-import type { DebugResult, FlowDSL, FlowNode, FlowRun, StartParam } from '../types'
+import type { DebugResult, FlowDSL, FlowNode, FlowRun, RunDiff, RunDiffRow, StartParam } from '../types'
 
 // 按需加载 ECharts：只有试运行结果是图表节点时才拉取（避免全量打包爆体积）
 const ChartView = lazy(() => import('../components/ChartView'))
@@ -73,6 +73,12 @@ export default function FlowEditorPage() {
   const [runsOpen, setRunsOpen] = useState(false)
   const [runs, setRuns] = useState<FlowRun[] | null>(null)
   const [runsError, setRunsError] = useState('')
+  /* ---------- D2 运行结果对比 ---------- */
+  const [diffFor, setDiffFor] = useState<FlowRun | null>(null)
+  const [diff, setDiff] = useState<RunDiff | null>(null)
+  const [diffError, setDiffError] = useState('')
+  const [diffLoading, setDiffLoading] = useState(false)
+  const [diffOnlyChanged, setDiffOnlyChanged] = useState(true)
 
   /* ---------- Run 10 新增状态：功能区 / 字段字典 / 备注弹窗 / 撤销重做 / 归档删除 ---------- */
   const [ribbonTab, setRibbonTab] = useState<RibbonTab>('run')
@@ -397,6 +403,27 @@ export default function FlowEditorPage() {
       flash(false, `加载运行详情失败：${err.message}`)
     } finally {
       setRunDetailLoading(false)
+    }
+  }
+
+  /** 与上一次运行对比（D2）：runs 按 id 倒序，找当前行之后最近一条有结果快照的记录 */
+  const openDiff = async (run: FlowRun) => {
+    const prev = runs?.find((r) => r.id < run.id && r.has_snapshot)
+    if (!prev) {
+      flash(false, '没有更早的、带有结果快照的运行可对比')
+      return
+    }
+    setDiffFor(run)
+    setDiff(null)
+    setDiffError('')
+    setDiffLoading(true)
+    try {
+      const d = await runsApi.diff(run.id, prev.id)
+      setDiff(d)
+    } catch (err: any) {
+      setDiffError(err.message || '对比失败')
+    } finally {
+      setDiffLoading(false)
     }
   }
 
@@ -1224,6 +1251,7 @@ export default function FlowEditorPage() {
                       <th className="px-3 py-2 font-medium">行数</th>
                       <th className="px-3 py-2 font-medium">参数</th>
                       <th className="px-3 py-2 font-medium">错误</th>
+                      <th className="px-3 py-2 font-medium">操作</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1256,11 +1284,175 @@ export default function FlowEditorPage() {
                         <td className="max-w-[180px] truncate px-3 py-2 text-[#fca5a5]" title={r.error}>
                           {r.error || '—'}
                         </td>
+                        <td className="whitespace-nowrap px-3 py-2">
+                          {r.has_snapshot ? (
+                            <button
+                              onClick={() => openDiff(r)}
+                              className="btn btn-ghost px-2 py-0.5 text-[11px]"
+                              title="与上一次有快照的运行结果对比（新增/删除/修改）"
+                            >
+                              与上次对比
+                            </button>
+                          ) : (
+                            <span className="text-[10px] text-[#52525b]" title="失败/限流或无结果输出的运行没有结果快照，无法对比">
+                              无快照
+                            </span>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
+            )}
+          </div>
+        </Modal>
+      )}
+
+      {/* 运行结果对比弹窗（D2） */}
+      {diffFor && (
+        <Modal title={`结果对比 · 运行 #${diffFor.id} 与上一次`} width={960} onClose={() => setDiffFor(null)}>
+          <div className="space-y-3">
+            {diffError && <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{diffError}</div>}
+            {diffLoading && <div className="py-8 text-center text-xs text-[#6f6f78]">对比中…</div>}
+            {diff && (
+              <>
+                {/* 顶部汇总：+N / -N / 改 N */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {diff.summary.full ? (
+                    <>
+                      <span className="rounded-md bg-[#22c55e]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[#86efac]">
+                        +{diff.summary.added}
+                      </span>
+                      <span className="rounded-md bg-[#ef4444]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[#fca5a5]">
+                        -{diff.summary.removed}
+                      </span>
+                      <span className="rounded-md bg-[#f59e0b]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[#fcd34d]">
+                        改 {diff.summary.modified}
+                      </span>
+                      <span className="rounded-md bg-[#232327] px-2.5 py-1 font-mono text-[13px] text-[#a1a1aa]">
+                        {diff.summary.unchanged} 行未变
+                      </span>
+                    </>
+                  ) : (
+                    <span className="rounded-md bg-[#232327] px-2.5 py-1 font-mono text-[13px] text-[#a1a1aa]">
+                      行数 {diff.summary.old_row_count} → {diff.summary.new_row_count}
+                      {diff.summary.col_changed.length > 0 && (
+                        <span className="ml-2 text-[#fcd34d]">列变化：{diff.summary.col_changed.join('、')}</span>
+                      )}
+                    </span>
+                  )}
+                  <span className="text-[11px] text-[#6f6f78]">
+                    运行 #{diff.against_id} → #{diff.run_id}（{diff.summary.old_row_count} 行 → {diff.summary.new_row_count} 行）
+                    {diff.summary.full && (
+                      <span className="ml-1.5">
+                        · {diff.summary.key ? `按主键 ${diff.summary.key} 配对` : '按整行值配对（无唯一键）'}
+                      </span>
+                    )}
+                  </span>
+                </div>
+                {diff.note && (
+                  <div className="rounded-md border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-3 py-2 text-xs text-[#fcd34d]">{diff.note}</div>
+                )}
+                {/* 图例 + 显示选项 */}
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-3 text-[10px] text-[#6f6f78]">
+                    <span className="flex items-center gap-1">
+                      <i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[#22c55e]/30" />
+                      新增
+                    </span>
+                    <span className="flex items-center gap-1">
+                      <i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[#ef4444]/30" />
+                      删除
+                    </span>
+                    <span className="flex items-center gap-1">
+                      <i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[#f59e0b]/30" />
+                      修改（旧值 → 新值）
+                    </span>
+                  </div>
+                  <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[#a1a1aa]">
+                    仅显示变化行
+                    <Toggle checked={diffOnlyChanged} onChange={setDiffOnlyChanged} />
+                  </label>
+                </div>
+                {/* 差异表 */}
+                {diff.rows.length === 0 && diff.summary.full && (
+                  <div className="rounded-md border border-dashed border-[#333338] p-6 text-center text-xs text-[#6f6f78]">
+                    两次运行结果完全一致，没有差异行。
+                  </div>
+                )}
+                {diff.summary.columns.length === 0 && diff.summary.full && diff.rows.length === 0 && (
+                  <div className="rounded-md border border-dashed border-[#333338] p-6 text-center text-xs text-[#6f6f78]">
+                    两次运行结果均为空（0 行），无差异。
+                  </div>
+                )}
+                {diff.summary.columns.length > 0 && (
+                  <div className="max-h-[46vh] overflow-auto rounded-md border border-[#333338]">
+                    <table className="w-full text-left text-xs">
+                      <thead className="sticky top-0 z-10">
+                        <tr className="border-b border-[#333338] bg-[#232327] text-[10px] uppercase tracking-wider text-[#6f6f78]">
+                          <th className="w-16 px-3 py-2 font-medium">变化</th>
+                          {diff.summary.columns.map((c) => (
+                            <th key={c} className="whitespace-nowrap px-3 py-2 font-mono font-medium">
+                              {c}
+                              {diff.summary.col_changed.includes(c) && <span className="ml-1 text-[#fcd34d]">*</span>}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {diff.rows
+                          .filter((row) => !diffOnlyChanged || row.state !== 'unchanged')
+                          .map((row, i) => (
+                            <tr
+                              key={i}
+                              className={`border-b border-[#26262b] last:border-0 ${
+                                row.state === 'added'
+                                  ? 'bg-[#22c55e]/10'
+                                  : row.state === 'removed'
+                                    ? 'bg-[#ef4444]/10'
+                                    : row.state === 'modified'
+                                      ? 'bg-[#f59e0b]/10'
+                                      : 'opacity-45'
+                              }`}
+                            >
+                              <td className="px-3 py-1.5">
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                    row.state === 'added'
+                                      ? 'bg-[#22c55e]/20 text-[#86efac]'
+                                      : row.state === 'removed'
+                                        ? 'bg-[#ef4444]/20 text-[#fca5a5]'
+                                        : row.state === 'modified'
+                                          ? 'bg-[#f59e0b]/20 text-[#fcd34d]'
+                                          : 'bg-[#232327] text-[#6f6f78]'
+                                  }`}
+                                >
+                                  {row.state === 'added' ? '新增' : row.state === 'removed' ? '删除' : row.state === 'modified' ? '修改' : '未变'}
+                                </span>
+                              </td>
+                              {diff.summary.columns.map((c) => (
+                                <td key={c} className="max-w-[240px] truncate px-3 py-1.5 font-mono text-[11px]" title={cellTitle(row, c)}>
+                                  {row.state === 'modified' ? (
+                                    <>
+                                      <span className="text-[#fca5a5] line-through">{fmtCell(row.old?.[c])}</span>
+                                      <span className="mx-1 text-[#52525b]">→</span>
+                                      <span className="text-[#fcd34d]">{fmtCell(row.new?.[c])}</span>
+                                    </>
+                                  ) : row.state === 'removed' ? (
+                                    <span className="text-[#fca5a5]/90">{fmtCell(row.old?.[c])}</span>
+                                  ) : (
+                                    <span className="text-[#d4d4d8]">{fmtCell(row.new?.[c])}</span>
+                                  )}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </Modal>
@@ -2186,6 +2378,15 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
       </div>
     </Modal>
   )
+}
+
+const fmtCell = (v: any): string =>
+  v === null || v === undefined ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v)
+
+const cellTitle = (row: RunDiffRow, col: string): string => {
+  const oldV = fmtCell(row.old?.[col])
+  const newV = fmtCell(row.new?.[col])
+  return row.state === 'modified' ? `旧值 ${oldV} → 新值 ${newV}` : row.state === 'removed' ? `删除行：${oldV}` : `新增行：${newV}`
 }
 
 function RunDetailDialog({

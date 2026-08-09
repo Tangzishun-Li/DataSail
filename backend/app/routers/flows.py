@@ -19,6 +19,7 @@ from ..engine.dsl import Edge, Flow as FlowModel, FlowGroup, Node
 from ..engine.engine import Engine
 from ..engine.validator import DslValidationError, topological_order, validate, validate_groups
 from ..models import DataSource, Flow, FlowRun, FlowShare, FlowVersion, User
+from ..runlog import build_snapshot
 from ..schemas import DebugRunRequest, FlowOut, FlowPatch, FlowSave
 from ..share import (
     default_expiry,
@@ -399,6 +400,8 @@ def debug_run(
             output=result.output,
             node_outputs=node_outputs,
             node_durations=result.node_durations or None,
+
+            result_snapshot=build_snapshot(result.output),
         )
     )
     db.commit()

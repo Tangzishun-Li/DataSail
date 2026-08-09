@@ -26,6 +26,7 @@ from ..engine.engine import Engine
 from ..engine.validator import validate
 from ..models import DataSource, Flow, FlowRun, FlowVersion
 from ..ratelimit import check_rate_limit
+from ..runlog import build_snapshot
 from .deps import resolve_api_key
 
 router = APIRouter(prefix="/api/open", tags=["open"])
@@ -50,6 +51,8 @@ def _record(
     output: Any = None,
     node_outputs: dict | None = None,
     node_durations: dict | None = None,
+
+    result_snapshot: dict | None = None,
 ) -> None:
     db.add(
         FlowRun(
@@ -66,6 +69,8 @@ def _record(
             output=output,
             node_outputs=node_outputs,
             node_durations=node_durations,
+
+            result_snapshot=result_snapshot,
         )
     )
     db.commit()
@@ -290,6 +295,8 @@ def _handle_open(
         params_keys=list(params.keys()),
         params=params,
         output=output,
+
+        result_snapshot=build_snapshot(output),
     )
 
     # chart 导出：流程最终输出为「图表」节点时，返回可复用渲染的 chart 配置 JSON
