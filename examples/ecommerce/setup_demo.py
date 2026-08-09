@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """思维链基准验证：用 DataSail 搭建 18 节点「电商经营分析」长链并端到端跑通。
 
+流程 DSL 见 flows/ecommerce_analysis.json —— 该文件可直接在流程页点「导入」使用
+（导入后数据源引用会被置空，需重新选择；本脚本则自动替换占位符后走 API 创建）。
+
 思维链（对应文档页的思维导图）：
   start(月份/阈值/TopN)
     ├─ 订单明细 SQL ─ 过滤(已支付) ─ 月度聚合(商品×用户)
@@ -17,6 +20,7 @@
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -24,6 +28,9 @@ import httpx
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
 DB_PATH = (Path(__file__).parent / "ecommerce.db").resolve()
+FLOW_FILE = Path(__file__).parent / "flows" / "ecommerce_analysis.json"
+# sql_source 节点里的数据源占位符（-1 表示「需配置数据源」；scripts/validate_examples.py 同约定）
+PLACEHOLDER_DS_ID = -1
 
 c = httpx.Client(base_url=BASE, timeout=60)
 
@@ -34,123 +41,17 @@ def check(resp: httpx.Response, what: str) -> None:
     print(f"  [ok] {what}")
 
 
-def build_dsl(ds_id: int) -> dict:
-    """18 节点长链 DSL（不带 position：前端打开时自动分层布局，验证「自动生成不重叠」）。"""
-    def n(id_: str, type_: str, label: str, config: dict) -> dict:
-        return {"id": id_, "type": type_, "label": label, "config": config}
+def load_flow(ds_id: int) -> dict:
+    """读取示例流程包，把数据源占位符替换为真实 datasource id。
 
-    def e(id_: str, src: str, tgt: str, condition: bool | None = None) -> dict:
-        edge = {"id": id_, "source": src, "target": tgt}
-        if condition is not None:
-            edge["condition"] = condition
-        return edge
-
-    nodes = [
-        n("n1", "start", "开始", {"params": [
-            {"name": "month", "type": "string", "required": True, "default": "2026-01", "description": "统计月份（YYYY-MM）"},
-            {"name": "threshold", "type": "float", "required": False, "default": 5000, "description": "重点商品销售额阈值"},
-            {"name": "top_n", "type": "integer", "required": False, "default": 10, "description": "输出条数"},
-        ]}),
-        n("n2", "sql_source", "订单明细", {
-            "datasource_id": ds_id,
-            "sql": "SELECT o.id, o.product_id, o.user_id, o.qty, o.amount, o.status, o.order_month FROM orders o WHERE o.order_month = '{{month}}'",
-            "params": {"month": "input.month"},
-        }),
-        n("n3", "transform", "过滤已支付", {"operation": "filter", "rules": [{"expr": "status == 'PAID'"}]}),
-        n("n4", "transform", "月度聚合", {
-            "operation": "aggregate",
-            "group_by": ["product_id", "user_id"],
-            "aggregations": [
-                {"field": "amount", "func": "sum", "as": "amount"},
-                {"field": "qty", "func": "sum", "as": "qty"},
-                {"field": "id", "func": "count", "as": "order_cnt"},
-            ],
-        }),
-        n("n5", "sql_source", "商品目录", {
-            "datasource_id": ds_id,
-            "sql": "SELECT id, name, category, cost_price, sale_price FROM products",
-            "params": {},
-        }),
-        n("n6", "transform", "类目映射", {
-            "operation": "map",
-            "fields": [
-                {"field": "id", "as": "pid"},
-                {"field": "name", "as": "product_name"},
-                {"field": "category", "as": "category"},
-                {"field": "cost_price", "as": "cost_price"},
-            ],
-        }),
-        n("n7", "sql_source", "用户画像", {
-            "datasource_id": ds_id,
-            "sql": "SELECT id, name, vip, city FROM users",
-            "params": {},
-        }),
-        n("n8", "transform", "高价值用户", {"operation": "filter", "rules": [{"expr": "vip == 1"}]}),
-        n("n9", "join", "订单×商品", {
-            "left_node": "n4", "right_node": "n6", "join_type": "inner",
-            "left_key": "product_id", "right_key": "pid", "right_prefix": "",
-        }),
-        n("n10", "join", "订单×用户", {
-            "left_node": "n9", "right_node": "n8", "join_type": "inner",
-            "left_key": "user_id", "right_key": "id", "right_prefix": "",
-        }),
-        n("n11", "script", "毛利计算", {"expressions": [
-            {"as": "gross", "expr": "amount"},
-            {"as": "cost", "expr": "cost_price * qty"},
-            {"as": "margin", "expr": "gross - cost"},
-            {"as": "margin_rate", "expr": "round(margin / gross * 100, 1)"},
-        ]}),
-        n("n12", "transform", "销售额分层", {
-            "operation": "aggregate",
-            "group_by": ["product_name", "category"],
-            "aggregations": [
-                {"field": "gross", "func": "sum", "as": "sales"},
-                {"field": "qty", "func": "sum", "as": "qty"},
-                {"field": "margin", "func": "sum", "as": "margin"},
-                {"field": "order_cnt", "func": "sum", "as": "order_cnt"},
-            ],
-        }),
-        n("n13", "branch", "销售额阈值", {"condition": "sales >= threshold", "variables": {}}),
-        n("n14", "transform", "重点商品标记", {
-            "operation": "compute",
-            "expressions": [{"as": "label", "expr": "'重点'"}, {"as": "priority", "expr": "1"}],
-        }),
-        n("n15", "transform", "潜力商品标记", {
-            "operation": "compute",
-            "expressions": [{"as": "label", "expr": "'潜力'"}, {"as": "priority", "expr": "0"}],
-        }),
-        n("n16", "union", "合并两路", {"operation": "union"}),
-        n("n17", "transform", "按销售额排序", {
-            "operation": "sort",
-            "sort_by": [{"field": "sales", "order": "desc"}, {"field": "label", "order": "asc"}],
-        }),
-        n("n18", "transform", "TopN 截取", {
-            "operation": "limit",
-            "limit": "input.top_n",
-            "offset": 0,
-        }),
-        n("n19", "output", "输出", {"fields": [
-            {"field": "product_name", "as": "product"},
-            {"field": "category", "as": "category"},
-            {"field": "label", "as": "label"},
-            {"field": "sales", "as": "sales"},
-            {"field": "qty", "as": "qty"},
-            {"field": "margin", "as": "margin"},
-            {"field": "order_cnt", "as": "order_cnt"},
-        ]}),
-    ]
-    edges = [
-        e("e1", "n1", "n2"), e("e2", "n2", "n3"), e("e3", "n3", "n4"),
-        e("e4", "n1", "n5"), e("e5", "n5", "n6"),
-        e("e6", "n1", "n7"), e("e7", "n7", "n8"),
-        e("e8", "n4", "n9"), e("e9", "n6", "n9"),
-        e("e10", "n9", "n10"), e("e11", "n8", "n10"),
-        e("e12", "n10", "n11"), e("e13", "n11", "n12"), e("e14", "n12", "n13"),
-        e("e15", "n13", "n14", True), e("e16", "n13", "n15", False),
-        e("e17", "n14", "n16"), e("e18", "n15", "n16"),
-        e("e19", "n16", "n17"), e("e20", "n17", "n18"), e("e21", "n18", "n19"),
-    ]
-    return {"nodes": nodes, "edges": edges}
+    返回可直接 POST /api/flows 的 {name, description, dsl}。
+    """
+    pkg = json.loads(FLOW_FILE.read_text(encoding="utf-8"))
+    dsl = pkg["dsl"]
+    for node in dsl["nodes"]:
+        if node.get("type") == "sql_source" and node["config"].get("datasource_id") == PLACEHOLDER_DS_ID:
+            node["config"]["datasource_id"] = ds_id
+    return {"name": pkg["name"], "description": pkg["description"], "dsl": dsl}
 
 
 def main() -> None:
@@ -171,11 +72,8 @@ def main() -> None:
     r = c.post(f"/api/datasources/{ds_id}/test", headers=h)
     check(r, f"测试连接: {r.json()['message']}")
 
-    r = c.post("/api/flows", headers=h, json={
-        "name": "电商经营分析（思维链基准）",
-        "description": "18 节点长链：订单×商品×用户 → 毛利计算 → 阈值分支 → 双路合并 → TopN。打开时自动分层布局。",
-        "dsl": build_dsl(ds_id),
-    })
+    flow = load_flow(ds_id)
+    r = c.post("/api/flows", headers=h, json=flow)
     check(r, "创建流程（DSL 校验通过）")
     flow_id = r.json()["id"]
 

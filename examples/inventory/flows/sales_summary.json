@@ -1,0 +1,37 @@
+{
+  "name": "销售汇总",
+  "description": "按月汇总销售额，支持月份过滤与分页（进销存-报表）",
+  "example_run": {
+    "params": { "month": "2026-07" },
+    "expect": { "min_rows": 8, "note": "2026-07 共 8 行，按销售额降序（金龙鱼 249.5 居首）" }
+  },
+  "dsl": {
+    "nodes": [
+      { "id": "start", "type": "start", "label": "开始", "position": { "x": 40, "y": 200 }, "config": { "params": [
+        { "name": "month", "type": "string", "required": false, "default": "", "description": "YYYY-MM 过滤，留空查全部" },
+        { "name": "page_size", "type": "integer", "required": false, "default": 10, "description": "每页条数" },
+        { "name": "offset", "type": "integer", "required": false, "default": 0, "description": "跳过条数" }
+      ] } },
+      { "id": "sales", "type": "sql_source", "label": "销售按月分组", "position": { "x": 260, "y": 200 }, "config": {
+        "datasource_id": -1,
+        "sql": "SELECT strftime('%Y-%m', so.created_at) AS month,\n        p.name AS product_name,\n        SUM(so.qty) AS qty,\n        SUM(so.qty * so.unit_price) AS amount\n    FROM sale_out so\n    JOIN products p ON p.id = so.product_id\n    WHERE ({{month}} = '' OR strftime('%Y-%m', so.created_at) = {{month}})\n    GROUP BY month, p.name\n    ORDER BY month DESC\n    LIMIT {{page_size}} OFFSET {{offset}}",
+        "params": {}
+      } },
+      { "id": "sort_amount", "type": "transform", "label": "按销售额排序", "position": { "x": 480, "y": 200 }, "config": {
+        "operation": "sort",
+        "sort_by": [{ "field": "amount", "order": "desc" }]
+      } },
+      { "id": "out", "type": "output", "label": "输出", "position": { "x": 700, "y": 200 }, "config": { "fields": [
+        { "field": "month", "as": "month" },
+        { "field": "product_name", "as": "product" },
+        { "field": "qty", "as": "qty" },
+        { "field": "amount", "as": "amount" }
+      ] } }
+    ],
+    "edges": [
+      { "id": "e1", "source": "start", "target": "sales" },
+      { "id": "e2", "source": "sales", "target": "sort_amount" },
+      { "id": "e3", "source": "sort_amount", "target": "out" }
+    ]
+  }
+}

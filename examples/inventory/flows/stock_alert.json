@@ -1,0 +1,52 @@
+{
+  "name": "库存预警",
+  "description": "库存低于阈值自动标记预警/正常（进销存-预警）",
+  "example_run": {
+    "params": {},
+    "expect": { "min_rows": 8, "note": "默认阈值 20：奥利奥 15 / 火腿肠 7 标记「预警」，其余「正常」" }
+  },
+  "dsl": {
+    "nodes": [
+      { "id": "start", "type": "start", "label": "开始", "position": { "x": 40, "y": 200 }, "config": { "params": [
+        { "name": "threshold", "type": "integer", "required": false, "default": 20, "description": "库存低于该值触发预警" }
+      ] } },
+      { "id": "stock_query", "type": "sql_source", "label": "库存汇总查询", "position": { "x": 260, "y": 200 }, "config": {
+        "datasource_id": -1,
+        "sql": "SELECT p.id, p.name, p.category, p.cost_price, p.sale_price,\n    COALESCE(pi_sum.qty, 0) AS in_qty,\n    COALESCE(so_sum.qty, 0) AS out_qty\nFROM products p\nLEFT JOIN (SELECT product_id, SUM(qty) AS qty FROM purchase_in GROUP BY product_id) pi_sum\n    ON pi_sum.product_id = p.id\nLEFT JOIN (SELECT product_id, SUM(qty) AS qty FROM sale_out GROUP BY product_id) so_sum\n    ON so_sum.product_id = p.id",
+        "params": {}
+      } },
+      { "id": "calc", "type": "transform", "label": "计算库存", "position": { "x": 480, "y": 200 }, "config": {
+        "operation": "compute",
+        "expressions": [{ "as": "stock", "expr": "in_qty - out_qty" }]
+      } },
+      { "id": "warn", "type": "branch", "label": "库存是否低于阈值", "position": { "x": 700, "y": 200 }, "config": {
+        "condition": "stock < threshold"
+      } },
+      { "id": "mark_warn", "type": "transform", "label": "标记预警", "position": { "x": 640, "y": 40 }, "config": {
+        "operation": "compute",
+        "expressions": [{ "as": "level", "expr": "'预警'" }, { "as": "note", "expr": "'库存低于阈值，请补货'" }]
+      } },
+      { "id": "mark_ok", "type": "transform", "label": "标记正常", "position": { "x": 640, "y": 360 }, "config": {
+        "operation": "compute",
+        "expressions": [{ "as": "level", "expr": "'正常'" }, { "as": "note", "expr": "'库存充足'" }]
+      } },
+      { "id": "out", "type": "output", "label": "输出", "position": { "x": 920, "y": 200 }, "config": { "fields": [
+        { "field": "id", "as": "productId" },
+        { "field": "name", "as": "name" },
+        { "field": "category", "as": "category" },
+        { "field": "stock", "as": "stock" },
+        { "field": "level", "as": "level" },
+        { "field": "note", "as": "note" }
+      ] } }
+    ],
+    "edges": [
+      { "id": "e1", "source": "start", "target": "stock_query" },
+      { "id": "e2", "source": "stock_query", "target": "calc" },
+      { "id": "e3", "source": "calc", "target": "warn" },
+      { "id": "e4", "source": "warn", "target": "mark_warn", "condition": true },
+      { "id": "e5", "source": "warn", "target": "mark_ok", "condition": false },
+      { "id": "e6", "source": "mark_warn", "target": "out" },
+      { "id": "e7", "source": "mark_ok", "target": "out" }
+    ]
+  }
+}
