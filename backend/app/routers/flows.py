@@ -13,9 +13,9 @@ from sqlalchemy.orm import Session
 
 from ..datasource import build_engine_map
 from ..db import get_db
-from ..engine.dsl import Edge, Flow as FlowModel, Node
+from ..engine.dsl import Edge, Flow as FlowModel, FlowGroup, Node
 from ..engine.engine import Engine
-from ..engine.validator import DslValidationError, topological_order, validate
+from ..engine.validator import DslValidationError, topological_order, validate, validate_groups
 from ..models import DataSource, Flow, FlowRun, FlowShare, FlowVersion, User
 from ..schemas import DebugRunRequest, FlowOut, FlowPatch, FlowSave
 from ..share import (
@@ -79,6 +79,7 @@ def _dsl_to_flow(flow: Flow, dsl: dict, allow_empty: bool = False) -> FlowModel:
             name=flow.name,
             nodes=[Node(**n) for n in dsl.get("nodes", [])],
             edges=[Edge(**e) for e in dsl.get("edges", [])],
+            groups=[FlowGroup(**g) for g in dsl.get("groups", [])],
         )
         if not allow_empty:
             validate(f)
@@ -89,6 +90,7 @@ def _dsl_to_flow(flow: Flow, dsl: dict, allow_empty: bool = False) -> FlowModel:
                 raise DslValidationError("节点 id 必须唯一")
             if f.nodes:
                 topological_order(f)
+            validate_groups(f)
         # 早拦截：所有 sql_source 节点的 SQL 必须是只读 SELECT
         from ..engine.sqlguard import validate_readonly_sql
 
@@ -228,6 +230,9 @@ def _regen_ids(dsl: dict) -> dict:
             cfg = n.setdefault("config", {})
             cfg["left_node"] = mapping.get(cfg.get("left_node", ""), cfg.get("left_node", ""))
             cfg["right_node"] = mapping.get(cfg.get("right_node", ""), cfg.get("right_node", ""))
+    # 分组引用的节点 id 同步重映射
+    for g in d.get("groups", []):
+        g["node_ids"] = [mapping.get(nid, nid) for nid in g.get("node_ids", [])]
     return d
 
 

@@ -346,12 +346,23 @@ class Edge(BaseModel):
     condition: Optional[bool] = None
 
 
+class FlowGroup(BaseModel):
+    """画布节点分组（仅前端可视组织，引擎执行忽略）。可选字段，老流程不写 groups 行为不变。"""
+
+    id: str
+    label: str = "分组"
+    color: str = "#3b82f6"
+    node_ids: list[str] = Field(default_factory=list)
+    collapsed: bool = False
+
+
 class Flow(BaseModel):
     id: Optional[int] = None
     name: str
     description: str = ""
     nodes: list[Node]
     edges: list[Edge]
+    groups: list[FlowGroup] = Field(default_factory=list)
 
     def node_map(self) -> dict[str, Node]:
         return {n.id: n for n in self.nodes}

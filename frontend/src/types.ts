@@ -33,6 +33,16 @@ export interface FlowEdge {
   condition?: boolean
 }
 
+/** 画布节点分组（C5：框选成组）。仅前端可视组织；可选字段，老流程不写 groups 行为不变。 */
+export interface FlowGroup {
+  id: string
+  label: string
+  color: string
+  node_ids: string[]
+  /** 折叠成标题条（视图状态，随 DSL 持久化） */
+  collapsed?: boolean
+}
+
 export interface FlowDSL {
   nodes: FlowNode[]
   edges: FlowEdge[]
@@ -42,6 +52,8 @@ export interface FlowDSL {
    * 在试运行结果表头、画布属性面板、节点编辑处可见。
    */
   field_notes?: Record<string, string>
+  /** 节点分组（C5）：分组 id 唯一，node_ids 必须引用流程内存在的节点 */
+  groups?: FlowGroup[]
 }
 
 export interface StartParam {
