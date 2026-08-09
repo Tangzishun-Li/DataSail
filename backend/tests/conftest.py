@@ -45,3 +45,15 @@ def engine(external_db):
         return create_engine(f"sqlite:///{external_db}")
 
     return Engine(provider)
+
+
+@pytest.fixture(autouse=True)
+def _clean_login_guard():
+    """每个测试后清空登录失败限速状态（内存 + Redis 双路径），防测试间污染。
+
+    登录限速计数是模块级全局：失败尝试会跨测试累积，导致后续测试被 429 误伤。
+    """
+    yield
+    from app import login_guard
+
+    login_guard.reset()

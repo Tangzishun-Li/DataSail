@@ -3,7 +3,10 @@
 在 routers 的关键写操作处显式调用（不做全局中间件——避免误伤开放端口调用）。
 写入与业务操作共用同一事务：操作成功即随业务一起 commit，失败则一并回滚。
 """
+<<<<<<< HEAD
 
+=======
+>>>>>>> data/t_ca0209ef-w9
 from __future__ import annotations
 
 from fastapi import Request

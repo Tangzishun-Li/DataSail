@@ -1,11 +1,12 @@
-"""认证：JWT 登录 + 当前用户信息 + 登出（审计留痕）。"""
+"""认证：JWT 登录 + 当前用户信息 + 登出（审计留痕；W9：登录失败限速）。"""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 
-from ..audit import client_ip, write_audit
+from ..audit import RESOURCE_AUTH, client_ip, write_audit
 from ..db import get_db
+from ..login_guard import clear_username, is_locked, record_failure
 from ..models import User
 from ..schemas import FirstRunOut, LoginRequest, TokenResponse, UserOut
 from ..security import create_access_token, verify_password
@@ -13,27 +14,41 @@ from .deps import get_current_user
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
+# 锁定期间统一文案：不区分账号/IP 维度，避免暴露限速策略细节
+_LOCKED_DETAIL = "尝试过于频繁，请 15 分钟后再试"
+
 
 @router.post("/login", response_model=TokenResponse)
 def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     ip = client_ip(request)
+    # 锁定检查前置：锁定期间直接拒绝，不再执行查询/校验
+    if is_locked(body.username, ip):
+        write_audit(
+            db, None, "login_failed", RESOURCE_AUTH,
+            detail={"username": body.username, "reason": "locked"}, ip=ip,
+        )
+        db.commit()
+        raise HTTPException(status_code=429, detail=_LOCKED_DETAIL)
     user = db.query(User).filter(User.username == body.username).first()
     if not user or not verify_password(body.password, user.password_hash):
-        # 登录失败同样留痕（密码值不落库，只记用户名与原因）
+        record_failure(body.username, ip)
         write_audit(
-            db, user, "login_failed", "auth",
+            db, user, "login_failed", RESOURCE_AUTH,
             detail={"username": body.username, "reason": "bad_credentials"}, ip=ip,
         )
         db.commit()
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     if not user.is_active:
+        record_failure(body.username, ip)
         write_audit(
-            db, user, "login_failed", "auth",
+            db, user, "login_failed", RESOURCE_AUTH,
             detail={"username": body.username, "reason": "disabled"}, ip=ip,
         )
         db.commit()
         raise HTTPException(status_code=403, detail="账号已被禁用，请联系管理员")
-    write_audit(db, user, "login", "auth", detail={"username": user.username}, ip=ip)
+    # 登录成功：清零账号维度计数（IP 维度保留），并留痕
+    clear_username(body.username)
+    write_audit(db, user, "login", RESOURCE_AUTH, detail={"username": user.username}, ip=ip)
     db.commit()
     return TokenResponse(
         access_token=create_access_token(user.id, user.username, user.is_admin)
