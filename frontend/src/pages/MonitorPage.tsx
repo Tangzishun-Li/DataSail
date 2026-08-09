@@ -6,6 +6,7 @@ import RunDetailDrawer from '../components/RunDetailDrawer'
 import { LoadError, SkeletonBlock, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
 import { motionClasses, useCountUp, useInView } from '../lib/motion'
+import { connectSse } from '../lib/sse'
 import { toast } from '../lib/toast'
 import type { FlowRun, RunDiff, RunDiffRow, StatsOverview } from '../types'
 
@@ -826,16 +827,32 @@ export default function MonitorPage() {
     toast.success(`已应用自定义范围 ${customStart} ~ ${customEnd}（${n} 天）`)
   }, [customStart, customEnd])
 
+  // I1 SSE：运行完成/失败事件即时触发刷新（免 30s 轮询）；SSE 断开时降级轮询兜底
+  const [sseLive, setSseLive] = useState(false)
+  const refresh = useCallback(() => {
+    load()
+    loadRuns()
+  }, [load, loadRuns])
+
   useEffect(() => {
     setLoading(true)
     load()
     loadRuns()
-    const t = setInterval(() => {
-      load()
-      loadRuns()
-    }, 30000) // 监控页 30s 自动刷新
+    const dispose = connectSse(
+      (e) => {
+        if (e.type === 'run.completed' || e.type === 'run.failed') refresh()
+      },
+      { onStatusChange: (s) => setSseLive(s === 'open') },
+    )
+    return dispose
+  }, [load, loadRuns, refresh])
+
+  // 降级轮询：仅 SSE 断开/重连中时每 30s 兜底刷新（连接正常时不启动，避免双刷）
+  useEffect(() => {
+    if (sseLive) return
+    const t = setInterval(refresh, 30000)
     return () => clearInterval(t)
-  }, [load, loadRuns])
+  }, [sseLive, refresh])
 
   // 流程名映射（运行历史表格展示用）
   useEffect(() => {

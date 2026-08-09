@@ -15,6 +15,7 @@ from .routers import (
     audit,
     auth,
     datasources,
+    events,
     files,
     flows,
     me,
@@ -69,6 +70,7 @@ app.include_router(notifications.router)
 app.include_router(users.router)
 app.include_router(audit.router)
 app.include_router(datasources.router)
+app.include_router(events.router)
 app.include_router(files.router)
 app.include_router(flows.router)
 app.include_router(ai.router)
