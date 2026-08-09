@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { ApiError, clearToken, flowApi, openApiUrl } from '../api/client'
 import ShareDialog from '../components/ShareDialog'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
+import { toast } from '../lib/toast'
 import { FLOW_TEMPLATES } from '../lib/templates'
 import type { FlowDSL } from '../types'
 
@@ -155,6 +156,7 @@ export default function FlowsPage() {
     try {
       await flowApi.download(f.id, f.name)
       setError('')
+      toast('ok', `已导出「${f.name}」.flow.json`)
     } catch (err: any) {
       setError(`导出失败：${err.message}`)
     }
@@ -180,6 +182,7 @@ export default function FlowsPage() {
   const remove = async (f: FlowItem) => {
     try {
       await flowApi.remove(f.id)
+      toast('ok', `已删除流程「${f.name}」`)
       load()
     } catch (err: any) {
       setError(`删除失败：${err.message}`)
@@ -190,6 +193,7 @@ export default function FlowsPage() {
     try {
       const copy = await flowApi.duplicate(f.id)
       setError('')
+      toast('ok', `已创建副本「${copy.name}」，正在打开…`)
       navigate(`/flows/${copy.id}`)
     } catch (err: any) {
       setError(`复制失败：${err.message}`)
@@ -199,6 +203,7 @@ export default function FlowsPage() {
   const archive = async (f: FlowItem, archived: boolean) => {
     try {
       await flowApi.patch(f.id, { archived })
+      toast('ok', archived ? `已归档「${f.name}」` : `已取消归档「${f.name}」`)
       load()
     } catch (err: any) {
       setError(`操作失败：${err.message}`)
@@ -209,6 +214,7 @@ export default function FlowsPage() {
     if (!renaming || !renameText.trim()) return
     try {
       await flowApi.patch(renaming.id, { name: renameText.trim() })
+      toast('ok', `已重命名为「${renameText.trim()}」`)
       setRenaming(null)
       load()
     } catch (err: any) {

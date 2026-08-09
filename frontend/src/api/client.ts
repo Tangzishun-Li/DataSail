@@ -232,8 +232,9 @@ export const apiKeyApi = {
   list: () => api('/api/apikeys'),
   create: (body: any) => api('/api/apikeys', { method: 'POST', body: JSON.stringify(body) }),
   remove: (id: number) => api(`/api/apikeys/${id}`, { method: 'DELETE' }),
-  patch: (id: number, body: { enabled: boolean }) =>
+  patch: (id: number, body: any) =>
     api(`/api/apikeys/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  toggle: (id: number, enabled: boolean) => api(`/api/apikeys/${id}?enabled=${enabled}`, { method: 'PATCH' }),
 }
 
 export const runsApi = {

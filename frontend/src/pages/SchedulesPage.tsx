@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { flowApi, scheduleApi } from '../api/client'
 import { ConfirmDialog, Modal, Select, Toggle } from '../components/ui'
+import { toast } from '../lib/toast'
 import type { ScheduleItem, ScheduleRun } from '../types'
 // 常用 cron 快捷预设
 const CRON_PRESETS: { label: string; expr: string }[] = [
@@ -45,7 +46,6 @@ export default function SchedulesPage() {
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [loading, setLoading] = useState(true)
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // 表单（新建 / 编辑共用）
   const [editing, setEditing] = useState<ScheduleItem | null>(null)
@@ -66,15 +66,8 @@ export default function SchedulesPage() {
   const [runLog, setRunLog] = useState<ScheduleItem | null>(null)
   const [runs, setRuns] = useState<ScheduleRun[]>([])
   const [runningId, setRunningId] = useState<number | null>(null)
-  const [toast, setToast] = useState('')
 
   const publishedFlows = useMemo(() => flows.filter((f) => f.current_version), [flows])
-
-  const flashToast = (msg: string) => {
-    setToast(msg)
-    if (toastTimer.current) clearTimeout(toastTimer.current)
-    toastTimer.current = setTimeout(() => setToast(''), 6000)
-  }
 
   const load = async () => {
     const [s, f] = await Promise.all([scheduleApi.list(), flowApi.list()])
@@ -162,10 +155,10 @@ export default function SchedulesPage() {
       }
       if (editing) {
         await scheduleApi.patch(editing.id, body)
-        flashToast(`已更新「${form.name}」`)
+        toast('ok', `已更新「${form.name}」`)
       } else {
         await scheduleApi.create(body)
-        flashToast(`已创建定时任务「${form.name}」`)
+        toast('ok', `已创建定时任务「${form.name}」`)
       }
       setFormOpen(false)
       await load()
@@ -179,7 +172,7 @@ export default function SchedulesPage() {
   const toggle = async (s: ScheduleItem) => {
     try {
       await scheduleApi.patch(s.id, { enabled: !s.enabled })
-      flashToast(!s.enabled ? `已启用「${s.name}」` : `已暂停「${s.name}」`)
+      toast('ok', !s.enabled ? `已启用「${s.name}」` : `已暂停「${s.name}」`)
       await load()
     } catch (err: any) {
       setError(err.message)
@@ -191,7 +184,7 @@ export default function SchedulesPage() {
     setError('')
     try {
       const r = await scheduleApi.runNow(s.id)
-      flashToast(r.ok ? `「${s.name}」运行成功（${r.row_count} 行，${r.duration_ms} ms）` : `「${s.name}」运行失败：${r.error}`)
+      toast(r.ok ? 'ok' : 'err', r.ok ? `「${s.name}」运行成功（${r.row_count} 行，${r.duration_ms} ms）` : `「${s.name}」运行失败：${r.error}`)
       await load()
     } catch (err: any) {
       setError(`运行失败：${err.message}`)
@@ -204,7 +197,7 @@ export default function SchedulesPage() {
     try {
       await scheduleApi.remove(s.id)
       setDeleting(null)
-      flashToast(`已删除「${s.name}」`)
+      toast('ok', `已删除「${s.name}」`)
       await load()
     } catch (err: any) {
       setError(err.message)
@@ -264,15 +257,6 @@ export default function SchedulesPage() {
         <div className="alert alert-error mb-4">
           {error}
           <button className="alert-close" onClick={() => setError('')}>
-            关闭
-          </button>
-        </div>
-      )}
-
-      {toast && (
-        <div className="alert alert-success mb-4">
-          {toast}
-          <button className="alert-close" onClick={() => setToast('')}>
             关闭
           </button>
         </div>
@@ -363,7 +347,7 @@ export default function SchedulesPage() {
       </div>
       )}
 
-      {/* 新建 / 编辑弹窗 */}
+      {/* 新建 / 编辑弹窗（A4：Enter 直接提交） */}
       {formOpen && (
         <Modal
           title={modal}
@@ -374,13 +358,18 @@ export default function SchedulesPage() {
               <button onClick={closeForm} className="btn-dialog">
                 取消
               </button>
-              <button onClick={submit} disabled={saving} className="btn-dialog btn-dialog-primary">
+              <button
+                type="submit"
+                form="schedule-form"
+                disabled={saving}
+                className="btn-dialog btn-dialog-primary"
+              >
                 {saving ? '保存中…' : editing ? '保存修改' : '创建'}
               </button>
             </>
           }
         >
-          <div className="grid gap-3.5">
+          <form id="schedule-form" onSubmit={submit} className="grid gap-3.5">
             <div>
               <label className="label mb-1.5">任务名称</label>
               <input
@@ -389,6 +378,7 @@ export default function SchedulesPage() {
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
                 required
+                autoFocus
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -497,7 +487,7 @@ export default function SchedulesPage() {
                 </div>
               </div>
             </div>
-          </div>
+          </form>
         </Modal>
       )}
 
