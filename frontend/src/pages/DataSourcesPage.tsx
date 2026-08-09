@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { dataSourceApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { CardListSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
@@ -6,9 +6,62 @@ import { ConfirmDialog, Modal, Select } from '../components/ui'
 import { toast } from '../lib/toast'
 import type { DataSource } from '../types'
 
-const EMPTY = { name: '', db_type: 'mysql', host: '', port: 3306, database: '', username: '', password: '', options: {} }
+const EMPTY = { name: '', db_type: 'mysql', host: '', port: 3306, database: '', username: '', password: '', options: {}, tags: [] }
 
 const DB_LABELS: Record<string, string> = { mysql: 'MySQL', postgresql: 'PostgreSQL', sqlite: 'SQLite' }
+
+/** F4 标签输入：回车 / 逗号（中英文）生成 chip，可点 × 删除，退格删最后一个 */
+function TagInput({ value, onChange }: { value: string[]; onChange: (tags: string[]) => void }) {
+  const [text, setText] = useState('')
+
+  const commit = (raw: string) => {
+    const parts = raw
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (parts.length === 0) return
+    onChange([...value, ...parts.filter((p) => !value.includes(p))])
+    setText('')
+  }
+
+  return (
+    <div className="input flex flex-wrap items-center gap-1.5 py-1.5 sm:col-span-2">
+      {value.map((t) => (
+        <span key={t} className="ds-fade-in inline-flex items-center gap-1 rounded-md bg-[var(--bg-hover)] px-1.5 py-0.5 text-[11px] text-[var(--text-2)]">
+          {t}
+          <button
+            type="button"
+            aria-label={`删除标签 ${t}`}
+            onClick={() => onChange(value.filter((x) => x !== t))}
+            className="rounded-full text-[var(--text-3)] transition-colors hover:bg-[var(--border)] hover:text-[var(--text)]"
+          >
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </span>
+      ))}
+      <input
+        className="min-w-[120px] flex-1 bg-transparent text-[12px] outline-none placeholder:text-[var(--text-3)]"
+        placeholder={value.length === 0 ? '标签（回车或逗号分隔，如：测试 / 订单域）' : '继续添加标签…'}
+        value={text}
+        onChange={(e) => {
+          const v = e.target.value
+          if (/[,，]/.test(v)) commit(v)
+          else setText(v)
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ',') {
+            e.preventDefault()
+            commit(text)
+          } else if (e.key === 'Backspace' && text === '' && value.length > 0) {
+            onChange(value.slice(0, -1))
+          }
+        }}
+      />
+    </div>
+  )
+}
 
 /** 类型徽章：色点 + 弱底色（MySQL 蓝 / PostgreSQL 紫 / SQLite 青） */
 const DB_DOT: Record<string, string> = { mysql: '#3b82f6', postgresql: '#8b5cf6', sqlite: '#14b8a6' }
@@ -47,6 +100,8 @@ export default function DataSourcesPage() {
   /** D2：列表加载态 / 加载失败态 */
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
+  /** F4：标签筛选（null = 全部） */
+  const [filterTag, setFilterTag] = useState<string | null>(null)
 
   const load = async () => {
     setLoading(true)
@@ -81,6 +136,7 @@ export default function DataSourcesPage() {
       username: ds.username || '',
       password: '', // 留空 = 保持原密码不变
       options: ds.options || {},
+      tags: ds.tags || [],
     })
     setShowPwd(false)
     setShowForm(true)
@@ -160,6 +216,14 @@ export default function DataSourcesPage() {
 
   const set = (k: string, v: any) => setForm({ ...form, [k]: v })
 
+  /** F4：全部出现过的标签（按首次出现顺序去重），供筛选条使用 */
+  const allTags = useMemo(() => {
+    const seen = new Set<string>()
+    items.forEach((ds) => (ds.tags || []).forEach((t) => seen.add(t)))
+    return [...seen]
+  }, [items])
+  const filteredItems = filterTag ? items.filter((ds) => (ds.tags || []).includes(filterTag)) : items
+
   return (
     <div className="mx-auto max-w-6xl p-6">
       {/* 页面标题区：标题 + 说明 + 主操作（渐变按钮） */}
@@ -175,6 +239,36 @@ export default function DataSourcesPage() {
         </button>
       </div>
 
+      {/* F4：标签筛选条（仅当存在标签时展示；点击切换筛选） */}
+      {allTags.length > 0 && (
+        <div data-testid="ds-tag-filter" className="mb-4 flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-[11px] text-[var(--text-3)]">按标签筛选</span>
+          <button
+            onClick={() => setFilterTag(null)}
+            className={`rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+              filterTag === null
+                ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--bg-card)] text-[var(--text-2)] hover:border-[var(--text-3)]'
+            }`}
+          >
+            全部
+          </button>
+          {allTags.map((t) => (
+            <button
+              key={t}
+              onClick={() => setFilterTag(filterTag === t ? null : t)}
+              className={`rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+                filterTag === t
+                  ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
+                  : 'border-[var(--border)] bg-[var(--bg-card)] text-[var(--text-2)] hover:border-[var(--text-3)]'
+              }`}
+            >
+              {t}
+            </button>
+          ))}
+        </div>
+      )}
+
       {loading && items.length === 0 ? (
         <CardListSkeleton count={6} />
       ) : loadError && items.length === 0 ? (
@@ -189,9 +283,16 @@ export default function DataSourcesPage() {
             </button>
           }
         />
+      ) : filteredItems.length === 0 ? (
+        <div className="card ds-fade-in flex flex-col items-center gap-2 rounded-[14px] px-6 py-10 text-center">
+          <div className="text-[13px] font-medium text-[var(--text-2)]">没有带「{filterTag}」标签的数据源</div>
+          <button onClick={() => setFilterTag(null)} className="btn text-[11px]">
+            清除筛选
+          </button>
+        </div>
       ) : (
         <div className="ds-fade-in grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {items.map((ds) => (
+          {filteredItems.map((ds) => (
             <div key={ds.id} className="card card-hover rounded-[14px] flex flex-col p-4">
               <div className="flex items-center gap-2">
                 <StatusDot state={testing === ds.id ? 'testing' : testResult[ds.id] || 'none'} />
@@ -213,6 +314,19 @@ export default function DataSourcesPage() {
                   </>
                 )}
               </div>
+              {/* F4：标签 chips（空标签不渲染） */}
+              {ds.tags && ds.tags.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap gap-1">
+                  {ds.tags.map((t) => (
+                    <span
+                      key={t}
+                      className="ds-fade-in rounded-md bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] leading-4 text-[var(--text-2)]"
+                    >
+                      {t}
+                    </span>
+                  ))}
+                </div>
+              )}
               <div className="mt-3 flex gap-2 border-t border-[var(--border)] pt-2.5">
                 <button onClick={() => test(ds.id)} disabled={testing === ds.id} className="btn flex-1 justify-center text-[11px]">
                   {testing === ds.id ? '测试中…' : '测试连接'}
@@ -241,6 +355,7 @@ export default function DataSourcesPage() {
               onChange={(v) => set('db_type', v)}
               searchable={false}
             />
+            <TagInput value={form.tags || []} onChange={(tags) => set('tags', tags)} />
             {form.db_type === 'sqlite' ? (
               <input className="input sm:col-span-2" placeholder="SQLite 文件路径（容器内）" value={form.options?.path || ''} onChange={(e) => set('options', { path: e.target.value })} />
             ) : (

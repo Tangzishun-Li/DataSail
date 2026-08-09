@@ -57,6 +57,7 @@ def create_datasource(
         username=body.username,
         password_encrypted=encrypt_secret(body.password) if body.password else "",
         options=body.options,
+        tags=body.tags,
         owner_id=user.id,
     )
     db.add(ds)
@@ -116,6 +117,8 @@ def patch_datasource(
         if fields["password"]:
             ds.password_encrypted = encrypt_secret(fields["password"])
         fields.pop("password")  # 空值 = 不变
+    if "tags" in fields and fields["tags"] is None:
+        fields.pop("tags")  # null = 不变（避免 JSON 列被置 NULL 破坏响应序列化）
     for key, value in fields.items():
         setattr(ds, key, value)
     db.commit()

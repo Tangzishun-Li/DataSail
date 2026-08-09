@@ -608,7 +608,7 @@ function SqlSourceEditor({
 }: {
   cfg: Record<string, any>
   patchCfg: (p: Record<string, any>) => void
-  datasources: { id: number; name: string; db_type: string }[]
+  datasources: { id: number; name: string; db_type: string; tags?: string[] }[]
   /** 数据源列表异步加载中：数据源下拉显示骨架屏 */
   datasourcesLoading?: boolean
 }) {
@@ -677,7 +677,12 @@ function SqlSourceEditor({
               onChange={(v) => patchCfg({ datasource_id: v === '' ? null : Number(v) })}
               placeholder="未选择"
               optionLabels={{
-                ...Object.fromEntries(datasources.map((ds) => [ds.id, `#${ds.id} ${ds.name}（${ds.db_type}）`])),
+                ...Object.fromEntries(
+                  datasources.map((ds) => [
+                    ds.id,
+                    `#${ds.id} ${ds.name}（${ds.db_type}${ds.tags && ds.tags.length > 0 ? ` · ${ds.tags.join(',')}` : ''}）`,
+                  ]),
+                ),
               }}
             />
           )}
@@ -818,7 +823,7 @@ function SqlSourceEditor({
 export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes, upstreamFields = [], schemasByNode }: Props) {
   const data = node?.data as RFNodeData | undefined
   const cfg = useMemo(() => data?.config || {}, [data?.config])
-  const [datasources, setDatasources] = useState<{ id: number; name: string; db_type: string }[]>([])
+  const [datasources, setDatasources] = useState<{ id: number; name: string; db_type: string; tags?: string[] }[]>([])
   const [datasourcesLoading, setDatasourcesLoading] = useState(true)
 
   useEffect(() => {

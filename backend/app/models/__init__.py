@@ -47,6 +47,7 @@ class DataSource(Base):
     username: Mapped[str] = mapped_column(String(128), default="")
     password_encrypted: Mapped[str] = mapped_column(Text, default="")  # Fernet
     options: Mapped[dict] = mapped_column(JSON, default=dict)  # sqlite 路径等
+    tags: Mapped[list] = mapped_column(JSON, default=list)  # F4 数据源标签：字符串列表，默认 []
     owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
