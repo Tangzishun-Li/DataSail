@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { dataSourceApi } from '../api/client'
+import EmptyState from '../components/EmptyState'
 import { ConfirmDialog, Select } from '../components/ui'
 import { toast } from '../lib/toast'
 import { useFetch } from '../lib/useFetch'
@@ -92,6 +93,13 @@ export default function DataSourcesPage() {
 
   const set = (k: string, v: any) => setForm({ ...form, [k]: v })
 
+  // D4：空状态「新增数据源」按钮 → 展开表单并滚动到可见
+  const formRef = useRef<HTMLFormElement>(null)
+  const openForm = () => {
+    setShowForm(true)
+    setTimeout(() => formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60)
+  }
+
   return (
     <div className="mx-auto max-w-6xl p-6">
       <div className="page-head">
@@ -113,7 +121,7 @@ export default function DataSourcesPage() {
       ) : (
         <>
           {showForm && (
-            <form onSubmit={create} className="card mb-6 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+            <form ref={formRef} onSubmit={create} className="card mb-6 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
               <input className="input" placeholder="名称（必填）" value={form.name} onChange={(e) => set('name', e.target.value)} required autoFocus />
               <Select
                 value={form.db_type}
@@ -140,16 +148,15 @@ export default function DataSourcesPage() {
           )}
 
           {items.length === 0 ? (
-            <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
-              <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-[#3b82f6]/30 bg-[#3b82f6]/10">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-                  <ellipse cx="12" cy="5.5" rx="7" ry="2.5" stroke="#60a5fa" strokeWidth="1.8" />
-                  <path d="M5 5.5v7c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-7 M5 12.5v7c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-7" stroke="#60a5fa" strokeWidth="1.8" strokeLinecap="round" />
-                </svg>
-              </div>
-              <div className="text-sm font-medium text-[#a1a1aa]">还没有数据源</div>
-              <div className="text-xs text-[#6f6f78]">新增一个 MySQL / PostgreSQL / SQLite 连接，供流程查询使用</div>
-            </div>
+            <EmptyState
+              title="还没有数据源"
+              description="新增一个 MySQL / PostgreSQL / SQLite 连接，供流程查询节点使用。"
+              action={
+                <button onClick={openForm} className="btn btn-primary">
+                  新增数据源
+                </button>
+              }
+            />
           ) : (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {items.map((ds) => (

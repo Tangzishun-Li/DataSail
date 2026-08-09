@@ -1,5 +1,7 @@
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { apiKeyApi, flowApi } from '../api/client'
+import EmptyState from '../components/EmptyState'
 import { ConfirmDialog, Select } from '../components/ui'
 import { toast } from '../lib/toast'
 import { useFetch } from '../lib/useFetch'
@@ -12,6 +14,7 @@ export default function ApiKeysPage() {
   /** A4：创建/删除/启停中的 busy 态（防重复提交 + 明确 loading） */
   const [busy, setBusy] = useState(false)
   const [toggling, setToggling] = useState<number | null>(null)
+  const navigate = useNavigate()
 
   const { data, error, loading, reload } = useFetch<{ keys: ApiKeyItem[]; flows: any[] }>(
     async () => {
@@ -146,15 +149,18 @@ export default function ApiKeysPage() {
             ))}
             {keys.length === 0 && (
               <tr>
-                <td colSpan={7} className="py-12 text-center">
-                  <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-[#3b82f6]/30 bg-[#3b82f6]/10">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-                      <circle cx="12" cy="12" r="9" stroke="#60a5fa" strokeWidth="1.8" />
-                      <path d="M9.75 7.5h4.5 M12 5.25v4.5" stroke="#60a5fa" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
-                  </div>
-                  <div className="text-[13px] text-[#a1a1aa]">还没有 API Key</div>
-                  <div className="mt-1 text-[11px] text-[#6f6f78]">创建一个 Key 来开放你的数据端口。</div>
+                <td colSpan={7}>
+                  <EmptyState
+                    bare
+                    compact
+                    title="还没有 API Key"
+                    description="先发布一个流程，再创建 Key 绑定开放端口；调用方凭 Key 即可访问，无需登录。"
+                    action={
+                      <button onClick={() => navigate('/flows')} className="btn btn-primary">
+                        去发布流程
+                      </button>
+                    }
+                  />
                 </td>
               </tr>
             )}

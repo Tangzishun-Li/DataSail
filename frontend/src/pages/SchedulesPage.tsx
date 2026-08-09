@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { flowApi, scheduleApi } from '../api/client'
+import EmptyState from '../components/EmptyState'
 import { ConfirmDialog, Modal, Select, Toggle } from '../components/ui'
 import { toast } from '../lib/toast'
 import { useFetch } from '../lib/useFetch'
@@ -46,6 +48,7 @@ export default function SchedulesPage() {
   const [versions, setVersions] = useState<{ version: string }[]>([])
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+  const navigate = useNavigate()
 
   // 表单（新建 / 编辑共用）
   const [editing, setEditing] = useState<ScheduleItem | null>(null)
@@ -329,15 +332,25 @@ export default function SchedulesPage() {
             ))}
             {items.length === 0 && (
               <tr>
-                <td colSpan={7} className="py-12 text-center">
-                  <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-[#3b82f6]/30 bg-[#3b82f6]/10">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-                      <circle cx="12" cy="12" r="9" stroke="#60a5fa" strokeWidth="1.8" />
-                      <path d="M12 6.5v5.5l3.5 2" stroke="#60a5fa" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
-                  </div>
-                  <div className="text-[13px] text-[#a1a1aa]">还没有定时任务</div>
-                  <div className="mt-1 text-[11px] text-[#6f6f78]">先发布一个流程，再点右上角「新建定时任务」让它按周期自动跑起来。</div>
+                <td colSpan={7}>
+                  <EmptyState
+                    bare
+                    compact
+                    title="还没有定时任务"
+                    description="先发布一个流程，再新建定时任务，让它按 cron 周期自动跑起来并记录运行历史。"
+                    action={
+                      <button onClick={openCreate} className="btn btn-primary">
+                        新建定时任务
+                      </button>
+                    }
+                    secondaryAction={
+                      publishedFlows.length === 0 ? (
+                        <button onClick={() => navigate('/flows')} className="btn">
+                          去发布流程
+                        </button>
+                      ) : undefined
+                    }
+                  />
                 </td>
               </tr>
             )}

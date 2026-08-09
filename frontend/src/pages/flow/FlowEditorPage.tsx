@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas from '../../components/FlowCanvas'
+import JsonEditor from '../../components/JsonEditor'
 import ShareDialog from '../../components/ShareDialog'
 import { ConfirmDialog, Modal, Segmented, Select } from '../../components/ui'
 import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi } from '../../api/client'
@@ -380,6 +381,17 @@ export default function FlowEditorPage() {
       setJsonError('')
     } catch {
       /* 不打断输入 */
+    }
+  }
+
+  /* C5：JSON 编辑器实时校验（CodeMirror 输入经 onChange 回传，逻辑与旧 textarea 一致） */
+  const handleJsonChange = (text: string) => {
+    setJsonText(text)
+    try {
+      JSON.parse(text)
+      setJsonError('')
+    } catch (err: any) {
+      setJsonError(`JSON 格式错误：${err.message}`)
     }
   }
 
@@ -840,20 +852,7 @@ export default function FlowEditorPage() {
                 {jsonError && (
                   <div className="border-b border-[#ef4444]/30 bg-[#ef4444]/10 px-4 py-1 text-xs text-[#fca5a5]">{jsonError}</div>
                 )}
-                <textarea
-                  className="min-h-0 flex-1 resize-none bg-[#151517] p-4 font-mono text-[12px] leading-relaxed text-[#d4d4d8] outline-none"
-                  spellCheck={false}
-                  value={jsonText}
-                  onChange={(e) => {
-                    setJsonText(e.target.value)
-                    try {
-                      JSON.parse(e.target.value)
-                      setJsonError('')
-                    } catch (err: any) {
-                      setJsonError(`JSON 格式错误：${err.message}`)
-                    }
-                  }}
-                />
+                <JsonEditor value={jsonText} onChange={handleJsonChange} />
               </div>
             )
           ) : (
@@ -871,17 +870,29 @@ export default function FlowEditorPage() {
         )}
       </div>
 
-      {/* 发布信息 */}
+      {/* 发布信息（A6：展示完整 URL 一个 code 块 + 一键复制，去掉 replace 拆段） */}
       {publishInfo && (
         <div className="border-t border-[#333338] bg-[#1c1c1f] px-4 py-2.5">
           <div className="flex items-center gap-3 text-xs">
-            <span className="badge badge-green">已发布 {publishInfo.version}</span>
-            <span className="text-[#a1a1aa]">开放端口：</span>
-            <code className="code-chip text-[#86efac]">
-              POST {publishInfo.url.replace('/api/open', ' /api/open')}
+            <span className="badge badge-green shrink-0">已发布 {publishInfo.version}</span>
+            <span className="shrink-0 text-[#a1a1aa]">开放接口调用地址：</span>
+            <code
+              className="min-w-0 flex-1 break-all rounded bg-[#232327] px-2 py-1 font-mono text-[11px] text-[#86efac]"
+              title={openApiUrl(flowId, publishInfo.version)}
+            >
+              {openApiUrl(flowId, publishInfo.version)}
             </code>
-            <span className="text-[#6f6f78]">支持 GET · 分页(?page&page_size) · CSV 导出(Accept: text/csv)，详见「文档」</span>
-            <button onClick={() => setPublishInfo(null)} className="btn btn-ghost ml-auto px-2 text-[11px]">
+            <button
+              onClick={() => {
+                navigator.clipboard?.writeText(openApiUrl(flowId, publishInfo.version))
+                flash(true, '已复制调用地址')
+              }}
+              className="btn shrink-0 px-2 py-1 text-[11px]"
+            >
+              复制
+            </button>
+            <span className="shrink-0 text-[#6f6f78]">支持 GET · 分页(?page&page_size) · CSV 导出(Accept: text/csv)，详见「文档」</span>
+            <button onClick={() => setPublishInfo(null)} className="btn btn-ghost ml-auto shrink-0 px-2 text-[11px]">
               关闭
             </button>
           </div>

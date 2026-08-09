@@ -12,10 +12,74 @@ let clickCounter = 0
 const CASCADE_STEP = 28
 const CASCADE_WRAP = 6
 
+/* ---------- 最近使用统计（localStorage）：同组内按点击次数轻微上浮 ---------- */
+const USAGE_KEY = 'datasail:node_usage'
+/** 有效点击 ≥ 该值才算「常用」，参与组内上浮排序 */
+const FLOAT_THRESHOLD = 2
+/** 30 天自然衰减：距上次使用每满 30 天，有效次数减半 */
+const DECAY_DAYS = 30
+
+interface UsageEntry {
+  c: number
+  t: number
+}
+type UsageMap = Partial<Record<NodeType, UsageEntry>>
+
+function readUsage(): UsageMap {
+  try {
+    const raw = localStorage.getItem(USAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const out: UsageMap = {}
+    for (const [k, v] of Object.entries(parsed)) {
+      const e = v as UsageEntry | null
+      if (k in NODE_META && e && typeof e.c === 'number' && typeof e.t === 'number') {
+        out[k as NodeType] = { c: e.c, t: e.t }
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function recordUsage(type: NodeType) {
+  try {
+    const usage = readUsage()
+    const prev = usage[type]
+    usage[type] = { c: (prev?.c ?? 0) + 1, t: Date.now() }
+    localStorage.setItem(USAGE_KEY, JSON.stringify(usage))
+  } catch {
+    /* localStorage 不可用时静默降级：仅本次会话不排序 */
+  }
+}
+
+function effectiveCount(e: UsageEntry | undefined): number {
+  if (!e || e.c <= 0) return 0
+  const days = (Date.now() - e.t) / 86_400_000
+  if (days <= 0) return e.c
+  // 按整 30 天桶衰减：每满 30 天有效次数减半（避免连续衰减让刚点击的节点略低于阈值）
+  return e.c * Math.pow(0.5, Math.floor(days / DECAY_DAYS))
+}
+
+/** 同组内轻微上浮：达到阈值的节点按有效次数降序置顶，其余保持声明顺序（稳定排序） */
+function sortByUsage(types: NodeType[], usage: UsageMap): NodeType[] {
+  return [...types].sort((a, b) => {
+    const ea = effectiveCount(usage[a])
+    const eb = effectiveCount(usage[b])
+    const fa = ea >= FLOAT_THRESHOLD
+    const fb = eb >= FLOAT_THRESHOLD
+    if (fa !== fb) return fa ? -1 : 1
+    if (fa && fb) return eb - ea
+    return 0
+  })
+}
+
 export default function NodePalette() {
   const { screenToFlowPosition, getNodes } = useReactFlow()
   const [query, setQuery] = useState('')
   const lastClickPos = useRef<{ x: number; y: number } | null>(null)
+  const [usage, setUsage] = useState<UsageMap>(readUsage)
 
   const addNode = useCallback(
     (type: NodeType, screenPos?: { x: number; y: number }) => {
@@ -69,6 +133,9 @@ export default function NodePalette() {
         },
       }
       window.dispatchEvent(new CustomEvent('datasail:add-node', { detail: node }))
+      // 最近使用统计：点击与拖放都算一次使用
+      recordUsage(type)
+      setUsage(readUsage())
     },
     [screenToFlowPosition, getNodes]
   )
@@ -88,6 +155,15 @@ export default function NodePalette() {
     [addNode]
   )
 
+  const clearUsage = useCallback(() => {
+    try {
+      localStorage.removeItem(USAGE_KEY)
+    } catch {
+      /* ignore */
+    }
+    setUsage({})
+  }, [])
+
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase()
     const g: Record<NodeCategory, NodeType[]> = { input: [], process: [], output: [] }
@@ -95,17 +171,34 @@ export default function NodePalette() {
       if (q && !meta.label.toLowerCase().includes(q) && !meta.description.toLowerCase().includes(q)) continue
       g[meta.category].push(type)
     }
+    // D5：组内按「最近使用」轻微上浮高频节点
+    for (const cat of ORDER) g[cat] = sortByUsage(g[cat], usage)
     return g
-  }, [query])
+  }, [query, usage])
 
   return (
     <div
+      data-testid="node-palette"
       className="flex h-full w-60 shrink-0 flex-col border-r border-[#333338] bg-[#1c1c1f]"
       onDragOver={(e) => e.preventDefault()}
       onDrop={onDrop}
     >
       <div className="border-b border-[#333338] p-3">
-        <div className="label mb-2">节点库</div>
+        <div className="mb-2 flex items-center justify-between">
+          <div className="label">节点库</div>
+          {Object.keys(usage).length > 0 && (
+            <button
+              type="button"
+              data-testid="clear-usage"
+              onClick={clearUsage}
+              className="rounded px-1.5 py-0.5 text-[10px] text-[#6f6f78] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
+              title="清空节点使用次数统计（超 30 天未使用的节点自动衰减）"
+              aria-label="清空节点使用统计"
+            >
+              清空统计
+            </button>
+          )}
+        </div>
         <input
           className="input"
           placeholder="搜索节点…"
@@ -125,9 +218,11 @@ export default function NodePalette() {
               <div className="space-y-1.5">
                 {types.map((type) => {
                   const meta = NODE_META[type]
+                  const floated = effectiveCount(usage[type]) >= FLOAT_THRESHOLD
                   return (
                     <div
                       key={type}
+                      data-node-type={type}
                       draggable
                       onDragStart={(e) => onDragStart(e, type)}
                       onClick={() => addNode(type)}
@@ -137,6 +232,11 @@ export default function NodePalette() {
                       <div className="flex items-center gap-2">
                         <span className="inline-block h-2 w-2 rounded-full" style={{ background: meta.color }} />
                         <span className="text-[13px] font-medium text-[#e4e4e7]">{meta.label}</span>
+                        {floated && (
+                          <span className="ml-auto rounded bg-[#3b82f6]/15 px-1 py-px text-[9px] font-medium text-[#93c5fd]">
+                            常用
+                          </span>
+                        )}
                       </div>
                       <div className="mt-0.5 pl-4 text-[11px] leading-snug text-[#6f6f78]">{meta.description}</div>
                     </div>

@@ -90,7 +90,14 @@ def main():
         page.click("button:has-text('视图')")
         page.wait_for_timeout(300)
         page.click("button:has-text('JSON')")
-        page.wait_for_selector("textarea", timeout=10000)
+        page.wait_for_selector(".cm-content", timeout=10000)
+
+        def cm_fill(text: str):
+            # CodeMirror 6：编辑面是 contenteditable .cm-content（原 textarea 已替换）
+            page.locator(".cm-content").click()
+            page.keyboard.press("Meta+a")
+            page.keyboard.type(text, delay=1)
+
         dsl = {
             "nodes": [
                 {"id": "n1", "type": "constant", "label": "常量数据", "config": {"fields": ["name", "amount"], "rows": [{"name": "苹果", "amount": 630}, {"name": "香蕉", "amount": 200}]}},
@@ -98,7 +105,7 @@ def main():
             ],
             "edges": [{"id": "e1", "source": "n1", "target": "n2"}],
         }
-        page.fill("textarea", json.dumps(dsl, ensure_ascii=False))
+        cm_fill(json.dumps(dsl, ensure_ascii=False))
         page.click("button:has-text('应用并回到画布')")
         page.wait_for_selector(".react-flow__node", timeout=10000)
         page.keyboard.press("Control+s")
@@ -220,8 +227,10 @@ def main():
         page.click("button:has-text('视图')")
         page.wait_for_timeout(300)
         page.click("button:has-text('JSON')")
-        page.wait_for_selector("textarea", timeout=10000)
-        cur = json.loads(page.input_value("textarea"))
+        page.wait_for_selector(".cm-content", timeout=10000)
+        cur = json.loads(page.evaluate(
+            "() => document.querySelector('.cm-editor').__jsonEditorView.state.doc.toString()"
+        ))
         excel_id = None
         for n in cur["nodes"]:
             if n["type"] == "excel_source":
@@ -234,7 +243,7 @@ def main():
             ],
             "edges": [{"id": "e2", "source": excel_id, "target": "n2"}],
         }
-        page.fill("textarea", json.dumps(new_dsl, ensure_ascii=False))
+        cm_fill(json.dumps(new_dsl, ensure_ascii=False))
         page.click("button:has-text('应用并回到画布')")
         page.wait_for_timeout(500)
         page.keyboard.press("Control+s")

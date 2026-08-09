@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { flowApi, openApiUrl } from '../api/client'
+import EmptyState from '../components/EmptyState'
 import ShareDialog from '../components/ShareDialog'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { toast } from '../lib/toast'
@@ -324,28 +325,26 @@ export default function FlowsPage() {
       {loading ? (
         <div className="loading">加载中…</div>
       ) : flows.length === 0 ? (
-        <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
-          <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-[#3b82f6]/30 bg-[#3b82f6]/10">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-              <path d="M4 17 L10 7 L15 13 L20 5" stroke="#60a5fa" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </div>
-          <div className="text-sm font-medium text-[#a1a1aa]">{filter === 'archived' ? '没有归档的流程' : '还没有流程'}</div>
-          <div className="text-xs text-[#6f6f78]">
-            {filter === 'archived' ? '把不再使用的流程归档到这里，可随时取消归档' : '点击右上角「新建流程」，从左侧节点库拖入节点开始编排'}
-          </div>
-        </div>
+        filter === 'archived' ? (
+          <EmptyState title="没有归档的流程" description="把不再使用的流程归档到这里，可随时取消归档" />
+        ) : (
+          <EmptyState
+            title="还没有流程"
+            description="从模板一键生成骨架，或从空白开始拖入节点编排；发布后即可开放为 API 端口。"
+            action={
+              <button onClick={() => setTemplateOpen(true)} className="btn btn-primary">
+                从模板新建
+              </button>
+            }
+            secondaryAction={
+              <button onClick={() => setCreating(true)} className="btn">
+                新建流程
+              </button>
+            }
+          />
+        )
       ) : filtered.length === 0 ? (
-        <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
-          <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-[#3b82f6]/30 bg-[#3b82f6]/10">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-              <circle cx="10.5" cy="10.5" r="5.5" stroke="#60a5fa" strokeWidth="1.8" />
-              <path d="M14.5 14.5L20 20" stroke="#60a5fa" strokeWidth="1.8" strokeLinecap="round" />
-            </svg>
-          </div>
-          <div className="text-sm font-medium text-[#a1a1aa]">没有匹配的流程</div>
-          <div className="text-xs text-[#6f6f78]">换个关键词，或切换筛选条件试试</div>
-        </div>
+        <EmptyState title="没有匹配的流程" description="换个关键词，或切换筛选条件试试" />
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {filtered.map((f) => (
