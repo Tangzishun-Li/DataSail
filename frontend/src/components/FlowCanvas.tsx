@@ -793,6 +793,7 @@ export default function FlowCanvas({
             onClick={() => setPaletteOpen(false)}
             className="absolute -right-[9px] top-2 z-20 flex h-5 w-[18px] items-center justify-center rounded-r border border-l-0 border-[#333338] bg-[#232327] text-[#6f6f78] hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
             title="收起节点库"
+            aria-label="收起节点库"
           >
             <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
               <path d="M5 1L2 4l3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
@@ -804,6 +805,7 @@ export default function FlowCanvas({
           onClick={() => setPaletteOpen(true)}
           className="flex w-7 shrink-0 flex-col items-center gap-2 border-r border-[#333338] bg-[#1c1c1f] py-2 text-[#6f6f78] hover:text-[#e4e4e7]"
           title="展开节点库"
+          aria-label="展开节点库"
         >
           <svg width="10" height="10" viewBox="0 0 8 8" fill="none">
             <path d="M3 1l3 3-3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
@@ -986,6 +988,14 @@ export default function FlowCanvas({
                         ['Ctrl/⌘ + D', '快速复制（复制并粘贴）'],
                         ['Delete / Backspace', '删除选中'],
                         ['Ctrl/⌘ + S', '保存流程'],
+                        ['Ctrl/⌘ + Shift + L', '自动整理布局'],
+                      ],
+                    },
+                    {
+                      title: '运行',
+                      items: [
+                        ['Ctrl/⌘ + Enter', '试运行'],
+                        ['Ctrl/⌘ + Shift + S', '发布'],
                       ],
                     },
                     {
@@ -1098,6 +1108,7 @@ export default function FlowCanvas({
             onClick={() => setPanelOpen(false)}
             className="absolute -left-[9px] top-2 z-20 flex h-5 w-[18px] items-center justify-center rounded-l border border-r-0 border-[#333338] bg-[#232327] text-[#6f6f78] hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
             title="收起属性面板"
+            aria-label="收起属性面板"
           >
             <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
               <path d="M3 1l3 3-3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
@@ -1109,6 +1120,7 @@ export default function FlowCanvas({
           onClick={() => setPanelOpen(true)}
           className="flex w-7 shrink-0 flex-col items-center gap-2 border-l border-[#333338] bg-[#1c1c1f] py-2 text-[#6f6f78] hover:text-[#e4e4e7]"
           title="展开属性面板"
+          aria-label="展开属性面板"
         >
           <svg width="10" height="10" viewBox="0 0 8 8" fill="none">
             <path d="M5 1L2 4l3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
@@ -1126,19 +1138,19 @@ function CustomControls({ onZoomIn, onZoomOut, onFit }: { onZoomIn: () => void; 
     'flex h-7 w-7 items-center justify-center text-[#a1a1aa] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7]'
   return (
     <div className="absolute bottom-3 left-3 z-10 flex flex-col overflow-hidden rounded-lg border border-[#333338] bg-[#1c1c1f]/90 shadow-lg backdrop-blur">
-      <button className={btn} onClick={onZoomIn} title="放大（Ctrl+滚轮）">
+      <button className={btn} onClick={onZoomIn} title="放大（Ctrl+滚轮）" aria-label="放大">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
           <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
         </svg>
       </button>
       <div className="h-px bg-[#333338]" />
-      <button className={btn} onClick={onZoomOut} title="缩小（Ctrl+滚轮）">
+      <button className={btn} onClick={onZoomOut} title="缩小（Ctrl+滚轮）" aria-label="缩小">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
           <path d="M3 8h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
         </svg>
       </button>
       <div className="h-px bg-[#333338]" />
-      <button className={btn} onClick={onFit} title="适应画布">
+      <button className={btn} onClick={onFit} title="适应画布" aria-label="适应画布">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
           <path d="M2 6V2h4 M14 6V2h-4 M2 10v4h4 M14 10v4h-4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
         </svg>
