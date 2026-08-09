@@ -11,12 +11,12 @@ const EMPTY = { name: '', db_type: 'mysql', host: '', port: 3306, database: '', 
 const DB_LABELS: Record<string, string> = { mysql: 'MySQL', postgresql: 'PostgreSQL', sqlite: 'SQLite' }
 
 export default function DataSourcesPage() {
+  const [items, setItems] = useState<DataSource[]>([])
   const [form, setForm] = useState<any>(EMPTY)
   const [editing, setEditing] = useState<DataSource | null>(null)
   const [showForm, setShowForm] = useState(false)
   const [testing, setTesting] = useState<number | null>(null)
   const [deleting, setDeleting] = useState<DataSource | null>(null)
-  // B3：删除前先查引用该数据源的流程，弹窗里列出影响面
   const [refs, setRefs] = useState<{ total: number; flows: { id: number; name: string }[] } | null>(null)
   const [refsLoading, setRefsLoading] = useState(false)
   /** D2：列表加载态 / 加载失败态 */
@@ -133,7 +133,7 @@ export default function DataSourcesPage() {
 
   return (
     <div className="mx-auto max-w-6xl p-6">
-      <div className="page-head">
+      <div className="mb-5 flex items-center justify-between">
         <div>
           <h1 className="text-lg font-bold text-[#e4e4e7]">数据源</h1>
           <p className="mt-0.5 text-xs text-[#6f6f78]">连接外部业务库，供流程节点查询。连接密码加密存储。</p>
@@ -158,41 +158,28 @@ export default function DataSourcesPage() {
           }
         />
       ) : (
-        <>
-          {showForm && (
-            <form ref={formRef} onSubmit={create} className="card mb-6 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
-              <input className="input" placeholder="名称（必填）" value={form.name} onChange={(e) => set('name', e.target.value)} required autoFocus />
-              <Select
-                value={form.db_type}
-                options={['mysql', 'postgresql', 'sqlite']}
-                optionLabels={DB_LABELS}
-                onChange={(v) => set('db_type', v)}
-                searchable={false}
-              />
-              {form.db_type === 'sqlite' ? (
-                <input className="input sm:col-span-2" placeholder="SQLite 文件路径（容器内）" value={form.options?.path || ''} onChange={(e) => set('options', { path: e.target.value })} />
-              ) : (
-                <>
-                  <input className="input" placeholder="主机" value={form.host} onChange={(e) => set('host', e.target.value)} />
-                  <input className="input" placeholder="端口" type="number" value={form.port} onChange={(e) => set('port', Number(e.target.value))} />
-                  <input className="input" placeholder="数据库名" value={form.database} onChange={(e) => set('database', e.target.value)} />
-                  <input className="input" placeholder="用户名" value={form.username} onChange={(e) => set('username', e.target.value)} />
-                  <input className="input" placeholder="密码（加密存储）" type="password" value={form.password} onChange={(e) => set('password', e.target.value)} />
-                </>
-              )}
-              <button type="submit" disabled={saving} className="btn btn-primary">
-                {saving ? '保存中…' : '保存'}
-              </button>
-            </form>
-          )}
-
-          {items.length === 0 ? (
-            <EmptyState
-              title="还没有数据源"
-              description="新增一个 MySQL / PostgreSQL / SQLite 连接，供流程查询节点使用。"
-              action={
-                <button onClick={openForm} className="btn btn-primary">
-                  新增数据源
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {items.map((ds) => (
+            <div key={ds.id} className="card flex flex-col p-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate text-[15px] font-semibold text-[#e4e4e7]">{ds.name}</span>
+                <span className="badge badge-blue shrink-0">{DB_LABELS[ds.db_type] || ds.db_type}</span>
+              </div>
+              <div className="mt-2 space-y-1 font-mono text-[11px] text-[#a1a1aa]">
+                {ds.db_type === 'sqlite' ? (
+                  <div className="truncate">file: {ds.options?.path || ds.database || '-'}</div>
+                ) : (
+                  <>
+                    <div>
+                      {ds.host}:{ds.port}/{ds.database}
+                    </div>
+                    <div className="text-[#6f6f78]">用户: {ds.username || '-'} · 密码已加密存储</div>
+                  </>
+                )}
+              </div>
+              <div className="mt-3 flex gap-2 border-t border-[#333338] pt-2.5">
+                <button onClick={() => test(ds.id)} disabled={testing === ds.id} className="btn flex-1 justify-center text-[11px]">
+                  {testing === ds.id ? '测试中…' : '测试连接'}
                 </button>
                 <button onClick={() => openEdit(ds)} className="btn text-[11px]">
                   编辑
@@ -202,8 +189,8 @@ export default function DataSourcesPage() {
                 </button>
               </div>
             </div>
-          )}
-        </>
+          ))}
+        </div>
       )}
 
       {/* 新增 / 编辑表单弹窗 */}

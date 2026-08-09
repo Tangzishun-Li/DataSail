@@ -456,48 +456,6 @@ export function ConfirmDialog({
   )
 }
 
-/* ---------- 全局 Toast（A4：操作反馈闭环——成功/失败都有明确提示，自动消失） ---------- */
-import { setToastPush } from '../lib/toast'
-
-type ToastItem = { id: number; kind: 'ok' | 'err'; text: string }
-
-/** 挂载在 App 根部的 Toast 容器：右上角堆叠，4 秒自动消失 */
-export function ToastHost() {
-  const [items, setItems] = useState<ToastItem[]>([])
-  useEffect(() => {
-    let seq = 0
-    setToastPush((kind, text) => {
-      const id = ++seq
-      setItems((prev) => [...prev.slice(-3), { id, kind, text }])
-      setTimeout(() => setItems((prev) => prev.filter((t) => t.id !== id)), 4000)
-    })
-    return () => {
-      setToastPush(null)
-    }
-  }, [])
-  return (
-    <div className="pointer-events-none fixed right-4 top-14 z-[200] flex w-[320px] flex-col gap-2" data-testid="toast-host">
-      {items.map((t) => (
-        <div
-          key={t.id}
-          role="status"
-          data-testid={`toast-${t.kind}`}
-          className={`ds-pop pointer-events-auto flex items-start gap-2 rounded-lg border px-3 py-2.5 text-[12px] leading-snug shadow-[0_12px_40px_rgba(0,0,0,.55)] backdrop-blur-md ${
-            t.kind === 'ok'
-              ? 'border-[#22c55e]/40 bg-[#14532d]/90 text-[#86efac]'
-              : 'border-[#ef4444]/40 bg-[#450a0a]/90 text-[#fca5a5]'
-          }`}
-        >
-          <span className={`mt-0.5 shrink-0 ${t.kind === 'ok' ? 'text-[#22c55e]' : 'text-[#ef4444]'}`}>
-            {t.kind === 'ok' ? '✓' : '✕'}
-          </span>
-          <span className="min-w-0 break-words">{t.text}</span>
-        </div>
-      ))}
-    </div>
-  )
-}
-
 /* ---------- 分段控件（横向，杜绝竖排文字） ---------- */
 export function Segmented<T extends string>({
   value,

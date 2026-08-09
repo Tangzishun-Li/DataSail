@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { apiKeyApi, flowApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
@@ -23,9 +23,6 @@ export default function ApiKeysPage() {
   const [newKey, setNewKey] = useState('')
   const [editing, setEditing] = useState<ApiKeyItem | null>(null)
   const [deleting, setDeleting] = useState<ApiKeyItem | null>(null)
-  /** A4：创建/删除/启停中的 busy 态（防重复提交 + 明确 loading） */
-  const [busy, setBusy] = useState(false)
-  const [toggling, setToggling] = useState<number | null>(null)
   const navigate = useNavigate()
   /** D2：列表加载态 / 加载失败态 */
   const [loading, setLoading] = useState(true)
@@ -113,21 +110,15 @@ export default function ApiKeysPage() {
 
   return (
     <div className="mx-auto max-w-6xl p-6">
-      <div className="page-head">
-        <div>
-          <h1 className="text-lg font-bold text-[#e4e4e7]">API Key</h1>
-          <p className="mt-0.5 text-xs text-[#6f6f78]">
-            调用开放端口 <code className="code-chip">POST /api/open/&#123;flow_id&#125;/&#123;version&#125;</code>，请求头
-            <code className="code-chip"> Authorization: Bearer &lt;API Key&gt;</code>。Key 与登录态完全隔离，调用方无需账号。
-          </p>
-        </div>
-      </div>
-
-      {error && <div className="alert alert-error mb-4">{error}</div>}
+      <h1 className="text-lg font-bold text-[#e4e4e7]">API Key</h1>
+      <p className="mb-5 mt-0.5 text-xs text-[#6f6f78]">
+        调用开放端口 <code className="font-mono text-[#a1a1aa]">POST /api/open/&#123;flow_id&#125;/&#123;version&#125;</code>，请求头
+        <code className="font-mono text-[#a1a1aa]"> Authorization: Bearer &lt;API Key&gt;</code>。Key 与登录态完全隔离，调用方无需账号。
+      </p>
 
       {newKey && (
-        <div className="alert alert-success mb-4 flex-col items-stretch">
-          <div className="text-xs font-semibold text-[#86efac]">Key 创建成功（仅显示一次，请立即保存）</div>
+        <div className="card mb-4 border-[#22c55e]/40 p-4">
+          <div className="mb-1.5 text-xs font-semibold text-[#86efac]">Key 创建成功（仅显示一次，请立即保存）</div>
           <code className="block break-all rounded-md bg-[#151517] p-2.5 font-mono text-[13px] text-[#e4e4e7]">{newKey}</code>
         </div>
       )}
@@ -182,16 +173,14 @@ export default function ApiKeysPage() {
           <tbody>
             {keys.map((k) => (
               <tr key={k.id}>
-                <td className="max-w-[180px] truncate font-medium text-[#e4e4e7]" title={k.name}>
-                  {k.name}
-                </td>
-                <td className="whitespace-nowrap font-mono text-[11px] text-[#a1a1aa]">{k.key_prefix}…</td>
-                <td className="whitespace-nowrap">{k.flow_id ? `流程 #${k.flow_id}` : '全部'}</td>
-                <td className="whitespace-nowrap tabular-nums">{k.rate_limit_per_minute}/min</td>
-                <td className="whitespace-nowrap text-[12px] tabular-nums text-[#a1a1aa]">{k.expires_at ? new Date(k.expires_at).toLocaleString() : '永久'}</td>
+                <td className="font-medium text-[#e4e4e7]">{k.name}</td>
+                <td className="font-mono text-[11px] text-[#a1a1aa]">{k.key_prefix}…</td>
+                <td>{k.flow_id ? `流程 #${k.flow_id}` : '全部'}</td>
+                <td>{k.rate_limit_per_minute}/min</td>
+                <td>{k.expires_at ? new Date(k.expires_at).toLocaleString() : '永久'}</td>
                 <td>
-                  <button onClick={() => toggle(k)} disabled={toggling === k.id} className={`badge cursor-pointer ${k.enabled ? 'badge-green' : ''}`}>
-                    {toggling === k.id ? '处理中…' : k.enabled ? '启用' : '禁用'}
+                  <button onClick={() => toggle(k)} className={`badge cursor-pointer ${k.enabled ? 'badge-green' : ''}`}>
+                    {k.enabled ? '启用' : '禁用'}
                   </button>
                 </td>
                 <td className="text-right">
@@ -236,8 +225,6 @@ export default function ApiKeysPage() {
           onConfirm={() => remove(deleting)}
           onClose={() => setDeleting(null)}
         />
-      )}
-        </>
       )}
     </div>
   )

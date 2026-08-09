@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas from '../../components/FlowCanvas'
@@ -8,15 +7,15 @@ import ShareDialog from '../../components/ShareDialog'
 import { CanvasSkeleton, LoadError, TableSkeleton } from '../../components/Skeleton'
 import TemplatePickerModal from '../../components/TemplatePickerModal'
 import type { TemplatePick } from '../../components/TemplatePickerModal'
-import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../../components/ui'
-import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../../api/client'
+import { ConfirmDialog, Modal, Segmented, Select } from '../../components/ui'
+import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi } from '../../api/client'
 import { applyLayout, needsLayout } from '../../lib/layout'
 import { toast } from '../../lib/toast'
 import { checkFlowHealth } from '../../lib/healthcheck'
 import type { HealthIssue } from '../../lib/healthcheck'
 import { bindTemplateDatasource, getTemplate } from '../../lib/templates'
 import { NODE_META } from '../../types'
-import type { DebugResult, FlowDSL, FlowNode, FlowRun, StartParam } from '../../types'
+import type { DebugResult, FlowDSL, FlowRun, StartParam } from '../../types'
 import { DebugPanel, DebugParamInput } from './DebugPanel'
 import { RIBBON_ICONS, RIB_TABS, RibbonGroup, RibbonTool } from './RibbonBar'
 import { RunDetailDialog } from './RunDetailDialog'
@@ -169,11 +168,12 @@ export default function FlowEditorPage() {
       .catch(() => setDatasources([]))
   }, [])
 
-  /* 画布广播的消息条（如模板生成提示） */
+  /* 画布广播的消息条（如模板生成提示）：detail 形如 {ok, text}；toast 系统自身事件（{type, text}）不在此列 */
   useEffect(() => {
     const onToast = (e: Event) => {
-      const { ok, text } = (e as CustomEvent).detail as { ok: boolean; text: string }
-      flash(ok, text)
+      const d = (e as CustomEvent).detail as { ok?: boolean; text?: string } | undefined
+      if (!d || typeof d.ok !== 'boolean' || typeof d.text !== 'string') return // 忽略 toast 系统事件，防递归
+      flash(d.ok, d.text)
     }
     window.addEventListener('datasail:toast', onToast)
     return () => window.removeEventListener('datasail:toast', onToast)
@@ -677,20 +677,6 @@ export default function FlowEditorPage() {
   }
 
   const hasDsl = dsl !== null
-
-  /** 节点 id → {label, type}（试运行中间输出可读，问题5） */
-  const debugNodeMeta = useMemo(
-    () =>
-      dsl
-        ? Object.fromEntries(dsl.nodes.map((n) => [n.id, { label: n.label || NODE_META[n.type].label, type: n.type }]))
-        : undefined,
-    [dsl],
-  )
-  /** 节点 id → 显示名（画布着色悬浮提示用） */
-  const nodeLabelById = useMemo(
-    () => (debugNodeMeta ? Object.fromEntries(Object.entries(debugNodeMeta).map(([id, m]) => [id, m.label])) : undefined),
-    [debugNodeMeta],
-  )
 
   return (
     // 问题1：页面不再随侧栏高度滚动——编辑器内部各面板自己滚动，画布高度决定视口
