@@ -112,6 +112,12 @@ function NodeSummary({ data }: { data: RFNodeData }) {
       return <div className="text-[11px] text-[#6f6f78]">{OP_LABEL[cfg.operation] || cfg.operation}</div>
     case 'branch':
       return <div className="max-h-10 overflow-hidden break-words font-mono text-[10px] text-[#a1a1aa]">{cfg.condition || '未设置条件'}</div>
+    case 'validate':
+      return (
+        <div className="text-[11px] text-[#6f6f78]">
+          {(cfg.rules || []).length} 条规则 · {cfg.mode === 'rows' ? '异常行' : '校验报告'}
+        </div>
+      )
     case 'output':
       return <div className="text-[11px] text-[#6f6f78]">{(cfg.fields || []).length ? `${(cfg.fields || []).length} 个输出字段` : '输出全部字段'}</div>
     default:

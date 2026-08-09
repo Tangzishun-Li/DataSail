@@ -46,6 +46,8 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
       return { expressions: [] }
     case 'branch':
       return { condition: '' }
+    case 'validate':
+      return { mode: 'report', rules: [] }
     case 'output':
       return { fields: [] }
     case 'note':

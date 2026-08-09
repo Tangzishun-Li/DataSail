@@ -17,6 +17,8 @@ interface Props {
   /** 字段字典：字段名 → 中文备注（问题9：节点编辑时也能看到字段含义） */
   fieldNotes?: Record<string, string>
   onOpenFieldNotes?: () => void
+  /** E1：当前节点的上游字段名（试运行 schema 优先，静态推断兜底；空 = 自由输入） */
+  upstreamFields?: string[]
 }
 
 /* ---------- 基础控件 ---------- */
@@ -149,7 +151,7 @@ function JsonArea({ label, value, onChange, rows, placeholder, hint }: { label: 
 
 /* ---------- 主面板 ---------- */
 
-export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes }: Props) {
+export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes, upstreamFields = [] }: Props) {
   const data = node?.data as RFNodeData | undefined
   const cfg = useMemo(() => data?.config || {}, [data?.config])
   const [datasources, setDatasources] = useState<{ id: number; name: string; db_type: string }[]>([])
@@ -367,6 +369,10 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
             placeholder='[{"as": "gross", "expr": "price * qty"}, {"as": "tax", "expr": "gross * 0.06"}]'
             hint="expr 可引用记录字段、开始节点参数与内置函数；每条按顺序求值，后一条可引用前一条产出的字段。"
           />
+        )}
+
+        {nodeType === 'validate' && (
+          <ValidateEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
         )}
 
         {nodeType === 'output' && (
@@ -1028,4 +1034,206 @@ function ConstantEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg:
       </div>
     </>
   )
+}
+
+/* ---------- 数据校验节点（E1） ---------- */
+
+const VALIDATE_RULE_TYPES = ['not_null', 'type', 'range', 'enum', 'regex']
+const VALIDATE_RULE_LABELS: Record<string, string> = {
+  not_null: '非空 not_null',
+  type: '类型 type',
+  range: '范围 range',
+  enum: '枚举 enum',
+  regex: '正则 regex',
+}
+const VALIDATE_EXPECT_TYPES = ['integer', 'float', 'string', 'boolean']
+const VALIDATE_EXPECT_LABELS: Record<string, string> = {
+  integer: '整数 integer',
+  float: '数字 float（含整数）',
+  string: '字符串 string',
+  boolean: '布尔 boolean',
+}
+
+function ValidateEditor({
+  cfg,
+  patchCfg,
+  upstreamFields,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  upstreamFields: string[]
+}) {
+  const rules: any[] = cfg.rules ?? []
+  const mode = cfg.mode ?? 'report'
+
+  const update = (i: number, patch: Record<string, any>) => {
+    const next = rules.map((r, idx) => (idx === i ? { ...r, ...patch } : r))
+    patchCfg({ rules: next })
+  }
+  const remove = (i: number) => patchCfg({ rules: rules.filter((_, idx) => idx !== i) })
+  const add = () => patchCfg({ rules: [...rules, { field: '', type: 'not_null', params: {}, msg: '' }] })
+
+  return (
+    <>
+      <Field label="输出模式">
+        <div className="flex gap-1.5">
+          {(
+            [
+              ['report', '校验报告'],
+              ['rows', '异常行'],
+            ] as const
+          ).map(([v, label]) => (
+            <button
+              key={v}
+              onClick={() => patchCfg({ mode: v })}
+              className={`btn flex-1 justify-center ${mode === v ? 'btn-primary' : ''}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="mt-1 hint">报告 = 每规则一行统计（通过/失败数）；异常行 = 只输出未通过的数据（追加 _errors 列）。</div>
+      </Field>
+
+      <div className="flex items-center justify-between">
+        <span className="label !mb-0">校验规则</span>
+        <button onClick={add} className="btn px-2 py-1 text-[11px]">
+          + 添加规则
+        </button>
+      </div>
+      {rules.length === 0 && <div className="hint">添加规则后试运行：不满足规则的记录会被统计 / 标记。</div>}
+      {rules.map((r, i) => (
+        <div key={i} className="space-y-1.5 rounded-md border border-[#333338] bg-[#232327] p-2.5">
+          <div className="flex items-center gap-1.5">
+            <span className="shrink-0 text-[10px] text-[#6f6f78]">#{i + 1}</span>
+            <RuleFieldPicker value={r.field ?? ''} upstreamFields={upstreamFields} onChange={(v) => update(i, { field: v })} />
+            <button onClick={() => remove(i)} className="btn btn-danger shrink-0 px-2 py-1 text-[11px]" title="删除规则">
+              删
+            </button>
+          </div>
+          <Select
+            value={r.type}
+            options={VALIDATE_RULE_TYPES}
+            optionLabels={VALIDATE_RULE_LABELS}
+            onChange={(v) => update(i, { type: v, params: v === 'not_null' ? {} : r.params ?? {} })}
+            placeholder="规则类型"
+          />
+          <RuleParams rule={r} update={update} index={i} />
+          <input
+            className="input text-xs"
+            placeholder="失败提示（可选，默认自动生成）"
+            value={r.msg ?? ''}
+            onChange={(e) => update(i, { msg: e.target.value })}
+          />
+        </div>
+      ))}
+    </>
+  )
+}
+
+/* 字段选择：有上游 schema 时下拉（可切自定义），无 schema 时自由输入 */
+function RuleFieldPicker({
+  value,
+  upstreamFields,
+  onChange,
+}: {
+  value: string
+  upstreamFields: string[]
+  onChange: (v: string) => void
+}) {
+  const [free, setFree] = useState(upstreamFields.length === 0 || !upstreamFields.includes(value))
+
+  // 上游字段列表变化（如试运行后拿到真实 schema）：当前值不在列表里则保持自由输入，不打断编辑
+  useEffect(() => {
+    if (upstreamFields.length === 0 || !upstreamFields.includes(value)) setFree(true)
+  }, [upstreamFields, value])
+
+  if (!free && upstreamFields.length > 0) {
+    return (
+      <Select
+        value={value}
+        options={[...upstreamFields, '__free__']}
+        optionLabels={{ __free__: '自定义字段…' }}
+        onChange={(v) => {
+          if (v === '__free__') {
+            setFree(true)
+            onChange('')
+          } else {
+            onChange(v)
+          }
+        }}
+        mono
+        placeholder="选择字段"
+      />
+    )
+  }
+  return <input className="input min-w-0 flex-1 font-mono text-xs" placeholder="字段名（自由输入）" value={value ?? ''} onChange={(e) => onChange(e.target.value)} />
+}
+
+/* 规则参数区：随规则类型切换 */
+function RuleParams({
+  rule,
+  update,
+  index,
+}: {
+  rule: any
+  update: (i: number, p: Record<string, any>) => void
+  index: number
+}) {
+  const params: Record<string, any> = rule.params ?? {}
+  const setParams = (p: Record<string, any>) => update(index, { params: { ...params, ...p } })
+
+  if (rule.type === 'type') {
+    return (
+      <Select
+        value={params.expect ?? ''}
+        options={['', ...VALIDATE_EXPECT_TYPES]}
+        optionLabels={VALIDATE_EXPECT_LABELS}
+        onChange={(v) => setParams({ expect: v === '' ? undefined : v })}
+        mono
+        placeholder="期望类型"
+      />
+    )
+  }
+  if (rule.type === 'range') {
+    return (
+      <div className="grid grid-cols-2 gap-1.5">
+        <input
+          className="input font-mono text-xs"
+          placeholder="最小值（可空）"
+          type="number"
+          value={params.min ?? ''}
+          onChange={(e) => setParams({ min: e.target.value === '' ? undefined : Number(e.target.value) })}
+        />
+        <input
+          className="input font-mono text-xs"
+          placeholder="最大值（可空）"
+          type="number"
+          value={params.max ?? ''}
+          onChange={(e) => setParams({ max: e.target.value === '' ? undefined : Number(e.target.value) })}
+        />
+      </div>
+    )
+  }
+  if (rule.type === 'enum') {
+    return (
+      <input
+        className="input font-mono text-xs"
+        placeholder="允许值（逗号分隔），如 PAID, REFUNDED"
+        value={(params.values ?? []).join(',')}
+        onChange={(e) => setParams({ values: e.target.value.split(',').map((s: string) => s.trim()).filter(Boolean) })}
+      />
+    )
+  }
+  if (rule.type === 'regex') {
+    return (
+      <input
+        className="input font-mono text-xs"
+        placeholder="正则，如 ^[A-Z]{2}-\d+$"
+        value={params.pattern ?? ''}
+        onChange={(e) => setParams({ pattern: e.target.value })}
+      />
+    )
+  }
+  return null // not_null 无参数
 }

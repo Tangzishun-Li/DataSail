@@ -25,7 +25,7 @@ from .dsl import (
     Aggregation, BranchConfig, ColumnSchema, ComputeExpr, CsvSourceConfig,
     DataFrame, ExcelSourceConfig, FilterRule, HttpSourceConfig, JoinConfig,
     MapField, OutputConfig, SortField, SqlSourceConfig, StartConfig,
-    TransformConfig, clean_value,
+    TransformConfig, ValidateConfig, ValidateRule, clean_value,
 )
 from .sqlguard import validate_readonly_sql
 
@@ -822,3 +822,175 @@ def execute_script(cfg: ScriptConfig, df: DataFrame, overlay: dict[str, Any] | N
             r[e.as_] = safe_eval(e.expr, {**r, **overlay})
         out.append(r)
     return DataFrame.from_records(out)
+
+
+# ---------- validate（E1：数据校验节点） ----------
+
+
+def execute_validate(cfg: ValidateConfig, df: DataFrame) -> DataFrame:
+    """数据校验节点：按规则逐行检查，拒绝脏数据。
+
+    mode='report'：校验报告帧，每规则一行（field/rule/type/pass_count/fail_count/sample_fail_values）；
+    mode='rows'：异常行（原字段 + _errors 列，逗号分隔错误信息）；全部通过时输出空帧但保留 schema。
+
+    规则语义（value 取记录字段，缺失视为 None）：
+      - not_null: None / 空字符串 判失败
+      - type:     params.expect ∈ integer/float/string/boolean（bool 不算 integer/float）
+      - range:    params.min / params.max 闭区间，至少一侧；非数值判失败
+      - enum:     params.values 白名单，值不在其中判失败
+      - regex:    params.pattern 用 re.search 匹配字符串；非字符串判失败
+    """
+    if cfg.mode == "rows":
+        return _validate_rows(cfg, df)
+    return _validate_report(cfg, df)
+
+
+def _validate_report(cfg: ValidateConfig, df: DataFrame) -> DataFrame:
+    records: list[dict[str, Any]] = []
+    for rule in cfg.rules:
+        compiled = _compile_rule(rule)
+        fail_values: list[Any] = []
+        pass_count = fail_count = 0
+        for rec in df.records:
+            if _check_rule(compiled, rec.get(rule.field)):
+                pass_count += 1
+            else:
+                fail_count += 1
+                if len(fail_values) < 5:
+                    fail_values.append(rec.get(rule.field))
+        records.append({
+            "field": rule.field,
+            "rule": rule.type,
+            "type": _rule_param_summary(rule),
+            "pass_count": pass_count,
+            "fail_count": fail_count,
+            "sample_fail_values": fail_values,
+        })
+    return DataFrame.from_records(records)
+
+
+def _validate_rows(cfg: ValidateConfig, df: DataFrame) -> DataFrame:
+    compiled = [_compile_rule(r) for r in cfg.rules]
+    out: list[dict[str, Any]] = []
+    for rec in df.records:
+        errors: list[str] = []
+        for rule, checker in zip(cfg.rules, compiled):
+            if not _check_rule(checker, rec.get(rule.field)):
+                errors.append(_rule_message(rule, rec.get(rule.field)))
+        if errors:
+            row = dict(rec)
+            row["_errors"] = ", ".join(errors)
+            out.append(row)
+    # 全部通过：输出空帧但保留 schema（含 _errors 列，与有异常时的形状一致）
+    names = [c.name for c in df.schema] + ["_errors"]
+    if out:
+        return DataFrame.from_records(out)
+    return DataFrame(
+        schema=[ColumnSchema(name=n, type="string" if n == "_errors" else _schema_type(n, df)) for n in names],
+        records=[],
+    )
+
+
+def _schema_type(name: str, df: DataFrame) -> str:
+    for c in df.schema:
+        if c.name == name:
+            return c.type
+    return "string"
+
+
+def _compile_rule(rule: ValidateRule) -> dict[str, Any]:
+    """预编译规则参数：正则提前编译，非法 pattern 直接给出可读错误。"""
+    compiled: dict[str, Any] = {"rule": rule, "expect": rule.params.get("expect")}
+    if rule.type == "regex":
+        pattern = rule.params.get("pattern", "")
+        try:
+            compiled["regex"] = re.compile(pattern)
+        except re.error as exc:
+            raise ValueError(f"校验规则「{rule.field}」的正则不合法: {pattern!r}（{exc}）") from exc
+    return compiled
+
+
+def _check_rule(compiled: dict[str, Any], value: Any) -> bool:
+    rule: ValidateRule = compiled["rule"]
+    t = rule.type
+    if t == "not_null":
+        return not (value is None or (isinstance(value, str) and not value.strip()))
+    if t == "type":
+        return _matches_expected_type(value, compiled.get("expect"))
+    if t == "range":
+        if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        params = rule.params
+        if params.get("min") is not None and value < params["min"]:
+            return False
+        if params.get("max") is not None and value > params["max"]:
+            return False
+        return True
+    if t == "enum":
+        return value in (rule.params.get("values") or [])
+    if t == "regex":
+        if value is None or not isinstance(value, str):
+            return False
+        return compiled["regex"].search(value) is not None
+    return False
+
+
+def _matches_expected_type(value: Any, expect: Any) -> bool:
+    if value is None:
+        return False
+    if expect == "boolean":
+        return isinstance(value, bool)
+    if isinstance(value, bool):
+        return False  # bool 不算 integer/float/string
+    if expect == "integer":
+        return isinstance(value, int)
+    if expect == "float":
+        return isinstance(value, (int, float))
+    if expect == "string":
+        return isinstance(value, str)
+    return False  # 未知期望类型：一律判失败（validator 已拦，双保险）
+
+
+def _rule_param_summary(rule: ValidateRule) -> str:
+    p = rule.params
+    if rule.type == "not_null":
+        return "-"
+    if rule.type == "type":
+        return f"expect={p.get('expect', '?')}"
+    if rule.type == "range":
+        parts = []
+        if p.get("min") is not None:
+            parts.append(f"min={p['min']}")
+        if p.get("max") is not None:
+            parts.append(f"max={p['max']}")
+        return ", ".join(parts) or "-"
+    if rule.type == "enum":
+        values = p.get("values") or []
+        return f"values={values}（{len(values)}项）"
+    if rule.type == "regex":
+        return f"pattern={p.get('pattern', '')}"
+    return "-"
+
+
+def _rule_message(rule: ValidateRule, value: Any) -> str:
+    """规则失败信息：优先用自定义 msg，否则按规则类型生成。"""
+    if rule.msg.strip():
+        return rule.msg.strip()
+    field = rule.field
+    p = rule.params
+    if rule.type == "not_null":
+        return f"字段 {field} 不能为空"
+    if rule.type == "type":
+        return f"字段 {field} 需要 {p.get('expect', '?')} 类型"
+    if rule.type == "range":
+        parts = []
+        if p.get("min") is not None:
+            parts.append(f"≥ {p['min']}")
+        if p.get("max") is not None:
+            parts.append(f"≤ {p['max']}")
+        return f"字段 {field} 需满足 {', '.join(parts)}"
+    if rule.type == "enum":
+        return f"字段 {field} 必须是 {p.get('values') or []} 之一"
+    if rule.type == "regex":
+        return f"字段 {field} 不符合格式要求"
+    return f"字段 {field} 校验未通过"

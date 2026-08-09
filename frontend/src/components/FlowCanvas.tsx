@@ -20,6 +20,69 @@ import type { NodeType } from '../types'
 
 const nodeTypes = { flowNode: FlowNodeCard }
 
+/* ---------- E1 数据校验：上游 schema 静态推断（试运行结果优先，推断兜底） ---------- */
+
+/**
+ * 递归推断节点输出的字段名。无法静态得知的（sql/http/excel 数据源）返回 null。
+ * 供「数据校验」节点字段下拉使用；空 = 自由输入。
+ */
+function inferNodeFields(id: string, nodes: Node[], edges: Edge[], seen: Set<string>): string[] | null {
+  if (seen.has(id)) return null
+  seen.add(id)
+  const node = nodes.find((n) => n.id === id)
+  if (!node) return null
+  const d = node.data as RFNodeData | undefined
+  const cfg: Record<string, any> = d?.config ?? {}
+  const upstream = (): string[] => {
+    const ups = edges
+      .filter((e) => e.target === id)
+      .map((e) => inferNodeFields(e.source, nodes, edges, seen))
+      .filter((x): x is string[] => x !== null)
+    return [...new Set(ups.flat())]
+  }
+  switch (d?.nodeType) {
+    case 'start':
+      return (cfg.params ?? []).map((p: any) => p.name)
+    case 'constant':
+      return cfg.fields ?? []
+    case 'csv_source': {
+      const first = (cfg.csv_text ?? '').split('\n').find((l: string) => l.trim())
+      if (!first) return []
+      return first
+        .split(cfg.delimiter ?? ',')
+        .map((h: string) => h.trim())
+        .filter(Boolean)
+    }
+    case 'join': {
+      const left = inferNodeFields(cfg.left_node, nodes, edges, new Set(seen))
+      const right = inferNodeFields(cfg.right_node, nodes, edges, new Set(seen))
+      const prefix = cfg.right_prefix ?? ''
+      const rightFields = (right ?? [])
+        .filter((f) => f !== cfg.right_key)
+        .map((f) => (left?.includes(f) ? (prefix ? prefix + f : 'r_' + f) : prefix ? prefix + f : f))
+      return [...new Set([...(left ?? []), ...rightFields])]
+    }
+    case 'union':
+      return upstream()
+    case 'transform': {
+      const op = cfg.operation
+      if (op === 'map') return (cfg.fields ?? []).map((f: any) => f.as || f.field).filter(Boolean)
+      if (op === 'aggregate')
+        return [...(cfg.group_by ?? []), ...(cfg.aggregations ?? []).map((a: any) => a.as || `${a.func}_${a.field}`)]
+      if (op === 'compute') return [...upstream(), ...(cfg.expressions ?? []).map((e: any) => e.as).filter(Boolean)]
+      return upstream() // filter / dedup / sort / limit 透传
+    }
+    case 'script':
+      return [...upstream(), ...(cfg.expressions ?? []).map((e: any) => e.as).filter(Boolean)]
+    case 'branch':
+    case 'validate':
+    case 'output':
+      return upstream()
+    default:
+      return null // sql_source / http_source / excel_source / note：无法静态得知
+  }
+}
+
 // 画布吸附网格（ComfyUI 风格：16px 对齐）
 const SNAP_GRID: [number, number] = [16, 16]
 
@@ -507,6 +570,23 @@ export default function FlowCanvas({
     () => (selected?.kind === 'edge' ? edges.find((e) => e.id === selected.id) : undefined),
     [selected, edges]
   )
+
+  /* E1：数据校验节点的上游字段（试运行 schema 优先，静态推断兜底） */
+  const upstreamFields = useMemo(() => {
+    if (!selectedNode) return []
+    const upIds = edges.filter((e) => e.target === selectedNode.id).map((e) => e.source)
+    const fields = new Set<string>()
+    for (const id of upIds) {
+      const df = runResult?.node_outputs?.[id]
+      if (df?.schema) {
+        for (const c of df.schema) fields.add(c.name)
+        continue
+      }
+      const inferred = inferNodeFields(id, nodes, edges, new Set())
+      if (inferred) for (const f of inferred) fields.add(f)
+    }
+    return [...fields]
+  }, [selectedNode, edges, nodes, runResult])
 
   // 面板修改 → 同步画布 + DSL（用闭包取最新值，避免在 setState updater 内触发父组件更新）
   const updateNode = useCallback(
@@ -1315,6 +1395,7 @@ export default function FlowCanvas({
             onDelete={deleteSelected}
             fieldNotes={fieldNotes}
             onOpenFieldNotes={onOpenFieldNotes}
+            upstreamFields={upstreamFields}
           />
           <button
             onClick={() => setPanelOpen(false)}

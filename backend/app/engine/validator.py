@@ -1,9 +1,13 @@
 """DSL 校验：拓扑排序、循环检测、入边合法性。"""
 from __future__ import annotations
 
+import re
 from collections import defaultdict, deque
 
 from .dsl import Edge, Flow, Node
+
+VALIDATE_RULE_TYPES = ("not_null", "type", "range", "enum", "regex")
+VALIDATE_EXPECT_TYPES = ("integer", "float", "string", "boolean")
 
 
 class DslValidationError(Exception):
@@ -69,4 +73,68 @@ def validate(flow: Flow) -> list[Node]:
                     raise DslValidationError(
                         f"连接节点「{n.label or n.id}」的{role}引用 {ref!r} 不存在"
                     )
+        if n.type == "validate":
+            _check_validate_node(n)
     return topological_order(flow)
+
+
+def _check_validate_node(n: Node) -> None:
+    """数据校验节点：规则配置合法性（非法配置由上层转 422 友好信息）。
+
+    - mode 必须是 report / rows
+    - 每条规则：field 必填、type 合法
+    - enum 规则需要非空数组 params.values
+    - range 规则需要 params.min / params.max 至少其一
+    - regex 规则需要可编译的 params.pattern
+    - type 规则需要合法的 params.expect
+    """
+    label = n.label or n.id
+    cfg = n.config or {}
+    mode = cfg.get("mode", "report")
+    if mode not in ("report", "rows"):
+        raise DslValidationError(
+            f"数据校验节点「{label}」的模式 {mode!r} 非法（仅支持 report / rows）"
+        )
+    rules = cfg.get("rules", [])
+    if not isinstance(rules, list):
+        raise DslValidationError(f"数据校验节点「{label}」的 rules 必须是数组")
+    for i, rule in enumerate(rules):
+        rlabel = f"数据校验节点「{label}」第 {i + 1} 条规则"
+        if not isinstance(rule, dict):
+            raise DslValidationError(f"{rlabel}不是对象")
+        field = rule.get("field")
+        if not isinstance(field, str) or not field.strip():
+            raise DslValidationError(f"{rlabel}缺少 field（字段名必填）")
+        rtype = rule.get("type")
+        if rtype not in VALIDATE_RULE_TYPES:
+            raise DslValidationError(
+                f"{rlabel}的规则类型 {rtype!r} 非法（仅支持 "
+                f"{'/'.join(VALIDATE_RULE_TYPES)}）"
+            )
+        params = rule.get("params") or {}
+        if not isinstance(params, dict):
+            raise DslValidationError(f"{rlabel}的 params 必须是对象")
+        if rtype == "enum":
+            values = params.get("values")
+            if not isinstance(values, list) or not values:
+                raise DslValidationError(f"{rlabel}（enum）需要非空数组 params.values")
+        elif rtype == "range":
+            if params.get("min") is None and params.get("max") is None:
+                raise DslValidationError(
+                    f"{rlabel}（range）需要 params.min 或 params.max 至少其一"
+                )
+        elif rtype == "regex":
+            pattern = params.get("pattern", "")
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise DslValidationError(
+                    f"{rlabel}（regex）的正则不合法: {pattern!r}（{exc}）"
+                ) from exc
+        elif rtype == "type":
+            expect = params.get("expect")
+            if expect not in VALIDATE_EXPECT_TYPES:
+                raise DslValidationError(
+                    f"{rlabel}（type）的 params.expect 非法: {expect!r}"
+                    f"（仅支持 {'/'.join(VALIDATE_EXPECT_TYPES)}）"
+                )

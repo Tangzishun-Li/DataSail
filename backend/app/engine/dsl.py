@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 NodeType = Literal[
     "start", "sql_source", "join", "transform", "branch", "output",
     "union", "constant", "script", "http_source", "csv_source",
-    "excel_source", "note",
+    "excel_source", "note", "validate",
 ]
 
 
@@ -293,6 +293,39 @@ class NoteConfig(BaseModel):
     """
 
     text: str = ""
+
+
+ValidateRuleType = Literal["not_null", "type", "range", "enum", "regex"]
+
+
+class ValidateRule(BaseModel):
+    """数据校验规则（E1）。
+
+    field: 待校验字段；type: 规则类型；params: 随类型变化的参数；msg: 自定义失败信息。
+      - not_null: 无参数（字段值不能为 None/空）
+      - type:     params.expect ∈ integer/float/string/boolean（期望数据类型）
+      - range:    params.min / params.max 至少其一（数值区间，闭区间）
+      - enum:     params.values 非空数组（允许值白名单）
+      - regex:    params.pattern 合法正则（字符串匹配，re.search 语义）
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+    field: str
+    type: ValidateRuleType
+    params: dict[str, Any] = Field(default_factory=dict)
+    msg: str = ""
+
+
+class ValidateConfig(BaseModel):
+    """数据校验节点（E1）：拒绝脏数据。
+
+    mode:
+      - report: 输出校验报告帧（每规则一行：field/rule/type/通过数/失败数/示例失败值）
+      - rows:   输出异常行（原字段 + _errors 列，逗号分隔错误信息；全通过时输出空帧但保留 schema）
+    """
+
+    mode: Literal["report", "rows"] = "report"
+    rules: list[ValidateRule] = Field(default_factory=list)
 
 
 class NodeConfig(BaseModel):
