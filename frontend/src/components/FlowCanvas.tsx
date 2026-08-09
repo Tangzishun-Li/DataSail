@@ -154,9 +154,8 @@ export default function FlowCanvas({
   runResult,
   nodeLabelById,
   focusEpoch = 0,
+  debugOutputs,
 }: Props) {
-  /** 试运行各节点输出（B2：图表节点下方直接渲染图表） */
-  debugOutputs?: Record<string, { schema: { name: string; type: string }[]; records: any[] }>
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [selected, setSelected] = useState<{ kind: 'node' | 'edge'; id: string } | null>(null)
@@ -1082,6 +1081,7 @@ export default function FlowCanvas({
           /* P1-4：节点库拖拽入画布（此前 drop 只在节点库自身生效） */
           onDragOver={onPaneDragOver}
           onDrop={onPaneDrop}
+          onPaneContextMenu={onPaneContextMenu}
           nodeTypes={nodeTypes}
           snapToGrid
           snapGrid={SNAP_GRID}
@@ -1357,8 +1357,12 @@ export default function FlowCanvas({
                     2 节点：常量数据 → 输出，无需任何数据源即可立即试跑
                   </p>
                 </div>
+              </div>
+            </div>
+          </div>
+        )}
 
-画布空白右键菜单（粘贴 / 自动整理 / 适应画布 / 缩放预设） */}
+        {/* 画布空白右键菜单（粘贴 / 自动整理 / 适应画布 / 缩放预设） */}
         {ctxMenu?.kind === 'canvas' && (
           <div
             className="fixed z-50 w-44 overflow-hidden rounded-lg border border-[#333338] bg-[#232327] py-1 shadow-xl"
