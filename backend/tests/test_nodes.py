@@ -156,6 +156,46 @@ def test_transform_compute():
     assert [r["total"] for r in out.records] == [300, 100]
 
 
+def test_transform_compute_field_template():
+    """C6：{{字段}} 模板语法与手写字段名等价（字段选择器插入的语法）。"""
+    df = DataFrame.from_records([{"price": 100, "qty": 3}, {"price": 50, "qty": 2}])
+    cfg = TransformConfig(
+        operation="compute",
+        expressions=[ComputeExpr(as_="total", expr="price * {{qty}}")],
+    )
+    out = execute_transform(cfg, df)
+    assert [r["total"] for r in out.records] == [300, 100]
+    # 函数 + 模板混用
+    cfg2 = TransformConfig(
+        operation="compute",
+        expressions=[ComputeExpr(as_="tag", expr="upper({{name}})")],
+    )
+    out2 = execute_transform(cfg2, DataFrame.from_records([{"name": "ab"}]))
+    assert out2.records == [{"name": "ab", "tag": "AB"}]
+
+
+def test_transform_filter_expr_template():
+    df = DataFrame.from_records([{"v": 1}, {"v": 50}, {"v": 999}])
+    cfg = TransformConfig(operation="filter", rules=[FilterRule(expr="{{v}} >= 50")])
+    out = execute_transform(cfg, df)
+    assert [r["v"] for r in out.records] == [50, 999]
+
+
+def test_safe_eval_field_template():
+    assert safe_eval("{{a}} + {{b}}", {"a": 1, "b": 2}) == 3
+    assert safe_eval("upper({{name}})", {"name": "xy"}) == "XY"
+    # 模板带空白也合法
+    assert safe_eval("{{ a }} * 2", {"a": 21}) == 42
+    # 三目 + 模板混用
+    assert safe_eval("{{a}} if {{a}} > 5 else 0", {"a": 7}) == 7
+    # 渲染后仍受安全限制：禁止调用非内置函数
+    try:
+        safe_eval("{{x}}(1)", {"x": 1})
+        assert False, "应当拒绝"
+    except Exception:
+        pass
+
+
 def test_safe_eval_rejects_dangerous():
     for bad in ["__import__('os').system('id')", "open('/etc/passwd')", "a.__class__", "globals()"]:
         try:

@@ -143,6 +143,14 @@ export default function FlowCanvas({
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const { getZoom, screenToFlowPosition, setCenter, setViewport, fitView, zoomIn, zoomOut, zoomTo } = useReactFlow()
 
+  /* C6：最近一次试运行结果缓存的节点 schema（node_id → 字段列表），供属性面板 transform 字段选择器使用 */
+  const schemasByNode = useMemo(() => {
+    if (!runResult?.node_outputs) return undefined
+    const m: Record<string, { name: string; type: string }[]> = {}
+    for (const [nid, out] of Object.entries(runResult.node_outputs)) m[nid] = out.schema ?? []
+    return m
+  }, [runResult])
+
   // 最新 nodes/edges 的 ref：事件处理器（如快速连点节点库）总能拿到最新值
   const nodesRef = useRef(nodes)
   nodesRef.current = nodes
@@ -1308,6 +1316,7 @@ export default function FlowCanvas({
         <div className="relative h-full">
           <PropertyPanel
             nodes={nodes}
+            edges={edges}
             node={selectedNode}
             edge={selectedEdge}
             onUpdateNode={updateNode}
@@ -1315,6 +1324,7 @@ export default function FlowCanvas({
             onDelete={deleteSelected}
             fieldNotes={fieldNotes}
             onOpenFieldNotes={onOpenFieldNotes}
+            schemasByNode={schemasByNode}
           />
           <button
             onClick={() => setPanelOpen(false)}

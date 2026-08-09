@@ -9,6 +9,7 @@ import { Select, Toggle } from './ui'
 
 interface Props {
   nodes: Node[]
+  edges?: Edge[]
   node?: Node
   edge?: Edge
   onUpdateNode: (id: string, patch: Partial<{ label: string; config: Record<string, any> }>) => void
@@ -17,6 +18,8 @@ interface Props {
   /** 字段字典：字段名 → 中文备注（问题9：节点编辑时也能看到字段含义） */
   fieldNotes?: Record<string, string>
   onOpenFieldNotes?: () => void
+  /** C6：最近一次试运行结果缓存的各节点 schema（node_id → 字段列表），供 transform 字段选择器取上游字段 */
+  schemasByNode?: Record<string, { name: string; type: string }[]>
 }
 
 /* ---------- 基础控件 ---------- */
@@ -114,10 +117,61 @@ function TextArea({
   )
 }
 
+/* ---------- C6：表达式辅助 ---------- */
+
+/** 内置函数清单：与 backend/app/engine/nodes.py _SAFE_BUILTINS 一一对应（以代码为准） */
+const EXPR_FUNCTIONS: { name: string; desc: string }[] = [
+  { name: 'int', desc: '转整数' },
+  { name: 'float', desc: '转浮点数' },
+  { name: 'str', desc: '转字符串' },
+  { name: 'bool', desc: '转布尔' },
+  { name: 'len', desc: '取长度' },
+  { name: 'abs', desc: '绝对值' },
+  { name: 'round', desc: '四舍五入' },
+  { name: 'min', desc: '最小值' },
+  { name: 'max', desc: '最大值' },
+  { name: 'sum', desc: '求和' },
+  { name: 'lower', desc: '转小写' },
+  { name: 'upper', desc: '转大写' },
+  { name: 'strip', desc: '去首尾空白' },
+  { name: 'now', desc: '当前时间 ISO' },
+]
+
+/** 未取得上游 schema 时的静态常见字段兜底字典 */
+const COMMON_EXPR_FIELDS = [
+  'id', 'name', 'title', 'status', 'type', 'category', 'price', 'qty', 'quantity',
+  'amount', 'total', 'count', 'date', 'created_at', 'updated_at', 'remark',
+  'description', 'note', 'city', 'region', 'phone', 'email', 'user_id', 'order_id',
+]
+
 /* 容错 JSON 编辑器：输入过程中不报错，仅保留合法值 */
-function JsonArea({ label, value, onChange, rows, placeholder, hint }: { label: string; value: any; onChange: (v: any) => void; rows?: number; placeholder?: string; hint?: string }) {
+function JsonArea({
+  label,
+  value,
+  onChange,
+  rows,
+  placeholder,
+  hint,
+  expr,
+}: {
+  label: string
+  value: any
+  onChange: (v: any) => void
+  rows?: number
+  placeholder?: string
+  hint?: string
+  /** C6：传入后渲染字段/函数芯片条，并在输入 {{ 时弹出字段候选下拉（键盘 ↑↓/回车/esc） */
+  expr?: { fields: string[]; functions: { name: string; desc: string }[] }
+}) {
   const [text, setText] = useState('')
   const [invalid, setInvalid] = useState(false)
+  const taRef = useRef<HTMLTextAreaElement>(null)
+  // {{ 触发状态：start = {{ 起点，query = 已输入的部分字段名
+  const [trigger, setTrigger] = useState<{ start: number; query: string } | null>(null)
+  const [anchor, setAnchor] = useState<{ top: number; left: number; width: number } | null>(null)
+  const [sel, setSel] = useState(0)
+  // esc 关闭后抑制重开：记录被抑制时的「光标位置:光标前文本」签名，文本不变不再弹出（keyup 会重新触发检测）
+  const suppressSigRef = useRef<string | null>(null)
 
   useEffect(() => {
     setText(JSON.stringify(value ?? (Array.isArray(value) ? [] : {}), null, 2))
@@ -125,9 +179,135 @@ function JsonArea({ label, value, onChange, rows, placeholder, hint }: { label: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [JSON.stringify(value)])
 
+  // 候选字段：上游 schema 优先，无 schema 时静态字典兜底
+  const candidates = useMemo(() => {
+    const all = expr && expr.fields.length ? expr.fields : COMMON_EXPR_FIELDS
+    if (!trigger) return []
+    const q = trigger.query.toLowerCase()
+    if (!q) return all.slice(0, 50)
+    const starts = all.filter((f) => f.toLowerCase().startsWith(q))
+    const contains = all.filter((f) => !starts.includes(f) && f.toLowerCase().includes(q))
+    return [...starts, ...contains].slice(0, 50)
+  }, [trigger, expr])
+
+  // 弹窗打开期间任意滚动即关闭（fixed 定位避免被面板滚动容器裁剪，滚动后位置会漂移）
+  useEffect(() => {
+    if (!trigger) return
+    const close = () => setTrigger(null)
+    window.addEventListener('scroll', close, true)
+    return () => window.removeEventListener('scroll', close, true)
+  }, [trigger])
+
+  // 候选变化时高亮回到第一项（只看值变化，避免每次 keyup 重建 trigger 对象把键盘导航重置掉）
+  useEffect(() => {
+    setSel(0)
+  }, [trigger?.start, trigger?.query])
+
+  // 唯一入口：既更新本地文本，也走原 JSON 校验 → 合法则上抛，非法仅标红
+  const commit = (next: string) => {
+    setText(next)
+    try {
+      const parsed = JSON.parse(next)
+      setInvalid(false)
+      onChange(parsed)
+    } catch {
+      setInvalid(true)
+    }
+  }
+
+  // 提交后父级会按 JSON.stringify 重排文本，光标用插入片段重新定位
+  const restoreCursor = (snippet: string, offset: number) => {
+    requestAnimationFrame(() => {
+      const ta = taRef.current
+      if (!ta) return
+      ta.focus()
+      const idx = ta.value.indexOf(snippet)
+      const pos = idx >= 0 ? idx + offset : ta.value.length
+      ta.setSelectionRange(pos, pos)
+      refreshTrigger(ta)
+    })
+  }
+
+  // 检测光标前是否有未闭合的 {{：有则开候选下拉，无则关闭（esc 抑制期内不重开）
+  const refreshTrigger = (ta: HTMLTextAreaElement) => {
+    const before = ta.value.slice(0, ta.selectionStart)
+    const m = before.match(/\{\{([a-zA-Z0-9_]*)$/)
+    if (m) {
+      const sig = `${ta.selectionStart}:${before}`
+      if (suppressSigRef.current === sig) {
+        setTrigger(null)
+        return
+      }
+      setTrigger({ start: ta.selectionStart - m[0].length, query: m[1] })
+      const r = ta.getBoundingClientRect()
+      setAnchor({ top: r.bottom + 4, left: r.left, width: Math.max(r.width, 260) })
+    } else {
+      suppressSigRef.current = null
+      setTrigger(null)
+    }
+  }
+
+  const insertAtCursor = (snippet: string, cursorOffset?: number) => {
+    const ta = taRef.current
+    if (!ta) return
+    const start = ta.selectionStart
+    const end = ta.selectionEnd
+    commit(text.slice(0, start) + snippet + text.slice(end))
+    restoreCursor(snippet, cursorOffset ?? snippet.length)
+  }
+
+  const pickCandidate = (name: string) => {
+    const ta = taRef.current
+    if (!ta || !trigger) return
+    const snippet = `{{${name}}}`
+    setTrigger(null)
+    commit(text.slice(0, trigger.start) + snippet + text.slice(ta.selectionStart))
+    restoreCursor(snippet, snippet.length)
+  }
+
   return (
     <Field label={label} hint={hint}>
+      {expr && (
+        <div className="mb-1.5 space-y-1">
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="shrink-0 text-[10px] text-[#6f6f78]">字段</span>
+            {expr.fields.length ? (
+              expr.fields.slice(0, 24).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  className="expr-chip expr-chip-field rounded border border-[#333338] bg-[#232327] px-1.5 py-px font-mono text-[10px] text-[#93c5fd] transition-colors hover:border-[#3b82f6]/60 hover:text-[#bfdbfe] active:bg-[#2b2b30]"
+                  title={`在光标处插入 {{${f}}}`}
+                  onClick={() => insertAtCursor(`{{${f}}}`)}
+                >
+                  {f}
+                </button>
+              ))
+            ) : (
+              <span className="text-[10px] leading-relaxed text-[#f59e0b]/80" title="先试运行本流程，即可从上游节点结果中取到真实字段">
+                未取得上游字段（当前为常用字段兜底）
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="shrink-0 text-[10px] text-[#6f6f78]">函数</span>
+            {expr.functions.map((fn) => (
+              <button
+                key={fn.name}
+                type="button"
+                className="expr-chip expr-chip-fn rounded border border-[#333338] bg-[#232327] px-1.5 py-px font-mono text-[10px] text-[#86efac] transition-colors hover:border-[#22c55e]/60 hover:text-[#bbf7d0] active:bg-[#2b2b30]"
+                title={fn.desc}
+                onClick={() => insertAtCursor(`${fn.name}()`, fn.name.length + 1)}
+              >
+                {fn.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <textarea
+        ref={taRef}
+        data-expr-area={expr ? label : undefined}
         className={`input ${invalid ? '!border-red-500' : ''}`}
         rows={rows ?? 6}
         value={text}
@@ -141,15 +321,59 @@ function JsonArea({ label, value, onChange, rows, placeholder, hint }: { label: 
           } catch {
             setInvalid(true)
           }
+          refreshTrigger(e.target)
         }}
+        onKeyDown={(e) => {
+          if (!trigger || !candidates.length) return
+          if (e.key === 'ArrowDown') {
+            e.preventDefault()
+            setSel((s) => (s + 1) % candidates.length)
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault()
+            setSel((s) => (s - 1 + candidates.length) % candidates.length)
+          } else if (e.key === 'Enter') {
+            e.preventDefault()
+            const c = candidates[Math.min(sel, candidates.length - 1)]
+            if (c) pickCandidate(c)
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            const ta = taRef.current
+            if (ta) suppressSigRef.current = `${ta.selectionStart}:${ta.value.slice(0, ta.selectionStart)}`
+            setTrigger(null)
+          }
+        }}
+        onKeyUp={(e) => refreshTrigger(e.currentTarget)}
+        onClick={(e) => refreshTrigger(e.currentTarget)}
+        onSelect={(e) => refreshTrigger(e.currentTarget)}
       />
+      {trigger && candidates.length > 0 && anchor && (
+        <div
+          className="expr-popup z-50 overflow-y-auto rounded-md border border-[#333338] bg-[#1f1f23] p-1 shadow-xl"
+          style={{ position: 'fixed', top: anchor.top, left: anchor.left, width: anchor.width, maxHeight: 208 }}
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          {candidates.map((f, i) => (
+            <button
+              key={f}
+              type="button"
+              className={`block w-full truncate rounded px-2 py-1 text-left font-mono text-[11px] ${
+                i === sel ? 'bg-[#3b82f6]/20 text-[#bfdbfe]' : 'text-[#a1a1aa] hover:bg-[#2b2b30]'
+              }`}
+              onMouseEnter={() => setSel(i)}
+              onClick={() => pickCandidate(f)}
+            >
+              {f}
+            </button>
+          ))}
+        </div>
+      )}
     </Field>
   )
 }
 
 /* ---------- 主面板 ---------- */
 
-export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes }: Props) {
+export default function PropertyPanel({ nodes, edges, node, edge, onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes, schemasByNode }: Props) {
   const data = node?.data as RFNodeData | undefined
   const cfg = useMemo(() => data?.config || {}, [data?.config])
   const [datasources, setDatasources] = useState<{ id: number; name: string; db_type: string }[]>([])
@@ -335,7 +559,7 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
         )}
 
         {nodeType === 'transform' && (
-          <TransformEditor cfg={cfg} patchCfg={patchCfg} />
+          <TransformEditor cfg={cfg} patchCfg={patchCfg} nodeId={node!.id} edges={edges} schemasByNode={schemasByNode} />
         )}
 
         {nodeType === 'branch' && (
@@ -545,8 +769,40 @@ const OP_LABELS: Record<string, string> = {
   limit: '分页 limit',
 }
 
-function TransformEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void }) {
+function TransformEditor({
+  cfg,
+  patchCfg,
+  nodeId,
+  edges,
+  schemasByNode,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  nodeId?: string
+  edges?: Edge[]
+  schemasByNode?: Record<string, { name: string; type: string }[]>
+}) {
   const op = cfg.operation ?? 'filter'
+
+  // C6：上游节点试运行结果缓存的字段列表（含本节点输出，compute 后一条可引用前一条产出的字段）
+  const upstreamFields = useMemo(() => {
+    const out: string[] = []
+    const collect = (nid: string) => {
+      const schema = schemasByNode?.[nid]
+      if (schema) for (const c of schema) if (!out.includes(c.name)) out.push(c.name)
+    }
+    if (nodeId) {
+      for (const e of edges ?? []) if (e.target === nodeId) collect(e.source)
+      collect(nodeId)
+    }
+    return out
+  }, [edges, nodeId, schemasByNode])
+
+  const exprHelper = useMemo(
+    () => ({ fields: upstreamFields, functions: EXPR_FUNCTIONS }),
+    [upstreamFields]
+  )
+
   return (
     <>
       <SelectField label="操作" value={op} options={OP_OPTIONS} optionLabels={OP_LABELS} onChange={(v) => patchCfg({ operation: v })} />
@@ -559,6 +815,7 @@ function TransformEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg
           rows={7}
           placeholder='[{"expr": "stock < 20"}]'
           hint='支持 expr 表达式（可引用参数）或 {"field","op","value"} 结构；op: eq/ne/gt/gte/lt/lte/contains/in/is_null/not_null'
+          expr={exprHelper}
         />
       )}
 
@@ -599,6 +856,7 @@ function TransformEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg
           rows={7}
           placeholder='[{"as": "stock_value", "expr": "stock * cost_price"}]'
           hint="expr 可引用记录字段、开始节点参数与内置函数（int/round/now 等）"
+          expr={exprHelper}
         />
       )}
 

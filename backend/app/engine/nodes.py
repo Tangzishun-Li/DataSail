@@ -102,10 +102,19 @@ _OPS: dict[type[ast.operator] | type[ast.cmpop] | type[ast.boolop] | type[ast.un
     ast.USub: _op.neg, ast.UAdd: _op.pos, ast.Not: _op.not_,
 }
 
+# 表达式里的 {{name}} 模板（与 SQL/HTTP 参数语法一致）：求值前渲染为裸标识符。
+# 渲染后 {{x}} 等价于手写字段 x —— 字段选择器插入的语法与引擎完全一致。
+_EXPR_TEMPLATE_RE = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
+
 
 def safe_eval(expr: str, context: dict[str, Any]) -> Any:
-    """受限表达式求值：只允许算术/比较/布尔/取值，禁止属性访问与方法调用。"""
-    tree = ast.parse(expr, mode="eval")
+    """受限表达式求值：只允许算术/比较/布尔/取值，禁止属性访问与方法调用。
+
+    {{name}} 与 SQL/HTTP 参数模板同语法：先渲染为裸标识符再解析，
+    因此 {{字段}} 与手写字段名等价，不会破坏任何既有合法表达式。
+    """
+    rendered = _EXPR_TEMPLATE_RE.sub(r"\1", expr)
+    tree = ast.parse(rendered, mode="eval")
     return _eval_node(tree.body, context)
 
 
