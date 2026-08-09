@@ -23,6 +23,25 @@ const EXPIRY_WINDOW_MS = 7 * DAY_MS
 /** 顶部预警条关闭标记（sessionStorage，仅本次会话记住） */
 const BANNER_KEY = 'apikeys_expiry_banner_dismissed'
 
+/** H2：后端 SQLite 存 naive UTC（无时区后缀），补 Z 按 UTC 解析，避免本地时区偏移 */
+function parseBackendTime(iso: string | null): Date | null {
+  if (!iso) return null
+  const d = new Date(/[zZ]|[+-]\d\d:\d\d$/.test(iso) ? iso : iso + 'Z')
+  return Number.isNaN(d.getTime()) ? null : d
+}
+
+/** H2：ISO 时间 → 相对时间（刚刚 / N 分钟前 / N 小时前 / 昨天 / M月D日） */
+function relativeTime(iso: string): string {
+  const d = parseBackendTime(iso)
+  if (!d) return '—'
+  const diff = Date.now() - d.getTime()
+  if (diff < 60 * 1000) return '刚刚'
+  if (diff < 3600 * 1000) return `${Math.floor(diff / 60000)} 分钟前`
+  if (diff < DAY_MS) return `${Math.floor(diff / 3600000)} 小时前`
+  if (diff < 2 * DAY_MS) return '昨天'
+  return `${d.getMonth() + 1}月${d.getDate()}日`
+}
+
 /** 过期预警：7 天内 → soon（黄徽章），已过期 → expired（红徽章），永久 → none */
 function expiryState(k: ApiKeyItem): { kind: 'none' | 'ok' | 'soon' | 'expired'; days?: number } {
   if (!k.expires_at) return { kind: 'none' }
@@ -61,9 +80,16 @@ export default function ApiKeysPage() {
   const [copiedId, setCopiedId] = useState<number | null>(null)
   /** S3：顶部预警条是否已被本次会话关闭 */
   const [bannerDismissed, setBannerDismissed] = useState(() => sessionStorage.getItem(BANNER_KEY) === '1')
+  /** H2：「最近使用」排序开关（默认按到期时间排，打开后按最近使用倒序、未使用垫底） */
+  const [sortByRecent, setSortByRecent] = useState(false)
 
   /** S3：按 expires_at 升序（即将到期/已过期排前），无过期时间排最后（后端列表接口不支持排序，前端排） */
   const sortedKeys = [...keys].sort((a, b) => {
+    if (sortByRecent) {
+      const ta = a.last_used_at ? (parseBackendTime(a.last_used_at)?.getTime() ?? -1) : -1
+      const tb = b.last_used_at ? (parseBackendTime(b.last_used_at)?.getTime() ?? -1) : -1
+      return tb - ta // 最近使用在前，从未使用（-1）垫底
+    }
     if (!a.expires_at) return 1
     if (!b.expires_at) return -1
     return new Date(a.expires_at).getTime() - new Date(b.expires_at).getTime()
@@ -271,7 +297,7 @@ export default function ApiKeysPage() {
       </form>
 
       {loading && keys.length === 0 ? (
-        <TableSkeleton rows={6} cols={6} />
+        <TableSkeleton rows={6} cols={8} />
       ) : loadError && keys.length === 0 ? (
         <LoadError message={`API Key 列表加载失败：${loadError}`} onRetry={load} />
       ) : (
@@ -284,6 +310,22 @@ export default function ApiKeysPage() {
               <th>作用域</th>
               <th>限流</th>
               <th>过期时间</th>
+              <th>
+                <div className="flex items-center gap-1">
+                  最近使用
+                  <button
+                    type="button"
+                    onClick={() => setSortByRecent((v) => !v)}
+                    title={sortByRecent ? '当前按最近使用排序，点击恢复按到期时间排序' : '按最近使用排序（未使用垫底）'}
+                    aria-pressed={sortByRecent}
+                    className={`rounded px-1 text-[10px] leading-4 transition-colors ${
+                      sortByRecent ? 'bg-[var(--accent)]/15 text-[var(--accent)]' : 'text-[var(--text-3)] hover:text-[var(--text-2)]'
+                    }`}
+                  >
+                    {sortByRecent ? '↓' : '⇅'}
+                  </button>
+                </div>
+              </th>
               <th>状态</th>
               <th className="text-right">操作</th>
             </tr>
@@ -330,6 +372,17 @@ export default function ApiKeysPage() {
                     )}
                   </td>
                   <td>
+                    {k.last_used_at ? (
+                      <span className="whitespace-nowrap text-[var(--text-2)]" title={parseBackendTime(k.last_used_at)?.toLocaleString() ?? ''}>
+                        {relativeTime(k.last_used_at)}
+                      </span>
+                    ) : (
+                      <span className="whitespace-nowrap text-[var(--text-3)]" title="从未调用过开放端口">
+                        从未使用
+                      </span>
+                    )}
+                  </td>
+                  <td>
                     <button onClick={() => toggle(k)} className={`badge cursor-pointer ${k.enabled ? 'badge-green' : ''}`}>
                       {k.enabled ? '启用' : '禁用'}
                     </button>
@@ -352,7 +405,7 @@ export default function ApiKeysPage() {
             })}
             {keys.length === 0 && (
               <tr>
-                <td colSpan={7}>
+                <td colSpan={8}>
                   <EmptyState
                     bare
                     compact

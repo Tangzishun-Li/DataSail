@@ -721,6 +721,10 @@ curl "http://127.0.0.1:8000/api/open/1/v1?format=chart" \\
             Key 支持：作用域（绑定单个流程）、过期时间、每分钟限流、启停控制。
           </p>
           <p>
+            列表可见每个 Key 的最近使用时间（未使用显示「从未使用」），
+            便于清理长期不用的僵尸 Key。
+          </p>
+          <p>
             请求头格式：<code>Authorization: Bearer ds_liv...</code>（与登录 JWT 同字段，后端按 Key 前缀分流）。
           </p>
         </Card>

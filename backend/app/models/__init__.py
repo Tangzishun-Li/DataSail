@@ -141,6 +141,9 @@ class ApiKey(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    # H2 使用审计：最近一次成功鉴权时间与来源（open=开放端口）。空 = 从未使用（僵尸 Key 排查）
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_used_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
     flow: Mapped[Flow | None] = relationship(back_populates="api_keys")
     owner: Mapped[User | None] = relationship()

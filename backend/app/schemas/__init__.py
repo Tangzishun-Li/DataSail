@@ -172,6 +172,9 @@ class ApiKeyOut(BaseModel):
     enabled: bool
     owner_id: int | None = None
     created_at: datetime | None = None
+    # H2 使用审计：最近一次成功鉴权时间/来源（None = 从未使用，便于清理僵尸 Key）
+    last_used_at: datetime | None = None
+    last_used_source: str | None = None
 
     class Config:
         from_attributes = True
