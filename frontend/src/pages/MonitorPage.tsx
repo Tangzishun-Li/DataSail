@@ -91,8 +91,8 @@ function TopFlowsChart({ flows }: { flows: StatsOverview['top_flows'] }) {
         const ok = f.runs - f.failures
         return (
           <div key={f.flow_id} className="flex items-center gap-3">
-            <div className="w-44 shrink-0 truncate text-[12px] text-[#d4d4d8]" title={f.flow_name}>
-              <span className="font-mono text-[10px] text-[#6f6f78]">#{f.flow_id}</span> {f.flow_name}
+            <div className="w-44 shrink-0 truncate text-[12px] text-[#d4d4d8]" title={`${f.flow_name}（ID #${f.flow_id}）`}>
+              {f.flow_name}
             </div>
             <div className="flex h-4 flex-1 overflow-hidden rounded-[3px] bg-[#232327]" title={`${f.flow_name}：${f.runs} 次（失败 ${f.failures}）`}>
               <div style={{ width: `${(ok / max) * 100}%`, background: C.ok }} />
