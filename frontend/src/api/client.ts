@@ -320,6 +320,24 @@ export const runsApi = {
   get: (id: number) => api(`/api/runs/${id}`),
   /** 两次运行结果对比（D2）：against 为对比对象（上一次运行 id） */
   diff: (id: number, against: number) => api(`/api/runs/${id}/diff?against=${against}`),
+  /** I4：运行结果导出（csv/json）。返回原始 Response：blob 下载 + X-DataSail-Export-Meta 头（截断提示） */
+  exportRun: async (id: number, format: 'csv' | 'json') => {
+    await apiReady
+    const headers: Record<string, string> = {}
+    const token = getToken()
+    if (token) headers['Authorization'] = `Bearer ${token}`
+    const res = await fetch(`${apiBase}/api/runs/${id}/export?format=${format}`, { headers })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        detail = (await res.json()).detail || detail
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(res.status, detail)
+    }
+    return res
+  },
 }
 
 // ---------- F7 站内通知（失败/预警事件：列表 / 未读数 / 已读） ----------
