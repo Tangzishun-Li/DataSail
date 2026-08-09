@@ -1,5 +1,7 @@
 # DataSail 数帆
 
+> **官网**：[website/index.html](website/index.html)（本地预览：`python3 -m http.server` 后访问 `http://localhost:8000`）
+
 面向数据库处理的低代码平台 MVP（类似 Dify/Coze 的架构思路，核心是**数据流**而非 LLM 编排）：
 
 1. **连接外部数据库** — MySQL / PostgreSQL / SQLite（密码 Fernet 加密存储）
