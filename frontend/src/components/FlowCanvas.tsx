@@ -272,7 +272,6 @@ export default function FlowCanvas({
   flowId,
   runResult,
   nodeLabelById,
-  debugOutputs,
   focusEpoch = 0,
   debugOutputs,
 }: Props) {
@@ -1496,7 +1495,6 @@ export default function FlowCanvas({
           /* P1-4：节点库拖拽入画布（此前 drop 只在节点库自身生效） */
           onDragOver={onPaneDragOver}
           onDrop={onPaneDrop}
-          onPaneContextMenu={onPaneContextMenu}
           nodeTypes={nodeTypes}
           snapToGrid
           snapGrid={SNAP_GRID}
