@@ -7,12 +7,15 @@ import FlowCanvas from '../components/FlowCanvas'
 import JsonEditor from '../components/JsonEditor'
 import ShareDialog from '../components/ShareDialog'
 import { CanvasSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
+import TemplatePickerModal from '../components/TemplatePickerModal'
+import type { TemplatePick } from '../components/TemplatePickerModal'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
 import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
 import { toast } from '../lib/toast'
 import { checkFlowHealth } from '../lib/healthcheck'
 import type { HealthIssue } from '../lib/healthcheck'
+import { bindTemplateDatasource, getTemplate } from '../lib/templates'
 import { NODE_META } from '../types'
 import type { DebugResult, FlowDSL, FlowNode, FlowRun, StartParam } from '../types'
 
@@ -465,41 +468,49 @@ export default function FlowEditorPage() {
     setDsl({ ...d, field_notes: fieldNotesRef.current })
   }, [])
 
-  /* ---------- 空画布模板（问题7：一键生成骨架；P1-4：防冲突守卫 + toast + fitView） ---------- */
+  /* ---------- 空画布模板（问题7：一键生成骨架 + C3：场景模板库） ---------- */
   const TEMPLATE_LABELS: Record<string, string> = {
     'query-filter-output': '查询 → 过滤 → 输出',
     'constant-output': '常量数据演示',
   }
   const onTemplateRef = useRef<(e: Event) => void>(() => {})
+  const [pickerOpen, setPickerOpen] = useState(false)
   const dslHolderRef = useRef<FlowDSL | null>(null)
   dslHolderRef.current = dsl
   useEffect(() => {
     onTemplateRef.current = (e: Event) => {
       const key = (e as CustomEvent).detail as string
-      const tpl = TEMPLATES[key as keyof typeof TEMPLATES]
-      if (!tpl) return
+      const tpl = getTemplate(key)
+      if (!tpl || !dslHolderRef.current) return
       // P1-4：画布非空时忽略模板应用（防双击按钮/重复事件把已有内容冲掉）
       const current = dslHolderRef.current
       if (!current || current.nodes.length > 0) {
         flash(false, `画布已有 ${current?.nodes.length ?? 0} 个节点，请先清空再应用模板`)
         return
       }
-      // 深拷贝模板（避免共享引用导致互相污染）
-      const nodes = tpl.nodes.map((n) => ({ ...n, config: JSON.parse(JSON.stringify(n.config)) }))
-      const next: FlowDSL = { nodes, edges: tpl.edges.map((e2) => ({ ...e2 })), field_notes: fieldNotesRef.current }
-      setDsl(applyLayout(next))
-      setLayoutEpoch((e) => e + 1)
-      // P1-4：模板生成后视口 fitView（画布侧延时执行，等节点渲染完成）
-      window.dispatchEvent(new Event('datasail:fit-view'))
-      flash(true, `已应用模板（${TEMPLATE_LABELS[key] ?? key}）`)
+      applyTemplateToCanvas(tpl, null)
     }
   }, [])
+
+  /** 把模板应用到画布：深拷贝 + 绑定数据源 + 合并字段字典 + 自动布局 */
+  const applyTemplateToCanvas = (tpl: TemplatePick['tpl'], dsId: number | null) => {
+    const next = bindTemplateDatasource(tpl, dsId)
+    next.field_notes = { ...fieldNotesRef.current, ...tpl.field_notes }
+    setDsl(applyLayout(next))
+    setLayoutEpoch((e) => e + 1)
+    flash(true, `已应用模板「${tpl.name}」，调整后记得保存`)
+  }
 
   // 事件监听只注册一次，处理器走 ref（拿到最新 dsl）
   useEffect(() => {
     const fn = (e: Event) => onTemplateRef.current(e)
+    const openPicker = () => setPickerOpen(true)
     window.addEventListener('datasail:apply-template', fn)
-    return () => window.removeEventListener('datasail:apply-template', fn)
+    window.addEventListener('datasail:open-template-picker', openPicker)
+    return () => {
+      window.removeEventListener('datasail:apply-template', fn)
+      window.removeEventListener('datasail:open-template-picker', openPicker)
+    }
   }, [])
 
   // 撤销/重做可用性 + 节点库/属性面板/小地图开关状态（画布通过事件上报）
@@ -1248,6 +1259,17 @@ export default function FlowEditorPage() {
         </Modal>
       )}
 
+      {/* C3：场景模板库（空画布引导浮层联动，应用到画布） */}
+      <TemplatePickerModal
+        open={pickerOpen}
+        mode="apply"
+        onClose={() => setPickerOpen(false)}
+        onPick={(pick) => {
+          setPickerOpen(false)
+          applyTemplateToCanvas(pick.tpl, pick.dsId)
+        }}
+      />
+
       {/* 归档 / 删除确认 */}
       {confirmAction && (
         <ConfirmDialog
@@ -1753,7 +1775,6 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
   vial: <RI d="M6 2h4 M7 2v5L3 13a2 2 0 002 2h6a2 2 0 002-2L9 7V2 M5 11h6" />,
   webhook: <RI d="M8 13a3 3 0 100-6 3 3 0 000 6z M8 13v3 M5.5 11L3 13 M11 9l4-4 M13 5h2v2" />,
 }
-
 /* ============ 空画布模板（问题7：一键生成骨架） ============ */
 const TEMPLATES: Record<string, FlowDSL> = {
   // 查询 → 过滤 → 输出 骨架（数据源待用户选择）
@@ -2082,118 +2103,6 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
         </div>
         <div className="hint">Webhook 只运行「已发布」的最新版本；未发布流程请先发布。运行记录可在「调用记录」中查看（来源：Webhook）。</div>
       </div>
-    </Modal>
-  )
-}
-
-/* ============ Run 13：运行详情（完整入参/出参/节点耗时瀑布） ============ */
-
-function RunDetailDialog({
-  run,
-  loading,
-  error,
-  onRetry,
-  onClose,
-}: {
-  run: FlowRun
-  loading: boolean
-  error: string
-  onRetry: () => void
-  onClose: () => void
-}) {
-  const output = run.output
-  const records = Array.isArray(output) ? output : (output as any)?.records ?? []
-  const durations = run.node_durations ?? {}
-  const entries = Object.entries(durations).sort((a, b) => b[1] - a[1])
-  const maxMs = Math.max(1, ...entries.map(([, ms]) => ms))
-  const params = run.params ?? {}
-
-  return (
-    <Modal title={`运行详情 #${run.id}`} width={820} onClose={onClose}>
-      {loading ? (
-        <TableSkeleton rows={6} cols={4} />
-      ) : (
-        <div className="space-y-4">
-          {error && <LoadError compact message={`详情加载失败：${error}`} onRetry={onRetry} />}
-          {/* 概览 */}
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-[#333338] bg-[#232327] px-3 py-2 text-[11px] text-[#a1a1aa]">
-            <span>
-              状态：
-              {run.status === 'ok' ? <span className="text-[#86efac]">成功</span> : run.status === 'error' ? <span className="text-[#fca5a5]">失败</span> : <span className="text-[#fcd34d]">限流</span>}
-            </span>
-            <span>来源：{run.source === 'debug' ? '试运行' : run.source === 'schedule' ? '定时任务' : run.source === 'webhook' ? 'Webhook' : '开放端口'}</span>
-            <span>版本：{run.version || 'draft'}</span>
-            <span>耗时：{run.duration_ms}ms</span>
-            <span>输出行数：{run.row_count}</span>
-            <span>时间：{run.created_at ? new Date(run.created_at).toLocaleString() : '—'}</span>
-          </div>
-          {run.error && (
-            <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">
-              错误：{run.error}
-            </div>
-          )}
-
-          {/* 完整入参 */}
-          <div>
-            <div className="label mb-1.5">完整入参</div>
-            {Object.keys(params).length === 0 ? (
-              <div className="rounded-md border border-dashed border-[#333338] p-3 text-center text-[11px] text-[#6f6f78]">无参数</div>
-            ) : (
-              <div className="overflow-x-auto rounded-md border border-[#333338]">
-                <table className="w-full text-left text-xs">
-                  <tbody>
-                    {Object.entries(params).map(([k, v]) => (
-                      <tr key={k} className="border-b border-[#26262b] last:border-0">
-                        <td className="w-40 px-3 py-1.5 font-mono text-[11px] text-[#93c5fd]">{k}</td>
-                        <td className="px-3 py-1.5 font-mono text-[11px] text-[#d4d4d8]">
-                          {typeof v === 'object' ? JSON.stringify(v) : String(v ?? '')}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          {/* 节点耗时瀑布 */}
-          <div>
-            <div className="label mb-1.5">节点耗时瀑布（共 {entries.length} 个节点）</div>
-            {entries.length === 0 ? (
-              <div className="rounded-md border border-dashed border-[#333338] p-3 text-center text-[11px] text-[#6f6f78]">无节点耗时数据（仅试运行/定时任务/Webhook 记录）</div>
-            ) : (
-              <div className="space-y-1 rounded-md border border-[#333338] bg-[#232327] p-3">
-                {entries.map(([nid, ms]) => (
-                  <div key={nid} className="flex items-center gap-2 text-[11px]">
-                    <span className="w-10 shrink-0 font-mono text-[10px] text-[#6f6f78]">{ms}ms</span>
-                    <div className="h-3.5 min-w-0 flex-1 overflow-hidden rounded bg-[#2b2b31]">
-                      <div
-                        className="h-full rounded bg-gradient-to-r from-[#3b82f6]/70 to-[#22c55e]/70"
-                        style={{ width: `${Math.max(4, (ms / maxMs) * 100)}%` }}
-                      />
-                    </div>
-                    <span className="w-32 shrink-0 truncate text-right text-[#a1a1aa]">{nid}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* 出参（最终输出） */}
-          <div>
-            <div className="label mb-1.5">出参（最终输出 · {records.length} 条）</div>
-            {records.length === 0 ? (
-              <div className="rounded-md border border-dashed border-[#333338] p-3 text-center text-[11px] text-[#6f6f78]">无输出记录</div>
-            ) : (
-              <div className="max-h-64 overflow-auto rounded-md border border-[#333338]">
-                <pre className="p-3 font-mono text-[10px] leading-relaxed text-[#a1a1aa]">
-                  {JSON.stringify(records.slice(0, 50), null, 1)}
-                </pre>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
     </Modal>
   )
 }
