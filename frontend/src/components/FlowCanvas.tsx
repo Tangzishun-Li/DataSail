@@ -46,8 +46,11 @@ interface Props {
 
 type Snapshot = { nodes: Node[]; edges: Edge[] }
 
-/** 节点右键菜单 */
-type CtxMenu = { x: number; y: number; nodeId: string } | null
+/** 右键菜单：kind='node' 节点菜单（复制/断开/删除）；kind='canvas' 画布空白菜单（粘贴/自动整理/适应画布/缩放预设） */
+type CtxMenu =
+  | { x: number; y: number; kind: 'node'; nodeId: string }
+  | { x: number; y: number; kind: 'canvas' }
+  | null
 
 const VIEWPORT_KEY = (flowId: number) => `datasail:viewport:${flowId}`
 
@@ -78,7 +81,7 @@ export default function FlowCanvas({
   const searchInputRef = useRef<HTMLInputElement>(null)
   /* Run 13：快捷键面板（Ctrl+/） */
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
-  const { getZoom, setCenter, setViewport, zoomIn, zoomOut, fitView } = useReactFlow()
+  const { getZoom, setCenter, setViewport, zoomIn, zoomOut, zoomTo, fitView } = useReactFlow()
 
   // 最新 nodes/edges 的 ref：事件处理器（如快速连点节点库）总能拿到最新值
   const nodesRef = useRef(nodes)
@@ -595,7 +598,14 @@ export default function FlowCanvas({
     e.preventDefault()
     e.stopPropagation()
     setSelected({ kind: 'node', id: node.id })
-    setCtxMenu({ x: e.clientX, y: e.clientY, nodeId: node.id })
+    setCtxMenu({ x: e.clientX, y: e.clientY, kind: 'node', nodeId: node.id })
+  }, [])
+
+  /* ---------- 画布空白右键菜单：粘贴 / 自动整理 / 适应画布 / 缩放预设（鼠标不离开画布） ---------- */
+  const onPaneContextMenu = useCallback((e: React.MouseEvent | MouseEvent) => {
+    e.preventDefault()
+    setSelected(null)
+    setCtxMenu({ x: e.clientX, y: e.clientY, kind: 'canvas' })
   }, [])
 
   const duplicateNode = useCallback(
@@ -684,16 +694,19 @@ export default function FlowCanvas({
     return () => window.removeEventListener('datasail:add-node', handler)
   }, [setNodes, emit, pushHistory])
 
+  // 自动整理：功能区按钮 / 画布右键菜单 / 事件总线共用
+  const runAutoLayout = useCallback(() => {
+    if (draggingRef.current) return
+    onChange(applyLayout(dslRef.current ?? { nodes: [], edges: [] }))
+    setFixEpoch((e) => e + 1)
+    if (onValidationError) onValidationError('已按拓扑自动整理布局')
+  }, [onChange, onValidationError])
+
   /* ---------- 功能区（Office 风格）事件总线：撤销/重做/自动整理/删除/面板开关 ---------- */
   useEffect(() => {
     const onUndo = () => undo()
     const onRedo = () => redo()
-    const onAutoLayout = () => {
-      if (draggingRef.current) return
-      onChange(applyLayout(dslRef.current ?? { nodes: [], edges: [] }))
-      setFixEpoch((e) => e + 1)
-      if (onValidationError) onValidationError('已按拓扑自动整理布局')
-    }
+    const onAutoLayout = () => runAutoLayout()
     const onDeleteSelected = () => deleteSelected()
     const onCopy = () => copySelection()
     const onPaste = () => pasteNodes()
@@ -720,7 +733,7 @@ export default function FlowCanvas({
       window.removeEventListener('datasail:toggle-panel', onTogglePanel)
       window.removeEventListener('datasail:toggle-minimap', onToggleMinimap)
     }
-  }, [undo, redo, onChange, onValidationError, deleteSelected, copySelection, pasteNodes])
+  }, [undo, redo, runAutoLayout, deleteSelected, copySelection, pasteNodes])
 
   // 面板开关状态变化 → 通知功能区按钮显示开关状态
   useEffect(() => {
@@ -828,6 +841,7 @@ export default function FlowCanvas({
           onNodeMouseLeave={onNodeMouseLeave}
           onNodeDragStart={onNodeDragStart}
           onNodeDragStop={onNodeDragStop}
+          onPaneContextMenu={onPaneContextMenu}
           onMoveEnd={(_e, vp) => saveViewport(vp)}
           nodeTypes={nodeTypes}
           snapToGrid
@@ -974,6 +988,7 @@ export default function FlowCanvas({
                         ['Ctrl/⌘ + /', '打开/关闭本面板'],
                         ['Ctrl + 滚轮', '缩放画布'],
                         ['双击空白', '适应画布'],
+                        ['右键空白', '粘贴 / 自动整理 / 适应画布 / 缩放预设'],
                         ['Esc', '取消选中 / 关闭浮层'],
                       ],
                     },
@@ -1004,7 +1019,7 @@ export default function FlowCanvas({
         )}
 
         {/* 节点右键菜单（复制 / 删除 / 断开连线） */}
-        {ctxMenu && (
+        {ctxMenu?.kind === 'node' && (
           <div
             className="fixed z-50 w-40 overflow-hidden rounded-lg border border-[#333338] bg-[#232327] py-1 shadow-xl"
             style={{ left: Math.min(ctxMenu.x, (window.innerWidth || 1200) - 170), top: Math.min(ctxMenu.y, (window.innerHeight || 800) - 130) }}
@@ -1044,6 +1059,78 @@ export default function FlowCanvas({
           </div>
         )}
 
+        {/* 画布空白右键菜单（粘贴 / 自动整理 / 适应画布 / 缩放预设） */}
+        {ctxMenu?.kind === 'canvas' && (
+          <div
+            className="fixed z-50 w-44 overflow-hidden rounded-lg border border-[#333338] bg-[#232327] py-1 shadow-xl"
+            style={{ left: Math.min(ctxMenu.x, (window.innerWidth || 1200) - 190), top: Math.min(ctxMenu.y, (window.innerHeight || 800) - 200) }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              onClick={() => {
+                pasteNodes()
+                setCtxMenu(null)
+              }}
+              disabled={!clipboardRef.current}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#d4d4d8] hover:bg-[#2b2b30] disabled:cursor-not-allowed disabled:text-[#52525b] disabled:hover:bg-transparent"
+            >
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+                <path d="M4 2h6l2 2v8H4z M10 2v2h2 M7 6v5 M5 8.5h4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
+              粘贴
+              <span className="ml-auto text-[10px] text-[#6f6f78]">Ctrl+V</span>
+            </button>
+            <button
+              onClick={() => {
+                runAutoLayout()
+                setCtxMenu(null)
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#d4d4d8] hover:bg-[#2b2b30]"
+            >
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+                <path d="M2 2h5v5H2z M9 2h5v5H9z M2 9h5v5H2z M9 9h5v5H9z" stroke="currentColor" strokeWidth="1.4" />
+              </svg>
+              自动整理
+            </button>
+            <button
+              onClick={() => {
+                fitView({ minZoom: 0.5, maxZoom: 1.5, padding: 0.1 })
+                setCtxMenu(null)
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#d4d4d8] hover:bg-[#2b2b30]"
+            >
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+                <path d="M2 6V2h4 M14 6V2h-4 M2 10v4h4 M14 10v4h-4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
+              适应画布
+            </button>
+            <div className="my-1 border-t border-[#333338]" />
+            <div className="flex items-center px-2 py-1">
+              <span className="px-1 text-[10px] text-[#6f6f78]">缩放</span>
+              <div className="ml-auto flex gap-1">
+                <button
+                  onClick={() => {
+                    zoomTo(0.5, { duration: 200 })
+                    setCtxMenu(null)
+                  }}
+                  className="rounded border border-[#333338] bg-[#2b2b30] px-2 py-1 text-[11px] text-[#d4d4d8] hover:bg-[#3a3a41]"
+                >
+                  50%
+                </button>
+                <button
+                  onClick={() => {
+                    zoomTo(1, { duration: 200 })
+                    setCtxMenu(null)
+                  }}
+                  className="rounded border border-[#333338] bg-[#2b2b30] px-2 py-1 text-[11px] text-[#d4d4d8] hover:bg-[#3a3a41]"
+                >
+                  100%
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* 空画布引导（问题7：0 节点时中央提示 + 模板入口） */}
         {dsl && nodeCount === 0 && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
@@ -1077,7 +1164,7 @@ export default function FlowCanvas({
 
         {/* 画布悬浮信息（只保留节点/连线计数与多选/复制提示） */}
         <div className="pointer-events-none absolute right-3 top-3 z-10 rounded-md border border-[#333338] bg-[#1c1c1f]/90 px-2.5 py-1.5 text-[10px] text-[#a1a1aa] shadow-lg backdrop-blur">
-          {nodeCount} 节点 · {edgeCount} 连线 · 左键框选多选 · Ctrl+C/V/D 复制粘贴
+          {nodeCount} 节点 · {edgeCount} 连线 · 左键框选多选 · Ctrl+C/V/D 复制粘贴 · 右键空白菜单
         </div>
       </div>
 
