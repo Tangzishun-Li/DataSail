@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas from '../components/FlowCanvas'
+import JsonEditor from '../components/JsonEditor'
 import ShareDialog from '../components/ShareDialog'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
 import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../api/client'
@@ -331,6 +332,17 @@ export default function FlowEditorPage() {
       setJsonError('')
     } catch {
       /* 不打断输入 */
+    }
+  }
+
+  /* C5：JSON 编辑器实时校验（CodeMirror 输入经 onChange 回传，逻辑与旧 textarea 一致） */
+  const handleJsonChange = (text: string) => {
+    setJsonText(text)
+    try {
+      JSON.parse(text)
+      setJsonError('')
+    } catch (err: any) {
+      setJsonError(`JSON 格式错误：${err.message}`)
     }
   }
 
@@ -772,20 +784,7 @@ export default function FlowEditorPage() {
                 {jsonError && (
                   <div className="border-b border-[#ef4444]/30 bg-[#ef4444]/10 px-4 py-1 text-xs text-[#fca5a5]">{jsonError}</div>
                 )}
-                <textarea
-                  className="min-h-0 flex-1 resize-none bg-[#151517] p-4 font-mono text-[12px] leading-relaxed text-[#d4d4d8] outline-none"
-                  spellCheck={false}
-                  value={jsonText}
-                  onChange={(e) => {
-                    setJsonText(e.target.value)
-                    try {
-                      JSON.parse(e.target.value)
-                      setJsonError('')
-                    } catch (err: any) {
-                      setJsonError(`JSON 格式错误：${err.message}`)
-                    }
-                  }}
-                />
+                <JsonEditor value={jsonText} onChange={handleJsonChange} />
               </div>
             )
           ) : (
