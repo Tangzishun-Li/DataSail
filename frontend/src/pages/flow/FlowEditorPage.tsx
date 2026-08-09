@@ -260,8 +260,12 @@ export default function FlowEditorPage() {
   /* 画布广播的消息条（如模板生成提示） */
   useEffect(() => {
     const onToast = (e: Event) => {
-      const { ok, text } = (e as CustomEvent).detail as { ok: boolean; text: string }
-      flash(ok, text)
+      const detail = (e as CustomEvent).detail as { ok?: boolean; text?: string; type?: string }
+      // 形状守卫：新版 toast 事件（{type,text}）由 ToastHost 直接渲染；
+      // FEP 只转发画布遗留的 {ok,text} 广播 —— 否则 show→dispatch→listener→flash→show 无限递归（Maximum call stack）
+      if (detail && typeof detail.ok === 'boolean' && typeof detail.text === 'string') {
+        flash(detail.ok, detail.text)
+      }
     }
     window.addEventListener('datasail:toast', onToast)
     return () => window.removeEventListener('datasail:toast', onToast)

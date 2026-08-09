@@ -123,6 +123,7 @@ def main():
             console_errors: list[str] = []
             page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
             page.on("pageerror", lambda e: console_errors.append(str(e)))
+            page.on("response", lambda r: console_errors.append(f"404:{r.url}") if r.status == 404 and "favicon" not in r.url else None)
 
             # 登录（复制为我的流程需要登录态）
             page.goto(BASE + "/#/login")
