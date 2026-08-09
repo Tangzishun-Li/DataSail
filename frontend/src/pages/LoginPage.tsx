@@ -1,12 +1,96 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { authApi, setMe, setToken } from '../api/client'
+
+/* ================= 登录页专属动效（文件内注入一次，不改全局样式） =================
+   ds-shake：登录失败错误提示抖动；ds-orb-a/b：背景光晕缓慢漂浮。
+   prefers-reduced-motion 由 index.css 全局规则接管（动画瞬时完成/禁用）。 */
+const LOGIN_CSS = `
+@keyframes ds-shake {
+  10%, 90% { transform: translateX(-1px); }
+  20%, 80% { transform: translateX(2px); }
+  30%, 50%, 70% { transform: translateX(-5px); }
+  40%, 60% { transform: translateX(5px); }
+}
+.ds-shake { animation: ds-shake 0.45s cubic-bezier(0.36, 0.07, 0.19, 0.97) both; }
+@keyframes ds-orb-a {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  50% { transform: translate(28px, -22px) scale(1.12); }
+}
+@keyframes ds-orb-b {
+  0%, 100% { transform: translate(0, 0) scale(1.05); }
+  50% { transform: translate(-34px, 18px) scale(0.95); }
+}
+.ds-orb-a { animation: ds-orb-a 14s ease-in-out infinite; }
+.ds-orb-b { animation: ds-orb-b 18s ease-in-out infinite; }
+`
+let stylesInjected = false
+function ensureLoginStyles(): void {
+  if (stylesInjected || typeof document === 'undefined') return
+  stylesInjected = true
+  const style = document.createElement('style')
+  style.id = 'ds-login-page'
+  style.textContent = LOGIN_CSS
+  document.head.appendChild(style)
+}
+ensureLoginStyles()
+
+/* 品牌 Logo：渐变色块 + 双帆 + 波浪（与顶栏同款，尺寸放大） */
+function Logo({ size = 46 }: { size?: number }) {
+  const gid = useId()
+  return (
+    <svg width={size} height={size} viewBox="0 0 48 48" fill="none" aria-hidden>
+      <defs>
+        <linearGradient id={gid} x1="4" y1="2" x2="44" y2="46" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#60a5fa" />
+          <stop offset="0.45" stopColor="#3b82f6" />
+          <stop offset="1" stopColor="#8b5cf6" />
+        </linearGradient>
+      </defs>
+      <rect x="1" y="1" width="46" height="46" rx="13" fill={`url(#${gid})`} />
+      <rect x="1" y="1" width="46" height="46" rx="13" stroke="rgba(255,255,255,0.22)" strokeWidth="1.5" />
+      <path d="M14.5 36.5 23.5 11.5 32.5 36.5Z" fill="rgba(255,255,255,0.95)" stroke="rgba(255,255,255,0.95)" strokeWidth="1.5" strokeLinejoin="round" />
+      <path d="M23.5 11.5 30.5 24.5 23.5 24.5Z" fill="rgba(255,255,255,0.45)" />
+      <path d="M23.5 11.5v25" stroke="rgba(255,255,255,0.85)" strokeWidth="1.6" strokeLinecap="round" />
+      <path d="M11 41.5c3.6-2.6 7.4-2.6 11 0s7.4 2.6 11 0" stroke="rgba(255,255,255,0.75)" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+/* 输入框前导小图标 */
+const FieldIcon = ({ d }: { d: string }) => (
+  <svg
+    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-(--text-3)"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden
+  >
+    <path d={d} />
+  </svg>
+)
+
+const Spinner = () => (
+  <svg className="ds-spin-slow h-4 w-4" viewBox="0 0 24 24" fill="none" aria-hidden>
+    <circle cx="12" cy="12" r="9" stroke="rgba(255,255,255,0.3)" strokeWidth="2.5" />
+    <path d="M21 12a9 9 0 0 0-9-9" stroke="#fff" strokeWidth="2.5" strokeLinecap="round" />
+  </svg>
+)
+
+const CheckIcon = () => (
+  <svg className="ds-check h-4 w-4" viewBox="0 0 24 24" fill="none" aria-hidden>
+    <path d="m5 13 4.5 4.5L19 7" stroke="#fff" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+)
 
 export default function LoginPage() {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [phase, setPhase] = useState<'idle' | 'loading' | 'success'>('idle')
   const [firstRun, setFirstRun] = useState(false)
   const navigate = useNavigate()
 
@@ -20,50 +104,106 @@ export default function LoginPage() {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    setLoading(true)
+    if (phase !== 'idle') return
+    setPhase('loading')
     setError('')
     try {
       const { access_token } = await authApi.login(username, password)
       setToken(access_token)
       const me = await authApi.me() // 缓存登录态（用户名/角色），供顶栏展示
       setMe({ id: me.id, username: me.username, is_admin: me.is_admin })
-      navigate('/flows')
+      setPhase('success')
+      // 成功过渡：短暂展示成功态再进入流程列表
+      window.setTimeout(() => navigate('/flows'), 450)
     } catch (err: any) {
+      setPhase('idle')
       setError(err.message || '登录失败')
-    } finally {
-      setLoading(false)
     }
   }
 
   return (
-    <div className="flex h-full items-center justify-center bg-[#151517]">
-      <form onSubmit={submit} className="w-[360px] rounded-lg border border-[#333338] bg-[#1c1c1f] p-8 shadow-[0_10px_40px_rgba(0,0,0,0.5)]">
-        <div className="mb-7 text-center">
-          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" className="mx-auto mb-3">
-            <path d="M3 17 L9 7 L14 13 L21 4" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="M3 21 L21 21" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" opacity="0.5" />
-          </svg>
-          <div className="text-xl font-bold text-[#e4e4e7]">DataSail 数帆</div>
-          <div className="mt-1 text-xs text-[#6f6f78]">面向数据库处理的低代码平台</div>
+    <div className="relative flex h-full items-center justify-center overflow-hidden bg-(--bg0) px-4 py-10">
+      {/* ---- 背景层（纯 CSS：渐变 + 网格 + 流动光晕，无外部图片） ---- */}
+      {/* 品牌顶部光带 */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-[320px] bg-[radial-gradient(60%_100%_at_50%_0%,rgba(59,130,246,0.16),transparent_70%)]" />
+      {/* 细网格（径向遮罩渐隐） */}
+      <div className="pointer-events-none absolute inset-0 [background-image:linear-gradient(rgba(255,255,255,0.035)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.035)_1px,transparent_1px)] [background-size:44px_44px] [mask-image:radial-gradient(ellipse_60%_55%_at_50%_42%,black_20%,transparent_75%)]" />
+      {/* 流动光晕 */}
+      <div className="ds-orb-a pointer-events-none absolute left-[10%] top-[14%] h-[340px] w-[340px] rounded-full bg-[radial-gradient(circle,rgba(59,130,246,0.28),transparent_65%)] blur-2xl" />
+      <div className="ds-orb-b pointer-events-none absolute bottom-[8%] right-[8%] h-[380px] w-[380px] rounded-full bg-[radial-gradient(circle,rgba(139,92,246,0.22),transparent_65%)] blur-2xl" />
+      <div className="pointer-events-none absolute bottom-[24%] left-[7%] h-[200px] w-[200px] rounded-full bg-[radial-gradient(circle,rgba(34,211,238,0.14),transparent_65%)] blur-xl" />
+
+      {/* ---- 玻璃登录卡片 ---- */}
+      <div className="ds-scale-in ds-glass relative w-[400px] max-w-[92vw] rounded-[20px] p-8 shadow-(--shadow-high)">
+        {/* 顶部高光线 */}
+        <span className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-[#60a5fa]/60 to-transparent" />
+
+        {/* 品牌区：Logo + 产品名 + slogan */}
+        <div className="mb-7 flex flex-col items-center text-center">
+          <Logo size={46} />
+          <div className="mt-3.5 text-[22px] font-bold tracking-wide text-(--text)">
+            DataSail <span className="font-normal text-(--text-3)">数帆</span>
+          </div>
+          <div className="mt-1.5 text-xs text-(--text-3)">面向数据库处理的低代码平台</div>
         </div>
-        <div className="space-y-4">
+
+        <form onSubmit={submit} className="space-y-4">
           <label className="block">
             <span className="label mb-1.5">用户名</span>
-            <input className="input" value={username} onChange={(e) => setUsername(e.target.value)} autoFocus />
+            <div className="relative">
+              <FieldIcon d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-6.5 9.5a7.5 7.5 0 0 1 13 0" />
+              <input
+                className="input h-10 rounded-lg pl-9"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                autoFocus
+                autoComplete="username"
+              />
+            </div>
           </label>
           <label className="block">
             <span className="label mb-1.5">密码</span>
-            <input type="password" className="input" value={password} onChange={(e) => setPassword(e.target.value)} />
+            <div className="relative">
+              <FieldIcon d="M7 11V7a5 5 0 0 1 10 0v4M5 13a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6Z" />
+              <input
+                type="password"
+                className="input h-10 rounded-lg pl-9"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
+              />
+            </div>
           </label>
-          {error && <div className="alert alert-error">{error}</div>}
-          <button type="submit" disabled={loading} className="btn btn-primary w-full justify-center py-2">
-            {loading ? '登录中…' : '登录'}
-          </button>
-          {firstRun && (
-            <div className="text-center text-[11px] text-[#6f6f78]">默认账号 admin / admin123</div>
+
+          {/* 错误提示：key=error 保证每次新错误重播 shake */}
+          {error && (
+            <div key={error} role="alert" aria-live="polite" className="ds-shake alert alert-error">
+              <svg className="mt-px h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+                <circle cx="12" cy="12" r="9" />
+                <line x1="12" y1="8" x2="12" y2="12.5" />
+                <line x1="12" y1="16" x2="12.01" y2="16" />
+              </svg>
+              <span>{error}</span>
+            </div>
           )}
-        </div>
-      </form>
+
+          <button
+            type="submit"
+            disabled={phase !== 'idle'}
+            className="btn btn-primary mt-1 h-10 w-full justify-center gap-2 text-[13px]"
+          >
+            {phase === 'loading' && <Spinner />}
+            {phase === 'loading' ? '登录中…' : phase === 'success' ? '登录成功' : '登录'}
+            {phase === 'success' && <CheckIcon />}
+          </button>
+
+          {firstRun && (
+            <div className="rounded-lg border border-dashed border-(--border) bg-(--bg-inset)/60 px-3 py-2 text-center text-[11px] text-(--text-3)">
+              <span className="text-(--text-2)">默认账号</span> admin / admin123
+            </div>
+          )}
+        </form>
+      </div>
     </div>
   )
 }

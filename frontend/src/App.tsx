@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import type { ReactElement } from 'react'
+import { useEffect, useId, useState } from 'react'
+import type { CSSProperties, ReactElement, ReactNode } from 'react'
 import { HashRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import LoginPage from './pages/LoginPage'
 import SharePage from './pages/SharePage'
@@ -20,14 +20,118 @@ function RequireAuth({ children }: { children: ReactElement }) {
   return children
 }
 
-function Logo() {
+/* ---------------- 品牌 Logo：渐变色块 + 双帆 + 波浪（唯一渐变 id，多实例安全） ---------------- */
+function Logo({ size = 22 }: { size?: number }) {
+  const gid = useId()
   return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path d="M3 17 L9 7 L14 13 L21 4" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M3 21 L21 21" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" opacity="0.5" />
+    <svg width={size} height={size} viewBox="0 0 48 48" fill="none" aria-hidden>
+      <defs>
+        <linearGradient id={gid} x1="4" y1="2" x2="44" y2="46" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#60a5fa" />
+          <stop offset="0.45" stopColor="#3b82f6" />
+          <stop offset="1" stopColor="#8b5cf6" />
+        </linearGradient>
+      </defs>
+      <rect x="1" y="1" width="46" height="46" rx="13" fill={`url(#${gid})`} />
+      <rect x="1" y="1" width="46" height="46" rx="13" stroke="rgba(255,255,255,0.22)" strokeWidth="1.5" />
+      {/* 前帆 */}
+      <path d="M14.5 36.5 23.5 11.5 32.5 36.5Z" fill="rgba(255,255,255,0.95)" stroke="rgba(255,255,255,0.95)" strokeWidth="1.5" strokeLinejoin="round" />
+      {/* 后帆 */}
+      <path d="M23.5 11.5 30.5 24.5 23.5 24.5Z" fill="rgba(255,255,255,0.45)" />
+      {/* 桅杆 */}
+      <path d="M23.5 11.5v25" stroke="rgba(255,255,255,0.85)" strokeWidth="1.6" strokeLinecap="round" />
+      {/* 波浪 */}
+      <path d="M11 41.5c3.6-2.6 7.4-2.6 11 0s7.4 2.6 11 0" stroke="rgba(255,255,255,0.75)" strokeWidth="2" strokeLinecap="round" />
     </svg>
   )
 }
+
+/* ---------------- 导航图标（lucide 风格线条图标，随 currentColor 变色） ---------------- */
+type IconProps = { className?: string }
+
+const IconBase = ({ className = 'h-[15px] w-[15px]', children }: IconProps & { children: ReactNode }) => (
+  <svg
+    className={className}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden
+  >
+    {children}
+  </svg>
+)
+
+const IconFlow = (p: IconProps) => (
+  <IconBase {...p}>
+    <line x1="6" y1="3" x2="6" y2="15" />
+    <circle cx="18" cy="6" r="3" />
+    <circle cx="6" cy="18" r="3" />
+    <path d="M18 9a9 9 0 0 1-9 9" />
+  </IconBase>
+)
+
+const IconDatabase = (p: IconProps) => (
+  <IconBase {...p}>
+    <ellipse cx="12" cy="5" rx="8" ry="3" />
+    <path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5" />
+    <path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3" />
+  </IconBase>
+)
+
+const IconKey = (p: IconProps) => (
+  <IconBase {...p}>
+    <path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777Zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4" />
+  </IconBase>
+)
+
+const IconClock = (p: IconProps) => (
+  <IconBase {...p}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 7v5l3 3" />
+  </IconBase>
+)
+
+const IconActivity = (p: IconProps) => (
+  <IconBase {...p}>
+    <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+  </IconBase>
+)
+
+const IconBook = (p: IconProps) => (
+  <IconBase {...p}>
+    <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+    <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+  </IconBase>
+)
+
+const IconUsers = (p: IconProps) => (
+  <IconBase {...p}>
+    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+    <circle cx="9" cy="7" r="4" />
+    <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+    <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+  </IconBase>
+)
+
+const IconAudit = (p: IconProps) => (
+  <IconBase {...p}>
+    <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2Z" />
+    <polyline points="14 2 14 8 20 8" />
+    <line x1="16" y1="13" x2="8" y2="13" />
+    <line x1="16" y1="17" x2="8" y2="17" />
+  </IconBase>
+)
+
+const IconLogout = (p: IconProps) => (
+  <IconBase {...p}>
+    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+    <polyline points="16 17 21 12 16 7" />
+    <line x1="21" y1="12" x2="9" y2="12" />
+  </IconBase>
+)
 
 /* 后端连接状态指示器（桌面端尤其有用：一眼看出后端是否在跑） */
 function BackendStatus() {
@@ -56,26 +160,33 @@ function BackendStatus() {
 
   const cfg =
     state === 'ok'
-      ? { dot: 'bg-[#22c55e]', text: '服务正常', cls: 'text-[#86efac]' }
+      ? { bg: '#22c55e', glow: 'rgba(34,197,94,0.4)', text: '服务正常', cls: 'text-[#86efac]' }
       : state === 'down'
-        ? { dot: 'bg-[#ef4444]', text: '后端未连接', cls: 'text-[#fca5a5]' }
-        : { dot: 'bg-[#f59e0b]', text: '检测中…', cls: 'text-[#fcd34d]' }
+        ? { bg: '#ef4444', glow: 'rgba(239,68,68,0.4)', text: '后端未连接', cls: 'text-[#fca5a5]' }
+        : { bg: '#f59e0b', glow: 'rgba(245,158,11,0.4)', text: '检测中…', cls: 'text-[#fcd34d]' }
 
   return (
-    <div className="flex items-center gap-1.5 rounded-md border border-[#333338] bg-[#232327] px-2.5 py-1" title={`后端地址：${getApiBase() || '(同源)'}`}>
-      <span className={`inline-block h-1.5 w-1.5 rounded-full ${cfg.dot}`} />
-      <span className={`text-[10px] ${cfg.cls}`}>{cfg.text}</span>
+    <div
+      className="flex items-center gap-2 rounded-full border border-(--border-soft) bg-(--bg2)/80 px-3 py-[5px]"
+      title={`后端地址：${getApiBase() || '(同源)'}`}
+    >
+      {/* ds-pulse-dot 呼吸点：背景与光晕色随状态覆盖 */}
+      <span
+        className="ds-pulse-dot h-2 w-2 shrink-0"
+        style={{ background: cfg.bg, '--accent-glow': cfg.glow } as CSSProperties}
+      />
+      <span className={`text-[11px] leading-none ${cfg.cls}`}>{cfg.text}</span>
     </div>
   )
 }
 
 const NAV = [
-  { to: '/flows', label: '流程' },
-  { to: '/datasources', label: '数据源' },
-  { to: '/apikeys', label: 'API Key' },
-  { to: '/schedules', label: '定时任务' },
-  { to: '/monitor', label: '监控' },
-  { to: '/docs', label: '文档' },
+  { to: '/flows', label: '流程', icon: <IconFlow /> },
+  { to: '/datasources', label: '数据源', icon: <IconDatabase /> },
+  { to: '/apikeys', label: 'API Key', icon: <IconKey /> },
+  { to: '/schedules', label: '定时任务', icon: <IconClock /> },
+  { to: '/monitor', label: '监控', icon: <IconActivity /> },
+  { to: '/docs', label: '文档', icon: <IconBook /> },
 ]
 
 /* 当前登录用户 + 角色徽标（登录态提示） */
@@ -95,14 +206,21 @@ function UserChip() {
   }, [])
 
   if (!me) return null
+  const initial = (me.username?.[0] ?? '?').toUpperCase()
   return (
     <div
-      className="flex items-center gap-1.5 rounded-md border border-[#333338] bg-[#232327] px-2.5 py-1"
+      className="flex items-center gap-2 rounded-full border border-(--border-soft) bg-(--bg2)/80 py-[3px] pl-[3px] pr-3"
       title={me.is_admin ? '管理员：可管理全部资源与用户' : '普通用户：仅可见自己创建的资源'}
     >
-      <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#3b82f6]" />
-      <span className="text-[11px] font-medium text-[#e4e4e7]">{me.username}</span>
-      <span className={`text-[10px] ${me.is_admin ? 'text-[#86efac]' : 'text-[#a1a1aa]'}`}>
+      <span className="flex h-[22px] w-[22px] items-center justify-center rounded-full bg-gradient-to-br from-[#3b82f6] to-[#8b5cf6] text-[11px] font-semibold text-white shadow-[0_1px_4px_rgba(59,130,246,0.4)]">
+        {initial}
+      </span>
+      <span className="max-w-[120px] truncate text-[11px] font-medium text-(--text)">{me.username}</span>
+      <span
+        className={`rounded-full px-1.5 py-px text-[10px] font-medium ${
+          me.is_admin ? 'bg-(--ok-soft) text-[#86efac]' : 'bg-(--bg3) text-(--text-3)'
+        }`}
+      >
         {me.is_admin ? '管理员' : '普通用户'}
       </span>
     </div>
@@ -123,55 +241,90 @@ function Layout() {
   // 问题10：进入流程编辑器后隐藏全局 TAB（沉浸式编辑，避免误点跳转丢失编辑内容）
   const inEditor = /^\/flows\/\d+/.test(location.pathname)
   const linkCls = ({ isActive }: { isActive: boolean }) =>
-    `rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors ${
-      isActive ? 'bg-[#2b2b30] text-[#e4e4e7]' : 'text-[#a1a1aa] hover:bg-[#232327] hover:text-[#e4e4e7]'
+    `group relative flex items-center gap-1.5 rounded-lg px-3 py-[6px] text-[13px] font-medium transition-[background-color,color] duration-150 ${
+      isActive ? 'bg-(--accent-soft) text-(--text)' : 'text-(--text-2) hover:bg-(--bg3) hover:text-(--text)'
     }`
+
   return (
     <div className="flex h-full flex-col">
-      <header className="flex items-center gap-1 border-b border-[#333338] bg-[#1c1c1f] px-4 py-2">
-        <div className="mr-5 flex items-center gap-2">
-          <Logo />
-          <span className="text-[15px] font-bold tracking-wide text-[#e4e4e7]">
-            DataSail <span className="font-normal text-[#6f6f78]">数帆</span>
+      {/* 现代深色玻璃导航：毛玻璃 + 细边框，按 T1 令牌统一高度与间距 */}
+      <header className="ds-glass relative z-20 flex h-[52px] shrink-0 items-center gap-1.5 border-b border-(--border) border-x-0 border-t-0 px-4 shadow-(--shadow-low)">
+        <div className="mr-6 flex items-center gap-2.5">
+          <Logo size={22} />
+          <span className="text-[15px] font-bold tracking-wide text-(--text)">
+            DataSail <span className="font-normal text-(--text-3)">数帆</span>
           </span>
         </div>
         {!inEditor &&
           NAV.map((n) => (
             <NavLink key={n.to} to={n.to} className={linkCls}>
-              {n.label}
+              {({ isActive }) => (
+                <>
+                  <span className="transition-transform duration-150 group-hover:scale-110">{n.icon}</span>
+                  {n.label}
+                  {/* 激活指示条：底部渐变短线 */}
+                  {isActive && (
+                    <span className="absolute -bottom-[11px] left-1/2 h-[2px] w-6 -translate-x-1/2 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />
+                  )}
+                </>
+              )}
             </NavLink>
           ))}
         {!inEditor && me?.is_admin && (
           <>
             <NavLink to="/users" className={linkCls}>
-              用户管理
+              {({ isActive }) => (
+                <>
+                  <span className="transition-transform duration-150 group-hover:scale-110">
+                    <IconUsers />
+                  </span>
+                  用户管理
+                  {isActive && (
+                    <span className="absolute -bottom-[11px] left-1/2 h-[2px] w-6 -translate-x-1/2 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />
+                  )}
+                </>
+              )}
             </NavLink>
             <NavLink to="/audit-logs" className={linkCls}>
-              审计日志
+              {({ isActive }) => (
+                <>
+                  <span className="transition-transform duration-150 group-hover:scale-110">
+                    <IconAudit />
+                  </span>
+                  审计日志
+                  {isActive && (
+                    <span className="absolute -bottom-[11px] left-1/2 h-[2px] w-6 -translate-x-1/2 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />
+                  )}
+                </>
+              )}
             </NavLink>
           </>
         )}
         <div className="ml-auto flex items-center gap-2">
           <BackendStatus />
           <UserChip />
-          <button onClick={logout} className="btn btn-ghost px-3">
+          <button onClick={logout} className="btn btn-ghost gap-1.5 px-3 text-[12px]">
+            <IconLogout className="h-3.5 w-3.5" />
             退出登录
           </button>
         </div>
       </header>
-      <main className="min-h-0 flex-1 overflow-auto bg-[#151517]">
-        <Routes>
-          <Route path="/" element={<Navigate to="/flows" replace />} />
-          <Route path="/flows" element={<FlowsPage />} />
-          <Route path="/flows/:id" element={<FlowEditorPage />} />
-          <Route path="/datasources" element={<DataSourcesPage />} />
-          <Route path="/apikeys" element={<ApiKeysPage />} />
-          <Route path="/schedules" element={<SchedulesPage />} />
-          <Route path="/monitor" element={<MonitorPage />} />
-          <Route path="/users" element={<UsersPage />} />
-          <Route path="/audit-logs" element={<AuditLogsPage />} />
-          <Route path="/docs" element={<DocsPage />} />
-        </Routes>
+      <main className="min-h-0 flex-1 overflow-auto bg-(--bg0)">
+        {/* 页面切换轻量 fade（T3 ds-fade-in，80ms；key=pathname 触发重播） */}
+        <div key={location.pathname} className="ds-fade-in h-full" style={{ animationDuration: '80ms' }}>
+          <Routes>
+            <Route path="/" element={<Navigate to="/flows" replace />} />
+            <Route path="/flows" element={<FlowsPage />} />
+            <Route path="/flows/:id" element={<FlowEditorPage />} />
+            <Route path="/datasources" element={<DataSourcesPage />} />
+            <Route path="/apikeys" element={<ApiKeysPage />} />
+            <Route path="/schedules" element={<SchedulesPage />} />
+            <Route path="/monitor" element={<MonitorPage />} />
+            <Route path="/users" element={<UsersPage />} />
+            <Route path="/audit-logs" element={<AuditLogsPage />} />
+            <Route path="/docs" element={<DocsPage />} />
+          </Routes>
+        </div>
       </main>
     </div>
   )
