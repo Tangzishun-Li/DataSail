@@ -1358,7 +1358,7 @@ export default function FlowCanvas({
                   </p>
                 </div>
               </div>
-<<<<<<< HEAD
+            </div>
           </div>
         )}
 
@@ -1419,7 +1419,7 @@ export default function FlowCanvas({
                   className="rounded border border-[#333338] bg-[#2b2b30] px-2 py-1 text-[11px] text-[#d4d4d8] hover:bg-[#3a3a41]"
                 >
                   50%
-=======
+                </button>
                 <button
                   onClick={() => {
                     zoomTo(1, { duration: 200 })
