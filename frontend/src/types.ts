@@ -68,6 +68,19 @@ export interface StartParam {
   description: string
 }
 
+/** 流程（列表/详情，与后端 FlowOut 对齐） */
+export interface Flow {
+  id: number
+  name: string
+  description: string
+  current_version: string
+  archived: boolean
+  /** F9：星标收藏（列表置顶） */
+  starred: boolean
+  owner_id: number | null
+  updated_at: string | null
+}
+
 export interface DataSource {
   id: number
   name: string
@@ -96,6 +109,16 @@ export interface TableSchema {
   columns: TableColumn[]
 }
 
+/** Excel/CSV 文件资产（Run 13：excel_source 节点数据来源，GET/POST /api/files） */
+export interface FileAsset {
+  id: number
+  filename: string
+  content_type: string
+  size: number
+  sheet_names: string[]
+  created_at: string | null
+}
+
 // 当前登录用户（/api/auth/me）
 export interface User {
   id: number
@@ -116,16 +139,20 @@ export interface ApiKeyItem {
   rate_limit_per_minute: number
   enabled: boolean
   owner_id?: number | null
+  created_at: string | null
 }
 
-/** 单节点输出帧：schema + records；W1 起含截断标记（_truncated + warning 文案），W8 起含 mock 标记 */
+/** 单节点输出帧：schema + records；W1 起含截断标记（_truncated + warning 文案），W8 起含 mock 标记，E3 起含缓存命中标记 */
 export interface NodeOutputFrame {
   schema: { name: string; type: string }[]
   records: any[]
+  /** W1：结果被 max_rows 截断时标记 + 提示文案 */
   _truncated?: boolean
   warning?: string
   /** W8：该节点本次是否使用示例数据 mock 模式 */
   mocked?: boolean
+  /** E3：该节点本次是否命中结果缓存 */
+  cached?: boolean
 }
 
 export interface DebugResult {
@@ -154,18 +181,13 @@ export interface DebugResult {
   outputs?: Record<string, { records: any[]; count: number } | any[] | null>
 }
 
-/** 节点中间输出帧（E3：cached = 该节点本次是否命中结果缓存） */
-export interface NodeOutputFrame {
-  schema: { name: string; type: string }[]
-  records: any[]
-  cached?: boolean
-}
-
 export interface FlowRun {
   id: number
   flow_id: number | null
-  /** S2：列表行附带流程名（监控页最近运行展示；导出 CSV 用，流程已删时为 null） */
-  flow_name?: string | null
+  /** S2：列表行附带流程名（监控页最近运行展示；导出 CSV 用，流程已删时为 ""） */
+  flow_name?: string
+  /** 开放端口调用方 API Key id（试运行/定时/Webhook 为 null；列表行附带，详情页同形状） */
+  api_key_id?: number | null
   version: string
   source: 'open' | 'debug' | 'schedule' | 'webhook'
   status: 'ok' | 'error' | 'rate_limited'
@@ -205,8 +227,9 @@ export interface DslDiffNode {
 
 export interface DslDiffEdge {
   id: string
-  source: string
-  target: string
+  /** added/removed 边带 source/target/condition；modified 边仅带 before/after（后端形状） */
+  source?: string
+  target?: string
   condition?: boolean
   before?: { source: string; target: string; condition?: boolean }
   after?: { source: string; target: string; condition?: boolean }
