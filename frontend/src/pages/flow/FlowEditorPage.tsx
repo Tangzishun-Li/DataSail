@@ -1134,6 +1134,22 @@ export default function FlowEditorPage() {
               {t.label}
             </button>
           ))}
+          {/* H4：快捷键速查入口（? 键 / Ctrl+/ 同入口；仅在画布模式可用时显示，避免死按钮） */}
+          {hasDsl && mode === 'visual' && (
+            <button
+              onClick={() => window.dispatchEvent(new Event('datasail:shortcuts-toggle'))}
+              className="mb-1 flex h-6 items-center gap-1 rounded-md border border-[#333338] bg-transparent px-2 text-[10px] text-[#6f6f78] transition-colors hover:bg-[#232327] hover:text-[#e4e4e7]"
+              title="快捷键 (?)"
+              aria-label="快捷键速查"
+            >
+              <svg width="10" height="10" viewBox="0 0 16 16" fill="none">
+                <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.4" />
+                <path d="M6.2 6a1.9 1.9 0 113.4 1.3c-.7.7-1.6 1-1.6 2.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                <path d="M8 12.3h.01" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              </svg>
+              快捷键
+            </button>
+          )}
         </div>
       </div>
 
