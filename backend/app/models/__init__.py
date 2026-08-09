@@ -284,10 +284,10 @@ class AuditLog(Base):
     user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id"), nullable=True, index=True
     )
-    action: Mapped[str] = mapped_column(String(32), index=True)  # login/logout/create/update/publish/delete/...
+    action: Mapped[str] = mapped_column(String(32), index=True)  # login/login_failed/logout/create/update/publish/delete/...
     resource_type: Mapped[str] = mapped_column(String(32), index=True)  # auth/flow/datasource/api_key/user/schedule/...
     resource_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    detail: Mapped[dict] = mapped_column(JSON, default=dict)
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)  # 名称/ID 级别信息，不含敏感值
     ip: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
 
