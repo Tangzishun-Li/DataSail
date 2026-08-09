@@ -17,6 +17,17 @@ type EditorMode = 'visual' | 'json'
 /** Office 风格功能区标签页 */
 type RibbonTab = 'file' | 'edit' | 'run' | 'view' | 'data'
 
+/* ---------- C7：试运行参数预设（localStorage，按 flow_id 隔离） ---------- */
+type ParamsPreset = {
+  name: string
+  /** 已解析的参数对象（声明参数时 = debugParams；否则 = debugJson 解析结果） */
+  params: Record<string, any>
+  /** 未声明参数时的原始 JSON 文本（回填时原样恢复；声明参数时为空串） */
+  json: string
+  updated_at: number
+}
+const presetStorageKey = (flowId: number) => `ds_params_preset_${flowId}`
+
 export default function FlowEditorPage() {
   const { id } = useParams<{ id: string }>()
   const flowId = Number(id)
@@ -60,6 +71,15 @@ export default function FlowEditorPage() {
   const [canRedo, setCanRedo] = useState(false)
   const [uiState, setUiState] = useState({ paletteOpen: true, panelOpen: true, minimapOn: true })
   const [confirmAction, setConfirmAction] = useState<null | 'archive' | 'delete'>(null)
+  /* ---------- C7：试运行参数预设 UI 状态 ---------- */
+  const [presets, setPresets] = useState<ParamsPreset[]>([])
+  const [presetSaveOpen, setPresetSaveOpen] = useState(false)
+  const [presetNameDraft, setPresetNameDraft] = useState('')
+  /** 重名覆盖确认（保存时发现同名） */
+  const [presetOverwriteName, setPresetOverwriteName] = useState<string | null>(null)
+  const [presetManageOpen, setPresetManageOpen] = useState(false)
+  /** 待删除预设名（管理弹窗 → 确认框） */
+  const [presetToDelete, setPresetToDelete] = useState<string | null>(null)
   /* ---------- C2：分享弹窗 / 导入文件选择 ---------- */
   const [shareOpen, setShareOpen] = useState(false)
   const importFileRef = useRef<HTMLInputElement>(null)
@@ -292,9 +312,14 @@ export default function FlowEditorPage() {
     }
   }
 
-  const runDebug = async () => {
-    let params = debugParams
-    if (!startParams.length) {
+  /** C7：override 供「预设一键回填后立即运行」使用——直接以预设参数运行，不依赖尚未生效的 setState */
+  const runDebug = async (override?: Record<string, any>) => {
+    let params: Record<string, any>
+    if (override !== undefined) {
+      params = override
+    } else if (startParams.length) {
+      params = debugParams
+    } else {
       try {
         params = JSON.parse(debugJson || '{}')
       } catch {
@@ -518,6 +543,12 @@ export default function FlowEditorPage() {
         flash(true, '已归档')
       } else {
         await flowApi.remove(flowId)
+        // C7：流程删除后其参数预设 localStorage 条目立即清理，不留垃圾
+        try {
+          localStorage.removeItem(presetStorageKey(flowId))
+        } catch {
+          /* 忽略清理失败 */
+        }
         flash(true, '已删除')
       }
       navigate('/flows')
@@ -592,6 +623,87 @@ export default function FlowEditorPage() {
       return next
     })
   }, [startParams])
+
+  /* ---------- C7：试运行参数预设（localStorage，key 按 flow_id 隔离；全部容错 try/catch） ---------- */
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(presetStorageKey(flowId))
+      const list: ParamsPreset[] = raw ? JSON.parse(raw) : []
+      // 结构容错：损坏/非数组数据一律按空处理，不抛错
+      setPresets(Array.isArray(list) ? list.filter((p) => p && typeof p.name === 'string') : [])
+    } catch {
+      setPresets([])
+    }
+  }, [flowId])
+
+  const persistPresets = (next: ParamsPreset[]) => {
+    setPresets(next)
+    try {
+      localStorage.setItem(presetStorageKey(flowId), JSON.stringify(next))
+    } catch {
+      // 存储不可用（隐私模式/配额满）时仅内存生效，不打断交互
+    }
+  }
+
+  /** 当前参数对象（声明参数 → debugParams；否则 → debugJson 解析） */
+  const currentParamsObject = () =>
+    startParams.length
+      ? debugParams
+      : (() => {
+          try {
+            return JSON.parse(debugJson || '{}')
+          } catch {
+            return {}
+          }
+        })()
+
+  /** 默认命名「预设 N」：从 1 起找第一个未占用的编号 */
+  const nextDefaultPresetName = () => {
+    const names = new Set(presets.map((p) => p.name))
+    let n = 1
+    while (names.has(`预设 ${n}`)) n++
+    return `预设 ${n}`
+  }
+
+  const openPresetSave = () => {
+    setPresetNameDraft(nextDefaultPresetName())
+    setPresetSaveOpen(true)
+  }
+
+  /** 落盘一个预设（同名覆盖时由调用方先确认） */
+  const commitPreset = (name: string) => {
+    const params = currentParamsObject()
+    const json = startParams.length ? '' : debugJson
+    persistPresets([...presets.filter((p) => p.name !== name), { name, params, json, updated_at: Date.now() }])
+    flash(true, `已保存预设「${name}」`)
+  }
+
+  /** 保存弹窗确认：重名 → 弹覆盖确认；否则直接落盘 */
+  const trySavePreset = () => {
+    const name = presetNameDraft.trim() || nextDefaultPresetName()
+    if (presets.some((p) => p.name === name)) {
+      setPresetSaveOpen(false)
+      setPresetOverwriteName(name)
+      return
+    }
+    commitPreset(name)
+    setPresetSaveOpen(false)
+  }
+
+  /** 预设下拉选择：一键回填参数并自动运行 */
+  const applyPreset = (name: string) => {
+    const p = presets.find((x) => x.name === name)
+    if (!p) return
+    setParamsOpen(true)
+    if (startParams.length) {
+      setDebugParams({ ...(p.params ?? {}) })
+    } else {
+      setDebugJson(p.json && p.json.trim() ? p.json : JSON.stringify(p.params ?? {}, null, 2))
+    }
+    flash(true, `已填入预设「${name}」，开始运行`)
+    // 直接传参运行，避免 setState 未生效读到旧值
+    runDebug(p.params ?? {})
+  }
 
   const hasDsl = dsl !== null
 
@@ -813,7 +925,10 @@ export default function FlowEditorPage() {
                   onChange={(v) => setDebugParams({ ...debugParams, [p.name]: v })}
                 />
               ))}
-              <span className="ml-auto text-[10px] text-[#6f6f78]">参数由「开始」节点声明</span>
+              <div className="ml-auto flex items-center gap-1.5">
+                <PresetControls presets={presets} onApply={applyPreset} onOpenSave={openPresetSave} onOpenManage={() => setPresetManageOpen(true)} />
+                <span className="text-[10px] text-[#6f6f78]">参数由「开始」节点声明</span>
+              </div>
             </>
           ) : (
             <>
@@ -823,7 +938,10 @@ export default function FlowEditorPage() {
                 value={debugJson}
                 onChange={(e) => setDebugJson(e.target.value)}
               />
-              <span className="ml-auto text-[10px] text-[#6f6f78]">未声明参数，直接以 JSON 传入</span>
+              <div className="ml-auto flex items-center gap-1.5">
+                <PresetControls presets={presets} onApply={applyPreset} onOpenSave={openPresetSave} onOpenManage={() => setPresetManageOpen(true)} />
+                <span className="text-[10px] text-[#6f6f78]">未声明参数，直接以 JSON 传入</span>
+              </div>
             </>
           )}
         </div>
@@ -1108,11 +1226,109 @@ export default function FlowEditorPage() {
         />
       )}
 
+      {/* C7：保存为参数预设（命名，默认「预设 N」） */}
+      {presetSaveOpen && (
+        <Modal
+          title="保存为参数预设"
+          width={440}
+          onClose={() => setPresetSaveOpen(false)}
+          footer={
+            <>
+              <button onClick={() => setPresetSaveOpen(false)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]">
+                取消
+              </button>
+              <button onClick={trySavePreset} className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]">
+                保存
+              </button>
+            </>
+          }
+        >
+          <div className="space-y-2">
+            <p className="text-xs text-[#6f6f78]">
+              把当前试运行参数保存为预设；之后在参数栏预设下拉选择即可<strong className="text-[#a1a1aa]">一键回填并自动运行</strong>。预设保存在本浏览器，按流程隔离、刷新不丢。
+            </p>
+            <input
+              autoFocus
+              className="input w-full"
+              value={presetNameDraft}
+              placeholder="预设名称（默认「预设 N」）"
+              onChange={(e) => setPresetNameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') trySavePreset()
+              }}
+            />
+            <div className="max-h-40 overflow-auto rounded-md border border-[#333338] bg-[#161618] p-2 font-mono text-[11px] text-[#a1a1aa]">
+              {JSON.stringify(currentParamsObject(), null, 2)}
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* C7：重名覆盖确认 */}
+      {presetOverwriteName && (
+        <ConfirmDialog
+          title="覆盖预设"
+          message={`已存在同名预设「${presetOverwriteName}」。覆盖为当前参数？`}
+          confirmText="覆盖"
+          danger
+          onConfirm={() => {
+            commitPreset(presetOverwriteName)
+            setPresetOverwriteName(null)
+          }}
+          onClose={() => setPresetOverwriteName(null)}
+        />
+      )}
+
+      {/* C7：管理参数预设（列表 + 删除） */}
+      {presetManageOpen && (
+        <Modal title="管理参数预设" width={480} onClose={() => setPresetManageOpen(false)}>
+          <div className="space-y-1.5">
+            <p className="text-xs text-[#6f6f78]">预设保存在本浏览器（localStorage），按流程隔离；删除流程时自动清理。</p>
+            {presets.length === 0 && (
+              <div className="rounded-md border border-dashed border-[#333338] p-4 text-center text-xs text-[#6f6f78]">
+                还没有预设。在参数栏点「保存为预设」即可把当前参数存下来。
+              </div>
+            )}
+            {presets.map((p) => (
+              <div key={p.name} className="flex items-center gap-2 rounded-md border border-[#333338] bg-[#161618] px-2.5 py-2">
+                <span className="min-w-0 flex-1 truncate text-[13px] text-[#d4d4d8]" title={JSON.stringify(p.params)}>
+                  {p.name}
+                </span>
+                <span className="shrink-0 text-[10px] text-[#6f6f78]">{new Date(p.updated_at).toLocaleString()}</span>
+                <button
+                  onClick={() => setPresetToDelete(p.name)}
+                  className="rounded-md px-2 py-1 text-[11px] text-[#f87171] transition-colors hover:bg-[#ef4444]/10"
+                  title="删除此预设"
+                >
+                  删除
+                </button>
+              </div>
+            ))}
+          </div>
+        </Modal>
+      )}
+
+      {/* C7：删除预设确认 */}
+      {presetToDelete && (
+        <ConfirmDialog
+          title="删除预设"
+          message={`确定删除预设「${presetToDelete}」？删除后不可恢复。`}
+          confirmText="删除"
+          danger
+          onConfirm={() => {
+            persistPresets(presets.filter((p) => p.name !== presetToDelete))
+            flash(true, `已删除预设「${presetToDelete}」`)
+            setPresetToDelete(null)
+          }}
+          onClose={() => setPresetToDelete(null)}
+        />
+      )}
+
       {/* Run 13：测试用例集（保存参数集 + 期望输出，一键回归） */}
       {testcasesOpen && (
         <TestCasesDialog
           flowId={flowId}
-          currentParams={startParams.length ? debugParams : (() => { try { return JSON.parse(debugJson || '{}') } catch { return {} } })()}
+          currentParams={currentParamsObject()}
           currentOutput={debug?.output ?? null}
           onClose={() => setTestcasesOpen(false)}
           flash={flash}
@@ -1175,6 +1391,43 @@ function DebugParamInput({
         placeholder={param.default !== null && param.default !== undefined ? `默认 ${param.default}` : param.type}
         onChange={(e) => onChange(param.type === 'integer' || param.type === 'float' ? (e.target.value === '' ? undefined : Number(e.target.value)) : e.target.value)}
       />
+    </div>
+  )
+}
+
+/* ---------- C7：参数预设控件（下拉一键回填 + 保存 + 管理） ---------- */
+function PresetControls({
+  presets,
+  onApply,
+  onOpenSave,
+  onOpenManage,
+}: {
+  presets: ParamsPreset[]
+  onApply: (name: string) => void
+  onOpenSave: () => void
+  onOpenManage: () => void
+}) {
+  return (
+    <div className="flex items-center gap-1.5">
+      <div className="w-40">
+        <Select
+          value=""
+          options={presets.map((p) => p.name)}
+          optionLabels={Object.fromEntries(presets.map((p) => [p.name, `${p.name} · ${new Date(p.updated_at).toLocaleString()}`]))}
+          placeholder={presets.length ? '参数预设' : '无预设'}
+          searchable={false}
+          disabled={presets.length === 0}
+          onChange={(v) => {
+            if (v) onApply(String(v))
+          }}
+        />
+      </div>
+      <button type="button" onClick={onOpenSave} className="btn px-2 py-1 text-[11px]" title="把当前试运行参数保存为预设，之后在下拉选择即可一键回填并自动重跑">
+        保存为预设
+      </button>
+      <button type="button" onClick={onOpenManage} disabled={presets.length === 0} className="btn btn-ghost px-2 py-1 text-[11px]" title="管理参数预设（查看 / 删除）">
+        管理
+      </button>
     </div>
   )
 }
