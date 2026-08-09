@@ -186,8 +186,13 @@ export default function FlowCanvas({
   // 本组件 emit 经父组件回传的，跳过重建——否则每次编辑都重建节点对象，丢失
   // React Flow 的 selected 选中标志，Ctrl+C/V/D 与框选多选会失效）
   const syncDsRef = useRef<unknown>(null)
+  const dslLatestRef = useRef(dsl)
+  dslLatestRef.current = dsl
   useEffect(() => {
     if (!dsl) return
+    // 防竞态：effect 排队期间已有更新的 dsl 到达（如删除后立刻撤销），本次同步作废，
+    // 否则会用旧 dsl 重建画布，把刚完成的撤销/重做覆盖掉
+    if (dslLatestRef.current !== dsl) return
     const mine = rfToDsl(nodesRef.current, edgesRef.current)
     const same =
       JSON.stringify(dsl.nodes) === JSON.stringify(mine.nodes) &&
@@ -581,7 +586,7 @@ export default function FlowCanvas({
   }, [nodes, edges, onValidationError])
 
   const pasteNodes = useCallback(
-    (payload?: string) => {
+    (payload?: string, offset = 32) => {
       let parsed: { app?: string; nodes?: Node[]; edges?: Edge[] } | null = null
       if (payload) {
         try {
@@ -605,16 +610,19 @@ export default function FlowCanvas({
       const newNodes: Node[] = parsed.nodes.map((n) => ({
         ...n,
         id: remap(n.id),
-        position: { x: (n.position?.x ?? 0) + 32, y: (n.position?.y ?? 0) + 32 },
+        position: { x: (n.position?.x ?? 0) + offset, y: (n.position?.y ?? 0) + offset },
         selected: false,
       }))
-      const newEdges: Edge[] = (parsed.edges ?? []).map((e) => ({
-        ...e,
-        id: newId('e'),
-        source: remap(e.source),
-        target: remap(e.target),
-        selected: false,
-      }))
+      // 只物化两端都在副本内的连线（外部端点连线丢弃，避免粘贴出悬空边）
+      const newEdges: Edge[] = (parsed.edges ?? [])
+        .filter((e) => idMap.has(e.source) && idMap.has(e.target))
+        .map((e) => ({
+          ...e,
+          id: newId('e'),
+          source: remap(e.source),
+          target: remap(e.target),
+          selected: false,
+        }))
       const next = [...nodes, ...newNodes]
       const nextEdges = [...edges, ...newEdges]
       setNodes(next)
@@ -721,34 +729,45 @@ export default function FlowCanvas({
   }, [])
   const onNodeMouseLeave = useCallback(() => setHoverNode(null), [])
 
-  /* ---------- 节点右键菜单：复制 / 删除 / 断开全部连线 ---------- */
-  const onNodeContextMenu = useCallback((e: React.MouseEvent, node: Node) => {
-    e.preventDefault()
-    e.stopPropagation()
-    setSelected({ kind: 'node', id: node.id })
-    setCtxMenu({ x: e.clientX, y: e.clientY, nodeId: node.id })
-  }, [])
+  /* ---------- 节点右键菜单：复制（含连线）/ 删除 / 断开全部连线 / 复制节点 ID ---------- */
+  const onNodeContextMenu = useCallback(
+    (e: React.MouseEvent, node: Node) => {
+      e.preventDefault()
+      e.stopPropagation()
+      // 右键已选中的节点 → 保留现有（框选）多选，菜单操作作用于整个选区；
+      // 右键未选中节点 → 选中该节点 + 其关联连线（「复制」含连线，视觉上明确复制范围）
+      const alreadySelected = nodesRef.current.some((n) => n.selected && n.id === node.id)
+      if (!alreadySelected) {
+        setSelected({ kind: 'node', id: node.id })
+        setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === node.id })))
+        setEdges((es) => es.map((e) => ({ ...e, selected: e.source === node.id || e.target === node.id })))
+      }
+      setCtxMenu({ x: e.clientX, y: e.clientY, nodeId: node.id })
+    },
+    [setNodes, setEdges]
+  )
 
-  const duplicateNode = useCallback(
+  /* 右键菜单「复制」：与 Ctrl+C/V 同一剪贴板路径（复制选中节点+关联连线 → 粘贴 +40px 偏移） */
+  const copyNodeFromMenu = useCallback(
     (nodeId: string) => {
       const src = nodesRef.current.find((n) => n.id === nodeId)
       if (!src) return
-      pushHistory()
-      const data = src.data as RFNodeData
-      const copy: Node = {
-        ...src,
-        id: newId(),
-        position: { x: src.position.x + 40, y: src.position.y + 40 },
-        selected: false,
-        data: { ...data, label: `${data.label} 副本` },
-      }
-      const next = [...nodesRef.current, copy]
-      setNodes(next)
-      emit(next, edgesRef.current)
-      setSelected({ kind: 'node', id: copy.id })
+      if (copySelection()) pasteNodes(undefined, 40)
       setCtxMenu(null)
     },
-    [pushHistory, setNodes, emit]
+    [copySelection, pasteNodes]
+  )
+
+  /* 右键菜单「复制节点 ID」：调试用，复制内部 ID 到剪贴板并 toast 提示 */
+  const copyNodeId = useCallback(
+    (nodeId: string) => {
+      navigator.clipboard?.writeText(nodeId).catch(() => {
+        /* 剪贴板不可用时静默（仅 toast 展示 ID） */
+      })
+      if (onValidationError) onValidationError(`已复制节点 ID：${nodeId}`)
+      setCtxMenu(null)
+    },
+    [onValidationError]
   )
 
   const disconnectNode = useCallback(
@@ -762,14 +781,19 @@ export default function FlowCanvas({
     [pushHistory, setEdges, emit]
   )
 
-  // 关闭右键菜单：点击任意处 / 滚动画布
+  // 关闭右键菜单：点击任意处 / 滚动画布 / Esc
   useEffect(() => {
     const close = () => setCtxMenu(null)
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCtxMenu(null)
+    }
     window.addEventListener('click', close)
     window.addEventListener('scroll', close, true)
+    window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('click', close)
       window.removeEventListener('scroll', close, true)
+      window.removeEventListener('keydown', onKey)
     }
   }, [])
 
@@ -1197,7 +1221,7 @@ export default function FlowCanvas({
                       items: [
                         ['单击节点', '选中并打开属性面板'],
                         ['左键拖拽', '框选多选'],
-                        ['右键节点', '复制 / 断开连线 / 删除'],
+                        ['右键节点', '复制 / 删除 / 断开连线 / 复制 ID'],
                       ],
                     },
                   ]}
@@ -1207,21 +1231,34 @@ export default function FlowCanvas({
           </div>
         )}
 
-        {/* 节点右键菜单（复制 / 删除 / 断开连线） */}
+        {/* 节点右键菜单（复制 / 删除 / 断开全部连线 / 复制节点 ID） */}
         {ctxMenu && (
           <div
-            className="fixed z-50 w-40 overflow-hidden rounded-lg border border-[#333338] bg-[#232327] py-1 shadow-xl"
-            style={{ left: Math.min(ctxMenu.x, (window.innerWidth || 1200) - 170), top: Math.min(ctxMenu.y, (window.innerHeight || 800) - 130) }}
+            className="fixed z-50 w-44 overflow-hidden rounded-lg border border-[#333338] bg-[#232327] py-1 shadow-xl"
+            style={{ left: Math.min(ctxMenu.x, (window.innerWidth || 1200) - 190), top: Math.min(ctxMenu.y, (window.innerHeight || 800) - 150) }}
             onClick={(e) => e.stopPropagation()}
           >
             <button
-              onClick={() => duplicateNode(ctxMenu.nodeId)}
+              onClick={() => copyNodeFromMenu(ctxMenu.nodeId)}
               className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#d4d4d8] hover:bg-[#2b2b30]"
             >
               <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
                 <path d="M5 5h9v9H5z M2 11V2h9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
               </svg>
-              复制节点
+              复制
+            </button>
+            <button
+              onClick={() => {
+                setSelected({ kind: 'node', id: ctxMenu.nodeId })
+                deleteSelected()
+                setCtxMenu(null)
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#f87171] hover:bg-[#ef4444]/10"
+            >
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+                <path d="M2 4h12 M6 4V2h4v2 M4 4l1 10h6l1-10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
+              删除
             </button>
             <button
               onClick={() => disconnectNode(ctxMenu.nodeId)}
@@ -1230,20 +1267,18 @@ export default function FlowCanvas({
               <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
                 <path d="M8 1v6M8 8l4-4M8 8L4 4M8 8l4 4M8 8L4 12" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
               </svg>
-              断开全部连线
+              断开所有连线
             </button>
             <div className="my-1 border-t border-[#333338]" />
             <button
-              onClick={() => {
-                setSelected({ kind: 'node', id: ctxMenu.nodeId })
-                deleteSelected()
-              }}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#f87171] hover:bg-[#ef4444]/10"
+              onClick={() => copyNodeId(ctxMenu.nodeId)}
+              title="调试用：把节点内部 ID 复制到剪贴板"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#d4d4d8] hover:bg-[#2b2b30]"
             >
               <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
-                <path d="M2 4h12 M6 4V2h4v2 M4 4l1 10h6l1-10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                <path d="M3 3h6l4 4v6H3z M9 3v4h4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
               </svg>
-              删除节点
+              复制节点 ID
             </button>
           </div>
         )}
