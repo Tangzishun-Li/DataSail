@@ -54,6 +54,12 @@ def init_db():
             ))
             db.commit()
         _backfill_owners(db)
+        # F7：启动即做一次 Key 预警扫描（即将过期/已过期/用量接近上限），
+        # 无 Celery beat 的部署也能在进程启动时收到站内通知
+        from .notify import scan_key_warnings
+
+        scan_key_warnings(db)
+        db.commit()
 
 
 # 二期「多用户权限」新增列：存量库 create_all 不会补列，需要 ALTER TABLE
