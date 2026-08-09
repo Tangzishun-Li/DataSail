@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo
 
 from croniter import croniter
 
+from .runner import build_engine, build_flow_model, record_run, row_count
+
 TZ = ZoneInfo("Asia/Shanghai")
 UTC = timezone.utc
 
@@ -79,14 +81,6 @@ def render_params(params: dict[str, Any], now: datetime | None = None) -> dict[s
     return walk(params)
 
 
-def _row_count(output: Any) -> int:
-    if isinstance(output, list):
-        return len(output)
-    if isinstance(output, dict) and isinstance(output.get("records"), list):
-        return len(output["records"])
-    return 0
-
-
 def execute_schedule(db, schedule) -> dict:
     """执行一次定时任务：加载版本 → 校验 → 引擎执行 → 写运行历史 → 推进 next_run_at。
 
@@ -96,11 +90,7 @@ def execute_schedule(db, schedule) -> dict:
     而是延迟 retry_delay_minutes 后重试（retries_used 递增）；重试耗尽或成功后
     恢复常规推进。
     """
-    from .engine.dsl import Edge, Flow as FlowModel, Node
-    from .engine.engine import Engine
-    from .engine.sqlguard import validate_readonly_sql
-    from .engine.validator import validate
-    from .models import DataSource, Flow as FlowORM, FlowRun, FlowVersion
+    from .models import Flow as FlowORM, FlowVersion
 
     flow = db.get(FlowORM, schedule.flow_id)
     if flow is None:
@@ -113,35 +103,9 @@ def execute_schedule(db, schedule) -> dict:
     if version_row is None:
         raise ValueError(f"版本 {schedule.version} 不存在")
 
-    dsl = version_row.dsl
-    f = FlowModel(
-        id=flow.id,
-        name=flow.name,
-        nodes=[Node(**n) for n in dsl.get("nodes", [])],
-        edges=[Edge(**e) for e in dsl.get("edges", [])],
-    )
-    validate(f)
-    for n in f.nodes:
-        if n.type == "sql_source":
-            validate_readonly_sql(n.config.get("sql", ""))
-
+    f = build_flow_model(flow.id, flow.name, version_row.dsl)
     params = render_params(schedule.params or {})
-    datasources = db.query(DataSource).all()
-    from .datasource import build_engine_map
-    from .models import FileAsset
-
-    engine_map = build_engine_map(datasources)
-
-    def _file_provider(file_id: int) -> bytes:
-        asset = db.get(FileAsset, file_id)
-        if asset is None:
-            raise RuntimeError(f"文件 #{file_id} 不存在")
-        return asset.content
-
-    engine = Engine(
-        connection_provider=lambda ds_id: engine_map[ds_id],
-        file_provider=_file_provider,
-    )
+    engine = build_engine(db)
     result = engine.run(f, params)
 
     now_utc = datetime.now(UTC).replace(tzinfo=None)
@@ -162,25 +126,23 @@ def execute_schedule(db, schedule) -> dict:
         schedule.retries_used = 0
         schedule.next_run_at = next_run_utc(schedule.cron, now_utc)
 
-    db.add(
-        FlowRun(
-            flow_id=schedule.flow_id,
-            version=schedule.version,
-            source="schedule",
-            status="ok" if not result.error else "error",
-            duration_ms=result.duration_ms,
-            error=result.error or "",
-            row_count=_row_count(result.output),
-            params_keys=list(params.keys()),
-            params=params,
-            node_durations=result.node_durations,
-        )
+    record_run(
+        db,
+        flow_id=schedule.flow_id,
+        version=schedule.version,
+        source="schedule",
+        status="ok" if not result.error else "error",
+        duration_ms=result.duration_ms,
+        error=result.error or "",
+        row_count=row_count(result.output),
+        params_keys=list(params.keys()),
+        params=params,
+        node_durations=result.node_durations,
     )
-    db.commit()
     return {
         "status": "ok" if not result.error else "error",
         "duration_ms": result.duration_ms,
-        "row_count": _row_count(result.output),
+        "row_count": row_count(result.output),
         "error": result.error,
         "retrying": retrying,
         "retries_used": schedule.retries_used,
@@ -208,20 +170,16 @@ def tick_due_schedules() -> dict:
                 executed.append(r)
             except Exception as exc:  # noqa: BLE001
                 # 执行异常也推进时间，并记录失败（不阻断其它任务）
-                from .models import FlowRun
-
                 now_utc2 = datetime.now(UTC).replace(tzinfo=None)
                 s.next_run_at = next_run_utc(s.cron, now_utc2)
-                db.add(
-                    FlowRun(
-                        flow_id=s.flow_id,
-                        version=s.version,
-                        source="schedule",
-                        status="error",
-                        error=str(exc)[:2000],
-                    )
+                record_run(
+                    db,
+                    flow_id=s.flow_id,
+                    version=s.version,
+                    source="schedule",
+                    status="error",
+                    error=str(exc),
                 )
-                db.commit()
                 executed.append({"schedule_id": s.id, "flow_id": s.flow_id, "status": "error", "error": str(exc)})
     return {"executed": executed, "count": len(executed)}
 

@@ -1,6 +1,8 @@
 """共享依赖：当前用户、数据源引擎映射、资源归属校验。"""
 from __future__ import annotations
 
+import hashlib
+
 from fastapi import Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
@@ -59,8 +61,6 @@ def resolve_api_key(
         token = x_api_key
     if not token:
         raise HTTPException(status_code=401, detail="缺少 API Key")
-    import hashlib
-
     key_hash = hashlib.sha256(token.encode()).hexdigest()
     api_key = db.query(ApiKey).filter(ApiKey.key_hash == key_hash).first()
     if not api_key:

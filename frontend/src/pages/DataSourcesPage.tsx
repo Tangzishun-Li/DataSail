@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { dataSourceApi } from '../api/client'
 import { ConfirmDialog, Select } from '../components/ui'
 import { toast } from '../lib/toast'
+import { useFetch } from '../lib/useFetch'
 import type { DataSource } from '../types'
 
 const EMPTY = { name: '', db_type: 'mysql', host: '', port: 3306, database: '', username: '', password: '', options: {} }
@@ -9,14 +10,13 @@ const EMPTY = { name: '', db_type: 'mysql', host: '', port: 3306, database: '', 
 const DB_LABELS: Record<string, string> = { mysql: 'MySQL', postgresql: 'PostgreSQL', sqlite: 'SQLite' }
 
 export default function DataSourcesPage() {
-  const [items, setItems] = useState<DataSource[]>([])
   const [form, setForm] = useState<any>(EMPTY)
   const [showForm, setShowForm] = useState(false)
   const [testing, setTesting] = useState<number | null>(null)
   const [deleting, setDeleting] = useState<DataSource | null>(null)
+  // B3：删除前先查引用该数据源的流程，弹窗里列出影响面
   const [refs, setRefs] = useState<{ total: number; flows: { id: number; name: string }[] } | null>(null)
   const [refsLoading, setRefsLoading] = useState(false)
-  const [loading, setLoading] = useState(true)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const msgTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** A4：创建/删除 busy 态（防重复提交） */
@@ -29,18 +29,8 @@ export default function DataSourcesPage() {
     msgTimer.current = setTimeout(() => setMsg(null), 6000)
   }
 
-  const load = async () => {
-    try {
-      setItems(await dataSourceApi.list())
-    } catch (err: any) {
-      flashMsg({ ok: false, text: err.message || '加载失败' })
-    } finally {
-      setLoading(false)
-    }
-  }
-  useEffect(() => {
-    load().catch((e: any) => setError(e.message))
-  }, [])
+  const { data, loading, reload } = useFetch<DataSource[]>(() => dataSourceApi.list(), [])
+  const items = data ?? []
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -51,7 +41,7 @@ export default function DataSourcesPage() {
       setShowForm(false)
       setForm(EMPTY)
       toast('ok', `已创建数据源「${form.name}」`)
-      load()
+      reload()
     } catch (err: any) {
       setMsg({ ok: false, text: err.message })
     } finally {
@@ -92,7 +82,7 @@ export default function DataSourcesPage() {
       await dataSourceApi.remove(ds.id)
       setRefs(null)
       toast('ok', `已删除数据源「${ds.name}」`)
-      load()
+      reload()
     } catch (err: any) {
       toast('err', `删除失败：${err.message}`)
     } finally {

@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { flowApi, scheduleApi } from '../api/client'
 import { ConfirmDialog, Modal, Select, Toggle } from '../components/ui'
 import { toast } from '../lib/toast'
+import { useFetch } from '../lib/useFetch'
 import type { ScheduleItem, ScheduleRun } from '../types'
 // 常用 cron 快捷预设
+/** 空数组稳定引用：useFetch 未加载完成时避免每次渲染产生新数组（useMemo 依赖抖动） */
+const EMPTY_FLOWS: any[] = []
 const CRON_PRESETS: { label: string; expr: string }[] = [
   { label: '每 5 分钟', expr: '*/5 * * * *' },
   { label: '每小时', expr: '0 * * * *' },
@@ -40,12 +43,9 @@ function renderParamsClient(params: Record<string, any>): Record<string, any> {
 const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
 
 export default function SchedulesPage() {
-  const [items, setItems] = useState<ScheduleItem[]>([])
-  const [flows, setFlows] = useState<any[]>([])
   const [versions, setVersions] = useState<{ version: string }[]>([])
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
-  const [loading, setLoading] = useState(true)
 
   // 表单（新建 / 编辑共用）
   const [editing, setEditing] = useState<ScheduleItem | null>(null)
@@ -67,18 +67,17 @@ export default function SchedulesPage() {
   const [runs, setRuns] = useState<ScheduleRun[]>([])
   const [runningId, setRunningId] = useState<number | null>(null)
 
+  const { data, loading, reload } = useFetch<{ items: ScheduleItem[]; flows: any[] }>(
+    async () => {
+      const [s, f] = await Promise.all([scheduleApi.list(), flowApi.list()])
+      return { items: s.items, flows: f }
+    },
+    [],
+    { onError: (msg) => setError(msg) },
+  )
+  const items = data?.items ?? []
+  const flows = data?.flows ?? EMPTY_FLOWS
   const publishedFlows = useMemo(() => flows.filter((f) => f.current_version), [flows])
-
-  const load = async () => {
-    const [s, f] = await Promise.all([scheduleApi.list(), flowApi.list()])
-    setItems(s)
-    setFlows(f)
-  }
-  useEffect(() => {
-    load()
-      .catch((e) => setError(e.message))
-      .finally(() => setLoading(false))
-  }, [])
 
   const loadVersions = async (flowId: string) => {
     if (!flowId) {
@@ -161,7 +160,7 @@ export default function SchedulesPage() {
         toast('ok', `已创建定时任务「${form.name}」`)
       }
       setFormOpen(false)
-      await load()
+      await reload()
     } catch (err: any) {
       setError(err.message)
     } finally {
@@ -173,7 +172,7 @@ export default function SchedulesPage() {
     try {
       await scheduleApi.patch(s.id, { enabled: !s.enabled })
       toast('ok', !s.enabled ? `已启用「${s.name}」` : `已暂停「${s.name}」`)
-      await load()
+      await reload()
     } catch (err: any) {
       setError(err.message)
     }
@@ -185,7 +184,7 @@ export default function SchedulesPage() {
     try {
       const r = await scheduleApi.runNow(s.id)
       toast(r.ok ? 'ok' : 'err', r.ok ? `「${s.name}」运行成功（${r.row_count} 行，${r.duration_ms} ms）` : `「${s.name}」运行失败：${r.error}`)
-      await load()
+      await reload()
     } catch (err: any) {
       setError(`运行失败：${err.message}`)
     } finally {
@@ -198,7 +197,7 @@ export default function SchedulesPage() {
       await scheduleApi.remove(s.id)
       setDeleting(null)
       toast('ok', `已删除「${s.name}」`)
-      await load()
+      await reload()
     } catch (err: any) {
       setError(err.message)
     }

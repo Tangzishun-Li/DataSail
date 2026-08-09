@@ -1,33 +1,21 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { getMe, usersApi } from '../api/client'
 import { ConfirmDialog, Modal, Toggle } from '../components/ui'
 import { toast } from '../lib/toast'
+import { useFetch } from '../lib/useFetch'
 import type { User } from '../types'
 
 export default function UsersPage() {
-  const [users, setUsers] = useState<User[]>([])
   const [form, setForm] = useState({ username: '', password: '', is_admin: false })
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [loading, setLoading] = useState(true)
   // 行内操作：重置密码 / 确认禁用
   const [resetTarget, setResetTarget] = useState<User | null>(null)
   const [resetPwd, setResetPwd] = useState('')
   const [disableTarget, setDisableTarget] = useState<User | null>(null)
   const me = getMe()
-
-  const load = async () => {
-    try {
-      setUsers(await usersApi.list())
-    } catch (err: any) {
-      setError(err.message || '加载失败')
-    } finally {
-      setLoading(false)
-    }
-  }
-  useEffect(() => {
-    load().catch((e: any) => setError(e.message))
-  }, [])
+  const { data, loading, reload } = useFetch<User[]>(() => usersApi.list(), [])
+  const users = data ?? []
 
   const flash = (msg: string) => {
     setNotice(msg)
@@ -45,7 +33,7 @@ export default function UsersPage() {
       })
       setForm({ username: '', password: '', is_admin: false })
       flash(`用户「${form.username.trim()}」创建成功`)
-      load()
+      reload()
     } catch (err: any) {
       setError(err.message || '创建失败')
     }
@@ -67,7 +55,7 @@ export default function UsersPage() {
     try {
       await usersApi.patch(u.id, { is_admin: !u.is_admin })
       toast('ok', u.is_admin ? `已取消「${u.username}」的管理员角色` : `已设为管理员「${u.username}」`)
-      load()
+      reload()
     } catch (err: any) {
       toast('err', `操作失败：${err.message}`)
     }
@@ -78,7 +66,7 @@ export default function UsersPage() {
     try {
       await usersApi.patch(u.id, { is_active: !u.is_active })
       toast('ok', u.is_active ? `已禁用「${u.username}」，其登录将立即失效` : `已启用「${u.username}」`)
-      load()
+      reload()
     } catch (err: any) {
       toast('err', `操作失败：${err.message}`)
     }

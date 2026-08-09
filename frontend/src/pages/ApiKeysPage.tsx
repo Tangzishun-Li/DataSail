@@ -1,35 +1,27 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { apiKeyApi, flowApi } from '../api/client'
 import { ConfirmDialog, Select } from '../components/ui'
 import { toast } from '../lib/toast'
+import { useFetch } from '../lib/useFetch'
 import type { ApiKeyItem } from '../types'
 
 export default function ApiKeysPage() {
-  const [keys, setKeys] = useState<ApiKeyItem[]>([])
-  const [flows, setFlows] = useState<any[]>([])
   const [form, setForm] = useState({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
   const [newKey, setNewKey] = useState('')
   const [deleting, setDeleting] = useState<ApiKeyItem | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
   /** A4：创建/删除/启停中的 busy 态（防重复提交 + 明确 loading） */
   const [busy, setBusy] = useState(false)
   const [toggling, setToggling] = useState<number | null>(null)
 
-  const load = async () => {
-    try {
-      setKeys(await apiKeyApi.list())
-      setFlows(await flowApi.list())
-      setError('')
-    } catch (err: any) {
-      setError(err.message || '加载失败')
-    } finally {
-      setLoading(false)
-    }
-  }
-  useEffect(() => {
-    load().catch((e: any) => setError(e.message))
-  }, [])
+  const { data, error, loading, reload } = useFetch<{ keys: ApiKeyItem[]; flows: any[] }>(
+    async () => {
+      const [keys, flows] = await Promise.all([apiKeyApi.list(), flowApi.list()])
+      return { keys, flows }
+    },
+    [],
+  )
+  const keys = data?.keys ?? []
+  const flows = data?.flows ?? []
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -45,7 +37,7 @@ export default function ApiKeysPage() {
       const r = await apiKeyApi.create(body)
       setNewKey(r.key)
       setForm({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
-      load()
+      reload()
     } catch (err: any) {
       toast('err', `创建失败：${err.message}`)
     } finally {
@@ -58,7 +50,7 @@ export default function ApiKeysPage() {
     try {
       await apiKeyApi.toggle(k.id, !k.enabled)
       toast('ok', `已${k.enabled ? '禁用' : '启用'} Key「${k.name}」`)
-      load()
+      reload()
     } catch (err: any) {
       toast('err', `操作失败：${err.message}`)
     } finally {
@@ -71,7 +63,7 @@ export default function ApiKeysPage() {
     try {
       await apiKeyApi.remove(k.id)
       toast('ok', `已删除 Key「${k.name}」`)
-      load()
+      reload()
     } catch (err: any) {
       toast('err', `删除失败：${err.message}`)
     }
