@@ -7,6 +7,13 @@ import { NODE_SIZE } from '../lib/layout'
 
 const ORDER: NodeCategory[] = ['input', 'process', 'output']
 
+/** 分类装饰色（输入/处理/输出），用于分组标题色点 */
+const CATEGORY_COLOR: Record<NodeCategory, string> = {
+  input: '#3b82f6',
+  process: '#22c55e',
+  output: '#a78bfa',
+}
+
 // 点击添加时的级联偏移：避免新节点完全叠在旧节点上
 let clickCounter = 0
 const CASCADE_STEP = 28
@@ -80,6 +87,8 @@ export default function NodePalette() {
   const [query, setQuery] = useState('')
   const lastClickPos = useRef<{ x: number; y: number } | null>(null)
   const [usage, setUsage] = useState<UsageMap>(readUsage)
+  /** 拖拽中的节点类型：源卡片半透明 + 底部画布提示 */
+  const [dragging, setDragging] = useState<NodeType | null>(null)
 
   const addNode = useCallback(
     (type: NodeType, screenPos?: { x: number; y: number }) => {
@@ -143,11 +152,13 @@ export default function NodePalette() {
   const onDragStart = (event: React.DragEvent, type: NodeType) => {
     event.dataTransfer.setData('application/datasail-node', type)
     event.dataTransfer.effectAllowed = 'move'
+    setDragging(type)
   }
 
   const onDrop = useCallback(
     (event: React.DragEvent) => {
       event.preventDefault()
+      setDragging(null)
       const type = event.dataTransfer.getData('application/datasail-node') as NodeType
       if (!type) return
       addNode(type, { x: event.clientX, y: event.clientY })
@@ -179,19 +190,26 @@ export default function NodePalette() {
   return (
     <div
       data-testid="node-palette"
-      className="flex h-full w-60 shrink-0 flex-col border-r border-[#333338] bg-[#1c1c1f]"
+      className="flex h-full w-60 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--bg-panel)]"
       onDragOver={(e) => e.preventDefault()}
       onDrop={onDrop}
     >
-      <div className="border-b border-[#333338] p-3">
+      <div className="border-b border-[var(--border)] p-3">
         <div className="mb-2 flex items-center justify-between">
-          <div className="label">节点库</div>
+          <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text)]">
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" className="text-[var(--text-3)]">
+              <rect x="1.5" y="1.5" width="4" height="4" rx="1" stroke="currentColor" strokeWidth="1.2" />
+              <rect x="6.5" y="6.5" width="4" height="4" rx="1" stroke="currentColor" strokeWidth="1.2" />
+              <path d="M5.5 3.5h1.5a1.5 1.5 0 0 1 1.5 1.5v1.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+            </svg>
+            节点库
+          </div>
           {Object.keys(usage).length > 0 && (
             <button
               type="button"
               data-testid="clear-usage"
               onClick={clearUsage}
-              className="rounded px-1.5 py-0.5 text-[10px] text-[#6f6f78] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
+              className="rounded px-1.5 py-0.5 text-[10px] text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
               title="清空节点使用次数统计（超 30 天未使用的节点自动衰减）"
               aria-label="清空节点使用统计"
             >
@@ -199,12 +217,24 @@ export default function NodePalette() {
             </button>
           )}
         </div>
-        <input
-          className="input"
-          placeholder="搜索节点…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
+        <div className="relative">
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 12 12"
+            fill="none"
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+          >
+            <circle cx="5.2" cy="5.2" r="3.4" stroke="currentColor" strokeWidth="1.2" />
+            <path d="M7.8 7.8L10.2 10.2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+          </svg>
+          <input
+            className="input pl-8"
+            placeholder="搜索节点…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
       </div>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
         {ORDER.map((cat) => {
@@ -212,33 +242,65 @@ export default function NodePalette() {
           if (types.length === 0) return null
           return (
             <div key={cat}>
-              <div className="mb-1.5 px-1 text-[10px] font-semibold uppercase tracking-wider text-[#6f6f78]">
-                {NODE_CATEGORY_LABEL[cat]}
+              <div className="mb-1.5 flex items-center gap-1.5 px-1">
+                <span
+                  className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ background: CATEGORY_COLOR[cat], boxShadow: `0 0 5px ${CATEGORY_COLOR[cat]}55` }}
+                />
+                <span className="text-[10px] font-semibold tracking-wider text-[var(--text-3)]">
+                  {NODE_CATEGORY_LABEL[cat]}
+                </span>
+                <span className="ml-auto shrink-0 rounded-full border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-px text-[9px] tabular-nums text-[var(--text-3)]">
+                  {types.length}
+                </span>
               </div>
               <div className="space-y-1.5">
                 {types.map((type) => {
                   const meta = NODE_META[type]
                   const floated = effectiveCount(usage[type]) >= FLOAT_THRESHOLD
+                  // 从「普通」跨入「常用」时更换 key 重挂载，播放上浮入场动画
+                  const itemKey = `${type}:${floated ? 'floated' : 'plain'}`
                   return (
                     <div
-                      key={type}
+                      key={itemKey}
                       data-node-type={type}
                       draggable
                       onDragStart={(e) => onDragStart(e, type)}
+                      onDragEnd={() => setDragging(null)}
                       onClick={() => addNode(type)}
-                      className="group cursor-grab rounded-md border border-[#333338] bg-[#232327] px-3 py-2 transition-colors hover:border-[#4a4a52] hover:bg-[#2b2b30] active:cursor-grabbing"
+                      className={`card card-hover cursor-grab select-none px-3 py-2 active:cursor-grabbing motion-reduce:transition-none ${
+                        floated ? 'ds-slide-up' : ''
+                      } ${
+                        dragging
+                          ? dragging === type
+                            ? 'opacity-40 ring-2 ring-[color-mix(in_srgb,var(--accent)_45%,transparent)]'
+                            : 'opacity-50'
+                          : ''
+                      }`}
                       title={`点击添加到画布，或拖拽到指定位置（${meta.description}）`}
                     >
                       <div className="flex items-center gap-2">
-                        <span className="inline-block h-2 w-2 rounded-full" style={{ background: meta.color }} />
-                        <span className="text-[13px] font-medium text-[#e4e4e7]">{meta.label}</span>
+                        <span
+                          className="inline-block h-2 w-2 shrink-0 rounded-full"
+                          style={{ background: meta.color, boxShadow: `0 0 6px ${meta.color}66` }}
+                        />
+                        <span className="truncate text-[13px] font-medium text-[var(--text)]">{meta.label}</span>
                         {floated && (
-                          <span className="ml-auto rounded bg-[#3b82f6]/15 px-1 py-px text-[9px] font-medium text-[#93c5fd]">
+                          <span
+                            key={usage[type]?.c ?? 0}
+                            className="ds-check ml-auto flex shrink-0 items-center gap-0.5 rounded-full border border-[color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-1.5 py-px text-[9px] font-medium text-[#93c5fd] motion-reduce:animate-none"
+                          >
+                            <svg width="7" height="7" viewBox="0 0 8 8" fill="none">
+                              <path
+                                d="M4 0.8l0.9 2.3 2.3 0.9-2.3 0.9L4 7.2 3.1 4.9 0.8 4l2.3-0.9L4 0.8z"
+                                fill="currentColor"
+                              />
+                            </svg>
                             常用
                           </span>
                         )}
                       </div>
-                      <div className="mt-0.5 pl-4 text-[11px] leading-snug text-[#6f6f78]">{meta.description}</div>
+                      <div className="mt-0.5 pl-4 text-[11px] leading-snug text-[var(--text-3)]">{meta.description}</div>
                     </div>
                   )
                 })}
@@ -247,11 +309,21 @@ export default function NodePalette() {
           )
         })}
         {query && !ORDER.some((c) => groups[c].length) && (
-          <div className="px-2 py-6 text-center text-xs text-[#6f6f78]">未找到匹配的节点</div>
+          <div className="px-2 py-6 text-center text-xs text-[var(--text-3)]">未找到匹配的节点</div>
         )}
       </div>
-      <div className="border-t border-[#333338] p-3">
-        <div className="hint">点击添加（自动错位排列），或拖到画布指定位置（自动对齐网格）</div>
+      <div className="border-t border-[var(--border)] p-3">
+        {dragging ? (
+          <div className="ds-pop flex items-center gap-1.5 rounded-md border border-[color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[var(--accent-soft)] px-2.5 py-2 text-[11px] text-[#93c5fd] motion-reduce:animate-none">
+            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" className="shrink-0">
+              <rect x="1.5" y="1.5" width="9" height="9" rx="2" stroke="currentColor" strokeWidth="1.2" />
+              <path d="M6 3.5v5M3.5 6h5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+            </svg>
+            松开放置到画布（自动对齐 16px 网格）
+          </div>
+        ) : (
+          <div className="hint">点击添加（自动错位排列），或拖到画布指定位置（自动对齐网格）</div>
+        )}
       </div>
     </div>
   )

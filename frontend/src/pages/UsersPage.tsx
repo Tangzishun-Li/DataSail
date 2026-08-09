@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { getMe, usersApi } from '../api/client'
-import { ConfirmDialog, Modal } from '../components/ui'
+import { ConfirmDialog, Modal, Toggle } from '../components/ui'
+import EmptyState from '../components/EmptyState'
+import { LoadError, TableSkeleton } from '../components/Skeleton'
 import { toast } from '../lib/toast'
 import type { User } from '../types'
 
@@ -12,9 +14,20 @@ export default function UsersPage() {
   const [resetPwd, setResetPwd] = useState('')
   const [disableTarget, setDisableTarget] = useState<User | null>(null)
   const me = getMe()
+  /** D2：列表加载态 / 加载失败态 */
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
 
   const load = async () => {
-    setUsers(await usersApi.list())
+    setLoading(true)
+    setLoadError('')
+    try {
+      setUsers(await usersApi.list())
+    } catch (err: any) {
+      setLoadError(err.message)
+    } finally {
+      setLoading(false)
+    }
   }
   useEffect(() => {
     load()
@@ -71,12 +84,18 @@ export default function UsersPage() {
 
   return (
     <div className="mx-auto max-w-6xl p-6">
-      <h1 className="text-lg font-bold text-[#e4e4e7]">用户管理</h1>
-      <p className="mb-5 mt-0.5 text-xs text-[#6f6f78]">
-        管理员可创建用户、重置密码、调整角色与启停账号。普通用户登录后仅能看到自己创建的资源（数据源 / 流程 / API Key / 定时任务）。
-      </p>
+      {/* 页面标题区：标题 + 说明 */}
+      <div className="page-head">
+        <div>
+          <h1 className="text-[20px] font-bold tracking-tight text-[var(--text)]">用户管理</h1>
+          <p className="mt-1 max-w-2xl text-[12px] leading-relaxed text-[var(--text-3)]">
+            管理员可创建用户、重置密码、调整角色与启停账号。普通用户登录后仅能看到自己创建的资源（数据源 / 流程 / API Key / 定时任务）。
+          </p>
+        </div>
+      </div>
 
-      <form onSubmit={create} className="card mb-5 grid gap-3 p-4 sm:grid-cols-[1fr_1fr_auto_auto]">
+      {/* 新建用户：T2 控件（Toggle 管理员开关） */}
+      <form onSubmit={create} className="card mb-5 grid items-center gap-3 rounded-[14px] p-4 sm:grid-cols-[1fr_1fr_auto_auto]">
         <input
           className="input"
           placeholder="用户名（必填）"
@@ -93,87 +112,93 @@ export default function UsersPage() {
           required
           minLength={6}
         />
-        <label className="flex cursor-pointer items-center gap-2 text-[13px] text-[#a1a1aa]">
-          <input
-            type="checkbox"
-            className="h-4 w-4 accent-[#3b82f6]"
-            checked={form.is_admin}
-            onChange={(e) => setForm({ ...form, is_admin: e.target.checked })}
-          />
+        <span className="flex items-center gap-2 whitespace-nowrap text-[13px] text-[var(--text-2)]">
+          <Toggle checked={form.is_admin} onChange={(v) => setForm({ ...form, is_admin: v })} title="设为管理员" />
           管理员
-        </label>
+        </span>
         <button type="submit" className="btn btn-primary">
           创建用户
         </button>
       </form>
 
-      <div className="card overflow-x-auto">
-        <table className="tbl">
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>用户名</th>
-              <th>角色</th>
-              <th>状态</th>
-              <th>创建时间</th>
-              <th className="text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {users.map((u) => {
-              const isSelf = me?.id === u.id
-              return (
-                <tr key={u.id} className={isSelf ? 'bg-[#232327]/60' : ''}>
-                  <td className="text-[#6f6f78]">#{u.id}</td>
-                  <td className="font-medium text-[#e4e4e7]">
-                    {u.username}
-                    {isSelf && <span className="badge ml-2 bg-[#3b82f6]/20 text-[#93c5fd]">我</span>}
-                  </td>
-                  <td>
-                    <button
-                      onClick={() => toggleAdmin(u)}
-                      disabled={isSelf}
-                      title={isSelf ? '不能修改自己的角色' : u.is_admin ? '点击取消管理员' : '点击设为管理员'}
-                      className={`badge cursor-pointer ${u.is_admin ? 'badge-green' : ''}`}
-                    >
-                      {u.is_admin ? '管理员' : '普通用户'}
-                    </button>
-                  </td>
-                  <td>
-                    <button
-                      onClick={() => (u.is_active ? setDisableTarget(u) : toggleActive(u))}
-                      disabled={isSelf}
-                      title={isSelf ? '不能禁用自己' : u.is_active ? '点击禁用' : '点击启用'}
-                      className={`badge cursor-pointer ${!u.is_active ? 'badge-red' : 'badge-green'}`}
-                    >
-                      {u.is_active ? '启用' : '已禁用'}
-                    </button>
-                  </td>
-                  <td className="text-[#a1a1aa]">{u.created_at ? new Date(u.created_at).toLocaleString() : '-'}</td>
-                  <td className="text-right">
-                    <button
-                      onClick={() => {
-                        setResetTarget(u)
-                        setResetPwd('')
-                      }}
-                      className="btn btn-ghost px-2 py-1 text-[11px]"
-                    >
-                      重置密码
-                    </button>
+      {loading && users.length === 0 ? (
+        <TableSkeleton rows={6} cols={5} />
+      ) : loadError && users.length === 0 ? (
+        <LoadError message={`用户列表加载失败：${loadError}`} onRetry={load} />
+      ) : (
+        <div className="card ds-fade-in overflow-x-auto rounded-[14px]">
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>用户名</th>
+                <th>角色</th>
+                <th>状态</th>
+                <th>创建时间</th>
+                <th className="text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {users.map((u) => {
+                const isSelf = me?.id === u.id
+                return (
+                  <tr key={u.id} className={isSelf ? 'group bg-[#232327]/60' : 'group odd:bg-white/[0.02]'}>
+                    <td className="tnum font-mono text-[var(--text-3)]">#{u.id}</td>
+                    <td className="font-medium text-[var(--text)]">
+                      {u.username}
+                      {isSelf && (
+                        <span className="badge badge-blue ds-fade-in ml-2">我</span>
+                      )}
+                    </td>
+                    <td>
+                      <button
+                        onClick={() => toggleAdmin(u)}
+                        disabled={isSelf}
+                        title={isSelf ? '不能修改自己的角色' : u.is_admin ? '点击取消管理员' : '点击设为管理员'}
+                        className={`badge cursor-pointer ${u.is_admin ? 'badge-green' : ''}`}
+                      >
+                        {u.is_admin ? '管理员' : '普通用户'}
+                      </button>
+                    </td>
+                    <td>
+                      <span
+                        className="inline-flex items-center gap-2"
+                        title={isSelf ? '不能禁用自己' : u.is_active ? '点击禁用' : '点击启用'}
+                      >
+                        <span className={isSelf ? 'pointer-events-none opacity-40' : ''}>
+                          <Toggle checked={u.is_active} onChange={() => (u.is_active ? setDisableTarget(u) : toggleActive(u))} />
+                        </span>
+                        <span className="text-[11px] text-[var(--text-2)]">{u.is_active ? '启用' : '已禁用'}</span>
+                      </span>
+                    </td>
+                    <td className="text-[var(--text-2)]">{u.created_at ? new Date(u.created_at).toLocaleString() : '-'}</td>
+                    <td className="text-right">
+                      <div className="flex justify-end opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+                        <button
+                          onClick={() => {
+                            setResetTarget(u)
+                            setResetPwd('')
+                          }}
+                          className="btn btn-ghost px-2 py-1 text-[11px]"
+                        >
+                          重置密码
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+              {users.length === 0 && (
+                <tr>
+                  <td colSpan={6}>
+                    <EmptyState bare compact title="暂无用户" description="管理员可创建用户并分配角色；普通用户仅能看到自己创建的资源。" />
                   </td>
                 </tr>
-              )
-            })}
-            {users.length === 0 && (
-              <tr>
-                <td colSpan={6} className="py-10 text-center text-[#6f6f78]">
-                  暂无用户
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* 重置密码 */}
       {resetTarget && (
@@ -182,10 +207,10 @@ export default function UsersPage() {
           onClose={() => setResetTarget(null)}
           footer={
             <>
-              <button onClick={() => setResetTarget(null)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
+              <button onClick={() => setResetTarget(null)} className="btn">
                 取消
               </button>
-              <button onClick={resetPassword} disabled={resetPwd.length < 6} className="btn btn-primary px-3 py-1.5 text-[13px]">
+              <button onClick={resetPassword} disabled={resetPwd.length < 6} className="btn btn-primary">
                 重置
               </button>
             </>

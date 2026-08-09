@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { statsApi } from '../api/client'
+import { flowApi, runsApi, statsApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
-import { SkeletonBlock } from '../components/Skeleton'
-import { Segmented } from '../components/ui'
-import type { StatsOverview } from '../types'
+import { LoadError, SkeletonBlock, TableSkeleton } from '../components/Skeleton'
+import { Modal, Segmented, Select, Toggle } from '../components/ui'
+import { motionClasses, useCountUp, useInView } from '../lib/motion'
+import type { FlowRun, RunDiff, RunDiffRow, StatsOverview } from '../types'
 
-// 运行监控页：全部图表用 CSS 自绘（零新依赖），数据来自 /api/stats/overview
+// 运行监控页：统计卡 + 图表（CSS 自绘，零新依赖）+ 运行历史表格，数据来自 /api/stats/overview 与 /api/runs
 const C = {
   ok: '#22c55e',
   fail: '#ef4444',
@@ -19,20 +20,89 @@ const SOURCE_LABEL: Record<string, string> = {
   open: '开放端口',
   debug: '试运行',
   schedule: '定时任务',
+  webhook: 'Webhook',
+}
+
+const SOURCE_BADGE: Record<string, string> = {
+  open: 'badge-blue',
+  debug: '',
+  schedule: 'badge-violet',
+  webhook: 'badge-amber',
 }
 
 const fmtPct = (r: number) => `${(r * 100).toFixed(1)}%`
 const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms} ms`)
 const fmtDay = (iso: string) => iso.slice(5) // MM-DD
+const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
 
-function StatCard({ label, value, sub, tone }: { label: string; value: string; sub: string; tone?: 'green' | 'red' | 'amber' | 'blue' }) {
+/* ---------- 统计卡小图标（内联 SVG，零依赖） ---------- */
+const IcActivity = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M1.5 8h2.8l1.7-4.2 3 8.4 1.7-4.2h3.8" />
+  </svg>
+)
+const IcCheck = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="8" cy="8" r="6.2" />
+    <path d="M5.4 8.2l1.8 1.8 3.4-4" />
+  </svg>
+)
+const IcClock = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="8" cy="8" r="6.2" />
+    <path d="M8 4.6V8l2.4 1.6" />
+  </svg>
+)
+const IcAlert = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M8 2.2L1.6 13.4h12.8L8 2.2z" />
+    <path d="M8 6.6v3.2M8 11.4v.2" />
+  </svg>
+)
+
+/* ---------- 统计指标卡：圆角 14px + 渐变图标底 + useCountUp 数字滚动 + hover 上浮 ---------- */
+function StatCard({
+  label,
+  target,
+  decimals = 0,
+  format,
+  sub,
+  icon,
+  gradient,
+  tone,
+}: {
+  label: string
+  target: number
+  decimals?: number
+  format: (v: number) => string
+  sub: string
+  icon: ReactNode
+  gradient: string
+  tone?: 'green' | 'red' | 'amber' | 'blue'
+}) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  const inView = useInView(ref, { once: true, rootMargin: '0px 0px -16px 0px' })
+  const v = useCountUp(target, { duration: 700, decimals, enabled: inView })
   const color =
-    tone === 'green' ? 'text-[#86efac]' : tone === 'red' ? 'text-[#fca5a5]' : tone === 'amber' ? 'text-[#fcd34d]' : 'text-[#e4e4e7]'
+    tone === 'green'
+      ? 'text-[#86efac]'
+      : tone === 'red'
+        ? 'text-[#fca5a5]'
+        : tone === 'amber'
+          ? 'text-[#fcd34d]'
+          : tone === 'blue'
+            ? 'text-[#93c5fd]'
+            : 'text-[var(--text)]'
   return (
-    <div className="card flex-1 p-4">
-      <div className="text-[11px] text-[#6f6f78]">{label}</div>
-      <div className={`mt-1 text-[26px] font-bold leading-none ${color}`}>{value}</div>
-      <div className="mt-1.5 text-[11px] text-[#6f6f78]">{sub}</div>
+    <div ref={ref} className="card card-hover flex-1 rounded-[14px] p-4">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-[11px] text-[var(--text-3)]">{label}</div>
+          <div className={`tnum mt-1 text-[26px] font-bold leading-none tracking-tight ${color}`}>{format(v)}</div>
+          <div className="mt-1.5 truncate text-[11px] text-[var(--text-3)]">{sub}</div>
+        </div>
+        <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-gradient-to-br ${gradient}`}>{icon}</div>
+      </div>
     </div>
   )
 }
@@ -55,7 +125,7 @@ function DailyRunsChart({ daily }: { daily: StatsOverview['daily'] }) {
               {hFail > 0 && <div style={{ height: `${hFail}%`, background: C.fail }} />}
               {hOk > 0 && <div style={{ height: `${hOk}%`, background: C.ok }} />}
             </div>
-            {i % step === 0 && <div className="mt-1 truncate text-[9px] text-[#6f6f78]">{fmtDay(d.date)}</div>}
+            {i % step === 0 && <div className="mt-1 truncate text-[9px] text-[var(--text-3)]">{fmtDay(d.date)}</div>}
           </div>
         )
       })}
@@ -74,7 +144,7 @@ function DailyDurationChart({ daily }: { daily: StatsOverview['daily'] }) {
         return (
           <div key={d.date} className="flex min-w-0 flex-1 flex-col items-center justify-end" title={`${d.date}\n平均 ${fmtMs(d.avg_duration_ms)}（${d.runs} 次运行）`}>
             <div className="w-full rounded-[2px] bg-[#3b82f6]/80" style={{ height: `${h}%` }} />
-            {i % step === 0 && <div className="mt-1 truncate text-[9px] text-[#6f6f78]">{fmtDay(d.date)}</div>}
+            {i % step === 0 && <div className="mt-1 truncate text-[9px] text-[var(--text-3)]">{fmtDay(d.date)}</div>}
           </div>
         )
       })}
@@ -92,7 +162,7 @@ function TopFlowsChart({ flows, highlightId }: { flows: StatsOverview['top_flows
     }
   }, [highlightId])
   if (flows.length === 0) {
-    return <div className="py-10 text-center text-[13px] text-[#6f6f78]">窗口内还没有任何运行记录。去「流程」页试运行，或发布后调用开放端口吧。</div>
+    return <div className="py-10 text-center text-[13px] text-[var(--text-3)]">窗口内还没有任何运行记录。去「流程」页试运行，或发布后调用开放端口吧。</div>
   }
   return (
     <div className="space-y-3">
@@ -107,17 +177,17 @@ function TopFlowsChart({ flows, highlightId }: { flows: StatsOverview['top_flows
               highlighted ? 'bg-[#3b82f6]/10 ring-1 ring-[#3b82f6]/60' : ''
             }`}
           >
-            <div className="w-44 shrink-0 truncate text-[12px] text-[#d4d4d8]" title={`${f.flow_name}（ID #${f.flow_id}）`}>
+            <div className="w-44 shrink-0 truncate text-[12px] text-[var(--text)]" title={`${f.flow_name}（ID #${f.flow_id}）`}>
               {f.flow_name}
             </div>
             <div className="flex h-4 flex-1 overflow-hidden rounded-[3px] bg-[#232327]" title={`${f.flow_name}：${f.runs} 次（失败 ${f.failures}）`}>
               <div style={{ width: `${(ok / max) * 100}%`, background: C.ok }} />
               {f.failures > 0 && <div style={{ width: `${(f.failures / max) * 100}%`, background: C.fail }} />}
             </div>
-            <div className="w-28 shrink-0 text-right text-[11px] text-[#a1a1aa]">
-              <span className="font-medium text-[#e4e4e7]">{f.runs} 次</span> · 成功率 {fmtPct(f.success_rate)}
+            <div className="w-28 shrink-0 text-right text-[11px] text-[var(--text-2)]">
+              <span className="font-medium text-[var(--text)]">{f.runs} 次</span> · 成功率 {fmtPct(f.success_rate)}
             </div>
-            <div className="w-16 shrink-0 text-right font-mono text-[11px] text-[#6f6f78]">{fmtMs(f.avg_duration_ms)}</div>
+            <div className="w-16 shrink-0 text-right font-mono text-[11px] text-[var(--text-3)]">{fmtMs(f.avg_duration_ms)}</div>
           </div>
         )
       })}
@@ -129,20 +199,20 @@ function TopFlowsChart({ flows, highlightId }: { flows: StatsOverview['top_flows
 function SourcesChart({ sources }: { sources: StatsOverview['sources'] }) {
   const total = sources.reduce((s, x) => s + x.runs, 0)
   if (total === 0) {
-    return <div className="py-10 text-center text-[13px] text-[#6f6f78]">暂无运行记录</div>
+    return <div className="py-10 text-center text-[13px] text-[var(--text-3)]">暂无运行记录</div>
   }
   return (
     <div>
       <div className="grid grid-cols-3 gap-3">
         {sources.map((s) => (
-          <div key={s.source} className="rounded-lg border border-[#333338] bg-[#232327] p-3 text-center">
-            <div className="text-[11px] text-[#6f6f78]">{SOURCE_LABEL[s.source] ?? s.source}</div>
-            <div className="mt-1 text-[22px] font-bold text-[#e4e4e7]">{s.runs}</div>
-            <div className="text-[10px] text-[#6f6f78]">{total ? fmtPct(s.runs / total) : '—'}</div>
+          <div key={s.source} className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] p-3 text-center transition-colors hover:border-[var(--border-strong)]">
+            <div className="text-[11px] text-[var(--text-3)]">{SOURCE_LABEL[s.source] ?? s.source}</div>
+            <div className="tnum mt-1 text-[22px] font-bold text-[var(--text)]">{s.runs}</div>
+            <div className="text-[10px] text-[var(--text-3)]">{total ? fmtPct(s.runs / total) : '—'}</div>
           </div>
         ))}
       </div>
-      <div className="mt-3 flex h-2.5 overflow-hidden rounded-[3px] bg-[#232327]">
+      <div className="mt-3 flex h-2.5 overflow-hidden rounded-[3px] bg-[var(--bg2)]">
         {sources.map((s) =>
           s.runs > 0 ? (
             <div
@@ -159,6 +229,328 @@ function SourcesChart({ sources }: { sources: StatsOverview['sources'] }) {
   )
 }
 
+/* ---------- 运行状态徽章：成功绿 / 失败红 / 限流黄 / 运行中蓝 + 脉冲点 ---------- */
+function StatusBadge({ status }: { status: string }) {
+  if (status === 'ok') return <span className="badge badge-green">成功</span>
+  if (status === 'error') return <span className="badge badge-red">失败</span>
+  if (status === 'rate_limited') return <span className="badge badge-amber">限流</span>
+  if (status === 'running')
+    return (
+      <span className="badge badge-blue flex items-center gap-1.5">
+        <i className="ds-pulse-dot inline-block" style={{ background: '#3b82f6' }} />
+        运行中
+      </span>
+    )
+  return <span className="badge">{status}</span>
+}
+
+/* ---------- 运行详情弹窗（完整入参 / 出参 / 节点耗时瀑布） ---------- */
+function RunDetailDialog({
+  run,
+  flowName,
+  loading,
+  error,
+  onRetry,
+  onClose,
+}: {
+  run: FlowRun
+  flowName?: string
+  loading: boolean
+  error: string
+  onRetry: () => void
+  onClose: () => void
+}) {
+  const params = run.params ?? {}
+  const durations = run.node_durations ?? {}
+  const entries = Object.entries(durations).sort((a, b) => b[1] - a[1])
+  const maxMs = Math.max(1, ...entries.map(([, ms]) => ms))
+  const output = run.output
+  const records = Array.isArray(output) ? output : (output as any)?.records ?? []
+
+  return (
+    <Modal title={`运行详情 #${run.id}`} width={820} onClose={onClose}>
+      {loading ? (
+        <TableSkeleton rows={6} cols={4} />
+      ) : (
+        <div className="space-y-4">
+          {error && <LoadError compact message={`详情加载失败：${error}`} onRetry={onRetry} />}
+          {/* 概览 */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-[var(--border)] bg-[var(--bg2)] px-3 py-2 text-[11px] text-[var(--text-2)]">
+            <span className="flex items-center gap-1.5">
+              状态：
+              <StatusBadge status={run.status} />
+            </span>
+            {flowName && <span>流程：{flowName}</span>}
+            <span>来源：{SOURCE_LABEL[run.source] ?? run.source}</span>
+            <span>版本：{run.version || 'draft'}</span>
+            <span>耗时：{fmtMs(run.duration_ms)}</span>
+            <span>输出行数：{run.row_count}</span>
+            <span>时间：{fmtTime(run.created_at)}</span>
+          </div>
+          {run.error && (
+            <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">
+              错误：{run.error}
+            </div>
+          )}
+
+          {/* 完整入参 */}
+          <div>
+            <div className="label mb-1.5">完整入参</div>
+            {Object.keys(params).length === 0 ? (
+              <div className="rounded-md border border-dashed border-[var(--border)] p-3 text-center text-[11px] text-[var(--text-3)]">无参数</div>
+            ) : (
+              <div className="overflow-x-auto rounded-md border border-[var(--border)]">
+                <table className="w-full text-left text-xs">
+                  <tbody>
+                    {Object.entries(params).map(([k, v]) => (
+                      <tr key={k} className="border-b border-[#26262b] last:border-0">
+                        <td className="w-40 px-3 py-1.5 font-mono text-[11px] text-[#93c5fd]">{k}</td>
+                        <td className="px-3 py-1.5 font-mono text-[11px] text-[var(--text)]">
+                          {typeof v === 'object' ? JSON.stringify(v) : String(v ?? '')}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* 节点耗时瀑布 */}
+          <div>
+            <div className="label mb-1.5">节点耗时瀑布（共 {entries.length} 个节点）</div>
+            {entries.length === 0 ? (
+              <div className="rounded-md border border-dashed border-[var(--border)] p-3 text-center text-[11px] text-[var(--text-3)]">
+                无节点耗时数据（仅试运行/定时任务/Webhook 记录）
+              </div>
+            ) : (
+              <div className="space-y-1 rounded-md border border-[var(--border)] bg-[var(--bg2)] p-3">
+                {entries.map(([nid, ms]) => (
+                  <div key={nid} className="flex items-center gap-2 text-[11px]">
+                    <span className="tnum w-12 shrink-0 font-mono text-[10px] text-[var(--text-3)]">{ms}ms</span>
+                    <div className="h-3.5 min-w-0 flex-1 overflow-hidden rounded bg-[var(--bg-input)]">
+                      <div
+                        className="h-full rounded bg-gradient-to-r from-[#3b82f6]/70 to-[#22c55e]/70"
+                        style={{ width: `${Math.max(4, (ms / maxMs) * 100)}%` }}
+                      />
+                    </div>
+                    <span className="w-32 shrink-0 truncate text-right text-[var(--text-2)]">{nid}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 出参（最终输出） */}
+          <div>
+            <div className="label mb-1.5">出参（最终输出 · {records.length} 条）</div>
+            {records.length === 0 ? (
+              <div className="rounded-md border border-dashed border-[var(--border)] p-3 text-center text-[11px] text-[var(--text-3)]">无输出记录</div>
+            ) : (
+              <div className="max-h-64 overflow-auto rounded-md border border-[var(--border)]">
+                <pre className="p-3 font-mono text-[10px] leading-relaxed text-[var(--text-2)]">{JSON.stringify(records.slice(0, 50), null, 1)}</pre>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </Modal>
+  )
+}
+
+/* ---------- 两次运行结果对比弹窗（差异行红绿高亮） ---------- */
+const fmtCell = (v: any): string => (v === null || v === undefined ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v))
+
+const cellTitle = (row: RunDiffRow, col: string): string => {
+  const oldV = fmtCell(row.old?.[col])
+  const newV = fmtCell(row.new?.[col])
+  return row.state === 'modified' ? `旧值 ${oldV} → 新值 ${newV}` : row.state === 'removed' ? `删除行：${oldV}` : `新增行：${newV}`
+}
+
+function DiffDialog({
+  run,
+  diff,
+  loading,
+  error,
+  onlyChanged,
+  onToggleOnlyChanged,
+  onClose,
+}: {
+  run: FlowRun
+  diff: RunDiff | null
+  loading: boolean
+  error: string
+  onlyChanged: boolean
+  onToggleOnlyChanged: (v: boolean) => void
+  onClose: () => void
+}) {
+  return (
+    <Modal title={`结果对比 · 运行 #${run.id} 与上一次`} width={960} onClose={onClose}>
+      <div className="space-y-3">
+        {error && <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{error}</div>}
+        {loading && <div className="py-8 text-center text-xs text-[var(--text-3)]">对比中…</div>}
+        {diff && (
+          <>
+            {/* 顶部汇总：+N / -N / 改 N */}
+            <div className="flex flex-wrap items-center gap-2">
+              {diff.summary.full ? (
+                <>
+                  <span className="rounded-md bg-[#22c55e]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[#86efac]">+{diff.summary.added}</span>
+                  <span className="rounded-md bg-[#ef4444]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[#fca5a5]">-{diff.summary.removed}</span>
+                  <span className="rounded-md bg-[#f59e0b]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[#fcd34d]">改 {diff.summary.modified}</span>
+                  <span className="rounded-md bg-[var(--bg2)] px-2.5 py-1 font-mono text-[13px] text-[var(--text-2)]">{diff.summary.unchanged} 行未变</span>
+                </>
+              ) : (
+                <span className="rounded-md bg-[var(--bg2)] px-2.5 py-1 font-mono text-[13px] text-[var(--text-2)]">
+                  行数 {diff.summary.old_row_count} → {diff.summary.new_row_count}
+                  {diff.summary.col_changed.length > 0 && <span className="ml-2 text-[#fcd34d]">列变化：{diff.summary.col_changed.join('、')}</span>}
+                </span>
+              )}
+              <span className="text-[11px] text-[var(--text-3)]">
+                运行 #{diff.against_id} → #{diff.run_id}（{diff.summary.old_row_count} 行 → {diff.summary.new_row_count} 行）
+                {diff.summary.full && (
+                  <span className="ml-1.5">· {diff.summary.key ? `按主键 ${diff.summary.key} 配对` : '按整行值配对（无唯一键）'}</span>
+                )}
+              </span>
+            </div>
+            {diff.note && <div className="rounded-md border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-3 py-2 text-xs text-[#fcd34d]">{diff.note}</div>}
+            {/* 图例 + 显示选项 */}
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3 text-[10px] text-[var(--text-3)]">
+                <span className="flex items-center gap-1"><i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[#22c55e]/30" />新增</span>
+                <span className="flex items-center gap-1"><i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[#ef4444]/30" />删除</span>
+                <span className="flex items-center gap-1"><i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[#f59e0b]/30" />修改（旧值 → 新值）</span>
+              </div>
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--text-2)]">
+                仅显示变化行
+                <Toggle checked={onlyChanged} onChange={onToggleOnlyChanged} />
+              </label>
+            </div>
+            {/* 差异表 */}
+            {diff.rows.length === 0 && diff.summary.full && (
+              <div className="rounded-md border border-dashed border-[var(--border)] p-6 text-center text-xs text-[var(--text-3)]">
+                两次运行结果完全一致，没有差异行。
+              </div>
+            )}
+            {diff.summary.columns.length === 0 && diff.summary.full && diff.rows.length === 0 && (
+              <div className="rounded-md border border-dashed border-[var(--border)] p-6 text-center text-xs text-[var(--text-3)]">
+                两次运行结果均为空（0 行），无差异。
+              </div>
+            )}
+            {diff.summary.columns.length > 0 && (
+              <div className="max-h-[46vh] overflow-auto rounded-md border border-[var(--border)]">
+                <table className="w-full text-left text-xs">
+                  <thead className="sticky top-0 z-10">
+                    <tr className="border-b border-[var(--border)] bg-[var(--bg2)] text-[10px] uppercase tracking-wider text-[var(--text-3)]">
+                      <th className="w-16 px-3 py-2 font-medium">变化</th>
+                      {diff.summary.columns.map((c) => (
+                        <th key={c} className="whitespace-nowrap px-3 py-2 font-mono font-medium">
+                          {c}
+                          {diff.summary.col_changed.includes(c) && <span className="ml-1 text-[#fcd34d]">*</span>}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {diff.rows
+                      .filter((row) => !onlyChanged || row.state !== 'unchanged')
+                      .map((row, i) => (
+                        <tr
+                          key={i}
+                          className={`border-b border-[#26262b] last:border-0 ${
+                            row.state === 'added'
+                              ? 'bg-[#22c55e]/10'
+                              : row.state === 'removed'
+                                ? 'bg-[#ef4444]/10'
+                                : row.state === 'modified'
+                                  ? 'bg-[#f59e0b]/10'
+                                  : 'opacity-45'
+                          }`}
+                        >
+                          <td className="px-3 py-1.5">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                row.state === 'added'
+                                  ? 'bg-[#22c55e]/20 text-[#86efac]'
+                                  : row.state === 'removed'
+                                    ? 'bg-[#ef4444]/20 text-[#fca5a5]'
+                                    : row.state === 'modified'
+                                      ? 'bg-[#f59e0b]/20 text-[#fcd34d]'
+                                      : 'bg-[var(--bg2)] text-[var(--text-3)]'
+                              }`}
+                            >
+                              {row.state === 'added' ? '新增' : row.state === 'removed' ? '删除' : row.state === 'modified' ? '修改' : '未变'}
+                            </span>
+                          </td>
+                          {diff.summary.columns.map((c) => (
+                            <td key={c} className="max-w-[240px] truncate px-3 py-1.5 font-mono text-[11px]" title={cellTitle(row, c)}>
+                              {row.state === 'modified' ? (
+                                <>
+                                  <span className="text-[#fca5a5] line-through">{fmtCell(row.old?.[c])}</span>
+                                  <span className="mx-1 text-[#52525b]">→</span>
+                                  <span className="text-[#fcd34d]">{fmtCell(row.new?.[c])}</span>
+                                </>
+                              ) : (
+                                fmtCell(row.state === 'removed' ? row.old?.[c] : row.new?.[c])
+                              )}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
+/* ---------- 分页（现代化：页码按钮 + 省略号） ---------- */
+const PAGE_BTN =
+  'rounded-md border border-[var(--border)] bg-[var(--bg2)] px-2.5 py-1 text-[11px] text-[var(--text-2)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg3)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[var(--border)] disabled:hover:bg-[var(--bg2)] disabled:hover:text-[var(--text-2)]'
+
+function Pager({ page, totalPages, onPage }: { page: number; totalPages: number; onPage: (p: number) => void }) {
+  if (totalPages <= 1) return null
+  const pages: (number | '…')[] = []
+  if (totalPages <= 7) {
+    for (let i = 1; i <= totalPages; i++) pages.push(i)
+  } else {
+    pages.push(1)
+    if (page > 3) pages.push('…')
+    for (let i = Math.max(2, page - 1); i <= Math.min(totalPages - 1, page + 1); i++) pages.push(i)
+    if (page < totalPages - 2) pages.push('…')
+    pages.push(totalPages)
+  }
+  return (
+    <div className="flex items-center gap-1">
+      <button className={PAGE_BTN} disabled={page <= 1} onClick={() => onPage(page - 1)}>
+        ‹ 上一页
+      </button>
+      {pages.map((p, i) =>
+        p === '…' ? (
+          <span key={`e${i}`} className="px-1 text-[11px] text-[var(--text-3)]">
+            …
+          </span>
+        ) : (
+          <button
+            key={p}
+            onClick={() => onPage(p)}
+            className={`${PAGE_BTN} ${p === page ? '!border-[var(--accent)] !bg-[var(--accent)] !text-white' : ''}`}
+          >
+            {p}
+          </button>
+        )
+      )}
+      <button className={PAGE_BTN} disabled={page >= totalPages} onClick={() => onPage(page + 1)}>
+        下一页 ›
+      </button>
+    </div>
+  )
+}
+
 export default function MonitorPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [days, setDays] = useState<'7' | '30'>('7')
@@ -166,12 +558,48 @@ export default function MonitorPage() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
 
+  // 运行历史表格
+  const [runs, setRuns] = useState<FlowRun[] | null>(null)
+  const [runsTotal, setRunsTotal] = useState(0)
+  const [runsLoading, setRunsLoading] = useState(false)
+  const [runsError, setRunsError] = useState('')
+  const [flows, setFlows] = useState<{ id: number; name: string }[]>([])
+  const [statusFilter, setStatusFilter] = useState('')
+  const [sourceFilter, setSourceFilter] = useState('')
+  const [flowFilter, setFlowFilter] = useState('')
+  const [page, setPage] = useState(1)
+  const PAGE_SIZE = 20
+
+  // 运行详情 / 对比弹窗
+  const [detail, setDetail] = useState<FlowRun | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [detailError, setDetailError] = useState('')
+  const [diffFor, setDiffFor] = useState<FlowRun | null>(null)
+  const [diff, setDiff] = useState<RunDiff | null>(null)
+  const [diffError, setDiffError] = useState('')
+  const [diffLoading, setDiffLoading] = useState(false)
+  const [diffOnlyChanged, setDiffOnlyChanged] = useState(true)
+
   // 从 /monitor?flow_id=N 进入时聚焦该流程（来自定时任务「最近运行」弹窗的「查看运行趋势」）
   const focusFlowId = useMemo(() => {
     const v = searchParams.get('flow_id')
     const n = v ? Number(v) : NaN
     return Number.isFinite(n) && n > 0 ? n : undefined
   }, [searchParams])
+
+  const loadRuns = useCallback(async () => {
+    setRunsLoading(true)
+    setRunsError('')
+    try {
+      const r = await runsApi.list(undefined, 500)
+      setRuns(r.items)
+      setRunsTotal(r.total ?? r.items.length)
+    } catch (e: any) {
+      setRunsError(e.message || '加载失败')
+    } finally {
+      setRunsLoading(false)
+    }
+  }, [])
 
   const load = useCallback(async () => {
     try {
@@ -188,9 +616,21 @@ export default function MonitorPage() {
   useEffect(() => {
     setLoading(true)
     load()
-    const t = setInterval(load, 30000) // 监控页 30s 自动刷新
+    loadRuns()
+    const t = setInterval(() => {
+      load()
+      loadRuns()
+    }, 30000) // 监控页 30s 自动刷新
     return () => clearInterval(t)
-  }, [load])
+  }, [load, loadRuns])
+
+  // 流程名映射（运行历史表格展示用）
+  useEffect(() => {
+    flowApi
+      .list()
+      .then((f: any[]) => setFlows(f.map((x) => ({ id: x.id, name: x.name }))))
+      .catch(() => {})
+  }, [])
 
   const s = useMemo(() => data?.summary, [data])
   const navigate = useNavigate()
@@ -199,14 +639,77 @@ export default function MonitorPage() {
     [focusFlowId, data]
   )
 
+  // 统计窗口起点（与 stats overview 的 window_start 对齐，运行历史按此过滤）
+  const windowStartMs = useMemo(() => {
+    if (!data?.window_start) return 0
+    const d = new Date(`${data.window_start}T00:00:00`)
+    return Number.isFinite(d.getTime()) ? d.getTime() : 0
+  }, [data])
+
+  const filteredRuns = useMemo(() => {
+    if (!runs) return []
+    return runs.filter((r) => {
+      if (statusFilter && r.status !== statusFilter) return false
+      if (sourceFilter && r.source !== sourceFilter) return false
+      if (flowFilter && String(r.flow_id) !== flowFilter) return false
+      if (windowStartMs && r.created_at && new Date(r.created_at).getTime() < windowStartMs) return false
+      return true
+    })
+  }, [runs, statusFilter, sourceFilter, flowFilter, windowStartMs])
+
+  const totalPages = Math.max(1, Math.ceil(filteredRuns.length / PAGE_SIZE))
+  const safePage = Math.min(page, totalPages)
+  const pageItems = useMemo(() => filteredRuns.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE), [filteredRuns, safePage])
+
+  useEffect(() => {
+    setPage(1)
+  }, [statusFilter, sourceFilter, flowFilter, days])
+
+  const flowNameMap = useMemo(() => new Map(flows.map((f) => [f.id, f.name])), [flows])
+
+  const openDetail = async (r: FlowRun) => {
+    setDetail(r)
+    setDetailLoading(true)
+    setDetailError('')
+    try {
+      const full = await runsApi.get(r.id)
+      setDetail(full)
+    } catch (e: any) {
+      setDetailError(e.message || '加载失败')
+    } finally {
+      setDetailLoading(false)
+    }
+  }
+
+  const openDiff = async (run: FlowRun) => {
+    const prev = runs?.find((r) => r.id < run.id && r.has_snapshot)
+    setDiffFor(run)
+    setDiff(null)
+    setDiffError('')
+    setDiffLoading(true)
+    if (!prev) {
+      setDiffError('没有更早的、带有结果快照的运行可对比')
+      setDiffLoading(false)
+      return
+    }
+    try {
+      const d = await runsApi.diff(run.id, prev.id)
+      setDiff(d)
+    } catch (e: any) {
+      setDiffError(e.message || '对比失败')
+    } finally {
+      setDiffLoading(false)
+    }
+  }
+
   // D4：监控页无数据 → 引导去试运行
   if (data && s && s.runs === 0) {
     return (
       <div className="mx-auto max-w-6xl p-6">
-        <div className="flex items-center justify-between">
+        <div className="page-head">
           <div>
-            <h1 className="text-lg font-bold text-[#e4e4e7]">运行监控</h1>
-            <p className="mb-0 mt-0.5 text-xs text-[#6f6f78]">
+            <h1 className="text-lg font-bold text-[var(--text)]">运行监控</h1>
+            <p className="mb-0 mt-0.5 text-xs text-[var(--text-3)]">
               聚合运行历史（开放端口 / 试运行 / 定时任务），按 Asia/Shanghai 自然日统计；每 30 秒自动刷新。
             </p>
           </div>
@@ -236,10 +739,10 @@ export default function MonitorPage() {
 
   return (
     <div className="mx-auto max-w-6xl p-6">
-      <div className="flex items-center justify-between">
+      <div className="page-head">
         <div>
-          <h1 className="text-lg font-bold text-[#e4e4e7]">运行监控</h1>
-          <p className="mb-0 mt-0.5 text-xs text-[#6f6f78]">
+          <h1 className="text-lg font-bold text-[var(--text)]">运行监控</h1>
+          <p className="mb-0 mt-0.5 text-xs text-[var(--text-3)]">
             聚合运行历史（开放端口 / 试运行 / 定时任务），按 Asia/Shanghai 自然日统计；每 30 秒自动刷新。
           </p>
         </div>
@@ -260,15 +763,15 @@ export default function MonitorPage() {
 
       {/* 来自定时任务「最近运行」的一键跳转：聚焦该流程 */}
       {focusFlowId && (
-        <div className="card mb-4 mt-4 flex flex-wrap items-center gap-2 border-[#3b82f6]/40 p-3 text-[13px]">
+        <div className="card mb-4 flex flex-wrap items-center gap-2 border-[#3b82f6]/40 p-3 text-[13px]">
           <span className="font-medium text-[#93c5fd]">正在查看流程 #{focusFlowId} 的运行趋势</span>
-          {focusedFlow && <span className="text-[#a1a1aa]">· {focusedFlow.flow_name}</span>}
+          {focusedFlow && <span className="text-[var(--text-2)]">· {focusedFlow.flow_name}</span>}
           {!focusedFlow && data && (
             <span className="text-[#f59e0b]">· 该流程不在当前窗口 Top 10（运行量较少或暂无记录）</span>
           )}
           <button
             onClick={() => setSearchParams({})}
-            className="ml-auto rounded-md border border-[#333338] bg-[#232327] px-2.5 py-1 text-[11px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]"
+            className="ml-auto rounded-md border border-[var(--border)] bg-[var(--bg2)] px-2.5 py-1 text-[11px] text-[var(--text)] transition-colors hover:bg-[var(--bg3)]"
           >
             清除聚焦
           </button>
@@ -276,7 +779,7 @@ export default function MonitorPage() {
       )}
 
       {error && (
-        <div className="card mb-4 mt-4 border-[#ef4444]/40 p-3 text-[13px] text-[#fca5a5]">
+        <div className="card mb-4 border-[#ef4444]/40 p-3 text-[13px] text-[#fca5a5]">
           {error}
           <button className="float-right text-[11px] text-[#fca5a5]/60 hover:text-[#fca5a5]" onClick={() => setError('')}>
             关闭
@@ -292,7 +795,7 @@ export default function MonitorPage() {
           {/* 总览卡片骨架 */}
           <div className="flex flex-wrap gap-3">
             {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="card flex-1 p-4">
+              <div key={i} className="card flex-1 rounded-[14px] p-4">
                 <SkeletonBlock className="h-3 w-16" />
                 <SkeletonBlock className="mt-2 h-7 w-20" />
                 <SkeletonBlock className="mt-2 h-3 w-24" />
@@ -329,18 +832,50 @@ export default function MonitorPage() {
         <>
           {/* 总览卡片 */}
           <div className="mt-4 flex flex-wrap gap-3">
-            <StatCard label="总运行次数" value={String(s.runs)} sub={`成功 ${s.success} · 失败 ${s.failed}`} />
-            <StatCard label="成功率" value={fmtPct(s.success_rate)} sub="成功次数 / 总运行" tone={s.success_rate >= 0.95 ? 'green' : s.success_rate >= 0.8 ? 'amber' : 'red'} />
-            <StatCard label="平均耗时" value={fmtMs(s.avg_duration_ms)} sub="窗口内全部运行均值" tone="blue" />
-            <StatCard label="限流次数" value={String(s.rate_limited)} sub="超出 API Key 每分钟配额" tone={s.rate_limited > 0 ? 'amber' : undefined} />
+            <StatCard
+              label="总运行次数"
+              target={s.runs}
+              format={(v) => String(Math.round(v))}
+              sub={`成功 ${s.success} · 失败 ${s.failed}`}
+              icon={<IcActivity />}
+              gradient="from-[#3b82f6]/30 to-[#1d4ed8]/10 text-[#93c5fd]"
+            />
+            <StatCard
+              label="成功率"
+              target={s.success_rate * 100}
+              decimals={1}
+              format={(v) => `${v.toFixed(1)}%`}
+              sub="成功次数 / 总运行"
+              icon={<IcCheck />}
+              gradient="from-[#22c55e]/30 to-[#16a34a]/10 text-[#86efac]"
+              tone={s.success_rate >= 0.95 ? 'green' : s.success_rate >= 0.8 ? 'amber' : 'red'}
+            />
+            <StatCard
+              label="平均耗时"
+              target={s.avg_duration_ms}
+              format={(v) => fmtMs(Math.round(v))}
+              sub="窗口内全部运行均值"
+              icon={<IcClock />}
+              gradient="from-[#8b5cf6]/30 to-[#6d28d9]/10 text-[#c4b5fd]"
+              tone="blue"
+            />
+            <StatCard
+              label="限流次数"
+              target={s.rate_limited}
+              format={(v) => String(Math.round(v))}
+              sub="超出 API Key 每分钟配额"
+              icon={<IcAlert />}
+              gradient="from-[#f59e0b]/30 to-[#d97706]/10 text-[#fcd34d]"
+              tone={s.rate_limited > 0 ? 'amber' : undefined}
+            />
           </div>
 
           <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
             {/* 按天运行量 */}
             <div className="card p-4">
               <div className="mb-3 flex items-center justify-between">
-                <div className="text-[13px] font-medium text-[#e4e4e7]">按天运行量</div>
-                <div className="flex items-center gap-3 text-[10px] text-[#6f6f78]">
+                <div className="text-[13px] font-medium text-[var(--text)]">按天运行量</div>
+                <div className="flex items-center gap-3 text-[10px] text-[var(--text-3)]">
                   <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.ok }} />成功</span>
                   <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.fail }} />失败</span>
                   <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.limit }} />限流</span>
@@ -351,15 +886,15 @@ export default function MonitorPage() {
 
             {/* 按天平均耗时 */}
             <div className="card p-4">
-              <div className="mb-3 text-[13px] font-medium text-[#e4e4e7]">按天平均耗时</div>
+              <div className="mb-3 text-[13px] font-medium text-[var(--text)]">按天平均耗时</div>
               <DailyDurationChart daily={data.daily} />
             </div>
 
             {/* Top 流程 */}
             <div className="card p-4">
               <div className="mb-3 flex items-center justify-between">
-                <div className="text-[13px] font-medium text-[#e4e4e7]">Top 流程（调用量 / 失败数）</div>
-                <div className="flex items-center gap-3 text-[10px] text-[#6f6f78]">
+                <div className="text-[13px] font-medium text-[var(--text)]">Top 流程（调用量 / 失败数）</div>
+                <div className="flex items-center gap-3 text-[10px] text-[var(--text-3)]">
                   <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.ok }} />成功</span>
                   <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.fail }} />失败</span>
                 </div>
@@ -369,15 +904,175 @@ export default function MonitorPage() {
 
             {/* 来源分布 */}
             <div className="card p-4">
-              <div className="mb-3 text-[13px] font-medium text-[#e4e4e7]">来源分布</div>
+              <div className="mb-3 text-[13px] font-medium text-[var(--text)]">来源分布</div>
               <SourcesChart sources={data.sources} />
             </div>
           </div>
 
-          <div className="mt-3 text-right text-[10px] text-[#6f6f78]">
+          <div className="mt-3 text-right text-[10px] text-[var(--text-3)]">
             统计窗口：{data.window_start} ~ {data.window_end}
           </div>
         </>
+      )}
+
+      {/* 运行历史：筛选（状态/流程/时间）+ 表格 + 分页 */}
+      <div className={`card mt-4 overflow-hidden rounded-[14px] ${motionClasses.slideUp}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
+          <div>
+            <div className="text-[13px] font-medium text-[var(--text)]">运行历史</div>
+            <div className="mt-0.5 text-[11px] text-[var(--text-3)]">
+              共 {runsTotal} 条{runsTotal > 500 && ' · 仅展示最近 500 条'}，与上方统计窗口（近 {days} 天）对齐
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="w-28">
+              <Select
+                value={statusFilter}
+                options={['', 'ok', 'error', 'rate_limited']}
+                optionLabels={{ '': '全部状态', ok: '成功', error: '失败', rate_limited: '限流' }}
+                onChange={(v) => setStatusFilter(String(v))}
+              />
+            </div>
+            <div className="w-32">
+              <Select
+                value={sourceFilter}
+                options={['', 'open', 'debug', 'schedule', 'webhook']}
+                optionLabels={{ '': '全部来源', open: '开放端口', debug: '试运行', schedule: '定时任务', webhook: 'Webhook' }}
+                onChange={(v) => setSourceFilter(String(v))}
+              />
+            </div>
+            <div className="w-44">
+              <Select
+                value={flowFilter}
+                options={['', ...flows.map((f) => String(f.id))]}
+                optionLabels={{ '': '全部流程', ...Object.fromEntries(flows.map((f) => [String(f.id), f.name])) }}
+                onChange={(v) => setFlowFilter(String(v))}
+              />
+            </div>
+          </div>
+        </div>
+
+        {runsLoading && !runs ? (
+          <TableSkeleton rows={6} cols={8} />
+        ) : runsError ? (
+          <div className="p-4">
+            <LoadError compact message={`运行历史加载失败：${runsError}`} onRetry={loadRuns} />
+          </div>
+        ) : filteredRuns.length === 0 ? (
+          <div className="p-4">
+            <EmptyState
+              bare
+              compact
+              title="没有符合条件的运行记录"
+              description={
+                runs?.length
+                  ? '试试放宽筛选条件，或切换到「近 30 天」窗口。'
+                  : '窗口内还没有运行记录。去「流程」页试运行，或发布后调用开放端口，记录会出现在这里。'
+              }
+            />
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>流程</th>
+                  <th>来源</th>
+                  <th>版本</th>
+                  <th>状态</th>
+                  <th className="text-right">耗时</th>
+                  <th className="text-right">行数</th>
+                  <th>参数</th>
+                  <th className="text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pageItems.map((r) => (
+                  <tr
+                    key={r.id}
+                    className="cursor-pointer odd:bg-white/[0.02]"
+                    onClick={() => openDetail(r)}
+                    title="点击查看运行详情（入参/出参/节点耗时瀑布）"
+                  >
+                    <td className="whitespace-nowrap font-mono text-[11px]">{fmtTime(r.created_at)}</td>
+                    <td className="max-w-[180px]">
+                      <span className="truncate font-medium text-[var(--text)]">{flowNameMap.get(r.flow_id ?? -1) ?? `#${r.flow_id}`}</span>
+                      {r.flow_id != null && <span className="ml-1 font-mono text-[10px] text-[var(--text-3)]">#{r.flow_id}</span>}
+                    </td>
+                    <td>
+                      <span className={`badge ${SOURCE_BADGE[r.source] ?? ''}`}>{SOURCE_LABEL[r.source] ?? r.source}</span>
+                    </td>
+                    <td className="font-mono text-[11px]">{r.version || '—'}</td>
+                    <td>
+                      <StatusBadge status={r.status} />
+                    </td>
+                    <td className="tnum text-right font-mono text-[11px]">{fmtMs(r.duration_ms)}</td>
+                    <td className="tnum text-right font-mono text-[11px]">{r.row_count}</td>
+                    <td className="max-w-[140px] truncate font-mono text-[11px] text-[var(--text-3)]" title={r.params_keys.join(', ')}>
+                      {r.params_keys.join(', ') || '—'}
+                    </td>
+                    <td className="whitespace-nowrap text-right">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            openDetail(r)
+                          }}
+                          className="btn btn-ghost px-2 py-1 text-[11px]"
+                        >
+                          详情
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            openDiff(r)
+                          }}
+                          disabled={!r.has_snapshot}
+                          title={r.has_snapshot ? '与上一次带快照的运行对比' : '该运行无结果快照，无法对比'}
+                          className="btn btn-ghost px-2 py-1 text-[11px]"
+                        >
+                          对比
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] px-4 py-2.5">
+              <span className="text-[11px] text-[var(--text-3)]">
+                共 {filteredRuns.length} 条 · 第 {safePage} / {totalPages} 页
+              </span>
+              <Pager page={safePage} totalPages={totalPages} onPage={setPage} />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 运行详情弹窗 */}
+      {detail && (
+        <RunDetailDialog
+          run={detail}
+          flowName={detail.flow_id != null ? flowNameMap.get(detail.flow_id) : undefined}
+          loading={detailLoading}
+          error={detailError}
+          onRetry={() => openDetail(detail)}
+          onClose={() => setDetail(null)}
+        />
+      )}
+
+      {/* 运行结果对比弹窗 */}
+      {diffFor && (
+        <DiffDialog
+          run={diffFor}
+          diff={diff}
+          loading={diffLoading}
+          error={diffError}
+          onlyChanged={diffOnlyChanged}
+          onToggleOnlyChanged={setDiffOnlyChanged}
+          onClose={() => setDiffFor(null)}
+        />
       )}
     </div>
   )

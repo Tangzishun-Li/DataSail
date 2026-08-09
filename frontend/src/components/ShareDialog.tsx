@@ -13,6 +13,37 @@ interface ShareInfo {
   created_at: string | null
 }
 
+const LinkIcon = ({ className = '' }: { className?: string }) => (
+  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden className={className}>
+    <path
+      d="M6.5 9.5 9.5 6.5M7 11.2 5.8 12.4a2.6 2.6 0 0 1-3.7-3.7L4.2 6.6a2.6 2.6 0 0 1 3.7 0M9 4.8 10.2 3.6a2.6 2.6 0 0 1 3.7 3.7L11.8 9.4a2.6 2.6 0 0 1-3.7 0"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinecap="round"
+    />
+  </svg>
+)
+
+const ClockIcon = ({ className = '' }: { className?: string }) => (
+  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden className={className}>
+    <circle cx="8" cy="8" r="6.2" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M8 4.8V8l2.2 1.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </svg>
+)
+
+const CheckIcon = ({ className = '' }: { className?: string }) => (
+  <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden className={className}>
+    <path d="M2 6.5 4.8 9 10 3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+)
+
+const Spinner = ({ className = '' }: { className?: string }) => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden className={`ds-spin-slow shrink-0 ${className}`}>
+    <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.6" opacity="0.25" />
+    <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+  </svg>
+)
+
 export default function ShareDialog({
   flowId,
   flowName,
@@ -29,6 +60,8 @@ export default function ShareDialog({
   const [fresh, setFresh] = useState<{ token: string; expires_at: string | null } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  /** 复制成功反馈（1.6s 后自动复原） */
+  const [copied, setCopied] = useState(false)
   /** A4：撤销分享（旧链接立即失效）需确认 */
   const [confirmRevoke, setConfirmRevoke] = useState(false)
 
@@ -49,6 +82,8 @@ export default function ShareDialog({
   const copy = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1600)
       onChanged?.('已复制分享链接')
     } catch {
       setError('复制失败，请手动复制')
@@ -109,60 +144,106 @@ export default function ShareDialog({
             </button>
           ) : (
             <button onClick={create} disabled={busy} className="btn-dialog btn-dialog-primary">
+              {busy && <Spinner />}
               {busy ? '生成中…' : '生成分享链接'}
             </button>
           )}
         </>
       }
     >
-      <div className="space-y-3 text-[13px] leading-relaxed text-[#a1a1aa]">
-        <p className="text-xs">
-          分享链接为<strong className="text-[#e4e4e7]">只读</strong>：任何人拿到链接都可查看流程结构（数据源引用会隐藏），
-          但无法修改；默认 <strong className="text-[#e4e4e7]">7 天</strong>后过期，可随时撤销。
-          同一流程同时只保留一个分享链接，重新生成会使旧链接立即失效。
+      <div className="space-y-3 text-[13px] leading-relaxed text-[var(--text-2)]">
+        <p className="flex items-start gap-1.5 text-xs">
+          <LinkIcon className="mt-0.5 shrink-0 text-[var(--accent)]" />
+          <span>
+            分享链接为<strong className="text-[var(--text)]">只读</strong>：任何人拿到链接都可查看流程结构（数据源引用会隐藏），
+            但无法修改；默认 <strong className="text-[var(--text)]">7 天</strong>后过期，可随时撤销。
+            同一流程同时只保留一个分享链接，重新生成会使旧链接立即失效。
+          </span>
         </p>
 
+        {/* 有效期说明（后端固定 7 天默认，生成时计算到期时间） */}
+        <div className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2 text-[11px] text-[var(--text-2)]">
+          <ClockIcon className="shrink-0 text-[var(--text-3)]" />
+          <span>
+            有效期：<b className="font-medium text-[var(--text)]">7 天</b>
+            {fresh?.expires_at && <span className="text-[var(--text-3)]"> · 本链接到期 {fmt(fresh.expires_at)}</span>}
+            {!fresh && info?.expires_at && <span className="text-[var(--text-3)]"> · 当前链接到期 {fmt(info.expires_at)}</span>}
+          </span>
+        </div>
+
         {error && (
-          <div className="alert alert-error">{error}</div>
+          <div className="alert alert-error rounded-lg">{error}</div>
         )}
 
         {/* 刚生成的链接（仅显示一次，可复制） */}
         {fresh && (
-          <div className="rounded-lg border border-[#22c55e]/30 bg-[#22c55e]/10 p-3">
-            <div className="mb-1.5 text-xs font-medium text-[#86efac]">链接已生成（仅显示一次，请立即复制）</div>
-            <div className="mb-2 flex items-center gap-2">
+          <div className="ds-pop rounded-xl border border-[#22c55e]/30 bg-[#22c55e]/[0.08] p-3.5">
+            <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-[#86efac]">
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden className="ds-check shrink-0">
+                <circle cx="6" cy="6" r="5" stroke="currentColor" strokeWidth="1.2" />
+                <path d="M3.6 6.2 5.2 7.8 8.4 4.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              链接已生成（仅显示一次，请立即复制）
+            </div>
+            <div className="mb-2.5 flex items-center gap-2">
               <input
                 readOnly
                 value={fullUrl(`/share/${fresh.token}`)}
                 onFocus={(e) => e.currentTarget.select()}
-                className="input w-full font-mono text-[11px]"
+                className="input w-full truncate font-mono text-[11px]"
               />
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-[#6f6f78]">有效期至 {fmt(fresh.expires_at)}</span>
               <button
                 onClick={() => copy(fullUrl(`/share/${fresh.token}`))}
-                className="rounded-md bg-[#3b82f6] px-2.5 py-1 text-[12px] font-medium text-white hover:bg-[#2563eb]"
+                className={`flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1.5 text-[12px] font-medium transition-all duration-200 ${
+                  copied
+                    ? 'bg-[#22c55e]/15 text-[#86efac] ring-1 ring-[#22c55e]/40'
+                    : 'bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)] active:scale-95'
+                }`}
               >
-                复制链接
+                {copied ? (
+                  <>
+                    <CheckIcon />
+                    已复制
+                  </>
+                ) : (
+                  <>
+                    <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden>
+                      <rect x="3.5" y="3.5" width="6" height="6" rx="1" stroke="currentColor" strokeWidth="1.2" />
+                      <path d="M8.5 3.5V2.8A1.3 1.3 0 0 0 7.2 1.5H2.8A1.3 1.3 0 0 0 1.5 2.8v4.4a1.3 1.3 0 0 0 1.3 1.3h.7" stroke="currentColor" strokeWidth="1.2" />
+                    </svg>
+                    复制链接
+                  </>
+                )}
               </button>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-[11px] text-[var(--text-3)]">
+                <ClockIcon />
+                有效期至 {fmt(fresh.expires_at)}
+              </span>
             </div>
           </div>
         )}
 
         {/* 当前分享列表（含创建时间/过期时间/撤销） */}
         {!fresh && info && (
-          <div className="overflow-hidden rounded-lg border border-[#333338]">
-            <div className="flex items-center justify-between border-b border-[#333338] bg-[#232327] px-3 py-1.5 text-[11px] font-medium text-[#a1a1aa]">
-              <span>当前分享链接</span>
-              <span className={`badge ${expired(info.expires_at) ? '' : 'badge-green'}`}>
+          <div className="overflow-hidden rounded-xl border border-[var(--border)]">
+            <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg2)] px-3.5 py-2 text-[11px] font-medium text-[var(--text-2)]">
+              <span className="flex items-center gap-1.5">
+                <LinkIcon className="text-[var(--accent)]" />
+                当前分享链接
+              </span>
+              <span className={`badge rounded-md ${expired(info.expires_at) ? 'badge-red' : 'badge-green'}`}>
                 {expired(info.expires_at) ? '已过期' : '生效中'}
               </span>
             </div>
-            <div className="grid grid-cols-[1fr_auto] items-center gap-3 px-3 py-2.5 text-xs">
-              <div className="min-w-0 space-y-1">
-                <div className="font-mono text-[12px] text-[#e4e4e7]">{info.token_prefix}…</div>
-                <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-[#6f6f78]">
+            <div className="grid grid-cols-[1fr_auto] items-center gap-3 px-3.5 py-3 text-xs">
+              <div className="min-w-0 space-y-1.5">
+                <div className="flex items-center gap-1.5 font-mono text-[12px] text-[var(--text)]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)] shadow-[0_0_5px_rgba(34,197,94,0.7)]" />
+                  {info.token_prefix}…
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-[var(--text-3)]">
                   <span>创建 {fmt(info.created_at)}</span>
                   <span>过期 {fmt(info.expires_at)}</span>
                 </div>
@@ -170,20 +251,23 @@ export default function ShareDialog({
               <button
                 onClick={revoke}
                 disabled={busy}
-                className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-2.5 py-1 text-[12px] text-[#fca5a5] hover:bg-[#ef4444]/20 disabled:opacity-50"
+                className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-2.5 py-1 text-[12px] text-[#fca5a5] transition-colors hover:bg-[#ef4444]/20 disabled:opacity-50"
               >
                 撤销
               </button>
             </div>
-            <div className="border-t border-[#333338] bg-[#1f1f23] px-3 py-2 text-[11px] text-[#6f6f78]">
+            <div className="border-t border-[var(--border)] bg-[#1f1f23] px-3.5 py-2 text-[11px] text-[var(--text-3)]">
               完整链接只在生成时显示一次；需要再次复制请点「重新生成链接」（旧链接立即失效）。
             </div>
           </div>
         )}
 
         {!fresh && !info && (
-          <div className="text-xs text-[#6f6f78]">
-            尚未分享。点击右下角「生成分享链接」，把生成的链接发给同事，对方打开后可直接查看，并可复制为自己的流程。
+          <div className="flex items-start gap-2 rounded-lg border border-dashed border-[var(--border)] bg-[var(--bg2)]/50 px-3.5 py-3 text-xs text-[var(--text-3)]">
+            <LinkIcon className="mt-0.5 shrink-0 text-[var(--text-3)]" />
+            <span>
+              尚未分享。点击右下角「生成分享链接」，把生成的链接发给同事，对方打开后可直接查看，并可复制为自己的流程。
+            </span>
           </div>
         )}
       </div>

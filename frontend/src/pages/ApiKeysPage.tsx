@@ -4,6 +4,7 @@ import { apiKeyApi, flowApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Select } from '../components/ui'
+import { copyText } from '../lib/clipboard'
 import { toast } from '../lib/toast'
 import DebugDrawer from '../components/DebugDrawer'
 import type { ApiKeyItem } from '../types'
@@ -17,6 +18,31 @@ const toLocalInput = (iso: string) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
+const DAY_MS = 24 * 3600 * 1000
+const EXPIRY_WINDOW_MS = 7 * DAY_MS
+
+/** 过期预警：7 天内 → soon（黄徽章），已过期 → expired（红徽章），永久 → none */
+function expiryState(k: ApiKeyItem): { kind: 'none' | 'ok' | 'soon' | 'expired'; days?: number } {
+  if (!k.expires_at) return { kind: 'none' }
+  const ms = new Date(k.expires_at).getTime() - Date.now()
+  if (ms < 0) return { kind: 'expired' }
+  if (ms <= EXPIRY_WINDOW_MS) return { kind: 'soon', days: Math.max(1, Math.ceil(ms / DAY_MS)) }
+  return { kind: 'ok' }
+}
+
+const IconCopy = ({ className = '' }: { className?: string }) => (
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <rect x="9" y="9" width="13" height="13" rx="2" />
+    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+  </svg>
+)
+
+const IconCheck = ({ className = '' }: { className?: string }) => (
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <polyline points="20 6 9 17 4 12" />
+  </svg>
+)
+
 export default function ApiKeysPage() {
   const [keys, setKeys] = useState<ApiKeyItem[]>([])
   const [flows, setFlows] = useState<any[]>([])
@@ -29,6 +55,9 @@ export default function ApiKeysPage() {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [debug, setDebug] = useState<{ open: boolean; flowId: number | null }>({ open: false, flowId: null })
+  /** T10：复制反馈（勾选动画 1.2s）——newKey 整 Key / 行内前缀 */
+  const [copiedNew, setCopiedNew] = useState(false)
+  const [copiedId, setCopiedId] = useState<number | null>(null)
 
   const load = async () => {
     setLoading(true)
@@ -64,6 +93,7 @@ export default function ApiKeysPage() {
         if (form.expires_at) body.expires_at = new Date(form.expires_at).toISOString()
         const r = await apiKeyApi.create(body)
         setNewKey(r.key)
+        setCopiedNew(false)
         toast.success(`已创建 Key「${body.name}」`)
       }
       setForm(EMPTY_FORM)
@@ -110,36 +140,70 @@ export default function ApiKeysPage() {
     }
   }
 
+  /** T10：一键复制（Clipboard API + execCommand 降级），成功勾选反馈 + toast */
+  const copyNewKey = async () => {
+    if (await copyText(newKey)) {
+      setCopiedNew(true)
+      toast.success('Key 已复制')
+      setTimeout(() => setCopiedNew(false), 1200)
+    } else {
+      toast.error('复制失败，请手动选择复制')
+    }
+  }
+
+  const copyPrefix = async (k: ApiKeyItem) => {
+    if (await copyText(k.key_prefix)) {
+      setCopiedId(k.id)
+      toast.success(`已复制前缀 ${k.key_prefix}…`)
+      setTimeout(() => setCopiedId((prev) => (prev === k.id ? null : prev)), 1200)
+    } else {
+      toast.error('复制失败，请手动选择复制')
+    }
+  }
+
   return (
     <div className="mx-auto max-w-6xl p-6">
-      <div className="flex items-start justify-between">
+      {/* 页面标题区：标题 + 说明 + 次要操作 */}
+      <div className="page-head">
         <div>
-          <h1 className="text-lg font-bold text-[#e4e4e7]">API Key</h1>
-          <p className="mb-5 mt-0.5 text-xs text-[#6f6f78]">
+          <h1 className="text-[20px] font-bold tracking-tight text-[var(--text)]">API Key</h1>
+          <p className="mt-1 max-w-2xl text-[12px] leading-relaxed text-[var(--text-3)]">
             调用开放端口 <code className="font-mono text-[#a1a1aa]">POST /api/open/&#123;flow_id&#125;/&#123;version&#125;</code>，请求头
-            <code className="font-mono text-[#a1a1aa]"> Authorization: Bearer &lt;API Key&gt;</code>。Key 与登录态完全隔离，调用方无需账号。
+            <code className="font-mono text-[#a1a1aa]"> Authorization: Bearer *** Key&gt;</code>。Key 与登录态完全隔离，调用方无需账号。
             每行「调试」打开在线调试台（openapi.json 驱动参数表单，真实调用开放端口）。
           </p>
         </div>
-        <button onClick={() => setDebug({ open: true, flowId: null })} className="btn btn-ghost px-4">
+        <button onClick={() => setDebug({ open: true, flowId: null })} className="btn px-4">
           打开调试台
         </button>
       </div>
 
+      {/* 新 Key 仅显示一次：绿色高亮 + 复制 + 勾选反馈 */}
       {newKey && (
-        <div className="card mb-4 border-[#22c55e]/40 p-4">
-          <div className="mb-1.5 text-xs font-semibold text-[#86efac]">Key 创建成功（仅显示一次，请立即保存）</div>
-          <code className="block break-all rounded-md bg-[#151517] p-2.5 font-mono text-[13px] text-[#e4e4e7]">{newKey}</code>
+        <div className="card ds-pop motion-reduce:animate-none mb-4 rounded-[14px] border-[rgba(34,197,94,0.4)] p-4">
+          <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-[#86efac]">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
+            Key 创建成功（仅显示一次，请立即保存）
+          </div>
+          <div className="flex items-start gap-2">
+            <code className="block flex-1 break-all rounded-md bg-[var(--bg-inset)] p-2.5 font-mono text-[13px] text-[var(--text)]">{newKey}</code>
+            <button onClick={copyNewKey} title="复制 Key" aria-label="复制 Key" className="btn shrink-0 text-[11px]">
+              {copiedNew ? <IconCheck className="ds-check text-[#4ade80]" /> : <IconCopy />}
+              {copiedNew ? '已复制' : '复制'}
+            </button>
+          </div>
         </div>
       )}
 
       {editing && (
-        <div className="card mb-4 border-[#38bdf8]/40 p-3 text-xs text-[#7dd3fc]">
+        <div className="card mb-4 rounded-[14px] border-[rgba(56,189,248,0.4)] p-3 text-xs text-[#7dd3fc]">
           正在编辑 Key「{editing.name}」（Key 值保持不变，仅更新 名称/作用域/限流/过期）
         </div>
       )}
 
-      <form onSubmit={submit} className="card mb-5 grid gap-3 p-4 sm:grid-cols-5">
+      <form onSubmit={submit} className="card mb-5 grid gap-3 rounded-[14px] p-4 sm:grid-cols-5">
         <input className="input" placeholder="Key 名称（必填）" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
         <Select
           value={form.flow_id}
@@ -167,7 +231,7 @@ export default function ApiKeysPage() {
       ) : loadError && keys.length === 0 ? (
         <LoadError message={`API Key 列表加载失败：${loadError}`} onRetry={load} />
       ) : (
-        <div className="card overflow-x-auto">
+        <div className="card ds-fade-in overflow-x-auto rounded-[14px]">
           <table className="tbl">
           <thead>
             <tr>
@@ -181,31 +245,64 @@ export default function ApiKeysPage() {
             </tr>
           </thead>
           <tbody>
-            {keys.map((k) => (
-              <tr key={k.id}>
-                <td className="font-medium text-[#e4e4e7]">{k.name}</td>
-                <td className="font-mono text-[11px] text-[#a1a1aa]">{k.key_prefix}…</td>
-                <td>{k.flow_id ? `流程 #${k.flow_id}` : '全部'}</td>
-                <td>{k.rate_limit_per_minute}/min</td>
-                <td>{k.expires_at ? new Date(k.expires_at).toLocaleString() : '永久'}</td>
-                <td>
-                  <button onClick={() => toggle(k)} className={`badge cursor-pointer ${k.enabled ? 'badge-green' : ''}`}>
-                    {k.enabled ? '启用' : '禁用'}
-                  </button>
-                </td>
-                <td className="text-right">
-                  <button onClick={() => startEdit(k)} className="btn px-2 py-1 text-[11px]">
-                    编辑
-                  </button>
-                  <button onClick={() => setDebug({ open: true, flowId: k.flow_id })} className="btn btn-ghost mr-1.5 px-2 py-1 text-[11px]">
-                    调试
-                  </button>
-                  <button onClick={() => setDeleting(k)} className="btn btn-danger px-2 py-1 text-[11px]">
-                    删除
-                  </button>
-                </td>
-              </tr>
-            ))}
+            {keys.map((k) => {
+              const exp = expiryState(k)
+              return (
+                <tr key={k.id} className="group odd:bg-white/[0.02]">
+                  <td className="font-medium text-[var(--text)]">{k.name}</td>
+                  <td>
+                    <div className="flex items-center gap-1">
+                      <span className="font-mono text-[11px] text-[var(--text-2)]">{k.key_prefix}…</span>
+                      <button
+                        onClick={() => copyPrefix(k)}
+                        title="复制前缀"
+                        aria-label="复制前缀"
+                        className="rounded p-0.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-2)]"
+                      >
+                        {copiedId === k.id ? <IconCheck className="ds-check text-[#4ade80]" /> : <IconCopy />}
+                      </button>
+                    </div>
+                  </td>
+                  <td>{k.flow_id ? <span className="code-chip">流程 #{k.flow_id}</span> : '全部'}</td>
+                  <td>
+                    <span className="code-chip tnum" title={`每分钟最多 ${k.rate_limit_per_minute} 次请求`}>
+                      {k.rate_limit_per_minute}/min
+                    </span>
+                  </td>
+                  <td>
+                    {k.expires_at ? (
+                      <div className="flex items-center gap-1.5 whitespace-nowrap">
+                        <span className={exp.kind === 'expired' ? 'text-[#fca5a5]' : 'text-[var(--text-2)]'}>
+                          {new Date(k.expires_at).toLocaleString()}
+                        </span>
+                        {exp.kind === 'soon' && <span className="badge badge-amber ds-fade-in">{exp.days} 天后过期</span>}
+                        {exp.kind === 'expired' && <span className="badge badge-red ds-fade-in">已过期</span>}
+                      </div>
+                    ) : (
+                      '永久'
+                    )}
+                  </td>
+                  <td>
+                    <button onClick={() => toggle(k)} className={`badge cursor-pointer ${k.enabled ? 'badge-green' : ''}`}>
+                      {k.enabled ? '启用' : '禁用'}
+                    </button>
+                  </td>
+                  <td className="text-right">
+                    <div className="flex justify-end gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+                      <button onClick={() => startEdit(k)} className="btn px-2 py-1 text-[11px]">
+                        编辑
+                      </button>
+                      <button onClick={() => setDebug({ open: true, flowId: k.flow_id })} className="btn btn-ghost px-2 py-1 text-[11px]">
+                        调试
+                      </button>
+                      <button onClick={() => setDeleting(k)} className="btn btn-danger px-2 py-1 text-[11px]">
+                        删除
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              )
+            })}
             {keys.length === 0 && (
               <tr>
                 <td colSpan={7}>
