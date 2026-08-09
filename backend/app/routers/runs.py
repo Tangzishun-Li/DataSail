@@ -1,5 +1,12 @@
-"""运行历史：开放端口调用 / 试运行记录查询（二期「运行监控」第一块）。"""
+"""运行历史：开放端口调用 / 试运行记录查询（二期「运行监控」第一块）。
+
+W5：列表接口增加 flow_name（导出 CSV 需要流程名）与 days 窗口参数
+（近 N 天，Asia/Shanghai 自然日含今天，与 /api/stats/overview 口径一致）。
+"""
 from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -10,11 +17,14 @@ from .deps import get_current_user
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
 
+SHANGHAI = ZoneInfo("Asia/Shanghai")
 
-def _row(r: FlowRun) -> dict:
+
+def _row(r: FlowRun, flow_name: str | None = None) -> dict:
     return {
         "id": r.id,
         "flow_id": r.flow_id,
+        "flow_name": flow_name if flow_name is not None else (r.flow.name if r.flow else ""),
         "version": r.version,
         "api_key_id": r.api_key_id,
         "source": r.source,
@@ -27,36 +37,45 @@ def _row(r: FlowRun) -> dict:
     }
 
 
-def _visible_runs_q(db: Session, user: User):
-    """普通用户只能看自己流程的运行历史；管理员全量。"""
-    q = db.query(FlowRun)
-    if not user.is_admin:
-        q = q.join(Flow, FlowRun.flow_id == Flow.id).filter(Flow.owner_id == user.id)
-    return q
+def _window_start_naive(days: int) -> datetime:
+    """近 N 天（含今天）窗口的 UTC naive 起点，与 stats 的 Asia/Shanghai 自然日口径一致。"""
+    today_sh = datetime.now(SHANGHAI).date()
+    start = today_sh - timedelta(days=days - 1)
+    return (
+        datetime(start.year, start.month, start.day, tzinfo=SHANGHAI)
+        .astimezone(timezone.utc)
+        .replace(tzinfo=None)
+    )
 
 
 @router.get("")
 def list_runs(
     flow_id: int | None = Query(default=None, description="只看某个流程"),
-    source: str | None = Query(default=None, description="open / debug"),
+    source: str | None = Query(default=None, description="open / debug / schedule / webhook"),
     status: str | None = Query(default=None, description="ok / error / rate_limited"),
+    days: int | None = Query(
+        default=None, ge=1, le=90, description="近 N 天窗口（Asia/Shanghai 自然日含今天，与监控页一致）"
+    ),
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    q = _visible_runs_q(db, user)
+    # 与 stats 一致：join 一次取出流程名，避免逐行懒加载（N+1）
+    q = db.query(FlowRun, Flow.name).outerjoin(Flow, Flow.id == FlowRun.flow_id)
+    if not user.is_admin:
+        q = q.filter(Flow.owner_id == user.id)
     if flow_id is not None:
         q = q.filter(FlowRun.flow_id == flow_id)
     if source:
         q = q.filter(FlowRun.source == source)
     if status:
         q = q.filter(FlowRun.status == status)
+    if days is not None:
+        q = q.filter(FlowRun.created_at >= _window_start_naive(days))
     total = q.count()
-    items = (
-        q.order_by(FlowRun.id.desc()).offset(offset).limit(limit).all()
-    )
-    return {"items": [_row(r) for r in items], "total": total}
+    items = q.order_by(FlowRun.id.desc()).offset(offset).limit(limit).all()
+    return {"items": [_row(r, name) for r, name in items], "total": total}
 
 
 @router.get("/{run_id}")

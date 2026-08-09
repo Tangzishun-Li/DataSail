@@ -240,8 +240,16 @@ export const apiKeyApi = {
 }
 
 export const runsApi = {
-  list: (flowId?: number, limit = 50) =>
-    api(`/api/runs${flowId ? `?flow_id=${flowId}` : ''}${flowId ? '&' : '?'}limit=${limit}`),
+  /** W5：运行历史列表。days=近 N 天窗口（与监控页一致）；导出用 limit+offset 循环拉全量 */
+  list: (opts: { flowId?: number; limit?: number; offset?: number; days?: number } = {}) => {
+    const p = new URLSearchParams()
+    if (opts.flowId) p.set('flow_id', String(opts.flowId))
+    if (opts.limit) p.set('limit', String(opts.limit))
+    if (opts.offset) p.set('offset', String(opts.offset))
+    if (opts.days) p.set('days', String(opts.days))
+    const qs = p.toString()
+    return api(`/api/runs${qs ? `?${qs}` : ''}`)
+  },
   get: (id: number) => api(`/api/runs/${id}`),
 }
 

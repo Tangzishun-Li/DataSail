@@ -110,6 +110,8 @@ export interface DebugResult {
 export interface FlowRun {
   id: number
   flow_id: number | null
+  /** W5：列表接口返回流程名（导出 CSV 用）；已删流程为空串 */
+  flow_name?: string
   version: string
   source: 'open' | 'debug' | 'schedule' | 'webhook'
   status: 'ok' | 'error' | 'rate_limited'
