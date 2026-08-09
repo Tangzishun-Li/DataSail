@@ -1,5 +1,7 @@
 # DataSail 数帆
 
+> **官网**：[website/index.html](website/index.html)（本地预览：`python3 -m http.server` 后访问 `http://localhost:8000`）
+
 面向数据库处理的低代码平台：连接外部数据库，在 React Flow 画布上编排数据流，一键发布为带鉴权的 REST API（类 Dify/Coze 架构思路，核心是**数据流**而非 LLM 编排）。
 
 - 官网：`website/index.html`（随 Run16 落地）
