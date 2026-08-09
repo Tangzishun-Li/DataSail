@@ -11,7 +11,8 @@ def execute_join(cfg: JoinConfig, left: DataFrame, right: DataFrame) -> DataFram
 
     inner: 只保留左右都命中的行；left: 保留左侧全部行，右侧缺失用 None。
     右侧的 join key 列不输出（与左侧 key 同值，避免冗余）；
-    其余右侧字段与左侧重名且未指定 right_prefix 时自动加 "r_" 前缀。
+    其余右侧字段与左侧重名且未指定 right_prefix 时自动加 "r_" 前缀；
+    重命名后仍与左表冲突（左表已存在 r_xxx / 前缀列）时追加 _2/_3 序号保唯一，绝不覆盖左表列。
     """
     right_map: dict[Any, list[dict]] = {}
     for rec in right.records:
@@ -46,9 +47,24 @@ def execute_join(cfg: JoinConfig, left: DataFrame, right: DataFrame) -> DataFram
 
 
 def _rename_right(k: str, left_fields: set[str], prefix: str) -> str:
-    if k in left_fields:
-        return f"{prefix}{k}" if prefix else f"r_{k}"
-    return f"{prefix}{k}" if prefix else k
+    """右侧字段输出命名规则（F5 文档化断言）：
+
+    - 未指定 right_prefix 且与左表重名 → 加 "r_" 前缀；
+    - 指定 right_prefix → 统一加该前缀（重名与否都加）；
+    - 重命名后仍与左表冲突 → 追加 _2/_3 序号保唯一（不覆盖左表列）。
+    """
+    if prefix:
+        base = f"{prefix}{k}"
+    elif k in left_fields:
+        base = f"r_{k}"
+    else:
+        return k
+    if base not in left_fields:
+        return base
+    i = 2
+    while f"{base}_{i}" in left_fields:
+        i += 1
+    return f"{base}_{i}"
 
 
 def _merge_join_rec(left: dict, right: dict, left_fields: set[str], prefix: str) -> dict:
