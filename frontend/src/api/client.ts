@@ -22,6 +22,7 @@ const apiReady: Promise<void> = (async () => {
     /* 非 Tauri 环境：保持默认地址 */
   }
 })()
+export { apiReady }
 
 export function getApiBase(): string {
   return apiBase

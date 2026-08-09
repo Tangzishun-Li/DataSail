@@ -63,6 +63,10 @@ def create_notification(
     )
     db.add(n)
     db.flush()
+    # I1 SSE：通知写入即发布事件（红点即时变化，不再等 30s 轮询）
+    from .events import publish_notification
+
+    publish_notification(n)
     return n
 
 

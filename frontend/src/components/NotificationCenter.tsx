@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { notificationsApi } from '../api/client'
+import { connectSse } from '../lib/sse'
 import type { NotificationItem } from '../types'
 import EmptyState from './EmptyState'
 
 /**
  * F7 站内通知中心：顶栏铃铛 + 未读红点 + 右侧抽屉列表。
  *
- * - 未读数：进入页面拉取 + 每 30s 轮询（后端失败/预警事件 → 红点即时可见）；
+ * - 未读数：进入页面拉取 + SSE 实时推送（notification.created → 红点/列表即时刷新；
+ *   SSE 断开时降级 30s 轮询兜底）；
  * - 抽屉 360px 右侧滑出（沿用 RunDetailDrawer 玻璃样式），列表可滚动；
  * - 条目点击跳转：schedule_id → /schedules，flow_id → /monitor?flow_id=N，
  *   key_expiring（无关联资源）→ /apikeys；点击即标记已读；
@@ -91,12 +93,19 @@ export default function NotificationCenter() {
     }
   }, [])
 
-  // 进入页面拉取一次 + 每 30s 轮询未读数（后端事件即刻反映为红点）
+  // I1 SSE：收到通知事件即时刷红点+列表；SSE 断开时降级 30s 轮询兜底（不双刷）
+  const [sseLive, setSseLive] = useState(false)
+  // 抽屉开合状态走 ref：SSE 回调里按需刷列表，避免在 setState updater 里做副作用
+  const openRef = useRef(open)
+  openRef.current = open
+
+  // 进入页面拉取一次；SSE 断开/重连中时每 30s 轮询未读数兜底（连接正常时不启动）
   useEffect(() => {
     refreshCount()
+    if (sseLive) return
     const t = setInterval(refreshCount, 30000)
     return () => clearInterval(t)
-  }, [refreshCount])
+  }, [sseLive, refreshCount])
 
   // Esc 关闭抽屉（capture 阶段监听，与 RunDetailDrawer 同款防吞策略）
   useEffect(() => {
@@ -118,6 +127,19 @@ export default function NotificationCenter() {
       setLoading(false)
     }
   }, [])
+
+  // I1 SSE：收到通知事件即时刷红点+列表（抽屉开着时）；卸载时断开连接
+  useEffect(() => {
+    const dispose = connectSse(
+      (e) => {
+        if (e.type !== 'notification.created') return
+        refreshCount()
+        if (openRef.current) loadList()
+      },
+      { onStatusChange: (s) => setSseLive(s === 'open') },
+    )
+    return dispose
+  }, [refreshCount, loadList])
 
   const openDrawer = () => {
     setOpen(true)
