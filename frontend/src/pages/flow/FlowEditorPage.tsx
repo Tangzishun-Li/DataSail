@@ -23,6 +23,9 @@ import type { DebugResult, FlowDSL, FlowNode, FlowRun, RunDiff, RunDiffRow, Star
 // 按需加载 ECharts：只有试运行结果是图表节点时才拉取（避免全量打包爆体积）
 const ChartView = lazy(() => import('../../components/ChartView'))
 
+// T3 动效库：Skeleton 骨架屏（运行结果面板加载态）、motionClasses 入场类
+import { Skeleton } from '../../lib/motion'
+
 type EditorMode = 'visual' | 'json'
 /** Office 风格功能区标签页 */
 type RibbonTab = 'file' | 'edit' | 'run' | 'view' | 'data'
@@ -146,6 +149,8 @@ export default function FlowEditorPage() {
   /** 保存完成时 +1：强制重渲染刷新「未保存」标记（savedRef 是 ref，不会自行触发渲染） */
   const [saveEpoch, setSaveEpoch] = useState(0)
   void saveEpoch // 仅作渲染触发信号（值本身无意义）
+  /** T7：最近一次成功保存/加载的时间戳（顶部「已保存 HH:MM」状态徽章） */
+  const [lastSavedAt, setLastSavedAt] = useState<number | null>(null)
   const lastHashRef = useRef(window.location.hash)
 
   const snapshot = useCallback(
@@ -181,6 +186,7 @@ export default function FlowEditorPage() {
       setFocusEpoch((e) => e + 1) // P0-3：触发视口策略（记忆视口 > 开始节点 1:1 居中）
       savedRef.current = JSON.stringify({ name: flow.name, description: flow.description, dsl: d, fieldNotes: notes })
       dirtyRef.current = false
+      setLastSavedAt(Date.now()) // T7：加载成功视为与服务器同步，状态徽章显示「已保存」
       const vs = await flowApi.versions(flowId)
       setVersions(vs ?? [])
       // 数据源列表（节点卡片显示名称用）
@@ -357,6 +363,7 @@ export default function FlowEditorPage() {
         savedRef.current = snapshot()
         dirtyRef.current = false
         setSaveEpoch((e) => e + 1) // 强制重渲染刷新「未保存」标记
+        setLastSavedAt(Date.now()) // T7：刷新「已保存 HH:MM」徽章时间
         if (!opts?.silent) flash(true, '已保存')
       } catch (err: any) {
         flash(false, `保存失败：${err.message}`)
@@ -997,11 +1004,21 @@ export default function FlowEditorPage() {
             草稿
           </span>
         )}
-        {dirty && (
-          <span className="ml-1 rounded-md border border-[#fcd34d]/30 bg-[#fcd34d]/10 px-1.5 py-0.5 text-[10px] text-[#fcd34d]" title="有未保存的修改">
+        {dirty ? (
+          <span className="ml-1 inline-flex items-center gap-1.5 rounded-md border border-[#fcd34d]/30 bg-[#fcd34d]/10 px-2 py-0.5 text-[10px] font-medium text-[#fcd34d]" title="有未保存的修改">
+            <i className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#fcd34d]" />
             未保存
           </span>
-        )}
+        ) : lastSavedAt ? (
+          <span
+            className="ml-1 inline-flex items-center gap-1.5 rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 px-2 py-0.5 text-[10px] font-medium text-[#86efac]"
+            title="当前修改已全部保存"
+          >
+            <i className="ds-pulse-dot !h-1.5 !w-1.5" />
+            已保存{' '}
+            {new Date(lastSavedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}
+          </span>
+        ) : null}
         {/* P2：备注并入标题栏（悬停看全文，点击弹出多行编辑），不再占一整行 */}
         <button
           onClick={openNote}
@@ -1023,10 +1040,10 @@ export default function FlowEditorPage() {
             <button
               key={t.key}
               onClick={() => setRibbonTab(t.key)}
-              className={`relative flex h-full items-center px-3 text-[12px] font-medium transition-colors ${
+              className={`relative flex h-full items-center rounded-t-[10px] px-3 text-[12px] font-medium transition-all duration-150 motion-reduce:transition-none ${
                 ribbonTab === t.key
-                  ? 'text-[#93c5fd] after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-full after:bg-[#3b82f6]'
-                  : 'text-[#6f6f78] hover:text-[#d4d4d8]'
+                  ? 'bg-[var(--accent-soft)] text-[#93c5fd] after:absolute after:inset-x-1.5 after:bottom-0 after:h-[2px] after:rounded-full after:bg-[#3b82f6]'
+                  : 'text-[#6f6f78] hover:bg-[rgba(255,255,255,0.03)] hover:text-[#d4d4d8]'
               }`}
             >
               {t.label}
@@ -1037,11 +1054,11 @@ export default function FlowEditorPage() {
 
       {/* 功能区工具组（随标签切换，Office 风格分组） */}
       {hasDsl && (
-        <div className="flex h-11 shrink-0 items-center gap-2 overflow-x-auto border-b border-[#333338] bg-[#18181b] px-3">
+        <div className="glass flex h-11 shrink-0 items-center gap-2 overflow-x-auto border-b-[var(--border)] border-x-0 border-t-0 px-3 shadow-[0_1px_0_rgba(255,255,255,0.03)_inset]">
           {ribbonTab === 'file' && (
             <>
               <RibbonGroup>
-                <RibbonTool icon={RIBBON_ICONS.save} label="保存" hint="Ctrl/Cmd+S" onClick={save} />
+                <RibbonTool icon={RIBBON_ICONS.save} label="保存" hint="Ctrl/Cmd+S" primary onClick={save} />
                 <RibbonTool icon={RIBBON_ICONS.copy} label="另存为副本" onClick={duplicateFlow} />
                 <RibbonTool icon={RIBBON_ICONS.export} label="导出" hint=".flow.json" onClick={exportFlow} />
                 <RibbonTool icon={RIBBON_ICONS.import} label="导入" onClick={() => importFileRef.current?.click()} />
@@ -1173,83 +1190,92 @@ export default function FlowEditorPage() {
       {/* P2：备注已并入标题栏（图标按钮 + 悬停全文 + 点击弹窗），不再单独占行 */}
 
       {/* 试运行参数栏（P2：可折叠，声明了参数时默认展开；「参数」按钮可开关） */}
-      {hasDsl && mode === 'visual' && paramsOpen && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-[#333338] bg-[#18181b] px-4 py-1.5">
-          {/* 问题6：解释「试运行参数」是什么 */}
-          <span className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-[#6f6f78]">
-            试运行参数
-            <span
-              className="inline-flex h-3.5 w-3.5 cursor-help items-center justify-center rounded-full border border-[#4a4a52] text-[9px] font-bold text-[#8a8a92]"
-              title="试运行参数 = 本次模拟调用传入流程的输入，由「开始」节点声明（名称/类型/必填/默认值）。发布后调用开放端口时，传入的就是同样的参数（POST 请求体或 GET query）。"
-            >
-              ?
-            </span>
-          </span>
-          {startParams.length > 0 ? (
-            <>
-              {startParams.map((p) => (
-                <DebugParamInput
-                  key={p.name}
-                  param={p}
-                  value={debugParams[p.name]}
-                  invalid={paramErrors.includes(p.name)}
-                  onChange={(v) => setDebugParams({ ...debugParams, [p.name]: v })}
-                />
-              ))}
-              <div className="ml-auto flex items-center gap-1.5">
-                <PresetControls presets={presets} onApply={applyPreset} onOpenSave={openPresetSave} onOpenManage={() => setPresetManageOpen(true)} />
-                <span className="text-[10px] text-[#6f6f78]">参数由「开始」节点声明</span>
-              </div>
-            </>
-          ) : (
-            <>
-              {/* B2：裸 JSON 输入框实时校验——合法打绿勾 / 非法红框 + 错误信息 */}
-              <div className="relative">
-                <input
-                  className={`input w-72 pr-7 font-mono text-xs ${debugJsonError ? '!border-[#ef4444] focus:!border-[#ef4444]' : ''}`}
-                  placeholder='{"status": "PAID", "page": 1}'
-                  value={debugJson}
-                  onChange={(e) => {
-                    const v = e.target.value
-                    setDebugJson(v)
-                    setDebugJsonError(validateDebugJson(v))
-                  }}
-                />
-                {debugJsonError ? (
-                  <span
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[#ef4444]"
-                    title={debugJsonError}
-                  >
-                    ✕
-                  </span>
-                ) : debugJson.trim() ? (
-                  <span
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[#22c55e]"
-                    title="JSON 格式正确"
-                  >
-                    ✓
-                  </span>
-                ) : null}
-              </div>
-              {debugJsonError && (
-                <span className="max-w-[260px] truncate text-[11px] text-[#ef4444]" title={debugJsonError}>
-                  JSON 错误：{debugJsonError}
+      {/* T7：展开/收起用 grid-rows 0fr→1fr 过渡（200ms；prefers-reduced-motion 下直接瞬切） */}
+      {hasDsl && mode === 'visual' && (
+        <div
+          className={`grid transition-[grid-template-rows] duration-200 ease-[var(--ease)] motion-reduce:transition-none ${
+            paramsOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
+          }`}
+        >
+          <div className="min-h-0 overflow-hidden">
+            <div className="mx-4 my-2 flex flex-wrap items-center gap-2 rounded-[14px] border border-[var(--border)] bg-[var(--bg1)] px-4 py-2 shadow-[var(--shadow-low)]">
+              {/* 问题6：解释「试运行参数」是什么 */}
+              <span className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-[#6f6f78]">
+                试运行参数
+                <span
+                  className="inline-flex h-3.5 w-3.5 cursor-help items-center justify-center rounded-full border border-[#4a4a52] text-[9px] font-bold text-[#8a8a92]"
+                  title="试运行参数 = 本次模拟调用传入流程的输入，由「开始」节点声明（名称/类型/必填/默认值）。发布后调用开放端口时，传入的就是同样的参数（POST 请求体或 GET query）。"
+                >
+                  ?
                 </span>
+              </span>
+              {startParams.length > 0 ? (
+                <>
+                  {startParams.map((p) => (
+                    <DebugParamInput
+                      key={p.name}
+                      param={p}
+                      value={debugParams[p.name]}
+                      invalid={paramErrors.includes(p.name)}
+                      onChange={(v) => setDebugParams({ ...debugParams, [p.name]: v })}
+                    />
+                  ))}
+                  <div className="ml-auto flex items-center gap-1.5">
+                    <PresetControls presets={presets} onApply={applyPreset} onOpenSave={openPresetSave} onOpenManage={() => setPresetManageOpen(true)} />
+                    <span className="text-[10px] text-[#6f6f78]">参数由「开始」节点声明</span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* B2：裸 JSON 输入框实时校验——合法打绿勾 / 非法红框 + 错误信息 */}
+                  <div className="relative">
+                    <input
+                      className={`input w-72 pr-7 font-mono text-xs ${debugJsonError ? '!border-[#ef4444] focus:!border-[#ef4444]' : ''}`}
+                      placeholder='{"status": "PAID", "page": 1}'
+                      value={debugJson}
+                      onChange={(e) => {
+                        const v = e.target.value
+                        setDebugJson(v)
+                        setDebugJsonError(validateDebugJson(v))
+                      }}
+                    />
+                    {debugJsonError ? (
+                      <span
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[#ef4444]"
+                        title={debugJsonError}
+                      >
+                        ✕
+                      </span>
+                    ) : debugJson.trim() ? (
+                      <span
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[#22c55e]"
+                        title="JSON 格式正确"
+                      >
+                        ✓
+                      </span>
+                    ) : null}
+                  </div>
+                  {debugJsonError && (
+                    <span className="max-w-[260px] truncate text-[11px] text-[#ef4444]" title={debugJsonError}>
+                      JSON 错误：{debugJsonError}
+                    </span>
+                  )}
+                  {/* B2：直达「开始」节点声明参数的入口 */}
+                  <button
+                    onClick={goToStartNode}
+                    className="text-[11px] text-[#3b82f6] transition-colors hover:text-[#60a5fa] hover:underline"
+                    title={hasStartNode ? '定位「开始」节点并展开属性面板，声明试运行参数' : '画布中还没有「开始」节点，请先添加'}
+                  >
+                    去开始节点添加参数 →
+                  </button>
+                  <div className="ml-auto flex items-center gap-1.5">
+                    <PresetControls presets={presets} onApply={applyPreset} onOpenSave={openPresetSave} onOpenManage={() => setPresetManageOpen(true)} />
+                    <span className="text-[10px] text-[#6f6f78]">未声明参数，直接以 JSON 传入</span>
+                  </div>
+                </>
               )}
-              {/* B2：直达「开始」节点声明参数的入口 */}
-              <button
-                onClick={goToStartNode}
-                className="text-[11px] text-[#3b82f6] transition-colors hover:text-[#60a5fa] hover:underline"
-                title={hasStartNode ? '定位「开始」节点并展开属性面板，声明试运行参数' : '画布中还没有「开始」节点，请先添加'}
-              >
-                去开始节点添加参数 →
-              </button>
-              <div className="ml-auto flex items-center gap-1.5">
-                <PresetControls presets={presets} onApply={applyPreset} onOpenSave={openPresetSave} onOpenManage={() => setPresetManageOpen(true)} />
-                <span className="text-[10px] text-[#6f6f78]">未声明参数，直接以 JSON 传入</span>
-              </div>
-            </>
-          )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -1275,8 +1301,8 @@ export default function FlowEditorPage() {
               </ReactFlowProvider>
             ) : (
               /* JSON 双轨：专业模式直接编辑 DSL */
-              <div className="flex h-full flex-col">
-                <div className="flex items-center gap-2 border-b border-[#333338] bg-[#1c1c1f] px-4 py-1.5">
+              <div className="m-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--bg1)] shadow-[var(--shadow-md)]">
+                <div className="flex items-center gap-2 border-b border-[var(--border)] bg-[rgba(255,255,255,0.02)] px-4 py-2">
                   <span className="text-[10px] font-medium uppercase tracking-wider text-[#6f6f78]">流程 DSL（JSON）</span>
                   <span className="text-[10px] text-[#6f6f78]">nodes + edges；字段与后端 DSL 校验对齐，保存时后端会二次校验</span>
                   <div className="ml-auto flex items-center gap-1.5">
@@ -1301,6 +1327,7 @@ export default function FlowEditorPage() {
           )}
         </div>
 
+        {running && !debug && <DebugPanelSkeleton />}
         {debug && (
           <DebugPanel
             debug={debug}
@@ -1466,7 +1493,7 @@ export default function FlowEditorPage() {
                     {runs.map((r) => (
                       <tr
                         key={r.id}
-                        className="cursor-pointer border-b border-[#26262b] transition-colors last:border-0 hover:bg-[#232327]"
+                        className="cursor-pointer border-b border-[#26262b] transition-colors even:bg-[rgba(255,255,255,0.015)] last:border-0 hover:bg-[#232327]"
                         onClick={() => openRunDetail(r)}
                         title="点击查看运行详情（入参/出参/节点耗时瀑布）"
                       >
@@ -2056,6 +2083,11 @@ function DebugPanel({
 }) {
   // 稳定引用：debug 不变时 records 数组引用不变（否则 useMemo 每次渲染都会重算）
   const output = useMemo(() => debug.output?.records ?? [], [debug])
+  // T7：节点级失败数（node_status 标记 error 的节点）——面板头部状态着色
+  const nodeErrors = useMemo(
+    () => Object.values(debug.node_status ?? {}).filter((s) => s === 'error').length,
+    [debug]
+  )
   // P1-2：nodeId → { 显示名, 类型 }；缺失的节点回退「未知节点」，绝不把内部 id 摆到可见文本
   const nodeMeta = useMemo(() => {
     const m: Record<string, { label: string; type: string }> = {}
@@ -2100,9 +2132,28 @@ function DebugPanel({
   }
 
   return (
-    <div className="flex w-[380px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
-      <div className="flex items-center justify-between border-b border-[#333338] px-4 py-2.5">
-        <span className="text-[13px] font-semibold text-[#e4e4e7]">试运行结果</span>
+    <div className="ds-slide-up m-3 flex w-[380px] shrink-0 flex-col overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--bg1)] shadow-[var(--shadow-high)]">
+      <div className="flex items-center justify-between border-b border-[var(--border)] bg-[rgba(255,255,255,0.02)] px-4 py-2.5">
+        <span className="flex items-center gap-2 text-[13px] font-semibold text-[#e4e4e7]">
+          试运行结果
+          {nodeErrors > 0 ? (
+            <span
+              className="inline-flex items-center gap-1 rounded-md border border-[#ef4444]/30 bg-[var(--danger-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[#fca5a5]"
+              title={`${nodeErrors} 个节点执行失败，详见各节点中间输出`}
+            >
+              <i className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#ef4444]" />
+              {nodeErrors} 个节点失败
+            </span>
+          ) : (
+            <span
+              className="inline-flex items-center gap-1 rounded-md border border-[#22c55e]/30 bg-[var(--ok-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[#86efac]"
+              title="本次试运行成功完成"
+            >
+              <i className="ds-pulse-dot !h-1.5 !w-1.5" />
+              成功
+            </span>
+          )}
+        </span>
         <div className="flex items-center gap-1.5">
           {output.length > 0 && (
             <button onClick={downloadCsv} className="btn px-2 py-1 text-[11px]" title="下载当前输出为 CSV（Excel 可直接打开）">
@@ -2184,8 +2235,8 @@ function DebugPanel({
                   </button>
                 </span>
               </div>
-              <div className="overflow-x-auto rounded-md border border-[#333338]">
-                <table className="tbl !text-xs">
+              <div className="overflow-x-auto rounded-[10px] border border-[var(--border)] shadow-[var(--shadow-low)]">
+                <table className="tbl !text-xs [&_th]:bg-[var(--bg2)]">
                   <thead>
                     <tr>
                       {cols.map((c) => (
@@ -2203,7 +2254,7 @@ function DebugPanel({
                   </thead>
                   <tbody>
                     {visibleRows.map((r, i) => (
-                      <tr key={i}>
+                      <tr key={i} className="even:bg-[rgba(255,255,255,0.025)]">
                         {cols.map((c) => (
                           <td key={c} className="max-w-[140px] truncate font-mono text-[11px]" title={cellText(r[c])}>
                             {/* 问题6：数值浮点噪声 → 千分位 + 最多 6 位小数；title 悬浮显示完整原值 */}
@@ -2242,7 +2293,8 @@ function DebugPanel({
                   >
                     <span
                       className="inline-block h-2 w-2 shrink-0 rounded-full"
-                      style={{ background: meta ? NODE_META[meta.type as keyof typeof NODE_META]?.color ?? '#6f6f78' : '#6f6f78' }}
+                      style={{ background: debug.node_status?.[nid] === 'error' ? '#ef4444' : meta ? NODE_META[meta.type as keyof typeof NODE_META]?.color ?? '#6f6f78' : '#6f6f78' }}
+                      title={debug.node_errors?.[nid] ? `执行失败：${debug.node_errors[nid]}` : undefined}
                     />
                     <span className="truncate">{meta?.label ?? '未知节点'}</span>
                     {/* E3：该节点本次命中结果缓存 → 绿色小标签 */}
@@ -2281,6 +2333,40 @@ function DebugPanel({
               )
             })}
           </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ---------- T7：试运行中骨架屏（结果面板位置占位，运行完成自动替换为真实面板） ---------- */
+function DebugPanelSkeleton() {
+  return (
+    <div className="ds-fade-in m-3 flex w-[380px] shrink-0 flex-col overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--bg1)] shadow-[var(--shadow-high)]">
+      <div className="flex items-center justify-between border-b border-[var(--border)] bg-[rgba(255,255,255,0.02)] px-4 py-2.5">
+        <span className="flex items-center gap-2 text-[13px] font-semibold text-[#e4e4e7]">
+          试运行结果
+          <span className="inline-flex items-center gap-1 rounded-md border border-[#3b82f6]/30 bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[#93c5fd]">
+            <i className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#60a5fa]" />
+            运行中…
+          </span>
+        </span>
+      </div>
+      <div className="flex-1 space-y-4 p-4">
+        <Skeleton w="42%" h={10} r={4} />
+        <div className="space-y-1.5">
+          <Skeleton w="32%" h={12} r={4} />
+          <Skeleton w="100%" h={9} r={4} />
+          <Skeleton w="100%" h={9} r={4} />
+          <Skeleton w="94%" h={9} r={4} />
+          <Skeleton w="100%" h={9} r={4} />
+          <Skeleton w="86%" h={9} r={4} />
+        </div>
+        <div className="space-y-1.5">
+          <Skeleton w="46%" h={12} r={4} />
+          <Skeleton w="100%" h={9} r={4} />
+          <Skeleton w="90%" h={9} r={4} />
+          <Skeleton w="100%" h={9} r={4} />
         </div>
       </div>
     </div>
@@ -2395,19 +2481,19 @@ function RibbonTool({
       onClick={onClick}
       disabled={disabled}
       title={hint ? `${label}（${hint}）` : label}
-      className={`flex min-w-[44px] flex-col items-center gap-0.5 rounded-md border px-1.5 py-1 transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+      className={`flex min-w-[44px] flex-col items-center gap-0.5 rounded-[10px] border px-1.5 py-1 transition-all duration-150 motion-reduce:transition-none active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-35 disabled:active:scale-100 ${
         active
-          ? 'border-[#3b82f6]/50 bg-[#3b82f6]/15 text-[#93c5fd] hover:bg-[#3b82f6]/25'
+          ? 'border-[var(--border-accent)] bg-[var(--accent-soft)] text-[#93c5fd] hover:bg-[color-mix(in_srgb,var(--accent)_18%,transparent)]'
           : primary
-            ? 'border-[#3b82f6]/50 bg-[#3b82f6]/15 text-[#93c5fd] hover:bg-[#3b82f6]/25'
+            ? 'btn-primary border-transparent text-white'
             : danger
-              ? 'border-transparent text-[#f87171] hover:border-[#ef4444]/40 hover:bg-[#ef4444]/10 active:bg-[#ef4444]/15'
-              : 'border-transparent text-[#c9c9d1] hover:border-[#3a3a41] hover:bg-[#232327] active:bg-[#2b2b30]'
+              ? 'border-transparent text-[#f87171] hover:border-[#ef4444]/40 hover:bg-[var(--danger-soft)] active:bg-[#ef4444]/15'
+              : 'border-transparent text-[#c9c9d1] hover:border-[var(--border-strong)] hover:bg-[var(--bg3)] active:bg-[#333338]'
       }`}
     >
-      <span className={`text-[#a1a1aa] ${active || primary ? '!text-[#93c5fd]' : danger ? '!text-[#f87171]' : ''}`}>{icon}</span>
+      <span className={`text-[#a1a1aa] ${active ? '!text-[#93c5fd]' : primary ? '!text-white/95' : danger ? '!text-[#f87171]' : ''}`}>{icon}</span>
       <span className="whitespace-nowrap text-[10px] leading-none">{label}</span>
-      {hint && <span className="whitespace-nowrap text-[8px] leading-none text-[#6f6f78]">{hint}</span>}
+      {hint && <span className={`whitespace-nowrap text-[8px] leading-none ${primary ? '!text-white/60' : 'text-[#6f6f78]'}`}>{hint}</span>}
     </button>
   )
 }
@@ -2417,10 +2503,10 @@ function RibbonGroup({ children }: { children: ReactNode }) {
   return <div className="flex h-full items-center gap-1.5 border-r border-[#2a2a30] pr-3 last:border-r-0">{children}</div>
 }
 
-/* 功能区图标（12px 线性图标，无 emoji） */
+/* 功能区图标（14px 线性图标，无 emoji） */
 const RI = ({ d, extra }: { d: string; extra?: string }) => (
-  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
-    <path d={d} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" {...(extra ? { opacity: extra } : {})} />
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+    <path d={d} stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" {...(extra ? { opacity: extra } : {})} />
   </svg>
 )
 
