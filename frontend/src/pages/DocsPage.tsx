@@ -215,6 +215,9 @@ export default function DocsPage() {
           <Card title="数据查询">
             SQL 只读查询，<span className={S.code}>&#123;&#123;name&#125;&#125;</span> 绑定参数（防注入），
             可配置参数映射 <span className={S.code}>{"{ \"status\": \"input.status\" }"}</span>。
+            <br />
+            <span className="text-[#a1a1aa]">表结构辅助：选中数据源后自动加载「表结构」树（表 → 字段/类型/主键/行数），
+            点击字段插入光标处，点 <span className={S.code}>SELECT</span> 一键生成 <span className={S.code}>SELECT * FROM 表</span> 模板。</span>
           </Card>
           <Card title="常量数据">
             手工录入一组数据（字段 + 行），常用于字典表、阈值档位、固定配置，可被连接/集合节点引用。

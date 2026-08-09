@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
-from ..datasource import test_connection
+from ..datasource import list_table_structure, test_connection
 from ..db import get_db
 from ..models import DataSource, Flow, User
 from ..schemas import DataSourceCreate, DataSourceOut, DataSourcePatch, FlowRef
@@ -149,3 +149,14 @@ def test_ds(ds_id: int, db: Session = Depends(get_db), user: User = Depends(get_
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
     return {"ok": True, "message": msg}
+
+
+@router.get("/{ds_id}/tables")
+def list_tables(ds_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """列出数据源的表结构（表 → 字段/类型/主键/可空/行数），供 SQL 编辑器「表结构」侧栏使用。"""
+    ds = get_owned_or_404(db, DataSource, ds_id, user)
+    try:
+        tables = list_table_structure(ds)
+    except Exception as exc:  # noqa: BLE001 —— 连接失败等统一转 400
+        raise HTTPException(status_code=400, detail=f"{type(exc).__name__}: {exc}") from exc
+    return {"tables": tables}
