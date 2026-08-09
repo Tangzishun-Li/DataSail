@@ -1,7 +1,7 @@
 /* Run 13：Webhook 触发链接弹窗。
  * 从 FlowEditorPage 拆出（A6 结构优化）。 */
 import { useEffect, useState } from 'react'
-import { Modal } from '../../components/ui'
+import { ConfirmDialog, Modal } from '../../components/ui'
 import { webhookApi } from '../../api/client'
 
 /* ============ Run 13：Webhook 触发链接弹窗 ============ */
@@ -11,6 +11,8 @@ export function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onCl
   const [token, setToken] = useState<string | null>(null)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  /** A4：撤销 / 重新生成（旧链接立即失效）需确认 */
+  const [confirming, setConfirming] = useState<null | 'create' | 'revoke'>(null)
 
   const load = async () => {
     setErr('')
@@ -95,17 +97,41 @@ export function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onCl
         )}
 
         <div className="flex gap-2">
-          <button onClick={create} disabled={busy} className="btn btn-primary text-[11px]">
+          <button
+            onClick={() => {
+              // 已有 Webhook（含已生成未关闭的）：重生成会使旧链接失效 → 先确认；首次生成直接执行
+              if (token || info) setConfirming('create')
+              else create()
+            }}
+            disabled={busy}
+            className="btn btn-primary text-[11px]"
+          >
             {token ? '重新生成（旧链接失效）' : info ? '重新生成' : '生成 Webhook'}
           </button>
           {info && (
-            <button onClick={revoke} disabled={busy} className="btn btn-danger text-[11px]">
+            <button onClick={() => setConfirming('revoke')} disabled={busy} className="btn btn-danger text-[11px]">
               撤销
             </button>
           )}
         </div>
         <div className="hint">Webhook 只运行「已发布」的最新版本；未发布流程请先发布。运行记录可在「调用记录」中查看（来源：Webhook）。</div>
       </div>
+
+      {/* A4：撤销 / 重新生成确认（旧链接立即失效，破坏性操作需确认） */}
+      {confirming && (
+        <ConfirmDialog
+          title={confirming === 'revoke' ? '撤销 Webhook' : '重新生成 Webhook'}
+          message={
+            confirming === 'revoke'
+              ? '撤销后旧链接立即失效，所有依赖该地址的调用方将无法再触发本流程。确定撤销？'
+              : '重新生成后旧链接立即失效，所有依赖该地址的调用方将无法再触发本流程。确定重新生成？'
+          }
+          confirmText={confirming === 'revoke' ? '撤销' : '重新生成'}
+          danger
+          onConfirm={() => (confirming === 'revoke' ? revoke() : create())}
+          onClose={() => setConfirming(null)}
+        />
+      )}
     </Modal>
   )
 }

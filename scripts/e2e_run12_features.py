@@ -70,7 +70,8 @@ def main():
         # ---- 列表页：新增按钮可见 ----
         page.wait_for_selector("text=从模板新建", timeout=10000)
         check("「从模板新建」按钮可见", True)
-        check("「导入 JSON」按钮可见", page.locator("button:has-text('导入 JSON')").count() > 0)
+        # C2 起「导入 JSON」按钮文案统一为「导入」（title=导入 .flow.json 流程包）
+        check("「导入」按钮可见", page.locator("button:has-text('导入'):not(:has-text('导入中'))").count() > 0)
 
         # ---- P0-1：新建流程（空画布起步）自动带「开始」节点 ----
         page.click("button:has-text('新建流程')")

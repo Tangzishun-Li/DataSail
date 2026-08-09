@@ -166,10 +166,10 @@ def main():
             check("编辑器文件页有「导入」", page.locator("button:has-text('导入')").count() > 0)
             check("编辑器文件页有「分享链接」", page.locator("button:has-text('分享链接')").count() > 0)
 
-            # 分享弹窗：已分享状态展示（前缀 + 有效期）
+            # 分享弹窗：已分享状态展示（前缀 + 有效期，B5 统一管理弹窗）
             page.click("button:has-text('分享链接')")
-            page.wait_for_selector("text=已分享", timeout=8000)
-            check("分享弹窗显示已分享状态", page.locator("text=已分享").count() > 0)
+            page.wait_for_selector("text=当前分享链接", timeout=8000)
+            check("分享弹窗显示已分享状态", page.locator("text=当前分享链接").count() > 0)
             page.keyboard.press("Escape")
             page.wait_for_timeout(400)
 

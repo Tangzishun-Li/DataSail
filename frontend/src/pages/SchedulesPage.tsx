@@ -70,7 +70,7 @@ export default function SchedulesPage() {
   const { data, loading, reload } = useFetch<{ items: ScheduleItem[]; flows: any[] }>(
     async () => {
       const [s, f] = await Promise.all([scheduleApi.list(), flowApi.list()])
-      return { items: s.items, flows: f }
+      return { items: s, flows: f }
     },
     [],
     { onError: (msg) => setError(msg) },

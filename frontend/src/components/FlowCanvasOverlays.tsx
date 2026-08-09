@@ -33,18 +33,21 @@ export function CustomControls({
         </svg>
       </button>
       <div className="h-px bg-[#333338]" />
-      <div className="flex h-7 w-14 items-center justify-center font-mono text-[11px] tabular-nums text-[#a1a1aa]">
+      <div
+        className="flex h-7 w-14 items-center justify-center font-mono text-[11px] tabular-nums text-[#a1a1aa]"
+        title={`当前缩放 ${zoomPct}%`}
+      >
         {Math.round(zoomPct)}%
       </div>
       <div className="h-px bg-[#333338]" />
       <button className={presetBtn} onClick={() => onZoomTo(50)} title="缩放到 50%">
         50%
       </button>
-      <button className={presetBtn} onClick={() => onZoomTo(100)} title="缩放到 100%">
+      <button className={presetBtn} onClick={() => onZoomTo(100)} title="回到 100%">
         100%
       </button>
-      <button className={presetBtn} onClick={onFit} title="适应画布（双击空白同效）">
-        适应
+      <button className={presetBtn} onClick={onFit} title="适应画布" aria-label="适应画布">
+        适应画布
       </button>
     </div>
   )

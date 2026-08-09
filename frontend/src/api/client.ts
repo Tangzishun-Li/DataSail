@@ -234,7 +234,6 @@ export const apiKeyApi = {
   remove: (id: number) => api(`/api/apikeys/${id}`, { method: 'DELETE' }),
   patch: (id: number, body: any) =>
     api(`/api/apikeys/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  toggle: (id: number, enabled: boolean) => api(`/api/apikeys/${id}?enabled=${enabled}`, { method: 'PATCH' }),
 }
 
 export const runsApi = {

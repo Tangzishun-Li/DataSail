@@ -78,7 +78,6 @@ type Filter = 'all' | 'published' | 'draft' | 'archived'
 export default function FlowsPage() {
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
-  const [loading, setLoading] = useState(true)
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [template, setTemplate] = useState<CreateTemplate>('blank')
@@ -95,7 +94,7 @@ export default function FlowsPage() {
   const importRef = useRef<HTMLInputElement>(null)
   const navigate = useNavigate()
 
-  const { data, reload } = useFetch<FlowItem[]>(
+  const { data, loading, reload } = useFetch<FlowItem[]>(
     () => flowApi.list(filter === 'archived'),
     [filter],
     { onError: (msg) => setError(msg) },

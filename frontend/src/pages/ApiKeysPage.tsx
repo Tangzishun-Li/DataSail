@@ -25,7 +25,6 @@ export default function ApiKeysPage() {
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault()
-    setError('')
     const body: any = {
       name: form.name,
       flow_id: form.flow_id ? Number(form.flow_id) : null,
@@ -48,7 +47,7 @@ export default function ApiKeysPage() {
   const toggle = async (k: ApiKeyItem) => {
     setToggling(k.id)
     try {
-      await apiKeyApi.toggle(k.id, !k.enabled)
+      await apiKeyApi.patch(k.id, { enabled: !k.enabled })
       toast('ok', `已${k.enabled ? '禁用' : '启用'} Key「${k.name}」`)
       reload()
     } catch (err: any) {

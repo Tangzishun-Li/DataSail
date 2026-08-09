@@ -21,7 +21,7 @@ export function DebugParamInput({
   const cls = `input !w-40 font-mono text-xs ${invalid ? '!border-[#ef4444]' : ''}`
   if (param.type === 'boolean') {
     return (
-      <label className={`flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${invalid ? '!border-[#ef4444]' : 'border-[#333338] bg-[#232327]'} ${value ? 'text-[#86efac]' : 'text-[#6f6f78]'}`} title={param.description}>
+      <label data-invalid={invalid ? 'true' : undefined} className={`flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${invalid ? '!border-[#ef4444]' : 'border-[#333338] bg-[#232327]'} ${value ? 'text-[#86efac]' : 'text-[#6f6f78]'}`} title={param.description}>
         <Toggle checked={!!value} onChange={onChange} />
         {param.name}
         {param.required && <span className="text-[#ef4444]">*</span>}
@@ -29,7 +29,7 @@ export function DebugParamInput({
     )
   }
   return (
-    <div className="flex items-center gap-1" title={param.description}>
+    <div data-invalid={invalid ? 'true' : undefined} className="flex items-center gap-1" title={param.description}>
       <span className="text-[11px] text-[#a1a1aa]">
         {param.name}
         {param.required && <span className="ml-0.5 text-[#ef4444]">*</span>}
