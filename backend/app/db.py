@@ -63,6 +63,8 @@ def init_db():
 
 
 # 二期「多用户权限」新增列：存量库 create_all 不会补列，需要 ALTER TABLE
+# 注：新增「表」（如 I3 的 webhook_deliveries）无需在此登记——init_db 的
+# create_all 对新表幂等建表（models 注册即建）；此表仅用于存量库补列。
 _MIGRATE_COLUMNS = {
     "users": {
         "is_active": "BOOLEAN NOT NULL DEFAULT 1",
