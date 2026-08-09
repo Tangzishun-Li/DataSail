@@ -8,9 +8,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
+from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..models import Flow, FlowRun, FlowSchedule, FlowVersion, User
 from ..scheduler import (
@@ -112,6 +113,7 @@ def list_schedules(db: Session = Depends(get_db), user: User = Depends(get_curre
 @router.post("", response_model=ScheduleOut, status_code=201)
 def create_schedule(
     body: ScheduleCreate,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -131,6 +133,13 @@ def create_schedule(
         owner_id=user.id,
     )
     db.add(s)
+    db.flush()
+    # 参数值不落审计（可能含 {{today}} 之外的敏感占位），只记名称/cron/启停
+    write_audit(
+        db, user, "create", "schedule", s.id,
+        {"name": s.name, "flow_id": s.flow_id, "cron": s.cron, "enabled": s.enabled},
+        ip=client_ip(request),
+    )
     db.commit()
     db.refresh(s)
     return _row(s, flow.name)
@@ -140,6 +149,7 @@ def create_schedule(
 def patch_schedule(
     schedule_id: int,
     body: SchedulePatch,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -147,6 +157,13 @@ def patch_schedule(
     if body.version is not None and body.version != s.version:
         _check_flow_version(db, s.flow_id, body.version, user)
     _apply_patch(s, body)
+    # 只记变更了哪些字段（params 只记字段名，不记值）
+    changed = [k for k in ("name", "version", "cron", "params", "enabled") if getattr(body, k) is not None]
+    write_audit(
+        db, user, "update", "schedule", s.id,
+        {"name": s.name, "changed": changed, "cron": s.cron, "enabled": s.enabled},
+        ip=client_ip(request),
+    )
     db.commit()
     db.refresh(s)
     flow = db.get(Flow, s.flow_id)
@@ -155,10 +172,12 @@ def patch_schedule(
 
 @router.delete("/{schedule_id}", status_code=204)
 def delete_schedule(
-    schedule_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+    schedule_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ):
     s = get_owned_or_404(db, FlowSchedule, schedule_id, user)
+    name = s.name
     db.delete(s)
+    write_audit(db, user, "delete", "schedule", s.id, {"name": name}, ip=client_ip(request))
     db.commit()
 
 

@@ -1,0 +1,356 @@
+"""D4/E2 审计日志集成测试。
+
+覆盖：登录/登出/登录失败留痕、流程增删改发留痕、数据源/API Key/定时任务/
+用户管理留痕、敏感值（密码/Key/参数值）不落库、管理员筛选分页、普通用户 403。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture()
+def external_db(tmp_path):
+    """小型 SQLite 外部库，模拟用户要连的业务库。"""
+    db_path = tmp_path / "ext.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT);
+        INSERT INTO t VALUES (1, 'a'), (2, 'b');
+        """
+    )
+    conn.commit()
+    conn.close()
+    return db_path
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    """临时 SQLite 元数据库 + 测试客户端（init_db 自动建默认管理员）。"""
+    meta_db = tmp_path / "meta.db"
+    monkeypatch.setenv("DATASAIL_DATABASE_URL", f"sqlite:///{meta_db}")
+    monkeypatch.setenv("DATASAIL_JWT_SECRET", "test-secret")
+
+    from app import db as db_module
+
+    db_module.configure(f"sqlite:///{meta_db}")
+    db_module.init_db()
+
+    from app.main import app
+
+    return TestClient(app)
+
+
+def _login(client, username: str, password: str) -> str:
+    r = client.post("/api/auth/login", json={"username": username, "password": password})
+    assert r.status_code == 200, r.text
+    return r.json()["access_token"]
+
+
+def _auth(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _admin_token(client) -> str:
+    return _login(client, "admin", "admin123")
+
+
+def _audit(client, token: str, **params) -> dict:
+    qs = "&".join(f"{k}={v}" for k, v in params.items() if v)
+    r = client.get(f"/api/admin/audit-logs?{qs}", headers=_auth(token))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _actions(client, token: str, **params) -> list[dict]:
+    return _audit(client, token, **params)["items"]
+
+
+def _make_flow_dsl() -> dict:
+    return {
+        "nodes": [
+            {"id": "n1", "type": "start", "label": "开始", "config": {"params": []}},
+            {"id": "n2", "type": "sql_source", "label": "查",
+             "config": {"datasource_id": 1, "sql": "SELECT 1 AS x", "params": {}}},
+            {"id": "n3", "type": "output", "label": "输出", "config": {"fields": []}},
+        ],
+        "edges": [{"id": "e1", "source": "n1", "target": "n2"}, {"id": "e2", "source": "n2", "target": "n3"}],
+    }
+
+
+def _make_flow(client, token: str, name: str = "审计流程") -> int:
+    r = client.post("/api/flows", json={"name": name, "dsl": _make_flow_dsl()}, headers=_auth(token))
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+# ---------- 登录 / 登出 ----------
+
+def test_login_and_logout_audited(client):
+    token = _admin_token(client)
+    r = client.post("/api/auth/logout", headers=_auth(token))
+    assert r.status_code == 204
+
+    items = _actions(client, token)
+    actions = [(i["action"], i["resource_type"]) for i in items]
+    assert ("login", "auth") in actions
+    assert ("logout", "auth") in actions
+    # 倒序：logout 最新
+    assert items[0]["action"] == "logout"
+    assert items[0]["username"] == "admin"
+    # TestClient 环境有 client.host
+    assert items[0]["ip"]
+
+
+def test_failed_login_audited_without_password(client):
+    _admin_token(client)
+    r = client.post("/api/auth/login", json={"username": "admin", "password": "wrong-pwd-xyz"})
+    assert r.status_code == 401
+    # 不存在的用户也留痕（user_id 可空）
+    client.post("/api/auth/login", json={"username": "ghost_user", "password": "nope-nope-1"})
+
+    items = _actions(client, _admin_token(client), action="login_failed")
+    assert len(items) == 2
+    reasons = {(i["detail"].get("username"), i["detail"].get("reason")) for i in items}
+    assert ("admin", "bad_credentials") in reasons
+    assert ("ghost_user", "bad_credentials") in reasons
+    ghost = [i for i in items if i["detail"].get("username") == "ghost_user"][0]
+    assert ghost["user_id"] is None  # 用户不存在 → user_id 可空，username 在 detail
+    # 密码值绝不落库
+    blob = str(items)
+    assert "wrong-pwd-xyz" not in blob and "nope-nope-1" not in blob
+
+
+def test_disabled_account_login_audited(client):
+    token = _admin_token(client)
+    r = client.post("/api/users", json={"username": "bob", "password": "pass123456"}, headers=_auth(token))
+    bob_id = r.json()["id"]
+    client.patch(f"/api/users/{bob_id}", json={"is_active": False}, headers=_auth(token))
+    client.post("/api/auth/login", json={"username": "bob", "password": "pass123456"})
+
+    items = _actions(client, token, action="login_failed")
+    assert any(i["detail"].get("reason") == "disabled" for i in items)
+
+
+def test_logout_requires_token(client):
+    assert client.post("/api/auth/logout").status_code == 401
+
+
+# ---------- 流程操作 ----------
+
+def test_flow_lifecycle_audited(client):
+    token = _admin_token(client)
+    fid = _make_flow(client, token, "关键流程")
+    # 编辑（PUT）
+    r = client.put(f"/api/flows/{fid}", json={"name": "关键流程v2", "dsl": _make_flow_dsl()}, headers=_auth(token))
+    assert r.status_code == 200
+    # 局部操作（PATCH 归档）
+    client.patch(f"/api/flows/{fid}", json={"archived": True}, headers=_auth(token))
+    # 发布
+    client.post(f"/api/flows/{fid}/publish", headers=_auth(token))
+    # 复制
+    r = client.post(f"/api/flows/{fid}/duplicate", headers=_auth(token))
+    copy_id = r.json()["id"]
+    # 删除
+    assert client.delete(f"/api/flows/{copy_id}", headers=_auth(token)).status_code == 204
+
+    items = _actions(client, token, resource="flow")
+    by_action: dict[str, list[dict]] = {}
+    for i in items:
+        by_action.setdefault(i["action"], []).append(i)
+
+    assert len(by_action["create"]) == 1
+    assert by_action["create"][0]["detail"]["name"] == "关键流程"
+    assert by_action["create"][0]["resource_id"] == fid
+
+    # 倒序返回：PATCH 在前、PUT 在后，按 detail 特征区分
+    put_entry = next(i for i in by_action["update"] if "changed" not in i["detail"])
+    patch_entry = next(i for i in by_action["update"] if "changed" in i["detail"])
+    assert put_entry["detail"]["name"] == "关键流程v2"
+    # PATCH 只改了 archived → changed 列表不含 name
+    assert patch_entry["detail"]["changed"] == ["archived"]
+    assert patch_entry["detail"]["archived"] is True
+
+    assert by_action["publish"][0]["detail"]["version"] == "v1"
+    assert by_action["duplicate"][0]["detail"]["source_id"] == fid
+    assert by_action["delete"][0]["resource_id"] == copy_id
+    assert by_action["delete"][0]["detail"]["name"] == "关键流程v2（副本）"
+
+
+def test_flow_import_audited(client):
+    token = _admin_token(client)
+    import json as _json
+
+    pkg = _json.dumps({"name": "导入的流程", "description": "", "dsl": _make_flow_dsl()}).encode()
+    r = client.post(
+        "/api/flows/import",
+        files={"file": ("pkg.flow.json", pkg, "application/json")},
+        headers=_auth(token),
+    )
+    assert r.status_code == 201
+    items = _actions(client, token, action="import")
+    assert items[0]["detail"]["name"] == "导入的流程"
+    assert items[0]["resource_id"] == r.json()["flow"]["id"]
+
+
+def test_share_audited(client):
+    token = _admin_token(client)
+    fid = _make_flow(client, token)
+    r = client.post(f"/api/flows/{fid}/share", headers=_auth(token))
+    assert r.status_code == 200
+    client.delete(f"/api/flows/{fid}/share", headers=_auth(token))
+
+    items = _actions(client, token, resource="flow_share")
+    assert [i["action"] for i in items] == ["share_revoke", "share_create"]
+    assert items[0]["detail"]["name"] == "审计流程"
+    # token 明文绝不落库
+    assert r.json()["token"] not in str(items)
+
+
+# ---------- 数据源 / API Key / 定时任务 ----------
+
+def test_datasource_audited_password_not_stored(client):
+    token = _admin_token(client)
+    r = client.post(
+        "/api/datasources",
+        json={"name": "订单库", "db_type": "sqlite", "options": {"path": "/tmp/x.db"},
+              "password": "ds-pass-S3cret"},
+        headers=_auth(token),
+    )
+    ds_id = r.json()["id"]
+    assert client.delete(f"/api/datasources/{ds_id}", headers=_auth(token)).status_code == 204
+
+    items = _actions(client, token, resource="datasource")
+    assert [i["action"] for i in items] == ["delete", "create"]
+    assert items[0]["detail"] == {"username": "admin", "name": "订单库"}
+    assert "ds-pass-S3cret" not in str(items)
+
+
+def test_apikey_audited_key_not_stored(client):
+    token = _admin_token(client)
+    fid = _make_flow(client, token)
+    client.post(f"/api/flows/{fid}/publish", headers=_auth(token))
+    r = client.post(
+        "/api/apikeys",
+        json={"name": "生产Key", "flow_id": fid, "rate_limit_per_minute": 60},
+        headers=_auth(token),
+    )
+    raw_key = r.json()["key"]
+    key_id = r.json()["id"]
+    client.patch(f"/api/apikeys/{key_id}?enabled=false", headers=_auth(token))
+    assert client.delete(f"/api/apikeys/{key_id}", headers=_auth(token)).status_code == 204
+
+    items = _actions(client, token, resource="api_key")
+    assert [i["action"] for i in items] == ["delete", "disable", "create"]
+    assert items[2]["detail"] == {"username": "admin", "name": "生产Key", "flow_id": fid}
+    assert raw_key not in str(items)
+
+
+def test_schedule_audited_params_not_stored(client):
+    token = _admin_token(client)
+    fid = _make_flow(client, token)
+    client.post(f"/api/flows/{fid}/publish", headers=_auth(token))
+    r = client.post(
+        "/api/schedules",
+        json={"name": "每日汇总", "flow_id": fid, "version": "v1", "cron": "0 9 * * *",
+              "params": {"secret_token": "sk-super-secret-999", "date": "{{today}}"},
+              "enabled": True},
+        headers=_auth(token),
+    )
+    sid = r.json()["id"]
+    client.patch(f"/api/schedules/{sid}", json={"enabled": False, "params": {"secret_token": "new-value"}},
+                 headers=_auth(token))
+    assert client.delete(f"/api/schedules/{sid}", headers=_auth(token)).status_code == 204
+
+    items = _actions(client, token, resource="schedule")
+    assert [i["action"] for i in items] == ["delete", "update", "create"]
+    create_entry = items[2]
+    assert create_entry["detail"]["cron"] == "0 9 * * *"
+    assert "params" not in create_entry["detail"]  # 参数值不落库
+    assert "sk-super-secret-999" not in str(items)
+    assert "new-value" not in str(items)
+    # update 只记字段名列表（按路由固定顺序）
+    assert items[1]["detail"]["changed"] == ["params", "enabled"]
+
+
+# ---------- 用户管理 ----------
+
+def test_user_management_audited_password_not_stored(client):
+    token = _admin_token(client)
+    r = client.post("/api/users", json={"username": "alice", "password": "alice-pw-1", "is_admin": False},
+                    headers=_auth(token))
+    alice_id = r.json()["id"]
+    client.patch(f"/api/users/{alice_id}", json={"password": "alice-pw-2", "is_active": False}, headers=_auth(token))
+
+    items = _actions(client, token, resource="user")
+    assert [i["action"] for i in items] == ["update", "create"]
+    assert items[1]["detail"]["username"] == "alice"
+    assert items[1]["detail"]["is_admin"] is False
+    assert items[0]["detail"]["changed"] == ["password", "is_active"]
+    blob = str(items)
+    assert "alice-pw-1" not in blob and "alice-pw-2" not in blob
+
+
+# ---------- 权限 / 筛选 / 分页 ----------
+
+def test_audit_logs_admin_only(client):
+    token = _admin_token(client)
+    client.post("/api/users", json={"username": "alice", "password": "pass123456"}, headers=_auth(token))
+    t2 = _login(client, "alice", "pass123456")
+
+    assert client.get("/api/admin/audit-logs", headers=_auth(t2)).status_code == 403
+    assert client.get("/api/admin/audit-logs").status_code == 401
+    # 管理员可查
+    assert client.get("/api/admin/audit-logs", headers=_auth(token)).status_code == 200
+
+
+def test_audit_filter_by_action_and_resource(client):
+    token = _admin_token(client)
+    _make_flow(client, token, "筛选流程")
+
+    by_action = _actions(client, token, action="create", resource="flow")
+    assert len(by_action) == 1
+    assert by_action[0]["detail"]["name"] == "筛选流程"
+
+    by_resource = _actions(client, token, resource="auth")
+    assert all(i["resource_type"] == "auth" for i in by_resource)
+
+
+def test_audit_filter_by_username(client):
+    token = _admin_token(client)
+    client.post("/api/users", json={"username": "alice", "password": "pass123456"}, headers=_auth(token))
+    t2 = _login(client, "alice", "pass123456")
+    _make_flow(client, t2, "alice的流程")  # alice 的操作
+
+    items = _actions(client, token, user="alice")
+    assert items and all(i["username"] == "alice" for i in items)
+    # admin 的登录记录不应出现在 alice 的过滤结果里
+    assert all(i["username"] == "alice" for i in items)
+
+
+def test_audit_pagination(client):
+    token = _admin_token(client)
+    for i in range(5):
+        _make_flow(client, token, f"分页流程{i}")
+
+    total = _audit(client, token)["total"]
+    p1 = _audit(client, token, page=1, page_size=3)
+    assert p1["total"] == total and len(p1["items"]) == 3
+    p2 = _audit(client, token, page=2, page_size=3)
+    assert len(p2["items"]) == min(3, total - 3)
+    # 倒序且两页不重叠
+    ids1 = [i["id"] for i in p1["items"]]
+    ids2 = [i["id"] for i in p2["items"]]
+    assert ids1 == sorted(ids1, reverse=True)
+    assert not set(ids1) & set(ids2)
+    assert max(ids2) < min(ids1)
+
+
+def test_audit_page_size_capped(client):
+    token = _admin_token(client)
+    r = client.get("/api/admin/audit-logs?page_size=999", headers=_auth(token))
+    assert r.status_code == 422  # le=100

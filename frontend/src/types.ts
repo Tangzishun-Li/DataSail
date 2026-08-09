@@ -15,6 +15,10 @@ export type NodeType =
   | 'note'
   | 'chart'
 
+  | 'validate'
+
+  | 'window'
+
 export type NodeCategory = 'input' | 'process' | 'output'
 
 export interface FlowNode {
@@ -33,6 +37,16 @@ export interface FlowEdge {
   condition?: boolean
 }
 
+/** 画布节点分组（C5：框选成组）。仅前端可视组织；可选字段，老流程不写 groups 行为不变。 */
+export interface FlowGroup {
+  id: string
+  label: string
+  color: string
+  node_ids: string[]
+  /** 折叠成标题条（视图状态，随 DSL 持久化） */
+  collapsed?: boolean
+}
+
 export interface FlowDSL {
   nodes: FlowNode[]
   edges: FlowEdge[]
@@ -42,6 +56,8 @@ export interface FlowDSL {
    * 在试运行结果表头、画布属性面板、节点编辑处可见。
    */
   field_notes?: Record<string, string>
+  /** 节点分组（C5）：分组 id 唯一，node_ids 必须引用流程内存在的节点 */
+  groups?: FlowGroup[]
 }
 
 export interface StartParam {
@@ -62,6 +78,21 @@ export interface DataSource {
   username: string
   options: Record<string, any>
   owner_id?: number | null
+}
+
+// 表结构浏览器（GET /api/datasources/{id}/tables）
+export interface TableColumn {
+  name: string
+  type: string
+  nullable: boolean
+  primary_key: boolean
+  default: any
+}
+
+export interface TableSchema {
+  name: string
+  row_count: number | null
+  columns: TableColumn[]
 }
 
 // 当前登录用户（/api/auth/me）
@@ -97,7 +128,7 @@ export interface DebugResult {
     }
   } | null
   duration_ms: number
-  node_outputs: Record<string, { schema: { name: string; type: string }[]; records: any[] }>
+  node_outputs: Record<string, NodeOutputFrame>
   /** Run 13：node_id -> ok/error（着色：绿/红/灰） */
   node_status?: Record<string, 'ok' | 'error'>
   node_errors?: Record<string, string>
@@ -105,6 +136,13 @@ export interface DebugResult {
   node_durations?: Record<string, number>
   /** Run 13：多输出节点（node_id -> 最终输出） */
   outputs?: Record<string, { records: any[]; count: number } | any[] | null>
+}
+
+/** 节点中间输出帧（E3：cached = 该节点本次是否命中结果缓存） */
+export interface NodeOutputFrame {
+  schema: { name: string; type: string }[]
+  records: any[]
+  cached?: boolean
 }
 
 export interface FlowRun {
@@ -117,12 +155,79 @@ export interface FlowRun {
   error: string
   row_count: number
   params_keys: string[]
+  has_snapshot: boolean
   created_at: string | null
   /** Run 13 运行详情：完整入参 / 出参 / 节点耗时 */
   params?: Record<string, any> | null
   output?: any
-  node_outputs?: Record<string, { schema: { name: string; type: string }[]; records: any[] }> | null
+  node_outputs?: Record<string, NodeOutputFrame> | null
   node_durations?: Record<string, number> | null
+}
+
+// ---------- 版本对比（C4：DSL diff） ----------
+export interface DslDiffChange {
+  field: string
+  /** 字段在对应版本不存在时省略该键 */
+  before?: any
+  after?: any
+}
+
+export interface DslDiffNode {
+  id: string
+  type: string
+  label: string
+  config?: Record<string, any>
+  changes?: DslDiffChange[]
+}
+
+export interface DslDiffEdge {
+  id: string
+  source: string
+  target: string
+  condition?: boolean
+  before?: { source: string; target: string; condition?: boolean }
+  after?: { source: string; target: string; condition?: boolean }
+}
+
+export interface DslDiffResult {
+  from_version: string
+  to_version: string
+  summary: {
+    nodes_added: number
+    nodes_removed: number
+    nodes_modified: number
+    edges_added: number
+    edges_removed: number
+    edges_modified: number
+  }
+  nodes: { added: DslDiffNode[]; removed: DslDiffNode[]; modified: DslDiffNode[] }
+  edges: { added: DslDiffEdge[]; removed: DslDiffEdge[]; modified: DslDiffEdge[] }
+}
+
+/** 两次运行结果对比（D2） */
+export interface RunDiffRow {
+  state: 'added' | 'removed' | 'modified' | 'unchanged'
+  old: Record<string, any> | null
+  new: Record<string, any> | null
+}
+
+export interface RunDiff {
+  run_id: number
+  against_id: number
+  summary: {
+    old_row_count: number
+    new_row_count: number
+    added: number | null
+    removed: number | null
+    modified: number | null
+    unchanged: number | null
+    columns: string[]
+    key: string | null
+    full: boolean
+    col_changed: string[]
+  }
+  rows: RunDiffRow[]
+  note: string | null
 }
 
 export interface ScheduleItem {
@@ -152,6 +257,47 @@ export interface ScheduleRun {
   row_count: number
   params_keys: string[]
   created_at: string | null
+}
+
+// ---------- 审计日志（D4：管理员可查关键操作留痕） ----------
+export interface AuditLogItem {
+  id: number
+  user_id: number | null
+  username: string
+  action: string
+  resource_type: string
+  resource_id: number | null
+  detail: Record<string, any>
+  ip: string
+  created_at: string | null
+}
+
+/** 操作 → 中文标签（与后端 action 取值对齐） */
+export const AUDIT_ACTION_LABEL: Record<string, string> = {
+  login: '登录',
+  login_failed: '登录失败',
+  logout: '登出',
+  create: '创建',
+  update: '编辑',
+  publish: '发布',
+  delete: '删除',
+  duplicate: '复制',
+  import: '导入',
+  share_create: '生成分享',
+  share_revoke: '撤销分享',
+  enable: '启用',
+  disable: '禁用',
+}
+
+/** 资源类型 → 中文标签（与后端 resource_type 取值对齐） */
+export const AUDIT_RESOURCE_LABEL: Record<string, string> = {
+  auth: '认证',
+  flow: '流程',
+  flow_share: '分享链接',
+  datasource: '数据源',
+  api_key: 'API Key',
+  user: '用户',
+  schedule: '定时任务',
 }
 
 // ---------- 运行监控统计 ----------
@@ -216,6 +362,10 @@ export const NODE_META: Record<NodeType, NodeMeta> = {
   script: { label: '脚本计算', color: '#84cc16', category: 'process', description: '逐条表达式顺序求值，后一条可用前一条结果（专业模式）' },
   branch: { label: '条件分支', color: '#f59e0b', category: 'process', description: 'if/else 路由（是/否出边）' },
   chart: { label: '图表', color: '#f472b6', category: 'output', description: '数据聚合后直接出图（柱状/折线/饼图）' },
+
+  validate: { label: '数据校验', color: '#f43f5e', category: 'process', description: '按规则校验数据质量（非空/类型/范围/枚举/正则）' },
+
+  window: { label: '窗口函数', color: '#f97316', category: 'process', description: 'row_number/rank/lag 分区排序（over 语义）：分组 TopN、环比对比' },
   output: { label: '输出', color: '#a78bfa', category: 'output', description: 'JSON 响应（字段裁剪/重命名）' },
   note: { label: '便签', color: '#facc15', category: 'process', description: '画布注释（纯备注，不参与数据流执行）' },
 }
