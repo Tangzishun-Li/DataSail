@@ -74,6 +74,11 @@ docker run --rm datasail/backend:test-amd64 python -c "import app.main"
 
 # 前端镜像 nginx 可启动
 docker run --rm datasail/frontend:test-amd64 nginx -v
+
+# 完整启动验证（nginx.conf 反代 upstream "backend"，单容器无该主机名会
+# emerg 退出；compose 网络下由服务名解析，无此问题）：
+docker run --rm -d -p 8080:80 --add-host backend:host-gateway \
+  datasail/frontend:test-amd64 && curl -I localhost:8080
 ```
 
 ## 3. 一次构建双架构（manifest 推送）
