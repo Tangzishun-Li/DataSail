@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 import pytest
@@ -354,3 +355,95 @@ def test_audit_page_size_capped(client):
     token = _admin_token(client)
     r = client.get("/api/admin/audit-logs?page_size=999", headers=_auth(token))
     assert r.status_code == 422  # le=100
+
+
+# ---------- O3 审计日志导出 ----------
+
+
+def _export(client, token: str, **params) -> tuple[int, bytes, dict]:
+    qs = "&".join(f"{k}={v}" for k, v in params.items())
+    r = client.get(f"/api/admin/audit-logs/export?{qs}" if qs else "/api/admin/audit-logs/export",
+                   headers=_auth(token))
+    assert r.status_code == 200, r.text
+    # httpx Headers 的键是小写，统一转小写字典便于断言
+    return r.status_code, r.content, {k.lower(): v for k, v in r.headers.items()}
+
+
+def _csv_rows(content: bytes) -> list[list[str]]:
+    import csv as _csv
+    import io as _io
+
+    assert content.startswith(b"\xef\xbb\xbf")  # utf-8-sig BOM（Excel 中文兼容）
+    return list(_csv.reader(_io.StringIO(content.decode("utf-8-sig"))))
+
+
+def test_audit_export_filtered_rows_match_list(client):
+    """导出带过滤（action+resource+user）时，行集合与列表接口一致且列值正确。"""
+    token = _admin_token(client)
+    _make_flow(client, token, "导出流程A")
+    _make_flow(client, token, "导出,流程B")  # 逗号进 detail JSON → CSV 引号转义
+    client.post("/api/users", json={"username": "alice", "password": "pass123456"}, headers=_auth(token))
+    t2 = _login(client, "alice", "pass123456")
+    _make_flow(client, t2, "alice的流程")  # alice 的操作不应出现在 admin 过滤结果里
+
+    _, content, _ = _export(client, token, action="create", resource="flow", user="admin")
+    rows = _csv_rows(content)
+    assert rows[0] == ["id", "time", "username", "action", "resource_type", "resource_id", "detail", "ip"]
+    data = rows[1:]
+    assert len(data) == 2  # 只有 admin 的两条 create；alice 的 create 被过滤掉
+    # 与列表接口同过滤条件的返回集合一致（id 倒序）
+    listed = _actions(client, token, action="create", resource="flow", user="admin")
+    assert [int(r[0]) for r in data] == [i["id"] for i in listed]
+    for r, item in zip(data, listed):
+        assert r[1] == item["created_at"]  # time 为 ISO 文本
+        assert r[2] == "admin"
+        assert r[3] == "create"
+        assert r[4] == "flow"
+        assert r[5] == str(item["resource_id"])
+        assert r[7]  # ip 非空
+        # detail 单元格是 JSON 文本（含逗号的流程名也完好）
+        detail = json.loads(r[6])
+        assert detail["username"] == "admin" and detail["name"]
+
+
+def test_audit_export_no_filter_full(client):
+    """无过滤导出 = 全量（行数与列表 total 一致），时间倒序。"""
+    token = _admin_token(client)
+    for i in range(3):
+        _make_flow(client, token, f"全量导出{i}")
+
+    total = _audit(client, token)["total"]
+    _, content, headers = _export(client, token)
+    rows = _csv_rows(content)
+    assert len(rows) == total + 1  # 表头 + 全量行
+    ids = [int(r[0]) for r in rows[1:]]
+    assert ids == sorted(ids, reverse=True)
+    assert headers["x-datasail-export-rows"] == str(total)
+
+
+def test_audit_export_max_rows_truncation(client):
+    """max_rows 截断：响应头标记 truncated，只导出上限行。"""
+    token = _admin_token(client)
+    for i in range(5):
+        _make_flow(client, token, f"截断流程{i}")
+
+    _, content, headers = _export(client, token, max_rows=2)
+    assert headers.get("x-datasail-export-truncated") == "true"
+    assert headers["x-datasail-export-rows"] == "2"
+    rows = _csv_rows(content)
+    assert len(rows) == 3  # 表头 + 2 行
+
+
+def test_audit_export_admin_only(client):
+    """导出与列表同权限：未登录 401，普通用户 403。"""
+    token = _admin_token(client)
+    client.post("/api/users", json={"username": "alice", "password": "pass123456"}, headers=_auth(token))
+    t2 = _login(client, "alice", "pass123456")
+
+    assert client.get("/api/admin/audit-logs/export").status_code == 401
+    assert client.get("/api/admin/audit-logs/export", headers=_auth(t2)).status_code == 403
+    # 管理员 200 且是 CSV 附件
+    r = client.get("/api/admin/audit-logs/export", headers=_auth(token))
+    assert r.status_code == 200
+    assert "text/csv" in r.headers["content-type"]
+    assert "attachment" in r.headers["content-disposition"]

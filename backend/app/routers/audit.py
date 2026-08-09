@@ -1,15 +1,31 @@
-"""审计日志查询（仅管理员，D4/E2）。
+"""审计日志查询（仅管理员，D4/E2）+ 全量导出（O3）。
 
 GET /api/admin/audit-logs?user=&action=&resource=&page=&page_size=
 - user：按用户名过滤（精确匹配；同时匹配 detail 中冗余的 username，用户被删除后仍可查）
 - action：操作类型精确匹配；resource：资源类型精确匹配
 - 时间倒序（id desc），分页返回
+
+GET /api/admin/audit-logs/export?user=&action=&resource=&max_rows=
+- 过滤条件与列表接口完全一致（同 query 参数），不分页：按 id 倒序全量导出
+- 返回 CSV（StreamingResponse，utf-8-sig BOM 与 runs.py 运行结果导出同口径，Excel 中文兼容）
+- 列：id, time(ISO), username, action, resource_type, resource_id, detail(JSON 文本), ip；
+  detail 经 _export_cell 处理（None→空串、对象→JSON 文本），单元格逗号/引号由 csv 模块转义
+- 超大导出保护：max_rows（默认 50000，上限 100 万）截断，截断时响应头
+  X-DataSail-Export-Truncated=true，实际行数见 X-DataSail-Export-Rows
 """
 
 from __future__ import annotations
 
+import csv
+import io
+import json
+from datetime import datetime
+from typing import Iterator
+
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from sqlalchemy import String, and_, cast, or_
+from sqlalchemy.orm import Query as SAQuery
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -18,17 +34,13 @@ from .deps import require_admin
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
+# 导出行数上限（防超大导出拖垮内存/客户端）：默认 5 万，可显式调大，上限 100 万
+DEFAULT_EXPORT_MAX_ROWS = 50000
+EXPORT_MAX_ROWS_LIMIT = 1_000_000
 
-@router.get("/audit-logs")
-def list_audit_logs(
-    user: str = Query(default=""),
-    action: str = Query(default=""),
-    resource: str = Query(default=""),
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=20, ge=1, le=100),
-    db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
-):
+
+def _apply_filters(db: Session, user: str, action: str, resource: str) -> SAQuery:
+    """列表/导出共用的过滤查询（user/action/resource 三条件与列表接口完全一致）。"""
     q = db.query(AuditLog).outerjoin(User, AuditLog.user_id == User.id)
     if user:
         # 优先按关联用户精确匹配；匿名条目（user_id 为空，如登录失败尝试不存在的用户）
@@ -46,6 +58,58 @@ def list_audit_logs(
         q = q.filter(AuditLog.action == action)
     if resource:
         q = q.filter(AuditLog.resource_type == resource)
+    return q
+
+
+def _export_cell(v) -> str:
+    """CSV 单元格：None → 空串；对象 → JSON 文本（与 runs.py 运行结果导出同口径）。"""
+    if v is None:
+        return ""
+    if isinstance(v, (dict, list)):
+        return json.dumps(v, ensure_ascii=False)
+    return v
+
+
+def _csv_stream(rows: list[AuditLog]) -> Iterator[str]:
+    """审计行 → CSV 文本流：BOM + 表头先行，随后按 ~64KB 分块 yield。"""
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["id", "time", "username", "action", "resource_type", "resource_id", "detail", "ip"])
+    yield "\ufeff" + buf.getvalue()
+    buf.seek(0)
+    buf.truncate(0)
+    for r in rows:
+        w.writerow(
+            [
+                r.id,
+                r.created_at.isoformat() if r.created_at else "",
+                (r.user.username if r.user else "") or (r.detail or {}).get("username", ""),
+                r.action,
+                r.resource_type,
+                _export_cell(r.resource_id),
+                _export_cell(r.detail),
+                r.ip or "",
+            ]
+        )
+        if buf.tell() > 64 * 1024:
+            yield buf.getvalue()
+            buf.seek(0)
+            buf.truncate(0)
+    if buf.tell():
+        yield buf.getvalue()
+
+
+@router.get("/audit-logs")
+def list_audit_logs(
+    user: str = Query(default=""),
+    action: str = Query(default=""),
+    resource: str = Query(default=""),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    q = _apply_filters(db, user, action, resource)
 
     total = q.count()
     rows = (
@@ -74,3 +138,42 @@ def list_audit_logs(
         "page": page,
         "page_size": page_size,
     }
+
+
+@router.get("/audit-logs/export")
+def export_audit_logs(
+    user: str = Query(default=""),
+    action: str = Query(default=""),
+    resource: str = Query(default=""),
+    max_rows: int = Query(
+        default=DEFAULT_EXPORT_MAX_ROWS,
+        ge=1,
+        le=EXPORT_MAX_ROWS_LIMIT,
+        description="导出行数上限，超出截断（响应头 X-DataSail-Export-Truncated=true）",
+    ),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    """审计日志全量导出（CSV，仅管理员；合规留档/安全事件调查/交接用）。
+
+    取舍说明：过滤条件与列表接口完全一致；按 id 倒序、不分页一次性导出。
+    max_rows 兜底防超大导出（默认 5 万行，可显式调大至 100 万）——超出即截断，
+    截断标志走 X-DataSail-Export-Truncated 响应头（文件本身保持纯数据，Excel 可直接打开）。
+    """
+    q = _apply_filters(db, user, action, resource)
+    rows = q.order_by(AuditLog.id.desc()).limit(max_rows + 1).all()
+    truncated = len(rows) > max_rows
+    rows = rows[:max_rows]
+    headers = {
+        "Content-Disposition": (
+            f'attachment; filename="audit_logs_{datetime.now():%Y%m%d_%H%M%S}.csv"'
+        ),
+        "X-DataSail-Export-Rows": str(len(rows)),
+    }
+    if truncated:
+        headers["X-DataSail-Export-Truncated"] = "true"
+    return StreamingResponse(
+        _csv_stream(rows),
+        media_type="text/csv; charset=utf-8",
+        headers=headers,
+    )
