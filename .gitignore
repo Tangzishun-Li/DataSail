@@ -4,6 +4,7 @@ __pycache__/
 .venv/
 backend/datasail.db
 backend/.secret_key
+backend/logs/
 .pytest_cache/
 
 # Node

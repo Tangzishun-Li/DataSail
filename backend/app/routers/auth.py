@@ -1,6 +1,8 @@
 """认证：JWT 登录 + 当前用户信息。"""
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
@@ -12,14 +14,20 @@ from .deps import get_current_user
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
+logger = logging.getLogger(__name__)
+
 
 @router.post("/login", response_model=TokenResponse)
 def login(body: LoginRequest, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.username == body.username).first()
     if not user or not verify_password(body.password, user.password_hash):
+        # W11 与 W9 审计呼应：只记用户名与失败原因，绝不记录密码原文
+        logger.warning("login failed user=%s reason=bad_credentials", body.username)
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     if not user.is_active:
+        logger.warning("login failed user=%s reason=disabled", body.username)
         raise HTTPException(status_code=403, detail="账号已被禁用，请联系管理员")
+    logger.info("login success user=%s", body.username)
     return TokenResponse(
         access_token=create_access_token(user.id, user.username, user.is_admin)
     )
