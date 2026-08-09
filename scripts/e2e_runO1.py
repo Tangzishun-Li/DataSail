@@ -41,7 +41,7 @@ def main():
     # ---- 后端接口（公开，无需登录） ----
     meta = api("/api/meta")
     check("meta 公开返回产品名 DataSail", meta.get("name") == "DataSail", str(meta.get("name")))
-    check("meta 版本为 1.0.0", meta.get("version") == "1.0.0", str(meta.get("version")))
+    check("meta 版本为 1.1.0", meta.get("version") == "1.1.0", str(meta.get("version")))
     check("meta 含 environment", isinstance(meta.get("environment"), str) and bool(meta["environment"]))
 
     try:
@@ -67,6 +67,9 @@ def main():
             page.fill("input:not([type=password])", "admin")
             page.fill("input[type=password]", "admin123")
             page.click("button[type=submit], button:has-text('登录')")
+            # F8 合并后登录默认落工作台 /dashboard：先等登录态落地，再直达流程页
+            page.wait_for_url("**/#/dashboard", timeout=10000)
+            page.goto(BASE + "/#/flows")
             page.wait_for_url("**/#/flows", timeout=10000)
 
             # 打开关于弹窗
@@ -76,7 +79,7 @@ def main():
             modal = page.locator(".ds-modal-in")
             check("弹窗展示产品名行", modal.locator("text=产品名").count() == 1)
             check("弹窗展示当前版本行", modal.locator("text=当前版本").count() == 1)
-            check("弹窗版本值为 1.0.0（后端 /api/meta）", modal.locator("text=1.0.0").count() >= 1)
+            check("弹窗版本值为 1.1.0（后端 /api/meta）", modal.locator("text=1.1.0").count() >= 1)
             check("弹窗展示前端构建版本行", modal.locator("text=前端构建版本").count() == 1)
             check("弹窗展示后端地址行", modal.locator("text=后端地址").count() == 1)
 
