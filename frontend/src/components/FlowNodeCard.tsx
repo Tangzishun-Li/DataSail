@@ -1,5 +1,5 @@
 import { Handle, Position } from '@xyflow/react'
-import { NODE_META } from '../types'
+import { NOTE_COLORS, NOTE_FONT_SIZES, NODE_META } from '../types'
 import type { RFNodeData } from '../lib/dsl'
 
 /** 试运行着色：ok 绿 / error 红 / 未执行灰（Run 13） */
@@ -12,19 +12,27 @@ const STATUS_BORDER: Record<'ok' | 'error', string> = {
 
 export default function FlowNodeCard({ data, selected }: { data: RFNodeData; selected?: boolean }) {
   const meta = NODE_META[data.nodeType]
-  // 便签节点：纯注释卡片，无连接点
+  // 便签节点：纯注释卡片，无连接点；底色/字号来自 config（C9）
   if (data.nodeType === 'note') {
+    const c = NOTE_COLORS[data.config?.color] ?? NOTE_COLORS.yellow
+    const fs = NOTE_FONT_SIZES[data.config?.font_size] ?? NOTE_FONT_SIZES.md
     return (
       <div
-        className={`w-44 rounded-lg border bg-[#fef9c3]/95 shadow-[0_2px_10px_rgba(0,0,0,0.45)] transition-colors ${
-          selected ? 'border-[#f59e0b] ring-2 ring-[#f59e0b]/30' : 'border-[#eab308]/40 hover:border-[#f59e0b]'
+        className={`w-44 rounded-lg border shadow-[0_2px_10px_rgba(0,0,0,0.45)] transition-colors ${
+          selected ? 'ring-2 ring-[#f59e0b]/40' : 'hover:brightness-95'
         }`}
+        style={{ backgroundColor: c.bg, borderColor: selected ? '#f59e0b' : c.border }}
       >
-        <div className="flex items-center gap-1.5 border-b border-[#eab308]/20 px-3 py-1.5">
-          <span className="text-[11px] font-semibold text-[#854d0e]">{data.label || '便签'}</span>
+        <div className="flex items-center gap-1.5 border-b px-3 py-1.5" style={{ borderColor: `${c.border}33` }}>
+          <span className="text-[11px] font-semibold" style={{ color: c.text }}>
+            {data.label || '便签'}
+          </span>
         </div>
-        <div className="whitespace-pre-wrap break-words px-3 py-2 text-xs leading-relaxed text-[#713f12]">
-          {data.config?.text || <span className="text-[#a16207]/60">双击编辑便签内容…</span>}
+        <div
+          className={`whitespace-pre-wrap break-words px-3 py-2 leading-relaxed ${fs.cls}`}
+          style={{ color: c.text }}
+        >
+          {data.config?.text || <span className="opacity-60">双击编辑便签内容…</span>}
         </div>
       </div>
     )

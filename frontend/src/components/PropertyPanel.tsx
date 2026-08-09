@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Edge, Node } from '@xyflow/react'
 import { dataSourceApi, filesApi } from '../api/client'
-import { NODE_META } from '../types'
+import { NODE_META, NOTE_COLORS, NOTE_FONT_SIZES } from '../types'
 import type { StartParam } from '../types'
 import type { RFNodeData } from '../lib/dsl'
 import { Select, Toggle } from './ui'
@@ -321,13 +321,40 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
         {nodeType === 'excel_source' && <ExcelSourceEditor cfg={cfg} patchCfg={patchCfg} />}
 
         {nodeType === 'note' && (
-          <TextArea
-            label="便签内容"
-            value={cfg.text}
-            onChange={(v) => patchCfg({ text: v })}
-            rows={6}
-            placeholder="写点备注：数据口径、待办、说明…（便签不参与数据流执行）"
-          />
+          <>
+            <TextArea
+              label="便签内容"
+              value={cfg.text}
+              onChange={(v) => patchCfg({ text: v })}
+              rows={6}
+              placeholder="写点备注：数据口径、待办、说明…（便签不参与数据流执行）"
+            />
+            <Field label="底色" hint="画布显示用样式，不影响流程执行">
+              <div className="flex gap-1.5">
+                {Object.entries(NOTE_COLORS).map(([key, c]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    data-note-color={key}
+                    title={c.name}
+                    onClick={() => patchCfg({ color: key })}
+                    className={`h-7 w-7 rounded-md border transition-transform hover:scale-105 ${
+                      (cfg.color || 'yellow') === key ? 'ring-2 ring-[#f59e0b] ring-offset-1 ring-offset-[#1c1c1f]' : ''
+                    }`}
+                    style={{ backgroundColor: c.bg, borderColor: c.border }}
+                    aria-label={`底色：${c.name}`}
+                  />
+                ))}
+              </div>
+            </Field>
+            <SelectField
+              label="字号"
+              value={cfg.font_size || 'md'}
+              options={Object.keys(NOTE_FONT_SIZES)}
+              onChange={(v) => patchCfg({ font_size: v })}
+              optionLabels={Object.fromEntries(Object.entries(NOTE_FONT_SIZES).map(([k, v]) => [k, v.name]))}
+            />
+          </>
         )}
 
         {nodeType === 'join' && (

@@ -49,7 +49,7 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
     case 'output':
       return { fields: [] }
     case 'note':
-      return { text: '' }
+      return { text: '', color: 'yellow', font_size: 'md' }
   }
 }
 

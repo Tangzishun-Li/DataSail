@@ -213,3 +213,19 @@ export const NODE_CATEGORY_LABEL: Record<NodeCategory, string> = {
   process: '处理',
   output: '输出',
 }
+
+/* ---------- 便签节点样式（C9）：预设底色 + 字号 ---------- */
+
+export const NOTE_COLORS: Record<string, { name: string; bg: string; border: string; text: string }> = {
+  yellow: { name: '黄', bg: '#fef9c3', border: '#eab308', text: '#713f12' },
+  pink: { name: '粉', bg: '#fce7f3', border: '#ec4899', text: '#9d174d' },
+  blue: { name: '蓝', bg: '#dbeafe', border: '#3b82f6', text: '#1e40af' },
+  green: { name: '绿', bg: '#dcfce7', border: '#22c55e', text: '#166534' },
+}
+
+/** 字号档位：value -> Tailwind 文本类（卡片正文用） */
+export const NOTE_FONT_SIZES: Record<string, { name: string; cls: string }> = {
+  sm: { name: '小', cls: 'text-[11px]' },
+  md: { name: '中', cls: 'text-xs' },
+  lg: { name: '大', cls: 'text-sm' },
+}
