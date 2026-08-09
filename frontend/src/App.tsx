@@ -13,6 +13,7 @@ import UsersPage from './pages/UsersPage'
 import DocsPage from './pages/DocsPage'
 import { authApi, clearMe, clearToken, getApiBase, getMe, getToken } from './api/client'
 import { ToastHost } from './components/Toast'
+import ErrorBoundary from './components/ErrorBoundary'
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -152,39 +153,63 @@ function Layout() {
         </div>
       </header>
       <main className="min-h-0 flex-1 overflow-auto bg-[#151517]">
-        <Routes>
-          <Route path="/" element={<Navigate to="/flows" replace />} />
-          <Route path="/flows" element={<FlowsPage />} />
-          <Route path="/flows/:id" element={<FlowEditorPage />} />
-          <Route path="/datasources" element={<DataSourcesPage />} />
-          <Route path="/apikeys" element={<ApiKeysPage />} />
-          <Route path="/schedules" element={<SchedulesPage />} />
-          <Route path="/monitor" element={<MonitorPage />} />
-          <Route path="/users" element={<UsersPage />} />
-          <Route path="/docs" element={<DocsPage />} />
-        </Routes>
+        {/* 页内级错误边界：页面崩溃只替换内容区，顶栏导航保持可用（resetKey=pathname 导航即复位） */}
+        <ErrorBoundary resetKey={location.pathname} className="min-h-full justify-center">
+          <Routes>
+            <Route path="/" element={<Navigate to="/flows" replace />} />
+            <Route path="/flows" element={<FlowsPage />} />
+            <Route
+              path="/flows/:id"
+              element={
+                /* 画布编辑器单独一层：编辑器崩溃不影响导航栏 */
+                <ErrorBoundary resetKey={location.pathname} className="min-h-full justify-center">
+                  <FlowEditorPage />
+                </ErrorBoundary>
+              }
+            />
+            <Route path="/datasources" element={<DataSourcesPage />} />
+            <Route path="/apikeys" element={<ApiKeysPage />} />
+            <Route path="/schedules" element={<SchedulesPage />} />
+            <Route path="/monitor" element={<MonitorPage />} />
+            <Route path="/users" element={<UsersPage />} />
+            <Route path="/docs" element={<DocsPage />} />
+          </Routes>
+        </ErrorBoundary>
       </main>
     </div>
+  )
+}
+
+/** 路由树（在 HashRouter 内，可用 useLocation 驱动错误边界复位） */
+function AppRoutes() {
+  const location = useLocation()
+  return (
+    <>
+      <ToastHost />
+      {/* 页面级错误边界：任何页面崩溃都给出可恢复的兜底 UI，不再整页白屏 */}
+      <ErrorBoundary resetKey={location.pathname} className="h-full justify-center">
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          {/* 只读分享视图：公开路由（不要求登录），token 鉴权在后端 */}
+          <Route path="/share/:token" element={<SharePage />} />
+          <Route
+            path="/*"
+            element={
+              <RequireAuth>
+                <Layout />
+              </RequireAuth>
+            }
+          />
+        </Routes>
+      </ErrorBoundary>
+    </>
   )
 }
 
 export default function App() {
   return (
     <HashRouter>
-      <ToastHost />
-      <Routes>
-        <Route path="/login" element={<LoginPage />} />
-        {/* 只读分享视图：公开路由（不要求登录），token 鉴权在后端 */}
-        <Route path="/share/:token" element={<SharePage />} />
-        <Route
-          path="/*"
-          element={
-            <RequireAuth>
-              <Layout />
-            </RequireAuth>
-          }
-        />
-      </Routes>
+      <AppRoutes />
     </HashRouter>
   )
 }
