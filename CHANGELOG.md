@@ -1,7 +1,34 @@
 # Changelog — DataSail 数帆
 
-> 版本号以 backend APP_VERSION 为单一来源（0.2.0），各端展示版本一律从后端读取，不在多处硬编码。
+> 版本号以 backend APP_VERSION 为单一来源（1.0.0），各端展示版本一律从后端读取，不在多处硬编码。
 > 变更记录按语义化版本组织（MAJOR.MINOR.PATCH），发布规范见 [docs/versioning.md](docs/versioning.md)。
+
+## [1.0.0] — 首个正式发行版（Run16 存档点）
+
+> 首发版本：Run16 大合并（25 分支整合）后的存档点，回归全绿
+> （460 pytest + 29 项 INTEG 综合冒烟 + tsc/vite build + 0 JS error）后定档发布。
+> 功能明细 = 0.1.0 功能底座（Run7–15）+ 0.2.0 批次（Run16），见 docs/轨迹日志.md 轮次记录。
+
+### Added
+
+- **首个正式发行版（milestone）**：从 0.x 迭代阶段转正为 1.0.0 稳定发行线，
+  能力覆盖多用户权限 / SQL 浏览器 / 画布工程 / DSL 引擎 / 数据校验·窗口函数·缓存·AI 生成节点 /
+  开放数据端口 / 定时任务 / 监控图表 / 设置页 / 运行详情 / API Key 预警 / 登录防护 / 错误边界 /
+  桌面窗口记忆 / 官网与路线图（详见下方 0.1.0 / 0.2.0 各节）
+- **发行链路首跑**：本地打包 macOS 安装包（DataSail.app + DMG）→ GitHub Release v1.0.0 发布，
+  构建产物可打开评估；「检查更新」仍走 UPDATE_URL 静态目录链路（未配置返回 501，属预期）
+
+### Changed
+
+- 版本号 0.2.0 → 1.0.0（语义化 MAJOR 转正）；单一来源 backend `APP_VERSION`，
+  同步 pyproject / frontend package.json / desktop package.json / tauri.conf.json / Cargo.toml
+- 0.x 迭代阶段收官，此后功能批次按 MINOR 递增（1.1.0 …），缺陷修复按 PATCH 递增
+
+### Fixed
+
+- （承继 0.2.0 节 Fixed：R1/R2 审计门禁问题清单逐项修复后随首发一并发布）
+
+---
 
 ## [0.2.0] — 对应 Run16 批次
 
