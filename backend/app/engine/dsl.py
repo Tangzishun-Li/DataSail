@@ -207,6 +207,7 @@ class JoinConfig(BaseModel):
 
     left_node / right_node 直接引用节点 id（显式、不依赖连线顺序）。
     right_prefix 非空时右侧字段统一加前缀；留空且字段名与左侧冲突时自动加 "r_"。
+    重命名后仍与左表冲突（左表已存在 r_xxx / 前缀列）时追加 _2/_3 序号保唯一。
     """
 
     left_node: str
