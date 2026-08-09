@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ApiError, clearToken, flowApi, openApiUrl } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import ShareDialog from '../components/ShareDialog'
@@ -154,6 +154,18 @@ export default function FlowsPage() {
   useEffect(() => {
     load()
   }, [load])
+
+  /* F8 工作台「新建流程」→ /flows?new=1：自动打开新建弹窗（处理完即清参数，避免刷新重复弹） */
+  const location = useLocation()
+  const [searchParams] = useSearchParams()
+  const handledNewRef = useRef(false)
+  useEffect(() => {
+    if (searchParams.get('new') === '1' && !handledNewRef.current) {
+      handledNewRef.current = true
+      setCreating(true)
+      navigate(location.pathname, { replace: true })
+    }
+  }, [searchParams, location.pathname, navigate])
 
   const createFlow = async (e: React.FormEvent) => {
     e.preventDefault()
