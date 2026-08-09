@@ -21,7 +21,7 @@ from ..models import DataSource, Flow, FlowShare, FlowVersion, User
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run
-from ..schemas import DebugRunRequest, FlowOut, FlowPatch, FlowSave
+from ..schemas import DebugRunRequest, FlowOut, FlowPatch, FlowSave, StarPatch
 from ..share import (
     default_expiry,
     hash_token,
@@ -32,7 +32,7 @@ from ..share import (
     sanitize_for_import,
     sanitize_for_share,
 )
-from .deps import get_current_user, get_owned_or_404
+from .deps import can_access, get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/flows", tags=["flows"])
 
@@ -144,6 +144,35 @@ def patch_flow(
     write_audit(
         db, user, "update", "flow", flow.id,
         {"name": flow.name, "changed": changed, "archived": flow.archived},
+        ip=client_ip(request),
+    )
+    db.commit()
+    db.refresh(flow)
+    return flow
+
+
+@router.patch("/{flow_id}/star", response_model=FlowOut)
+def set_flow_star(
+    flow_id: int,
+    body: StarPatch,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """F9：星标收藏 / 取消收藏（列表置顶）。
+
+    仅本人/管理员可操作：越权返回 403（与 get_owned_or_404 的「统一 404 不泄露
+    存在性」区分——星标是纯 UI 状态，明确拒绝比隐藏存在性更符合直觉）。
+    """
+    flow = db.get(Flow, flow_id)
+    if flow is None:
+        raise HTTPException(status_code=404, detail="流程不存在")
+    if not can_access(user, flow):
+        raise HTTPException(status_code=403, detail="无权操作该流程")
+    flow.starred = body.starred
+    write_audit(
+        db, user, "update", "flow", flow.id,
+        {"name": flow.name, "changed": ["starred"], "starred": flow.starred},
         ip=client_ip(request),
     )
     db.commit()
