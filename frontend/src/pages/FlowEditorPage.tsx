@@ -5,6 +5,7 @@ import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas from '../components/FlowCanvas'
 import JsonEditor from '../components/JsonEditor'
 import ShareDialog from '../components/ShareDialog'
+import { CanvasSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
 import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
@@ -53,6 +54,8 @@ export default function FlowEditorPage() {
   const [leavePending, setLeavePending] = useState<{ target: string } | null>(null)
   /** B4：保存并离开进行中（防止重复点击） */
   const [leaveSaving, setLeaveSaving] = useState(false)
+  /** D2：编辑器加载失败态（画布区显示重试） */
+  const [loadError, setLoadError] = useState('')
   const [layoutEpoch, setLayoutEpoch] = useState(0)
   /** P0-3：视口策略触发计数（打开流程 / JSON 应用时 +1） */
   const [focusEpoch, setFocusEpoch] = useState(0)
@@ -83,6 +86,7 @@ export default function FlowEditorPage() {
   const [webhookOpen, setWebhookOpen] = useState(false)
   const [runDetail, setRunDetail] = useState<FlowRun | null>(null)
   const [runDetailLoading, setRunDetailLoading] = useState(false)
+  const [runDetailError, setRunDetailError] = useState('')
 
   // 未保存状态追踪：name/description/dsl 任一变化即 dirty
   const savedRef = useRef('')
@@ -102,6 +106,7 @@ export default function FlowEditorPage() {
   const flash = (ok: boolean, text: string) => (ok ? toast.success(text) : toast.error(text))
 
   const load = useCallback(async () => {
+    setLoadError('')
     try {
       const flow = await flowApi.get(flowId)
       setName(flow.name)
@@ -130,6 +135,7 @@ export default function FlowEditorPage() {
         .catch(() => setDatasources([]))
     } catch (err: any) {
       toast.error(err.message)
+      setLoadError(err.message)
       if (err instanceof ApiError && err.status === 401) {
         clearToken()
         navigate('/login')
@@ -291,11 +297,13 @@ export default function FlowEditorPage() {
   /** Run 13：打开单次运行详情（拉取完整入参/出参/节点耗时） */
   const openRunDetail = async (r: FlowRun) => {
     setRunDetailLoading(true)
+    setRunDetailError('')
     setRunDetail(r) // 先显示列表里的摘要，再补充详情
     try {
       const full = await runsApi.get(r.id)
       setRunDetail(full)
     } catch (err: any) {
+      setRunDetailError(err.message || '加载失败')
       flash(false, `加载运行详情失败：${err.message}`)
     } finally {
       setRunDetailLoading(false)
@@ -932,8 +940,10 @@ export default function FlowEditorPage() {
                 <JsonEditor value={jsonText} onChange={handleJsonChange} />
               </div>
             )
+          ) : loadError ? (
+            <LoadError message={`流程加载失败：${loadError}`} onRetry={load} />
           ) : (
-            <div className="flex h-full items-center justify-center text-sm text-[#6f6f78]">加载中…</div>
+            <CanvasSkeleton />
           )}
         </div>
 
@@ -984,14 +994,15 @@ export default function FlowEditorPage() {
             <p className="text-xs text-[#6f6f78]">
               最近 50 次：开放端口调用（open）与试运行（debug）都会记录在这里；参数只记名称不记值。
             </p>
-            {runsError && <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{runsError}</div>}
-            {runs === null && !runsError && <div className="py-6 text-center text-xs text-[#6f6f78]">加载中…</div>}
-            {runs !== null && runs.length === 0 && (
+            {runsError ? (
+              <LoadError compact message={`调用记录加载失败：${runsError}`} onRetry={openRuns} />
+            ) : runs === null ? (
+              <TableSkeleton rows={5} cols={6} />
+            ) : runs.length === 0 ? (
               <div className="py-6 text-center text-xs text-[#6f6f78]">
                 暂无调用记录。发布流程后用 API Key 调用开放端口，或点「试运行」，记录会出现在这里。
               </div>
-            )}
-            {runs !== null && runs.length > 0 && (
+            ) : (
               <div className="overflow-x-auto rounded-md border border-[#333338]">
                 <table className="w-full text-left text-xs">
                   <thead>
@@ -1190,6 +1201,8 @@ export default function FlowEditorPage() {
         <RunDetailDialog
           run={runDetail}
           loading={runDetailLoading}
+          error={runDetailError}
+          onRetry={() => runDetail && openRunDetail(runDetail)}
           onClose={() => setRunDetail(null)}
         />
       )}
@@ -1786,7 +1799,8 @@ function TestCasesDialog({
         </div>
 
         {/* 用例列表 */}
-        {cases === null && <div className="py-4 text-center text-xs text-[#6f6f78]">加载中…</div>}
+        {cases === null &&
+          (err ? <LoadError compact message={`用例加载失败：${err}`} onRetry={load} /> : <TableSkeleton rows={4} cols={3} />)}
         {cases !== null && cases.length === 0 && (
           <div className="rounded-md border border-dashed border-[#333338] p-6 text-center text-xs text-[#6f6f78]">
             还没有用例。先点「试运行」，再用上方输入框保存当前参数与输出。
@@ -1965,10 +1979,14 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
 function RunDetailDialog({
   run,
   loading,
+  error,
+  onRetry,
   onClose,
 }: {
   run: FlowRun
   loading: boolean
+  error: string
+  onRetry: () => void
   onClose: () => void
 }) {
   const output = run.output
@@ -1980,9 +1998,11 @@ function RunDetailDialog({
 
   return (
     <Modal title={`运行详情 #${run.id}`} width={820} onClose={onClose}>
-      {loading && <div className="py-6 text-center text-xs text-[#6f6f78]">加载中…</div>}
-      {!loading && (
+      {loading ? (
+        <TableSkeleton rows={6} cols={4} />
+      ) : (
         <div className="space-y-4">
+          {error && <LoadError compact message={`详情加载失败：${error}`} onRetry={onRetry} />}
           {/* 概览 */}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-[#333338] bg-[#232327] px-3 py-2 text-[11px] text-[#a1a1aa]">
             <span>

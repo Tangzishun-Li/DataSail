@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { ApiError, clearToken, flowApi, openApiUrl } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import ShareDialog from '../components/ShareDialog'
+import { CardListSkeleton, LoadError } from '../components/Skeleton'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { copyText } from '../lib/clipboard'
 import { toast } from '../lib/toast'
@@ -75,6 +76,11 @@ type Filter = 'all' | 'published' | 'draft' | 'archived'
 
 export default function FlowsPage() {
   const [flows, setFlows] = useState<FlowItem[]>([])
+  const [error, setError] = useState('')
+  /** D2：列表加载态 / 加载失败态（与操作类 error 分离，失败可一键重试） */
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [msg, setMsg] = useState('')
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [template, setTemplate] = useState<CreateTemplate>('blank')
@@ -93,14 +99,20 @@ export default function FlowsPage() {
   const navigate = useNavigate()
 
   const load = useCallback(async () => {
+    setLoading(true)
+    setLoadError('')
     try {
       setFlows(await flowApi.list(filter === 'archived'))
     } catch (err: any) {
       toast.error(err.message)
+      setLoadError(err.message)
+      setError(err.message)
       if (err instanceof ApiError && err.status === 401) {
         clearToken()
         navigate('/login')
       }
+    } finally {
+      setLoading(false)
     }
   }, [filter, navigate])
 
@@ -332,7 +344,14 @@ export default function FlowsPage() {
         </form>
       )}
 
-      {flows.length === 0 ? (
+      {error && <div className="mb-4 rounded-md border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{error}</div>}
+      {msg && <div className="mb-4 rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 px-3 py-2 text-xs text-[#86efac]">{msg}</div>}
+
+      {loading && flows.length === 0 ? (
+        <CardListSkeleton count={6} />
+      ) : loadError && flows.length === 0 ? (
+        <LoadError message={`流程列表加载失败：${loadError}`} onRetry={load} />
+      ) : flows.length === 0 ? (
         filter === 'archived' ? (
           <EmptyState title="没有归档的流程" description="把不再使用的流程归档到这里，可随时取消归档" />
         ) : (

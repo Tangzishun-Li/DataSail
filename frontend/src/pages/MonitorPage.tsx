@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { statsApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
+import { SkeletonBlock } from '../components/Skeleton'
 import { Segmented } from '../components/ui'
 import type { StatsOverview } from '../types'
 
@@ -280,10 +281,49 @@ export default function MonitorPage() {
           <button className="float-right text-[11px] text-[#fca5a5]/60 hover:text-[#fca5a5]" onClick={() => setError('')}>
             关闭
           </button>
+          <button className="float-right mr-3 rounded border border-[#ef4444]/40 px-1.5 py-0.5 text-[11px] hover:bg-[#ef4444]/10" onClick={load}>
+            重试
+          </button>
         </div>
       )}
 
-      {!data && !error && <div className="py-16 text-center text-[13px] text-[#6f6f78]">加载中…</div>}
+      {!data && !error && (
+        <div className="mt-4 space-y-4" data-testid="skeleton" role="status" aria-busy="true" aria-label="加载中">
+          {/* 总览卡片骨架 */}
+          <div className="flex flex-wrap gap-3">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="card flex-1 p-4">
+                <SkeletonBlock className="h-3 w-16" />
+                <SkeletonBlock className="mt-2 h-7 w-20" />
+                <SkeletonBlock className="mt-2 h-3 w-24" />
+              </div>
+            ))}
+          </div>
+          {/* 图表卡片骨架 */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="card p-4">
+              <SkeletonBlock className="h-3.5 w-24" />
+              <SkeletonBlock className="mt-4 h-36 w-full" />
+            </div>
+            <div className="card p-4">
+              <SkeletonBlock className="h-3.5 w-28" />
+              <SkeletonBlock className="mt-4 h-36 w-full" />
+            </div>
+            <div className="card p-4">
+              <SkeletonBlock className="h-3.5 w-32" />
+              <div className="mt-4 space-y-3">
+                {[0, 1, 2].map((i) => (
+                  <SkeletonBlock key={i} className="h-4 w-full" />
+                ))}
+              </div>
+            </div>
+            <div className="card p-4">
+              <SkeletonBlock className="h-3.5 w-20" />
+              <SkeletonBlock className="mt-4 h-20 w-full" />
+            </div>
+          </div>
+        </div>
+      )}
 
       {data && s && (
         <>

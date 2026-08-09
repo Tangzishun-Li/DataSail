@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { apiKeyApi, flowApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
+import { LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Select } from '../components/ui'
 import { toast } from '../lib/toast'
 import type { ApiKeyItem } from '../types'
@@ -23,10 +24,21 @@ export default function ApiKeysPage() {
   const [editing, setEditing] = useState<ApiKeyItem | null>(null)
   const [deleting, setDeleting] = useState<ApiKeyItem | null>(null)
   const navigate = useNavigate()
+  /** D2：列表加载态 / 加载失败态 */
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
 
   const load = async () => {
-    setKeys(await apiKeyApi.list())
-    setFlows(await flowApi.list())
+    setLoading(true)
+    setLoadError('')
+    try {
+      setKeys(await apiKeyApi.list())
+      setFlows(await flowApi.list())
+    } catch (err: any) {
+      setLoadError(err.message)
+    } finally {
+      setLoading(false)
+    }
   }
   useEffect(() => {
     load()
@@ -140,8 +152,13 @@ export default function ApiKeysPage() {
         </div>
       </form>
 
-      <div className="card overflow-x-auto">
-        <table className="tbl">
+      {loading && keys.length === 0 ? (
+        <TableSkeleton rows={6} cols={6} />
+      ) : loadError && keys.length === 0 ? (
+        <LoadError message={`API Key 列表加载失败：${loadError}`} onRetry={load} />
+      ) : (
+        <div className="card overflow-x-auto">
+          <table className="tbl">
           <thead>
             <tr>
               <th>名称</th>
@@ -195,7 +212,8 @@ export default function ApiKeysPage() {
             )}
           </tbody>
         </table>
-      </div>
+        </div>
+      )}
 
       {/* 删除确认 */}
       {deleting && (

@@ -328,6 +328,22 @@ select.input option {
   animation: ds-guide-glow 3.2s ease-in-out infinite;
 }
 
+/* ============ 骨架屏（D2：shimmer 微光） ============ */
+@keyframes ds-shimmer {
+  0% {
+    background-position: -400px 0;
+  }
+  100% {
+    background-position: 400px 0;
+  }
+}
+.ds-skeleton {
+  border-radius: 6px;
+  background: linear-gradient(90deg, #232327 25%, #2e2e34 37%, #232327 63%);
+  background-size: 400px 100%;
+  animation: ds-shimmer 1.4s ease-in-out infinite;
+}
+
 /* ============ React Flow 深色覆盖 ============ */
 .react-flow {
   background: var(--bg);
