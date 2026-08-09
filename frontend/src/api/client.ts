@@ -233,6 +233,8 @@ export const apiKeyApi = {
   create: (body: any) => api('/api/apikeys', { method: 'POST', body: JSON.stringify(body) }),
   remove: (id: number) => api(`/api/apikeys/${id}`, { method: 'DELETE' }),
   toggle: (id: number, enabled: boolean) => api(`/api/apikeys/${id}?enabled=${enabled}`, { method: 'PATCH' }),
+  /** 编辑名称/作用域/限流/过期（expires_at 传 null 表示永久） */
+  update: (id: number, body: any) => api(`/api/apikeys/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
 }
 
 export const runsApi = {

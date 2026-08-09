@@ -5,11 +5,21 @@ import EmptyState from '../components/EmptyState'
 import { ConfirmDialog, Select } from '../components/ui'
 import type { ApiKeyItem } from '../types'
 
+const EMPTY_FORM = { name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' }
+
+/** ISO 时间 → datetime-local 输入框值（本地时区） */
+const toLocalInput = (iso: string) => {
+  const d = new Date(iso)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 export default function ApiKeysPage() {
   const [keys, setKeys] = useState<ApiKeyItem[]>([])
   const [flows, setFlows] = useState<any[]>([])
-  const [form, setForm] = useState({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
+  const [form, setForm] = useState(EMPTY_FORM)
   const [newKey, setNewKey] = useState('')
+  const [editing, setEditing] = useState<ApiKeyItem | null>(null)
   const [deleting, setDeleting] = useState<ApiKeyItem | null>(null)
   const navigate = useNavigate()
 
@@ -21,18 +31,41 @@ export default function ApiKeysPage() {
     load()
   }, [])
 
-  const create = async (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     const body: any = {
       name: form.name,
       flow_id: form.flow_id ? Number(form.flow_id) : null,
       rate_limit_per_minute: Number(form.rate_limit_per_minute),
     }
-    if (form.expires_at) body.expires_at = new Date(form.expires_at).toISOString()
-    const r = await apiKeyApi.create(body)
-    setNewKey(r.key)
-    setForm({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
+    if (editing) {
+      // 编辑：expires_at 留空 → 显式置空（清除过期，永久有效）
+      body.expires_at = form.expires_at ? new Date(form.expires_at).toISOString() : null
+      await apiKeyApi.update(editing.id, body)
+      setEditing(null)
+    } else {
+      if (form.expires_at) body.expires_at = new Date(form.expires_at).toISOString()
+      const r = await apiKeyApi.create(body)
+      setNewKey(r.key)
+    }
+    setForm(EMPTY_FORM)
     load()
+  }
+
+  const startEdit = (k: ApiKeyItem) => {
+    setNewKey('')
+    setEditing(k)
+    setForm({
+      name: k.name,
+      flow_id: k.flow_id ? String(k.flow_id) : '',
+      rate_limit_per_minute: k.rate_limit_per_minute,
+      expires_at: k.expires_at ? toLocalInput(k.expires_at) : '',
+    })
+  }
+
+  const cancelEdit = () => {
+    setEditing(null)
+    setForm(EMPTY_FORM)
   }
 
   const toggle = async (k: ApiKeyItem) => {
@@ -61,7 +94,13 @@ export default function ApiKeysPage() {
         </div>
       )}
 
-      <form onSubmit={create} className="card mb-5 grid gap-3 p-4 sm:grid-cols-5">
+      {editing && (
+        <div className="card mb-4 border-[#38bdf8]/40 p-3 text-xs text-[#7dd3fc]">
+          正在编辑 Key「{editing.name}」（Key 值保持不变，仅更新 名称/作用域/限流/过期）
+        </div>
+      )}
+
+      <form onSubmit={submit} className="card mb-5 grid gap-3 p-4 sm:grid-cols-5">
         <input className="input" placeholder="Key 名称（必填）" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
         <Select
           value={form.flow_id}
@@ -72,9 +111,16 @@ export default function ApiKeysPage() {
         />
         <input className="input" type="number" min={1} placeholder="每分钟限流" value={form.rate_limit_per_minute} onChange={(e) => setForm({ ...form, rate_limit_per_minute: Number(e.target.value) })} />
         <input className="input" type="datetime-local" value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} />
-        <button type="submit" className="btn btn-primary">
-          创建 Key
-        </button>
+        <div className="flex gap-2">
+          <button type="submit" className="btn btn-primary flex-1">
+            {editing ? '保存修改' : '创建 Key'}
+          </button>
+          {editing && (
+            <button type="button" onClick={cancelEdit} className="btn px-2.5">
+              取消
+            </button>
+          )}
+        </div>
       </form>
 
       <div className="card overflow-x-auto">
@@ -104,6 +150,9 @@ export default function ApiKeysPage() {
                   </button>
                 </td>
                 <td className="text-right">
+                  <button onClick={() => startEdit(k)} className="btn px-2 py-1 text-[11px]">
+                    编辑
+                  </button>
                   <button onClick={() => setDeleting(k)} className="btn btn-danger px-2 py-1 text-[11px]">
                     删除
                   </button>
