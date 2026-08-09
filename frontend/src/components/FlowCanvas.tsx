@@ -1104,7 +1104,8 @@ export default function FlowCanvas({
     return () => window.removeEventListener('keydown', onKey)
   }, [deleteSelected, searchOpen])
 
-  /* ---------- Run 13：Ctrl+F 画布节点搜索 / Ctrl+/ 快捷键面板（F2：搜索开启期间 Ctrl+/ 让位） ---------- */
+  /* ---------- Run 13：Ctrl+F 画布节点搜索 / Ctrl+/ 快捷键面板（F2：搜索开启期间 Ctrl+/ 让位） ----------
+     H4：? 键与 Ctrl+/ 同入口唤起「快捷键速查」；输入框内由上方守卫让位，与既有快捷键守卫一致 */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null
@@ -1118,6 +1119,11 @@ export default function FlowCanvas({
           return !v
         })
       } else if (mod && e.key === '/' && !searchOpen) {
+        e.preventDefault()
+        setShortcutsOpen((v) => !v)
+      } else if (!mod && !searchOpen && (e.key === '?' || (e.key === '/' && e.shiftKey))) {
+        // H4：? 键唤起快捷键速查。key==='?' 为真实键盘（Shift+/ 组合出 ?）；
+        // key==='/'&&shiftKey 兼容合成事件（Playwright/CDP 直接映射 Shift+Slash）与个别布局
         e.preventDefault()
         setShortcutsOpen((v) => !v)
       }
@@ -1144,6 +1150,13 @@ export default function FlowCanvas({
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [shortcutsOpen, searchOpen])
+
+  /* H4：功能区「快捷键 (?)」按钮入口（FlowEditorPage 标题栏按钮 → 同一面板） */
+  useEffect(() => {
+    const toggle = () => setShortcutsOpen((v) => !v)
+    window.addEventListener('datasail:shortcuts-toggle', toggle)
+    return () => window.removeEventListener('datasail:shortcuts-toggle', toggle)
+  }, [])
 
   // 节点悬浮：记录位置（用于 hover 数据预览浮层）；离开画布清除
   const onNodeMouseEnter = useCallback((_e: React.MouseEvent, node: Node) => {
@@ -1775,7 +1788,7 @@ export default function FlowCanvas({
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between border-b border-[#333338] px-4 py-2.5">
-                <span className="text-[13px] font-semibold text-[#e4e4e7]">快捷键</span>
+                <span className="text-[13px] font-semibold text-[#e4e4e7]">快捷键速查</span>
                 <button onClick={() => setShortcutsOpen(false)} className="btn btn-ghost px-2 py-1 text-[11px]">
                   关闭
                 </button>
@@ -1787,7 +1800,8 @@ export default function FlowCanvas({
                       title: '画布',
                       items: [
                         ['Ctrl/⌘ + F', '搜索并定位节点'],
-                        ['Ctrl/⌘ + /', '打开/关闭本面板'],
+                        ['↑ / ↓ / Enter', '搜索结果中移动高亮 / 定位跳转'],
+                        ['? / Ctrl/⌘ + /', '打开 / 关闭快捷键速查'],
                         ['Ctrl + 滚轮', '缩放画布'],
                         ['双击空白', '适应画布'],
                         ['右键空白', '粘贴 / 自动整理 / 适应画布 / 缩放预设'],
