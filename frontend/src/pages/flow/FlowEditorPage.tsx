@@ -125,6 +125,8 @@ export default function FlowEditorPage() {
   /* ---------- B1：发布/试运行前「体检」面板 ---------- */
   const [healthIssues, setHealthIssues] = useState<HealthIssue[] | null>(null)
   const [healthAction, setHealthAction] = useState<'run' | 'publish' | null>(null)
+  /** F1：手动体检通过（未发现问题 ✓）弹窗 */
+  const [healthPass, setHealthPass] = useState(false)
   /* ---------- C4：版本历史弹窗（对比 diff / 预览旧 DSL / 一键回滚为新草稿） ---------- */
   const [versionsOpen, setVersionsOpen] = useState(false)
   const [rollbackConfirm, setRollbackConfirm] = useState<string | null>(null)
@@ -412,16 +414,38 @@ export default function FlowEditorPage() {
     }
   }
 
-  /** B1 体检：有问题 → 弹「体检结果」面板并中断；无问题 → 直接放行 */
+  /** B1 体检：有错误 → 弹「体检结果」面板并中断；仅警告 → toast 提示不阻断；无问题 → 直接放行 */
   const checkOrProceed = (action: 'run' | 'publish', proceed: () => void) => {
     if (!dsl) return
     const issues = checkFlowHealth(dsl)
-    if (issues.length) {
+    const errors = issues.filter((i) => i.severity === 'error')
+    if (errors.length) {
       setHealthIssues(issues)
       setHealthAction(action)
       return
     }
+    const warns = issues.length - errors.length
+    if (warns > 0) {
+      toast.info(`体检：${warns} 个警告（不影响${action === 'publish' ? '发布' : '试运行'}）`)
+    }
     proceed()
+  }
+
+  /** F1：顶部工具栏「体检」——手动体检；无问题显示「未发现问题 ✓」 */
+  const openHealthPanel = () => {
+    if (!dsl) return
+    const issues = checkFlowHealth(dsl)
+    if (issues.length) {
+      setHealthIssues(issues)
+      setHealthAction(null) // 手动模式：仅查看/定位，无待放行动作
+    } else {
+      setHealthPass(true)
+    }
+  }
+
+  const closeHealthPanel = () => {
+    setHealthIssues(null)
+    setHealthAction(null)
   }
 
   const publish = () => checkOrProceed('publish', doPublish)
@@ -1138,6 +1162,8 @@ export default function FlowEditorPage() {
               <RibbonGroup>
                 <RibbonTool icon={RIBBON_ICONS.play} label={running ? '运行中…' : '试运行'} hint="Ctrl/⌘+Enter" primary onClick={() => runDebug()} />
                 <RibbonTool icon={RIBBON_ICONS.publish} label={publishing ? '发布中…' : '发布'} hint="Ctrl/⌘+Shift+S" disabled={publishing} onClick={publish} />
+                {/* F1：手动体检入口（试运行/发布前也会自动体检） */}
+                <RibbonTool icon={RIBBON_ICONS.health} label="体检" hint="发布前检查：孤立节点/缺配置/未连线/引用失效" onClick={openHealthPanel} />
               </RibbonGroup>
               <RibbonGroup>
                 {/* P2：试运行参数栏折叠开关（默认声明了参数才展开） */}
@@ -1369,70 +1395,117 @@ export default function FlowEditorPage() {
         </div>
       )}
 
-      {/* B1 体检结果面板：发布/试运行前发现问题时弹出，点击「定位」直达画布节点 */}
-      {healthIssues && (
+      {/* B1/F1 体检结果面板：发布/试运行前发现问题时弹出，点击「定位」直达画布节点；手动「体检」也可查看 */}
+      {healthIssues && (() => {
+        const errs = healthIssues.filter((i) => i.severity === 'error').length
+        const warns = healthIssues.length - errs
+        return (
+          <Modal
+            title={`体检结果 · 发现 ${healthIssues.length} 个问题（${errs} 错误 / ${warns} 警告）`}
+            width={640}
+            onClose={closeHealthPanel}
+            footer={
+              healthAction ? (
+                <>
+                  <span className="mr-auto self-center text-[11px] text-[#6f6f78]">
+                    仍有 {errs} 个问题未处理，确定继续{healthAction === 'publish' ? '发布' : '试运行'}？点击「定位」可在画布上直接修改
+                  </span>
+                  <button
+                    onClick={closeHealthPanel}
+                    className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]"
+                  >
+                    取消
+                  </button>
+                  <button
+                    onClick={continueHealthCheck}
+                    className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]"
+                  >
+                    忽略并继续{healthAction === 'publish' ? '发布' : '试运行'}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="mr-auto self-center text-[11px] text-[#6f6f78]">
+                    {errs} 个错误会阻断{healthAction === 'publish' ? '发布' : '试运行'}；{warns} 个警告仅提示不影响运行
+                  </span>
+                  <button
+                    onClick={closeHealthPanel}
+                    className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]"
+                  >
+                    关闭
+                  </button>
+                </>
+              )
+            }
+          >
+            <div className="mb-2 text-xs text-[#a1a1aa]">
+              {healthAction ? `${healthAction === 'publish' ? '发布' : '试运行'}前检查发现以下问题，建议先处理（点击「定位」直达问题节点）：` : '当前画布静态检查发现以下问题（点击「定位」直达问题节点）：'}
+            </div>
+            <div className="max-h-[46vh] space-y-1.5 overflow-y-auto pr-1">
+              {healthIssues.map((issue, i) => {
+                const meta = issue.nodeId
+                  ? dsl?.nodes.find((n) => n.id === issue.nodeId)
+                  : undefined
+                const color = meta ? NODE_META[meta.type]?.color : '#6f6f78'
+                return (
+                  <div key={i} className="flex items-start gap-2 rounded-md border border-[#333338] bg-[#232327] px-3 py-2">
+                    <span
+                      className={
+                        issue.severity === 'error'
+                          ? 'mt-[2px] shrink-0 rounded border border-[#ef4444]/30 bg-[#ef4444]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#f87171]'
+                          : 'mt-[2px] shrink-0 rounded border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#fbbf24]'
+                      }
+                    >
+                      {issue.severity === 'error' ? '错误' : '警告'}
+                    </span>
+                    <span
+                      className="mt-[5px] inline-block h-2 w-2 shrink-0 rounded-full"
+                      style={{ background: color }}
+                      title={meta ? NODE_META[meta.type]?.label : '流程级'}
+                    />
+                    <span className="min-w-0 flex-1 text-xs leading-relaxed text-[#e4e4e7]">{issue.message}</span>
+                    {issue.nodeId && (
+                      <button
+                        onClick={() =>
+                          window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: issue.nodeId }))
+                        }
+                        className="shrink-0 rounded border border-[#333338] bg-[#2b2b30] px-2 py-0.5 text-[11px] text-[#a1a1aa] transition-colors hover:text-[#e4e4e7]"
+                        title={`定位画布节点 ${issue.nodeId}`}
+                      >
+                        定位
+                      </button>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </Modal>
+        )
+      })()}
+
+      {/* F1：手动体检通过（未发现问题 ✓） */}
+      {healthPass && (
         <Modal
-          title={`体检结果 · 发现 ${healthIssues.length} 个问题`}
-          width={640}
-          onClose={() => {
-            setHealthIssues(null)
-            setHealthAction(null)
-          }}
+          title="体检结果"
+          width={420}
+          onClose={() => setHealthPass(false)}
           footer={
-            <>
-              <span className="mr-auto self-center text-[11px] text-[#6f6f78]">
-                定位后可在画布上直接修改；「忽略并继续」将跳过检查{' '}
-                {healthAction === 'publish' ? '发布' : '试运行'}
-              </span>
-              <button
-                onClick={() => {
-                  setHealthIssues(null)
-                  setHealthAction(null)
-                }}
-                className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]"
-              >
-                关闭
-              </button>
-              <button
-                onClick={continueHealthCheck}
-                className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]"
-              >
-                忽略并继续{healthAction === 'publish' ? '发布' : '试运行'}
-              </button>
-            </>
+            <button
+              onClick={() => setHealthPass(false)}
+              className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]"
+            >
+              确定
+            </button>
           }
         >
-          <div className="mb-2 text-xs text-[#a1a1aa]">
-            {healthAction === 'publish' ? '发布' : '试运行'}前检查发现以下问题，建议先处理（点击「定位」直达问题节点）：
-          </div>
-          <div className="max-h-[46vh] space-y-1.5 overflow-y-auto pr-1">
-            {healthIssues.map((issue, i) => {
-              const meta = issue.nodeId
-                ? dsl?.nodes.find((n) => n.id === issue.nodeId)
-                : undefined
-              const color = meta ? NODE_META[meta.type]?.color : '#6f6f78'
-              return (
-                <div key={i} className="flex items-start gap-2 rounded-md border border-[#333338] bg-[#232327] px-3 py-2">
-                  <span
-                    className="mt-[5px] inline-block h-2 w-2 shrink-0 rounded-full"
-                    style={{ background: color }}
-                    title={meta ? NODE_META[meta.type].label : '流程级'}
-                  />
-                  <span className="min-w-0 flex-1 text-xs leading-relaxed text-[#e4e4e7]">{issue.message}</span>
-                  {issue.nodeId && (
-                    <button
-                      onClick={() =>
-                        window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: issue.nodeId }))
-                      }
-                      className="shrink-0 rounded border border-[#333338] bg-[#2b2b30] px-2 py-0.5 text-[11px] text-[#a1a1aa] transition-colors hover:text-[#e4e4e7]"
-                      title={`定位画布节点 ${issue.nodeId}`}
-                    >
-                      定位
-                    </button>
-                  )}
-                </div>
-              )
-            })}
+          <div className="flex items-center gap-3 py-2">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#22c55e]/15 text-lg font-bold text-[#4ade80]">
+              ✓
+            </span>
+            <div>
+              <div className="text-sm font-medium text-[#e4e4e7]">未发现问题</div>
+              <div className="mt-0.5 text-[11px] text-[#6f6f78]">当前画布通过体检，可以放心试运行或发布。</div>
+            </div>
           </div>
         </Modal>
       )}
@@ -2562,6 +2635,8 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
   sublayout: <RI d="M3 3h4v4H3z M9 3h4v4H9z M3 9h4v4H3z M9 9h4v4H9z M13 13l2 2M15 13l-2 2" />,
   // E4：AI 生成（四角星）
   sparkles: <RI d="M8 1.5L9.8 6.2 14.5 8 9.8 9.8 8 14.5 6.2 9.8 1.5 8z M13 1.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z" />,
+  // F1：体检（心电图脉冲）
+  health: <RI d="M1.5 12h3l1.5-6 3 9 1.5-5h3.5" />,
 }
 /* ============ 空画布模板（问题7：一键生成骨架） ============ */
 
