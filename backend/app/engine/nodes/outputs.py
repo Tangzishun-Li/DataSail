@@ -35,7 +35,12 @@ def execute_output(cfg: OutputConfig, df: DataFrame) -> Any:
         records = []
         for rec in df.records:
             records.append({f.as_ or f.field: rec.get(f.field) for f in cfg.fields})
-    return {"records": records, "count": len(records)}
+    out: dict[str, Any] = {"records": records, "count": len(records)}
+    # W1：上游 SQL 结果被截断时把标记透传——开放端口响应/试运行面板可见
+    if df.truncated:
+        out["_truncated"] = True
+        out["warning"] = df.warning or f"结果超过 {len(records)} 行已截断"
+    return out
 
 
 # ---------- union / constant / script ----------

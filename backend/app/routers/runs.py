@@ -25,7 +25,7 @@ def _row(r: FlowRun, flow_name: str | None = None) -> dict:
     return {
         "id": r.id,
         "flow_id": r.flow_id,
-        "flow_name": flow_name if flow_name is not None else (r.flow.name if r.flow else None),
+        "flow_name": flow_name if flow_name is not None else (r.flow.name if r.flow else ""),
         "version": r.version,
         "api_key_id": r.api_key_id,
         "source": r.source,

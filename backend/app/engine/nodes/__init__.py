@@ -16,7 +16,8 @@ from .joins import execute_join
 from .outputs import execute_branch, execute_output, execute_script, execute_union
 from .sources import (
     EXCEL_EXTENSIONS, execute_constant, execute_csv_source, execute_excel_source,
-    execute_http_source, execute_sql_source, execute_start, parse_excel_bytes,
+    execute_http_source, execute_sql_source, execute_sql_source_mock, execute_start,
+    parse_excel_bytes, parse_select_columns,
 )
 from .transforms import execute_transform
 from .validate_window import execute_validate, execute_window
@@ -28,6 +29,6 @@ __all__ = [
     'execute_branch', 'execute_chart', 'execute_constant', 'execute_csv_source',
     'execute_excel_source', 'execute_http_source', 'execute_join',
     'execute_output', 'execute_script', 'execute_sql_source',
-    'execute_start', 'execute_transform', 'execute_union', 'execute_validate',
-    'execute_window',
+    'execute_sql_source_mock', 'execute_start', 'execute_transform',
+    'execute_union', 'execute_validate', 'execute_window', 'parse_select_columns',
 ]
