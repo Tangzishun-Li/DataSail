@@ -121,6 +121,9 @@ def main():
 
             # ============ 7. Ctrl+Enter 试运行 ============
             page.keyboard.press("Control+Enter")
+            # B1 体检：单节点/无输出节点流程会先弹「体检结果」，点「忽略并继续」放行
+            if page.locator("button:has-text('忽略并继续')").count() > 0:
+                page.click("button:has-text('忽略并继续')")
             page.wait_for_selector("text=试运行结果", timeout=20000)
             check("Ctrl+Enter 触发试运行（结果面板出现）", True)
 

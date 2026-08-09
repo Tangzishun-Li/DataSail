@@ -93,9 +93,12 @@ def main():
             page.wait_for_selector(".react-flow", timeout=15000)
             page.click("text=视图")
             page.click("text=JSON")
-            page.wait_for_selector("textarea", timeout=8000)
-            json_text = page.locator("textarea").input_value()
-            page.locator("textarea").fill(json_text.replace('"sql": "SELECT 1"', '"sql": ""'))
+            # C5 后 JSON 编辑器为 CodeMirror（.cm-content），不再是 textarea
+            page.wait_for_selector(".cm-content", timeout=8000)
+            json_text = page.locator(".cm-content").inner_text()
+            page.locator(".cm-content").click()
+            page.keyboard.press("Meta+A")
+            page.keyboard.insert_text(json_text.replace('"sql": "SELECT 1"', '"sql": ""'))
             page.click("button:has-text('应用并回到画布')")
             page.wait_for_selector(".react-flow", timeout=10000)
             page.click("text=运行")  # JSON 编辑后功能区停在「视图」，切回「运行」才有试运行按钮
