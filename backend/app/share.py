@@ -54,6 +54,22 @@ def default_expiry(days: int = SHARE_DEFAULT_DAYS) -> datetime:
     return now_utc() + timedelta(days=days)
 
 
+def revoke_flow_share(db, flow, user, ip: str) -> bool:
+    """撤销流程分享（幂等）：删除分享记录 + 写审计，返回是否确有分享被撤销。
+
+    flows.py DELETE /api/flows/{id}/share 与 shares.py DELETE /api/shares/{flow_id}
+    共用同一套撤销逻辑，保证行为一致（token 立即失效、留审计）。
+    """
+    from .audit import write_audit
+
+    if flow.share is None:
+        return False
+    db.delete(flow.share)
+    write_audit(db, user, "share_revoke", "flow_share", flow.id, {"name": flow.name}, ip=ip)
+    db.commit()
+    return True
+
+
 def _scrub_value(value, *, in_data: bool = False):
     """递归擦除敏感键。in_data=True 表示当前子树属于数据区，原样返回。"""
     if in_data:

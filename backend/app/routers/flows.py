@@ -30,6 +30,7 @@ from ..share import (
     make_share_token,
     now_utc,
     remap_datasource_refs,
+    revoke_flow_share,
     sanitize_for_import,
     sanitize_for_share,
 )
@@ -605,13 +606,7 @@ def get_share_info(flow_id: int, db: Session = Depends(get_db), user: User = Dep
 def revoke_share(flow_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """撤销分享：token 立即失效（幂等，无分享也返回 204）。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
-    if flow.share:
-        db.delete(flow.share)
-        write_audit(
-            db, user, "share_revoke", "flow_share", flow.id,
-            {"name": flow.name}, ip=client_ip(request),
-        )
-        db.commit()
+    revoke_flow_share(db, flow, user, client_ip(request))
 
 
 # ============ Run 13：字段字典自动提取 ============

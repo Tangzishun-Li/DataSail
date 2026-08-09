@@ -264,6 +264,20 @@ export const flowApi = {
   shareInfo: (id: number) => api<{ url: string; token_prefix: string; expires_at: string | null; created_at: string | null }>(`/api/flows/${id}/share`),
   /** 撤销分享 */
   revokeShare: (id: number) => api(`/api/flows/${id}/share`, { method: 'DELETE' }),
+  /** H5：全部活跃分享一览（仅本人创建，自动过滤已过期/已归档） */
+  listShares: () =>
+    api<
+      {
+        flow_id: number
+        flow_name: string
+        token_prefix: string
+        expires_at: string | null
+        created_at: string | null
+        remaining_days: number
+      }[]
+    >('/api/shares'),
+  /** H5：撤销指定流程的分享（复用现有撤销逻辑，幂等 204） */
+  revokeShareByFlow: (flowId: number) => api(`/api/shares/${flowId}`, { method: 'DELETE' }),
   /** Run 13：字段字典自动提取（SQL/表达式正则扫描） */
   extractFields: (id: number) =>
     api<{ fields: { name: string; source: string; node_label: string }[] }>(`/api/flows/${id}/extract-fields`, { method: 'POST' }),
