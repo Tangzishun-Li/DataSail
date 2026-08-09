@@ -128,7 +128,7 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
       })
       .catch((e: any) => setNotice(`加载版本失败：${e.message}`))
     runsApi
-      .list(flowId, 8, 'open')
+      .list({ flowId, limit: 8, source: 'open' })
       .then((r) => setHistory(r.items ?? []))
       .catch(() => setHistory([]))
   }, [flowId])

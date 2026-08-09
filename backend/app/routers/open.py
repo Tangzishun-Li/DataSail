@@ -312,7 +312,7 @@ def _handle_open(
             flow_id,
             version,
             executed["duration_ms"],
-            api_key.id,
+            api_key_id,
             error[:300],
         )
         record_run(
@@ -352,7 +352,9 @@ def _handle_open(
         params_keys=list(params.keys()),
         params=params,
         output=output,
-
+        # S2：开放调用同样打详情快照（脱敏入参 / 输出预览），与试运行/定时/Webhook 一致
+        request_params_masked=request_params_snapshot(params),
+        output_preview=build_output_preview(output),
         result_snapshot=build_snapshot(output),
     )
 

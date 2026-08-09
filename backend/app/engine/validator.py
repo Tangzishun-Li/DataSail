@@ -102,9 +102,10 @@ def validate(flow: Flow) -> list[Node]:
                     )
     for n in flow.nodes:
         if n.type == "sql_source":
-            validate_sql_source_node(n)
-            # W8：sql_source 示例数据（mock）配置早拦截
+            # W8：mock 配置早拦截（dict 级友好文案）——必须先于 pydantic 解析，
+            # 否则 literal_error 会抢在「类型非法/缺少字段名」之前抛出
             _validate_mock_config(n)
+            validate_sql_source_node(n)
         elif n.type == "validate":
             _check_validate_node(n)
         elif n.type == "window":
