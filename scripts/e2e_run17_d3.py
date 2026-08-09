@@ -129,6 +129,9 @@ def main():
 
             # ============ 8. Ctrl+Shift+S 发布 ============
             page.keyboard.press("Control+Shift+S")
+            # B1 体检：发布同样可能弹「体检结果」，点「忽略并继续发布」放行
+            if page.locator("button:has-text('忽略并继续')").count() > 0:
+                page.click("button:has-text('忽略并继续')")
             page.wait_for_selector("text=已发布", timeout=20000)
             check("Ctrl+Shift+S 触发发布（已发布徽标）", True)
 
