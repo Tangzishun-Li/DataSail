@@ -272,6 +272,7 @@ export function Menu({
         }}
         className="flex h-6 w-6 items-center justify-center rounded-md text-[#6f6f78] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
         title="更多操作"
+        aria-label="更多操作"
       >
         <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor">
           <circle cx="7" cy="2.8" r="1.3" />

@@ -214,10 +214,10 @@ export default function FlowEditorPage() {
     }
   }, [save])
 
-  /* Ctrl/Cmd+S 保存 */
+  /* Ctrl/Cmd+S 保存（Shift 留给「发布 Ctrl/Cmd+Shift+S」，见下方快捷键组） */
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && !e.shiftKey) {
         e.preventDefault()
         save()
       }
@@ -295,6 +295,35 @@ export default function FlowEditorPage() {
       setRunning(false)
     }
   }
+
+  /* 快捷键：Ctrl/Cmd+Enter 试运行、Ctrl/Cmd+Shift+S 发布、Ctrl/Cmd+Shift+L 自动整理（输入框内不劫持）
+     runDebug/publish 每次渲染都是新函数，用 ref 持有最新版，避免 effect 反复重挂 */
+  const runDebugRef = useRef(runDebug)
+  runDebugRef.current = runDebug
+  const publishRef = useRef(publish)
+  publishRef.current = publish
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      const tag = t?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return
+      const mod = e.metaKey || e.ctrlKey
+      if (!mod) return
+      const k = e.key.toLowerCase()
+      if (k === 'enter') {
+        e.preventDefault()
+        runDebugRef.current()
+      } else if (k === 's' && e.shiftKey) {
+        e.preventDefault()
+        publishRef.current()
+      } else if (k === 'l' && e.shiftKey) {
+        e.preventDefault()
+        window.dispatchEvent(new Event('datasail:auto-layout'))
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   /* ---------- JSON 双轨（专业模式） ---------- */
 
@@ -618,7 +647,7 @@ export default function FlowEditorPage() {
                 <RibbonTool icon={RIBBON_ICONS.redo} label="重做" hint="Ctrl+Shift+Z" disabled={!canRedo} onClick={canvasCmd('redo')} />
               </RibbonGroup>
               <RibbonGroup>
-                <RibbonTool icon={RIBBON_ICONS.layout} label="自动整理" onClick={canvasCmd('auto-layout')} />
+                <RibbonTool icon={RIBBON_ICONS.layout} label="自动整理" hint="Ctrl/⌘+Shift+L" onClick={canvasCmd('auto-layout')} />
                 <RibbonTool icon={RIBBON_ICONS.delete} label="删除选中" hint="Delete" onClick={canvasCmd('delete-selected')} />
               </RibbonGroup>
             </>
@@ -626,8 +655,8 @@ export default function FlowEditorPage() {
           {ribbonTab === 'run' && (
             <>
               <RibbonGroup>
-                <RibbonTool icon={RIBBON_ICONS.play} label={running ? '运行中…' : '试运行'} primary onClick={runDebug} />
-                <RibbonTool icon={RIBBON_ICONS.publish} label="发布" onClick={publish} />
+                <RibbonTool icon={RIBBON_ICONS.play} label={running ? '运行中…' : '试运行'} hint="Ctrl/⌘+Enter" primary onClick={runDebug} />
+                <RibbonTool icon={RIBBON_ICONS.publish} label="发布" hint="Ctrl/⌘+Shift+S" onClick={publish} />
               </RibbonGroup>
               <RibbonGroup>
                 <RibbonTool icon={RIBBON_ICONS.runs} label="调用记录" onClick={openRuns} />
