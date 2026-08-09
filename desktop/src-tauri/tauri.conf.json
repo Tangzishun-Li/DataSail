@@ -13,7 +13,21 @@
     "withGlobalTauri": true,
     "security": {
       "csp": null
-    }
+    },
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "DataSail 数帆",
+        "url": "index.html",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 960,
+        "minHeight": 600,
+        "resizable": true,
+        "center": false
+      }
+    ]
   },
   "bundle": {
     "active": true,
