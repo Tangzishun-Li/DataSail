@@ -162,6 +162,13 @@ function NodeSummary({ data }: { data: RFNodeData }) {
         </div>
       )
     }
+
+    case 'validate':
+      return (
+        <div className="text-[11px] text-[#6f6f78]">
+          {(cfg.rules || []).length} 条规则 · {cfg.mode === 'rows' ? '异常行' : '校验报告'}
+        </div>
+      )
     case 'output':
       return <div className="text-[11px] text-[#6f6f78]">{(cfg.fields || []).length ? `${(cfg.fields || []).length} 个输出字段` : '输出全部字段'}</div>
     default:

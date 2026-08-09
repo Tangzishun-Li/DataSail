@@ -7,13 +7,14 @@ from typing import Any, Callable, cast
 from .dsl import (
     BranchConfig, ConstantConfig, CsvSourceConfig, DataFrame, ExcelSourceConfig,
     Flow, HttpSourceConfig, JoinConfig, Node, OutputConfig, RunResult,
-    ScriptConfig, SqlSourceConfig, StartConfig, TransformConfig, UnionConfig, ChartConfig,
+    ScriptConfig, SqlSourceConfig, StartConfig, TransformConfig, UnionConfig,
+    ChartConfig, ValidateConfig,
 )
 from .nodes import (
     ConnectionProvider, FileProvider, execute_branch, execute_constant,
     execute_csv_source, execute_excel_source, execute_http_source, execute_join,
     execute_output, execute_chart, execute_script, execute_sql_source, execute_start,
-    execute_transform, execute_union,
+    execute_transform, execute_union, execute_validate,
 )
 from .validator import incoming_edges, outgoing_edges, validate
 
@@ -109,6 +110,10 @@ class Engine:
                     elif node.type == "script":
                         out = execute_script(
                             ScriptConfig(**node.config), _merge_inputs(inputs), param_ctx
+                        )
+                    elif node.type == "validate":
+                        out = execute_validate(
+                            ValidateConfig(**node.config), _merge_inputs(inputs)
                         )
                     elif node.type == "output":
                         merged = _merge_inputs(inputs)
