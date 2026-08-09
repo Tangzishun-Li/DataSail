@@ -9,10 +9,14 @@ export function RunDetailDialog({
   run,
   loading,
   onClose,
+  error,
+  onRetry,
 }: {
   run: FlowRun
   loading: boolean
   onClose: () => void
+  error?: string
+  onRetry?: () => void
 }) {
   const output = run.output
   const records = Array.isArray(output) ? output : (output as any)?.records ?? []
@@ -24,7 +28,17 @@ export function RunDetailDialog({
   return (
     <Modal title={`运行详情 #${run.id}`} width={820} onClose={onClose}>
       {loading && <div className="py-6 text-center text-xs text-[#6f6f78]">加载中…</div>}
-      {!loading && (
+      {error && (
+        <div className="mb-3 flex items-center justify-between gap-2 rounded-md border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">
+          <span>加载失败：{error}</span>
+          {onRetry && (
+            <button onClick={onRetry} className="btn px-2 py-1 text-[11px]">
+              重试
+            </button>
+          )}
+        </div>
+      )}
+      {!loading && !error && (
         <div className="space-y-4">
           {/* 概览 */}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-[#333338] bg-[#232327] px-3 py-2 text-[11px] text-[#a1a1aa]">

@@ -1,18 +1,24 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { getMe, usersApi } from '../api/client'
 import { ConfirmDialog, Modal } from '../components/ui'
 import { toast } from '../lib/toast'
 import type { User } from '../types'
 
 export default function UsersPage() {
+  const [users, setUsers] = useState<User[]>([])
   const [form, setForm] = useState({ username: '', password: '', is_admin: false })
   // 行内操作：重置密码 / 确认禁用
   const [resetTarget, setResetTarget] = useState<User | null>(null)
   const [resetPwd, setResetPwd] = useState('')
   const [disableTarget, setDisableTarget] = useState<User | null>(null)
   const me = getMe()
-  const { data, loading, reload } = useFetch<User[]>(() => usersApi.list(), [])
-  const users = data ?? []
+
+  const load = async () => {
+    setUsers(await usersApi.list())
+  }
+  useEffect(() => {
+    load()
+  }, [])
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -65,14 +71,10 @@ export default function UsersPage() {
 
   return (
     <div className="mx-auto max-w-6xl p-6">
-      <div className="page-head">
-        <div>
-          <h1 className="text-lg font-bold text-[#e4e4e7]">用户管理</h1>
-          <p className="mt-0.5 text-xs text-[#6f6f78]">
-            管理员可创建用户、重置密码、调整角色与启停账号。普通用户登录后仅能看到自己创建的资源（数据源 / 流程 / API Key / 定时任务）。
-          </p>
-        </div>
-      </div>
+      <h1 className="text-lg font-bold text-[#e4e4e7]">用户管理</h1>
+      <p className="mb-5 mt-0.5 text-xs text-[#6f6f78]">
+        管理员可创建用户、重置密码、调整角色与启停账号。普通用户登录后仅能看到自己创建的资源（数据源 / 流程 / API Key / 定时任务）。
+      </p>
 
       <form onSubmit={create} className="card mb-5 grid gap-3 p-4 sm:grid-cols-[1fr_1fr_auto_auto]">
         <input
@@ -91,10 +93,15 @@ export default function UsersPage() {
           required
           minLength={6}
         />
-        <div className="flex items-center gap-2">
-          <Toggle checked={form.is_admin} onChange={(v) => setForm({ ...form, is_admin: v })} title="设为管理员" />
-          <span className="text-[13px] text-[#a1a1aa]">管理员</span>
-        </div>
+        <label className="flex cursor-pointer items-center gap-2 text-[13px] text-[#a1a1aa]">
+          <input
+            type="checkbox"
+            className="h-4 w-4 accent-[#3b82f6]"
+            checked={form.is_admin}
+            onChange={(e) => setForm({ ...form, is_admin: e.target.checked })}
+          />
+          管理员
+        </label>
         <button type="submit" className="btn btn-primary">
           创建用户
         </button>
@@ -118,7 +125,7 @@ export default function UsersPage() {
               return (
                 <tr key={u.id} className={isSelf ? 'bg-[#232327]/60' : ''}>
                   <td className="text-[#6f6f78]">#{u.id}</td>
-                  <td className="max-w-[160px] truncate font-medium text-[#e4e4e7]" title={u.username}>
+                  <td className="font-medium text-[#e4e4e7]">
                     {u.username}
                     {isSelf && <span className="badge ml-2 bg-[#3b82f6]/20 text-[#93c5fd]">我</span>}
                   </td>
@@ -142,7 +149,7 @@ export default function UsersPage() {
                       {u.is_active ? '启用' : '已禁用'}
                     </button>
                   </td>
-                  <td className="whitespace-nowrap text-[12px] tabular-nums text-[#a1a1aa]">{u.created_at ? new Date(u.created_at).toLocaleString() : '-'}</td>
+                  <td className="text-[#a1a1aa]">{u.created_at ? new Date(u.created_at).toLocaleString() : '-'}</td>
                   <td className="text-right">
                     <button
                       onClick={() => {
@@ -159,64 +166,42 @@ export default function UsersPage() {
             })}
             {users.length === 0 && (
               <tr>
-                <td colSpan={6} className="py-12 text-center">
-                  <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-[#3b82f6]/30 bg-[#3b82f6]/10">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-                      <path d="M12 1.5a4.5 4.5 0 110 9 4.5 4.5 0 010-9" stroke="#60a5fa" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-                      <path d="M3 21a9 9 0 0118 0" stroke="#60a5fa" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
-                  </div>
-                  <div className="text-[13px] text-[#a1a1aa]">暂无用户</div>
-                  <div className="mt-1 text-[11px] text-[#6f6f78]">用上方表单创建第一个用户。</div>
+                <td colSpan={6} className="py-10 text-center text-[#6f6f78]">
+                  暂无用户
                 </td>
               </tr>
             )}
           </tbody>
         </table>
       </div>
-        </>
-      )}
 
-      {/* 重置密码（A4：Enter 直接提交） */}
+      {/* 重置密码 */}
       {resetTarget && (
         <Modal
           title={`重置密码 — ${resetTarget.username}`}
           onClose={() => setResetTarget(null)}
           footer={
             <>
-              <button onClick={() => setResetTarget(null)} className="btn-dialog">
+              <button onClick={() => setResetTarget(null)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
                 取消
               </button>
-              <button
-                type="submit"
-                form="reset-pwd-form"
-                disabled={resetPwd.length < 6}
-                className="btn-dialog btn-dialog-primary"
-              >
+              <button onClick={resetPassword} disabled={resetPwd.length < 6} className="btn btn-primary px-3 py-1.5 text-[13px]">
                 重置
               </button>
             </>
           }
         >
-          <form
-            id="reset-pwd-form"
-            onSubmit={(e) => {
-              e.preventDefault()
-              resetPassword()
-            }}
-          >
-            <label className="block">
-              <span className="label mb-1.5">新密码（至少 6 位）</span>
-              <input
-                type="password"
-                className="input"
-                value={resetPwd}
-                onChange={(e) => setResetPwd(e.target.value)}
-                autoFocus
-                minLength={6}
-              />
-            </label>
-          </form>
+          <label className="block">
+            <span className="label mb-1.5">新密码（至少 6 位）</span>
+            <input
+              type="password"
+              className="input"
+              value={resetPwd}
+              onChange={(e) => setResetPwd(e.target.value)}
+              autoFocus
+              minLength={6}
+            />
+          </label>
         </Modal>
       )}
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { flowApi, scheduleApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
@@ -7,8 +7,6 @@ import { ConfirmDialog, Modal, Select, Toggle } from '../components/ui'
 import { toast } from '../lib/toast'
 import type { ScheduleItem, ScheduleRun } from '../types'
 // 常用 cron 快捷预设
-/** 空数组稳定引用：useFetch 未加载完成时避免每次渲染产生新数组（useMemo 依赖抖动） */
-const EMPTY_FLOWS: any[] = []
 const CRON_PRESETS: { label: string; expr: string }[] = [
   { label: '每 5 分钟', expr: '*/5 * * * *' },
   { label: '每小时', expr: '0 * * * *' },
@@ -76,16 +74,6 @@ export default function SchedulesPage() {
   const [runsError, setRunsError] = useState('')
   const [runningId, setRunningId] = useState<number | null>(null)
 
-  const { data, loading, reload } = useFetch<{ items: ScheduleItem[]; flows: any[] }>(
-    async () => {
-      const [s, f] = await Promise.all([scheduleApi.list(), flowApi.list()])
-      return { items: s, flows: f }
-    },
-    [],
-    { onError: (msg) => setError(msg) },
-  )
-  const items = data?.items ?? []
-  const flows = data?.flows ?? EMPTY_FLOWS
   const publishedFlows = useMemo(() => flows.filter((f) => f.current_version), [flows])
 
   const load = async () => {
@@ -93,7 +81,7 @@ export default function SchedulesPage() {
     setError('')
     try {
       const [s, f] = await Promise.all([scheduleApi.list(), flowApi.list()])
-      setItems(s.items)
+      setItems(s)
       setFlows(f)
     } catch (e: any) {
       setError(e.message)
@@ -185,7 +173,7 @@ export default function SchedulesPage() {
         toast.success(`已创建定时任务「${form.name}」`)
       }
       setFormOpen(false)
-      await reload()
+      await load()
     } catch (err: any) {
       toast.error(err.message)
     } finally {
@@ -262,28 +250,25 @@ export default function SchedulesPage() {
 
   return (
     <div className="mx-auto max-w-6xl p-6">
-      <div className="page-head">
+      <div className="flex items-center justify-between">
         <div>
           <h1 className="text-lg font-bold text-[#e4e4e7]">定时任务</h1>
-          <p className="mt-0.5 text-xs text-[#6f6f78]">
+          <p className="mb-0 mt-0.5 text-xs text-[#6f6f78]">
             按 cron 周期自动执行已发布的流程（Asia/Shanghai 时区），结果写入运行历史。
             Docker 部署下由 Celery beat 每 30 秒扫描触发；参数支持
-            <code className="code-chip mx-1">{'{{today}}'}</code>
-            <code className="code-chip mx-1">{'{{yesterday}}'}</code>
-            <code className="code-chip mx-1">{'{{now}}'}</code>
+            <code className="mx-1 rounded bg-[#232327] px-1 font-mono text-[#a1a1aa]">{'{{today}}'}</code>
+            <code className="mx-1 rounded bg-[#232327] px-1 font-mono text-[#a1a1aa]">{'{{yesterday}}'}</code>
+            <code className="mx-1 rounded bg-[#232327] px-1 font-mono text-[#a1a1aa]">{'{{now}}'}</code>
             占位符（每次运行前替换为当天日期等）。
           </p>
         </div>
         <button onClick={openCreate} className="btn btn-primary">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-            <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-          </svg>
-          新建定时任务
+          + 新建定时任务
         </button>
       </div>
 
       {error && (
-        <div className="alert alert-error mb-4">
+        <div className="card mb-4 border-[#ef4444]/40 p-3 text-[13px] text-[#fca5a5]">
           {error}
           <button className="float-right text-[11px] text-[#fca5a5]/60 hover:text-[#fca5a5]" onClick={() => setError('')}>
             关闭
@@ -312,14 +297,12 @@ export default function SchedulesPage() {
           <tbody>
             {items.map((s) => (
               <tr key={s.id}>
-                <td className="max-w-[200px] truncate font-medium text-[#e4e4e7]" title={s.name}>
-                  {s.name}
-                </td>
-                <td className="max-w-[220px] truncate" title={`${s.flow_name} #${s.flow_id} · ${s.version}`}>
+                <td className="font-medium text-[#e4e4e7]">{s.name}</td>
+                <td>
                   {s.flow_name} <span className="font-mono text-[11px] text-[#6f6f78]">#{s.flow_id} · {s.version}</span>
                 </td>
                 <td>
-                  <code className="code-chip text-[#93c5fd]">{s.cron}</code>
+                  <code className="rounded bg-[#232327] px-1.5 py-0.5 font-mono text-[11px] text-[#93c5fd]">{s.cron}</code>
                 </td>
                 <td className="text-[12px] text-[#a1a1aa]">
                   {s.max_retries > 0 ? (
@@ -331,7 +314,7 @@ export default function SchedulesPage() {
                     <span className="text-[#6f6f78]">不重试</span>
                   )}
                 </td>
-                <td className="whitespace-nowrap text-[12px] tabular-nums text-[#a1a1aa]">{fmtTime(s.next_run_at)}</td>
+                <td className="text-[12px] text-[#a1a1aa]">{fmtTime(s.next_run_at)}</td>
                 <td>
                   <button onClick={() => toggle(s)} className={`badge cursor-pointer ${s.enabled ? 'badge-green' : ''}`}>
                     {s.enabled ? '启用' : '暂停'}
@@ -388,7 +371,7 @@ export default function SchedulesPage() {
       </div>
       )}
 
-      {/* 新建 / 编辑弹窗（A4：Enter 直接提交） */}
+      {/* 新建 / 编辑弹窗 */}
       {formOpen && (
         <Modal
           title={modal}
@@ -396,35 +379,36 @@ export default function SchedulesPage() {
           onClose={closeForm}
           footer={
             <>
-              <button onClick={closeForm} className="btn-dialog">
+              <button
+                onClick={closeForm}
+                className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]"
+              >
                 取消
               </button>
               <button
-                type="submit"
-                form="schedule-form"
+                onClick={submit}
                 disabled={saving}
-                className="btn-dialog btn-dialog-primary"
+                className="rounded-lg bg-[#3b82f6] px-4 py-1.5 text-[13px] font-medium text-white hover:bg-[#2563eb] disabled:opacity-50"
               >
                 {saving ? '保存中…' : editing ? '保存修改' : '创建'}
               </button>
             </>
           }
         >
-          <form id="schedule-form" onSubmit={submit} className="grid gap-3.5">
+          <div className="grid gap-3.5">
             <div>
-              <label className="label mb-1.5">任务名称</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">任务名称</label>
               <input
                 className="input"
                 placeholder="如：每日订单汇总同步"
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
                 required
-                autoFocus
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="label mb-1.5">流程（需已发布）</label>
+                <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">流程（需已发布）</label>
                 <Select
                   value={form.flow_id}
                   options={publishedFlows.map((f) => String(f.id))}
@@ -440,7 +424,7 @@ export default function SchedulesPage() {
                 )}
               </div>
               <div>
-                <label className="label mb-1.5">版本</label>
+                <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">版本</label>
                 <Select
                   value={form.version}
                   options={versions.map((v) => v.version)}
@@ -451,7 +435,7 @@ export default function SchedulesPage() {
               </div>
             </div>
             <div>
-              <label className="label mb-1.5">cron 表达式（5 段：分 时 日 月 周）</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">cron 表达式（5 段：分 时 日 月 周）</label>
               <div className="flex items-center gap-2">
                 <input
                   className="input font-mono"
@@ -479,7 +463,9 @@ export default function SchedulesPage() {
               </div>
             </div>
             <div>
-              <label className="label mb-1.5">参数（JSON，支持占位符）</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">
+                参数（JSON，支持占位符）
+              </label>
               <textarea
                 className="input h-24 w-full resize-y font-mono text-[12px]"
                 value={form.params}
@@ -505,7 +491,7 @@ export default function SchedulesPage() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="label mb-1.5">最大重试次数（0 = 不重试）</label>
+                  <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">最大重试次数（0 = 不重试）</label>
                   <input
                     className="input"
                     type="number"
@@ -516,7 +502,7 @@ export default function SchedulesPage() {
                   />
                 </div>
                 <div>
-                  <label className="label mb-1.5">重试间隔（分钟）</label>
+                  <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">重试间隔（分钟）</label>
                   <input
                     className="input"
                     type="number"
@@ -528,7 +514,7 @@ export default function SchedulesPage() {
                 </div>
               </div>
             </div>
-          </form>
+          </div>
         </Modal>
       )}
 

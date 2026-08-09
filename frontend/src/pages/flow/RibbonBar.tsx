@@ -24,6 +24,7 @@ export function RibbonTool({
   disabled,
   danger,
   primary,
+  active,
 }: {
   icon: ReactNode
   label: string
@@ -32,16 +33,20 @@ export function RibbonTool({
   disabled?: boolean
   danger?: boolean
   primary?: boolean
+  active?: boolean
 }) {
   return (
     <button
       onClick={onClick}
       disabled={disabled}
       title={hint ? `${label}（${hint}）` : label}
+      aria-pressed={active}
       className={`flex min-w-[58px] flex-col items-center gap-0.5 rounded-md border px-2 py-1 transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
-        primary
-          ? 'border-[#3b82f6]/50 bg-[#3b82f6]/15 text-[#93c5fd] hover:bg-[#3b82f6]/25'
-          : danger
+        active
+          ? 'border-[#3b82f6]/40 bg-[#3b82f6]/10 text-[#93c5fd]'
+          : primary
+            ? 'border-[#3b82f6]/50 bg-[#3b82f6]/15 text-[#93c5fd] hover:bg-[#3b82f6]/25'
+            : danger
             ? 'border-transparent text-[#f87171] hover:border-[#ef4444]/40 hover:bg-[#ef4444]/10'
             : 'border-transparent text-[#c9c9d1] hover:border-[#3a3a41] hover:bg-[#232327]'
       }`}

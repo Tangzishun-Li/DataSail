@@ -28,7 +28,7 @@ USAGE_KEY = "datasail:node_usage"
 # 与 frontend/src/types.ts NODE_META 声明顺序一致（含 start）
 INITIAL_ORDER = [
     "start", "sql_source", "http_source", "csv_source", "excel_source", "constant",
-    "join", "union", "transform", "script", "branch", "note",
+    "join", "union", "transform", "script", "branch", "note", "chart",
     "output",
 ]
 
@@ -129,7 +129,7 @@ def main():
             order2 = palette_types(page)
             # 输入组: sql_source 首位；处理组: transform 升至 join 之前
             expected2 = ["sql_source", "start", "http_source", "csv_source", "excel_source", "constant",
-                         "transform", "join", "union", "script", "branch", "note", "output"]
+                         "transform", "join", "union", "script", "branch", "note", "chart", "output"]
             check("数据转换 上浮到「处理」组首位", order2 == expected2, str(order2))
             check("徽标数量 = 2", palette.get_by_text("常用").count() == 2)
 

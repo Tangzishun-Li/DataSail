@@ -3,7 +3,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Toggle } from '../../components/ui'
 import { NODE_META } from '../../types'
-import type { DebugResult, NodeType, StartParam } from '../../types'
+import type { DebugResult, FlowNode, NodeType, StartParam } from '../../types'
 
 // 按需加载 ECharts：只有试运行结果是图表节点时才拉取（避免全量打包爆体积）
 const ChartView = lazy(() => import('../../components/ChartView'))
@@ -53,12 +53,18 @@ export function DebugPanel({
   onClose,
   fieldNotes,
   nodeMeta,
+  nodes,
+  onSelectNode,
 }: {
   debug: DebugResult
   onClose: () => void
   fieldNotes?: Record<string, string>
   /** 节点 id → 显示名/类型（试运行中间输出可读，问题5） */
   nodeMeta?: Record<string, { label: string; type: NodeType }>
+  /** 画布节点列表（C3：定位高亮用，可空） */
+  nodes?: FlowNode[]
+  /** 点击节点输出时的高亮回调（默认派发 datasail:select-node 事件） */
+  onSelectNode?: (id: string) => void
 }) {
   // 稳定引用：debug 不变时 records 数组引用不变（否则 useMemo 每次渲染都会重算）
   const output = useMemo(() => debug.output?.records ?? [], [debug])
@@ -80,7 +86,8 @@ export function DebugPanel({
   const cols = expanded ? allCols : allCols.slice(0, 8)
   const visibleRows = expanded ? output.slice(0, rowLimit) : output.slice(0, 20)
 
-  const focusNode = (nid: string) => window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: nid }))
+  const focusNode = (nid: string) =>
+    onSelectNode ? onSelectNode(nid) : window.dispatchEvent(new CustomEvent('datasail:select-node', { detail: { id: nid } }))
 
   /* Run 13：输出 CSV 下载（前端生成，含 BOM 方便 Excel 打开中文） */
   const downloadCsv = () => {
@@ -229,8 +236,10 @@ export function DebugPanel({
           <div className="label mb-1.5">各节点中间输出（点击定位画布节点）</div>
           <div className="space-y-2">
             {Object.entries(debug.node_outputs || {}).map(([nid, df]) => {
-              const meta = nodeMeta?.[nid]
-              const color = meta ? NODE_META[meta.type]?.color : '#6f6f78'
+              const meta = nodeMeta?.[nid] ?? (nodes ? nodes.find((n) => n.id === nid) : undefined)
+              const label = meta && 'label' in meta ? meta.label : (meta as any)?.data?.label ?? nid
+              const type = (meta && 'type' in meta ? meta.type : (meta as any)?.data?.nodeType) as NodeType | undefined
+              const color = type ? NODE_META[type]?.color : '#6f6f78'
               return (
                 <details key={nid} className="group rounded-md border border-[#333338] bg-[#232327]">
                   <summary
@@ -239,7 +248,7 @@ export function DebugPanel({
                   >
                     <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />
                     {/* 问题5：显示节点显示名（替代裸 ID），ID 只做悬浮 */}
-                    <span className="truncate">{meta?.label ?? nid}</span>
+                    <span className="truncate">{label}</span>
                     <span className="ml-auto shrink-0 text-[#6f6f78]">
                       {df.records.length} 行 · {df.schema.length} 字段
                     </span>

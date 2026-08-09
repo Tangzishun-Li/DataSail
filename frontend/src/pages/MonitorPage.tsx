@@ -4,7 +4,6 @@ import { statsApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { SkeletonBlock } from '../components/Skeleton'
 import { Segmented } from '../components/ui'
-import { useFetch } from '../lib/useFetch'
 import type { StatsOverview } from '../types'
 
 // 运行监控页：全部图表用 CSS 自绘（零新依赖），数据来自 /api/stats/overview
@@ -32,8 +31,8 @@ function StatCard({ label, value, sub, tone }: { label: string; value: string; s
   return (
     <div className="card flex-1 p-4">
       <div className="text-[11px] text-[#6f6f78]">{label}</div>
-      <div className={`mt-1 text-[26px] font-bold leading-none tabular-nums tracking-tight ${color}`}>{value}</div>
-      <div className="mt-1.5 text-[11px] tabular-nums text-[#6f6f78]">{sub}</div>
+      <div className={`mt-1 text-[26px] font-bold leading-none ${color}`}>{value}</div>
+      <div className="mt-1.5 text-[11px] text-[#6f6f78]">{sub}</div>
     </div>
   )
 }
@@ -115,10 +114,10 @@ function TopFlowsChart({ flows, highlightId }: { flows: StatsOverview['top_flows
               <div style={{ width: `${(ok / max) * 100}%`, background: C.ok }} />
               {f.failures > 0 && <div style={{ width: `${(f.failures / max) * 100}%`, background: C.fail }} />}
             </div>
-            <div className="w-28 shrink-0 text-right text-[11px] tabular-nums text-[#a1a1aa]">
+            <div className="w-28 shrink-0 text-right text-[11px] text-[#a1a1aa]">
               <span className="font-medium text-[#e4e4e7]">{f.runs} 次</span> · 成功率 {fmtPct(f.success_rate)}
             </div>
-            <div className="w-16 shrink-0 text-right font-mono text-[11px] tabular-nums text-[#6f6f78]">{fmtMs(f.avg_duration_ms)}</div>
+            <div className="w-16 shrink-0 text-right font-mono text-[11px] text-[#6f6f78]">{fmtMs(f.avg_duration_ms)}</div>
           </div>
         )
       })}
@@ -163,6 +162,7 @@ function SourcesChart({ sources }: { sources: StatsOverview['sources'] }) {
 export default function MonitorPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [days, setDays] = useState<'7' | '30'>('7')
+  const [data, setData] = useState<StatsOverview | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
 
@@ -236,15 +236,15 @@ export default function MonitorPage() {
 
   return (
     <div className="mx-auto max-w-6xl p-6">
-      <div className="page-head">
+      <div className="flex items-center justify-between">
         <div>
           <h1 className="text-lg font-bold text-[#e4e4e7]">运行监控</h1>
-          <p className="mt-0.5 text-xs text-[#6f6f78]">
+          <p className="mb-0 mt-0.5 text-xs text-[#6f6f78]">
             聚合运行历史（开放端口 / 试运行 / 定时任务），按 Asia/Shanghai 自然日统计；每 30 秒自动刷新。
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <button onClick={reload} className="btn btn-ghost px-3" disabled={loading}>
+          <button onClick={load} className="btn btn-ghost px-3" disabled={loading}>
             {loading ? '刷新中…' : '刷新'}
           </button>
           <Segmented
@@ -276,9 +276,9 @@ export default function MonitorPage() {
       )}
 
       {error && (
-        <div className="alert alert-error mb-4 mt-4">
+        <div className="card mb-4 mt-4 border-[#ef4444]/40 p-3 text-[13px] text-[#fca5a5]">
           {error}
-          <button className="alert-close" onClick={() => setError('')}>
+          <button className="float-right text-[11px] text-[#fca5a5]/60 hover:text-[#fca5a5]" onClick={() => setError('')}>
             关闭
           </button>
           <button className="float-right mr-3 rounded border border-[#ef4444]/40 px-1.5 py-0.5 text-[11px] hover:bg-[#ef4444]/10" onClick={load}>
