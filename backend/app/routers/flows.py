@@ -8,10 +8,11 @@ import re
 import urllib.parse
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
+from ..audit import client_ip, write_audit
 from ..datasource import build_engine_map
 from ..db import get_db
 from ..engine.dsl import Edge, Flow as FlowModel, FlowGroup, Node
@@ -124,10 +125,12 @@ def list_flows(
 
 
 @router.post("", response_model=FlowOut, status_code=201)
-def create_flow(body: FlowSave, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def create_flow(body: FlowSave, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     _dsl_to_flow(Flow(id=0, name=body.name), body.dsl, allow_empty=True)  # 先校验（允许空画布起步）
     flow = Flow(name=body.name, description=body.description, dsl=body.dsl, owner_id=user.id)
     db.add(flow)
+    db.flush()
+    write_audit(db, user, "create", "flow", flow.id, {"name": flow.name}, ip=client_ip(request))
     db.commit()
     db.refresh(flow)
     return flow
@@ -145,21 +148,24 @@ def get_flow_dsl(flow_id: int, db: Session = Depends(get_db), user: User = Depen
 
 
 @router.put("/{flow_id}", response_model=FlowOut)
-def update_flow(flow_id: int, body: FlowSave, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def update_flow(flow_id: int, body: FlowSave, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     flow = get_owned_or_404(db, Flow, flow_id, user)
     _dsl_to_flow(flow, body.dsl, allow_empty=True)  # 先校验（允许空画布保存，校验后置到发布/试运行）
     flow.name = body.name
     flow.description = body.description
     flow.dsl = body.dsl
+    write_audit(db, user, "update", "flow", flow.id, {"name": flow.name}, ip=client_ip(request))
     db.commit()
     db.refresh(flow)
     return flow
 
 
 @router.delete("/{flow_id}", status_code=204)
-def delete_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def delete_flow(flow_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     flow = get_owned_or_404(db, Flow, flow_id, user)
+    name = flow.name
     db.delete(flow)
+    write_audit(db, user, "delete", "flow", flow.id, {"name": name}, ip=client_ip(request))
     db.commit()
 
 
@@ -167,24 +173,34 @@ def delete_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depend
 def patch_flow(
     flow_id: int,
     body: FlowPatch,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     """列表页局部操作：重命名 / 改描述 / 归档 / 取消归档。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
+    changed: list[str] = []
     if body.name is not None:
         flow.name = body.name.strip() or flow.name
+        changed.append("name")
     if body.description is not None:
         flow.description = body.description
+        changed.append("description")
     if body.archived is not None:
         flow.archived = body.archived
+        changed.append("archived")
+    write_audit(
+        db, user, "update", "flow", flow.id,
+        {"name": flow.name, "changed": changed, "archived": flow.archived},
+        ip=client_ip(request),
+    )
     db.commit()
     db.refresh(flow)
     return flow
 
 
 @router.post("/{flow_id}/duplicate", response_model=FlowOut, status_code=201)
-def duplicate_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def duplicate_flow(flow_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """复制流程：新 id、新 dsl（节点 id 全部重生成，避免与源流程冲突）、草稿态。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
     dsl = _regen_ids(flow.dsl)
@@ -196,6 +212,11 @@ def duplicate_flow(flow_id: int, db: Session = Depends(get_db), user: User = Dep
         owner_id=user.id,
     )
     db.add(copy)
+    db.flush()
+    write_audit(
+        db, user, "duplicate", "flow", copy.id,
+        {"name": copy.name, "source_id": flow.id}, ip=client_ip(request),
+    )
     db.commit()
     db.refresh(copy)
     return copy
@@ -238,12 +259,16 @@ def _regen_ids(dsl: dict) -> dict:
 
 
 @router.post("/{flow_id}/publish")
-def publish_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def publish_flow(flow_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     flow = get_owned_or_404(db, Flow, flow_id, user)
     _require_nodes(flow.dsl, "发布")
     version = _next_version(flow.current_version)
     db.add(FlowVersion(flow_id=flow.id, version=version, dsl=flow.dsl))
     flow.current_version = version
+    write_audit(
+        db, user, "publish", "flow", flow.id,
+        {"name": flow.name, "version": version}, ip=client_ip(request),
+    )
     db.commit()
     return {"flow_id": flow.id, "version": version, "url": f"/api/open/{flow.id}/{version}"}
 
@@ -482,6 +507,7 @@ def _extract_import_package(data: dict) -> tuple[str, str, dict]:
 @router.post("/import", status_code=201)
 async def import_flow(
     file: UploadFile = File(...),
+    request: Request = None,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -511,15 +537,21 @@ async def import_flow(
 
     flow = Flow(name=name, description=description, dsl=dsl, owner_id=user.id)
     db.add(flow)
+    db.flush()
+    write_audit(
+        db, user, "import", "flow", flow.id,
+        {"name": flow.name, "warnings": len(warnings)}, ip=client_ip(request),
+    )
     db.commit()
     db.refresh(flow)
     return {"flow": FlowOut.model_validate(flow), "warnings": warnings}
 
 
 @router.post("/{flow_id}/share")
-def share_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def share_flow(flow_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """生成只读分享链接（默认 7 天过期）。已有分享则直接替换（旧链接立即失效）。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
+    renewed = flow.share is not None
     token, prefix, token_hash = make_share_token()
     # 每个流程同时只保留一个分享：重发即撤销旧链接
     if flow.share:
@@ -532,6 +564,10 @@ def share_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depends
         expires_at=default_expiry(),
         created_by=user.id,
     ))
+    write_audit(
+        db, user, "share_create", "flow_share", flow.id,
+        {"name": flow.name, "renewed": renewed}, ip=client_ip(request),
+    )
     db.commit()
     share = db.query(FlowShare).filter(FlowShare.flow_id == flow.id).one()
     return {
@@ -557,11 +593,15 @@ def get_share_info(flow_id: int, db: Session = Depends(get_db), user: User = Dep
 
 
 @router.delete("/{flow_id}/share", status_code=204)
-def revoke_share(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def revoke_share(flow_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """撤销分享：token 立即失效（幂等，无分享也返回 204）。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
     if flow.share:
         db.delete(flow.share)
+        write_audit(
+            db, user, "share_revoke", "flow_share", flow.id,
+            {"name": flow.name}, ip=client_ip(request),
+        )
         db.commit()
 
 

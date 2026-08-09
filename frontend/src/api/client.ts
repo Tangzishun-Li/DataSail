@@ -1,5 +1,5 @@
 // API 客户端：JWT 管理 + fetch 封装
-import type { DataSource, ScheduleItem, ScheduleRun, StatsOverview } from '../types'
+import type { AuditLogItem, DataSource, ScheduleItem, ScheduleRun, StatsOverview } from '../types'
 
 const TOKEN_KEY = 'datasail_token'
 
@@ -113,6 +113,8 @@ export const authApi = {
   me: () => api<{ id: number; username: string; is_admin: boolean; is_active: boolean }>('/api/auth/me'),
   /** 首次启动判断：系统尚无任何用户（登录页据此仅在首启时提示默认账号） */
   firstRun: () => api<{ first_run: boolean }>('/api/auth/first-run'),
+  /** 登出留痕（尽力而为：失败不影响前端清理本地登录态） */
+  logout: () => api('/api/auth/logout', { method: 'POST' }),
 }
 
 export const usersApi = {
@@ -264,4 +266,20 @@ export const scheduleApi = {
 
 export const statsApi = {
   overview: (days = 7) => api<StatsOverview>(`/api/stats/overview?days=${days}`),
+}
+
+// ---------- D4 审计日志（仅管理员） ----------
+export const auditApi = {
+  list: (params: { user?: string; action?: string; resource?: string; page?: number; page_size?: number }) => {
+    const qs = new URLSearchParams()
+    if (params.user) qs.set('user', params.user)
+    if (params.action) qs.set('action', params.action)
+    if (params.resource) qs.set('resource', params.resource)
+    if (params.page) qs.set('page', String(params.page))
+    if (params.page_size) qs.set('page_size', String(params.page_size))
+    const q = qs.toString()
+    return api<{ items: AuditLogItem[]; total: number; page: number; page_size: number }>(
+      `/api/admin/audit-logs${q ? `?${q}` : ''}`,
+    )
+  },
 }
