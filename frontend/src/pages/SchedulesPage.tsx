@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { flowApi, scheduleApi } from '../api/client'
 import { ConfirmDialog, Modal, Select, Toggle } from '../components/ui'
 import type { ScheduleItem, ScheduleRun } from '../types'
@@ -44,6 +44,8 @@ export default function SchedulesPage() {
   const [versions, setVersions] = useState<{ version: string }[]>([])
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // 表单（新建 / 编辑共用）
   const [editing, setEditing] = useState<ScheduleItem | null>(null)
@@ -64,9 +66,15 @@ export default function SchedulesPage() {
   const [runLog, setRunLog] = useState<ScheduleItem | null>(null)
   const [runs, setRuns] = useState<ScheduleRun[]>([])
   const [runningId, setRunningId] = useState<number | null>(null)
-  const [notice, setNotice] = useState('')
+  const [toast, setToast] = useState('')
 
   const publishedFlows = useMemo(() => flows.filter((f) => f.current_version), [flows])
+
+  const flashToast = (msg: string) => {
+    setToast(msg)
+    if (toastTimer.current) clearTimeout(toastTimer.current)
+    toastTimer.current = setTimeout(() => setToast(''), 6000)
+  }
 
   const load = async () => {
     const [s, f] = await Promise.all([scheduleApi.list(), flowApi.list()])
@@ -74,7 +82,9 @@ export default function SchedulesPage() {
     setFlows(f)
   }
   useEffect(() => {
-    load().catch((e) => setError(e.message))
+    load()
+      .catch((e) => setError(e.message))
+      .finally(() => setLoading(false))
   }, [])
 
   const loadVersions = async (flowId: string) => {
@@ -152,10 +162,10 @@ export default function SchedulesPage() {
       }
       if (editing) {
         await scheduleApi.patch(editing.id, body)
-        setNotice(`已更新「${form.name}」`)
+        flashToast(`已更新「${form.name}」`)
       } else {
         await scheduleApi.create(body)
-        setNotice(`已创建定时任务「${form.name}」`)
+        flashToast(`已创建定时任务「${form.name}」`)
       }
       setFormOpen(false)
       await load()
@@ -169,7 +179,7 @@ export default function SchedulesPage() {
   const toggle = async (s: ScheduleItem) => {
     try {
       await scheduleApi.patch(s.id, { enabled: !s.enabled })
-      setNotice(!s.enabled ? `已启用「${s.name}」` : `已暂停「${s.name}」`)
+      flashToast(!s.enabled ? `已启用「${s.name}」` : `已暂停「${s.name}」`)
       await load()
     } catch (err: any) {
       setError(err.message)
@@ -181,7 +191,7 @@ export default function SchedulesPage() {
     setError('')
     try {
       const r = await scheduleApi.runNow(s.id)
-      setNotice(r.ok ? `「${s.name}」运行成功（${r.row_count} 行，${r.duration_ms} ms）` : `「${s.name}」运行失败：${r.error}`)
+      flashToast(r.ok ? `「${s.name}」运行成功（${r.row_count} 行，${r.duration_ms} ms）` : `「${s.name}」运行失败：${r.error}`)
       await load()
     } catch (err: any) {
       setError(`运行失败：${err.message}`)
@@ -194,7 +204,7 @@ export default function SchedulesPage() {
     try {
       await scheduleApi.remove(s.id)
       setDeleting(null)
-      setNotice(`已删除「${s.name}」`)
+      flashToast(`已删除「${s.name}」`)
       await load()
     } catch (err: any) {
       setError(err.message)
@@ -230,41 +240,44 @@ export default function SchedulesPage() {
 
   return (
     <div className="mx-auto max-w-6xl p-6">
-      <div className="flex items-center justify-between">
+      <div className="page-head">
         <div>
           <h1 className="text-lg font-bold text-[#e4e4e7]">定时任务</h1>
-          <p className="mb-0 mt-0.5 text-xs text-[#6f6f78]">
+          <p className="mt-0.5 text-xs text-[#6f6f78]">
             按 cron 周期自动执行已发布的流程（Asia/Shanghai 时区），结果写入运行历史。
             Docker 部署下由 Celery beat 每 30 秒扫描触发；参数支持
-            <code className="mx-1 rounded bg-[#232327] px-1 font-mono text-[#a1a1aa]">{'{{today}}'}</code>
-            <code className="mx-1 rounded bg-[#232327] px-1 font-mono text-[#a1a1aa]">{'{{yesterday}}'}</code>
-            <code className="mx-1 rounded bg-[#232327] px-1 font-mono text-[#a1a1aa]">{'{{now}}'}</code>
+            <code className="code-chip mx-1">{'{{today}}'}</code>
+            <code className="code-chip mx-1">{'{{yesterday}}'}</code>
+            <code className="code-chip mx-1">{'{{now}}'}</code>
             占位符（每次运行前替换为当天日期等）。
           </p>
         </div>
         <button onClick={openCreate} className="btn btn-primary">
-          + 新建定时任务
+          新建定时任务
         </button>
       </div>
 
       {error && (
-        <div className="card mb-4 border-[#ef4444]/40 p-3 text-xs text-[#fca5a5]">
+        <div className="alert alert-error mb-4">
           {error}
-          <button className="float-right text-[11px] text-[#fca5a5]/60 hover:text-[#fca5a5]" onClick={() => setError('')}>
+          <button className="alert-close" onClick={() => setError('')}>
             关闭
           </button>
         </div>
       )}
 
-      {notice && (
-        <div className="card mb-4 border-[#22c55e]/40 p-3 text-xs text-[#86efac]">
-          {notice}
-          <button className="float-right text-[11px] text-[#86efac]/60 hover:text-[#86efac]" onClick={() => setNotice('')}>
+      {toast && (
+        <div className="alert alert-success mb-4">
+          {toast}
+          <button className="alert-close" onClick={() => setToast('')}>
             关闭
           </button>
         </div>
       )}
 
+      {loading ? (
+        <div className="loading">加载中…</div>
+      ) : (
       <div className="card overflow-x-auto">
         <table className="tbl">
           <thead>
@@ -286,7 +299,7 @@ export default function SchedulesPage() {
                   {s.flow_name} <span className="font-mono text-[11px] text-[#6f6f78]">#{s.flow_id} · {s.version}</span>
                 </td>
                 <td>
-                  <code className="rounded bg-[#232327] px-1.5 py-0.5 font-mono text-[11px] text-[#93c5fd]">{s.cron}</code>
+                  <code className="code-chip text-[#93c5fd]">{s.cron}</code>
                 </td>
                 <td className="text-[12px] text-[#a1a1aa]">
                   {s.max_retries > 0 ? (
@@ -336,6 +349,7 @@ export default function SchedulesPage() {
           </tbody>
         </table>
       </div>
+      )}
 
       {/* 新建 / 编辑弹窗 */}
       {formOpen && (
@@ -345,17 +359,10 @@ export default function SchedulesPage() {
           onClose={closeForm}
           footer={
             <>
-              <button
-                onClick={closeForm}
-                className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]"
-              >
+              <button onClick={closeForm} className="btn-dialog">
                 取消
               </button>
-              <button
-                onClick={submit}
-                disabled={saving}
-                className="rounded-lg bg-[#3b82f6] px-4 py-1.5 text-[13px] font-medium text-white hover:bg-[#2563eb] disabled:opacity-50"
-              >
+              <button onClick={submit} disabled={saving} className="btn-dialog btn-dialog-primary">
                 {saving ? '保存中…' : editing ? '保存修改' : '创建'}
               </button>
             </>
@@ -363,7 +370,7 @@ export default function SchedulesPage() {
         >
           <div className="grid gap-3.5">
             <div>
-              <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">任务名称</label>
+              <label className="label mb-1.5">任务名称</label>
               <input
                 className="input"
                 placeholder="如：每日订单汇总同步"
@@ -374,7 +381,7 @@ export default function SchedulesPage() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">流程（需已发布）</label>
+                <label className="label mb-1.5">流程（需已发布）</label>
                 <Select
                   value={form.flow_id}
                   options={publishedFlows.map((f) => String(f.id))}
@@ -390,7 +397,7 @@ export default function SchedulesPage() {
                 )}
               </div>
               <div>
-                <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">版本</label>
+                <label className="label mb-1.5">版本</label>
                 <Select
                   value={form.version}
                   options={versions.map((v) => v.version)}
@@ -401,7 +408,7 @@ export default function SchedulesPage() {
               </div>
             </div>
             <div>
-              <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">cron 表达式（5 段：分 时 日 月 周）</label>
+              <label className="label mb-1.5">cron 表达式（5 段：分 时 日 月 周）</label>
               <div className="flex items-center gap-2">
                 <input
                   className="input font-mono"
@@ -429,9 +436,7 @@ export default function SchedulesPage() {
               </div>
             </div>
             <div>
-              <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">
-                参数（JSON，支持占位符）
-              </label>
+              <label className="label mb-1.5">参数（JSON，支持占位符）</label>
               <textarea
                 className="input h-24 w-full resize-y font-mono text-[12px]"
                 value={form.params}
@@ -457,7 +462,7 @@ export default function SchedulesPage() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">最大重试次数（0 = 不重试）</label>
+                  <label className="label mb-1.5">最大重试次数（0 = 不重试）</label>
                   <input
                     className="input"
                     type="number"
@@ -468,7 +473,7 @@ export default function SchedulesPage() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[#a1a1aa]">重试间隔（分钟）</label>
+                  <label className="label mb-1.5">重试间隔（分钟）</label>
                   <input
                     className="input"
                     type="number"

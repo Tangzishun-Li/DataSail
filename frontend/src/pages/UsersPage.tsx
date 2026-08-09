@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getMe, usersApi } from '../api/client'
-import { ConfirmDialog, Modal } from '../components/ui'
+import { ConfirmDialog, Modal, Toggle } from '../components/ui'
 import type { User } from '../types'
 
 export default function UsersPage() {
@@ -8,6 +8,7 @@ export default function UsersPage() {
   const [form, setForm] = useState({ username: '', password: '', is_admin: false })
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [loading, setLoading] = useState(true)
   // 行内操作：重置密码 / 确认禁用
   const [resetTarget, setResetTarget] = useState<User | null>(null)
   const [resetPwd, setResetPwd] = useState('')
@@ -15,7 +16,13 @@ export default function UsersPage() {
   const me = getMe()
 
   const load = async () => {
-    setUsers(await usersApi.list())
+    try {
+      setUsers(await usersApi.list())
+    } catch (err: any) {
+      setError(err.message || '加载失败')
+    } finally {
+      setLoading(false)
+    }
   }
   useEffect(() => {
     load().catch((e: any) => setError(e.message))
@@ -23,7 +30,7 @@ export default function UsersPage() {
 
   const flash = (msg: string) => {
     setNotice(msg)
-    setTimeout(() => setNotice(''), 3000)
+    setTimeout(() => setNotice(''), 6000)
   }
 
   const create = async (e: React.FormEvent) => {
@@ -69,14 +76,22 @@ export default function UsersPage() {
 
   return (
     <div className="mx-auto max-w-6xl p-6">
-      <h1 className="text-lg font-bold text-[#e4e4e7]">用户管理</h1>
-      <p className="mb-5 mt-0.5 text-xs text-[#6f6f78]">
-        管理员可创建用户、重置密码、调整角色与启停账号。普通用户登录后仅能看到自己创建的资源（数据源 / 流程 / API Key / 定时任务）。
-      </p>
+      <div className="page-head">
+        <div>
+          <h1 className="text-lg font-bold text-[#e4e4e7]">用户管理</h1>
+          <p className="mt-0.5 text-xs text-[#6f6f78]">
+            管理员可创建用户、重置密码、调整角色与启停账号。普通用户登录后仅能看到自己创建的资源（数据源 / 流程 / API Key / 定时任务）。
+          </p>
+        </div>
+      </div>
 
-      {notice && <div className="card mb-4 border-[#22c55e]/40 p-3 text-xs text-[#86efac]">{notice}</div>}
-      {error && <div className="card mb-4 border-[#ef4444]/40 p-3 text-xs text-[#fca5a5]">{error}</div>}
+      {notice && <div className="alert alert-success mb-4">{notice}</div>}
+      {error && <div className="alert alert-error mb-4">{error}</div>}
 
+      {loading ? (
+        <div className="loading">加载中…</div>
+      ) : (
+        <>
       <form onSubmit={create} className="card mb-5 grid gap-3 p-4 sm:grid-cols-[1fr_1fr_auto_auto]">
         <input
           className="input"
@@ -94,15 +109,10 @@ export default function UsersPage() {
           required
           minLength={6}
         />
-        <label className="flex cursor-pointer items-center gap-2 text-[13px] text-[#a1a1aa]">
-          <input
-            type="checkbox"
-            className="h-4 w-4 accent-[#3b82f6]"
-            checked={form.is_admin}
-            onChange={(e) => setForm({ ...form, is_admin: e.target.checked })}
-          />
-          管理员
-        </label>
+        <div className="flex items-center gap-2">
+          <Toggle checked={form.is_admin} onChange={(v) => setForm({ ...form, is_admin: v })} title="设为管理员" />
+          <span className="text-[13px] text-[#a1a1aa]">管理员</span>
+        </div>
         <button type="submit" className="btn btn-primary">
           创建用户
         </button>
@@ -175,6 +185,8 @@ export default function UsersPage() {
           </tbody>
         </table>
       </div>
+        </>
+      )}
 
       {/* 重置密码 */}
       {resetTarget && (
@@ -183,10 +195,10 @@ export default function UsersPage() {
           onClose={() => setResetTarget(null)}
           footer={
             <>
-              <button onClick={() => setResetTarget(null)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
+              <button onClick={() => setResetTarget(null)} className="btn-dialog">
                 取消
               </button>
-              <button onClick={resetPassword} disabled={resetPwd.length < 6} className="btn btn-primary px-3 py-1.5 text-[13px]">
+              <button onClick={resetPassword} disabled={resetPwd.length < 6} className="btn-dialog btn-dialog-primary">
                 重置
               </button>
             </>

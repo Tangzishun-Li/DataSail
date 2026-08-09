@@ -852,7 +852,7 @@ export default function FlowEditorPage() {
           <div className="flex items-center gap-3 text-xs">
             <span className="badge badge-green">已发布 {publishInfo.version}</span>
             <span className="text-[#a1a1aa]">开放端口：</span>
-            <code className="rounded bg-[#232327] px-2 py-1 font-mono text-[11px] text-[#86efac]">
+            <code className="code-chip text-[#86efac]">
               POST {publishInfo.url.replace('/api/open', ' /api/open')}
             </code>
             <span className="text-[#6f6f78]">支持 GET · 分页(?page&page_size) · CSV 导出(Accept: text/csv)，详见「文档」</span>
@@ -870,8 +870,8 @@ export default function FlowEditorPage() {
             <p className="text-xs text-[#6f6f78]">
               最近 50 次：开放端口调用（open）与试运行（debug）都会记录在这里；参数只记名称不记值。
             </p>
-            {runsError && <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{runsError}</div>}
-            {runs === null && !runsError && <div className="py-6 text-center text-xs text-[#6f6f78]">加载中…</div>}
+            {runsError && <div className="alert alert-error">{runsError}</div>}
+            {runs === null && !runsError && <div className="loading">加载中…</div>}
             {runs !== null && runs.length === 0 && (
               <div className="py-6 text-center text-xs text-[#6f6f78]">
                 暂无调用记录。发布流程后用 API Key 调用开放端口，或点「试运行」，记录会出现在这里。
@@ -937,10 +937,10 @@ export default function FlowEditorPage() {
         <Modal title="流程备注" width={560} onClose={() => setNoteOpen(false)}
           footer={
             <>
-              <button onClick={() => setNoteOpen(false)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]">
+              <button onClick={() => setNoteOpen(false)} className="btn-dialog">
                 取消
               </button>
-              <button onClick={saveNote} className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]">
+              <button onClick={saveNote} className="btn-dialog btn-dialog-primary">
                 保存备注
               </button>
             </>
@@ -962,13 +962,13 @@ export default function FlowEditorPage() {
         <Modal title="字段字典（字段名 → 中文名/业务备注）" width={620} onClose={() => setFieldNotesOpen(false)}
           footer={
             <>
-              <button onClick={extractFieldsAuto} className="rounded-lg border border-[#3b82f6]/40 bg-[#3b82f6]/10 px-3 py-1.5 text-[13px] text-[#93c5fd] transition-colors hover:bg-[#3b82f6]/20" title="从 SQL / 表达式 / 输出字段正则扫描，自动补全缺失条目">
+              <button onClick={extractFieldsAuto} className="btn-dialog border-[#3b82f6]/40 bg-[#3b82f6]/10 text-[#93c5fd] hover:bg-[#3b82f6]/20" title="从 SQL / 表达式 / 输出字段正则扫描，自动补全缺失条目">
                 自动提取
               </button>
-              <button onClick={() => setFieldNotesOpen(false)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]">
+              <button onClick={() => setFieldNotesOpen(false)} className="btn-dialog">
                 关闭
               </button>
-              <button onClick={saveFieldNotes} className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]">
+              <button onClick={saveFieldNotes} className="btn-dialog btn-dialog-primary">
                 保存字典
               </button>
             </>
@@ -1551,14 +1551,14 @@ function TestCasesDialog({
   const [saving, setSaving] = useState(false)
   const [regressing, setRegressing] = useState(false)
   const [result, setResult] = useState<{ total: number; passed: number; failed: number; results: any[] } | null>(null)
-  const [error, setError] = useState('')
+  const [err, setErr] = useState('')
 
   const load = async () => {
-    setError('')
+    setErr('')
     try {
       setCases(await testcaseApi.list(flowId))
     } catch (e: any) {
-      setError(e.message || '加载失败')
+      setErr(e.message || '加载失败')
     }
   }
   useEffect(() => {
@@ -1568,18 +1568,18 @@ function TestCasesDialog({
   const saveCurrent = async () => {
     const n = name.trim()
     if (!n) {
-      setError('请输入用例名称')
+      setErr('请输入用例名称')
       return
     }
     setSaving(true)
-    setError('')
+    setErr('')
     try {
       await testcaseApi.create(flowId, { name: n, params: currentParams, expected: currentOutput ?? undefined })
       setName('')
       flash(true, `已保存测试用例「${n}」（含当前参数与期望输出）`)
       await load()
     } catch (e: any) {
-      setError(e.message || '保存失败')
+      setErr(e.message || '保存失败')
     } finally {
       setSaving(false)
     }
@@ -1587,26 +1587,26 @@ function TestCasesDialog({
 
   const runAll = async () => {
     setRegressing(true)
-    setError('')
+    setErr('')
     try {
       const r = await testcaseApi.runAll(flowId)
       setResult(r)
       flash(true, `回归完成：${r.passed}/${r.total} 通过`)
     } catch (e: any) {
-      setError(e.message || '回归失败')
+      setErr(e.message || '回归失败')
     } finally {
       setRegressing(false)
     }
   }
 
   const runOne = async (id: number) => {
-    setError('')
+    setErr('')
     try {
       const r = await testcaseApi.run(id)
       const label = r.pass ? '通过' : `失败：${r.detail || r.error || ''}`
       flash(r.pass, `用例「${r.name}」${label}`)
     } catch (e: any) {
-      setError(e.message || '运行失败')
+      setErr(e.message || '运行失败')
     }
   }
 
@@ -1615,7 +1615,7 @@ function TestCasesDialog({
       await testcaseApi.remove(id)
       await load()
     } catch (e: any) {
-      setError(e.message || '删除失败')
+      setErr(e.message || '删除失败')
     }
   }
 
@@ -1625,7 +1625,7 @@ function TestCasesDialog({
         <p className="text-xs text-[#6f6f78]">
           把当前试运行参数和输出保存为「用例」；流程改动后用「一键回归」对比，任何行为变化立即暴露。
         </p>
-        {error && <div className="card mb-4 border-[#ef4444]/40 p-3 text-xs text-[#fca5a5]">{error}</div>}
+        {err && <div className="alert alert-error">{err}</div>}
 
         {/* 保存当前试运行 */}
         <div className="flex gap-2 rounded-md border border-[#333338] bg-[#232327] p-3">
@@ -1660,7 +1660,7 @@ function TestCasesDialog({
         </div>
 
         {/* 用例列表 */}
-        {cases === null && <div className="py-4 text-center text-xs text-[#6f6f78]">加载中…</div>}
+        {cases === null && <div className="loading">加载中…</div>}
         {cases !== null && cases.length === 0 && (
           <div className="rounded-md border border-dashed border-[#333338] p-6 text-center text-xs text-[#6f6f78]">
             还没有用例。先点「试运行」，再用上方输入框保存当前参数与输出。
@@ -1733,11 +1733,11 @@ function TestCasesDialog({
 function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: () => void; flash: (ok: boolean, text: string) => void }) {
   const [info, setInfo] = useState<{ token_prefix: string; enabled: boolean; url: string; created_at: string | null } | null>(null)
   const [token, setToken] = useState<string | null>(null)
-  const [error, setError] = useState('')
+  const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
 
   const load = async () => {
-    setError('')
+    setErr('')
     try {
       setInfo(await webhookApi.info(flowId))
     } catch {
@@ -1750,14 +1750,14 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
 
   const create = async () => {
     setBusy(true)
-    setError('')
+    setErr('')
     try {
       const r = await webhookApi.create(flowId)
       setToken(r.token)
       setInfo({ token_prefix: r.token.slice(0, 8), enabled: true, url: r.url, created_at: null })
       flash(true, 'Webhook 已生成（旧链接已失效）')
     } catch (e: any) {
-      setError(e.message || '生成失败')
+      setErr(e.message || '生成失败')
     } finally {
       setBusy(false)
     }
@@ -1765,14 +1765,14 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
 
   const revoke = async () => {
     setBusy(true)
-    setError('')
+    setErr('')
     try {
       await webhookApi.revoke(flowId)
       setInfo(null)
       setToken(null)
       flash(true, 'Webhook 已撤销，旧链接立即失效')
     } catch (e: any) {
-      setError(e.message || '撤销失败')
+      setErr(e.message || '撤销失败')
     } finally {
       setBusy(false)
     }
@@ -1787,13 +1787,13 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
           生成一个无需鉴权的 URL：任何系统 <strong className="text-[#a1a1aa]">POST</strong> 该地址即可触发本流程
           「最新已发布版本」运行，请求体即流程参数。适合对接第三方系统、脚本、低代码平台。
         </p>
-        {error && <div className="card mb-4 border-[#ef4444]/40 p-3 text-xs text-[#fca5a5]">{error}</div>}
+        {err && <div className="alert alert-error">{err}</div>}
 
         {token && (
           <div className="rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 p-3">
             <div className="label !mb-1 !text-[#86efac]">完整触发地址（仅显示这一次，请妥善保存）</div>
             <div className="flex gap-1.5">
-              <code className="min-w-0 flex-1 break-all rounded bg-[#232327] px-2 py-1.5 font-mono text-[11px] text-[#86efac]">
+              <code className="min-w-0 flex-1 break-all code-chip text-[#86efac]">
                 {fullUrl}
               </code>
               <button
@@ -1854,7 +1854,7 @@ function RunDetailDialog({
 
   return (
     <Modal title={`运行详情 #${run.id}`} width={820} onClose={onClose}>
-      {loading && <div className="py-6 text-center text-xs text-[#6f6f78]">加载中…</div>}
+      {loading && <div className="loading">加载中…</div>}
       {!loading && (
         <div className="space-y-4">
           {/* 概览 */}

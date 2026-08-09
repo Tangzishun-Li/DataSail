@@ -172,10 +172,10 @@ export default function MonitorPage() {
 
   return (
     <div className="mx-auto max-w-6xl p-6">
-      <div className="flex items-center justify-between">
+      <div className="page-head">
         <div>
           <h1 className="text-lg font-bold text-[#e4e4e7]">运行监控</h1>
-          <p className="mb-0 mt-0.5 text-xs text-[#6f6f78]">
+          <p className="mt-0.5 text-xs text-[#6f6f78]">
             聚合运行历史（开放端口 / 试运行 / 定时任务），按 Asia/Shanghai 自然日统计；每 30 秒自动刷新。
           </p>
         </div>
@@ -195,15 +195,15 @@ export default function MonitorPage() {
       </div>
 
       {error && (
-        <div className="card mb-4 mt-4 border-[#ef4444]/40 p-3 text-xs text-[#fca5a5]">
+        <div className="alert alert-error mb-4 mt-4">
           {error}
-          <button className="float-right text-[11px] text-[#fca5a5]/60 hover:text-[#fca5a5]" onClick={() => setError('')}>
+          <button className="alert-close" onClick={() => setError('')}>
             关闭
           </button>
         </div>
       )}
 
-      {!data && !error && <div className="py-16 text-center text-[13px] text-[#6f6f78]">加载中…</div>}
+      {!data && !error && <div className="loading">加载中…</div>}
 
       {data && s && (
         <>

@@ -84,7 +84,7 @@ export default function SharePage() {
   const [data, setData] = useState<ShareData | null>(null)
   const [error, setError] = useState('')
   const [copying, setCopying] = useState(false)
-  const [notice, setNotice] = useState('')
+  const [copiedMsg, setCopiedMsg] = useState('')
 
   const load = useCallback(async () => {
     if (!token) return
@@ -140,7 +140,7 @@ export default function SharePage() {
         type: 'application/json',
       })
       const r = await flowApi.import(file)
-      setNotice(`已复制为「${r.flow.name}」`)
+      setCopiedMsg(`已复制为「${r.flow.name}」`)
       setTimeout(() => navigate(`/flows/${r.flow.id}`), 1200)
     } catch (err: any) {
       setError(`复制失败：${err.message}`)
@@ -173,9 +173,9 @@ export default function SharePage() {
       <main className="min-h-0 flex-1 overflow-auto">
         <div className="mx-auto max-w-4xl p-6">
           {error && (
-            <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
-              <div className="text-sm text-[#a1a1aa]">分享链接不可用</div>
-              <div className="text-xs text-[#6f6f78]">{error}（可能已过期、被撤销或地址有误）</div>
+            <div className="card empty">
+              <div className="empty-title">分享链接不可用</div>
+              <div className="empty-hint">{error}（可能已过期、被撤销或地址有误）</div>
             </div>
           )}
 
@@ -195,12 +195,12 @@ export default function SharePage() {
                 </div>
               </div>
 
-              {notice && (
-                <div className="card mb-4 border-[#22c55e]/40 p-3 text-xs text-[#86efac]">{notice}</div>
+              {copiedMsg && (
+                <div className="alert alert-success mb-4">{copiedMsg}</div>
               )}
 
               {/* 只读提示 + 数据源提示 */}
-              <div className="mb-4 rounded-md border border-[#3b82f6]/25 bg-[#3b82f6]/8 px-3 py-2 text-xs text-[#93c5fd]">
+              <div className="alert alert-info mb-4">
                 这是只读视图：可查看流程结构并复制为自己的流程。涉及数据源的节点在复制后需重新选择数据源。
               </div>
 
@@ -255,8 +255,8 @@ export default function SharePage() {
                   </div>
                 </div>
               ) : (
-                <div className="card flex flex-col items-center gap-2 border-dashed p-10 text-center">
-                  <div className="text-xs text-[#6f6f78]">该流程画布为空</div>
+                <div className="card empty">
+                  <div className="empty-hint">该流程画布为空</div>
                 </div>
               )}
 
