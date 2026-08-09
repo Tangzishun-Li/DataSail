@@ -67,6 +67,9 @@ def build_engine(db: Session, user: Any = None) -> Engine:
     engine_map = build_engine_map(q.all())
 
     def provider(ds_id: int):
+        # P1-4：模板骨架的「数据查询」节点数据源为空 → 给出可读提示，而不是 #None 报错
+        if ds_id is None:
+            raise RuntimeError("数据源未配置：请在「数据查询」节点的属性面板中选择数据源后重试")
         if ds_id not in engine_map:
             raise RuntimeError(f"数据源 #{ds_id} 不存在或无权访问，请先到「数据源」页创建/检查")
         return engine_map[ds_id]

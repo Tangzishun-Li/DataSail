@@ -249,9 +249,11 @@ def test_datasource_isolation(client):
     items = client.get("/api/datasources", headers=_auth(admin_t)).json()
     assert len(items) == 2
 
-    # 普通用户访问/删除管理员的库 → 404
+    # 普通用户访问/删除/修改管理员的库 → 404
     assert client.post(f"/api/datasources/{admin_ds}/test", headers=_auth(t2)).status_code == 404
     assert client.delete(f"/api/datasources/{admin_ds}", headers=_auth(t2)).status_code == 404
+    assert client.patch(f"/api/datasources/{admin_ds}", json={"name": "改名"}, headers=_auth(t2)).status_code == 404
+    assert client.get(f"/api/datasources/{admin_ds}/flows", headers=_auth(t2)).status_code == 404
     # 管理员的库还在
     assert len(client.get("/api/datasources", headers=_auth(admin_t)).json()) == 2
     # 自己的库可以删除

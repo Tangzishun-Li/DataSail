@@ -1,14 +1,11 @@
 import { useState } from 'react'
 import { getMe, usersApi } from '../api/client'
-import { ConfirmDialog, Modal, Toggle } from '../components/ui'
+import { ConfirmDialog, Modal } from '../components/ui'
 import { toast } from '../lib/toast'
-import { useFetch } from '../lib/useFetch'
 import type { User } from '../types'
 
 export default function UsersPage() {
   const [form, setForm] = useState({ username: '', password: '', is_admin: false })
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   // 行内操作：重置密码 / 确认禁用
   const [resetTarget, setResetTarget] = useState<User | null>(null)
   const [resetPwd, setResetPwd] = useState('')
@@ -17,14 +14,8 @@ export default function UsersPage() {
   const { data, loading, reload } = useFetch<User[]>(() => usersApi.list(), [])
   const users = data ?? []
 
-  const flash = (msg: string) => {
-    setNotice(msg)
-    setTimeout(() => setNotice(''), 6000)
-  }
-
   const create = async (e: React.FormEvent) => {
     e.preventDefault()
-    setError('')
     try {
       await usersApi.create({
         username: form.username.trim(),
@@ -32,10 +23,10 @@ export default function UsersPage() {
         is_admin: form.is_admin,
       })
       setForm({ username: '', password: '', is_admin: false })
-      flash(`用户「${form.username.trim()}」创建成功`)
-      reload()
+      toast.success(`用户「${form.username.trim()}」创建成功`)
+      load()
     } catch (err: any) {
-      setError(err.message || '创建失败')
+      toast.error(err.message || '创建失败')
     }
   }
 
@@ -43,32 +34,32 @@ export default function UsersPage() {
     if (!resetTarget || resetPwd.length < 6) return
     try {
       await usersApi.patch(resetTarget.id, { password: resetPwd })
-      flash(`已重置「${resetTarget.username}」的密码`)
+      toast.success(`已重置「${resetTarget.username}」的密码`)
       setResetTarget(null)
       setResetPwd('')
     } catch (err: any) {
-      setError(err.message)
+      toast.error(err.message)
     }
   }
 
   const toggleAdmin = async (u: User) => {
     try {
       await usersApi.patch(u.id, { is_admin: !u.is_admin })
-      toast('ok', u.is_admin ? `已取消「${u.username}」的管理员角色` : `已设为管理员「${u.username}」`)
-      reload()
+      toast.success(u.is_admin ? `已取消「${u.username}」的管理员` : `已设为「${u.username}」管理员`)
+      load()
     } catch (err: any) {
-      toast('err', `操作失败：${err.message}`)
+      toast.error(err.message)
     }
   }
 
   const toggleActive = async (u: User) => {
-    setDisableTarget(null)
     try {
       await usersApi.patch(u.id, { is_active: !u.is_active })
-      toast('ok', u.is_active ? `已禁用「${u.username}」，其登录将立即失效` : `已启用「${u.username}」`)
-      reload()
+      setDisableTarget(null)
+      toast.success(u.is_active ? `已禁用「${u.username}」，其登录将立即失效` : `已启用「${u.username}」`)
+      load()
     } catch (err: any) {
-      toast('err', `操作失败：${err.message}`)
+      toast.error(err.message)
     }
   }
 
@@ -83,13 +74,6 @@ export default function UsersPage() {
         </div>
       </div>
 
-      {notice && <div className="alert alert-success mb-4">{notice}</div>}
-      {error && <div className="alert alert-error mb-4">{error}</div>}
-
-      {loading ? (
-        <div className="loading">加载中…</div>
-      ) : (
-        <>
       <form onSubmit={create} className="card mb-5 grid gap-3 p-4 sm:grid-cols-[1fr_1fr_auto_auto]">
         <input
           className="input"

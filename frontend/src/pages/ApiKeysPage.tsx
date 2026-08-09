@@ -2,72 +2,112 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { apiKeyApi, flowApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
+import { LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Select } from '../components/ui'
 import { toast } from '../lib/toast'
-import { useFetch } from '../lib/useFetch'
 import type { ApiKeyItem } from '../types'
 
+const EMPTY_FORM = { name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' }
+
+/** ISO 时间 → datetime-local 输入框值（本地时区） */
+const toLocalInput = (iso: string) => {
+  const d = new Date(iso)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 export default function ApiKeysPage() {
-  const [form, setForm] = useState({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
+  const [keys, setKeys] = useState<ApiKeyItem[]>([])
+  const [flows, setFlows] = useState<any[]>([])
+  const [form, setForm] = useState(EMPTY_FORM)
   const [newKey, setNewKey] = useState('')
+  const [editing, setEditing] = useState<ApiKeyItem | null>(null)
   const [deleting, setDeleting] = useState<ApiKeyItem | null>(null)
   /** A4：创建/删除/启停中的 busy 态（防重复提交 + 明确 loading） */
   const [busy, setBusy] = useState(false)
   const [toggling, setToggling] = useState<number | null>(null)
   const navigate = useNavigate()
+  /** D2：列表加载态 / 加载失败态 */
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
 
-  const { data, error, loading, reload } = useFetch<{ keys: ApiKeyItem[]; flows: any[] }>(
-    async () => {
-      const [keys, flows] = await Promise.all([apiKeyApi.list(), flowApi.list()])
-      return { keys, flows }
-    },
-    [],
-  )
-  const keys = data?.keys ?? []
-  const flows = data?.flows ?? []
+  const load = async () => {
+    setLoading(true)
+    setLoadError('')
+    try {
+      setKeys(await apiKeyApi.list())
+      setFlows(await flowApi.list())
+    } catch (err: any) {
+      setLoadError(err.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+  useEffect(() => {
+    load()
+  }, [])
 
-  const create = async (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     const body: any = {
       name: form.name,
       flow_id: form.flow_id ? Number(form.flow_id) : null,
       rate_limit_per_minute: Number(form.rate_limit_per_minute),
     }
-    if (form.expires_at) body.expires_at = new Date(form.expires_at).toISOString()
-    setBusy(true)
     try {
-      const r = await apiKeyApi.create(body)
-      setNewKey(r.key)
-      setForm({ name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' })
-      reload()
+      if (editing) {
+        // 编辑：expires_at 留空 → 显式置空（清除过期，永久有效）
+        body.expires_at = form.expires_at ? new Date(form.expires_at).toISOString() : null
+        await apiKeyApi.update(editing.id, body)
+        setEditing(null)
+        toast.success(`已更新 Key「${body.name}」`)
+      } else {
+        if (form.expires_at) body.expires_at = new Date(form.expires_at).toISOString()
+        const r = await apiKeyApi.create(body)
+        setNewKey(r.key)
+        toast.success(`已创建 Key「${body.name}」`)
+      }
+      setForm(EMPTY_FORM)
+      load()
     } catch (err: any) {
-      toast('err', `创建失败：${err.message}`)
-    } finally {
-      setBusy(false)
+      toast.error(`操作失败：${err.message}`)
     }
   }
 
+  const startEdit = (k: ApiKeyItem) => {
+    setNewKey('')
+    setEditing(k)
+    setForm({
+      name: k.name,
+      flow_id: k.flow_id ? String(k.flow_id) : '',
+      rate_limit_per_minute: k.rate_limit_per_minute,
+      expires_at: k.expires_at ? toLocalInput(k.expires_at) : '',
+    })
+  }
+
+  const cancelEdit = () => {
+    setEditing(null)
+    setForm(EMPTY_FORM)
+  }
+
   const toggle = async (k: ApiKeyItem) => {
-    setToggling(k.id)
     try {
-      await apiKeyApi.patch(k.id, { enabled: !k.enabled })
-      toast('ok', `已${k.enabled ? '禁用' : '启用'} Key「${k.name}」`)
-      reload()
+      await apiKeyApi.toggle(k.id, !k.enabled)
+      toast.success(k.enabled ? `已禁用 Key「${k.name}」` : `已启用 Key「${k.name}」`)
+      load()
     } catch (err: any) {
-      toast('err', `操作失败：${err.message}`)
-    } finally {
-      setToggling(null)
+      toast.error(`操作失败：${err.message}`)
     }
   }
 
   const remove = async (k: ApiKeyItem) => {
-    setDeleting(null)
     try {
       await apiKeyApi.remove(k.id)
-      toast('ok', `已删除 Key「${k.name}」`)
-      reload()
+      setDeleting(null)
+      toast.success(`已删除 Key「${k.name}」`)
+      load()
     } catch (err: any) {
-      toast('err', `删除失败：${err.message}`)
+      toast.error(`删除失败：${err.message}`)
     }
   }
 
@@ -92,12 +132,14 @@ export default function ApiKeysPage() {
         </div>
       )}
 
-      {loading ? (
-        <div className="loading">加载中…</div>
-      ) : (
-        <>
-          <form onSubmit={create} className="card mb-5 grid gap-3 p-4 sm:grid-cols-5">
-        <input className="input" placeholder="Key 名称（必填）" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required autoFocus />
+      {editing && (
+        <div className="card mb-4 border-[#38bdf8]/40 p-3 text-xs text-[#7dd3fc]">
+          正在编辑 Key「{editing.name}」（Key 值保持不变，仅更新 名称/作用域/限流/过期）
+        </div>
+      )}
+
+      <form onSubmit={submit} className="card mb-5 grid gap-3 p-4 sm:grid-cols-5">
+        <input className="input" placeholder="Key 名称（必填）" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
         <Select
           value={form.flow_id}
           options={['', ...flows.map((f) => String(f.id))]}
@@ -107,13 +149,25 @@ export default function ApiKeysPage() {
         />
         <input className="input" type="number" min={1} placeholder="每分钟限流" value={form.rate_limit_per_minute} onChange={(e) => setForm({ ...form, rate_limit_per_minute: Number(e.target.value) })} />
         <input className="input" type="datetime-local" value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} />
-        <button type="submit" disabled={busy} className="btn btn-primary">
-          {busy ? '创建中…' : '创建 Key'}
-        </button>
+        <div className="flex gap-2">
+          <button type="submit" className="btn btn-primary flex-1">
+            {editing ? '保存修改' : '创建 Key'}
+          </button>
+          {editing && (
+            <button type="button" onClick={cancelEdit} className="btn px-2.5">
+              取消
+            </button>
+          )}
+        </div>
       </form>
 
-      <div className="card overflow-x-auto">
-        <table className="tbl">
+      {loading && keys.length === 0 ? (
+        <TableSkeleton rows={6} cols={6} />
+      ) : loadError && keys.length === 0 ? (
+        <LoadError message={`API Key 列表加载失败：${loadError}`} onRetry={load} />
+      ) : (
+        <div className="card overflow-x-auto">
+          <table className="tbl">
           <thead>
             <tr>
               <th>名称</th>
@@ -141,6 +195,9 @@ export default function ApiKeysPage() {
                   </button>
                 </td>
                 <td className="text-right">
+                  <button onClick={() => startEdit(k)} className="btn px-2 py-1 text-[11px]">
+                    编辑
+                  </button>
                   <button onClick={() => setDeleting(k)} className="btn btn-danger px-2 py-1 text-[11px]">
                     删除
                   </button>
@@ -166,7 +223,8 @@ export default function ApiKeysPage() {
             )}
           </tbody>
         </table>
-      </div>
+        </div>
+      )}
 
       {/* 删除确认 */}
       {deleting && (

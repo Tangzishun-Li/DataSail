@@ -30,9 +30,14 @@ export default function FlowNodeCard({ data, selected }: { data: RFNodeData; sel
     )
   }
   const status = data.runStatus as RunStatus
+  // P1-2：定位反馈——data.flash 为时间戳时以 key 重挂载，触发描边闪烁动画（清除后回到静态 key，不反复重挂）
+  const flashKey = data.flash ?? 'static'
   return (
     <div
-      className={`rounded-lg border bg-[#232327] transition-all duration-150 ${
+      key={flashKey}
+      className={`rounded-lg border bg-[#232327] shadow-[0_2px_10px_rgba(0,0,0,0.45)] transition-colors ${
+        data.flash ? 'node-flash' : ''
+      } ${
         selected
           ? 'border-[#3b82f6] ring-2 ring-[#3b82f6]/25 shadow-[0_0_0_1px_rgba(59,130,246,0.35),0_4px_20px_rgba(59,130,246,0.22)]'
           : status
@@ -74,8 +79,9 @@ function NodeSummary({ data }: { data: RFNodeData }) {
     case 'sql_source':
       return (
         <div className="space-y-1">
-          <div className="text-[11px] text-[#6f6f78]">
-            {cfg.datasource_id != null ? (data.dsName ? `数据源：${data.dsName}` : `数据源 #${cfg.datasource_id}`) : '未选择数据源'}
+          {/* P1-1：显示数据源名称而非「数据源 #5」；ID 只留 title 悬浮 */}
+          <div className="text-[11px] text-[#6f6f78]" title={cfg.datasource_id != null ? `数据源 #${cfg.datasource_id}` : undefined}>
+            {cfg.datasource_id != null ? data.datasourceName || `数据源 #${cfg.datasource_id}` : '未选择数据源'}
           </div>
           {cfg.sql && (
             <div className="max-h-12 overflow-hidden break-words rounded bg-[#2b2b31] p-1.5 font-mono text-[10px] leading-snug text-[#a1a1aa]">
@@ -93,11 +99,10 @@ function NodeSummary({ data }: { data: RFNodeData }) {
         </div>
       )
     case 'join':
+      // P1-1：左/右表以上游节点显示名呈现，内部 id 只留 title 悬浮
       return (
-        <div className="break-words font-mono text-[10px] text-[#a1a1aa]">
-          <span className="text-[#d4d4d8]">{data.leftLabel || cfg.left_node}</span>
-          <span className="text-[#6f6f78]"> + </span>
-          <span className="text-[#d4d4d8]">{data.rightLabel || cfg.right_node}</span>
+        <div className="break-words text-[11px] text-[#a1a1aa]" title={`左表 ${cfg.left_node} · 右表 ${cfg.right_node}`}>
+          {data.nodeNames?.[cfg.left_node] || cfg.left_node || '?'} + {data.nodeNames?.[cfg.right_node] || cfg.right_node || '?'}
           <div className="break-words text-[#6f6f78]">
             {cfg.join_type === 'left' ? 'LEFT' : 'INNER'} JOIN on {cfg.left_key || '?'} = {cfg.right_key || '?'}
           </div>

@@ -341,6 +341,46 @@ def test_debug_run_recorded(client, external_db):
     assert detail["row_count"] == 3
 
 
+def test_open_port_output_clean_of_float_noise(client):
+    """P1-3：开放端口 /api/open 的 records 输出无浮点噪声（常量节点带噪声直构）。"""
+    token = _login(client)
+    headers = _auth(token)
+    dsl = {
+        "nodes": [
+            {
+                "id": "n1",
+                "type": "constant",
+                "label": "常量",
+                "config": {
+                    "fields": ["order_cnt", "amount"],
+                    "rows": [
+                        {"order_cnt": 10, "amount": 12779.609999999999},
+                        {"order_cnt": 20, "amount": 28992.749999999996},
+                    ],
+                },
+            },
+            {"id": "n2", "type": "output", "label": "输出", "config": {"fields": []}},
+        ],
+        "edges": [{"id": "e1", "source": "n1", "target": "n2"}],
+    }
+    r = client.post("/api/flows", json={"name": "噪声流程", "dsl": dsl}, headers=headers)
+    flow_id = r.json()["id"]
+    client.post(f"/api/flows/{flow_id}/publish", headers=headers)
+    r = client.post(
+        "/api/apikeys",
+        json={"name": "噪声key", "flow_id": flow_id, "rate_limit_per_minute": 60},
+        headers=headers,
+    )
+    raw_key = r.json()["key"]
+
+    r = client.get(f"/api/open/{flow_id}/v1", headers={"Authorization": f"Bearer {raw_key}"})
+    assert r.status_code == 200, r.text
+    records = r.json()["result"]["records"]
+    assert records[0]["amount"] == 12779.61
+    assert records[1]["amount"] == 28992.75
+    assert all(str(v).find("999999") < 0 and str(v).find("999996") < 0 for rec in records for v in rec.values())
+
+
 def test_delete_flow_with_runs_and_keys(client, external_db):
     """删除带运行历史 + 绑定 Key 的流程必须成功（级联清理，不能 500）。"""
     raw_key, flow_id, token = _setup(client, external_db)

@@ -2,9 +2,9 @@ import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { flowApi, scheduleApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
+import { LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal, Select, Toggle } from '../components/ui'
 import { toast } from '../lib/toast'
-import { useFetch } from '../lib/useFetch'
 import type { ScheduleItem, ScheduleRun } from '../types'
 // 常用 cron 快捷预设
 /** 空数组稳定引用：useFetch 未加载完成时避免每次渲染产生新数组（useMemo 依赖抖动） */
@@ -45,10 +45,13 @@ function renderParamsClient(params: Record<string, any>): Record<string, any> {
 const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
 
 export default function SchedulesPage() {
-  const [versions, setVersions] = useState<{ version: string }[]>([])
-  const [error, setError] = useState('')
-  const [saving, setSaving] = useState(false)
   const navigate = useNavigate()
+  const [items, setItems] = useState<ScheduleItem[]>([])
+  const [flows, setFlows] = useState<any[]>([])
+  const [versions, setVersions] = useState<{ version: string }[]>([])
+  const [saving, setSaving] = useState(false)
+  /** D2：列表加载态 / 加载失败态 */
+  const [loading, setLoading] = useState(true)
 
   // 表单（新建 / 编辑共用）
   const [editing, setEditing] = useState<ScheduleItem | null>(null)
@@ -68,6 +71,8 @@ export default function SchedulesPage() {
   const [deleting, setDeleting] = useState<ScheduleItem | null>(null)
   const [runLog, setRunLog] = useState<ScheduleItem | null>(null)
   const [runs, setRuns] = useState<ScheduleRun[]>([])
+  const [runsLoading, setRunsLoading] = useState(false)
+  const [runsError, setRunsError] = useState('')
   const [runningId, setRunningId] = useState<number | null>(null)
 
   const { data, loading, reload } = useFetch<{ items: ScheduleItem[]; flows: any[] }>(
@@ -81,6 +86,23 @@ export default function SchedulesPage() {
   const items = data?.items ?? []
   const flows = data?.flows ?? EMPTY_FLOWS
   const publishedFlows = useMemo(() => flows.filter((f) => f.current_version), [flows])
+
+  const load = async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const [s, f] = await Promise.all([scheduleApi.list(), flowApi.list()])
+      setItems(s.items)
+      setFlows(f)
+    } catch (e: any) {
+      setError(e.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+  useEffect(() => {
+    load()
+  }, [])
 
   const loadVersions = async (flowId: string) => {
     if (!flowId) {
@@ -125,22 +147,21 @@ export default function SchedulesPage() {
       if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error('必须是 JSON 对象')
       return v
     } catch (e: any) {
-      setError(`参数 JSON 无效：${e.message}`)
+      toast.error(`参数 JSON 无效：${e.message}`)
       return null
     }
   }
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    setError('')
     const params = parseParams()
     if (!params) return
     if (!form.flow_id) {
-      setError('请选择流程')
+      toast.error('请选择流程')
       return
     }
     if (!form.version) {
-      setError('请选择版本（流程需先发布）')
+      toast.error('请选择版本（流程需先发布）')
       return
     }
     setSaving(true)
@@ -157,15 +178,15 @@ export default function SchedulesPage() {
       }
       if (editing) {
         await scheduleApi.patch(editing.id, body)
-        toast('ok', `已更新「${form.name}」`)
+        toast.success(`已更新「${form.name}」`)
       } else {
         await scheduleApi.create(body)
-        toast('ok', `已创建定时任务「${form.name}」`)
+        toast.success(`已创建定时任务「${form.name}」`)
       }
       setFormOpen(false)
       await reload()
     } catch (err: any) {
-      setError(err.message)
+      toast.error(err.message)
     } finally {
       setSaving(false)
     }
@@ -174,22 +195,22 @@ export default function SchedulesPage() {
   const toggle = async (s: ScheduleItem) => {
     try {
       await scheduleApi.patch(s.id, { enabled: !s.enabled })
-      toast('ok', !s.enabled ? `已启用「${s.name}」` : `已暂停「${s.name}」`)
-      await reload()
+      toast.success(!s.enabled ? `已启用「${s.name}」` : `已暂停「${s.name}」`)
+      await load()
     } catch (err: any) {
-      setError(err.message)
+      toast.error(err.message)
     }
   }
 
   const runNow = async (s: ScheduleItem) => {
     setRunningId(s.id)
-    setError('')
     try {
       const r = await scheduleApi.runNow(s.id)
-      toast(r.ok ? 'ok' : 'err', r.ok ? `「${s.name}」运行成功（${r.row_count} 行，${r.duration_ms} ms）` : `「${s.name}」运行失败：${r.error}`)
-      await reload()
+      if (r.ok) toast.success(`「${s.name}」运行成功（${r.row_count} 行，${r.duration_ms} ms）`)
+      else toast.error(`「${s.name}」运行失败：${r.error}`)
+      await load()
     } catch (err: any) {
-      setError(`运行失败：${err.message}`)
+      toast.error(`运行失败：${err.message}`)
     } finally {
       setRunningId(null)
     }
@@ -199,21 +220,26 @@ export default function SchedulesPage() {
     try {
       await scheduleApi.remove(s.id)
       setDeleting(null)
-      toast('ok', `已删除「${s.name}」`)
-      await reload()
+      toast.success(`已删除「${s.name}」`)
+      await load()
     } catch (err: any) {
-      setError(err.message)
+      toast.error(err.message)
     }
   }
 
   const openRuns = async (s: ScheduleItem) => {
     setRunLog(s)
     setRuns([])
+    setRunsError('')
+    setRunsLoading(true)
     try {
       const r = await scheduleApi.runs(s.id)
       setRuns(r)
     } catch (err: any) {
-      setError(err.message)
+      toast.error(err.message)
+      setRunsError(err.message)
+    } finally {
+      setRunsLoading(false)
     }
   }
 
@@ -258,14 +284,16 @@ export default function SchedulesPage() {
       {error && (
         <div className="alert alert-error mb-4">
           {error}
-          <button className="alert-close" onClick={() => setError('')}>
+          <button className="float-right text-[11px] text-[#fca5a5]/60 hover:text-[#fca5a5]" onClick={() => setError('')}>
             关闭
           </button>
         </div>
       )}
 
-      {loading ? (
-        <div className="loading">加载中…</div>
+      {loading && items.length === 0 ? (
+        <TableSkeleton rows={7} cols={7} />
+      ) : error && items.length === 0 ? (
+        <LoadError message={`定时任务列表加载失败：${error}`} onRetry={load} />
       ) : (
       <div className="card overflow-x-auto">
         <table className="tbl">
@@ -517,25 +545,44 @@ export default function SchedulesPage() {
 
       {/* 最近运行 */}
       {runLog && (
-        <Modal title={`最近运行 · ${runLog.name}`} width={640} onClose={() => setRunLog(null)}>
+        <Modal
+          title={`最近运行 · ${runLog.name}`}
+          width={640}
+          onClose={() => setRunLog(null)}
+          footer={
+            <button
+              onClick={() => navigate(`/monitor?flow_id=${runLog.flow_id}`)}
+              className="btn btn-primary px-3 py-1.5 text-[13px]"
+            >
+              查看运行趋势 →
+            </button>
+          }
+        >
           <div className="space-y-2">
-            {runs.length === 0 && <div className="py-8 text-center text-[13px] text-[#6f6f78]">还没有运行记录（含手动「立即运行」）</div>}
-            {runs.map((r) => (
-              <div key={r.id} className="rounded-lg border border-[#333338] bg-[#232327] p-3">
-                <div className="flex items-center gap-2">
-                  <span className={`badge ${r.status === 'ok' ? 'badge-green' : 'badge-red'}`}>
-                    {r.status === 'ok' ? '成功' : r.status === 'error' ? '失败' : '限流'}
-                  </span>
-                  <span className="font-mono text-[11px] text-[#6f6f78]">{r.version}</span>
-                  <span className="text-[11px] text-[#a1a1aa]">{fmtTime(r.created_at)}</span>
-                  <span className="ml-auto text-[11px] tabular-nums text-[#a1a1aa]">
-                    {r.duration_ms} ms · {r.row_count} 行
-                    {r.params_keys.length > 0 && <> · 参数: {r.params_keys.join(', ')}</>}
-                  </span>
+            {runsLoading ? (
+              <TableSkeleton rows={4} cols={4} />
+            ) : runsError ? (
+              <LoadError compact message={`运行记录加载失败：${runsError}`} onRetry={() => openRuns(runLog)} />
+            ) : runs.length === 0 ? (
+              <div className="py-8 text-center text-[13px] text-[#6f6f78]">还没有运行记录（含手动「立即运行」）</div>
+            ) : (
+              runs.map((r) => (
+                <div key={r.id} className="rounded-lg border border-[#333338] bg-[#232327] p-3">
+                  <div className="flex items-center gap-2">
+                    <span className={`badge ${r.status === 'ok' ? 'badge-green' : 'badge-red'}`}>
+                      {r.status === 'ok' ? '成功' : r.status === 'error' ? '失败' : '限流'}
+                    </span>
+                    <span className="font-mono text-[11px] text-[#6f6f78]">{r.version}</span>
+                    <span className="text-[11px] text-[#a1a1aa]">{fmtTime(r.created_at)}</span>
+                    <span className="ml-auto text-[11px] text-[#a1a1aa]">
+                      {r.duration_ms} ms · {r.row_count} 行
+                      {r.params_keys.length > 0 && <> · 参数: {r.params_keys.join(', ')}</>}
+                    </span>
+                  </div>
+                  {r.error && <div className="mt-1.5 font-mono text-[11px] break-all text-[#fca5a5]">{r.error}</div>}
                 </div>
-                {r.error && <div className="mt-1.5 font-mono text-[11px] break-all text-[#fca5a5]">{r.error}</div>}
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </Modal>
       )}

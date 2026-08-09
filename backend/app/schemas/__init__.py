@@ -61,6 +61,24 @@ class DataSourceCreate(BaseModel):
     options: dict[str, Any] = Field(default_factory=dict)
 
 
+class DataSourcePatch(BaseModel):
+    """局部更新：字段均可选；password 留空/None = 保持原密码不变（避免回显密文）。"""
+
+    name: str | None = None
+    db_type: str | None = Field(default=None, pattern="^(mysql|postgresql|sqlite)$")
+    host: str | None = None
+    port: int | None = None
+    database: str | None = None
+    username: str | None = None
+    password: str | None = None
+    options: dict[str, Any] | None = None
+
+
+class FlowRef(BaseModel):
+    id: int
+    name: str
+
+
 class DataSourceOut(BaseModel):
     id: int
     name: str
@@ -127,6 +145,15 @@ class ApiKeyOut(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class ApiKeyUpdate(BaseModel):
+    """编辑 API Key：仅提交需要变更的字段；expires_at 显式传 null 表示清除过期（永久）。"""
+
+    name: Optional[str] = None
+    flow_id: Optional[int] = None  # 作用域：绑定流程（null = 不限流程）
+    expires_at: Optional[datetime] = None
+    rate_limit_per_minute: Optional[int] = None
 
 
 class ApiKeyCreated(ApiKeyOut):

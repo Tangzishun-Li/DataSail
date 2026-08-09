@@ -4,19 +4,37 @@ import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas from '../../components/FlowCanvas'
 import JsonEditor from '../../components/JsonEditor'
 import ShareDialog from '../../components/ShareDialog'
-import { ConfirmDialog, Modal, Segmented, Select } from '../../components/ui'
-import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi } from '../../api/client'
+import { CanvasSkeleton, LoadError, TableSkeleton } from '../../components/Skeleton'
+import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../../components/ui'
+import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../../api/client'
 import { applyLayout, needsLayout } from '../../lib/layout'
-import type { DebugResult, FlowDSL, FlowRun, StartParam } from '../../types'
+import { toast } from '../../lib/toast'
+import { checkFlowHealth } from '../../lib/healthcheck'
+import type { HealthIssue } from '../../lib/healthcheck'
+import type { DebugResult, FlowDSL, FlowNode, FlowRun, StartParam } from '../../types'
 import { NODE_META } from '../../types'
 import { CANVAS_TEMPLATES } from './canvasTemplates'
 import { DebugPanel, DebugParamInput } from './DebugPanel'
-import { RIBBON_ICONS, RIB_TABS, RibbonGroup, RibbonTool, type RibbonTab } from './RibbonBar'
+import { RIBBON_ICONS, RIB_TABS, RibbonGroup, RibbonTool } from './RibbonBar'
 import { RunDetailDialog } from './RunDetailDialog'
 import { TestCasesDialog } from './TestCasesDialog'
 import { WebhookDialog } from './WebhookDialog'
 
 type EditorMode = 'visual' | 'json'
+/** Office 风格功能区标签页 */
+type RibbonTab = 'file' | 'edit' | 'run' | 'view' | 'data'
+
+/** B2：试运行参数 JSON 实时校验。返回错误信息；空串视为合法（等价 {}）。 */
+function validateDebugJson(v: string): string | null {
+  const t = v.trim()
+  if (!t) return null
+  try {
+    JSON.parse(t)
+    return null
+  } catch (e: any) {
+    return e?.message ?? 'JSON 语法错误'
+  }
+}
 
 export default function FlowEditorPage() {
   const { id } = useParams<{ id: string }>()
@@ -31,8 +49,6 @@ export default function FlowEditorPage() {
   const [mode, setMode] = useState<EditorMode>('visual')
   const [jsonText, setJsonText] = useState('')
   const [jsonError, setJsonError] = useState('')
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   const [debug, setDebug] = useState<DebugResult | null>(null)
   const [running, setRunning] = useState(false)
   /** A4：发布 busy 态——双击发布不再产生两个版本 */
@@ -41,18 +57,26 @@ export default function FlowEditorPage() {
   const [debugParams, setDebugParams] = useState<Record<string, any>>({})
   const [paramErrors, setParamErrors] = useState<string[]>([])
   const [debugJson, setDebugJson] = useState('{}')
+  /* B2：试运行参数 JSON 实时校验（无开始节点参数时的裸 JSON 输入框） */
+  const [debugJsonError, setDebugJsonError] = useState<string | null>(null)
   const [leavePending, setLeavePending] = useState<{ target: string } | null>(null)
   /** B4：保存并离开进行中（防止重复点击） */
   const [leaveSaving, setLeaveSaving] = useState(false)
+  /** D2：编辑器加载失败态（画布区显示重试） */
+  const [loadError, setLoadError] = useState('')
   const [layoutEpoch, setLayoutEpoch] = useState(0)
+  /** P0-3：视口策略触发计数（打开流程 / JSON 应用时 +1） */
+  const [focusEpoch, setFocusEpoch] = useState(0)
+  /** P1-1：数据源列表（画布卡片显示数据源名称） */
+  const [datasources, setDatasources] = useState<{ id: number; name: string }[]>([])
   const [runsOpen, setRunsOpen] = useState(false)
   const [runs, setRuns] = useState<FlowRun[] | null>(null)
   const [runsError, setRunsError] = useState('')
-  /** 数据源列表：节点卡片显示数据源名称（不泄漏 #5 内部 ID） */
-  const [datasources, setDatasources] = useState<{ id: number; name: string }[]>([])
 
   /* ---------- Run 10 新增状态：功能区 / 字段字典 / 备注弹窗 / 撤销重做 / 归档删除 ---------- */
   const [ribbonTab, setRibbonTab] = useState<RibbonTab>('run')
+  /** P2：试运行参数栏折叠（默认：声明了参数才展开） */
+  const [paramsOpen, setParamsOpen] = useState(false)
   const [fieldNotes, setFieldNotes] = useState<Record<string, string>>({})
   const [fieldNotesOpen, setFieldNotesOpen] = useState(false)
   const [noteOpen, setNoteOpen] = useState(false)
@@ -63,6 +87,9 @@ export default function FlowEditorPage() {
   /* ---------- C2：分享弹窗 / 导入文件选择 ---------- */
   const [shareOpen, setShareOpen] = useState(false)
   const importFileRef = useRef<HTMLInputElement>(null)
+  /* ---------- B1：发布/试运行前「体检」面板 ---------- */
+  const [healthIssues, setHealthIssues] = useState<HealthIssue[] | null>(null)
+  const [healthAction, setHealthAction] = useState<'run' | 'publish' | null>(null)
   const fieldNotesRef = useRef(fieldNotes)
   fieldNotesRef.current = fieldNotes
   /* ---------- Run 13：测试用例集 / Webhook / 运行详情 ---------- */
@@ -70,6 +97,7 @@ export default function FlowEditorPage() {
   const [webhookOpen, setWebhookOpen] = useState(false)
   const [runDetail, setRunDetail] = useState<FlowRun | null>(null)
   const [runDetailLoading, setRunDetailLoading] = useState(false)
+  const [runDetailError, setRunDetailError] = useState('')
 
   // 未保存状态追踪：name/description/dsl 任一变化即 dirty
   const savedRef = useRef('')
@@ -86,17 +114,10 @@ export default function FlowEditorPage() {
     dirtyRef.current = dirty
   }, [dirty])
 
-  const flash = (ok: boolean, text: string) => {
-    if (ok) {
-      setNotice(text)
-      setTimeout(() => setNotice((v) => (v === text ? '' : v)), 4000)
-    } else {
-      setError(text)
-      setTimeout(() => setError((v) => (v === text ? '' : v)), 4000)
-    }
-  }
+  const flash = (ok: boolean, text: string) => (ok ? toast.success(text) : toast.error(text))
 
   const load = useCallback(async () => {
+    setLoadError('')
     try {
       const flow = await flowApi.get(flowId)
       setName(flow.name)
@@ -113,6 +134,7 @@ export default function FlowEditorPage() {
       setFieldNotes(notes)
       d = { ...d, field_notes: notes }
       setDsl(d)
+      setFocusEpoch((e) => e + 1) // P0-3：触发视口策略（记忆视口 > 开始节点 1:1 居中）
       savedRef.current = JSON.stringify({ name: flow.name, description: flow.description, dsl: d, fieldNotes: notes })
       dirtyRef.current = false
       const vs = await flowApi.versions(flowId)
@@ -123,7 +145,8 @@ export default function FlowEditorPage() {
         .then((list) => setDatasources((list ?? []).map((ds: any) => ({ id: ds.id, name: ds.name }))))
         .catch(() => setDatasources([]))
     } catch (err: any) {
-      setError(err.message)
+      toast.error(err.message)
+      setLoadError(err.message)
       if (err instanceof ApiError && err.status === 401) {
         clearToken()
         navigate('/login')
@@ -134,6 +157,24 @@ export default function FlowEditorPage() {
   useEffect(() => {
     load()
   }, [load])
+
+  /* P1-1：数据源列表（画布卡片上把「数据源 #5」换成数据源名称） */
+  useEffect(() => {
+    dataSourceApi
+      .list()
+      .then((list) => setDatasources((list ?? []).map((ds: any) => ({ id: ds.id, name: ds.name }))))
+      .catch(() => setDatasources([]))
+  }, [])
+
+  /* 画布广播的消息条（如模板生成提示） */
+  useEffect(() => {
+    const onToast = (e: Event) => {
+      const { ok, text } = (e as CustomEvent).detail as { ok: boolean; text: string }
+      flash(ok, text)
+    }
+    window.addEventListener('datasail:toast', onToast)
+    return () => window.removeEventListener('datasail:toast', onToast)
+  }, [])
 
   /* ---------- 未保存离开提醒（返回按钮 / 浏览器前进后退 / 关闭窗口） ---------- */
 
@@ -237,7 +278,7 @@ export default function FlowEditorPage() {
     return () => window.removeEventListener('keydown', handler)
   }, [save])
 
-  const publish = async () => {
+  const doPublish = async () => {
     if (publishing) return
     setPublishing(true)
     try {
@@ -256,6 +297,29 @@ export default function FlowEditorPage() {
     }
   }
 
+  /** B1 体检：有问题 → 弹「体检结果」面板并中断；无问题 → 直接放行 */
+  const checkOrProceed = (action: 'run' | 'publish', proceed: () => void) => {
+    if (!dsl) return
+    const issues = checkFlowHealth(dsl)
+    if (issues.length) {
+      setHealthIssues(issues)
+      setHealthAction(action)
+      return
+    }
+    proceed()
+  }
+
+  const publish = () => checkOrProceed('publish', doPublish)
+
+  /** 体检面板「忽略并继续」：按用户意图强制放行 */
+  const continueHealthCheck = () => {
+    const action = healthAction
+    setHealthIssues(null)
+    setHealthAction(null)
+    if (action === 'run') doRunDebug()
+    else if (action === 'publish') doPublish()
+  }
+
   const openRuns = async () => {
     setRunsOpen(true)
     setRuns(null)
@@ -271,30 +335,35 @@ export default function FlowEditorPage() {
   /** Run 13：打开单次运行详情（拉取完整入参/出参/节点耗时） */
   const openRunDetail = async (r: FlowRun) => {
     setRunDetailLoading(true)
+    setRunDetailError('')
     setRunDetail(r) // 先显示列表里的摘要，再补充详情
     try {
       const full = await runsApi.get(r.id)
       setRunDetail(full)
     } catch (err: any) {
+      setRunDetailError(err.message || '加载失败')
       flash(false, `加载运行详情失败：${err.message}`)
     } finally {
       setRunDetailLoading(false)
     }
   }
 
-  const runDebug = async () => {
+  const doRunDebug = async () => {
+>>>>>>> data/t_55ad9155-ui-b1
     let params = debugParams
     if (!startParams.length) {
-      try {
-        params = JSON.parse(debugJson || '{}')
-      } catch {
-        flash(false, '试运行参数 JSON 格式错误')
+      const err = validateDebugJson(debugJson)
+      if (err) {
+        flash(false, `试运行参数 JSON 格式错误：${err}`)
         return
       }
+      params = JSON.parse(debugJson || '{}')
     }
     const errors = startParams.filter((p) => p.required && (params[p.name] === undefined || params[p.name] === null || params[p.name] === ''))
     setParamErrors(errors.map((p) => p.name))
     if (errors.length) {
+      // P2：参数栏折叠时自动展开，让用户看到缺了什么
+      setParamsOpen(true)
       flash(false, `缺少必填参数：${errors.map((p) => p.name).join('、')}`)
       // A4：聚焦第一个错误参数输入框（错误可恢复——直接可改）
       requestAnimationFrame(() => {
@@ -302,6 +371,11 @@ export default function FlowEditorPage() {
         const inner = el?.querySelector<HTMLElement>('input,button') ?? el
         inner?.focus()
       })
+      return
+    }
+    if (startParams.length && !paramsOpen) {
+      setParamsOpen(true)
+      flash(false, '请先填写试运行参数，再点「试运行」')
       return
     }
     setRunning(true)
@@ -316,6 +390,8 @@ export default function FlowEditorPage() {
       setRunning(false)
     }
   }
+
+  const runDebug = () => checkOrProceed('run', doRunDebug)
 
   /* 快捷键：Ctrl/Cmd+Enter 试运行、Ctrl/Cmd+Shift+S 发布、Ctrl/Cmd+Shift+L 自动整理（输入框内不劫持）
      runDebug/publish 每次渲染都是新函数，用 ref 持有最新版，避免 effect 反复重挂 */
@@ -345,6 +421,7 @@ export default function FlowEditorPage() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
+>>>>>>> data/t_55ad9155-ui-b1
 
   /* ---------- JSON 双轨（专业模式） ---------- */
 
@@ -368,6 +445,7 @@ export default function FlowEditorPage() {
       setFieldNotes(notes)
       setDsl({ ...applyLayout(parsed), field_notes: notes }) // 自动布局：防止节点叠放
       setLayoutEpoch((e) => e + 1) // 触发画布按实际节点尺寸自愈
+      setFocusEpoch((e) => e + 1) // P0-3：新内容重新走视口策略
       setMode('visual')
       flash(true, 'JSON 已应用并自动整理布局（记得保存）')
     } catch (err: any) {
@@ -402,7 +480,11 @@ export default function FlowEditorPage() {
     setDsl({ ...d, field_notes: fieldNotesRef.current })
   }, [])
 
-  /* ---------- 空画布模板（问题7：一键生成骨架） ---------- */
+  /* ---------- 空画布模板（问题7：一键生成骨架；P1-4：防冲突守卫 + toast + fitView） ---------- */
+  const TEMPLATE_LABELS: Record<string, string> = {
+    'query-filter-output': '查询 → 过滤 → 输出',
+    'constant-output': '常量数据演示',
+  }
   const onTemplateRef = useRef<(e: Event) => void>(() => {})
   const dslHolderRef = useRef<FlowDSL | null>(null)
   dslHolderRef.current = dsl
@@ -416,7 +498,9 @@ export default function FlowEditorPage() {
       const next: FlowDSL = { nodes, edges: tpl.edges.map((e2) => ({ ...e2 })), field_notes: fieldNotesRef.current }
       setDsl(applyLayout(next))
       setLayoutEpoch((e) => e + 1)
-      flash(true, '已应用模板，调整后记得保存')
+      // P1-4：模板生成后视口 fitView（画布侧延时执行，等节点渲染完成）
+      window.dispatchEvent(new Event('datasail:fit-view'))
+      flash(true, `已应用模板（${TEMPLATE_LABELS[key] ?? key}）`)
     }
   }, [])
 
@@ -557,6 +641,7 @@ export default function FlowEditorPage() {
 
   useEffect(() => {
     if (!startParams.length) return
+    setParamsOpen(true) // P2：声明了参数 → 参数栏默认展开
     setDebugParams((prev) => {
       const next: Record<string, any> = { ...prev }
       for (const p of startParams) {
@@ -567,6 +652,18 @@ export default function FlowEditorPage() {
       return next
     })
   }, [startParams])
+
+  /* B2：试运行参数栏「去开始节点添加参数」——定位 start 节点并展开属性面板；无 start 节点时提示先添加 */
+  const hasStartNode = useMemo(() => !!dsl?.nodes.find((n) => n.type === 'start'), [dsl])
+  const goToStartNode = () => {
+    const start = dsl?.nodes.find((n) => n.type === 'start')
+    if (!start) {
+      flash(false, '画布中还没有「开始」节点，请先从节点库添加')
+      if (!uiState.paletteOpen) canvasCmd('toggle-palette')()
+      return
+    }
+    window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: start.id }))
+  }
 
   const hasDsl = dsl !== null
 
@@ -608,6 +705,7 @@ export default function FlowEditorPage() {
             <span className="badge badge-green" title="最新发布版本；再次点击发布将迭代为下一版本，旧版本 URL 不受影响">
               已发布 · {version}
             </span>
+            {/* 版本历史：只做查看（列表展示各版本发布时间）；预览旧 DSL / 一键回滚见 C4 */}
             {versions.length > 1 && (
               <div className="w-44">
                 <Select
@@ -616,18 +714,25 @@ export default function FlowEditorPage() {
                   optionLabels={Object.fromEntries(
                     versions.map((v) => [v.version, `${v.version} · ${v.created_at ? new Date(v.created_at).toLocaleString() : ''}`]),
                   )}
-                  onChange={(v) => {
-                    if (v) {
-                      // 复制真实调用地址（桌面端用运行时 API base，Web 用同源）——不再复制死链
-                      navigator.clipboard?.writeText(openApiUrl(flowId, v))
-                      flash(true, `已复制 ${v} 调用地址（POST /api/open/${flowId}/${v}）`)
-                    }
+                  onChange={() => {
+                    /* 查看专用：选中版本不产生任何副作用（复制地址走右侧独立按钮；回滚见 C4） */
                   }}
                   placeholder={`版本历史 (${versions.length})`}
                   searchable={false}
                 />
               </div>
             )}
+            {/* 复制调用地址：独立按钮，复制当前版本开放 API 地址（桌面端用运行时 API base，Web 用同源） */}
+            <button
+              onClick={() => {
+                navigator.clipboard?.writeText(openApiUrl(flowId, version))
+                flash(true, `已复制 ${version} 调用地址（POST /api/open/${flowId}/${version}）`)
+              }}
+              className="shrink-0 rounded-md border border-[#333338] bg-[#232327] px-2 py-1 text-[11px] text-[#d4d4d8] transition-colors hover:border-[#3b82f6]/50 hover:text-[#93c5fd]"
+              title="复制当前版本开放 API 调用地址"
+            >
+              复制调用地址
+            </button>
           </div>
         ) : (
           <span className="badge" title="尚未发布；发布后生成开放 API 端口">
@@ -639,6 +744,21 @@ export default function FlowEditorPage() {
             未保存
           </span>
         )}
+        {/* P2：备注并入标题栏（悬停看全文，点击弹出多行编辑），不再占一整行 */}
+        <button
+          onClick={openNote}
+          className={`relative flex h-6 items-center gap-1 rounded-md border px-2 text-[10px] transition-colors ${
+            description
+              ? 'border-[#3b82f6]/30 bg-[#3b82f6]/10 text-[#93c5fd] hover:bg-[#3b82f6]/20'
+              : 'border-[#333338] bg-transparent text-[#6f6f78] hover:bg-[#232327] hover:text-[#e4e4e7]'
+          }`}
+          title={description ? `备注：${description}` : '添加流程备注（数据口径、上游依赖、注意事项…）'}
+        >
+          <svg width="10" height="10" viewBox="0 0 16 16" fill="none">
+            <path d="M2 12L6 3l4 9M3.4 9.4h5.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          备注
+        </button>
         {/* 功能区标签（问题12：Office/WPS 风格分类工具） */}
         <div className="ml-auto flex h-full items-end gap-0.5">
           {RIB_TABS.map((t) => (
@@ -659,7 +779,7 @@ export default function FlowEditorPage() {
 
       {/* 功能区工具组（随标签切换，Office 风格分组） */}
       {hasDsl && (
-        <div className="flex h-[52px] shrink-0 items-center gap-2 overflow-x-auto border-b border-[#333338] bg-[#18181b] px-3">
+        <div className="flex h-11 shrink-0 items-center gap-2 overflow-x-auto border-b border-[#333338] bg-[#18181b] px-3">
           {ribbonTab === 'file' && (
             <>
               <RibbonGroup>
@@ -705,6 +825,13 @@ export default function FlowEditorPage() {
                 <RibbonTool icon={RIBBON_ICONS.publish} label={publishing ? '发布中…' : '发布'} hint="Ctrl/⌘+Shift+S" disabled={publishing} onClick={publish} />
               </RibbonGroup>
               <RibbonGroup>
+                {/* P2：试运行参数栏折叠开关（默认声明了参数才展开） */}
+                <RibbonTool
+                  icon={RIBBON_ICONS.sliders}
+                  label="参数"
+                  active={paramsOpen}
+                  onClick={() => setParamsOpen((v) => !v)}
+                />
                 <RibbonTool icon={RIBBON_ICONS.runs} label="调用记录" onClick={openRuns} />
                 <RibbonTool icon={RIBBON_ICONS.clock} label="定时任务" onClick={() => navigate('/schedules')} />
               </RibbonGroup>
@@ -746,24 +873,7 @@ export default function FlowEditorPage() {
         </div>
       )}
 
-      {/* 流程备注（问题7：悬停显示全文，点击弹出多行编辑框，不占用画布空间） */}
-      {hasDsl && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-[#333338] bg-[#18181b] px-4 py-1.5">
-          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" className="shrink-0 text-[#6f6f78]">
-            <path d="M2 12L6 3l4 9M3.4 9.4h5.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          <button
-            onClick={openNote}
-            className="min-w-0 flex-1 truncate rounded-md border border-transparent px-2 py-1 text-left text-xs text-[#a1a1aa] transition-colors hover:border-[#333338] hover:bg-[#232327] hover:text-[#e4e4e7]"
-            title={description || '点击添加流程备注（数据口径、上游依赖、注意事项…）'}
-          >
-            {description || '点击添加备注：数据口径、上游依赖、注意事项…'}
-          </button>
-          <button onClick={openNote} className="btn shrink-0 px-2 py-1 text-[11px]" title="编辑备注（弹窗内可写多行）">
-            编辑
-          </button>
-        </div>
-      )}
+      {/* P2：备注已并入标题栏（图标按钮 + 悬停全文 + 点击弹窗），不再单独占行 */}
 
       {error && (
         <div className="border-b border-[#ef4444]/30 bg-[#ef4444]/10 px-4 py-1.5 text-xs text-[#fca5a5]">
@@ -776,8 +886,8 @@ export default function FlowEditorPage() {
         </div>
       )}
 
-      {/* 试运行参数栏 */}
-      {hasDsl && mode === 'visual' && (
+      {/* 试运行参数栏（P2：可折叠，声明了参数时默认展开；「参数」按钮可开关） */}
+      {hasDsl && mode === 'visual' && paramsOpen && (
         <div className="flex flex-wrap items-center gap-2 border-b border-[#333338] bg-[#18181b] px-4 py-1.5">
           {/* 问题6：解释「试运行参数」是什么 */}
           <span className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-[#6f6f78]">
@@ -804,12 +914,47 @@ export default function FlowEditorPage() {
             </>
           ) : (
             <>
-              <input
-                className="input w-72 font-mono text-xs"
-                placeholder='{"status": "PAID", "page": 1}'
-                value={debugJson}
-                onChange={(e) => setDebugJson(e.target.value)}
-              />
+              {/* B2：裸 JSON 输入框实时校验——合法打绿勾 / 非法红框 + 错误信息 */}
+              <div className="relative">
+                <input
+                  className={`input w-72 pr-7 font-mono text-xs ${debugJsonError ? '!border-[#ef4444] focus:!border-[#ef4444]' : ''}`}
+                  placeholder='{"status": "PAID", "page": 1}'
+                  value={debugJson}
+                  onChange={(e) => {
+                    const v = e.target.value
+                    setDebugJson(v)
+                    setDebugJsonError(validateDebugJson(v))
+                  }}
+                />
+                {debugJsonError ? (
+                  <span
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[#ef4444]"
+                    title={debugJsonError}
+                  >
+                    ✕
+                  </span>
+                ) : debugJson.trim() ? (
+                  <span
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[#22c55e]"
+                    title="JSON 格式正确"
+                  >
+                    ✓
+                  </span>
+                ) : null}
+              </div>
+              {debugJsonError && (
+                <span className="max-w-[260px] truncate text-[11px] text-[#ef4444]" title={debugJsonError}>
+                  JSON 错误：{debugJsonError}
+                </span>
+              )}
+              {/* B2：直达「开始」节点声明参数的入口 */}
+              <button
+                onClick={goToStartNode}
+                className="text-[11px] text-[#3b82f6] transition-colors hover:text-[#60a5fa] hover:underline"
+                title={hasStartNode ? '定位「开始」节点并展开属性面板，声明试运行参数' : '画布中还没有「开始」节点，请先添加'}
+              >
+                去开始节点添加参数 →
+              </button>
               <span className="ml-auto text-[10px] text-[#6f6f78]">未声明参数，直接以 JSON 传入</span>
             </>
           )}
@@ -831,7 +976,8 @@ export default function FlowEditorPage() {
                   datasources={datasources}
                   flowId={flowId}
                   runResult={debug}
-                  nodeLabelById={nodeLabelById}
+                  nodeLabelById={dsl ? Object.fromEntries(dsl.nodes.map((n) => [n.id, n.label || NODE_META[n.type].label])) : undefined}
+                  focusEpoch={focusEpoch}
                 />
               </ReactFlowProvider>
             ) : (
@@ -855,8 +1001,10 @@ export default function FlowEditorPage() {
                 <JsonEditor value={jsonText} onChange={handleJsonChange} />
               </div>
             )
+          ) : loadError ? (
+            <LoadError message={`流程加载失败：${loadError}`} onRetry={load} />
           ) : (
-            <div className="flex h-full items-center justify-center text-sm text-[#6f6f78]">加载中…</div>
+            <CanvasSkeleton />
           )}
         </div>
 
@@ -865,7 +1013,8 @@ export default function FlowEditorPage() {
             debug={debug}
             onClose={() => setDebug(null)}
             fieldNotes={fieldNotes}
-            nodeMeta={debugNodeMeta}
+            nodes={dsl?.nodes ?? []}
+            onSelectNode={(id) => window.dispatchEvent(new CustomEvent('datasail:select-node', { detail: { id } }))}
           />
         )}
       </div>
@@ -899,6 +1048,74 @@ export default function FlowEditorPage() {
         </div>
       )}
 
+      {/* B1 体检结果面板：发布/试运行前发现问题时弹出，点击「定位」直达画布节点 */}
+      {healthIssues && (
+        <Modal
+          title={`体检结果 · 发现 ${healthIssues.length} 个问题`}
+          width={640}
+          onClose={() => {
+            setHealthIssues(null)
+            setHealthAction(null)
+          }}
+          footer={
+            <>
+              <span className="mr-auto self-center text-[11px] text-[#6f6f78]">
+                定位后可在画布上直接修改；「忽略并继续」将跳过检查{' '}
+                {healthAction === 'publish' ? '发布' : '试运行'}
+              </span>
+              <button
+                onClick={() => {
+                  setHealthIssues(null)
+                  setHealthAction(null)
+                }}
+                className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]"
+              >
+                关闭
+              </button>
+              <button
+                onClick={continueHealthCheck}
+                className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]"
+              >
+                忽略并继续{healthAction === 'publish' ? '发布' : '试运行'}
+              </button>
+            </>
+          }
+        >
+          <div className="mb-2 text-xs text-[#a1a1aa]">
+            {healthAction === 'publish' ? '发布' : '试运行'}前检查发现以下问题，建议先处理（点击「定位」直达问题节点）：
+          </div>
+          <div className="max-h-[46vh] space-y-1.5 overflow-y-auto pr-1">
+            {healthIssues.map((issue, i) => {
+              const meta = issue.nodeId
+                ? dsl?.nodes.find((n) => n.id === issue.nodeId)
+                : undefined
+              const color = meta ? NODE_META[meta.type]?.color : '#6f6f78'
+              return (
+                <div key={i} className="flex items-start gap-2 rounded-md border border-[#333338] bg-[#232327] px-3 py-2">
+                  <span
+                    className="mt-[5px] inline-block h-2 w-2 shrink-0 rounded-full"
+                    style={{ background: color }}
+                    title={meta ? NODE_META[meta.type].label : '流程级'}
+                  />
+                  <span className="min-w-0 flex-1 text-xs leading-relaxed text-[#e4e4e7]">{issue.message}</span>
+                  {issue.nodeId && (
+                    <button
+                      onClick={() =>
+                        window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: issue.nodeId }))
+                      }
+                      className="shrink-0 rounded border border-[#333338] bg-[#2b2b30] px-2 py-0.5 text-[11px] text-[#a1a1aa] transition-colors hover:text-[#e4e4e7]"
+                      title={`定位画布节点 ${issue.nodeId}`}
+                    >
+                      定位
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </Modal>
+      )}
+
       {/* 调用记录弹窗 */}
       {runsOpen && (
         <Modal title="调用记录" width={720} onClose={() => setRunsOpen(false)}>
@@ -906,14 +1123,15 @@ export default function FlowEditorPage() {
             <p className="text-xs text-[#6f6f78]">
               最近 50 次：开放端口调用（open）与试运行（debug）都会记录在这里；参数只记名称不记值。
             </p>
-            {runsError && <div className="alert alert-error">{runsError}</div>}
-            {runs === null && !runsError && <div className="loading">加载中…</div>}
-            {runs !== null && runs.length === 0 && (
+            {runsError ? (
+              <LoadError compact message={`调用记录加载失败：${runsError}`} onRetry={openRuns} />
+            ) : runs === null ? (
+              <TableSkeleton rows={5} cols={6} />
+            ) : runs.length === 0 ? (
               <div className="py-6 text-center text-xs text-[#6f6f78]">
                 暂无调用记录。发布流程后用 API Key 调用开放端口，或点「试运行」，记录会出现在这里。
               </div>
-            )}
-            {runs !== null && runs.length > 0 && (
+            ) : (
               <div className="overflow-x-auto rounded-md border border-[#333338]">
                 <table className="w-full text-left text-xs">
                   <thead>
@@ -1115,6 +1333,8 @@ export default function FlowEditorPage() {
         <RunDetailDialog
           run={runDetail}
           loading={runDetailLoading}
+          error={runDetailError}
+          onRetry={() => runDetail && openRunDetail(runDetail)}
           onClose={() => setRunDetail(null)}
         />
       )}

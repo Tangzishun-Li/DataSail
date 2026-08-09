@@ -12,7 +12,7 @@ import MonitorPage from './pages/MonitorPage'
 import UsersPage from './pages/UsersPage'
 import DocsPage from './pages/DocsPage'
 import { authApi, clearMe, clearToken, getApiBase, getMe, getToken } from './api/client'
-import { ToastHost } from './components/ui'
+import { ToastHost } from './components/Toast'
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />

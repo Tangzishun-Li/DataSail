@@ -3,7 +3,9 @@ import { Link, useNavigate } from 'react-router-dom'
 import { flowApi, openApiUrl } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import ShareDialog from '../components/ShareDialog'
+import { CardListSkeleton, LoadError } from '../components/Skeleton'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
+import { copyText } from '../lib/clipboard'
 import { toast } from '../lib/toast'
 import { FLOW_TEMPLATES } from '../lib/templates'
 import { useFetch } from '../lib/useFetch'
@@ -78,6 +80,9 @@ type Filter = 'all' | 'published' | 'draft' | 'archived'
 
 export default function FlowsPage() {
   const [error, setError] = useState('')
+  /** D2：列表加载态 / 加载失败态（与操作类 error 分离，失败可一键重试） */
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [msg, setMsg] = useState('')
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
@@ -93,14 +98,30 @@ export default function FlowsPage() {
   const [sharing, setSharing] = useState<FlowItem | null>(null)
   const [importing, setImporting] = useState(false)
   const importRef = useRef<HTMLInputElement>(null)
+  const [copiedId, setCopiedId] = useState<number | null>(null)
   const navigate = useNavigate()
 
-  const { data, loading, reload } = useFetch<FlowItem[]>(
-    () => flowApi.list(filter === 'archived'),
-    [filter],
-    { onError: (msg) => setError(msg) },
-  )
-  const flows = data ?? EMPTY_FLOWS
+  const load = useCallback(async () => {
+    setLoading(true)
+    setLoadError('')
+    try {
+      setFlows(await flowApi.list(filter === 'archived'))
+    } catch (err: any) {
+      toast.error(err.message)
+      setLoadError(err.message)
+      setError(err.message)
+      if (err instanceof ApiError && err.status === 401) {
+        clearToken()
+        navigate('/login')
+      }
+    } finally {
+      setLoading(false)
+    }
+  }, [filter, navigate])
+
+  useEffect(() => {
+    load()
+  }, [load])
 
   const createFlow = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -114,7 +135,7 @@ export default function FlowsPage() {
       setTemplate('blank')
       navigate(`/flows/${flow.id}`)
     } catch (err: any) {
-      setError(`创建失败：${err.message}`)
+      toast.error(`创建失败：${err.message}`)
     } finally {
       setBusy(false)
     }
@@ -129,7 +150,7 @@ export default function FlowsPage() {
       setTemplateOpen(false)
       navigate(`/flows/${flow.id}`)
     } catch (err: any) {
-      setError(`创建失败：${err.message}`)
+      toast.error(`创建失败：${err.message}`)
     } finally {
       setTplBusy(false)
     }
@@ -147,10 +168,8 @@ export default function FlowsPage() {
   const exportFlow = async (f: FlowItem) => {
     try {
       await flowApi.download(f.id, f.name)
-      setError('')
-      toast('ok', `已导出「${f.name}」.flow.json`)
     } catch (err: any) {
-      setError(`导出失败：${err.message}`)
+      toast.error(`导出失败：${err.message}`)
     }
   }
 
@@ -159,12 +178,10 @@ export default function FlowsPage() {
     try {
       const r = await flowApi.import(file)
       const warns = r.warnings?.length ? `（${r.warnings.length} 项需注意：${r.warnings[0].message}）` : ''
-      setError('')
-      setMsg(`导入成功：${r.flow.name}${warns}`)
-      setTimeout(() => setMsg(''), 6000)
-      reload()
+      toast.success(`导入成功：${r.flow.name}${warns}`)
+      load()
     } catch (err: any) {
-      setError(`导入失败：${err.message}`)
+      toast.error(`导入失败：${err.message}`)
     } finally {
       setImporting(false)
       if (importRef.current) importRef.current.value = ''
@@ -177,18 +194,16 @@ export default function FlowsPage() {
       toast('ok', `已删除流程「${f.name}」`)
       reload()
     } catch (err: any) {
-      setError(`删除失败：${err.message}`)
+      toast.error(`删除失败：${err.message}`)
     }
   }
 
   const duplicate = async (f: FlowItem) => {
     try {
       const copy = await flowApi.duplicate(f.id)
-      setError('')
-      toast('ok', `已创建副本「${copy.name}」，正在打开…`)
       navigate(`/flows/${copy.id}`)
     } catch (err: any) {
-      setError(`复制失败：${err.message}`)
+      toast.error(`复制失败：${err.message}`)
     }
   }
 
@@ -198,7 +213,7 @@ export default function FlowsPage() {
       toast('ok', archived ? `已归档「${f.name}」` : `已取消归档「${f.name}」`)
       reload()
     } catch (err: any) {
-      setError(`操作失败：${err.message}`)
+      toast.error(`操作失败：${err.message}`)
     }
   }
 
@@ -210,7 +225,23 @@ export default function FlowsPage() {
       setRenaming(null)
       reload()
     } catch (err: any) {
-      setError(`重命名失败：${err.message}`)
+      toast.error(`重命名失败：${err.message}`)
+    }
+  }
+
+  /** P0-2：复制开放端口调用地址（桌面端运行时 API base / Web 同源），带成功/失败反馈 */
+  const copyEndpoint = async (f: FlowItem) => {
+    const url = openApiUrl(f.id, f.current_version)
+    const ok = await copyText(url)
+    if (ok) {
+      setCopiedId(f.id)
+      setError('')
+      setMsg(`已复制 ${f.current_version} 调用地址`)
+      setTimeout(() => setMsg(''), 4000)
+      setTimeout(() => setCopiedId((c) => (c === f.id ? null : c)), 2000)
+    } else {
+      // 剪贴板权限拒绝 / 降级也失败：把地址亮出来，用户可以手动复制
+      setError(`复制失败：浏览器未授权剪贴板，请手动复制 ${url}`)
     }
   }
 
@@ -322,8 +353,10 @@ export default function FlowsPage() {
       {error && <div className="alert alert-error mb-4">{error}</div>}
       {msg && <div className="alert alert-success mb-4">{msg}</div>}
 
-      {loading ? (
-        <div className="loading">加载中…</div>
+      {loading && flows.length === 0 ? (
+        <CardListSkeleton count={6} />
+      ) : loadError && flows.length === 0 ? (
+        <LoadError message={`流程列表加载失败：${loadError}`} onRetry={load} />
       ) : flows.length === 0 ? (
         filter === 'archived' ? (
           <EmptyState title="没有归档的流程" description="把不再使用的流程归档到这里，可随时取消归档" />
@@ -403,13 +436,16 @@ export default function FlowsPage() {
                   <button
                     onClick={(e) => {
                       e.stopPropagation()
-                      // 用运行时 API base 拼真实地址（桌面端 tauri.localhost 域名是死链）
-                      navigator.clipboard?.writeText(openApiUrl(f.id, f.current_version))
+                      copyEndpoint(f)
                     }}
-                    className="btn btn-ghost px-1.5 py-0.5 text-[10px]"
+                    className={`rounded border px-1.5 py-0.5 text-[10px] ${
+                      copiedId === f.id
+                        ? 'border-[#22c55e]/40 bg-[#22c55e]/10 text-[#86efac]'
+                        : 'border-[#333338] bg-[#232327] text-[#6f6f78] hover:text-[#e4e4e7]'
+                    }`}
                     title="复制开放端口调用地址"
                   >
-                    复制端口
+                    {copiedId === f.id ? '已复制 ✓' : '复制调用地址'}
                   </button>
                 )}
               </div>
@@ -494,10 +530,7 @@ export default function FlowsPage() {
           flowId={sharing.id}
           flowName={sharing.name}
           onClose={() => setSharing(null)}
-          onChanged={(m) => {
-            setMsg(m)
-            setTimeout(() => setMsg(''), 6000)
-          }}
+          onChanged={(m) => toast.success(m)}
         />
       )}
     </div>

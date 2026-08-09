@@ -4,6 +4,7 @@ import { useRef, useState } from 'react'
 import type { Node } from '@xyflow/react'
 import { filesApi } from '../api/client'
 import type { RFNodeData } from '../lib/dsl'
+import { NODE_META } from '../types'
 import type { StartParam } from '../types'
 import { Select, Toggle } from './ui'
 import { Field, Input, JsonArea, SelectField, TextArea } from './propertyControls'
@@ -84,7 +85,9 @@ export function JoinEditor({ cfg, patchCfg, nodes }: { cfg: Record<string, any>;
     .filter((n) => n.id !== (cfg.left_node === n.id ? cfg.right_node : cfg.left_node))
     .map((n) => {
       const d = n.data as RFNodeData
-      return { id: n.id, label: `${n.id} · ${d.label}` }
+      // P1-1：选项显示「显示名（类型）」，内部 id 只做 value，不裸露给用户
+      const label = d.label || NODE_META[d.nodeType]?.label || '未知节点'
+      return { id: n.id, label: `${label}（${NODE_META[d.nodeType]?.label ?? '节点'}）` }
     })
   const nodeLabels = Object.fromEntries(nodeOptions.map((o) => [o.id, o.label]))
 

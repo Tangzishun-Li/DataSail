@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { statsApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
+import { SkeletonBlock } from '../components/Skeleton'
 import { Segmented } from '../components/ui'
 import { useFetch } from '../lib/useFetch'
 import type { StatsOverview } from '../types'
@@ -82,9 +83,15 @@ function DailyDurationChart({ daily }: { daily: StatsOverview['daily'] }) {
   )
 }
 
-/* Top 流程横向条形图：绿=成功次数，红=失败次数 */
-function TopFlowsChart({ flows }: { flows: StatsOverview['top_flows'] }) {
+/* Top 流程横向条形图：绿=成功次数，红=失败次数；highlightId 高亮指定流程（来自 /monitor?flow_id=N 跳转） */
+function TopFlowsChart({ flows, highlightId }: { flows: StatsOverview['top_flows']; highlightId?: number }) {
   const max = Math.max(1, ...flows.map((f) => f.runs))
+  const highlightRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (highlightId && highlightRef.current) {
+      highlightRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+  }, [highlightId])
   if (flows.length === 0) {
     return <div className="py-10 text-center text-[13px] text-[#6f6f78]">窗口内还没有任何运行记录。去「流程」页试运行，或发布后调用开放端口吧。</div>
   }
@@ -92,10 +99,17 @@ function TopFlowsChart({ flows }: { flows: StatsOverview['top_flows'] }) {
     <div className="space-y-3">
       {flows.map((f) => {
         const ok = f.runs - f.failures
+        const highlighted = f.flow_id === highlightId
         return (
-          <div key={f.flow_id} className="flex items-center gap-3">
-            <div className="w-44 shrink-0 truncate text-[12px] text-[#d4d4d8]" title={f.flow_name}>
-              <span className="font-mono text-[10px] text-[#6f6f78]">#{f.flow_id}</span> {f.flow_name}
+          <div
+            key={f.flow_id}
+            ref={highlighted ? highlightRef : undefined}
+            className={`flex items-center gap-3 rounded-md px-1.5 py-1 transition-colors ${
+              highlighted ? 'bg-[#3b82f6]/10 ring-1 ring-[#3b82f6]/60' : ''
+            }`}
+          >
+            <div className="w-44 shrink-0 truncate text-[12px] text-[#d4d4d8]" title={`${f.flow_name}（ID #${f.flow_id}）`}>
+              {f.flow_name}
             </div>
             <div className="flex h-4 flex-1 overflow-hidden rounded-[3px] bg-[#232327]" title={`${f.flow_name}：${f.runs} 次（失败 ${f.failures}）`}>
               <div style={{ width: `${(ok / max) * 100}%`, background: C.ok }} />
@@ -147,16 +161,43 @@ function SourcesChart({ sources }: { sources: StatsOverview['sources'] }) {
 }
 
 export default function MonitorPage() {
+  const [searchParams, setSearchParams] = useSearchParams()
   const [days, setDays] = useState<'7' | '30'>('7')
   const [error, setError] = useState('')
-  const { data, loading, reload } = useFetch<StatsOverview>(
-    () => statsApi.overview(Number(days)),
-    [days],
-    { intervalMs: 30000, onError: (msg) => setError(msg) },
-  )
+  const [loading, setLoading] = useState(true)
+
+  // 从 /monitor?flow_id=N 进入时聚焦该流程（来自定时任务「最近运行」弹窗的「查看运行趋势」）
+  const focusFlowId = useMemo(() => {
+    const v = searchParams.get('flow_id')
+    const n = v ? Number(v) : NaN
+    return Number.isFinite(n) && n > 0 ? n : undefined
+  }, [searchParams])
+
+  const load = useCallback(async () => {
+    try {
+      setError('')
+      const d = await statsApi.overview(Number(days))
+      setData(d)
+    } catch (e: any) {
+      setError(e.message)
+    } finally {
+      setLoading(false)
+    }
+  }, [days])
+
+  useEffect(() => {
+    setLoading(true)
+    load()
+    const t = setInterval(load, 30000) // 监控页 30s 自动刷新
+    return () => clearInterval(t)
+  }, [load])
 
   const s = useMemo(() => data?.summary, [data])
   const navigate = useNavigate()
+  const focusedFlow = useMemo(
+    () => (focusFlowId && data ? data.top_flows.find((f) => f.flow_id === focusFlowId) : undefined),
+    [focusFlowId, data]
+  )
 
   // D4：监控页无数据 → 引导去试运行
   if (data && s && s.runs === 0) {
@@ -217,16 +258,72 @@ export default function MonitorPage() {
         </div>
       </div>
 
+      {/* 来自定时任务「最近运行」的一键跳转：聚焦该流程 */}
+      {focusFlowId && (
+        <div className="card mb-4 mt-4 flex flex-wrap items-center gap-2 border-[#3b82f6]/40 p-3 text-[13px]">
+          <span className="font-medium text-[#93c5fd]">正在查看流程 #{focusFlowId} 的运行趋势</span>
+          {focusedFlow && <span className="text-[#a1a1aa]">· {focusedFlow.flow_name}</span>}
+          {!focusedFlow && data && (
+            <span className="text-[#f59e0b]">· 该流程不在当前窗口 Top 10（运行量较少或暂无记录）</span>
+          )}
+          <button
+            onClick={() => setSearchParams({})}
+            className="ml-auto rounded-md border border-[#333338] bg-[#232327] px-2.5 py-1 text-[11px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]"
+          >
+            清除聚焦
+          </button>
+        </div>
+      )}
+
       {error && (
         <div className="alert alert-error mb-4 mt-4">
           {error}
           <button className="alert-close" onClick={() => setError('')}>
             关闭
           </button>
+          <button className="float-right mr-3 rounded border border-[#ef4444]/40 px-1.5 py-0.5 text-[11px] hover:bg-[#ef4444]/10" onClick={load}>
+            重试
+          </button>
         </div>
       )}
 
-      {!data && !error && <div className="loading">加载中…</div>}
+      {!data && !error && (
+        <div className="mt-4 space-y-4" data-testid="skeleton" role="status" aria-busy="true" aria-label="加载中">
+          {/* 总览卡片骨架 */}
+          <div className="flex flex-wrap gap-3">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="card flex-1 p-4">
+                <SkeletonBlock className="h-3 w-16" />
+                <SkeletonBlock className="mt-2 h-7 w-20" />
+                <SkeletonBlock className="mt-2 h-3 w-24" />
+              </div>
+            ))}
+          </div>
+          {/* 图表卡片骨架 */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="card p-4">
+              <SkeletonBlock className="h-3.5 w-24" />
+              <SkeletonBlock className="mt-4 h-36 w-full" />
+            </div>
+            <div className="card p-4">
+              <SkeletonBlock className="h-3.5 w-28" />
+              <SkeletonBlock className="mt-4 h-36 w-full" />
+            </div>
+            <div className="card p-4">
+              <SkeletonBlock className="h-3.5 w-32" />
+              <div className="mt-4 space-y-3">
+                {[0, 1, 2].map((i) => (
+                  <SkeletonBlock key={i} className="h-4 w-full" />
+                ))}
+              </div>
+            </div>
+            <div className="card p-4">
+              <SkeletonBlock className="h-3.5 w-20" />
+              <SkeletonBlock className="mt-4 h-20 w-full" />
+            </div>
+          </div>
+        </div>
+      )}
 
       {data && s && (
         <>
@@ -267,7 +364,7 @@ export default function MonitorPage() {
                   <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.fail }} />失败</span>
                 </div>
               </div>
-              <TopFlowsChart flows={data.top_flows} />
+              <TopFlowsChart flows={data.top_flows} highlightId={focusFlowId} />
             </div>
 
             {/* 来源分布 */}

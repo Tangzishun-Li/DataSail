@@ -201,6 +201,9 @@ def _finalize(row: dict, aggs: list[Aggregation]) -> dict:
         if a.func == "avg":
             vals = out[key]
             out[key] = round(sum(vals) / len(vals), 6) if vals else None
+        elif a.func == "sum":
+            # P1-3：浮点累加也会产生噪声（28992.749999999996），统一保留 6 位
+            out[key] = round(out[key], 6)
         elif a.func == "count_distinct":
             out[key] = len(out[key])
     return out

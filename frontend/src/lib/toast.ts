@@ -1,17 +1,32 @@
-// 全局轻提示（A4）：toast('ok', ...) / toast('err', ...) 任意位置可调，
-// ToastHost（components/ui.tsx）挂载后自动接管渲染，4 秒自动消失。
-// 独立成模块：避免 ui.tsx 导出非组件破坏 fast-refresh（react-refresh 规则）。
-export type ToastKind = 'ok' | 'err'
+// 全局 Toast 轻量 API：向 window 派发 CustomEvent，由 <ToastHost />（App 根部已挂载）消费。
+// 任意位置可用（包括非组件代码）：import { toast } from '../lib/toast'
+export type ToastType = 'success' | 'error' | 'info'
 
-type ToastPush = (kind: ToastKind, text: string) => void
-let push: ToastPush | null = null
+export const TOAST_EVENT = 'datasail:toast'
+export const TOAST_DEFAULT_DURATION = 3000
 
-/** ToastHost 挂载时注册推送器，卸载时注销 */
-export function setToastPush(fn: ToastPush | null) {
-  push = fn
+export interface ToastDetail {
+  type: ToastType
+  text: string
+  duration?: number
 }
 
-/** 全局轻提示：toast('ok', '已保存') / toast('err', '保存失败：…') */
-export function toast(kind: ToastKind, text: string) {
-  if (push) push(kind, text)
+function show(type: ToastType, text: string, duration?: number) {
+  window.dispatchEvent(
+    new CustomEvent<ToastDetail>(TOAST_EVENT, {
+      detail: { type, text, duration: typeof duration === 'number' && duration > 0 ? duration : TOAST_DEFAULT_DURATION },
+    })
+  )
 }
+
+// 兼容审计批次（A4）的函数式调用：toast('ok'|'err', text)；新代码用 toast.success/error/info
+export const toast = Object.assign(
+  function toast(kind: 'ok' | 'err' | 'success' | 'error' | 'info', text: string, duration?: number) {
+    show(kind === 'ok' ? 'success' : kind === 'err' ? 'error' : kind, text, duration)
+  },
+  {
+    success: (text: string, duration?: number) => show('success', text, duration),
+    error: (text: string, duration?: number) => show('error', text, duration),
+    info: (text: string, duration?: number) => show('info', text, duration),
+  }
+)

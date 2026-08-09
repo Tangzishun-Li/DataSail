@@ -27,6 +27,8 @@ class DataFrame(BaseModel):
 
     @classmethod
     def from_records(cls, records: list[dict]) -> "DataFrame":
+        # P1-3：入库即清理浮点噪声（round 6 位），保证结果/试运行/开放端口输出一致无噪声
+        records = clean_records(records)
         schema: list[ColumnSchema] = []
         seen: set[str] = set()
         for rec in records:
@@ -70,6 +72,18 @@ def _pytype(v: Any) -> str:
     return "string"
 
 
+def clean_value(v: Any) -> Any:
+    """消除浮点噪声：SQLite REAL / 累加产生的 12779.609999999999 统一保留 6 位小数。"""
+    if isinstance(v, float):
+        return round(v, 6)
+    return v
+
+
+def clean_records(records: list[dict]) -> list[dict]:
+    """逐行清理浮点噪声（from_records 与直构 DataFrame 的节点执行器共用）。"""
+    return [{k: clean_value(v) for k, v in rec.items()} for rec in records]
+
+
 # ---------- 节点配置 ----------
 
 class StartParam(BaseModel):
@@ -88,7 +102,8 @@ class StartConfig(BaseModel):
 
 
 class SqlSourceConfig(BaseModel):
-    datasource_id: int
+    # P1-4：模板骨架允许数据源为空（int | None），运行期由 provider 给出可读提示
+    datasource_id: int | None = None
     sql: str
     # 参数名 -> 来源表达式（如 "input.status" / "input.min_amount" / 常量）
     params: dict[str, str] = Field(default_factory=dict)

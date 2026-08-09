@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from ..datasource import test_connection
 from ..db import get_db
 from ..models import DataSource, Flow, User
-from ..schemas import DataSourceCreate, DataSourceOut
+from ..schemas import DataSourceCreate, DataSourceOut, DataSourcePatch, FlowRef
 from ..security import encrypt_secret
 from .deps import get_current_user, get_owned_or_404
 
@@ -91,6 +91,46 @@ def delete_datasource(
     ds = get_owned_or_404(db, DataSource, ds_id, user)
     db.delete(ds)
     db.commit()
+
+
+@router.patch("/{ds_id}", response_model=DataSourceOut)
+def patch_datasource(
+    ds_id: int,
+    body: DataSourcePatch,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """局部更新；password 留空/None = 保持原密码（不回显密文，也不允许清空为未知状态）。"""
+    ds = get_owned_or_404(db, DataSource, ds_id, user)
+    fields = body.model_dump(exclude_unset=True)
+    if "password" in fields:
+        if fields["password"]:
+            ds.password_encrypted = encrypt_secret(fields["password"])
+        fields.pop("password")  # 空值 = 不变
+    for key, value in fields.items():
+        setattr(ds, key, value)
+    db.commit()
+    db.refresh(ds)
+    return ds
+
+
+@router.get("/{ds_id}/flows", response_model=list[FlowRef])
+def referencing_flows(
+    ds_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+):
+    """引用该数据源的流程（DSL 中 sql_source 节点 config.datasource_id 命中）。"""
+    get_owned_or_404(db, DataSource, ds_id, user)
+    q = db.query(Flow)
+    if not user.is_admin:
+        q = q.filter(Flow.owner_id == user.id)
+    return [
+        FlowRef(id=f.id, name=f.name)
+        for f in q.all()
+        if any(
+            (node.get("config") or {}).get("datasource_id") == ds_id
+            for node in (f.dsl or {}).get("nodes", [])
+        )
+    ]
 
 
 @router.post("/{ds_id}/test")

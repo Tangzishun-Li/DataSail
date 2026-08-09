@@ -1,9 +1,9 @@
-import { useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { dataSourceApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
-import { ConfirmDialog, Select } from '../components/ui'
+import { CardListSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
+import { ConfirmDialog, Modal, Select } from '../components/ui'
 import { toast } from '../lib/toast'
-import { useFetch } from '../lib/useFetch'
 import type { DataSource } from '../types'
 
 const EMPTY = { name: '', db_type: 'mysql', host: '', port: 3306, database: '', username: '', password: '', options: {} }
@@ -12,41 +12,82 @@ const DB_LABELS: Record<string, string> = { mysql: 'MySQL', postgresql: 'Postgre
 
 export default function DataSourcesPage() {
   const [form, setForm] = useState<any>(EMPTY)
+  const [editing, setEditing] = useState<DataSource | null>(null)
   const [showForm, setShowForm] = useState(false)
   const [testing, setTesting] = useState<number | null>(null)
   const [deleting, setDeleting] = useState<DataSource | null>(null)
   // B3：删除前先查引用该数据源的流程，弹窗里列出影响面
   const [refs, setRefs] = useState<{ total: number; flows: { id: number; name: string }[] } | null>(null)
   const [refsLoading, setRefsLoading] = useState(false)
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
-  const msgTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  /** A4：创建/删除 busy 态（防重复提交） */
-  const [saving, setSaving] = useState(false)
-  const [removing, setRemoving] = useState(false)
+  /** D2：列表加载态 / 加载失败态 */
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
 
-  const flashMsg = (m: { ok: boolean; text: string }) => {
-    setMsg(m)
-    if (msgTimer.current) clearTimeout(msgTimer.current)
-    msgTimer.current = setTimeout(() => setMsg(null), 6000)
+  const load = async () => {
+    setLoading(true)
+    setLoadError('')
+    try {
+      setItems(await dataSourceApi.list())
+    } catch (err: any) {
+      setLoadError(err.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+  useEffect(() => {
+    load()
+  }, [])
+
+  const openCreate = () => {
+    setEditing(null)
+    setForm(EMPTY)
+    setShowForm(true)
   }
 
-  const { data, loading, reload } = useFetch<DataSource[]>(() => dataSourceApi.list(), [])
-  const items = data ?? []
+  const openEdit = (ds: DataSource) => {
+    setEditing(ds)
+    setForm({
+      name: ds.name,
+      db_type: ds.db_type,
+      host: ds.host || '',
+      port: ds.port || 3306,
+      database: ds.database || '',
+      username: ds.username || '',
+      password: '', // 留空 = 保持原密码不变
+      options: ds.options || {},
+    })
+    setShowForm(true)
+  }
 
-  const create = async (e: React.FormEvent) => {
+  const closeForm = () => {
+    setShowForm(false)
+    setEditing(null)
+    setForm(EMPTY)
+  }
+
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    setMsg(null)
-    setSaving(true)
     try {
-      await dataSourceApi.create(form)
-      setShowForm(false)
-      setForm(EMPTY)
-      toast('ok', `已创建数据源「${form.name}」`)
-      reload()
+      if (editing) {
+        await dataSourceApi.patch(editing.id, form)
+        const refs = await dataSourceApi.referencingFlows(editing.id)
+        closeForm()
+        load()
+        if (refs.length > 0) {
+          toast.success(
+            `已保存。该数据源被 ${refs.length} 个流程引用：${refs.map((r) => `「${r.name}」`).join('、')}。如修改了连接信息，请到相关流程重新测试运行。`,
+          )
+        } else {
+          toast.success('已保存。')
+        }
+      } else {
+        await dataSourceApi.create(form)
+        closeForm()
+        toast.success(`已创建数据源「${form.name}」`)
+        load()
+      }
     } catch (err: any) {
-      setMsg({ ok: false, text: err.message })
-    } finally {
-      setSaving(false)
+      toast.error(err.message)
     }
   }
 
@@ -54,9 +95,9 @@ export default function DataSourcesPage() {
     setTesting(id)
     try {
       const r = await dataSourceApi.test(id)
-      flashMsg({ ok: true, text: `数据源 #${id}: ${r.message}` })
+      toast.success(`数据源 #${id}: ${r.message}`)
     } catch (err: any) {
-      flashMsg({ ok: false, text: `数据源 #${id}: ${err.message}` })
+      toast.error(`数据源 #${id}: ${err.message}`)
     } finally {
       setTesting(null)
     }
@@ -77,28 +118,18 @@ export default function DataSourcesPage() {
   }
 
   const remove = async (ds: DataSource) => {
-    setDeleting(null)
-    setRemoving(true)
     try {
       await dataSourceApi.remove(ds.id)
+      setDeleting(null)
       setRefs(null)
-      toast('ok', `已删除数据源「${ds.name}」`)
-      reload()
+      toast.success(`已删除数据源「${ds.name}」`)
+      load()
     } catch (err: any) {
-      toast('err', `删除失败：${err.message}`)
-    } finally {
-      setRemoving(false)
+      toast.error(`删除失败：${err.message}`)
     }
   }
 
   const set = (k: string, v: any) => setForm({ ...form, [k]: v })
-
-  // D4：空状态「新增数据源」按钮 → 展开表单并滚动到可见
-  const formRef = useRef<HTMLFormElement>(null)
-  const openForm = () => {
-    setShowForm(true)
-    setTimeout(() => formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60)
-  }
 
   return (
     <div className="mx-auto max-w-6xl p-6">
@@ -107,17 +138,25 @@ export default function DataSourcesPage() {
           <h1 className="text-lg font-bold text-[#e4e4e7]">数据源</h1>
           <p className="mt-0.5 text-xs text-[#6f6f78]">连接外部业务库，供流程节点查询。连接密码加密存储。</p>
         </div>
-        <button onClick={() => setShowForm(!showForm)} className="btn btn-primary">
-          {showForm ? '收起表单' : '新增数据源'}
+        <button onClick={openCreate} className="btn btn-primary">
+          新增数据源
         </button>
       </div>
 
-      {msg && (
-        <div className={`alert mb-4 ${msg.ok ? 'alert-success' : 'alert-error'}`}>{msg.text}</div>
-      )}
-
-      {loading ? (
-        <div className="loading">加载中…</div>
+      {loading && items.length === 0 ? (
+        <CardListSkeleton count={6} />
+      ) : loadError && items.length === 0 ? (
+        <LoadError message={`数据源列表加载失败：${loadError}`} onRetry={load} />
+      ) : items.length === 0 ? (
+        <EmptyState
+          title="还没有数据源"
+          description="新增一个 MySQL / PostgreSQL / SQLite 连接，供流程查询节点使用。"
+          action={
+            <button onClick={openCreate} className="btn btn-primary">
+              新增数据源
+            </button>
+          }
+        />
       ) : (
         <>
           {showForm && (
@@ -155,41 +194,60 @@ export default function DataSourcesPage() {
                 <button onClick={openForm} className="btn btn-primary">
                   新增数据源
                 </button>
-              }
-            />
-          ) : (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {items.map((ds) => (
-                <div key={ds.id} className="card flex flex-col p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[15px] font-semibold text-[#e4e4e7]">{ds.name}</span>
-                    <span className="badge badge-blue shrink-0">{DB_LABELS[ds.db_type] || ds.db_type}</span>
-                  </div>
-                  <div className="mt-2 space-y-1 font-mono text-[11px] text-[#a1a1aa]">
-                    {ds.db_type === 'sqlite' ? (
-                      <div className="truncate">file: {ds.options?.path || ds.database || '-'}</div>
-                    ) : (
-                      <>
-                        <div>
-                          {ds.host}:{ds.port}/{ds.database}
-                        </div>
-                        <div className="text-[#6f6f78]">用户: {ds.username || '-'} · 密码已加密存储</div>
-                      </>
-                    )}
-                  </div>
-                  <div className="mt-3 flex gap-2 border-t border-[#333338] pt-2.5">
-                    <button onClick={() => test(ds.id)} disabled={testing === ds.id} className="btn flex-1 justify-center text-[11px]">
-                      {testing === ds.id ? '测试中…' : '测试连接'}
-                    </button>
-                    <button onClick={() => confirmDelete(ds)} disabled={removing} className="btn btn-danger text-[11px]">
-                      删除
-                    </button>
-                  </div>
-                </div>
-              ))}
+                <button onClick={() => openEdit(ds)} className="btn text-[11px]">
+                  编辑
+                </button>
+                <button onClick={() => confirmDelete(ds)} className="btn btn-danger text-[11px]">
+                  删除
+                </button>
+              </div>
             </div>
           )}
         </>
+      )}
+
+      {/* 新增 / 编辑表单弹窗 */}
+      {showForm && (
+        <Modal title={editing ? `编辑数据源「${editing.name}」` : '新增数据源'} width={560} onClose={closeForm}>
+          <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
+            <input className="input sm:col-span-2" placeholder="名称（必填）" value={form.name} onChange={(e) => set('name', e.target.value)} required />
+            <Select
+              value={form.db_type}
+              options={['mysql', 'postgresql', 'sqlite']}
+              optionLabels={DB_LABELS}
+              onChange={(v) => set('db_type', v)}
+              searchable={false}
+            />
+            {form.db_type === 'sqlite' ? (
+              <input className="input sm:col-span-2" placeholder="SQLite 文件路径（容器内）" value={form.options?.path || ''} onChange={(e) => set('options', { path: e.target.value })} />
+            ) : (
+              <>
+                <input className="input" placeholder="主机" value={form.host} onChange={(e) => set('host', e.target.value)} />
+                <input className="input" placeholder="端口" type="number" value={form.port} onChange={(e) => set('port', Number(e.target.value))} />
+                <input className="input" placeholder="数据库名" value={form.database} onChange={(e) => set('database', e.target.value)} />
+                <input className="input" placeholder="用户名" value={form.username} onChange={(e) => set('username', e.target.value)} />
+                <input
+                  className="input sm:col-span-2"
+                  placeholder={editing ? '密码（留空则保持原密码不变）' : '密码（加密存储）'}
+                  type="password"
+                  value={form.password}
+                  onChange={(e) => set('password', e.target.value)}
+                />
+              </>
+            )}
+            {editing && (
+              <div className="text-[11px] text-[#6f6f78] sm:col-span-2">提示：修改连接信息后，引用该数据源的流程可能受影响，请保存后重新测试连接。</div>
+            )}
+            <div className="flex justify-end gap-2 sm:col-span-2">
+              <button type="button" onClick={closeForm} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]">
+                取消
+              </button>
+              <button type="submit" className="btn btn-primary">
+                保存
+              </button>
+            </div>
+          </form>
+        </Modal>
       )}
 
       {/* 删除确认：列出引用该数据源的流程（B3），无引用保持现状文案 */}
@@ -198,7 +256,10 @@ export default function DataSourcesPage() {
           title="删除数据源"
           message={
             refsLoading ? (
-              '正在查询引用该数据源的流程…'
+              <div className="py-2">
+                <div className="mb-2 text-xs text-[#6f6f78]">正在查询引用该数据源的流程…</div>
+                <TableSkeleton rows={2} cols={3} />
+              </div>
             ) : refs && refs.total > 0 ? (
               <div>
                 <div>

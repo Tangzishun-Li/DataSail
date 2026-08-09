@@ -33,12 +33,14 @@ export default function EmptyState({
 }: EmptyStateProps) {
   return (
     <div
-      className={`${bare ? '' : 'card !border-dashed'} flex flex-col items-center gap-2 text-center ${
+      className={`${bare ? '' : 'card !border-dashed rounded-xl! border-[color-mix(in_srgb,var(--border-strong)_50%,transparent)]! ds-pop motion-reduce:animate-none'} flex flex-col items-center gap-2 text-center ${
         compact ? 'px-4 py-10' : 'px-6 py-14'
       } ${className}`}
     >
-      <div className="text-sm text-[#a1a1aa]">{title}</div>
-      {description && <div className="max-w-md text-xs leading-relaxed text-[#6f6f78]">{description}</div>}
+      <div className="text-sm font-medium text-[var(--text-2)]">{title}</div>
+      {description && (
+        <div className="max-w-md text-xs leading-relaxed text-[var(--text-3)]">{description}</div>
+      )}
       {(action || secondaryAction) && (
         <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
           {action}

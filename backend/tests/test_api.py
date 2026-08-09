@@ -209,6 +209,105 @@ def test_datasource_refs_lists_referencing_flows(client, external_db):
     assert r.status_code == 404
 
 
+
+def test_datasource_patch_update_and_password_semantics(client):
+    """PATCH：改主机/端口等字段；密码留空 = 保持不变，填新密码 = 重新加密；不回显密文。"""
+    token = _login(client)
+    headers = _auth(token)
+    r = client.post(
+        "/api/datasources",
+        json={
+            "name": "编辑前",
+            "db_type": "postgresql",
+            "host": "10.0.0.1",
+            "port": 5432,
+            "database": "mydb",
+            "username": "app",
+            "password": "OldPass!",
+        },
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    ds_id = r.json()["id"]
+
+    # 1) 密码留空 → 其余字段更新，密码保持原加密值
+    r = client.patch(
+        f"/api/datasources/{ds_id}",
+        json={"name": "编辑后", "host": "10.0.0.2", "port": 5433, "password": ""},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["name"] == "编辑后"
+    assert body["host"] == "10.0.0.2"
+    assert body["port"] == 5433
+    assert "password" not in body
+
+    from app.db import SessionLocal
+    from app.models import DataSource
+
+    with SessionLocal() as db:
+        ds = db.get(DataSource, ds_id)
+        assert ds.password_encrypted  # 仍是加密后的旧密码
+        assert "OldPass" not in ds.password_encrypted
+
+    # 2) 填新密码 → 重新加密存储
+    r = client.patch(f"/api/datasources/{ds_id}", json={"password": "NewPass!"}, headers=headers)
+    assert r.status_code == 200
+    with SessionLocal() as db:
+        ds = db.get(DataSource, ds_id)
+        assert "NewPass" not in ds.password_encrypted
+
+    # 3) 只传一个字段 → 其他字段不受影响
+    r = client.patch(f"/api/datasources/{ds_id}", json={"username": "root"}, headers=headers)
+    assert r.status_code == 200
+    assert r.json()["username"] == "root"
+    assert r.json()["host"] == "10.0.0.2"
+    assert r.json()["name"] == "编辑后"
+
+    # 4) 非法 db_type / 不存在的数据源 → 422 / 404
+    assert client.patch(f"/api/datasources/{ds_id}", json={"db_type": "oracle"}, headers=headers).status_code == 422
+    assert client.patch("/api/datasources/99999", json={"name": "x"}, headers=headers).status_code == 404
+
+
+def test_datasource_referencing_flows(client, external_db):
+    """GET /{id}/flows 返回 DSL 中 sql_source 节点引用该数据源的流程。"""
+    token = _login(client)
+    headers = _auth(token)
+    r = client.post(
+        "/api/datasources",
+        json={"name": "库", "db_type": "sqlite", "options": {"path": str(external_db)}},
+        headers=headers,
+    )
+    ds_id = r.json()["id"]
+
+    dsl_ref = {
+        "nodes": [
+            {"id": "n1", "type": "start", "label": "开始", "config": {"params": []}},
+            {"id": "n2", "type": "sql_source", "label": "查询", "config": {"datasource_id": ds_id, "sql": "SELECT * FROM customers"}},
+        ],
+        "edges": [],
+    }
+    r = client.post("/api/flows", json={"name": "引用流程", "dsl": dsl_ref}, headers=headers)
+    assert r.status_code == 201, r.text
+
+    dsl_other = {
+        "nodes": [
+            {"id": "n1", "type": "start", "label": "开始", "config": {"params": []}},
+            {"id": "n2", "type": "sql_source", "label": "查询", "config": {"datasource_id": 999, "sql": "SELECT 1"}},
+        ],
+        "edges": [],
+    }
+    client.post("/api/flows", json={"name": "无关流程", "dsl": dsl_other}, headers=headers)
+
+    r = client.get(f"/api/datasources/{ds_id}/flows", headers=headers)
+    assert r.status_code == 200
+    assert [f["name"] for f in r.json()] == ["引用流程"]
+
+    # 不存在的数据源 → 404
+    assert client.get("/api/datasources/99999/flows", headers=headers).status_code == 404
+
+
 # ---------- 流程 + 发布 ----------
 
 def test_empty_dsl_allowed_at_create_but_not_publish(client):
@@ -219,15 +318,15 @@ def test_empty_dsl_allowed_at_create_but_not_publish(client):
     assert r.status_code == 201, r.text
     flow_id = r.json()["id"]
 
-    # 发布空流程 → 400（明确提示）
+    # 发布空流程 → 422（「至少一个节点」校验后置强制）
     r = client.post(f"/api/flows/{flow_id}/publish", headers=headers)
-    assert r.status_code == 400
-    assert "流程为空" in r.json()["detail"]
+    assert r.status_code == 422
+    assert "至少需要一个节点" in r.json()["detail"]
 
-    # 试运行空流程 → 400（明确提示，而不是 422 校验失败）
+    # 试运行空流程 → 422（明确提示，而不是静默通过）
     r = client.post(f"/api/flows/{flow_id}/debug-run", json={"params": {}}, headers=headers)
-    assert r.status_code == 400
-    assert "流程为空" in r.json()["detail"]
+    assert r.status_code == 422
+    assert "至少需要一个节点" in r.json()["detail"]
 
     # 更新为空 DSL 同样允许（用户在画布删光节点后还能保存）
     r = client.put(f"/api/flows/{flow_id}", json={"name": "空流程", "dsl": {"nodes": [], "edges": []}}, headers=headers)
@@ -278,6 +377,31 @@ def test_flow_crud_publish_debug(client, external_db):
     assert [v["version"] for v in versions] == ["v1", "v2"]
 
 
+def test_empty_dsl_create_allowed_publish_debug_rejected(client):
+    """P0-1：空 DSL 允许创建/保存（新建流程/清空画布），「至少一个节点」推迟到发布/试运行强制。"""
+    token = _login(client)
+    headers = _auth(token)
+
+    # 创建空流程（前端新建时默认带「开始」节点，但后端也允许空 DSL 落库）
+    r = client.post("/api/flows", json={"name": "空流程", "dsl": {"nodes": [], "edges": []}}, headers=headers)
+    assert r.status_code == 201, r.text
+    flow_id = r.json()["id"]
+
+    # 发布被拒（422），提示「至少需要一个节点」
+    r = client.post(f"/api/flows/{flow_id}/publish", headers=headers)
+    assert r.status_code == 422, r.text
+    assert "至少需要一个节点" in r.json()["detail"]
+
+    # 试运行同样被拒
+    r = client.post(f"/api/flows/{flow_id}/debug-run", json={"params": {}}, headers=headers)
+    assert r.status_code == 422, r.text
+    assert "至少需要一个节点" in r.json()["detail"]
+
+    # 保存空 DSL（清空画布后保存）允许
+    r = client.put(f"/api/flows/{flow_id}", json={"name": "空流程", "dsl": {"nodes": [], "edges": []}}, headers=headers)
+    assert r.status_code == 200, r.text
+
+
 def test_invalid_dsl_rejected(client, external_db):
     token = _login(client)
     bad_dsl = {
@@ -307,10 +431,37 @@ def test_flow_create_empty_dsl_ok(client, external_db):
         headers=_auth(token),
     )
     assert r.status_code == 200
-    # 但试运行仍会被拦截（校验后置，不是删除）：Run 12 双方合并后为空流程返回 400 提示
+    # 但试运行仍会被拦截（校验后置，不是删除）：统一走 422 强制
     r = client.post(f"/api/flows/{flow_id}/debug-run", json={"params": {}}, headers=_auth(token))
-    assert r.status_code == 400
-    assert "流程为空" in r.json()["detail"]
+    assert r.status_code == 422
+    assert "至少需要一个节点" in r.json()["detail"]
+
+
+def test_template_skeleton_null_datasource_readable_hint(client, external_db):
+    """P1-4：模板骨架（sql_source 数据源为空）可保存；试运行给出可读提示而非 Pydantic 报错。"""
+    token = _login(client)
+    dsl = {
+        "nodes": [
+            {"id": "n1", "type": "start", "label": "开始", "config": {"params": []}},
+            {"id": "n2", "type": "sql_source", "label": "数据查询", "config": {"datasource_id": None, "sql": "SELECT 1", "params": {}}},
+            {"id": "n3", "type": "output", "label": "输出", "config": {"fields": []}},
+        ],
+        "edges": [
+            {"id": "e1", "source": "n1", "target": "n2"},
+            {"id": "e2", "source": "n2", "target": "n3"},
+        ],
+    }
+    r = client.post("/api/flows", json={"name": "模板骨架", "dsl": dsl}, headers=_auth(token))
+    assert r.status_code == 201, r.text
+    flow_id = r.json()["id"]
+    # 保存放行（空数据源是合法中间态）
+    r = client.put(f"/api/flows/{flow_id}", json={"name": "模板骨架", "dsl": dsl}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    # 试运行 → 400 + 可读提示（不是 Pydantic 的 datasource_id 类型错误）
+    r = client.post(f"/api/flows/{flow_id}/debug-run", json={"params": {}}, headers=_auth(token))
+    assert r.status_code == 400, r.text
+    assert "数据源未配置" in r.json()["detail"]
+    assert "ValidationError" not in r.json()["detail"]
 
 
 def test_flow_create_duplicate_ids_rejected(client, external_db):
@@ -380,6 +531,79 @@ def test_open_api_full_flow(client, external_db):
     result = r.json()["result"]
     assert result["count"] == 2
     assert result["records"][0]["customerName"] == "Alice"
+
+
+def test_api_key_edit_patch(client, external_db):
+    """A2: PATCH /api/apikeys/{id} 编辑 名称/限流/过期（Key 值不变），并兼容 ?enabled= 启停。"""
+    token = _login(client)
+    headers = _auth(token)
+    r = client.post(
+        "/api/apikeys",
+        json={"name": "原始", "rate_limit_per_minute": 10},
+        headers=headers,
+    )
+    assert r.status_code == 201
+    kid = r.json()["id"]
+    key_prefix = r.json()["key_prefix"]
+
+    # 1) 编辑：改名称 + 限流 + 过期时间；Key 前缀（明文值不可见，前缀代表同一把 Key）不变
+    r = client.patch(
+        f"/api/apikeys/{kid}",
+        json={"name": "改名", "rate_limit_per_minute": 500, "expires_at": "2030-01-01T00:00:00"},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["name"] == "改名"
+    assert body["rate_limit_per_minute"] == 500
+    assert body["expires_at"].startswith("2030-01-01")
+    assert body["key_prefix"] == key_prefix
+
+    # 2) 只传一个字段，其余不动；expires_at 显式 null → 清除过期（永久）
+    r = client.patch(f"/api/apikeys/{kid}", json={"expires_at": None}, headers=headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["expires_at"] is None
+    assert body["name"] == "改名"  # 未提交字段保持不变
+    assert body["rate_limit_per_minute"] == 500
+
+    # 3) 兼容旧用法：空 body + ?enabled= 启停
+    r = client.patch(f"/api/apikeys/{kid}?enabled=false", headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["enabled"] is False
+    r = client.patch(f"/api/apikeys/{kid}?enabled=true", headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["enabled"] is True
+
+    # 4) 不存在的 key / 他人 key（经 get_owned_or_404）→ 404
+    r = client.patch("/api/apikeys/99999", json={"name": "x"}, headers=headers)
+    assert r.status_code == 404
+
+    # 5) 编辑后仍可正常调用开放端口（Key 值未失效）
+    client.post(
+        "/api/datasources",
+        json={"name": "库", "db_type": "sqlite", "options": {"path": str(external_db)}},
+        headers=headers,
+    )
+    flow_id = client.post(
+        "/api/flows", json={"name": "流程", "dsl": _make_flow_dsl()}, headers=headers
+    ).json()["id"]
+    client.post(f"/api/flows/{flow_id}/publish", headers=headers)
+    r = client.post("/api/apikeys", json={"name": "绑定", "flow_id": flow_id}, headers=headers)
+    bind_id, raw_key = r.json()["id"], r.json()["key"]
+    client.post(
+        f"/api/open/{flow_id}/v1",
+        json={"city": "Beijing"},
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    r = client.patch(f"/api/apikeys/{bind_id}", json={"rate_limit_per_minute": 999}, headers=headers)
+    assert r.status_code == 200, r.text
+    r = client.post(
+        f"/api/open/{flow_id}/v1",
+        json={"city": "Beijing"},
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    assert r.status_code == 200, r.text
 
 
 def test_open_api_wrong_key(client, external_db):
