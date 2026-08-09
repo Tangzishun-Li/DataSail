@@ -204,31 +204,49 @@ npm run test:layout    # 布局回归：真实 19 节点链零重叠 / 折行 / 
 - 布局保证：节点按拓扑分层排布，列宽/行高用「上一节点实际尺寸 + 间距」累计，任何高低宽窄组合都不重叠；
   长层（>6 同级节点）自动并排折行；打开/JSON 应用/自动整理后还会按**实际渲染尺寸**自愈一次（长 SQL 等撑宽卡片也不会叠）
 
-## 进销存验证 Demo
+## 示例流程（新用户第一站）
 
-用平台搭建简易进销存（商品/入库/出库 → 库存查询、库存预警、销售汇总），
-含真实业务 SQL 的坑位说明（明细表 JOIN 放大问题）。一键运行：
+`examples/` 下每个示例目录是一套自包含的真实业务 Demo：`seed.py` 生成确定性演示库（SQLite），
+`flows/*.json` 是可导入平台的流程包（DSL 与当前引擎 schema 对齐，全部经过校验），
+`setup_demo.py` 一键搭建 + 端到端验证（登录 → 建数据源 → 建流程 → 试运行 → 发布 → API Key → 开放端口调用）。
+
+| 目录 | 流程包 | 场景 | 覆盖能力 | 前置条件 |
+|------|--------|------|----------|----------|
+| `examples/inventory` | `flows/stock_query.json` | 进销存-库存查询 | 开始节点参数、SQL 查询、字段计算、表达式过滤（引用参数）、字段裁剪输出 | 需数据源（导入后重选） |
+| `examples/inventory` | `flows/stock_alert.json` | 进销存-库存预警 | 参数默认值、条件分支（是/否出边）、双路径合并到单一输出 | 需数据源（导入后重选） |
+| `examples/inventory` | `flows/sales_summary.json` | 进销存-销售汇总 | 参数进 SQL 绑定（LIMIT/OFFSET 分页）、排序节点 | 需数据源（导入后重选） |
+| `examples/ecommerce` | `flows/ecommerce_analysis.json` | 电商经营分析（18 节点思维链） | 多路 SQL + join ×2 + script 脚本计算 + aggregate + branch 分支 + union 合并 + limit TopN，自动分层布局 | 需数据源（导入后重选） |
+
+### 方式一：导入即用（推荐，零代码）
+
+1. 先准备数据：`cd examples/<目录> && python3 seed.py`（生成 `*.db` 演示库，确定性数据）
+2. 登录平台 → 「数据源」页新建 SQLite 数据源，路径选上一步生成的 `*.db`（如 `examples/inventory/inventory.db`）
+3. 「流程」页点右上角 **导入** 按钮，选择 `flows/*.json`（任选其一，可多选分次导入）
+4. 导入后打开流程：sql_source 节点数据源引用会自动置空（新环境无此引用），在节点属性面板**重新选择**刚建的数据源
+5. 点 **试运行** 即可看到结果（流程包内置 `example_run.params` 建议参数，见下表核对行数）
+
+> 流程包即「导出」按钮产物的同构格式（`{name, description, dsl}`），导入时走完整校验 + 敏感字段脱敏；
+> 导入后与手搭流程完全一致，可编辑、发布、开放端口调用。
+
+### 方式二：脚本全链路验证（含发布/Key/开放端口）
 
 ```bash
-cd examples/inventory
-python3 seed.py              # 生成演示库
-python3 setup_demo.py        # 自动搭建 3 个流程 + 发布 + 开放端口调用验证
+cd examples/inventory          # 或 examples/ecommerce
+python3 seed.py                # 生成演示库
+python3 setup_demo.py          # 登录→建数据源→建流程→试运行→发布→建 Key→开放端口调用→错误 Key 401/越权 403
 ```
 
-详见 [examples/inventory/README.md](examples/inventory/README.md)。
+各示例的预期结果与业务坑位说明见 [examples/inventory/README.md](examples/inventory/README.md) 与 [examples/ecommerce/README.md](examples/ecommerce/README.md)。
 
-## 思维链基准 Demo（加长版 18 节点）
-
-「电商经营分析」思维链：订单×商品×用户 → 毛利脚本计算 → 阈值分支 → 双路合并 → TopN，
-横跨 6 层，打开时自动分层布局（不重叠、有条理）——验证自动化生成流程的基准：
+### 一键校验全部示例（CI 可复用）
 
 ```bash
-cd examples/ecommerce
-python3 seed.py              # 生成演示库（20 商品 / 12 用户 / 220 订单）
-python3 setup_demo.py        # 搭建 18 节点长链 + 试运行 + 发布 v1/v2 + 开放端口调用
+env -u PYTHONPATH /Users/litz/codespace/DataSail/.venv/bin/python3 scripts/validate_examples.py
 ```
 
-对应思维导图见 App 内「文档」页第 6 节。
+对 `examples/**/*.json` 逐个：pydantic 解析（schema 兼容）→ validator 拓扑校验 → 引擎真实试运行
+（数据源占位符 `datasource_id=-1` 自动映射到示例自带 SQLite 库），并断言 `example_run.expect.min_rows` 行数达标。
+新增/修改示例后跑一遍即可防止「示例悄悄过期」。
 
 ## 阶段状态
 
