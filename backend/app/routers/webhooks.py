@@ -1,27 +1,48 @@
-"""Webhook 触发运行（Run 13）：无鉴权 URL 即可触发流程运行。
+"""Webhook 触发运行（Run 13 + I3 投递保障）。
 
 - POST /api/flows/{flow_id}/webhook：生成/替换 webhook（每次生成使旧 URL 立即失效）
 - GET  /api/flows/{flow_id}/webhook：当前状态（仅前缀，不含 token 明文）
+- GET  /api/flows/{flow_id}/webhook/deliveries：投递日志（最近 20 条，I3）
 - DELETE /api/flows/{flow_id}/webhook：撤销
 - POST /api/webhook/{token}：公开触发（不鉴权，token 即密钥）——以请求体为参数
   运行流程「最新已发布版本」，运行记录 source=webhook。
+  I3 投递保障：运行失败按 1s/5s/30s 指数退避重试（共 1+3 次尝试，同步串行），
+  每次尝试落一条 webhook_deliveries 日志；全部失败后写站内通知（run_failed
+  事件源，同流程 1 小时内去重），响应返回最后一次失败原因。
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import logging
 import secrets
+import time
+from dataclasses import dataclass
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import Flow, FlowVersion, FlowWebhook, User
+from ..engine.sqlguard import SqlGuardError
+from ..engine.validator import DslValidationError
+from ..models import Flow, FlowVersion, FlowWebhook, User, WebhookDelivery
+from ..notify import notify_run_failed
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run, row_count
 from .deps import get_current_user, get_owned_or_404
 
 router = APIRouter(tags=["webhook"])
+
+logger = logging.getLogger(__name__)
+
+# I3：投递失败重试的指数退避（秒）。第 N 次尝试失败后等待 RETRY_BACKOFFS[N-1]
+# 再试，共 1 + len(RETRY_BACKOFFS) 次尝试（默认 1s/5s/30s → 最多 4 次，
+# 总退避 36s，单次调用总延迟 ~40s 内）。测试可 monkeypatch 缩短。
+RETRY_BACKOFFS = (1, 5, 30)
+# 投递日志 response_snippet 截断长度（与 notify 失败通知 body 截断一致）
+_SNIPPET_MAX = 200
 
 
 def _hash_token(token: str) -> str:
@@ -89,7 +110,70 @@ def revoke_webhook(
         db.commit()
 
 
-# ---------- 公开触发 ----------
+# ---------- 公开触发（I3：失败重试 + 投递日志） ----------
+
+@dataclass
+class _Attempt:
+    """一次投递尝试的结果。status_code < 400 视为成功。"""
+
+    status_code: int
+    detail: str  # 失败原因（成功时为空字符串）
+    latency_ms: int
+    output: Any = None  # 成功时的流程输出
+    node_durations: dict | None = None
+
+
+def _attempt_delivery(db: Session, flow: Flow, version_row: FlowVersion, params: dict) -> _Attempt:
+    """执行一次投递尝试（同步串行）：构建模型 + 运行引擎。
+
+    非 2xx / 引擎异常（网络异常、超时等）均视为投递失败，返回对应状态码：
+    - 200：运行成功
+    - 400：流程运行报错（result.error，引擎内部已捕获网络/超时类异常）
+    - 422：DSL 校验失败（DslValidationError / SqlGuardError，与保存口径一致）
+    - 500：其余意外异常
+    """
+    try:
+        f = build_flow_model(flow.id, flow.name, version_row.dsl)
+        engine = build_engine(db)
+        result = engine.run(f, params)
+        latency = max(0, result.duration_ms or 0)
+        if result.error:
+            return _Attempt(status_code=400, detail=result.error, latency_ms=latency)
+        return _Attempt(
+            status_code=200,
+            detail="",
+            latency_ms=latency,
+            output=result.output,
+            node_durations=result.node_durations,
+        )
+    except (DslValidationError, SqlGuardError) as exc:
+        return _Attempt(status_code=422, detail=f"DSL 校验失败: {exc}", latency_ms=0)
+    except Exception as exc:  # noqa: BLE001
+        # 网络异常 / 超时等引擎外异常：视为投递失败，可重试
+        return _Attempt(status_code=500, detail=f"投递失败: {exc}", latency_ms=0)
+
+
+def _log_delivery(
+    db: Session,
+    webhook_id: int,
+    *,
+    status: str,
+    attempts: int,
+    latency_ms: int,
+    response_status: int,
+    response_snippet: str,
+) -> None:
+    """落一条投递日志并提交（每次尝试独立提交，中途崩溃也不丢已尝试记录）。"""
+    db.add(WebhookDelivery(
+        webhook_id=webhook_id,
+        status=status,
+        attempts=attempts,
+        latency_ms=latency_ms,
+        response_status=response_status,
+        response_snippet=(response_snippet or "")[:_SNIPPET_MAX],
+    ))
+    db.commit()
+
 
 @router.post("/api/webhook/{token}")
 async def trigger_webhook(
@@ -97,7 +181,12 @@ async def trigger_webhook(
     request: Request,
     db: Session = Depends(get_db),
 ):
-    """POST /api/webhook/{token}：以请求体为参数运行最新已发布版本。"""
+    """POST /api/webhook/{token}：以请求体为参数运行最新已发布版本。
+
+    I3：运行失败按 1s/5s/30s 指数退避重试（最多 1+3 次尝试，同步请求内串行，
+    总延迟 ~40s 内，不引入后台任务框架）；每次尝试落一条投递日志；全部失败后
+    写站内通知（run_failed 事件源，同流程 1 小时内去重）并返回最后失败原因。
+    """
     w = db.query(FlowWebhook).filter(FlowWebhook.token_hash == _hash_token(token)).first()
     if w is None or not w.enabled:
         raise HTTPException(status_code=404, detail="Webhook 不存在或已停用")
@@ -118,31 +207,100 @@ async def trigger_webhook(
     except Exception:  # noqa: BLE001
         params = {}
 
-    dsl = version_row.dsl
-    try:
-        f = build_flow_model(flow.id, flow.name, dsl)
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=422, detail=f"DSL 校验失败: {exc}") from exc
+    attempt: _Attempt | None = None
+    for n in range(1, len(RETRY_BACKOFFS) + 2):  # 1 次初始 + len(RETRY_BACKOFFS) 次重试
+        attempt = _attempt_delivery(db, flow, version_row, params)
+        ok = attempt.status_code < 400
+        _log_delivery(
+            db,
+            w.id,
+            status="success" if ok else "failed",
+            attempts=n,
+            latency_ms=attempt.latency_ms,
+            response_status=attempt.status_code,
+            response_snippet=attempt.detail if not ok else "",
+        )
+        if ok:
+            break
+        logger.warning(
+            "webhook delivery failed flow_id=%s attempt=%s/%s status=%s error=%s",
+            flow.id,
+            n,
+            len(RETRY_BACKOFFS) + 1,
+            attempt.status_code,
+            attempt.detail[:_SNIPPET_MAX],
+        )
+        if n <= len(RETRY_BACKOFFS):
+            await asyncio.sleep(RETRY_BACKOFFS[n - 1])
 
-    engine = build_engine(db)
-    result = engine.run(f, params)
+    assert attempt is not None
+    if attempt.status_code < 400:
+        record_run(
+            db,
+            flow_id=flow.id,
+            version=flow.current_version,
+            source="webhook",
+            status="ok",
+            duration_ms=attempt.latency_ms,
+            row_count=row_count(attempt.output),
+            params_keys=list(params.keys()),
+            params=params,
+            output=attempt.output,
+            node_durations=attempt.node_durations,
+            # S2：Webhook 同样打详情快照（脱敏入参 / 输出预览）
+            request_params_masked=request_params_snapshot(params),
+            output_preview=build_output_preview(attempt.output),
+        )
+        return {"output": attempt.output, "duration_ms": attempt.latency_ms}
+
+    # 全部尝试失败：最后失败原因落运行历史 + 站内通知（run_failed，同流程 1h 去重）
+    error = attempt.detail or "投递失败"
     record_run(
         db,
         flow_id=flow.id,
         version=flow.current_version,
         source="webhook",
-        status="ok" if not result.error else "error",
-        duration_ms=result.duration_ms,
-        error=result.error or "",
-        row_count=row_count(result.output),
+        status="error",
+        duration_ms=attempt.latency_ms,
+        error=error,
         params_keys=list(params.keys()),
         params=params,
-        output=result.output,
-        node_durations=result.node_durations,
-        # S2：Webhook 同样打详情快照（脱敏入参 / 输出预览）
-        request_params_masked=request_params_snapshot(params),
-        output_preview=build_output_preview(result.output),
     )
-    if result.error:
-        raise HTTPException(status_code=400, detail=result.error)
-    return {"output": result.output, "duration_ms": result.duration_ms}
+    notify_run_failed(db, flow, version=flow.current_version, error=error)
+    db.commit()
+    raise HTTPException(status_code=attempt.status_code, detail=error)
+
+
+# ---------- 投递日志（I3） ----------
+
+def _delivery_row(d: WebhookDelivery) -> dict:
+    return {
+        "id": d.id,
+        "webhook_id": d.webhook_id,
+        "status": d.status,
+        "attempts": d.attempts,
+        "latency_ms": d.latency_ms,
+        "response_status": d.response_status,
+        "response_snippet": d.response_snippet,
+        "created_at": d.created_at.isoformat() if d.created_at else None,
+    }
+
+
+@router.get("/api/flows/{flow_id}/webhook/deliveries")
+def list_webhook_deliveries(
+    flow_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """投递日志（I3）：最近 20 条（新 → 旧），归属校验同 webhook 管理端点。"""
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    if flow.webhook is None:
+        raise HTTPException(status_code=404, detail="尚未生成 Webhook")
+    rows = (
+        db.query(WebhookDelivery)
+        .filter(WebhookDelivery.webhook_id == flow.webhook.id)
+        .order_by(WebhookDelivery.id.desc())
+        .limit(20)
+        .all()
+    )
+    return [_delivery_row(d) for d in rows]

@@ -238,6 +238,32 @@ class FlowWebhook(Base):
 
     flow: Mapped[Flow] = relationship(back_populates="webhook")
     creator: Mapped[User | None] = relationship()
+    deliveries: Mapped[list["WebhookDelivery"]] = relationship(
+        back_populates="webhook", cascade="all, delete-orphan"
+    )
+
+
+class WebhookDelivery(Base):
+    """Webhook 投递日志（I3）：每次投递尝试落一条，供调用方排查投递情况。
+
+    attempts 为尝试序号（1 起）；status=success 表示该次尝试成功。失败按
+    1s/5s/30s 指数退避重试，一次调用最多 1 + 3 = 4 条记录（成功只记 1 条）。
+    response_snippet 为失败原因片段（成功为空）；response_status 为该次尝试
+    若直接返回给调用方的 HTTP 状态（<400 视为成功）。
+    """
+
+    __tablename__ = "webhook_deliveries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    webhook_id: Mapped[int] = mapped_column(ForeignKey("flow_webhooks.id"), index=True)
+    status: Mapped[str] = mapped_column(String(16))  # success / failed
+    attempts: Mapped[int] = mapped_column(Integer)  # 第几次尝试（1 起）
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    response_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    response_snippet: Mapped[str] = mapped_column(String(500), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+    webhook: Mapped[FlowWebhook] = relationship(back_populates="deliveries")
 
 
 class FlowRun(Base):
