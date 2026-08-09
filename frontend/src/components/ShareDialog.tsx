@@ -1,9 +1,17 @@
-// 分享弹窗（C2）：生成只读分享链接 + 复制；已有分享时展示有效期并可重新生成/撤销。
+// 分享链接管理弹窗（B5）：该流程分享链接的统一管理入口（列表/过期时间/复制/撤销）。
+// 复用后端 GET/POST/DELETE /api/flows/{id}/share；后端每流程同时只保留一个分享，
+// 重新生成会替换旧链接（旧链接立即失效），因此列表最多一行。
 // 安全约定：token 明文只在生成时返回一次（服务端只存哈希），
-// 因此「已分享」状态下不再展示完整链接，只能重新生成或撤销。
+// 因此历史分享只展示前缀与创建/过期时间，完整链接需重新生成后才能再次复制。
 import { useCallback, useEffect, useState } from 'react'
 import { flowApi, getApiBase } from '../api/client'
 import { Modal } from './ui'
+
+interface ShareInfo {
+  token_prefix: string
+  expires_at: string | null
+  created_at: string | null
+}
 
 export default function ShareDialog({
   flowId,
@@ -17,7 +25,7 @@ export default function ShareDialog({
   /** 生成/撤销成功后回调（父组件可刷新状态或提示） */
   onChanged?: (msg: string) => void
 }) {
-  const [info, setInfo] = useState<{ token_prefix: string; expires_at: string | null } | null>(null)
+  const [info, setInfo] = useState<ShareInfo | null>(null)
   const [fresh, setFresh] = useState<{ token: string; expires_at: string | null } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -75,13 +83,13 @@ export default function ShareDialog({
     }
   }
 
-  const fmtExpiry = (iso: string | null) =>
-    iso ? new Date(iso).toLocaleString() : '—'
+  const fmt = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
+  const expired = (iso: string | null) => !!iso && new Date(iso).getTime() < Date.now()
 
   return (
     <Modal
-      title={`分享「${flowName}」`}
-      width={480}
+      title={`分享链接管理 · ${flowName}`}
+      width={520}
       onClose={onClose}
       footer={
         <>
@@ -108,12 +116,14 @@ export default function ShareDialog({
         <p className="text-xs">
           分享链接为<strong className="text-[#e4e4e7]">只读</strong>：任何人拿到链接都可查看流程结构（数据源引用会隐藏），
           但无法修改；默认 <strong className="text-[#e4e4e7]">7 天</strong>后过期，可随时撤销。
+          同一流程同时只保留一个分享链接，重新生成会使旧链接立即失效。
         </p>
 
         {error && (
           <div className="rounded-md border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{error}</div>
         )}
 
+        {/* 刚生成的链接（仅显示一次，可复制） */}
         {fresh && (
           <div className="rounded-lg border border-[#22c55e]/30 bg-[#22c55e]/10 p-3">
             <div className="mb-1.5 text-xs font-medium text-[#86efac]">链接已生成（仅显示一次，请立即复制）</div>
@@ -126,7 +136,7 @@ export default function ShareDialog({
               />
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[11px] text-[#6f6f78]">有效期至 {fmtExpiry(fresh.expires_at)}</span>
+              <span className="text-[11px] text-[#6f6f78]">有效期至 {fmt(fresh.expires_at)}</span>
               <button
                 onClick={() => copy(fullUrl(`/share/${fresh.token}`))}
                 className="rounded-md bg-[#3b82f6] px-2.5 py-1 text-[12px] font-medium text-white hover:bg-[#2563eb]"
@@ -137,16 +147,33 @@ export default function ShareDialog({
           </div>
         )}
 
+        {/* 当前分享列表（含创建时间/过期时间/撤销） */}
         {!fresh && info && (
-          <div className="rounded-lg border border-[#333338] bg-[#232327] p-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-[#a1a1aa]">
-                已分享（{info.token_prefix}…），有效期至 <span className="text-[#e4e4e7]">{fmtExpiry(info.expires_at)}</span>
+          <div className="overflow-hidden rounded-lg border border-[#333338]">
+            <div className="flex items-center justify-between border-b border-[#333338] bg-[#232327] px-3 py-1.5 text-[11px] font-medium text-[#a1a1aa]">
+              <span>当前分享链接</span>
+              <span className={`badge ${expired(info.expires_at) ? '' : 'badge-green'}`}>
+                {expired(info.expires_at) ? '已过期' : '生效中'}
               </span>
-              <span className="badge badge-green">生效中</span>
             </div>
-            <div className="mt-2 text-[11px] text-[#6f6f78]">
-              完整链接只在生成时显示一次；需要再次拿到链接请点「重新生成链接」（旧链接立即失效）。
+            <div className="grid grid-cols-[1fr_auto] items-center gap-3 px-3 py-2.5 text-xs">
+              <div className="min-w-0 space-y-1">
+                <div className="font-mono text-[12px] text-[#e4e4e7]">{info.token_prefix}…</div>
+                <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-[#6f6f78]">
+                  <span>创建 {fmt(info.created_at)}</span>
+                  <span>过期 {fmt(info.expires_at)}</span>
+                </div>
+              </div>
+              <button
+                onClick={revoke}
+                disabled={busy}
+                className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-2.5 py-1 text-[12px] text-[#fca5a5] hover:bg-[#ef4444]/20 disabled:opacity-50"
+              >
+                撤销
+              </button>
+            </div>
+            <div className="border-t border-[#333338] bg-[#1f1f23] px-3 py-2 text-[11px] text-[#6f6f78]">
+              完整链接只在生成时显示一次；需要再次复制请点「重新生成链接」（旧链接立即失效）。
             </div>
           </div>
         )}
