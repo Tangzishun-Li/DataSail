@@ -1,5 +1,5 @@
 // API 客户端：JWT 管理 + fetch 封装
-import type { ScheduleItem, ScheduleRun, StatsOverview } from '../types'
+import type { FlowDSL, ScheduleItem, ScheduleRun, StatsOverview } from '../types'
 
 const TOKEN_KEY = 'datasail_token'
 
@@ -148,6 +148,22 @@ export const filesApi = {
     ),
   list: () => api<{ id: number; filename: string; size: number; sheet_names: string[] }[]>('/api/files'),
   remove: (id: number) => api(`/api/files/${id}`, { method: 'DELETE' }),
+}
+
+/** E4：AI 辅助生成流程（自然语言 → DSL，OpenAI 兼容接口；未配置时后端 501） */
+export const aiApi = {
+  /** 可用性探测：无 Key 时 enabled=false，前端据此隐藏「AI 生成」按钮 */
+  status: () => api<{ enabled: boolean; model: string | null; reason: string | null }>('/api/ai/status'),
+  generateFlow: (prompt: string, flow_name?: string) =>
+    api<{
+      flow_dsl: FlowDSL
+      nodes_summary: { name: string; type: string; label: string }[]
+      edges_count: number
+      warnings?: string[] | null
+    }>('/api/ai/generate-flow', {
+      method: 'POST',
+      body: JSON.stringify({ prompt, flow_name }),
+    }),
 }
 
 export const flowApi = {

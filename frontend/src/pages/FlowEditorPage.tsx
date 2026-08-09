@@ -6,7 +6,7 @@ import FlowCanvas from '../components/FlowCanvas'
 import JsonEditor from '../components/JsonEditor'
 import ShareDialog from '../components/ShareDialog'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
-import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../api/client'
+import { aiApi, ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
 import { copyText } from '../lib/clipboard'
 import { NODE_META } from '../types'
@@ -70,6 +70,13 @@ export default function FlowEditorPage() {
   const [webhookOpen, setWebhookOpen] = useState(false)
   const [runDetail, setRunDetail] = useState<FlowRun | null>(null)
   const [runDetailLoading, setRunDetailLoading] = useState(false)
+  /* ---------- E4：AI 辅助生成（自然语言 → DSL 预览 → 上画布） ---------- */
+  /** null=探测中/失败（按钮照常显示，点击时报错）；false=未配置（隐藏按钮 + toast 原因） */
+  const [aiEnabled, setAiEnabled] = useState<boolean | null>(null)
+  const [aiOpen, setAiOpen] = useState(false)
+  /** 上画布前有未保存修改 → 先确认再替换 */
+  const [aiApplyPending, setAiApplyPending] = useState(false)
+  const [aiDraft, setAiDraft] = useState<FlowDSL | null>(null)
 
   // 未保存状态追踪：name/description/dsl 任一变化即 dirty
   const savedRef = useRef('')
@@ -138,6 +145,58 @@ export default function FlowEditorPage() {
       .then((list) => setDatasources((list ?? []).map((ds: any) => ({ id: ds.id, name: ds.name }))))
       .catch(() => setDatasources([]))
   }, [])
+
+  /* E4：AI 生成可用性探测——未配置 Key 时隐藏按钮并 toast 原因（后端 501 的同一提示） */
+  useEffect(() => {
+    let alive = true
+    aiApi
+      .status()
+      .then((s) => {
+        if (!alive) return
+        setAiEnabled(s.enabled)
+        if (!s.enabled && s.reason) flash(false, s.reason)
+      })
+      .catch(() => {
+        if (alive) setAiEnabled(null) // 探测失败：按钮照常显示，点击时由请求给出真实错误
+      })
+    return () => {
+      alive = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  /* ---------- E4：AI 生成结果上画布 ---------- */
+
+  const applyAiDsl = useCallback(
+    (dsl: FlowDSL) => {
+      setDsl({ ...applyLayout(dsl), field_notes: {} })
+      setLayoutEpoch((e) => e + 1) // 触发画布按实际节点尺寸自愈
+      setFocusEpoch((e) => e + 1) // 新内容重新走视口策略
+      setMode('visual')
+      setAiOpen(false)
+      flash(true, 'AI 结果已上画布（记得保存）')
+    },
+    [flash]
+  )
+
+  /** 上画布：当前草稿未保存时先走未保存确认（复用既有确认弹窗模式） */
+  const handleAiApply = useCallback(
+    (dsl: FlowDSL) => {
+      if (dirtyRef.current) {
+        setAiDraft(dsl)
+        setAiApplyPending(true)
+      } else {
+        applyAiDsl(dsl)
+      }
+    },
+    [applyAiDsl]
+  )
+
+  const confirmAiApply = () => {
+    if (aiDraft) applyAiDsl(aiDraft)
+    setAiDraft(null)
+    setAiApplyPending(false)
+  }
 
   /* 画布广播的消息条（如模板生成提示） */
   useEffect(() => {
@@ -724,6 +783,18 @@ export default function FlowEditorPage() {
                 <RibbonTool icon={RIBBON_ICONS.layout} label="自动整理" hint="Ctrl/⌘+Shift+L" onClick={canvasCmd('auto-layout')} />
                 <RibbonTool icon={RIBBON_ICONS.delete} label="删除选中" hint="Delete" onClick={canvasCmd('delete-selected')} />
               </RibbonGroup>
+              {/* E4：AI 辅助生成（旗舰体验：中文描述 → 可运行流程）；未配置 Key 时隐藏 */}
+              {aiEnabled !== false && (
+                <RibbonGroup>
+                  <RibbonTool
+                    icon={RIBBON_ICONS.sparkles}
+                    label="AI 生成"
+                    hint="自然语言描述需求"
+                    primary
+                    onClick={() => setAiOpen(true)}
+                  />
+                </RibbonGroup>
+              )}
             </>
           )}
           {ribbonTab === 'run' && (
@@ -1105,6 +1176,34 @@ export default function FlowEditorPage() {
           danger
           onConfirm={confirmLeave}
           onClose={() => setLeavePending(null)}
+        />
+      )}
+
+      {/* E4：AI 辅助生成弹窗（自然语言 → DSL 预览 → 上画布） */}
+      {aiOpen && (
+        <AiGenerateDialog
+          flowName={name}
+          onClose={() => setAiOpen(false)}
+          onApply={handleAiApply}
+          onUnavailable={(reason) => {
+            setAiEnabled(false)
+            flash(false, reason)
+          }}
+          flash={flash}
+        />
+      )}
+
+      {/* E4：AI 结果替换画布前的未保存确认（丢弃当前草稿或取消）——后挂载保证盖在 AI 弹窗之上 */}
+      {aiApplyPending && (
+        <ConfirmDialog
+          title="替换画布？"
+          message="当前画布有未保存的修改，AI 生成结果将替换全部节点与连线，这些修改会被丢弃。"
+          confirmText="替换画布"
+          onConfirm={confirmAiApply}
+          onClose={() => {
+            setAiDraft(null)
+            setAiApplyPending(false)
+          }}
         />
       )}
 
@@ -1564,6 +1663,8 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
   // Run 13：测试用例（烧瓶）/ Webhook（节点与钩子）
   vial: <RI d="M6 2h4 M7 2v5L3 13a2 2 0 002 2h6a2 2 0 002-2L9 7V2 M5 11h6" />,
   webhook: <RI d="M8 13a3 3 0 100-6 3 3 0 000 6z M8 13v3 M5.5 11L3 13 M11 9l4-4 M13 5h2v2" />,
+  // E4：AI 生成（四角星）
+  sparkles: <RI d="M8 1.5L9.8 6.2 14.5 8 9.8 9.8 8 14.5 6.2 9.8 1.5 8z M13 1.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z" />,
 }
 
 /* ============ 空画布模板（问题7：一键生成骨架） ============ */
@@ -1999,6 +2100,153 @@ function RunDetailDialog({
           </div>
         </div>
       )}
+    </Modal>
+  )
+}
+
+/* ============ E4：AI 辅助生成弹窗（自然语言 → DSL 预览 → 上画布） ============ */
+
+type AiGenerateResult = {
+  flow_dsl: FlowDSL
+  nodes_summary: { name: string; type: string; label: string }[]
+  edges_count: number
+  warnings?: string[] | null
+}
+
+function AiGenerateDialog({
+  flowName,
+  onClose,
+  onApply,
+  onUnavailable,
+  flash,
+}: {
+  flowName: string
+  onClose: () => void
+  onApply: (dsl: FlowDSL) => void
+  /** 后端 501（未配置 AI）：父级隐藏按钮并 toast 原因 */
+  onUnavailable: (reason: string) => void
+  flash: (ok: boolean, text: string) => void
+}) {
+  const [prompt, setPrompt] = useState('')
+  const [generating, setGenerating] = useState(false)
+  const [result, setResult] = useState<AiGenerateResult | null>(null)
+  const [err, setErr] = useState('')
+
+  const generate = async () => {
+    const p = prompt.trim()
+    if (!p || generating) return
+    setGenerating(true)
+    setErr('')
+    setResult(null)
+    try {
+      const r = await aiApi.generateFlow(p, flowName.trim() || undefined)
+      setResult(r)
+      flash(true, `AI 已生成 ${r.nodes_summary.length} 个节点、${r.edges_count} 条连线`)
+    } catch (e: any) {
+      if (e instanceof ApiError && e.status === 501) {
+        onUnavailable(e.message || 'AI 未配置')
+        onClose()
+        return
+      }
+      setErr(e.message || '生成失败，请稍后重试')
+    } finally {
+      setGenerating(false)
+    }
+  }
+
+  return (
+    <Modal
+      title="AI 生成流程（自然语言 → 可运行流程）"
+      width={640}
+      onClose={onClose}
+      footer={
+        <>
+          <button
+            onClick={onClose}
+            className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]"
+          >
+            取消
+          </button>
+          <button
+            onClick={() => result && onApply(result.flow_dsl)}
+            disabled={!result}
+            className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            上画布
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <p className="text-xs text-[#6f6f78]">
+          用一句话描述你要的数据流程，AI 会生成节点与连线；可先预览再上画布，之后照常编辑、保存、试运行。
+        </p>
+        <textarea
+          autoFocus
+          className="input min-h-[88px] w-full resize-y text-[13px]"
+          rows={4}
+          value={prompt}
+          disabled={generating}
+          placeholder="例：统计每个商品的月销量，按销量从高到低排序，输出商品名和月销量两列"
+          onChange={(e) => setPrompt(e.target.value)}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+              e.preventDefault()
+              generate()
+            }
+          }}
+        />
+        <div className="flex items-center gap-2">
+          <button onClick={generate} disabled={!prompt.trim() || generating} className="btn btn-primary text-[12px]">
+            {generating ? '生成中…（最长 30 秒）' : '生成'}
+          </button>
+          <span className="text-[10px] text-[#6f6f78]">⌘/Ctrl+Enter 快捷生成</span>
+          {result && (
+            <span className="ml-auto rounded-md border border-[#3b82f6]/30 bg-[#3b82f6]/10 px-2 py-0.5 text-[11px] text-[#93c5fd]">
+              {result.nodes_summary.length} 节点 · {result.edges_count} 连线 · 已通过校验
+            </span>
+          )}
+        </div>
+
+        {err && (
+          <div className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs leading-relaxed text-[#fca5a5]">
+            {err}
+          </div>
+        )}
+
+        {result && (
+          <div className="rounded-md border border-[#333338] bg-[#232327]">
+            <div className="border-b border-[#333338] px-3 py-2 text-[11px] font-medium text-[#a1a1aa]">生成结果预览</div>
+            <div className="max-h-56 space-y-1 overflow-y-auto p-3">
+              {result.nodes_summary.map((n, i) => {
+                const meta = NODE_META[n.type as keyof typeof NODE_META]
+                return (
+                  <div key={n.name} className="flex items-center gap-2 text-[12px]">
+                    <span className="w-5 shrink-0 text-right font-mono text-[10px] text-[#6f6f78]">{i + 1}</span>
+                    <span
+                      className="inline-block h-2 w-2 shrink-0 rounded-full"
+                      style={{ background: meta?.color ?? '#71717a' }}
+                      title={meta?.label ?? n.type}
+                    />
+                    <span className="shrink-0 text-[#e4e4e7]">{n.label}</span>
+                    <span className="rounded bg-[#2b2b31] px-1.5 py-0.5 font-mono text-[10px] text-[#6f6f78]">{n.type}</span>
+                  </div>
+                )
+              })}
+            </div>
+            {result.warnings && result.warnings.length > 0 && (
+              <div className="space-y-1 border-t border-[#333338] px-3 py-2">
+                {result.warnings.map((w, i) => (
+                  <div key={i} className="flex items-start gap-1.5 text-[11px] text-[#fcd34d]">
+                    <span className="mt-px shrink-0">⚠</span>
+                    <span>{w}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </Modal>
   )
 }
