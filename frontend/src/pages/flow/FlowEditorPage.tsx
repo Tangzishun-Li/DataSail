@@ -3,7 +3,7 @@ import { lazy, Suspense } from 'react'
 import type { ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
-import FlowCanvas from '../../components/FlowCanvas'
+import FlowCanvas, { nodeSearchActive } from '../../components/FlowCanvas'
 import JsonEditor from '../../components/JsonEditor'
 import ShareDialog from '../../components/ShareDialog'
 import { CanvasSkeleton, LoadError, TableSkeleton } from '../../components/Skeleton'
@@ -384,9 +384,11 @@ export default function FlowEditorPage() {
     }
   }, [save])
 
-  /* Ctrl/Cmd+S 保存（Shift 留给「发布 Ctrl/Cmd+Shift+S」，见下方快捷键组） */
+  /* Ctrl/Cmd+S 保存（Shift 留给「发布 Ctrl/Cmd+Shift+S」，见下方快捷键组）；
+     F2：节点搜索浮层开启期间让位（Ctrl+F 内不触发保存） */
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (nodeSearchActive.current) return
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && !e.shiftKey) {
         e.preventDefault()
         save()
@@ -606,6 +608,8 @@ export default function FlowEditorPage() {
   publishRef.current = publish
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // F2：节点搜索浮层开启期间其他快捷键让位
+      if (nodeSearchActive.current) return
       const t = e.target as HTMLElement | null
       const tag = t?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return

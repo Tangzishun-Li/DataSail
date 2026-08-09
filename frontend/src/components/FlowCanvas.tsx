@@ -11,7 +11,7 @@ import {
 } from '@xyflow/react'
 import type { Connection, Edge, Node, Viewport } from '@xyflow/react'
 import FlowNodeCard, { nodeAccent } from './FlowNodeCard'
-import { CustomControls, HoverPreview, ShortcutTable } from './FlowCanvasOverlays'
+import { CustomControls, HoverPreview, NodeSearchBar, ShortcutTable } from './FlowCanvasOverlays'
 import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
 import { conditionEdgeProps, dslToRf, newId, nodeDefaults, rfToDsl } from '../lib/dsl'
@@ -23,6 +23,12 @@ import { NODE_META } from '../types'
 import type { NodeType } from '../types'
 
 const nodeTypes = { flowNode: FlowNodeCard }
+
+/* ---------- F2：节点搜索浮层开启标志 ----------
+ * FlowEditorPage 的页面级快捷键（Ctrl+S 保存等）在搜索开启期间让位：
+ * 搜索浮层内焦点在 INPUT 上时画布级快捷键本就让位（INPUT 守卫），
+ * 但页面级 Ctrl+S 无目标守卫，需显式检查本标志。 */
+export const nodeSearchActive = { current: false }
 
 /* ---------- UI-T6：画布级样式（本组件自注入一次：框选虚线框 / 节点位移平滑过渡 / 缩放控件圆角 / 小地图圆角） ---------- */
 let canvasStylesInjected = false
@@ -353,6 +359,13 @@ export default function FlowCanvas({
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const searchInputRef = useRef<HTMLInputElement>(null)
+  /* F2：搜索开启 → 页面级快捷键让位（模块标志，FlowEditorPage 同步检查） */
+  useEffect(() => {
+    nodeSearchActive.current = searchOpen
+    return () => {
+      nodeSearchActive.current = false
+    }
+  }, [searchOpen])
   /* Run 13：快捷键面板（Ctrl+/） */
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const { getZoom, screenToFlowPosition, setCenter, setViewport, fitView, zoomIn, zoomOut, zoomTo, flowToScreenPosition } = useReactFlow()
@@ -652,9 +665,10 @@ export default function FlowCanvas({
     setHistVersion((v) => v + 1)
   }, [setNodes, setEdges, emit, cancelPendingDelete])
 
-  // 快捷键：Ctrl/Cmd+Z 撤销、Ctrl/Cmd+Shift+Z 或 Ctrl/Cmd+Y 重做（输入框内不劫持）
+  // 快捷键：Ctrl/Cmd+Z 撤销、Ctrl/Cmd+Shift+Z 或 Ctrl/Cmd+Y 重做（输入框内不劫持；F2：搜索开启期间让位）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (searchOpen) return
       const t = e.target as HTMLElement | null
       const tag = t?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return
@@ -672,7 +686,7 @@ export default function FlowCanvas({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [undo, redo])
+  }, [undo, redo, searchOpen])
 
   /* ---------- 连线规则：改善拖动/连线体验 ---------- */
 
@@ -1037,9 +1051,10 @@ export default function FlowCanvas({
     if (copySelection()) pasteNodes()
   }, [copySelection, pasteNodes])
 
-  // 快捷键：Ctrl/Cmd+C 复制、Ctrl/Cmd+V 粘贴、Ctrl/Cmd+D 快速复制（输入框内不劫持）
+  // 快捷键：Ctrl/Cmd+C 复制、Ctrl/Cmd+V 粘贴、Ctrl/Cmd+D 快速复制（输入框内不劫持；F2：搜索开启期间让位）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (searchOpen) return
       const t = e.target as HTMLElement | null
       const tag = t?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return
@@ -1065,11 +1080,18 @@ export default function FlowCanvas({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [copySelection, pasteNodes, duplicateSelection])
+  }, [copySelection, pasteNodes, duplicateSelection, searchOpen])
 
-  // Delete / Backspace 删除选中对象（避免在输入框内误删）
+  // Delete / Backspace 删除选中对象（避免在输入框内误删；F2：搜索开启期间让位，防误删定位中的节点）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // F2：搜索开启期间让位。Delete/Backspace 仍需 preventDefault——
+      // 浏览器历史行为可能把 Backspace 当「后退」；且 React Flow 内置删除已通过
+      // deleteKeyCode={null} 关闭（见 ReactFlow props），删除只走 deleteSelected 一条路径
+      if (searchOpen) {
+        if (e.key === 'Delete' || e.key === 'Backspace') e.preventDefault()
+        return
+      }
       const tag = (e.target as HTMLElement)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
       if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -1080,9 +1102,9 @@ export default function FlowCanvas({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [deleteSelected])
+  }, [deleteSelected, searchOpen])
 
-  /* ---------- Run 13：Ctrl+F 画布节点搜索 / Ctrl+/ 快捷键面板 ---------- */
+  /* ---------- Run 13：Ctrl+F 画布节点搜索 / Ctrl+/ 快捷键面板（F2：搜索开启期间 Ctrl+/ 让位） ---------- */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null
@@ -1095,26 +1117,29 @@ export default function FlowCanvas({
           if (!v) setSearchQuery('')
           return !v
         })
-      } else if (mod && e.key === '/') {
+      } else if (mod && e.key === '/' && !searchOpen) {
         e.preventDefault()
         setShortcutsOpen((v) => !v)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [searchOpen])
 
   // 搜索框打开时自动聚焦
   useEffect(() => {
     if (searchOpen) setTimeout(() => searchInputRef.current?.focus(), 60)
   }, [searchOpen])
 
-  // 快捷键面板 / 搜索浮层：Esc 关闭（窗口级兜底，输入框内也生效）
+  // 快捷键面板 / 搜索浮层：Esc 关闭（窗口级兜底，输入框内也生效）；关闭搜索时还原焦点
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       if (shortcutsOpen) setShortcutsOpen(false)
-      if (searchOpen) setSearchOpen(false)
+      if (searchOpen) {
+        setSearchOpen(false)
+        searchInputRef.current?.blur()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -1474,19 +1499,24 @@ export default function FlowCanvas({
   const nodeCount = nodes.length
   const edgeCount = edges.length
 
-  /* ---------- Run 13：节点搜索匹配（按标签/类型名/ID/配置关键字） ---------- */
+  /* ---------- F2：节点搜索匹配（按显示名 / 类型中英文 / 数据源名 / ID / 配置关键字） ---------- */
   const searchMatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     if (!q) return []
     return nodes.filter((n) => {
       const d = n.data as RFNodeData
       const meta = NODE_META[d.nodeType]
+      // 数据源名：dslToRf 已注入显示名；数据源被删/未选择时兜底「数据源 #id」
+      const ds =
+        d.datasourceName || (d.config?.datasource_id != null ? `数据源 #${d.config.datasource_id}` : '')
       const hay = [
-        d.label,
-        meta?.label,
+        d.label, // 节点显示名（含自定义改名）
+        d.nodeType, // 类型英文 key：sql_source / transform / join / output / http_source …
+        meta?.label, // 类型中文名
         meta?.description,
+        ds, // 上游数据源显示名
         n.id,
-        JSON.stringify(d.config ?? {}),
+        JSON.stringify(d.config ?? {}), // 配置关键字（字段名/聚合函数等，B7「算月销量的聚合节点」可搜到）
       ]
         .join(' ')
         .toLowerCase()
@@ -1501,23 +1531,48 @@ export default function FlowCanvas({
       setSelected({ kind: 'node', id: nid })
       setNodes((ns) => ns.map((x) => ({ ...x, selected: x.id === nid })))
       setCenter(n.position.x + 95, n.position.y + 40, { zoom: Math.max(getZoom() || 1, 1), duration: 300 })
+      // P1-2 定位反馈：描边闪烁一次（与试运行面板反向联动同一机制，data.flash 打点驱动动画重启）
+      const flash = Date.now()
+      setNodes((ns) => ns.map((x) => (x.id === nid ? { ...x, data: { ...x.data, flash } } : x)))
+      window.setTimeout(() => {
+        setNodes((ns) =>
+          ns.map((x) =>
+            x.id === nid && (x.data as RFNodeData)?.flash === flash
+              ? { ...x, data: { ...x.data, flash: undefined } }
+              : x
+          )
+        )
+      }, 1000)
     },
     [setCenter, getZoom, setNodes]
   )
 
-  // 搜索框内回车：定位下一个匹配
+  /* F2：↑/↓ 高亮选择、Enter/点击定位（搜索开启/换词时回到第一条） */
   const [searchIndex, setSearchIndex] = useState(0)
   useEffect(() => {
     setSearchIndex(0)
   }, [searchQuery, searchOpen])
-  const cycleSearch = useCallback(
+  const searchListRef = useRef<HTMLDivElement>(null)
+  // 高亮行滚入可视区（列表滚动时保持跟随）
+  useEffect(() => {
+    const el = searchListRef.current?.querySelector<HTMLElement>('[data-active="true"]')
+    el?.scrollIntoView({ block: 'nearest' })
+  }, [searchIndex, searchQuery, searchOpen])
+  const moveSearchIndex = useCallback(
     (dir: 1 | -1) => {
       if (!searchMatches.length) return
-      const next = (searchIndex + dir + searchMatches.length) % searchMatches.length
-      setSearchIndex(next)
-      focusNodeById(searchMatches[next].id)
+      setSearchIndex((i) => (i + dir + searchMatches.length) % searchMatches.length)
     },
-    [searchMatches, searchIndex, focusNodeById]
+    [searchMatches.length]
+  )
+  const selectSearchItem = useCallback(
+    (i: number) => {
+      const m = searchMatches[i]
+      if (!m) return
+      setSearchIndex(i)
+      focusNodeById(m.id)
+    },
+    [searchMatches, focusNodeById]
   )
 
   /* P1-4：空画布引导浮层（0 节点淡入；拖入/模板生成后淡出 260ms 再卸载） */
@@ -1628,6 +1683,9 @@ export default function FlowCanvas({
           zoomOnScroll={false}
           /* P0-3：双击交互完全由自定义逻辑接管（节点→1:1聚焦 / 空白→适应画布），禁用内置双击放大 */
           zoomOnDoubleClick={false}
+          /* F2：内置键盘删除关闭（deleteKeyCode=Backspace 在 document 级监听，搜索开启时焦点在结果行按钮上会误删）。
+             删除统一走 FlowCanvas 自定义 deleteSelected（含撤销栈 + 搜索开启期间让位守卫） */
+          deleteKeyCode={null}
           /* 多选（Run 12）：左键拖动 = 框选多选，中键/右键拖动 = 平移 */
           selectionOnDrag
           panOnDrag={[1, 2]}
@@ -1682,71 +1740,22 @@ export default function FlowCanvas({
           />
         )}
 
-        {/* Run 13：Ctrl+F 画布节点搜索 */}
+        {/* F2：Ctrl+F 画布节点搜索（名称/类型/数据源过滤，↑↓选择 Enter 定位，Esc 关闭） */}
         {searchOpen && (
-          <div
-            className="absolute left-1/2 top-3 z-30 w-[420px] -translate-x-1/2 rounded-lg border border-[#3b82f6]/40 bg-[#1c1c1f]/95 p-2 shadow-2xl backdrop-blur"
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                setSearchOpen(false)
-                e.stopPropagation()
-              }
+          <NodeSearchBar
+            query={searchQuery}
+            onQueryChange={setSearchQuery}
+            matches={searchMatches}
+            selectedIndex={searchIndex}
+            inputRef={searchInputRef}
+            listRef={searchListRef}
+            onMove={moveSearchIndex}
+            onSelect={selectSearchItem}
+            onClose={() => {
+              setSearchOpen(false)
+              searchInputRef.current?.blur()
             }}
-          >
-            <div className="flex items-center gap-2">
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" className="shrink-0 text-[#6f6f78]">
-                <circle cx="7" cy="7" r="5" stroke="currentColor" strokeWidth="1.4" />
-                <path d="M11 11l3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-              </svg>
-              <input
-                ref={searchInputRef}
-                className="min-w-0 flex-1 bg-transparent text-[13px] text-[#e4e4e7] outline-none placeholder:text-[#6f6f78]"
-                placeholder="搜索节点（名称 / 类型 / ID / 配置内容）…"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') cycleSearch(e.shiftKey ? -1 : 1)
-                }}
-              />
-              <span className="shrink-0 text-[10px] text-[#6f6f78]">
-                {searchMatches.length ? `${searchIndex + 1}/${searchMatches.length}` : '无匹配'}
-              </span>
-              <button
-                onClick={() => setSearchOpen(false)}
-                className="shrink-0 rounded px-1 text-[#6f6f78] hover:text-[#e4e4e7]"
-                title="关闭（Esc）"
-              >
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
-                  <path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-                </svg>
-              </button>
-            </div>
-            {searchMatches.length > 0 && (
-              <div className="mt-1.5 max-h-44 overflow-y-auto">
-                {searchMatches.map((n, i) => {
-                  const d = n.data as RFNodeData
-                  const meta = NODE_META[d.nodeType]
-                  return (
-                    <button
-                      key={n.id}
-                      onClick={() => {
-                        setSearchIndex(i)
-                        focusNodeById(n.id)
-                      }}
-                      className={`flex w-full items-center gap-2 rounded px-2 py-1 text-left text-xs ${
-                        i === searchIndex ? 'bg-[#3b82f6]/20 text-[#e4e4e7]' : 'text-[#a1a1aa] hover:bg-[#2b2b30]'
-                      }`}
-                    >
-                      <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: meta?.color }} />
-                      <span className="truncate">{d.label || meta?.label}</span>
-                      <span className="ml-auto shrink-0 font-mono text-[10px] text-[#6f6f78]">{n.id}</span>
-                    </button>
-                  )
-                })}
-              </div>
-            )}
-          </div>
+          />
         )}
 
         {/* Run 13：快捷键面板（Ctrl+/） */}
