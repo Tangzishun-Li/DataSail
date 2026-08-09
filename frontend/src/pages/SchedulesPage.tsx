@@ -253,6 +253,9 @@ export default function SchedulesPage() {
           </p>
         </div>
         <button onClick={openCreate} className="btn btn-primary">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+            <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+          </svg>
           新建定时任务
         </button>
       </div>
@@ -294,8 +297,10 @@ export default function SchedulesPage() {
           <tbody>
             {items.map((s) => (
               <tr key={s.id}>
-                <td className="font-medium text-[#e4e4e7]">{s.name}</td>
-                <td>
+                <td className="max-w-[200px] truncate font-medium text-[#e4e4e7]" title={s.name}>
+                  {s.name}
+                </td>
+                <td className="max-w-[220px] truncate" title={`${s.flow_name} #${s.flow_id} · ${s.version}`}>
                   {s.flow_name} <span className="font-mono text-[11px] text-[#6f6f78]">#{s.flow_id} · {s.version}</span>
                 </td>
                 <td>
@@ -311,7 +316,7 @@ export default function SchedulesPage() {
                     <span className="text-[#6f6f78]">不重试</span>
                   )}
                 </td>
-                <td className="text-[12px] text-[#a1a1aa]">{fmtTime(s.next_run_at)}</td>
+                <td className="whitespace-nowrap text-[12px] tabular-nums text-[#a1a1aa]">{fmtTime(s.next_run_at)}</td>
                 <td>
                   <button onClick={() => toggle(s)} className={`badge cursor-pointer ${s.enabled ? 'badge-green' : ''}`}>
                     {s.enabled ? '启用' : '暂停'}
@@ -341,8 +346,15 @@ export default function SchedulesPage() {
             ))}
             {items.length === 0 && (
               <tr>
-                <td colSpan={7} className="py-10 text-center text-[#6f6f78]">
-                  还没有定时任务。先发布一个流程，再点右上角「新建定时任务」让它按周期自动跑起来。
+                <td colSpan={7} className="py-12 text-center">
+                  <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-[#3b82f6]/30 bg-[#3b82f6]/10">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+                      <circle cx="12" cy="12" r="9" stroke="#60a5fa" strokeWidth="1.8" />
+                      <path d="M12 6.5v5.5l3.5 2" stroke="#60a5fa" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </div>
+                  <div className="text-[13px] text-[#a1a1aa]">还没有定时任务</div>
+                  <div className="mt-1 text-[11px] text-[#6f6f78]">先发布一个流程，再点右上角「新建定时任务」让它按周期自动跑起来。</div>
                 </td>
               </tr>
             )}
@@ -514,7 +526,7 @@ export default function SchedulesPage() {
                   </span>
                   <span className="font-mono text-[11px] text-[#6f6f78]">{r.version}</span>
                   <span className="text-[11px] text-[#a1a1aa]">{fmtTime(r.created_at)}</span>
-                  <span className="ml-auto text-[11px] text-[#a1a1aa]">
+                  <span className="ml-auto text-[11px] tabular-nums text-[#a1a1aa]">
                     {r.duration_ms} ms · {r.row_count} 行
                     {r.params_keys.length > 0 && <> · 参数: {r.params_keys.join(', ')}</>}
                   </span>

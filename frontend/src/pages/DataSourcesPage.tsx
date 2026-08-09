@@ -140,41 +140,47 @@ export default function DataSourcesPage() {
           )}
 
           {items.length === 0 ? (
-            <div className="card empty">
-              <div className="empty-title">还没有数据源</div>
-              <div className="empty-hint">新增一个 MySQL / PostgreSQL / SQLite 连接，供流程查询使用</div>
+            <div className="card flex flex-col items-center gap-2 border-dashed p-14 text-center">
+              <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-[#3b82f6]/30 bg-[#3b82f6]/10">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+                  <ellipse cx="12" cy="5.5" rx="7" ry="2.5" stroke="#60a5fa" strokeWidth="1.8" />
+                  <path d="M5 5.5v7c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-7 M5 12.5v7c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-7" stroke="#60a5fa" strokeWidth="1.8" strokeLinecap="round" />
+                </svg>
+              </div>
+              <div className="text-sm font-medium text-[#a1a1aa]">还没有数据源</div>
+              <div className="text-xs text-[#6f6f78]">新增一个 MySQL / PostgreSQL / SQLite 连接，供流程查询使用</div>
             </div>
           ) : (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {items.map((ds) => (
-            <div key={ds.id} className="card flex flex-col p-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate text-[15px] font-semibold text-[#e4e4e7]">{ds.name}</span>
-                <span className="badge badge-blue shrink-0">{DB_LABELS[ds.db_type] || ds.db_type}</span>
-              </div>
-              <div className="mt-2 space-y-1 font-mono text-[11px] text-[#a1a1aa]">
-                {ds.db_type === 'sqlite' ? (
-                  <div className="truncate">file: {ds.options?.path || ds.database || '-'}</div>
-                ) : (
-                  <>
-                    <div>
-                      {ds.host}:{ds.port}/{ds.database}
-                    </div>
-                    <div className="text-[#6f6f78]">用户: {ds.username || '-'} · 密码已加密存储</div>
-                  </>
-                )}
-              </div>
-              <div className="mt-3 flex gap-2 border-t border-[#333338] pt-2.5">
-                <button onClick={() => test(ds.id)} disabled={testing === ds.id} className="btn flex-1 justify-center text-[11px]">
-                  {testing === ds.id ? '测试中…' : '测试连接'}
-                </button>
-                <button onClick={() => confirmDelete(ds)} className="btn btn-danger text-[11px]">
-                  删除
-                </button>
-              </div>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {items.map((ds) => (
+                <div key={ds.id} className="card flex flex-col p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[15px] font-semibold text-[#e4e4e7]">{ds.name}</span>
+                    <span className="badge badge-blue shrink-0">{DB_LABELS[ds.db_type] || ds.db_type}</span>
+                  </div>
+                  <div className="mt-2 space-y-1 font-mono text-[11px] text-[#a1a1aa]">
+                    {ds.db_type === 'sqlite' ? (
+                      <div className="truncate">file: {ds.options?.path || ds.database || '-'}</div>
+                    ) : (
+                      <>
+                        <div>
+                          {ds.host}:{ds.port}/{ds.database}
+                        </div>
+                        <div className="text-[#6f6f78]">用户: {ds.username || '-'} · 密码已加密存储</div>
+                      </>
+                    )}
+                  </div>
+                  <div className="mt-3 flex gap-2 border-t border-[#333338] pt-2.5">
+                    <button onClick={() => test(ds.id)} disabled={testing === ds.id} className="btn flex-1 justify-center text-[11px]">
+                      {testing === ds.id ? '测试中…' : '测试连接'}
+                    </button>
+                    <button onClick={() => confirmDelete(ds)} className="btn btn-danger text-[11px]">
+                      删除
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
-          ))}
-          </div>
           )}
         </>
       )}

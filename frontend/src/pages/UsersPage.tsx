@@ -136,7 +136,7 @@ export default function UsersPage() {
               return (
                 <tr key={u.id} className={isSelf ? 'bg-[#232327]/60' : ''}>
                   <td className="text-[#6f6f78]">#{u.id}</td>
-                  <td className="font-medium text-[#e4e4e7]">
+                  <td className="max-w-[160px] truncate font-medium text-[#e4e4e7]" title={u.username}>
                     {u.username}
                     {isSelf && <span className="badge ml-2 bg-[#3b82f6]/20 text-[#93c5fd]">我</span>}
                   </td>
@@ -160,7 +160,7 @@ export default function UsersPage() {
                       {u.is_active ? '启用' : '已禁用'}
                     </button>
                   </td>
-                  <td className="text-[#a1a1aa]">{u.created_at ? new Date(u.created_at).toLocaleString() : '-'}</td>
+                  <td className="whitespace-nowrap text-[12px] tabular-nums text-[#a1a1aa]">{u.created_at ? new Date(u.created_at).toLocaleString() : '-'}</td>
                   <td className="text-right">
                     <button
                       onClick={() => {
@@ -177,8 +177,15 @@ export default function UsersPage() {
             })}
             {users.length === 0 && (
               <tr>
-                <td colSpan={6} className="py-10 text-center text-[#6f6f78]">
-                  暂无用户
+                <td colSpan={6} className="py-12 text-center">
+                  <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-[#3b82f6]/30 bg-[#3b82f6]/10">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+                      <path d="M12 1.5a4.5 4.5 0 110 9 4.5 4.5 0 010-9" stroke="#60a5fa" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                      <path d="M3 21a9 9 0 0118 0" stroke="#60a5fa" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </div>
+                  <div className="text-[13px] text-[#a1a1aa]">暂无用户</div>
+                  <div className="mt-1 text-[11px] text-[#6f6f78]">用上方表单创建第一个用户。</div>
                 </td>
               </tr>
             )}
