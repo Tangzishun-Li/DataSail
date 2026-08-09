@@ -57,7 +57,7 @@ echo "==> [1/3] 构建前端 frontend/（npm install + npm run build）"
 (cd "$ROOT/frontend" && npm install && npm run build)
 
 # 3) 桌面端构建（tauri 的 beforeBuildCommand 会再次打包前端 dist 进应用）
-echo "==> [2/3] 构建桌面端 desktop/（npm install + npx tauri build --bundles $BUNDLES）"
+echo "==> [2/3] 构建桌面端 desktop/（npm install + npx tauri build --bundles ${BUNDLES}）"
 if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
   (cd "$ROOT/desktop" && npm install && npx tauri build --bundles "$BUNDLES" "${EXTRA_ARGS[@]}")
 else
@@ -79,8 +79,9 @@ if [ -d "$BUNDLE/macos" ]; then
     collected=$((collected + 1))
   done
 fi
-for sub in dmg deb appimage rpm msi nsis; do
-  for f in "$BUNDLE/$sub"/*; do
+for sub in dmg:*.dmg deb:*.deb appimage:*.AppImage rpm:*.rpm msi:*.msi nsis:*.exe; do
+  dir="${sub%%:*}"; pat="${sub#*:}"
+  for f in "$BUNDLE/$dir"/$pat; do
     [ -e "$f" ] || continue
     cp -R "$f" "$DIST/"
     collected=$((collected + 1))
