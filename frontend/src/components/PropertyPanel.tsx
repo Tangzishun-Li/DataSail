@@ -6,7 +6,7 @@ import type { RFNodeData } from '../lib/dsl'
 import { Select } from './ui'
 import { Field, Input, JsonArea, TextArea } from './propertyControls'
 import {
-  ConstantEditor, CsvSourceEditor, ExcelSourceEditor, HttpSourceEditor,
+  ChartEditor, ConstantEditor, CsvSourceEditor, ExcelSourceEditor, HttpSourceEditor,
   JoinEditor, StartEditor, TransformEditor, UnionEditor,
 } from './nodeEditors'
 
@@ -14,6 +14,7 @@ interface Props {
   nodes: Node[]
   node?: Node
   edge?: Edge
+  edges?: Edge[]
   onUpdateNode: (id: string, patch: Partial<{ label: string; config: Record<string, any> }>) => void
   onUpdateEdgeCondition: (id: string, condition: boolean | undefined) => void
   onDelete: () => void
@@ -24,7 +25,7 @@ interface Props {
 
 /* ---------- 主面板 ---------- */
 
-export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes }: Props) {
+export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes }: Props) {
   const data = node?.data as RFNodeData | undefined
   const cfg = useMemo(() => data?.config || {}, [data?.config])
   const [datasources, setDatasources] = useState<{ id: number; name: string; db_type: string }[]>([])
@@ -253,6 +254,10 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
             placeholder='[{"field": "product_id", "as": "productId"}]'
             hint='{"field": 原字段, "as": 输出名称}'
           />
+        )}
+
+        {nodeType === 'chart' && (
+          <ChartEditor cfg={cfg} patchCfg={patchCfg} nodes={nodes} edges={edges} nodeId={node!.id} />
         )}
 
         {/* 字段字典：本节点用到的字段的中文备注（问题9c：编辑时也能看懂字段含义） */}

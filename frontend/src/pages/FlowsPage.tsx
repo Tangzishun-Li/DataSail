@@ -7,8 +7,9 @@ import { CardListSkeleton, LoadError } from '../components/Skeleton'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { copyText } from '../lib/clipboard'
 import { toast } from '../lib/toast'
-import { FLOW_TEMPLATES } from '../lib/templates'
-import { useFetch } from '../lib/useFetch'
+import { FLOW_TEMPLATES, bindTemplateDatasource, getTemplate } from '../lib/templates'
+import TemplatePickerModal from '../components/TemplatePickerModal'
+import type { TemplatePick } from '../components/TemplatePickerModal'
 import type { FlowDSL } from '../types'
 
 /** 空数组稳定引用：useFetch 未加载完成时避免每次渲染产生新数组（useMemo 依赖抖动） */
@@ -23,29 +24,10 @@ const CREATE_TEMPLATES = [
 type CreateTemplate = (typeof CREATE_TEMPLATES)[number]['key']
 
 function templateDsl(key: CreateTemplate): FlowDSL {
-  if (key === 'query-filter-output') {
-    return {
-      nodes: [
-        { id: 'n1', type: 'start', label: '开始', config: { params: [] } },
-        { id: 'n2', type: 'sql_source', label: '数据查询', config: { datasource_id: null, sql: 'SELECT * FROM your_table', params: {} } },
-        { id: 'n3', type: 'transform', label: '数据转换', config: { operation: 'filter', rules: [{ expr: '' }] } },
-        { id: 'n4', type: 'output', label: '输出', config: { fields: [] } },
-      ],
-      edges: [
-        { id: 'e1', source: 'n1', target: 'n2' },
-        { id: 'e2', source: 'n2', target: 'n3' },
-        { id: 'e3', source: 'n3', target: 'n4' },
-      ],
-    }
-  }
-  if (key === 'constant-output') {
-    return {
-      nodes: [
-        { id: 'n1', type: 'constant', label: '常量数据', config: { fields: ['name', 'amount'], rows: [{ name: '示例', amount: 100 }] } },
-        { id: 'n2', type: 'output', label: '输出', config: { fields: [] } },
-      ],
-      edges: [{ id: 'e1', source: 'n1', target: 'n2' }],
-    }
+  // 骨架类模板复用模板库（单一数据源，避免两处维护漂移）
+  if (key === 'query-filter-output' || key === 'constant-output') {
+    const tpl = getTemplate(key)
+    if (tpl) return bindTemplateDatasource(tpl, null)
   }
   // 空白：自动带「开始」节点（Coze/Dify 新建 workflow 都自带开始节点）
   return {
@@ -85,6 +67,7 @@ export default function FlowsPage() {
   const [loadError, setLoadError] = useState('')
   const [msg, setMsg] = useState('')
   const [creating, setCreating] = useState(false)
+  const [pickerOpen, setPickerOpen] = useState(false)
   const [name, setName] = useState('')
   const [template, setTemplate] = useState<CreateTemplate>('blank')
   const [busy, setBusy] = useState(false)
@@ -141,7 +124,7 @@ export default function FlowsPage() {
     }
   }
 
-  /* ---------- Run 12：从模板库创建流程 ---------- */
+  /* ---------- Run 12：从模板库创建流程（旧模板弹窗） ---------- */
 
   const createWithDsl = async (flowName: string, dsl: FlowDSL, description = '') => {
     setTplBusy(true)
@@ -156,11 +139,30 @@ export default function FlowsPage() {
     }
   }
 
-  const createFromTemplate = (key: string) => {
+  const createFromLegacyTemplate = (key: string) => {
     const tpl = FLOW_TEMPLATES.find((t) => t.key === key)
     if (!tpl) return
     // 深拷贝，避免多个流程共享同一对象引用
     createWithDsl(tpl.name, JSON.parse(JSON.stringify(tpl.dsl)), tpl.description)
+  }
+
+  /** C3：从场景模板新建（模板 DSL 深拷贝 + 绑定所选数据源） */
+  const createFromTemplate = async (pick: TemplatePick) => {
+    setBusy(true)
+    try {
+      const dsl = bindTemplateDatasource(pick.tpl, pick.dsId)
+      const flow = await flowApi.create({
+        name: pick.name,
+        description: pick.tpl.description,
+        dsl,
+      })
+      setPickerOpen(false)
+      navigate(`/flows/${flow.id}`)
+    } catch (err: any) {
+      setError(`从模板创建失败：${err.message}`)
+    } finally {
+      setBusy(false)
+    }
   }
 
   /* ---------- C2：导入流程包（服务端校验+脱敏+重名后缀）/ 导出 / 分享 ---------- */
@@ -192,7 +194,7 @@ export default function FlowsPage() {
     try {
       await flowApi.remove(f.id)
       toast('ok', `已删除流程「${f.name}」`)
-      reload()
+      load()
     } catch (err: any) {
       toast.error(`删除失败：${err.message}`)
     }
@@ -211,7 +213,7 @@ export default function FlowsPage() {
     try {
       await flowApi.patch(f.id, { archived })
       toast('ok', archived ? `已归档「${f.name}」` : `已取消归档「${f.name}」`)
-      reload()
+      load()
     } catch (err: any) {
       toast.error(`操作失败：${err.message}`)
     }
@@ -223,7 +225,7 @@ export default function FlowsPage() {
       await flowApi.patch(renaming.id, { name: renameText.trim() })
       toast('ok', `已重命名为「${renameText.trim()}」`)
       setRenaming(null)
-      reload()
+      load()
     } catch (err: any) {
       toast.error(`重命名失败：${err.message}`)
     }
@@ -283,9 +285,9 @@ export default function FlowsPage() {
             </svg>
             {importing ? '导入中…' : '导入'}
           </button>
-          <button onClick={() => setTemplateOpen(true)} className="btn" title="从内置模板一键创建流程">
+          <button onClick={() => setPickerOpen(true)} className="btn" title="从场景模板库新建流程">
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-              <path d="M2 3h12v10H2z M6 3v10 M2 8h4 M10 8h4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M2 3h12v10H2z M2 6h12" stroke="currentColor" strokeWidth="1.4" />
             </svg>
             从模板新建
           </button>
@@ -454,6 +456,15 @@ export default function FlowsPage() {
         </div>
       )}
 
+      {/* 从模板新建（C3：场景模板库） */}
+      <TemplatePickerModal
+        open={pickerOpen}
+        mode="create"
+        busy={busy}
+        onClose={() => setPickerOpen(false)}
+        onPick={createFromTemplate}
+      />
+
       {/* 重命名 */}
       {renaming && (
         <Modal
@@ -512,7 +523,7 @@ export default function FlowsPage() {
             {FLOW_TEMPLATES.map((tpl) => (
               <button
                 key={tpl.key}
-                onClick={() => createFromTemplate(tpl.key)}
+                onClick={() => createFromLegacyTemplate(tpl.key)}
                 disabled={tplBusy}
                 className="rounded-lg border border-[#333338] bg-[#232327] p-3 text-left transition-colors hover:border-[#3b82f6]/50 hover:bg-[#2b2b30] disabled:opacity-50"
               >

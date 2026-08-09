@@ -1,9 +1,12 @@
 /* 试运行侧栏：参数输入 + 输出表格 + CSV/JSON 导出。
  * 从 FlowEditorPage 拆出（A6 结构优化）：页面内复用组件就近归位到 pages/flow/。 */
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Toggle } from '../../components/ui'
 import { NODE_META } from '../../types'
 import type { DebugResult, NodeType, StartParam } from '../../types'
+
+// 按需加载 ECharts：只有试运行结果是图表节点时才拉取（避免全量打包爆体积）
+const ChartView = lazy(() => import('../../components/ChartView'))
 
 /* ============ 试运行侧栏 ============ */
 
@@ -117,6 +120,18 @@ export function DebugPanel({
         <div className="text-[11px] text-[#6f6f78]">
           耗时 {debug.duration_ms} ms · 输出 {debug.output?.count ?? 0} 条
         </div>
+
+        {/* B2：图表节点试运行直接出图（引擎侧聚合结果渲染） */}
+        {debug.output?.chart && (
+          <div>
+            <div className="label mb-1.5">图表预览</div>
+            <div className="rounded-md border border-[#333338] bg-[#151517] p-2">
+              <Suspense fallback={<div className="h-[260px] animate-pulse bg-[#1c1c1f]" />}>
+                <ChartView chart={debug.output.chart} />
+              </Suspense>
+            </div>
+          </div>
+        )}
 
         <div>
           <div className="label mb-1.5">最终输出</div>

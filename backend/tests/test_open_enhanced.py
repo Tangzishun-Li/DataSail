@@ -406,3 +406,112 @@ def test_delete_flow_with_runs_and_keys(client, external_db):
     assert client.get(f"/api/runs?flow_id={flow_id}", headers=headers).json()["total"] == 0
     keys = client.get("/api/apikeys", headers=headers).json()
     assert all(k["flow_id"] != flow_id for k in keys)
+
+
+# ---------- format=chart（B2：图表配置 JSON 导出） ----------
+
+def _make_chart_flow_dsl() -> dict:
+    """sql_source → 图表节点（按 city 分组 sum 金额）。"""
+    return {
+        "nodes": [
+            {
+                "id": "n1",
+                "type": "sql_source",
+                "label": "查客户",
+                "config": {
+                    "datasource_id": 1,
+                    "sql": "SELECT name, amount, city FROM customers",
+                    "params": {},
+                },
+            },
+            {
+                "id": "n2",
+                "type": "chart",
+                "label": "城市销售额",
+                "config": {
+                    "chart_type": "bar",
+                    "x_field": "city",
+                    "series": [{"field": "amount", "as": "total", "label": "销售额"}],
+                    "aggregate": "sum",
+                },
+            },
+        ],
+        "edges": [{"id": "e1", "source": "n1", "target": "n2"}],
+    }
+
+
+def _setup_chart_flow(client, external_db) -> tuple[str, int, str]:
+    token = _login(client)
+    headers = _auth(token)
+    client.post(
+        "/api/datasources",
+        json={"name": "库", "db_type": "sqlite", "options": {"path": str(external_db)}},
+        headers=headers,
+    )
+    r = client.post("/api/flows", json={"name": "城市图表", "dsl": _make_chart_flow_dsl()}, headers=headers)
+    flow_id = r.json()["id"]
+    client.post(f"/api/flows/{flow_id}/publish", headers=headers)
+    r = client.post(
+        "/api/apikeys",
+        json={"name": "图表key", "flow_id": flow_id, "rate_limit_per_minute": 60},
+        headers=headers,
+    )
+    return r.json()["key"], flow_id, token
+
+
+def test_open_format_chart(client, external_db):
+    """?format=chart：返回可直接渲染的 chart 配置 JSON（含聚合后的数值）。"""
+    raw_key, flow_id, _ = _setup_chart_flow(client, external_db)
+    r = client.get(
+        f"/api/open/{flow_id}/v1?format=chart",
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    chart = body["result"]
+    assert chart["type"] == "bar"
+    assert chart["x"] == "city"
+    assert chart["x_values"] == ["Beijing", "Shanghai"]
+    assert chart["series"][0]["label"] == "销售额"
+    assert chart["series"][0]["values"] == [2230.0, 300.0]  # 1200+880+150 / 300
+    assert body["meta"]["format"] == "chart"
+    assert body["meta"]["flow_id"] == flow_id
+
+
+def test_open_format_chart_debug_run_same_shape(client, external_db):
+    """试运行 debug-run 与开放端口 format=chart 的聚合结果一致。"""
+    raw_key, flow_id, token = _setup_chart_flow(client, external_db)
+    headers = _auth(token)
+    r = client.post(
+        f"/api/flows/{flow_id}/debug-run",
+        json={"params": {}},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    debug = r.json()
+    assert debug["output"]["chart"]["type"] == "bar"
+    assert debug["output"]["chart"]["series"][0]["values"] == [2230.0, 300.0]
+    assert debug["node_outputs"]["n2"]["records"] == debug["output"]["records"]
+
+
+def test_open_format_chart_on_plain_flow_422(client, external_db):
+    """流程最终输出不是图表节点时，format=chart 返回 422 提示。"""
+    raw_key, flow_id, _ = _setup(client, external_db)  # 普通 output 流程
+    r = client.get(
+        f"/api/open/{flow_id}/v1?format=chart&city=Beijing&min_amount=100",
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    assert r.status_code == 422
+    assert "图表" in r.json()["detail"]
+
+
+def test_open_format_chart_post(client, external_db):
+    """POST 请求同样支持 format=chart query 参数。"""
+    raw_key, flow_id, _ = _setup_chart_flow(client, external_db)
+    r = client.post(
+        f"/api/open/{flow_id}/v1?format=chart",
+        json={},
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["result"]["type"] == "bar"

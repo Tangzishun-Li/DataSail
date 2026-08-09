@@ -31,6 +31,7 @@ DataSail/
 │   │   │   │   ├── sources.py    # 数据源节点：start / sql / http / csv / excel / constant
 │   │   │   │   ├── transforms.py # transform 节点：map / filter / aggregate / dedup / compute / sort / limit
 │   │   │   │   ├── joins.py      # join 节点（内存 hash join + 重名规避）
+│   │   │   │   ├── charts.py     # chart 节点：引擎侧聚合，输出可直渲染的图表配置（B2）
 │   │   │   │   └── outputs.py    # branch / output / union / script
 │   │   │   ├── validator.py # DSL 校验 + 拓扑排序 + 循环检测
 │   │   │   └── engine.py    # Engine.run(flow, params) 主入口
@@ -129,7 +130,12 @@ DataSail/
 | `sql_source` | 查询外部库（MySQL/PG/SQLite） | datasource_id, sql（`{{param}}` 模板）, params（`input.xxx` 引用） |
 | `transform` | 字段映射/过滤/聚合/去重/计算 | operation: map \| filter \| aggregate \| dedup \| compute |
 | `branch` | if/else 条件路由 | condition（Python 表达式，逐条记录求值） |
+| `chart` | 数据聚合后直接出图（输出类） | chart_type: bar \| line \| pie, x_field, series: [{field, as, label}], aggregate: sum \| avg \| count \| min \| max |
 | `output` | 输出 JSON（裁剪+重命名） | fields: [{field, as}] |
+
+图表节点（B2）说明：聚合发生在**引擎侧**（`execute_chart` 纯数据计算，无 UI 依赖，可单测）。
+输入数据帧 + 图表配置 → 输出 `{schema, records, chart:{type, x, x_values, series[]}}`，
+其中 `chart` 为可直接交给前端渲染的配置 JSON（发布后开放端口 `?format=chart` 原样返回）。
 
 ## 3. 阶段1：执行引擎设计
 
@@ -182,7 +188,7 @@ POST /api/flows/{id}/publish            # 发布 → 生成新版本号
 POST /api/flows/{id}/debug-run          # 试运行（返回每节点中间输出）
 GET  /api/apikeys                       # API Key 列表
 POST /api/apikeys                       # 创建（作用域=flow, 过期, 限流）
-POST /api/open/{flow_id}/{version}      # ★ 开放数据端口（API Key 鉴权；?page/page_size 分页，Accept: text/csv 导出）
+POST /api/open/{flow_id}/{version}      # ★ 开放数据端口（API Key 鉴权；?page/page_size 分页，Accept: text/csv 导出，?format=chart 返回图表配置 JSON）
 GET  /api/open/{flow_id}/{version}      # ★ GET 调用（query string = 流程参数）
 GET  /api/runs                          # 运行历史（?flow_id=&source=&status=&limit=&offset=）
 GET  /api/runs/{id}                     # 运行详情（试运行含 node_outputs）
