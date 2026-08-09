@@ -1,0 +1,382 @@
+"""F7 站内通知：API 列表/未读数/已读 + 越权隔离 + 写入去重 + Key 预警扫描 + 失败埋点集成。"""
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture()
+def external_db(tmp_path):
+    db_path = tmp_path / "ext.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, amount REAL, city TEXT);
+        INSERT INTO customers VALUES (1, 'Alice', 1200.0, 'Beijing');
+        INSERT INTO customers VALUES (2, 'Bob', 300.0, 'Shanghai');
+        """
+    )
+    conn.commit()
+    conn.close()
+    return db_path
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    """临时 SQLite 元数据库 + 测试客户端（与 test_api 同款）。"""
+    meta_db = tmp_path / "meta.db"
+    monkeypatch.setenv("DATASAIL_DATABASE_URL", f"sqlite:///{meta_db}")
+    monkeypatch.setenv("DATASAIL_JWT_SECRET", "test-secret")
+
+    from app import db as db_module
+
+    db_module.configure(f"sqlite:///{meta_db}")
+    db_module.init_db()
+
+    from app.main import app
+
+    return TestClient(app)
+
+
+def _login(client) -> str:
+    r = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+    assert r.status_code == 200, r.text
+    return r.json()["access_token"]
+
+
+def _auth(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _db():
+    from app import db as db_module
+
+    return db_module.SessionLocal()
+
+
+def _make_flow_dsl() -> dict:
+    return {
+        "nodes": [
+            {
+                "id": "n1",
+                "type": "sql_source",
+                "label": "查客户",
+                "config": {
+                    "datasource_id": 1,
+                    "sql": "SELECT name, amount, city FROM customers WHERE city = '{{city}}'",
+                    "params": {"city": "input.city"},
+                },
+            },
+            {
+                "id": "n2",
+                "type": "transform",
+                "label": "过滤",
+                "config": {"operation": "filter", "rules": [{"expr": "amount >= 500"}]},
+            },
+            {"id": "n3", "type": "output", "label": "输出", "config": {"fields": []}},
+        ],
+        "edges": [
+            {"id": "e1", "source": "n1", "target": "n2"},
+            {"id": "e2", "source": "n2", "target": "n3"},
+        ],
+    }
+
+
+def _setup_published_flow(client, token) -> int:
+    """数据源 + 流程 + 发布 v1。返回 flow_id。"""
+    client.post(
+        "/api/datasources",
+        json={"name": "库", "db_type": "sqlite", "options": {"path": "ignored"}},
+        headers=_auth(token),
+    )
+    r = client.post("/api/flows", json={"name": "F", "dsl": _make_flow_dsl()}, headers=_auth(token))
+    flow_id = r.json()["id"]
+    assert client.post(f"/api/flows/{flow_id}/publish", headers=_auth(token)).status_code == 200
+    return flow_id
+
+
+# ---------------- API：列表 / 未读数 / 已读 ----------------
+
+def test_notification_list_unread_read(client):
+    """列表新→旧 + unread_only + 未读数 + 单条已读（幂等）+ 全部已读。"""
+    token = _login(client)
+    headers = _auth(token)
+    from app import notify
+    from app.models import User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        notify.create_notification(db, user_id=admin.id, kind="schedule_failed", title="T1", body="B1", schedule_id=1)
+        notify.create_notification(db, user_id=admin.id, kind="key_expiring", title="T2", body="B2")
+        db.commit()
+
+    rows = client.get("/api/notifications", headers=headers).json()
+    assert [r["title"] for r in rows] == ["T2", "T1"]  # 新 → 旧
+    assert rows[0]["kind"] == "key_expiring" and rows[0]["read"] is False
+    assert rows[1]["schedule_id"] == 1
+
+    assert client.get("/api/notifications?unread_only=1", headers=headers).json() == rows
+    assert client.get("/api/notifications?limit=1", headers=headers).json() == [rows[0]]
+    assert client.get("/api/notifications/unread-count", headers=headers).json() == {"count": 2}
+
+    nid = rows[1]["id"]
+    assert client.post(f"/api/notifications/{nid}/read", headers=headers).json() == {"ok": True}
+    assert client.post(f"/api/notifications/{nid}/read", headers=headers).json() == {"ok": True}  # 幂等
+    assert client.get("/api/notifications/unread-count", headers=headers).json() == {"count": 1}
+    assert client.get("/api/notifications?unread_only=1", headers=headers).json()[0]["id"] == rows[0]["id"]
+
+    assert client.post("/api/notifications/read-all", headers=headers).json() == {"updated": 1}
+    assert client.get("/api/notifications/unread-count", headers=headers).json() == {"count": 0}
+    assert client.post("/api/notifications/read-all", headers=headers).json() == {"updated": 0}
+
+
+def test_notification_ownership_isolation(client):
+    """越权：他人通知不可见、不可标记；管理员也只看到自己的。"""
+    token = _login(client)
+    headers = _auth(token)
+    from app import notify
+    from app.models import User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        notify.create_notification(db, user_id=admin.id, kind="run_failed", title="A的通知", body="")
+        db.commit()
+
+    # 建普通用户 B
+    r = client.post("/api/users", json={"username": "bob", "password": "bob123"}, headers=headers)
+    assert r.status_code == 201, r.text
+    b_token = client.post("/api/auth/login", json={"username": "bob", "password": "bob123"}).json()["access_token"]
+    b_headers = _auth(b_token)
+
+    # B 看不到 A 的通知
+    assert client.get("/api/notifications", headers=b_headers).json() == []
+    assert client.get("/api/notifications/unread-count", headers=b_headers).json() == {"count": 0}
+
+    # B 标记 A 的通知 → 404（不泄露存在性）
+    nid = client.get("/api/notifications", headers=headers).json()[0]["id"]
+    assert client.post(f"/api/notifications/{nid}/read", headers=b_headers).status_code == 404
+    assert client.get("/api/notifications/unread-count", headers=headers).json() == {"count": 1}  # 未被 B 改动
+
+    # B 的 read-all 不影响 A
+    assert client.post("/api/notifications/read-all", headers=b_headers).json() == {"updated": 0}
+    assert client.get("/api/notifications/unread-count", headers=headers).json() == {"count": 1}
+
+    # 管理员同样只看到自己的（不做全局可见）
+    assert [r["title"] for r in client.get("/api/notifications", headers=headers).json()] == ["A的通知"]
+
+
+# ---------------- 写入去重 ----------------
+
+def test_notify_schedule_failed_dedupe_and_owner_skip(client):
+    """同任务 1 小时内去重；不同任务各自一条；无归属（存量）任务不打扰。"""
+    from app import notify
+    from app.models import Flow, FlowSchedule, User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        flow = Flow(name="F", dsl={"nodes": [], "edges": []}, owner_id=admin.id)
+        db.add(flow)
+        db.flush()
+        s1 = FlowSchedule(name="S1", flow_id=flow.id, version="v1", cron="0 9 * * *", owner_id=admin.id)
+        s2 = FlowSchedule(name="S2", flow_id=flow.id, version="v1", cron="0 9 * * *", owner_id=admin.id)
+        s_legacy = FlowSchedule(name="S3", flow_id=flow.id, version="v1", cron="0 9 * * *", owner_id=None)
+        db.add_all([s1, s2, s_legacy])
+        db.commit()
+
+        notify.notify_schedule_failed(db, s1, "boom")
+        notify.notify_schedule_failed(db, s1, "boom again")  # 1 小时内去重
+        notify.notify_schedule_failed(db, s2, "boom2")
+        notify.notify_schedule_failed(db, s_legacy, "boom3")  # 无归属 → 跳过
+        db.commit()
+
+    from app.models import Notification
+
+    with _db() as db:
+        rows = db.query(Notification).filter(Notification.kind == "schedule_failed").all()
+        assert len(rows) == 2
+        by_sid = {r.schedule_id: r for r in rows}
+        assert by_sid[s1.id].title == "定时任务「S1」执行失败"
+        assert by_sid[s1.id].flow_id == flow.id
+        assert "boom" in by_sid[s1.id].body
+        assert by_sid[s2.id].title == "定时任务「S2」执行失败"
+
+
+def test_notify_run_failed_dedupe_and_archived_skip(client):
+    """同流程 1 小时内去重；已归档流程不通知；无归属流程不通知。"""
+    from app import notify
+    from app.models import Flow, User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        f1 = Flow(name="F1", dsl={"nodes": [], "edges": []}, owner_id=admin.id)
+        f_arch = Flow(name="F2", dsl={"nodes": [], "edges": []}, owner_id=admin.id, archived=True)
+        f_noowner = Flow(name="F3", dsl={"nodes": [], "edges": []}, owner_id=None)
+        db.add_all([f1, f_arch, f_noowner])
+        db.commit()
+
+        notify.notify_run_failed(db, f1, version="v1", error="err")
+        notify.notify_run_failed(db, f1, version="v1", error="err2")  # 去重
+        notify.notify_run_failed(db, f_arch, version="v1", error="err")
+        notify.notify_run_failed(db, f_noowner, version="v1", error="err")
+        db.commit()
+
+    from app.models import Notification
+
+    with _db() as db:
+        rows = db.query(Notification).filter(Notification.kind == "run_failed").all()
+        assert len(rows) == 1
+        assert rows[0].flow_id == f1.id
+        assert rows[0].title == "流程「F1」开放端口运行失败"
+        assert "v1" in rows[0].body
+
+
+# ---------------- Key 预警扫描 ----------------
+
+def test_scan_key_warnings(client):
+    """7 天内过期 / 已过期 / 用量≥80% 各写一条；二次扫描去重；禁用与无归属 Key 跳过。"""
+    from datetime import datetime, timedelta, timezone
+
+    from app import notify
+    from app.models import ApiKey, FlowRun, User
+
+    now = datetime.now(timezone.utc)
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        k_soon = ApiKey(name="快到期", key_hash="h1", key_prefix="ds_soon", expires_at=now + timedelta(days=5), owner_id=admin.id)
+        k_expired = ApiKey(name="已过期", key_hash="h2", key_prefix="ds_exp", expires_at=now - timedelta(days=1), owner_id=admin.id)
+        k_disabled = ApiKey(name="禁用", key_hash="h3", key_prefix="ds_dis", expires_at=now + timedelta(days=2), enabled=False, owner_id=admin.id)
+        k_noowner = ApiKey(name="无主", key_hash="h4", key_prefix="ds_non", expires_at=now + timedelta(days=2), owner_id=None)
+        # 用量：限流 1 次/分钟 → 日容量 1440，80% = 1152 次
+        k_busy = ApiKey(name="高用量", key_hash="h5", key_prefix="ds_bus", rate_limit_per_minute=1, owner_id=admin.id)
+        db.add_all([k_soon, k_expired, k_disabled, k_noowner, k_busy])
+        db.flush()
+        db.add_all(
+            [
+                FlowRun(flow_id=None, source="open", status="ok", api_key_id=k_busy.id,
+                        created_at=now - timedelta(hours=1))
+                for _ in range(1152)
+            ]
+        )
+        db.commit()
+
+        created = notify.scan_key_warnings(db)
+        db.commit()
+
+    assert {c["reason"] for c in created} == {"expiring", "expired", "usage"}
+
+    from app.models import Notification
+
+    with _db() as db:
+        rows = db.query(Notification).filter(Notification.kind == "key_expiring").all()
+        assert len(rows) == 3
+        titles = {r.title for r in rows}
+        assert any("即将过期" in t and "ds_soon" in t for t in titles)
+        assert any("已过期" in t and "ds_exp" in t for t in titles)
+        assert any("调用量接近限流上限" in t and "ds_bus" in t for t in titles)
+
+        # 二次扫描：全部去重（状态类通知 7 天内不重复）
+        assert notify.scan_key_warnings(db) == []
+        db.commit()
+        assert db.query(Notification).filter(Notification.kind == "key_expiring").count() == 3
+
+
+# ---------------- 失败埋点集成 ----------------
+
+def test_schedule_failure_writes_notification_after_retries_exhausted(client, external_db):
+    """定时任务失败：未配置重试立即通知；配置重试时重试中不通知、耗尽后通知。"""
+    token = _login(client)
+    headers = _auth(token)
+    # 先建好数据源与流程（发布 v1），再删表让执行必败
+    client.post(
+        "/api/datasources",
+        json={"name": "库", "db_type": "sqlite", "options": {"path": str(external_db)}},
+        headers=headers,
+    )
+    r = client.post("/api/flows", json={"name": "F", "dsl": _make_flow_dsl()}, headers=headers)
+    flow_id = r.json()["id"]
+    assert client.post(f"/api/flows/{flow_id}/publish", headers=headers).status_code == 200
+    conn = sqlite3.connect(external_db)
+    conn.execute("DROP TABLE customers")
+    conn.commit()
+    conn.close()
+
+    from app.models import FlowSchedule, Notification
+
+    # 未配置重试 → 立即通知
+    r = client.post(
+        "/api/schedules",
+        json={"name": "S0", "flow_id": flow_id, "version": "v1", "cron": "0 9 * * *",
+              "params": {"city": "Beijing"}, "enabled": True, "max_retries": 0},
+        headers=headers,
+    )
+    sid = r.json()["id"]
+    r = client.post(f"/api/schedules/{sid}/run", headers=headers)
+    assert r.status_code == 200 and r.json()["ok"] is False
+    with _db() as db:
+        n = db.query(Notification).filter(Notification.kind == "schedule_failed").one()
+        assert n.schedule_id == sid and n.flow_id == flow_id
+
+    # 配置重试=1：第一次失败 → 重试中，不通知
+    r = client.post(
+        "/api/schedules",
+        json={"name": "S1", "flow_id": flow_id, "version": "v1", "cron": "0 9 * * *",
+              "params": {"city": "Beijing"}, "enabled": True, "max_retries": 1, "retry_delay_minutes": 5},
+        headers=headers,
+    )
+    sid1 = r.json()["id"]
+    r = client.post(f"/api/schedules/{sid1}/run", headers=headers)
+    assert r.json()["ok"] is False and r.json()["retrying"] is True
+    with _db() as db:
+        assert db.query(Notification).filter(Notification.schedule_id == sid1).count() == 0
+
+    # 重试额度耗尽（retries_used 已满）→ 通知
+    with _db() as db:
+        s = db.get(FlowSchedule, sid1)
+        assert s is not None
+        s.retries_used = 1
+        db.commit()
+    r = client.post(f"/api/schedules/{sid1}/run", headers=headers)
+    assert r.json()["ok"] is False and r.json()["retrying"] is False
+    with _db() as db:
+        n = db.query(Notification).filter(Notification.schedule_id == sid1).one()
+        assert n.kind == "schedule_failed"
+
+
+def test_open_failure_writes_notification_and_dedupes(client, external_db):
+    """开放端口调用失败 → run_failed 通知（仅已发布流程）；重复失败 1 小时内去重。"""
+    token = _login(client)
+    headers = _auth(token)
+    client.post(
+        "/api/datasources",
+        json={"name": "库", "db_type": "sqlite", "options": {"path": str(external_db)}},
+        headers=headers,
+    )
+    r = client.post("/api/flows", json={"name": "F", "dsl": _make_flow_dsl()}, headers=headers)
+    flow_id = r.json()["id"]
+    assert client.post(f"/api/flows/{flow_id}/publish", headers=headers).status_code == 200
+    r = client.post(
+        "/api/apikeys",
+        json={"name": "k", "flow_id": flow_id, "rate_limit_per_minute": 60},
+        headers=headers,
+    )
+    raw_key = r.json()["key"]
+    conn = sqlite3.connect(external_db)
+    conn.execute("DROP TABLE customers")
+    conn.commit()
+    conn.close()
+
+    h = {"Authorization": f"Bearer {raw_key}"}
+    r = client.post(f"/api/open/{flow_id}/v1", json={"city": "Beijing"}, headers=h)
+    assert r.status_code == 400
+    assert client.post(f"/api/open/{flow_id}/v1", json={"city": "Beijing"}, headers=h).status_code == 400
+
+    from app.models import Notification
+
+    with _db() as db:
+        rows = db.query(Notification).filter(Notification.kind == "run_failed").all()
+        assert len(rows) == 1  # 1 小时内去重
+        assert rows[0].flow_id == flow_id
+        assert rows[0].title == "流程「F」开放端口运行失败"

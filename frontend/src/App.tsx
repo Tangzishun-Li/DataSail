@@ -17,6 +17,7 @@ import { ME_UPDATED_EVENT, authApi, clearMe, clearToken, getApiBase, getMe, getT
 import { ToastHost } from './components/Toast'
 import ErrorBoundary from './components/ErrorBoundary'
 import AboutDialog from './components/AboutDialog'
+import NotificationCenter from './components/NotificationCenter'
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -314,6 +315,8 @@ function Layout() {
           </>
         )}
         <div className="ml-auto flex items-center gap-2">
+          {/* F7 站内通知：铃铛 + 未读红点（编辑器内同样可见） */}
+          <NotificationCenter />
           <NavLink to="/settings" className={`${linkCls} flex items-center gap-1.5`} title="设置">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden>
               <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.8" />
