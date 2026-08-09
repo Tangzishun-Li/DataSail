@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 
 from playwright.sync_api import sync_playwright
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5174"
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5173"
 API = sys.argv[2] if len(sys.argv) > 2 else "http://127.0.0.1:8001"
 META_DB = sys.argv[3] if len(sys.argv) > 3 else "/tmp/datasail_f6.db"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -144,6 +144,9 @@ def main():
         page.locator("input:not([type=password])").fill("admin")
         page.locator("input[type=password]").fill("admin123")
         page.click("button[type=submit], button:has-text('登录')")
+        # F8 合并后登录默认落工作台 /dashboard：先等登录态落地，再直达流程页
+        page.wait_for_url("**/#/dashboard", timeout=10000)
+        page.goto(BASE + "/#/flows")
         page.wait_for_url("**/#/flows", timeout=10000)
         page.goto(BASE + "/#/monitor")
         page.wait_for_selector("div:text-is('总运行次数')", timeout=10000)

@@ -129,6 +129,9 @@ def main():
             page.fill("input:not([type=password])", "admin")
             page.fill("input[type=password]", "admin123")
             page.click("button[type=submit], button:has-text('登录')")
+            # F8 合并后登录默认落工作台 /dashboard：先等登录态落地，再直达流程页
+            page.wait_for_url("**/#/dashboard", timeout=10000)
+            page.goto(BASE + "/#/flows")
             page.wait_for_url("**/#/flows", timeout=10000)
 
             page.goto(f"{BASE}/#/flows/{FLOW_ID}")

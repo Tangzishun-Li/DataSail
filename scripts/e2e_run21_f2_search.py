@@ -23,7 +23,7 @@ import urllib.request
 
 from playwright.sync_api import sync_playwright
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5175"
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5173"
 API = sys.argv[2] if len(sys.argv) > 2 else "http://127.0.0.1:8000"
 
 passed: list[str] = []
@@ -102,6 +102,9 @@ def main():
         page.locator("input:not([type=password])").fill("admin")
         page.locator("input[type=password]").fill("admin123")
         page.click("button[type=submit], button:has-text('登录')")
+        # F8 合并后登录默认落工作台 /dashboard：先等登录态落地，再直达流程页
+        page.wait_for_url("**/#/dashboard", timeout=10000)
+        page.goto(BASE + "/#/flows")
         page.wait_for_url("**/#/flows", timeout=10000)
         page.wait_for_selector("text=新建流程", timeout=10000)
         check("admin 登录成功", "/#/flows" in page.url)
