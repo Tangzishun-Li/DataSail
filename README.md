@@ -145,7 +145,7 @@ scripts/open-desktop.ps1        # Windows（PowerShell）
 
 `scripts/open-desktop.sh` 会先检查 `http://127.0.0.1:8000/api/health`，后端未运行时自动用 `backend/.venv` 启动，再打开对应平台的 App。macOS 构建后也可以直接把 `desktop/src-tauri/target/release/bundle/macos/DataSail.app` 拖到「应用程序」或桌面双击使用。
 
-**Docker 多架构部署**：Docker 镜像支持 **amd64 / arm64 双架构**（NAS 部署友好），用 [scripts/build-docker.sh](scripts/build-docker.sh) 本地构建（`bash scripts/build-docker.sh --arm64` 构建 arm64，`--push` 多架构推送，可用 `REGISTRY` 环境变量覆盖镜像仓库），用法详见脚本头部注释。
+**Docker 多架构部署**：Docker 镜像支持 **amd64 / arm64 双架构**（NAS 部署友好），用 [scripts/build-docker.sh](scripts/build-docker.sh) 本地构建（`bash scripts/build-docker.sh --arm64` 构建 arm64，`--push` 多架构推送，可用 `REGISTRY` 环境变量覆盖镜像仓库），完整多架构 / QEMU / 飞牛 NAS 部署说明见 [docs/build-docker.md](docs/build-docker.md)。
 
 > **本项目不依赖 CI/CD**：仓库中没有 GitHub Actions 等任何自动化流水线，全部产物由**本地脚本**构建（用户要求，规避 GitHub Actions 免费额度限流）；构建、发布、部署均在本机手动执行。
 
