@@ -11,6 +11,8 @@ import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, test
 import { applyLayout, needsLayout } from '../lib/layout'
 import { copyText } from '../lib/clipboard'
 import { toast } from '../lib/toast'
+import { checkFlowHealth } from '../lib/healthcheck'
+import type { HealthIssue } from '../lib/healthcheck'
 import { NODE_META } from '../types'
 import type { DebugResult, FlowDSL, FlowNode, FlowRun, NodeType, StartParam } from '../types'
 
@@ -79,6 +81,9 @@ export default function FlowEditorPage() {
   /* ---------- C2：分享弹窗 / 导入文件选择 ---------- */
   const [shareOpen, setShareOpen] = useState(false)
   const importFileRef = useRef<HTMLInputElement>(null)
+  /* ---------- B1：发布/试运行前「体检」面板 ---------- */
+  const [healthIssues, setHealthIssues] = useState<HealthIssue[] | null>(null)
+  const [healthAction, setHealthAction] = useState<'run' | 'publish' | null>(null)
   const fieldNotesRef = useRef(fieldNotes)
   fieldNotesRef.current = fieldNotes
   /* ---------- Run 13：测试用例集 / Webhook / 运行详情 ---------- */
@@ -267,7 +272,7 @@ export default function FlowEditorPage() {
     return () => window.removeEventListener('keydown', handler)
   }, [save])
 
-  const publish = async () => {
+  const doPublish = async () => {
     try {
       // 运行前自动保存（用户要求：运行前提前保存）
       await ensureSaved()
@@ -280,6 +285,29 @@ export default function FlowEditorPage() {
     } catch (err: any) {
       flash(false, `发布失败：${err.message}`)
     }
+  }
+
+  /** B1 体检：有问题 → 弹「体检结果」面板并中断；无问题 → 直接放行 */
+  const checkOrProceed = (action: 'run' | 'publish', proceed: () => void) => {
+    if (!dsl) return
+    const issues = checkFlowHealth(dsl)
+    if (issues.length) {
+      setHealthIssues(issues)
+      setHealthAction(action)
+      return
+    }
+    proceed()
+  }
+
+  const publish = () => checkOrProceed('publish', doPublish)
+
+  /** 体检面板「忽略并继续」：按用户意图强制放行 */
+  const continueHealthCheck = () => {
+    const action = healthAction
+    setHealthIssues(null)
+    setHealthAction(null)
+    if (action === 'run') doRunDebug()
+    else if (action === 'publish') doPublish()
   }
 
   const openRuns = async () => {
@@ -310,7 +338,8 @@ export default function FlowEditorPage() {
     }
   }
 
-  const runDebug = async () => {
+  const doRunDebug = async () => {
+>>>>>>> data/t_55ad9155-ui-b1
     let params = debugParams
     if (!startParams.length) {
       const err = validateDebugJson(debugJson)
@@ -346,6 +375,8 @@ export default function FlowEditorPage() {
     }
   }
 
+  const runDebug = () => checkOrProceed('run', doRunDebug)
+
   /* 快捷键：Ctrl/Cmd+Enter 试运行、Ctrl/Cmd+Shift+S 发布、Ctrl/Cmd+Shift+L 自动整理（输入框内不劫持）
      runDebug/publish 每次渲染都是新函数，用 ref 持有最新版，避免 effect 反复重挂 */
   const runDebugRef = useRef(runDebug)
@@ -374,6 +405,7 @@ export default function FlowEditorPage() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
+>>>>>>> data/t_55ad9155-ui-b1
 
   /* ---------- JSON 双轨（专业模式） ---------- */
 
@@ -985,6 +1017,74 @@ export default function FlowEditorPage() {
             </button>
           </div>
         </div>
+      )}
+
+      {/* B1 体检结果面板：发布/试运行前发现问题时弹出，点击「定位」直达画布节点 */}
+      {healthIssues && (
+        <Modal
+          title={`体检结果 · 发现 ${healthIssues.length} 个问题`}
+          width={640}
+          onClose={() => {
+            setHealthIssues(null)
+            setHealthAction(null)
+          }}
+          footer={
+            <>
+              <span className="mr-auto self-center text-[11px] text-[#6f6f78]">
+                定位后可在画布上直接修改；「忽略并继续」将跳过检查{' '}
+                {healthAction === 'publish' ? '发布' : '试运行'}
+              </span>
+              <button
+                onClick={() => {
+                  setHealthIssues(null)
+                  setHealthAction(null)
+                }}
+                className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]"
+              >
+                关闭
+              </button>
+              <button
+                onClick={continueHealthCheck}
+                className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]"
+              >
+                忽略并继续{healthAction === 'publish' ? '发布' : '试运行'}
+              </button>
+            </>
+          }
+        >
+          <div className="mb-2 text-xs text-[#a1a1aa]">
+            {healthAction === 'publish' ? '发布' : '试运行'}前检查发现以下问题，建议先处理（点击「定位」直达问题节点）：
+          </div>
+          <div className="max-h-[46vh] space-y-1.5 overflow-y-auto pr-1">
+            {healthIssues.map((issue, i) => {
+              const meta = issue.nodeId
+                ? dsl?.nodes.find((n) => n.id === issue.nodeId)
+                : undefined
+              const color = meta ? NODE_META[meta.type]?.color : '#6f6f78'
+              return (
+                <div key={i} className="flex items-start gap-2 rounded-md border border-[#333338] bg-[#232327] px-3 py-2">
+                  <span
+                    className="mt-[5px] inline-block h-2 w-2 shrink-0 rounded-full"
+                    style={{ background: color }}
+                    title={meta ? NODE_META[meta.type].label : '流程级'}
+                  />
+                  <span className="min-w-0 flex-1 text-xs leading-relaxed text-[#e4e4e7]">{issue.message}</span>
+                  {issue.nodeId && (
+                    <button
+                      onClick={() =>
+                        window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: issue.nodeId }))
+                      }
+                      className="shrink-0 rounded border border-[#333338] bg-[#2b2b30] px-2 py-0.5 text-[11px] text-[#a1a1aa] transition-colors hover:text-[#e4e4e7]"
+                      title={`定位画布节点 ${issue.nodeId}`}
+                    >
+                      定位
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </Modal>
       )}
 
       {/* 调用记录弹窗 */}
