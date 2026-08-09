@@ -3,8 +3,11 @@
 # 产物汇总到 dist/release/，供发布或手工打包使用。
 #
 # 用法：
-#   bash scripts/build-desktop.sh           # release 构建（app,dmg,deb,appimage,rpm，当前平台不支持的自动跳过）
+#   bash scripts/build-desktop.sh           # release 构建（当前平台支持的安装包格式，见下）
 #   bash scripts/build-desktop.sh --debug   # debug 构建（cargo 编译更快，产物在 debug bundle）
+#
+# 平台与 --bundles：Tauri CLI 只接受当前平台支持的格式（传不支持的会直接报错）——
+#   macOS → app,dmg ；Linux → deb,appimage,rpm ；Windows → 请用 build-desktop.ps1（msi,nsis）
 #
 # 网络提示：npm/cargo 超时失败时，先执行：
 #   export https_proxy=http://127.0.0.1:7890 http_proxy=http://127.0.0.1:7890
@@ -32,6 +35,16 @@ for cmd in node npm; do
 done
 echo "[ok] node $(node -v) / npm $(npm -v)"
 
+# 按平台选择 tauri --bundles（CLI 只接受当前平台支持的格式）
+case "$(uname -s)" in
+  Darwin) BUNDLES="app,dmg" ;;
+  Linux)  BUNDLES="deb,appimage,rpm" ;;
+  *)
+    echo "[!!] 不支持的平台 $(uname -s)：macOS/Linux 用本脚本，Windows 请运行 scripts/build-desktop.ps1"
+    exit 1
+    ;;
+esac
+
 # 网络代理提示：任一命令失败时输出（npm/cargo 超时最常见）
 proxy_hint() {
   echo "[!!] 若因网络超时失败，请设置代理后重试："
@@ -44,11 +57,11 @@ echo "==> [1/3] 构建前端 frontend/（npm install + npm run build）"
 (cd "$ROOT/frontend" && npm install && npm run build)
 
 # 3) 桌面端构建（tauri 的 beforeBuildCommand 会再次打包前端 dist 进应用）
-echo "==> [2/3] 构建桌面端 desktop/（npm install + npx tauri build）"
+echo "==> [2/3] 构建桌面端 desktop/（npm install + npx tauri build --bundles $BUNDLES）"
 if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
-  (cd "$ROOT/desktop" && npm install && npx tauri build --bundles app,dmg,deb,appimage,rpm "${EXTRA_ARGS[@]}")
+  (cd "$ROOT/desktop" && npm install && npx tauri build --bundles "$BUNDLES" "${EXTRA_ARGS[@]}")
 else
-  (cd "$ROOT/desktop" && npm install && npx tauri build --bundles app,dmg,deb,appimage,rpm)
+  (cd "$ROOT/desktop" && npm install && npx tauri build --bundles "$BUNDLES")
 fi
 
 # tauri 构建已结束，之后失败与网络无关
@@ -83,6 +96,6 @@ echo "==> 构建产物清单（dist/release/）："
 ls -lh "$DIST"
 echo "------------------------------------------------------------"
 echo " 平台说明："
-echo "   macOS   → DataSail.app + .dmg"
-echo "   Linux   → .deb / .AppImage / .rpm（当前平台不支持的格式 tauri 会自动跳过）"
+echo "   macOS   → DataSail.app + .dmg（当前平台）"
+echo "   Linux   → .deb / .AppImage / .rpm（当前平台）"
 echo "   Windows → 请在 Windows 上运行 scripts/build-desktop.ps1（msi/nsis）"
