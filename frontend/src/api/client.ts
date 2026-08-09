@@ -500,6 +500,30 @@ export const auditApi = {
       `/api/admin/audit-logs${q ? `?${q}` : ''}`,
     )
   },
+  /** O3：审计日志全量导出（CSV，沿用当前 user/action/resource 过滤，服务端 max_rows 截断）。
+   * 返回原始 Response 供 blob 下载；文件名为 audit_logs_YYYYMMDD_HHMMSS.csv */
+  export: async (params: { user?: string; action?: string; resource?: string }) => {
+    await apiReady
+    const qs = new URLSearchParams()
+    if (params.user) qs.set('user', params.user)
+    if (params.action) qs.set('action', params.action)
+    if (params.resource) qs.set('resource', params.resource)
+    const q = qs.toString()
+    const headers: Record<string, string> = {}
+    const token = getToken()
+    if (token) headers['Authorization'] = `Bearer ${token}`
+    const res = await fetch(`${apiBase}/api/admin/audit-logs/export${q ? `?${q}` : ''}`, { headers })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        detail = (await res.json()).detail || detail
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(res.status, detail)
+    }
+    return res
+  },
 }
 
 // ---------- O1 元信息 / 更新检查（公开接口） ----------

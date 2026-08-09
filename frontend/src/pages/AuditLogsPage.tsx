@@ -54,6 +54,7 @@ export default function AuditLogsPage() {
   // 筛选表单（与已应用的查询分离：改条件后点「查询」才生效）
   const [form, setForm] = useState({ user: '', action: '', resource: '' })
   const [query, setQuery] = useState({ user: '', action: '', resource: '' })
+  const [exporting, setExporting] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -84,6 +85,31 @@ export default function AuditLogsPage() {
     setPage(1)
   }
 
+  /** O3：导出 CSV——沿用当前已应用的筛选条件，blob + a[download] 触发下载；导出中禁用按钮防重复点击 */
+  const exportCsv = async () => {
+    if (exporting) return
+    setExporting(true)
+    setError('')
+    try {
+      const res = await auditApi.export({ ...query })
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      const now = new Date()
+      const pad = (n: number) => String(n).padStart(2, '0')
+      a.download = `audit_logs_${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}.csv`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch (err: any) {
+      setError(err.message || '导出失败')
+    } finally {
+      setExporting(false)
+    }
+  }
+
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
 
   return (
@@ -97,7 +123,7 @@ export default function AuditLogsPage() {
       {error && <div className="card mb-4 border-[#ef4444]/40 p-3 text-xs text-[#fca5a5]">{error}</div>}
 
       {/* 筛选栏 */}
-      <div className="card mb-4 grid gap-3 p-4 sm:grid-cols-[1fr_180px_180px_auto_auto]">
+      <div className="card mb-4 grid gap-3 p-4 sm:grid-cols-[1fr_180px_180px_auto_auto_auto]">
         <input
           className="input"
           placeholder="用户名（精确匹配，如 admin）"
@@ -134,6 +160,9 @@ export default function AuditLogsPage() {
         </button>
         <button onClick={resetFilter} className="btn btn-ghost">
           重置
+        </button>
+        <button onClick={exportCsv} disabled={exporting} className="btn btn-ghost" data-testid="audit-export-csv">
+          {exporting ? '导出中…' : '导出 CSV'}
         </button>
       </div>
 
