@@ -110,6 +110,8 @@ export interface DebugResult {
 export interface FlowRun {
   id: number
   flow_id: number | null
+  /** S2：列表行附带流程名（监控页最近运行展示；流程已删时为 null） */
+  flow_name?: string | null
   version: string
   source: 'open' | 'debug' | 'schedule' | 'webhook'
   status: 'ok' | 'error' | 'rate_limited'
@@ -123,6 +125,11 @@ export interface FlowRun {
   output?: any
   node_outputs?: Record<string, { schema: { name: string; type: string }[]; records: any[] }> | null
   node_durations?: Record<string, number> | null
+  /** S2 运行详情快照：脱敏入参 / 输出预览；历史数据无快照 → null + has_detail=false */
+  started_at?: string | null
+  request_params_masked?: Record<string, any> | null
+  output_preview?: any
+  has_detail?: boolean
 }
 
 export interface ScheduleItem {

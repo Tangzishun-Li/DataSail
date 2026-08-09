@@ -21,6 +21,8 @@ from ..engine.dsl import Edge, Flow as FlowModel, Node
 from ..engine.engine import Engine
 from ..engine.validator import validate
 from ..models import DataSource, Flow, FlowRun, FlowVersion, FlowWebhook, User
+from ..run_snapshot import output_preview as build_output_preview
+from ..run_snapshot import request_params_snapshot
 from .deps import get_current_user, get_owned_or_404
 
 router = APIRouter(tags=["webhook"])
@@ -170,6 +172,9 @@ async def trigger_webhook(
             params=params,
             output=result.output,
             node_durations=result.node_durations,
+            # S2：Webhook 同样打详情快照（脱敏入参 / 输出预览）
+            request_params_masked=request_params_snapshot(params),
+            output_preview=build_output_preview(result.output),
         )
     )
     db.commit()

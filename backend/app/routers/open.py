@@ -26,6 +26,8 @@ from ..engine.engine import Engine
 from ..engine.validator import validate
 from ..models import DataSource, Flow, FlowRun, FlowVersion
 from ..ratelimit import check_rate_limit
+from ..run_snapshot import output_preview as build_output_preview
+from ..run_snapshot import request_params_snapshot
 from .deps import resolve_api_key
 
 router = APIRouter(prefix="/api/open", tags=["open"])
@@ -66,6 +68,9 @@ def _record(
             output=output,
             node_outputs=node_outputs,
             node_durations=node_durations,
+            # S2：执行路径统一在此打快照（脱敏入参 / 输出预览）
+            request_params_masked=request_params_snapshot(params),
+            output_preview=build_output_preview(output),
         )
     )
     db.commit()

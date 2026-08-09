@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { statsApi } from '../api/client'
+import { runsApi, statsApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
+import RunDetailDrawer from '../components/RunDetailDrawer'
 import { SkeletonBlock } from '../components/Skeleton'
 import { Segmented } from '../components/ui'
-import type { StatsOverview } from '../types'
+import type { FlowRun, StatsOverview } from '../types'
 
 // 运行监控页：全部图表用 CSS 自绘（零新依赖），数据来自 /api/stats/overview
 const C = {
@@ -166,6 +167,13 @@ export default function MonitorPage() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
 
+  // S2：最近运行列表（全部来源，点行进详情抽屉）
+  const [recent, setRecent] = useState<FlowRun[] | null>(null)
+  const [recentError, setRecentError] = useState('')
+  const [runDetail, setRunDetail] = useState<FlowRun | null>(null)
+  const [runDetailLoading, setRunDetailLoading] = useState(false)
+  const [runDetailError, setRunDetailError] = useState('')
+
   // 从 /monitor?flow_id=N 进入时聚焦该流程（来自定时任务「最近运行」弹窗的「查看运行趋势」）
   const focusFlowId = useMemo(() => {
     const v = searchParams.get('flow_id')
@@ -176,8 +184,10 @@ export default function MonitorPage() {
   const load = useCallback(async () => {
     try {
       setError('')
-      const d = await statsApi.overview(Number(days))
+      setRecentError('')
+      const [d, runs] = await Promise.all([statsApi.overview(Number(days)), runsApi.list(undefined, 20)])
       setData(d)
+      setRecent(runs.items ?? [])
     } catch (e: any) {
       setError(e.message)
     } finally {
@@ -191,6 +201,21 @@ export default function MonitorPage() {
     const t = setInterval(load, 30000) // 监控页 30s 自动刷新
     return () => clearInterval(t)
   }, [load])
+
+  /** S2：打开单次运行详情抽屉（先用列表摘要渲染，再拉完整快照） */
+  const openRunDetail = useCallback(async (r: FlowRun) => {
+    setRunDetailLoading(true)
+    setRunDetailError('')
+    setRunDetail(r)
+    try {
+      const full = await runsApi.get(r.id)
+      setRunDetail(full)
+    } catch (e: any) {
+      setRunDetailError(e.message || '加载失败')
+    } finally {
+      setRunDetailLoading(false)
+    }
+  }, [])
 
   const s = useMemo(() => data?.summary, [data])
   const navigate = useNavigate()
@@ -374,10 +399,90 @@ export default function MonitorPage() {
             </div>
           </div>
 
+          {/* S2：最近运行（全部来源，点击行查看单次详情抽屉） */}
+          <div className="card mt-4 p-4" data-testid="recent-runs">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="text-[13px] font-medium text-[#e4e4e7]">最近运行（全部来源）</div>
+              <div className="text-[10px] text-[#6f6f78]">点击行查看脱敏参数 / 响应预览 / 耗时</div>
+            </div>
+            {recentError ? (
+              <div className="rounded-md border border-[#ef4444]/40 p-3 text-[12px] text-[#fca5a5]">
+                最近运行加载失败：{recentError}
+              </div>
+            ) : recent === null ? (
+              <div className="space-y-2">
+                {[0, 1, 2].map((i) => (
+                  <SkeletonBlock key={i} className="h-8 w-full" />
+                ))}
+              </div>
+            ) : recent.length === 0 ? (
+              <div className="py-8 text-center text-[12px] text-[#6f6f78]">暂无运行记录</div>
+            ) : (
+              <div className="overflow-x-auto rounded-md border border-[#333338]">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#333338] bg-[#232327] text-[10px] uppercase tracking-wider text-[#6f6f78]">
+                      <th className="px-3 py-2 font-medium">时间</th>
+                      <th className="px-3 py-2 font-medium">流程</th>
+                      <th className="px-3 py-2 font-medium">来源</th>
+                      <th className="px-3 py-2 font-medium">状态</th>
+                      <th className="px-3 py-2 font-medium">耗时</th>
+                      <th className="px-3 py-2 font-medium">行数</th>
+                      <th className="px-3 py-2 font-medium">参数</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recent.map((r) => (
+                      <tr
+                        key={r.id}
+                        className="cursor-pointer border-b border-[#26262b] transition-colors last:border-0 hover:bg-[#232327]"
+                        onClick={() => openRunDetail(r)}
+                        title="点击查看运行详情（脱敏参数/响应预览/耗时）"
+                      >
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">
+                          {r.created_at ? new Date(r.created_at).toLocaleString() : '—'}
+                        </td>
+                        <td className="max-w-[180px] truncate px-3 py-2 text-[#d4d4d8]" title={r.flow_name ?? `#${r.flow_id}`}>
+                          {r.flow_name ?? (r.flow_id ? `#${r.flow_id}` : '—')}
+                        </td>
+                        <td className="px-3 py-2">
+                          <span className={`badge ${r.source === 'debug' ? '' : r.source === 'schedule' ? 'badge-violet' : r.source === 'webhook' ? 'badge-amber' : 'badge-blue'}`}>
+                            {SOURCE_LABEL[r.source] ?? r.source}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2">
+                          {r.status === 'ok' && <span className="text-[#86efac]">成功</span>}
+                          {r.status === 'error' && <span className="text-[#fca5a5]">失败</span>}
+                          {r.status === 'rate_limited' && <span className="text-[#fcd34d]">限流</span>}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{fmtMs(r.duration_ms)}</td>
+                        <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{r.row_count}</td>
+                        <td className="max-w-[140px] truncate px-3 py-2 font-mono text-[11px] text-[#a1a1aa]" title={r.params_keys.join(', ')}>
+                          {r.params_keys.join(', ') || '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
           <div className="mt-3 text-right text-[10px] text-[#6f6f78]">
             统计窗口：{data.window_start} ~ {data.window_end}
           </div>
         </>
+      )}
+
+      {/* S2：单次运行详情抽屉（右侧滑出，遮罩点击/Esc 关闭） */}
+      {runDetail && (
+        <RunDetailDrawer
+          run={runDetail}
+          loading={runDetailLoading}
+          error={runDetailError}
+          onRetry={() => runDetail && openRunDetail(runDetail)}
+          onClose={() => setRunDetail(null)}
+        />
       )}
     </div>
   )

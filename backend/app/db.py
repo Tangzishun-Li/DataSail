@@ -74,6 +74,9 @@ _MIGRATE_COLUMNS = {
         "params": "JSON",
         "output": "JSON",
         "node_durations": "JSON",
+        # S2：运行详情快照（脱敏入参 / 输出预览），存量库补列
+        "request_params_masked": "JSON",
+        "output_preview": "JSON",
     },
 }
 
