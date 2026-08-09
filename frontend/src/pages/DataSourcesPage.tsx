@@ -85,6 +85,62 @@ function StatusDot({ state }: { state: 'none' | 'testing' | 'ok' | 'fail' }) {
   )
 }
 
+/** 后端落库时间为 naive UTC（SQLite 存 naive 视作 UTC）：无时区后缀时按 UTC 解析 */
+const parseBackendTime = (iso: string): number | null => {
+  const d = new Date(/Z|[+-]\d{2}:?\d{2}$/.test(iso) ? iso : iso + 'Z')
+  return Number.isNaN(d.getTime()) ? null : d.getTime()
+}
+
+/** 相对时间：刚刚 / N 分钟前 / N 小时前 / N 天前 */
+const fmtAgo = (ms: number): string => {
+  const mins = Math.max(0, Math.floor((Date.now() - ms) / 60000))
+  if (mins < 1) return '刚刚'
+  if (mins < 60) return `${mins} 分钟前`
+  if (mins < 1440) return `${Math.floor(mins / 60)} 小时前`
+  return `${Math.floor(mins / 1440)} 天前`
+}
+
+/**
+ * H3 健康徽标（色板对齐 monitor 页绿/红语义 + 灰=未测试）：
+ * 绿「正常（x 分钟前测）」/ 红「失败（x 分钟前）」/ 灰「未测试」/ 蓝「测试中…」。
+ * 数据来自后端持久化的 last_tested_at / last_test_ok，测试连接后即时刷新。
+ */
+function HealthBadge({ ds, testing }: { ds: DataSource; testing: boolean }) {
+  if (testing) {
+    return (
+      <span data-testid={`ds-health-${ds.id}`} data-state="testing" className="badge badge-blue ds-fade-in inline-flex shrink-0 items-center gap-1">
+        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#93c5fd]" />
+        测试中…
+      </span>
+    )
+  }
+  const ts = ds.last_tested_at ? parseBackendTime(ds.last_tested_at) : null
+  if (ts === null) {
+    return (
+      <span data-testid={`ds-health-${ds.id}`} data-state="none" className="badge inline-flex shrink-0 items-center gap-1" title="从未测试过连接">
+        <span className="h-1.5 w-1.5 rounded-full bg-[#3a3a41]" />
+        未测试
+      </span>
+    )
+  }
+  const ago = fmtAgo(ts)
+  const title = `最近测试：${new Date(ts).toLocaleString()}`
+  if (ds.last_test_ok === true) {
+    return (
+      <span data-testid={`ds-health-${ds.id}`} data-state="ok" title={title} className="badge badge-green ds-fade-in inline-flex shrink-0 items-center gap-1">
+        <span className="h-1.5 w-1.5 rounded-full bg-[#4ade80]" />
+        正常（{ago}测）
+      </span>
+    )
+  }
+  return (
+    <span data-testid={`ds-health-${ds.id}`} data-state="fail" title={title} className="badge badge-red ds-fade-in inline-flex shrink-0 items-center gap-1">
+      <span className="h-1.5 w-1.5 rounded-full bg-[#f87171]" />
+      失败（{ago}）
+    </span>
+  )
+}
+
 export default function DataSourcesPage() {
   const [items, setItems] = useState<DataSource[]>([])
   const [form, setForm] = useState<any>(EMPTY)
@@ -92,8 +148,6 @@ export default function DataSourcesPage() {
   const [showForm, setShowForm] = useState(false)
   const [showPwd, setShowPwd] = useState(false)
   const [testing, setTesting] = useState<number | null>(null)
-  /** T10：最近一次测试连接结果（绿/红状态点），仅本次会话有效 */
-  const [testResult, setTestResult] = useState<Record<number, 'ok' | 'fail'>>({})
   const [deleting, setDeleting] = useState<DataSource | null>(null)
   const [refs, setRefs] = useState<{ total: number; flows: { id: number; name: string }[] } | null>(null)
   const [refsLoading, setRefsLoading] = useState(false)
@@ -174,15 +228,18 @@ export default function DataSourcesPage() {
     }
   }
 
+  /** H3：测试连接结果落库；用响应里的 tested_at 即时刷新卡片徽标（失败 400 的 detail 也带 tested_at） */
   const test = async (id: number) => {
     setTesting(id)
     try {
       const r = await dataSourceApi.test(id)
-      setTestResult((prev) => ({ ...prev, [id]: 'ok' }))
+      setItems((prev) => prev.map((ds) => (ds.id === id ? { ...ds, last_test_ok: true, last_tested_at: r.tested_at ?? new Date().toISOString() } : ds)))
       toast.success(`数据源 #${id}: ${r.message}`)
     } catch (err: any) {
-      setTestResult((prev) => ({ ...prev, [id]: 'fail' }))
-      toast.error(`数据源 #${id}: ${err.message}`)
+      const detail = err?.message
+      const testedAt = detail && typeof detail === 'object' ? detail.tested_at : undefined
+      setItems((prev) => prev.map((ds) => (ds.id === id ? { ...ds, last_test_ok: false, last_tested_at: testedAt ?? new Date().toISOString() } : ds)))
+      toast.error(`数据源 #${id}: ${detail && typeof detail === 'object' ? detail.message : detail}`)
     } finally {
       setTesting(null)
     }
@@ -223,6 +280,8 @@ export default function DataSourcesPage() {
     return [...seen]
   }, [items])
   const filteredItems = filterTag ? items.filter((ds) => (ds.tags || []).includes(filterTag)) : items
+  /** H3：上次测试失败的数据源（异常汇总条） */
+  const failedItems = items.filter((ds) => ds.last_test_ok === false)
 
   return (
     <div className="mx-auto max-w-6xl p-6">
@@ -269,6 +328,26 @@ export default function DataSourcesPage() {
         </div>
       )}
 
+      {/* H3：异常数据源汇总条（存在上次测试失败的数据源时展示） */}
+      {failedItems.length > 0 && (
+        <div
+          data-testid="ds-health-alert"
+          className="mb-4 flex flex-wrap items-center gap-1.5 rounded-[12px] border border-[rgba(239,68,68,0.35)] bg-[rgba(239,68,68,0.08)] px-3 py-2 text-[12px] text-[#fca5a5]"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+            <line x1="12" y1="9" x2="12" y2="13" />
+            <line x1="12" y1="17" x2="12.01" y2="17" />
+          </svg>
+          <span className="font-medium">{failedItems.length} 个数据源上次测试失败：</span>
+          {failedItems.map((ds) => (
+            <span key={ds.id} className="rounded-md bg-[rgba(239,68,68,0.15)] px-1.5 py-0.5 font-medium">
+              {ds.name}
+            </span>
+          ))}
+        </div>
+      )}
+
       {loading && items.length === 0 ? (
         <CardListSkeleton count={6} />
       ) : loadError && items.length === 0 ? (
@@ -295,7 +374,8 @@ export default function DataSourcesPage() {
           {filteredItems.map((ds) => (
             <div key={ds.id} className="card card-hover rounded-[14px] flex flex-col p-4">
               <div className="flex items-center gap-2">
-                <StatusDot state={testing === ds.id ? 'testing' : testResult[ds.id] || 'none'} />
+                <StatusDot state={testing === ds.id ? 'testing' : ds.last_test_ok === true ? 'ok' : ds.last_test_ok === false ? 'fail' : 'none'} />
+                <HealthBadge ds={ds} testing={testing === ds.id} />
                 <span className="truncate text-[15px] font-semibold text-[var(--text)]">{ds.name}</span>
                 <span className={`badge ds-fade-in ml-auto inline-flex shrink-0 items-center gap-1.5 ${DB_BADGE[ds.db_type] || ''}`}>
                   <span className="h-1.5 w-1.5 rounded-full" style={{ background: DB_DOT[ds.db_type] || '#a1a1aa' }} />
