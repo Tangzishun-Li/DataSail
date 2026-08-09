@@ -5,14 +5,7 @@ import sys
 
 from playwright.sync_api import sync_playwright
 
-BASE = "http://localhost:5173"
-SHOTS = "/Users/litz/codespace/DataSail/docs/screenshots"
-
-results = []
-def check(name, cond, extra=""):
-    results.append((name, bool(cond)))
-    print(("  ok: " if cond else "  FAIL: ") + name + (f"  {extra}" if extra else ""))
-
+from e2e_common import BASE, SHOTS, check, summary
 def node_rects(page):
     return page.eval_on_selector_all(
         ".react-flow__node",
@@ -133,6 +126,4 @@ with sync_playwright() as p:
     check("0 JS error", len(js_errors) == 0, f"{js_errors[:3]}")
     browser.close()
 
-failed = [n for n, ok in results if not ok]
-print(f"\n{'全部通过' if not failed else str(len(failed)) + ' 项失败: ' + str(failed)} ({len(results)} 项)")
-sys.exit(1 if failed else 0)
+sys.exit(summary("Run 7 E2E"))

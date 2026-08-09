@@ -2,33 +2,9 @@
 # Run 9 E2E 冒烟：定时任务（新建 / 立即运行 / 最近运行 / 编辑 / 删除）
 # 前置：后端 :8000 + 前端 :5173 已运行（含最新代码）
 # 用法：/Users/litz/codespace/请帖/.venv/bin/python3 scripts/e2e_run9.py
-import json
-import urllib.error
-import urllib.request
-
 from playwright.sync_api import sync_playwright
 
-BASE = "http://localhost:5173"
-API = "http://127.0.0.1:8000"
-SHOTS = "/Users/litz/codespace/DataSail/docs/screenshots"
-
-results = []
-def check(name, cond, extra=""):
-    results.append((name, bool(cond)))
-    print(("  ok: " if cond else "  FAIL: ") + name + (f"  {extra}" if extra else ""))
-
-def api(path, method="GET", body=None, token=None):
-    req = urllib.request.Request(API + path, method=method)
-    req.add_header("Content-Type", "application/json")
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
-    data = json.dumps(body).encode() if body is not None else None
-    try:
-        with urllib.request.urlopen(req, data, timeout=10) as r:
-            return r.status, json.loads(r.read() or b"null")
-    except urllib.error.HTTPError as e:
-        return e.code, json.loads(e.read() or b"null")
-
+from e2e_common import BASE, SHOTS, check, api, summary
 def seed_published_flow():
     """清理旧 e2e 残留 → 新建数据源 + 流程 → 发布。返回 (token, flow_id, version, flow_name)。"""
     _, login = api("/api/auth/login", "POST", {"username": "admin", "password": "admin123"})
@@ -173,8 +149,4 @@ with sync_playwright() as p:
         print(f"  截图失败: {e}")
     browser.close()
 
-failed = [n for n, ok in results if not ok]
-print(f"\n结果: {len(results) - len(failed)}/{len(results)} 通过")
-if failed:
-    print("失败项:", failed)
-    raise SystemExit(1)
+raise SystemExit(summary("Run 9 E2E"))
