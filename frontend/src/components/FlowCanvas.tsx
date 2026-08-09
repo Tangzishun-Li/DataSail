@@ -931,7 +931,7 @@ export default function FlowCanvas({
       setNodes(remaining)
       commit(remaining, edgesRef.current, nextGroups)
     }, 160)
-  }, [selected, setNodes, setEdges, nodes, edges, pushHistory, commit, cancelPendingDelete])
+  }, [selected, setNodes, setEdges, nodes, edges, pushHistory, commit, flushPendingDelete])
 
   /* ---------- 复制 / 粘贴 / 快速复制（Ctrl/Cmd+C / V / D，框选多选后批量操作） ---------- */
   const clipboardRef = useRef<{ nodes: Node[]; edges: Edge[] } | null>(null)
