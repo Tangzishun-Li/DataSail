@@ -270,11 +270,11 @@ curl -X POST http://localhost:8080/api/schedules/1/run \
 |------|------|
 | [docs/design.md](docs/design.md) | 详细设计（已就位） |
 | [examples/inventory/README.md](examples/inventory/README.md) | 进销存验证 Demo 说明（已就位） |
-| CHANGELOG.md（随 Run16 落地） | 变更记录 |
-| docs/versioning.md（随 Run16 落地） | 版本规范 |
-| docs/roadmap.md（随 Run16 落地） | 路线图（含特大级展望） |
-| docs/update.md（随 Run16 落地） | 更新说明 |
-| docs/轨迹日志.md（随 Run16 落地） | 每轮迭代轨迹（发现 → 决策 → 落地） |
+| [CHANGELOG.md](CHANGELOG.md) | 变更记录（已就位） |
+| [docs/versioning.md](docs/versioning.md) | 版本规范（已就位） |
+| [docs/roadmap.md](docs/roadmap.md) | 路线图（含特大级展望，已就位） |
+| [docs/update.md](docs/update.md) | 更新说明（已就位） |
+| [docs/轨迹日志.md](docs/轨迹日志.md) | 每轮迭代轨迹（发现 → 决策 → 落地） |
 
 ## 开发约定
 
