@@ -2980,16 +2980,13 @@ function AiGenerateDialog({
       onClose={onClose}
       footer={
         <>
-          <button
-            onClick={onClose}
-            className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]"
-          >
+          <button onClick={onClose} className="btn-dialog">
             取消
           </button>
           <button
             onClick={() => result && onApply(result.flow_dsl)}
             disabled={!result}
-            className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb] disabled:cursor-not-allowed disabled:opacity-40"
+            className="btn-dialog btn-dialog-primary"
           >
             上画布
           </button>

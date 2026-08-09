@@ -64,7 +64,11 @@ const MOTION_CSS = `
   from { opacity: 0; transform: translateY(12px); }
   to { opacity: 1; transform: none; }
 }
-.ds-fade-in { animation: ds-fade-in 0.22s cubic-bezier(0.2, 0.8, 0.3, 1) both; }
+/* 注意：fill-mode 不可用 both/forwards —— 动画结束后的「填充态」会让元素永久保留
+   stacking context（opacity 动画），把页面内 fixed z-[100] 的抽屉/遮罩困在页面包装层
+   之下（顶栏 z-20 反而盖住抽屉，关闭按钮被顶栏按钮截获）。与 index.css 的
+   .ds-fade-in 保持一致：无 delay、结束态即自然态，默认 none 即可。 */
+.ds-fade-in { animation: ds-fade-in 0.22s cubic-bezier(0.2, 0.8, 0.3, 1); }
 .ds-slide-up { animation: ds-slide-up 0.28s cubic-bezier(0.2, 0.8, 0.3, 1) both; }
 /* Reveal 隐藏态（与对应 keyframes 的 from 帧一致，入场无跳变） */
 .ds-reveal { opacity: 0; }
