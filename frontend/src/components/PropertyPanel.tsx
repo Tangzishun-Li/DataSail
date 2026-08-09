@@ -18,11 +18,8 @@ interface Props {
   /** 字段字典：字段名 → 中文备注（问题9：节点编辑时也能看到字段含义） */
   fieldNotes?: Record<string, string>
   onOpenFieldNotes?: () => void
-<<<<<<< HEAD
   /** E1：当前节点的上游字段名（试运行 schema 优先，静态推断兜底；空 = 自由输入） */
-=======
   /** E2：上游节点最近一次试运行的输出字段（窗口函数节点分区/排序字段选择用） */
->>>>>>> data/t_2733bd79-e2-row_number-rank-lag
   upstreamFields?: string[]
 }
 
@@ -468,17 +465,21 @@ function SqlSourceEditor({
         placeholder='{ "status": "input.status" }'
         hint={'键 = SQL 参数名，值 = 请求字段（"input.xxx"）或常量。留空则同名匹配请求字段。'}
       />
+
+      <Field label="结果缓存（秒）" hint="0 = 关闭。开启后相同参数组合在有效期内复用查询结果，定时任务/开放端口高频调用不再重复压库。">
+        <Input
+          value={cfg.cache_ttl ?? 0}
+          onChange={(v) => patchCfg({ cache_ttl: v === '' ? 0 : Math.max(0, Math.floor(Number(v) || 0)) })}
+          type="number"
+        />
+      </Field>
     </>
   )
 }
 
 /* ---------- 主面板 ---------- */
 
-<<<<<<< HEAD
 export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes, upstreamFields = [] }: Props) {
-=======
-export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes, upstreamFields }: Props) {
->>>>>>> data/t_2733bd79-e2-row_number-rank-lag
   const data = node?.data as RFNodeData | undefined
   const cfg = useMemo(() => data?.config || {}, [data?.config])
   const [datasources, setDatasources] = useState<{ id: number; name: string; db_type: string }[]>([])
@@ -610,49 +611,7 @@ export default function PropertyPanel({ nodes, node, edge, onUpdateNode, onUpdat
 
         {nodeType === 'start' && <StartEditor cfg={cfg} patchCfg={patchCfg} />}
 
-<<<<<<< HEAD
         {nodeType === 'sql_source' && <SqlSourceEditor cfg={cfg} patchCfg={patchCfg} datasources={datasources} />}
-=======
-        {nodeType === 'sql_source' && (
-          <>
-            <Field label="数据源">
-              <Select
-                value={cfg.datasource_id ?? ''}
-                options={['', ...datasources.map((ds) => ds.id)]}
-                onChange={(v) => patchCfg({ datasource_id: v === '' ? null : Number(v) })}
-                placeholder="未选择"
-                optionLabels={{
-                  ...Object.fromEntries(datasources.map((ds) => [ds.id, `#${ds.id} ${ds.name}（${ds.db_type}）`])),
-                }}
-              />
-              {datasources.length === 0 && <div className="mt-1 hint">暂无数据源，请先到「数据源」页创建。</div>}
-            </Field>
-            <TextArea
-              label="SQL（只读查询）"
-              value={cfg.sql}
-              onChange={(v) => patchCfg({ sql: v })}
-              rows={8}
-              placeholder={"SELECT * FROM orders WHERE status = '{{status}}'"}
-              hint={'{{参数名}} 为绑定参数（防注入）；参数值来自请求体或「开始」节点。'}
-            />
-            <JsonArea
-              label="参数映射（可选）"
-              value={cfg.params ?? {}}
-              onChange={(v) => patchCfg({ params: v })}
-              rows={5}
-              placeholder='{ "status": "input.status" }'
-              hint={'键 = SQL 参数名，值 = 请求字段（"input.xxx"）或常量。留空则同名匹配请求字段。'}
-            />
-            <Input
-              label="结果缓存（秒）"
-              value={cfg.cache_ttl ?? 0}
-              onChange={(v) => patchCfg({ cache_ttl: v === '' ? 0 : Math.max(0, Math.floor(Number(v) || 0)) })}
-              type="number"
-              hint="0 = 关闭。开启后相同参数组合在有效期内复用查询结果，定时任务/开放端口高频调用不再重复压库。"
-            />
-          </>
-        )}
->>>>>>> data/t_782f6cb9-e3-sql-ttl
 
         {nodeType === 'http_source' && <HttpSourceEditor cfg={cfg} patchCfg={patchCfg} />}
 

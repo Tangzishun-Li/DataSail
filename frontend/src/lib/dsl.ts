@@ -46,13 +46,12 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
       return { expressions: [] }
     case 'branch':
       return { condition: '' }
-<<<<<<< HEAD
     case 'chart':
       return { chart_type: 'bar', x_field: '', series: [], aggregate: 'sum' }
 
     case 'validate':
       return { mode: 'report', rules: [] }
-=======
+
     case 'window':
       return {
         function: 'row_number',
@@ -63,7 +62,6 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
         offset: 1,
         default: null,
       }
->>>>>>> data/t_2733bd79-e2-row_number-rank-lag
     case 'output':
       return { fields: [] }
     case 'note':

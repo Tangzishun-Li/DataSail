@@ -199,7 +199,6 @@ const OP_LABEL: Record<string, string> = {
   limit: '分页/截断',
 }
 
-<<<<<<< HEAD
 const CHART_TYPE_LABEL: Record<string, string> = {
   bar: '柱状图',
   line: '折线图',
@@ -212,12 +211,12 @@ const AGG_LABEL: Record<string, string> = {
   count: '计数',
   min: '最小',
   max: '最大',
-=======
+}
+
 const WINDOW_LABEL: Record<string, string> = {
   row_number: '编号 row_number',
   rank: '排名 rank',
   dense_rank: '排名 dense_rank',
   lag: '前一行 lag',
   lead: '后一行 lead',
->>>>>>> data/t_2733bd79-e2-row_number-rank-lag
 }

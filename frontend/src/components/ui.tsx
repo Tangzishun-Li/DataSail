@@ -223,11 +223,7 @@ export function MultiSelect({
                 e.stopPropagation()
                 toggle(v)
               }}
-<<<<<<< HEAD
               className="rounded-full p-0.5 text-[color-mix(in_srgb,var(--accent)_60%,white)] transition-colors hover:bg-[color-mix(in_srgb,var(--accent)_20%,transparent)] hover:text-[color-mix(in_srgb,var(--accent)_70%,white)]"
-=======
-              className="cursor-pointer rounded-full p-0.5 text-[#93c5fd]/60 transition-colors hover:bg-[#3b82f6]/20 hover:text-[#93c5fd]"
->>>>>>> data/t_2733bd79-e2-row_number-rank-lag
               title="移除"
             >
               <svg width="7" height="7" viewBox="0 0 8 8" fill="none">

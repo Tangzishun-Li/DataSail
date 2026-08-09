@@ -11,7 +11,6 @@ const S = {
 
 const SECTIONS = [
   { id: 'sec-quick', no: '01', title: '快速开始', sub: '5 分钟跑通第一个数据端口' },
-<<<<<<< HEAD
   { id: 'sec-templates', no: '02', title: '流程模板库', sub: '8 个场景模板 · 一键新建' },
   { id: 'sec-datasource', no: '03', title: '数据源', sub: 'MySQL / PostgreSQL / SQLite' },
   { id: 'sec-nodes', no: '04', title: '节点参考', sub: '9 种节点 · 傻瓜式 + 专业式' },
@@ -20,15 +19,6 @@ const SECTIONS = [
   { id: 'sec-benchmark', no: '07', title: '思维链基准', sub: '18 节点电商经营分析' },
   { id: 'sec-interact', no: '08', title: '编辑体验', sub: '功能区 · 撤销重做 · 手势 · 字段字典' },
   { id: 'sec-share', no: '09', title: '导入导出与分享', sub: '跨环境迁移 · 只读链接' },
-=======
-  { id: 'sec-datasource', no: '02', title: '数据源', sub: 'MySQL / PostgreSQL / SQLite' },
-  { id: 'sec-nodes', no: '03', title: '节点参考', sub: '10 种节点 · 傻瓜式 + 专业式' },
-  { id: 'sec-api', no: '04', title: '发布与开放 API', sub: '版本迭代 · curl 调用 · 错误码' },
-  { id: 'sec-apikey', no: '05', title: 'API Key', sub: '作用域 · 过期 · 限流' },
-  { id: 'sec-benchmark', no: '06', title: '思维链基准', sub: '18 节点电商经营分析' },
-  { id: 'sec-interact', no: '07', title: '编辑体验', sub: '功能区 · 撤销重做 · 手势 · 字段字典' },
-  { id: 'sec-share', no: '08', title: '导入导出与分享', sub: '跨环境迁移 · 只读链接' },
->>>>>>> data/t_2733bd79-e2-row_number-rank-lag
   { id: 'sec-faq', no: '09', title: '常见问题', sub: '布局 / 保存 / 管理' },
 ]
 
@@ -216,11 +206,7 @@ export default function DocsPage() {
         </Card>
 
         {/* 节点参考 */}
-<<<<<<< HEAD
         <h2 id="sec-nodes" className={S.h2}>4. 节点参考（10 种）</h2>
-=======
-        <h2 id="sec-nodes" className={S.h2}>3. 节点参考（10 种）</h2>
->>>>>>> data/t_2733bd79-e2-row_number-rank-lag
         <div className="grid gap-3 sm:grid-cols-2">
           <Card title="开始">
             声明请求参数（名称/类型/必填/默认值/说明）。试运行与开放 API 的表单都由它自动生成；
@@ -252,19 +238,18 @@ export default function DocsPage() {
           <Card title="条件分支">
             if/else 路由：连两条出边并在连线属性中分别设「是」「否」。
           </Card>
-<<<<<<< HEAD
           <Card title="图表">
             数据处理完直接在画布里出图（对标 DataEase/Tableau 的「数据即视图」）：
             配置图表类型（柱状/折线/饼图）、X 轴分组字段、数值系列（可多系列）与聚合方式
             （求和/平均/计数/最小/最大）。聚合发生在引擎侧（纯数据计算，无 UI 依赖），
             试运行后图表节点卡片下方与结果面板直接渲染图表；发布后开放端口
             <span className={S.code}>?format=chart</span> 返回同样的图表配置 JSON，前端可复用渲染。
-=======
+          </Card>
+
           <Card title="窗口函数">
             over() 分区排序：row_number 编号 / rank、dense_rank 排名（并列跳号或不跳号）/
             lag、lead 取前后行（环比）。分区内排序后计算，输出保持原行序并追加一列，
             可配合「数据转换 · 分页」做分组 TopN。
->>>>>>> data/t_2733bd79-e2-row_number-rank-lag
           </Card>
           <Card title="输出">
             最终 JSON 响应：字段裁剪与重命名（空数组 = 全部字段）。
