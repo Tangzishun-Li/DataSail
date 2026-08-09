@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { ApiError, clearToken, flowApi, openApiUrl } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import ShareDialog from '../components/ShareDialog'
+import SharesDialog from '../components/SharesDialog'
 import { LoadError } from '../components/Skeleton'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { copyText } from '../lib/clipboard'
@@ -127,6 +128,8 @@ export default function FlowsPage() {
   const [templateOpen, setTemplateOpen] = useState(false)
   const [tplBusy, setTplBusy] = useState(false)
   const [sharing, setSharing] = useState<FlowItem | null>(null)
+  /** H5：分享管理一览（全部活跃分享 + 过期倒计时 + 一键撤销） */
+  const [sharesOpen, setSharesOpen] = useState(false)
   const [importing, setImporting] = useState(false)
   const importRef = useRef<HTMLInputElement>(null)
   const [copiedId, setCopiedId] = useState<number | null>(null)
@@ -388,6 +391,18 @@ export default function FlowsPage() {
               <path d="M8 2v8M5 7l3 3 3-3M2 13h12" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
             {importing ? '导入中…' : '导入'}
+          </button>
+          {/* H5：全部活跃分享一览（过期倒计时 + 一键撤销） */}
+          <button onClick={() => setSharesOpen(true)} className="btn" title="查看全部活跃分享链接（含过期倒计时，可一键撤销）">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+              <path
+                d="M6.5 9.5 9.5 6.5M7 11.2 5.8 12.4a2.6 2.6 0 0 1-3.7-3.7L4.2 6.6a2.6 2.6 0 0 1 3.7 0M9 4.8 10.2 3.6a2.6 2.6 0 0 1 3.7 3.7L11.8 9.4a2.6 2.6 0 0 1-3.7 0"
+                stroke="currentColor"
+                strokeWidth="1.3"
+                strokeLinecap="round"
+              />
+            </svg>
+            分享管理
           </button>
           <button onClick={() => setPickerOpen(true)} className="btn" title="从场景模板库新建流程">
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
@@ -765,6 +780,9 @@ export default function FlowsPage() {
           onChanged={(m) => toast.success(m)}
         />
       )}
+
+      {/* H5：分享管理一览（全部活跃分享 + 过期倒计时 + 一键撤销） */}
+      {sharesOpen && <SharesDialog onClose={() => setSharesOpen(false)} onChanged={(m) => toast.success(m)} />}
     </div>
   )
 }
