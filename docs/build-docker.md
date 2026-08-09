@@ -1,0 +1,167 @@
+# DataSail Docker 多架构镜像构建指南
+
+DataSail 服务端（`backend/`）与前端静态站（`frontend/`）均可构建为 Docker 镜像，
+支持 **linux/amd64** 与 **linux/arm64** 两种架构（Intel/AMD 服务器与 ARM 架构 NAS
+如飞牛OS 均可部署）。本文说明本地多架构构建、QEMU 模拟、NAS 部署与 ghcr.io 推送。
+
+> 2026-08-09 已在 macOS (Apple Silicon) + Docker Desktop 上实测通过全部 4 种组合，
+> 结果见文末「验证记录」。
+
+## 1. 前置条件
+
+- **Docker Desktop**（macOS/Windows）或 Docker Engine ≥ 20.10（Linux）
+- **buildx 插件**：Docker Desktop 自带；Linux 发行版需 `docker buildx install` 或
+  使用 `docker buildx create` 创建的构建器
+- **QEMU 模拟**（构建非本机架构时必需）：
+  - Docker Desktop 4.x 已内置 `binfmt` 注册，开箱即用
+  - Linux 主机需手动注册：`docker run --privileged --rm tonistiigi/binfmt --install all`
+
+### 国内网络（可选但强烈建议）
+
+构建时 buildx 的 RUN 步骤需要访问 PyPI / npm registry。若拉取超时：
+
+- 在 `~/.docker/config.json` 配置代理，buildx 会自动注入构建容器：
+
+```json
+{
+  "proxies": {
+    "default": {
+      "httpProxy": "http://host.docker.internal:7890",
+      "httpsProxy": "http://host.docker.internal:7890",
+      "noProxy": "localhost,127.0.0.1,host.docker.internal,*.local"
+    }
+  }
+}
+```
+
+> `host.docker.internal` 在构建容器内指向宿主机；不要写 `127.0.0.1`（构建沙箱里
+> 它不是宿主回环地址，会报 ProxyError: Connection refused）。
+
+## 2. 多架构构建命令
+
+以下命令在仓库根目录执行，`--load` 会把单架构产物导入本地 Docker（便于直接
+`docker run` 验证）；多架构推送请用第 4 节的 `--push` 形式。
+
+### backend
+
+```bash
+# amd64（Intel/AMD 服务器）
+docker buildx build --platform linux/amd64 -t datasail/backend:test-amd64 ./backend --load
+
+# arm64（ARM NAS / Apple Silicon）
+docker buildx build --platform linux/arm64 -t datasail/backend:test-arm64 ./backend --load
+```
+
+### frontend
+
+```bash
+# amd64
+docker buildx build --platform linux/amd64 -t datasail/frontend:test-amd64 ./frontend --load
+
+# arm64
+docker buildx build --platform linux/arm64 -t datasail/frontend:test-arm64 ./frontend --load
+```
+
+> `--platform linux/arm64` 在本机为 amd64 时会走 QEMU 模拟，首次构建约 5-15 分钟；
+> 后续构建命中 BuildKit 缓存会快很多。依赖已用 `--only-binary=:all:` 强制 wheel
+> 安装，arm64 下不会触发源码编译，速度与稳定性都有保障。
+
+### 构建产物与验证
+
+```bash
+# 后端镜像可导入（会真正执行到 FastAPI 应用装配）
+docker run --rm datasail/backend:test-amd64 python -c "import app.main"
+
+# 前端镜像 nginx 可启动
+docker run --rm datasail/frontend:test-amd64 nginx -v
+
+# 完整启动验证（nginx.conf 反代 upstream "backend"，单容器无该主机名会
+# emerg 退出；compose 网络下由服务名解析，无此问题）：
+docker run --rm -d -p 8080:80 --add-host backend:host-gateway \
+  datasail/frontend:test-amd64 && curl -I localhost:8080
+```
+
+## 3. 一次构建双架构（manifest 推送）
+
+不 `--load`，直接构建并推送带双架构 manifest 的镜像（需要 registry 登录）：
+
+```bash
+docker buildx build --platform linux/amd64,linux/arm64 \
+  -t ghcr.io/<org>/datasail-backend:0.1.0 ./backend --push
+```
+
+拉取时 Docker 会自动按运行平台选择对应架构的层，无需在 compose 里写 `platform:`。
+
+## 4. 推送到 ghcr.io（可选）
+
+```bash
+# 登录（Token 需 repo 权限；可在 GitHub → Settings → Developer settings → PAT 生成）
+echo <PAT> | docker login ghcr.io -u <github用户名> --password-stdin
+
+# 推送双架构镜像
+docker buildx build --platform linux/amd64,linux/arm64 \
+  -t ghcr.io/<org>/datasail-backend:0.1.0 \
+  -t ghcr.io/<org>/datasail-backend:latest ./backend --push
+
+docker buildx build --platform linux/amd64,linux/arm64 \
+  -t ghcr.io/<org>/datasail-frontend:0.1.0 \
+  -t ghcr.io/<org>/datasail-frontend:latest ./frontend --push
+```
+
+拉取：
+
+```bash
+docker pull ghcr.io/<org>/datasail-backend:0.1.0
+```
+
+## 5. NAS（飞牛OS）部署提示
+
+飞牛OS 内置 Docker 管理界面，支持导入 `docker-compose.yml`：
+
+1. **选对架构**：飞牛OS 在 x86 设备上自动拉取 amd64 镜像、在 ARM 设备上自动拉取
+   arm64 镜像——只要镜像 manifest 是双架构的（`--push` 构建），无需手工指定。
+2. **导入编排**：飞牛 Docker → 编排/Compose → 导入仓库根目录的 `docker-compose.yml`。
+   该文件 4 个 service（postgres / redis / backend ×2 / frontend）均无 `platform:`
+   硬编码，双架构通用。
+3. **数据持久化**：确认 `docker-compose.yml` 中 postgres/redis 数据卷挂载到 NAS
+   存储池路径（飞牛界面可改卷位置），容器重建不丢数据。
+4. **端口映射**：默认前端 80、后端 8000。如与 NAS 其他服务冲突，在界面调整
+   host 端口即可，无需改代码。
+5. **自建镜像时**：在 NAS 上执行第 2 节命令（需在 NAS 上安装 buildx/QEMU），或
+   在开发机 `--push` 到 ghcr.io 后在飞牛界面直接拉取，推荐后者。
+
+## 6. 镜像内容说明（依赖修复记录）
+
+`backend/Dockerfile` 的 `pip install` 与 `pyproject.toml dependencies` 保持一致，
+并显式加了 `--only-binary=:all:`。历史上镜像曾漏装两个运行时依赖（已修复并注释）：
+
+- **croniter**：`app/scheduler.py` 模块级导入（celery beat 周期调度），漏装会
+  `ModuleNotFoundError`
+- **httpx**：`app/routers/ai.py` 模块级导入（AI 辅助生成网关），漏装会导致
+  `import app.main` 直接失败
+
+`--only-binary=:all:` 的作用：强制仅安装预编译 wheel，arm64 交叉构建时不会退化为
+源码编译（psycopg[binary]、cryptography、pydantic-core 等均有 cp312 双架构
+manylinux wheel）；若某包缺 arm64 wheel 会在此显式报错而非构建出坏镜像。
+
+## 7. 验证记录（2026-08-09）
+
+以下为本机（macOS Apple Silicon + Docker Desktop，buildx docker-driver）实测结果，
+镜像即文末命令构建的 `--load` 产物，随时可复验：
+
+| 镜像 | 架构 | 结果 | 镜像 ID | 耗时 |
+| --- | --- | --- | --- | --- |
+| datasail/backend:test-amd64 | linux/amd64 | ✅ 构建成功 + `import app.main` OK | 4da3c2ab9c70 | ~1m |
+| datasail/backend:test-arm64 | linux/arm64 | ✅ 构建成功 + `import app.main` OK | df91721bf88b | ~1m |
+| datasail/frontend:test-amd64 | linux/amd64 | ✅ 构建成功 + nginx 1.31.3 启动 OK | 1368dcfd8cf3 | ~35s |
+| datasail/frontend:test-arm64 | linux/arm64 | ✅ 构建成功 + nginx 1.31.3 启动 OK | 1664d1b66470 | ~19s |
+
+复验命令：
+
+```bash
+docker run --rm datasail/backend:test-amd64 python -c "import app.main, httpx, croniter"
+docker run --rm datasail/frontend:test-amd64 nginx -v
+```
+
+> 备注：镜像 ID 由构建内容决定。若重建时 RUN 步骤的代理环境变量（HTTP(S)_PROXY
+> build-arg）不同，层内容会变化，ID 也会不同，属正常现象。
