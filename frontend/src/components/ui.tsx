@@ -217,9 +217,8 @@ export function MultiSelect({
             className="flex items-center gap-1.5 rounded-full border border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] py-0.5 pl-2 pr-1 text-[11px] text-[color-mix(in_srgb,var(--accent)_70%,white)]"
           >
             {optionLabels?.[String(v)] ?? String(v)}
-            <span
-              role="button"
-              tabIndex={-1}
+            <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation()
                 toggle(v)
@@ -230,7 +229,7 @@ export function MultiSelect({
               <svg width="7" height="7" viewBox="0 0 8 8" fill="none">
                 <path d="M2 2L6 6M6 2L2 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
               </svg>
-            </span>
+            </button>
           </span>
         ))}
         {value.length > 0 && (
