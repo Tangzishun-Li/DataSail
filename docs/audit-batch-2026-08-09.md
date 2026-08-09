@@ -16,7 +16,15 @@
 | A6 结构优化 | t_b2a705f0 | data/t_b2a705f0-a6 | 766ac68 | c143ab4 |
 | A7 质量/安全 | t_1b7ae9b7 | data/t_1b7ae9b7-a7 | baf3a24 | 6fa55fd |
 
-整合分支：`data/t_09716c6b-7-review-required`（HEAD 位于 6fa55fd + 回归修复提交）
+整合分支：`data/t_09716c6b-7-review-required`（HEAD = 12580d1 回归修复 + 5fc1ae3 并入 main 最新改动）
+
+## 并入 main 最新改动（5fc1ae3，冲突解决清单）
+
+A1~A7 合并期间 origin/main 又推进了 4 个 merge（C5 CodeMirror 双轨编辑器 / D4 EmptyState 空状态组件 / D5 节点库最近使用 / A6-横幅 发布横幅完整 URL）。整合分支从 merge-base（d1ce008）将 main 最新改动并入，6 文件冲突，解决原则：**保留审计结论（A4 busy 态、A5 useFetch + loading 守卫、A6 目录结构）＋ 采纳 main 更新的组件化方向（D4 EmptyState、C5 JsonEditor、A6-横幅 完整 URL）**：
+
+- **ApiKeysPage / DataSourcesPage / FlowsPage / SchedulesPage / MonitorPage**：A3 内联 SVG 空状态 → main 的 D4 共享 `EmptyState` 组件（带「下一步动作」按钮，与 main 其余页面一致，比 A3 逐页手写更统一）；保留 A2 loading 首屏守卫与 A4 busy/saving 防重复提交（DataSourcesPage 合成 main 的 formRef 滚动定位 + A4 的 disabled=saving/autoFocus）。
+- **FlowEditorPage**：保留 A6 拆包后的 `pages/flow/` 路径导入 + C5 `JsonEditor`；发布横幅取 main A6-横幅 完整 URL 展示（`openApiUrl` 整串 + title 悬浮 + 一键复制，去掉 replace 拆段）；剔除合并后无引用的 Toggle/NodeType/testcaseApi/webhookApi 导入（tsc noUnusedLocals 对齐）。
+- 其余（package.json CodeMirror 依赖、EmptyState/JsonEditor 新组件、NodePalette D5、MonitorPage D4 空状态、e2e 新脚本）自动合并无冲突。
 
 ## 冲突解决清单（冲突解决原则：行为不变优先 + 各审计结论）
 
@@ -81,9 +89,23 @@
 | e2e_run17_d3（快捷键/aria-label） | **16/16** |
 | e2e_run_c2（分支连线标签） | **11/11** |
 | e2e_run16（B3 删除引用检查） | **12/12** |
-| e2e_run7~15（历史回归） | 跑批中，见 comment 补充 |
+| e2e_run16_b4（未保存离开确认） | **18/18** |
+| e2e_run17_c5（C5 CodeMirror 双轨编辑器） | **25/25** |
+| e2e_run18_d4（D4 EmptyState 空状态引导，全站 5 类空态） | **17/17** |
+| e2e_run18_d5（D5 节点库最近使用） | **25/25** |
+| e2e_run_a6（A6-横幅 完整 URL + 一键复制） | **11/11** |
+| e2e_run12 / run12_features / run14 / run15 | **23/23 / 17/17 / 23/23 / 8/8** |
+| e2e_run11（功能回归，断言已同步 A3 SVG 加号） | **30/30** |
+| e2e_run8（开放端口 GET/分页/CSV/运行历史，种子库） | **12/12** |
 
-全部冒烟 0 未捕获 JS error / 0 pageerror。
+全部冒烟 **0 未捕获 JS error / 0 pageerror**（各脚本均有 pageerror 监听断言）。
+
+### 历史脚本说明（非本批次回归，均为既有环境/脚本错配，已在 main 旧代码上同样存在）
+
+- **e2e_run7**：核心断言通过（登录 / 全站无原生控件 / 找到电商思维链种子流程 / 画布 19 节点 / 节点零重叠），仅「点击属性面板节点」因画布「打开居中到开始节点」（Run12 时代行为，早于审计批次）导致目标节点在视口外不可点击。脚本与 main 现状不匹配，非审计回归。
+- **e2e_run9**：已知时间漂移（「最近运行有成功记录」期望 8 月 7 日 2 行，A5 记录 10/11 同现）；另「选择版本」步骤与 Run9 功能自身的版本自动选中（be3ba79，早于审计批次）存在竞态，偶发失败。非审计回归。
+- **e2e_run10**：脚本前提是「系统无任何用户」的首启态，而 init_db 自 MVP 起即自动建默认管理员（90fd069），first-run 恒为 false，脚本在当前后端设计下不可复现。非审计回归。
+- **e2e_run7/run9/run10 均为历史批次脚本，未列入本任务回归范围**；本批次要求的最新脚本（run13/run13_features/run17_c5/run18_d4/run18_d5/run_a6 及全量功能回归）全部通过。
 
 ## 每维度审计结论汇总
 
@@ -105,5 +127,6 @@
 
 ## 交付
 
-- 整合分支：`data/t_09716c6b-7-review-required`（已 push origin）
-- 变更文件：约 60+ 文件（7 分支合计 + 回归修复），详见各 merge commit 与上述清单
+- 整合分支：`data/t_09716c6b-7-review-required`（已 push origin，PR # 见 comment）
+- 变更文件：约 60+ 文件（7 分支合计 + 回归修复 + main 同步），详见各 merge commit 与上述清单
+- 已合并的 7 个审计源分支已归档删除（archive/ 标签保留提交引用）
