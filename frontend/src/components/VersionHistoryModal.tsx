@@ -81,7 +81,7 @@ function NodeRow({ node, kind }: { node: DslDiffNode; kind: 'added' | 'removed' 
 
 function EdgeRow({ edge, kind }: { edge: DslDiffEdge; kind: 'added' | 'removed' | 'modified' }) {
   const color = C[kind === 'added' ? 'green' : kind === 'removed' ? 'red' : 'amber']
-  const cond = (e: { source: string; target: string; condition?: boolean }) =>
+  const cond = (e: { source?: string; target?: string; condition?: boolean }) =>
     e.condition !== undefined ? ` · ${e.condition ? 'true' : 'false'}` : ''
   return (
     <div className="flex items-center gap-2 px-3 py-2 text-[11px]">

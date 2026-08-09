@@ -1,5 +1,18 @@
 // API 客户端：JWT 管理 + fetch 封装
-import type { AuditLogItem, DataSource, FlowDSL, NotificationItem, ScheduleItem, ScheduleRun, StatsOverview } from '../types'
+import type {
+  ApiKeyItem,
+  AuditLogItem,
+  DataSource,
+  FileAsset,
+  Flow,
+  FlowDSL,
+  FlowRun,
+  NotificationItem,
+  RunDiff,
+  ScheduleItem,
+  ScheduleRun,
+  StatsOverview,
+} from '../types'
 
 const TOKEN_KEY = 'datasail_token'
 
@@ -174,7 +187,7 @@ export const filesApi = {
   upload: (file: File) => {
     const fd = new FormData()
     fd.append('file', file)
-    return api<{ id: number; filename: string; size: number; sheet_names: string[] }>('/api/files', {
+    return api<FileAsset>('/api/files', {
       method: 'POST',
       body: fd,
     })
@@ -183,7 +196,7 @@ export const filesApi = {
     api<{ schema: { name: string; type: string }[]; records: any[]; total: number }>(
       `/api/files/${id}/preview?rows=5&sheet=${encodeURIComponent(sheet)}&has_header=${hasHeader}`
     ),
-  list: () => api<{ id: number; filename: string; size: number; sheet_names: string[] }[]>('/api/files'),
+  list: () => api<FileAsset[]>('/api/files'),
   remove: (id: number) => api(`/api/files/${id}`, { method: 'DELETE' }),
 }
 
@@ -204,16 +217,16 @@ export const aiApi = {
 }
 
 export const flowApi = {
-  list: (archived = false) => api(`/api/flows${archived ? '?archived=true' : ''}`),
-  create: (body: any) => api('/api/flows', { method: 'POST', body: JSON.stringify(body) }),
-  get: (id: number) => api(`/api/flows/${id}`),
-  getDsl: (id: number) => api(`/api/flows/${id}/dsl`),
-  update: (id: number, body: any) => api(`/api/flows/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
-  patch: (id: number, body: any) => api(`/api/flows/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  list: (archived = false) => api<Flow[]>(`/api/flows${archived ? '?archived=true' : ''}`),
+  create: (body: any) => api<Flow>('/api/flows', { method: 'POST', body: JSON.stringify(body) }),
+  get: (id: number) => api<Flow>(`/api/flows/${id}`),
+  getDsl: (id: number) => api<FlowDSL>(`/api/flows/${id}/dsl`),
+  update: (id: number, body: any) => api<Flow>(`/api/flows/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  patch: (id: number, body: any) => api<Flow>(`/api/flows/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   /** F9：星标收藏 / 取消收藏（列表置顶） */
-  star: (id: number, starred: boolean) => api(`/api/flows/${id}/star`, { method: 'PATCH', body: JSON.stringify({ starred }) }),
+  star: (id: number, starred: boolean) => api<Flow>(`/api/flows/${id}/star`, { method: 'PATCH', body: JSON.stringify({ starred }) }),
   remove: (id: number) => api(`/api/flows/${id}`, { method: 'DELETE' }),
-  duplicate: (id: number) => api(`/api/flows/${id}/duplicate`, { method: 'POST' }),
+  duplicate: (id: number) => api<Flow>(`/api/flows/${id}/duplicate`, { method: 'POST' }),
   publish: (id: number) => api(`/api/flows/${id}/publish`, { method: 'POST' }),
   versions: (id: number) => api(`/api/flows/${id}/versions`),
   /** C4：取任意历史版本的 DSL（只读，版本回滚预览用） */
@@ -292,7 +305,7 @@ export const webhookApi = {
 }
 
 export const apiKeyApi = {
-  list: () => api('/api/apikeys'),
+  list: () => api<ApiKeyItem[]>('/api/apikeys'),
   create: (body: any) => api('/api/apikeys', { method: 'POST', body: JSON.stringify(body) }),
   remove: (id: number) => api(`/api/apikeys/${id}`, { method: 'DELETE' }),
   toggle: (id: number, enabled: boolean) => api(`/api/apikeys/${id}?enabled=${enabled}`, { method: 'PATCH' }),
@@ -315,11 +328,11 @@ export const runsApi = {
     if (opts.days) p.set('days', String(opts.days))
     if (opts.source) p.set('source', opts.source)
     const qs = p.toString()
-    return api(`/api/runs${qs ? `?${qs}` : ''}`)
+    return api<{ items: FlowRun[]; total: number }>(`/api/runs${qs ? `?${qs}` : ''}`)
   },
-  get: (id: number) => api(`/api/runs/${id}`),
+  get: (id: number) => api<FlowRun>(`/api/runs/${id}`),
   /** 两次运行结果对比（D2）：against 为对比对象（上一次运行 id） */
-  diff: (id: number, against: number) => api(`/api/runs/${id}/diff?against=${against}`),
+  diff: (id: number, against: number) => api<RunDiff>(`/api/runs/${id}/diff?against=${against}`),
 }
 
 // ---------- F7 站内通知（失败/预警事件：列表 / 未读数 / 已读） ----------
