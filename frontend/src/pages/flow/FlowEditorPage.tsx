@@ -7,20 +7,20 @@ import ShareDialog from '../../components/ShareDialog'
 import { CanvasSkeleton, LoadError, TableSkeleton } from '../../components/Skeleton'
 import TemplatePickerModal from '../../components/TemplatePickerModal'
 import type { TemplatePick } from '../../components/TemplatePickerModal'
-import { ConfirmDialog, Modal, Segmented, Select } from '../../components/ui'
-import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi } from '../../api/client'
+import VersionHistoryModal from '../../components/VersionHistoryModal'
+import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../../components/ui'
+import { aiApi, ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../../api/client'
 import { applyLayout, needsLayout } from '../../lib/layout'
 import { toast } from '../../lib/toast'
 import { checkFlowHealth } from '../../lib/healthcheck'
 import type { HealthIssue } from '../../lib/healthcheck'
 import { bindTemplateDatasource, getTemplate } from '../../lib/templates'
 import { NODE_META } from '../../types'
-import type { DebugResult, FlowDSL, FlowRun, StartParam } from '../../types'
-import { DebugPanel, DebugParamInput } from './DebugPanel'
-import { RIBBON_ICONS, RIB_TABS, RibbonGroup, RibbonTool } from './RibbonBar'
-import { RunDetailDialog } from './RunDetailDialog'
-import { TestCasesDialog } from './TestCasesDialog'
-import { WebhookDialog } from './WebhookDialog'
+import type { DebugResult, FlowDSL, FlowNode, FlowRun, RunDiff, RunDiffRow, StartParam } from '../../types'
+
+// 按需加载 ECharts：只有试运行结果是图表节点时才拉取（避免全量打包爆体积）
+const ChartView = lazy(() => import('../components/ChartView'))
+frontend/src/pages/FlowEditorPage.tsx
 
 type EditorMode = 'visual' | 'json'
 /** Office 风格功能区标签页 */
@@ -37,6 +37,17 @@ function validateDebugJson(v: string): string | null {
     return e?.message ?? 'JSON 语法错误'
   }
 }
+
+/* ---------- C7：试运行参数预设（localStorage，按 flow_id 隔离） ---------- */
+type ParamsPreset = {
+  name: string
+  /** 已解析的参数对象（声明参数时 = debugParams；否则 = debugJson 解析结果） */
+  params: Record<string, any>
+  /** 未声明参数时的原始 JSON 文本（回填时原样恢复；声明参数时为空串） */
+  json: string
+  updated_at: number
+}
+const presetStorageKey = (flowId: number) => `ds_params_preset_${flowId}`
 
 export default function FlowEditorPage() {
   const { id } = useParams<{ id: string }>()
@@ -74,6 +85,12 @@ export default function FlowEditorPage() {
   const [runsOpen, setRunsOpen] = useState(false)
   const [runs, setRuns] = useState<FlowRun[] | null>(null)
   const [runsError, setRunsError] = useState('')
+  /* ---------- D2 运行结果对比 ---------- */
+  const [diffFor, setDiffFor] = useState<FlowRun | null>(null)
+  const [diff, setDiff] = useState<RunDiff | null>(null)
+  const [diffError, setDiffError] = useState('')
+  const [diffLoading, setDiffLoading] = useState(false)
+  const [diffOnlyChanged, setDiffOnlyChanged] = useState(true)
 
   /* ---------- Run 10 新增状态：功能区 / 字段字典 / 备注弹窗 / 撤销重做 / 归档删除 ---------- */
   const [ribbonTab, setRibbonTab] = useState<RibbonTab>('run')
@@ -86,12 +103,26 @@ export default function FlowEditorPage() {
   const [canRedo, setCanRedo] = useState(false)
   const [uiState, setUiState] = useState({ paletteOpen: true, panelOpen: true, minimapOn: true })
   const [confirmAction, setConfirmAction] = useState<null | 'archive' | 'delete'>(null)
+  /* ---------- C5：对齐菜单开关 ---------- */
+  const [alignOpen, setAlignOpen] = useState(false)
+  /* ---------- C7：试运行参数预设 UI 状态 ---------- */
+  const [presets, setPresets] = useState<ParamsPreset[]>([])
+  const [presetSaveOpen, setPresetSaveOpen] = useState(false)
+  const [presetNameDraft, setPresetNameDraft] = useState('')
+  /** 重名覆盖确认（保存时发现同名） */
+  const [presetOverwriteName, setPresetOverwriteName] = useState<string | null>(null)
+  const [presetManageOpen, setPresetManageOpen] = useState(false)
+  /** 待删除预设名（管理弹窗 → 确认框） */
+  const [presetToDelete, setPresetToDelete] = useState<string | null>(null)
   /* ---------- C2：分享弹窗 / 导入文件选择 ---------- */
   const [shareOpen, setShareOpen] = useState(false)
   const importFileRef = useRef<HTMLInputElement>(null)
   /* ---------- B1：发布/试运行前「体检」面板 ---------- */
   const [healthIssues, setHealthIssues] = useState<HealthIssue[] | null>(null)
   const [healthAction, setHealthAction] = useState<'run' | 'publish' | null>(null)
+  /* ---------- C4：版本历史弹窗（对比 diff / 预览旧 DSL / 一键回滚为新草稿） ---------- */
+  const [versionsOpen, setVersionsOpen] = useState(false)
+  const [rollbackConfirm, setRollbackConfirm] = useState<string | null>(null)
   const fieldNotesRef = useRef(fieldNotes)
   fieldNotesRef.current = fieldNotes
   /* ---------- Run 13：测试用例集 / Webhook / 运行详情 ---------- */
@@ -100,6 +131,13 @@ export default function FlowEditorPage() {
   const [runDetail, setRunDetail] = useState<FlowRun | null>(null)
   const [runDetailLoading, setRunDetailLoading] = useState(false)
   const [runDetailError, setRunDetailError] = useState('')
+  /* ---------- E4：AI 辅助生成（自然语言 → DSL 预览 → 上画布） ---------- */
+  /** null=探测中/失败（按钮照常显示，点击时报错）；false=未配置（隐藏按钮 + toast 原因） */
+  const [aiEnabled, setAiEnabled] = useState<boolean | null>(null)
+  const [aiOpen, setAiOpen] = useState(false)
+  /** 上画布前有未保存修改 → 先确认再替换 */
+  const [aiApplyPending, setAiApplyPending] = useState(false)
+  const [aiDraft, setAiDraft] = useState<FlowDSL | null>(null)
 
   // 未保存状态追踪：name/description/dsl 任一变化即 dirty
   const savedRef = useRef('')
@@ -172,1001 +210,876 @@ export default function FlowEditorPage() {
       .catch(() => setDatasources([]))
   }, [])
 
-  /* 画布广播的消息条（如模板生成提示）：detail 形如 {ok, text}；toast 系统自身事件（{type, text}）不在此列 */
-  useEffect(() => {
-    const onToast = (e: Event) => {
-      const d = (e as CustomEvent).detail as { ok?: boolean; text?: string } | undefined
-      if (!d || typeof d.ok !== 'boolean' || typeof d.text !== 'string') return // 忽略 toast 系统事件，防递归
-      flash(d.ok, d.text)
-    }
-    window.addEventListener('datasail:toast', onToast)
-    return () => window.removeEventListener('datasail:toast', onToast)
-  }, [])
 
-  /* ---------- 未保存离开提醒（返回按钮 / 浏览器前进后退 / 关闭窗口） ---------- */
+/* ============ 试运行侧栏 ============ */
 
-  /** 真正执行离开：清 dirty 标记后跳转（放弃修改与保存成功后共用） */
-  const doLeave = (target: string) => {
-    dirtyRef.current = false
-    savedRef.current = snapshot()
-    setLeavePending(null)
-    if (target === 'back') navigate('/flows')
-    else window.location.hash = target
+function DebugParamInput({
+  param,
+  value,
+  invalid,
+  onChange,
+}: {
+  param: StartParam
+  value: any
+  invalid?: boolean
+  onChange: (v: any) => void
+}) {
+  const cls = `input !w-40 font-mono text-xs ${invalid ? '!border-[#ef4444]' : ''}`
+  if (param.type === 'boolean') {
+    return (
+      <label className={`flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${invalid ? '!border-[#ef4444]' : 'border-[#333338] bg-[#232327]'} ${value ? 'text-[#86efac]' : 'text-[#6f6f78]'}`} title={param.description}>
+        <Toggle checked={!!value} onChange={onChange} />
+        {param.name}
+        {param.required && <span className="text-[#ef4444]">*</span>}
+      </label>
+    )
   }
-
-  const confirmLeave = () => {
-    if (leavePending) doLeave(leavePending.target)
-  }
-
-  /** B4：保存并离开——先落库，成功后走离开逻辑；失败则弹窗保持打开 */
-  const saveAndLeave = async () => {
-    if (!leavePending || leaveSaving) return
-    const target = leavePending.target
-    setLeaveSaving(true)
-    try {
-      await save({ silent: true })
-      doLeave(target)
-    } catch {
-      // save() 内部已 flash 失败原因；弹窗保持打开，用户可重试或改选放弃
-    } finally {
-      setLeaveSaving(false)
-    }
-  }
-
-  const backToFlows = () => {
-    if (dirtyRef.current) setLeavePending({ target: 'back' })
-    else navigate('/flows')
-  }
-
-  // 浏览器后退/前进（hash 变化）：有未保存内容时先还原并弹确认，不直接离开
-  useEffect(() => {
-    const onHashChange = () => {
-      const current = window.location.hash
-      if (dirtyRef.current && current !== lastHashRef.current) {
-        // replaceState 还原 URL（不触发 hashchange），等用户确认后再跳转
-        lastHashRef.current = current
-        history.replaceState(null, '', current)
-        setLeavePending({ target: current })
-      } else {
-        lastHashRef.current = current
-      }
-    }
-    window.addEventListener('hashchange', onHashChange)
-    return () => window.removeEventListener('hashchange', onHashChange)
-  }, [])
-
-  // 关闭窗口 / 刷新（桌面 App 退出）
-  useEffect(() => {
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (dirtyRef.current) {
-        e.preventDefault()
-        e.returnValue = ''
-      }
-    }
-    window.addEventListener('beforeunload', onBeforeUnload)
-    return () => window.removeEventListener('beforeunload', onBeforeUnload)
-  }, [])
-
-  /* ---------- 保存 / 发布 / 试运行 ---------- */
-
-  const save = useCallback(
-    async (opts?: { silent?: boolean }) => {
-      if (!dsl) return
-      try {
-        await flowApi.update(flowId, { name, description, dsl: { ...dsl, field_notes: fieldNotes } })
-        savedRef.current = snapshot()
-        dirtyRef.current = false
-        setSaveEpoch((e) => e + 1) // 强制重渲染刷新「未保存」标记
-        if (!opts?.silent) flash(true, '已保存')
-      } catch (err: any) {
-        flash(false, `保存失败：${err.message}`)
-        throw err
-      }
-    },
-    [dsl, flowId, name, description, fieldNotes, snapshot]
+  return (
+    <div className="flex items-center gap-1" title={param.description}>
+      <span className="text-[11px] text-[#a1a1aa]">
+        {param.name}
+        {param.required && <span className="ml-0.5 text-[#ef4444]">*</span>}
+      </span>
+      <input
+        className={cls}
+        type={param.type === 'integer' || param.type === 'float' ? 'number' : 'text'}
+        value={value ?? ''}
+        placeholder={param.default !== null && param.default !== undefined ? `默认 ${param.default}` : param.type}
+        onChange={(e) => onChange(param.type === 'integer' || param.type === 'float' ? (e.target.value === '' ? undefined : Number(e.target.value)) : e.target.value)}
+      />
+    </div>
   )
+}
 
-  /** 运行/发布前自动保存（用户要求：运行前提前保存）——有未保存修改时先落库再执行 */
-  const ensureSaved = useCallback(async () => {
-    if (dirtyRef.current) {
-      await save({ silent: true })
-      flash(true, '已自动保存，开始运行')
-    }
-  }, [save])
+/* ---------- C7：参数预设控件（下拉一键回填 + 保存 + 管理） ---------- */
+function PresetControls({
+  presets,
+  onApply,
+  onOpenSave,
+  onOpenManage,
+}: {
+  presets: ParamsPreset[]
+  onApply: (name: string) => void
+  onOpenSave: () => void
+  onOpenManage: () => void
+}) {
+  return (
+    <div className="flex items-center gap-1.5">
+      <div className="w-40">
+        <Select
+          value=""
+          options={presets.map((p) => p.name)}
+          optionLabels={Object.fromEntries(presets.map((p) => [p.name, `${p.name} · ${new Date(p.updated_at).toLocaleString()}`]))}
+          placeholder={presets.length ? '参数预设' : '无预设'}
+          searchable={false}
+          disabled={presets.length === 0}
+          onChange={(v) => {
+            if (v) onApply(String(v))
+          }}
+        />
+      </div>
+      <button type="button" onClick={onOpenSave} className="btn px-2 py-1 text-[11px]" title="把当前试运行参数保存为预设，之后在下拉选择即可一键回填并自动重跑">
+        保存为预设
+      </button>
+      <button type="button" onClick={onOpenManage} disabled={presets.length === 0} className="btn btn-ghost px-2 py-1 text-[11px]" title="管理参数预设（查看 / 删除）">
+        管理
+      </button>
+    </div>
+  )
+}
 
-  /* Ctrl/Cmd+S 保存（Shift 留给「发布 Ctrl/Cmd+Shift+S」，见下方快捷键组） */
+function DebugPanel({
+  debug,
+  onClose,
+  fieldNotes,
+  nodes,
+  onSelectNode,
+}: {
+  debug: DebugResult
+  onClose: () => void
+  fieldNotes?: Record<string, string>
+  /** P1-2：画布节点（把中间输出的裸 id 换成显示名 + 类型色点） */
+  nodes: FlowNode[]
+  /** P1-2：点击节点输出 → 画布选中并居中该节点 */
+  onSelectNode: (id: string) => void
+}) {
+  // 稳定引用：debug 不变时 records 数组引用不变（否则 useMemo 每次渲染都会重算）
+  const output = useMemo(() => debug.output?.records ?? [], [debug])
+  // P1-2：nodeId → { 显示名, 类型 }；缺失的节点回退「未知节点」，绝不把内部 id 摆到可见文本
+  const nodeMeta = useMemo(() => {
+    const m: Record<string, { label: string; type: string }> = {}
+    for (const n of nodes) m[n.id] = { label: n.label || NODE_META[n.type]?.label || '未知节点', type: n.type }
+    return m
+  }, [nodes])
+  // 全部列：跨所有记录取并集（不只从前 20 行采样，避免遗漏后续行才出现的字段）
+  const allCols = useMemo(() => {
+    const names = new Set<string>()
+    for (const r of output) for (const k of Object.keys(r)) names.add(k)
+    return [...names]
+  }, [output])
+  // A3：默认仅展示 8 列 × 20 行；「查看全部」展开为全列 + 分段加载（200 行/段）
+  const [expanded, setExpanded] = useState(false)
+  const [rowLimit, setRowLimit] = useState(20)
   useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && !e.shiftKey) {
-        e.preventDefault()
-        save()
-      }
-    }
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
-  }, [save])
+    // 新的试运行结果到达时复位，避免旧结果的展开/分页残留
+    setExpanded(false)
+    setRowLimit(20)
+  }, [debug])
+  const truncated = allCols.length > 8 || output.length > 20
+  const cols = expanded ? allCols : allCols.slice(0, 8)
+  const visibleRows = expanded ? output.slice(0, rowLimit) : output.slice(0, 20)
 
-  const doPublish = async () => {
-    if (publishing) return
-    setPublishing(true)
-    try {
-      // 运行前自动保存（用户要求：运行前提前保存）
-      await ensureSaved()
-      const r = await flowApi.publish(flowId)
-      setVersion(r.version)
-      setPublishInfo(r)
-      const vs = await flowApi.versions(flowId)
-      setVersions(vs ?? [])
-      flash(true, `已发布 ${r.version}（不影响旧版本 URL）`)
-    } catch (err: any) {
-      flash(false, `发布失败：${err.message}`)
-    } finally {
-      setPublishing(false)
+  /* Run 13：输出 CSV 下载（前端生成，含 BOM 方便 Excel 打开中文） */
+  const downloadCsv = () => {
+    if (!output.length) return
+    const names = new Set<string>()
+    for (const r of output) for (const k of Object.keys(r)) names.add(k)
+    const header = [...names]
+    const lines = [header.join(',')]
+    for (const r of output) {
+      lines.push(header.map((h) => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(','))
     }
+    const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `datasail-output-${Date.now()}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
   }
-
-  /** B1 体检：有问题 → 弹「体检结果」面板并中断；无问题 → 直接放行 */
-  const checkOrProceed = (action: 'run' | 'publish', proceed: () => void) => {
-    if (!dsl) return
-    const issues = checkFlowHealth(dsl)
-    if (issues.length) {
-      setHealthIssues(issues)
-      setHealthAction(action)
-      return
-    }
-    proceed()
-  }
-
-  const publish = () => checkOrProceed('publish', doPublish)
-
-  /** 体检面板「忽略并继续」：按用户意图强制放行 */
-  const continueHealthCheck = () => {
-    const action = healthAction
-    setHealthIssues(null)
-    setHealthAction(null)
-    if (action === 'run') doRunDebug()
-    else if (action === 'publish') doPublish()
-  }
-
-  const openRuns = async () => {
-    setRunsOpen(true)
-    setRuns(null)
-    setRunsError('')
-    try {
-      const data = await runsApi.list(flowId, 50)
-      setRuns(data.items ?? [])
-    } catch (err: any) {
-      setRunsError(err.message || '加载失败')
-    }
-  }
-
-  /** Run 13：打开单次运行详情（拉取完整入参/出参/节点耗时） */
-  const openRunDetail = async (r: FlowRun) => {
-    setRunDetailLoading(true)
-    setRunDetailError('')
-    setRunDetail(r) // 先显示列表里的摘要，再补充详情
-    try {
-      const full = await runsApi.get(r.id)
-      setRunDetail(full)
-    } catch (err: any) {
-      setRunDetailError(err.message || '加载失败')
-      flash(false, `加载运行详情失败：${err.message}`)
-    } finally {
-      setRunDetailLoading(false)
-    }
-  }
-
-  const doRunDebug = async () => {
-    let params = debugParams
-    if (!startParams.length) {
-      const err = validateDebugJson(debugJson)
-      if (err) {
-        flash(false, `试运行参数 JSON 格式错误：${err}`)
-        return
-      }
-      params = JSON.parse(debugJson || '{}')
-    }
-    const errors = startParams.filter((p) => p.required && (params[p.name] === undefined || params[p.name] === null || params[p.name] === ''))
-    setParamErrors(errors.map((p) => p.name))
-    if (errors.length) {
-      // P2：参数栏折叠时自动展开，让用户看到缺了什么
-      setParamsOpen(true)
-      flash(false, `缺少必填参数：${errors.map((p) => p.name).join('、')}`)
-      // A4：聚焦第一个错误参数输入框（错误可恢复——直接可改）
-      requestAnimationFrame(() => {
-        const el = document.querySelector<HTMLElement>('[data-invalid="true"]')
-        const inner = el?.querySelector<HTMLElement>('input,button') ?? el
-        inner?.focus()
-      })
-      return
-    }
-    if (startParams.length && !paramsOpen) {
-      setParamsOpen(true)
-      flash(false, '请先填写试运行参数，再点「试运行」')
-      return
-    }
-    setRunning(true)
-    try {
-      // 运行前自动保存（用户要求：运行前提前保存）——试运行跑的是落库后的 DSL
-      await ensureSaved()
-      const r = await flowApi.debugRun(flowId, params)
-      setDebug(r)
-    } catch (err: any) {
-      flash(false, `试运行失败：${err.message}`)
-    } finally {
-      setRunning(false)
-    }
-  }
-
-  const runDebug = () => checkOrProceed('run', doRunDebug)
-
-  /* 快捷键：Ctrl/Cmd+Enter 试运行、Ctrl/Cmd+Shift+S 发布、Ctrl/Cmd+Shift+L 自动整理（输入框内不劫持）
-     runDebug/publish 每次渲染都是新函数，用 ref 持有最新版，避免 effect 反复重挂 */
-  const runDebugRef = useRef(runDebug)
-  runDebugRef.current = runDebug
-  const publishRef = useRef(publish)
-  publishRef.current = publish
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null
-      const tag = t?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return
-      const mod = e.metaKey || e.ctrlKey
-      if (!mod) return
-      const k = e.key.toLowerCase()
-      if (k === 'enter') {
-        e.preventDefault()
-        runDebugRef.current()
-      } else if (k === 's' && e.shiftKey) {
-        e.preventDefault()
-        publishRef.current()
-      } else if (k === 'l' && e.shiftKey) {
-        e.preventDefault()
-        window.dispatchEvent(new Event('datasail:auto-layout'))
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
-
-  /* ---------- JSON 双轨（专业模式） ---------- */
-
-  const switchMode = (m: EditorMode) => {
-    if (m === 'json' && dsl) {
-      setJsonText(JSON.stringify(dsl, null, 2))
-      setJsonError('')
-    }
-    setMode(m)
-  }
-
-  const applyJson = () => {
-    try {
-      const parsed = JSON.parse(jsonText)
-      if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) {
-        setJsonError('DSL 必须是 { nodes: [...], edges: [...] } 结构')
-        return
-      }
-      // 字段字典跟随 JSON 顶层键（可选）
-      const notes = parsed.field_notes ?? {}
-      setFieldNotes(notes)
-      setDsl({ ...applyLayout(parsed), field_notes: notes }) // 自动布局：防止节点叠放
-      setLayoutEpoch((e) => e + 1) // 触发画布按实际节点尺寸自愈
-      setFocusEpoch((e) => e + 1) // P0-3：新内容重新走视口策略
-      setMode('visual')
-      flash(true, 'JSON 已应用并自动整理布局（记得保存）')
-    } catch (err: any) {
-      setJsonError(`JSON 格式错误：${err.message}`)
-    }
-  }
-
-  const formatJson = () => {
-    try {
-      setJsonText(JSON.stringify(JSON.parse(jsonText), null, 2))
-      setJsonError('')
-    } catch {
-      /* 不打断输入 */
-    }
-  }
-
-  /* C5：JSON 编辑器实时校验（CodeMirror 输入经 onChange 回传，逻辑与旧 textarea 一致） */
-  const handleJsonChange = (text: string) => {
-    setJsonText(text)
-    try {
-      JSON.parse(text)
-      setJsonError('')
-    } catch (err: any) {
-      setJsonError(`JSON 格式错误：${err.message}`)
-    }
-  }
-
-  /* ---------- Run 10：画布联动（字段字典合并 / 功能区事件） ---------- */
-
-  // 画布 emit 的 DSL 不含 field_notes（rfToDsl 只序列化 nodes/edges），这里补回去
-  const handleCanvasChange = useCallback((d: FlowDSL) => {
-    setDsl({ ...d, field_notes: fieldNotesRef.current })
-  }, [])
-
-  /* ---------- 空画布模板（问题7：一键生成骨架 + C3：场景模板库） ---------- */
-  const onTemplateRef = useRef<(e: Event) => void>(() => {})
-  const [pickerOpen, setPickerOpen] = useState(false)
-  const dslHolderRef = useRef<FlowDSL | null>(null)
-  dslHolderRef.current = dsl
-  useEffect(() => {
-    onTemplateRef.current = (e: Event) => {
-      const key = (e as CustomEvent).detail as string
-      const tpl = getTemplate(key)
-      if (!tpl || !dslHolderRef.current) return
-      // P1-4：画布非空时忽略模板应用（防双击按钮/重复事件把已有内容冲掉）
-      const current = dslHolderRef.current
-      if (!current || current.nodes.length > 0) {
-        flash(false, `画布已有 ${current?.nodes.length ?? 0} 个节点，请先清空再应用模板`)
-        return
-      }
-      applyTemplateToCanvas(tpl, null)
-    }
-  }, [])
-
-  /** 把模板应用到画布：深拷贝 + 绑定数据源 + 合并字段字典 + 自动布局 */
-  const applyTemplateToCanvas = (tpl: TemplatePick['tpl'], dsId: number | null) => {
-    const next = bindTemplateDatasource(tpl, dsId)
-    next.field_notes = { ...fieldNotesRef.current, ...tpl.field_notes }
-    setDsl(applyLayout(next))
-    setLayoutEpoch((e) => e + 1)
-    flash(true, `已应用模板「${tpl.name}」，调整后记得保存`)
-  }
-
-  // 事件监听只注册一次，处理器走 ref（拿到最新 dsl）
-  useEffect(() => {
-    const fn = (e: Event) => onTemplateRef.current(e)
-    const openPicker = () => setPickerOpen(true)
-    window.addEventListener('datasail:apply-template', fn)
-    window.addEventListener('datasail:open-template-picker', openPicker)
-    return () => {
-      window.removeEventListener('datasail:apply-template', fn)
-      window.removeEventListener('datasail:open-template-picker', openPicker)
-    }
-  }, [])
-
-  // 撤销/重做可用性 + 节点库/属性面板/小地图开关状态（画布通过事件上报）
-  useEffect(() => {
-    const onHistory = (e: Event) => {
-      const detail = (e as CustomEvent).detail as { canUndo: boolean; canRedo: boolean }
-      setCanUndo(detail.canUndo)
-      setCanRedo(detail.canRedo)
-    }
-    const onUiState = (e: Event) => {
-      const detail = (e as CustomEvent).detail as { paletteOpen: boolean; panelOpen: boolean; minimapOn: boolean }
-      setUiState(detail)
-    }
-    window.addEventListener('datasail:history', onHistory)
-    window.addEventListener('datasail:ui-state', onUiState)
-    return () => {
-      window.removeEventListener('datasail:history', onHistory)
-      window.removeEventListener('datasail:ui-state', onUiState)
-    }
-  }, [])
-
-  const canvasCmd = useCallback((name: string) => () => window.dispatchEvent(new Event(`datasail:${name}`)), [])
-
-  /* 文件类操作：另存为副本 / 导出（后端打包）/ 导入 / 分享 / 归档 / 删除 */
-  const duplicateFlow = async () => {
-    try {
-      const copy = await flowApi.duplicate(flowId)
-      flash(true, '已创建副本，正在打开…')
-      navigate(`/flows/${copy.id}`)
-    } catch (err: any) {
-      flash(false, `复制失败：${err.message}`)
-    }
-  }
-
-  /** 导出完整流程包（.flow.json）：后端打包 DSL + 字段字典 + 备注 + 版本说明 */
-  const exportFlow = async () => {
-    try {
-      await ensureSaved() // 先把未保存的修改落库，导出的才是最新内容
-      await flowApi.download(flowId, name)
-      flash(true, '已导出 .flow.json（含字段字典/备注/版本说明）')
-    } catch (err: any) {
-      flash(false, `导出失败：${err.message}`)
-    }
-  }
-
-  /** 导入流程包：创建新流程后跳转过去（warnings 在跳转前提示） */
-  const importFlowFile = async (file: File) => {
-    try {
-      const r = await flowApi.import(file)
-      const warns = r.warnings?.length ? `，${r.warnings.length} 项需注意（${r.warnings[0].message}）` : ''
-      flash(true, `导入成功：${r.flow.name}${warns}`)
-      setTimeout(() => navigate(`/flows/${r.flow.id}`), 1200)
-    } catch (err: any) {
-      flash(false, `导入失败：${err.message}`)
-    } finally {
-      if (importFileRef.current) importFileRef.current.value = ''
-    }
-  }
-
-  const doConfirmAction = async () => {
-    const action = confirmAction
-    setConfirmAction(null)
-    if (!action) return
-    try {
-      if (action === 'archive') {
-        await flowApi.patch(flowId, { archived: true })
-        flash(true, '已归档')
-      } else {
-        await flowApi.remove(flowId)
-        flash(true, '已删除')
-      }
-      navigate('/flows')
-    } catch (err: any) {
-      flash(false, `${action === 'archive' ? '归档' : '删除'}失败：${err.message}`)
-    }
-  }
-
-  /* 备注弹窗（问题7：点击展开多行编辑） */
-  const [noteDraft, setNoteDraft] = useState('')
-  const openNote = () => {
-    setNoteDraft(description)
-    setNoteOpen(true)
-  }
-  const saveNote = () => {
-    setDescription(noteDraft)
-    setNoteOpen(false)
-  }
-
-  /* 字段字典弹窗（问题9：字段名 → 中文名/业务备注） */
-  const [notesDraft, setNotesDraft] = useState<Record<string, string>>({})
-  const openFieldNotes = () => {
-    setNotesDraft({ ...fieldNotes })
-    setFieldNotesOpen(true)
-  }
-  const saveFieldNotes = () => {
-    const cleaned: Record<string, string> = {}
-    for (const [k, v] of Object.entries(notesDraft)) {
-      const key = k.trim()
-      if (key) cleaned[key] = v.trim()
-    }
-    setFieldNotes(cleaned)
-    setFieldNotesOpen(false)
-    flash(true, '字段字典已更新（记得保存）')
-  }
-
-  /* Run 13：字段字典自动提取——从 SQL/表达式/输出字段正则扫描，补全缺失条目 */
-  const extractFieldsAuto = async () => {
-    try {
-      const r = await flowApi.extractFields(flowId)
-      const existing = new Set(Object.keys(notesDraft).map((k) => k.trim()).filter(Boolean))
-      const missing = r.fields.filter((f) => !existing.has(f.name))
-      if (!missing.length) {
-        flash(true, '没有新的可提取字段（都已登记）')
-        return
-      }
-      const next = { ...notesDraft }
-      for (const f of missing) next[f.name] = ''
-      setNotesDraft(next)
-      flash(true, `已提取 ${missing.length} 个字段，补充中文名后保存`)
-    } catch (err: any) {
-      flash(false, `提取失败：${err.message}`)
-    }
-  }
-
-  /* 开始节点声明的参数 → 试运行表单 */
-  const startParams = useMemo<StartParam[]>(() => {
-    const start = dsl?.nodes.find((n) => n.type === 'start')
-    return start?.config?.params ?? []
-  }, [dsl])
-
-  useEffect(() => {
-    if (!startParams.length) return
-    setParamsOpen(true) // P2：声明了参数 → 参数栏默认展开
-    setDebugParams((prev) => {
-      const next: Record<string, any> = { ...prev }
-      for (const p of startParams) {
-        if (next[p.name] === undefined && p.default !== null && p.default !== undefined) {
-          next[p.name] = p.default
-        }
-      }
-      return next
-    })
-  }, [startParams])
-
-  /* B2：试运行参数栏「去开始节点添加参数」——定位 start 节点并展开属性面板；无 start 节点时提示先添加 */
-  const hasStartNode = useMemo(() => !!dsl?.nodes.find((n) => n.type === 'start'), [dsl])
-  const goToStartNode = () => {
-    const start = dsl?.nodes.find((n) => n.type === 'start')
-    if (!start) {
-      flash(false, '画布中还没有「开始」节点，请先从节点库添加')
-      if (!uiState.paletteOpen) canvasCmd('toggle-palette')()
-      return
-    }
-    window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: start.id }))
-  }
-
-  const hasDsl = dsl !== null
 
   return (
-    // 问题1：页面不再随侧栏高度滚动——编辑器内部各面板自己滚动，画布高度决定视口
-    <div className="flex h-full flex-col overflow-hidden bg-[#151517]">
-      {/* 标题栏（问题10：沉浸式编辑——不再有跳转用的顶部 TAB，只保留返回/名称/版本） */}
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[#333338] bg-[#1c1c1f] px-3">
-        <button onClick={backToFlows} className="btn btn-ghost -ml-1 shrink-0 px-2" title="返回流程列表">
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-            <path d="M10 3L5 8l5 5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          返回
-        </button>
-        <input
-          className="w-56 rounded-md border border-transparent bg-transparent px-2 py-1 text-[14px] font-semibold text-[#e4e4e7] transition-colors hover:border-[#333338] focus:border-[#3b82f6] focus:outline-none"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="流程名称"
-          title="点击修改流程名称"
-        />
-        {/* 版本标签：自然迭代（v1 → v2 …），再次发布即迭代新版本 */}
-        {version ? (
-          <div className="flex items-center gap-1.5">
-            <span className="badge badge-green" title="最新发布版本；再次点击发布将迭代为下一版本，旧版本 URL 不受影响">
-              已发布 · {version}
-            </span>
-            {/* 版本历史：只做查看（列表展示各版本发布时间）；预览旧 DSL / 一键回滚见 C4 */}
-            {versions.length > 1 && (
-              <div className="w-44">
-                <Select
-                  value=""
-                  options={versions.map((v) => v.version)}
-                  optionLabels={Object.fromEntries(
-                    versions.map((v) => [v.version, `${v.version} · ${v.created_at ? new Date(v.created_at).toLocaleString() : ''}`]),
-                  )}
-                  onChange={() => {
-                    /* 查看专用：选中版本不产生任何副作用（复制地址走右侧独立按钮；回滚见 C4） */
-                  }}
-                  placeholder={`版本历史 (${versions.length})`}
-                  searchable={false}
-                />
-              </div>
-            )}
-            {/* 复制调用地址：独立按钮，复制当前版本开放 API 地址（桌面端用运行时 API base，Web 用同源） */}
-            <button
-              onClick={() => {
-                navigator.clipboard?.writeText(openApiUrl(flowId, version))
-                flash(true, `已复制 ${version} 调用地址（POST /api/open/${flowId}/${version}）`)
-              }}
-              className="shrink-0 rounded-md border border-[#333338] bg-[#232327] px-2 py-1 text-[11px] text-[#d4d4d8] transition-colors hover:border-[#3b82f6]/50 hover:text-[#93c5fd]"
-              title="复制当前版本开放 API 调用地址"
-            >
-              复制调用地址
+    <div className="flex w-[380px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
+      <div className="flex items-center justify-between border-b border-[#333338] px-4 py-2.5">
+        <span className="text-[13px] font-semibold text-[#e4e4e7]">试运行结果</span>
+        <div className="flex items-center gap-1.5">
+          {output.length > 0 && (
+            <button onClick={downloadCsv} className="btn px-2 py-1 text-[11px]" title="下载当前输出为 CSV（Excel 可直接打开）">
+              下载 CSV
             </button>
-          </div>
-        ) : (
-          <span className="badge" title="尚未发布；发布后生成开放 API 端口">
-            草稿
-          </span>
-        )}
-        {dirty && (
-          <span className="ml-1 rounded-md border border-[#fcd34d]/30 bg-[#fcd34d]/10 px-1.5 py-0.5 text-[10px] text-[#fcd34d]" title="有未保存的修改">
-            未保存
-          </span>
-        )}
-        {/* P2：备注并入标题栏（悬停看全文，点击弹出多行编辑），不再占一整行 */}
-        <button
-          onClick={openNote}
-          className={`relative flex h-6 items-center gap-1 rounded-md border px-2 text-[10px] transition-colors ${
-            description
-              ? 'border-[#3b82f6]/30 bg-[#3b82f6]/10 text-[#93c5fd] hover:bg-[#3b82f6]/20'
-              : 'border-[#333338] bg-transparent text-[#6f6f78] hover:bg-[#232327] hover:text-[#e4e4e7]'
-          }`}
-          title={description ? `备注：${description}` : '添加流程备注（数据口径、上游依赖、注意事项…）'}
-        >
-          <svg width="10" height="10" viewBox="0 0 16 16" fill="none">
-            <path d="M2 12L6 3l4 9M3.4 9.4h5.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          备注
-        </button>
-        {/* 功能区标签（问题12：Office/WPS 风格分类工具） */}
-        <div className="ml-auto flex h-full items-end gap-0.5">
-          {RIB_TABS.map((t) => (
-            <button
-              key={t.key}
-              onClick={() => setRibbonTab(t.key)}
-              className={`relative flex h-full items-center px-3 text-[12px] font-medium transition-colors ${
-                ribbonTab === t.key
-                  ? 'text-[#93c5fd] after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-full after:bg-[#3b82f6]'
-                  : 'text-[#6f6f78] hover:text-[#d4d4d8]'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+          )}
+          <button onClick={onClose} className="btn btn-ghost px-2 py-1 text-[11px]">
+            关闭
+          </button>
         </div>
       </div>
-
-      {/* 功能区工具组（随标签切换，Office 风格分组） */}
-      {hasDsl && (
-        <div className="flex h-11 shrink-0 items-center gap-2 overflow-x-auto border-b border-[#333338] bg-[#18181b] px-3">
-          {ribbonTab === 'file' && (
-            <>
-              <RibbonGroup>
-                <RibbonTool icon={RIBBON_ICONS.save} label="保存" hint="Ctrl/Cmd+S" onClick={save} />
-                <RibbonTool icon={RIBBON_ICONS.copy} label="另存为副本" onClick={duplicateFlow} />
-                <RibbonTool icon={RIBBON_ICONS.export} label="导出" hint=".flow.json" onClick={exportFlow} />
-                <RibbonTool icon={RIBBON_ICONS.import} label="导入" onClick={() => importFileRef.current?.click()} />
-              </RibbonGroup>
-              <RibbonGroup>
-                <RibbonTool icon={RIBBON_ICONS.share} label="分享链接管理" onClick={() => setShareOpen(true)} />
-                <RibbonTool icon={RIBBON_ICONS.archive} label="归档" onClick={() => setConfirmAction('archive')} />
-                <RibbonTool icon={RIBBON_ICONS.trash} label="删除" danger onClick={() => setConfirmAction('delete')} />
-              </RibbonGroup>
-              {/* 导入文件选择（隐藏 input） */}
-              <input
-                ref={importFileRef}
-                type="file"
-                accept=".json,application/json"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0]
-                  if (f) importFlowFile(f)
-                }}
-              />
-            </>
-          )}
-          {ribbonTab === 'edit' && (
-            <>
-              <RibbonGroup>
-                <RibbonTool icon={RIBBON_ICONS.undo} label="撤销" hint="Ctrl+Z" disabled={!canUndo} onClick={canvasCmd('undo')} />
-                <RibbonTool icon={RIBBON_ICONS.redo} label="重做" hint="Ctrl+Shift+Z" disabled={!canRedo} onClick={canvasCmd('redo')} />
-              </RibbonGroup>
-              <RibbonGroup>
-                <RibbonTool icon={RIBBON_ICONS.layout} label="自动整理" hint="Ctrl/⌘+Shift+L" onClick={canvasCmd('auto-layout')} />
-                <RibbonTool icon={RIBBON_ICONS.delete} label="删除选中" hint="Delete" onClick={canvasCmd('delete-selected')} />
-              </RibbonGroup>
-            </>
-          )}
-          {ribbonTab === 'run' && (
-            <>
-              <RibbonGroup>
-                <RibbonTool icon={RIBBON_ICONS.play} label={running ? '运行中…' : '试运行'} hint="Ctrl/⌘+Enter" primary onClick={runDebug} />
-                <RibbonTool icon={RIBBON_ICONS.publish} label={publishing ? '发布中…' : '发布'} hint="Ctrl/⌘+Shift+S" disabled={publishing} onClick={publish} />
-              </RibbonGroup>
-              <RibbonGroup>
-                {/* P2：试运行参数栏折叠开关（默认声明了参数才展开） */}
-                <RibbonTool
-                  icon={RIBBON_ICONS.sliders}
-                  label="参数"
-                  active={paramsOpen}
-                  onClick={() => setParamsOpen((v) => !v)}
-                />
-                <RibbonTool icon={RIBBON_ICONS.runs} label="调用记录" onClick={openRuns} />
-                <RibbonTool icon={RIBBON_ICONS.clock} label="定时任务" onClick={() => navigate('/schedules')} />
-              </RibbonGroup>
-              <RibbonGroup>
-                {/* Run 13：测试用例集（一键回归） */}
-                <RibbonTool icon={RIBBON_ICONS.vial} label="测试用例" onClick={() => setTestcasesOpen(true)} />
-                {/* Run 13：Webhook 触发 */}
-                <RibbonTool icon={RIBBON_ICONS.webhook} label="Webhook" onClick={() => setWebhookOpen(true)} />
-              </RibbonGroup>
-            </>
-          )}
-          {ribbonTab === 'view' && (
-            <>
-              <RibbonGroup>
-                <Segmented<EditorMode>
-                  value={mode}
-                  onChange={switchMode}
-                  options={[
-                    { value: 'visual', label: '可视化' },
-                    { value: 'json', label: 'JSON' },
-                  ]}
-                />
-              </RibbonGroup>
-              <RibbonGroup>
-                <RibbonTool icon={RIBBON_ICONS.palette} label={`节点库 ${uiState.paletteOpen ? '开' : '关'}`} onClick={canvasCmd('toggle-palette')} />
-                <RibbonTool icon={RIBBON_ICONS.panel} label={`属性 ${uiState.panelOpen ? '开' : '关'}`} onClick={canvasCmd('toggle-panel')} />
-                <RibbonTool icon={RIBBON_ICONS.minimap} label={`小地图 ${uiState.minimapOn ? '开' : '关'}`} onClick={canvasCmd('toggle-minimap')} />
-              </RibbonGroup>
-            </>
-          )}
-          {ribbonTab === 'data' && (
-            <>
-              <RibbonGroup>
-                <RibbonTool icon={RIBBON_ICONS.book} label="字段字典" hint={`${Object.keys(fieldNotes).length} 条`} onClick={openFieldNotes} />
-                <RibbonTool icon={RIBBON_ICONS.db} label="数据源管理" onClick={() => navigate('/datasources')} />
-              </RibbonGroup>
-            </>
-          )}
+      <div className="flex-1 space-y-4 overflow-y-auto p-4">
+        <div className="text-[11px] text-[#6f6f78]">
+          耗时 {debug.duration_ms} ms · 输出 {debug.output?.count ?? debug.output?.records.length ?? 0} 条
+          {debug.output?.chart ? ' · 图表节点输出' : ''}
         </div>
-      )}
 
-      {/* P2：备注已并入标题栏（图标按钮 + 悬停全文 + 点击弹窗），不再单独占行 */}
+        {/* B2：图表节点试运行直接出图（引擎侧聚合结果渲染） */}
+        {debug.output?.chart && (
+          <div>
+            <div className="label mb-1.5">图表预览</div>
+            <div className="rounded-md border border-[#333338] bg-[#151517] p-2">
+              <Suspense fallback={<div className="h-[260px] animate-pulse bg-[#1c1c1f]" />}>
+                <ChartView chart={debug.output.chart} />
+              </Suspense>
+            </div>
+            <div className="mt-1.5 hint">
+              发布后开放端口 ?format=chart 返回同样的图表配置 JSON，前端可直接复用渲染。
+            </div>
+          </div>
+        )}
 
-      {/* 试运行参数栏（P2：可折叠，声明了参数时默认展开；「参数」按钮可开关） */}
-      {hasDsl && mode === 'visual' && paramsOpen && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-[#333338] bg-[#18181b] px-4 py-1.5">
-          {/* 问题6：解释「试运行参数」是什么 */}
-          <span className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-[#6f6f78]">
-            试运行参数
-            <span
-              className="inline-flex h-3.5 w-3.5 cursor-help items-center justify-center rounded-full border border-[#4a4a52] text-[9px] font-bold text-[#8a8a92]"
-              title="试运行参数 = 本次模拟调用传入流程的输入，由「开始」节点声明（名称/类型/必填/默认值）。发布后调用开放端口时，传入的就是同样的参数（POST 请求体或 GET query）。"
-            >
-              ?
-            </span>
-          </span>
-          {startParams.length > 0 ? (
-            <>
-              {startParams.map((p) => (
-                <DebugParamInput
-                  key={p.name}
-                  param={p}
-                  value={debugParams[p.name]}
-                  invalid={paramErrors.includes(p.name)}
-                  onChange={(v) => setDebugParams({ ...debugParams, [p.name]: v })}
-                />
-              ))}
-              <span className="ml-auto text-[10px] text-[#6f6f78]">参数由「开始」节点声明</span>
-            </>
+        <div>
+          <div className="label mb-1.5">最终输出</div>
+          {output.length === 0 ? (
+            <div className="rounded-md border border-dashed border-[#333338] p-4 text-center text-xs text-[#6f6f78]">无记录</div>
           ) : (
             <>
-              {/* B2：裸 JSON 输入框实时校验——合法打绿勾 / 非法红框 + 错误信息 */}
-              <div className="relative">
-                <input
-                  className={`input w-72 pr-7 font-mono text-xs ${debugJsonError ? '!border-[#ef4444] focus:!border-[#ef4444]' : ''}`}
-                  placeholder='{"status": "PAID", "page": 1}'
-                  value={debugJson}
-                  onChange={(e) => {
-                    const v = e.target.value
-                    setDebugJson(v)
-                    setDebugJsonError(validateDebugJson(v))
-                  }}
-                />
-                {debugJsonError ? (
-                  <span
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[#ef4444]"
-                    title={debugJsonError}
-                  >
-                    ✕
-                  </span>
-                ) : debugJson.trim() ? (
-                  <span
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[#22c55e]"
-                    title="JSON 格式正确"
-                  >
-                    ✓
-                  </span>
-                ) : null}
-              </div>
-              {debugJsonError && (
-                <span className="max-w-[260px] truncate text-[11px] text-[#ef4444]" title={debugJsonError}>
-                  JSON 错误：{debugJsonError}
+              {/* A3：截断提示 + 查看全部 / 导出（导出不受截断限制，导出完整数据） */}
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="text-[10px] leading-tight text-[#6f6f78]">
+                  {truncated
+                    ? expanded
+                      ? `已展开全部 ${allCols.length} 列 · 已加载 ${visibleRows.length} / ${output.length} 行`
+                      : `仅显示前 8 列 · 前 20 行（共 ${output.length} 行 ${allCols.length} 列）`
+                    : `共 ${output.length} 行 ${allCols.length} 列`}
                 </span>
-              )}
-              {/* B2：直达「开始」节点声明参数的入口 */}
-              <button
-                onClick={goToStartNode}
-                className="text-[11px] text-[#3b82f6] transition-colors hover:text-[#60a5fa] hover:underline"
-                title={hasStartNode ? '定位「开始」节点并展开属性面板，声明试运行参数' : '画布中还没有「开始」节点，请先添加'}
-              >
-                去开始节点添加参数 →
-              </button>
-              <span className="ml-auto text-[10px] text-[#6f6f78]">未声明参数，直接以 JSON 传入</span>
-            </>
-          )}
-        </div>
-      )}
-
-      <div className="flex min-h-0 flex-1">
-        <div className="min-w-0 flex-1">
-          {hasDsl ? (
-            mode === 'visual' ? (
-              <ReactFlowProvider>
-                <FlowCanvas
-                  dsl={dsl}
-                  onChange={handleCanvasChange}
-                  onValidationError={(m) => flash(false, m)}
-                  layoutEpoch={layoutEpoch}
-                  fieldNotes={fieldNotes}
-                  onOpenFieldNotes={openFieldNotes}
-                  datasources={datasources}
-                  flowId={flowId}
-                  runResult={debug}
-                  nodeLabelById={dsl ? Object.fromEntries(dsl.nodes.map((n) => [n.id, n.label || NODE_META[n.type].label])) : undefined}
-                  focusEpoch={focusEpoch}
-                  debugOutputs={debug?.node_outputs}
-                />
-              </ReactFlowProvider>
-            ) : (
-              /* JSON 双轨：专业模式直接编辑 DSL */
-              <div className="flex h-full flex-col">
-                <div className="flex items-center gap-2 border-b border-[#333338] bg-[#1c1c1f] px-4 py-1.5">
-                  <span className="text-[10px] font-medium uppercase tracking-wider text-[#6f6f78]">流程 DSL（JSON）</span>
-                  <span className="text-[10px] text-[#6f6f78]">nodes + edges；字段与后端 DSL 校验对齐，保存时后端会二次校验</span>
-                  <div className="ml-auto flex items-center gap-1.5">
-                    <button onClick={formatJson} className="btn px-2 py-1 text-[11px]">
-                      格式化
-                    </button>
-                    <button onClick={applyJson} className="btn btn-primary px-2 py-1 text-[11px]">
-                      应用并回到画布
-                    </button>
-                  </div>
-                </div>
-                {jsonError && (
-                  <div className="border-b border-[#ef4444]/30 bg-[#ef4444]/10 px-4 py-1 text-xs text-[#fca5a5]">{jsonError}</div>
-                )}
-                <JsonEditor value={jsonText} onChange={handleJsonChange} />
-              </div>
-            )
-          ) : loadError ? (
-            <LoadError message={`流程加载失败：${loadError}`} onRetry={load} />
-          ) : (
-            <CanvasSkeleton />
-          )}
-        </div>
-
-        {debug && (
-          <DebugPanel
-            debug={debug}
-            onClose={() => setDebug(null)}
-            fieldNotes={fieldNotes}
-            nodes={dsl?.nodes ?? []}
-            onSelectNode={(id) => window.dispatchEvent(new CustomEvent('datasail:select-node', { detail: { id } }))}
-          />
-        )}
-      </div>
-
-      {/* 发布信息（A6：展示完整 URL 一个 code 块 + 一键复制，去掉 replace 拆段） */}
-      {publishInfo && (
-        <div className="border-t border-[#333338] bg-[#1c1c1f] px-4 py-2.5">
-          <div className="flex items-center gap-3 text-xs">
-            <span className="badge badge-green shrink-0">已发布 {publishInfo.version}</span>
-            <span className="shrink-0 text-[#a1a1aa]">开放接口调用地址：</span>
-            <code
-              className="min-w-0 flex-1 break-all rounded bg-[#232327] px-2 py-1 font-mono text-[11px] text-[#86efac]"
-              title={openApiUrl(flowId, publishInfo.version)}
-            >
-              {openApiUrl(flowId, publishInfo.version)}
-            </code>
-            <button
-              onClick={() => {
-                navigator.clipboard?.writeText(openApiUrl(flowId, publishInfo.version))
-                flash(true, '已复制调用地址')
-              }}
-              className="btn shrink-0 px-2 py-1 text-[11px]"
-            >
-              复制
-            </button>
-            <span className="shrink-0 text-[#6f6f78]">支持 GET · 分页(?page&page_size) · CSV 导出(Accept: text/csv) · 图表(?format=chart)，详见「文档」</span>
-            <button onClick={() => setPublishInfo(null)} className="btn btn-ghost ml-auto shrink-0 px-2 text-[11px]">
-              关闭
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* B1 体检结果面板：发布/试运行前发现问题时弹出，点击「定位」直达画布节点 */}
-      {healthIssues && (
-        <Modal
-          title={`体检结果 · 发现 ${healthIssues.length} 个问题`}
-          width={640}
-          onClose={() => {
-            setHealthIssues(null)
-            setHealthAction(null)
-          }}
-          footer={
-            <>
-              <span className="mr-auto self-center text-[11px] text-[#6f6f78]">
-                定位后可在画布上直接修改；「忽略并继续」将跳过检查{' '}
-                {healthAction === 'publish' ? '发布' : '试运行'}
-              </span>
-              <button
-                onClick={() => {
-                  setHealthIssues(null)
-                  setHealthAction(null)
-                }}
-                className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]"
-              >
-                关闭
-              </button>
-              <button
-                onClick={continueHealthCheck}
-                className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]"
-              >
-                忽略并继续{healthAction === 'publish' ? '发布' : '试运行'}
-              </button>
-            </>
-          }
-        >
-          <div className="mb-2 text-xs text-[#a1a1aa]">
-            {healthAction === 'publish' ? '发布' : '试运行'}前检查发现以下问题，建议先处理（点击「定位」直达问题节点）：
-          </div>
-          <div className="max-h-[46vh] space-y-1.5 overflow-y-auto pr-1">
-            {healthIssues.map((issue, i) => {
-              const meta = issue.nodeId
-                ? dsl?.nodes.find((n) => n.id === issue.nodeId)
-                : undefined
-              const color = meta ? NODE_META[meta.type]?.color : '#6f6f78'
-              return (
-                <div key={i} className="flex items-start gap-2 rounded-md border border-[#333338] bg-[#232327] px-3 py-2">
-                  <span
-                    className="mt-[5px] inline-block h-2 w-2 shrink-0 rounded-full"
-                    style={{ background: color }}
-                    title={meta ? NODE_META[meta.type].label : '流程级'}
-                  />
-                  <span className="min-w-0 flex-1 text-xs leading-relaxed text-[#e4e4e7]">{issue.message}</span>
-                  {issue.nodeId && (
+                <span className="flex shrink-0 gap-1">
+                  {truncated && (
                     <button
-                      onClick={() =>
-                        window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: issue.nodeId }))
-                      }
-                      className="shrink-0 rounded border border-[#333338] bg-[#2b2b30] px-2 py-0.5 text-[11px] text-[#a1a1aa] transition-colors hover:text-[#e4e4e7]"
-                      title={`定位画布节点 ${issue.nodeId}`}
+                      onClick={() => {
+                        if (expanded) {
+                          setExpanded(false)
+                          setRowLimit(20)
+                        } else {
+                          setExpanded(true)
+                          setRowLimit(200)
+                        }
+                      }}
+                      className="btn btn-ghost px-1.5 py-0.5 text-[10px]"
+                      title={expanded ? '收起，回到 8 列 × 20 行预览' : '展开全部列，全部行分段加载'}
                     >
-                      定位
+                      {expanded ? '收起' : '查看全部'}
                     </button>
                   )}
-                </div>
-              )
-            })}
-          </div>
-        </Modal>
-      )}
-
-      {/* 调用记录弹窗 */}
-      {runsOpen && (
-        <Modal title="调用记录" width={720} onClose={() => setRunsOpen(false)}>
-          <div className="space-y-2">
-            <p className="text-xs text-[#6f6f78]">
-              最近 50 次：开放端口调用（open）与试运行（debug）都会记录在这里；参数只记名称不记值。
-            </p>
-            {runsError ? (
-              <LoadError compact message={`调用记录加载失败：${runsError}`} onRetry={openRuns} />
-            ) : runs === null ? (
-              <TableSkeleton rows={5} cols={6} />
-            ) : runs.length === 0 ? (
-              <div className="py-6 text-center text-xs text-[#6f6f78]">
-                暂无调用记录。发布流程后用 API Key 调用开放端口，或点「试运行」，记录会出现在这里。
+                  <button
+                    onClick={() => exportCsv(output, allCols, `试运行输出_${stamp()}.csv`)}
+                    className="btn btn-ghost px-1.5 py-0.5 text-[10px]"
+                    title={`导出全部 ${output.length} 行 × ${allCols.length} 列（不受截断限制）`}
+                  >
+                    导出 CSV
+                  </button>
+                  <button
+                    onClick={() => exportJson(output, `试运行输出_${stamp()}.json`)}
+                    className="btn btn-ghost px-1.5 py-0.5 text-[10px]"
+                    title={`导出全部 ${output.length} 行 × ${allCols.length} 列（不受截断限制）`}
+                  >
+                    导出 JSON
+                  </button>
+                </span>
               </div>
-            ) : (
               <div className="overflow-x-auto rounded-md border border-[#333338]">
-                <table className="w-full text-left text-xs">
+                <table className="tbl !text-xs">
                   <thead>
-                    <tr className="border-b border-[#333338] bg-[#232327] text-[10px] uppercase tracking-wider text-[#6f6f78]">
-                      <th className="px-3 py-2 font-medium">时间</th>
-                      <th className="px-3 py-2 font-medium">来源</th>
-                      <th className="px-3 py-2 font-medium">版本</th>
-                      <th className="px-3 py-2 font-medium">状态</th>
-                      <th className="px-3 py-2 text-right font-medium">耗时</th>
-                      <th className="px-3 py-2 text-right font-medium">行数</th>
-                      <th className="px-3 py-2 font-medium">参数</th>
-                      <th className="px-3 py-2 font-medium">错误</th>
+                    <tr>
+                      {cols.map((c) => (
+                        <th key={c} title={`字段名：${c}`}>
+                          {/* 问题9：表头显示字段中文备注（字段字典），原文小字在下 */}
+                          {fieldNotes?.[c] ? (
+                            <span className="block leading-tight">{fieldNotes[c]}</span>
+                          ) : null}
+                          <span className={`${fieldNotes?.[c] ? 'block font-mono text-[9px] font-normal text-[#6f6f78]' : 'font-mono'}`}>
+                            {c}
+                          </span>
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody>
-                    {runs.map((r) => (
-                      <tr
-                        key={r.id}
-                        className="cursor-pointer border-b border-[#26262b] transition-colors last:border-0 hover:bg-[#232327]"
-                        onClick={() => openRunDetail(r)}
-                        title="点击查看运行详情（入参/出参/节点耗时瀑布）"
+                    {visibleRows.map((r, i) => (
+                      <tr key={i}>
+                        {cols.map((c) => (
+                          <td key={c} className="max-w-[140px] truncate font-mono text-[11px]" title={cellText(r[c])}>
+                            {/* 问题6：数值浮点噪声 → 千分位 + 最多 6 位小数；title 悬浮显示完整原值 */}
+                            {formatCell(r[c])}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {expanded && output.length > rowLimit && (
+                <button
+                  onClick={() => setRowLimit((l) => l + 200)}
+                  className="mt-1.5 w-full rounded-md border border-[#333338] bg-[#232327] px-2 py-1.5 text-[11px] text-[#a1a1aa] hover:text-[#e4e4e7]"
+                >
+                  加载更多（已显示 {rowLimit} / {output.length} 行）
+                </button>
+              )}
+            </>
+          )}
+        </div>
+
+        <div>
+          <div className="label mb-1.5">各节点中间输出（点击定位画布节点）</div>
+          <div className="space-y-2">
+            {Object.entries(debug.node_outputs || {}).map(([nid, df]) => {
+              const meta = nodeMeta[nid]
+              return (
+                <details key={nid} className="group rounded-md border border-[#333338] bg-[#232327]">
+                  {/* P1-2：显示名 + 类型色点 + 「N 行 · M 字段」分隔；点击选中画布对应节点 */}
+                  <summary
+                    onClick={() => onSelectNode(nid)}
+                    className="flex cursor-pointer items-center gap-2 px-3 py-2 text-xs text-[#a1a1aa] hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
+                    title={`点击在画布中定位该节点${meta ? `（${meta.label}）` : ''}`}
+                  >
+                    <span
+                      className="inline-block h-2 w-2 shrink-0 rounded-full"
+                      style={{ background: meta ? NODE_META[meta.type as keyof typeof NODE_META]?.color ?? '#6f6f78' : '#6f6f78' }}
+                    />
+                    <span className="truncate">{meta?.label ?? '未知节点'}</span>
+                    {/* E3：该节点本次命中结果缓存 → 绿色小标签 */}
+                    {df.cached && (
+                      <span
+                        className="shrink-0 rounded bg-[#16a34a]/20 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#86efac]"
+                        title="本次运行命中结果缓存：相同参数组合在 TTL 内复用查询结果，未重复访问数据库"
                       >
-                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">
-                          {r.created_at ? new Date(r.created_at).toLocaleString() : '—'}
-                        </td>
-                        <td className="px-3 py-2">
-                          <span className={`badge ${r.source === 'debug' ? '' : r.source === 'schedule' ? 'badge-violet' : r.source === 'webhook' ? 'badge-amber' : 'badge-blue'}`}>
-                            {r.source === 'debug' ? '试运行' : r.source === 'schedule' ? '定时任务' : r.source === 'webhook' ? 'Webhook' : '开放端口'}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{r.version || '—'}</td>
-                        <td className="px-3 py-2">
-                          {r.status === 'ok' && <span className="text-[#86efac]">成功</span>}
-                          {r.status === 'error' && <span className="text-[#fca5a5]">失败</span>}
-                          {r.status === 'rate_limited' && <span className="text-[#fcd34d]">限流</span>}
-                        </td>
-                        <td className="px-3 py-2 text-right font-mono text-[11px] tabular-nums text-[#a1a1aa]">{r.duration_ms}ms</td>
-                        <td className="px-3 py-2 text-right font-mono text-[11px] tabular-nums text-[#a1a1aa]">{r.row_count}</td>
-                        <td className="max-w-[120px] truncate px-3 py-2 font-mono text-[11px] text-[#a1a1aa]" title={r.params_keys.join(', ')}>
-                          {r.params_keys.join(', ') || '—'}
-                        </td>
-                        <td className="max-w-[180px] truncate px-3 py-2 text-[#fca5a5]" title={r.error}>
-                          {r.error || '—'}
+                        缓存命中
+                      </span>
+                    )}
+                    <span className="ml-auto shrink-0 whitespace-nowrap text-[#6f6f78]">
+                      {df.records.length} 行 · {df.schema.length} 字段
+                    </span>
+                    <button
+                      onClick={(e) => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        onSelectNode(nid)
+                      }}
+                      className="shrink-0 rounded border border-[#333338] bg-[#2b2b30] px-1.5 py-0.5 text-[10px] text-[#a1a1aa] hover:text-[#e4e4e7]"
+                      title="定位到画布对应节点"
+                    >
+                      定位
+                    </button>
+                  </summary>
+                  <pre className="max-h-48 overflow-auto border-t border-[#333338] p-2 font-mono text-[10px] leading-relaxed text-[#a1a1aa]">
+                    {JSON.stringify(df.records.slice(0, 15).map((r) => cleanNumbers(r)), null, 1)}
+                  </pre>
+                  {df.records.length > 15 && (
+                    <div className="border-t border-[#333338] px-2 py-1 text-[9px] text-[#6f6f78]">
+                      仅预览前 15 条（共 {df.records.length} 条）
+                    </div>
+                  )}
+                </details>
+              )
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ---------- 数值格式化（问题6：浮点噪声 → 千分位 + 最多 6 位小数） ---------- */
+function formatCell(v: any): string {
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    if (Number.isInteger(v) && Math.abs(v) < 1e15) return v.toLocaleString('zh-CN')
+    const rounded = Number(v.toFixed(6))
+    return rounded.toLocaleString('zh-CN', { maximumFractionDigits: 6 })
+  }
+  return cellText(v)
+}
+
+/* ---------- A3：单元格完整文本 / 导出 CSV / JSON ---------- */
+
+/** 单元格的完整原值文本：对象/数组 JSON 序列化，其余直接转字符串（悬浮 title / 导出用） */
+function cellText(v: any): string {
+  if (v === null || v === undefined) return ''
+  if (typeof v === 'object') {
+    try {
+      return JSON.stringify(v)
+    } catch {
+      return String(v)
+    }
+  }
+  return String(v)
+}
+
+/** 当前时间戳（导出文件名用），如 20260809_143000 */
+function stamp(): string {
+  const d = new Date()
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
+}
+
+/** 触发浏览器下载（Blob + 临时 <a>） */
+function downloadFile(name: string, mime: string, content: BlobPart) {
+  const url = URL.createObjectURL(new Blob([content], { type: mime }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000)
+}
+
+/** 导出 CSV：BOM 让 Excel 正确识别 UTF-8 中文；含逗号/引号/换行的字段按 RFC4180 转义 */
+function exportCsv(rows: any[], cols: string[], filename: string) {
+  const esc = (v: any) => {
+    const s = cellText(v)
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+  }
+  const lines = [cols.map((c) => esc(c)).join(',')]
+  for (const r of rows) lines.push(cols.map((c) => esc(r[c])).join(','))
+  downloadFile(filename, 'text/csv;charset=utf-8', '\uFEFF' + lines.join('\r\n'))
+}
+
+/** 导出 JSON：完整原始记录（不受截断限制，保留浮点原值） */
+function exportJson(rows: any[], filename: string) {
+  downloadFile(filename, 'application/json;charset=utf-8', JSON.stringify(rows, null, 2))
+}
+
+/** 递归清理记录里的浮点噪声（JSON 预览用） */
+function cleanNumbers(v: any): any {
+  if (typeof v === 'number' && Number.isFinite(v) && !Number.isInteger(v)) return Number(v.toFixed(6))
+  if (Array.isArray(v)) return v.map(cleanNumbers)
+  if (v && typeof v === 'object') {
+    const out: Record<string, any> = {}
+    for (const [k, val] of Object.entries(v)) out[k] = cleanNumbers(val)
+    return out
+  }
+  return v
+}
+
+/* ============ Office/WPS 风格功能区（问题12） ============ */
+
+const RIB_TABS = [
+  { key: 'file', label: '文件' },
+  { key: 'edit', label: '编辑' },
+  { key: 'run', label: '运行' },
+  { key: 'view', label: '视图' },
+  { key: 'data', label: '数据' },
+]
+
+/** 功能区工具按钮：图标 + 小标签 + 可选快捷键提示，像 Office 一样成组摆放 */
+function RibbonTool({
+  icon,
+  label,
+  onClick,
+  hint,
+  disabled,
+  danger,
+  primary,
+  active,
+}: {
+  icon: ReactNode
+  label: string
+  onClick: () => void
+  hint?: string
+  disabled?: boolean
+  danger?: boolean
+  primary?: boolean
+  /** P2：开关态（如「参数」栏折叠开关） */
+  active?: boolean
+}) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      title={hint ? `${label}（${hint}）` : label}
+      className={`flex min-w-[44px] flex-col items-center gap-0.5 rounded-md border px-1.5 py-1 transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+        active
+          ? 'border-[#3b82f6]/50 bg-[#3b82f6]/15 text-[#93c5fd] hover:bg-[#3b82f6]/25'
+          : primary
+            ? 'border-[#3b82f6]/50 bg-[#3b82f6]/15 text-[#93c5fd] hover:bg-[#3b82f6]/25'
+            : danger
+              ? 'border-transparent text-[#f87171] hover:border-[#ef4444]/40 hover:bg-[#ef4444]/10 active:bg-[#ef4444]/15'
+              : 'border-transparent text-[#c9c9d1] hover:border-[#3a3a41] hover:bg-[#232327] active:bg-[#2b2b30]'
+      }`}
+    >
+      <span className={`text-[#a1a1aa] ${active || primary ? '!text-[#93c5fd]' : danger ? '!text-[#f87171]' : ''}`}>{icon}</span>
+      <span className="whitespace-nowrap text-[10px] leading-none">{label}</span>
+      {hint && <span className="whitespace-nowrap text-[8px] leading-none text-[#6f6f78]">{hint}</span>}
+    </button>
+  )
+}
+
+/** 功能区分组：竖分隔线（Office 的「组」概念，不写字避免竖排文字） */
+function RibbonGroup({ children }: { children: ReactNode }) {
+  return <div className="flex h-full items-center gap-1.5 border-r border-[#2a2a30] pr-3 last:border-r-0">{children}</div>
+}
+
+/* 功能区图标（12px 线性图标，无 emoji） */
+const RI = ({ d, extra }: { d: string; extra?: string }) => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
+    <path d={d} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" {...(extra ? { opacity: extra } : {})} />
+  </svg>
+)
+
+const RIBBON_ICONS: Record<string, ReactNode> = {
+  save: <RI d="M3 2h8l2 2v10H3z M11 2v4H5V2 M5 14v-4h6v4" />,
+  copy: <RI d="M5 5h9v9H5z M2 11V2h9" />,
+  export: <RI d="M8 2v8 M5 7l3 3 3-3 M2 13h12" />,
+  import: <RI d="M8 2v8 M5 7l3-3 3 3 M2 13h12" />,
+  share: <RI d="M6 5h7v7 M13 5L5 13 M11 9a2 2 0 11-3 3" />,
+  archive: <RI d="M2 4h12v9H2z M2 4l1-2h10l1 2 M6 8h4" />,
+  trash: <RI d="M2 4h12 M6 4V2h4v2 M4 4l1 10h6l1-10 M6.5 7v4 M9.5 7v4" />,
+  undo: <RI d="M6 3L2 7l4 4 M2 7h7a5 5 0 015 5" />,
+  redo: <RI d="M10 3l4 4-4 4 M14 7H7a5 5 0 00-5 5" />,
+  layout: <RI d="M2 2h5v5H2z M9 2h5v5H9z M2 9h5v5H2z M9 9h5v5H9z" />,
+  delete: <RI d="M8 1v7 M8 8l4-4 M8 8L4 4 M8 8l4 4 M8 8L4 12" />,
+  play: <RI d="M4 2l10 6-10 6z" />,
+  publish: <RI d="M8 2v9 M5 5l3-3 3 3 M2 14h12" />,
+  runs: <RI d="M8 1a7 7 0 110 14A7 7 0 018 1 M8 4v4l3 2" />,
+  clock: <RI d="M8 1a7 7 0 110 14A7 7 0 018 1 M8 4v4l3 2" />,
+  sliders: <RI d="M2 5h12M2 11h12 M6 3v4 M10 9v4" />,
+  palette: <RI d="M2 4h12v8H2z M5 9h.01 M8 9h.01 M11 9h.01 M6 12h4" />,
+  panel: <RI d="M2 2h12v12H2z M6 2v12" />,
+  minimap: <RI d="M2 4a2 2 0 012-2h8a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2z M2 6h12" />,
+  book: <RI d="M2 2h4a3 3 0 013 3v9a3 3 0 00-3-3H2z M14 2h-4a3 3 0 00-3 3v9a3 3 0 013-3h4z" />,
+  db: <RI d="M2 4c0-1.1 2.7-2 6-2s6 .9 6 2-2.7 2-6 2-6-.9-6-2z M2 4v8c0 1.1 2.7 2 6 2s6-.9 6-2V4 M2 8c0 1.1 2.7 2 6 2s6-.9 6-2" />,
+  // Run 13：测试用例（烧瓶）/ Webhook（节点与钩子）
+  vial: <RI d="M6 2h4 M7 2v5L3 13a2 2 0 002 2h6a2 2 0 002-2L9 7V2 M5 11h6" />,
+  webhook: <RI d="M8 13a3 3 0 100-6 3 3 0 000 6z M8 13v3 M5.5 11L3 13 M11 9l4-4 M13 5h2v2" />,
+  group: <RI d="M3 3h10v10H3z M6 6h4v4H6z M2 14h2 M14 14h-2" />,
+  align: <RI d="M2 8h12 M8 2l4 6-4 6" />,
+  sublayout: <RI d="M3 3h4v4H3z M9 3h4v4H9z M3 9h4v4H3z M9 9h4v4H9z M13 13l2 2M15 13l-2 2" />,
+  // E4：AI 生成（四角星）
+  sparkles: <RI d="M8 1.5L9.8 6.2 14.5 8 9.8 9.8 8 14.5 6.2 9.8 1.5 8z M13 1.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z" />,
+}
+/* ============ 空画布模板（问题7：一键生成骨架） ============ */
+
+/* ============ Run 13：测试用例集弹窗（保存参数集 + 期望输出，一键回归） ============ */
+
+type TestCaseItem = { id: number; name: string; params: Record<string, any>; expected: any; created_at: string | null }
+
+function TestCasesDialog({
+  flowId,
+  currentParams,
+  currentOutput,
+  onClose,
+  flash,
+}: {
+  flowId: number
+  currentParams: Record<string, any>
+  currentOutput: any
+  onClose: () => void
+  flash: (ok: boolean, text: string) => void
+}) {
+  const [cases, setCases] = useState<TestCaseItem[] | null>(null)
+  const [name, setName] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [regressing, setRegressing] = useState(false)
+  const [result, setResult] = useState<{ total: number; passed: number; failed: number; results: any[] } | null>(null)
+  const [err, setErr] = useState('')
+
+  const load = async () => {
+    setErr('')
+    try {
+      setCases(await testcaseApi.list(flowId))
+    } catch (e: any) {
+      setErr(e.message || '加载失败')
+    }
+  }
+  useEffect(() => {
+    load()
+  }, [flowId])
+
+  const saveCurrent = async () => {
+    const n = name.trim()
+    if (!n) {
+      setErr('请输入用例名称')
+      return
+    }
+    setSaving(true)
+    setErr('')
+    try {
+      await testcaseApi.create(flowId, { name: n, params: currentParams, expected: currentOutput ?? undefined })
+      setName('')
+      flash(true, `已保存测试用例「${n}」（含当前参数与期望输出）`)
+      await load()
+    } catch (e: any) {
+      setErr(e.message || '保存失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const runAll = async () => {
+    setRegressing(true)
+    setErr('')
+    try {
+      const r = await testcaseApi.runAll(flowId)
+      setResult(r)
+      flash(true, `回归完成：${r.passed}/${r.total} 通过`)
+    } catch (e: any) {
+      setErr(e.message || '回归失败')
+    } finally {
+      setRegressing(false)
+    }
+  }
+
+  const runOne = async (id: number) => {
+    setErr('')
+    try {
+      const r = await testcaseApi.run(id)
+      const label = r.pass ? '通过' : `失败：${r.detail || r.error || ''}`
+      flash(r.pass, `用例「${r.name}」${label}`)
+    } catch (e: any) {
+      setErr(e.message || '运行失败')
+    }
+  }
+
+  const removeCase = async (id: number) => {
+    try {
+      await testcaseApi.remove(id)
+      await load()
+    } catch (e: any) {
+      setErr(e.message || '删除失败')
+    }
+  }
+
+  return (
+    <Modal title="测试用例集（保存参数 + 期望输出，一键回归）" width={760} onClose={onClose}>
+      <div className="space-y-3">
+        <p className="text-xs text-[#6f6f78]">
+          把当前试运行参数和输出保存为「用例」；流程改动后用「一键回归」对比，任何行为变化立即暴露。
+        </p>
+        {err && <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{err}</div>}
+
+        {/* 保存当前试运行 */}
+        <div className="flex gap-2 rounded-md border border-[#333338] bg-[#232327] p-3">
+          <input
+            className="input min-w-0 flex-1 text-xs"
+            placeholder="用例名称（如：默认参数、北上广过滤）"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+          <button onClick={saveCurrent} disabled={saving} className="btn btn-primary shrink-0 text-[11px]">
+            {saving ? '保存中…' : '保存当前参数+输出'}
+          </button>
+        </div>
+        <div className="flex items-center gap-2 text-[11px] text-[#6f6f78]">
+          <span>当前参数：{Object.keys(currentParams).length ? Object.keys(currentParams).join(', ') : '（无）'}</span>
+          <span>·</span>
+          <span>当前输出：{currentOutput?.count ?? 0} 条（保存后作为期望值）</span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button onClick={runAll} disabled={regressing || !cases?.length} className="btn btn-primary text-[11px]">
+            {regressing ? '回归中…' : `一键回归（${cases?.length ?? 0} 个用例）`}
+          </button>
+          {result && (
+            <span className="text-[11px]">
+              <span className="text-[#86efac]">{result.passed} 通过</span>
+              <span className="mx-1 text-[#6f6f78]">/</span>
+              <span className="text-[#fca5a5]">{result.failed} 失败</span>
+              <span className="ml-1 text-[#6f6f78]">共 {result.total} 个</span>
+            </span>
+          )}
+        </div>
+
+        {/* 用例列表 */}
+        {cases === null &&
+          (err ? <LoadError compact message={`用例加载失败：${err}`} onRetry={load} /> : <TableSkeleton rows={4} cols={3} />)}
+        {cases !== null && cases.length === 0 && (
+          <div className="rounded-md border border-dashed border-[#333338] p-6 text-center text-xs text-[#6f6f78]">
+            还没有用例。先点「试运行」，再用上方输入框保存当前参数与输出。
+          </div>
+        )}
+        {cases !== null && cases.length > 0 && (
+          <div className="max-h-[40vh] overflow-y-auto rounded-md border border-[#333338]">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#333338] bg-[#232327] text-[10px] uppercase tracking-wider text-[#6f6f78]">
+                  <th className="px-3 py-2 font-medium">用例</th>
+                  <th className="px-3 py-2 font-medium">参数</th>
+                  <th className="px-3 py-2 font-medium">期望行数</th>
+                  <th className="px-3 py-2 font-medium">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {cases.map((c) => (
+                  <tr key={c.id} className="border-b border-[#26262b] last:border-0">
+                    <td className="max-w-[160px] truncate px-3 py-2" title={c.name}>
+                      {c.name}
+                    </td>
+                    <td className="max-w-[200px] truncate px-3 py-2 font-mono text-[10px] text-[#a1a1aa]" title={JSON.stringify(c.params)}>
+                      {Object.keys(c.params || {}).join(', ') || '—'}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">
+                      {Array.isArray(c.expected) ? c.expected.length : c.expected?.count ?? '—'}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2">
+                      <button onClick={() => runOne(c.id)} className="btn px-2 py-1 text-[10px]">
+                        运行
+                      </button>
+                      <button onClick={() => removeCase(c.id)} className="btn btn-ghost px-2 py-1 text-[10px] text-[#f87171]">
+                        删除
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* 回归结果明细 */}
+        {result && result.results.length > 0 && (
+          <div className="rounded-md border border-[#333338] bg-[#232327] p-3">
+            <div className="label !mb-1.5">回归明细</div>
+            <div className="space-y-1">
+              {result.results.map((r) => (
+                <div key={r.id} className="flex items-baseline gap-2 text-[11px]">
+                  <span className={r.pass ? 'text-[#86efac]' : 'text-[#fca5a5]'}>{r.pass ? '✓' : '✗'}</span>
+                  <span className="shrink-0 text-[#d4d4d8]">{r.name}</span>
+                  {r.error ? (
+                    <span className="truncate text-[#fca5a5]" title={r.error}>{r.error}</span>
+                  ) : (
+                    <span className="truncate text-[#a1a1aa]" title={r.detail}>{r.detail}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
+/* ============ Run 13：Webhook 触发链接弹窗 ============ */
+
+function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: () => void; flash: (ok: boolean, text: string) => void }) {
+  const [info, setInfo] = useState<{ token_prefix: string; enabled: boolean; url: string; created_at: string | null } | null>(null)
+  const [token, setToken] = useState<string | null>(null)
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const load = async () => {
+    setErr('')
+    try {
+      setInfo(await webhookApi.info(flowId))
+    } catch {
+      setInfo(null) // 404 = 尚未生成
+    }
+  }
+  useEffect(() => {
+    load()
+  }, [flowId])
+
+  const create = async () => {
+    setBusy(true)
+    setErr('')
+    try {
+      const r = await webhookApi.create(flowId)
+      setToken(r.token)
+      setInfo({ token_prefix: r.token.slice(0, 8), enabled: true, url: r.url, created_at: null })
+      flash(true, 'Webhook 已生成（旧链接已失效）')
+    } catch (e: any) {
+      setErr(e.message || '生成失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const revoke = async () => {
+    setBusy(true)
+    setErr('')
+    try {
+      await webhookApi.revoke(flowId)
+      setInfo(null)
+      setToken(null)
+      flash(true, 'Webhook 已撤销，旧链接立即失效')
+    } catch (e: any) {
+      setErr(e.message || '撤销失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const fullUrl = token ? `${window.location.origin}${token}` : null
+
+  return (
+    <Modal title="Webhook 触发运行" width={600} onClose={onClose}>
+      <div className="space-y-3">
+        <p className="text-xs text-[#6f6f78]">
+          生成一个无需鉴权的 URL：任何系统 <strong className="text-[#a1a1aa]">POST</strong> 该地址即可触发本流程
+          「最新已发布版本」运行，请求体即流程参数。适合对接第三方系统、脚本、低代码平台。
+        </p>
+        {err && <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{err}</div>}
+
+        {token && (
+          <div className="rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 p-3">
+            <div className="label !mb-1 !text-[#86efac]">完整触发地址（仅显示这一次，请妥善保存）</div>
+            <div className="flex gap-1.5">
+              <code className="min-w-0 flex-1 break-all rounded bg-[#232327] px-2 py-1.5 font-mono text-[11px] text-[#86efac]">
+                {fullUrl}
+              </code>
+              <button
+                onClick={() => {
+                  navigator.clipboard?.writeText(fullUrl ?? '')
+                  flash(true, '已复制 Webhook 地址')
+                }}
+                className="btn shrink-0 px-2 py-1 text-[11px]"
+              >
+                复制
+              </button>
+            </div>
+            <div className="mt-2 text-[11px] text-[#6f6f78]">
+              调用示例：curl -X POST {fullUrl} -H "Content-Type: application/json" -d {'{"city": "Beijing"}'}
+            </div>
+          </div>
+        )}
+
+        {!token && info && (
+          <div className="rounded-md border border-[#333338] bg-[#232327] p-3 text-[11px] text-[#a1a1aa]">
+            已有一个 Webhook（前缀 {info.token_prefix}，{info.enabled ? '启用中' : '已停用'}）。重新生成会替换旧链接。
+          </div>
+        )}
+
+        <div className="flex gap-2">
+          <button onClick={create} disabled={busy} className="btn btn-primary text-[11px]">
+            {token ? '重新生成（旧链接失效）' : info ? '重新生成' : '生成 Webhook'}
+          </button>
+          {info && (
+            <button onClick={revoke} disabled={busy} className="btn btn-danger text-[11px]">
+              撤销
+            </button>
+          )}
+        </div>
+        <div className="hint">Webhook 只运行「已发布」的最新版本；未发布流程请先发布。运行记录可在「调用记录」中查看（来源：Webhook）。</div>
+      </div>
+    </Modal>
+  )
+}
+
+const fmtCell = (v: any): string =>
+  v === null || v === undefined ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v)
+
+const cellTitle = (row: RunDiffRow, col: string): string => {
+  const oldV = fmtCell(row.old?.[col])
+  const newV = fmtCell(row.new?.[col])
+  return row.state === 'modified' ? `旧值 ${oldV} → 新值 ${newV}` : row.state === 'removed' ? `删除行：${oldV}` : `新增行：${newV}`
+}
+
+function RunDetailDialog({
+  run,
+  loading,
+  error,
+  onRetry,
+  onClose,
+}: {
+  run: FlowRun
+  loading: boolean
+  error: string
+  onRetry: () => void
+  onClose: () => void
+}) {
+  const output = run.output
+  const records = Array.isArray(output) ? output : (output as any)?.records ?? []
+  const durations = run.node_durations ?? {}
+  const entries = Object.entries(durations).sort((a, b) => b[1] - a[1])
+  const maxMs = Math.max(1, ...entries.map(([, ms]) => ms))
+  const params = run.params ?? {}
+
+  return (
+    <Modal title={`运行详情 #${run.id}`} width={820} onClose={onClose}>
+      {loading ? (
+        <TableSkeleton rows={6} cols={4} />
+      ) : (
+        <div className="space-y-4">
+          {error && <LoadError compact message={`详情加载失败：${error}`} onRetry={onRetry} />}
+          {/* 概览 */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-[#333338] bg-[#232327] px-3 py-2 text-[11px] text-[#a1a1aa]">
+            <span>
+              状态：
+              {run.status === 'ok' ? <span className="text-[#86efac]">成功</span> : run.status === 'error' ? <span className="text-[#fca5a5]">失败</span> : <span className="text-[#fcd34d]">限流</span>}
+            </span>
+            <span>来源：{run.source === 'debug' ? '试运行' : run.source === 'schedule' ? '定时任务' : run.source === 'webhook' ? 'Webhook' : '开放端口'}</span>
+            <span>版本：{run.version || 'draft'}</span>
+            <span>耗时：{run.duration_ms}ms</span>
+            <span>输出行数：{run.row_count}</span>
+            <span>时间：{run.created_at ? new Date(run.created_at).toLocaleString() : '—'}</span>
+          </div>
+          {run.error && (
+            <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">
+              错误：{run.error}
+            </div>
+          )}
+
+          {/* 完整入参 */}
+          <div>
+            <div className="label mb-1.5">完整入参</div>
+            {Object.keys(params).length === 0 ? (
+              <div className="rounded-md border border-dashed border-[#333338] p-3 text-center text-[11px] text-[#6f6f78]">无参数</div>
+            ) : (
+              <div className="overflow-x-auto rounded-md border border-[#333338]">
+                <table className="w-full text-left text-xs">
+                  <tbody>
+                    {Object.entries(params).map(([k, v]) => (
+                      <tr key={k} className="border-b border-[#26262b] last:border-0">
+                        <td className="w-40 px-3 py-1.5 font-mono text-[11px] text-[#93c5fd]">{k}</td>
+                        <td className="px-3 py-1.5 font-mono text-[11px] text-[#d4d4d8]">
+                          {typeof v === 'object' ? JSON.stringify(v) : String(v ?? '')}
                         </td>
                       </tr>
                     ))}
@@ -1175,177 +1088,204 @@ export default function FlowEditorPage() {
               </div>
             )}
           </div>
-        </Modal>
-      )}
 
-      {/* 备注编辑弹窗（问题7：多行备注，不占用画布） */}
-      {noteOpen && (
-        <Modal title="流程备注" width={560} onClose={() => setNoteOpen(false)}
-          footer={
-            <>
-              <button onClick={() => setNoteOpen(false)} className="btn-dialog">
-                取消
-              </button>
-              <button onClick={saveNote} className="btn-dialog btn-dialog-primary">
-                保存备注
-              </button>
-            </>
-          }
-        >
-          <textarea
-            autoFocus
-            className="input min-h-[160px] w-full"
-            rows={8}
-            value={noteDraft}
-            placeholder="可写任意长度的备注：数据口径、上游依赖、注意事项…（悬停在备注栏上也可查看全文）"
-            onChange={(e) => setNoteDraft(e.target.value)}
-          />
-        </Modal>
-      )}
-
-      {/* 字段字典弹窗（问题9：字段名 → 中文名/业务备注的「备份表」） */}
-      {fieldNotesOpen && (
-        <Modal title="字段字典（字段名 → 中文名/业务备注）" width={620} onClose={() => setFieldNotesOpen(false)}
-          footer={
-            <>
-              <button onClick={extractFieldsAuto} className="btn-dialog border-[#3b82f6]/40 bg-[#3b82f6]/10 text-[#93c5fd] hover:bg-[#3b82f6]/20" title="从 SQL / 表达式 / 输出字段正则扫描，自动补全缺失条目">
-                自动提取
-              </button>
-              <button onClick={() => setFieldNotesOpen(false)} className="btn-dialog">
-                关闭
-              </button>
-              <button onClick={saveFieldNotes} className="btn-dialog btn-dialog-primary">
-                保存字典
-              </button>
-            </>
-          }
-        >
-          <div className="space-y-2">
-            <p className="text-xs text-[#6f6f78]">
-              给每个字段登记中文名/含义，之后在<strong className="text-[#a1a1aa]">试运行结果表头</strong>、
-              <strong className="text-[#a1a1aa]">画布属性面板</strong>和<strong className="text-[#a1a1aa]">节点编辑</strong>处都能看到，防止字段一多就糊涂。
-            </p>
-            <div className="max-h-[46vh] space-y-1.5 overflow-y-auto pr-1">
-              {Object.entries(notesDraft).map(([k, v]) => (
-                <div key={k} className="flex items-center gap-2">
-                  <input
-                    className="input w-44 shrink-0 font-mono text-xs"
-                    value={k}
-                    placeholder="字段名（如 order_id）"
-                    onChange={(e) => {
-                      const next: Record<string, string> = {}
-                      for (const [ok, ov] of Object.entries(notesDraft)) next[ok === k ? e.target.value : ok] = ov
-                      setNotesDraft(next)
-                    }}
-                  />
-                  <input
-                    className="input min-w-0 flex-1 text-xs"
-                    value={v}
-                    placeholder="中文名 / 业务含义（如：订单ID）"
-                    onChange={(e) => setNotesDraft({ ...notesDraft, [k]: e.target.value })}
-                  />
-                  <button
-                    onClick={() => {
-                      const next = { ...notesDraft }
-                      delete next[k]
-                      setNotesDraft(next)
-                    }}
-                    className="btn btn-ghost shrink-0 px-2 py-1 text-[11px]"
-                    title="删除此行"
-                  >
-                    删
-                  </button>
-                </div>
-              ))}
-              {Object.keys(notesDraft).length === 0 && (
-                <div className="rounded-md border border-dashed border-[#333338] p-4 text-center text-xs text-[#6f6f78]">
-                  还没有字段备注。点击下方「添加一行」开始登记。
-                </div>
-              )}
-            </div>
-            <button
-              onClick={() => setNotesDraft({ ...notesDraft, ['']: '' })}
-              className="btn w-full justify-center text-[12px]"
-            >
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-                <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-              </svg>
-              添加一行
-            </button>
+          {/* 节点耗时瀑布 */}
+          <div>
+            <div className="label mb-1.5">节点耗时瀑布（共 {entries.length} 个节点）</div>
+            {entries.length === 0 ? (
+              <div className="rounded-md border border-dashed border-[#333338] p-3 text-center text-[11px] text-[#6f6f78]">无节点耗时数据（仅试运行/定时任务/Webhook 记录）</div>
+            ) : (
+              <div className="space-y-1 rounded-md border border-[#333338] bg-[#232327] p-3">
+                {entries.map(([nid, ms]) => (
+                  <div key={nid} className="flex items-center gap-2 text-[11px]">
+                    <span className="w-10 shrink-0 font-mono text-[10px] text-[#6f6f78]">{ms}ms</span>
+                    <div className="h-3.5 min-w-0 flex-1 overflow-hidden rounded bg-[#2b2b31]">
+                      <div
+                        className="h-full rounded bg-gradient-to-r from-[#3b82f6]/70 to-[#22c55e]/70"
+                        style={{ width: `${Math.max(4, (ms / maxMs) * 100)}%` }}
+                      />
+                    </div>
+                    <span className="w-32 shrink-0 truncate text-right text-[#a1a1aa]">{nid}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-        </Modal>
+
+          {/* 出参（最终输出） */}
+          <div>
+            <div className="label mb-1.5">出参（最终输出 · {records.length} 条）</div>
+            {records.length === 0 ? (
+              <div className="rounded-md border border-dashed border-[#333338] p-3 text-center text-[11px] text-[#6f6f78]">无输出记录</div>
+            ) : (
+              <div className="max-h-64 overflow-auto rounded-md border border-[#333338]">
+                <pre className="p-3 font-mono text-[10px] leading-relaxed text-[#a1a1aa]">
+                  {JSON.stringify(records.slice(0, 50), null, 1)}
+                </pre>
+              </div>
+            )}
+          </div>
+        </div>
       )}
+    </Modal>
+  )
 
-      {/* C3：场景模板库（空画布引导浮层联动，应用到画布） */}
-      <TemplatePickerModal
-        open={pickerOpen}
-        mode="apply"
-        onClose={() => setPickerOpen(false)}
-        onPick={(pick) => {
-          setPickerOpen(false)
-          applyTemplateToCanvas(pick.tpl, pick.dsId)
-        }}
-      />
+}
 
-      {/* 归档 / 删除确认 */}
-      {confirmAction && (
-        <ConfirmDialog
-          title={confirmAction === 'archive' ? '归档流程' : '删除流程'}
-          message={
-            confirmAction === 'archive'
-              ? '归档后流程从列表隐藏（可在「归档」视图中恢复）。确定归档吗？'
-              : '删除后流程、版本、调用记录与绑定的 API Key 将一并删除，且不可恢复。确定删除吗？'
-          }
-          confirmText={confirmAction === 'archive' ? '归档' : '删除'}
-          danger={confirmAction === 'delete'}
-          onConfirm={doConfirmAction}
-          onClose={() => setConfirmAction(null)}
+/* C5 对齐菜单项 */
+const ALIGN_ITEMS: { key: string; label: string; icon: string }[] = [
+  { key: 'left', label: '左对齐', icon: 'M2 8h12 M5 4l-3 4 3 4 M14 4l-3 4 3 4' },
+  { key: 'right', label: '右对齐', icon: 'M2 8h12 M5 4l-3 4 3 4 M14 4l-3 4 3 4' },
+  { key: 'top', label: '顶对齐', icon: 'M8 2v12 M4 5l4-3 4 3 M4 14l4-3 4 3' },
+  { key: 'bottom', label: '底对齐', icon: 'M8 2v12 M4 5l4-3 4 3 M4 14l4-3 4 3' },
+  { key: 'centerH', label: '水平居中', icon: 'M2 8h12 M8 2l4 6-4 6' },
+  { key: 'centerV', label: '垂直居中', icon: 'M8 2v12 M2 8l6 4 6-4' },
+]
+
+/* ============ E4：AI 辅助生成弹窗（自然语言 → DSL 预览 → 上画布） ============ */
+
+type AiGenerateResult = {
+  flow_dsl: FlowDSL
+  nodes_summary: { name: string; type: string; label: string }[]
+  edges_count: number
+  warnings?: string[] | null
+}
+
+function AiGenerateDialog({
+  flowName,
+  onClose,
+  onApply,
+  onUnavailable,
+  flash,
+}: {
+  flowName: string
+  onClose: () => void
+  onApply: (dsl: FlowDSL) => void
+  /** 后端 501（未配置 AI）：父级隐藏按钮并 toast 原因 */
+  onUnavailable: (reason: string) => void
+  flash: (ok: boolean, text: string) => void
+}) {
+  const [prompt, setPrompt] = useState('')
+  const [generating, setGenerating] = useState(false)
+  const [result, setResult] = useState<AiGenerateResult | null>(null)
+  const [err, setErr] = useState('')
+
+  const generate = async () => {
+    const p = prompt.trim()
+    if (!p || generating) return
+    setGenerating(true)
+    setErr('')
+    setResult(null)
+    try {
+      const r = await aiApi.generateFlow(p, flowName.trim() || undefined)
+      setResult(r)
+      flash(true, `AI 已生成 ${r.nodes_summary.length} 个节点、${r.edges_count} 条连线`)
+    } catch (e: any) {
+      if (e instanceof ApiError && e.status === 501) {
+        onUnavailable(e.message || 'AI 未配置')
+        onClose()
+        return
+      }
+      setErr(e.message || '生成失败，请稍后重试')
+    } finally {
+      setGenerating(false)
+    }
+  }
+
+  return (
+    <Modal
+      title="AI 生成流程（自然语言 → 可运行流程）"
+      width={640}
+      onClose={onClose}
+      footer={
+        <>
+          <button
+            onClick={onClose}
+            className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]"
+          >
+            取消
+          </button>
+          <button
+            onClick={() => result && onApply(result.flow_dsl)}
+            disabled={!result}
+            className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            上画布
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <p className="text-xs text-[#6f6f78]">
+          用一句话描述你要的数据流程，AI 会生成节点与连线；可先预览再上画布，之后照常编辑、保存、试运行。
+        </p>
+        <textarea
+          autoFocus
+          className="input min-h-[88px] w-full resize-y text-[13px]"
+          rows={4}
+          value={prompt}
+          disabled={generating}
+          placeholder="例：统计每个商品的月销量，按销量从高到低排序，输出商品名和月销量两列"
+          onChange={(e) => setPrompt(e.target.value)}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+              e.preventDefault()
+              generate()
+            }
+          }}
         />
-      )}
+        <div className="flex items-center gap-2">
+          <button onClick={generate} disabled={!prompt.trim() || generating} className="btn btn-primary text-[12px]">
+            {generating ? '生成中…（最长 30 秒）' : '生成'}
+          </button>
+          <span className="text-[10px] text-[#6f6f78]">⌘/Ctrl+Enter 快捷生成</span>
+          {result && (
+            <span className="ml-auto rounded-md border border-[#3b82f6]/30 bg-[#3b82f6]/10 px-2 py-0.5 text-[11px] text-[#93c5fd]">
+              {result.nodes_summary.length} 节点 · {result.edges_count} 连线 · 已通过校验
+            </span>
+          )}
+        </div>
 
-      {/* 未保存离开确认（B4：三选一——保存并离开 / 放弃修改并离开 / 取消） */}
-      {leavePending && (
-        <ConfirmDialog
-          title="有未保存的修改"
-          message="当前流程尚未保存：可先保存再离开，或放弃修改直接离开。"
-          extraText="保存并离开"
-          onExtra={saveAndLeave}
-          confirmText="放弃修改并离开"
-          danger
-          onConfirm={confirmLeave}
-          onClose={() => setLeavePending(null)}
-        />
-      )}
+        {err && (
+          <div className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs leading-relaxed text-[#fca5a5]">
+            {err}
+          </div>
+        )}
 
-      {/* Run 13：测试用例集（保存参数集 + 期望输出，一键回归） */}
-      {testcasesOpen && (
-        <TestCasesDialog
-          flowId={flowId}
-          currentParams={startParams.length ? debugParams : (() => { try { return JSON.parse(debugJson || '{}') } catch { return {} } })()}
-          currentOutput={debug?.output ?? null}
-          onClose={() => setTestcasesOpen(false)}
-          flash={flash}
-        />
-      )}
-
-      {/* Run 13：Webhook 触发链接 */}
-      {webhookOpen && <WebhookDialog flowId={flowId} onClose={() => setWebhookOpen(false)} flash={flash} />}
-
-      {/* Run 13：运行详情（单次运行完整入参/出参/节点耗时瀑布） */}
-      {runDetail && (
-        <RunDetailDialog
-          run={runDetail}
-          loading={runDetailLoading}
-          error={runDetailError}
-          onRetry={() => runDetail && openRunDetail(runDetail)}
-          onClose={() => setRunDetail(null)}
-        />
-      )}
-
-      {/* 只读分享链接（C2） */}
-      {shareOpen && (
-        <ShareDialog flowId={flowId} flowName={name} onClose={() => setShareOpen(false)} onChanged={(m) => flash(true, m)} />
-      )}
-    </div>
+        {result && (
+          <div className="rounded-md border border-[#333338] bg-[#232327]">
+            <div className="border-b border-[#333338] px-3 py-2 text-[11px] font-medium text-[#a1a1aa]">生成结果预览</div>
+            <div className="max-h-56 space-y-1 overflow-y-auto p-3">
+              {result.nodes_summary.map((n, i) => {
+                const meta = NODE_META[n.type as keyof typeof NODE_META]
+                return (
+                  <div key={n.name} className="flex items-center gap-2 text-[12px]">
+                    <span className="w-5 shrink-0 text-right font-mono text-[10px] text-[#6f6f78]">{i + 1}</span>
+                    <span
+                      className="inline-block h-2 w-2 shrink-0 rounded-full"
+                      style={{ background: meta?.color ?? '#71717a' }}
+                      title={meta?.label ?? n.type}
+                    />
+                    <span className="shrink-0 text-[#e4e4e7]">{n.label}</span>
+                    <span className="rounded bg-[#2b2b31] px-1.5 py-0.5 font-mono text-[10px] text-[#6f6f78]">{n.type}</span>
+                  </div>
+                )
+              })}
+            </div>
+            {result.warnings && result.warnings.length > 0 && (
+              <div className="space-y-1 border-t border-[#333338] px-3 py-2">
+                {result.warnings.map((w, i) => (
+                  <div key={i} className="flex items-start gap-1.5 text-[11px] text-[#fcd34d]">
+                    <span className="mt-px shrink-0">⚠</span>
+                    <span>{w}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </Modal>
   )
 }
+frontend/src/pages/FlowEditorPage.tsx

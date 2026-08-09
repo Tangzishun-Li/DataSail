@@ -123,6 +123,20 @@ DataSail/
   "records": [{"user_id": 1, "amount": 199.0}] }
 ```
 
+### 可选顶层键（引擎忽略，画布/协作使用）
+
+- `field_notes`: `{字段名: 中文名/业务备注}` — 字段字典，试运行结果表头与画布可见。
+- `groups`（C5 节点分组）: 画布框选成组，仅前端可视组织，引擎执行忽略；老流程不写该键行为不变。
+
+```json
+"groups": [
+  { "id": "g1", "label": "数据准备区", "color": "#10b981",
+    "node_ids": ["n1", "n2"], "collapsed": false }
+]
+```
+
+校验规则：`group.id` 唯一；`node_ids` 引用的节点必须存在于流程中（后端 422 拦截）。
+
 ### 节点类型（MVP）
 
 | type | 作用 | config 关键字段 |
@@ -185,6 +199,10 @@ POST /api/datasources/{id}/test         # 测试连接
 GET  /api/flows                         # 流程列表
 POST /api/flows                         # 新建/保存 DSL
 POST /api/flows/{id}/publish            # 发布 → 生成新版本号
+GET  /api/flows/{id}/versions           # 版本历史
+GET  /api/flows/{id}/versions/{v}/dsl   # 取任意历史版本 DSL（只读，预览）
+GET  /api/flows/{id}/versions/{v}/diff?against=v1|current   # 版本对比：结构化 DSL diff（节点增删/字段级修改/边变化）
+POST /api/flows/{id}/rollback/{v}       # 一键回滚：用历史版本 DSL 替换当前草稿（不覆盖已发布版本，发布后生成新版本号）
 POST /api/flows/{id}/debug-run          # 试运行（返回每节点中间输出）
 GET  /api/apikeys                       # API Key 列表
 POST /api/apikeys                       # 创建（作用域=flow, 过期, 限流）

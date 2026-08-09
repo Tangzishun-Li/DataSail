@@ -10,6 +10,7 @@ import ApiKeysPage from './pages/ApiKeysPage'
 import SchedulesPage from './pages/SchedulesPage'
 import MonitorPage from './pages/MonitorPage'
 import UsersPage from './pages/UsersPage'
+import AuditLogsPage from './pages/AuditLogsPage'
 import DocsPage from './pages/DocsPage'
 import { authApi, clearMe, clearToken, getApiBase, getMe, getToken } from './api/client'
 import { ToastHost } from './components/Toast'
@@ -113,6 +114,8 @@ function Layout() {
   const location = useLocation()
   const me = getMe()
   const logout = () => {
+    // 先向后端留登出审计痕迹（尽力而为，失败也照常清理本地登录态）
+    authApi.logout().catch(() => {})
     clearToken()
     clearMe()
     navigate('/login')
@@ -139,9 +142,14 @@ function Layout() {
             </NavLink>
           ))}
         {!inEditor && me?.is_admin && (
-          <NavLink to="/users" className={linkCls}>
-            用户管理
-          </NavLink>
+          <>
+            <NavLink to="/users" className={linkCls}>
+              用户管理
+            </NavLink>
+            <NavLink to="/audit-logs" className={linkCls}>
+              审计日志
+            </NavLink>
+          </>
         )}
         <div className="ml-auto flex items-center gap-2">
           <BackendStatus />
@@ -161,6 +169,7 @@ function Layout() {
           <Route path="/schedules" element={<SchedulesPage />} />
           <Route path="/monitor" element={<MonitorPage />} />
           <Route path="/users" element={<UsersPage />} />
+          <Route path="/audit-logs" element={<AuditLogsPage />} />
           <Route path="/docs" element={<DocsPage />} />
         </Routes>
       </main>

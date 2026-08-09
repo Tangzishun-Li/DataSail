@@ -9,7 +9,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from .config import settings
 from .db import init_db
 from .routers import (
+    ai,
     apikeys,
+    audit,
     auth,
     datasources,
     files,
@@ -56,9 +58,11 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(users.router)
+app.include_router(audit.router)
 app.include_router(datasources.router)
 app.include_router(files.router)
 app.include_router(flows.router)
+app.include_router(ai.router)
 app.include_router(apikeys.router)
 app.include_router(open_router.router)
 app.include_router(shares.router)

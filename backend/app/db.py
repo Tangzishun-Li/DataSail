@@ -75,6 +75,9 @@ _MIGRATE_COLUMNS = {
         "output": "JSON",
         "node_durations": "JSON",
     },
+
+    "flow_schedules": {"owner_id": "INTEGER"},
+    "flow_runs": {"result_snapshot": "JSON"},
 }
 
 

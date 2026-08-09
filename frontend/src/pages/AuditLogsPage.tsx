@@ -1,0 +1,236 @@
+import { useCallback, useEffect, useState } from 'react'
+import { auditApi } from '../api/client'
+import {
+  AUDIT_ACTION_LABEL,
+  AUDIT_RESOURCE_LABEL,
+  type AuditLogItem,
+} from '../types'
+
+const ACTION_OPTIONS = Object.keys(AUDIT_ACTION_LABEL)
+const RESOURCE_OPTIONS = Object.keys(AUDIT_RESOURCE_LABEL)
+
+/** 详情展示：剔除冗余的 username（已单独成列），剩余字段拼成一行 */
+function detailText(d: Record<string, any>): string {
+  return Object.entries(d)
+    .filter(([k]) => k !== 'username')
+    .map(([k, v]) => {
+      const val = Array.isArray(v)
+        ? v.join('/')
+        : v === null || v === undefined
+          ? ''
+          : typeof v === 'object'
+            ? JSON.stringify(v)
+            : String(v)
+      return `${k}=${val}`
+    })
+    .join('  ')
+}
+
+function actionBadge(action: string): string {
+  switch (action) {
+    case 'delete':
+    case 'login_failed':
+    case 'disable':
+      return 'badge badge-red'
+    case 'create':
+    case 'import':
+    case 'enable':
+      return 'badge badge-green'
+    case 'publish':
+    case 'share_create':
+      return 'badge badge-blue'
+    default:
+      return 'badge'
+  }
+}
+
+export default function AuditLogsPage() {
+  const [items, setItems] = useState<AuditLogItem[]>([])
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  // 筛选表单（与已应用的查询分离：改条件后点「查询」才生效）
+  const [form, setForm] = useState({ user: '', action: '', resource: '' })
+  const [query, setQuery] = useState({ user: '', action: '', resource: '' })
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const r = await auditApi.list({ ...query, page, page_size: pageSize })
+      setItems(r.items)
+      setTotal(r.total)
+    } catch (err: any) {
+      setError(err.message || '加载失败')
+    } finally {
+      setLoading(false)
+    }
+  }, [query, page, pageSize])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  const applyFilter = () => {
+    setPage(1)
+    setQuery({ ...form })
+  }
+
+  const resetFilter = () => {
+    setForm({ user: '', action: '', resource: '' })
+    setQuery({ user: '', action: '', resource: '' })
+    setPage(1)
+  }
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+
+  return (
+    <div className="mx-auto max-w-7xl p-6">
+      <h1 className="text-lg font-bold text-[#e4e4e7]">审计日志</h1>
+      <p className="mb-5 mt-0.5 text-xs text-[#6f6f78]">
+        记录关键操作（登录/登出、流程创建/编辑/发布/删除、数据源与 API Key 增删、用户管理、定时任务变更）。
+        仅管理员可见；密码、API Key 等敏感值不落库，详情只保留名称与 ID 级别信息。
+      </p>
+
+      {error && <div className="card mb-4 border-[#ef4444]/40 p-3 text-xs text-[#fca5a5]">{error}</div>}
+
+      {/* 筛选栏 */}
+      <div className="card mb-4 grid gap-3 p-4 sm:grid-cols-[1fr_180px_180px_auto_auto]">
+        <input
+          className="input"
+          placeholder="用户名（精确匹配，如 admin）"
+          value={form.user}
+          onChange={(e) => setForm({ ...form, user: e.target.value })}
+          onKeyDown={(e) => e.key === 'Enter' && applyFilter()}
+        />
+        <select
+          className="input"
+          value={form.action}
+          onChange={(e) => setForm({ ...form, action: e.target.value })}
+        >
+          <option value="">全部操作</option>
+          {ACTION_OPTIONS.map((a) => (
+            <option key={a} value={a}>
+              {AUDIT_ACTION_LABEL[a]}
+            </option>
+          ))}
+        </select>
+        <select
+          className="input"
+          value={form.resource}
+          onChange={(e) => setForm({ ...form, resource: e.target.value })}
+        >
+          <option value="">全部资源</option>
+          {RESOURCE_OPTIONS.map((r) => (
+            <option key={r} value={r}>
+              {AUDIT_RESOURCE_LABEL[r]}
+            </option>
+          ))}
+        </select>
+        <button onClick={applyFilter} className="btn btn-primary">
+          查询
+        </button>
+        <button onClick={resetFilter} className="btn btn-ghost">
+          重置
+        </button>
+      </div>
+
+      {/* 日志表格 */}
+      <div className="card overflow-x-auto">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>用户</th>
+              <th>操作</th>
+              <th>资源</th>
+              <th>资源 ID</th>
+              <th>详情</th>
+              <th>IP</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((it) => (
+              <tr key={it.id}>
+                <td className="whitespace-nowrap text-[#a1a1aa]">
+                  {it.created_at ? new Date(it.created_at).toLocaleString() : '-'}
+                </td>
+                <td className="whitespace-nowrap font-medium text-[#e4e4e7]">{it.username || `#${it.user_id ?? '?'}`}</td>
+                <td className="whitespace-nowrap">
+                  <span className={actionBadge(it.action)}>
+                    {AUDIT_ACTION_LABEL[it.action] || it.action}
+                  </span>
+                </td>
+                <td className="whitespace-nowrap text-[#a1a1aa]">
+                  {AUDIT_RESOURCE_LABEL[it.resource_type] || it.resource_type}
+                </td>
+                <td className="whitespace-nowrap text-[#6f6f78]">{it.resource_id ?? '-'}</td>
+                <td
+                  className="max-w-[420px] truncate font-mono text-[11px] text-[#93c5fd]"
+                  title={JSON.stringify(it.detail)}
+                >
+                  {detailText(it.detail)}
+                </td>
+                <td className="whitespace-nowrap font-mono text-[11px] text-[#6f6f78]">{it.ip || '-'}</td>
+              </tr>
+            ))}
+            {items.length === 0 && !loading && (
+              <tr>
+                <td colSpan={7} className="py-10 text-center text-[#6f6f78]">
+                  暂无审计记录
+                </td>
+              </tr>
+            )}
+            {loading && (
+              <tr>
+                <td colSpan={7} className="py-10 text-center text-[#6f6f78]">
+                  加载中…
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* 分页 */}
+      <div className="mt-4 flex items-center justify-between text-[12px] text-[#a1a1aa]">
+        <div className="flex items-center gap-2">
+          共 {total} 条记录
+          <select
+            className="input w-auto"
+            value={pageSize}
+            onChange={(e) => {
+              setPageSize(Number(e.target.value))
+              setPage(1)
+            }}
+          >
+            <option value={20}>20 条/页</option>
+            <option value={50}>50 条/页</option>
+            <option value={100}>100 条/页</option>
+          </select>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            className="btn btn-ghost px-3 py-1"
+            disabled={page <= 1}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+          >
+            上一页
+          </button>
+          <span>
+            第 {page} / {totalPages} 页
+          </span>
+          <button
+            className="btn btn-ghost px-3 py-1"
+            disabled={page >= totalPages}
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+          >
+            下一页
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

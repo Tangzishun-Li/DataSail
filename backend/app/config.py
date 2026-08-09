@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -26,6 +27,11 @@ class Settings(BaseSettings):
     # 默认管理员（首次启动自动创建）
     admin_username: str = "admin"
     admin_password: str = "admin123"
+    # E4 AI 辅助生成（OpenAI 兼容接口，可选）。未配置 AI_API_KEY 时 AI 入口 501/前端隐藏。
+    # 环境变量名不带 DATASAIL_ 前缀（与任务约定一致）：AI_BASE_URL / AI_API_KEY / AI_MODEL
+    ai_base_url: str = Field(default="https://api.openai.com/v1", validation_alias="AI_BASE_URL")
+    ai_api_key: str = Field(default="", validation_alias="AI_API_KEY")
+    ai_model: str = Field(default="gpt-4o-mini", validation_alias="AI_MODEL")
 
     class Config:
         env_prefix = "DATASAIL_"
