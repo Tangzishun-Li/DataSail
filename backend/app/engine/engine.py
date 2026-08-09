@@ -189,17 +189,20 @@ class Engine:
 
         命中时返回缓存帧深拷贝（防下游 mutate 污染缓存），并在 run 结果中标记
         node_cached[node_id] = True（试运行「缓存命中」徽标数据源）。
+        W8：mock 模式（mock_rows > 0）不连库，标记 node_mocked（试运行「示例数据」徽标）。
         """
+        if cfg.mock_rows > 0:
+            result.node_mocked[node_id] = True
         if cfg.cache_ttl > 0:
             key = cache_key(result.flow_id, node_id, cfg.model_dump(), params)
             hit = self.cache.get(key)
             if hit is not None:
                 result.node_cached[node_id] = True
                 return hit
-            out = execute_sql_source(cfg, params, _as_provider(self.connection_provider))
+            out = execute_sql_source(cfg, params, _as_provider(self.connection_provider), result.flow_id, node_id)
             self.cache.set(key, out, cfg.cache_ttl)
             return out
-        return execute_sql_source(cfg, params, _as_provider(self.connection_provider))
+        return execute_sql_source(cfg, params, _as_provider(self.connection_provider), result.flow_id, node_id)
 
     def _collect_inputs(
         self,

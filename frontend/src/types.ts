@@ -115,12 +115,14 @@ export interface ApiKeyItem {
   owner_id?: number | null
 }
 
-/** 单节点输出帧：schema + records；W1 起含截断标记（_truncated + warning 文案） */
+/** 单节点输出帧：schema + records；W1 起含截断标记（_truncated + warning 文案），W8 起含 mock 标记 */
 export interface NodeOutputFrame {
   schema: { name: string; type: string }[]
   records: any[]
   _truncated?: boolean
   warning?: string
+  /** W8：该节点本次是否使用示例数据 mock 模式 */
+  mocked?: boolean
 }
 
 export interface DebugResult {

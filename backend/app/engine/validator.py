@@ -82,7 +82,7 @@ def validate_sql_source_node(node: Node) -> None:
 
 
 def validate(flow: Flow) -> list[Node]:
-    """整体校验：节点 id 唯一 + 拓扑排序 + join 引用存在 + sql_source 配置合法 + 分组引用存在。
+    """整体校验：节点 id 唯一 + 拓扑排序 + join 引用存在 + sql_source 配置/mock 合法 + 分组引用存在。
 
     注意：不校验「至少一个节点」——空 DSL 允许保存（新建流程/清空画布后保存），
     该约束推迟到发布 / 试运行阶段强制（见 routers/flows.py）。
@@ -103,12 +103,42 @@ def validate(flow: Flow) -> list[Node]:
     for n in flow.nodes:
         if n.type == "sql_source":
             validate_sql_source_node(n)
+            # W8：sql_source 示例数据（mock）配置早拦截
+            _validate_mock_config(n)
         elif n.type == "validate":
             _check_validate_node(n)
         elif n.type == "window":
             validate_window_node(n, incoming_edges(flow, n.id))
     validate_groups(flow)
     return topological_order(flow)
+
+
+MOCK_TYPES = {"string", "number", "date", "bool"}
+
+
+def _validate_mock_config(node: Node) -> None:
+    """校验 sql_source 节点的示例数据（mock）配置，非法抛 DslValidationError。"""
+    cfg = node.config or {}
+    rows = cfg.get("mock_rows", 0)
+    if rows not in (0, None) and (not isinstance(rows, int) or rows < 0):
+        raise DslValidationError(
+            f"SQL 节点「{node.label or node.id}」的 mock_rows 需要是非负整数，收到: {rows!r}"
+        )
+    columns = cfg.get("mock_columns") or []
+    if not isinstance(columns, list):
+        raise DslValidationError(
+            f"SQL 节点「{node.label or node.id}」的 mock_columns 需要是数组"
+        )
+    for i, col in enumerate(columns):
+        if not isinstance(col, dict) or not col.get("name"):
+            raise DslValidationError(
+                f"SQL 节点「{node.label or node.id}」的 mock_columns 第 {i + 1} 项缺少字段名 name"
+            )
+        if col.get("type", "string") not in MOCK_TYPES:
+            raise DslValidationError(
+                f"SQL 节点「{node.label or node.id}」的字段 {col['name']!r} 类型非法: "
+                f"{col.get('type')!r}（仅支持 {sorted(MOCK_TYPES)}）"
+            )
 
 
 def _check_validate_node(n: Node) -> None:

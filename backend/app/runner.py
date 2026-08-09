@@ -52,9 +52,11 @@ def build_flow_model(
             topological_order(f)
         validate_groups(f)
     # 早拦截：所有 sql_source 节点的 SQL 必须是只读 SELECT，timeout/max_rows 配置合法（≥0）；window 节点配置形状必须合法
+    # W8：mock 模式（mock_rows > 0）SQL 不参与执行——留空/占位也合法，跳过只读校验
     for n in f.nodes:
         if n.type == "sql_source":
-            validate_readonly_sql(n.config.get("sql", ""))
+            if not (n.config.get("mock_rows") or 0) > 0:
+                validate_readonly_sql(n.config.get("sql", ""))
             validate_sql_source_node(n)
         elif n.type == "window":
             validate_window_node(n, [e for e in f.edges if e.target == n.id])
