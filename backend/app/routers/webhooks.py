@@ -10,17 +10,13 @@ from __future__ import annotations
 
 import hashlib
 import secrets
-from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from ..datasource import build_engine_map
 from ..db import get_db
-from ..engine.dsl import Edge, Flow as FlowModel, Node
-from ..engine.engine import Engine
-from ..engine.validator import validate
-from ..models import DataSource, Flow, FlowRun, FlowVersion, FlowWebhook, User
+from ..models import Flow, FlowVersion, FlowWebhook, User
+from ..runner import build_engine, build_flow_model, record_run, row_count
 from .deps import get_current_user, get_owned_or_404
 
 router = APIRouter(tags=["webhook"])
@@ -93,14 +89,6 @@ def revoke_webhook(
 
 # ---------- 公开触发 ----------
 
-def _row_count(output: Any) -> int:
-    if isinstance(output, list):
-        return len(output)
-    if isinstance(output, dict) and isinstance(output.get("records"), list):
-        return len(output["records"])
-    return 0
-
-
 @router.post("/api/webhook/{token}")
 async def trigger_webhook(
     token: str,
@@ -129,50 +117,27 @@ async def trigger_webhook(
         params = {}
 
     dsl = version_row.dsl
-    f = FlowModel(
-        id=flow.id,
-        name=flow.name,
-        nodes=[Node(**n) for n in dsl.get("nodes", [])],
-        edges=[Edge(**e) for e in dsl.get("edges", [])],
-    )
-    validate(f)
-    from ..engine.sqlguard import validate_readonly_sql
+    try:
+        f = build_flow_model(flow.id, flow.name, dsl)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=f"DSL 校验失败: {exc}") from exc
 
-    for n in f.nodes:
-        if n.type == "sql_source":
-            validate_readonly_sql(n.config.get("sql", ""))
-
-    datasources = db.query(DataSource).all()
-    engine_map = build_engine_map(datasources)
-    from ..models import FileAsset
-
-    def _file_provider(file_id: int) -> bytes:
-        asset = db.get(FileAsset, file_id)
-        if asset is None:
-            raise RuntimeError(f"文件 #{file_id} 不存在")
-        return asset.content
-
-    engine = Engine(
-        connection_provider=lambda ds_id: engine_map[ds_id],
-        file_provider=_file_provider,
-    )
+    engine = build_engine(db)
     result = engine.run(f, params)
-    db.add(
-        FlowRun(
-            flow_id=flow.id,
-            version=flow.current_version,
-            source="webhook",
-            status="ok" if not result.error else "error",
-            duration_ms=result.duration_ms,
-            error=result.error or "",
-            row_count=_row_count(result.output),
-            params_keys=list(params.keys()),
-            params=params,
-            output=result.output,
-            node_durations=result.node_durations,
-        )
+    record_run(
+        db,
+        flow_id=flow.id,
+        version=flow.current_version,
+        source="webhook",
+        status="ok" if not result.error else "error",
+        duration_ms=result.duration_ms,
+        error=result.error or "",
+        row_count=row_count(result.output),
+        params_keys=list(params.keys()),
+        params=params,
+        output=result.output,
+        node_durations=result.node_durations,
     )
-    db.commit()
     if result.error:
         raise HTTPException(status_code=400, detail=result.error)
     return {"output": result.output, "duration_ms": result.duration_ms}

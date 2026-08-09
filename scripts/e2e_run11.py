@@ -3,37 +3,21 @@
 用法: ./.venv/bin/python3 scripts/e2e_run11.py [base_url]
 """
 import sys
-import json
-import time
-import urllib.request
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5173"
-API = "http://127.0.0.1:8000"
 # 注意：共享工作区有其他 worker 并发改流程（流程 2/4/5/6 都可能被改写），
 # 因此本脚本自建一个专用测试流程，全部断言针对它，保证确定性；结束后删除。
 FLOW_ID = None
 
 from playwright.sync_api import sync_playwright
 
-passed: list[str] = []
-failed: list[str] = []
+from e2e_common import BASE, check, api, summary
+
+from e2e_common import api as _api
 
 
-def check(name: str, ok: bool, extra: str = ""):
-    (passed if ok else failed).append(name)
-    print(("  PASS " if ok else "  FAIL ") + name + (f"  [{extra}]" if extra else ""))
-
-
-def api(path: str, method: str = "GET", body: dict | None = None, token: str | None = None):
-    req = urllib.request.Request(API + path, method=method)
-    req.add_header("Content-Type", "application/json")
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
-    data = json.dumps(body).encode() if body is not None else None
-    with urllib.request.urlopen(req, data=data, timeout=20) as r:
-        return json.loads(r.read() or b"null")
-
-
+def api(path, method="GET", body=None, token=None):
+    """e2e_common.api 返回 (status, json)；本脚本只需要响应体。"""
+    return _api(path, method, body, token)[1]
 def main():
     global FLOW_ID
     # 登录拿 token（用于 API 侧验证）
@@ -107,7 +91,12 @@ def main():
         )
         check("编辑器页面不随侧栏高度滚动", no_scroll)
 
-        # 问题6：试运行参数栏带解释 tooltip
+        # 问题6：试运行参数栏带解释 tooltip（P2：无参数流程参数栏默认折叠，先回「运行」标签再点「参数」展开）
+        page.get_by_role("button", name="运行", exact=True).click()
+        page.wait_for_timeout(300)
+        if page.locator("span[title*='试运行参数 =']").count() == 0:
+            page.get_by_role("button", name="参数", exact=True).click()
+            page.wait_for_timeout(400)
         check("试运行参数带说明 tooltip", page.locator("span[title*='试运行参数 =']").count() > 0 or page.locator("[title*='模拟调用']").count() > 0)
 
         # 问题7：备注点击弹出多行编辑框（先回到「运行」标签，避免误点功能区）
@@ -136,13 +125,13 @@ def main():
         page.get_by_role("button", name="字段字典").click()
         page.wait_for_timeout(400)
         check("字段字典弹窗打开", page.locator("text=字段字典").count() > 0)
-        page.click("button:has-text('+ 添加一行')")
+        page.click("button:has-text('添加一行')")
         page.wait_for_timeout(200)
         inputs = page.locator("input[placeholder*='字段名']")
         if inputs.count() > 0:
             inputs.last.fill("order_id")
             page.locator("input[placeholder*='中文名']").last.fill("订单ID")
-            page.click("button:has-text('+ 添加一行')")
+            page.click("button:has-text('添加一行')")
             page.wait_for_timeout(200)
             inputs2 = page.locator("input[placeholder*='字段名']")
             inputs2.last.fill("order_cnt")
@@ -157,7 +146,7 @@ def main():
         # 保存流程（把字段字典/备注持久化）
         page.get_by_role("button", name="文件", exact=True).click()
         page.wait_for_timeout(200)
-        page.get_by_role("button", name="保存").click()
+        page.locator("button[title='保存（Ctrl/Cmd+S）']").click()
         page.wait_for_timeout(800)
         check("保存流程成功", page.locator("text=已保存").count() > 0 or page.locator("text=未保存").count() == 0)
 
@@ -240,10 +229,7 @@ def main():
         print(f"[cleanup] 删除失败: {e}")
 
     print()
-    print(f"===== Run 11 E2E: {len(passed)} passed, {len(failed)} failed =====")
-    if failed:
-        print("FAILED:", failed)
-        sys.exit(1)
+    sys.exit(summary("Run 11 E2E"))
 
 
 if __name__ == "__main__":

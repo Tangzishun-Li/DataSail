@@ -19,14 +19,14 @@ def run_flow_sync(flow_dsl: dict, params: dict, datasource_engine_map: dict[int,
         nodes=[Node(**n) for n in flow_dsl.get("nodes", [])],
         edges=[Edge(**e) for e in flow_dsl.get("edges", [])],
     )
-    engine = Engine(connection_provider=lambda ds_id: datasource_engine_map[ds_id])
+    engine = Engine(connection_provider=safe_connection_provider(datasource_engine_map))
     return engine.run(flow, params)
 
 
 @celery_app.task(name="datasail.run_flow")
 def run_flow_task(flow_dsl: dict, params: dict, datasource_engines: dict):
     """Celery 版：datasource_engines 由 worker 侧自行构建（生产环境）。"""
-    from .datasource import build_engine_map
+    from .datasource import build_engine_map, safe_connection_provider
 
     engine_map = build_engine_map(datasource_engines)
     return run_flow_sync(flow_dsl, params, engine_map)

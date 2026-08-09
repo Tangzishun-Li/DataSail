@@ -313,7 +313,7 @@ def test_apikey_isolation(client):
         headers=_auth(admin_t),
     )
     admin_key_id = r.json()["id"]
-    assert client.patch(f"/api/apikeys/{admin_key_id}?enabled=false", headers=h2).status_code == 404
+    assert client.patch(f"/api/apikeys/{admin_key_id}", json={"enabled": False}, headers=h2).status_code == 404
     assert client.delete(f"/api/apikeys/{admin_key_id}", headers=h2).status_code == 404
     assert client.get("/api/apikeys", headers=h2).json() == []
 
@@ -358,7 +358,7 @@ def test_schedule_isolation(client):
     assert client.delete(f"/api/schedules/{admin_sid}", headers=h2).status_code == 404
     assert client.post(f"/api/schedules/{admin_sid}/run", headers=h2).status_code == 404
     assert client.get(f"/api/schedules/{admin_sid}/runs", headers=h2).status_code == 404
-    assert client.get("/api/schedules", headers=h2).json()["items"] == []
+    assert client.get("/api/schedules", headers=h2).json() == []
 
     # 自己的流程配定时任务 → 正常
     alice_flow = _make_flow(client, t2, "alice的流程")
@@ -369,7 +369,7 @@ def test_schedule_isolation(client):
         headers=h2,
     )
     assert r.status_code == 201
-    items = client.get("/api/schedules", headers=h2).json()["items"]
+    items = client.get("/api/schedules", headers=h2).json()
     assert len(items) == 1 and items[0]["owner_id"] == alice["id"]
 
 

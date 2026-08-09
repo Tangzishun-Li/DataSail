@@ -4,14 +4,7 @@
 # 用法：/Users/litz/codespace/请帖/.venv/bin/python3 scripts/e2e_run8.py
 from playwright.sync_api import sync_playwright
 
-BASE = "http://localhost:5173"
-SHOTS = "/Users/litz/codespace/DataSail/docs/screenshots"
-
-results = []
-def check(name, cond, extra=""):
-    results.append((name, bool(cond)))
-    print(("  ok: " if cond else "  FAIL: ") + name + (f"  {extra}" if extra else ""))
-
+from e2e_common import BASE, SHOTS, check, summary
 with sync_playwright() as p:
     browser = p.chromium.launch()
     page = browser.new_page(viewport={"width": 1440, "height": 900})
@@ -71,5 +64,4 @@ with sync_playwright() as p:
     browser.close()
 
 print()
-fails = [r for r in results if not r[1]]
-print(f"E2E Run8: {len(results) - len(fails)}/{len(results)} passed" + (f", FAILED: {[r[0] for r in fails]}" if fails else ""))
+raise SystemExit(summary("E2E Run8"))

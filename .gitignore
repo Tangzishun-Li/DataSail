@@ -27,3 +27,5 @@ examples/ecommerce/ecommerce.db
 # 系统
 .DS_Store
 .worktrees/
+# e2e 运行产物（截图不入库）
+scripts/docs/screenshots/

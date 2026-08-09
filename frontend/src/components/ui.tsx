@@ -204,6 +204,7 @@ export function MultiSelect({
       <button
         type="button"
         data-testid="ds-multiselect"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className={`flex min-h-[32px] w-full flex-wrap items-center gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--bg-input)] px-2 py-1 text-left transition-all duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent)_40%,transparent)] motion-reduce:transition-none ${
           open ? 'border-[color-mix(in_srgb,var(--accent)_60%,transparent)]!' : ''
@@ -300,13 +301,15 @@ export function Menu({
     <div ref={ref} className="relative">
       <button
         type="button"
+        aria-label="更多操作"
+        aria-haspopup="menu"
+        aria-expanded={open}
         onClick={(e) => {
           e.stopPropagation()
           setOpen((v) => !v)
         }}
         className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-3)] transition-colors duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text)] active:scale-95 motion-reduce:transition-none"
         title="更多操作"
-        aria-label="更多操作"
       >
         <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor">
           <circle cx="7" cy="2.8" r="1.3" />
@@ -377,6 +380,9 @@ export function Modal({
       onMouseDown={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
         className="ds-modal-in motion-reduce:animate-none flex max-h-[85vh] flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_97%,transparent)] shadow-[0_32px_80px_rgba(0,0,0,.7),0_4px_16px_rgba(0,0,0,.4),inset_0_1px_0_rgba(255,255,255,.05)] backdrop-blur-xl"
         style={{ width }}
         onMouseDown={(e) => e.stopPropagation()}
@@ -471,6 +477,7 @@ export function Segmented<T extends string>({
         <button
           key={o.value}
           type="button"
+          aria-pressed={value === o.value}
           onClick={() => onChange(o.value)}
           className={`rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap transition-all duration-150 active:scale-95 motion-reduce:transition-none ${
             value === o.value

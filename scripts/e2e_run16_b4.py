@@ -10,37 +10,19 @@
 
 用法: /Users/litz/codespace/DataSail/.venv/bin/python3 scripts/e2e_run16_b4.py [base_url] [api_url]
 """
-import json
 import sys
 import time
-import urllib.error
-import urllib.request
 
 from playwright.sync_api import sync_playwright
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5178"
-API = sys.argv[2] if len(sys.argv) > 2 else "http://127.0.0.1:8012"
+from e2e_common import BASE, check, api, summary
 
-passed: list[str] = []
-failed: list[str] = []
+from e2e_common import api as _api
 
 
-def check(name: str, ok: bool, extra: str = ""):
-    (passed if ok else failed).append(name)
-    print(("  PASS " if ok else "  FAIL ") + name + (f"  [{extra}]" if extra else ""))
-
-
-def api(path: str, method: str = "GET", body: dict | None = None, token: str = ""):
-    req = urllib.request.Request(API + path, method=method)
-    req.add_header("Content-Type", "application/json")
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
-    data = json.dumps(body).encode() if body is not None else None
-    with urllib.request.urlopen(req, data=data, timeout=20) as r:
-        raw = r.read()
-        return json.loads(raw) if raw else {}
-
-
+def api(path, method="GET", body=None, token=None):
+    """e2e_common.api 返回 (status, json)；本脚本只需要响应体。"""
+    return _api(path, method, body, token)[1]
 def main():
     stamp = str(int(time.time()))
     name0 = f"B4冒烟-{stamp}"
@@ -140,10 +122,7 @@ def main():
               "; ".join((real_errors + page_errors)[:3]))
         browser.close()
 
-    print(f"\n结果: {len(passed)} 通过, {len(failed)} 失败")
-    if failed:
-        print("失败项:", "; ".join(failed))
-        sys.exit(1)
+    sys.exit(summary("Run 16 E2E"))
 
 
 if __name__ == "__main__":

@@ -74,7 +74,7 @@ def main():
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch()
-            ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+            ctx = browser.new_context(viewport={"width": 1440, "height": 900}, permissions=["clipboard-read", "clipboard-write"])
             page = ctx.new_page()
             console_errors: list[str] = []
             page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
@@ -93,9 +93,18 @@ def main():
             page.wait_for_selector(".react-flow", timeout=15000)
             page.click("text=视图")
             page.click("text=JSON")
-            page.wait_for_selector("textarea", timeout=8000)
-            json_text = page.locator("textarea").input_value()
-            page.locator("textarea").fill(json_text.replace('"sql": "SELECT 1"', '"sql": ""'))
+            # C5 后 JSON 编辑器为 CodeMirror（.cm-content），不再是 textarea；
+            # 编辑内容以 API 返回的 DSL 为准构造（inner_text 往返会破坏 JSON 尾部），经剪贴板写入
+            page.wait_for_selector(".cm-content", timeout=8000)
+            dsl_doc = api(f"/api/flows/{broken_id}/dsl", token=token)
+            for n in dsl_doc.get("nodes", []):
+                if n.get("type") == "sql_source":
+                    n.setdefault("config", {})["sql"] = ""
+            new_json = json.dumps(dsl_doc, ensure_ascii=False)
+            page.locator(".cm-content").click()
+            page.keyboard.press("Meta+A")
+            page.evaluate("(t) => navigator.clipboard.writeText(t)", new_json)
+            page.keyboard.press("Meta+V")
             page.click("button:has-text('应用并回到画布')")
             page.wait_for_selector(".react-flow", timeout=10000)
             page.click("text=运行")  # JSON 编辑后功能区停在「视图」，切回「运行」才有试运行按钮

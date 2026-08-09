@@ -285,12 +285,12 @@ export const runsApi = {
 }
 
 export const scheduleApi = {
-  list: () => api<{ items: ScheduleItem[] }>('/api/schedules'),
+  list: () => api<ScheduleItem[]>('/api/schedules'),
   create: (body: any) => api<ScheduleItem>('/api/schedules', { method: 'POST', body: JSON.stringify(body) }),
   patch: (id: number, body: any) => api<ScheduleItem>(`/api/schedules/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   remove: (id: number) => api(`/api/schedules/${id}`, { method: 'DELETE' }),
   runNow: (id: number) => api(`/api/schedules/${id}/run`, { method: 'POST' }),
-  runs: (id: number, limit = 20) => api<{ items: ScheduleRun[] }>(`/api/schedules/${id}/runs?limit=${limit}`),
+  runs: (id: number, limit = 20) => api<ScheduleRun[]>(`/api/schedules/${id}/runs?limit=${limit}`),
 }
 
 export const statsApi = {

@@ -1,9 +1,12 @@
 """FastAPI 入口。"""
 from __future__ import annotations
 
+import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from .config import settings
 from .db import init_db
 from .routers import (
     ai,
@@ -23,16 +26,32 @@ from .routers import (
     webhooks,
 )
 
+logger = logging.getLogger("datasail")
+
 app = FastAPI(
     title="DataSail 数帆",
     description="面向数据库处理的低代码平台：连接数据源 → 可视化编排 → 发布为开放 API",
     version="0.1.0",
 )
 
+
+def _cors_config() -> tuple[list[str], bool]:
+    """CORS 白名单与是否允许凭据。
+
+    规则：cors_origins 为空/仅 "*" → 放行所有来源，但不得携带凭据
+    （浏览器规范禁止 * + credentials 组合）；显式来源列表 → 允许凭据。
+    """
+    origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+    if not origins or origins == ["*"]:
+        return ["*"], False
+    return origins, True
+
+
+_cors_origins, _cors_credentials = _cors_config()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=_cors_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -52,6 +71,17 @@ app.include_router(schedules.router)
 app.include_router(stats.router)
 app.include_router(testcases.router)
 app.include_router(webhooks.router)
+
+# 默认凭据只在开发环境安全：用默认值启动时打醒目警告
+if settings.jwt_secret == "dev-secret-change-me-in-production-please":
+    logger.warning(
+        "JWT 使用默认密钥（dev-secret-change-me-in-production-please），"
+        "生产环境必须设置 DATASAIL_JWT_SECRET"
+    )
+if settings.admin_password == "admin123":
+    logger.warning(
+        "默认管理员使用默认密码 admin123，生产环境必须设置 DATASAIL_ADMIN_PASSWORD"
+    )
 
 
 @app.on_event("startup")
