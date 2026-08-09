@@ -74,13 +74,13 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       footer={
         <>
-          <button onClick={onClose} className="rounded-md border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
+          <button onClick={onClose} className="btn-dialog">
             关闭
           </button>
           <button
             onClick={checkUpdates}
             disabled={checking}
-            className="rounded-md bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white hover:bg-[#2563eb] disabled:opacity-50"
+            className="btn-dialog btn-dialog-primary"
           >
             {checking ? '检查中…' : '检查更新'}
           </button>
@@ -88,14 +88,14 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
       }
     >
       <div className="space-y-2.5">
-        <div className="overflow-hidden rounded-lg border border-[#333338]">
+        <div className="overflow-hidden rounded-lg border border-[var(--border)]">
           {rows.map((r) => (
             <div
               key={r.label}
-              className="flex items-center justify-between gap-4 border-b border-[#333338] bg-[#232327]/60 px-3 py-2 text-[13px] last:border-b-0"
+              className="flex items-center justify-between gap-4 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--bg2)_60%,transparent)] px-3 py-2 text-[13px] last:border-b-0"
             >
-              <span className="shrink-0 text-[#a1a1aa]">{r.label}</span>
-              <span className={`min-w-0 truncate text-right font-medium text-[#e4e4e7] ${r.mono ? 'font-mono text-[12px]' : ''}`}>
+              <span className="shrink-0 text-[var(--text-2)]">{r.label}</span>
+              <span className={`min-w-0 truncate text-right font-medium text-[var(--text)] ${r.mono ? 'font-mono text-[12px]' : ''}`}>
                 {r.value}
               </span>
             </div>
