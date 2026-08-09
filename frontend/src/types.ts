@@ -13,9 +13,13 @@ export type NodeType =
   | 'constant'
   | 'script'
   | 'note'
+<<<<<<< HEAD
   | 'chart'
 
   | 'validate'
+=======
+  | 'window'
+>>>>>>> data/t_2733bd79-e2-row_number-rank-lag
 
 export type NodeCategory = 'input' | 'process' | 'output'
 
@@ -352,9 +356,13 @@ export const NODE_META: Record<NodeType, NodeMeta> = {
   transform: { label: '数据转换', color: '#22c55e', category: 'process', description: '过滤/映射/聚合/去重/计算/排序/分页' },
   script: { label: '脚本计算', color: '#84cc16', category: 'process', description: '逐条表达式顺序求值，后一条可用前一条结果（专业模式）' },
   branch: { label: '条件分支', color: '#f59e0b', category: 'process', description: 'if/else 路由（是/否出边）' },
+<<<<<<< HEAD
   chart: { label: '图表', color: '#f472b6', category: 'output', description: '数据聚合后直接出图（柱状/折线/饼图）' },
 
   validate: { label: '数据校验', color: '#f43f5e', category: 'process', description: '按规则校验数据质量（非空/类型/范围/枚举/正则）' },
+=======
+  window: { label: '窗口函数', color: '#f97316', category: 'process', description: 'row_number/rank/lag 分区排序（over 语义）：分组 TopN、环比对比' },
+>>>>>>> data/t_2733bd79-e2-row_number-rank-lag
   output: { label: '输出', color: '#a78bfa', category: 'output', description: 'JSON 响应（字段裁剪/重命名）' },
   note: { label: '便签', color: '#facc15', category: 'process', description: '画布注释（纯备注，不参与数据流执行）' },
 }

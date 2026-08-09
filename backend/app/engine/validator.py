@@ -4,7 +4,9 @@ from __future__ import annotations
 import re
 from collections import defaultdict, deque
 
-from .dsl import Edge, Flow, Node
+from pydantic import ValidationError
+
+from .dsl import Edge, Flow, Node, WindowConfig
 
 VALIDATE_RULE_TYPES = ("not_null", "type", "range", "enum", "regex")
 VALIDATE_EXPECT_TYPES = ("integer", "float", "string", "boolean")
@@ -90,6 +92,8 @@ def validate(flow: Flow) -> list[Node]:
     for n in flow.nodes:
         if n.type == "validate":
             _check_validate_node(n)
+        elif n.type == "window":
+            validate_window_node(n, incoming_edges(flow, n.id))
     validate_groups(flow)
     return topological_order(flow)
 
@@ -154,3 +158,22 @@ def _check_validate_node(n: Node) -> None:
                     f"{rlabel}（type）的 params.expect 非法: {expect!r}"
                     f"（仅支持 {'/'.join(VALIDATE_EXPECT_TYPES)}）"
                 )
+
+
+def validate_window_node(n: Node, edges: list[Edge]) -> None:
+    """窗口函数节点（Run 16 E2）：配置形状 + 单输入端口。
+
+    上游 schema 的字段存在性在运行期校验（SQL 源 schema 动态，保存时不可知），
+    这里只拦截结构性问题：function/alias 必填、offset ≥ 1、端口数 ≤ 1。
+    非法配置抛 DslValidationError，由路由层转 422。
+    """
+    if len(edges) > 1:
+        raise DslValidationError(
+            f"窗口函数节点「{n.label or n.id}」只支持 1 个输入端口（当前 {len(edges)} 条入边）"
+        )
+    try:
+        WindowConfig(**n.config)
+    except ValidationError as exc:
+        raise DslValidationError(f"窗口函数节点「{n.label or n.id}」配置非法: {exc}") from exc
+    except ValueError as exc:
+        raise DslValidationError(f"窗口函数节点「{n.label or n.id}」配置非法: {exc}") from exc

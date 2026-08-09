@@ -12,6 +12,7 @@ export const NODE_SIZE: Record<string, { w: number; h: number }> = {
   union: { w: 190, h: 90 },
   transform: { w: 200, h: 100 },
   script: { w: 200, h: 90 },
+  window: { w: 200, h: 100 },
   branch: { w: 190, h: 92 },
   output: { w: 190, h: 76 },
   excel_source: { w: 200, h: 96 },

@@ -95,11 +95,16 @@ def _dsl_to_flow(flow: Flow, dsl: dict, allow_empty: bool = False) -> FlowModel:
                 topological_order(f)
             validate_groups(f)
         # 早拦截：所有 sql_source 节点的 SQL 必须是只读 SELECT
+
+        # 早拦截：所有 sql_source 节点的 SQL 必须是只读 SELECT；window 节点配置形状必须合法
         from ..engine.sqlguard import validate_readonly_sql
+        from ..engine.validator import validate_window_node
 
         for n in f.nodes:
             if n.type == "sql_source":
                 validate_readonly_sql(n.config.get("sql", ""))
+            elif n.type == "window":
+                validate_window_node(n, [e for e in f.edges if e.target == n.id])
         return f
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=f"DSL 校验失败: {exc}") from exc

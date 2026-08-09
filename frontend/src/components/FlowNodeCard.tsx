@@ -150,6 +150,19 @@ function NodeSummary({ data }: { data: RFNodeData }) {
       )
     case 'transform':
       return <div className="text-[11px] text-[#6f6f78]">{OP_LABEL[cfg.operation] || cfg.operation}</div>
+    case 'window': {
+      const fnLabel = WINDOW_LABEL[cfg.function] || cfg.function || '未设置函数'
+      const parts = cfg.partition_by?.length ? `按 ${(cfg.partition_by || []).join(', ')} 分区` : '全表'
+      return (
+        <div className="break-words text-[11px] text-[#a1a1aa]">
+          {fnLabel}
+          <div className="text-[#6f6f78]">
+            {parts}
+            {cfg.alias ? ` → ${cfg.alias}` : ''}
+          </div>
+        </div>
+      )
+    }
     case 'branch':
       return <div className="max-h-10 overflow-hidden break-words font-mono text-[10px] text-[#a1a1aa]">{cfg.condition || '未设置条件'}</div>
     case 'chart': {
@@ -186,6 +199,7 @@ const OP_LABEL: Record<string, string> = {
   limit: '分页/截断',
 }
 
+<<<<<<< HEAD
 const CHART_TYPE_LABEL: Record<string, string> = {
   bar: '柱状图',
   line: '折线图',
@@ -198,4 +212,12 @@ const AGG_LABEL: Record<string, string> = {
   count: '计数',
   min: '最小',
   max: '最大',
+=======
+const WINDOW_LABEL: Record<string, string> = {
+  row_number: '编号 row_number',
+  rank: '排名 rank',
+  dense_rank: '排名 dense_rank',
+  lag: '前一行 lag',
+  lead: '后一行 lead',
+>>>>>>> data/t_2733bd79-e2-row_number-rank-lag
 }

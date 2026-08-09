@@ -216,19 +216,24 @@ export function MultiSelect({
             className="flex items-center gap-1.5 rounded-full border border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] py-0.5 pl-2 pr-1 text-[11px] text-[color-mix(in_srgb,var(--accent)_70%,white)]"
           >
             {optionLabels?.[String(v)] ?? String(v)}
-            <button
-              type="button"
+            <span
+              role="button"
+              tabIndex={-1}
               onClick={(e) => {
                 e.stopPropagation()
                 toggle(v)
               }}
+<<<<<<< HEAD
               className="rounded-full p-0.5 text-[color-mix(in_srgb,var(--accent)_60%,white)] transition-colors hover:bg-[color-mix(in_srgb,var(--accent)_20%,transparent)] hover:text-[color-mix(in_srgb,var(--accent)_70%,white)]"
+=======
+              className="cursor-pointer rounded-full p-0.5 text-[#93c5fd]/60 transition-colors hover:bg-[#3b82f6]/20 hover:text-[#93c5fd]"
+>>>>>>> data/t_2733bd79-e2-row_number-rank-lag
               title="移除"
             >
               <svg width="7" height="7" viewBox="0 0 8 8" fill="none">
                 <path d="M2 2L6 6M6 2L2 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
               </svg>
-            </button>
+            </span>
           </span>
         ))}
         {value.length > 0 && (
