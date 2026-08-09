@@ -1,0 +1,275 @@
+"""E4 AI 辅助生成流程测试：mock httpx 响应（合法 DSL / 非法 SQL 被拒 / 未配置 501 / 回退重试）。
+
+覆盖：
+- 未配置 AI_API_KEY → 501 明确提示；
+- 合法 DSL → 200，返回 flow_dsl / nodes_summary / edges_count / warnings；
+- 非法 SQL（DELETE）→ 回退重试后仍非法 → 422 逐条可读；
+- 首次非法、重试合法 → 200（证明回退重试生效）；
+- markdown 围栏包裹的 JSON 也能解析。
+"""
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    """临时 SQLite 元数据库 + 测试客户端（与 test_api.py 同款隔离模式）。"""
+    meta_db = tmp_path / "meta.db"
+    monkeypatch.setenv("DATASAIL_DATABASE_URL", f"sqlite:///{meta_db}")
+    monkeypatch.setenv("DATASAIL_JWT_SECRET", "test-secret")
+
+    from app import db as db_module
+
+    db_module.configure(f"sqlite:///{meta_db}")
+    db_module.init_db()
+
+    from app.main import app
+
+    return TestClient(app)
+
+
+def _login(client) -> str:
+    r = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+    assert r.status_code == 200, r.text
+    return r.json()["access_token"]
+
+
+def _auth(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+# ---------- Fake httpx.Client（替换 app.routers.ai.Client） ----------
+
+VALID_DSL = {
+    "nodes": [
+        {"id": "n1", "type": "start", "label": "开始", "config": {"params": []}},
+        {
+            "id": "n2",
+            "type": "sql_source",
+            "label": "查订单",
+            "config": {"datasource_id": 1, "sql": "SELECT product, amount FROM orders", "params": {}},
+        },
+        {
+            "id": "n3",
+            "type": "transform",
+            "label": "聚合",
+            "config": {
+                "operation": "aggregate",
+                "group_by": ["product"],
+                "aggregations": [{"field": "amount", "func": "sum", "as": "total"}],
+            },
+        },
+        {"id": "n4", "type": "output", "label": "输出", "config": {"fields": []}},
+    ],
+    "edges": [
+        {"id": "e1", "source": "n1", "target": "n2"},
+        {"id": "e2", "source": "n2", "target": "n3"},
+        {"id": "e3", "source": "n3", "target": "n4"},
+    ],
+}
+
+BAD_SQL_DSL = {
+    "nodes": [
+        {"id": "n1", "type": "start", "label": "开始", "config": {"params": []}},
+        {
+            "id": "n2",
+            "type": "sql_source",
+            "label": "危险查询",
+            "config": {"datasource_id": 1, "sql": "DELETE FROM orders", "params": {}},
+        },
+        {"id": "n3", "type": "output", "label": "输出", "config": {"fields": []}},
+    ],
+    "edges": [
+        {"id": "e1", "source": "n1", "target": "n2"},
+        {"id": "e2", "source": "n2", "target": "n3"},
+    ],
+}
+
+
+class _FakeResponse:
+    def __init__(self, status_code: int, text: str):
+        self.status_code = status_code
+        self.text = text
+
+    def json(self):
+        import json as _json
+
+        return _json.loads(self.text)
+
+
+class _FakeClient:
+    """按顺序返回预设响应的假 Client；耗尽后重复最后一个。"""
+
+    responses: list[_FakeResponse] = []
+    calls: list[dict] = []
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def post(self, url: str, **kwargs):
+        _FakeClient.calls.append({"url": url, "headers": kwargs.get("headers"), "json": kwargs.get("json")})
+        if len(_FakeClient.responses) <= 1:
+            return _FakeClient.responses[0]
+        return _FakeClient.responses.pop(0)
+
+
+def _completion(content: str) -> str:
+    import json as _json
+
+    return _json.dumps({"choices": [{"message": {"content": content}}]})
+
+
+@pytest.fixture(autouse=True)
+def _fake_ai(monkeypatch):
+    """默认注入假 httpx.Client，并启用 AI 配置（各测试按需改写 responses）。"""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "ai_api_key", "test-key")
+    monkeypatch.setattr(settings, "ai_base_url", "http://fake-ai/v1")
+    monkeypatch.setattr(settings, "ai_model", "fake-model")
+    _FakeClient.responses = []
+    _FakeClient.calls = []
+    monkeypatch.setattr("app.routers.ai.Client", _FakeClient)
+
+
+# ---------- 未配置 ----------
+
+def test_generate_flow_unconfigured_501(client, monkeypatch):
+    """未配置 AI_API_KEY → 501，detail 明确提示去 .env 配置。"""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "ai_api_key", "")
+    token = _login(client)
+    r = client.post("/api/ai/generate-flow", json={"prompt": "统计每个商品的月销量"}, headers=_auth(token))
+    assert r.status_code == 501, r.text
+    assert "AI 未配置" in r.json()["detail"]
+    assert "AI_API_KEY" in r.json()["detail"]
+
+
+def test_status_unconfigured(client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "ai_api_key", "")
+    token = _login(client)
+    r = client.get("/api/ai/status", headers=_auth(token))
+    assert r.status_code == 200
+    assert r.json()["enabled"] is False
+    assert "AI_API_KEY" in r.json()["reason"]
+
+
+# ---------- 合法 DSL ----------
+
+def test_generate_flow_valid_dsl(client):
+    _FakeClient.responses = [_FakeResponse(200, _completion(_json_dumps(VALID_DSL)))]
+    token = _login(client)
+    r = client.post(
+        "/api/ai/generate-flow",
+        json={"prompt": "统计每个商品的月销量并排序", "flow_name": "商品月销量"},
+        headers=_auth(token),
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["flow_dsl"]["nodes"][0]["id"] == "n1"
+    assert len(data["nodes_summary"]) == 4
+    assert data["nodes_summary"][1] == {"name": "n2", "type": "sql_source", "label": "查订单"}
+    assert data["edges_count"] == 3
+    # 请求正确携带了 OpenAI 兼容载荷
+    call = _FakeClient.calls[-1]
+    assert call["url"] == "http://fake-ai/v1/chat/completions"
+    assert call["headers"]["Authorization"] == "Bearer test-key"
+    assert call["json"]["model"] == "fake-model"
+    assert call["json"]["messages"][0]["role"] == "system"
+    assert "只允许单条只读 SELECT" in call["json"]["messages"][0]["content"]
+    assert "流程名称：商品月销量" in call["json"]["messages"][1]["content"]
+
+
+def test_generate_flow_fenced_json(client):
+    """模型输出 markdown 围栏包裹的 JSON 也能解析。"""
+    _FakeClient.responses = [_FakeResponse(200, _completion("```json\n" + _json_dumps(VALID_DSL) + "\n```"))]
+    token = _login(client)
+    r = client.post("/api/ai/generate-flow", json={"prompt": "统计商品销量"}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    assert r.json()["edges_count"] == 3
+
+
+def test_generate_flow_warnings(client):
+    """数据源未配置 / 缺输出节点 → warnings 提示，不阻塞。"""
+    dsl = {
+        "nodes": [
+            {"id": "n1", "type": "constant", "label": "常量", "config": {"fields": ["a"], "rows": [{"a": 1}]}},
+        ],
+        "edges": [],
+    }
+    _FakeClient.responses = [_FakeResponse(200, _completion(_json_dumps(dsl)))]
+    token = _login(client)
+    r = client.post("/api/ai/generate-flow", json={"prompt": "常量数据"}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    warnings = r.json()["warnings"]
+    assert any("输出" in w for w in warnings)
+    assert any("开始" in w for w in warnings)
+
+
+# ---------- 非法 SQL 被拒 ----------
+
+def test_generate_flow_invalid_sql_rejected_422(client):
+    """非法 SQL（DELETE）→ 重试 1 次仍非法 → 422 逐条列出，且两次都调用了 AI。"""
+    _FakeClient.responses = [
+        _FakeResponse(200, _completion(_json_dumps(BAD_SQL_DSL))),
+        _FakeResponse(200, _completion(_json_dumps(BAD_SQL_DSL))),
+    ]
+    token = _login(client)
+    r = client.post("/api/ai/generate-flow", json={"prompt": "删除订单"}, headers=_auth(token))
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert "SQL 非法" in detail
+    assert "只允许 SELECT" in detail
+    # 回退重试时把错误反馈给了模型
+    assert len(_FakeClient.calls) == 2
+    assert "只允许 SELECT" in _FakeClient.calls[1]["json"]["messages"][1]["content"]
+
+
+def test_generate_flow_retry_then_valid(client):
+    """首次非法、回退重试合法 → 200（回退重试生效）。"""
+    _FakeClient.responses = [
+        _FakeResponse(200, _completion(_json_dumps(BAD_SQL_DSL))),
+        _FakeResponse(200, _completion(_json_dumps(VALID_DSL))),
+    ]
+    token = _login(client)
+    r = client.post("/api/ai/generate-flow", json={"prompt": "统计商品销量"}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    assert len(_FakeClient.calls) == 2
+    assert r.json()["edges_count"] == 3
+
+
+def test_generate_flow_invalid_json_422(client):
+    """AI 返回非 JSON → 422 逐条可读。"""
+    _FakeClient.responses = [_FakeResponse(200, _completion("很抱歉，我不能生成"))]
+    token = _login(client)
+    r = client.post("/api/ai/generate-flow", json={"prompt": "随便"}, headers=_auth(token))
+    assert r.status_code == 422, r.text
+    assert "不是有效 JSON" in r.json()["detail"]
+
+
+def test_generate_flow_ai_upstream_error_502(client):
+    """AI 服务 500 → 502 且 detail 带状态码。"""
+    _FakeClient.responses = [_FakeResponse(500, "boom")]
+    token = _login(client)
+    r = client.post("/api/ai/generate-flow", json={"prompt": "统计销量"}, headers=_auth(token))
+    assert r.status_code == 502, r.text
+    assert "500" in r.json()["detail"]
+
+
+# ---------- 辅助 ----------
+
+def _json_dumps(obj) -> str:
+    import json as _json
+
+    return _json.dumps(obj, ensure_ascii=False)

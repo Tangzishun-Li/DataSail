@@ -1,0 +1,60 @@
+"""审计日志写入辅助（D4/E2）。
+
+在 routers 的关键写操作处显式调用（不做全局中间件——避免误伤开放端口调用）。
+写入与业务操作共用同一事务：操作成功即随业务一起 commit，失败则一并回滚。
+"""
+
+from __future__ import annotations
+
+from fastapi import Request
+from sqlalchemy.orm import Session
+
+from .models import AuditLog, User
+
+# 资源类型常量（与前端筛选下拉一致）
+RESOURCE_AUTH = "auth"
+RESOURCE_FLOW = "flow"
+RESOURCE_FLOW_SHARE = "flow_share"
+RESOURCE_DATASOURCE = "datasource"
+RESOURCE_API_KEY = "api_key"
+RESOURCE_USER = "user"
+RESOURCE_SCHEDULE = "schedule"
+
+
+def client_ip(request: Request | None) -> str:
+    """优先取 X-Forwarded-For（nginx 反代场景），否则直连地址。"""
+    if request is None:
+        return ""
+    fwd = request.headers.get("x-forwarded-for", "")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.client.host if request.client else ""
+
+
+def write_audit(
+    db: Session,
+    user: User | None,
+    action: str,
+    resource_type: str,
+    resource_id: int | None = None,
+    detail: dict | None = None,
+    ip: str = "",
+) -> None:
+    """追加一条审计日志（不主动 commit，由调用方事务统一提交）。
+
+    安全约定：detail 只允许名称/ID 级别信息，调用方不得传入密码、
+    API Key 明文、参数值等敏感内容；此处会兜底补 username（匿名场景
+    取 detail 中已有的 username，如登录失败尝试的用户名）。
+    """
+    d = dict(detail or {})
+    d.setdefault("username", user.username if user else "")
+    db.add(
+        AuditLog(
+            user_id=user.id if user else None,
+            action=action,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            detail=d,
+            ip=ip,
+        )
+    )

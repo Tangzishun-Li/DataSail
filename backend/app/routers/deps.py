@@ -66,3 +66,36 @@ def resolve_api_key(
     if not api_key:
         raise HTTPException(status_code=401, detail="API Key 无效")
     return api_key
+
+
+def resolve_open_caller(
+    authorization: str = Header(default=""),
+    x_api_key: str = Header(default=""),
+    db: Session = Depends(get_db),
+) -> tuple[str, ApiKey | User]:
+    """开放端口调用方：API Key 或登录态（JWT）均可，返回 ("key", ApiKey) 或 ("user", User)。
+
+    外部调用方用 API Key（与账号完全隔离）；站内「调试台」用登录态直接调，
+    流程归属校验由调用方负责（与 debug-run 同级权限，不越权）。
+    """
+    token = ""
+    if authorization.startswith("Bearer "):
+        token = authorization[7:]
+    elif x_api_key:
+        token = x_api_key
+    if not token:
+        raise HTTPException(status_code=401, detail="缺少 API Key 或登录凭证")
+    # 1) API Key 优先（哈希查找）
+    import hashlib
+
+    key_hash = hashlib.sha256(token.encode()).hexdigest()
+    api_key = db.query(ApiKey).filter(ApiKey.key_hash == key_hash).first()
+    if api_key:
+        return ("key", api_key)
+    # 2) 登录态 JWT
+    payload = decode_token(token)
+    if payload:
+        user = db.get(User, int(payload["sub"]))
+        if user and user.is_active:
+            return ("user", user)
+    raise HTTPException(status_code=401, detail="API Key 无效或登录已过期")

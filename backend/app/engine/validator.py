@@ -1,9 +1,15 @@
 """DSL 校验：拓扑排序、循环检测、入边合法性。"""
 from __future__ import annotations
 
+import re
 from collections import defaultdict, deque
 
-from .dsl import Edge, Flow, Node
+from pydantic import ValidationError
+
+from .dsl import Edge, Flow, Node, WindowConfig
+
+VALIDATE_RULE_TYPES = ("not_null", "type", "range", "enum", "regex")
+VALIDATE_EXPECT_TYPES = ("integer", "float", "string", "boolean")
 
 
 class DslValidationError(Exception):
@@ -50,8 +56,22 @@ def outgoing_edges(flow: Flow, node_id: str) -> list[Edge]:
     return [e for e in flow.edges if e.source == node_id]
 
 
+def validate_groups(flow: Flow) -> None:
+    """校验分组：group id 唯一；引用的节点必须存在于流程中。老流程无 groups 直接通过。"""
+    ids = [g.id for g in flow.groups]
+    if len(ids) != len(set(ids)):
+        raise DslValidationError("分组 id 必须唯一")
+    id_set = set(flow.node_map())
+    for g in flow.groups:
+        for ref in g.node_ids:
+            if ref not in id_set:
+                raise DslValidationError(
+                    f"分组「{g.label or g.id}」引用了不存在的节点: {ref}"
+                )
+
+
 def validate(flow: Flow) -> list[Node]:
-    """整体校验：节点 id 唯一 + 拓扑排序 + join 引用存在。
+    """整体校验：节点 id 唯一 + 拓扑排序 + join 引用存在 + 分组引用存在。
 
     注意：不校验「至少一个节点」——空 DSL 允许保存（新建流程/清空画布后保存），
     该约束推迟到发布 / 试运行阶段强制（见 routers/flows.py）。
@@ -69,4 +89,91 @@ def validate(flow: Flow) -> list[Node]:
                     raise DslValidationError(
                         f"连接节点「{n.label or n.id}」的{role}引用 {ref!r} 不存在"
                     )
+    for n in flow.nodes:
+        if n.type == "validate":
+            _check_validate_node(n)
+        elif n.type == "window":
+            validate_window_node(n, incoming_edges(flow, n.id))
+    validate_groups(flow)
     return topological_order(flow)
+
+
+def _check_validate_node(n: Node) -> None:
+    """数据校验节点：规则配置合法性（非法配置由上层转 422 友好信息）。
+
+    - mode 必须是 report / rows
+    - 每条规则：field 必填、type 合法
+    - enum 规则需要非空数组 params.values
+    - range 规则需要 params.min / params.max 至少其一
+    - regex 规则需要可编译的 params.pattern
+    - type 规则需要合法的 params.expect
+    """
+    label = n.label or n.id
+    cfg = n.config or {}
+    mode = cfg.get("mode", "report")
+    if mode not in ("report", "rows"):
+        raise DslValidationError(
+            f"数据校验节点「{label}」的模式 {mode!r} 非法（仅支持 report / rows）"
+        )
+    rules = cfg.get("rules", [])
+    if not isinstance(rules, list):
+        raise DslValidationError(f"数据校验节点「{label}」的 rules 必须是数组")
+    for i, rule in enumerate(rules):
+        rlabel = f"数据校验节点「{label}」第 {i + 1} 条规则"
+        if not isinstance(rule, dict):
+            raise DslValidationError(f"{rlabel}不是对象")
+        field = rule.get("field")
+        if not isinstance(field, str) or not field.strip():
+            raise DslValidationError(f"{rlabel}缺少 field（字段名必填）")
+        rtype = rule.get("type")
+        if rtype not in VALIDATE_RULE_TYPES:
+            raise DslValidationError(
+                f"{rlabel}的规则类型 {rtype!r} 非法（仅支持 "
+                f"{'/'.join(VALIDATE_RULE_TYPES)}）"
+            )
+        params = rule.get("params") or {}
+        if not isinstance(params, dict):
+            raise DslValidationError(f"{rlabel}的 params 必须是对象")
+        if rtype == "enum":
+            values = params.get("values")
+            if not isinstance(values, list) or not values:
+                raise DslValidationError(f"{rlabel}（enum）需要非空数组 params.values")
+        elif rtype == "range":
+            if params.get("min") is None and params.get("max") is None:
+                raise DslValidationError(
+                    f"{rlabel}（range）需要 params.min 或 params.max 至少其一"
+                )
+        elif rtype == "regex":
+            pattern = params.get("pattern", "")
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise DslValidationError(
+                    f"{rlabel}（regex）的正则不合法: {pattern!r}（{exc}）"
+                ) from exc
+        elif rtype == "type":
+            expect = params.get("expect")
+            if expect not in VALIDATE_EXPECT_TYPES:
+                raise DslValidationError(
+                    f"{rlabel}（type）的 params.expect 非法: {expect!r}"
+                    f"（仅支持 {'/'.join(VALIDATE_EXPECT_TYPES)}）"
+                )
+
+
+def validate_window_node(n: Node, edges: list[Edge]) -> None:
+    """窗口函数节点（Run 16 E2）：配置形状 + 单输入端口。
+
+    上游 schema 的字段存在性在运行期校验（SQL 源 schema 动态，保存时不可知），
+    这里只拦截结构性问题：function/alias 必填、offset ≥ 1、端口数 ≤ 1。
+    非法配置抛 DslValidationError，由路由层转 422。
+    """
+    if len(edges) > 1:
+        raise DslValidationError(
+            f"窗口函数节点「{n.label or n.id}」只支持 1 个输入端口（当前 {len(edges)} 条入边）"
+        )
+    try:
+        WindowConfig(**n.config)
+    except ValidationError as exc:
+        raise DslValidationError(f"窗口函数节点「{n.label or n.id}」配置非法: {exc}") from exc
+    except ValueError as exc:
+        raise DslValidationError(f"窗口函数节点「{n.label or n.id}」配置非法: {exc}") from exc

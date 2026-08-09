@@ -12,9 +12,11 @@ export const NODE_SIZE: Record<string, { w: number; h: number }> = {
   union: { w: 190, h: 90 },
   transform: { w: 200, h: 100 },
   script: { w: 200, h: 90 },
+  window: { w: 200, h: 100 },
   branch: { w: 190, h: 92 },
   output: { w: 190, h: 76 },
   excel_source: { w: 200, h: 96 },
+  validate: { w: 200, h: 96 },
   note: { w: 180, h: 90 },
 }
 
@@ -146,4 +148,33 @@ export function applyLayout(dsl: FlowDSL, sizes?: Record<string, { w: number; h:
     nodes: dsl.nodes.map((n) => ({ ...n, position: positions[n.id] ?? n.position })),
     edges: dsl.edges,
   }
+}
+
+/** 子图自动布局（C5「组内自动布局」）：对 nodeIds 及其内部连线重排，
+ * 并把结果整体平移到子图原包围盒左上角（分组原地整理，不乱跳）。
+ * 返回 { nodeId -> position }；不修改原 DSL。 */
+export function layoutSubgraph(
+  dsl: FlowDSL,
+  nodeIds: string[],
+  sizes?: Record<string, { w: number; h: number }>,
+): Record<string, { x: number; y: number }> {
+  const idSet = new Set(nodeIds)
+  const sub: FlowDSL = {
+    nodes: dsl.nodes.filter((n) => idSet.has(n.id)),
+    edges: dsl.edges.filter((e) => idSet.has(e.source) && idSet.has(e.target)),
+  }
+  if (!sub.nodes.length) return {}
+  const pos = autoLayout(sub, sizes)
+  const laid = Object.values(pos)
+  const minX = Math.min(...laid.map((p) => p.x))
+  const minY = Math.min(...laid.map((p) => p.y))
+  // 原选区包围盒（左上角）：无位置的节点忽略
+  const orig = dsl.nodes.filter((n) => idSet.has(n.id) && n.position)
+  const origMinX = orig.length ? Math.min(...orig.map((n) => n.position!.x)) : 0
+  const origMinY = orig.length ? Math.min(...orig.map((n) => n.position!.y)) : 0
+  const dx = origMinX - minX
+  const dy = origMinY - minY
+  const out: Record<string, { x: number; y: number }> = {}
+  for (const id of Object.keys(pos)) out[id] = { x: pos[id].x + dx, y: pos[id].y + dy }
+  return out
 }

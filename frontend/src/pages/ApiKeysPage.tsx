@@ -5,6 +5,7 @@ import EmptyState from '../components/EmptyState'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Select } from '../components/ui'
 import { toast } from '../lib/toast'
+import DebugDrawer from '../components/DebugDrawer'
 import type { ApiKeyItem } from '../types'
 
 const EMPTY_FORM = { name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' }
@@ -27,6 +28,7 @@ export default function ApiKeysPage() {
   /** D2：列表加载态 / 加载失败态 */
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
+  const [debug, setDebug] = useState<{ open: boolean; flowId: number | null }>({ open: false, flowId: null })
 
   const load = async () => {
     setLoading(true)
@@ -110,11 +112,19 @@ export default function ApiKeysPage() {
 
   return (
     <div className="mx-auto max-w-6xl p-6">
-      <h1 className="text-lg font-bold text-[#e4e4e7]">API Key</h1>
-      <p className="mb-5 mt-0.5 text-xs text-[#6f6f78]">
-        调用开放端口 <code className="font-mono text-[#a1a1aa]">POST /api/open/&#123;flow_id&#125;/&#123;version&#125;</code>，请求头
-        <code className="font-mono text-[#a1a1aa]"> Authorization: Bearer &lt;API Key&gt;</code>。Key 与登录态完全隔离，调用方无需账号。
-      </p>
+      <div className="flex items-start justify-between">
+        <div>
+          <h1 className="text-lg font-bold text-[#e4e4e7]">API Key</h1>
+          <p className="mb-5 mt-0.5 text-xs text-[#6f6f78]">
+            调用开放端口 <code className="font-mono text-[#a1a1aa]">POST /api/open/&#123;flow_id&#125;/&#123;version&#125;</code>，请求头
+            <code className="font-mono text-[#a1a1aa]"> Authorization: Bearer &lt;API Key&gt;</code>。Key 与登录态完全隔离，调用方无需账号。
+            每行「调试」打开在线调试台（openapi.json 驱动参数表单，真实调用开放端口）。
+          </p>
+        </div>
+        <button onClick={() => setDebug({ open: true, flowId: null })} className="btn btn-ghost px-4">
+          打开调试台
+        </button>
+      </div>
 
       {newKey && (
         <div className="card mb-4 border-[#22c55e]/40 p-4">
@@ -187,6 +197,9 @@ export default function ApiKeysPage() {
                   <button onClick={() => startEdit(k)} className="btn px-2 py-1 text-[11px]">
                     编辑
                   </button>
+                  <button onClick={() => setDebug({ open: true, flowId: k.flow_id })} className="btn btn-ghost mr-1.5 px-2 py-1 text-[11px]">
+                    调试
+                  </button>
                   <button onClick={() => setDeleting(k)} className="btn btn-danger px-2 py-1 text-[11px]">
                     删除
                   </button>
@@ -226,6 +239,9 @@ export default function ApiKeysPage() {
           onClose={() => setDeleting(null)}
         />
       )}
+
+      {/* 在线调试台 */}
+      {debug.open && <DebugDrawer flowId={debug.flowId} onClose={() => setDebug({ open: false, flowId: null })} />}
     </div>
   )
 }

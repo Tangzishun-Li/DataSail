@@ -45,6 +45,8 @@ function nodeSummary(node: { id: string; type: NodeType; label: string; config: 
       return `${(c.expressions ?? []).length} 条表达式`
     case 'branch':
       return String(c.condition ?? '') || '条件分支'
+    case 'validate':
+      return `${(c.rules ?? []).length} 条规则 · ${c.mode === 'rows' ? '异常行' : '校验报告'}`
     case 'output':
       return (c.fields ?? []).length ? `输出 ${(c.fields ?? []).length} 个字段` : '原样输出全部字段'
     default:
