@@ -781,6 +781,8 @@ export default function FlowCanvas({
       setSelected({ kind: 'node', id })
       // 同步 React Flow 选中态（节点卡片出现高亮边框，属性面板联动）
       setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === id })))
+      // B2：focus-node 定位时展开属性面板（试运行参数栏「去开始节点添加参数」入口）
+      setPanelOpen(true)
       const n = nodesRef.current.find((x) => x.id === id)
       if (n) setCenter(n.position.x + 95, n.position.y + 40, { zoom: Math.max(getZoom() || 1, 0.9), duration: 400 })
     }
