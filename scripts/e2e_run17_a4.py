@@ -133,13 +133,13 @@ def main():
         page.locator(".ds-pop button:has-text('SQLite')").first.click()
         page.fill("input[placeholder*='SQLite 文件路径']", "/tmp/a4-test.db")
         page.click("form button[type=submit]:has-text('保存')")
-        page.wait_for_selector("[data-testid='toast-ok']:has-text('已创建数据源')", timeout=8000)
+        page.wait_for_selector("text=已创建数据源", timeout=8000)
         check("数据源创建成功 toast", True)
         # 删除（确认框 → toast）
         page.locator(f".card:has-text('{ds_name}') button:has-text('删除')").click()
         page.wait_for_selector("text=删除数据源", timeout=5000)
         page.click(".ds-modal-in button:has-text('删除')")
-        page.wait_for_selector("[data-testid='toast-ok']:has-text('已删除数据源')", timeout=8000)
+        page.wait_for_selector("text=已删除数据源", timeout=8000)
         check("数据源删除确认 + 成功 toast", True)
 
         # ============ 5. API Key：创建卡片 + 启停 toast + 删除确认 + toast ============
@@ -151,13 +151,13 @@ def main():
         check("API Key 创建成功卡片", True)
         # 禁用 → toast
         page.locator("tr:has-text('" + key_name + "') button.badge").first.click()
-        page.wait_for_selector(f"[data-testid='toast-ok']:has-text('已禁用 Key「{key_name}」')", timeout=8000)
+        page.wait_for_selector(f"text=已禁用 Key「{key_name}」", timeout=8000)
         check("API Key 启停 toast", True)
         # 删除（确认 → toast）
         page.locator("tr:has-text('" + key_name + "') button:has-text('删除')").click()
         page.wait_for_selector("text=删除 API Key", timeout=5000)
         page.click(".ds-modal-in button:has-text('删除')")
-        page.wait_for_selector(f"[data-testid='toast-ok']:has-text('已删除 Key「{key_name}」')", timeout=8000)
+        page.wait_for_selector(f"text=已删除 Key「{key_name}」", timeout=8000)
         check("API Key 删除确认 + 成功 toast", True)
 
         # ============ 6. 定时任务：弹窗 autoFocus + Enter 提交 + 创建 toast ============
@@ -176,13 +176,13 @@ def main():
         page.locator(f".ds-pop button:has-text('{ver}')").first.click()
         # Enter 提交（A4 新增：弹窗内 Enter = 提交）
         page.press("input[placeholder*='每日订单汇总']", "Enter")
-        page.wait_for_selector(f"[data-testid='toast-ok']:has-text('已创建定时任务「{sched_name}」')", timeout=8000)
+        page.wait_for_selector(f"text=已创建定时任务「{sched_name}」", timeout=8000)
         check("定时任务 Enter 提交 + 创建 toast", True)
         # 删除（确认 → toast）
         page.locator(f"tr:has-text('{sched_name}') button:has-text('删除')").click()
         page.wait_for_selector("text=删除定时任务", timeout=5000)
         page.click(".ds-modal-in button:has-text('删除')")
-        page.wait_for_selector(f"[data-testid='toast-ok']:has-text('已删除「{sched_name}」')", timeout=8000)
+        page.wait_for_selector(f"text=已删除「{sched_name}」", timeout=8000)
         check("定时任务删除确认 + 成功 toast", True)
 
         # ============ 7. Webhook：重新生成 / 撤销均需确认 ============

@@ -176,6 +176,9 @@ def main():
             # 发布 → 生成 v3（ribbon「运行」tab 下有发布按钮；回滚后草稿已服务端落库，无需先保存）
             page.click("button:has-text('运行')")
             page.click("button:has-text('发布')")
+            # B1 体检：回滚内容有问题时弹「体检结果」，点「忽略并继续发布」放行
+            if page.locator("button:has-text('忽略并继续')").count() > 0:
+                page.click("button:has-text('忽略并继续')")
             page.wait_for_selector("text=已发布 v3", timeout=8000)
             check("回滚后发布生成 v3", True)
 

@@ -403,6 +403,14 @@ export default function SchedulesPage() {
                 placeholder="如：每日订单汇总同步"
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
+                autoFocus
+                onKeyDown={(e) => {
+                  // A4：弹窗内 Enter = 提交（与审计批次行为一致）
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void submit(e)
+                  }
+                }}
                 required
               />
             </div>
