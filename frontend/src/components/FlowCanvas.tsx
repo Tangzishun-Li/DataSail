@@ -14,6 +14,7 @@ import PropertyPanel from './PropertyPanel'
 import { conditionEdgeProps, dslToRf, newId, nodeDefaults, rfToDsl } from '../lib/dsl'
 import type { RFNodeData } from '../lib/dsl'
 import { applyLayout, NODE_SIZE, needsLayout } from '../lib/layout'
+import { getCanvasZoom } from '../lib/prefs'
 import type { DebugResult, FlowDSL } from '../types'
 import { NODE_META } from '../types'
 import type { NodeType } from '../types'
@@ -200,10 +201,28 @@ export default function FlowCanvas({
     setEdges(e)
   }, [dsl, setNodes, setEdges, datasources])
 
-  /* ---------- P0-3 视口策略：记忆视口 > 开始节点 1:1 居中 > fitView（最小 0.5 倍） ---------- */
+  /* ---------- P0-3 视口策略：设置页缩放档 > 记忆视口 > 开始节点 1:1 居中 > fitView（最小 0.5 倍） ---------- */
   useEffect(() => {
     if (!dslRef.current?.nodes.length) return
     const t = setTimeout(() => {
+      const start = dslRef.current?.nodes.find((n) => n.type === 'start')
+      const centerStart = (zoom: number) => {
+        if (start?.position) {
+          setCenter(start.position.x + 190 / 2, start.position.y + 76 / 2, { zoom, duration: 0 })
+        } else {
+          fitView({ minZoom: FIT_MIN_ZOOM, padding: FIT_PADDING, duration: 0 })
+        }
+      }
+      // 0) S1 设置页「画布默认缩放档」优先：50% / 100% / 适应画布（其余情况走原策略）
+      const pref = getCanvasZoom()
+      if (pref === '50' || pref === '100') {
+        centerStart(pref === '50' ? 0.5 : 1)
+        return
+      }
+      if (pref === 'fit') {
+        fitView({ minZoom: FIT_MIN_ZOOM, padding: FIT_PADDING, duration: 0 })
+        return
+      }
       // 1) 视口记忆（localStorage 按 flowId 存 {x,y,zoom}，重开/刷新恢复）
       if (flowId) {
         const vp = readViewportMemory(flowId)
@@ -213,7 +232,6 @@ export default function FlowCanvas({
         }
       }
       // 2) 「开始」节点 1:1 居中（长流程不再被 fit 成蚂蚁字）
-      const start = dslRef.current?.nodes.find((n) => n.type === 'start')
       if (start?.position) {
         setCenter(start.position.x + 190 / 2, start.position.y + 76 / 2, { zoom: OPEN_ZOOM, duration: 0 })
       } else {

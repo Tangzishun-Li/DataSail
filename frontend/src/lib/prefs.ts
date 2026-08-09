@@ -1,0 +1,55 @@
+// 偏好设置（localStorage）：设置页读写，各页面消费（刷新不丢）。
+// 与后端无关的纯前端偏好：列表每页条数、画布默认缩放档。
+
+export type PageSizePref = 10 | 20 | 50
+export type CanvasZoomPref = 'default' | '50' | '100' | 'fit'
+
+export const PAGE_SIZE_OPTIONS: PageSizePref[] = [10, 20, 50]
+export const CANVAS_ZOOM_OPTIONS: { value: CanvasZoomPref; label: string }[] = [
+  { value: 'default', label: '记忆视口（默认）' },
+  { value: '50', label: '50%' },
+  { value: '100', label: '100%' },
+  { value: 'fit', label: '适应画布' },
+]
+
+const PAGE_SIZE_KEY = 'datasail:pref:page_size'
+const CANVAS_ZOOM_KEY = 'datasail:pref:canvas_zoom'
+
+/** 流程列表每页条数（默认 20；非法值回退默认） */
+export function getPageSize(): PageSizePref {
+  try {
+    const raw = localStorage.getItem(PAGE_SIZE_KEY)
+    const n = Number(raw)
+    if (PAGE_SIZE_OPTIONS.includes(n as PageSizePref)) return n as PageSizePref
+  } catch {
+    /* localStorage 不可用时静默 */
+  }
+  return 20
+}
+
+export function setPageSize(v: PageSizePref) {
+  try {
+    localStorage.setItem(PAGE_SIZE_KEY, String(v))
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 画布默认缩放档（'default' = 记忆视口 > 开始节点 1:1 居中 > 适应画布 的原有策略） */
+export function getCanvasZoom(): CanvasZoomPref {
+  try {
+    const raw = localStorage.getItem(CANVAS_ZOOM_KEY)
+    if (CANVAS_ZOOM_OPTIONS.some((o) => o.value === raw)) return raw as CanvasZoomPref
+  } catch {
+    /* ignore */
+  }
+  return 'default'
+}
+
+export function setCanvasZoom(v: CanvasZoomPref) {
+  try {
+    localStorage.setItem(CANVAS_ZOOM_KEY, v)
+  } catch {
+    /* ignore */
+  }
+}

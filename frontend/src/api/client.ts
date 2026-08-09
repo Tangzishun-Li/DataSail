@@ -87,7 +87,16 @@ export class ApiError extends Error {
 
 const ME_KEY = 'datasail_me'
 
-export function getMe(): { id: number; username: string; is_admin: boolean } | null {
+/** 登录态缓存形状：与 /api/auth/me 对齐（昵称/邮箱为 S1 设置页新增，向后兼容缺省） */
+export interface MeInfo {
+  id: number
+  username: string
+  nickname?: string | null
+  email?: string | null
+  is_admin: boolean
+}
+
+export function getMe(): MeInfo | null {
   try {
     const raw = localStorage.getItem(ME_KEY)
     return raw ? JSON.parse(raw) : null
@@ -96,12 +105,18 @@ export function getMe(): { id: number; username: string; is_admin: boolean } | n
   }
 }
 
-export function setMe(me: { id: number; username: string; is_admin: boolean }) {
+export function setMe(me: MeInfo) {
   localStorage.setItem(ME_KEY, JSON.stringify(me))
 }
 
 export function clearMe() {
   localStorage.removeItem(ME_KEY)
+}
+
+/** 资料更新后通知顶栏 UserChip 等消费方重新拉取 /api/auth/me（设置页保存后即时刷新） */
+export const ME_UPDATED_EVENT = 'datasail:me-updated'
+export function notifyMeUpdated() {
+  window.dispatchEvent(new Event(ME_UPDATED_EVENT))
 }
 
 export const authApi = {
@@ -110,9 +125,26 @@ export const authApi = {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     }),
-  me: () => api<{ id: number; username: string; is_admin: boolean; is_active: boolean }>('/api/auth/me'),
+  me: () =>
+    api<{ id: number; username: string; nickname: string | null; email: string | null; is_admin: boolean; is_active: boolean }>(
+      '/api/auth/me'
+    ),
   /** 首次启动判断：系统尚无任何用户（登录页据此仅在首启时提示默认账号） */
   firstRun: () => api<{ first_run: boolean }>('/api/auth/first-run'),
+}
+
+/** S1 设置页：当前用户修改个人资料 / 修改密码（仅能改自己） */
+export const meApi = {
+  update: (body: { nickname?: string | null; email?: string | null }) =>
+    api<{ id: number; username: string; nickname: string | null; email: string | null; is_admin: boolean }>('/api/me', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  changePassword: (old_password: string, new_password: string) =>
+    api<{ ok: boolean }>('/api/me/password', {
+      method: 'POST',
+      body: JSON.stringify({ old_password, new_password }),
+    }),
 }
 
 export const usersApi = {

@@ -1,0 +1,57 @@
+"""当前用户自助设置：修改个人资料 / 修改密码（仅能改自己）。"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from ..db import get_db
+from ..models import User
+from ..schemas import MePatch, PasswordChange, UserOut
+from ..security import hash_password, verify_password
+from .deps import get_current_user
+
+router = APIRouter(prefix="/api", tags=["me"])
+
+
+@router.patch("/me", response_model=UserOut)
+def update_me(
+    body: MePatch,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """当前用户修改自己的昵称 / 邮箱（PATCH 语义：缺省字段保持不变）。
+
+    - 空字符串视为清除（置 NULL）；
+    - 邮箱唯一性应用层校验：与其他用户冲突返回 409。
+    """
+    if body.nickname is not None:
+        user.nickname = body.nickname.strip() or None
+    if body.email is not None:
+        email = body.email.strip() or None
+        if email is not None:
+            if "@" not in email or email.count("@") != 1 or "." not in email.split("@")[-1]:
+                raise HTTPException(status_code=422, detail="邮箱格式不正确")
+            clash = db.query(User).filter(User.email == email, User.id != user.id).first()
+            if clash:
+                raise HTTPException(status_code=409, detail="邮箱已被其他用户使用")
+        user.email = email
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@router.post("/me/password")
+def change_password(
+    body: PasswordChange,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """当前用户修改密码：需验证旧密码；成功后现有 token 继续有效（不强制登出）。
+
+    新密码长度由 PasswordChange 校验（≥6 位，不满足返回 422）。
+    """
+    if not verify_password(body.old_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="旧密码不正确")
+    user.password_hash = hash_password(body.new_password)
+    db.commit()
+    return {"ok": True}

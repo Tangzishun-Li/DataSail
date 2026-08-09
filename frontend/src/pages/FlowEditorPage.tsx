@@ -9,10 +9,9 @@ import { CanvasSkeleton, LoadError, TableSkeleton } from '../components/Skeleton
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
 import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../api/client'
 import { applyLayout, needsLayout } from '../lib/layout'
-import { copyText } from '../lib/clipboard'
 import { toast } from '../lib/toast'
 import { NODE_META } from '../types'
-import type { DebugResult, FlowDSL, FlowNode, FlowRun, NodeType, StartParam } from '../types'
+import type { DebugResult, FlowDSL, FlowNode, FlowRun, StartParam } from '../types'
 
 type EditorMode = 'visual' | 'json'
 /** Office 风格功能区标签页 */
@@ -818,12 +817,6 @@ export default function FlowEditorPage() {
       )}
 
       {/* P2：备注已并入标题栏（图标按钮 + 悬停全文 + 点击弹窗），不再单独占行 */}
-
-      {msg && (
-        <div className={`border-b px-4 py-1.5 text-xs ${msg.ok ? 'border-[#22c55e]/30 bg-[#22c55e]/10 text-[#86efac]' : 'border-[#ef4444]/30 bg-[#ef4444]/10 text-[#fca5a5]'}`}>
-          {msg.text}
-        </div>
-      )}
 
       {/* 试运行参数栏（P2：可折叠，声明了参数时默认展开；「参数」按钮可开关） */}
       {hasDsl && mode === 'visual' && paramsOpen && (

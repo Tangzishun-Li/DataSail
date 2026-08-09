@@ -58,7 +58,12 @@ def init_db():
 
 # 二期「多用户权限」新增列：存量库 create_all 不会补列，需要 ALTER TABLE
 _MIGRATE_COLUMNS = {
-    "users": {"is_active": "BOOLEAN NOT NULL DEFAULT 1"},
+    "users": {
+        "is_active": "BOOLEAN NOT NULL DEFAULT 1",
+        # S1 设置页：昵称 / 邮箱（存量库补列；邮箱唯一性走应用层校验，SQLite 无法 ADD COLUMN 带 UNIQUE）
+        "nickname": "VARCHAR(64)",
+        "email": "VARCHAR(128)",
+    },
     "datasources": {"owner_id": "INTEGER"},
     "flows": {"owner_id": "INTEGER"},
     "api_keys": {"owner_id": "INTEGER"},

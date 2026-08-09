@@ -28,12 +28,26 @@ class FirstRunOut(BaseModel):
 class UserOut(BaseModel):
     id: int
     username: str
+    nickname: Optional[str] = None
+    email: Optional[str] = None
     is_admin: bool = False
     is_active: bool = True
     created_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
+
+
+class MePatch(BaseModel):
+    """当前用户修改自己的资料：昵称 / 邮箱（缺省字段保持不变；空字符串视为清除）。"""
+
+    nickname: Optional[str] = Field(default=None, max_length=64)
+    email: Optional[str] = Field(default=None, max_length=128)
+
+
+class PasswordChange(BaseModel):
+    old_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=6, max_length=128)
 
 
 class UserCreate(BaseModel):

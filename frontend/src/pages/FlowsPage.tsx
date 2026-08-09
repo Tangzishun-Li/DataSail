@@ -6,6 +6,7 @@ import ShareDialog from '../components/ShareDialog'
 import { CardListSkeleton, LoadError } from '../components/Skeleton'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { copyText } from '../lib/clipboard'
+import { getPageSize } from '../lib/prefs'
 import { toast } from '../lib/toast'
 import { FLOW_TEMPLATES } from '../lib/templates'
 import type { FlowDSL } from '../types'
@@ -97,6 +98,9 @@ export default function FlowsPage() {
   const importRef = useRef<HTMLInputElement>(null)
   const [copiedId, setCopiedId] = useState<number | null>(null)
   const navigate = useNavigate()
+  /* S1 设置页偏好：列表每页条数（localStorage，翻页浏览） */
+  const pageSize = getPageSize()
+  const [page, setPage] = useState(1)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -249,6 +253,16 @@ export default function FlowsPage() {
     })
   }, [flows, query, filter])
 
+  /* S1 分页：搜索/筛选变化回第一页；页码越界自动收敛 */
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize))
+  useEffect(() => {
+    setPage(1)
+  }, [query, filter])
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages)
+  }, [page, totalPages])
+  const paged = filtered.slice((page - 1) * pageSize, page * pageSize)
+
   const publishedCount = flows.filter((f) => f.current_version).length
   const archivedCount = flows.filter((f) => f.archived).length
 
@@ -374,7 +388,7 @@ export default function FlowsPage() {
         <EmptyState title="没有匹配的流程" description="换个关键词，或切换筛选条件试试" />
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {filtered.map((f) => (
+          {paged.map((f) => (
             <div
               key={f.id}
               onClick={() => navigate(`/flows/${f.id}`)}
@@ -444,6 +458,27 @@ export default function FlowsPage() {
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* S1 分页：仅当超过每页条数时显示（条数来自设置页偏好） */}
+      {filtered.length > pageSize && (
+        <div className="mt-4 flex items-center justify-between text-xs text-[#6f6f78]">
+          <span>
+            共 {filtered.length} 条 · 第 {page} / {totalPages} 页（每页 {pageSize} 条，可在「设置 → 偏好」调整）
+          </span>
+          <div className="flex items-center gap-2">
+            <button className="btn px-2.5 py-1 text-[11px]" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
+              上一页
+            </button>
+            <button
+              className="btn px-2.5 py-1 text-[11px]"
+              disabled={page >= totalPages}
+              onClick={() => setPage((p) => p + 1)}
+            >
+              下一页
+            </button>
+          </div>
         </div>
       )}
 

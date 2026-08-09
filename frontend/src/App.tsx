@@ -11,7 +11,8 @@ import SchedulesPage from './pages/SchedulesPage'
 import MonitorPage from './pages/MonitorPage'
 import UsersPage from './pages/UsersPage'
 import DocsPage from './pages/DocsPage'
-import { authApi, clearMe, clearToken, getApiBase, getMe, getToken } from './api/client'
+import SettingsPage from './pages/SettingsPage'
+import { ME_UPDATED_EVENT, authApi, clearMe, clearToken, getApiBase, getMe, getToken, setMe } from './api/client'
 import { ToastHost } from './components/Toast'
 
 function RequireAuth({ children }: { children: ReactElement }) {
@@ -77,30 +78,39 @@ const NAV = [
   { to: '/docs', label: '文档' },
 ]
 
-/* 当前登录用户 + 角色徽标（登录态提示） */
+/* 当前登录用户 + 角色徽标（登录态提示；资料更新后经 ME_UPDATED_EVENT 即时刷新） */
 function UserChip() {
-  const [me, setMe] = useState(getMe())
+  const [me, setMeState] = useState(getMe())
 
   useEffect(() => {
     if (!getToken()) return
-    authApi
-      .me()
-      .then((u) => {
-        setMe({ id: u.id, username: u.username, is_admin: u.is_admin })
-      })
-      .catch(() => {
-        /* 401 已在 api() 内统一处理（清 token 回登录页） */
-      })
+    const refresh = () => {
+      authApi
+        .me()
+        .then((u) => {
+          const info = { id: u.id, username: u.username, nickname: u.nickname, email: u.email, is_admin: u.is_admin }
+          setMe(info) // 同步缓存，刷新页面后仍是最新资料
+          setMeState(info)
+        })
+        .catch(() => {
+          /* 401 已在 api() 内统一处理（清 token 回登录页） */
+        })
+    }
+    refresh()
+    window.addEventListener(ME_UPDATED_EVENT, refresh)
+    return () => window.removeEventListener(ME_UPDATED_EVENT, refresh)
   }, [])
 
   if (!me) return null
   return (
     <div
       className="flex items-center gap-1.5 rounded-md border border-[#333338] bg-[#232327] px-2.5 py-1"
-      title={me.is_admin ? '管理员：可管理全部资源与用户' : '普通用户：仅可见自己创建的资源'}
+      title={`${me.username}${me.nickname ? `（昵称：${me.nickname}）` : ''} · ${
+        me.is_admin ? '管理员：可管理全部资源与用户' : '普通用户：仅可见自己创建的资源'
+      }`}
     >
       <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#3b82f6]" />
-      <span className="text-[11px] font-medium text-[#e4e4e7]">{me.username}</span>
+      <span className="text-[11px] font-medium text-[#e4e4e7]">{me.nickname || me.username}</span>
       <span className={`text-[10px] ${me.is_admin ? 'text-[#86efac]' : 'text-[#a1a1aa]'}`}>
         {me.is_admin ? '管理员' : '普通用户'}
       </span>
@@ -144,6 +154,19 @@ function Layout() {
           </NavLink>
         )}
         <div className="ml-auto flex items-center gap-2">
+          <NavLink to="/settings" className={`${linkCls} flex items-center gap-1.5`} title="设置">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden>
+              <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.8" />
+              <path
+                d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            设置
+          </NavLink>
           <BackendStatus />
           <UserChip />
           <button onClick={logout} className="btn btn-ghost px-3">
@@ -161,6 +184,7 @@ function Layout() {
           <Route path="/schedules" element={<SchedulesPage />} />
           <Route path="/monitor" element={<MonitorPage />} />
           <Route path="/users" element={<UsersPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
           <Route path="/docs" element={<DocsPage />} />
         </Routes>
       </main>
