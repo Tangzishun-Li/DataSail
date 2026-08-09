@@ -99,6 +99,8 @@ export interface TableSchema {
 export interface User {
   id: number
   username: string
+  nickname?: string | null
+  email?: string | null
   is_admin: boolean
   is_active: boolean
   created_at: string | null
