@@ -74,7 +74,7 @@ _MIGRATE_COLUMNS = {
         "retry_delay_minutes": "INTEGER NOT NULL DEFAULT 5",
         "retries_used": "INTEGER NOT NULL DEFAULT 0",
     },
-    # Run 13：运行详情页（完整入参 / 节点耗时瀑布）
+    # Run 13：运行详情页（完整入参 / 节点耗时瀑布）+ S2 运行详情快照 + D2 数据对账快照
     "flow_runs": {
         "params": "JSON",
         "output": "JSON",
@@ -82,10 +82,9 @@ _MIGRATE_COLUMNS = {
         # S2：运行详情快照（脱敏入参 / 输出预览），存量库补列
         "request_params_masked": "JSON",
         "output_preview": "JSON",
+        # D2：结果快照（≤100 行全量 / 超限摘要），存量库补列
+        "result_snapshot": "JSON",
     },
-
-    "flow_schedules": {"owner_id": "INTEGER"},
-    "flow_runs": {"result_snapshot": "JSON"},
 }
 
 
