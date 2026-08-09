@@ -257,3 +257,22 @@ export const scheduleApi = {
 export const statsApi = {
   overview: (days = 7) => api<StatsOverview>(`/api/stats/overview?days=${days}`),
 }
+
+// ---------- O1 元信息 / 更新检查（公开接口） ----------
+
+export interface AppMeta {
+  name: string
+  version: string
+  environment: string
+}
+
+export interface UpdateInfo {
+  latest_version: string
+  notes?: string
+}
+
+export const metaApi = {
+  get: () => api<AppMeta>('/api/meta'),
+  /** 未配置更新源 → 501；上游异常 → 502（均抛 ApiError，detail 可直接展示） */
+  updates: () => api<UpdateInfo>('/api/meta/updates'),
+}

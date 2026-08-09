@@ -4,6 +4,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from .config import APP_VERSION
 from .db import init_db
 from .routers import (
     apikeys,
@@ -11,6 +12,7 @@ from .routers import (
     datasources,
     files,
     flows,
+    meta,
     open as open_router,
     runs,
     schedules,
@@ -24,7 +26,7 @@ from .routers import (
 app = FastAPI(
     title="DataSail 数帆",
     description="面向数据库处理的低代码平台：连接数据源 → 可视化编排 → 发布为开放 API",
-    version="0.1.0",
+    version=APP_VERSION,
 )
 
 app.add_middleware(
@@ -36,6 +38,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(meta.router)
 app.include_router(users.router)
 app.include_router(datasources.router)
 app.include_router(files.router)

@@ -13,6 +13,7 @@ import UsersPage from './pages/UsersPage'
 import DocsPage from './pages/DocsPage'
 import { authApi, clearMe, clearToken, getApiBase, getMe, getToken } from './api/client'
 import { ToastHost } from './components/Toast'
+import AboutDialog from './components/AboutDialog'
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -112,6 +113,7 @@ function Layout() {
   const navigate = useNavigate()
   const location = useLocation()
   const me = getMe()
+  const [aboutOpen, setAboutOpen] = useState(false)
   const logout = () => {
     clearToken()
     clearMe()
@@ -146,11 +148,15 @@ function Layout() {
         <div className="ml-auto flex items-center gap-2">
           <BackendStatus />
           <UserChip />
+          <button onClick={() => setAboutOpen(true)} className="btn btn-ghost px-3" title="版本信息与更新检查">
+            关于
+          </button>
           <button onClick={logout} className="btn btn-ghost px-3">
             退出登录
           </button>
         </div>
       </header>
+      {aboutOpen && <AboutDialog onClose={() => setAboutOpen(false)} />}
       <main className="min-h-0 flex-1 overflow-auto bg-[#151517]">
         <Routes>
           <Route path="/" element={<Navigate to="/flows" replace />} />
