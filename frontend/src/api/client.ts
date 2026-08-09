@@ -1,4 +1,4 @@
-// API 客户端：JWT 管理 + fetch 封装
+// API 客户端：JWT 管理 + fetch 封装（默认 15s 超时 / 调用方可取消 / GET 幂等请求失败重试 1 次 / 统一网络错误提示）
 import type {
   ApiKeyItem,
   AuditLogItem,
@@ -57,7 +57,69 @@ export function clearToken() {
   localStorage.removeItem(TOKEN_KEY)
 }
 
-export async function api<T = any>(path: string, options: RequestInit = {}): Promise<T> {
+/** 默认请求超时（毫秒）。按请求可用 api(path, { timeoutMs }) 覆盖；传 0 关闭超时。 */
+export const DEFAULT_TIMEOUT_MS = 15000
+/** GET 幂等请求失败后的重试次数（指数退避 500ms 起步；非 GET 不重试） */
+const GET_RETRY_COUNT = 1
+const RETRY_BASE_MS = 500
+
+/**
+ * 请求选项 = RequestInit + 增强字段：
+ * - timeoutMs：超时毫秒（默认 DEFAULT_TIMEOUT_MS；0 = 不超时）
+ * - signal：外部取消信号（与内部超时控制器合并，abort 后立即中断并抛原始 AbortError，不归为网络错误）
+ */
+export interface ApiOptions extends RequestInit {
+  timeoutMs?: number
+}
+
+/** 错误分类：timeout=超时 / network=网络断 / http=服务端返回非 2xx */
+export type ApiErrorKind = 'timeout' | 'network' | 'http'
+
+/** 网络/超时/HTTP 错误统一携带友好中文 message（页面 toast.error(err.message) 即展示统一提示） */
+export class ApiError extends Error {
+  status: number
+  kind: ApiErrorKind
+  constructor(status: number, message: string, kind: ApiErrorKind = 'http') {
+    super(message)
+    this.status = status
+    this.kind = kind
+  }
+}
+
+/** 可重试错误：超时 / 网络断 / 服务端 5xx（调用方主动取消与 4xx 不重试） */
+function isRetryable(err: unknown): boolean {
+  return err instanceof ApiError && (err.kind === 'timeout' || err.kind === 'network' || err.status >= 500)
+}
+
+/** 单次请求：内部超时控制器与调用方取消信号合并。超时抛 kind='timeout'；网络失败抛 kind='network'。 */
+async function fetchOnce(url: string, init: RequestInit, timeoutMs: number, callerSignal?: AbortSignal): Promise<Response> {
+  const controller = new AbortController()
+  const onCallerAbort = () => controller.abort()
+  if (callerSignal) {
+    if (callerSignal.aborted) controller.abort()
+    else callerSignal.addEventListener('abort', onCallerAbort, { once: true })
+  }
+  let timedOut = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  if (timeoutMs > 0) {
+    timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
+  }
+  try {
+    return await fetch(url, { ...init, signal: controller.signal })
+  } catch (err) {
+    // 调用方主动取消：原样抛（DOMException AbortError），调用方自行处理
+    if (callerSignal?.aborted) throw err
+    throw new ApiError(0, timedOut ? '请求超时，请稍后重试' : '网络连接失败', timedOut ? 'timeout' : 'network')
+  } finally {
+    if (timer) clearTimeout(timer)
+    if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort)
+  }
+}
+
+export async function api<T = any>(path: string, options: ApiOptions = {}): Promise<T> {
   await apiReady
   const headers: Record<string, string> = {
     ...(options.headers as Record<string, string>),
@@ -67,33 +129,52 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
   const token = getToken()
   if (token) headers['Authorization'] = `Bearer ${token}`
 
-  const res = await fetch(apiBase + path, { ...options, headers })
-  if (res.status === 401 && !path.startsWith('/api/auth/login')) {
-    // 登录态失效（token 过期 / 账号被禁用）：清除并回到登录页
-    clearToken()
-    clearMe()
-    if (!window.location.hash.startsWith('#/login')) window.location.hash = '#/login'
-  }
-  if (!res.ok) {
-    let detail = res.statusText
-    try {
-      const data = await res.json()
-      detail = data.detail || JSON.stringify(data)
-    } catch {
-      /* ignore */
-    }
-    throw new ApiError(res.status, detail)
-  }
-  if (res.status === 204) return undefined as T
-  return res.json()
-}
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, signal: callerSignal, ...fetchInit } = options
+  const method = (fetchInit.method ?? 'GET').toUpperCase()
+  // GET 幂等请求失败默认重试 1 次（指数退避 500ms 起步）；非 GET 不重试
+  const maxAttempts = method === 'GET' ? GET_RETRY_COUNT + 1 : 1
 
-export class ApiError extends Error {
-  status: number
-  constructor(status: number, message: string) {
-    super(message)
-    this.status = status
+  let lastErr: unknown = null
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetchOnce(apiBase + path, { ...fetchInit, headers }, timeoutMs, callerSignal ?? undefined)
+      if (res.status === 401 && !path.startsWith('/api/auth/login')) {
+        // 登录态失效（token 过期 / 账号被禁用）：清除并回到登录页
+        clearToken()
+        clearMe()
+        if (!window.location.hash.startsWith('#/login')) window.location.hash = '#/login'
+      }
+      if (!res.ok) {
+        let detail = res.statusText
+        try {
+          const data = await res.json()
+          detail = data.detail || JSON.stringify(data)
+        } catch {
+          /* ignore */
+        }
+        // 统一提示：无有效服务端 detail 时给友好中文（5xx「服务异常(500)」/ 4xx「请求失败(404)」），有 detail 优先展示
+        const generic = !detail || detail === res.statusText
+        const message = generic ? (res.status >= 500 ? `服务异常(${res.status})` : `请求失败(${res.status})`) : detail
+        throw new ApiError(res.status, message)
+      }
+      if (res.status === 204) return undefined as T
+      try {
+        return (await res.json()) as T
+      } catch {
+        // 响应体读取中断（网络在响应中途断开）
+        throw new ApiError(0, '网络连接失败', 'network')
+      }
+    } catch (err) {
+      lastErr = err
+      if (attempt < maxAttempts && isRetryable(err)) {
+        // 指数退避：500ms * 2^(attempt-1)
+        await new Promise((r) => setTimeout(r, RETRY_BASE_MS * 2 ** (attempt - 1)))
+        continue
+      }
+      throw err
+    }
   }
+  throw lastErr
 }
 
 // ---------- 登录态（当前用户） ----------
