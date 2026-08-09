@@ -6,6 +6,7 @@ import {
   useEdgesState,
   useNodesState,
   useReactFlow,
+  useViewport,
 } from '@xyflow/react'
 import type { Connection, Edge, Node, Viewport } from '@xyflow/react'
 import FlowNodeCard from './FlowNodeCard'
@@ -13,18 +14,136 @@ import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
 import { conditionEdgeProps, dslToRf, newId, nodeDefaults, rfToDsl } from '../lib/dsl'
 import type { RFNodeData } from '../lib/dsl'
-import { applyLayout, NODE_SIZE, needsLayout } from '../lib/layout'
-import type { DebugResult, FlowDSL } from '../types'
+import { NODE_SIZE, applyLayout, layoutSubgraph, needsLayout } from '../lib/layout'
+import type { DebugResult, FlowDSL, FlowGroup } from '../types'
 import { NODE_META } from '../types'
 import type { NodeType } from '../types'
 
 const nodeTypes = { flowNode: FlowNodeCard }
+
+/* ---------- E1 数据校验：上游 schema 静态推断（试运行结果优先，推断兜底） ---------- */
+
+/**
+ * 递归推断节点输出的字段名。无法静态得知的（sql/http/excel 数据源）返回 null。
+ * 供「数据校验」节点字段下拉使用；空 = 自由输入。
+ */
+function inferNodeFields(id: string, nodes: Node[], edges: Edge[], seen: Set<string>): string[] | null {
+  if (seen.has(id)) return null
+  seen.add(id)
+  const node = nodes.find((n) => n.id === id)
+  if (!node) return null
+  const d = node.data as RFNodeData | undefined
+  const cfg: Record<string, any> = d?.config ?? {}
+  const upstream = (): string[] => {
+    const ups = edges
+      .filter((e) => e.target === id)
+      .map((e) => inferNodeFields(e.source, nodes, edges, seen))
+      .filter((x): x is string[] => x !== null)
+    return [...new Set(ups.flat())]
+  }
+  switch (d?.nodeType) {
+    case 'start':
+      return (cfg.params ?? []).map((p: any) => p.name)
+    case 'constant':
+      return cfg.fields ?? []
+    case 'csv_source': {
+      const first = (cfg.csv_text ?? '').split('\n').find((l: string) => l.trim())
+      if (!first) return []
+      return first
+        .split(cfg.delimiter ?? ',')
+        .map((h: string) => h.trim())
+        .filter(Boolean)
+    }
+    case 'join': {
+      const left = inferNodeFields(cfg.left_node, nodes, edges, new Set(seen))
+      const right = inferNodeFields(cfg.right_node, nodes, edges, new Set(seen))
+      const prefix = cfg.right_prefix ?? ''
+      const rightFields = (right ?? [])
+        .filter((f) => f !== cfg.right_key)
+        .map((f) => (left?.includes(f) ? (prefix ? prefix + f : 'r_' + f) : prefix ? prefix + f : f))
+      return [...new Set([...(left ?? []), ...rightFields])]
+    }
+    case 'union':
+      return upstream()
+    case 'transform': {
+      const op = cfg.operation
+      if (op === 'map') return (cfg.fields ?? []).map((f: any) => f.as || f.field).filter(Boolean)
+      if (op === 'aggregate')
+        return [...(cfg.group_by ?? []), ...(cfg.aggregations ?? []).map((a: any) => a.as || `${a.func}_${a.field}`)]
+      if (op === 'compute') return [...upstream(), ...(cfg.expressions ?? []).map((e: any) => e.as).filter(Boolean)]
+      return upstream() // filter / dedup / sort / limit 透传
+    }
+    case 'script':
+      return [...upstream(), ...(cfg.expressions ?? []).map((e: any) => e.as).filter(Boolean)]
+    case 'branch':
+    case 'validate':
+    case 'output':
+      return upstream()
+    default:
+      return null // sql_source / http_source / excel_source / note：无法静态得知
+  }
+}
 
 // 画布吸附网格（ComfyUI 风格：16px 对齐）
 const SNAP_GRID: [number, number] = [16, 16]
 
 /** 撤销栈容量（超过则丢弃最旧状态） */
 const HISTORY_LIMIT = 60
+
+/* ---------- C5 分组常量 ---------- */
+/** 分组矩形留白：顶部留给标题条 + 间距，其余三边 14px */
+const GROUP_PAD = { top: 34, right: 14, bottom: 14, left: 14 }
+/** 标题条高度（折叠后分组只剩标题条） */
+const GROUP_HEADER_H = 24
+/** 分组可选色板 */
+const GROUP_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#ec4899', '#8b5cf6', '#14b8a6', '#f97316']
+
+export type AlignKind = 'left' | 'right' | 'top' | 'bottom' | 'centerH' | 'centerV'
+
+/** 分组包围盒（flow 坐标，含留白）；成员节点缺失时返回 null */
+function groupRect(g: FlowGroup, nodes: Node[]): { x: number; y: number; w: number; h: number } | null {
+  const members = nodes.filter((n) => g.node_ids.includes(n.id))
+  if (!members.length) return null
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const n of members) {
+    const s = NODE_SIZE[(n.data as RFNodeData)?.nodeType] ?? { w: 200, h: 96 }
+    minX = Math.min(minX, n.position.x)
+    minY = Math.min(minY, n.position.y)
+    maxX = Math.max(maxX, n.position.x + s.w)
+    maxY = Math.max(maxY, n.position.y + s.h)
+  }
+  return {
+    x: minX - GROUP_PAD.left,
+    y: minY - GROUP_PAD.top,
+    w: maxX - minX + GROUP_PAD.left + GROUP_PAD.right,
+    h: maxY - minY + GROUP_PAD.top + GROUP_PAD.bottom,
+  }
+}
+
+/** 按分组折叠状态同步节点的 hidden 标志（折叠分组 → 成员节点与相连连线隐藏） */
+function applyVisibility(gs: FlowGroup[], ns: Node[], es: Edge[]) {
+  const collapsed = new Set(gs.filter((g) => g.collapsed).flatMap((g) => g.node_ids))
+  if (!collapsed.size) {
+    if (!ns.some((n) => n.hidden) && !es.some((e) => e.hidden)) return { nodes: ns, edges: es }
+    return {
+      nodes: ns.map((n) => (n.hidden ? { ...n, hidden: false } : n)),
+      edges: es.map((e) => (e.hidden ? { ...e, hidden: false } : e)),
+    }
+  }
+  return {
+    nodes: ns.map((n) => (collapsed.has(n.id) ? { ...n, hidden: true } : n.hidden ? { ...n, hidden: false } : n)),
+    edges: es.map((e) =>
+      collapsed.has(e.source) || collapsed.has(e.target)
+        ? { ...e, hidden: true }
+        : e.hidden
+          ? { ...e, hidden: false }
+          : e
+    ),
+  }
+}
 
 interface Props {
   dsl: FlowDSL | null
@@ -49,7 +168,7 @@ interface Props {
   debugOutputs?: Record<string, { schema: { name: string; type: string }[]; records: any[] }>
 }
 
-type Snapshot = { nodes: Node[]; edges: Edge[] }
+type Snapshot = { nodes: Node[]; edges: Edge[]; groups: FlowGroup[] }
 
 /** 右键菜单：kind='node' 节点菜单（复制/断开/删除）；kind='canvas' 画布空白菜单（粘贴/自动整理/适应画布/缩放预设） */
 type CtxMenu =
@@ -158,7 +277,7 @@ export default function FlowCanvas({
 }: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
-  const [selected, setSelected] = useState<{ kind: 'node' | 'edge'; id: string } | null>(null)
+  const [selected, setSelected] = useState<{ kind: 'node' | 'edge' | 'group'; id: string } | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(true)
   const [panelOpen, setPanelOpen] = useState(true)
   const [minimapOn, setMinimapOn] = useState(true)
@@ -171,7 +290,16 @@ export default function FlowCanvas({
   const searchInputRef = useRef<HTMLInputElement>(null)
   /* Run 13：快捷键面板（Ctrl+/） */
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
-  const { getZoom, screenToFlowPosition, setCenter, setViewport, fitView, zoomIn, zoomOut, zoomTo } = useReactFlow()
+  const { getZoom, screenToFlowPosition, setCenter, setViewport, fitView, zoomIn, zoomOut, zoomTo, flowToScreenPosition } = useReactFlow()
+  const viewport = useViewport()
+
+  /* C6：最近一次试运行结果缓存的节点 schema（node_id → 字段列表），供属性面板 transform 字段选择器使用 */
+  const schemasByNode = useMemo(() => {
+    if (!runResult?.node_outputs) return undefined
+    const m: Record<string, { name: string; type: string }[]> = {}
+    for (const [nid, out] of Object.entries(runResult.node_outputs)) m[nid] = out.schema ?? []
+    return m
+  }, [runResult])
 
   // 最新 nodes/edges 的 ref：事件处理器（如快速连点节点库）总能拿到最新值
   const nodesRef = useRef(nodes)
@@ -181,9 +309,20 @@ export default function FlowCanvas({
   const dslRef = useRef(dsl)
   dslRef.current = dsl
 
+  /* ---------- C5 分组状态 ---------- */
+  const [groups, setGroups] = useState<FlowGroup[]>([])
+  const groupsRef = useRef<FlowGroup[]>([])
+  groupsRef.current = groups
+  /** 创建/编辑分组弹窗：null 关闭；create 用当前多选；edit 指定分组 */
+  const [groupModal, setGroupModal] = useState<null | { mode: 'create' } | { mode: 'edit'; groupId: string }>(null)
+  const [groupLabel, setGroupLabel] = useState('')
+  const [groupColor, setGroupColor] = useState(GROUP_COLORS[0])
+
   // 拖拽守卫：拖拽中/刚拖完不自动整理，避免与用户手动摆放打架
   const draggingRef = useRef(false)
   const lastDragEndRef = useRef(0)
+  /** C5 组拖动偏移同步：记录拖动开始时所有节点位置（flow 坐标） */
+  const dragStartRef = useRef<Record<string, { x: number; y: number }> | null>(null)
 
   /* ---------- 自愈布局：估算尺寸与实际渲染有偏差时，按真实尺寸重排（仅自动布局后触发一次） ---------- */
   const [fixEpoch, setFixEpoch] = useState(0)
@@ -216,18 +355,26 @@ export default function FlowCanvas({
   // 本组件 emit 经父组件回传的，跳过重建——否则每次编辑都重建节点对象，丢失
   // React Flow 的 selected 选中标志，Ctrl+C/V/D 与框选多选会失效）
   const syncDsRef = useRef<unknown>(null)
+  const dslLatestRef = useRef(dsl)
+  dslLatestRef.current = dsl
   useEffect(() => {
     if (!dsl) return
+    // 防竞态：effect 排队期间已有更新的 dsl 到达（如删除后立刻撤销），本次同步作废，
+    // 否则会用旧 dsl 重建画布，把刚完成的撤销/重做覆盖掉
+    if (dslLatestRef.current !== dsl) return
     const mine = rfToDsl(nodesRef.current, edgesRef.current)
     const same =
       JSON.stringify(dsl.nodes) === JSON.stringify(mine.nodes) &&
       JSON.stringify(dsl.edges) === JSON.stringify(mine.edges)
+    const gSame = JSON.stringify(dsl.groups ?? []) === JSON.stringify(groupsRef.current)
     const dsChanged = syncDsRef.current !== datasources
-    if (same && !dsChanged) return
+    if (same && !dsChanged && gSame) return
     syncDsRef.current = datasources
     const { nodes: n, edges: e } = dslToRf(dsl, datasources)
+    groupsRef.current = dsl.groups ?? []
     setNodes(n)
     setEdges(e)
+    setGroups(dsl.groups ?? [])
   }, [dsl, setNodes, setEdges, datasources])
 
   /* ---------- P0-3 视口策略：记忆视口 > 开始节点 1:1 居中 > fitView（最小 0.5 倍） ---------- */
@@ -293,9 +440,20 @@ export default function FlowCanvas({
     )
   }, [debugOutputs, setNodes])
 
+
+  /** C5：分组变化 → 更新状态 + 随 DSL 持久化（emit 的升级版，groups 显式传入） */
+  const commit = useCallback(
+    (ns: Node[], es: Edge[], gs: FlowGroup[]) => {
+      groupsRef.current = gs
+      setGroups(gs)
+      onChange({ ...rfToDsl(ns, es), groups: gs })
+    },
+    [onChange]
+  )
+
   const emit = useCallback(
     (ns: Node[], es: Edge[]) => {
-      onChange(rfToDsl(ns, es))
+      onChange({ ...rfToDsl(ns, es), groups: groupsRef.current })
     },
     [onChange]
   )
@@ -356,7 +514,7 @@ export default function FlowCanvas({
   }, [])
 
   const pushHistory = useCallback(() => {
-    undoRef.current.push({ nodes: nodesRef.current, edges: edgesRef.current })
+    undoRef.current.push({ nodes: nodesRef.current, edges: edgesRef.current, groups: groupsRef.current })
     if (undoRef.current.length > HISTORY_LIMIT) undoRef.current.shift()
     redoRef.current = []
     setHistVersion((v) => v + 1)
@@ -365,7 +523,9 @@ export default function FlowCanvas({
   const undo = useCallback(() => {
     const prev = undoRef.current.pop()
     if (!prev) return
-    redoRef.current.push({ nodes: nodesRef.current, edges: edgesRef.current })
+    redoRef.current.push({ nodes: nodesRef.current, edges: edgesRef.current, groups: groupsRef.current })
+    groupsRef.current = prev.groups
+    setGroups(prev.groups)
     setNodes(prev.nodes)
     setEdges(prev.edges)
     emit(prev.nodes, prev.edges)
@@ -375,7 +535,9 @@ export default function FlowCanvas({
   const redo = useCallback(() => {
     const next = redoRef.current.pop()
     if (!next) return
-    undoRef.current.push({ nodes: nodesRef.current, edges: edgesRef.current })
+    undoRef.current.push({ nodes: nodesRef.current, edges: edgesRef.current, groups: groupsRef.current })
+    groupsRef.current = next.groups
+    setGroups(next.groups)
     setNodes(next.nodes)
     setEdges(next.edges)
     emit(next.nodes, next.edges)
@@ -527,19 +689,67 @@ export default function FlowCanvas({
   }, [focusNode, setNodes])
 
   // 拖动开始：先把当前位置入撤销栈（Undo 可回到拖动前位置）
-  const onNodeDragStart = useCallback(() => {
-    draggingRef.current = true
-    pushHistory()
-  }, [pushHistory])
+
+  // 拖动开始：先把当前位置入撤销栈（Undo 可回到拖动前位置）；
+  // 记录全量节点起始位置供分组偏移同步（onNodeDragStart 的 nodes 参数只含被拖/选中节点，不能用）
+  const onNodeDragStart = useCallback(
+    (_e: unknown, _node: Node) => {
+      draggingRef.current = true
+      dragStartRef.current = Object.fromEntries(
+        nodesRef.current.map((n) => [n.id, { x: n.position.x, y: n.position.y }])
+      )
+      pushHistory()
+    },
+    [pushHistory]
+  )
+
+  // C5 组内整体平移：被拖节点属于某分组时，拖动期间把其余成员按同一偏移同步移动
+  const onNodeDrag = useCallback(
+    (_e: unknown, node: Node) => {
+      const start = dragStartRef.current
+      if (!start?.[node.id]) return
+      const g = groupsRef.current.find((x) => x.node_ids.includes(node.id))
+      if (!g) return // 不在分组内：React Flow 原生拖动
+      const delta = { x: node.position.x - start[node.id].x, y: node.position.y - start[node.id].y }
+      if (!delta.x && !delta.y) return
+      const memberIds = new Set(g.node_ids)
+      const snap = (v: number) => Math.round(v / 16) * 16
+      setNodes((ns) =>
+        ns.map((n) => {
+          const p = memberIds.has(n.id) ? start[n.id] : undefined
+          return p ? { ...n, position: { x: snap(p.x + delta.x), y: snap(p.y + delta.y) } } : n
+        })
+      )
+    },
+    [setNodes]
+  )
 
   const onNodeDragStop = useCallback(
     (_e: unknown, node: Node) => {
       draggingRef.current = false
       lastDragEndRef.current = Date.now()
-      const next = nodes.map((n) => (n.id === node.id ? { ...n, position: node.position } : n))
-      emit(next, edges)
+      const start = dragStartRef.current
+      // 被拖节点本身：取 React Flow 最终位置（已吸附网格）
+      let ns = nodesRef.current.map((n) => (n.id === node.id ? { ...n, position: node.position } : n))
+      // 分组成员：按起始位置 + 最终偏移补齐（不依赖渲染时序）
+      if (start?.[node.id]) {
+        const g = groupsRef.current.find((x) => x.node_ids.includes(node.id))
+        if (g) {
+          const delta = { x: node.position.x - start[node.id].x, y: node.position.y - start[node.id].y }
+          if (delta.x || delta.y) {
+            const memberIds = new Set(g.node_ids)
+            const snap = (v: number) => Math.round(v / 16) * 16
+            ns = ns.map((n) => {
+              const p = memberIds.has(n.id) ? start[n.id] : undefined
+              return p ? { ...n, position: { x: snap(p.x + delta.x), y: snap(p.y + delta.y) } } : n
+            })
+          }
+        }
+      }
+      dragStartRef.current = null
+      commit(ns, edgesRef.current, groupsRef.current)
     },
-    [nodes, edges, emit]
+    [commit]
   )
 
   const selectedNode = useMemo(
@@ -550,6 +760,23 @@ export default function FlowCanvas({
     () => (selected?.kind === 'edge' ? edges.find((e) => e.id === selected.id) : undefined),
     [selected, edges]
   )
+
+  /* E1：数据校验节点的上游字段（试运行 schema 优先，静态推断兜底） */
+  const upstreamFields = useMemo(() => {
+    if (!selectedNode) return []
+    const upIds = edges.filter((e) => e.target === selectedNode.id).map((e) => e.source)
+    const fields = new Set<string>()
+    for (const id of upIds) {
+      const df = runResult?.node_outputs?.[id]
+      if (df?.schema) {
+        for (const c of df.schema) fields.add(c.name)
+        continue
+      }
+      const inferred = inferNodeFields(id, nodes, edges, new Set())
+      if (inferred) for (const f of inferred) fields.add(f)
+    }
+    return [...fields]
+  }, [selectedNode, edges, nodes, runResult])
 
   // 面板修改 → 同步画布 + DSL（用闭包取最新值，避免在 setState updater 内触发父组件更新）
   const updateNode = useCallback(
@@ -592,11 +819,15 @@ export default function FlowCanvas({
     const nextEdges = edges.filter(
       (e) => !selEdgeIds.has(e.id) && !selNodeIds.has(e.source) && !selNodeIds.has(e.target)
     )
+    // C5：分组同步剪枝——被删节点移出分组，空分组自动移除
+    const nextGroups = groupsRef.current
+      .map((g) => ({ ...g, node_ids: g.node_ids.filter((id) => !selNodeIds.has(id)) }))
+      .filter((g) => g.node_ids.length > 0)
     setNodes(next)
     setEdges(nextEdges)
-    emit(next, nextEdges)
+    commit(next, nextEdges, nextGroups)
     setSelected(null)
-  }, [selected, setNodes, setEdges, emit, nodes, edges, pushHistory])
+  }, [selected, setNodes, setEdges, nodes, edges, pushHistory, commit])
 
   /* ---------- 复制 / 粘贴 / 快速复制（Ctrl/Cmd+C / V / D，框选多选后批量操作） ---------- */
   const clipboardRef = useRef<{ nodes: Node[]; edges: Edge[] } | null>(null)
@@ -626,7 +857,7 @@ export default function FlowCanvas({
   }, [nodes, edges, flowId, onValidationError])
 
   const pasteNodes = useCallback(
-    (payload?: string) => {
+    (payload?: string, offset = 32) => {
       let parsed: { app?: string; nodes?: Node[]; edges?: Edge[] } | null = null
       if (payload) {
         try {
@@ -656,16 +887,19 @@ export default function FlowCanvas({
       const newNodes: Node[] = parsed.nodes.map((n) => ({
         ...n,
         id: remap(n.id),
-        position: { x: (n.position?.x ?? 0) + 32, y: (n.position?.y ?? 0) + 32 },
+        position: { x: (n.position?.x ?? 0) + offset, y: (n.position?.y ?? 0) + offset },
         selected: false,
       }))
-      const newEdges: Edge[] = (parsed.edges ?? []).map((e) => ({
-        ...e,
-        id: newId('e'),
-        source: remap(e.source),
-        target: remap(e.target),
-        selected: false,
-      }))
+      // 只物化两端都在副本内的连线（外部端点连线丢弃，避免粘贴出悬空边）
+      const newEdges: Edge[] = (parsed.edges ?? [])
+        .filter((e) => idMap.has(e.source) && idMap.has(e.target))
+        .map((e) => ({
+          ...e,
+          id: newId('e'),
+          source: remap(e.source),
+          target: remap(e.target),
+          selected: false,
+        }))
       const next = [...nodes, ...newNodes]
       const nextEdges = [...edges, ...newEdges]
       setNodes(next)
@@ -772,13 +1006,23 @@ export default function FlowCanvas({
   }, [])
   const onNodeMouseLeave = useCallback(() => setHoverNode(null), [])
 
-  /* ---------- 节点右键菜单：复制 / 删除 / 断开全部连线 ---------- */
-  const onNodeContextMenu = useCallback((e: React.MouseEvent, node: Node) => {
-    e.preventDefault()
-    e.stopPropagation()
-    setSelected({ kind: 'node', id: node.id })
-    setCtxMenu({ x: e.clientX, y: e.clientY, kind: 'node', nodeId: node.id })
-  }, [])
+  /* ---------- 节点右键菜单：复制（含连线）/ 删除 / 断开全部连线 / 复制节点 ID ---------- */
+  const onNodeContextMenu = useCallback(
+    (e: React.MouseEvent, node: Node) => {
+      e.preventDefault()
+      e.stopPropagation()
+      // 右键已选中的节点 → 保留现有（框选）多选，菜单操作作用于整个选区；
+      // 右键未选中节点 → 选中该节点 + 其关联连线（「复制」含连线，视觉上明确复制范围）
+      const alreadySelected = nodesRef.current.some((n) => n.selected && n.id === node.id)
+      if (!alreadySelected) {
+        setSelected({ kind: 'node', id: node.id })
+        setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === node.id })))
+        setEdges((es) => es.map((e) => ({ ...e, selected: e.source === node.id || e.target === node.id })))
+      }
+      setCtxMenu({ x: e.clientX, y: e.clientY, kind: 'node', nodeId: node.id })
+    },
+    [setNodes, setEdges]
+  )
 
   /* ---------- 画布空白右键菜单：粘贴 / 自动整理 / 适应画布 / 缩放预设（鼠标不离开画布） ---------- */
   const onPaneContextMenu = useCallback((e: React.MouseEvent | MouseEvent) => {
@@ -787,26 +1031,27 @@ export default function FlowCanvas({
     setCtxMenu({ x: e.clientX, y: e.clientY, kind: 'canvas' })
   }, [])
 
-  const duplicateNode = useCallback(
+  /* 右键菜单「复制」：与 Ctrl+C/V 同一剪贴板路径（复制选中节点+关联连线 → 粘贴 +40px 偏移） */
+  const copyNodeFromMenu = useCallback(
     (nodeId: string) => {
       const src = nodesRef.current.find((n) => n.id === nodeId)
       if (!src) return
-      pushHistory()
-      const data = src.data as RFNodeData
-      const copy: Node = {
-        ...src,
-        id: newId(),
-        position: { x: src.position.x + 40, y: src.position.y + 40 },
-        selected: false,
-        data: { ...data, label: `${data.label} 副本` },
-      }
-      const next = [...nodesRef.current, copy]
-      setNodes(next)
-      emit(next, edgesRef.current)
-      setSelected({ kind: 'node', id: copy.id })
+      if (copySelection()) pasteNodes(undefined, 40)
       setCtxMenu(null)
     },
-    [pushHistory, setNodes, emit]
+    [copySelection, pasteNodes]
+  )
+
+  /* 右键菜单「复制节点 ID」：调试用，复制内部 ID 到剪贴板并 toast 提示 */
+  const copyNodeId = useCallback(
+    (nodeId: string) => {
+      navigator.clipboard?.writeText(nodeId).catch(() => {
+        /* 剪贴板不可用时静默（仅 toast 展示 ID） */
+      })
+      if (onValidationError) onValidationError(`已复制节点 ID：${nodeId}`)
+      setCtxMenu(null)
+    },
+    [onValidationError]
   )
 
   const disconnectNode = useCallback(
@@ -820,14 +1065,163 @@ export default function FlowCanvas({
     [pushHistory, setEdges, emit]
   )
 
-  // 关闭右键菜单：点击任意处 / 滚动画布
+  /* ================= C5 节点分组：创建 / 重命名 / 着色 / 删除 / 折叠 / 对齐 / 组内自动布局 ================= */
+
+  const createGroup = useCallback(
+    (label: string, color: string) => {
+      const members = nodesRef.current.filter((n) => n.selected)
+      if (!members.length) {
+        if (onValidationError) onValidationError('请先框选/多选节点，再创建分组')
+        return false
+      }
+      pushHistory()
+      const g: FlowGroup = {
+        id: newId('g'),
+        label: label.trim() || '分组',
+        color,
+        node_ids: members.map((n) => n.id),
+      }
+      commit(nodesRef.current, edgesRef.current, [...groupsRef.current, g])
+      if (onValidationError) onValidationError(`已创建分组「${g.label}」（${g.node_ids.length} 个节点）`)
+      return true
+    },
+    [pushHistory, commit, onValidationError]
+  )
+
+  const updateGroup = useCallback(
+    (gid: string, patch: Partial<Pick<FlowGroup, 'label' | 'color'>>) => {
+      const g = groupsRef.current.find((x) => x.id === gid)
+      if (!g) return
+      pushHistory()
+      const nextGroups = groupsRef.current.map((x) => (x.id === gid ? { ...x, ...patch } : x))
+      commit(nodesRef.current, edgesRef.current, nextGroups)
+    },
+    [pushHistory, commit]
+  )
+
+  const deleteGroup = useCallback(
+    (gid: string) => {
+      pushHistory()
+      const nextGroups = groupsRef.current.filter((x) => x.id !== gid)
+      commit(nodesRef.current, edgesRef.current, nextGroups)
+      setSelected((s) => (s?.kind === 'group' && s.id === gid ? null : s))
+    },
+    [pushHistory, commit]
+  )
+
+  const toggleCollapse = useCallback(
+    (gid: string) => {
+      const g = groupsRef.current.find((x) => x.id === gid)
+      if (!g) return
+      pushHistory()
+      const nextGroups = groupsRef.current.map((x) => (x.id === gid ? { ...x, collapsed: !x.collapsed } : x))
+      const { nodes: ns, edges: es } = applyVisibility(nextGroups, nodesRef.current, edgesRef.current)
+      setNodes(ns)
+      setEdges(es)
+      commit(ns, es, nextGroups)
+    },
+    [pushHistory, commit, setNodes, setEdges]
+  )
+
+  /** 对齐：左/右/顶/底/水平居中/垂直居中（作用于多选节点；选中分组时作用于组内成员） */
+  const alignSelection = useCallback(
+    (align: AlignKind) => {
+      let targets = nodesRef.current.filter((n) => n.selected)
+      if (!targets.length && selected?.kind === 'group') {
+        const g = groupsRef.current.find((x) => x.id === selected.id)
+        if (g) targets = nodesRef.current.filter((n) => g.node_ids.includes(n.id))
+      }
+      if (targets.length < 2) {
+        if (onValidationError) onValidationError('对齐需要至少选中 2 个节点（或先点击分组标题选中分组）')
+        return
+      }
+      pushHistory()
+      const sizeOf = (n: Node) => NODE_SIZE[(n.data as RFNodeData)?.nodeType] ?? { w: 200, h: 96 }
+      const minX = Math.min(...targets.map((n) => n.position.x))
+      const minY = Math.min(...targets.map((n) => n.position.y))
+      const maxX = Math.max(...targets.map((n) => n.position.x + sizeOf(n).w))
+      const maxY = Math.max(...targets.map((n) => n.position.y + sizeOf(n).h))
+      const targetIds = new Set(targets.map((n) => n.id))
+      const snap = (v: number) => Math.round(v / 16) * 16
+      const next = nodesRef.current.map((n) => {
+        if (!targetIds.has(n.id)) return n
+        const size = sizeOf(n)
+        let { x, y } = n.position
+        switch (align) {
+          case 'left':
+            x = minX
+            break
+          case 'right':
+            x = maxX - size.w
+            break
+          case 'top':
+            y = minY
+            break
+          case 'bottom':
+            y = maxY - size.h
+            break
+          case 'centerH':
+            x = minX + (maxX - minX - size.w) / 2
+            break
+          case 'centerV':
+            y = minY + (maxY - minY - size.h) / 2
+            break
+        }
+        return { ...n, position: { x: snap(x), y: snap(y) } }
+      })
+      commit(next, edgesRef.current, groupsRef.current)
+    },
+    [pushHistory, commit, selected, onValidationError]
+  )
+
+  /** 组内自动布局：复用 lib/layout.ts 对子图重排（选中分组 → 组内成员；否则多选节点） */
+  const layoutSelection = useCallback(() => {
+    let memberIds: string[] = []
+    if (selected?.kind === 'group') {
+      memberIds = groupsRef.current.find((g) => g.id === selected.id)?.node_ids ?? []
+    } else {
+      memberIds = nodesRef.current.filter((n) => n.selected).map((n) => n.id)
+    }
+    if (memberIds.length < 2) {
+      if (onValidationError) onValidationError('请先框选至少 2 个节点，或点击分组标题选中分组')
+      return
+    }
+    pushHistory()
+    const dsl = rfToDsl(nodesRef.current, edgesRef.current)
+    const pos = layoutSubgraph(dsl, memberIds)
+    const next = nodesRef.current.map((n) => (pos[n.id] ? { ...n, position: pos[n.id] } : n))
+    commit(next, edgesRef.current, groupsRef.current)
+    if (onValidationError) onValidationError(`已自动整理 ${memberIds.length} 个节点`)
+  }, [pushHistory, commit, selected, onValidationError])
+
+  /** 打开创建/编辑分组弹窗（有 g → 编辑；无 → 创建） */
+  const openGroupModal = useCallback((g?: FlowGroup) => {
+    setGroupLabel(g?.label ?? '')
+    setGroupColor(g?.color ?? GROUP_COLORS[0])
+    setGroupModal(g ? { mode: 'edit', groupId: g.id } : { mode: 'create' })
+  }, [])
+
+  /** 弹窗确认：创建 or 保存编辑 */
+  const confirmGroupModal = useCallback(() => {
+    if (!groupModal) return
+    if (groupModal.mode === 'create') createGroup(groupLabel, groupColor)
+    else updateGroup(groupModal.groupId, { label: groupLabel, color: groupColor })
+    setGroupModal(null)
+  }, [groupModal, groupLabel, groupColor, createGroup, updateGroup])
+
+  // 关闭右键菜单：点击任意处 / 滚动画布 / Esc
   useEffect(() => {
     const close = () => setCtxMenu(null)
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCtxMenu(null)
+    }
     window.addEventListener('click', close)
     window.addEventListener('scroll', close, true)
+    window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('click', close)
       window.removeEventListener('scroll', close, true)
+      window.removeEventListener('keydown', onKey)
     }
   }, [])
 
@@ -900,6 +1294,18 @@ export default function FlowCanvas({
     const onDeleteSelected = () => deleteSelected()
     const onCopy = () => copySelection()
     const onPaste = () => pasteNodes()
+    const onCreateGroup = () => {
+      const members = nodesRef.current.filter((n) => n.selected)
+      if (!members.length) {
+        if (onValidationError) onValidationError('请先框选/多选节点，再创建分组')
+        return
+      }
+      setGroupLabel('')
+      setGroupColor(GROUP_COLORS[0])
+      setGroupModal({ mode: 'create' })
+    }
+    const onAlign = (e: Event) => alignSelection((e as CustomEvent).detail as AlignKind)
+    const onLayoutSelection = () => layoutSelection()
     const onTogglePalette = () => setPaletteOpen((v) => !v)
     const onTogglePanel = () => setPanelOpen((v) => !v)
     const onToggleMinimap = () => setMinimapOn((v) => !v)
@@ -909,6 +1315,9 @@ export default function FlowCanvas({
     window.addEventListener('datasail:delete-selected', onDeleteSelected)
     window.addEventListener('datasail:copy', onCopy)
     window.addEventListener('datasail:paste', onPaste)
+    window.addEventListener('datasail:create-group', onCreateGroup)
+    window.addEventListener('datasail:align', onAlign)
+    window.addEventListener('datasail:layout-selection', onLayoutSelection)
     window.addEventListener('datasail:toggle-palette', onTogglePalette)
     window.addEventListener('datasail:toggle-panel', onTogglePanel)
     window.addEventListener('datasail:toggle-minimap', onToggleMinimap)
@@ -919,11 +1328,14 @@ export default function FlowCanvas({
       window.removeEventListener('datasail:delete-selected', onDeleteSelected)
       window.removeEventListener('datasail:copy', onCopy)
       window.removeEventListener('datasail:paste', onPaste)
+      window.removeEventListener('datasail:create-group', onCreateGroup)
+      window.removeEventListener('datasail:align', onAlign)
+      window.removeEventListener('datasail:layout-selection', onLayoutSelection)
       window.removeEventListener('datasail:toggle-palette', onTogglePalette)
       window.removeEventListener('datasail:toggle-panel', onTogglePanel)
       window.removeEventListener('datasail:toggle-minimap', onToggleMinimap)
     }
-  }, [undo, redo, runAutoLayout, deleteSelected, copySelection, pasteNodes])
+  }, [undo, redo, onChange, onValidationError, deleteSelected, copySelection, pasteNodes, alignSelection, layoutSelection, runAutoLayout])
 
   // 面板开关状态变化 → 通知功能区按钮显示开关状态
   useEffect(() => {
@@ -1072,6 +1484,7 @@ export default function FlowCanvas({
           onNodeMouseLeave={onNodeMouseLeave}
           onNodeDoubleClick={onNodeDoubleClick}
           onNodeDragStart={onNodeDragStart}
+          onNodeDrag={onNodeDrag}
           onNodeDragStop={onNodeDragStop}
           onMove={(_e, vp) => syncZoomPct(vp.zoom)}
           onMoveEnd={(_e, vp) => {
@@ -1262,7 +1675,7 @@ export default function FlowCanvas({
                       items: [
                         ['单击节点', '选中并打开属性面板'],
                         ['左键拖拽', '框选多选'],
-                        ['右键节点', '复制 / 断开连线 / 删除'],
+                        ['右键节点', '复制 / 删除 / 断开连线 / 复制 ID'],
                       ],
                     },
                   ]}
@@ -1272,21 +1685,115 @@ export default function FlowCanvas({
           </div>
         )}
 
-        {/* 节点右键菜单（复制 / 删除 / 断开连线） */}
+        {/* C5 分组背景矩形（flow 坐标 → 屏幕坐标；z-3 位于节点层之下、画布之上） */}
+        {groups.map((g) => {
+          const rect = groupRect(g, nodes)
+          if (!rect) return null
+          const collapsed = !!g.collapsed
+          const h = collapsed ? GROUP_HEADER_H : rect.h
+          const c = flowToScreenPosition({ x: rect.x, y: rect.y })
+          const zoom = viewport.zoom
+          const isSel = selected?.kind === 'group' && selected.id === g.id
+          return (
+            <div
+              key={g.id}
+              className="absolute rounded-lg"
+              style={{ left: c.x, top: c.y, width: rect.w * zoom, height: h * zoom, zIndex: 3, pointerEvents: 'none' }}
+            >
+              {/* 底色（成员节点可见时填充；折叠后仅标题条） */}
+              {!collapsed && (
+                <div
+                  className="absolute inset-0 rounded-lg"
+                  style={{
+                    border: `1px solid ${g.color}${isSel ? '' : '66'}`,
+                    background: `${g.color}14`,
+                    boxShadow: isSel ? `0 0 0 2px ${g.color}33` : undefined,
+                  }}
+                />
+              )}
+              {/* 标题条：点击选中分组；折叠 / 重命名改色 / 删除 */}
+              <div
+                className="absolute left-0 top-0 flex h-6 cursor-pointer items-center gap-1 rounded-t-md px-1.5 text-[11px] font-medium text-white"
+                style={{ background: g.color, pointerEvents: 'auto', zIndex: 5 }}
+                title={`分组「${g.label}」· ${g.node_ids.length} 个节点 · 点击选中，拖动组内节点整体移动`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setSelected({ kind: 'group', id: g.id })
+                }}
+              >
+                <button
+                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-white/20"
+                  title={collapsed ? '展开分组' : '折叠分组（成员节点隐藏）'}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    toggleCollapse(g.id)
+                  }}
+                >
+                  <svg width="9" height="9" viewBox="0 0 8 8" fill="none">
+                    <path d={collapsed ? 'M1 3l3 3 3-3' : 'M1 5l3-3 3 3'} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+                <span className="max-w-[150px] truncate">{g.label}</span>
+                <span className="shrink-0 text-[9px] opacity-75">{g.node_ids.length}</span>
+                <span className="ml-auto flex shrink-0 items-center gap-0.5">
+                  <button
+                    className="flex h-4 w-4 items-center justify-center rounded hover:bg-white/20"
+                    title="重命名 / 改色"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      openGroupModal(g)
+                    }}
+                  >
+                    <svg width="9" height="9" viewBox="0 0 16 16" fill="none">
+                      <path d="M11 2l3 3-8 8-4 1 1-4z" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </button>
+                  <button
+                    className="flex h-4 w-4 items-center justify-center rounded hover:bg-white/25 hover:text-[#fecaca]"
+                    title="删除分组（节点保留）"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      deleteGroup(g.id)
+                    }}
+                  >
+                    <svg width="9" height="9" viewBox="0 0 16 16" fill="none">
+                      <path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                    </svg>
+                  </button>
+                </span>
+              </div>
+            </div>
+          )
+        })}
+
+        {/* 节点右键菜单（复制 / 删除 / 断开全部连线 / 复制节点 ID） */}
         {ctxMenu?.kind === 'node' && (
           <div
-            className="fixed z-50 w-40 overflow-hidden rounded-lg border border-[#333338] bg-[#232327] py-1 shadow-xl"
-            style={{ left: Math.min(ctxMenu.x, (window.innerWidth || 1200) - 170), top: Math.min(ctxMenu.y, (window.innerHeight || 800) - 130) }}
+            className="fixed z-50 w-44 overflow-hidden rounded-lg border border-[#333338] bg-[#232327] py-1 shadow-xl"
+            style={{ left: Math.min(ctxMenu.x, (window.innerWidth || 1200) - 190), top: Math.min(ctxMenu.y, (window.innerHeight || 800) - 150) }}
             onClick={(e) => e.stopPropagation()}
           >
             <button
-              onClick={() => duplicateNode(ctxMenu.nodeId)}
+              onClick={() => copyNodeFromMenu(ctxMenu.nodeId)}
               className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#d4d4d8] hover:bg-[#2b2b30]"
             >
               <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
                 <path d="M5 5h9v9H5z M2 11V2h9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
               </svg>
-              复制节点
+              复制
+            </button>
+            <button
+              onClick={() => {
+                setSelected({ kind: 'node', id: ctxMenu.nodeId })
+                deleteSelected()
+                setCtxMenu(null)
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#f87171] hover:bg-[#ef4444]/10"
+            >
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+                <path d="M2 4h12 M6 4V2h4v2 M4 4l1 10h6l1-10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
+              删除
             </button>
             <button
               onClick={() => disconnectNode(ctxMenu.nodeId)}
@@ -1295,20 +1802,18 @@ export default function FlowCanvas({
               <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
                 <path d="M8 1v6M8 8l4-4M8 8L4 4M8 8l4 4M8 8L4 12" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
               </svg>
-              断开全部连线
+              断开所有连线
             </button>
             <div className="my-1 border-t border-[#333338]" />
             <button
-              onClick={() => {
-                setSelected({ kind: 'node', id: ctxMenu.nodeId })
-                deleteSelected()
-              }}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#f87171] hover:bg-[#ef4444]/10"
+              onClick={() => copyNodeId(ctxMenu.nodeId)}
+              title="调试用：把节点内部 ID 复制到剪贴板"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#d4d4d8] hover:bg-[#2b2b30]"
             >
               <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
-                <path d="M2 4h12 M6 4V2h4v2 M4 4l1 10h6l1-10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                <path d="M3 3h6l4 4v6H3z M9 3v4h4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
               </svg>
-              删除节点
+              复制节点 ID
             </button>
           </div>
         )}
@@ -1358,7 +1863,7 @@ export default function FlowCanvas({
                   </p>
                 </div>
               </div>
-<<<<<<< HEAD
+            </div>
           </div>
         )}
 
@@ -1419,7 +1924,7 @@ export default function FlowCanvas({
                   className="rounded border border-[#333338] bg-[#2b2b30] px-2 py-1 text-[11px] text-[#d4d4d8] hover:bg-[#3a3a41]"
                 >
                   50%
-=======
+                </button>
                 <button
                   onClick={() => {
                     zoomTo(1, { duration: 200 })
@@ -1458,6 +1963,9 @@ export default function FlowCanvas({
             onDelete={deleteSelected}
             fieldNotes={fieldNotes}
             onOpenFieldNotes={onOpenFieldNotes}
+            upstreamFields={upstreamFields}
+
+            schemasByNode={schemasByNode}
           />
           <button
             onClick={() => setPanelOpen(false)}
@@ -1482,6 +1990,55 @@ export default function FlowCanvas({
           </svg>
           <span className="text-[9px] [writing-mode:vertical-lr] tracking-widest">属性</span>
         </button>
+      )}
+
+      {/* C5 创建/编辑分组弹窗（命名 + 选色） */}
+      {groupModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={() => setGroupModal(null)}>
+          <div className="w-80 rounded-xl border border-[#333338] bg-[#232327] p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-3 text-sm font-semibold text-[#e4e4e7]">
+              {groupModal.mode === 'create' ? '创建分组' : '编辑分组'}
+            </div>
+            <input
+              autoFocus
+              className="input w-full text-sm"
+              placeholder="分组名称（如：数据准备）"
+              value={groupLabel}
+              onChange={(e) => setGroupLabel(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') confirmGroupModal()
+                if (e.key === 'Escape') setGroupModal(null)
+              }}
+            />
+            <div className="mt-3 flex items-center gap-1.5">
+              {GROUP_COLORS.map((c) => (
+                <button
+                  key={c}
+                  className={`h-6 w-6 rounded-md transition-transform ${groupColor === c ? 'scale-110 ring-2 ring-white/70' : 'hover:scale-105'}`}
+                  style={{ background: c }}
+                  title={c}
+                  onClick={() => setGroupColor(c)}
+                />
+              ))}
+            </div>
+            {groupModal.mode === 'create' && (
+              <div className="mt-2 text-[11px] leading-relaxed text-[#6f6f78]">
+                将当前框选/多选的 {nodes.filter((n) => n.selected).length} 个节点放入该分组；组内拖动任意节点会整体移动。
+              </div>
+            )}
+            <div className="mt-4 flex justify-end gap-2">
+              <button className="btn px-3 py-1.5 text-xs" onClick={() => setGroupModal(null)}>
+                取消
+              </button>
+              <button
+                className="rounded-md bg-[#3b82f6] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#2563eb]"
+                onClick={confirmGroupModal}
+              >
+                {groupModal.mode === 'create' ? '创建' : '保存'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   )

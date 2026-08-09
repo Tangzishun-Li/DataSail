@@ -216,8 +216,9 @@ export function MultiSelect({
             className="flex items-center gap-1.5 rounded-full border border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] py-0.5 pl-2 pr-1 text-[11px] text-[color-mix(in_srgb,var(--accent)_70%,white)]"
           >
             {optionLabels?.[String(v)] ?? String(v)}
-            <button
-              type="button"
+            <span
+              role="button"
+              tabIndex={-1}
               onClick={(e) => {
                 e.stopPropagation()
                 toggle(v)
@@ -228,7 +229,7 @@ export function MultiSelect({
               <svg width="7" height="7" viewBox="0 0 8 8" fill="none">
                 <path d="M2 2L6 6M6 2L2 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
               </svg>
-            </button>
+            </span>
           </span>
         ))}
         {value.length > 0 && (
@@ -359,13 +360,17 @@ export function Modal({
   onClose: () => void
   width?: number
 }) {
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+  // 只注册一次（挂载时）：onClose 用 ref 取最新值，避免父组件高频重渲染时
+  // effect 反复注销/注册导致监听器在事件派发中途被移除（Escape 偶发失灵）
   useEffect(() => {
     const esc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') onCloseRef.current()
     }
     document.addEventListener('keydown', esc)
     return () => document.removeEventListener('keydown', esc)
-  }, [onClose])
+  }, [])
   return (
     <div
       className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"

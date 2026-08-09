@@ -16,6 +16,8 @@ export interface FlowTemplate {
   requires: string[]
   /** 字段字典/备注：字段名 → 中文名/业务说明（随 DSL 写入 flow.field_notes） */
   field_notes: Record<string, string>
+  /** 兼容旧模板：分类标签（仅展示） */
+  tags?: string[]
   dsl: FlowDSL
 }
 
@@ -23,6 +25,10 @@ export interface FlowTemplate {
 
 function n(id: string, type: FlowNode['type'], label: string, config: Record<string, any>): FlowNode {
   return { id, type, label, config }
+}
+
+function pos(x: number, y: number) {
+  return { x, y }
 }
 
 function e(id: string, source: string, target: string, condition?: boolean) {
@@ -263,6 +269,10 @@ WHERE order_month = '{{month}}'`,
         e('e5', 'warn', 'mark_ok', false),
         e('e6', 'mark_warn', 'out'),
         e('e7', 'mark_ok', 'out'),
+      ],
+    },
+  },
+  {
     key: 'user-retention',
     name: '用户留存',
     description: '对比两个月份的下单用户，输出「留存 / 新客 / 未活跃」分层（电商用户×订单）',
@@ -546,34 +556,15 @@ WHERE status = 'PAID' AND order_month = '{{month}}'`,
       edges: [e('e1', 'constant', 'out')],
     },
   },
-]
-
-/** 按 key 取模板 */
-export function getTemplate(key: string): FlowTemplate | undefined {
-  return FLOW_TEMPLATES.find((t) => t.key === key)
-}
-
-/**
- * 深拷贝模板 DSL 并把 SQL 节点的占位数据源替换为所选数据源。
- * dsId 为 null 时保留占位（创建后手动配置）。
- */
-export function bindTemplateDatasource(tpl: FlowTemplate, dsId: number | null): FlowDSL {
-  const dsl: FlowDSL = JSON.parse(JSON.stringify(tpl.dsl))
-  if (dsId != null) {
-    for (const node of dsl.nodes) {
-      if (node.type === 'sql_source') node.config.datasource_id = dsId
-    }
-  }
-  dsl.field_notes = { ...tpl.field_notes }
-  return dsl
-}
-
-/** 分类（保持展示顺序） */
-export const TEMPLATE_CATEGORIES = ['销售分析', '库存管理', '用户分析', '对账稽核', '快速上手'] as const
+  {
     key: 'join-orders-users',
     name: '双表连接（订单 × 用户）',
     description: '两张表按 user_id 内连接，把用户姓名拼到订单上。',
     tags: ['连接', '入门'],
+    category: '快速上手',
+    demo: false,
+    requires: [],
+    field_notes: {},
     dsl: {
       nodes: [
         { id: 'n1', type: 'sql_source', label: '数据查询', config: { datasource_id: 1, sql: 'SELECT user_id, name FROM users', params: {} }, position: pos(60, 120) },
@@ -593,6 +584,10 @@ export const TEMPLATE_CATEGORIES = ['销售分析', '库存管理', '用户分�
     name: 'API 数据演示',
     description: '用「HTTP 请求」节点调用公开接口（httpbin.org），提取幻灯片列表并过滤。',
     tags: ['HTTP', '示例'],
+    category: '快速上手',
+    demo: false,
+    requires: [],
+    field_notes: {},
     dsl: {
       nodes: [
         { id: 'n1', type: 'http_source', label: 'HTTP 请求', config: { method: 'GET', url: 'https://httpbin.org/json', headers: {}, body: '', params: {}, data_path: 'slideshow.slides', timeout: 10 }, position: pos(60, 160) },
@@ -610,6 +605,10 @@ export const TEMPLATE_CATEGORIES = ['销售分析', '库存管理', '用户分�
     name: 'CSV 快速分析',
     description: '粘贴 CSV 即可分析：计算每件商品销售额并汇总，无需任何数据库。',
     tags: ['CSV', '示例'],
+    category: '快速上手',
+    demo: false,
+    requires: [],
+    field_notes: {},
     dsl: {
       nodes: [
         {
@@ -639,6 +638,10 @@ export const TEMPLATE_CATEGORIES = ['销售分析', '库存管理', '用户分�
     name: '参数化筛选（带输入参数）',
     description: '演示「开始」节点声明参数：请求时传入 min_amount，SQL 与过滤条件联动。',
     tags: ['参数', 'SQL'],
+    category: '快速上手',
+    demo: false,
+    requires: [],
+    field_notes: {},
     dsl: {
       nodes: [
         {
@@ -661,3 +664,27 @@ export const TEMPLATE_CATEGORIES = ['销售分析', '库存管理', '用户分�
       ],
     },
   },
+]
+
+/** 按 key 取模板 */
+export function getTemplate(key: string): FlowTemplate | undefined {
+  return FLOW_TEMPLATES.find((t) => t.key === key)
+}
+
+/**
+ * 深拷贝模板 DSL 并把 SQL 节点的占位数据源替换为所选数据源。
+ * dsId 为 null 时保留占位（创建后手动配置）。
+ */
+export function bindTemplateDatasource(tpl: FlowTemplate, dsId: number | null): FlowDSL {
+  const dsl: FlowDSL = JSON.parse(JSON.stringify(tpl.dsl))
+  if (dsId != null) {
+    for (const node of dsl.nodes) {
+      if (node.type === 'sql_source') node.config.datasource_id = dsId
+    }
+  }
+  dsl.field_notes = { ...tpl.field_notes }
+  return dsl
+}
+
+/** 分类（保持展示顺序） */
+export const TEMPLATE_CATEGORIES = ['销售分析', '库存管理', '用户分析', '对账稽核', '快速上手'] as const

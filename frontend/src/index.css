@@ -98,6 +98,23 @@ select.input option {
   color: var(--text);
 }
 
+/* SQL 编辑器高亮：底层 pre 与 textarea 排版必须完全一致（同字体/字号/行高/内边距） */
+.sql-editor-overlay {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
+/* 上层 textarea：背景透明（高亮由底层 pre 呈现），文字透明仅保留光标可见 */
+.sql-editor-input {
+  display: block;
+  background: transparent;
+  color: transparent;
+  caret-color: #e4e4e7;
+}
+
 .btn {
   display: inline-flex;
   align-items: center;
