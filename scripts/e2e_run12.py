@@ -114,11 +114,11 @@ def main():
             check("React Flow 水印已隐藏", page.locator(".react-flow__attribution").count() == 0)
             # 中文缩放控件
             check("中文缩放控件（放大/缩小/适应画布）", page.locator("button[title*='放大']").count() > 0 and page.locator("button[title*='适应画布']").count() > 0)
-            # 右键菜单：复制节点
+            # 右键菜单：复制节点（main 侧菜单项为「复制」，自带复制+粘贴；「复制节点 ID」是调试项勿点）
             page.click(".react-flow__node >> nth=0", button="right")
             page.wait_for_timeout(300)
-            check("节点右键菜单出现", page.locator("text=复制节点").count() > 0)
-            page.click("text=复制节点")
+            check("节点右键菜单出现", page.locator("text=复制").count() > 0)
+            page.get_by_role("button", name="复制", exact=True).first.click()
             page.wait_for_timeout(500)
             n_nodes = page.locator(".react-flow__node").count()
             check("右键复制节点生效（2→3）", n_nodes == 3, f"nodes={n_nodes}")

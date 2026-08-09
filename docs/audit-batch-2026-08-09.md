@@ -130,3 +130,56 @@ A1~A7 合并期间 origin/main 又推进了 4 个 merge（C5 CodeMirror 双轨�
 - 整合分支：`data/t_09716c6b-7-review-required`（已 push origin，PR # 见 comment）
 - 变更文件：约 60+ 文件（7 分支合计 + 回归修复 + main 同步），详见各 merge commit 与上述清单
 - 已合并的 7 个审计源分支已归档删除（archive/ 标签保留提交引用）
+
+---
+
+## 第二轮 main 同步（19778bf / 36e029e，46-commit UI 批次 + C3 模板库 + B2 图表 + W3 发行化）
+
+整合期间 origin/main 继续推进，分两次并入（merge-base 0ed4f2b）：
+
+- **19778bf**：46-commit UI 批次（C3 右键菜单 / C6 toast / B1 体检 / D1/D2 骨架屏 / A1-patch / A2-patch 等，68 文件 +5935 行）。
+- **36e029e**：C3 流程模板库（10+5 套模板 + TemplatePickerModal）、B2 图表可视化（chart 节点 + ECharts + format=chart）、W3 LICENSE/README 发行化。
+
+冲突解决（18+5 文件）：保留审计结构（A5 runner / A6 拆包），采纳 main 新组件（EmptyState/JsonEditor/模板库），chart 执行器移植到 A6 的 nodes/ 包（nodes/charts.py），B2 前端 ChartEditor 并入 PropertyPanel 拆分结构。
+
+**合并暴露的真实缺陷（已修复并提交 1f75483 等）**：
+1. FEP onToast 监听器与 toast 事件同名 → 无限递归白屏（Maximum call stack）→ 事件形状守卫。
+2. ApiKeyUpdate Optional 未导入（A1 统一 X | None 后）→ pytest 209/209。
+3. auto-merge 页面结构损坏（ApiKeysPage/DataSourcesPage/UsersPage/SchedulesPage）→ 修复。
+4. SchedulesPage .items 类型（main 前端 vs A1 裸数组后端）→ 修复。
+5. RibbonTool active、DebugPanel/RunDetailDialog props 补齐。
+6. 6 个 e2e 脚本断言同步合并后 UI（版本下拉改纯查看、参数栏折叠、模板分类切换等）。
+
+## 第三轮 main 同步（5164b59，101 commits：T1-T6 多平台构建 + D4 审计日志 + E1/E2/E3/C1/C5/C6/e4 + W 批次）
+
+qa8 任务迭代预算耗尽后由接替任务（t_cdf60eee）完成。origin/main 又推进 101 commits / 93 文件 / +13482 行，全部并入：
+
+| 批次 | 内容 |
+|---|---|
+| T1-T6 | 多平台构建（tauri bundle 配置、build-desktop.sh/ps1、open-desktop.sh、Docker CI、README） |
+| D4 审计日志 | audit.py + audit_logs 表 + 关键写操作埋点 + AuditLogsPage + test_audit.py |
+| D2 数据对账 | runlog.py result_snapshot（≤100 行全量 / 超出存摘要 + 列 hash/min/max） |
+| E1/E2/E3 | 数据校验节点 / 窗口函数节点（row_number/rank/lag over()）/ SQL TTL 缓存 |
+| C1/C5/C6 | SQL 表结构浏览器 / 节点分组+批量操作 / transform 字段选择器与表达式增强 |
+| e4 | AI 辅助生成（自然语言 → DSL → 上画布，ai.py + AI 生成按钮） |
+| W 批次 | w1-w12 杂项（sql/权限/CSV 等）+ C7/C8 + S3 |
+
+### 冲突解决清单（9 文件，原则：行为不变优先 + 保留双方功能 + 审计结论）
+
+- **flows.py**：A5/A7 重构结构（runner + sqlguard + 空名回退）＋ 移植 D4 审计埋点（create/update/delete/patch/duplicate/publish/import/share/revoke 共 8 处）+ 版本 DSL/diff/rollback 三个端点 + 复制 groups 重映射 + E3 cached 标志。
+- **open.py**：main 侧 caller 身份体系（resolve_open_caller/can_access/_authorize/_authorize_doc/openapi_doc）＋ A5 runner 重构（build_flow_model/build_engine/record_run）；**补回 A7 禁用账号 API Key 失效校验**（main 的 _check_key_valid 路径缺失该检查，test_disabled_user_api_key_rejected 当场抓获）。
+- **scheduler.py / runner.py**：record_run 统一落库（runner 扩展 result_snapshot 自动构建 + groups 校验 + window 节点校验，五个模块一致）。
+- **engine/nodes.py（DU）**：保留 A6 拆包，E1 validate / E2 window 执行器移植到新增 nodes/validate_window.py（dsl.py 的 ValidateConfig/WindowConfig 随 main 自动合并）。
+- **apikeys.py**：A1 命名（create_api_key/delete_api_key）＋ D4 审计 + Request 参数。
+- **datasource.py**：A7 safe_connection_provider ＋ C1 list_table_structure 并存（imports 联合）。
+- **PropertyPanel.tsx / FlowEditorPage.tsx**：main 的 wave-2 演进版胜出（+1924/+3021 行，E1/E2/E3/C1/C5/C6/e4 大量新增编辑器与面板），A6 拆分文件（propertyControls/nodeEditors 及 pages/flow 6 个子组件）删除——两版实现已分叉，手工合回会引入双份实现漂移；A6 的 engine/nodes 拆包、pages/flow 目录、e2e_common 等其余结构保留。
+- **index.css**：main 的 .btn 全态（ok/danger/disabled）+ SQL 编辑器高亮。
+- **e2e_run13.py**：e2e_common 公共库版本（A6）。
+
+### 合并暴露的缺陷修复（第三轮）
+
+1. **FEP toast 无限递归**（main 版 FEP 同样存在 onToast 同名监听）→ 形状守卫（b9f6432 前已修）。
+2. **试运行按钮把 React 点击事件当 override 参数**（`onClick={runDebug}` 应为 `() => runDebug()`）——无 start 参数流程点「试运行」静默失效，main 生产代码真实缺陷（f6fb7fd）。
+3. **safe_eval {{模板}} 渲染丢失**（A5 合并 common.py 时未带上 main 的 _EXPR_TEMPLATE_RE）→ 补回，test_nodes 3 条转绿（b9f6432）。
+4. **auto-merge 丢内容**：PropertyPanel/FEP 的 git 自动合并只保留部分 main 内容 → 直接取 main 完整版（b9f6432）。
+5. e2e 脚本适配 wave-2 UI：d3/b1 补「忽略并继续」体检放行、b1 改 CodeMirror 剪贴板写入（f6fb7fd）。
