@@ -253,6 +253,18 @@ export interface RunDiff {
   note: string | null
 }
 
+// ---------- F7 站内通知（失败/预警事件，顶栏铃铛） ----------
+export interface NotificationItem {
+  id: number
+  kind: 'schedule_failed' | 'key_expiring' | 'run_failed'
+  title: string
+  body: string
+  flow_id: number | null
+  schedule_id: number | null
+  read: boolean
+  created_at: string | null
+}
+
 export interface ScheduleItem {
   id: number
   name: string

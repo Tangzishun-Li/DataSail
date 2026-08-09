@@ -1,5 +1,5 @@
 // API 客户端：JWT 管理 + fetch 封装
-import type { AuditLogItem, DataSource, FlowDSL, ScheduleItem, ScheduleRun, StatsOverview } from '../types'
+import type { AuditLogItem, DataSource, FlowDSL, NotificationItem, ScheduleItem, ScheduleRun, StatsOverview } from '../types'
 
 const TOKEN_KEY = 'datasail_token'
 
@@ -318,6 +318,20 @@ export const runsApi = {
   get: (id: number) => api(`/api/runs/${id}`),
   /** 两次运行结果对比（D2）：against 为对比对象（上一次运行 id） */
   diff: (id: number, against: number) => api(`/api/runs/${id}/diff?against=${against}`),
+}
+
+// ---------- F7 站内通知（失败/预警事件：列表 / 未读数 / 已读） ----------
+export const notificationsApi = {
+  list: (opts: { limit?: number; unread_only?: boolean } = {}) => {
+    const p = new URLSearchParams()
+    if (opts.limit) p.set('limit', String(opts.limit))
+    if (opts.unread_only) p.set('unread_only', '1')
+    const qs = p.toString()
+    return api<NotificationItem[]>(`/api/notifications${qs ? `?${qs}` : ''}`)
+  },
+  unreadCount: () => api<{ count: number }>('/api/notifications/unread-count'),
+  markRead: (id: number) => api(`/api/notifications/${id}/read`, { method: 'POST' }),
+  markAllRead: () => api<{ updated: number }>('/api/notifications/read-all', { method: 'POST' }),
 }
 
 export const scheduleApi = {

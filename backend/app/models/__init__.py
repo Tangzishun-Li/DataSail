@@ -273,6 +273,33 @@ class FlowRun(Base):
     flow: Mapped[Flow | None] = relationship(back_populates="runs")
 
 
+class Notification(Base):
+    """站内通知（F7）：失败/预警事件在站内留痕，顶栏铃铛红点提醒。
+
+    kind：schedule_failed（定时任务重试耗尽仍失败）/ key_expiring（API Key
+    即将过期或用量接近上限）/ run_failed（开放端口调用失败，仅已发布流程）。
+    read_at 为 NULL 表示未读；flow_id / schedule_id 供前端点击跳转。
+    """
+
+    __tablename__ = "notifications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(24), index=True)
+    title: Mapped[str] = mapped_column(String(128))
+    body: Mapped[str] = mapped_column(Text, default="")
+    flow_id: Mapped[int | None] = mapped_column(
+        ForeignKey("flows.id"), nullable=True, index=True
+    )
+    schedule_id: Mapped[int | None] = mapped_column(
+        ForeignKey("flow_schedules.id"), nullable=True, index=True
+    )
+    read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
+
+    user: Mapped[User | None] = relationship()
+
+
 class AuditLog(Base):
     """审计日志（D4/E2）：关键操作留痕，管理员可查。
 

@@ -160,6 +160,11 @@ def execute_schedule(db, schedule) -> dict:
         request_params_masked=_masked_params,
         output_preview=_preview,
     )
+    # F7：失败且重试耗尽（或未配置重试）→ 站内通知（同任务 1 小时内去重）
+    if failed and not retrying:
+        from .notify import notify_schedule_failed
+
+        notify_schedule_failed(db, schedule, result.error or "执行失败")
     db.commit()
     if result.error:
         logger.warning(
@@ -212,6 +217,7 @@ def tick_due_schedules() -> dict:
             except Exception as exc:  # noqa: BLE001
                 # 执行异常也推进时间，并记录失败（不阻断其它任务）
                 from .models import FlowRun
+                from .notify import notify_schedule_failed
 
                 logger.error(
                     "schedule tick exception schedule_id=%s flow_id=%s error=%s",
@@ -229,7 +235,16 @@ def tick_due_schedules() -> dict:
                     status="error",
                     error=str(exc),
                 )
+                # F7：异常同样视为失败（无重试机会）→ 站内通知
+                notify_schedule_failed(db, s, str(exc))
+                db.commit()
                 executed.append({"schedule_id": s.id, "flow_id": s.flow_id, "status": "error", "error": str(exc)})
+        # F7：API Key 预警扫描（即将过期 / 已过期 / 用量接近上限）→ 站内通知。
+        # 挂在 tick 里复用既有 Celery beat 触发，不新增触发器。
+        from .notify import scan_key_warnings
+
+        scan_key_warnings(db)
+        db.commit()
     return {"executed": executed, "count": len(executed)}
 
 

@@ -327,6 +327,13 @@ def _handle_open(
             params_keys=list(params.keys()),
             params=params,
         )
+        # F7：开放端口调用失败 → 站内通知（仅已发布流程；同流程 1 小时内去重）
+        from ..notify import notify_run_failed
+
+        flow = db.get(Flow, flow_id)
+        if flow is not None:
+            notify_run_failed(db, flow, version=version, error=error)
+            db.commit()
         raise HTTPException(status_code=400, detail=error)
 
     output = executed["output"]
