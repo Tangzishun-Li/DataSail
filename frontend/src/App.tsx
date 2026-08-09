@@ -1,8 +1,9 @@
 import { useEffect, useId, useState } from 'react'
-import type { CSSProperties, ReactElement, ReactNode } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { HashRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import LoginPage from './pages/LoginPage'
 import SharePage from './pages/SharePage'
+import DashboardPage from './pages/DashboardPage'
 import FlowsPage from './pages/FlowsPage'
 import FlowEditorPage from './pages/flow/FlowEditorPage'
 import DataSourcesPage from './pages/DataSourcesPage'
@@ -13,11 +14,12 @@ import UsersPage from './pages/UsersPage'
 import AuditLogsPage from './pages/AuditLogsPage'
 import DocsPage from './pages/DocsPage'
 import SettingsPage from './pages/SettingsPage'
-import { ME_UPDATED_EVENT, authApi, clearMe, clearToken, getApiBase, getMe, getToken, setMe } from './api/client'
+import { ME_UPDATED_EVENT, authApi, clearMe, clearToken, getMe, getToken, setMe } from './api/client'
 import { ToastHost } from './components/Toast'
 import ErrorBoundary from './components/ErrorBoundary'
 import AboutDialog from './components/AboutDialog'
 import NotificationCenter from './components/NotificationCenter'
+import BackendStatus from './components/BackendStatus'
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -137,54 +139,18 @@ const IconLogout = (p: IconProps) => (
   </IconBase>
 )
 
-/* 后端连接状态指示器（桌面端尤其有用：一眼看出后端是否在跑） */
-function BackendStatus() {
-  const [state, setState] = useState<'checking' | 'ok' | 'down'>('checking')
-
-  useEffect(() => {
-    let cancelled = false
-    const check = async () => {
-      try {
-        const ctrl = new AbortController()
-        const timer = setTimeout(() => ctrl.abort(), 3000)
-        const res = await fetch(getApiBase() + '/api/health', { signal: ctrl.signal })
-        clearTimeout(timer)
-        if (!cancelled) setState(res.ok ? 'ok' : 'down')
-      } catch {
-        if (!cancelled) setState('down')
-      }
-    }
-    check()
-    const t = setInterval(check, 10000)
-    return () => {
-      cancelled = true
-      clearInterval(t)
-    }
-  }, [])
-
-  const cfg =
-    state === 'ok'
-      ? { bg: '#22c55e', glow: 'rgba(34,197,94,0.4)', text: '服务正常', cls: 'text-[#86efac]' }
-      : state === 'down'
-        ? { bg: '#ef4444', glow: 'rgba(239,68,68,0.4)', text: '后端未连接', cls: 'text-[#fca5a5]' }
-        : { bg: '#f59e0b', glow: 'rgba(245,158,11,0.4)', text: '检测中…', cls: 'text-[#fcd34d]' }
-
-  return (
-    <div
-      className="flex items-center gap-2 rounded-full border border-(--border-soft) bg-(--bg2)/80 px-3 py-[5px]"
-      title={`后端地址：${getApiBase() || '(同源)'}`}
-    >
-      {/* ds-pulse-dot 呼吸点：背景与光晕色随状态覆盖 */}
-      <span
-        className="ds-pulse-dot h-2 w-2 shrink-0"
-        style={{ background: cfg.bg, '--accent-glow': cfg.glow } as CSSProperties}
-      />
-      <span className={`text-[11px] leading-none ${cfg.cls}`}>{cfg.text}</span>
-    </div>
-  )
-}
+/* 工作台（Dashboard）图标：四宫格布局面板 */
+const IconHome = (p: IconProps) => (
+  <IconBase {...p}>
+    <rect x="3" y="3" width="7" height="9" rx="1" />
+    <rect x="14" y="3" width="7" height="5" rx="1" />
+    <rect x="14" y="12" width="7" height="9" rx="1" />
+    <rect x="3" y="16" width="7" height="5" rx="1" />
+  </IconBase>
+)
 
 const NAV = [
+  { to: '/dashboard', label: '工作台', icon: <IconHome /> },
   { to: '/flows', label: '流程', icon: <IconFlow /> },
   { to: '/datasources', label: '数据源', icon: <IconDatabase /> },
   { to: '/apikeys', label: 'API Key', icon: <IconKey /> },
@@ -347,7 +313,8 @@ function Layout() {
         <div key={location.pathname} className="ds-fade-in h-full" style={{ animationDuration: '80ms' }}>
           <ErrorBoundary resetKey={location.pathname} className="min-h-full justify-center">
             <Routes>
-              <Route path="/" element={<Navigate to="/flows" replace />} />
+              <Route path="/" element={<Navigate to="/dashboard" replace />} />
+              <Route path="/dashboard" element={<DashboardPage />} />
               <Route path="/flows" element={<FlowsPage />} />
               <Route
                 path="/flows/:id"

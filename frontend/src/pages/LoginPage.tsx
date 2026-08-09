@@ -113,8 +113,8 @@ export default function LoginPage() {
       const me = await authApi.me() // 缓存登录态（用户名/角色），供顶栏展示
       setMe({ id: me.id, username: me.username, is_admin: me.is_admin })
       setPhase('success')
-      // 成功过渡：短暂展示成功态再进入流程列表
-      window.setTimeout(() => navigate('/flows'), 450)
+      // 成功过渡：短暂展示成功态再进入工作台
+      window.setTimeout(() => navigate('/dashboard'), 450)
     } catch (err: any) {
       setPhase('idle')
       setError(err.message || '登录失败')
