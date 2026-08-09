@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Edge, Node } from '@xyflow/react'
-import { dataSourceApi } from '../api/client'
+import { dataSourceApi, filesApi } from '../api/client'
 import { NODE_META } from '../types'
 import type { StartParam, TableSchema } from '../types'
 import type { RFNodeData } from '../lib/dsl'
@@ -25,6 +25,925 @@ interface Props {
   schemasByNode?: Record<string, { name: string; type: string }[]>
 }
 
+/* ---------- 基础控件 ---------- */
+
+function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
+  return (
+    <div>
+      <span className="label">{label}</span>
+      {children}
+      {hint && <div className="mt-1 hint">{hint}</div>}
+    </div>
+  )
+}
+
+function Input({
+  label,
+  value,
+  onChange,
+  mono,
+  placeholder,
+  type,
+  hint,
+}: {
+  label?: string
+  value: any
+  onChange: (v: any) => void
+  mono?: boolean
+  placeholder?: string
+  type?: string
+  hint?: string
+}) {
+  return (
+    <Field label={label || ''} hint={hint}>
+      <input
+        className={`input ${mono ? 'font-mono text-xs' : ''}`}
+        type={type}
+        value={value ?? ''}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </Field>
+  )
+}
+
+function SelectField({
+  label,
+  value,
+  options,
+  onChange,
+  optionLabels,
+  mono,
+  placeholder,
+}: {
+  label: string
+  value: any
+  options: (string | number)[]
+  onChange: (v: any) => void
+  optionLabels?: Record<string, string>
+  mono?: boolean
+  placeholder?: string
+}) {
+  return (
+    <Field label={label}>
+      <Select
+        value={value}
+        options={options}
+        onChange={onChange}
+        optionLabels={optionLabels}
+        mono={mono}
+        placeholder={placeholder}
+      />
+    </Field>
+  )
+}
+
+function TextArea({
+  label,
+  value,
+  onChange,
+  rows,
+  placeholder,
+  hint,
+}: {
+  label: string
+  value: any
+  onChange: (v: any) => void
+  rows?: number
+  placeholder?: string
+  hint?: string
+}) {
+  return (
+    <Field label={label} hint={hint}>
+      <textarea className="input" rows={rows ?? 6} value={value ?? ''} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+    </Field>
+  )
+}
+
+/* ---------- C6：表达式辅助 ---------- */
+
+/** 内置函数清单：与 backend/app/engine/nodes.py _SAFE_BUILTINS 一一对应（以代码为准） */
+const EXPR_FUNCTIONS: { name: string; desc: string }[] = [
+  { name: 'int', desc: '转整数' },
+  { name: 'float', desc: '转浮点数' },
+  { name: 'str', desc: '转字符串' },
+  { name: 'bool', desc: '转布尔' },
+  { name: 'len', desc: '取长度' },
+  { name: 'abs', desc: '绝对值' },
+  { name: 'round', desc: '四舍五入' },
+  { name: 'min', desc: '最小值' },
+  { name: 'max', desc: '最大值' },
+  { name: 'sum', desc: '求和' },
+  { name: 'lower', desc: '转小写' },
+  { name: 'upper', desc: '转大写' },
+  { name: 'strip', desc: '去首尾空白' },
+  { name: 'now', desc: '当前时间 ISO' },
+]
+
+/** 未取得上游 schema 时的静态常见字段兜底字典 */
+const COMMON_EXPR_FIELDS = [
+  'id', 'name', 'title', 'status', 'type', 'category', 'price', 'qty', 'quantity',
+  'amount', 'total', 'count', 'date', 'created_at', 'updated_at', 'remark',
+  'description', 'note', 'city', 'region', 'phone', 'email', 'user_id', 'order_id',
+]
+
+/* 容错 JSON 编辑器：输入过程中不报错，仅保留合法值 */
+function JsonArea({
+  label,
+  value,
+  onChange,
+  rows,
+  placeholder,
+  hint,
+  expr,
+}: {
+  label: string
+  value: any
+  onChange: (v: any) => void
+  rows?: number
+  placeholder?: string
+  hint?: string
+  /** C6：传入后渲染字段/函数芯片条，并在输入 {{ 时弹出字段候选下拉（键盘 ↑↓/回车/esc） */
+  expr?: { fields: string[]; functions: { name: string; desc: string }[] }
+}) {
+  const [text, setText] = useState('')
+  const [invalid, setInvalid] = useState(false)
+  const taRef = useRef<HTMLTextAreaElement>(null)
+  // {{ 触发状态：start = {{ 起点，query = 已输入的部分字段名
+  const [trigger, setTrigger] = useState<{ start: number; query: string } | null>(null)
+  const [anchor, setAnchor] = useState<{ top: number; left: number; width: number } | null>(null)
+  const [sel, setSel] = useState(0)
+  // esc 关闭后抑制重开：记录被抑制时的「光标位置:光标前文本」签名，文本不变不再弹出（keyup 会重新触发检测）
+  const suppressSigRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    setText(JSON.stringify(value ?? (Array.isArray(value) ? [] : {}), null, 2))
+    setInvalid(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(value)])
+
+  // 候选字段：上游 schema 优先，无 schema 时静态字典兜底
+  const candidates = useMemo(() => {
+    const all = expr && expr.fields.length ? expr.fields : COMMON_EXPR_FIELDS
+    if (!trigger) return []
+    const q = trigger.query.toLowerCase()
+    if (!q) return all.slice(0, 50)
+    const starts = all.filter((f) => f.toLowerCase().startsWith(q))
+    const contains = all.filter((f) => !starts.includes(f) && f.toLowerCase().includes(q))
+    return [...starts, ...contains].slice(0, 50)
+  }, [trigger, expr])
+
+  // 弹窗打开期间任意滚动即关闭（fixed 定位避免被面板滚动容器裁剪，滚动后位置会漂移）
+  useEffect(() => {
+    if (!trigger) return
+    const close = () => setTrigger(null)
+    window.addEventListener('scroll', close, true)
+    return () => window.removeEventListener('scroll', close, true)
+  }, [trigger])
+
+  // 候选变化时高亮回到第一项（只看值变化，避免每次 keyup 重建 trigger 对象把键盘导航重置掉）
+  useEffect(() => {
+    setSel(0)
+  }, [trigger?.start, trigger?.query])
+
+  // 唯一入口：既更新本地文本，也走原 JSON 校验 → 合法则上抛，非法仅标红
+  const commit = (next: string) => {
+    setText(next)
+    try {
+      const parsed = JSON.parse(next)
+      setInvalid(false)
+      onChange(parsed)
+    } catch {
+      setInvalid(true)
+    }
+  }
+
+  // 提交后父级会按 JSON.stringify 重排文本，光标用插入片段重新定位
+  const restoreCursor = (snippet: string, offset: number) => {
+    requestAnimationFrame(() => {
+      const ta = taRef.current
+      if (!ta) return
+      ta.focus()
+      const idx = ta.value.indexOf(snippet)
+      const pos = idx >= 0 ? idx + offset : ta.value.length
+      ta.setSelectionRange(pos, pos)
+      refreshTrigger(ta)
+    })
+  }
+
+  // 检测光标前是否有未闭合的 {{：有则开候选下拉，无则关闭（esc 抑制期内不重开）
+  const refreshTrigger = (ta: HTMLTextAreaElement) => {
+    const before = ta.value.slice(0, ta.selectionStart)
+    const m = before.match(/\{\{([a-zA-Z0-9_]*)$/)
+    if (m) {
+      const sig = `${ta.selectionStart}:${before}`
+      if (suppressSigRef.current === sig) {
+        setTrigger(null)
+        return
+      }
+      setTrigger({ start: ta.selectionStart - m[0].length, query: m[1] })
+      const r = ta.getBoundingClientRect()
+      setAnchor({ top: r.bottom + 4, left: r.left, width: Math.max(r.width, 260) })
+    } else {
+      suppressSigRef.current = null
+      setTrigger(null)
+    }
+  }
+
+  const insertAtCursor = (snippet: string, cursorOffset?: number) => {
+    const ta = taRef.current
+    if (!ta) return
+    const start = ta.selectionStart
+    const end = ta.selectionEnd
+    commit(text.slice(0, start) + snippet + text.slice(end))
+    restoreCursor(snippet, cursorOffset ?? snippet.length)
+  }
+
+  const pickCandidate = (name: string) => {
+    const ta = taRef.current
+    if (!ta || !trigger) return
+    const snippet = `{{${name}}}`
+    setTrigger(null)
+    commit(text.slice(0, trigger.start) + snippet + text.slice(ta.selectionStart))
+    restoreCursor(snippet, snippet.length)
+  }
+
+  return (
+    <Field label={label} hint={hint}>
+      {expr && (
+        <div className="mb-1.5 space-y-1">
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="shrink-0 text-[10px] text-[#6f6f78]">字段</span>
+            {expr.fields.length ? (
+              expr.fields.slice(0, 24).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  className="expr-chip expr-chip-field rounded border border-[#333338] bg-[#232327] px-1.5 py-px font-mono text-[10px] text-[#93c5fd] transition-colors hover:border-[#3b82f6]/60 hover:text-[#bfdbfe] active:bg-[#2b2b30]"
+                  title={`在光标处插入 {{${f}}}`}
+                  onClick={() => insertAtCursor(`{{${f}}}`)}
+                >
+                  {f}
+                </button>
+              ))
+            ) : (
+              <span className="text-[10px] leading-relaxed text-[#f59e0b]/80" title="先试运行本流程，即可从上游节点结果中取到真实字段">
+                未取得上游字段（当前为常用字段兜底）
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="shrink-0 text-[10px] text-[#6f6f78]">函数</span>
+            {expr.functions.map((fn) => (
+              <button
+                key={fn.name}
+                type="button"
+                className="expr-chip expr-chip-fn rounded border border-[#333338] bg-[#232327] px-1.5 py-px font-mono text-[10px] text-[#86efac] transition-colors hover:border-[#22c55e]/60 hover:text-[#bbf7d0] active:bg-[#2b2b30]"
+                title={fn.desc}
+                onClick={() => insertAtCursor(`${fn.name}()`, fn.name.length + 1)}
+              >
+                {fn.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <textarea
+        ref={taRef}
+        data-expr-area={expr ? label : undefined}
+        className={`input ${invalid ? '!border-red-500' : ''}`}
+        rows={rows ?? 6}
+        value={text}
+        placeholder={placeholder}
+        onChange={(e) => {
+          setText(e.target.value)
+          try {
+            const parsed = JSON.parse(e.target.value)
+            setInvalid(false)
+            onChange(parsed)
+          } catch {
+            setInvalid(true)
+          }
+          refreshTrigger(e.target)
+        }}
+        onKeyDown={(e) => {
+          if (!trigger || !candidates.length) return
+          if (e.key === 'ArrowDown') {
+            e.preventDefault()
+            setSel((s) => (s + 1) % candidates.length)
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault()
+            setSel((s) => (s - 1 + candidates.length) % candidates.length)
+          } else if (e.key === 'Enter') {
+            e.preventDefault()
+            const c = candidates[Math.min(sel, candidates.length - 1)]
+            if (c) pickCandidate(c)
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            const ta = taRef.current
+            if (ta) suppressSigRef.current = `${ta.selectionStart}:${ta.value.slice(0, ta.selectionStart)}`
+            setTrigger(null)
+          }
+        }}
+        onKeyUp={(e) => refreshTrigger(e.currentTarget)}
+        onClick={(e) => refreshTrigger(e.currentTarget)}
+        onSelect={(e) => refreshTrigger(e.currentTarget)}
+      />
+      {trigger && candidates.length > 0 && anchor && (
+        <div
+          className="expr-popup z-50 overflow-y-auto rounded-md border border-[#333338] bg-[#1f1f23] p-1 shadow-xl"
+          style={{ position: 'fixed', top: anchor.top, left: anchor.left, width: anchor.width, maxHeight: 208 }}
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          {candidates.map((f, i) => (
+            <button
+              key={f}
+              type="button"
+              className={`block w-full truncate rounded px-2 py-1 text-left font-mono text-[11px] ${
+                i === sel ? 'bg-[#3b82f6]/20 text-[#bfdbfe]' : 'text-[#a1a1aa] hover:bg-[#2b2b30]'
+              }`}
+              onMouseEnter={() => setSel(i)}
+              onClick={() => pickCandidate(f)}
+            >
+              {f}
+            </button>
+          ))}
+        </div>
+      )}
+    </Field>
+  )
+}
+
+/* ---------- SQL 编辑器：轻量语法高亮 + 光标处插入（C1：写 SQL 不靠背字段名） ---------- */
+
+const SQL_KEYWORDS = new Set([
+  'select', 'from', 'where', 'and', 'or', 'not', 'in', 'like', 'between', 'is', 'null',
+  'group', 'by', 'having', 'order', 'limit', 'offset', 'join', 'inner', 'left', 'right',
+  'full', 'outer', 'on', 'as', 'distinct', 'union', 'all', 'case', 'when', 'then', 'else',
+  'end', 'exists', 'asc', 'desc', 'with', 'insert', 'update', 'delete', 'drop', 'alter',
+  'create', 'table', 'values', 'into', 'set', 'count', 'sum', 'avg', 'min', 'max',
+  'over', 'partition', 'cast', 'if', 'coalesce',
+])
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/** 简单 SQL 高亮：注释灰 / {{参数}} 琥珀 / 字符串绿 / 数字紫 / 关键字天蓝 / 已知表字段淡紫 */
+function highlightSql(sql: string, known: Set<string>): string {
+  // 字符串里的 {{参数}}（项目约定写法，如 '{{status}}'）也要单独着色 → 拆出来处理
+  const paramInString = /(\{\{\s*[a-zA-Z_][a-zA-Z0-9_]*\s*\}\})/g
+  const re =
+    /(--[^\n]*)|(\/\*[\s\S]*?\*\/)|('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")|(\b\d+(?:\.\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*)|(\s+)|([^\sA-Za-z0-9_]+)/g
+  let out = ''
+  let last = 0
+  let m: RegExpExecArray | null
+  while ((m = re.exec(sql))) {
+    out += escapeHtml(sql.slice(last, m.index))
+    const full = m[0]
+    if (m[1] || m[2]) {
+      out += `<span style="color:#6f6f78">${escapeHtml(full)}</span>`
+    } else if (m[3]) {
+      // 字符串：内部 {{参数}} 用琥珀色单独标出（split 会把捕获组 {{...}} 单独返回）
+      const parts = full.split(paramInString)
+      for (const p of parts) {
+        if (!p) continue
+        const isParam = p.startsWith('{{') && p.endsWith('}}')
+        out += isParam
+          ? `<span style="color:#fbbf24">${escapeHtml(p)}</span>`
+          : `<span style="color:#86efac">${escapeHtml(p)}</span>`
+      }
+    } else if (m[4]) {
+      out += `<span style="color:#f0abfc">${escapeHtml(full)}</span>`
+    } else if (m[5]) {
+      const color = SQL_KEYWORDS.has(m[5].toLowerCase())
+        ? '#7dd3fc'
+        : known.has(m[5])
+          ? '#c4b5fd'
+          : ''
+      out += color ? `<span style="color:${color}">${escapeHtml(full)}</span>` : escapeHtml(full)
+    } else {
+      out += escapeHtml(full)
+    }
+    last = m.index + full.length
+  }
+  return out + escapeHtml(sql.slice(last))
+}
+
+/** SQL 输入框：透明文字 textarea 叠在着色层 pre 之上，原生编辑体验 + 高亮 */
+function SqlEditor({
+  value,
+  onChange,
+  rows,
+  placeholder,
+  known,
+  insertRef,
+}: {
+  value: string
+  onChange: (v: string) => void
+  rows?: number
+  placeholder?: string
+  /** 已知标识符（表名/字段名）→ 淡紫高亮 */
+  known: Set<string>
+  /** 表结构树通过该 ref 调用 insertAtCursor */
+  insertRef: { current: ((text: string) => void) | null }
+}) {
+  const taRef = useRef<HTMLTextAreaElement>(null)
+  const preRef = useRef<HTMLPreElement>(null)
+  const posRef = useRef({ start: 0, end: 0 })
+  const touchedRef = useRef(false)
+
+  const track = () => {
+    touchedRef.current = true
+    const el = taRef.current
+    if (el) posRef.current = { start: el.selectionStart, end: el.selectionEnd }
+  }
+
+  const syncScroll = () => {
+    const ta = taRef.current
+    const pre = preRef.current
+    if (ta && pre) {
+      pre.scrollTop = ta.scrollTop
+      pre.scrollLeft = ta.scrollLeft
+    }
+  }
+
+  const insertAtCursor = useCallback(
+    (text: string) => {
+      const el = taRef.current
+      const cur = value ?? ''
+      // 焦点在 textarea 时用实时选区；否则用最近记录的光标位置（从未点进编辑器则插到末尾）
+      const pos =
+        el && document.activeElement === el
+          ? { start: el.selectionStart, end: el.selectionEnd }
+          : touchedRef.current
+            ? posRef.current
+            : { start: cur.length, end: cur.length }
+      const next = cur.slice(0, pos.start) + text + cur.slice(pos.end)
+      const caret = pos.start + text.length
+      posRef.current = { start: caret, end: caret }
+      touchedRef.current = true
+      onChange(next)
+      requestAnimationFrame(() => {
+        if (el) {
+          el.focus()
+          el.setSelectionRange(caret, caret)
+        }
+      })
+    },
+    [value, onChange],
+  )
+
+  useEffect(() => {
+    insertRef.current = insertAtCursor
+  })
+
+  const html = useMemo(() => highlightSql(value ?? '', known) || '\u00A0', [value, known])
+
+  return (
+    <div className="relative">
+      <pre
+        ref={preRef}
+        aria-hidden
+        className="sql-editor-overlay input pointer-events-none absolute inset-0 m-0 overflow-hidden"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+      <textarea
+        ref={taRef}
+        data-testid="sql-editor"
+        className="sql-editor-overlay sql-editor-input input relative resize-y overflow-auto"
+        rows={rows ?? 8}
+        value={value ?? ''}
+        placeholder={placeholder}
+        spellCheck={false}
+        onChange={(e) => onChange(e.target.value)}
+        onScroll={syncScroll}
+        onSelect={track}
+        onClick={track}
+        onKeyUp={track}
+      />
+    </div>
+  )
+}
+
+/* ---------- 数据查询节点编辑器：数据源 + 表结构树 + SQL ---------- */
+
+function SqlSourceEditor({
+  cfg,
+  patchCfg,
+  datasources,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  datasources: { id: number; name: string; db_type: string }[]
+}) {
+  const dsId: number | null = cfg.datasource_id ?? null
+  const [tables, setTables] = useState<TableSchema[] | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const insertRef = useRef<((text: string) => void) | null>(null)
+
+  const load = useCallback(() => {
+    if (!dsId) return
+    setLoading(true)
+    setError(null)
+    dataSourceApi
+      .tables(dsId)
+      .then((r) => {
+        setTables(r.tables)
+        // 加载完成后默认展开第一张表，减少一次点击
+        setExpanded((prev) => (prev.size ? prev : new Set(r.tables.slice(0, 1).map((t) => t.name))))
+      })
+      .catch((e: any) => {
+        setTables(null)
+        setError(e?.message || String(e))
+      })
+      .finally(() => setLoading(false))
+  }, [dsId])
+
+  // 切换数据源自动刷新表结构
+  useEffect(() => {
+    setTables(null)
+    setError(null)
+    setExpanded(new Set())
+    load()
+  }, [load])
+
+  const known = useMemo(() => {
+    const s = new Set<string>()
+    for (const t of tables ?? []) {
+      s.add(t.name)
+      for (const c of t.columns) s.add(c.name)
+    }
+    return s
+  }, [tables])
+
+  const toggle = (name: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(name)) next.delete(name)
+      else next.add(name)
+      return next
+    })
+
+  const insert = (text: string) => insertRef.current?.(text)
+
+  return (
+    <>
+      <Field label="数据源">
+        <Select
+          value={dsId ?? ''}
+          options={['', ...datasources.map((ds) => ds.id)]}
+          onChange={(v) => patchCfg({ datasource_id: v === '' ? null : Number(v) })}
+          placeholder="未选择"
+          optionLabels={{
+            ...Object.fromEntries(datasources.map((ds) => [ds.id, `#${ds.id} ${ds.name}（${ds.db_type}）`])),
+          }}
+        />
+        {datasources.length === 0 && <div className="mt-1 hint">暂无数据源，请先到「数据源」页创建。</div>}
+      </Field>
+
+      {/* 表结构侧栏：表 → 字段，点击插入光标处（数据来自所选数据源） */}
+      <div data-testid="schema-tree" className="rounded-md border border-[#333338] bg-[#232327] p-2.5">
+        <div className="mb-1 flex items-center justify-between">
+          <span className="label !mb-0">表结构</span>
+          <button
+            onClick={load}
+            disabled={!dsId || loading}
+            className="rounded border border-[#333338] bg-[#2a2a2f] px-1.5 py-0.5 text-[10px] text-[#a1a1aa] hover:text-[#e4e4e7] disabled:opacity-40"
+          >
+            {loading ? '加载中…' : '刷新'}
+          </button>
+        </div>
+        {!dsId ? (
+          <div className="hint">选择数据源后自动加载</div>
+        ) : error ? (
+          <div className="hint !text-[#fca5a5]">{error}</div>
+        ) : tables && tables.length === 0 ? (
+          <div className="hint">该数据源没有表</div>
+        ) : (
+          <div className="max-h-52 space-y-0.5 overflow-y-auto pr-1">
+            {(tables ?? []).map((t) => (
+              <div key={t.name}>
+                <div className="flex items-center gap-1 rounded px-1 py-0.5 hover:bg-[#2a2a2f]">
+                  <button
+                    onClick={() => toggle(t.name)}
+                    className="flex min-w-0 flex-1 items-center gap-1 text-left"
+                    title="展开 / 收起字段"
+                  >
+                    <span className="text-[9px] text-[#6f6f78]">{expanded.has(t.name) ? '▾' : '▸'}</span>
+                    <span className="truncate font-mono text-[11px] text-[#e4e4e7]">{t.name}</span>
+                    {t.row_count !== null && (
+                      <span className="badge shrink-0 !px-1 !py-0 !text-[9px]">{t.row_count} 行</span>
+                    )}
+                  </button>
+                  <button
+                    onClick={() => insert(`SELECT * FROM ${t.name}`)}
+                    className="shrink-0 rounded border border-[#3b82f6]/40 bg-[#3b82f6]/10 px-1.5 py-0.5 text-[10px] text-[#93c5fd] hover:bg-[#3b82f6]/20"
+                    title="生成 SELECT 模板（插入光标处）"
+                  >
+                    SELECT
+                  </button>
+                </div>
+                {expanded.has(t.name) && (
+                  <div className="ml-3.5 space-y-0.5 border-l border-[#333338] pl-2">
+                    {t.columns.map((c) => (
+                      <button
+                        key={c.name}
+                        onClick={() => insert(c.name)}
+                        className="flex w-full items-baseline gap-1.5 rounded px-1 py-0.5 text-left hover:bg-[#2a2a2f]"
+                        title={`${c.type}${c.primary_key ? ' · 主键' : ''}${c.nullable ? '' : ' · 非空'} — 点击插入`}
+                      >
+                        {c.primary_key && <span className="shrink-0 text-[9px] text-[#fcd34d]">🔑</span>}
+                        <span className="truncate font-mono text-[11px] text-[#93c5fd]">{c.name}</span>
+                        <span className="ml-auto shrink-0 truncate text-[9px] text-[#6f6f78]">{c.type}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="mt-1.5 hint">点击字段 / SELECT 按钮插入光标处；切换数据源自动刷新。</div>
+      </div>
+
+      <Field label="SQL（只读查询）" hint={'{{参数名}} 为绑定参数（防注入）；参数值来自请求体或「开始」节点。'}>
+        <SqlEditor
+          value={cfg.sql ?? ''}
+          onChange={(v) => patchCfg({ sql: v })}
+          rows={8}
+          placeholder={"SELECT * FROM orders WHERE status = '{{status}}'"}
+          known={known}
+          insertRef={insertRef}
+        />
+      </Field>
+
+      <JsonArea
+        label="参数映射（可选）"
+        value={cfg.params ?? {}}
+        onChange={(v) => patchCfg({ params: v })}
+        rows={5}
+        placeholder='{ "status": "input.status" }'
+        hint={'键 = SQL 参数名，值 = 请求字段（"input.xxx"）或常量。留空则同名匹配请求字段。'}
+      />
+
+      <Field label="结果缓存（秒）" hint="0 = 关闭。开启后相同参数组合在有效期内复用查询结果，定时任务/开放端口高频调用不再重复压库。">
+        <Input
+          value={cfg.cache_ttl ?? 0}
+          onChange={(v) => patchCfg({ cache_ttl: v === '' ? 0 : Math.max(0, Math.floor(Number(v) || 0)) })}
+          type="number"
+        />
+      </Field>
+    </>
+  )
+}
+
+/* ---------- 主面板 ---------- */
+
+export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes, upstreamFields = [], schemasByNode }: Props) {
+  const data = node?.data as RFNodeData | undefined
+  const cfg = useMemo(() => data?.config || {}, [data?.config])
+  const [datasources, setDatasources] = useState<{ id: number; name: string; db_type: string }[]>([])
+
+  useEffect(() => {
+    dataSourceApi
+      .list()
+      .then(setDatasources)
+      .catch(() => setDatasources([]))
+  }, [])
+
+  const patchCfg = (patch: Record<string, any>) => {
+    if (node) onUpdateNode(node.id, { config: { ...cfg, ...patch } })
+  }
+
+  // 字段字典相关：本节点配置里出现过的字段（问题9c：节点编辑时可见字段中文备注）
+  // 注意：必须放在所有条件 return 之前（Hooks 顺序规则）
+  const relevantNotes = useMemo(() => {
+    if (!fieldNotes || !Object.keys(fieldNotes).length) return [] as [string, string][]
+    const blob = JSON.stringify(cfg)
+    return Object.entries(fieldNotes)
+      .filter(([f]) => f && blob.includes(f))
+      .slice(0, 12) as [string, string][]
+  }, [fieldNotes, cfg])
+
+  if (!node && !edge) {
+    return (
+      <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
+        <div className="border-b border-[#333338] px-4 py-3">
+          <div className="text-[13px] font-semibold text-[#e4e4e7]">属性</div>
+        </div>
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-5 text-center">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" opacity="0.35">
+            <rect x="4" y="4" width="7" height="7" rx="1.5" stroke="#a1a1aa" strokeWidth="1.5" />
+            <rect x="13" y="13" width="7" height="7" rx="1.5" stroke="#a1a1aa" strokeWidth="1.5" />
+            <path d="M11 7.5h2a3 3 0 0 1 3 3v2.5" stroke="#a1a1aa" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+          <div className="text-xs leading-relaxed text-[#6f6f78]">
+            点击节点或连线查看 / 编辑属性
+            <br />
+            节点自动对齐 16px 网格
+            <br />
+            Delete 删除选中 · 拖拽空白处平移画布
+          </div>
+          <div className="w-full border-t border-[#333338] pt-3 text-left">
+            <div className="label !mb-1.5">节点一览</div>
+            <div className="grid grid-cols-1 gap-1">
+              {(Object.keys(NODE_META) as Array<keyof typeof NODE_META>).map((t) => (
+                <div key={t} className="flex items-center gap-2 text-[11px] text-[#a1a1aa]">
+                  <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: NODE_META[t].color }} />
+                  {NODE_META[t].label}
+                  <span className="ml-auto truncate text-[10px] text-[#6f6f78]">{NODE_META[t].description}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (edge) {
+    return (
+      <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
+        <div className="border-b border-[#333338] px-4 py-3">
+          <div className="text-[13px] font-semibold text-[#e4e4e7]">连线属性</div>
+          <div className="mt-0.5 font-mono text-[11px] text-[#6f6f78]">
+            {edge.source} → {edge.target}
+          </div>
+        </div>
+        <div className="space-y-4 p-4">
+          <div>
+            <span className="label">分支条件</span>
+            <div className="flex gap-1.5">
+              {(
+                [
+                  ['none', '无条件'],
+                  ['true', '是'],
+                  ['false', '否'],
+                ] as const
+              ).map(([v, label]) => {
+                const cur = edge.label === '是' ? 'true' : edge.label === '否' ? 'false' : 'none'
+                return (
+                  <button
+                    key={v}
+                    onClick={() => onUpdateEdgeCondition(edge.id, v === 'true' ? true : v === 'false' ? false : undefined)}
+                    className={`btn flex-1 justify-center ${cur === v ? 'btn-primary' : ''}`}
+                  >
+                    {label}
+                  </button>
+                )
+              })}
+            </div>
+            <div className="mt-2 hint">只有「条件分支」节点的出边需要设置是/否；其余连线保持「无条件」。</div>
+          </div>
+          <button onClick={onDelete} className="btn btn-danger w-full justify-center">
+            删除连线
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  const nodeType = data!.nodeType
+  const meta = NODE_META[nodeType]
+
+  return (
+    <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[#333338] bg-[#1c1c1f]">
+      <div className="flex items-center gap-2 border-b border-[#333338] px-4 py-3">
+        <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: meta.color }} />
+        <span className="text-[13px] font-semibold text-[#e4e4e7]">节点属性</span>
+        <span className="badge ml-auto">{meta.label}</span>
+      </div>
+      <div className="border-b border-[#333338] px-4 pb-2.5 pt-2">
+        <div className="flex items-center justify-between">
+          <span className="label !mb-0">节点 ID（join 配置用）</span>
+          <button
+            onClick={() => navigator.clipboard?.writeText(node!.id)}
+            className="rounded border border-[#333338] bg-[#232327] px-1.5 py-0.5 text-[10px] text-[#6f6f78] hover:text-[#e4e4e7]"
+            title="复制节点 ID"
+          >
+            复制
+          </button>
+        </div>
+        <div className="mt-1 truncate font-mono text-[10px] text-[#a1a1aa]">{node!.id}</div>
+      </div>
+      <div className="flex-1 space-y-4 overflow-y-auto p-4">
+        <Input label="显示名称" value={data?.label} onChange={(v) => node && onUpdateNode(node.id, { label: v })} />
+
+        {nodeType === 'start' && <StartEditor cfg={cfg} patchCfg={patchCfg} />}
+
+        {nodeType === 'sql_source' && <SqlSourceEditor cfg={cfg} patchCfg={patchCfg} datasources={datasources} />}
+
+        {nodeType === 'http_source' && <HttpSourceEditor cfg={cfg} patchCfg={patchCfg} />}
+
+        {nodeType === 'csv_source' && <CsvSourceEditor cfg={cfg} patchCfg={patchCfg} />}
+
+        {nodeType === 'excel_source' && <ExcelSourceEditor cfg={cfg} patchCfg={patchCfg} />}
+
+        {nodeType === 'note' && (
+          <TextArea
+            label="便签内容"
+            value={cfg.text}
+            onChange={(v) => patchCfg({ text: v })}
+            rows={6}
+            placeholder="写点备注：数据口径、待办、说明…（便签不参与数据流执行）"
+          />
+        )}
+
+        {nodeType === 'join' && (
+          <JoinEditor cfg={cfg} patchCfg={patchCfg} nodes={nodes} />
+        )}
+
+        {nodeType === 'transform' && (
+          <TransformEditor cfg={cfg} patchCfg={patchCfg} nodeId={node!.id} edges={edges} schemasByNode={schemasByNode} />
+        )}
+
+        {nodeType === 'window' && (
+          <WindowEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields ?? []} />
+        )}
+
+        {nodeType === 'branch' && (
+          <>
+            <TextArea
+              label="条件表达式（逐条记录求值）"
+              value={cfg.condition}
+              onChange={(v) => patchCfg({ condition: v })}
+              rows={4}
+              placeholder="stock < 20"
+              hint="可引用记录字段与「开始」节点参数；支持比较/算术/布尔运算。"
+            />
+            <div className="rounded-md border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-3 py-2 text-[11px] leading-relaxed text-[#fcd34d]">
+              连出两条边后，选中连线在「连线属性」中分别设为「是」「否」。
+            </div>
+          </>
+        )}
+
+        {nodeType === 'union' && <UnionEditor cfg={cfg} patchCfg={patchCfg} />}
+
+        {nodeType === 'constant' && <ConstantEditor cfg={cfg} patchCfg={patchCfg} />}
+
+        {nodeType === 'script' && (
+          <JsonArea
+            label="计算表达式（顺序执行，可用前一条结果）"
+            value={cfg.expressions ?? []}
+            onChange={(v) => patchCfg({ expressions: v })}
+            rows={8}
+            placeholder='[{"as": "gross", "expr": "price * qty"}, {"as": "tax", "expr": "gross * 0.06"}]'
+            hint="expr 可引用记录字段、开始节点参数与内置函数；每条按顺序求值，后一条可引用前一条产出的字段。"
+          />
+        )}
+
+        {nodeType === 'validate' && (
+          <ValidateEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
+        )}
+
+        {nodeType === 'output' && (
+          <JsonArea
+            label="输出字段（空数组 = 全部字段）"
+            value={cfg.fields ?? []}
+            onChange={(v) => patchCfg({ fields: v })}
+            rows={8}
+            placeholder='[{"field": "product_id", "as": "productId"}]'
+            hint='{"field": 原字段, "as": 输出名称}'
+          />
+        )}
+
+        {nodeType === 'chart' && (
+          <ChartEditor cfg={cfg} patchCfg={patchCfg} nodes={nodes} edges={edges} nodeId={node!.id} />
+        )}
+
+        {/* 字段字典：本节点用到的字段的中文备注（问题9c：编辑时也能看懂字段含义） */}
+        {relevantNotes.length > 0 && (
+          <div className="rounded-md border border-[#333338] bg-[#232327] p-3">
+            <div className="label !mb-1.5">字段备注（中文名）</div>
+            <div className="space-y-1">
+              {relevantNotes.map(([f, note]) => (
+                <div key={f} className="flex items-baseline gap-2 text-[11px]">
+                  <span className="shrink-0 font-mono text-[#93c5fd]">{f}</span>
+                  <span className="truncate text-[#a1a1aa]" title={note}>
+                    {note}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        {fieldNotes && Object.keys(fieldNotes).length > 0 && (
+          <button onClick={onOpenFieldNotes} className="btn w-full justify-center !text-[11px]">
+            字段字典（{Object.keys(fieldNotes).length} 条）
+          </button>
+        )}
+      </div>
+      <div className="border-t border-[#333338] p-3">
+        <button onClick={onDelete} className="btn btn-danger w-full justify-center">
+          删除节点
+        </button>
+      </div>
+    </div>
+  )
+}
 
 /* ---------- 开始节点：参数声明编辑器 ---------- */
 
