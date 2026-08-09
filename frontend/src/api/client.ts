@@ -210,6 +210,8 @@ export const flowApi = {
   getDsl: (id: number) => api(`/api/flows/${id}/dsl`),
   update: (id: number, body: any) => api(`/api/flows/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   patch: (id: number, body: any) => api(`/api/flows/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  /** F9：星标收藏 / 取消收藏（列表置顶） */
+  star: (id: number, starred: boolean) => api(`/api/flows/${id}/star`, { method: 'PATCH', body: JSON.stringify({ starred }) }),
   remove: (id: number) => api(`/api/flows/${id}`, { method: 'DELETE' }),
   duplicate: (id: number) => api(`/api/flows/${id}/duplicate`, { method: 'POST' }),
   publish: (id: number) => api(`/api/flows/${id}/publish`, { method: 'POST' }),

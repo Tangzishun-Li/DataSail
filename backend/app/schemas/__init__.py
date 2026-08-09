@@ -122,12 +122,19 @@ class FlowPatch(BaseModel):
     archived: bool | None = None
 
 
+class StarPatch(BaseModel):
+    """星标切换（F9）：星标收藏 / 取消收藏，供列表置顶。"""
+
+    starred: bool
+
+
 class FlowOut(BaseModel):
     id: int
     name: str
     description: str = ""
     current_version: str = ""
     archived: bool = False
+    starred: bool = False
     owner_id: int | None = None
     updated_at: datetime | None = None
 
