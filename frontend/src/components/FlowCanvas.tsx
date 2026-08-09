@@ -272,6 +272,7 @@ export default function FlowCanvas({
   flowId,
   runResult,
   nodeLabelById,
+  debugOutputs,
   focusEpoch = 0,
   debugOutputs,
 }: Props) {
@@ -1480,6 +1481,7 @@ export default function FlowCanvas({
           onNodeClick={onNodeClick}
           onEdgeClick={onEdgeClick}
           onNodeContextMenu={onNodeContextMenu}
+          onPaneContextMenu={onPaneContextMenu}
           onNodeMouseEnter={onNodeMouseEnter}
           onNodeMouseLeave={onNodeMouseLeave}
           onNodeDoubleClick={onNodeDoubleClick}
@@ -1935,11 +1937,6 @@ export default function FlowCanvas({
                   100%
                 </button>
               </div>
-            </div>
-          </div>
-        )}
-
-        {/*               </div>
             </div>
           </div>
         )}
