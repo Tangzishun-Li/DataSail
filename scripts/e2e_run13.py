@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-<<<<<<< HEAD
 """Run 13 E2E 冒烟：C2 流程导入/导出 + 只读分享链接 逐项验证
 
 覆盖：导出包内容（DSL/字段字典/备注/版本说明）→ 导入（名称冲突后缀/可运行）→
@@ -17,20 +16,6 @@ import urllib.request
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5177"
 API = sys.argv[2] if len(sys.argv) > 2 else "http://127.0.0.1:8012"
-=======
-"""C3 E2E 冒烟：流程模板库（场景一键新建 + 空画布引导联动）
-验证：列表页「从模板新建」弹窗 → 分类/卡片/字段字典 → 选数据源 → 创建 → 画布 8 节点 →
-试运行出结果；空画布引导「从场景模板新建」→ 应用到画布。
-用法: /Users/litz/codespace/DataSail/.venv/bin/python3 scripts/e2e_run13.py [base_url]
-"""
-import sys
-import json
-import time
-import urllib.request
-
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5174"
-API = "http://127.0.0.1:8000"
->>>>>>> data/t_318b28b1-c3
 
 from playwright.sync_api import sync_playwright
 
@@ -50,7 +35,6 @@ def api(path: str, method: str = "GET", body: dict | None = None, token: str | N
         req.add_header("Authorization", f"Bearer {token}")
     data = json.dumps(body).encode() if body is not None else None
     with urllib.request.urlopen(req, data=data, timeout=20) as r:
-<<<<<<< HEAD
         raw = r.read()
         return json.loads(raw) if raw else {}
 
@@ -65,15 +49,11 @@ def api_raw(path: str, method: str = "GET", token: str | None = None):
             return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
-=======
-        return json.loads(r.read() or b"null")
->>>>>>> data/t_318b28b1-c3
 
 
 def main():
     token = api("/api/auth/login", "POST", {"username": "admin", "password": "admin123"})["access_token"]
 
-<<<<<<< HEAD
     # 测试数据源（SQLite 空文件）
     tmp_db = os.path.join(tempfile.gettempdir(), f"datasail_e2e13_{int(time.time())}.db")
     open(tmp_db, "w").close()
@@ -155,36 +135,12 @@ def main():
         with sync_playwright() as p:
             browser = p.chromium.launch()
             ctx = browser.new_context(viewport={"width": 1440, "height": 900}, permissions=["clipboard-read", "clipboard-write"])
-=======
-    # 测试数据源：进销存演示库（库存预警模板的真实数据）
-    import os
-    db_path = os.path.abspath("examples/inventory/inventory.db")
-    ds = api("/api/datasources", "POST",
-             {"name": "C3 E2E 进销存", "db_type": "sqlite", "host": "", "port": 0,
-              "database": "", "username": "", "password": "",
-              "options": {"path": db_path}}, token=token)
-    DS_ID = ds["id"]
-
-    # 空 DSL 流程（验证空画布引导联动）
-    empty = api("/api/flows", "POST", {"name": "C3 E2E 空流程", "description": "", "dsl": {"nodes": [], "edges": []}}, token=token)
-    EMPTY_ID = empty["id"]
-
-    created_flow = None
-    try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch()
-            ctx = browser.new_context(viewport={"width": 1440, "height": 900})
->>>>>>> data/t_318b28b1-c3
             page = ctx.new_page()
             console_errors: list[str] = []
             page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
             page.on("pageerror", lambda e: console_errors.append(str(e)))
 
-<<<<<<< HEAD
             # 登录（复制为我的流程需要登录态）
-=======
-            # ---- 登录 ----
->>>>>>> data/t_318b28b1-c3
             page.goto(BASE + "/#/login")
             page.wait_for_selector("input[type=password]", timeout=10000)
             page.fill("input:not([type=password])", "admin")
@@ -192,7 +148,6 @@ def main():
             page.click("button[type=submit], button:has-text('登录')")
             page.wait_for_url("**/#/flows", timeout=10000)
 
-<<<<<<< HEAD
             # 打开分享页（公开路由）
             page.goto(f"{BASE}/#/share/{TOKEN}")
             page.wait_for_selector("text=只读分享", timeout=10000)
@@ -258,65 +213,6 @@ def main():
                 pass
         try:
             api(f"/api/datasources/{ds_id}", "DELETE", token=token)
-=======
-            # ---- 1. 列表页「从模板新建」入口 ----
-            page.click("button:has-text('从模板新建')")
-            page.wait_for_selector("text=从模板新建流程", timeout=5000)
-            check("列表页打开模板弹窗", True)
-
-            # ---- 2. 分类 + 卡片 + 字段字典 ----
-            page.click("button:has-text('库存管理')")
-            page.click(".ds-modal-in button:has-text('库存预警')")
-            check("模板卡片展示（分类切换 + 选中）", True)
-            page.wait_for_selector("text=预警标记（预警/正常）", timeout=5000)
-            check("模板详情含字段字典/参数说明", True)
-
-            # ---- 3. 选数据源 + 创建 ----
-            page.click("[data-testid=ds-select]")
-            page.click("div:has-text('C3 E2E 进销存') >> nth=-1")
-            page.fill("input[placeholder^='如：库存预警']", "C3 E2E 库存预警")
-            page.click("button:has-text('创建并打开')")
-            page.wait_for_url("**/#/flows/*", timeout=10000)
-            created_flow = int(page.url.rstrip("/").split("/")[-1])
-            page.wait_for_selector(".react-flow", timeout=15000)
-            page.wait_for_timeout(1200)
-            node_count = page.locator(".react-flow__node").count()
-            check("创建后进入画布且模板节点齐全", node_count == 7, f"{node_count} 节点")
-
-            # ---- 4. 试运行出结果（阈值 20：奥利奥 15 / 火腿肠 7 预警，其余正常） ----
-            page.click("button:has-text('试运行')")
-            page.wait_for_selector("text=库存低于阈值，请补货", timeout=15000)
-            page.wait_for_timeout(800)
-            warn_rows = page.locator("text=库存低于阈值，请补货").count()
-            ok_rows = page.locator("text=库存充足").count()
-            check("试运行出结果（预警/正常双分支）", warn_rows >= 1 and ok_rows >= 1, f"预警{warn_rows} 正常{ok_rows}")
-            page.screenshot(path="/tmp/c3_template_run.png", full_page=False)
-
-            # ---- 5. 空画布引导联动（apply 模式） ----
-            page.goto(BASE + f"/#/flows/{EMPTY_ID}")
-            page.wait_for_selector("text=从左侧节点库开始你的第一条数据流", timeout=10000)
-            page.click("button:has-text('从场景模板新建')")
-            page.wait_for_selector("text=选择场景模板", timeout=5000)
-            page.click("button:has-text('快速上手')")
-            page.click(".ds-modal-in button:has-text('常量数据演示')")
-            page.click("button:has-text('应用到画布')")
-            page.wait_for_timeout(1200)
-            apply_count = page.locator(".react-flow__node").count()
-            check("空画布引导 → 模板应用（2 节点）", apply_count == 2, f"{apply_count} 节点")
-
-            # ---- 0 JS 错误 ----
-            real_errors = [e for e in console_errors if "favicon" not in e.lower()]
-            check("页面无 JS 错误", len(real_errors) == 0, "; ".join(real_errors[:3]))
-
-            browser.close()
-    finally:
-        # 清理
-        try:
-            if created_flow:
-                api(f"/api/flows/{created_flow}", "DELETE", token=token)
-            api(f"/api/flows/{EMPTY_ID}", "DELETE", token=token)
-            api(f"/api/datasources/{DS_ID}", "DELETE", token=token)
->>>>>>> data/t_318b28b1-c3
         except Exception:
             pass
 

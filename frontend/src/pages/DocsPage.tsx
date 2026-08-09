@@ -215,6 +215,9 @@ export default function DocsPage() {
           <Card title="数据查询">
             SQL 只读查询，<span className={S.code}>&#123;&#123;name&#125;&#125;</span> 绑定参数（防注入），
             可配置参数映射 <span className={S.code}>{"{ \"status\": \"input.status\" }"}</span>。
+            <br />
+            <span className="text-[#a1a1aa]">表结构辅助：选中数据源后自动加载「表结构」树（表 → 字段/类型/主键/行数），
+            点击字段插入光标处，点 <span className={S.code}>SELECT</span> 一键生成 <span className={S.code}>SELECT * FROM 表</span> 模板。</span>
           </Card>
           <Card title="常量数据">
             手工录入一组数据（字段 + 行），常用于字典表、阈值档位、固定配置，可被连接/集合节点引用。
@@ -242,6 +245,12 @@ export default function DocsPage() {
             试运行后图表节点卡片下方与结果面板直接渲染图表；发布后开放端口
             <span className={S.code}>?format=chart</span> 返回同样的图表配置 JSON，前端可复用渲染。
           </Card>
+
+          <Card title="窗口函数">
+            over() 分区排序：row_number 编号 / rank、dense_rank 排名（并列跳号或不跳号）/
+            lag、lead 取前后行（环比）。分区内排序后计算，输出保持原行序并追加一列，
+            可配合「数据转换 · 分页」做分组 TopN。
+          </Card>
           <Card title="输出">
             最终 JSON 响应：字段裁剪与重命名（空数组 = 全部字段）。
           </Card>
@@ -268,6 +277,20 @@ curl "http://127.0.0.1:8000/api/open/1/v1?status=PAID&min_amount=100"
 # 数组/数字/布尔：?ids=["1","2"]&top_n=10&active=true
 
 # 响应：{"records": [...], "count": N}`}</pre>
+        </Card>
+        <Card title="OpenAPI 文档与在线调试台">
+          <p className={S.p}>
+            每个已发布版本自动生成 OpenAPI 3.0 文档（参数 schema 来自开始节点声明，示例值来自参数默认值，
+            响应 schema 来自输出节点字段），可直接导入 Postman / 生成 SDK：
+          </p>
+          <pre className={S.pre}>{`# OpenAPI 文档（API Key 或登录态均可访问，不占限流额度）：
+curl http://127.0.0.1:8000/api/open/1/v1/openapi.json \\
+  -H "Authorization: Bearer <API Key>"`}</pre>
+          <p className={S.p}>
+            不想写 curl？「API Key」页每行 Key 有「调试」按钮（或顶部「打开调试台」）：
+            参数表单由 openapi.json 自动生成并预填默认值，一键真实调用开放端口，展示
+            状态 / 耗时 / 行数 / 响应 JSON，可复制 curl；留空 Key 则用当前登录态调用，下方附调用历史。
+          </p>
         </Card>
         <Card title="分页与 CSV 导出">
           <p className={S.p}>
@@ -307,6 +330,11 @@ curl "http://127.0.0.1:8000/api/open/1/v1?format=chart" \\
             每次开放端口调用与画布「试运行」都会写入运行历史（参数只记名称不记值），
             在流程编辑器工具栏点「调用记录」即可查看：时间 / 来源 / 版本 / 状态 / 耗时 / 行数 / 错误，
             限流拒绝与执行失败也会记录，方便排查线上问题。
+          </p>
+          <p className={S.p}>
+            每条成功记录可点「与上次对比」查看两次运行结果的差异：新增（绿）/ 删除（红）/ 修改（黄）逐行高亮，
+            顶部汇总「+N / -N / 改 N 行」，用于数据对账与监控数据变化（如昨日销量 vs 今日）；
+            结果超过 1 万行或缺少结果快照（失败/限流运行）时仅提供行数与列统计变化汇总。
           </p>
         </Card>
         <Card title="错误码">

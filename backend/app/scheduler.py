@@ -162,6 +162,9 @@ def execute_schedule(db, schedule) -> dict:
         schedule.retries_used = 0
         schedule.next_run_at = next_run_utc(schedule.cron, now_utc)
 
+    schedule.next_run_at = next_run_utc(schedule.cron, now_utc)
+    from .runlog import build_snapshot
+
     db.add(
         FlowRun(
             flow_id=schedule.flow_id,
@@ -174,6 +177,8 @@ def execute_schedule(db, schedule) -> dict:
             params_keys=list(params.keys()),
             params=params,
             node_durations=result.node_durations,
+
+            result_snapshot=build_snapshot(result.output),
         )
     )
     db.commit()

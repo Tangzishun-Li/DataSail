@@ -4,16 +4,23 @@ from __future__ import annotations
 import time
 from typing import Any, Callable, cast
 
+from .cache import ResultCache, cache_key, result_cache
 from .dsl import (
     BranchConfig, ConstantConfig, CsvSourceConfig, DataFrame, ExcelSourceConfig,
     Flow, HttpSourceConfig, JoinConfig, Node, OutputConfig, RunResult,
-    ScriptConfig, SqlSourceConfig, StartConfig, TransformConfig, UnionConfig, ChartConfig,
+    ScriptConfig, SqlSourceConfig, StartConfig, TransformConfig, UnionConfig,
+    ChartConfig, ValidateConfig,
+
+    WindowConfig,
 )
 from .nodes import (
     ConnectionProvider, FileProvider, execute_branch, execute_constant,
     execute_csv_source, execute_excel_source, execute_http_source, execute_join,
     execute_output, execute_chart, execute_script, execute_sql_source, execute_start,
-    execute_transform, execute_union,
+    execute_transform, execute_union, execute_validate,
+
+    execute_output, execute_script, execute_sql_source, execute_start,
+    execute_transform, execute_union, execute_window,
 )
 from .validator import incoming_edges, outgoing_edges, validate
 
@@ -29,9 +36,12 @@ class Engine:
         self,
         connection_provider: ConnectionProvider | Callable[[int], Any],
         file_provider: FileProvider | Callable[[int], bytes] | None = None,
+        cache: ResultCache | None = None,
     ):
         self.connection_provider = connection_provider
         self.file_provider = file_provider
+        # E3：进程内共享结果缓存（默认模块单例；测试可注入带假时钟的实例）
+        self.cache = cache if cache is not None else result_cache
 
     # ---------- 主入口 ----------
 
@@ -63,8 +73,8 @@ class Engine:
                     elif node.type == "sql_source":
                         # 参数以「开始」节点解析结果为准（含默认值与类型转换）
                         effective_params = param_ctx if param_ctx else params
-                        out = execute_sql_source(
-                            SqlSourceConfig(**node.config), effective_params, _as_provider(self.connection_provider)
+                        out = self._run_sql_source(
+                            node.id, SqlSourceConfig(**node.config), effective_params, result
                         )
                     elif node.type == "http_source":
                         effective_params = param_ctx if param_ctx else params
@@ -110,6 +120,13 @@ class Engine:
                         out = execute_script(
                             ScriptConfig(**node.config), _merge_inputs(inputs), param_ctx
                         )
+                    elif node.type == "validate":
+                        out = execute_validate(
+                            ValidateConfig(**node.config), _merge_inputs(inputs)
+                        )
+
+                    elif node.type == "window":
+                        out = execute_window(WindowConfig(**node.config), _merge_inputs(inputs))
                     elif node.type == "output":
                         merged = _merge_inputs(inputs)
                         out = merged
@@ -151,6 +168,29 @@ class Engine:
         return result
 
     # ---------- 内部 ----------
+
+    def _run_sql_source(
+        self,
+        node_id: str,
+        cfg: SqlSourceConfig,
+        params: dict[str, Any],
+        result: RunResult,
+    ) -> DataFrame:
+        """SQL 数据源执行（E3：cache_ttl > 0 时走进程内 LRU 结果缓存）。
+
+        命中时返回缓存帧深拷贝（防下游 mutate 污染缓存），并在 run 结果中标记
+        node_cached[node_id] = True（试运行「缓存命中」徽标数据源）。
+        """
+        if cfg.cache_ttl > 0:
+            key = cache_key(result.flow_id, node_id, cfg.model_dump(), params)
+            hit = self.cache.get(key)
+            if hit is not None:
+                result.node_cached[node_id] = True
+                return hit
+            out = execute_sql_source(cfg, params, _as_provider(self.connection_provider))
+            self.cache.set(key, out, cfg.cache_ttl)
+            return out
+        return execute_sql_source(cfg, params, _as_provider(self.connection_provider))
 
     def _collect_inputs(
         self,
