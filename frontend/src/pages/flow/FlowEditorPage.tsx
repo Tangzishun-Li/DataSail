@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas from '../../components/FlowCanvas'
 import JsonEditor from '../../components/JsonEditor'
 import ShareDialog from '../../components/ShareDialog'
 import { CanvasSkeleton, LoadError, TableSkeleton } from '../../components/Skeleton'
+import TemplatePickerModal from '../../components/TemplatePickerModal'
+import type { TemplatePick } from '../../components/TemplatePickerModal'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../../components/ui'
 import { ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../../api/client'
 import { applyLayout, needsLayout } from '../../lib/layout'
 import { toast } from '../../lib/toast'
 import { checkFlowHealth } from '../../lib/healthcheck'
 import type { HealthIssue } from '../../lib/healthcheck'
-import type { DebugResult, FlowDSL, FlowNode, FlowRun, StartParam } from '../../types'
+import { bindTemplateDatasource, getTemplate } from '../../lib/templates'
 import { NODE_META } from '../../types'
-import { CANVAS_TEMPLATES } from './canvasTemplates'
+import type { DebugResult, FlowDSL, FlowNode, FlowRun, StartParam } from '../../types'
 import { DebugPanel, DebugParamInput } from './DebugPanel'
 import { RIBBON_ICONS, RIB_TABS, RibbonGroup, RibbonTool } from './RibbonBar'
 import { RunDetailDialog } from './RunDetailDialog'
@@ -349,7 +352,6 @@ export default function FlowEditorPage() {
   }
 
   const doRunDebug = async () => {
->>>>>>> data/t_55ad9155-ui-b1
     let params = debugParams
     if (!startParams.length) {
       const err = validateDebugJson(debugJson)
@@ -421,7 +423,6 @@ export default function FlowEditorPage() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
->>>>>>> data/t_55ad9155-ui-b1
 
   /* ---------- JSON 双轨（专业模式） ---------- */
 
@@ -480,35 +481,45 @@ export default function FlowEditorPage() {
     setDsl({ ...d, field_notes: fieldNotesRef.current })
   }, [])
 
-  /* ---------- 空画布模板（问题7：一键生成骨架；P1-4：防冲突守卫 + toast + fitView） ---------- */
-  const TEMPLATE_LABELS: Record<string, string> = {
-    'query-filter-output': '查询 → 过滤 → 输出',
-    'constant-output': '常量数据演示',
-  }
+  /* ---------- 空画布模板（问题7：一键生成骨架 + C3：场景模板库） ---------- */
   const onTemplateRef = useRef<(e: Event) => void>(() => {})
+  const [pickerOpen, setPickerOpen] = useState(false)
   const dslHolderRef = useRef<FlowDSL | null>(null)
   dslHolderRef.current = dsl
   useEffect(() => {
     onTemplateRef.current = (e: Event) => {
       const key = (e as CustomEvent).detail as string
-      const tpl = CANVAS_TEMPLATES[key as keyof typeof CANVAS_TEMPLATES]
+      const tpl = getTemplate(key)
       if (!tpl || !dslHolderRef.current) return
-      // 深拷贝模板（避免共享引用导致互相污染）
-      const nodes = tpl.nodes.map((n) => ({ ...n, config: JSON.parse(JSON.stringify(n.config)) }))
-      const next: FlowDSL = { nodes, edges: tpl.edges.map((e2) => ({ ...e2 })), field_notes: fieldNotesRef.current }
-      setDsl(applyLayout(next))
-      setLayoutEpoch((e) => e + 1)
-      // P1-4：模板生成后视口 fitView（画布侧延时执行，等节点渲染完成）
-      window.dispatchEvent(new Event('datasail:fit-view'))
-      flash(true, `已应用模板（${TEMPLATE_LABELS[key] ?? key}）`)
+      // P1-4：画布非空时忽略模板应用（防双击按钮/重复事件把已有内容冲掉）
+      const current = dslHolderRef.current
+      if (!current || current.nodes.length > 0) {
+        flash(false, `画布已有 ${current?.nodes.length ?? 0} 个节点，请先清空再应用模板`)
+        return
+      }
+      applyTemplateToCanvas(tpl, null)
     }
   }, [])
+
+  /** 把模板应用到画布：深拷贝 + 绑定数据源 + 合并字段字典 + 自动布局 */
+  const applyTemplateToCanvas = (tpl: TemplatePick['tpl'], dsId: number | null) => {
+    const next = bindTemplateDatasource(tpl, dsId)
+    next.field_notes = { ...fieldNotesRef.current, ...tpl.field_notes }
+    setDsl(applyLayout(next))
+    setLayoutEpoch((e) => e + 1)
+    flash(true, `已应用模板「${tpl.name}」，调整后记得保存`)
+  }
 
   // 事件监听只注册一次，处理器走 ref（拿到最新 dsl）
   useEffect(() => {
     const fn = (e: Event) => onTemplateRef.current(e)
+    const openPicker = () => setPickerOpen(true)
     window.addEventListener('datasail:apply-template', fn)
-    return () => window.removeEventListener('datasail:apply-template', fn)
+    window.addEventListener('datasail:open-template-picker', openPicker)
+    return () => {
+      window.removeEventListener('datasail:apply-template', fn)
+      window.removeEventListener('datasail:open-template-picker', openPicker)
+    }
   }, [])
 
   // 撤销/重做可用性 + 节点库/属性面板/小地图开关状态（画布通过事件上报）
@@ -875,17 +886,6 @@ export default function FlowEditorPage() {
 
       {/* P2：备注已并入标题栏（图标按钮 + 悬停全文 + 点击弹窗），不再单独占行 */}
 
-      {error && (
-        <div className="border-b border-[#ef4444]/30 bg-[#ef4444]/10 px-4 py-1.5 text-xs text-[#fca5a5]">
-          {error}
-        </div>
-      )}
-      {notice && (
-        <div className="border-b border-[#22c55e]/30 bg-[#22c55e]/10 px-4 py-1.5 text-xs text-[#86efac]">
-          {notice}
-        </div>
-      )}
-
       {/* 试运行参数栏（P2：可折叠，声明了参数时默认展开；「参数」按钮可开关） */}
       {hasDsl && mode === 'visual' && paramsOpen && (
         <div className="flex flex-wrap items-center gap-2 border-b border-[#333338] bg-[#18181b] px-4 py-1.5">
@@ -978,6 +978,7 @@ export default function FlowEditorPage() {
                   runResult={debug}
                   nodeLabelById={dsl ? Object.fromEntries(dsl.nodes.map((n) => [n.id, n.label || NODE_META[n.type].label])) : undefined}
                   focusEpoch={focusEpoch}
+                  debugOutputs={debug?.node_outputs}
                 />
               </ReactFlowProvider>
             ) : (
@@ -1040,7 +1041,7 @@ export default function FlowEditorPage() {
             >
               复制
             </button>
-            <span className="shrink-0 text-[#6f6f78]">支持 GET · 分页(?page&page_size) · CSV 导出(Accept: text/csv)，详见「文档」</span>
+            <span className="shrink-0 text-[#6f6f78]">支持 GET · 分页(?page&page_size) · CSV 导出(Accept: text/csv) · 图表(?format=chart)，详见「文档」</span>
             <button onClick={() => setPublishInfo(null)} className="btn btn-ghost ml-auto shrink-0 px-2 text-[11px]">
               关闭
             </button>
@@ -1283,6 +1284,17 @@ export default function FlowEditorPage() {
           </div>
         </Modal>
       )}
+
+      {/* C3：场景模板库（空画布引导浮层联动，应用到画布） */}
+      <TemplatePickerModal
+        open={pickerOpen}
+        mode="apply"
+        onClose={() => setPickerOpen(false)}
+        onPick={(pick) => {
+          setPickerOpen(false)
+          applyTemplateToCanvas(pick.tpl, pick.dsId)
+        }}
+      />
 
       {/* 归档 / 删除确认 */}
       {confirmAction && (

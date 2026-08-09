@@ -11,6 +11,7 @@ from .common import (
     ConnectionProvider, FileProvider, render_sql_template, render_text_template,
     resolve_value, safe_eval,
 )
+from .charts import execute_chart
 from .joins import execute_join
 from .outputs import execute_branch, execute_output, execute_script, execute_union
 from .sources import (
@@ -23,7 +24,7 @@ __all__ = [
     'ConnectionProvider', 'FileProvider',
     'EXCEL_EXTENSIONS', 'parse_excel_bytes', 'render_sql_template',
     'render_text_template', 'resolve_value', 'safe_eval',
-    'execute_branch', 'execute_constant', 'execute_csv_source',
+    'execute_branch', 'execute_chart', 'execute_constant', 'execute_csv_source',
     'execute_excel_source', 'execute_http_source', 'execute_join',
     'execute_output', 'execute_script', 'execute_sql_source',
     'execute_start', 'execute_transform', 'execute_union',

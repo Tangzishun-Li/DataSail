@@ -1,7 +1,7 @@
 /* 各节点类型属性编辑器：Start/Join/Transform/Union/HttpSource/CsvSource/ExcelSource/Constant。
  * 从 PropertyPanel 拆出（A6 结构优化）：按节点类型组织，与主面板解耦。 */
-import { useRef, useState } from 'react'
-import type { Node } from '@xyflow/react'
+import { useMemo, useRef, useState } from 'react'
+import type { Edge, Node } from '@xyflow/react'
 import { filesApi } from '../api/client'
 import type { RFNodeData } from '../lib/dsl'
 import { NODE_META } from '../types'
@@ -623,6 +623,185 @@ export function ConstantEditor({ cfg, patchCfg }: { cfg: Record<string, any>; pa
             </div>
           ))}
         </div>
+      </div>
+    </>
+  )
+}
+
+/* ---------- chart 节点（B2 图表可视化）：引擎侧聚合，编辑器只配置 ---------- */
+
+const CHART_TYPES = ['bar', 'line', 'pie']
+const CHART_TYPE_LABELS: Record<string, string> = {
+  bar: '柱状图 bar',
+  line: '折线图 line',
+  pie: '饼图 pie',
+}
+const AGG_OPTIONS = ['sum', 'avg', 'count', 'min', 'max']
+const AGG_LABELS: Record<string, string> = {
+  sum: '求和 sum',
+  avg: '平均 avg',
+  count: '计数 count（非空行数）',
+  min: '最小 min',
+  max: '最大 max',
+}
+
+/** 静态收集上游节点的输出字段（沿入边 + join 左/右表引用），作为图表字段的下拉提示。
+ * 无法静态推断的来源（如 SQL 列）仍可手动输入。 */
+function collectUpstreamFields(nodes: Node[], edges: Edge[], nodeId: string): string[] {
+  const byId = new Map(nodes.map((n) => [n.id, n]))
+  const seen = new Set<string>()
+  const fields: string[] = []
+  const push = (f: string) => {
+    if (f && !fields.includes(f)) fields.push(f)
+  }
+  const visit = (id: string) => {
+    if (seen.has(id)) return
+    seen.add(id)
+    const n = byId.get(id)
+    if (!n) return
+    const d = n.data as RFNodeData | undefined
+    const cfg = d?.config || {}
+    switch (d?.nodeType) {
+      case 'constant':
+        for (const f of cfg.fields ?? []) push(f)
+        break
+      case 'transform': {
+        const op = cfg.operation
+        if (op === 'map') for (const f of cfg.fields ?? []) push(f.as_ || f.field)
+        else if (op === 'aggregate') {
+          for (const g of cfg.group_by ?? []) push(g)
+          for (const a of cfg.aggregations ?? []) push(a.as_ || `${a.func}_${a.field}`)
+        } else if (op === 'compute') {
+          for (const e of cfg.expressions ?? []) push(e.as_)
+        } else if (op === 'dedup') {
+          for (const f of cfg.dedup_on ?? []) push(f)
+        } else if (op === 'sort') {
+          for (const s of cfg.sort_by ?? []) push(s.field)
+        } else if (op === 'filter') {
+          for (const r of cfg.rules ?? []) if (r.field) push(r.field)
+        }
+        break
+      }
+      case 'script':
+        for (const e of cfg.expressions ?? []) push(e.as_)
+        break
+      case 'output':
+        for (const f of cfg.fields ?? []) push(f.as_ || f.field)
+        break
+      case 'start':
+        for (const p of cfg.params ?? []) push(p.name)
+        break
+      case 'join':
+        visit(cfg.left_node)
+        visit(cfg.right_node)
+        break
+      default:
+        break
+    }
+    for (const e of edges) if (e.target === id) visit(e.source)
+  }
+  visit(nodeId)
+  return fields
+}
+
+/** 上游字段提示条：点击填充当前输入框 */
+function FieldHints({ hints, onPick, empty }: { hints: string[]; onPick: (f: string) => void; empty: string }) {
+  if (!hints.length) return <div className="hint">{empty}</div>
+  return (
+    <div className="flex flex-wrap gap-1">
+      {hints.map((f) => (
+        <button
+          key={f}
+          type="button"
+          onClick={() => onPick(f)}
+          className="rounded border border-[#333338] bg-[#232327] px-1.5 py-0.5 font-mono text-[10px] text-[#93c5fd] transition-colors hover:border-[#3b82f6]/50 hover:bg-[#3b82f6]/10"
+          title="来自上游节点的输出字段，点击填入"
+        >
+          {f}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+export function ChartEditor({
+  cfg,
+  patchCfg,
+  nodes,
+  edges,
+  nodeId,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  nodes: Node[]
+  edges: Edge[]
+  nodeId: string
+}) {
+  const hints = useMemo(() => collectUpstreamFields(nodes, edges, nodeId), [nodes, edges, nodeId])
+  const series: { field: string; as?: string; label?: string }[] = cfg.series ?? []
+  const chartType = cfg.chart_type ?? 'bar'
+
+  const updateSeries = (i: number, patch: Partial<{ field: string; as: string; label: string }>) => {
+    const next = series.map((s, idx) => (idx === i ? { ...s, ...patch } : s))
+    patchCfg({ series: next })
+  }
+  const removeSeries = (i: number) => patchCfg({ series: series.filter((_, idx) => idx !== i) })
+  const addSeries = (field = '') => patchCfg({ series: [...series, { field, label: '' }] })
+
+  return (
+    <>
+      <SelectField label="图表类型" value={chartType} options={CHART_TYPES} optionLabels={CHART_TYPE_LABELS} onChange={(v) => patchCfg({ chart_type: v })} />
+      <SelectField label="聚合方式（引擎侧聚合）" value={cfg.aggregate ?? 'sum'} options={AGG_OPTIONS} optionLabels={AGG_LABELS} onChange={(v) => patchCfg({ aggregate: v })} />
+
+      <Input
+        label="X 轴字段（分组）"
+        value={cfg.x_field}
+        onChange={(v) => patchCfg({ x_field: v })}
+        mono
+        placeholder="region / 城市"
+        hint="按该字段分组聚合；饼图按它分扇区。"
+      />
+      <FieldHints hints={hints} onPick={(f) => patchCfg({ x_field: f })} empty="暂无可推断的上游字段，可手动输入（如 SQL 列名）。" />
+
+      <div>
+        <div className="mb-1.5 flex items-center justify-between">
+          <span className="label !mb-0">系列字段（数值）</span>
+          <button onClick={() => addSeries()} className="btn px-2 py-1 text-[11px]">
+            + 添加系列
+          </button>
+        </div>
+        {chartType === 'pie' && <div className="mb-1.5 hint">饼图只用第一个系列。</div>}
+        {series.length === 0 && <div className="hint">至少一个数值字段，如 amount / 销售额。</div>}
+        <div className="space-y-1.5">
+          {series.map((s, i) => (
+            <div key={i} className="rounded-md border border-[#333338] bg-[#232327] p-2">
+              <div className="flex items-center gap-1.5">
+                <input
+                  className="input min-w-0 flex-1 font-mono text-xs"
+                  placeholder="数值字段"
+                  value={s.field ?? ''}
+                  onChange={(e) => updateSeries(i, { field: e.target.value })}
+                />
+                <button onClick={() => removeSeries(i)} className="btn btn-danger px-2 py-1 text-[11px]" title="删除系列">
+                  删
+                </button>
+              </div>
+              <input
+                className="input mt-1.5 w-full text-xs"
+                placeholder="图例名（可选，默认字段名）"
+                value={s.label ?? ''}
+                onChange={(e) => updateSeries(i, { label: e.target.value })}
+              />
+            </div>
+          ))}
+        </div>
+        <div className="mt-1.5">
+          <FieldHints hints={hints} onPick={(f) => addSeries(f)} empty="" />
+          {hints.length > 0 && <div className="mt-0.5 hint">点击上方字段可直接添加为系列。</div>}
+        </div>
+      </div>
+      <div className="rounded-md border border-[#f472b6]/30 bg-[#f472b6]/10 px-3 py-2 text-[11px] leading-relaxed text-[#f9a8d4]">
+        聚合在引擎侧完成：试运行 / 发布后 ?format=chart 返回的就是图表配置 JSON，前端可直接渲染。
       </div>
     </>
   )

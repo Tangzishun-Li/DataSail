@@ -52,6 +52,7 @@ export default function SchedulesPage() {
   const [saving, setSaving] = useState(false)
   /** D2：列表加载态 / 加载失败态 */
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
   // 表单（新建 / 编辑共用）
   const [editing, setEditing] = useState<ScheduleItem | null>(null)

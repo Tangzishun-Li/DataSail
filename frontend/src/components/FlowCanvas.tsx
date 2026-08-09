@@ -46,6 +46,8 @@ interface Props {
   nodeLabelById?: Record<string, string>
   /** P0-3：父组件每次打开/加载流程时 +1，触发一次「视口策略」：记忆视口 > 1:1 居中开始节点 */
   focusEpoch?: number
+  /** 试运行各节点输出（B2：图表节点下方直接渲染图表） */
+  debugOutputs?: Record<string, { schema: { name: string; type: string }[]; records: any[] }>
 }
 
 type Snapshot = { nodes: Node[]; edges: Edge[] }
@@ -153,6 +155,7 @@ export default function FlowCanvas({
   runResult,
   nodeLabelById,
   focusEpoch = 0,
+  debugOutputs,
 }: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
@@ -277,6 +280,19 @@ export default function FlowCanvas({
     },
     [flowId]
   )
+
+  // 试运行输出 → 注入节点 data.debug（图表节点下方渲染小图；不写回 DSL）
+  useEffect(() => {
+    if (!debugOutputs) return
+    setNodes((prev) =>
+      prev.map((n) => {
+        const d = n.data as RFNodeData
+        const out = debugOutputs[n.id]
+        if (out && d.debug !== out) return { ...n, data: { ...d, debug: out } }
+        return n
+      })
+    )
+  }, [debugOutputs, setNodes])
 
   const emit = useCallback(
     (ns: Node[], es: Edge[]) => {
@@ -1066,6 +1082,7 @@ export default function FlowCanvas({
           /* P1-4：节点库拖拽入画布（此前 drop 只在节点库自身生效） */
           onDragOver={onPaneDragOver}
           onDrop={onPaneDrop}
+          onPaneContextMenu={onPaneContextMenu}
           nodeTypes={nodeTypes}
           snapToGrid
           snapGrid={SNAP_GRID}
@@ -1341,8 +1358,12 @@ export default function FlowCanvas({
                     2 节点：常量数据 → 输出，无需任何数据源即可立即试跑
                   </p>
                 </div>
+              </div>
+            </div>
+          </div>
+        )}
 
-画布空白右键菜单（粘贴 / 自动整理 / 适应画布 / 缩放预设） */}
+        {/* 画布空白右键菜单（粘贴 / 自动整理 / 适应画布 / 缩放预设） */}
         {ctxMenu?.kind === 'canvas' && (
           <div
             className="fixed z-50 w-44 overflow-hidden rounded-lg border border-[#333338] bg-[#232327] py-1 shadow-xl"
@@ -1430,6 +1451,7 @@ export default function FlowCanvas({
         <div className="relative h-full">
           <PropertyPanel
             nodes={nodes}
+            edges={edges}
             node={selectedNode}
             edge={selectedEdge}
             onUpdateNode={updateNode}
