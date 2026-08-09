@@ -51,11 +51,81 @@ def execute_sql_source(cfg: SqlSourceConfig, params: dict[str, Any], provider: C
     validate_readonly_sql(cfg.sql)
     sql, binds = render_sql_template(cfg.sql, cfg.params, params)
     engine = provider(cfg.datasource_id)
-    with engine.connect() as conn:
-        result = conn.execute(text(sql), binds)
-        rows = result.mappings().all()
-    records = [dict(r) for r in rows]
-    return DataFrame.from_records(records)
+    # W1 引擎护栏：0 = 不限（对既有流程无感知变化）
+    timeout_s = cfg.timeout or None
+    max_rows = cfg.max_rows or None
+
+    if max_rows is not None:
+        sql = _wrap_limit(sql, max_rows)
+
+    def _fetch() -> list[dict]:
+        with engine.connect() as conn:
+            try:
+                _set_statement_timeout(conn, timeout_s)
+                result = conn.execute(text(sql), binds)
+                rows = result.mappings().all()
+            finally:
+                _set_statement_timeout(conn, None)  # 归还连接前复位，避免污染连接池
+        return [dict(r) for r in rows]
+
+    records = _with_timeout(_fetch, timeout_s) if timeout_s is not None else _fetch()
+    truncated = max_rows is not None and len(records) > max_rows
+    if truncated:
+        records = records[:max_rows]
+
+    df = DataFrame.from_records(records)
+    if truncated:
+        df.truncated = True
+        df.warning = f"结果超过 {max_rows} 行已截断"
+    return df
+
+
+def _set_statement_timeout(conn, timeout_s: float | None) -> None:
+    """尽力而为地为连接设置语句级超时（毫秒），并负责复位。
+
+    MySQL 用 max_execution_time（仅 SELECT，5.7.8+）、PostgreSQL 用 SET LOCAL
+    statement_timeout（事务级，事务结束自动失效，不会污染连接池）；SQLite 无对应
+    机制，跳过。方言不支持/权限受限时静默降级——Python 侧并发超时兜底。
+    timeout_s 为 None 时显式归零（MySQL 会话级变量必须手动复位，避免上一个请求的
+    超时设置污染池化连接上的后续查询）。
+    比 Python 侧超时多留 500ms 余量：让 Python 侧先抛统一可读错误，方言超时只负责
+    在数据库侧真正终止查询（线程随之自然结束、连接归还）。
+    """
+    try:
+        ms = 0 if timeout_s is None else int(timeout_s * 1000) + 500
+        if conn.dialect.name == "mysql":
+            conn.execute(text(f"SET SESSION max_execution_time = {ms}"))
+        elif conn.dialect.name == "postgresql":
+            conn.execute(text(f"SET LOCAL statement_timeout = {ms}"))
+    except Exception:  # noqa: BLE001  MariaDB/旧版 MySQL/权限受限 → 忽略
+        pass
+
+
+def _wrap_limit(sql: str, limit: int) -> str:
+    """把查询包成子查询加 LIMIT：行数上限在数据库侧生效，大表不会全量进内存。
+
+    取 limit+1 行，用于区分「恰好 N 行」与「超过 N 行被截断」。
+    """
+    return f"SELECT * FROM (\n{sql}\n) AS _ds_guard LIMIT {limit + 1}"
+
+
+def _with_timeout(fn, timeout_s: float) -> Any:
+    """在独立线程执行 fn，超时则抛可读错误「SQL 执行超时（Ns）」。
+
+    注意：超时后线程不强制终止（Python 无法安全杀线程），但方言级
+    statement_timeout 会先让数据库侧终止查询，线程随之自然结束、连接归还；
+    SQLite 无方言超时，本地查询挂起场景由该方案兜底。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    ex = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sql-guard")
+    fut = ex.submit(fn)
+    try:
+        return fut.result(timeout=timeout_s)
+    except TimeoutError:
+        raise RuntimeError(f"SQL 执行超时（{timeout_s:g}s）") from None
+    finally:
+        ex.shutdown(wait=False)
 
 
 # ---------- http_source ----------

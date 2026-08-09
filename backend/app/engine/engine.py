@@ -143,6 +143,15 @@ class Engine:
                     else:
                         raise ValueError(f"未知节点类型: {node.type}")
 
+                    # W1：上游截断标记沿数据流传递——下游节点基于不完整数据计算时
+                    # 同样标注（join/transform 等产生的新帧默认不带标记，这里补上），
+                    # 直到输出节点透传到试运行面板与开放端口响应
+                    for f in inputs:
+                        if f.truncated:
+                            out.truncated = True
+                            out.warning = out.warning or f.warning
+                            break
+
                     frames[node.id] = out
                     result.node_outputs[node.id] = out
                     result.node_status[node.id] = "ok"

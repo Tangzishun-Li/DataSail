@@ -6,7 +6,7 @@ from collections import defaultdict, deque
 
 from pydantic import ValidationError
 
-from .dsl import Edge, Flow, Node, WindowConfig
+from .dsl import Edge, Flow, Node, SqlSourceConfig, WindowConfig
 
 VALIDATE_RULE_TYPES = ("not_null", "type", "range", "enum", "regex")
 VALIDATE_EXPECT_TYPES = ("integer", "float", "string", "boolean")
@@ -70,8 +70,19 @@ def validate_groups(flow: Flow) -> None:
                 )
 
 
+def validate_sql_source_node(node: Node) -> None:
+    """保存路径早拦截：sql_source 配置形状必须合法（timeout/max_rows 为数字且 ≥0）。
+
+    pydantic 的 ge=0 会拒绝负值（如 timeout=-1），抛 ValidationError → 上层转 422。
+    """
+    try:
+        SqlSourceConfig(**node.config)
+    except Exception as exc:  # noqa: BLE001 — pydantic ValidationError
+        raise DslValidationError(f"节点「{node.label or node.id}」配置无效: {exc}") from exc
+
+
 def validate(flow: Flow) -> list[Node]:
-    """整体校验：节点 id 唯一 + 拓扑排序 + join 引用存在 + 分组引用存在。
+    """整体校验：节点 id 唯一 + 拓扑排序 + join 引用存在 + sql_source 配置合法 + 分组引用存在。
 
     注意：不校验「至少一个节点」——空 DSL 允许保存（新建流程/清空画布后保存），
     该约束推迟到发布 / 试运行阶段强制（见 routers/flows.py）。
@@ -90,7 +101,9 @@ def validate(flow: Flow) -> list[Node]:
                         f"连接节点「{n.label or n.id}」的{role}引用 {ref!r} 不存在"
                     )
     for n in flow.nodes:
-        if n.type == "validate":
+        if n.type == "sql_source":
+            validate_sql_source_node(n)
+        elif n.type == "validate":
             _check_validate_node(n)
         elif n.type == "window":
             validate_window_node(n, incoming_edges(flow, n.id))

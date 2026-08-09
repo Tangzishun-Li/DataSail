@@ -28,6 +28,10 @@ class DataFrame(BaseModel):
 
     schema: list[ColumnSchema] = Field(default_factory=list)
     records: list[dict[str, Any]] = Field(default_factory=list)
+    # W1 引擎护栏：结果超过 max_rows 被截断时置 True（JSON 序列化为 _truncated），
+    # warning 携带「结果超过 N 行已截断」提示文案（试运行面板/开放端口可见）
+    truncated: bool = Field(default=False, serialization_alias="_truncated")
+    warning: str = ""
 
     @classmethod
     def from_records(cls, records: list[dict]) -> "DataFrame":
@@ -55,6 +59,9 @@ class DataFrame(BaseModel):
                 merged.schema.append(c)
                 names.add(c.name)
         merged.records.extend(other.records)
+        # W1：截断标记沿数据流传递（任一侧截断即整体截断，warning 取先出现的）
+        merged.truncated = self.truncated or other.truncated
+        merged.warning = self.warning or other.warning
         return merged
 
     @property
@@ -113,6 +120,9 @@ class SqlSourceConfig(BaseModel):
     params: dict[str, str] = Field(default_factory=dict)
     # E3：结果缓存有效期（秒），0 = 关闭；同参数组合在 TTL 内复用结果，避免重复压库
     cache_ttl: int = Field(default=0, ge=0)
+    # W1 SQL 护栏：执行超时（秒，0=不限，默认 30）；结果行数上限（0=不限，默认 5 万，超出截断并提示）
+    timeout: float = Field(default=30.0, ge=0)
+    max_rows: int = Field(default=50000, ge=0)
 
 
 class MapField(BaseModel):

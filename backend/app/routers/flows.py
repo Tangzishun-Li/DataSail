@@ -322,6 +322,9 @@ def debug_run(
             "records": df.records,
             # E3：该节点本次是否命中结果缓存（试运行面板「缓存命中」徽标）
             "cached": result.node_cached.get(nid, False),
+            # W1：结果被 max_rows 截断时标记 + 提示文案（试运行面板可见）
+            "_truncated": df.truncated,
+            "warning": df.warning,
         }
         for nid, df in result.node_outputs.items()
     }
