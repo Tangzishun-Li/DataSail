@@ -4,7 +4,11 @@
 - POST：请求体即流程参数（默认方式）
 - GET：query string 即流程参数（?status=PAID&ids=["1","2"]，JSON 可解析的值自动转类型）
 - 分页：?page=2&page_size=10，仅当流程输出为列表时生效，meta 返回 total/page/page_size
-- CSV 导出：Accept: text/csv 或 ?format=csv，输出列表时返回 CSV 下载文件
+- 流式：?stream=1 大结果集响应 Transfer-Encoding: chunked，边序列化边 flush；
+  超 MAX_STREAM_ROWS（默认 1 万）行截断，meta 返回 total/truncated/truncated_at；
+  与 page/page_size 互斥（同时传 400）
+- CSV 导出：Accept: text/csv 或 ?format=csv，输出列表时返回 CSV 下载文件；
+  同受行数上限截断保护（截断时响应头 X-DataSail-Truncated 等提示）
 - 图表导出：?format=chart，流程最终输出为「图表」节点时返回 chart 配置 JSON（前端可直接渲染）
 - 运行历史：每次调用（含限流拒绝）写入 flow_runs 表，供「运行监控」查询
 """
@@ -18,8 +22,10 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..db import get_db
 from ..engine.dsl import Flow as FlowModel
 from ..models import Flow, FlowVersion, User
@@ -35,7 +41,11 @@ router = APIRouter(prefix="/api/open", tags=["open"])
 logger = logging.getLogger(__name__)
 
 # 保留参数：不进入流程参数，用于控制端口行为本身
-_RESERVED = {"page", "page_size", "format", "output"}
+_RESERVED = {"page", "page_size", "format", "output", "stream"}
+
+# I5：流式输出/CSV 导出的行数上限（config.py 可配，默认 1 万行）。
+# stream=1 与 format=csv 均受此保护：超限只回前 N 行并提示（meta 或响应头）。
+_MAX_STREAM_ROWS = settings.max_stream_rows
 
 # 登录态（JWT）调开放端口的默认限流：60 次/分钟/用户
 _USER_RATE_LIMIT = 60
@@ -283,14 +293,103 @@ def _parse_query_value(raw: str) -> Any:
         return raw
 
 
-def _csv_response(records: list[dict], flow_id: int, version: str) -> Response:
+def _stream_rows(records: list) -> tuple[list, bool]:
+    """I5 截断保护：超 MAX_STREAM_ROWS 只回前 N 行。0 = 不限。返回 (rows, truncated)。"""
+    limit = _MAX_STREAM_ROWS
+    if limit <= 0 or len(records) <= limit:
+        return records, False
+    return records[:limit], True
+
+
+def _csv_response(
+    records: list[dict],
+    flow_id: int,
+    version: str,
+    *,
+    total: int | None = None,
+    truncated: bool = False,
+) -> Response:
+    """列表输出 → CSV 下载响应。
+
+    I5：超 MAX_STREAM_ROWS 时调用方已截断 records，这里通过响应头透出 meta 提示：
+    X-DataSail-Total（全量行数）、X-DataSail-Truncated（是否截断）、
+    X-DataSail-Truncated-At（截断位置行数）。
+    """
     body = "\ufeff" + _to_csv(records)
+    headers = {
+        "Content-Disposition": f'attachment; filename="flow_{flow_id}_{version}.csv"'
+    }
+    if truncated:
+        headers["X-DataSail-Total"] = str(total)
+        headers["X-DataSail-Truncated"] = "true"
+        headers["X-DataSail-Truncated-At"] = str(_MAX_STREAM_ROWS)
     return Response(
         content=body,
         media_type="text/csv; charset=utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="flow_{flow_id}_{version}.csv"'
-        },
+        headers=headers,
+    )
+
+
+def _iter_stream_rows(rows: list[dict], wrapped: bool, meta: dict[str, Any]):
+    """行级流式序列化：`{"result": [...], "meta": {...}}`，每行一个 chunk。
+
+    wrapped（输出节点 {records, count} 形状）时保持同形状，count 为实际返回行数。
+    """
+    yield '{"result": '
+    yield '{"records": [' if wrapped else "["
+    for i, row in enumerate(rows):
+        if i:
+            yield ","
+        yield json.dumps(row, ensure_ascii=False)
+    if wrapped:
+        yield '], "count": %d}' % len(rows)
+    else:
+        yield "]"
+    yield ', "meta": ' + json.dumps(meta, ensure_ascii=False) + "}"
+
+
+def _stream_response(
+    *,
+    output: Any,
+    records: list | None,
+    wrapped: bool,
+    flow_id: int,
+    version: str,
+    duration_ms: int,
+    remaining: int,
+    meta_extra: dict[str, Any],
+) -> StreamingResponse:
+    """stream=1：Transfer-Encoding: chunked，行级边序列化边 flush。
+
+    列表输出：超 _MAX_STREAM_ROWS 截断，meta 返回 total/truncated/truncated_at；
+    非列表输出：退化为单块 JSON（响应体形状与默认路径一致）。
+    """
+    headers = {"X-RateLimit-Remaining": str(remaining)}
+    if records is None:
+        body = json.dumps(
+            {
+                "result": output,
+                "meta": {"flow_id": flow_id, "version": version, "duration_ms": duration_ms, **meta_extra},
+            },
+            ensure_ascii=False,
+        )
+        return StreamingResponse(iter([body]), media_type="application/json", headers=headers)
+    total = len(records)
+    rows, truncated = _stream_rows(records)
+    meta: dict[str, Any] = {
+        "flow_id": flow_id,
+        "version": version,
+        "duration_ms": duration_ms,
+        "total": total,
+        "truncated": truncated,
+        **meta_extra,
+    }
+    if truncated:
+        meta["truncated_at"] = _MAX_STREAM_ROWS
+    return StreamingResponse(
+        _iter_stream_rows(rows, wrapped, meta),
+        media_type="application/json",
+        headers=headers,
     )
 
 
@@ -306,8 +405,15 @@ def _handle_open(
     page: int | None,
     page_size: int | None,
     output_node: str | None = None,
+    stream: bool = False,
 ) -> Response:
     api_key_id = caller[1].id if caller[0] == "key" else None
+    # I5：stream 与分页互斥——在执行前快速失败，避免大结果集白跑一趟
+    if stream and (page is not None or page_size is not None):
+        raise HTTPException(
+            status_code=400,
+            detail="stream 与 page/page_size 互斥：大结果请用 stream=1 流式取数，分页请单独使用 page/page_size",
+        )
     executed = _execute(db, flow_id, version, params, output_node)
     error = executed["error"]
     if error:
@@ -389,9 +495,34 @@ def _handle_open(
             headers={"X-RateLimit-Remaining": str(remaining)},
         )
 
-    # CSV 导出优先（输出含记录列表时）
+    # W1 提示 + Run 13 多输出端点的 meta 附加字段（流式/默认两条路径共用）
+    meta_extra: dict[str, Any] = {}
+    if executed["warnings"]:
+        meta_extra["warnings"] = executed["warnings"]
+    if executed["outputs"]:
+        meta_extra["outputs"] = sorted(executed["outputs"])
+        meta_extra["output"] = output_node or "last"
+
+    # CSV 导出优先（输出含记录列表时；I5：超行数上限截断 + 响应头提示）
     if records is not None and _wants_csv(accept, fmt):
+        total = len(records)
+        rows, truncated = _stream_rows(records)
+        if truncated:
+            return _csv_response(rows, flow_id, version, total=total, truncated=True)
         return _csv_response(records, flow_id, version)
+
+    # stream=1：Transfer-Encoding: chunked，行级边序列化边 flush（超限截断，meta 提示）
+    if stream:
+        return _stream_response(
+            output=output,
+            records=records,
+            wrapped=wrapped,
+            flow_id=flow_id,
+            version=version,
+            duration_ms=executed["duration_ms"],
+            remaining=remaining,
+            meta_extra=meta_extra,
+        )
 
     output, page_meta = _paginate(output, page, page_size)
     meta: dict[str, Any] = {
@@ -399,14 +530,8 @@ def _handle_open(
         "version": version,
         "duration_ms": executed["duration_ms"],
         **page_meta,
+        **meta_extra,
     }
-    # W1：SQL 结果被截断时明确提示（node_id -> 「结果超过 N 行已截断」）
-    if executed["warnings"]:
-        meta["warnings"] = executed["warnings"]
-    # Run 13 多输出端点：列出全部输出节点（用 ?output=<node_id> 选取）
-    if executed["outputs"]:
-        meta["outputs"] = sorted(executed["outputs"])
-        meta["output"] = output_node or "last"
     return Response(
         content=json.dumps({"result": output, "meta": meta}, ensure_ascii=False),
         media_type="application/json",
@@ -430,10 +555,11 @@ def open_api_post(
     page_size: int | None = Query(default=None, ge=1, le=1000),
     fmt: str | None = Query(default=None, alias="format"),
     output: str | None = Query(default=None, description="多输出端点：选取输出节点 id（Run 13）"),
+    stream: bool = Query(default=False, description="流式输出：大结果集用 stream=1（超 1 万行截断，meta 提示；与 page/page_size 互斥）"),
 ):
     remaining = _authorize(caller, flow_id, db)
     return _handle_open(
-        db, flow_id, version, body, caller, remaining, accept, fmt, page, page_size, output
+        db, flow_id, version, body, caller, remaining, accept, fmt, page, page_size, output, stream
     )
 
 
@@ -448,12 +574,13 @@ def open_api_get(
 ):
     """GET 调用：query string 即流程参数（JSON 可解析的自动转类型，数组用 ["a","b"] 写法）。
 
-    保留参数：page / page_size（分页）、format（csv 导出），不进入流程参数。
+    保留参数：page / page_size（分页）、format（csv 导出）、stream（流式输出），不进入流程参数。
     """
     query = request.query_params
     params: dict[str, Any] = {}
     page = page_size = fmt = None
     output = None
+    stream = False
     for k, v in query.items():
         if k in _RESERVED:
             if k == "page":
@@ -470,11 +597,13 @@ def open_api_get(
                 fmt = v
             elif k == "output":
                 output = v
+            elif k == "stream":
+                stream = v.strip().lower() in ("1", "true", "yes", "on")
         else:
             params[k] = _parse_query_value(v)
     remaining = _authorize(caller, flow_id, db)
     return _handle_open(
-        db, flow_id, version, params, caller, remaining, accept, fmt, page, page_size, output
+        db, flow_id, version, params, caller, remaining, accept, fmt, page, page_size, output, stream
     )
 
 
@@ -535,7 +664,9 @@ def _generate_openapi(flow: Flow, dsl: dict, version: str) -> dict:
         '- GET：query string 即流程参数（JSON 可解析的值自动转类型，数组用 ["a","b"] 写法）\n'
         "- 鉴权：请求头 `Authorization: Bearer <API Key>`，或备用 `X-API-Key: <API Key>`\n"
         "- 输出：`result` 为 `{records: [...], count: N}`，`meta` 含耗时与分页信息\n"
-        "- 导出：`?format=csv` 或 `Accept: text/csv` 可将列表输出导出为 CSV"
+        "- 导出：`?format=csv` 或 `Accept: text/csv` 可将列表输出导出为 CSV\n"
+        "- 大结果：`?stream=1` 流式输出（Transfer-Encoding: chunked），超 1 万行截断，"
+        "`meta` 返回 total/truncated/truncated_at；与分页互斥，CSV 导出同受行数上限保护"
     )
     if not params:
         desc += "\n\n本流程未声明开始节点参数，直接调用即可。"
@@ -589,6 +720,14 @@ def _generate_openapi(flow: Flow, dsl: dict, version: str) -> dict:
             "description": "输出为列表时导出 CSV",
             "schema": {"type": "string", "enum": ["csv"]},
         },
+        {
+            "name": "stream",
+            "in": "query",
+            "required": False,
+            "description": "流式输出：大结果集用 stream=1（响应 Transfer-Encoding: chunked，超 1 万行截断，"
+            "meta 返回 total/truncated/truncated_at；与 page/page_size 互斥）",
+            "schema": {"type": "boolean"},
+        },
     ]
 
     # 响应 schema（来自 output 节点字段）
@@ -611,9 +750,11 @@ def _generate_openapi(flow: Flow, dsl: dict, version: str) -> dict:
                     "flow_id": {"type": "integer"},
                     "version": {"type": "string"},
                     "duration_ms": {"type": "integer", "description": "耗时（毫秒）"},
-                    "total": {"type": "integer", "description": "分页时返回总行数"},
+                    "total": {"type": "integer", "description": "总行数（分页或流式时返回）"},
                     "page": {"type": "integer"},
                     "page_size": {"type": "integer"},
+                    "truncated": {"type": "boolean", "description": "流式输出超过行数上限被截断"},
+                    "truncated_at": {"type": "integer", "description": "截断位置（行数）"},
                 },
             },
         },
