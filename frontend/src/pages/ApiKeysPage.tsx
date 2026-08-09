@@ -20,6 +20,8 @@ const toLocalInput = (iso: string) => {
 
 const DAY_MS = 24 * 3600 * 1000
 const EXPIRY_WINDOW_MS = 7 * DAY_MS
+/** 顶部预警条关闭标记（sessionStorage，仅本次会话记住） */
+const BANNER_KEY = 'apikeys_expiry_banner_dismissed'
 
 /** 过期预警：7 天内 → soon（黄徽章），已过期 → expired（红徽章），永久 → none */
 function expiryState(k: ApiKeyItem): { kind: 'none' | 'ok' | 'soon' | 'expired'; days?: number } {
@@ -42,7 +44,6 @@ const IconCheck = ({ className = '' }: { className?: string }) => (
     <polyline points="20 6 9 17 4 12" />
   </svg>
 )
-
 export default function ApiKeysPage() {
   const [keys, setKeys] = useState<ApiKeyItem[]>([])
   const [flows, setFlows] = useState<any[]>([])
@@ -58,6 +59,24 @@ export default function ApiKeysPage() {
   /** T10：复制反馈（勾选动画 1.2s）——newKey 整 Key / 行内前缀 */
   const [copiedNew, setCopiedNew] = useState(false)
   const [copiedId, setCopiedId] = useState<number | null>(null)
+  /** S3：顶部预警条是否已被本次会话关闭 */
+  const [bannerDismissed, setBannerDismissed] = useState(() => sessionStorage.getItem(BANNER_KEY) === '1')
+
+  /** S3：按 expires_at 升序（即将到期/已过期排前），无过期时间排最后（后端列表接口不支持排序，前端排） */
+  const sortedKeys = [...keys].sort((a, b) => {
+    if (!a.expires_at) return 1
+    if (!b.expires_at) return -1
+    return new Date(a.expires_at).getTime() - new Date(b.expires_at).getTime()
+  })
+  const soonCount = keys.filter((k) => expiryState(k).kind === 'soon').length
+  const expiredCount = keys.filter((k) => expiryState(k).kind === 'expired').length
+  const showExpiryBanner = !bannerDismissed && (soonCount > 0 || expiredCount > 0)
+  const expiryBannerText =
+    soonCount > 0 && expiredCount > 0
+      ? `有 ${soonCount} 个 Key 即将到期、${expiredCount} 个已过期`
+      : soonCount > 0
+        ? `有 ${soonCount} 个 Key 即将到期`
+        : `有 ${expiredCount} 个 Key 已过期`
 
   const load = async () => {
     setLoading(true)
@@ -179,6 +198,31 @@ export default function ApiKeysPage() {
       </div>
 
       {/* 新 Key 仅显示一次：绿色高亮 + 复制 + 勾选反馈 */}
+      {/* S3：到期预警条（可关闭，sessionStorage 记住本次会话） */}
+      {showExpiryBanner && (
+        <div
+          className="card mb-4 flex items-center justify-between gap-3 p-3"
+          style={{ background: 'rgba(245, 158, 11, 0.1)', borderColor: 'rgba(245, 158, 11, 0.5)' }}
+        >
+          <div className="flex items-center gap-2 text-[13px] text-[#fbbf24]">
+            <span aria-hidden className="text-[15px] leading-none">⚠</span>
+            <span>
+              {expiryBannerText}，请及时续期或清理，避免调用方突然 401。
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-ghost shrink-0 px-1.5 py-0.5 text-[#fbbf24]/80"
+            title="关闭（本次会话不再提示）"
+            onClick={() => {
+              setBannerDismissed(true)
+              sessionStorage.setItem(BANNER_KEY, '1')
+            }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
       {newKey && (
         <div className="card ds-pop motion-reduce:animate-none mb-4 rounded-[14px] border-[rgba(34,197,94,0.4)] p-4">
           <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-[#86efac]">
@@ -245,10 +289,13 @@ export default function ApiKeysPage() {
             </tr>
           </thead>
           <tbody>
-            {keys.map((k) => {
+            {sortedKeys.map((k) => {
               const exp = expiryState(k)
               return (
-                <tr key={k.id} className="group odd:bg-white/[0.02]">
+                <tr
+                  key={k.id}
+                  className={`group odd:bg-white/[0.02]${exp.kind === 'soon' ? ' row-warn' : exp.kind === 'expired' ? ' row-expired' : ''}`}
+                >
                   <td className="font-medium text-[var(--text)]">{k.name}</td>
                   <td>
                     <div className="flex items-center gap-1">
