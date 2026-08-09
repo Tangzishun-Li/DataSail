@@ -64,7 +64,8 @@ _MIGRATE_COLUMNS = {
         "nickname": "VARCHAR(64)",
         "email": "VARCHAR(128)",
     },
-    "datasources": {"owner_id": "INTEGER"},
+    # F4 数据源标签：存量库补列（JSON 列表，默认 []）
+    "datasources": {"owner_id": "INTEGER", "tags": "JSON"},
     "flows": {"owner_id": "INTEGER"},
     "api_keys": {"owner_id": "INTEGER"},
     # Run 13：定时任务失败重试
