@@ -834,8 +834,12 @@ kbd {
 }
 
 /* ---- 动效类（供 .tsx 直接 className 复用） ---- */
+/* 注意：fill-mode 不可用 both/forwards —— 动画结束后残留的「填充态」会让元素
+   永久保留 stacking context（opacity 动画），把页面内 fixed z-[100] 的抽屉/遮罩
+   困在页面包装层之下（顶栏 z-20 反而盖住抽屉，关闭按钮被顶栏按钮截获）。
+   动画无 delay、结束态即自然态，用默认 none 即可，视觉无差。 */
 .ds-fade-in {
-  animation: ds-fade-in var(--dur) var(--ease) both;
+  animation: ds-fade-in var(--dur) var(--ease);
 }
 .ds-slide-up {
   animation: ds-slide-up var(--dur-slow) var(--ease-out) both;

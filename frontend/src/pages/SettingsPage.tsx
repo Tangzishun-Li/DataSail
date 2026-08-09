@@ -129,8 +129,8 @@ export default function SettingsPage() {
 
   return (
     <div className="mx-auto max-w-3xl p-6">
-      <h1 className="text-lg font-bold text-[#e4e4e7]">设置</h1>
-      <p className="mb-5 mt-0.5 text-xs text-[#6f6f78]">
+      <h1 className="text-lg font-bold text-[var(--text)]">设置</h1>
+      <p className="mb-5 mt-0.5 text-xs text-[var(--text-3)]">
         管理个人资料、登录密码与界面偏好。修改密码后无需重新登录，现有会话保持有效。
       </p>
 
@@ -179,7 +179,7 @@ export default function SettingsPage() {
             <button type="submit" className="btn btn-primary" disabled={saving || !loaded}>
               {saving ? '保存中…' : '保存'}
             </button>
-            <span className="text-xs text-[#6f6f78]">保存后导航栏即时显示新昵称</span>
+            <span className="text-xs text-[var(--text-3)]">保存后导航栏即时显示新昵称</span>
           </div>
         </form>
       )}
@@ -225,7 +225,7 @@ export default function SettingsPage() {
             <button type="submit" className="btn btn-primary" disabled={changing}>
               {changing ? '修改中…' : '修改密码'}
             </button>
-            <span className="text-xs text-[#6f6f78]">修改成功后当前登录不失效</span>
+            <span className="text-xs text-[var(--text-3)]">修改成功后当前登录不失效</span>
           </div>
         </form>
       )}
@@ -235,8 +235,8 @@ export default function SettingsPage() {
           <div className="card grid gap-3 p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <div className="text-[13px] font-medium text-[#e4e4e7]">列表每页条数</div>
-                <div className="mt-0.5 text-xs text-[#6f6f78]">流程列表分页显示，超过设定条数时分页</div>
+                <div className="text-[13px] font-medium text-[var(--text)]">列表每页条数</div>
+                <div className="mt-0.5 text-xs text-[var(--text-3)]">流程列表分页显示，超过设定条数时分页</div>
               </div>
               <Segmented<PageSizePref>
                 value={pageSize}
@@ -248,8 +248,8 @@ export default function SettingsPage() {
           <div className="card grid gap-3 p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <div className="text-[13px] font-medium text-[#e4e4e7]">画布默认缩放</div>
-                <div className="mt-0.5 text-xs text-[#6f6f78]">
+                <div className="text-[13px] font-medium text-[var(--text)]">画布默认缩放</div>
+                <div className="mt-0.5 text-xs text-[var(--text-3)]">
                   打开流程编辑器时的初始视图；「记忆视口」恢复每个流程上次的位置与缩放
                 </div>
               </div>

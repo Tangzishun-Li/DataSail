@@ -44,8 +44,8 @@ function PreviewBlock({ preview }: { preview: any }) {
 
   if (!records) {
     return (
-      <div className="max-h-64 overflow-auto rounded-md border border-[#333338] bg-[#151517] p-3">
-        <pre className="font-mono text-[10px] leading-relaxed text-[#a1a1aa]">
+      <div className="max-h-64 overflow-auto rounded-md border border-[var(--border)] bg-[var(--bg0)] p-3">
+        <pre className="font-mono text-[10px] leading-relaxed text-[var(--text-2)]">
           {preview === null || preview === undefined ? '无输出' : JSON.stringify(preview, null, 1)}
         </pre>
       </div>
@@ -53,13 +53,13 @@ function PreviewBlock({ preview }: { preview: any }) {
   }
   if (records.length === 0) {
     return (
-      <div className="rounded-md border border-dashed border-[#333338] p-4 text-center text-[11px] text-[#6f6f78]">
+      <div className="rounded-md border border-dashed border-[var(--border)] p-4 text-center text-[11px] text-[var(--text-3)]">
         无输出记录
       </div>
     )
   }
   return (
-    <div className="overflow-x-auto rounded-md border border-[#333338]">
+    <div className="overflow-x-auto rounded-md border border-[var(--border)]">
       <table className="tbl !text-xs">
         <thead>
           <tr>
@@ -166,19 +166,19 @@ export default function RunDetailDrawer({
               {run && (
                 <>
                   {/* 概览徽标 */}
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md border border-[#333338] bg-[#232327] px-3 py-2 text-[11px] text-[#a1a1aa]">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md border border-[var(--border)] bg-[var(--bg2)] px-3 py-2 text-[11px] text-[var(--text-2)]">
                     <span className="flex items-center gap-1.5">
                       <StatusBadge status={run.status} />
                     </span>
                     <span>
-                      耗时：<span className="font-mono text-[#e4e4e7]">{fmtMs(run.duration_ms)}</span>
+                      耗时：<span className="font-mono text-[var(--text)]">{fmtMs(run.duration_ms)}</span>
                     </span>
                     <span>
-                      输出：<span className="font-mono text-[#e4e4e7]">{run.row_count}</span> 行
+                      输出：<span className="font-mono text-[var(--text)]">{run.row_count}</span> 行
                     </span>
                     <span>
                       时间：
-                      <span className="font-mono text-[#e4e4e7]">
+                      <span className="font-mono text-[var(--text)]">
                         {run.started_at || run.created_at ? new Date(run.started_at || run.created_at!).toLocaleString() : '—'}
                       </span>
                     </span>
@@ -213,20 +213,20 @@ export default function RunDetailDrawer({
                             </div>
                             <div className="flex flex-wrap gap-1.5">
                               {paramsKeys.map((k: string) => (
-                                <span key={k} className="rounded bg-[#232327] px-2 py-1 font-mono text-[10px] text-[#93c5fd]">
+                                <span key={k} className="rounded bg-[var(--bg2)] px-2 py-1 font-mono text-[10px] text-[#93c5fd]">
                                   {k}
                                 </span>
                               ))}
                             </div>
                           </div>
                         ) : params && Object.keys(params).length > 0 ? (
-                          <div className="max-h-64 overflow-auto rounded-md border border-[#333338] bg-[#151517] p-3">
+                          <div className="max-h-64 overflow-auto rounded-md border border-[var(--border)] bg-[var(--bg0)] p-3">
                             <pre className="font-mono text-[10px] leading-relaxed text-[#d4d4d8]">
                               {JSON.stringify(params, null, 2)}
                             </pre>
                           </div>
                         ) : (
-                          <div className="rounded-md border border-dashed border-[#333338] p-3 text-center text-[11px] text-[#6f6f78]">
+                          <div className="rounded-md border border-dashed border-[var(--border)] p-3 text-center text-[11px] text-[var(--text-3)]">
                             无参数
                           </div>
                         )}
@@ -237,7 +237,7 @@ export default function RunDetailDrawer({
                         <div className="label mb-1.5">
                           响应预览
                           {previewTotal !== null && (
-                            <span className="ml-1 font-normal text-[#6f6f78]">
+                            <span className="ml-1 font-normal text-[var(--text-3)]">
                               （共 {previewTotal} 行，预览前 {Array.isArray(preview?.records) ? preview.records.length : 0} 行）
                             </span>
                           )}
@@ -249,17 +249,17 @@ export default function RunDetailDrawer({
                       {waterfall.length > 0 && (
                         <div>
                           <div className="label mb-1.5">节点耗时瀑布（共 {waterfall.length} 个节点）</div>
-                          <div className="space-y-1 rounded-md border border-[#333338] bg-[#232327] p-3">
+                          <div className="space-y-1 rounded-md border border-[var(--border)] bg-[var(--bg2)] p-3">
                             {waterfall.map(([nid, ms]) => (
                               <div key={nid} className="flex items-center gap-2 text-[11px]">
-                                <span className="w-12 shrink-0 font-mono text-[10px] text-[#6f6f78]">{ms}ms</span>
-                                <div className="h-3.5 min-w-0 flex-1 overflow-hidden rounded bg-[#2b2b31]">
+                                <span className="w-12 shrink-0 font-mono text-[10px] text-[var(--text-3)]">{ms}ms</span>
+                                <div className="h-3.5 min-w-0 flex-1 overflow-hidden rounded bg-[var(--bg-input)]">
                                   <div
                                     className="h-full rounded bg-gradient-to-r from-[#3b82f6]/70 to-[#22c55e]/70"
                                     style={{ width: `${Math.max(4, (ms / maxMs) * 100)}%` }}
                                   />
                                 </div>
-                                <span className="w-32 shrink-0 truncate text-right text-[#a1a1aa]">{nid}</span>
+                                <span className="w-32 shrink-0 truncate text-right text-[var(--text-2)]">{nid}</span>
                               </div>
                             ))}
                           </div>
@@ -268,12 +268,12 @@ export default function RunDetailDrawer({
 
                       {/* 完整输出 JSON（Run 13 兼容：默认折叠） */}
                       {hasFullOutput && (
-                        <details className="group rounded-md border border-[#333338] bg-[#232327]">
-                          <summary className="cursor-pointer select-none px-3 py-2 text-[12px] text-[#a1a1aa] transition-colors hover:text-[#e4e4e7]">
+                        <details className="group rounded-md border border-[var(--border)] bg-[var(--bg2)]">
+                          <summary className="cursor-pointer select-none px-3 py-2 text-[12px] text-[var(--text-2)] transition-colors hover:text-[var(--text)]">
                             完整输出 JSON
                           </summary>
-                          <div className="max-h-72 overflow-auto border-t border-[#333338] p-3">
-                            <pre className="font-mono text-[10px] leading-relaxed text-[#a1a1aa]">
+                          <div className="max-h-72 overflow-auto border-t border-[var(--border)] p-3">
+                            <pre className="font-mono text-[10px] leading-relaxed text-[var(--text-2)]">
                               {JSON.stringify(output, null, 1)}
                             </pre>
                           </div>
