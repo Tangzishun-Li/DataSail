@@ -793,6 +793,15 @@ kbd {
     transform: none;
   }
 }
+/* S2：运行详情抽屉入场（右侧滑出） */
+@keyframes ds-drawer-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: none;
+  }
+}
 /* toast 入场（main 既有，保留） */
 @keyframes ds-toast-in {
   from {
@@ -827,6 +836,9 @@ kbd {
 }
 .ds-modal-in {
   animation: ds-modal-in var(--dur) var(--ease-out) both;
+}
+.ds-drawer-in {
+  animation: ds-drawer-in 0.22s cubic-bezier(0.2, 0.8, 0.3, 1);
 }
 .ds-toast-in {
   animation: ds-toast-in 0.18s cubic-bezier(0.2, 0.8, 0.3, 1);

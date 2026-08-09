@@ -18,6 +18,8 @@ from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..engine.dsl import Flow as FlowModel
 from ..models import DataSource, Flow, FlowShare, FlowVersion, User
+from ..run_snapshot import output_preview as build_output_preview
+from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run
 from ..schemas import DebugRunRequest, FlowOut, FlowPatch, FlowSave
 from ..share import (
@@ -363,6 +365,9 @@ def debug_run(
         output=result.output,
         node_outputs=node_outputs,
         node_durations=result.node_durations or None,
+        # S2：试运行同样打详情快照（脱敏入参 / 输出预览）
+        request_params_masked=request_params_snapshot(body.params),
+        output_preview=build_output_preview(result.output),
     )
     if result.error:
         logger.warning(

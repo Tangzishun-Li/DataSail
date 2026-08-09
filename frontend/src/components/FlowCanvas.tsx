@@ -336,9 +336,9 @@ export default function FlowCanvas({
   datasources = [],
   flowId,
   runResult,
+  debugOutputs,
   nodeLabelById,
   focusEpoch = 0,
-  debugOutputs,
 }: Props) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
