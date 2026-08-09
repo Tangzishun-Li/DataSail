@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ApiError, clearToken, flowApi, openApiUrl, getApiBase } from '../api/client'
+import { ApiError, clearToken, flowApi, openApiUrl } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import ShareDialog from '../components/ShareDialog'
 import { CardListSkeleton, LoadError } from '../components/Skeleton'

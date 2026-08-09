@@ -469,10 +469,6 @@ export default function FlowEditorPage() {
   }, [])
 
   /* ---------- 空画布模板（问题7：一键生成骨架 + C3：场景模板库） ---------- */
-  const TEMPLATE_LABELS: Record<string, string> = {
-    'query-filter-output': '查询 → 过滤 → 输出',
-    'constant-output': '常量数据演示',
-  }
   const onTemplateRef = useRef<(e: Event) => void>(() => {})
   const [pickerOpen, setPickerOpen] = useState(false)
   const dslHolderRef = useRef<FlowDSL | null>(null)
@@ -1776,30 +1772,6 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
   webhook: <RI d="M8 13a3 3 0 100-6 3 3 0 000 6z M8 13v3 M5.5 11L3 13 M11 9l4-4 M13 5h2v2" />,
 }
 /* ============ 空画布模板（问题7：一键生成骨架） ============ */
-const TEMPLATES: Record<string, FlowDSL> = {
-  // 查询 → 过滤 → 输出 骨架（数据源待用户选择）
-  'query-filter-output': {
-    nodes: [
-      { id: 'n1', type: 'start', label: '开始', config: { params: [] } },
-      { id: 'n2', type: 'sql_source', label: '数据查询', config: { datasource_id: null, sql: 'SELECT * FROM your_table', params: {} } },
-      { id: 'n3', type: 'transform', label: '数据转换', config: { operation: 'filter', rules: [{ expr: '' }] } },
-      { id: 'n4', type: 'output', label: '输出', config: { fields: [] } },
-    ],
-    edges: [
-      { id: 'e1', source: 'n1', target: 'n2' },
-      { id: 'e2', source: 'n2', target: 'n3' },
-      { id: 'e3', source: 'n3', target: 'n4' },
-    ],
-  },
-  // 常量数据 → 输出（无数据源也能立即试跑）
-  'constant-output': {
-    nodes: [
-      { id: 'n1', type: 'constant', label: '常量数据', config: { fields: ['name', 'amount'], rows: [{ name: '示例', amount: 100 }] } },
-      { id: 'n2', type: 'output', label: '输出', config: { fields: [] } },
-    ],
-    edges: [{ id: 'e1', source: 'n1', target: 'n2' }],
-  },
-}
 
 /* ============ Run 13：测试用例集弹窗（保存参数集 + 期望输出，一键回归） ============ */
 
@@ -2103,6 +2075,116 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
         </div>
         <div className="hint">Webhook 只运行「已发布」的最新版本；未发布流程请先发布。运行记录可在「调用记录」中查看（来源：Webhook）。</div>
       </div>
+    </Modal>
+  )
+}
+
+function RunDetailDialog({
+  run,
+  loading,
+  error,
+  onRetry,
+  onClose,
+}: {
+  run: FlowRun
+  loading: boolean
+  error: string
+  onRetry: () => void
+  onClose: () => void
+}) {
+  const output = run.output
+  const records = Array.isArray(output) ? output : (output as any)?.records ?? []
+  const durations = run.node_durations ?? {}
+  const entries = Object.entries(durations).sort((a, b) => b[1] - a[1])
+  const maxMs = Math.max(1, ...entries.map(([, ms]) => ms))
+  const params = run.params ?? {}
+
+  return (
+    <Modal title={`运行详情 #${run.id}`} width={820} onClose={onClose}>
+      {loading ? (
+        <TableSkeleton rows={6} cols={4} />
+      ) : (
+        <div className="space-y-4">
+          {error && <LoadError compact message={`详情加载失败：${error}`} onRetry={onRetry} />}
+          {/* 概览 */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-[#333338] bg-[#232327] px-3 py-2 text-[11px] text-[#a1a1aa]">
+            <span>
+              状态：
+              {run.status === 'ok' ? <span className="text-[#86efac]">成功</span> : run.status === 'error' ? <span className="text-[#fca5a5]">失败</span> : <span className="text-[#fcd34d]">限流</span>}
+            </span>
+            <span>来源：{run.source === 'debug' ? '试运行' : run.source === 'schedule' ? '定时任务' : run.source === 'webhook' ? 'Webhook' : '开放端口'}</span>
+            <span>版本：{run.version || 'draft'}</span>
+            <span>耗时：{run.duration_ms}ms</span>
+            <span>输出行数：{run.row_count}</span>
+            <span>时间：{run.created_at ? new Date(run.created_at).toLocaleString() : '—'}</span>
+          </div>
+          {run.error && (
+            <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">
+              错误：{run.error}
+            </div>
+          )}
+
+          {/* 完整入参 */}
+          <div>
+            <div className="label mb-1.5">完整入参</div>
+            {Object.keys(params).length === 0 ? (
+              <div className="rounded-md border border-dashed border-[#333338] p-3 text-center text-[11px] text-[#6f6f78]">无参数</div>
+            ) : (
+              <div className="overflow-x-auto rounded-md border border-[#333338]">
+                <table className="w-full text-left text-xs">
+                  <tbody>
+                    {Object.entries(params).map(([k, v]) => (
+                      <tr key={k} className="border-b border-[#26262b] last:border-0">
+                        <td className="w-40 px-3 py-1.5 font-mono text-[11px] text-[#93c5fd]">{k}</td>
+                        <td className="px-3 py-1.5 font-mono text-[11px] text-[#d4d4d8]">
+                          {typeof v === 'object' ? JSON.stringify(v) : String(v ?? '')}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* 节点耗时瀑布 */}
+          <div>
+            <div className="label mb-1.5">节点耗时瀑布（共 {entries.length} 个节点）</div>
+            {entries.length === 0 ? (
+              <div className="rounded-md border border-dashed border-[#333338] p-3 text-center text-[11px] text-[#6f6f78]">无节点耗时数据（仅试运行/定时任务/Webhook 记录）</div>
+            ) : (
+              <div className="space-y-1 rounded-md border border-[#333338] bg-[#232327] p-3">
+                {entries.map(([nid, ms]) => (
+                  <div key={nid} className="flex items-center gap-2 text-[11px]">
+                    <span className="w-10 shrink-0 font-mono text-[10px] text-[#6f6f78]">{ms}ms</span>
+                    <div className="h-3.5 min-w-0 flex-1 overflow-hidden rounded bg-[#2b2b31]">
+                      <div
+                        className="h-full rounded bg-gradient-to-r from-[#3b82f6]/70 to-[#22c55e]/70"
+                        style={{ width: `${Math.max(4, (ms / maxMs) * 100)}%` }}
+                      />
+                    </div>
+                    <span className="w-32 shrink-0 truncate text-right text-[#a1a1aa]">{nid}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 出参（最终输出） */}
+          <div>
+            <div className="label mb-1.5">出参（最终输出 · {records.length} 条）</div>
+            {records.length === 0 ? (
+              <div className="rounded-md border border-dashed border-[#333338] p-3 text-center text-[11px] text-[#6f6f78]">无输出记录</div>
+            ) : (
+              <div className="max-h-64 overflow-auto rounded-md border border-[#333338]">
+                <pre className="p-3 font-mono text-[10px] leading-relaxed text-[#a1a1aa]">
+                  {JSON.stringify(records.slice(0, 50), null, 1)}
+                </pre>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </Modal>
   )
 }
