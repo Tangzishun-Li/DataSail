@@ -146,9 +146,22 @@ manylinux wheel）；若某包缺 arm64 wheel 会在此显式报错而非构建�
 
 ## 7. 验证记录（2026-08-09）
 
+以下为本机（macOS Apple Silicon + Docker Desktop，buildx docker-driver）实测结果，
+镜像即文末命令构建的 `--load` 产物，随时可复验：
+
 | 镜像 | 架构 | 结果 | 镜像 ID | 耗时 |
 | --- | --- | --- | --- | --- |
-| datasail/backend:test-amd64 | linux/amd64 | ✅ 构建成功 + `import app.main` OK | 1f3cdbc8f2b0 | ~1m |
-| datasail/backend:test-arm64 | linux/arm64 | ✅ 构建成功 + `import app.main` OK | df91721bf88b | ~1m17s |
-| datasail/frontend:test-amd64 | linux/amd64 | ✅ 构建成功 + nginx 启动 OK | c467f5bde7e5 | ~35s |
-| datasail/frontend:test-arm64 | linux/arm64 | ✅ 构建成功 + nginx 启动 OK | 84c787fcb28b | ~4s（缓存） |
+| datasail/backend:test-amd64 | linux/amd64 | ✅ 构建成功 + `import app.main` OK | 4da3c2ab9c70 | ~1m |
+| datasail/backend:test-arm64 | linux/arm64 | ✅ 构建成功 + `import app.main` OK | df91721bf88b | ~1m |
+| datasail/frontend:test-amd64 | linux/amd64 | ✅ 构建成功 + nginx 1.31.3 启动 OK | 1368dcfd8cf3 | ~35s |
+| datasail/frontend:test-arm64 | linux/arm64 | ✅ 构建成功 + nginx 1.31.3 启动 OK | 1664d1b66470 | ~19s |
+
+复验命令：
+
+```bash
+docker run --rm datasail/backend:test-amd64 python -c "import app.main, httpx, croniter"
+docker run --rm datasail/frontend:test-amd64 nginx -v
+```
+
+> 备注：镜像 ID 由构建内容决定。若重建时 RUN 步骤的代理环境变量（HTTP(S)_PROXY
+> build-arg）不同，层内容会变化，ID 也会不同，属正常现象。
