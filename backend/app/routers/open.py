@@ -27,12 +27,15 @@ from ..engine.validator import validate
 from ..models import DataSource, Flow, FlowRun, FlowVersion
 from ..ratelimit import check_rate_limit
 from ..runlog import build_snapshot
-from .deps import resolve_api_key
+from .deps import can_access, resolve_api_key, resolve_open_caller
 
 router = APIRouter(prefix="/api/open", tags=["open"])
 
 # 保留参数：不进入流程参数，用于控制端口行为本身
 _RESERVED = {"page", "page_size", "format", "output"}
+
+# 登录态（JWT）调开放端口的默认限流：60 次/分钟/用户
+_USER_RATE_LIMIT = 60
 
 
 def _record(
@@ -76,8 +79,8 @@ def _record(
     db.commit()
 
 
-def _check_key(api_key, flow_id: int, db: Session) -> int:
-    """Key 有效性 + 作用域 + 限流。通过则返回剩余额度，失败抛 HTTPException 并记录。"""
+def _check_key_valid(api_key, flow_id: int, db: Session) -> None:
+    """Key 有效性 + 作用域（不占限流额度）。失败抛 HTTPException。"""
     if not api_key.enabled:
         raise HTTPException(status_code=403, detail="API Key 已禁用")
     if api_key.expires_at:
@@ -88,6 +91,11 @@ def _check_key(api_key, flow_id: int, db: Session) -> int:
             raise HTTPException(status_code=403, detail="API Key 已过期")
     if api_key.flow_id is not None and api_key.flow_id != flow_id:
         raise HTTPException(status_code=403, detail="API Key 无权访问该流程")
+
+
+def _check_key(api_key, flow_id: int, db: Session) -> int:
+    """Key 有效性 + 作用域 + 限流。通过则返回剩余额度，失败抛 HTTPException 并记录。"""
+    _check_key_valid(api_key, flow_id, db)
     allowed, remaining = check_rate_limit(
         f"key:{api_key.key_hash[:16]}", api_key.rate_limit_per_minute
     )
@@ -102,6 +110,42 @@ def _check_key(api_key, flow_id: int, db: Session) -> int:
         )
         raise HTTPException(status_code=429, detail="请求过于频繁，触发限流")
     return remaining
+
+
+def _authorize(caller: tuple[str, Any], flow_id: int, db: Session) -> int:
+    """开放端口调用授权：API Key（有效性+作用域+限流）或登录态（归属校验+限流）。
+
+    返回剩余额度。登录态调用者只能调自己（或管理员）拥有的流程，与 debug-run 同级权限。
+    """
+    kind, ident = caller
+    if kind == "key":
+        return _check_key(ident, flow_id, db)
+    flow = db.get(Flow, flow_id)
+    if not flow or not can_access(ident, flow):
+        raise HTTPException(status_code=404, detail="流程不存在")
+    allowed, remaining = check_rate_limit(f"user:{ident.id}", _USER_RATE_LIMIT)
+    if not allowed:
+        _record(
+            db,
+            flow_id=flow_id,
+            version="",
+            api_key_id=None,
+            status="rate_limited",
+            params_keys=[],
+        )
+        raise HTTPException(status_code=429, detail="请求过于频繁，触发限流")
+    return remaining
+
+
+def _authorize_doc(caller: tuple[str, Any], flow_id: int, db: Session) -> None:
+    """openapi.json 访问授权：Key 校验（不占限流额度）或登录态归属校验。"""
+    kind, ident = caller
+    if kind == "key":
+        _check_key_valid(ident, flow_id, db)
+        return
+    flow = db.get(Flow, flow_id)
+    if not flow or not can_access(ident, flow):
+        raise HTTPException(status_code=404, detail="流程不存在")
 
 
 def _load_version(db: Session, flow_id: int, version: str) -> tuple[Flow, dict]:
@@ -257,7 +301,7 @@ def _handle_open(
     flow_id: int,
     version: str,
     params: dict[str, Any],
-    api_key,
+    caller: tuple[str, Any],
     remaining: int,
     accept: str,
     fmt: str | None,
@@ -265,6 +309,7 @@ def _handle_open(
     page_size: int | None,
     output_node: str | None = None,
 ) -> Response:
+    api_key_id = caller[1].id if caller[0] == "key" else None
     executed = _execute(db, flow_id, version, params, output_node)
     error = executed["error"]
     if error:
@@ -272,7 +317,7 @@ def _handle_open(
             db,
             flow_id=flow_id,
             version=version,
-            api_key_id=api_key.id,
+            api_key_id=api_key_id,
             status="error",
             duration_ms=executed["duration_ms"],
             error=error,
@@ -288,7 +333,7 @@ def _handle_open(
         db,
         flow_id=flow_id,
         version=version,
-        api_key_id=api_key.id,
+        api_key_id=api_key_id,
         status="ok",
         duration_ms=executed["duration_ms"],
         row_count=row_count,
@@ -350,7 +395,7 @@ def open_api_post(
     flow_id: int,
     version: str,
     body: dict[str, Any],
-    api_key=Depends(resolve_api_key),
+    caller=Depends(resolve_open_caller),
     db: Session = Depends(get_db),
     accept: str = Header(default=""),
     page: int | None = Query(default=None, ge=1),
@@ -358,9 +403,9 @@ def open_api_post(
     fmt: str | None = Query(default=None, alias="format"),
     output: str | None = Query(default=None, description="多输出端点：选取输出节点 id（Run 13）"),
 ):
-    remaining = _check_key(api_key, flow_id, db)
+    remaining = _authorize(caller, flow_id, db)
     return _handle_open(
-        db, flow_id, version, body, api_key, remaining, accept, fmt, page, page_size, output
+        db, flow_id, version, body, caller, remaining, accept, fmt, page, page_size, output
     )
 
 
@@ -369,7 +414,7 @@ def open_api_get(
     flow_id: int,
     version: str,
     request: Request,
-    api_key=Depends(resolve_api_key),
+    caller=Depends(resolve_open_caller),
     db: Session = Depends(get_db),
     accept: str = Header(default=""),
 ):
@@ -399,7 +444,249 @@ def open_api_get(
                 output = v
         else:
             params[k] = _parse_query_value(v)
-    remaining = _check_key(api_key, flow_id, db)
+    remaining = _authorize(caller, flow_id, db)
     return _handle_open(
-        db, flow_id, version, params, api_key, remaining, accept, fmt, page, page_size, output
+        db, flow_id, version, params, caller, remaining, accept, fmt, page, page_size, output
     )
+
+
+# ============ OpenAPI 3.0 文档 ============
+
+_OPENAPI_TYPES: dict[str, dict] = {
+    "string": {"type": "string"},
+    "integer": {"type": "integer"},
+    "float": {"type": "number"},
+    "boolean": {"type": "boolean"},
+    "json": {"type": "object", "additionalProperties": True},
+}
+
+
+def _openapi_schema_for(param: dict) -> dict:
+    """start 节点参数声明 → OpenAPI schema。默认值同时作为 example（导入 Postman 即带示例）。"""
+    schema = dict(_OPENAPI_TYPES.get(str(param.get("type", "string")), {}))
+    desc = str(param.get("description") or "")
+    if desc:
+        schema["description"] = desc
+    default = param.get("default")
+    if default is not None:
+        schema["default"] = default
+        schema["example"] = default
+    return schema
+
+
+def _start_params(dsl: dict) -> list[dict]:
+    for n in dsl.get("nodes", []):
+        if n.get("type") == "start":
+            return list(n.get("config", {}).get("params", []))
+    return []
+
+
+def _output_fields(dsl: dict) -> list[dict]:
+    """output 节点字段（as 别名优先），返回 [{"name": 别名, "source": 原字段}]。"""
+    for n in dsl.get("nodes", []):
+        if n.get("type") == "output":
+            return [
+                {
+                    "name": f.get("as") or f.get("field"),
+                    "source": f.get("field"),
+                }
+                for f in n.get("config", {}).get("fields", [])
+            ]
+    return []
+
+
+def _generate_openapi(flow: Flow, dsl: dict, version: str) -> dict:
+    """按 start 节点参数生成请求 schema、按 output 节点字段生成响应 schema 的 OpenAPI 3.0 文档。"""
+    params = _start_params(dsl)
+    fields = _output_fields(dsl)
+    path = f"/api/open/{flow.id}/{version}"
+
+    desc = (
+        f"调用已发布流程「{flow.name}」版本 {version}。\n\n"
+        "- POST：请求体即流程参数（JSON 对象）\n"
+        '- GET：query string 即流程参数（JSON 可解析的值自动转类型，数组用 ["a","b"] 写法）\n'
+        "- 鉴权：请求头 `Authorization: Bearer <API Key>`，或备用 `X-API-Key: <API Key>`\n"
+        "- 输出：`result` 为 `{records: [...], count: N}`，`meta` 含耗时与分页信息\n"
+        "- 导出：`?format=csv` 或 `Accept: text/csv` 可将列表输出导出为 CSV"
+    )
+    if not params:
+        desc += "\n\n本流程未声明开始节点参数，直接调用即可。"
+
+    # 请求参数 schema（来自 start 节点）
+    body_props = {p["name"]: _openapi_schema_for(p) for p in params}
+    body_required = [p["name"] for p in params if p.get("required")]
+    request_body = None
+    if body_props:
+        body_schema: dict[str, Any] = {"type": "object", "properties": body_props}
+        if body_required:
+            body_schema["required"] = body_required
+        example = {p["name"]: p.get("default") for p in params if p.get("default") is not None}
+        content: dict[str, Any] = {"schema": body_schema}
+        if example:
+            content["example"] = example
+        request_body = {
+            "required": True,
+            "content": {"application/json": content},
+        }
+
+    query_params = [
+        {
+            "name": p["name"],
+            "in": "query",
+            "required": bool(p.get("required")),
+            "description": p.get("description") or "",
+            "schema": _openapi_schema_for(p),
+        }
+        for p in params
+    ]
+    query_params += [
+        {
+            "name": "page",
+            "in": "query",
+            "required": False,
+            "description": "分页页码（输出为列表时生效）",
+            "schema": {"type": "integer", "minimum": 1},
+        },
+        {
+            "name": "page_size",
+            "in": "query",
+            "required": False,
+            "description": "每页条数（1-1000）",
+            "schema": {"type": "integer", "minimum": 1, "maximum": 1000},
+        },
+        {
+            "name": "format",
+            "in": "query",
+            "required": False,
+            "description": "输出为列表时导出 CSV",
+            "schema": {"type": "string", "enum": ["csv"]},
+        },
+    ]
+
+    # 响应 schema（来自 output 节点字段）
+    record_schema: dict[str, Any] = {"type": "object"}
+    if fields:
+        record_schema["properties"] = {f["name"]: {} for f in fields}
+    response_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "result": {
+                "type": "object",
+                "properties": {
+                    "records": {"type": "array", "items": record_schema},
+                    "count": {"type": "integer", "description": "记录行数"},
+                },
+            },
+            "meta": {
+                "type": "object",
+                "properties": {
+                    "flow_id": {"type": "integer"},
+                    "version": {"type": "string"},
+                    "duration_ms": {"type": "integer", "description": "耗时（毫秒）"},
+                    "total": {"type": "integer", "description": "分页时返回总行数"},
+                    "page": {"type": "integer"},
+                    "page_size": {"type": "integer"},
+                },
+            },
+        },
+        "required": ["result", "meta"],
+    }
+
+    operation: dict[str, Any] = {
+        "summary": f"调用流程「{flow.name}」",
+        "description": desc,
+        "parameters": query_params,
+        "responses": {
+            "200": {
+                "description": "成功",
+                "content": {"application/json": {"schema": response_schema}},
+            },
+            "400": {
+                "description": "执行错误（参数校验/SQL 失败等）",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "properties": {"detail": {"type": "string"}},
+                        }
+                    }
+                },
+            },
+            "401": {"description": "缺少/无效 API Key 或登录凭证"},
+            "403": {"description": "Key 被禁用 / 已过期 / 无权访问该流程"},
+            "429": {"description": "触发限流"},
+        },
+    }
+    post_op = dict(operation)
+    if request_body is not None:
+        post_op["requestBody"] = request_body
+
+    return {
+        "openapi": "3.0.3",
+        "info": {
+            "title": f"{flow.name}（DataSail 数据端口）",
+            "description": flow.description or f"DataSail 流程「{flow.name}」发布的开放数据端口。",
+            "version": version,
+        },
+        "servers": [
+            {
+                "url": "/",
+                "description": "DataSail 服务（相对路径，导入 Postman 后请设置 baseUrl）",
+            }
+        ],
+        "paths": {
+            path: {
+                "parameters": [
+                    {
+                        "name": "flow_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "integer"},
+                    },
+                    {
+                        "name": "version",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string"},
+                        "description": "已发布版本号（如 v1）",
+                    },
+                ],
+                "post": post_op,
+                "get": operation,
+            }
+        },
+        "components": {
+            "securitySchemes": {
+                "ApiKeyBearer": {
+                    "type": "http",
+                    "scheme": "bearer",
+                    "description": "API Key 明文（创建时仅显示一次），如 ds_live_xxx",
+                },
+                "ApiKeyHeader": {
+                    "type": "apiKey",
+                    "in": "header",
+                    "name": "X-API-Key",
+                    "description": "备用：将 API Key 放入 X-API-Key 请求头",
+                },
+            },
+            "schemas": {"OpenResponse": response_schema},
+        },
+        "security": [{"ApiKeyBearer": []}, {"ApiKeyHeader": []}],
+    }
+
+
+@router.get("/{flow_id}/{version}/openapi.json")
+def openapi_doc(
+    flow_id: int,
+    version: str,
+    caller=Depends(resolve_open_caller),
+    db: Session = Depends(get_db),
+):
+    """OpenAPI 3.0 文档：参数 schema 来自 start 节点声明，响应 schema 来自 output 节点字段。
+
+    持有有效 API Key 的调用者或登录态用户均可访问（Key 不占限流额度）。
+    可直接导入 Postman / 生成 SDK。
+    """
+    _authorize_doc(caller, flow_id, db)
+    flow, dsl = _load_version(db, flow_id, version)
+    return _generate_openapi(flow, dsl, version)

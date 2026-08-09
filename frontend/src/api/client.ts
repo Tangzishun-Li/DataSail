@@ -249,9 +249,19 @@ export const apiKeyApi = {
   update: (id: number, body: any) => api(`/api/apikeys/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
 }
 
+/** 开放端口 OpenAPI 文档（调试台/导入 Postman 用，登录态可访问） */
+export const openApiApi = {
+  doc: (flowId: number, version: string) => api<any>(`/api/open/${flowId}/${version}/openapi.json`),
+}
+
 export const runsApi = {
-  list: (flowId?: number, limit = 50) =>
-    api(`/api/runs${flowId ? `?flow_id=${flowId}` : ''}${flowId ? '&' : '?'}limit=${limit}`),
+  list: (flowId?: number, limit = 50, source?: string) => {
+    const q = new URLSearchParams()
+    if (flowId != null) q.set('flow_id', String(flowId))
+    if (source) q.set('source', source)
+    q.set('limit', String(limit))
+    return api(`/api/runs?${q.toString()}`)
+  },
   get: (id: number) => api(`/api/runs/${id}`),
   /** 两次运行结果对比（D2）：against 为对比对象（上一次运行 id） */
   diff: (id: number, against: number) => api(`/api/runs/${id}/diff?against=${against}`),

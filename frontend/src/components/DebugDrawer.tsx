@@ -1,0 +1,533 @@
+// 开放端口在线调试台：参数表单（openapi.json schema 驱动）→ 真实调用 → 响应/耗时/行数
+// 支持 API Key 或当前登录态两种鉴权；一键复制 curl；复用运行历史接口展示调用记录。
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { flowApi, getApiBase, getToken, openApiApi, openApiUrl, runsApi } from '../api/client'
+import { Segmented, Select } from './ui'
+import type { FlowRun } from '../types'
+
+interface OpenApiParam {
+  name: string
+  type: string
+  required: boolean
+  description?: string
+  default?: any
+}
+
+interface CallResult {
+  status: number
+  remaining: string | null
+  data: any
+  durationMs?: number
+  rowCount?: number
+  isError: boolean
+  rawText: string
+}
+
+const STATUS_COLOR: Record<number, string> = {
+  200: 'bg-[#22c55e]/15 text-[#86efac] border-[#22c55e]/40',
+  400: 'bg-[#ef4444]/15 text-[#fca5a5] border-[#ef4444]/40',
+  401: 'bg-[#ef4444]/15 text-[#fca5a5] border-[#ef4444]/40',
+  403: 'bg-[#ef4444]/15 text-[#fca5a5] border-[#ef4444]/40',
+  404: 'bg-[#f59e0b]/15 text-[#fcd34d] border-[#f59e0b]/40',
+  429: 'bg-[#f59e0b]/15 text-[#fcd34d] border-[#f59e0b]/40',
+}
+
+/* 从 openapi.json 提取参数声明（POST body schema 优先，回退 GET query 参数） */
+function extractParams(doc: any, path: string): OpenApiParam[] {
+  const op = doc?.paths?.[path]
+  if (!op) return []
+  const schema = op.post?.requestBody?.content?.['application/json']?.schema
+  if (schema?.properties) {
+    const required = new Set<string>(schema.required ?? [])
+    return Object.entries<any>(schema.properties).map(([name, s]) => ({
+      name,
+      type: s?.type === 'number' ? 'float' : s?.type ?? 'string',
+      required: required.has(name),
+      description: s?.description,
+      default: s?.default,
+    }))
+  }
+  const reserved = new Set(['page', 'page_size', 'format'])
+  return (op.get?.parameters ?? [])
+    .filter((p: any) => p.in === 'query' && !reserved.has(p.name))
+    .map((p: any) => ({
+      name: p.name,
+      type: p.schema?.type === 'number' ? 'float' : p.schema?.type ?? 'string',
+      required: !!p.required,
+      description: p.description || p.schema?.description,
+      default: p.schema?.default,
+    }))
+}
+
+function parseParamValue(p: OpenApiParam, raw: string): any {
+  if (raw === '') return undefined
+  switch (p.type) {
+    case 'integer': {
+      const n = Number(raw)
+      return Number.isNaN(n) ? raw : n
+    }
+    case 'float': {
+      const n = Number(raw)
+      return Number.isNaN(n) ? raw : n
+    }
+    case 'boolean':
+      return raw === 'true'
+    case 'json': {
+      try {
+        return JSON.parse(raw)
+      } catch {
+        return raw
+      }
+    }
+    default:
+      return raw
+  }
+}
+
+export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId: number | null; onClose: () => void }) {
+  const [flows, setFlows] = useState<any[]>([])
+  const [flowId, setFlowId] = useState<number | null>(presetFlowId)
+  const [versions, setVersions] = useState<string[]>([])
+  const [version, setVersion] = useState('')
+  const [method, setMethod] = useState<'POST' | 'GET'>('POST')
+  const [apiKey, setApiKey] = useState('')
+  const [params, setParams] = useState<Record<string, string>>({})
+  const [paramMeta, setParamMeta] = useState<OpenApiParam[]>([])
+  const [doc, setDoc] = useState<any>(null)
+  const [showDoc, setShowDoc] = useState(false)
+  const [result, setResult] = useState<CallResult | null>(null)
+  const [history, setHistory] = useState<FlowRun[]>([])
+  const [calling, setCalling] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [copied, setCopied] = useState(false)
+
+  const path = flowId && version ? `/api/open/${flowId}/${version}` : ''
+
+  /* 流程列表 */
+  useEffect(() => {
+    flowApi
+      .list()
+      .then((list) => {
+        setFlows(list)
+        if (!presetFlowId && list.length > 0) setFlowId(list[0].id)
+      })
+      .catch((e: any) => setNotice(`加载流程失败：${e.message}`))
+  }, [presetFlowId])
+
+  /* 版本列表 + 调用历史 */
+  useEffect(() => {
+    if (!flowId) return
+    setNotice('')
+    setResult(null)
+    flowApi
+      .versions(flowId)
+      .then((vs: { version: string }[]) => {
+        const list = vs.map((v) => v.version)
+        setVersions(list)
+        setVersion((prev) => (prev && list.includes(prev) ? prev : list[list.length - 1] ?? ''))
+      })
+      .catch((e: any) => setNotice(`加载版本失败：${e.message}`))
+    runsApi
+      .list(flowId, 8, 'open')
+      .then((r) => setHistory(r.items ?? []))
+      .catch(() => setHistory([]))
+  }, [flowId])
+
+  /* openapi.json → 参数表单 */
+  useEffect(() => {
+    if (!flowId || !version) return
+    setShowDoc(false)
+    openApiApi
+      .doc(flowId, version)
+      .then((d) => {
+        setDoc(d)
+        const list = extractParams(d, `/api/open/${flowId}/${version}`)
+        setParamMeta(list)
+        const init: Record<string, string> = {}
+        for (const p of list) {
+          init[p.name] = p.default !== undefined && p.default !== null ? String(p.default) : ''
+        }
+        setParams(init)
+      })
+      .catch((e: any) => {
+        setParamMeta([])
+        setDoc(null)
+        setNotice(`获取 OpenAPI 文档失败：${e.message}`)
+      })
+  }, [flowId, version])
+
+  const parsed = useMemo(() => {
+    const out: Record<string, any> = {}
+    for (const p of paramMeta) {
+      const v = parseParamValue(p, params[p.name] ?? '')
+      if (v !== undefined) out[p.name] = v
+    }
+    return out
+  }, [paramMeta, params])
+
+  const authHeader = useCallback((): Record<string, string> => {
+    const token = apiKey.trim() || getToken() || ''
+    return token ? { Authorization: `Bearer ${token}` } : {}
+  }, [apiKey])
+
+  const buildQueryString = useCallback(() => {
+    const q = new URLSearchParams()
+    for (const [k, v] of Object.entries(parsed)) {
+      q.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v))
+    }
+    return q.toString()
+  }, [parsed])
+
+  const call = async () => {
+    if (!flowId || !version) return
+    setCalling(true)
+    setResult(null)
+    setNotice('')
+    const base = openApiUrl(flowId, version)
+    try {
+      const res =
+        method === 'POST'
+          ? await fetch(base, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...authHeader() },
+              body: JSON.stringify(parsed),
+            })
+          : await fetch(`${base}${buildQueryString() ? `?${buildQueryString()}` : ''}`, {
+              method: 'GET',
+              headers: authHeader(),
+            })
+      const rawText = await res.text()
+      let data: any = null
+      try {
+        data = rawText ? JSON.parse(rawText) : null
+      } catch {
+        data = rawText
+      }
+      const isError = !res.ok
+      let durationMs: number | undefined
+      let rowCount: number | undefined
+      if (data?.meta?.duration_ms != null) durationMs = data.meta.duration_ms
+      if (data?.result) {
+        const r = data.result
+        rowCount = r.count ?? r.records?.length ?? (Array.isArray(r) ? r.length : undefined)
+      }
+      setResult({
+        status: res.status,
+        remaining: res.headers.get('X-RateLimit-Remaining'),
+        data,
+        durationMs,
+        rowCount,
+        isError,
+        rawText,
+      })
+      // 刷新调用历史
+      const runs = await runsApi.list(flowId, 8, 'open')
+      setHistory(runs.items ?? [])
+    } catch (e: any) {
+      setResult({ status: 0, remaining: null, data: null, isError: true, rawText: String(e?.message ?? e) })
+    } finally {
+      setCalling(false)
+    }
+  }
+
+  const buildCurl = useCallback((): string => {
+    const auth = apiKey.trim() || getToken() || ''
+    const authLine = `-H 'Authorization: Bearer ${auth}'`
+    if (method === 'POST') {
+      return `curl -X POST '${openApiUrl(flowId!, version)}' \\\n  ${authLine} \\\n  -H 'Content-Type: application/json' \\\n  -d '${JSON.stringify(parsed)}'`
+    }
+    const qs = buildQueryString()
+    return `curl '${openApiUrl(flowId!, version)}${qs ? `?${qs}` : ''}' \\\n  ${authLine}`
+  }, [apiKey, method, parsed, buildQueryString, flowId, version])
+
+  const copyCurl = async () => {
+    try {
+      await navigator.clipboard.writeText(buildCurl())
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {
+      setNotice('复制失败：浏览器未授予剪贴板权限')
+    }
+  }
+
+  const docUrl = flowId && version ? `${window.location.origin}${getApiBase()}/api/open/${flowId}/${version}/openapi.json` : ''
+  const copyDocUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(docUrl)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const statusCls = result ? STATUS_COLOR[result.status] ?? (result.isError ? 'bg-[#ef4444]/15 text-[#fca5a5] border-[#ef4444]/40' : 'bg-[#22c55e]/15 text-[#86efac] border-[#22c55e]/40') : ''
+
+  return (
+    <div className="fixed inset-0 z-[100] bg-black/65 backdrop-blur-sm" onMouseDown={onClose}>
+      <div
+        className="ds-modal-in absolute inset-y-0 right-0 flex w-full max-w-[880px] flex-col border-l border-[#3a3a41] bg-[#1c1c1f] shadow-[-24px_0_64px_rgba(0,0,0,.6)]"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        {/* 头部 */}
+        <div className="flex items-center justify-between border-b border-[#333338] px-5 py-3.5">
+          <div>
+            <div className="text-[15px] font-semibold text-[#e4e4e7]">在线调试台</div>
+            <div className="mt-0.5 text-[11px] text-[#6f6f78]">
+              参数表单由 openapi.json 驱动 · 真实调用开放端口 · 替代 curl
+            </div>
+          </div>
+          <button onClick={onClose} className="rounded-md p-1.5 text-[#6f6f78] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7]" title="关闭">
+            <svg width="13" height="13" viewBox="0 0 12 12" fill="none">
+              <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          {notice && (
+            <div className="rounded-lg border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-3 py-2 text-[12px] text-[#fcd34d]">
+              {notice}
+            </div>
+          )}
+
+          {/* 目标选择 */}
+          <div className="card grid gap-3 p-4 sm:grid-cols-[1fr_1fr_auto]">
+            <div>
+              <div className="mb-1.5 text-[11px] font-medium text-[#6f6f78]">流程</div>
+              <Select
+                value={flowId ?? ''}
+                options={flows.map((f) => f.id)}
+                optionLabels={Object.fromEntries(flows.map((f) => [String(f.id), `#${f.id} ${f.name}`]))}
+                placeholder="选择流程…"
+                onChange={(v) => {
+                  setFlowId(Number(v))
+                  setVersion('')
+                }}
+              />
+            </div>
+            <div>
+              <div className="mb-1.5 text-[11px] font-medium text-[#6f6f78]">已发布版本</div>
+              <Select
+                value={version}
+                options={versions}
+                placeholder={versions.length === 0 ? '尚未发布' : '选择版本…'}
+                disabled={versions.length === 0}
+                onChange={setVersion}
+              />
+            </div>
+            <div className="flex items-end">
+              <Segmented
+                value={method}
+                options={[
+                  { value: 'POST', label: 'POST' },
+                  { value: 'GET', label: 'GET' },
+                ]}
+                onChange={setMethod}
+              />
+            </div>
+          </div>
+
+          {/* 鉴权 */}
+          <div className="card p-4">
+            <div className="mb-1.5 text-[11px] font-medium text-[#6f6f78]">
+              鉴权方式
+              <span className="ml-2 font-normal text-[#4a4a52]">留空则使用当前登录态（Token）调用</span>
+            </div>
+            <input
+              className="input font-mono"
+              placeholder="粘贴 API Key（ds_live_…）— 留空用登录态"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+            />
+          </div>
+
+          {/* 参数表单 */}
+          <div className="card p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="text-[13px] font-medium text-[#e4e4e7]">
+                请求参数
+                <span className="ml-2 text-[11px] font-normal text-[#6f6f78]">来自 start 节点声明（openapi.json schema）</span>
+              </div>
+              {paramMeta.length > 0 && (
+                <button className="text-[11px] text-[#6f6f78] transition-colors hover:text-[#e4e4e7]" onClick={() => setParams(Object.fromEntries(paramMeta.map((p) => [p.name, p.default !== undefined && p.default !== null ? String(p.default) : ''])))}>
+                  重置默认值
+                </button>
+              )}
+            </div>
+            {flowId === null && <div className="py-6 text-center text-[12px] text-[#6f6f78]">请先选择流程</div>}
+            {flowId !== null && versions.length === 0 && (
+              <div className="py-6 text-center text-[12px] text-[#6f6f78]">
+                该流程尚未发布（无版本），请先到「流程」页发布后再调试。
+              </div>
+            )}
+            {flowId !== null && versions.length > 0 && paramMeta.length === 0 && !notice && (
+              <div className="rounded-lg border border-dashed border-[#333338] py-6 text-center text-[12px] text-[#6f6f78]">
+                本流程未声明开始节点参数，直接调用即可。
+              </div>
+            )}
+            {paramMeta.length > 0 && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {paramMeta.map((p) => (
+                  <div key={p.name}>
+                    <div className="mb-1 text-[12px] text-[#d4d4d8]">
+                      <span className="font-mono text-[#93c5fd]">{p.name}</span>
+                      {p.required && <span className="ml-1 text-[#f87171]">*必填</span>}
+                      <span className="ml-1.5 text-[10px] text-[#6f6f78]">{p.type}</span>
+                      {p.description && <span className="ml-1.5 text-[10px] text-[#6f6f78]">· {p.description}</span>}
+                    </div>
+                    {p.type === 'boolean' ? (
+                      <Select
+                        value={params[p.name] ?? ''}
+                        options={['', 'true', 'false']}
+                        optionLabels={{ '': '— 不传 —', true: 'true', false: 'false' }}
+                        onChange={(v) => setParams((s) => ({ ...s, [p.name]: String(v) }))}
+                      />
+                    ) : p.type === 'json' ? (
+                      <textarea
+                        className="input h-[64px] resize-y font-mono text-[12px]"
+                        placeholder='JSON，如 {"a": 1}'
+                        value={params[p.name] ?? ''}
+                        onChange={(e) => setParams((s) => ({ ...s, [p.name]: e.target.value }))}
+                      />
+                    ) : (
+                      <input
+                        className="input font-mono text-[12px]"
+                        type={p.type === 'integer' || p.type === 'float' ? 'number' : 'text'}
+                        placeholder={p.description || p.name}
+                        value={params[p.name] ?? ''}
+                        onChange={(e) => setParams((s) => ({ ...s, [p.name]: e.target.value }))}
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 操作按钮 */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button onClick={call} disabled={calling || !flowId || !version} className="btn btn-primary px-5">
+              {calling ? '调用中…' : '▶ 调用'}
+            </button>
+            <button onClick={copyCurl} disabled={!flowId || !version} className="btn btn-ghost px-4">
+              {copied ? '✓ 已复制' : '复制 curl'}
+            </button>
+            <button
+              onClick={() => setShowDoc((v) => !v)}
+              disabled={!doc}
+              className="btn btn-ghost px-4"
+              title={docUrl}
+            >
+              {showDoc ? '收起 OpenAPI 文档' : '查看 OpenAPI 文档'}
+            </button>
+            {doc && (
+              <button onClick={copyDocUrl} className="text-[11px] text-[#6f6f78] transition-colors hover:text-[#93c5fd]">
+                {copied ? '✓ 已复制链接' : '复制文档链接'}
+              </button>
+            )}
+            {result?.remaining != null && (
+              <span className="ml-auto font-mono text-[11px] text-[#6f6f78]">剩余额度：{result.remaining}/min</span>
+            )}
+          </div>
+
+          {/* 响应区 */}
+          {result && (
+            <div className="card overflow-hidden">
+              <div className="flex flex-wrap items-center gap-3 border-b border-[#333338] px-4 py-2.5">
+                <span className={`rounded-full border px-2.5 py-0.5 font-mono text-[12px] font-semibold ${statusCls}`}>
+                  {result.status === 0 ? '网络错误' : `HTTP ${result.status}`}
+                </span>
+                {result.durationMs != null && (
+                  <span className="text-[12px] text-[#a1a1aa]">
+                    耗时 <span className="font-mono text-[#e4e4e7]">{result.durationMs} ms</span>
+                  </span>
+                )}
+                {result.rowCount != null && (
+                  <span className="text-[12px] text-[#a1a1aa]">
+                    行数 <span className="font-mono text-[#e4e4e7]">{result.rowCount}</span>
+                  </span>
+                )}
+                <span className="ml-auto text-[11px] text-[#6f6f78]">
+                  {method} {path}
+                </span>
+              </div>
+              <pre className="max-h-[320px] overflow-auto bg-[#151517] p-4 font-mono text-[12px] leading-relaxed text-[#d4d4d8]">
+                {result.isError
+                  ? typeof result.data === 'string'
+                    ? result.rawText
+                    : JSON.stringify(result.data, null, 2)
+                  : JSON.stringify(result.data, null, 2)}
+              </pre>
+            </div>
+          )}
+
+          {/* OpenAPI 文档 */}
+          {showDoc && doc && (
+            <div className="card overflow-hidden">
+              <div className="border-b border-[#333338] px-4 py-2.5 text-[12px] font-medium text-[#e4e4e7]">
+                openapi.json
+                <span className="ml-2 font-mono text-[10px] text-[#6f6f78]">{docUrl}</span>
+              </div>
+              <pre className="max-h-[280px] overflow-auto bg-[#151517] p-4 font-mono text-[11px] leading-relaxed text-[#a1a1aa]">
+                {JSON.stringify(doc, null, 2)}
+              </pre>
+            </div>
+          )}
+
+          {/* 调用历史 */}
+          <div className="card overflow-hidden">
+            <div className="flex items-center justify-between border-b border-[#333338] px-4 py-2.5">
+              <div className="text-[13px] font-medium text-[#e4e4e7]">调用历史</div>
+              <span className="text-[11px] text-[#6f6f78]">来自运行记录接口（source=open）</span>
+            </div>
+            {history.length === 0 ? (
+              <div className="py-6 text-center text-[12px] text-[#6f6f78]">该流程还没有开放端口调用记录</div>
+            ) : (
+              <table className="tbl">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>状态</th>
+                    <th>版本</th>
+                    <th>耗时</th>
+                    <th>行数</th>
+                    <th>参数</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {history.map((r) => (
+                    <tr key={r.id}>
+                      <td className="whitespace-nowrap text-[12px] text-[#a1a1aa]">
+                        {r.created_at ? new Date(r.created_at).toLocaleString() : '—'}
+                      </td>
+                      <td>
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                            r.status === 'ok'
+                              ? 'border-[#22c55e]/40 bg-[#22c55e]/10 text-[#86efac]'
+                              : r.status === 'rate_limited'
+                                ? 'border-[#f59e0b]/40 bg-[#f59e0b]/10 text-[#fcd34d]'
+                                : 'border-[#ef4444]/40 bg-[#ef4444]/10 text-[#fca5a5]'
+                          }`}
+                        >
+                          {r.status === 'ok' ? '成功' : r.status === 'rate_limited' ? '限流' : '失败'}
+                        </span>
+                      </td>
+                      <td className="font-mono text-[12px] text-[#d4d4d8]">{r.version}</td>
+                      <td className="font-mono text-[12px] text-[#d4d4d8]">{r.duration_ms} ms</td>
+                      <td className="font-mono text-[12px] text-[#d4d4d8]">{r.row_count}</td>
+                      <td className="max-w-[220px] truncate font-mono text-[11px] text-[#6f6f78]" title={(r.params_keys ?? []).join(', ')}>
+                        {(r.params_keys ?? []).join(', ') || '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
