@@ -678,6 +678,8 @@ export default function FlowEditorPage() {
     next.field_notes = { ...fieldNotesRef.current, ...tpl.field_notes }
     setDsl(applyLayout(next))
     setLayoutEpoch((e) => e + 1)
+    // P1-4：模板生成后视口 fitView（FlowCanvas 侧监听 datasail:fit-view 延时执行，等节点渲染完成）
+    window.dispatchEvent(new Event('datasail:fit-view'))
     flash(true, `已应用模板「${tpl.name}」，调整后记得保存`)
   }
 

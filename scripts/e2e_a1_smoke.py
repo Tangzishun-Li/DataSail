@@ -165,13 +165,20 @@ def main():
         page.wait_for_timeout(300)
         guide = page.locator("text=从左侧节点库拖入「数据查询」开始你的第一条数据流")
         check("P1-4 空画布中央引导可见", guide.count() == 1)
-        # ---------- P0-1：空画布发布/试运行 → 422 toast（「至少一个节点」约束推迟到发布/试运行） ----------
+        # ---------- P0-1：空画布发布/试运行 → B1 体检面板先拦截；「忽略并继续」后 API 422 toast 兜底 ----------
+        #（main 版 UI：发布/试运行前跑 checkFlowHealth，空画布命中「流程为空」→ 弹体检面板中断，不再直接发请求）
         page.click("button:has-text('发布')")
-        page.wait_for_selector("text=至少需要一个节点", timeout=8000)
-        check("P0-1 空画布发布 → 422 toast「流程至少需要一个节点才能发布」", page.locator("text=至少需要一个节点").count() > 0)
+        page.wait_for_selector("text=体检结果", timeout=8000)
+        check("P0-1 空画布发布 → B1 体检拦截「流程为空」", page.locator("text=流程为空：还没有任何节点").count() > 0)
+        page.click("button:has-text('忽略并继续发布')")
+        page.wait_for_selector("text=发布失败：流程至少需要一个节点才能发布", timeout=8000)
+        check("P0-1 空画布发布 → 422 toast「流程至少需要一个节点才能发布」", page.locator("text=发布失败：流程至少需要一个节点才能发布").count() > 0)
         page.click("button:has-text('试运行')")
+        page.wait_for_selector("text=体检结果", timeout=8000)
+        check("P0-1 空画布试运行 → B1 体检拦截", page.locator("text=流程为空：还没有任何节点").count() > 0)
+        page.click("button:has-text('忽略并继续试运行')")
         page.wait_for_selector("text=试运行失败：流程至少需要一个节点才能试运行", timeout=8000)
-        check("P0-1 空画布试运行 → 422 toast「流程至少需要一个节点才能试运行」", page.locator("text=至少需要一个节点").count() > 0)
+        check("P0-1 空画布试运行 → 422 toast「流程至少需要一个节点才能试运行」", page.locator("text=试运行失败：流程至少需要一个节点才能试运行").count() > 0)
 
         # 一键模板（查询→过滤→输出）：4 节点 + 3 边 + toast「已应用模板」+ 浮层消失 + fitView
         page.click("button:has-text('使用示例模板')")
@@ -225,7 +232,7 @@ def main():
         page.wait_for_selector("text=已保存", timeout=5000)
         r = api(f"/api/flows/{ui_flow_id}/debug-run", "POST", {"params": {}}, token=token, expect=200)
         recs = r["output"] if isinstance(r["output"], list) else r["output"].get("records", [])
-        check("P1-4 常量模板无需数据源即可试跑", len(recs) == 1 and recs[0]["name"] == "示例", str(recs)[:80])
+        check("P1-4 常量模板无需数据源即可试跑", len(recs) == 2 and recs[0]["name"] == "示例", str(recs)[:80])
         # 拖入第一个节点 → 浮层自动淡出消失（扩展断言：拖拽从节点库到画布可用）
         while page.locator(".react-flow__node").count() > 0:
             page.locator(".react-flow__node").first.click()
@@ -397,14 +404,12 @@ def main():
         check("P1-2 join 流程中间输出无裸 id", not re.search(r"\bn\d+\b", joined_b), joined_b[:100])
 
         # ---------- P0-2：复制端口真实调用地址 ----------
-        # 回 flow_a 编辑器（join 面板检查把页面切走了；v2 下拉只在 flow_a 上）
+        # 回 flow_a 编辑器（join 面板检查把页面切走了；v2 复制按钮只在 flow_a 上）
         page.goto(BASE + f"/#/flows/{flow_a['id']}")
         page.wait_for_selector(".react-flow__node", timeout=10000)
         page.wait_for_timeout(400)
-        # 编辑器版本下拉复制（点开下拉 → 点 v2 选项）
-        page.click("button[data-testid='ds-select']:has-text('版本历史')")
-        page.wait_for_timeout(250)
-        page.click("button[data-testid='ds-select'] + div button:has-text('v2')")
+        # 编辑器复制（main 版：复制调用地址独立按钮，直接复制当前版本 v2 地址；版本历史已改为弹窗按钮无下拉）
+        page.click("button:has-text('复制调用地址')")
         page.wait_for_timeout(300)
         clip = page.evaluate("navigator.clipboard.readText()")
         check("P0-2 编辑器复制 = origin/api/open/{id}/{v}（无 #/open 死链）", clip == f"{BASE}/api/open/{flow_a['id']}/v2", clip)
