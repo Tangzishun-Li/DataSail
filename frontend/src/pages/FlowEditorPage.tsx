@@ -836,17 +836,29 @@ export default function FlowEditorPage() {
         )}
       </div>
 
-      {/* 发布信息 */}
+      {/* 发布信息（A6：展示完整 URL 一个 code 块 + 一键复制，去掉 replace 拆段） */}
       {publishInfo && (
         <div className="border-t border-[#333338] bg-[#1c1c1f] px-4 py-2.5">
           <div className="flex items-center gap-3 text-xs">
-            <span className="badge badge-green">已发布 {publishInfo.version}</span>
-            <span className="text-[#a1a1aa]">开放端口：</span>
-            <code className="rounded bg-[#232327] px-2 py-1 font-mono text-[11px] text-[#86efac]">
-              POST {publishInfo.url.replace('/api/open', ' /api/open')}
+            <span className="badge badge-green shrink-0">已发布 {publishInfo.version}</span>
+            <span className="shrink-0 text-[#a1a1aa]">开放接口调用地址：</span>
+            <code
+              className="min-w-0 flex-1 break-all rounded bg-[#232327] px-2 py-1 font-mono text-[11px] text-[#86efac]"
+              title={openApiUrl(flowId, publishInfo.version)}
+            >
+              {openApiUrl(flowId, publishInfo.version)}
             </code>
-            <span className="text-[#6f6f78]">支持 GET · 分页(?page&page_size) · CSV 导出(Accept: text/csv)，详见「文档」</span>
-            <button onClick={() => setPublishInfo(null)} className="btn btn-ghost ml-auto px-2 text-[11px]">
+            <button
+              onClick={() => {
+                navigator.clipboard?.writeText(openApiUrl(flowId, publishInfo.version))
+                flash(true, '已复制调用地址')
+              }}
+              className="btn shrink-0 px-2 py-1 text-[11px]"
+            >
+              复制
+            </button>
+            <span className="shrink-0 text-[#6f6f78]">支持 GET · 分页(?page&page_size) · CSV 导出(Accept: text/csv)，详见「文档」</span>
+            <button onClick={() => setPublishInfo(null)} className="btn btn-ghost ml-auto shrink-0 px-2 text-[11px]">
               关闭
             </button>
           </div>
