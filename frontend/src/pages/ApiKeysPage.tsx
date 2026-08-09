@@ -16,6 +16,22 @@ const toLocalInput = (iso: string) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
+const DAY_MS = 86_400_000
+/** 到期预警阈值：距过期 ≤ 7 天视为「即将到期」 */
+const WARN_DAYS = 7
+/** 顶部预警条关闭标记（sessionStorage，仅本次会话记住） */
+const BANNER_KEY = 'apikeys_expiry_banner_dismissed'
+
+type ExpiryState = 'ok' | 'soon' | 'expired'
+
+/** 到期状态：null=永久；<=0 天=已过期；<=7 天=即将到期；其余正常 */
+const expiryOf = (iso: string | null): { state: ExpiryState; days: number | null } => {
+  if (!iso) return { state: 'ok', days: null }
+  const days = Math.ceil((new Date(iso).getTime() - Date.now()) / DAY_MS)
+  if (days <= 0) return { state: 'expired', days }
+  return { state: days <= WARN_DAYS ? 'soon' : 'ok', days }
+}
+
 export default function ApiKeysPage() {
   const [keys, setKeys] = useState<ApiKeyItem[]>([])
   const [flows, setFlows] = useState<any[]>([])
@@ -27,6 +43,24 @@ export default function ApiKeysPage() {
   /** D2：列表加载态 / 加载失败态 */
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
+  /** S3：顶部预警条是否已被本次会话关闭 */
+  const [bannerDismissed, setBannerDismissed] = useState(() => sessionStorage.getItem(BANNER_KEY) === '1')
+
+  /** S3：按 expires_at 升序（即将到期/已过期排前），无过期时间排最后（后端列表接口不支持排序，前端排） */
+  const sortedKeys = [...keys].sort((a, b) => {
+    if (!a.expires_at) return 1
+    if (!b.expires_at) return -1
+    return new Date(a.expires_at).getTime() - new Date(b.expires_at).getTime()
+  })
+  const soonCount = keys.filter((k) => expiryOf(k.expires_at).state === 'soon').length
+  const expiredCount = keys.filter((k) => expiryOf(k.expires_at).state === 'expired').length
+  const showExpiryBanner = !bannerDismissed && (soonCount > 0 || expiredCount > 0)
+  const expiryBannerText =
+    soonCount > 0 && expiredCount > 0
+      ? `有 ${soonCount} 个 Key 即将到期、${expiredCount} 个已过期`
+      : soonCount > 0
+        ? `有 ${soonCount} 个 Key 即将到期`
+        : `有 ${expiredCount} 个 Key 已过期`
 
   const load = async () => {
     setLoading(true)
@@ -116,6 +150,32 @@ export default function ApiKeysPage() {
         <code className="font-mono text-[#a1a1aa]"> Authorization: Bearer &lt;API Key&gt;</code>。Key 与登录态完全隔离，调用方无需账号。
       </p>
 
+      {/* S3：到期预警条（可关闭，sessionStorage 记住本次会话） */}
+      {showExpiryBanner && (
+        <div
+          className="card mb-4 flex items-center justify-between gap-3 p-3"
+          style={{ background: 'rgba(245, 158, 11, 0.1)', borderColor: 'rgba(245, 158, 11, 0.5)' }}
+        >
+          <div className="flex items-center gap-2 text-[13px] text-[#fbbf24]">
+            <span aria-hidden className="text-[15px] leading-none">⚠</span>
+            <span>
+              {expiryBannerText}，请及时续期或清理，避免调用方突然 401。
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-ghost shrink-0 px-1.5 py-0.5 text-[#fbbf24]/80"
+            title="关闭（本次会话不再提示）"
+            onClick={() => {
+              setBannerDismissed(true)
+              sessionStorage.setItem(BANNER_KEY, '1')
+            }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {newKey && (
         <div className="card mb-4 border-[#22c55e]/40 p-4">
           <div className="mb-1.5 text-xs font-semibold text-[#86efac]">Key 创建成功（仅显示一次，请立即保存）</div>
@@ -171,28 +231,43 @@ export default function ApiKeysPage() {
             </tr>
           </thead>
           <tbody>
-            {keys.map((k) => (
-              <tr key={k.id}>
-                <td className="font-medium text-[#e4e4e7]">{k.name}</td>
-                <td className="font-mono text-[11px] text-[#a1a1aa]">{k.key_prefix}…</td>
-                <td>{k.flow_id ? `流程 #${k.flow_id}` : '全部'}</td>
-                <td>{k.rate_limit_per_minute}/min</td>
-                <td>{k.expires_at ? new Date(k.expires_at).toLocaleString() : '永久'}</td>
-                <td>
-                  <button onClick={() => toggle(k)} className={`badge cursor-pointer ${k.enabled ? 'badge-green' : ''}`}>
-                    {k.enabled ? '启用' : '禁用'}
-                  </button>
-                </td>
-                <td className="text-right">
-                  <button onClick={() => startEdit(k)} className="btn px-2 py-1 text-[11px]">
-                    编辑
-                  </button>
-                  <button onClick={() => setDeleting(k)} className="btn btn-danger px-2 py-1 text-[11px]">
-                    删除
-                  </button>
-                </td>
-              </tr>
-            ))}
+            {sortedKeys.map((k) => {
+              const { state, days } = expiryOf(k.expires_at)
+              return (
+                <tr key={k.id} className={state === 'soon' ? 'row-warn' : state === 'expired' ? 'row-expired' : undefined}>
+                  <td className="font-medium text-[#e4e4e7]">{k.name}</td>
+                  <td className="font-mono text-[11px] text-[#a1a1aa]">{k.key_prefix}…</td>
+                  <td>{k.flow_id ? `流程 #${k.flow_id}` : '全部'}</td>
+                  <td>{k.rate_limit_per_minute}/min</td>
+                  <td>
+                    {k.expires_at ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        {new Date(k.expires_at).toLocaleString()}
+                        {state === 'soon' && days != null && (
+                          <span className="badge badge-orange">{days} 天后过期</span>
+                        )}
+                        {state === 'expired' && <span className="badge badge-red">已过期</span>}
+                      </span>
+                    ) : (
+                      '永久'
+                    )}
+                  </td>
+                  <td>
+                    <button onClick={() => toggle(k)} className={`badge cursor-pointer ${k.enabled ? 'badge-green' : ''}`}>
+                      {k.enabled ? '启用' : '禁用'}
+                    </button>
+                  </td>
+                  <td className="text-right">
+                    <button onClick={() => startEdit(k)} className="btn px-2 py-1 text-[11px]">
+                      编辑
+                    </button>
+                    <button onClick={() => setDeleting(k)} className="btn btn-danger px-2 py-1 text-[11px]">
+                      删除
+                    </button>
+                  </td>
+                </tr>
+              )
+            })}
             {keys.length === 0 && (
               <tr>
                 <td colSpan={7}>
