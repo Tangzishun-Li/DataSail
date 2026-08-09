@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     ai_base_url: str = Field(default="https://api.openai.com/v1", validation_alias="AI_BASE_URL")
     ai_api_key: str = Field(default="", validation_alias="AI_API_KEY")
     ai_model: str = Field(default="gpt-4o-mini", validation_alias="AI_MODEL")
+    # I5：开放端口流式输出/CSV 导出的行数上限（超限截断 + 提示）。0 = 不限
+    max_stream_rows: int = Field(default=10_000, ge=0)
 
     class Config:
         env_prefix = "DATASAIL_"

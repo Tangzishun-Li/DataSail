@@ -322,9 +322,9 @@ def test_openapi_doc_no_param_flow(client, external_db):
     doc = r.json()
     op = doc["paths"][f"/api/open/{flow_id}/v1"]
     assert "requestBody" not in op["post"]
-    # GET 只剩分页/导出保留参数
+    # GET 只剩分页/导出/流式保留参数
     names = {p["name"] for p in op["get"]["parameters"]}
-    assert names == {"page", "page_size", "format"}
+    assert names == {"page", "page_size", "format", "stream"}
     rec_props = op["post"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["result"]["properties"]["records"]["items"]
     assert "properties" not in rec_props  # output 未声明字段 → 任意对象
 

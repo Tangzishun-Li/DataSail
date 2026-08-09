@@ -73,7 +73,7 @@ const SECTIONS: TocSection[] = [
       { id: 'card-api-versions', label: '版本自然迭代' },
       { id: 'card-api-curl', label: '调用示例（curl）' },
       { id: 'card-api-openapi', label: 'OpenAPI 文档与调试台' },
-      { id: 'card-api-paging', label: '分页与 CSV 导出' },
+      { id: 'card-api-paging', label: '分页 / 流式 / CSV 导出' },
       { id: 'card-api-chart', label: '图表导出' },
       { id: 'card-api-history', label: '运行历史（监控）' },
       { id: 'card-api-errors', label: '错误码' },
@@ -625,21 +625,33 @@ curl http://127.0.0.1:8000/api/open/1/v1/openapi.json \\
             状态 / 耗时 / 行数 / 响应 JSON，可复制 curl；留空 Key 则用当前登录态调用，下方附调用历史。
           </p>
         </Card>
-        <Card id="card-api-paging" title="分页与 CSV 导出">
+        <Card id="card-api-paging" title="分页 / 流式 / CSV 导出">
           <p className="mb-2">
             输出为记录列表时，请求可带 <code>?page=2&amp;page_size=10</code> 分页取数，
             响应 <code>meta</code> 会返回 <code>total / page / page_size</code>，
             当页 <code>count</code> 为实际返回条数。不带分页参数时行为与旧版完全一致。
           </p>
+          <p className="mb-2">
+            大结果集（超过 1 万行）请用 <code>?stream=1</code>：响应
+            <code> Transfer-Encoding: chunked</code> 流式输出，超 1 万行截断并在
+            <code> meta</code> 返回 <code>total / truncated / truncated_at</code> 提示；
+            <code> stream</code> 与 <code>page/page_size</code> 互斥（同时传返回 400），
+            全量数据可配合 <code>?format=csv</code> 导出（CSV 同受 1 万行上限保护，超限时响应头
+            <code> X-DataSail-Truncated</code> 提示）。
+          </p>
           <CodeBlock
             label="curl · bash"
             code={`# 分页（POST/GET 均可）：
-curl -X POST "http://127.0.0.1:8000/api/open/1/v1?page=2&page_size=20" \\
+curl -X POST "http://127.0.0.1:8000/api/open/1/v1?page=2&page_size=20" \\\\
   -H "Authorization: Bearer ***" -d '{"status": "PAID"}'
 # → meta: {"total": 137, "page": 2, "page_size": 20}
 
-# CSV 导出（表头 = 输出字段，Excel 可直接打开）：
-curl "http://127.0.0.1:8000/api/open/1/v1?status=PAID&format=csv" \\
+# 大结果集：流式输出（超 1 万行截断，meta 提示 total/truncated/truncated_at）：
+curl "http://127.0.0.1:8000/api/open/1/v1?status=PAID&stream=1" \\\\
+  -H "Authorization: Bearer ***"
+
+# CSV 导出（表头 = 输出字段，Excel 可直接打开；同受行数上限保护）：
+curl "http://127.0.0.1:8000/api/open/1/v1?status=PAID&format=csv" \\\\
   -H "Authorization: Bearer ***" -o orders.csv
 # 或用请求头：-H "Accept: text/csv"`}
           />
