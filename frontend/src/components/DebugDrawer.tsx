@@ -47,7 +47,7 @@ function extractParams(doc: any, path: string): OpenApiParam[] {
       default: s?.default,
     }))
   }
-  const reserved = new Set(['page', 'page_size', 'format'])
+  const reserved = new Set(['page', 'page_size', 'format', 'stream'])
   return (op.get?.parameters ?? [])
     .filter((p: any) => p.in === 'query' && !reserved.has(p.name))
     .map((p: any) => ({
@@ -430,6 +430,9 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
               <span className="ml-auto font-mono text-[11px] text-[#6f6f78]">剩余额度：{result.remaining}/min</span>
             )}
           </div>
+          <div className="text-[11px] leading-relaxed text-[#6f6f78]">
+            大结果集用 <code className="font-mono text-[#a1a1aa]">stream=1</code>（响应流式输出，超 1 万行截断并在 meta 提示），配合 CSV 导出全量
+          </div>
 
           {/* 响应区 */}
           {result && (
@@ -446,6 +449,11 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
                 {result.rowCount != null && (
                   <span className="text-[12px] text-[#a1a1aa]">
                     行数 <span className="font-mono text-[#e4e4e7]">{result.rowCount}</span>
+                  </span>
+                )}
+                {result.data?.meta?.truncated && (
+                  <span className="rounded-full border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#fcd34d]">
+                    已截断：仅返回前 {result.data.meta.truncated_at} 行（共 {result.data.meta.total} 行）
                   </span>
                 )}
                 <span className="ml-auto text-[11px] text-[#6f6f78]">
