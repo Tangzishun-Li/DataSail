@@ -364,7 +364,7 @@ export default function FlowsPage() {
                       { key: 'open', label: '打开', onClick: () => navigate(`/flows/${f.id}`) },
                       { key: 'dup', label: '复制为副本', onClick: () => duplicate(f) },
                       { key: 'export', label: '导出 .flow.json', onClick: () => exportFlow(f) },
-                      { key: 'share', label: '生成分享链接…', onClick: () => setSharing(f) },
+                      { key: 'share', label: '管理分享链接…', onClick: () => setSharing(f) },
                       {
                         key: 'rename',
                         label: '重命名',

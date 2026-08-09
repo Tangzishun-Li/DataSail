@@ -594,7 +594,7 @@ export default function FlowEditorPage() {
                 <RibbonTool icon={RIBBON_ICONS.import} label="导入" onClick={() => importFileRef.current?.click()} />
               </RibbonGroup>
               <RibbonGroup>
-                <RibbonTool icon={RIBBON_ICONS.share} label="分享链接" onClick={() => setShareOpen(true)} />
+                <RibbonTool icon={RIBBON_ICONS.share} label="分享链接管理" onClick={() => setShareOpen(true)} />
                 <RibbonTool icon={RIBBON_ICONS.archive} label="归档" onClick={() => setConfirmAction('archive')} />
                 <RibbonTool icon={RIBBON_ICONS.trash} label="删除" danger onClick={() => setConfirmAction('delete')} />
               </RibbonGroup>
