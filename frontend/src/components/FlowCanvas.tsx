@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ReactFlow,
   Background,
+  BackgroundVariant,
   MiniMap,
   useEdgesState,
   useNodesState,
@@ -9,7 +10,7 @@ import {
   useViewport,
 } from '@xyflow/react'
 import type { Connection, Edge, Node, Viewport } from '@xyflow/react'
-import FlowNodeCard from './FlowNodeCard'
+import FlowNodeCard, { nodeAccent } from './FlowNodeCard'
 import { CustomControls, HoverPreview, ShortcutTable } from './FlowCanvasOverlays'
 import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
@@ -21,6 +22,68 @@ import { NODE_META } from '../types'
 import type { NodeType } from '../types'
 
 const nodeTypes = { flowNode: FlowNodeCard }
+
+/* ---------- UI-T6：画布级样式（本组件自注入一次：框选虚线框 / 节点位移平滑过渡 / 缩放控件圆角 / 小地图圆角） ---------- */
+let canvasStylesInjected = false
+function ensureCanvasStyles() {
+  if (canvasStylesInjected || typeof document === 'undefined') return
+  canvasStylesInjected = true
+  const style = document.createElement('style')
+  style.id = 'ds-flow-canvas-styles'
+  style.textContent = `
+/* ---- UI-T6 框选：虚线框 + 淡蓝填充 ---- */
+.ds-flow-canvas .react-flow__selection {
+  border: 1px dashed rgba(59, 130, 246, 0.55);
+  background: rgba(59, 130, 246, 0.06);
+  border-radius: 10px;
+}
+/* ---- UI-T6 节点位移微过渡：拖动中不跟手（保持即时），自动整理/撤销/对齐等程序化位移平滑滑移 ---- */
+.ds-flow-canvas .react-flow__node:not(.dragging):not(.selecting) {
+  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.ds-flow-canvas .react-flow__node.dragging,
+.ds-flow-canvas .react-flow__node.selecting {
+  transition: none;
+}
+/* ---- UI-T6 缩放控件：容器圆角内边距 + 单个按钮圆角 + hover/按压动效 + 入场 ---- */
+.ds-zoom-controls > div {
+  padding: 3px;
+  overflow: visible !important;
+  animation: ds-pop 0.2s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.ds-zoom-controls button {
+  border-radius: 8px;
+  margin: 1px 2px;
+  transition: background 120ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    color 120ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.ds-zoom-controls button:hover {
+  background: var(--bg3) !important;
+  color: var(--text) !important;
+}
+.ds-zoom-controls button:active {
+  transform: scale(0.94);
+}
+.ds-zoom-controls > div > div:empty {
+  display: none;
+}
+/* ---- UI-T6 小地图：圆角 + 主题边框/阴影（替代内联 !important 工具类） ---- */
+.ds-flow-canvas .react-flow__minimap {
+  border-radius: 14px;
+  border-color: #3a3a41;
+  background: rgba(28, 28, 31, 0.95);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ds-flow-canvas .react-flow__node { transition: none !important; }
+  .ds-zoom-controls button { transition: none; }
+  .ds-zoom-controls > div { animation: none !important; }
+}
+`
+  document.head.appendChild(style)
+}
+ensureCanvasStyles()
 
 /* ---------- E1 数据校验：上游 schema 静态推断（试运行结果优先，推断兜底） ---------- */
 
@@ -521,7 +584,32 @@ export default function FlowCanvas({
     setHistVersion((v) => v + 1)
   }, [])
 
+  /* UI-T6：删除淡出过渡——先标记 leaving 播放 160ms 淡出动画，再真正移除；
+   * 挂起期间撤销/重做会取消本次删除（快照还原已带回 leaving=false 的节点）。 */
+  const pendingDeleteRef = useRef<number | null>(null)
+  const cancelPendingDelete = useCallback(() => {
+    if (pendingDeleteRef.current !== null) {
+      window.clearTimeout(pendingDeleteRef.current)
+      pendingDeleteRef.current = null
+    }
+  }, [])
+
+  /** UI-T6：立即完成挂起的删除（不等待淡出）——再次删除时先收尾，避免 leaving 节点滞留成幽灵 */
+  const flushPendingDelete = useCallback(() => {
+    if (pendingDeleteRef.current === null) return
+    window.clearTimeout(pendingDeleteRef.current)
+    pendingDeleteRef.current = null
+    const remaining = nodesRef.current.filter((n) => !(n.data as RFNodeData)?.leaving)
+    // C5：分组同步剪枝——被删节点移出分组，空分组自动移除
+    const nextGroups = groupsRef.current
+      .map((g) => ({ ...g, node_ids: g.node_ids.filter((id) => remaining.some((n) => n.id === id)) }))
+      .filter((g) => g.node_ids.length > 0)
+    setNodes(remaining)
+    commit(remaining, edgesRef.current, nextGroups)
+  }, [setNodes, commit])
+
   const undo = useCallback(() => {
+    cancelPendingDelete()
     const prev = undoRef.current.pop()
     if (!prev) return
     redoRef.current.push({ nodes: nodesRef.current, edges: edgesRef.current, groups: groupsRef.current })
@@ -531,9 +619,10 @@ export default function FlowCanvas({
     setEdges(prev.edges)
     emit(prev.nodes, prev.edges)
     setHistVersion((v) => v + 1)
-  }, [setNodes, setEdges, emit])
+  }, [setNodes, setEdges, emit, cancelPendingDelete])
 
   const redo = useCallback(() => {
+    cancelPendingDelete()
     const next = redoRef.current.pop()
     if (!next) return
     undoRef.current.push({ nodes: nodesRef.current, edges: edgesRef.current, groups: groupsRef.current })
@@ -543,7 +632,7 @@ export default function FlowCanvas({
     setEdges(next.edges)
     emit(next.nodes, next.edges)
     setHistVersion((v) => v + 1)
-  }, [setNodes, setEdges, emit])
+  }, [setNodes, setEdges, emit, cancelPendingDelete])
 
   // 快捷键：Ctrl/Cmd+Z 撤销、Ctrl/Cmd+Shift+Z 或 Ctrl/Cmd+Y 重做（输入框内不劫持）
   useEffect(() => {
@@ -815,20 +904,34 @@ export default function FlowCanvas({
     if (selected?.kind === 'node') selNodeIds.add(selected.id)
     if (selected?.kind === 'edge') selEdgeIds.add(selected.id)
     if (selNodeIds.size === 0 && selEdgeIds.size === 0) return
+    // 上次删除仍在淡出挂起期：先立即完成（收尾移除 leaving 节点），再开始本次删除
+    flushPendingDelete()
     pushHistory()
-    const next = nodes.filter((n) => !selNodeIds.has(n.id))
+    setSelected(null)
+    // 连线立即移除；节点标记 leaving → 160ms 淡出动画后真正移除（含分组剪枝）
     const nextEdges = edges.filter(
       (e) => !selEdgeIds.has(e.id) && !selNodeIds.has(e.source) && !selNodeIds.has(e.target)
     )
-    // C5：分组同步剪枝——被删节点移出分组，空分组自动移除
-    const nextGroups = groupsRef.current
-      .map((g) => ({ ...g, node_ids: g.node_ids.filter((id) => !selNodeIds.has(id)) }))
-      .filter((g) => g.node_ids.length > 0)
-    setNodes(next)
     setEdges(nextEdges)
-    commit(next, nextEdges, nextGroups)
-    setSelected(null)
-  }, [selected, setNodes, setEdges, nodes, edges, pushHistory, commit])
+    if (selNodeIds.size === 0) {
+      // 纯连线删除：立即提交（分组不变）
+      commit(nodes, nextEdges, groupsRef.current)
+      return
+    }
+    setNodes((ns) =>
+      ns.map((n) => (selNodeIds.has(n.id) ? { ...n, data: { ...(n.data as any), leaving: true } } : n))
+    )
+    pendingDeleteRef.current = window.setTimeout(() => {
+      pendingDeleteRef.current = null
+      const remaining = nodesRef.current.filter((n) => !(n.data as RFNodeData)?.leaving)
+      // C5：分组同步剪枝——被删节点移出分组，空分组自动移除
+      const nextGroups = groupsRef.current
+        .map((g) => ({ ...g, node_ids: g.node_ids.filter((id) => remaining.some((n) => n.id === id)) }))
+        .filter((g) => g.node_ids.length > 0)
+      setNodes(remaining)
+      commit(remaining, edgesRef.current, nextGroups)
+    }, 160)
+  }, [selected, setNodes, setEdges, nodes, edges, pushHistory, commit, cancelPendingDelete])
 
   /* ---------- 复制 / 粘贴 / 快速复制（Ctrl/Cmd+C / V / D，框选多选后批量操作） ---------- */
   const clipboardRef = useRef<{ nodes: Node[]; edges: Edge[] } | null>(null)
@@ -1470,7 +1573,7 @@ export default function FlowCanvas({
       )}
 
       {/* 画布 */}
-      <div className="relative min-w-0 flex-1" onClick={onPaneClick} onDoubleClick={onPaneDoubleClick}>
+      <div className="ds-flow-canvas relative min-w-0 flex-1" onClick={onPaneClick} onDoubleClick={onPaneDoubleClick}>
         <ReactFlow
           nodes={nodes}
           edges={edges}
@@ -1512,31 +1615,43 @@ export default function FlowCanvas({
           panOnDrag={[1, 2]}
           proOptions={{ hideAttribution: true }}
         >
-          <Background gap={16} size={1} color="#2a2a30" />
+          {/* UI-T6：双层背景——64px 细网格线 + 16px 圆点（ComfyUI 系现代化网格） */}
+          <Background id="ds-bg-lines" variant={BackgroundVariant.Lines} gap={64} lineWidth={1} color="rgba(255,255,255,0.035)" />
+          <Background id="ds-bg-dots" variant={BackgroundVariant.Dots} gap={16} size={1} color="#2e2e35" />
           {/* 问题10：自定义中文缩放控件（放大 / 缩小 / 适应画布 + C1 缩放百分比显示与预设），替代默认英文 Controls */}
-          <CustomControls
-            zoomPct={zoomPct}
-            onZoomIn={() => zoomIn()}
-            onZoomOut={() => zoomOut()}
-            onFit={() => fitView({ minZoom: 0.5, maxZoom: 1.5, padding: 0.1 })}
-            onZoomTo={zoomToPreset}
-          />
+          <div className="ds-zoom-controls">
+            <CustomControls
+              zoomPct={zoomPct}
+              onZoomIn={() => zoomIn()}
+              onZoomOut={() => zoomOut()}
+              onFit={() => fitView({ minZoom: 0.5, maxZoom: 1.5, padding: 0.1, duration: 300 })}
+              onZoomTo={zoomToPreset}
+            />
+          </div>
           {minimapOn && (
             <MiniMap
               pannable
               zoomable
               /* 问题3：点击缩略图 → 画布跳转到对应位置 */
               onClick={(_e, pos) => setCenter(pos.x, pos.y, { zoom: getZoom() || 1, duration: 300 })}
-              /* P2：小地图按节点类型着色 + 圆角遮罩 + 深色边框，与整体 UI 统一 */
-              className="!rounded-lg !border !border-[#333338] !bg-[#1c1c1f]/95"
+              /* UI-T6：按节点类型强调色着色（与卡片一致）+ 圆角遮罩 + 深色主题边框 */
+              className="ds-minimap"
               style={{ bottom: 84, right: 12, height: 132 }}
-              nodeColor={(n) => NODE_META[(n.data as RFNodeData)?.nodeType]?.color ?? '#3f3f46'}
-              nodeStrokeWidth={0}
-              nodeBorderRadius={4}
+              nodeColor={(n) => nodeAccent((n.data as RFNodeData)?.nodeType)}
+              nodeStrokeColor="rgba(255,255,255,0.14)"
+              nodeStrokeWidth={1}
+              nodeBorderRadius={6}
               maskColor="rgba(21, 21, 23, 0.72)"
+              maskStrokeColor="rgba(59, 130, 246, 0.35)"
             />
           )}
         </ReactFlow>
+
+        {/* UI-T6：画布边缘淡渐变 vignette（纯装饰，不拦截交互；位于节点层之下） */}
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{ zIndex: 2, background: 'radial-gradient(ellipse at center, transparent 55%, rgba(8, 8, 10, 0.28) 100%)' }}
+        />
 
         {/* Run 13：节点悬浮数据预览（hover 显示前 5 行） */}
         {hoverNode && runResult?.node_outputs?.[hoverNode.id] && (
@@ -1767,18 +1882,18 @@ export default function FlowCanvas({
           )
         })}
 
-        {/* 节点右键菜单（复制 / 删除 / 断开全部连线 / 复制节点 ID） */}
+        {/* 节点右键菜单（复制 / 删除 / 断开全部连线 / 复制节点 ID）——UI-T6：T2 Menu 风格（圆角 + 毛玻璃 + ds-pop 入场） */}
         {ctxMenu?.kind === 'node' && (
           <div
-            className="fixed z-50 w-44 overflow-hidden rounded-lg border border-[#333338] bg-[#232327] py-1 shadow-xl"
+            className="ds-pop fixed z-50 w-44 overflow-hidden rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_92%,transparent)] py-1 shadow-[0_16px_48px_rgba(0,0,0,0.6),0_2px_8px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.05)] backdrop-blur-xl"
             style={{ left: Math.min(ctxMenu.x, (window.innerWidth || 1200) - 190), top: Math.min(ctxMenu.y, (window.innerHeight || 800) - 150) }}
             onClick={(e) => e.stopPropagation()}
           >
             <button
               onClick={() => copyNodeFromMenu(ctxMenu.nodeId)}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#d4d4d8] hover:bg-[#2b2b30]"
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
             >
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
                 <path d="M5 5h9v9H5z M2 11V2h9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
               </svg>
               复制
@@ -1789,29 +1904,29 @@ export default function FlowCanvas({
                 deleteSelected()
                 setCtxMenu(null)
               }}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#f87171] hover:bg-[#ef4444]/10"
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[color-mix(in_srgb,var(--danger)_65%,white)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,var(--danger)_12%,transparent)] active:bg-[color-mix(in_srgb,var(--danger)_18%,transparent)]"
             >
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
                 <path d="M2 4h12 M6 4V2h4v2 M4 4l1 10h6l1-10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
               </svg>
               删除
             </button>
             <button
               onClick={() => disconnectNode(ctxMenu.nodeId)}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#d4d4d8] hover:bg-[#2b2b30]"
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
             >
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
                 <path d="M8 1v6M8 8l4-4M8 8L4 4M8 8l4 4M8 8L4 12" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
               </svg>
               断开所有连线
             </button>
-            <div className="my-1 border-t border-[#333338]" />
+            <div className="my-1 border-t border-[var(--border)]" />
             <button
               onClick={() => copyNodeId(ctxMenu.nodeId)}
               title="调试用：把节点内部 ID 复制到剪贴板"
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#d4d4d8] hover:bg-[#2b2b30]"
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
             >
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
                 <path d="M3 3h6l4 4v6H3z M9 3v4h4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
               </svg>
               复制节点 ID
@@ -1868,10 +1983,10 @@ export default function FlowCanvas({
           </div>
         )}
 
-        {/* 画布空白右键菜单（粘贴 / 自动整理 / 适应画布 / 缩放预设） */}
+        {/* 画布空白右键菜单（粘贴 / 自动整理 / 适应画布 / 缩放预设）——UI-T6：T2 Menu 风格 */}
         {ctxMenu?.kind === 'canvas' && (
           <div
-            className="fixed z-50 w-44 overflow-hidden rounded-lg border border-[#333338] bg-[#232327] py-1 shadow-xl"
+            className="ds-pop fixed z-50 w-44 overflow-hidden rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_92%,transparent)] py-1 shadow-[0_16px_48px_rgba(0,0,0,0.6),0_2px_8px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.05)] backdrop-blur-xl"
             style={{ left: Math.min(ctxMenu.x, (window.innerWidth || 1200) - 190), top: Math.min(ctxMenu.y, (window.innerHeight || 800) - 200) }}
             onClick={(e) => e.stopPropagation()}
           >
@@ -1881,48 +1996,48 @@ export default function FlowCanvas({
                 setCtxMenu(null)
               }}
               disabled={!clipboardRef.current}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#d4d4d8] hover:bg-[#2b2b30] disabled:cursor-not-allowed disabled:text-[#52525b] disabled:hover:bg-transparent"
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--text-2)]"
             >
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
                 <path d="M4 2h6l2 2v8H4z M10 2v2h2 M7 6v5 M5 8.5h4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
               </svg>
               粘贴
-              <span className="ml-auto text-[10px] text-[#6f6f78]">Ctrl+V</span>
+              <span className="ml-auto text-[10px] text-[var(--text-3)]">Ctrl+V</span>
             </button>
             <button
               onClick={() => {
                 runAutoLayout()
                 setCtxMenu(null)
               }}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#d4d4d8] hover:bg-[#2b2b30]"
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
             >
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
                 <path d="M2 2h5v5H2z M9 2h5v5H9z M2 9h5v5H2z M9 9h5v5H9z" stroke="currentColor" strokeWidth="1.4" />
               </svg>
               自动整理
             </button>
             <button
               onClick={() => {
-                fitView({ minZoom: 0.5, maxZoom: 1.5, padding: 0.1 })
+                fitView({ minZoom: 0.5, maxZoom: 1.5, padding: 0.1, duration: 300 })
                 setCtxMenu(null)
               }}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#d4d4d8] hover:bg-[#2b2b30]"
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
             >
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
                 <path d="M2 6V2h4 M14 6V2h-4 M2 10v4h4 M14 10v4h-4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
               </svg>
               适应画布
             </button>
-            <div className="my-1 border-t border-[#333338]" />
+            <div className="my-1 border-t border-[var(--border)]" />
             <div className="flex items-center px-2 py-1">
-              <span className="px-1 text-[10px] text-[#6f6f78]">缩放</span>
+              <span className="px-1 text-[10px] text-[var(--text-3)]">缩放</span>
               <div className="ml-auto flex gap-1">
                 <button
                   onClick={() => {
                     zoomTo(0.5, { duration: 200 })
                     setCtxMenu(null)
                   }}
-                  className="rounded border border-[#333338] bg-[#2b2b30] px-2 py-1 text-[11px] text-[#d4d4d8] hover:bg-[#3a3a41]"
+                  className="rounded-md border border-[var(--border)] bg-[var(--bg3)] px-2 py-1 text-[11px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
                 >
                   50%
                 </button>
@@ -1931,7 +2046,7 @@ export default function FlowCanvas({
                     zoomTo(1, { duration: 200 })
                     setCtxMenu(null)
                   }}
-                  className="rounded border border-[#333338] bg-[#2b2b30] px-2 py-1 text-[11px] text-[#d4d4d8] hover:bg-[#3a3a41]"
+                  className="rounded-md border border-[var(--border)] bg-[var(--bg3)] px-2 py-1 text-[11px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
                 >
                   100%
                 </button>
