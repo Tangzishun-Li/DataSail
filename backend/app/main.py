@@ -17,6 +17,7 @@ from .routers import (
     datasources,
     files,
     flows,
+    me,
     open as open_router,
     runs,
     schedules,
@@ -60,6 +61,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(me.router)
 app.include_router(users.router)
 app.include_router(audit.router)
 app.include_router(datasources.router)

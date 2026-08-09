@@ -461,7 +461,7 @@ export function ConfirmDialog({
 }
 
 /* ---------- 分段控件（横向，杜绝竖排文字） ---------- */
-export function Segmented<T extends string>({
+export function Segmented<T extends string | number>({
   value,
   options,
   onChange,
