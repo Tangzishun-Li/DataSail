@@ -1,7 +1,47 @@
 # Changelog — DataSail 数帆
 
-> 版本号以 backend APP_VERSION 为单一来源（1.0.0），各端展示版本一律从后端读取，不在多处硬编码。
+> 版本号以 backend APP_VERSION 为单一来源（1.1.0），各端展示版本一律从后端读取，不在多处硬编码。
 > 变更记录按语义化版本组织（MAJOR.MINOR.PATCH），发布规范见 [docs/versioning.md](docs/versioning.md)。
+
+## [1.1.0] — 对应 Run17 批次（画板细节 × 数据治理 × 发行成熟度）
+
+> 本版本对应 Run17 迭代批次（画板细节 × 数据治理 × 发行成熟度），
+> 功能明细见 docs/轨迹日志.md 的 Run 17 轮次记录。回归全绿
+> （492 pytest + 11 个 Playwright 冒烟脚本 297 断言 0 JS error + tsc/vite build）后定档发布。
+
+### Added
+
+- **画板工程**
+  - F1 发布前体检面板：试运行/发布前静态校验（孤立节点/缺参/未连线），错误/警告分级 +
+    「未发现问题 ✓」态 + 便签节点豁免 + validate/excel/window 必填检查
+  - F2 节点搜索定位：Ctrl/Cmd+F 按名称/类型/数据源过滤，↑↓ 选择 + Enter 居中高亮
+  - F3 编辑防抖自动保存：dirty 后 9s 静默落库，失败 toast 保持 dirty 并 10s 重试
+- **数据治理**
+  - F4 数据源标签：tags 字段（存量库自动补列）+ 列表 chips/筛选条 + 编辑弹窗 chip 输入 +
+    画布下拉标签展示
+  - F5 跨库 JOIN 识别：引擎跨源 join 测试固化（冲突列命名规则断言 + 二次冲突 _2 序号防覆盖）+
+    join 面板跨库提示条/弱提示
+- **运维与发行**
+  - F6 监控时间范围：stats days 白名单（1/7/14/30/90）+ 监控页近 7/30 天/自定义切换
+  - F7 站内通知中心：失败/Key 预警事件站内留痕 + 顶栏铃铛红点 + 抽屉列表跳转
+  - F8 工作台首页：登录默认落地 /dashboard（统计卡/最近运行/最近流程/健康提示/快捷新建）
+  - F9 流程星标收藏：starred 字段 + PATCH /star 路由（越权 403）+ 列表置顶排序
+
+### Changed
+
+- 版本号 1.0.0 → 1.1.0（Run17 功能批次，语义化 MINOR 递增）；单一来源 backend `APP_VERSION`，
+  同步 pyproject / frontend·desktop package.json（含 lockfile）/ tauri.conf.json / Cargo.toml(+lock) /
+  test_meta / e2e 断言（顺带对齐 desktop package-lock.json 残留的 0.2.0）
+
+### Fixed
+
+- R1 代码一致性复查问题清单（6 处 P1）逐项修复
+- R2 UI 一致性复查：P0 页面级 fixed 遮罩被层叠上下文困在顶栏之下（运行详情抽屉 ✕ 被顶栏截获）、
+  P1 弹窗页脚统一 .btn-dialog 体系（关于/AI 生成）、Run16 新 UI 硬编码色值令牌化
+- 8 个 e2e 脚本登录落点适配 F8 工作台（先等 /dashboard 再直达 /flows）；6 个脚本 BASE 端口统一 5173；
+  flows.py debug_run 日志 row_count 补调用（R1 重构遗留，仅日志）
+
+---
 
 ## [1.0.0] — 首个正式发行版（Run16 存档点）
 
