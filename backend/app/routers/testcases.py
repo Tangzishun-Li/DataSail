@@ -18,12 +18,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from ..datasource import build_engine_map
 from ..db import get_db
-from ..engine.dsl import Edge, Flow as FlowModel, Node
-from ..engine.engine import Engine
-from ..engine.validator import validate
-from ..models import DataSource, Flow, FlowTestCase, User
+from ..engine.dsl import Flow as FlowModel
+from ..models import Flow, FlowTestCase, User
+from ..runner import build_engine, build_flow_model
 from .deps import get_current_user, get_owned_or_404
 
 router = APIRouter(tags=["testcases"])
@@ -50,39 +48,11 @@ def _row(c: FlowTestCase) -> dict:
     }
 
 
-def _build_engine(db: Session, flow: Flow) -> Engine:
-    from ..models import FileAsset
-
-    datasources = db.query(DataSource).all()
-    engine_map = build_engine_map(datasources)
-
-    def _file_provider(file_id: int) -> bytes:
-        asset = db.get(FileAsset, file_id)
-        if asset is None:
-            raise RuntimeError(f"文件 #{file_id} 不存在")
-        return asset.content
-
-    return Engine(
-        connection_provider=lambda ds_id: engine_map[ds_id],
-        file_provider=_file_provider,
-    )
-
-
 def _load_dsl(flow: Flow) -> FlowModel:
-    dsl = flow.dsl
-    f = FlowModel(
-        id=flow.id,
-        name=flow.name,
-        nodes=[Node(**n) for n in dsl.get("nodes", [])],
-        edges=[Edge(**e) for e in dsl.get("edges", [])],
-    )
-    validate(f)
-    from ..engine.sqlguard import validate_readonly_sql
-
-    for n in f.nodes:
-        if n.type == "sql_source":
-            validate_readonly_sql(n.config.get("sql", ""))
-    return f
+    try:
+        return build_flow_model(flow.id, flow.name, flow.dsl)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=f"DSL 校验失败: {exc}") from exc
 
 
 def _compare(actual: list, expected: Any) -> dict:
@@ -118,7 +88,7 @@ def _compare(actual: list, expected: Any) -> dict:
 def _run_case(db: Session, flow: Flow, params: dict) -> dict:
     """用流程当前草稿 DSL 执行一次，返回 {output, records, duration_ms, error}。"""
     f = _load_dsl(flow)
-    engine = _build_engine(db, flow)
+    engine = build_engine(db)
     result = engine.run(f, params or {})
     records = _extract_records(result.output)
     return {

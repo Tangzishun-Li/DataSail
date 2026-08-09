@@ -70,7 +70,8 @@ def main():
         # ---- 列表页：新增按钮可见 ----
         page.wait_for_selector("text=从模板新建", timeout=10000)
         check("「从模板新建」按钮可见", True)
-        check("「导入 JSON」按钮可见", page.locator("button:has-text('导入 JSON')").count() > 0)
+        # C2 起「导入 JSON」按钮文案统一为「导入」（title=导入 .flow.json 流程包）
+        check("「导入」按钮可见", page.locator("button:has-text('导入'):not(:has-text('导入中'))").count() > 0)
 
         # ---- P0-1：新建流程（空画布起步）自动带「开始」节点 ----
         page.click("button:has-text('新建流程')")
@@ -87,11 +88,21 @@ def main():
         page.goto(BASE + "/#/flows")
         page.wait_for_selector("text=从模板新建", timeout=10000)
 
-        # ---- 从模板创建「CSV 快速分析」 ----
+        # ---- 从模板创建「CSV 快速分析」（快速上手分类下，先切分类再点卡片） ----
         page.click("button:has-text('从模板新建')")
+        page.click("button:has-text('快速上手')")
         page.wait_for_selector("text=CSV 快速分析", timeout=10000)
-        check("模板弹窗展示 5 个模板", page.locator("button:has-text('销售汇总')").count() > 0 and page.locator("button:has-text('API 数据演示')").count() > 0)
+        check("模板弹窗快速上手分类展示模板", page.locator("button:has-text('API 数据演示')").count() > 0 and page.locator("button:has-text('常量数据演示')").count() > 0)
+        page.click("button:has-text('销售分析')")
+        page.wait_for_selector("text=销售汇总", timeout=5000)
+        check("销售分析分类含销售汇总", page.locator("button:has-text('销售汇总')").count() > 0)
+        page.click("button:has-text('快速上手')")
+        page.wait_for_selector("text=CSV 快速分析", timeout=5000)
         page.click("button:has-text('CSV 快速分析')")
+        page.wait_for_timeout(300)
+        # C3 模板弹窗（create 模式）：选卡片后需填流程名并提交（Enter 或「创建」）
+        page.locator("input.input").last.fill("E2E 模板流程")
+        page.keyboard.press("Enter")
         page.wait_for_url("**/#/flows/*", timeout=15000)
         page.wait_for_selector(".react-flow", timeout=15000)
         page.wait_for_timeout(1200)

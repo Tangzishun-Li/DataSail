@@ -34,11 +34,13 @@ def verify_password(password: str, stored: str) -> bool:
 # ---------- JWT ----------
 
 def create_access_token(user_id: int, username: str, is_admin: bool = False) -> str:
+    from .config import settings
+
     payload = {
         "sub": str(user_id),
         "username": username,
         "admin": is_admin,
-        "exp": datetime.now(timezone.utc) + timedelta(minutes=60 * 24),
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=settings.jwt_expire_minutes),
     }
     return jwt.encode(payload, get_jwt_secret(), algorithm="HS256")
 

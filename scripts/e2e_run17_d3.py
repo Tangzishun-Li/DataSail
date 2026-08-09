@@ -121,11 +121,17 @@ def main():
 
             # ============ 7. Ctrl+Enter 试运行 ============
             page.keyboard.press("Control+Enter")
+            # B1 体检：单节点/无输出节点流程会先弹「体检结果」，点「忽略并继续」放行
+            if page.locator("button:has-text('忽略并继续')").count() > 0:
+                page.click("button:has-text('忽略并继续')")
             page.wait_for_selector("text=试运行结果", timeout=20000)
             check("Ctrl+Enter 触发试运行（结果面板出现）", True)
 
             # ============ 8. Ctrl+Shift+S 发布 ============
             page.keyboard.press("Control+Shift+S")
+            # B1 体检：发布同样可能弹「体检结果」，点「忽略并继续发布」放行
+            if page.locator("button:has-text('忽略并继续')").count() > 0:
+                page.click("button:has-text('忽略并继续')")
             page.wait_for_selector("text=已发布", timeout=20000)
             check("Ctrl+Shift+S 触发发布（已发布徽标）", True)
 

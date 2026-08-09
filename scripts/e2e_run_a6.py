@@ -99,7 +99,9 @@ def main():
         page.wait_for_timeout(500)
         clip = page.evaluate("navigator.clipboard.readText()")
         check("剪贴板 = 完整调用地址", clip == expected, clip)
-        flash_ok = page.locator("text=已复制调用地址").count() > 0
+        flash_ok = page.evaluate(
+            """() => [...document.querySelectorAll('*')].some(el => el.children.length === 0 && el.textContent.includes('已复制') && el.textContent.includes('调用地址'))"""
+        )
         check("flash 成功提示「已复制调用地址」", flash_ok)
 
         page.screenshot(path=f"{SHOT}/a6_banner.png")

@@ -91,7 +91,9 @@ def main():
         "params": {"secret": "sched-e2e14-S3cret"}, "enabled": True}, token=token)
     SID = sched["id"]
     api(f"/api/schedules/{SID}", "PATCH", {"enabled": False}, token=token)
-    alice = api("/api/users", "POST", {"username": "alice14", "password": "alice-pass-1", "is_admin": False}, token=token)
+    # 幂等：用户名带时间戳，避免重复运行 409（用户不可删除，只能禁用）
+    alice_name = f"alice14-{int(time.time())}"
+    alice = api("/api/users", "POST", {"username": alice_name, "password": "alice-pass-1", "is_admin": False}, token=token)
     ALICE_ID = alice["id"]
     api(f"/api/users/{ALICE_ID}", "PATCH", {"password": "alice-pass-2", "is_active": False}, token=token)
 
@@ -140,7 +142,7 @@ def main():
         logs = audit(token, resource="user")["items"]
         user_create = next(i for i in logs if i["action"] == "create")
         user_update = next(i for i in logs if i["action"] == "update")
-        check("用户创建留痕", user_create["detail"]["username"] == "alice14")
+        check("用户创建留痕", user_create["detail"]["username"] == alice_name)
         check("用户变更留痕（字段名）", user_update["detail"]["changed"] == ["password", "is_active"])
         blob = json.dumps(logs, ensure_ascii=False)
         check("用户密码不落审计", "alice-pass-1" not in blob and "alice-pass-2" not in blob)
@@ -155,15 +157,15 @@ def main():
               and p1["items"][0]["id"] > p1["items"][1]["id"])
 
         check("禁用用户登录被拒（403）",
-              api_status("/api/auth/login", "POST", {"username": "alice14", "password": "alice-pass-2"}) == 403)
+              api_status("/api/auth/login", "POST", {"username": alice_name, "password": "alice-pass-2"}) == 403)
         # 改回启用再登录
         api(f"/api/users/{ALICE_ID}", "PATCH", {"is_active": True}, token=token)
-        t2 = api("/api/auth/login", "POST", {"username": "alice14", "password": "alice-pass-2"})["access_token"]
+        t2 = api("/api/auth/login", "POST", {"username": alice_name, "password": "alice-pass-2"})["access_token"]
         check("普通用户访问审计接口 → 403", api_status("/api/admin/audit-logs", token=t2) == 403)
         check("未登录访问审计接口 → 401", api_status("/api/admin/audit-logs") == 401)
         # alice 登录后才有自己的留痕，此时按用户名筛选
-        by_user = audit(token, user="alice14")["items"]
-        check("按用户名筛选", by_user and all(i["username"] == "alice14" for i in by_user))
+        by_user = audit(token, user=alice_name)["items"]
+        check("按用户名筛选", by_user and all(i["username"] == alice_name for i in by_user))
 
         # ============ 8. 删除留痕 ============
         api_status(f"/api/apikeys/{KEY_ID}", "DELETE", token=token)
@@ -203,7 +205,7 @@ def main():
             check("详情列渲染字段", "name=" in first_row)
             # 普通用户看不到导航入口
             page.goto(BASE + "/#/login", wait_until="networkidle")
-            page.fill('input[type="text"], input:not([type="password"])', "alice14")
+            page.fill('input[type="text"], input:not([type="password"])', alice_name)
             page.fill('input[type="password"]', "alice-pass-2")
             page.click("button[type=submit], button:has-text('登录')")
             page.wait_for_url("**/#/flows", timeout=10000)
