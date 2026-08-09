@@ -1,5 +1,10 @@
-/* FlowCanvas 浮层组件：中文缩放控件 / 节点悬浮预览 / 快捷键面板。
+/* FlowCanvas 浮层组件：中文缩放控件 / 节点悬浮预览 / 节点搜索浮层 / 快捷键面板。
  * 从 FlowCanvas 拆出（A6 结构优化）：纯展示组件与画布主逻辑解耦。 */
+import type { RefObject } from 'react'
+import type { Node } from '@xyflow/react'
+import { NODE_META } from '../types'
+import type { RFNodeData } from '../lib/dsl'
+import { nodeAccent } from './FlowNodeCard'
 
 /* ============ 自定义中文缩放控件（替代默认英文 Controls，含 C1 缩放百分比显示与 50%/100%/适应画布预设） ============ */
 export function CustomControls({
@@ -141,6 +146,136 @@ export function ShortcutTable({ groups }: { groups: { title: string; items: [str
           </div>
         </div>
       ))}
+    </div>
+  )
+}
+
+/* ============ F2：画布节点搜索浮层（Ctrl+F，画布顶部中央窄条，不挡画布主体） ============
+ * 纯展示：匹配计算 / 定位跳转由 FlowCanvas 负责，本组件只渲染并转发键盘交互。 */
+export function NodeSearchBar({
+  query,
+  onQueryChange,
+  matches,
+  selectedIndex,
+  inputRef,
+  listRef,
+  onMove,
+  onSelect,
+  onClose,
+}: {
+  query: string
+  onQueryChange: (q: string) => void
+  /** 实时过滤后的节点（按画布顺序） */
+  matches: Node[]
+  /** 当前高亮的匹配序号 */
+  selectedIndex: number
+  inputRef: RefObject<HTMLInputElement | null>
+  listRef: RefObject<HTMLDivElement | null>
+  /** ↑/↓ 移动高亮（方向：1 下 / -1 上） */
+  onMove: (dir: 1 | -1) => void
+  /** 鼠标选择某条（设序号并定位） */
+  onSelect: (i: number) => void
+  onClose: () => void
+}) {
+  const showEmpty = query.trim().length > 0 && matches.length === 0
+  return (
+    <div
+      className="absolute left-1/2 top-3 z-30 w-[420px] -translate-x-1/2 overflow-hidden rounded-lg border border-[#3b82f6]/40 bg-[#1c1c1f]/95 shadow-2xl backdrop-blur transition-colors focus-within:border-[#3b82f6]/70 focus-within:ring-2 focus-within:ring-[#3b82f6]/15"
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          onClose()
+          e.stopPropagation()
+        }
+      }}
+    >
+      {/* 输入行：搜索图标 + 输入框（容器 focus-within 承担聚焦态）+ 计数 + 关闭 */}
+      <div className="flex items-center gap-2 px-2.5 py-2">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" className="shrink-0 text-[#6f6f78]">
+          <circle cx="7" cy="7" r="5" stroke="currentColor" strokeWidth="1.4" />
+          <path d="M11 11l3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        </svg>
+        <input
+          ref={inputRef}
+          className="min-w-0 flex-1 bg-transparent text-[13px] text-[#e4e4e7] outline-none placeholder:text-[#6f6f78]"
+          placeholder="搜索节点名称 / 类型 / 数据源…"
+          value={query}
+          onChange={(e) => onQueryChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault()
+              onMove(1)
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault()
+              onMove(-1)
+            } else if (e.key === 'Enter') {
+              e.preventDefault()
+              onSelect(selectedIndex)
+            }
+          }}
+        />
+        <span className="shrink-0 text-[10px] tabular-nums text-[#6f6f78]">
+          {matches.length ? `${selectedIndex + 1}/${matches.length}` : ''}
+        </span>
+        <button
+          onClick={onClose}
+          className="shrink-0 rounded px-1 text-[#6f6f78] hover:text-[#e4e4e7]"
+          title="关闭（Esc）"
+          aria-label="关闭搜索"
+        >
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+            <path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          </svg>
+        </button>
+      </div>
+
+      {/* 结果列表：节点名 + 类型色点 + 数据源名（若有）；↑/↓ 高亮、Enter/点击定位 */}
+      {matches.length > 0 && (
+        <div ref={listRef} className="max-h-44 overflow-y-auto border-t border-[#333338] py-1">
+          {matches.map((n, i) => {
+            const d = n.data as RFNodeData
+            const meta = NODE_META[d.nodeType]
+            const ds = d.datasourceName
+            const active = i === selectedIndex
+            return (
+              <button
+                key={n.id}
+                data-active={active ? 'true' : undefined}
+                onClick={() => onSelect(i)}
+                onMouseEnter={() => onSelect(i)}
+                title={`${d.label || meta?.label} · ${meta?.label}${ds ? ` · ${ds}` : ''}`}
+                className={`flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs ${
+                  active ? 'bg-[#3b82f6]/20 text-[#e4e4e7]' : 'text-[#a1a1aa] hover:bg-[#2b2b30]'
+                }`}
+              >
+                <span
+                  className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ background: nodeAccent(d.nodeType) }}
+                />
+                <span className="min-w-0 flex-1 truncate">{d.label || meta?.label}</span>
+                {ds && (
+                  <span className="max-w-[150px] shrink-0 truncate text-[10px] text-[#6f6f78]" title={ds}>
+                    {ds}
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      {/* 未找到匹配节点 */}
+      {showEmpty && (
+        <div className="border-t border-[#333338] px-3 py-3 text-center text-[11px] text-[#6f6f78]">
+          未找到匹配节点
+        </div>
+      )}
+
+      {/* 操作提示条 */}
+      <div className="flex items-center justify-between border-t border-[#333338] bg-[#232327]/60 px-2.5 py-1 text-[10px] text-[#6f6f78]">
+        <span>↑/↓ 选择 · Enter 定位</span>
+        <span>Esc 关闭</span>
+      </div>
     </div>
   )
 }
