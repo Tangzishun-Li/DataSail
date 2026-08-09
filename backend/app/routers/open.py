@@ -99,6 +99,10 @@ def _check_key_valid(api_key, flow_id: int, db: Session) -> None:
             raise HTTPException(status_code=403, detail="API Key 已过期")
     if api_key.flow_id is not None and api_key.flow_id != flow_id:
         raise HTTPException(status_code=403, detail="API Key 无权访问该流程")
+    # H2 使用审计：校验通过即视为「使用」，打点最近使用时间/来源（session 内 set，
+    # 由后续 record_run 的 commit 一并落库；量小，每次调用都更新无碍）
+    api_key.last_used_at = datetime.now(timezone.utc)
+    api_key.last_used_source = "open"
 
 
 def _check_key(api_key, flow_id: int, db: Session) -> int:

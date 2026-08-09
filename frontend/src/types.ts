@@ -116,6 +116,9 @@ export interface ApiKeyItem {
   rate_limit_per_minute: number
   enabled: boolean
   owner_id?: number | null
+  /** H2 使用审计：最近一次成功鉴权时间（null = 从未使用，僵尸 Key 排查） */
+  last_used_at: string | null
+  last_used_source?: string | null
 }
 
 /** 单节点输出帧：schema + records；W1 起含截断标记（_truncated + warning 文案），W8 起含 mock 标记 */

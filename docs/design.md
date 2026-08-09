@@ -178,7 +178,7 @@ DataSail/
 
 - 数据源密码：Fernet（密钥来自 `DATASAIL_SECRET_KEY` env，自动生成持久化）。
 - 管理端：JWT 登录（用户表，默认 admin/admin123 引导改密）。
-- 开放端口：`POST/GET /api/open/{flow_id}/{version}`，独立 API Key（绑定 flow 作用域、过期时间、每分钟限流，Redis 计数，无 Redis 时降级内存计数）。GET 的 query string 即流程参数（JSON 可解析的自动转类型）。`?page&page_size` 分页（meta 返回 total/page/page_size），`Accept: text/csv` 或 `?format=csv` 导出 CSV（utf-8-sig BOM，Excel 友好）。每次调用（含限流拒绝与执行失败）写入 `flow_runs` 表，试运行（source=debug）也记录；删除流程时级联清理运行历史与绑定 Key。
+- 开放端口：`POST/GET /api/open/{flow_id}/{version}`，独立 API Key（绑定 flow 作用域、过期时间、每分钟限流，Redis 计数，无 Redis 时降级内存计数）。GET 的 query string 即流程参数（JSON 可解析的自动转类型）。`?page&page_size` 分页（meta 返回 total/page/page_size），`Accept: text/csv` 或 `?format=csv` 导出 CSV（utf-8-sig BOM，Excel 友好）。每次调用（含限流拒绝与执行失败）写入 `flow_runs` 表，试运行（source=debug）也记录；删除流程时级联清理运行历史与绑定 Key。API Key 列表可见最近使用时间（last_used_at，未使用为「从未使用」），便于清理僵尸 Key。
 
 ## 4. 阶段划分（交付节奏）
 

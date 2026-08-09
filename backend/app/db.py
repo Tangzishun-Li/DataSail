@@ -74,7 +74,12 @@ _MIGRATE_COLUMNS = {
     "datasources": {"owner_id": "INTEGER", "tags": "JSON"},
     # F9：流程星标收藏（列表置顶）
     "flows": {"owner_id": "INTEGER", "starred": "BOOLEAN NOT NULL DEFAULT 0"},
-    "api_keys": {"owner_id": "INTEGER"},
+    "api_keys": {
+        "owner_id": "INTEGER",
+        # H2 使用审计：存量库补列（空 = 从未使用）
+        "last_used_at": "DATETIME",
+        "last_used_source": "VARCHAR(16)",
+    },
     # Run 13：定时任务失败重试
     "flow_schedules": {
         "owner_id": "INTEGER",
