@@ -406,7 +406,7 @@ def debug_run(
         flow_id,
         user.username,
         result.duration_ms,
-        row_count,
+        row_count(result.output),
     )
     return {
         "output": result.output,
