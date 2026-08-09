@@ -1,11 +1,61 @@
 # DataSail 数帆
 
-面向数据库处理的低代码平台 MVP（类似 Dify/Coze 的架构思路，核心是**数据流**而非 LLM 编排）：
+面向数据库处理的低代码平台：连接外部数据库，在 React Flow 画布上编排数据流，一键发布为带鉴权的 REST API（类 Dify/Coze 架构思路，核心是**数据流**而非 LLM 编排）。
 
-1. **连接外部数据库** — MySQL / PostgreSQL / SQLite（密码 Fernet 加密存储）
-2. **可视化流程编排** — React Flow 画布：查询 → 过滤 → 聚合 → 转换 → 输出
-3. **一键发布为 REST API** — 独立 API Key 鉴权、作用域、过期、限流、版本管理
-4. **SQL 节点支持 TTL 结果缓存** — 相同参数组合在缓存有效期（秒）内复用查询结果，定时任务/开放端口高频调用不再重复压库
+- 官网：`website/index.html`（随 Run16 落地）
+- 源码：[https://github.com/Tangzishun-Li/DataSail](https://github.com/Tangzishun-Li/DataSail)
+- 状态：开发迭代中 · 构建 ✅（pytest / tsc / vite build / Playwright 冒烟）· 版本 v0.1.0（统一版本口径见 docs/versioning.md，随 Run16 落地）
+
+## 功能矩阵
+
+| 分类 | 已有功能 |
+|------|---------|
+| **画布编排** | React Flow 可视化画布（深色主题、小地图按节点类型着色、自定义中文缩放控件、触控板手势平移/捏合、鼠标拖拽 + Ctrl 滚轮缩放）；自动分层布局（零重叠、长层折行、按实际渲染尺寸自愈） |
+| | 双轨编辑：可视化 / JSON 模式互转；撤销/重做 60 步；未保存提醒；试运行/发布前自动保存 |
+| | 流程模板库：空白骨架 / 查询→过滤→输出 / 常量数据演示 + 15 套场景模板（模板选择器） |
+| | 节点分组 + 批量操作（框选成组、组内整体移动、复制/删除/对齐）；节点右键菜单（复制/删除/断开全部连线） |
+| | 字段字典（字段名→中文备注，随 DSL 持久化）、节点备注多行编辑、试运行中间输出（节点名/行数/字段数 + 画布定位）、调用记录弹窗 |
+| | 流程管理：复制 / 归档 / 导入导出 / 只读分享 / 版本对比与回滚 / 测试用例集（保存参数与期望输出，一键回归逐行 diff） |
+| **数据接入** | 数据源管理：MySQL / PostgreSQL / SQLite（密码 Fernet 加密落库） |
+| | 文件数据源：CSV / Excel 上传（多 sheet、单元格类型自动识别、属性面板预览） |
+| | HTTP 请求节点：调用外部 REST API（URL/请求头/请求体 `{{参数}}` 模板、JSON 自动转数据帧、`data_path` 点分路径提取） |
+| | CSV 粘贴即用（无需数据库）；常量数据节点（粘贴 JSON 批量导入） |
+| **数据处理** | SQL 查询：`{{name}}` 绑定参数防注入 + sqlparse 只读校验（拦截 DDL/DML/多语句/危险函数）；SQL 节点支持 TTL 结果缓存（相同参数组合在缓存有效期秒内复用，定时/开放端口高频调用不再重复压库） |
+| | transform：map / filter / aggregate / dedup / compute / sort / limit |
+| | join（INNER/LEFT，重名字段自动加前缀）；union（合并/交集/差集）；branch 条件路由（true/false 出边逐条分流） |
+| | script 脚本计算（逐条表达式顺序求值，AST 白名单沙箱）；chart 图表节点（引擎聚合 + ECharts 渲染） |
+| **开放端口** | 一键发布为 REST API：`/api/open/{flow_id}/{version}`，版本号不可变（新版本不影响旧版本） |
+| | API Key 独立鉴权体系：绑定流程作用域、过期时间、每分钟限流（Redis 计数，无 Redis 降级内存） |
+| | POST / GET / HEAD 三种调用方式；query 参数自动转类型；分页（total/page/page_size）；CSV 导出（`format=csv` 或 `Accept: text/csv`） |
+| | Webhook 公开触发（token 即密钥，运行最新已发布版本）；运行历史入账（open/debug/schedule/webhook 来源，参数只记名称不记值） |
+| **运维监控** | 监控页：按天运行量/成功率/平均耗时（近 7/30 天）、Top 流程调用量/失败数、来源分布、限流次数，30s 自动刷新 |
+| | 定时任务：5 段 cron（Asia/Shanghai）、Celery beat 每 30s 扫描到期任务、`{{today}}/{{yesterday}}/{{now}}` 占位符、暂停/恢复/立即运行 |
+| | 多用户与权限：JWT 登录、资源归属隔离（普通用户仅见自己，越权统一 404）、管理员用户管理（创建/重置密码/禁用，防自锁） |
+| | 内置文档页（操作手册 + 思维导图） |
+| **桌面端** | Tauri 2 桌面客户端（macOS）：与 Web 版完全同源前端，一键脚本自动拉起后端 |
+| | 后端地址三档解析：环境变量 `DATASAIL_API_BASE` → 配置文件 `api_base` → 默认本机 |
+
+## 架构
+
+```text
+┌───────────────┐   REST/JSON    ┌─────────────────┐     DSL      ┌──────────────────┐
+│  React Flow    │ ────────────▶ │     FastAPI      │ ───────────▶ │  引擎 DSL 执行器    │
+│  画布前端       │ ◀──────────── │ （JWT/Key 鉴权、   │ ◀─────────── │ （拓扑排序逐节点执行） │
+└───────────────┘               │  限流、版本路由）   │             └──────────────────┘
+                                └─────────────────┘                        │
+                                        │ ▲                       执行/读取  │
+                               SQLAlchemy│ │                                ▼
+                                        ▼ │              ┌──────────────────────────┐
+                                 SQLite 元数据库            │ 数据源：MySQL/PG/SQLite、    │
+                               （流程/Key/运行记录）          │ CSV/Excel/HTTP/常量         │
+                                                           │ 执行器：定时任务/Webhook     │
+                                                           └──────────────────────────┘
+```
+
+- **前端（React Flow 画布）**：可视化编排流程，DSL 与画布双向转换，试运行结果实时回显。
+- **后端（FastAPI）**：REST 接口、登录态与 API Key 双重鉴权、限流、版本路由；SQLite 存元数据（流程/Key/运行记录）。
+- **引擎（DSL 执行器）**：`nodes + edges` 经拓扑排序逐节点执行，节点间传递统一数据帧 `{schema, records}`；SQL 参数一律走绑定参数，杜绝注入。
+- **数据源与执行器**：引擎只面向统一接口读写外部数据（数据库/文件/HTTP），并可由定时任务、Webhook 或开放端口触发。
 
 ## 快速开始
 
@@ -56,6 +106,7 @@ npm run tauri build    # 发布：产出 DataSail.app（target/release/bundle/ma
 `scripts/open-desktop.sh` 会先检查 `http://127.0.0.1:8000/api/health`，后端未运行时自动用 `backend/.venv` 启动，再打开 `DataSail.app`。构建后也可以直接把 `desktop/src-tauri/target/release/bundle/macos/DataSail.app` 拖到「应用程序」或桌面双击使用。
 
 桌面 App 的后端地址解析优先级：
+
 1. 环境变量 `DATASAIL_API_BASE`（如 `http://192.168.1.10:8000`）
 2. 配置文件 `<app_config_dir>/config.json` 的 `api_base` 字段（macOS 为 `~/Library/Application Support/com.datasail.desktop/config.json`）
 3. 默认 `http://127.0.0.1:8000`（本机后端）
@@ -95,15 +146,17 @@ npm run tauri build    # 发布：产出 DataSail.app（target/release/bundle/ma
 | 类型 | 作用 |
 |------|------|
 | `start` | 开始：声明请求参数（名称/类型/必填/默认值），默认值自动注入 SQL 与表达式，试运行自动生成参数表单 |
-| `sql_source` | SQL 查询（参数模板 `{{name}}` 绑定参数，防注入；参数来自开始节点或请求体 `input.xxx`；`cache_ttl` 秒内同参数结果缓存复用） |
+| `sql_source` | SQL 查询（参数模板 `{{name}}` 绑定参数，防注入；参数来自开始节点或请求体 `input.xxx`） |
 | `http_source` | HTTP 请求：调用外部 REST API（GET/POST/PUT…），URL/请求头/请求体支持 `{{参数}}` 模板，JSON 响应自动转数据帧，`data_path` 点分路径提取 |
 | `csv_source` | CSV 数据：粘贴 CSV 文本即成为数据源（无需数据库），支持分隔符/表头配置，单元格自动识别数值类型 |
+| `excel_source` | Excel 数据：上传的 .xlsx 文件即成为数据源（多 sheet、类型自动识别） |
 | `join` | 表连接：按 key 合并两个上游输出（INNER/LEFT），重名字段自动加前缀 |
 | `transform` | map / filter / aggregate / dedup / compute / sort（多字段升降序）/ limit（分页截断） |
 | `branch` | 条件路由：出边带 `condition: true/false`，逐条记录分流 |
 | `constant` | 常量数据：手工录入一组行，供 join/union 使用（支持粘贴 JSON 批量导入） |
 | `union` | 集合运算：多路输入合并 / 交集 / 差集 |
 | `script` | 脚本计算：逐条表达式顺序求值，后一条可用前一条结果 |
+| `chart` | 图表：引擎聚合 + ECharts 渲染（柱/线/饼），可与数据输出并存 |
 | `output` | JSON 响应：字段裁剪 + 重命名 |
 
 > 注：流程建议使用**一个**输出节点；分支两条路径可汇入同一输出节点。
@@ -115,19 +168,19 @@ npm run tauri build    # 发布：产出 DataSail.app（target/release/bundle/ma
 ```bash
 # 1) POST：请求体即流程参数
 curl -X POST http://localhost:8080/api/open/1/v1 \
-  -H "Authorization: Bearer <Key>" \
+  -H "Authorization: Bearer ***" \
   -H "Content-Type: application/json" \
   -d '{"status": "PAID"}'
 
 # 2) GET：query string 即流程参数（JSON 可解析的自动转类型，如 ?ids=["1","2"]）
 curl "http://localhost:8080/api/open/1/v1?status=PAID&min_amount=100" \
-  -H "Authorization: Bearer <Key>"
+  -H "Authorization: Bearer ***"
 
 # 3) 分页 + CSV 导出（输出为记录列表时）
 curl -X POST "http://localhost:8080/api/open/1/v1?page=2&page_size=20" \
-  -H "Authorization: Bearer <Key>" -d '{"status": "PAID"}'   # meta 返回 total/page/page_size
+  -H "Authorization: Bearer ***" -d '{"status": "PAID"}'   # meta 返回 total/page/page_size
 curl "http://localhost:8080/api/open/1/v1?status=PAID&format=csv" \
-  -H "Authorization: Bearer <Key>" -o orders.csv              # 或 Accept: text/csv
+  -H "Authorization: Bearer ***" -o orders.csv              # 或 Accept: text/csv
 ```
 
 **运行历史**：每次开放端口调用与画布试运行都会记录（参数只记名称不记值），
@@ -140,7 +193,7 @@ curl "http://localhost:8080/api/open/1/v1?status=PAID&format=csv" \
 ```bash
 # 创建定时任务（5 段 cron，Asia/Shanghai 时区；参数支持占位符）
 curl -X POST http://localhost:8080/api/schedules \
-  -H "Authorization: Bearer <登录token>" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer ***" -H "Content-Type: application/json" \
   -d '{
     "name": "每日销量同步",
     "flow_id": 1, "version": "v1",
@@ -150,7 +203,7 @@ curl -X POST http://localhost:8080/api/schedules \
 
 # 立即运行一次（不等到点，结果入运行历史）
 curl -X POST http://localhost:8080/api/schedules/1/run \
-  -H "Authorization: Bearer <登录token>"
+  -H "Authorization: Bearer ***"
 ```
 
 - 触发机制：Celery beat 每 30s 扫描到期任务（`docker compose` 的 worker 已内置 beat；任务支持暂停/恢复）
@@ -165,6 +218,36 @@ curl -X POST http://localhost:8080/api/schedules/1/run \
 - **连接信息加密**：数据库密码 Fernet 加密落库
 - **表达式沙箱**：transform/branch 的表达式走 AST 白名单求值，禁止属性访问/任意调用
 
+## 文档区
+
+| 文档 | 说明 |
+|------|------|
+| [docs/design.md](docs/design.md) | 详细设计（已就位） |
+| [examples/inventory/README.md](examples/inventory/README.md) | 进销存验证 Demo 说明（已就位） |
+| CHANGELOG.md（随 Run16 落地） | 变更记录 |
+| docs/versioning.md（随 Run16 落地） | 版本规范 |
+| docs/roadmap.md（随 Run16 落地） | 路线图（含特大级展望） |
+| docs/update.md（随 Run16 落地） | 更新说明 |
+| docs/轨迹日志.md（随 Run16 落地） | 每轮迭代轨迹（发现 → 决策 → 落地） |
+
+## 开发约定
+
+```bash
+# 后端测试（注意：需去掉全局 PYTHONPATH，避免撞到其他 venv 的依赖）
+cd backend && env -u PYTHONPATH .venv/bin/python -m pytest
+
+# 前端类型检查 + 构建
+cd frontend && npx tsc --noEmit && npx vite build
+
+# Playwright 冒烟（真实浏览器全链路，脚本在 scripts/e2e_run*.py，需先启动前后端）
+env -u PYTHONPATH .venv/bin/python scripts/e2e_run14.py
+
+# 前端本地开发（vite 8 默认只绑 ::1，需显式指定 127.0.0.1 供 Playwright 连接）
+cd frontend && npm run dev -- --host 127.0.0.1
+```
+
+验收三层：后端 pytest 全绿 → 前端 tsc + vite build 通过 → Playwright 无头冒烟（0 JS error）。
+
 ## 项目结构
 
 ```
@@ -175,40 +258,22 @@ backend/app/
     nodes.py     #   节点执行器（含安全表达式求值）
     validator.py #   拓扑排序 + 循环检测
     engine.py    #   Engine.run 主入口
-  routers/       # auth / datasources / flows / apikeys / open / runs（运行历史）/ schedules（定时任务）
+  routers/       # auth / datasources / flows / apikeys / open / runs（运行历史）/ schedules（定时任务）/ shares / webhooks / stats / testcases
   scheduler.py   # 定时任务核心：cron 校验 / next_run_at / 参数占位符渲染 / 到期扫描执行
   tasks.py       # Celery 异步任务 + beat 心跳（每 30s 扫描到期定时任务）
 frontend/src/
   components/    # NodePalette / FlowCanvas / PropertyPanel / FlowNodeCard / ui（现代化控件库）
-  pages/         # Login / Flows / FlowEditor / DataSources / ApiKeys / Docs（内置文档）
+  pages/         # Login / Flows / FlowEditor / DataSources / ApiKeys / Docs / Monitor / Schedules / Share / Users
   lib/dsl.ts     # DSL <-> React Flow 互转
   lib/layout.ts  # 分层自动布局（自动化生成流程不重叠）
 desktop/         # Tauri 2 桌面客户端壳（加载 frontend 构建产物）
   src-tauri/     # Rust：窗口 + get_api_base/log_msg 命令 + 页面加载诊断
 ```
 
-详细设计见 [docs/design.md](docs/design.md)。
+## 示例 Demo
 
-## 测试
-
-```bash
-cd backend
-uv run pytest          # 99 个测试
-cd frontend
-npm run test:layout    # 布局回归：真实 19 节点链零重叠 / 折行 / 高低混排 / 幂等
-```
-
-- 引擎单测：每个节点类型（start/join/sort/limit/union/constant/script）+ 分支路由 + 参数注入 + SQL 注入防护
-- 定时任务单测：cron 校验/下次触发计算/占位符渲染/创建/启停/立即运行/到期扫描执行/级联删除
-- 集成测试：SQLite 模拟外部库 + httpx 测试客户端，覆盖 登录→数据源→流程→发布→Key→开放端口 全链路
-- 前端：`npx tsc --noEmit` + `npx vite build`；Playwright 无头冒烟（双轨编辑/未保存提醒/归档/文档/自动布局，0 JS error）
-- 布局保证：节点按拓扑分层排布，列宽/行高用「上一节点实际尺寸 + 间距」累计，任何高低宽窄组合都不重叠；
-  长层（>6 同级节点）自动并排折行；打开/JSON 应用/自动整理后还会按**实际渲染尺寸**自愈一次（长 SQL 等撑宽卡片也不会叠）
-
-## 进销存验证 Demo
-
-用平台搭建简易进销存（商品/入库/出库 → 库存查询、库存预警、销售汇总），
-含真实业务 SQL 的坑位说明（明细表 JOIN 放大问题）。一键运行：
+**进销存验证**：用平台搭建简易进销存（商品/入库/出库 → 库存查询、库存预警、销售汇总），
+含真实业务 SQL 的坑位说明（明细表 JOIN 放大问题）：
 
 ```bash
 cd examples/inventory
@@ -216,11 +281,7 @@ python3 seed.py              # 生成演示库
 python3 setup_demo.py        # 自动搭建 3 个流程 + 发布 + 开放端口调用验证
 ```
 
-详见 [examples/inventory/README.md](examples/inventory/README.md)。
-
-## 思维链基准 Demo（加长版 18 节点）
-
-「电商经营分析」思维链：订单×商品×用户 → 毛利脚本计算 → 阈值分支 → 双路合并 → TopN，
+**思维链基准（加长版 18 节点）**：「电商经营分析」思维链：订单×商品×用户 → 毛利脚本计算 → 阈值分支 → 双路合并 → TopN，
 横跨 6 层，打开时自动分层布局（不重叠、有条理）——验证自动化生成流程的基准：
 
 ```bash
@@ -231,22 +292,6 @@ python3 setup_demo.py        # 搭建 18 节点长链 + 试运行 + 发布 v1/v2
 
 对应思维导图见 App 内「文档」页第 6 节。
 
-## 阶段状态
+---
 
-| 阶段 | 内容 | 状态 |
-|------|------|------|
-| 1 | 执行引擎 + DSL + 单测 | ✅ |
-| 2 | API 发布层（Key/限流/版本路由）+ Celery | ✅ |
-| 3 | React Flow 画布 | ✅ |
-| 4 | 数据源管理 UI + debug run | ✅ |
-| 5 | 桌面客户端（Tauri 壳，与 Web 同前端） | ✅ |
-| 6 | UI 成熟化（深色主题/去 emoji）+ 新节点（start/join/sort/limit）+ 进销存验证 | ✅ |
-| 7 | 操作/UI 优化：现代化下拉、双轨编辑（可视化/JSON）、未保存提醒、流程操作（复制/归档）、内置文档、自动布局、新节点（union/constant/script）、思维链基准 | ✅ |
-| 8 | 开放数据端口增强：GET 调用（query 参数自动转类型）、分页（total/page/page_size）、CSV 导出（Accept/format）、运行历史（open/debug 记录 + 编辑器「调用记录」弹窗 + 级联清理） | ✅ |
-| 9 | 定时任务：cron 周期执行已发布流程（Celery beat 30s 心跳 + 立即运行 + 暂停/恢复 + 参数占位符 {{today}}/{{yesterday}}/{{now}} + 运行历史 source=schedule + 管理页） | ✅ |
-| 10 | 运行监控图表：统计 API（按天运行量/成功率/平均耗时，近 7/30 天；Top 流程调用量/失败数；来源分布 open/debug/schedule；限流次数）+「监控」页（CSS 自绘图表、30s 自动刷新）+ 监控 E2E 冒烟 | ✅ |
-| 10 | 多用户权限：用户管理（管理员创建用户/重置密码/禁用/角色，防自锁）、资源归属隔离（数据源/流程/API Key/定时任务/运行历史/统计按 owner 隔离——普通用户仅见自己、管理员全量，越权统一 404）、存量库自动迁移补列 + owner 回填、前端用户管理页 + 登录态提示（顶栏用户名/角色徽标、401 自动登出） | ✅ |
-| 11 | 编辑体验大改（12 条反馈逐项落地）：Office/WPS 风格功能区（文件/编辑/运行/视图/数据分类工具条）、沉浸式编辑（画布内隐藏全局 TAB，防误点丢编辑）、撤销/重做（Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z、Ctrl+Y + 功能区按钮，60 步历史）、触控板手势（双指滑动平移跟手、捏合缩放；鼠标拖拽平移、Ctrl+滚轮缩放）、小地图点击跳转、字段字典（字段名→中文备注，试运行结果表头/画布属性面板/节点编辑三处可见，随 DSL 持久化）、备注点击弹出多行编辑+悬停全文、页面不随侧栏高度滚动（面板各自滚动）、试运行参数说明 tooltip、节点计数浮标去掉冗长操作提示、调用记录验证真实落库 | ✅ |
-| 12 | 画布体验大改（分诊 12 项）：新建流程自动带「开始」节点 + 后端允许空 DSL 创建（「至少一个节点」校验推迟到发布/试运行，主路径不再 422）；模板创建（空白/查询→过滤→输出骨架/常量数据演示）+ 空画布引导浮层；复制端口死链修复（统一用运行时 API base，桌面端/版本下拉均复制真实调用地址）；打开长流程不再蚂蚁字（fitView 最小缩放 0.5 + 打开定位「开始」节点 + 视口记忆 localStorage 按流程恢复）；节点卡片显示名（join 显示「订单明细 + 商品目录」、SQL 显示数据源名称，不再泄漏 n4/#5 内部 ID）；试运行中间输出显示节点名+类型色点+行数/字段数，点击「定位」高亮画布节点并居中；浮点噪声格式化（千分位+最多 6 位小数）；节点右键菜单（复制/删除/断开全部连线）；隐藏 React Flow 水印 + 自定义中文缩放控件 + 小地图按节点类型着色；运行前自动保存（试运行/发布前未保存先落库） | ✅ |
-
-二期规划：插件市场、资源分享/分配协作。
+开源许可：[MIT](LICENSE)（如需要更换协议请直接改 LICENSE 文件）。
