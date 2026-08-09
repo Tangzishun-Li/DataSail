@@ -205,10 +205,10 @@ def main():
 
         # ============ 9. 节点右键菜单不受影响 ============
         page.locator(".react-flow__node").first.click(button="right")
-        node_menu = page.locator("div.fixed.z-50.w-40")
+        node_menu = page.locator("div.fixed.z-50.w-44")
         node_menu.wait_for(timeout=3000)
         nt = "|".join(b.inner_text().strip() for b in node_menu.locator("button").all())
-        check("节点右键菜单仍正常", "复制节点" in nt and "删除节点" in nt, nt)
+        check("节点右键菜单仍正常", "复制" in nt and "删除" in nt, nt)
         cx, cy = find_blank_point(page)
         page.mouse.click(cx, cy, button="left")
         node_menu.wait_for(state="detached", timeout=3000)

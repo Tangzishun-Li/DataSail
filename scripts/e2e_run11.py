@@ -91,7 +91,9 @@ def main():
         )
         check("编辑器页面不随侧栏高度滚动", no_scroll)
 
-        # 问题6：试运行参数栏带解释 tooltip（P2：无参数流程参数栏默认折叠，先点「参数」展开）
+        # 问题6：试运行参数栏带解释 tooltip（P2：无参数流程参数栏默认折叠，先回「运行」标签再点「参数」展开）
+        page.get_by_role("button", name="运行", exact=True).click()
+        page.wait_for_timeout(300)
         if page.locator("span[title*='试运行参数 =']").count() == 0:
             page.get_by_role("button", name="参数", exact=True).click()
             page.wait_for_timeout(400)
@@ -144,7 +146,7 @@ def main():
         # 保存流程（把字段字典/备注持久化）
         page.get_by_role("button", name="文件", exact=True).click()
         page.wait_for_timeout(200)
-        page.get_by_role("button", name="保存").click()
+        page.locator("button[title='保存（Ctrl/Cmd+S）']").click()
         page.wait_for_timeout(800)
         check("保存流程成功", page.locator("text=已保存").count() > 0 or page.locator("text=未保存").count() == 0)
 
