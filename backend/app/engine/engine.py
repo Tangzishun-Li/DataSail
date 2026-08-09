@@ -16,11 +16,8 @@ from .dsl import (
 from .nodes import (
     ConnectionProvider, FileProvider, execute_branch, execute_constant,
     execute_csv_source, execute_excel_source, execute_http_source, execute_join,
-    execute_output, execute_chart, execute_script, execute_sql_source, execute_start,
-    execute_transform, execute_union, execute_validate,
-
-    execute_output, execute_script, execute_sql_source, execute_start,
-    execute_transform, execute_union, execute_window,
+    execute_chart, execute_output, execute_script, execute_sql_source, execute_start,
+    execute_transform, execute_union, execute_validate, execute_window,
 )
 from .validator import incoming_edges, outgoing_edges, validate
 
