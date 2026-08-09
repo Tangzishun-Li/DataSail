@@ -183,3 +183,30 @@ qa8 任务迭代预算耗尽后由接替任务（t_cdf60eee）完成。origin/ma
 3. **safe_eval {{模板}} 渲染丢失**（A5 合并 common.py 时未带上 main 的 _EXPR_TEMPLATE_RE）→ 补回，test_nodes 3 条转绿（b9f6432）。
 4. **auto-merge 丢内容**：PropertyPanel/FEP 的 git 自动合并只保留部分 main 内容 → 直接取 main 完整版（b9f6432）。
 5. e2e 脚本适配 wave-2 UI：d3/b1 补「忽略并继续」体检放行、b1 改 CodeMirror 剪贴板写入（f6fb7fd）。
+
+---
+
+## 第三轮：101-commit 全量并入后的回归收尾（bcf489e → 1cb7004）
+
+### 合并暴露的 main 侧真实缺陷（修复于本分支）
+| 缺陷 | 根因 | 修复 |
+|---|---|---|
+| 试运行静默失效 | main 版 FEP `onClick={runDebug}` 把点击事件当 override 参数（无 start 参数流程收到 MouseEvent） | `() => runDebug()`（f6fb7fd） |
+| toast 无限递归 Maximum call stack | onToast 监听与 toast 事件同名 | 形状守卫 `{ok,text,type}`（6bb7e85） |
+| 保存后「未保存」徽标残留 | saveEpoch 缺失：ref 更新不触发重渲染 | saveEpoch state（766da43） |
+| Webhook 重新生成/撤销无二次确认 | A4 功能未进 main | WebhookDialog 确认框（1cb7004） |
+| 定时任务弹窗无 Enter 提交/autoFocus | A4 功能未进 main | SchedulesPage（1cb7004） |
+| 发布无「发布中…」禁用态 | A4 功能未进 main | publishing state（1cb7004） |
+| 缺参不聚焦第一个错误字段 | A4 功能未进 main | data-invalid + focus（1cb7004） |
+
+### 测试基建修正
+- run16_e2 改用 DS_E2E_API 环境变量（此前一直打到遗留 :8001 旧后端）
+- run17_a4 toast 选择器适配 main 版 Toast（role=status，无 data-testid）
+- run18_d5 适配分组节点库（输入/处理/输出三组 + validate/window）
+- run12 复制菜单 exact（「复制节点 ID」vs「复制」）、run12_features 模板分类 + 名称提交、run14_d4 幂等化、run11 运行标签/保存按钮定位、run17_c3 菜单 w-44
+
+### 最终回归（干净实例验证）
+- pytest **361/361**；前端 build ✅ lint 0 errors ✅
+- 43/47 脚本通过（run7/8/9/10 为历史前提类：种子库/首启态/日期漂移，历来不在范围）
+- 全绿清单：run11 30/30、run12 23/23、run12_features 18/18、run13 36/36、run13_c1 22/22、run13_features 40/40、run13_c3 7/7、run14 23/23、run14_a1p/a2/b1/d1/d2/d4、run15/15_d1、run16/16_b4/16_c4 32/32/16_e2 20/20、run17_a4 26/26/b5/c1/c3 20/20/c5/d2/d3、run18_d4 17/17/d5 25/25、run19_a7/b6/c6、run20_c6/c8/e1/e3/e4 23/23、run_a6/b2/c2、runA5
+- 分支已 push，PR #11 已更新（第三轮回归报告），等待人工评审
