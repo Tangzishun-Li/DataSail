@@ -50,9 +50,6 @@
     }
   },
   "plugins": {
-    "shell": {
-      "open": true
-    },
     "updater": {
       "active": false,
       "endpoints": [],
