@@ -191,7 +191,23 @@ export default function UsersPage() {
               {users.length === 0 && (
                 <tr>
                   <td colSpan={6}>
-                    <EmptyState bare compact title="暂无用户" description="管理员可创建用户并分配角色；普通用户仅能看到自己创建的资源。" />
+                    <EmptyState
+                      bare
+                      compact
+                      title="暂无用户"
+                      description="管理员可创建用户并分配角色；普通用户仅能看到自己创建的资源。"
+                      action={
+                        <button
+                          onClick={() => {
+                            document.querySelector('form')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                            document.querySelector<HTMLInputElement>('form input')?.focus()
+                          }}
+                          className="btn btn-primary"
+                        >
+                          去创建用户
+                        </button>
+                      }
+                    />
                   </td>
                 </tr>
               )}

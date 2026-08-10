@@ -557,7 +557,26 @@ export default function FlowsPage() {
         filter === 'trash' ? (
           <EmptyState title="回收站是空的" description="删除的流程会先移入回收站，可随时恢复；彻底删除后不可找回" />
         ) : filter === 'archived' ? (
-          <EmptyState title="没有归档的流程" description="把不再使用的流程归档到这里，可随时取消归档" />
+          <EmptyState
+            title="没有归档的流程"
+            description="把不再使用的流程归档到这里，可随时取消归档"
+            action={
+              <button onClick={() => setFilter('all')} className="btn">
+                返回全部流程
+              </button>
+            }
+            secondaryAction={
+              <button
+                onClick={() => {
+                  setFilter('all')
+                  setCreating(true)
+                }}
+                className="btn btn-primary"
+              >
+                去创建流程
+              </button>
+            }
+          />
         ) : (
           <EmptyState
             title="还没有流程"

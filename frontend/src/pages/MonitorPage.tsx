@@ -1345,6 +1345,23 @@ export default function MonitorPage() {
                   ? '试试放宽筛选条件，或切换到「近 30 天」窗口。'
                   : '窗口内还没有运行记录。去「流程」页试运行，或发布后调用开放端口，记录会出现在这里。'
               }
+              action={
+                runs?.length ? (
+                  <button
+                    onClick={() => {
+                      setFlowFilter('')
+                      setRangeMode('7')
+                    }}
+                    className="btn"
+                  >
+                    清除筛选
+                  </button>
+                ) : (
+                  <button onClick={() => navigate('/flows')} className="btn btn-primary">
+                    去试运行
+                  </button>
+                )
+              }
             />
           </div>
         ) : (

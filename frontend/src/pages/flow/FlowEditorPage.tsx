@@ -295,6 +295,8 @@ export default function FlowEditorPage() {
     savedRef.current = snapshot()
     setLeavePending(null)
     if (target === 'back') navigate('/flows')
+    // M7：空画布胶囊行「查看示例」等路径目标（HashRouter 下 navigate 自动处理 # 片段）
+    else if (target.startsWith('/')) navigate(target)
     else window.location.hash = target
   }
   // C5 对齐菜单：点击任意处关闭
@@ -784,11 +786,21 @@ export default function FlowEditorPage() {
   useEffect(() => {
     const fn = (e: Event) => onTemplateRef.current(e)
     const openPicker = () => setPickerOpen(true)
+    // M7：空画布胶囊行事件——导入 .flow.json（复用功能区导入 handler）/ 查看示例（文档深链）
+    const importFlow = () => importFileRef.current?.click()
+    const openExamples = () => {
+      if (dirtyRef.current) setLeavePending({ target: '/docs#sec-benchmark' })
+      else navigate('/docs#sec-benchmark')
+    }
     window.addEventListener('datasail:apply-template', fn)
     window.addEventListener('datasail:open-template-picker', openPicker)
+    window.addEventListener('datasail:import-flow', importFlow)
+    window.addEventListener('datasail:open-examples', openExamples)
     return () => {
       window.removeEventListener('datasail:apply-template', fn)
       window.removeEventListener('datasail:open-template-picker', openPicker)
+      window.removeEventListener('datasail:import-flow', importFlow)
+      window.removeEventListener('datasail:open-examples', openExamples)
     }
   }, [])
 
@@ -1182,17 +1194,6 @@ export default function FlowEditorPage() {
                 <RibbonTool icon={RIBBON_ICONS.archive} label="归档" onClick={() => setConfirmAction('archive')} />
                 <RibbonTool icon={RIBBON_ICONS.trash} label="删除" danger onClick={() => setConfirmAction('delete')} />
               </RibbonGroup>
-              {/* 导入文件选择（隐藏 input） */}
-              <input
-                ref={importFileRef}
-                type="file"
-                accept=".json,application/json"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0]
-                  if (f) importFlowFile(f)
-                }}
-              />
             </>
           )}
           {ribbonTab === 'edit' && (
@@ -1302,6 +1303,19 @@ export default function FlowEditorPage() {
           )}
         </div>
       )}
+
+      {/* 导入文件选择（隐藏 input；M7：提升到功能区之外常驻挂载，空画布「导入 .flow.json」胶囊与
+          功能区「导入」按钮共用同一 ref——ribbonTab 非 file 时也必须可点） */}
+      <input
+        ref={importFileRef}
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0]
+          if (f) importFlowFile(f)
+        }}
+      />
 
       {/* P2：备注已并入标题栏（图标按钮 + 悬停全文 + 点击弹窗），不再单独占行 */}
 
