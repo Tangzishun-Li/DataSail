@@ -128,13 +128,13 @@ function StatCard({
   const v = useCountUp(target, { duration: 700, decimals, enabled: inView })
   const color =
     tone === 'green'
-      ? 'text-[#86efac]'
+      ? 'text-[var(--text-ok)]'
       : tone === 'red'
-        ? 'text-[#fca5a5]'
+        ? 'text-[var(--text-danger)]'
         : tone === 'amber'
-          ? 'text-[#fcd34d]'
+          ? 'text-[var(--text-warn)]'
           : tone === 'blue'
-            ? 'text-[#93c5fd]'
+            ? 'text-[var(--text-info)]'
             : 'text-[var(--text)]'
   return (
     <div ref={ref} className="card card-hover flex-1 rounded-[14px] p-4">
@@ -186,7 +186,7 @@ function DailyDurationChart({ daily }: { daily: StatsOverview['daily'] }) {
         const h = d.runs === 0 ? 0 : Math.max(4, Math.round((d.avg_duration_ms / max) * 100))
         return (
           <div key={d.date} className="flex min-w-0 flex-1 flex-col items-center justify-end" title={`${d.date}\n平均 ${fmtMs(d.avg_duration_ms)}（${d.runs} 次运行）`}>
-            <div className="w-full rounded-[2px] bg-[#3b82f6]/80" style={{ height: `${h}%` }} />
+            <div className="w-full rounded-[2px] bg-[var(--accent)]/80" style={{ height: `${h}%` }} />
             {i % step === 0 && <div className="mt-1 truncate text-[9px] text-[var(--text-3)]">{fmtDay(d.date)}</div>}
           </div>
         )
@@ -217,13 +217,13 @@ function TopFlowsChart({ flows, highlightId }: { flows: StatsOverview['top_flows
             key={f.flow_id}
             ref={highlighted ? highlightRef : undefined}
             className={`flex items-center gap-3 rounded-md px-1.5 py-1 transition-colors ${
-              highlighted ? 'bg-[#3b82f6]/10 ring-1 ring-[#3b82f6]/60' : ''
+              highlighted ? 'bg-[var(--accent)]/10 ring-1 ring-[#3b82f6]/60' : ''
             }`}
           >
             <div className="w-44 shrink-0 truncate text-[12px] text-[var(--text)]" title={`${f.flow_name}（ID #${f.flow_id}）`}>
               {f.flow_name}
             </div>
-            <div className="flex h-4 flex-1 overflow-hidden rounded-[3px] bg-[#232327]" title={`${f.flow_name}：${f.runs} 次（失败 ${f.failures}）`}>
+            <div className="flex h-4 flex-1 overflow-hidden rounded-[3px] bg-[var(--bg2)]" title={`${f.flow_name}：${f.runs} 次（失败 ${f.failures}）`}>
               <div style={{ width: `${(ok / max) * 100}%`, background: C.ok }} />
               {f.failures > 0 && <div style={{ width: `${(f.failures / max) * 100}%`, background: C.fail }} />}
             </div>
@@ -392,7 +392,7 @@ function RunDetailDialog({
             <span>时间：{fmtTime(run.created_at)}</span>
           </div>
           {run.error && (
-            <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">
+            <div className="rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--text-danger)]">
               错误：{run.error}
             </div>
           )}
@@ -407,8 +407,8 @@ function RunDetailDialog({
                 <table className="w-full text-left text-xs">
                   <tbody>
                     {Object.entries(params).map(([k, v]) => (
-                      <tr key={k} className="border-b border-[#26262b] last:border-0">
-                        <td className="w-40 px-3 py-1.5 font-mono text-[11px] text-[#93c5fd]">{k}</td>
+                      <tr key={k} className="border-b border-[var(--border)] last:border-0">
+                        <td className="w-40 px-3 py-1.5 font-mono text-[11px] text-[var(--text-info)]">{k}</td>
                         <td className="px-3 py-1.5 font-mono text-[11px] text-[var(--text)]">
                           {typeof v === 'object' ? JSON.stringify(v) : String(v ?? '')}
                         </td>
@@ -491,7 +491,7 @@ function DiffDialog({
   return (
     <Modal title={`结果对比 · 运行 #${run.id} 与上一次`} width={960} onClose={onClose}>
       <div className="space-y-3">
-        {error && <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{error}</div>}
+        {error && <div className="rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--text-danger)]">{error}</div>}
         {loading && <div className="py-8 text-center text-xs text-[var(--text-3)]">对比中…</div>}
         {diff && (
           <>
@@ -499,15 +499,15 @@ function DiffDialog({
             <div className="flex flex-wrap items-center gap-2">
               {diff.summary.full ? (
                 <>
-                  <span className="rounded-md bg-[#22c55e]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[#86efac]">+{diff.summary.added}</span>
-                  <span className="rounded-md bg-[#ef4444]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[#fca5a5]">-{diff.summary.removed}</span>
-                  <span className="rounded-md bg-[#f59e0b]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[#fcd34d]">改 {diff.summary.modified}</span>
+                  <span className="rounded-md bg-[var(--ok)]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[var(--text-ok)]">+{diff.summary.added}</span>
+                  <span className="rounded-md bg-[var(--danger)]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[var(--text-danger)]">-{diff.summary.removed}</span>
+                  <span className="rounded-md bg-[var(--warn)]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[var(--text-warn)]">改 {diff.summary.modified}</span>
                   <span className="rounded-md bg-[var(--bg2)] px-2.5 py-1 font-mono text-[13px] text-[var(--text-2)]">{diff.summary.unchanged} 行未变</span>
                 </>
               ) : (
                 <span className="rounded-md bg-[var(--bg2)] px-2.5 py-1 font-mono text-[13px] text-[var(--text-2)]">
                   行数 {diff.summary.old_row_count} → {diff.summary.new_row_count}
-                  {diff.summary.col_changed.length > 0 && <span className="ml-2 text-[#fcd34d]">列变化：{diff.summary.col_changed.join('、')}</span>}
+                  {diff.summary.col_changed.length > 0 && <span className="ml-2 text-[var(--text-warn)]">列变化：{diff.summary.col_changed.join('、')}</span>}
                 </span>
               )}
               <span className="text-[11px] text-[var(--text-3)]">
@@ -517,13 +517,13 @@ function DiffDialog({
                 )}
               </span>
             </div>
-            {diff.note && <div className="rounded-md border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-3 py-2 text-xs text-[#fcd34d]">{diff.note}</div>}
+            {diff.note && <div className="rounded-md border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-3 py-2 text-xs text-[var(--text-warn)]">{diff.note}</div>}
             {/* 图例 + 显示选项 */}
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3 text-[10px] text-[var(--text-3)]">
-                <span className="flex items-center gap-1"><i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[#22c55e]/30" />新增</span>
-                <span className="flex items-center gap-1"><i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[#ef4444]/30" />删除</span>
-                <span className="flex items-center gap-1"><i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[#f59e0b]/30" />修改（旧值 → 新值）</span>
+                <span className="flex items-center gap-1"><i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[var(--ok)]/30" />新增</span>
+                <span className="flex items-center gap-1"><i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[var(--danger)]/30" />删除</span>
+                <span className="flex items-center gap-1"><i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[var(--warn)]/30" />修改（旧值 → 新值）</span>
               </div>
               <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--text-2)]">
                 仅显示变化行
@@ -550,7 +550,7 @@ function DiffDialog({
                       {diff.summary.columns.map((c) => (
                         <th key={c} className="whitespace-nowrap px-3 py-2 font-mono font-medium">
                           {c}
-                          {diff.summary.col_changed.includes(c) && <span className="ml-1 text-[#fcd34d]">*</span>}
+                          {diff.summary.col_changed.includes(c) && <span className="ml-1 text-[var(--text-warn)]">*</span>}
                         </th>
                       ))}
                     </tr>
@@ -561,13 +561,13 @@ function DiffDialog({
                       .map((row, i) => (
                         <tr
                           key={i}
-                          className={`border-b border-[#26262b] last:border-0 ${
+                          className={`border-b border-[var(--border)] last:border-0 ${
                             row.state === 'added'
-                              ? 'bg-[#22c55e]/10'
+                              ? 'bg-[var(--ok)]/10'
                               : row.state === 'removed'
-                                ? 'bg-[#ef4444]/10'
+                                ? 'bg-[var(--danger)]/10'
                                 : row.state === 'modified'
-                                  ? 'bg-[#f59e0b]/10'
+                                  ? 'bg-[var(--warn)]/10'
                                   : 'opacity-45'
                           }`}
                         >
@@ -575,11 +575,11 @@ function DiffDialog({
                             <span
                               className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                                 row.state === 'added'
-                                  ? 'bg-[#22c55e]/20 text-[#86efac]'
+                                  ? 'bg-[var(--ok)]/20 text-[var(--text-ok)]'
                                   : row.state === 'removed'
-                                    ? 'bg-[#ef4444]/20 text-[#fca5a5]'
+                                    ? 'bg-[var(--danger)]/20 text-[var(--text-danger)]'
                                     : row.state === 'modified'
-                                      ? 'bg-[#f59e0b]/20 text-[#fcd34d]'
+                                      ? 'bg-[var(--warn)]/20 text-[var(--text-warn)]'
                                       : 'bg-[var(--bg2)] text-[var(--text-3)]'
                               }`}
                             >
@@ -590,9 +590,9 @@ function DiffDialog({
                             <td key={c} className="max-w-[240px] truncate px-3 py-1.5 font-mono text-[11px]" title={cellTitle(row, c)}>
                               {row.state === 'modified' ? (
                                 <>
-                                  <span className="text-[#fca5a5] line-through">{fmtCell(row.old?.[c])}</span>
-                                  <span className="mx-1 text-[#52525b]">→</span>
-                                  <span className="text-[#fcd34d]">{fmtCell(row.new?.[c])}</span>
+                                  <span className="text-[var(--text-danger)] line-through">{fmtCell(row.old?.[c])}</span>
+                                  <span className="mx-1 text-[var(--text-2)]">→</span>
+                                  <span className="text-[var(--text-warn)]">{fmtCell(row.new?.[c])}</span>
                                 </>
                               ) : (
                                 fmtCell(row.state === 'removed' ? row.old?.[c] : row.new?.[c])
@@ -1070,11 +1070,11 @@ export default function MonitorPage() {
 
       {/* 来自定时任务「最近运行」的一键跳转：聚焦该流程 */}
       {focusFlowId && (
-        <div className="card mb-4 flex flex-wrap items-center gap-2 border-[#3b82f6]/40 p-3 text-[13px]">
-          <span className="font-medium text-[#93c5fd]">正在查看流程 #{focusFlowId} 的运行趋势</span>
+        <div className="card mb-4 flex flex-wrap items-center gap-2 border-[var(--accent)]/40 p-3 text-[13px]">
+          <span className="font-medium text-[var(--text-info)]">正在查看流程 #{focusFlowId} 的运行趋势</span>
           {focusedFlow && <span className="text-[var(--text-2)]">· {focusedFlow.flow_name}</span>}
           {!focusedFlow && data && (
-            <span className="text-[#f59e0b]">· 该流程不在当前窗口 Top 10（运行量较少或暂无记录）</span>
+            <span className="text-[var(--text-warn)]">· 该流程不在当前窗口 Top 10（运行量较少或暂无记录）</span>
           )}
           <button
             onClick={() => setSearchParams({})}
@@ -1086,12 +1086,12 @@ export default function MonitorPage() {
       )}
 
       {error && (
-        <div className="card mb-4 border-[#ef4444]/40 p-3 text-[13px] text-[#fca5a5]">
+        <div className="card mb-4 border-[var(--danger)]/40 p-3 text-[13px] text-[var(--text-danger)]">
           {error}
-          <button className="float-right text-[11px] text-[#fca5a5]/60 hover:text-[#fca5a5]" onClick={() => setError('')}>
+          <button className="float-right text-[11px] text-[var(--text-danger)]/60 hover:text-[var(--text-danger)]" onClick={() => setError('')}>
             关闭
           </button>
-          <button className="float-right mr-3 rounded border border-[#ef4444]/40 px-1.5 py-0.5 text-[11px] hover:bg-[#ef4444]/10" onClick={load}>
+          <button className="float-right mr-3 rounded border border-[var(--danger)]/40 px-1.5 py-0.5 text-[11px] hover:bg-[var(--danger)]/10" onClick={load}>
             重试
           </button>
         </div>
@@ -1145,7 +1145,7 @@ export default function MonitorPage() {
               format={(v) => String(Math.round(v))}
               sub={`成功 ${s.success} · 失败 ${s.failed}`}
               icon={<IcActivity />}
-              gradient="from-[#3b82f6]/30 to-[#1d4ed8]/10 text-[#93c5fd]"
+              gradient="from-[#3b82f6]/30 to-[#1d4ed8]/10 text-[var(--text-info)]"
             />
             <StatCard
               label="成功率"
@@ -1154,7 +1154,7 @@ export default function MonitorPage() {
               format={(v) => `${v.toFixed(1)}%`}
               sub="成功次数 / 总运行"
               icon={<IcCheck />}
-              gradient="from-[#22c55e]/30 to-[#16a34a]/10 text-[#86efac]"
+              gradient="from-[#22c55e]/30 to-[#16a34a]/10 text-[var(--text-ok)]"
               tone={s.success_rate >= 0.95 ? 'green' : s.success_rate >= 0.8 ? 'amber' : 'red'}
             />
             <StatCard
@@ -1163,7 +1163,7 @@ export default function MonitorPage() {
               format={(v) => fmtMs(Math.round(v))}
               sub="窗口内全部运行均值"
               icon={<IcClock />}
-              gradient="from-[#8b5cf6]/30 to-[#6d28d9]/10 text-[#c4b5fd]"
+              gradient="from-[#8b5cf6]/30 to-[#6d28d9]/10 text-[var(--text-violet)]"
               tone="blue"
             />
             <StatCard
@@ -1172,7 +1172,7 @@ export default function MonitorPage() {
               format={(v) => String(Math.round(v))}
               sub="超出 API Key 每分钟配额"
               icon={<IcAlert />}
-              gradient="from-[#f59e0b]/30 to-[#d97706]/10 text-[#fcd34d]"
+              gradient="from-[#f59e0b]/30 to-[#d97706]/10 text-[var(--text-warn)]"
               tone={s.rate_limited > 0 ? 'amber' : undefined}
             />
           </div>
@@ -1219,11 +1219,11 @@ export default function MonitorPage() {
           {/* S2：最近运行（全部来源，点击行查看单次详情抽屉） */}
           <div className="card mt-4 p-4" data-testid="recent-runs">
             <div className="mb-3 flex items-center justify-between">
-              <div className="text-[13px] font-medium text-[#e4e4e7]">最近运行（全部来源）</div>
-              <div className="text-[10px] text-[#6f6f78]">点击行查看脱敏参数 / 响应预览 / 耗时</div>
+              <div className="text-[13px] font-medium text-[var(--text)]">最近运行（全部来源）</div>
+              <div className="text-[10px] text-[var(--text-3)]">点击行查看脱敏参数 / 响应预览 / 耗时</div>
             </div>
             {recentError ? (
-              <div className="rounded-md border border-[#ef4444]/40 p-3 text-[12px] text-[#fca5a5]">
+              <div className="rounded-md border border-[var(--danger)]/40 p-3 text-[12px] text-[var(--text-danger)]">
                 最近运行加载失败：{recentError}
               </div>
             ) : recent === null ? (
@@ -1233,12 +1233,12 @@ export default function MonitorPage() {
                 ))}
               </div>
             ) : recent.length === 0 ? (
-              <div className="py-8 text-center text-[12px] text-[#6f6f78]">暂无运行记录</div>
+              <div className="py-8 text-center text-[12px] text-[var(--text-3)]">暂无运行记录</div>
             ) : (
-              <div className="overflow-x-auto rounded-md border border-[#333338]">
+              <div className="overflow-x-auto rounded-md border border-[var(--border)]">
                 <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="border-b border-[#333338] bg-[#232327] text-[10px] uppercase tracking-wider text-[#6f6f78]">
+                    <tr className="border-b border-[var(--border)] bg-[var(--bg2)] text-[10px] uppercase tracking-wider text-[var(--text-3)]">
                       <th className="px-3 py-2 font-medium">时间</th>
                       <th className="px-3 py-2 font-medium">流程</th>
                       <th className="px-3 py-2 font-medium">来源</th>
@@ -1252,14 +1252,14 @@ export default function MonitorPage() {
                     {recent.map((r) => (
                       <tr
                         key={r.id}
-                        className="cursor-pointer border-b border-[#26262b] transition-colors last:border-0 hover:bg-[#232327]"
+                        className="cursor-pointer border-b border-[var(--border)] transition-colors last:border-0 hover:bg-[var(--bg2)]"
                         onClick={() => openRunDetail(r)}
                         title="点击查看运行详情（脱敏参数/响应预览/耗时）"
                       >
-                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-[var(--text-2)]">
                           {r.created_at ? new Date(r.created_at).toLocaleString() : '—'}
                         </td>
-                        <td className="max-w-[180px] truncate px-3 py-2 text-[#d4d4d8]" title={r.flow_name ?? `#${r.flow_id}`}>
+                        <td className="max-w-[180px] truncate px-3 py-2 text-[var(--text)]" title={r.flow_name ?? `#${r.flow_id}`}>
                           {r.flow_name ?? (r.flow_id ? `#${r.flow_id}` : '—')}
                         </td>
                         <td className="px-3 py-2">
@@ -1268,13 +1268,13 @@ export default function MonitorPage() {
                           </span>
                         </td>
                         <td className="px-3 py-2">
-                          {r.status === 'ok' && <span className="text-[#86efac]">成功</span>}
-                          {r.status === 'error' && <span className="text-[#fca5a5]">失败</span>}
-                          {r.status === 'rate_limited' && <span className="text-[#fcd34d]">限流</span>}
+                          {r.status === 'ok' && <span className="text-[var(--text-ok)]">成功</span>}
+                          {r.status === 'error' && <span className="text-[var(--text-danger)]">失败</span>}
+                          {r.status === 'rate_limited' && <span className="text-[var(--text-warn)]">限流</span>}
                         </td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{fmtMs(r.duration_ms)}</td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{r.row_count}</td>
-                        <td className="max-w-[140px] truncate px-3 py-2 font-mono text-[11px] text-[#a1a1aa]" title={r.params_keys.join(', ')}>
+                        <td className="px-3 py-2 font-mono text-[11px] text-[var(--text-2)]">{fmtMs(r.duration_ms)}</td>
+                        <td className="px-3 py-2 font-mono text-[11px] text-[var(--text-2)]">{r.row_count}</td>
+                        <td className="max-w-[140px] truncate px-3 py-2 font-mono text-[11px] text-[var(--text-2)]" title={r.params_keys.join(', ')}>
                           {r.params_keys.join(', ') || '—'}
                         </td>
                       </tr>
@@ -1551,7 +1551,7 @@ export default function MonitorPage() {
             </div>
           ) : (
             <div className="space-y-4">
-              <div className="rounded-md border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-2 text-[13px] leading-relaxed text-[#fca5a5]">
+              <div className="rounded-md border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-2 text-[13px] leading-relaxed text-[var(--text-danger)]">
                 此操作不可恢复：将保留最近 <span className="font-mono">{cleanupKeep.trim() === '' ? 100 : cleanupKeep}</span> 条
                 {cleanupBefore ? `，并删除 ${cleanupBefore} 之前的记录` : '运行记录'}，
                 其余运行记录（含结果快照、节点输出等）将被永久删除。

@@ -29,11 +29,11 @@ function nodeName(n: { id: string; type: string; label: string }): string {
 
 function DiffSection({ title, color, children }: { title: string; color: string; children: ReactNode }) {
   return (
-    <div className="overflow-hidden rounded-md border border-[#333338]">
-      <div className="border-b border-[#333338] bg-[#232327] px-3 py-1.5 text-[11px] font-semibold" style={{ color }}>
+    <div className="overflow-hidden rounded-md border border-[var(--border)]">
+      <div className="border-b border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-[11px] font-semibold" style={{ color }}>
         {title}
       </div>
-      <div className="divide-y divide-[#26262b] bg-[#1e1e22]/60">{children}</div>
+      <div className="divide-y divide-[#26262b] bg-[var(--bg1)]/60">{children}</div>
     </div>
   )
 }
@@ -45,8 +45,8 @@ function NodeRow({ node, kind }: { node: DslDiffNode; kind: 'added' | 'removed' 
     <div className="px-3 py-2">
       <div className="flex items-center gap-2">
         <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />
-        <span className="min-w-0 flex-1 truncate text-[12px] text-[#e4e4e7]">
-          <span className="mr-1.5 font-mono text-[11px] text-[#8a8a92]">{node.id}</span>
+        <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--text)]">
+          <span className="mr-1.5 font-mono text-[11px] text-[var(--text-3)]">{node.id}</span>
           {nodeName(node)}
         </span>
         <span className="badge shrink-0 !py-0.5 !text-[10px]">{node.type}</span>
@@ -55,12 +55,12 @@ function NodeRow({ node, kind }: { node: DslDiffNode; kind: 'added' | 'removed' 
         <div className="mt-1.5 space-y-1 pl-4">
           {node.changes.map((c, i) => (
             <div key={i} className="flex items-baseline gap-2 font-mono text-[10px] leading-snug">
-              <span className="shrink-0 text-[#8a8a92]">{c.field}</span>
-              <span className="min-w-0 max-w-[220px] truncate text-[#f87171] line-through decoration-[#ef4444]/40" title={fmtVal(c.before)}>
+              <span className="shrink-0 text-[var(--text-3)]">{c.field}</span>
+              <span className="min-w-0 max-w-[220px] truncate text-[var(--text-danger)] line-through decoration-[#ef4444]/40" title={fmtVal(c.before)}>
                 {fmtVal(c.before)}
               </span>
-              <span className="shrink-0 text-[#6f6f78]">→</span>
-              <span className="min-w-0 max-w-[220px] truncate text-[#86efac]" title={fmtVal(c.after)}>
+              <span className="shrink-0 text-[var(--text-3)]">→</span>
+              <span className="min-w-0 max-w-[220px] truncate text-[var(--text-ok)]" title={fmtVal(c.after)}>
                 {fmtVal(c.after)}
               </span>
             </div>
@@ -69,8 +69,8 @@ function NodeRow({ node, kind }: { node: DslDiffNode; kind: 'added' | 'removed' 
       )}
       {hasConfig && kind !== 'modified' && (
         <details className="mt-1 pl-4">
-          <summary className="cursor-pointer text-[10px] text-[#6f6f78] hover:text-[#a1a1aa]">配置</summary>
-          <pre className="mt-1 max-h-36 overflow-auto rounded bg-[#161618] p-2 font-mono text-[10px] leading-relaxed text-[#a1a1aa]">
+          <summary className="cursor-pointer text-[10px] text-[var(--text-3)] hover:text-[var(--text-2)]">配置</summary>
+          <pre className="mt-1 max-h-36 overflow-auto rounded bg-[var(--bg0)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-2)]">
             {JSON.stringify(node.config, null, 1)}
           </pre>
         </details>
@@ -86,21 +86,21 @@ function EdgeRow({ edge, kind }: { edge: DslDiffEdge; kind: 'added' | 'removed' 
   return (
     <div className="flex items-center gap-2 px-3 py-2 text-[11px]">
       <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />
-      <span className="font-mono text-[10px] text-[#8a8a92]">{edge.id}</span>
+      <span className="font-mono text-[10px] text-[var(--text-3)]">{edge.id}</span>
       {kind === 'modified' && edge.before && edge.after ? (
         <>
-          <span className="truncate font-mono text-[#f87171] line-through decoration-[#ef4444]/40">
+          <span className="truncate font-mono text-[var(--text-danger)] line-through decoration-[#ef4444]/40">
             {edge.before.source} → {edge.before.target}
             {cond(edge.before)}
           </span>
-          <span className="shrink-0 text-[#6f6f78]">→</span>
-          <span className="truncate font-mono text-[#86efac]">
+          <span className="shrink-0 text-[var(--text-3)]">→</span>
+          <span className="truncate font-mono text-[var(--text-ok)]">
             {edge.after.source} → {edge.after.target}
             {cond(edge.after)}
           </span>
         </>
       ) : (
-        <span className="truncate font-mono text-[#d4d4d8]">
+        <span className="truncate font-mono text-[var(--text)]">
           {edge.source} → {edge.target}
           {cond(edge)}
         </span>
@@ -224,8 +224,8 @@ export default function VersionHistoryModal({
     <Modal title={`版本历史（${versions.length}）`} width={960} onClose={onClose}>
       <div className="flex h-[62vh] min-h-[380px] gap-3">
         {/* 左列：版本列表 */}
-        <div className="flex w-64 shrink-0 flex-col overflow-hidden rounded-md border border-[#333338]">
-          <div className="border-b border-[#333338] bg-[#232327] px-3 py-2 text-[11px] font-semibold text-[#a1a1aa]">
+        <div className="flex w-64 shrink-0 flex-col overflow-hidden rounded-md border border-[var(--border)]">
+          <div className="border-b border-[var(--border)] bg-[var(--bg2)] px-3 py-2 text-[11px] font-semibold text-[var(--text-2)]">
             已发布版本
           </div>
           <div className="min-h-0 flex-1 divide-y divide-[#26262b] overflow-y-auto">
@@ -234,18 +234,18 @@ export default function VersionHistoryModal({
                 key={v.version}
                 data-version={v.version}
                 className={`cursor-pointer px-3 py-2 transition-colors ${
-                  selectedVersion === v.version || to === v.version ? 'bg-[#3b82f6]/10' : 'hover:bg-[#232327]'
+                  selectedVersion === v.version || to === v.version ? 'bg-[var(--accent)]/10' : 'hover:bg-[var(--bg2)]'
                 }`}
                 onClick={() => selectVersion(v.version)}
                 title="点击查看该版本（对比或预览）"
               >
                 <div className="flex items-center gap-1.5">
-                  <span className="font-mono text-[12px] font-semibold text-[#e4e4e7]">{v.version}</span>
+                  <span className="font-mono text-[12px] font-semibold text-[var(--text)]">{v.version}</span>
                   {v.version === currentVersion && <span className="badge badge-green !py-0 !text-[9px]">当前</span>}
                   {v.version === latest && v.version !== currentVersion && (
                     <span className="badge badge-blue !py-0 !text-[9px]">最新</span>
                   )}
-                  <span className="ml-auto text-[10px] text-[#6f6f78]">
+                  <span className="ml-auto text-[10px] text-[var(--text-3)]">
                     {v.created_at ? new Date(v.created_at).toLocaleString() : ''}
                   </span>
                 </div>
@@ -255,7 +255,7 @@ export default function VersionHistoryModal({
                       e.stopPropagation()
                       selectVersion(v.version)
                     }}
-                    className="rounded border border-[#3b82f6]/40 bg-[#3b82f6]/10 px-1.5 py-0.5 text-[10px] text-[#93c5fd] transition-colors hover:bg-[#3b82f6]/20"
+                    className="rounded border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-1.5 py-0.5 text-[10px] text-[var(--text-info)] transition-colors hover:bg-[var(--accent)]/20"
                     title={`对比 ${v.version} 与${latest === v.version ? '当前草稿' : `最新版本 ${latest}`}`}
                   >
                     对比
@@ -266,7 +266,7 @@ export default function VersionHistoryModal({
                       setTab('preview')
                       loadPreview(v.version)
                     }}
-                    className="rounded border border-[#333338] bg-[#2b2b31] px-1.5 py-0.5 text-[10px] text-[#a1a1aa] transition-colors hover:text-[#e4e4e7]"
+                    className="rounded border border-[var(--border)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)] transition-colors hover:text-[var(--text)]"
                     title={`预览 ${v.version} 的完整 DSL（只读）`}
                   >
                     预览
@@ -276,7 +276,7 @@ export default function VersionHistoryModal({
                       e.stopPropagation()
                       onRollback(v.version)
                     }}
-                    className="rounded border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-1.5 py-0.5 text-[10px] text-[#fcd34d] transition-colors hover:bg-[#f59e0b]/20"
+                    className="rounded border border-[var(--warn)]/40 bg-[var(--warn)]/10 px-1.5 py-0.5 text-[10px] text-[var(--text-warn)] transition-colors hover:bg-[var(--warn)]/20"
                     title={`用 ${v.version} 的流程定义替换当前草稿（可继续编辑后发布为新版本）`}
                   >
                     回滚
@@ -286,7 +286,7 @@ export default function VersionHistoryModal({
                       e.stopPropagation()
                       copyUrl(v.version)
                     }}
-                    className="ml-auto rounded border border-[#333338] bg-[#2b2b31] px-1.5 py-0.5 text-[10px] text-[#a1a1aa] transition-colors hover:text-[#e4e4e7]"
+                    className="ml-auto rounded border border-[var(--border)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)] transition-colors hover:text-[var(--text)]"
                     title={`复制 ${v.version} 的开放端口调用地址`}
                   >
                     {copied === v.version ? '已复制 ✓' : '复制地址'}
@@ -322,7 +322,7 @@ export default function VersionHistoryModal({
                 </div>
                 <button
                   onClick={() => { const t = to; setTo(from); setFrom(t); load(t, from) }}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#333338] bg-[#2b2b31] text-[#a1a1aa] transition-colors hover:border-[#4a4a52] hover:text-[#e4e4e7]"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg-input)] text-[var(--text-2)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text)]"
                   title="交换对比方向"
                 >
                   <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
@@ -332,22 +332,22 @@ export default function VersionHistoryModal({
                 <div className="w-44 shrink-0">
                   <Select value={to} options={options} optionLabels={optionLabels} onChange={(v) => { setTo(v); load(from, v) }} />
                 </div>
-                <span className="min-w-0 flex-1 truncate text-[11px] text-[#6f6f78]">
-                  新增<strong className="mx-0.5 text-[#86efac]">绿</strong>·删除<strong className="mx-0.5 text-[#fca5a5]">红</strong>·修改<strong className="mx-0.5 text-[#fcd34d]">黄</strong>（画布坐标与字段字典不计入）
+                <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-3)]">
+                  新增<strong className="mx-0.5 text-[var(--text-ok)]">绿</strong>·删除<strong className="mx-0.5 text-[var(--text-danger)]">红</strong>·修改<strong className="mx-0.5 text-[var(--text-warn)]">黄</strong>（画布坐标与字段字典不计入）
                 </span>
               </div>
 
-              {loading && <div className="flex flex-1 items-center justify-center text-xs text-[#6f6f78]">对比中…</div>}
+              {loading && <div className="flex flex-1 items-center justify-center text-xs text-[var(--text-3)]">对比中…</div>}
               {error && (
-                <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{error}</div>
+                <div className="rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--text-danger)]">{error}</div>
               )}
               {!loading && !error && diff && (
                 <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] text-[#a1a1aa]">
-                      <span className="font-mono text-[#e4e4e7]">{diff.from_version === 'current' ? '当前草稿' : diff.from_version}</span>
+                    <span className="text-[11px] text-[var(--text-2)]">
+                      <span className="font-mono text-[var(--text)]">{diff.from_version === 'current' ? '当前草稿' : diff.from_version}</span>
                       {'  →  '}
-                      <span className="font-mono text-[#e4e4e7]">{diff.to_version === 'current' ? '当前草稿' : diff.to_version}</span>
+                      <span className="font-mono text-[var(--text)]">{diff.to_version === 'current' ? '当前草稿' : diff.to_version}</span>
                     </span>
                     {s && (
                       <span className="flex flex-wrap gap-1">
@@ -363,7 +363,7 @@ export default function VersionHistoryModal({
                   </div>
 
                   {totalChanges === 0 && (
-                    <div className="rounded-md border border-dashed border-[#333338] p-6 text-center text-xs text-[#6f6f78]">
+                    <div className="rounded-md border border-dashed border-[var(--border)] p-6 text-center text-xs text-[var(--text-3)]">
                       两个版本之间没有流程差异。
                       <br />
                       <span className="text-[10px]">画布坐标调整与字段字典（字段备注）变化不计入对比</span>
@@ -401,7 +401,7 @@ export default function VersionHistoryModal({
           ) : (
             /* ---------- DSL 预览 tab：任意版本只读 JSON + 节点/连线统计 ---------- */
             <div className="flex min-h-0 flex-1 flex-col">
-              <div className="mb-1.5 flex items-center gap-2 text-[11px] text-[#6f6f78]">
+              <div className="mb-1.5 flex items-center gap-2 text-[11px] text-[var(--text-3)]">
                 <span className="font-medium uppercase tracking-wider">DSL 预览（只读）</span>
                 {selectedVersion && <span className="badge">{selectedVersion}</span>}
                 {previewDsl && (
@@ -411,20 +411,20 @@ export default function VersionHistoryModal({
                 )}
               </div>
               {previewLoading && (
-                <div className="rounded-md border border-[#333338] p-8 text-center text-xs text-[#6f6f78]">加载中…</div>
+                <div className="rounded-md border border-[var(--border)] p-8 text-center text-xs text-[var(--text-3)]">加载中…</div>
               )}
               {!previewLoading && previewError && (
-                <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">
+                <div className="rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--text-danger)]">
                   {previewError}
                 </div>
               )}
               {!previewLoading && !previewError && previewDsl && (
-                <pre className="min-h-0 flex-1 overflow-auto rounded-md border border-[#333338] bg-[#151517] p-3 font-mono text-[11px] leading-relaxed text-[#a1a1aa]">
+                <pre className="min-h-0 flex-1 overflow-auto rounded-md border border-[var(--border)] bg-[var(--bg0)] p-3 font-mono text-[11px] leading-relaxed text-[var(--text-2)]">
                   {JSON.stringify(previewDsl, null, 2)}
                 </pre>
               )}
               {!previewLoading && !previewError && !previewDsl && (
-                <div className="rounded-md border border-dashed border-[#333338] p-8 text-center text-xs text-[#6f6f78]">
+                <div className="rounded-md border border-dashed border-[var(--border)] p-8 text-center text-xs text-[var(--text-3)]">
                   点击左侧版本（或「预览」按钮）查看该版本的完整 DSL
                 </div>
               )}

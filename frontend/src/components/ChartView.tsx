@@ -7,6 +7,7 @@ import { CanvasRenderer } from 'echarts/renderers'
 import type { ComposeOption } from 'echarts/core'
 import type { BarSeriesOption, LineSeriesOption, PieSeriesOption } from 'echarts/charts'
 import type { GridComponentOption, LegendComponentOption, TooltipComponentOption } from 'echarts/components'
+import { THEME_CHANGE_EVENT } from '../lib/theme'
 
 // 按需注册（勿全量引入 echarts，避免打包体积爆炸）
 echarts.use([
@@ -38,12 +39,22 @@ type Option = ComposeOption<
   BarSeriesOption | LineSeriesOption | PieSeriesOption | GridComponentOption | LegendComponentOption | TooltipComponentOption
 >
 
-// 深色画布主题（与 #151517 底一致）
-const AXIS_COLOR = '#6f6f78'
-const SPLIT_COLOR = '#2a2a30'
+// 主题感知：从 CSS 变量取文字/分割线/底色（亮暗切换后经 datasail:themechange 重建）
+function readCssVar(name: string, fallback: string): string {
+  try {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+    return v || fallback
+  } catch {
+    return fallback
+  }
+}
+
 const PALETTE = ['#3b82f6', '#22c55e', '#f59e0b', '#a78bfa', '#ec4899', '#06b6d4', '#84cc16', '#f97316']
 
 function buildOption(chart: ChartSpec, compact: boolean): Option {
+  const AXIS_COLOR = readCssVar('--text-3', '#6f6f78')
+  const SPLIT_COLOR = readCssVar('--border', '#2a2a30')
+  const BG0 = readCssVar('--bg0', '#151517')
   const labels = chart.x_values.map((v) => String(v))
   const base = {
     textStyle: { color: AXIS_COLOR, fontSize: compact ? 10 : 12 },
@@ -73,7 +84,7 @@ function buildOption(chart: ChartSpec, compact: boolean): Option {
           radius: compact ? ['28%', '62%'] : ['38%', '68%'],
           center: ['50%', compact ? '46%' : '50%'],
           avoidLabelOverlap: true,
-          itemStyle: { borderRadius: 4, borderColor: '#151517', borderWidth: 1.5 },
+          itemStyle: { borderRadius: 4, borderColor: BG0, borderWidth: 1.5 },
           label: { show: !compact, color: AXIS_COLOR, fontSize: 10 },
           data,
         },
@@ -142,8 +153,12 @@ export default function ChartView({ chart, compact = false, height }: { chart: C
     inst.setOption(buildOption(chartRef.current, compact))
     const ro = new ResizeObserver(() => inst.resize())
     ro.observe(el)
+    // 主题切换（datasail:themechange）时用新 CSS 变量重建 option
+    const onTheme = () => inst.setOption(buildOption(chartRef.current, compact), true)
+    window.addEventListener(THEME_CHANGE_EVENT, onTheme)
     return () => {
       ro.disconnect()
+      window.removeEventListener(THEME_CHANGE_EVENT, onTheme)
       inst.dispose()
       instRef.current = null
     }

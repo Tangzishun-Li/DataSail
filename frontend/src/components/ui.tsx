@@ -382,7 +382,7 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="ds-modal-in motion-reduce:animate-none flex max-h-[85vh] flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_97%,transparent)] shadow-[0_32px_80px_rgba(0,0,0,.7),0_4px_16px_rgba(0,0,0,.4),inset_0_1px_0_rgba(255,255,255,.05)] backdrop-blur-xl"
+        className="ds-modal-in motion-reduce:animate-none flex max-h-[85vh] max-w-[calc(100vw-48px)] flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_97%,transparent)] shadow-[0_32px_80px_rgba(0,0,0,.7),0_4px_16px_rgba(0,0,0,.4),inset_0_1px_0_rgba(255,255,255,.05)] backdrop-blur-xl"
         style={{ width }}
         onMouseDown={(e) => e.stopPropagation()}
       >

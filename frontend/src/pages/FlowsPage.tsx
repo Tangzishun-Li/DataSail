@@ -539,12 +539,12 @@ export default function FlowsPage() {
       )}
 
       {error && (
-        <div className="mb-4 rounded-md border border-[color-mix(in_srgb,var(--danger)_30%,transparent)] bg-[var(--danger-soft)] px-3 py-2 text-xs text-[#fca5a5]">
+        <div className="mb-4 rounded-md border border-[color-mix(in_srgb,var(--danger)_30%,transparent)] bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--text-danger)]">
           {error}
         </div>
       )}
       {msg && (
-        <div className="mb-4 rounded-md border border-[color-mix(in_srgb,var(--ok)_30%,transparent)] bg-[var(--ok-soft)] px-3 py-2 text-xs text-[#86efac]">
+        <div className="mb-4 rounded-md border border-[color-mix(in_srgb,var(--ok)_30%,transparent)] bg-[var(--ok-soft)] px-3 py-2 text-xs text-[var(--text-ok)]">
           {msg}
         </div>
       )}
@@ -761,7 +761,7 @@ export default function FlowsPage() {
                         }}
                         className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] transition-all duration-150 motion-reduce:transition-none ${
                           copiedId === f.id
-                            ? 'border-[color-mix(in_srgb,var(--ok)_40%,transparent)] bg-[var(--ok-soft)] text-[#86efac] opacity-100'
+                            ? 'border-[color-mix(in_srgb,var(--ok)_40%,transparent)] bg-[var(--ok-soft)] text-[var(--text-ok)] opacity-100'
                             : 'border-[var(--border)] bg-[var(--bg2)] text-[var(--text-3)] opacity-0 hover:text-[var(--text)] group-hover:opacity-100 focus-visible:opacity-100'
                         }`}
                         title="复制开放端口调用地址"
@@ -789,7 +789,7 @@ export default function FlowsPage() {
 
       {/* S1 分页：仅当超过每页条数时显示（条数来自设置页偏好） */}
       {filtered.length > pageSize && (
-        <div className="mt-4 flex items-center justify-between text-xs text-[#6f6f78]">
+        <div className="mt-4 flex items-center justify-between text-xs text-[var(--text-3)]">
           <span>
             共 {filtered.length} 条 · 第 {page} / {totalPages} 页（每页 {pageSize} 条，可在「设置 → 偏好」调整）
           </span>

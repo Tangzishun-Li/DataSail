@@ -374,7 +374,7 @@ export default function FlowNodeCard({
         {status && (
           <span
             className={`shrink-0 rounded px-1 py-px text-[9px] font-medium ${
-              status === 'ok' ? 'bg-[#22c55e]/15 text-[#86efac]' : 'bg-[#ef4444]/15 text-[#fca5a5]'
+              status === 'ok' ? 'bg-[var(--ok)]/15 text-[var(--text-ok)]' : 'bg-[var(--danger)]/15 text-[var(--text-danger)]'
             }`}
           >
             {status === 'ok' ? '成功' : '失败'}
@@ -539,7 +539,7 @@ function NodeSummary({ data }: { data: RFNodeData }) {
         <div className="space-y-1">
           <div className="text-[11px] text-[var(--text-3)]">{cfg.filename || (cfg.file_id != null ? `文件 #${cfg.file_id}` : '未选择文件')}</div>
           {cfg.sheet && <div className="text-[10px] text-[var(--text-3)]">sheet: {cfg.sheet}</div>}
-          {!cfg.file_id && <div className="text-[10px] text-[#fcd34d]">↑ 属性面板上传 Excel/CSV</div>}
+          {!cfg.file_id && <div className="text-[10px] text-[var(--text-warn)]">↑ 属性面板上传 Excel/CSV</div>}
         </div>
       )
     case 'join':

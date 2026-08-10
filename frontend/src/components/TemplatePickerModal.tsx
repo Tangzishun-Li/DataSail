@@ -78,13 +78,13 @@ export default function TemplatePickerModal({
       onClose={onClose}
       footer={
         <>
-          <button onClick={onClose} className="rounded-md border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
+          <button onClick={onClose} className="rounded-md border border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-[13px] text-[var(--text)] hover:bg-[var(--bg3)]">
             取消
           </button>
           <button
             onClick={submit}
             disabled={!canCreate || busy}
-            className="rounded-md bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white hover:bg-[#2563eb] disabled:opacity-50"
+            className="rounded-md bg-[var(--accent)] px-3 py-1.5 text-[13px] font-medium text-white hover:bg-[var(--accent-active)] disabled:opacity-50"
           >
             {busy ? '创建中…' : mode === 'create' ? '创建并打开' : '应用到画布'}
           </button>
@@ -101,11 +101,11 @@ export default function TemplatePickerModal({
                 key={c}
                 onClick={() => setCat(c)}
                 className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
-                  cat === c ? 'bg-[#3b82f6]/15 font-medium text-[#93c5fd]' : 'text-[#a1a1aa] hover:bg-[#2b2b30] hover:text-[#e4e4e7]'
+                  cat === c ? 'bg-[var(--accent)]/15 font-medium text-[var(--text-info)]' : 'text-[var(--text-2)] hover:bg-[var(--bg3)] hover:text-[var(--text)]'
                 }`}
               >
                 <span>{c}</span>
-                <span className="text-[10px] text-[#6f6f78]">{count}</span>
+                <span className="text-[10px] text-[var(--text-3)]">{count}</span>
               </button>
             )
           })}
@@ -120,20 +120,20 @@ export default function TemplatePickerModal({
                 onClick={() => setSelected(t.key)}
                 className={`rounded-lg border p-3 text-left transition-all ${
                   selected === t.key
-                    ? 'border-[#3b82f6]/70 bg-[#3b82f6]/10 shadow-[0_0_0_1px_rgba(59,130,246,.4)]'
-                    : 'border-[#333338] bg-[#232327] hover:border-[#4a4a52] hover:bg-[#2b2b30]'
+                    ? 'border-[var(--accent)]/70 bg-[var(--accent)]/10 shadow-[0_0_0_1px_rgba(59,130,246,.4)]'
+                    : 'border-[var(--border)] bg-[var(--bg2)] hover:border-[var(--border-strong)] hover:bg-[var(--bg3)]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="truncate text-[13px] font-medium text-[#e4e4e7]">{t.name}</div>
+                  <div className="truncate text-[13px] font-medium text-[var(--text)]">{t.name}</div>
                   {t.demo ? (
-                    <span className="shrink-0 rounded bg-[#0ea5e9]/15 px-1.5 py-0.5 text-[10px] text-[#38bdf8]">演示</span>
+                    <span className="shrink-0 rounded bg-[#0ea5e9]/15 px-1.5 py-0.5 text-[10px] text-[var(--text-info)]">演示</span>
                   ) : (
-                    <span className="shrink-0 rounded bg-[#3b82f6]/15 px-1.5 py-0.5 text-[10px] text-[#60a5fa]">需数据源</span>
+                    <span className="shrink-0 rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] text-[var(--accent-hover)]">需数据源</span>
                   )}
                 </div>
-                <div className="mt-1 line-clamp-2 min-h-[2.2em] text-[11px] leading-snug text-[#6f6f78]">{t.description}</div>
-                <div className="mt-1.5 text-[10px] text-[#52525b]">
+                <div className="mt-1 line-clamp-2 min-h-[2.2em] text-[11px] leading-snug text-[var(--text-3)]">{t.description}</div>
+                <div className="mt-1.5 text-[10px] text-[var(--text-2)]">
                   {t.requires.length > 0 ? `依赖表：${t.requires.join('、')}` : t.demo ? '无需数据源，可立即试运行' : '无固定表依赖'}
                 </div>
               </button>
@@ -141,18 +141,18 @@ export default function TemplatePickerModal({
           </div>
 
           {/* 底部：选中模板详情 + 数据源绑定 + 流程名 */}
-          <div className="mt-3 rounded-lg border border-[#333338] bg-[#1e1e22] p-3">
+          <div className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--bg1)] p-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-[13px] font-medium text-[#e4e4e7]">{tpl.name}</div>
-              <div className="text-[11px] text-[#6f6f78]">{tpl.description}</div>
+              <div className="text-[13px] font-medium text-[var(--text)]">{tpl.name}</div>
+              <div className="text-[11px] text-[var(--text-3)]">{tpl.description}</div>
             </div>
 
             {/* 字段字典/备注 */}
             {Object.keys(tpl.field_notes).length > 0 && (
               <div className="mt-2 flex flex-wrap gap-1">
                 {Object.entries(tpl.field_notes).map(([k, v]) => (
-                  <span key={k} className="rounded border border-[#333338] bg-[#232327] px-1.5 py-0.5 text-[10px] text-[#a1a1aa]" title={v}>
-                    <span className="font-mono text-[#93c5fd]">{k}</span> = {v}
+                  <span key={k} className="rounded border border-[var(--border)] bg-[var(--bg2)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)]" title={v}>
+                    <span className="font-mono text-[var(--text-info)]">{k}</span> = {v}
                   </span>
                 ))}
               </div>
@@ -161,14 +161,14 @@ export default function TemplatePickerModal({
             {/* 数据源绑定（SQL 模板） */}
             {needsDs && (
               <div className="mt-2.5">
-                <div className="mb-1.5 text-[11px] text-[#a1a1aa]">
-                  选择数据源：模板 SQL 依赖 <span className="font-mono text-[#93c5fd]">{tpl.requires.join('、')}</span>
+                <div className="mb-1.5 text-[11px] text-[var(--text-2)]">
+                  选择数据源：模板 SQL 依赖 <span className="font-mono text-[var(--text-info)]">{tpl.requires.join('、')}</span>
                   表；若你的表名/字段不同，创建后请在 SQL 节点中修改。
                 </div>
                 {datasources.length === 0 ? (
-                  <div className="rounded-md border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-3 py-2 text-[11.5px] leading-relaxed text-[#fcd34d]">
+                  <div className="rounded-md border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-3 py-2 text-[11.5px] leading-relaxed text-[var(--text-warn)]">
                     还没有数据源。请先到
-                    <Link to="/datasources" onClick={onClose} className="mx-1 text-[#93c5fd] underline underline-offset-2 hover:text-[#bfdbfe]">
+                    <Link to="/datasources" onClick={onClose} className="mx-1 text-[var(--text-info)] underline underline-offset-2 hover:text-[var(--text-info)]">
                       数据源管理
                     </Link>
                     创建（支持 SQLite / MySQL / PostgreSQL），再回来使用该模板；或先勾选「暂不绑定」创建后手动配置。
@@ -182,9 +182,9 @@ export default function TemplatePickerModal({
                     onChange={(v) => setDsId(v as number)}
                   />
                 )}
-                {dsError && <div className="mt-1.5 text-[11px] text-[#f87171]">{dsError}</div>}
+                {dsError && <div className="mt-1.5 text-[11px] text-[var(--text-danger)]">{dsError}</div>}
                 {datasources.length > 0 && (
-                  <label className="mt-2 flex cursor-pointer items-center gap-1.5 text-[11px] text-[#a1a1aa] hover:text-[#e4e4e7]">
+                  <label className="mt-2 flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-2)] hover:text-[var(--text)]">
                     <input
                       type="checkbox"
                       checked={skipDs}
@@ -200,7 +200,7 @@ export default function TemplatePickerModal({
             {/* 流程名（create 模式） */}
             {mode === 'create' && (
               <div className="mt-2.5">
-                <div className="mb-1.5 text-[11px] text-[#a1a1aa]">流程名称</div>
+                <div className="mb-1.5 text-[11px] text-[var(--text-2)]">流程名称</div>
                 <input
                   className="input w-full"
                   placeholder={`如：${tpl.name}`}

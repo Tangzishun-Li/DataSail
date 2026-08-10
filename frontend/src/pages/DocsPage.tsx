@@ -194,13 +194,13 @@ function CalloutIcon({ kind }: { kind: 'info' | 'warn' }) {
 function Callout({ kind, title, children }: { kind: 'info' | 'warn'; title?: string; children: ReactNode }) {
   const isWarn = kind === 'warn'
   const palette = isWarn
-    ? { box: 'border-[#f59e0b]/25 bg-[#f59e0b]/[0.06]', bar: 'bg-[#f59e0b]', head: 'text-[#fcd34d]' }
-    : { box: 'border-[#3b82f6]/25 bg-[#3b82f6]/[0.06]', bar: 'bg-[var(--accent)]', head: 'text-[#93c5fd]' }
+    ? { box: 'border-[var(--warn)]/25 bg-[var(--warn)]/[0.06]', bar: 'bg-[var(--warn)]', head: 'text-[var(--text-warn)]' }
+    : { box: 'border-[var(--accent)]/25 bg-[var(--accent)]/[0.06]', bar: 'bg-[var(--accent)]', head: 'text-[var(--text-info)]' }
   return (
     <div className={`my-3 flex gap-3 overflow-hidden rounded-lg border px-4 py-3 ${palette.box}`}>
       <span className={`w-1 shrink-0 self-stretch rounded-full ${palette.bar}`} />
       <CalloutIcon kind={kind} />
-      <div className="min-w-0 text-[12.5px] leading-relaxed text-[#d4d4d8]">
+      <div className="min-w-0 text-[12.5px] leading-relaxed text-[var(--text)]">
         {title && <div className={`mb-0.5 font-semibold ${palette.head}`}>{title}</div>}
         <div>{children}</div>
       </div>
@@ -233,10 +233,10 @@ function CodeBlock({ code, label }: { code: string; label?: string }) {
   }
   return (
     <div className="group relative mb-3 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg-inset)]">
-      <div className="flex items-center gap-1.5 border-b border-[var(--border)] bg-[#1a1a1e] px-3 py-1.5">
-        <span className="h-2 w-2 rounded-full bg-[#ef4444]/70" />
-        <span className="h-2 w-2 rounded-full bg-[#f59e0b]/70" />
-        <span className="h-2 w-2 rounded-full bg-[#22c55e]/70" />
+      <div className="flex items-center gap-1.5 border-b border-[var(--border)] bg-[var(--bg1)] px-3 py-1.5">
+        <span className="h-2 w-2 rounded-full bg-[var(--danger)]/70" />
+        <span className="h-2 w-2 rounded-full bg-[var(--warn)]/70" />
+        <span className="h-2 w-2 rounded-full bg-[var(--ok)]/70" />
         {label && <span className="ml-2 font-mono text-[10px] text-[var(--text-3)]">{label}</span>}
         <button
           type="button"
@@ -244,7 +244,7 @@ function CodeBlock({ code, label }: { code: string; label?: string }) {
           aria-label="复制代码"
           className={`ml-auto flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] transition-all duration-200 ${
             copied
-              ? 'border-[#22c55e]/40 bg-[#22c55e]/10 text-[#86efac]'
+              ? 'border-[var(--ok)]/40 bg-[var(--ok)]/10 text-[var(--text-ok)]'
               : 'border-transparent text-[var(--text-3)] opacity-0 hover:text-[var(--text)] focus-visible:opacity-100 group-hover:opacity-100'
           }`}
         >
@@ -266,7 +266,7 @@ function CodeBlock({ code, label }: { code: string; label?: string }) {
           )}
         </button>
       </div>
-      <pre className="m-0 overflow-x-auto p-3.5 font-mono text-[11px] leading-relaxed text-[#a1a1aa]">{code}</pre>
+      <pre className="m-0 overflow-x-auto p-3.5 font-mono text-[11px] leading-relaxed text-[var(--text-2)]">{code}</pre>
     </div>
   )
 }
@@ -409,7 +409,7 @@ function TocMobile({ active, onJump }: { active: string; onJump: (id: string) =>
               }}
               className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
                 active === s.id
-                  ? 'border-[#3b82f6]/50 bg-[var(--accent-soft)] text-[#93c5fd]'
+                  ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--text-info)]'
                   : 'border-[var(--border)] bg-[var(--bg2)] text-[var(--text-2)] hover:text-[var(--text)]'
               }`}
             >
@@ -495,7 +495,7 @@ export default function DocsPage() {
           </ol>
         </Card>
         <Card id="card-quick-modes" title="编辑两种模式（傻瓜式 + 专业式）">
-          编辑器右上角可切换 <b className="text-[#93c5fd]">可视化 / JSON</b>：
+          编辑器右上角可切换 <b className="text-[var(--text-info)]">可视化 / JSON</b>：
           <ul className="mt-1 list-disc space-y-1 pl-4">
             <li><b>可视化</b>：拖节点、连线、属性面板填表单——低代码配置。</li>
             <li><b>JSON</b>：直接编辑 DSL（nodes + edges），可粘贴、批量改、版本化复用；「应用」后自动整理布局。</li>
@@ -509,10 +509,10 @@ export default function DocsPage() {
         <SectionHeading id="sec-templates" no="02" title="流程模板库（场景一键新建）" />
         <Card id="card-tpl-list" title="内置 8 个场景模板 + 2 个上手模板">
           <p className="mb-2">
-            空画布不知从哪下手？「流程」页右上角点 <b className="text-[#93c5fd]">从模板新建</b>，或在空画布中央点
-            <b className="text-[#93c5fd]"> 从场景模板新建</b>，按分类挑选完整流程（含开始参数、SQL 骨架、输出字段与字段字典）：
+            空画布不知从哪下手？「流程」页右上角点 <b className="text-[var(--text-info)]">从模板新建</b>，或在空画布中央点
+            <b className="text-[var(--text-info)]"> 从场景模板新建</b>，按分类挑选完整流程（含开始参数、SQL 骨架、输出字段与字段字典）：
           </p>
-          <ul className="mt-1 list-disc space-y-1 pl-4 text-[13px] leading-relaxed text-[#d4d4d8]">
+          <ul className="mt-1 list-disc space-y-1 pl-4 text-[13px] leading-relaxed text-[var(--text)]">
             <li><b className="text-[var(--text)]">销售分析</b>：销售日报（按日汇总）/ 销售汇总（按月+分页）/ 商品 TopN / 订单毛利（成本×数量→毛利率）</li>
             <li><b className="text-[var(--text)]">库存管理</b>：库存查询（按分类过滤）/ 库存预警（阈值条件分支双路合并）</li>
             <li><b className="text-[var(--text)]">用户分析</b>：用户留存（两月对比 → 留存/新客/未活跃分层）</li>

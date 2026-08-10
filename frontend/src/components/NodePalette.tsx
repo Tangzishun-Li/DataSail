@@ -292,7 +292,7 @@ export default function NodePalette() {
                         {floated && (
                           <span
                             key={usage[type]?.c ?? 0}
-                            className="ds-check ml-auto flex shrink-0 items-center gap-0.5 rounded-full border border-[color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-1.5 py-px text-[9px] font-medium text-[#93c5fd] motion-reduce:animate-none"
+                            className="ds-check ml-auto flex shrink-0 items-center gap-0.5 rounded-full border border-[color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-1.5 py-px text-[9px] font-medium text-[var(--text-info)] motion-reduce:animate-none"
                           >
                             <svg width="7" height="7" viewBox="0 0 8 8" fill="none">
                               <path
@@ -318,7 +318,7 @@ export default function NodePalette() {
       </div>
       <div className="border-t border-[var(--border)] p-3">
         {dragging ? (
-          <div className="ds-pop flex items-center gap-1.5 rounded-md border border-[color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[var(--accent-soft)] px-2.5 py-2 text-[11px] text-[#93c5fd] motion-reduce:animate-none">
+          <div className="ds-pop flex items-center gap-1.5 rounded-md border border-[color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[var(--accent-soft)] px-2.5 py-2 text-[11px] text-[var(--text-info)] motion-reduce:animate-none">
             <svg width="11" height="11" viewBox="0 0 12 12" fill="none" className="shrink-0">
               <rect x="1.5" y="1.5" width="9" height="9" rx="2" stroke="currentColor" strokeWidth="1.2" />
               <path d="M6 3.5v5M3.5 6h5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />

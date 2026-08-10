@@ -16,15 +16,26 @@ import {
   setPageSize,
 } from '../lib/prefs'
 import type { CanvasBackgroundPref, CanvasZoomPref, PageSizePref } from '../lib/prefs'
+import { THEME_OPTIONS, applyThemeAndNotify, getThemePref, setThemePref } from '../lib/theme'
+import type { ThemePref } from '../lib/theme'
 
-type Tab = 'profile' | 'security' | 'prefs'
+/* 左分组导航（AFFiNE 借鉴 H5）：账号 / 外观 / 默认配置 / 安全；
+   md 断点以下折叠为顶部横向 Segmented（复用 components/ui.tsx Segmented） */
+type Tab = 'account' | 'appearance' | 'prefs' | 'security'
+
+const TABS: { value: Tab; label: string; hint: string }[] = [
+  { value: 'account', label: '账号', hint: '用户名、昵称与邮箱' },
+  { value: 'appearance', label: '外观', hint: '亮 / 暗主题三档切换' },
+  { value: 'prefs', label: '默认配置', hint: '列表分页与画布缩放' },
+  { value: 'security', label: '安全', hint: '登录密码修改' },
+]
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
 
 export default function SettingsPage() {
-  const [tab, setTab] = useState<Tab>('profile')
+  const [tab, setTab] = useState<Tab>('account')
 
-  /* ---------- Tab1 个人资料 ---------- */
+  /* ---------- 账号：个人资料 ---------- */
   const [loaded, setLoaded] = useState(false)
   const [username, setUsername] = useState('')
   const [nickname, setNickname] = useState('')
@@ -77,7 +88,17 @@ export default function SettingsPage() {
     }
   }
 
-  /* ---------- Tab2 安全：修改密码 ---------- */
+  /* ---------- 外观：亮/暗主题三档（localStorage，立即生效） ---------- */
+  const [theme, setThemeState] = useState<ThemePref>(getThemePref)
+
+  const onTheme = (v: ThemePref) => {
+    setThemePref(v)
+    setThemeState(v)
+    applyThemeAndNotify(v)
+    toast.success(`主题已切换为「${THEME_OPTIONS.find((o) => o.value === v)?.label ?? v}」`)
+  }
+
+  /* ---------- 安全：修改密码 ---------- */
   const [oldPwd, setOldPwd] = useState('')
   const [newPwd, setNewPwd] = useState('')
   const [confirmPwd, setConfirmPwd] = useState('')
@@ -115,7 +136,7 @@ export default function SettingsPage() {
     }
   }
 
-  /* ---------- Tab3 偏好（localStorage，立即生效） ---------- */
+  /* ---------- 默认配置（localStorage，立即生效） ---------- */
   const [pageSize, setPageSizeState] = useState<PageSizePref>(getPageSize)
   const [canvasZoom, setCanvasZoomState] = useState<CanvasZoomPref>(getCanvasZoom)
   /* H4：画布背景三档 + 缩放控件自动收起 */
@@ -149,132 +170,119 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="mx-auto max-w-3xl p-6">
+    <div className="mx-auto max-w-4xl p-6">
       <h1 className="text-lg font-bold text-[var(--text)]">设置</h1>
       <p className="mb-5 mt-0.5 text-xs text-[var(--text-3)]">
-        管理个人资料、登录密码与界面偏好。修改密码后无需重新登录，现有会话保持有效。
+        管理个人资料、外观主题、默认配置与登录密码。修改密码后无需重新登录，现有会话保持有效。
       </p>
 
-      <div className="mb-5">
-        <Segmented<Tab>
-          value={tab}
-          onChange={setTab}
-          options={[
-            { value: 'profile', label: '个人资料' },
-            { value: 'security', label: '安全' },
-            { value: 'prefs', label: '偏好' },
-          ]}
-        />
-      </div>
-
-      {tab === 'profile' && (
-        <form onSubmit={saveProfile} className="card grid gap-4 p-5">
-          <div>
-            <span className="label mb-1.5 block">用户名（不可修改）</span>
-            <input className="input opacity-60" value={username} readOnly disabled placeholder="加载中…" />
-          </div>
-          <div>
-            <span className="label mb-1.5 block">昵称</span>
-            <input
-              className="input"
-              value={nickname}
-              onChange={(e) => setNickname(e.target.value)}
-              maxLength={64}
-              placeholder="显示在导航栏的名字，留空则显示用户名"
-              disabled={!loaded}
-            />
-          </div>
-          <div>
-            <span className="label mb-1.5 block">邮箱</span>
-            <input
-              className="input"
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              maxLength={128}
-              placeholder="用于账号联系，全系统唯一"
-              disabled={!loaded}
-            />
-          </div>
-          <div className="flex items-center gap-3">
-            <button type="submit" className="btn btn-primary" disabled={saving || !loaded}>
-              {saving ? '保存中…' : '保存'}
+      <div className="flex items-start gap-6">
+        {/* 左 200px 竖向分组导航（md 及以上） */}
+        <nav aria-label="设置分组" className="sticky top-6 hidden w-[200px] shrink-0 flex-col gap-1 md:flex">
+          {TABS.map((t) => (
+            <button
+              key={t.value}
+              type="button"
+              onClick={() => setTab(t.value)}
+              aria-pressed={tab === t.value}
+              className={`group flex flex-col items-start gap-0.5 rounded-lg px-3 py-2 text-left transition-colors duration-150 ${
+                tab === t.value
+                  ? 'bg-(--accent-soft) text-(--text)'
+                  : 'text-(--text-2) hover:bg-(--bg3) hover:text-(--text)'
+              }`}
+            >
+              <span className="text-[13px] font-medium">{t.label}</span>
+              <span className={`text-[11px] ${tab === t.value ? 'text-(--text-3)' : 'text-(--text-3)/70'}`}>
+                {t.hint}
+              </span>
             </button>
-            <span className="text-xs text-[var(--text-3)]">保存后导航栏即时显示新昵称</span>
-          </div>
-        </form>
-      )}
+          ))}
+        </nav>
 
-      {tab === 'security' && (
-        <form onSubmit={changePassword} className="card grid gap-4 p-5">
-          <div>
-            <span className="label mb-1.5 block">当前密码</span>
-            <input
-              className="input"
-              type="password"
-              value={oldPwd}
-              onChange={(e) => setOldPwd(e.target.value)}
-              placeholder="请输入当前密码"
-              autoComplete="current-password"
-            />
+        <div className="min-w-0 flex-1">
+          {/* 顶部横向 Segmented（md 以下折叠态） */}
+          <div className="mb-5 overflow-x-auto md:hidden">
+            <Segmented<Tab> value={tab} onChange={setTab} options={TABS.map((t) => ({ value: t.value, label: t.label }))} />
           </div>
-          <div>
-            <span className="label mb-1.5 block">新密码（至少 6 位）</span>
-            <input
-              className="input"
-              type="password"
-              value={newPwd}
-              onChange={(e) => setNewPwd(e.target.value)}
-              placeholder="设置新密码"
-              minLength={6}
-              autoComplete="new-password"
-            />
-          </div>
-          <div>
-            <span className="label mb-1.5 block">确认新密码</span>
-            <input
-              className="input"
-              type="password"
-              value={confirmPwd}
-              onChange={(e) => setConfirmPwd(e.target.value)}
-              placeholder="再次输入新密码"
-              minLength={6}
-              autoComplete="new-password"
-            />
-          </div>
-          <div className="flex items-center gap-3">
-            <button type="submit" className="btn btn-primary" disabled={changing}>
-              {changing ? '修改中…' : '修改密码'}
-            </button>
-            <span className="text-xs text-[var(--text-3)]">修改成功后当前登录不失效</span>
-          </div>
-        </form>
-      )}
 
-      {tab === 'prefs' && (
-        <div className="grid gap-4">
-          <div className="card grid gap-3 p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+          {tab === 'account' && (
+            <form onSubmit={saveProfile} className="card grid gap-4 p-5">
               <div>
-                <div className="text-[13px] font-medium text-[var(--text)]">列表每页条数</div>
-                <div className="mt-0.5 text-xs text-[var(--text-3)]">流程列表分页显示，超过设定条数时分页</div>
+                <span className="label mb-1.5 block">用户名（不可修改）</span>
+                <input className="input opacity-60" value={username} readOnly disabled placeholder="加载中…" />
               </div>
-              <Segmented<PageSizePref>
-                value={pageSize}
-                onChange={onPageSize}
-                options={PAGE_SIZE_OPTIONS.map((n) => ({ value: n, label: `${n} 条` }))}
-              />
-            </div>
-          </div>
-          <div className="card grid gap-3 p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <div className="text-[13px] font-medium text-[var(--text)]">画布默认缩放</div>
-                <div className="mt-0.5 text-xs text-[var(--text-3)]">
-                  打开流程编辑器时的初始视图；「记忆视口」恢复每个流程上次的位置与缩放
+                <span className="label mb-1.5 block">昵称</span>
+                <input
+                  className="input"
+                  value={nickname}
+                  onChange={(e) => setNickname(e.target.value)}
+                  maxLength={64}
+                  placeholder="显示在导航栏的名字，留空则显示用户名"
+                  disabled={!loaded}
+                />
+              </div>
+              <div>
+                <span className="label mb-1.5 block">邮箱</span>
+                <input
+                  className="input"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  maxLength={128}
+                  placeholder="用于账号联系，全系统唯一"
+                  disabled={!loaded}
+                />
+              </div>
+              <div className="flex items-center gap-3">
+                <button type="submit" className="btn btn-primary" disabled={saving || !loaded}>
+                  {saving ? '保存中…' : '保存'}
+                </button>
+                <span className="text-xs text-[var(--text-3)]">保存后导航栏即时显示新昵称</span>
+              </div>
+            </form>
+          )}
+
+          {tab === 'appearance' && (
+            <div className="card grid gap-3 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-medium text-[var(--text)]">主题</div>
+                  <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                    跟随系统会随操作系统实时切换；亮 / 暗为固定档。切换立即生效并自动记住。
+                  </div>
+                </div>
+                <Segmented<ThemePref> value={theme} onChange={onTheme} options={THEME_OPTIONS} />
+              </div>
+            </div>
+          )}
+
+          {tab === 'prefs' && (
+            <div className="grid gap-4">
+              <div className="card grid gap-3 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[13px] font-medium text-[var(--text)]">列表每页条数</div>
+                    <div className="mt-0.5 text-xs text-[var(--text-3)]">流程列表分页显示，超过设定条数时分页</div>
+                  </div>
+                  <Segmented<PageSizePref>
+                    value={pageSize}
+                    onChange={onPageSize}
+                    options={PAGE_SIZE_OPTIONS.map((n) => ({ value: n, label: `${n} 条` }))}
+                  />
                 </div>
               </div>
-              <Segmented<CanvasZoomPref> value={canvasZoom} onChange={onCanvasZoom} options={CANVAS_ZOOM_OPTIONS} />
+              <div className="card grid gap-3 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[13px] font-medium text-[var(--text)]">画布默认缩放</div>
+                    <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                      打开流程编辑器时的初始视图；「记忆视口」恢复每个流程上次的位置与缩放
+                    </div>
+                  </div>
+                  <Segmented<CanvasZoomPref> value={canvasZoom} onChange={onCanvasZoom} options={CANVAS_ZOOM_OPTIONS} />
+                </div>
+              </div>
             </div>
             <div className="h-px bg-[var(--border)]" />
             {/* H4：缩放控件自动收起（AFFiNE 缩放条借鉴）——默认开，prefs 持久化 */}
@@ -299,8 +307,55 @@ export default function SettingsPage() {
               <Segmented<CanvasBackgroundPref> value={canvasBg} onChange={onCanvasBg} options={CANVAS_BG_OPTIONS} />
             </div>
           </div>
+          )}
+
+          {tab === 'security' && (
+            <form onSubmit={changePassword} className="card grid gap-4 p-5">
+              <div>
+                <span className="label mb-1.5 block">当前密码</span>
+                <input
+                  className="input"
+                  type="password"
+                  value={oldPwd}
+                  onChange={(e) => setOldPwd(e.target.value)}
+                  placeholder="请输入当前密码"
+                  autoComplete="current-password"
+                />
+              </div>
+              <div>
+                <span className="label mb-1.5 block">新密码（至少 6 位）</span>
+                <input
+                  className="input"
+                  type="password"
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  placeholder="设置新密码"
+                  minLength={6}
+                  autoComplete="new-password"
+                />
+              </div>
+              <div>
+                <span className="label mb-1.5 block">确认新密码</span>
+                <input
+                  className="input"
+                  type="password"
+                  value={confirmPwd}
+                  onChange={(e) => setConfirmPwd(e.target.value)}
+                  placeholder="再次输入新密码"
+                  minLength={6}
+                  autoComplete="new-password"
+                />
+              </div>
+              <div className="flex items-center gap-3">
+                <button type="submit" className="btn btn-primary" disabled={changing}>
+                  {changing ? '修改中…' : '修改密码'}
+                </button>
+                <span className="text-xs text-[var(--text-3)]">修改成功后当前登录不失效</span>
+              </div>
+            </form>
+          )}
         </div>
-      )}
+      </div>
     </div>
   )
 }
