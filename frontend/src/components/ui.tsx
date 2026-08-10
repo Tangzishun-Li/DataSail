@@ -356,7 +356,8 @@ export function Modal({
   onClose,
   width = 420,
 }: {
-  title: string
+  /** 缺省时不渲染标题栏（H1：命令面板等无标题模态直接复用本组件） */
+  title?: string
   children: ReactNode
   footer?: ReactNode
   onClose: () => void
@@ -386,18 +387,20 @@ export function Modal({
         style={{ width }}
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
-          <div className="text-[14px] font-semibold text-[var(--text)]">{title}</div>
-          <button
-            onClick={onClose}
-            className="rounded-md p-1 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] active:scale-90"
-            title="关闭"
-          >
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
-              <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-            </svg>
-          </button>
-        </div>
+        {title && (
+          <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
+            <div className="text-[14px] font-semibold text-[var(--text)]">{title}</div>
+            <button
+              onClick={onClose}
+              className="rounded-md p-1 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] active:scale-90"
+              title="关闭"
+            >
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+                <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
+        )}
         <div className="flex-1 overflow-y-auto px-4 py-3">{children}</div>
         {footer && <div className="flex justify-end gap-2 border-t border-[var(--border)] px-4 py-3">{footer}</div>}
       </div>
