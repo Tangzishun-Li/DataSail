@@ -9,7 +9,7 @@ import random
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote
 
 import sqlparse
@@ -19,7 +19,7 @@ from sqlparse.tokens import DML, Keyword, Punctuation, Wildcard
 
 from ..dsl import (
     ColumnSchema, ConstantConfig, CsvSourceConfig, DataFrame, ExcelSourceConfig,
-    HttpSourceConfig, MockColumn, SqlSourceConfig, StartConfig, clean_value,
+    HttpSourceConfig, MockColumn, RunCancelled, SqlSourceConfig, StartConfig, clean_value,
 )
 from ..sqlguard import validate_readonly_sql
 from .common import (
@@ -58,12 +58,16 @@ def execute_sql_source(
     provider: ConnectionProvider,
     flow_id: int | None = None,
     node_id: str | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> DataFrame:
     """SQL 数据源执行。
 
     W8 示例数据（mock）模式：cfg.mock_rows > 0 时不连接数据库，按字段字典
     （cfg.mock_columns，缺省从 SQL SELECT 列表解析列名）生成 N 行确定性假数据，
     种子 = flow_id + node_id，同参同结果、可复现。
+
+    L2 协作式取消：cancel_check 非空时，分批读取循环内每 500 行检查一次，
+    命中抛 RunCancelled（大结果集可在读取中途被取消，无需等查询跑完）。
     """
     if cfg.mock_rows > 0:
         return execute_sql_source_mock(cfg, flow_id, node_id)
@@ -82,10 +86,15 @@ def execute_sql_source(
             try:
                 _set_statement_timeout(conn, timeout_s)
                 result = conn.execute(text(sql), binds)
-                rows = result.mappings().all()
+                rows: list[dict] = []
+                for i, row in enumerate(result.mappings()):
+                    rows.append(dict(row))
+                    # L2：每 500 行一个取消检查点（大结果集中途可取消）
+                    if cancel_check is not None and i % 500 == 0 and cancel_check():
+                        raise RunCancelled("运行已取消")
             finally:
                 _set_statement_timeout(conn, None)  # 归还连接前复位，避免污染连接池
-        return [dict(r) for r in rows]
+        return rows
 
     records = _with_timeout(_fetch, timeout_s) if timeout_s is not None else _fetch()
     truncated = max_rows is not None and len(records) > max_rows

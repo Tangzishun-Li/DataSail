@@ -157,6 +157,55 @@ def get_run(run_id: int, db: Session = Depends(get_db), user: User = Depends(get
     return row
 
 
+@router.post("/{run_id}/cancel")
+def cancel_run(
+    run_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """L2：请求取消一条运行中的流程执行（协作式，见 engine 检查点）。
+
+    - 鉴权与可见性复用 _get_visible_run 风格：不存在 / 他人流程统一 404；
+    - 已终态（ok/error/rate_limited/cancelled）返回 409；
+    - 生效路径：内存登记表 + 落库 cancel_requested 双保险，引擎在
+      每节点前 / SQL 分批读取循环内检查并中止，record_run 落 status='cancelled'；
+    - 残留 running 行（进程重启中断、无活跃执行器）直接落终态 cancelled，
+      避免监控页出现永远「运行中」的死行。
+    """
+    r = _get_visible_run(db, user, run_id)
+    if r.status != "running":
+        raise HTTPException(status_code=409, detail="该运行已结束，无法取消")
+    from .. import cancellation
+
+    cancellation.request(run_id)
+    r.cancel_requested = True
+    write_audit(
+        db, user, "cancel", "run", r.id,
+        {"flow_id": r.flow_id, "source": r.source, "status": r.status},
+        ip=client_ip(request),
+    )
+    if not cancellation.is_active(run_id):
+        # 无执行器在跑：残留 running 行（如进程重启中断）——直接落终态
+        r.status = "cancelled"
+        r.error = "运行已取消"
+        db.commit()
+        from ..events import publish_run
+
+        publish_run(db, r)
+        logger.info(
+            "run cancelled (stale) run_id=%s flow_id=%s user=%s",
+            run_id, r.flow_id, user.username,
+        )
+        return {"run_id": run_id, "status": "cancelled", "immediate": True}
+    db.commit()
+    logger.info(
+        "run cancel requested run_id=%s flow_id=%s user=%s",
+        run_id, r.flow_id, user.username,
+    )
+    return {"run_id": run_id, "status": "cancelling", "immediate": False}
+
+
 @router.get("/{run_id}/diff")
 def diff_run(
     run_id: int,

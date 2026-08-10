@@ -6,11 +6,13 @@
 - build_flow_model：dict DSL → FlowModel + 拓扑/引用校验 + SQL 只读校验
   （抛 DslValidationError / SqlGuardError，HTTP 层自行决定如何包装）
 - build_engine：按数据源可见范围构造 Engine（file_provider 一并注入）
-- record_run / row_count：运行历史写入与输出行数统计
+- start_run / record_run / row_count：运行历史写入与输出行数统计。
+  L2 运行取消：start_run 先落 status='running' 行（拿到 run_id 供取消端点用），
+  record_run(run=...) 复用该行写终态；build_cancel_check 生成引擎取消检查闭包。
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy.orm import Session
 
@@ -63,11 +65,12 @@ def build_flow_model(
     return f
 
 
-def build_engine(db: Session, user: Any = None) -> Engine:
+def build_engine(db: Session, user: Any = None, cancel_check: Callable[[], bool] | None = None) -> Engine:
     """构造执行引擎：数据源按用户可见范围（user=None 时全量，开放端口/定时任务用）。
 
     惰性 provider：流程不含 sql_source / excel_source 时无需任何数据源即可运行；
     只有真正执行且数据源缺失/无权访问时才报错。
+    cancel_check（L2）：非空时引擎在每节点前 / SQL 分批读取循环内检查取消请求。
     """
     q = db.query(DataSource)
     if user is not None and not user.is_admin:
@@ -90,7 +93,7 @@ def build_engine(db: Session, user: Any = None) -> Engine:
             raise RuntimeError(f"文件 #{file_id} 不存在或无权访问")
         return asset.content
 
-    return Engine(connection_provider=provider, file_provider=file_provider)
+    return Engine(connection_provider=provider, file_provider=file_provider, cancel_check=cancel_check)
 
 
 def row_count(output: Any) -> int:
@@ -100,6 +103,49 @@ def row_count(output: Any) -> int:
     if isinstance(output, dict) and isinstance(output.get("records"), list):
         return len(output["records"])
     return 0
+
+
+def build_cancel_check(run_id: int) -> Callable[[], bool]:
+    """生成引擎取消检查闭包：查询进程内取消登记表（L2）。
+
+    与 POST /api/runs/{id}/cancel 的内存登记成对；落库 cancel_requested
+    为双保险（审计/残留行识别），引擎侧只读内存集合（零 DB 开销、跨线程安全）。
+    """
+    from . import cancellation
+
+    return lambda: cancellation.is_requested(run_id)
+
+
+def start_run(
+    db: Session,
+    *,
+    flow_id: int | None,
+    version: str,
+    source: str,
+    api_key_id: int | None = None,
+    params_keys: list[str] | None = None,
+    params: dict | None = None,
+) -> FlowRun:
+    """运行开始：先落一条 status='running' 的记录（L2 取消功能需要运行 id）。
+
+    返回带 id 的 FlowRun；执行结束后调用 record_run(run=...) 写终态。
+    同时发布 run.started 事件（监控页 SSE 即时显示「运行中」行）。
+    """
+    run = FlowRun(
+        flow_id=flow_id,
+        version=version,
+        api_key_id=api_key_id,
+        source=source,
+        status="running",
+        params_keys=params_keys or [],
+        params=params,
+    )
+    db.add(run)
+    db.commit()
+    from .events import publish_run
+
+    publish_run(db, run)
+    return run
 
 
 def record_run(
@@ -121,33 +167,36 @@ def record_run(
     result_snapshot: dict | None = None,
     request_params_masked: dict | None = None,
     output_preview: Any = None,
+    run: FlowRun | None = None,
 ) -> FlowRun:
     """写一条运行历史并提交。error 统一截断到 2000 字符（防脏数据撑库）。
 
     result_snapshot 缺省时按输出自动构建（D2 数据对账：≤100 行存全量，
     超出存前 100 行 + 列 hash/min/max；非列表输出不落快照）。
     request_params_masked / output_preview 为 S2 运行详情快照（脱敏入参/输出预览）。
+    run（L2）非空时复用该行（start_run 创建的 running 行）写终态，
+    否则新建一行——兼容旧调用方（限流拒绝等无运行期场景）。
     """
     if result_snapshot is None and output is not None:
         result_snapshot = build_snapshot(output)
-    run = FlowRun(
-        flow_id=flow_id,
-        version=version,
-        api_key_id=api_key_id,
-        source=source,
-        status=status,
-        duration_ms=duration_ms,
-        error=error[:2000],
-        row_count=row_count,
-        params_keys=params_keys or [],
-        params=params,
-        output=output,
-        node_outputs=node_outputs,
-        node_durations=node_durations,
-        result_snapshot=result_snapshot,
-        request_params_masked=request_params_masked,
-        output_preview=output_preview,
-    )
+    if run is None:
+        run = FlowRun(flow_id=flow_id, version=version, api_key_id=api_key_id)
+    run.flow_id = flow_id
+    run.version = version
+    run.api_key_id = api_key_id
+    run.source = source
+    run.status = status
+    run.duration_ms = duration_ms
+    run.error = error[:2000]
+    run.row_count = row_count
+    run.params_keys = params_keys or []
+    run.params = params
+    run.output = output
+    run.node_outputs = node_outputs
+    run.node_durations = node_durations
+    run.result_snapshot = result_snapshot
+    run.request_params_masked = request_params_masked
+    run.output_preview = output_preview
     db.add(run)
     db.commit()
     # I1 SSE：运行落库后发布事件（完成/失败），监控页实时刷新不再等 30s 轮询

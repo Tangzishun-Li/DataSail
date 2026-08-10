@@ -351,7 +351,6 @@ def debug_run(
 ):
     flow = get_owned_or_404(db, Flow, flow_id, user)
     _require_nodes(flow.dsl, "试运行")
-    engine = build_engine(db, user)
     f = _dsl_to_flow(flow, flow.dsl)
     logger.info(
         "debug run start flow_id=%s user=%s params=%s",
@@ -359,7 +358,24 @@ def debug_run(
         user.username,
         sorted((body.params or {}).keys()),
     )
-    result = engine.run(f, body.params)
+    # L2：先落 running 行（拿 run_id 供监控页取消），执行结束复用该行写终态
+    from .. import cancellation
+    from ..runner import build_cancel_check, start_run
+
+    run = start_run(
+        db,
+        flow_id=flow_id,
+        version="draft",
+        source="debug",
+        params_keys=list((body.params or {}).keys()),
+        params=body.params or None,
+    )
+    cancellation.register(run.id)
+    try:
+        engine = build_engine(db, user, cancel_check=build_cancel_check(run.id))
+        result = engine.run(f, body.params)
+    finally:
+        cancellation.finish(run.id)
     node_outputs = {
         nid: {
             "schema": [c.model_dump() for c in df.schema],
@@ -374,9 +390,40 @@ def debug_run(
         }
         for nid, df in result.node_outputs.items()
     }
+    if result.cancelled:
+        # L2：被用户取消——落终态 cancelled，返回 200（不是执行失败，编辑器不弹错误）
+        record_run(
+            db,
+            run=run,
+            flow_id=flow_id,
+            version="draft",
+            source="debug",
+            status="cancelled",
+            duration_ms=result.duration_ms,
+            error=result.error or "",
+            params_keys=list((body.params or {}).keys()),
+            params=body.params or None,
+            output=result.output,
+            node_outputs=node_outputs,
+            node_durations=result.node_durations or None,
+        )
+        logger.info(
+            "debug run cancelled flow_id=%s user=%s run_id=%s duration_ms=%s",
+            flow_id, user.username, run.id, result.duration_ms,
+        )
+        return {
+            "output": result.output,
+            "outputs": {nid: out for nid, out in result.outputs.items()},
+            "duration_ms": result.duration_ms,
+            "node_outputs": node_outputs,
+            "node_status": result.node_status,
+            "node_errors": result.node_errors,
+            "status": "cancelled",
+        }
     # 试运行同样写入运行历史（status=error 也记录，方便排查）
     record_run(
         db,
+        run=run,
         flow_id=flow_id,
         version="draft",
         source="debug",
