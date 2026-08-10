@@ -282,31 +282,30 @@ export default function SettingsPage() {
                   </div>
                   <Segmented<CanvasZoomPref> value={canvasZoom} onChange={onCanvasZoom} options={CANVAS_ZOOM_OPTIONS} />
                 </div>
-              </div>
-            </div>
-            <div className="h-px bg-[var(--border)]" />
-            {/* H4：缩放控件自动收起（AFFiNE 缩放条借鉴）——默认开，prefs 持久化 */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="text-[13px] font-medium text-[var(--text)]">缩放控件自动收起</div>
-                <div className="mt-0.5 text-xs text-[var(--text-3)]">
-                  鼠标离开缩放控件 2 秒后收成百分比圆钮，悬停展开（180ms 动效）
+                <div className="h-px bg-[var(--border)]" />
+                {/* H4：缩放控件自动收起（AFFiNE 缩放条借鉴）——默认开，prefs 持久化 */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[13px] font-medium text-[var(--text)]">缩放控件自动收起</div>
+                    <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                      鼠标离开缩放控件 2 秒后收成百分比圆钮，悬停展开（180ms 动效）
+                    </div>
+                  </div>
+                  <Toggle checked={controlsAutoCollapse} onChange={onControlsAutoCollapse} title="缩放控件自动收起" />
                 </div>
               </div>
-              <Toggle checked={controlsAutoCollapse} onChange={onControlsAutoCollapse} title="缩放控件自动收起" />
-            </div>
-          </div>
-          <div className="card grid gap-3 p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="text-[13px] font-medium text-[var(--text)]">画布背景</div>
-                <div className="mt-0.5 text-xs text-[var(--text-3)]">
-                  点阵（默认）· 网格（细线 + 圆点双层）· 无；切换后新打开的画布生效
+              <div className="card grid gap-3 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[13px] font-medium text-[var(--text)]">画布背景</div>
+                    <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                      点阵（默认）· 网格（细线 + 圆点双层）· 无；切换后新打开的画布生效
+                    </div>
+                  </div>
+                  <Segmented<CanvasBackgroundPref> value={canvasBg} onChange={onCanvasBg} options={CANVAS_BG_OPTIONS} />
                 </div>
               </div>
-              <Segmented<CanvasBackgroundPref> value={canvasBg} onChange={onCanvasBg} options={CANVAS_BG_OPTIONS} />
             </div>
-          </div>
           )}
 
           {tab === 'security' && (
