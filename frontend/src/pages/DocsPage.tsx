@@ -1,4 +1,4 @@
-// 内置官方文档：快速开始 / 数据源 / 节点参考 / DSL 双轨 / API 调用 / API Key / 思维链示例
+// 内置官方文档：快速开始 / 数据源 / 节点参考 / DSL 双轨 / API 调用 / API Key / 思维链示例 / 部署与运维
 // 左侧固定侧边目录（滚动高亮 + 小节缩进），窄屏降级为可折叠目录
 import { useEffect, useState, type ReactNode } from 'react'
 
@@ -128,6 +128,18 @@ const SECTIONS: TocSection[] = [
       { id: 'card-faq-layout', label: '节点位置乱/重叠' },
       { id: 'card-faq-save', label: '没保存就离开' },
       { id: 'card-faq-manage', label: '流程很多怎么管理' },
+    ],
+  },
+  {
+    id: 'sec-deploy',
+    no: '11',
+    title: '部署与运维',
+    sub: 'Docker 部署 · 环境变量 · 备份 · 日志',
+    subs: [
+      { id: 'card-deploy-quickstart', label: '快速部署' },
+      { id: 'card-deploy-config', label: '关键环境变量' },
+      { id: 'card-deploy-backup', label: '备份 / 恢复' },
+      { id: 'card-deploy-ops', label: '运维基本盘' },
     ],
   },
 ]
@@ -872,6 +884,91 @@ curl "http://127.0.0.1:8000/api/open/1/v1?format=chart" \\
         </Card>
         <Card id="card-faq-manage" title="Q：流程很多怎么管理？">
           <p>流程卡右上角菜单：复制为副本 / 重命名 / 归档 / 删除；筛选支持全部 / 已发布 / 草稿 / 归档。</p>
+        </Card>
+
+        {/* 部署与运维 */}
+        <SectionHeading id="sec-deploy" no="11" title="部署与运维" />
+        <Card id="card-deploy-quickstart" title="快速部署（Docker Compose）">
+          <ol className="list-decimal space-y-1 pl-4">
+            <li>仓库根目录执行 <code>docker compose up -d</code>：自动拉起 5 个服务（postgres / redis / backend / worker / frontend），镜像支持 linux/amd64 + arm64 双架构（飞牛OS 等 NAS 通用）。</li>
+            <li>浏览器打开 <code>http://localhost:8080</code>（前端入口，host 端口可在 compose 中调整）。</li>
+            <li>首次登录默认账号 <code>admin / admin123</code>（可用 <code>DATASAIL_ADMIN_USERNAME / DATASAIL_ADMIN_PASSWORD</code> 覆盖）。</li>
+            <li><b className="text-[#93c5fd]">首次登录请修改默认密码</b>（设置页 → 安全）。</li>
+          </ol>
+          <p className="mt-2">
+            数据持久化：PostgreSQL 数据在 <code>pgdata</code> 卷、日志在 <code>applogs</code> 卷，容器重建不丢。
+            多架构构建与 NAS 部署细节见仓库 <code>docs/build-docker.md</code>。
+          </p>
+        </Card>
+        <Card id="card-deploy-config" title="关键环境变量（DATASAIL_ 前缀，.env 或 compose environment 注入）">
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th className="w-48">变量</th>
+                <th>默认值 / 说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>DATASAIL_DATABASE_URL</code></td>
+                <td>元数据库连接串：本地默认 SQLite，生产用 PostgreSQL（compose 已内置 postgres 服务）</td>
+              </tr>
+              <tr>
+                <td><code>DATASAIL_JWT_SECRET</code></td>
+                <td>登录令牌签名密钥，生产务必改为随机长串</td>
+              </tr>
+              <tr>
+                <td><code>DATASAIL_SECRET_KEY</code></td>
+                <td>Fernet 密钥（加密数据源密码）。留空则自动生成并持久化到 <code>backend/.secret_key</code>——生产建议显式设置，backend 与 worker 共用同一把（见下方备份卡警告）</td>
+              </tr>
+              <tr>
+                <td><code>DATASAIL_REDIS_URL</code></td>
+                <td>Celery broker + 限流计数，compose 已内置 redis 服务</td>
+              </tr>
+              <tr>
+                <td><code>DATASAIL_CORS_ORIGINS</code></td>
+                <td>逗号分隔的允许来源；留空 = "*"（开发默认），生产务必设置</td>
+              </tr>
+              <tr>
+                <td><code>DATASAIL_UPDATE_URL</code></td>
+                <td>更新检查源（指向自托管 updates.json），配置后「关于 → 检查更新」可用</td>
+              </tr>
+              <tr>
+                <td><code>DATASAIL_ADMIN_USERNAME / DATASAIL_ADMIN_PASSWORD</code></td>
+                <td>首次启动自动创建的默认管理员（默认 admin / admin123）</td>
+              </tr>
+            </tbody>
+          </table>
+          <p className="mt-2 text-xs text-[var(--text-3)]">
+            新增变量随版本演进：完整清单以 <code>backend/app/config.py</code> 与仓库 docs 为准（另有
+            <code>DATASAIL_MAX_STREAM_ROWS</code>、<code>AI_BASE_URL / AI_API_KEY / AI_MODEL</code> 等可选配置）。
+          </p>
+        </Card>
+        <Card id="card-deploy-backup" title="备份 / 恢复">
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li><b className="text-[var(--text)]">数据库层（最可靠）</b>：compose 部署的数据全在 PostgreSQL <code>pgdata</code> 卷——用 <code>pg_dump</code> 导出或直接备份卷；恢复即重建空库后 <code>psql</code> 导入。</li>
+            <li><b className="text-[var(--text)]">单流程迁移</b>：流程列表「导出 .flow.json」→ 目标环境「导入」，可跨环境搬流程（见本页「导入导出与分享」）。</li>
+            <li><b className="text-[var(--text)]">应用内全量备份/恢复（v1.1.x 起）</b>：设置页将提供「数据备份/恢复」一键导出导入（流程 + 数据源 + 定时任务），随版本提供。</li>
+          </ul>
+          <Callout kind="warn" title="密钥持久化（重要）">
+            数据源密码用 <code>DATASAIL_SECRET_KEY</code> 加密保存；未显式设置时系统自动生成并写入
+            <code>backend/.secret_key</code>（容器内 /app/.secret_key）。若容器重建丢失该文件，已保存的数据源密码将
+            永久无法解密——生产环境务必在 .env 显式设置 <code>DATASAIL_SECRET_KEY</code>，且 backend 与 worker
+            两个服务共用同一把。
+          </Callout>
+        </Card>
+        <Card id="card-deploy-ops" title="运维基本盘：日志 / 健康检查 / 状态判断">
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li><b className="text-[var(--text)]">日志</b>：落盘 <code>backend/logs/app.log</code>（容器内 /app/logs/app.log，applogs 卷持久化），单文件 5MB 轮转、保留 3 份（app.log.1/2/3），长期运行不会撑爆磁盘；<code>docker compose logs -f backend</code> 实时查看。</li>
+            <li><b className="text-[var(--text)]">健康检查</b>：<code>GET /api/health</code> 返回 <code>{'{"status": "ok"}'}</code>；compose 已内置 healthcheck，容器异常会自动标记 unhealthy。</li>
+            <li><b className="text-[var(--text)]">状态判断</b>：<code>docker compose ps</code> 查看 5 个服务状态；<code>docker compose restart backend</code> 单独重启后端。</li>
+            <li><b className="text-[var(--text)]">运行历史保留</b>：监控页「清理历史」可手动清理（保留最近 N 条，默认 100），避免运行表无限膨胀；自动保留窗口随版本演进。</li>
+            <li><b className="text-[var(--text)]">版本与更新</b>：配置 <code>DATASAIL_UPDATE_URL</code> 后，顶部导航「关于 → 检查更新」可查新版本；升级流程见仓库 <code>docs/update.md</code>。</li>
+          </ul>
+          <p className="mt-2 text-xs text-[var(--text-3)]">
+            桌面端（Tauri）构建指南见仓库 <code>docs/build-linux.md</code>（deb / AppImage / rpm）与
+            <code>docs/build-windows.md</code>（Win10/11）；版本号规范见 <code>docs/versioning.md</code>。
+          </p>
         </Card>
       </div>
     </div>
