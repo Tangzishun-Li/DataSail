@@ -130,7 +130,46 @@ docker pull ghcr.io/<org>/datasail-backend:0.1.0
 5. **自建镜像时**：在 NAS 上执行第 2 节命令（需在 NAS 上安装 buildx/QEMU），或
    在开发机 `--push` 到 ghcr.io 后在飞牛界面直接拉取，推荐后者。
 
-## 6. 镜像内容说明（依赖修复记录）
+## 6. 密钥持久化（P0 必读）
+
+数据源密码用 **Fernet 密钥**加密后存入元数据库（`backend/app/config.py` 的
+`DATASAIL_SECRET_KEY`）。密钥取值优先级：`DATASAIL_SECRET_KEY` 环境变量 →
+`backend/.secret_key` 文件 → 首次启动自动生成并写入该文件。
+
+**不配置 `DATASAIL_SECRET_KEY` 的后果（生产 Docker 部署必然踩坑）：**
+
+1. **密钥丢失**：自动生成的密钥只落在容器可写层（容器内 `/app/.secret_key`），
+   `docker compose up --force-recreate` 或升级镜像重建容器后密钥被丢弃 → 所有
+   已保存的数据源密码**永久不可解密**，用户必须全部重填；
+2. **双密钥撕扯**：backend 与 worker 是**两个独立容器**，未配置时各自自动生成一把
+   随机密钥 → backend 加密保存的密码，worker 用自己的密钥解密必然失败 → 所有
+   定时任务/调度执行（Celery）全挂。
+
+**正确配置（部署前必做）：**
+
+```bash
+# 1. 生成一把 Fernet 密钥（任一本机 Python 环境，需已安装 cryptography）
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+# 输出示例：P9vQ8X...（44 字符 base64，保存好，丢失 = 密码不可恢复）
+
+# 2. 写入 compose 同目录的 .env（docker-compose.yml 会自动读取）
+echo 'DATASAIL_SECRET_KEY=<上一步输出>' >> .env
+
+# 3. 验证两服务注入同一把密钥（无需起容器）
+docker compose config | grep DATASAIL_SECRET_KEY
+```
+
+`docker-compose.yml` 中 backend 与 worker 均已声明
+`DATASAIL_SECRET_KEY: ${DATASAIL_SECRET_KEY:-}`，.env 配置后两个容器自动注入
+同一把密钥。生产环境（`environment=production` 或使用 PostgreSQL）未配置时，
+后端启动会打印醒目警告日志提示。
+
+> **与 `DATASAIL_JWT_SECRET` 的区别**：JWT_SECRET 只用于签发/校验登录令牌，
+> 丢失后用户重新登录即可，可随时轮换；而 `DATASAIL_SECRET_KEY` 用于**加密存量数据**
+> （数据源密码），一旦丢失所有已加密密码永久不可解，**必须持久化且不可轮换**
+> （轮换需全部数据源密码重填）。密钥请放入密码管理器或私有仓库备份。
+
+## 7. 镜像内容说明（依赖修复记录）
 
 `backend/Dockerfile` 的 `pip install` 与 `pyproject.toml dependencies` 保持一致，
 并显式加了 `--only-binary=:all:`。历史上镜像曾漏装两个运行时依赖（已修复并注释）：
@@ -144,7 +183,7 @@ docker pull ghcr.io/<org>/datasail-backend:0.1.0
 源码编译（psycopg[binary]、cryptography、pydantic-core 等均有 cp312 双架构
 manylinux wheel）；若某包缺 arm64 wheel 会在此显式报错而非构建出坏镜像。
 
-## 7. 验证记录（2026-08-09）
+## 8. 验证记录（2026-08-09）
 
 以下为本机（macOS Apple Silicon + Docker Desktop，buildx docker-driver）实测结果，
 镜像即文末命令构建的 `--load` 产物，随时可复验：
