@@ -13,6 +13,7 @@ import VersionHistoryModal from '../../components/VersionHistoryModal'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../../components/ui'
 import { aiApi, ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../../api/client'
 import RunDetailDrawer from '../../components/RunDetailDrawer'
+import AiExplainDialog from '../../components/AiExplainDialog'
 import { applyLayout, needsLayout } from '../../lib/layout'
 import { toast } from '../../lib/toast'
 import { checkFlowHealth } from '../../lib/healthcheck'
@@ -145,6 +146,8 @@ export default function FlowEditorPage() {
   /** 上画布前有未保存修改 → 先确认再替换 */
   const [aiApplyPending, setAiApplyPending] = useState(false)
   const [aiDraft, setAiDraft] = useState<FlowDSL | null>(null)
+  /* ---------- K2：试运行失败一键归因（节点失败态入口 → AI 分析弹窗） ---------- */
+  const [aiExplain, setAiExplain] = useState<{ nodeId?: string; error: string } | null>(null)
 
   // 未保存状态追踪：name/description/dsl 任一变化即 dirty
   const savedRef = useRef('')
@@ -264,6 +267,11 @@ export default function FlowEditorPage() {
     },
     [applyAiDsl]
   )
+
+  /* K2：失败节点「AI 分析」入口（FlowNodeCard 回调 → 弹窗展示原因分析 + 修复建议） */
+  const handleExplainNode = useCallback((nodeId: string, error: string) => {
+    setAiExplain({ nodeId, error })
+  }, [])
 
   const confirmAiApply = () => {
     if (aiDraft) applyAiDsl(aiDraft)
@@ -646,6 +654,9 @@ export default function FlowEditorPage() {
       // 运行前自动保存（用户要求：运行前提前保存）——试运行跑的是落库后的 DSL
       await ensureSaved()
       const r = await flowApi.debugRun(flowId, params)
+      // K2：执行失败不再抛 400——200 返回 error 原文 + 节点级状态；仍 toast 失败
+      //（保留既有「试运行失败」反馈），同时把 debug 上画布：失败节点着色 + 「AI 分析」入口
+      if (r?.error) flash(false, `试运行失败：${r.error}`)
       setDebug(r)
     } catch (err: any) {
       flash(false, `试运行失败：${err.message}`)
@@ -1400,6 +1411,7 @@ export default function FlowEditorPage() {
                   nodeLabelById={dsl ? Object.fromEntries(dsl.nodes.map((n) => [n.id, n.label || NODE_META[n.type].label])) : undefined}
                   focusEpoch={focusEpoch}
                   debugOutputs={debug?.node_outputs}
+                  onExplainError={aiEnabled !== false ? handleExplainNode : undefined}
                 />
               </ReactFlowProvider>
             ) : (
@@ -2127,6 +2139,17 @@ export default function FlowEditorPage() {
           error={runDetailError}
           onRetry={() => runDetail && openRunDetail(runDetail)}
           onClose={() => setRunDetail(null)}
+          flowDsl={dsl}
+        />
+      )}
+
+      {/* K2：失败节点「AI 分析」弹窗（画布节点失败态入口；DSL 用画布实时状态） */}
+      {aiExplain && (
+        <AiExplainDialog
+          error={aiExplain.error}
+          nodeId={aiExplain.nodeId}
+          flowDsl={dsl}
+          onClose={() => setAiExplain(null)}
         />
       )}
 
@@ -2286,13 +2309,13 @@ function DebugPanel({
       <div className="flex items-center justify-between border-b border-[var(--border)] bg-[rgba(255,255,255,0.02)] px-4 py-2.5">
         <span className="flex items-center gap-2 text-[13px] font-semibold text-[#e4e4e7]">
           试运行结果
-          {nodeErrors > 0 ? (
+          {debug.error || nodeErrors > 0 ? (
             <span
               className="inline-flex items-center gap-1 rounded-md border border-[#ef4444]/30 bg-[var(--danger-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[#fca5a5]"
-              title={`${nodeErrors} 个节点执行失败，详见各节点中间输出`}
+              title={debug.error || `${nodeErrors} 个节点执行失败，详见各节点中间输出`}
             >
               <i className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#ef4444]" />
-              {nodeErrors} 个节点失败
+              {nodeErrors > 0 ? `${nodeErrors} 个节点失败` : '运行失败'}
             </span>
           ) : (
             <span
@@ -2320,6 +2343,16 @@ function DebugPanel({
           耗时 {debug.duration_ms} ms · 输出 {debug.output?.count ?? debug.output?.records.length ?? 0} 条
           {debug.output?.chart ? ' · 图表节点输出' : ''}
         </div>
+
+        {/* K2：试运行执行失败 → 面板内错误原文（失败节点旁另有「AI 分析」入口） */}
+        {debug.error && (
+          <div
+            className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs leading-relaxed text-[#fca5a5]"
+            data-testid="debug-panel-error"
+          >
+            错误：{debug.error}
+          </div>
+        )}
 
         {/* B2：图表节点试运行直接出图（引擎侧聚合结果渲染） */}
         {debug.output?.chart && (

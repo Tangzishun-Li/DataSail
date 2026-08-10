@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import EmptyState from './EmptyState'
 import { LoadError, SkeletonBlock } from './Skeleton'
-import { ApiError, runsApi } from '../api/client'
+import { aiApi, ApiError, flowApi, runsApi } from '../api/client'
 import { toast } from '../lib/toast'
-import type { FlowRun } from '../types'
+import type { FlowDSL, FlowRun } from '../types'
+import AiExplainDialog from './AiExplainDialog'
 
 /**
  * S2 运行详情抽屉：单次调用「发了什么参数（脱敏）、返回什么、多久」。
@@ -104,12 +105,15 @@ export default function RunDetailDrawer({
   error,
   onRetry,
   onClose,
+  flowDsl,
 }: {
   run: FlowRun | null
   loading: boolean
   error: string
   onRetry: () => void
   onClose: () => void
+  /** K2：当前画布 DSL（编辑器传实时状态）；缺省时点击「AI 分析」按 flow_id 拉取 */
+  flowDsl?: FlowDSL | null
 }) {
   // Esc 关闭：用 capture 阶段监听，避免与 Modal 等 bubble 监听器同处一个派发队列时
   // 被 React 的同步 flush（先注册者 setState 触发重渲染 → 中途移除后注册者监听器）吞掉。
@@ -120,6 +124,43 @@ export default function RunDetailDrawer({
     document.addEventListener('keydown', esc, true)
     return () => document.removeEventListener('keydown', esc, true)
   }, [onClose])
+
+  /* ---------- K2：失败行「AI 分析」入口（无 LLM Key 时隐藏，复用 ai_status 判断） ---------- */
+  /** null=探测中/失败（照常显示，点击时报错）；false=未配置（隐藏） */
+  const [aiEnabled, setAiEnabled] = useState<boolean | null>(null)
+  /** 正在拉取 DSL（编辑器未传 flowDsl 时按 flow_id 取当前草稿） */
+  const [explaining, setExplaining] = useState(false)
+  const [explain, setExplain] = useState<{ error: string; dsl: FlowDSL | null } | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    aiApi
+      .status()
+      .then((s) => alive && setAiEnabled(s.enabled))
+      .catch(() => alive && setAiEnabled(null))
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const openAiExplain = async () => {
+    if (!run || !run.error || explaining) return
+    // 编辑器场景直接用画布当前 DSL（含未保存修改）；监控页按 flow_id 拉取草稿
+    if (flowDsl) {
+      setExplain({ error: run.error, dsl: flowDsl })
+      return
+    }
+    setExplaining(true)
+    try {
+      if (run.flow_id == null) throw new Error('该运行记录无关联流程')
+      const dsl = await flowApi.getDsl(run.flow_id)
+      setExplain({ error: run.error, dsl })
+    } catch (e: any) {
+      toast.error(`AI 分析失败：${e instanceof ApiError ? e.message : e.message || '无法获取流程 DSL'}`)
+    } finally {
+      setExplaining(false)
+    }
+  }
 
   const params = run?.request_params_masked
   const paramsTruncated = !!(params && (params as any).__truncated__)
@@ -245,13 +286,26 @@ export default function RunDetailDrawer({
                     </div>
                   )}
 
-                  {/* 错误信息（红色块） */}
+                  {/* 错误信息（红色块）+ K2「AI 分析」入口（失败行一键归因；无 Key 隐藏） */}
                   {run.error && (
                     <div
                       className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]"
                       data-testid="run-detail-error"
                     >
-                      错误：{run.error}
+                      <div className="flex items-start justify-between gap-3">
+                        <span className="min-w-0 flex-1 break-words">错误：{run.error}</span>
+                        {aiEnabled !== false && (
+                          <button
+                            data-testid="run-error-ai-explain"
+                            onClick={openAiExplain}
+                            disabled={explaining}
+                            className="shrink-0 rounded-md bg-[#ef4444]/15 px-2 py-1 text-[10px] font-medium text-[#fca5a5] transition-colors hover:bg-[#ef4444]/25 disabled:cursor-not-allowed disabled:opacity-60"
+                            title="让 AI 结合流程 DSL 分析失败原因并给出修复建议"
+                          >
+                            {explaining ? '准备中…' : 'AI 分析'}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
 
@@ -348,6 +402,11 @@ export default function RunDetailDrawer({
           )}
         </div>
       </div>
+
+      {/* K2：AI 运行错误分析弹窗（失败行入口） */}
+      {explain && (
+        <AiExplainDialog error={explain.error} flowDsl={explain.dsl} onClose={() => setExplain(null)} />
+      )}
     </div>
   )
 }

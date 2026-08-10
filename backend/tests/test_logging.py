@@ -140,7 +140,9 @@ def test_failures_logged_and_password_never_in_log(client, log_file):
     assert r.status_code == 201, r.text
     flow_id = r.json()["id"]
     r = client.post(f"/api/flows/{flow_id}/debug-run", json={"params": {}}, headers=headers)
-    assert r.status_code == 400, r.text
+    # K2：执行失败不再抛 400——200 返回 error 原文（日志 status=error 语义不变）
+    assert r.status_code == 200, r.text
+    assert "数据源未配置" in r.json()["error"]
 
     text = log_file.read_text(encoding="utf-8")
     assert "login failed user=admin reason=bad_credentials" in text

@@ -499,11 +499,11 @@ def test_template_skeleton_null_datasource_readable_hint(client, external_db):
     # 保存放行（空数据源是合法中间态）
     r = client.put(f"/api/flows/{flow_id}", json={"name": "模板骨架", "dsl": dsl}, headers=_auth(token))
     assert r.status_code == 200, r.text
-    # 试运行 → 400 + 可读提示（不是 Pydantic 的 datasource_id 类型错误）
+    # 试运行 → K2 起 200 + error 可读提示（不再 400；不是 Pydantic 的 datasource_id 类型错误）
     r = client.post(f"/api/flows/{flow_id}/debug-run", json={"params": {}}, headers=_auth(token))
-    assert r.status_code == 400, r.text
-    assert "数据源未配置" in r.json()["detail"]
-    assert "ValidationError" not in r.json()["detail"]
+    assert r.status_code == 200, r.text
+    assert "数据源未配置" in r.json()["error"]
+    assert "ValidationError" not in r.json()["error"]
 
 
 def test_flow_create_duplicate_ids_rejected(client, external_db):

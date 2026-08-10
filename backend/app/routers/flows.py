@@ -393,6 +393,8 @@ def debug_run(
         request_params_masked=request_params_snapshot(body.params),
         output_preview=build_output_preview(result.output),
     )
+    # K2：执行失败不再抛 400——200 返回 error 原文 + 节点级状态（node_status/node_errors），
+    # 前端据此给失败节点着色并露出「AI 分析」入口（Run13 节点着色因 400 一直是死代码，本处激活）。
     if result.error:
         logger.warning(
             "debug run end flow_id=%s user=%s status=error duration_ms=%s error=%s",
@@ -401,14 +403,14 @@ def debug_run(
             result.duration_ms,
             result.error[:300],
         )
-        raise HTTPException(status_code=400, detail=result.error)
-    logger.info(
-        "debug run end flow_id=%s user=%s status=ok duration_ms=%s rows=%s",
-        flow_id,
-        user.username,
-        result.duration_ms,
-        row_count(result.output),
-    )
+    else:
+        logger.info(
+            "debug run end flow_id=%s user=%s status=ok duration_ms=%s rows=%s",
+            flow_id,
+            user.username,
+            result.duration_ms,
+            row_count(result.output),
+        )
     return {
         "output": result.output,
         "outputs": {nid: out for nid, out in result.outputs.items()},
@@ -417,6 +419,7 @@ def debug_run(
         "node_status": result.node_status,
         "node_errors": result.node_errors,
         "node_durations": result.node_durations,
+        "error": result.error or None,
     }
 
 
