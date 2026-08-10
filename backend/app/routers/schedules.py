@@ -170,6 +170,43 @@ def patch_schedule(
     return _row(s, flow.name if flow else "")
 
 
+@router.post("/{schedule_id}/duplicate", response_model=ScheduleOut, status_code=201)
+def duplicate_schedule(
+    schedule_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+):
+    """复制调度：流程/版本/cron/参数/重试配置整体继承，名称追加「（副本）」。
+
+    新副本默认停用（next_run_at=None）避免误触发；归属沿用源任务的
+    get_owned_or_404 校验（越权/不存在统一 404，与 flows duplicate 一致）。
+    """
+    s = get_owned_or_404(db, FlowSchedule, schedule_id, user)
+    suffix = "（副本）"
+    name = s.name[: 128 - len(suffix)] + suffix if len(s.name) > 128 - len(suffix) else s.name + suffix
+    copy = FlowSchedule(
+        name=name,
+        flow_id=s.flow_id,
+        version=s.version,
+        cron=s.cron,
+        params=dict(s.params or {}),  # 参数模板继承（值不落审计，与 create 一致）
+        enabled=False,
+        max_retries=s.max_retries,
+        retry_delay_minutes=s.retry_delay_minutes,
+        next_run_at=None,
+        owner_id=user.id,
+    )
+    db.add(copy)
+    db.flush()
+    write_audit(
+        db, user, "duplicate", "schedule", copy.id,
+        {"name": copy.name, "source_id": s.id, "cron": copy.cron, "enabled": False},
+        ip=client_ip(request),
+    )
+    db.commit()
+    db.refresh(copy)
+    flow = db.get(Flow, copy.flow_id)
+    return _row(copy, flow.name if flow else "")
+
+
 @router.delete("/{schedule_id}", status_code=204)
 def delete_schedule(
     schedule_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)
