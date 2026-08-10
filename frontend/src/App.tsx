@@ -20,6 +20,7 @@ import ErrorBoundary from './components/ErrorBoundary'
 import AboutDialog from './components/AboutDialog'
 import NotificationCenter from './components/NotificationCenter'
 import BackendStatus from './components/BackendStatus'
+import { applyTheme, getThemePref } from './lib/theme'
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -197,7 +198,7 @@ function UserChip() {
       <span className="max-w-[120px] truncate text-[11px] font-medium text-(--text)">{me.nickname || me.username}</span>
       <span
         className={`rounded-full px-1.5 py-px text-[10px] font-medium ${
-          me.is_admin ? 'bg-(--ok-soft) text-[#86efac]' : 'bg-(--bg3) text-(--text-3)'
+          me.is_admin ? 'bg-(--ok-soft) text-[var(--text-ok)]' : 'bg-(--bg3) text-(--text-3)'
         }`}
       >
         {me.is_admin ? '管理员' : '普通用户'}
@@ -368,6 +369,20 @@ function AppRoutes() {
 }
 
 export default function App() {
+  // 主题三档（H5）：启动应用时应用一次，并监听系统主题实时切换（跟随系统档）；
+  // 跨标签页 storage 事件同步其它标签页的切换。持久化与写 DOM 都在 lib/theme。
+  useEffect(() => {
+    const apply = () => applyTheme(getThemePref())
+    apply()
+    const mq = window.matchMedia('(prefers-color-scheme: dark)')
+    mq.addEventListener('change', apply)
+    window.addEventListener('storage', apply)
+    return () => {
+      mq.removeEventListener('change', apply)
+      window.removeEventListener('storage', apply)
+    }
+  }, [])
+
   return (
     <HashRouter>
       <AppRoutes />

@@ -88,13 +88,13 @@ export default function AuditLogsPage() {
 
   return (
     <div className="mx-auto max-w-7xl p-6">
-      <h1 className="text-lg font-bold text-[#e4e4e7]">审计日志</h1>
-      <p className="mb-5 mt-0.5 text-xs text-[#6f6f78]">
+      <h1 className="text-lg font-bold text-[var(--text)]">审计日志</h1>
+      <p className="mb-5 mt-0.5 text-xs text-[var(--text-3)]">
         记录关键操作（登录/登出、流程创建/编辑/发布/删除、数据源与 API Key 增删、用户管理、定时任务变更）。
         仅管理员可见；密码、API Key 等敏感值不落库，详情只保留名称与 ID 级别信息。
       </p>
 
-      {error && <div className="card mb-4 border-[#ef4444]/40 p-3 text-xs text-[#fca5a5]">{error}</div>}
+      {error && <div className="card mb-4 border-[var(--danger)]/40 p-3 text-xs text-[var(--text-danger)]">{error}</div>}
 
       {/* 筛选栏 */}
       <div className="card mb-4 grid gap-3 p-4 sm:grid-cols-[1fr_180px_180px_auto_auto]">
@@ -154,38 +154,38 @@ export default function AuditLogsPage() {
           <tbody>
             {items.map((it) => (
               <tr key={it.id}>
-                <td className="whitespace-nowrap text-[#a1a1aa]">
+                <td className="whitespace-nowrap text-[var(--text-2)]">
                   {it.created_at ? new Date(it.created_at).toLocaleString() : '-'}
                 </td>
-                <td className="whitespace-nowrap font-medium text-[#e4e4e7]">{it.username || `#${it.user_id ?? '?'}`}</td>
+                <td className="whitespace-nowrap font-medium text-[var(--text)]">{it.username || `#${it.user_id ?? '?'}`}</td>
                 <td className="whitespace-nowrap">
                   <span className={actionBadge(it.action)}>
                     {AUDIT_ACTION_LABEL[it.action] || it.action}
                   </span>
                 </td>
-                <td className="whitespace-nowrap text-[#a1a1aa]">
+                <td className="whitespace-nowrap text-[var(--text-2)]">
                   {AUDIT_RESOURCE_LABEL[it.resource_type] || it.resource_type}
                 </td>
-                <td className="whitespace-nowrap text-[#6f6f78]">{it.resource_id ?? '-'}</td>
+                <td className="whitespace-nowrap text-[var(--text-3)]">{it.resource_id ?? '-'}</td>
                 <td
-                  className="max-w-[420px] truncate font-mono text-[11px] text-[#93c5fd]"
+                  className="max-w-[420px] truncate font-mono text-[11px] text-[var(--text-info)]"
                   title={JSON.stringify(it.detail)}
                 >
                   {detailText(it.detail)}
                 </td>
-                <td className="whitespace-nowrap font-mono text-[11px] text-[#6f6f78]">{it.ip || '-'}</td>
+                <td className="whitespace-nowrap font-mono text-[11px] text-[var(--text-3)]">{it.ip || '-'}</td>
               </tr>
             ))}
             {items.length === 0 && !loading && (
               <tr>
-                <td colSpan={7} className="py-10 text-center text-[#6f6f78]">
+                <td colSpan={7} className="py-10 text-center text-[var(--text-3)]">
                   暂无审计记录
                 </td>
               </tr>
             )}
             {loading && (
               <tr>
-                <td colSpan={7} className="py-10 text-center text-[#6f6f78]">
+                <td colSpan={7} className="py-10 text-center text-[var(--text-3)]">
                   加载中…
                 </td>
               </tr>
@@ -195,7 +195,7 @@ export default function AuditLogsPage() {
       </div>
 
       {/* 分页 */}
-      <div className="mt-4 flex items-center justify-between text-[12px] text-[#a1a1aa]">
+      <div className="mt-4 flex items-center justify-between text-[12px] text-[var(--text-2)]">
         <div className="flex items-center gap-2">
           共 {total} 条记录
           <select

@@ -101,7 +101,7 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
             </div>
           ))}
         </div>
-        <p className="text-[11px] leading-relaxed text-[#6f6f78]">
+        <p className="text-[11px] leading-relaxed text-[var(--text-3)]">
           版本号由后端 /api/meta 统一提供；点击「检查更新」从配置的更新源（UPDATE_URL）查询最新版本，发现新版本时请到发布渠道获取安装包。
         </p>
       </div>

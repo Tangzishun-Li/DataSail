@@ -142,7 +142,7 @@ export default function UsersPage() {
               {users.map((u) => {
                 const isSelf = me?.id === u.id
                 return (
-                  <tr key={u.id} className={isSelf ? 'group bg-[#232327]/60' : 'group odd:bg-white/[0.02]'}>
+                  <tr key={u.id} className={isSelf ? 'group bg-[var(--bg2)]/60' : 'group odd:bg-white/[0.02]'}>
                     <td className="tnum font-mono text-[var(--text-3)]">#{u.id}</td>
                     <td className="font-medium text-[var(--text)]">
                       {u.username}

@@ -21,30 +21,30 @@ export function CustomControls({
   onZoomTo: (pct: number) => void
 }) {
   const btn =
-    'flex h-7 w-14 items-center justify-center text-[#a1a1aa] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7]'
+    'flex h-7 w-14 items-center justify-center text-[var(--text-2)] transition-colors hover:bg-[var(--bg3)] hover:text-[var(--text)]'
   const presetBtn =
-    'flex h-7 w-14 items-center justify-center text-[11px] text-[#a1a1aa] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7]'
+    'flex h-7 w-14 items-center justify-center text-[11px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg3)] hover:text-[var(--text)]'
   return (
-    <div className="absolute bottom-3 left-3 z-10 flex flex-col overflow-hidden rounded-lg border border-[#333338] bg-[#1c1c1f]/90 shadow-lg backdrop-blur">
+    <div className="absolute bottom-3 left-3 z-10 flex flex-col overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg1)]/90 shadow-lg backdrop-blur">
       <button className={btn} onClick={onZoomIn} title="放大（Ctrl+滚轮）" aria-label="放大">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
           <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
         </svg>
       </button>
-      <div className="h-px bg-[#333338]" />
+      <div className="h-px bg-[var(--border)]" />
       <button className={btn} onClick={onZoomOut} title="缩小（Ctrl+滚轮）" aria-label="缩小">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
           <path d="M3 8h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
         </svg>
       </button>
-      <div className="h-px bg-[#333338]" />
+      <div className="h-px bg-[var(--border)]" />
       <div
-        className="flex h-7 w-14 items-center justify-center font-mono text-[11px] tabular-nums text-[#a1a1aa]"
+        className="flex h-7 w-14 items-center justify-center font-mono text-[11px] tabular-nums text-[var(--text-2)]"
         title={`当前缩放 ${zoomPct}%`}
       >
         {Math.round(zoomPct)}%
       </div>
-      <div className="h-px bg-[#333338]" />
+      <div className="h-px bg-[var(--border)]" />
       <button className={presetBtn} onClick={() => onZoomTo(50)} title="缩放到 50%">
         50%
       </button>
@@ -78,19 +78,19 @@ export function HoverPreview({
   const top = Math.min(y, (window.innerHeight || 800) - 200)
   return (
     <div
-      className="pointer-events-auto absolute z-30 w-[330px] overflow-hidden rounded-lg border border-[#333338] bg-[#1c1c1f]/98 shadow-2xl backdrop-blur"
+      className="pointer-events-auto absolute z-30 w-[330px] overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg1)]/98 shadow-2xl backdrop-blur"
       style={{ left, top }}
       onMouseLeave={onClose}
     >
-      <div className="flex items-center gap-2 border-b border-[#333338] bg-[#232327] px-3 py-1.5">
-        <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
-        <span className="truncate text-[11px] font-medium text-[#e4e4e7]">{label}</span>
-        <span className="ml-auto shrink-0 text-[10px] text-[#6f6f78]">
+      <div className="flex items-center gap-2 border-b border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5">
+        <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--ok)]" />
+        <span className="truncate text-[11px] font-medium text-[var(--text)]">{label}</span>
+        <span className="ml-auto shrink-0 text-[10px] text-[var(--text-3)]">
           {records.length} 行 · 前 {Math.min(records.length, 5)} 行
         </span>
       </div>
       {records.length === 0 ? (
-        <div className="px-3 py-3 text-center text-[11px] text-[#6f6f78]">无记录</div>
+        <div className="px-3 py-3 text-center text-[11px] text-[var(--text-3)]">无记录</div>
       ) : (
         <div className="overflow-x-auto p-2">
           <table className="tbl !text-[10px]">
@@ -133,14 +133,14 @@ export function ShortcutTable({ groups }: { groups: { title: string; items: [str
     <div className="space-y-4">
       {groups.map((g) => (
         <div key={g.title}>
-          <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#6f6f78]">{g.title}</div>
+          <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-3)]">{g.title}</div>
           <div className="space-y-1">
             {g.items.map(([keys, desc]) => (
-              <div key={keys} className="flex items-center justify-between gap-3 rounded px-2 py-1 hover:bg-[#232327]">
-                <kbd className="rounded border border-[#3a3a41] bg-[#2b2b30] px-1.5 py-0.5 font-mono text-[10px] text-[#93c5fd]">
+              <div key={keys} className="flex items-center justify-between gap-3 rounded px-2 py-1 hover:bg-[var(--bg2)]">
+                <kbd className="rounded border border-[var(--border-strong)] bg-[var(--bg3)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-info)]">
                   {keys}
                 </kbd>
-                <span className="text-right text-[11px] text-[#a1a1aa]">{desc}</span>
+                <span className="text-right text-[11px] text-[var(--text-2)]">{desc}</span>
               </div>
             ))}
           </div>
@@ -180,7 +180,7 @@ export function NodeSearchBar({
   const showEmpty = query.trim().length > 0 && matches.length === 0
   return (
     <div
-      className="absolute left-1/2 top-3 z-30 w-[420px] -translate-x-1/2 overflow-hidden rounded-lg border border-[#3b82f6]/40 bg-[#1c1c1f]/95 shadow-2xl backdrop-blur transition-colors focus-within:border-[#3b82f6]/70 focus-within:ring-2 focus-within:ring-[#3b82f6]/15"
+      className="absolute left-1/2 top-3 z-30 w-[420px] -translate-x-1/2 overflow-hidden rounded-lg border border-[var(--accent)]/40 bg-[var(--bg1)]/95 shadow-2xl backdrop-blur transition-colors focus-within:border-[var(--accent)]/70 focus-within:ring-2 focus-within:ring-[#3b82f6]/15"
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
@@ -191,13 +191,13 @@ export function NodeSearchBar({
     >
       {/* 输入行：搜索图标 + 输入框（容器 focus-within 承担聚焦态）+ 计数 + 关闭 */}
       <div className="flex items-center gap-2 px-2.5 py-2">
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" className="shrink-0 text-[#6f6f78]">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" className="shrink-0 text-[var(--text-3)]">
           <circle cx="7" cy="7" r="5" stroke="currentColor" strokeWidth="1.4" />
           <path d="M11 11l3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
         </svg>
         <input
           ref={inputRef}
-          className="min-w-0 flex-1 bg-transparent text-[13px] text-[#e4e4e7] outline-none placeholder:text-[#6f6f78]"
+          className="min-w-0 flex-1 bg-transparent text-[13px] text-[var(--text)] outline-none placeholder:text-[var(--text-3)]"
           placeholder="搜索节点名称 / 类型 / 数据源…"
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
@@ -214,12 +214,12 @@ export function NodeSearchBar({
             }
           }}
         />
-        <span className="shrink-0 text-[10px] tabular-nums text-[#6f6f78]">
+        <span className="shrink-0 text-[10px] tabular-nums text-[var(--text-3)]">
           {matches.length ? `${selectedIndex + 1}/${matches.length}` : ''}
         </span>
         <button
           onClick={onClose}
-          className="shrink-0 rounded px-1 text-[#6f6f78] hover:text-[#e4e4e7]"
+          className="shrink-0 rounded px-1 text-[var(--text-3)] hover:text-[var(--text)]"
           title="关闭（Esc）"
           aria-label="关闭搜索"
         >
@@ -231,7 +231,7 @@ export function NodeSearchBar({
 
       {/* 结果列表：节点名 + 类型色点 + 数据源名（若有）；↑/↓ 高亮、Enter/点击定位 */}
       {matches.length > 0 && (
-        <div ref={listRef} className="max-h-44 overflow-y-auto border-t border-[#333338] py-1">
+        <div ref={listRef} className="max-h-44 overflow-y-auto border-t border-[var(--border)] py-1">
           {matches.map((n, i) => {
             const d = n.data as RFNodeData
             const meta = NODE_META[d.nodeType]
@@ -245,7 +245,7 @@ export function NodeSearchBar({
                 onMouseEnter={() => onSelect(i)}
                 title={`${d.label || meta?.label} · ${meta?.label}${ds ? ` · ${ds}` : ''}`}
                 className={`flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs ${
-                  active ? 'bg-[#3b82f6]/20 text-[#e4e4e7]' : 'text-[#a1a1aa] hover:bg-[#2b2b30]'
+                  active ? 'bg-[var(--accent)]/20 text-[var(--text)]' : 'text-[var(--text-2)] hover:bg-[var(--bg3)]'
                 }`}
               >
                 <span
@@ -254,7 +254,7 @@ export function NodeSearchBar({
                 />
                 <span className="min-w-0 flex-1 truncate">{d.label || meta?.label}</span>
                 {ds && (
-                  <span className="max-w-[150px] shrink-0 truncate text-[10px] text-[#6f6f78]" title={ds}>
+                  <span className="max-w-[150px] shrink-0 truncate text-[10px] text-[var(--text-3)]" title={ds}>
                     {ds}
                   </span>
                 )}
@@ -266,13 +266,13 @@ export function NodeSearchBar({
 
       {/* 未找到匹配节点 */}
       {showEmpty && (
-        <div className="border-t border-[#333338] px-3 py-3 text-center text-[11px] text-[#6f6f78]">
+        <div className="border-t border-[var(--border)] px-3 py-3 text-center text-[11px] text-[var(--text-3)]">
           未找到匹配节点
         </div>
       )}
 
       {/* 操作提示条 */}
-      <div className="flex items-center justify-between border-t border-[#333338] bg-[#232327]/60 px-2.5 py-1 text-[10px] text-[#6f6f78]">
+      <div className="flex items-center justify-between border-t border-[var(--border)] bg-[var(--bg2)]/60 px-2.5 py-1 text-[10px] text-[var(--text-3)]">
         <span>↑/↓ 选择 · Enter 定位</span>
         <span>Esc 关闭</span>
       </div>

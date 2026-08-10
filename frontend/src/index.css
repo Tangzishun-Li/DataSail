@@ -51,6 +51,15 @@
   --danger-dim: #7f1d1d;
   --danger-soft: rgba(239, 68, 68, 0.12);
 
+  /* ---- 语义色文字（状态徽标/提示条/运行状态；亮色主题整体加深） ---- */
+  --text-ok: #86efac;
+  --text-warn: #fcd34d;
+  --text-danger: #fca5a5;
+  --text-info: #93c5fd;
+  --text-violet: #c4b5fd;
+  --text-teal: #5eead4;
+  --text-pink: #f9a8d4;
+
   /* ---- 字体（系统栈 + PingFang SC；不引入外部字体库，保证加载速度） ---- */
   --font-sans: ui-sans-serif, system-ui, -apple-system, "PingFang SC",
     "Microsoft YaHei", "Noto Sans SC", sans-serif;
@@ -115,6 +124,68 @@
   --bg-hover: var(--bg3);
 }
 
+/* ============ 1.5 亮色主题覆盖层（html[data-theme="light"]，由设置页三档切换驱动） ============
+   AFFiNE 借鉴 H5：令牌级整体覆盖，无闪烁；阴影黑透明度降到 0.15~0.25 区间。
+   语义色文字整体加深保证白底可读；accent/语义色保留色相微调。 */
+html[data-theme='light'] {
+  color-scheme: light;
+
+  /* ---- 背景层级（白底灰阶，与深色 --bg0~3 同构） ---- */
+  --bg0: #f7f7f8; /* 画布 / 页面底色 */
+  --bg1: #ffffff; /* 面板层 */
+  --bg2: #f1f1f3; /* 卡片层 */
+  --bg3: #e8e8ec; /* 悬浮 / hover 层 */
+  --bg-input: #ffffff;
+  --bg-inset: #edeef2; /* 代码 / 凹入区域 */
+
+  /* ---- 边框 ---- */
+  --border: #dcdce2;
+  --border-soft: rgba(0, 0, 0, 0.06);
+  --border-strong: #c4c4cc;
+
+  /* ---- 文字（3 级） ---- */
+  --text: #1a1a1e;
+  --text-2: #52525b;
+  --text-3: #8e8e98;
+
+  /* ---- 语义色（白底加深；soft 背景透明度微调） ---- */
+  --ok: #16a34a;
+  --ok-dim: #15803d;
+  --ok-soft: rgba(22, 163, 74, 0.12);
+  --warn: #d97706;
+  --warn-dim: #b45309;
+  --warn-soft: rgba(217, 119, 6, 0.12);
+  --danger: #dc2626;
+  --danger-dim: #b91c1c;
+  --danger-soft: rgba(220, 38, 38, 0.1);
+
+  /* ---- 语义色文字（加深，白底可读） ---- */
+  --text-ok: #15803d;
+  --text-warn: #b45309;
+  --text-danger: #b91c1c;
+  --text-info: #1d4ed8;
+  --text-violet: #6d28d9;
+  --text-teal: #0f766e;
+  --text-pink: #be185d;
+
+  /* ---- 阴影（黑透明度 0.08~0.16，层次保留） ---- */
+  --shadow-low: 0 1px 2px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.06);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.1), 0 2px 4px rgba(0, 0, 0, 0.06);
+  --shadow-high: 0 16px 40px rgba(0, 0, 0, 0.16), 0 4px 12px rgba(0, 0, 0, 0.1);
+
+  /* ---- 毛玻璃（白玻璃） ---- */
+  --glass-bg: rgba(255, 255, 255, 0.78);
+}
+
+/* 亮色下毛玻璃描边 / 橙色徽章文字：玻璃类边框改黑系淡边，badge-orange 加深可读 */
+html[data-theme='light'] .glass,
+html[data-theme='light'] .ds-glass {
+  border-color: rgba(0, 0, 0, 0.08);
+}
+html[data-theme='light'] .badge-orange {
+  color: #c2410c;
+}
+
 /* ============ 2. 基础元素 ============ */
 html,
 body,
@@ -156,14 +227,14 @@ body {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #3a3a41;
+  background: var(--border);
   border-radius: 8px;
   border: 2px solid transparent;
   background-clip: padding-box;
   transition: background var(--dur-fast) var(--ease);
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #4a4a52;
+  background: var(--border-strong);
   border: 2px solid transparent;
   background-clip: padding-box;
 }
@@ -172,7 +243,7 @@ body {
 }
 * {
   scrollbar-width: thin;
-  scrollbar-color: #3a3a41 transparent;
+  scrollbar-color: var(--border) transparent;
 }
 
 /* placeholder */
@@ -410,12 +481,12 @@ kbd {
   .btn-danger:hover {
     background: var(--danger-soft);
     border-color: rgba(239, 68, 68, 0.35);
-    color: #f87171;
+    color: var(--text-danger);
     box-shadow: none;
   }
   .btn-danger:active {
     background: rgba(239, 68, 68, 0.2);
-    color: #f87171;
+    color: var(--text-danger);
     transform: scale(0.97);
   }
 
@@ -493,27 +564,27 @@ kbd {
     line-height: 1.5;
   }
   .badge-blue {
-    color: #93c5fd;
+    color: var(--text-info);
     border-color: rgba(59, 130, 246, 0.4);
     background: var(--accent-soft);
   }
   .badge-green {
-    color: #86efac;
+    color: var(--text-ok);
     border-color: rgba(34, 197, 94, 0.4);
     background: var(--ok-soft);
   }
   .badge-red {
-    color: #fca5a5;
+    color: var(--text-danger);
     border-color: rgba(239, 68, 68, 0.4);
     background: var(--danger-soft);
   }
   .badge-amber {
-    color: #fcd34d;
+    color: var(--text-warn);
     border-color: rgba(245, 158, 11, 0.4);
     background: var(--warn-soft);
   }
   .badge-violet {
-    color: #c4b5fd;
+    color: var(--text-violet);
     border-color: rgba(139, 92, 246, 0.4);
     background: rgba(139, 92, 246, 0.12);
   }
@@ -548,7 +619,7 @@ kbd {
     display: block;
     background: transparent;
     color: transparent;
-    caret-color: #e4e4e7;
+    caret-color: var(--text);
   }
 
   /* ---------- 页面骨架（A2 统一） ---------- */
@@ -575,17 +646,17 @@ kbd {
   .alert-error {
     background: rgba(239, 68, 68, 0.1);
     border: 1px solid rgba(239, 68, 68, 0.3);
-    color: #fca5a5;
+    color: var(--text-danger);
   }
   .alert-success {
     background: rgba(34, 197, 94, 0.1);
     border: 1px solid rgba(34, 197, 94, 0.3);
-    color: #86efac;
+    color: var(--text-ok);
   }
   .alert-info {
     background: rgba(59, 130, 246, 0.08);
     border: 1px solid rgba(59, 130, 246, 0.25);
-    color: #93c5fd;
+    color: var(--text-info);
   }
   .alert-close {
     margin-left: auto;
@@ -663,19 +734,19 @@ kbd {
     color: #fff;
   }
   .btn-dialog-primary:hover {
-    background: #2563eb;
-    border-color: #2563eb;
+    background: var(--accent-active);
+    border-color: var(--accent-active);
     color: #fff;
   }
   .btn-dialog-danger {
     background: transparent;
     border-color: rgba(239, 68, 68, 0.4);
-    color: #fca5a5;
+    color: var(--text-danger);
   }
   .btn-dialog-danger:hover {
     background: rgba(239, 68, 68, 0.15);
     border-color: rgba(239, 68, 68, 0.6);
-    color: #fca5a5;
+    color: var(--text-danger);
   }
 
   /* ---------- 行内代码片（统一 code 样式） ---------- */
@@ -1029,4 +1100,15 @@ kbd {
 }
 .react-flow__node {
   font-size: var(--text-base);
+}
+
+/* ============ 6.5 React Flow 亮色覆盖（html[data-theme="light"]） ============ */
+html[data-theme='light'] .react-flow__edge-path {
+  stroke: #c9c9d4;
+}
+html[data-theme='light'] .react-flow__minimap-mask {
+  fill: rgba(0, 0, 0, 0.15);
+}
+html[data-theme='light'] .react-flow__minimap-node {
+  fill: #a9abb8;
 }

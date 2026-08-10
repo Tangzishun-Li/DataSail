@@ -57,7 +57,7 @@ function RunLogRow({ r }: { r: ScheduleRun }) {
           {r.params_keys.length > 0 && <> · 参数: {r.params_keys.join(', ')}</>}
         </span>
       </div>
-      {r.error && <div className="mt-1.5 break-all font-mono text-[11px] text-[#fca5a5]">{r.error}</div>}
+      {r.error && <div className="mt-1.5 break-all font-mono text-[11px] text-[var(--text-danger)]">{r.error}</div>}
     </div>
   )
 }
@@ -288,9 +288,9 @@ export default function SchedulesPage() {
       </div>
 
       {error && (
-        <div className="card mb-4 border-[#ef4444]/40 p-3 text-[13px] text-[#fca5a5]">
+        <div className="card mb-4 border-[var(--danger)]/40 p-3 text-[13px] text-[var(--text-danger)]">
           {error}
-          <button className="float-right text-[11px] text-[#fca5a5]/60 hover:text-[#fca5a5]" onClick={() => setError('')}>
+          <button className="float-right text-[11px] text-[var(--text-danger)]/60 hover:text-[var(--text-danger)]" onClick={() => setError('')}>
             关闭
           </button>
         </div>
@@ -322,13 +322,13 @@ export default function SchedulesPage() {
                     {s.flow_name} <span className="font-mono text-[11px] text-[var(--text-3)]">#{s.flow_id} · {s.version}</span>
                   </td>
                   <td>
-                    <code className="code-chip text-[#93c5fd]">{s.cron}</code>
+                    <code className="code-chip text-[var(--text-info)]">{s.cron}</code>
                   </td>
                   <td>
                     {s.max_retries > 0 ? (
                       <span className="badge badge-amber">
                         最多 {s.max_retries} 次 · 间隔 {s.retry_delay_minutes} 分钟
-                        {s.retries_used > 0 && <span className="text-[#fca5a5]">（已用 {s.retries_used}）</span>}
+                        {s.retries_used > 0 && <span className="text-[var(--text-danger)]">（已用 {s.retries_used}）</span>}
                       </span>
                     ) : (
                       <span className="text-[12px] text-[var(--text-3)]">不重试</span>
@@ -459,7 +459,7 @@ export default function SchedulesPage() {
                   }}
                 />
                 {publishedFlows.length === 0 && (
-                  <div className="mt-1 text-[11px] text-[#f59e0b]">先去「流程」页发布一个流程版本</div>
+                  <div className="mt-1 text-[11px] text-[var(--text-warn)]">先去「流程」页发布一个流程版本</div>
                 )}
               </div>
               <div>
@@ -492,7 +492,7 @@ export default function SchedulesPage() {
                     onClick={() => setForm({ ...form, cron: p.expr })}
                     className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
                       form.cron === p.expr
-                        ? 'border-[#3b82f6]/60 bg-[#3b82f6]/15 text-[#93c5fd]'
+                        ? 'border-[var(--accent)]/60 bg-[var(--accent)]/15 text-[var(--text-info)]'
                         : 'border-[var(--border)] text-[var(--text-3)] hover:border-[var(--border-strong)] hover:text-[var(--text-2)]'
                     }`}
                   >
@@ -514,7 +514,7 @@ export default function SchedulesPage() {
               {paramsPreview !== null && (
                 <div className="mt-1 rounded-md border border-[var(--border)] bg-[var(--bg0)] p-2">
                   <div className="mb-0.5 text-[10px] text-[var(--text-3)]">渲染预览（实际以服务端 Asia/Shanghai 时间为准）</div>
-                  <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-[#86efac]">{previewText}</pre>
+                  <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-[var(--text-ok)]">{previewText}</pre>
                 </div>
               )}
             </div>

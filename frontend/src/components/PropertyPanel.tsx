@@ -126,7 +126,7 @@ function Input({
         onChange={(e) => onChange(e.target.value)}
       />
       {error && (
-        <div className="mt-1 flex items-center gap-1 text-[11px] text-[#f87171]">
+        <div className="mt-1 flex items-center gap-1 text-[11px] text-[var(--text-danger)]">
           <svg width="10" height="10" viewBox="0 0 10 10" fill="none" className="shrink-0">
             <circle cx="5" cy="5" r="4" stroke="currentColor" strokeWidth="1.1" />
             <path d="M5 3v2.4" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
@@ -351,7 +351,7 @@ function JsonArea({
                 <button
                   key={f}
                   type="button"
-                  className="expr-chip expr-chip-field rounded border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-px font-mono text-[10px] text-[#93c5fd] transition-colors hover:border-[#3b82f6]/60 hover:text-[#bfdbfe] active:bg-[var(--bg-hover)]"
+                  className="expr-chip expr-chip-field rounded border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-px font-mono text-[10px] text-[var(--text-info)] transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--text-info)] active:bg-[var(--bg-hover)]"
                   title={`在光标处插入 {{${f}}}`}
                   onClick={() => insertAtCursor(`{{${f}}}`)}
                 >
@@ -359,7 +359,7 @@ function JsonArea({
                 </button>
               ))
             ) : (
-              <span className="text-[10px] leading-relaxed text-[#f59e0b]/80" title="先试运行本流程，即可从上游节点结果中取到真实字段">
+              <span className="text-[10px] leading-relaxed text-[var(--text-warn)]/80" title="先试运行本流程，即可从上游节点结果中取到真实字段">
                 未取得上游字段（当前为常用字段兜底）
               </span>
             )}
@@ -370,7 +370,7 @@ function JsonArea({
               <button
                 key={fn.name}
                 type="button"
-                className="expr-chip expr-chip-fn rounded border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-px font-mono text-[10px] text-[#86efac] transition-colors hover:border-[#22c55e]/60 hover:text-[#bbf7d0] active:bg-[var(--bg-hover)]"
+                className="expr-chip expr-chip-fn rounded border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-px font-mono text-[10px] text-[var(--text-ok)] transition-colors hover:border-[var(--ok)]/60 hover:text-[var(--text-ok)] active:bg-[var(--bg-hover)]"
                 title={fn.desc}
                 onClick={() => insertAtCursor(`${fn.name}()`, fn.name.length + 1)}
               >
@@ -432,7 +432,7 @@ function JsonArea({
               key={f}
               type="button"
               className={`block w-full truncate rounded px-2 py-1 text-left font-mono text-[11px] ${
-                i === sel ? 'bg-[#3b82f6]/20 text-[#bfdbfe]' : 'text-[var(--text-2)] hover:bg-[var(--bg-hover)]'
+                i === sel ? 'bg-[var(--accent)]/20 text-[var(--text-info)]' : 'text-[var(--text-2)] hover:bg-[var(--bg-hover)]'
               }`}
               onMouseEnter={() => setSel(i)}
               onClick={() => pickCandidate(f)}
@@ -706,7 +706,7 @@ function SqlSourceEditor({
           {!dsId ? (
             <div className="hint">选择数据源后自动加载</div>
           ) : error ? (
-            <div className="hint !text-[#fca5a5]">{error}</div>
+            <div className="hint !text-[var(--text-danger)]">{error}</div>
           ) : tables && tables.length === 0 ? (
             <div className="hint">该数据源没有表</div>
           ) : (
@@ -727,7 +727,7 @@ function SqlSourceEditor({
                     </button>
                     <button
                       onClick={() => insert(`SELECT * FROM ${t.name}`)}
-                      className="shrink-0 rounded border border-[#3b82f6]/40 bg-[#3b82f6]/10 px-1.5 py-0.5 text-[10px] text-[#93c5fd] hover:bg-[#3b82f6]/20"
+                      className="shrink-0 rounded border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-1.5 py-0.5 text-[10px] text-[var(--text-info)] hover:bg-[var(--accent)]/20"
                       title="生成 SELECT 模板（插入光标处）"
                     >
                       SELECT
@@ -742,8 +742,8 @@ function SqlSourceEditor({
                           className="flex w-full items-baseline gap-1.5 rounded px-1 py-0.5 text-left hover:bg-[var(--bg-hover)]"
                           title={`${c.type}${c.primary_key ? ' · 主键' : ''}${c.nullable ? '' : ' · 非空'} — 点击插入`}
                         >
-                          {c.primary_key && <span className="shrink-0 text-[9px] text-[#fcd34d]">🔑</span>}
-                          <span className="truncate font-mono text-[11px] text-[#93c5fd]">{c.name}</span>
+                          {c.primary_key && <span className="shrink-0 text-[9px] text-[var(--text-warn)]">🔑</span>}
+                          <span className="truncate font-mono text-[11px] text-[var(--text-info)]">{c.name}</span>
                           <span className="ml-auto shrink-0 truncate text-[9px] text-[var(--text-3)]">{c.type}</span>
                         </button>
                       ))}
@@ -1048,7 +1048,7 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
                 placeholder="stock < 20"
                 hint="可引用记录字段与「开始」节点参数；支持比较/算术/布尔运算。"
               />
-              <div className="rounded-md border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-3 py-2 text-[11px] leading-relaxed text-[#fcd34d]">
+              <div className="rounded-md border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-warn)]">
                 连出两条边后，选中连线在「连线属性」中分别设为「是」「否」。
               </div>
             </>
@@ -1096,7 +1096,7 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
             <div className="space-y-1">
               {relevantNotes.map(([f, note]) => (
                 <div key={f} className="flex items-baseline gap-2 text-[11px]">
-                  <span className="shrink-0 font-mono text-[#93c5fd]">{f}</span>
+                  <span className="shrink-0 font-mono text-[var(--text-info)]">{f}</span>
                   <span className="truncate text-[var(--text-2)]" title={note}>
                     {note}
                   </span>
@@ -1206,7 +1206,7 @@ function MockEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p:
     patchCfg({ mock_columns: [...columns, { name: `col${columns.length + 1}`, type: 'string' }] })
 
   return (
-    <div className="rounded-md border border-[#333338] bg-[#232327] p-2.5">
+    <div className="rounded-md border border-[var(--border)] bg-[var(--bg2)] p-2.5">
       <div className="flex items-center justify-between">
         <span className="label !mb-0">试运行用示例数据</span>
         <span data-testid="mock-toggle">
@@ -1320,9 +1320,9 @@ function JoinEditor({
       {srcInfo.resolvable && !srcInfo.sameSource && (
         <div
           data-testid="join-cross-source-warning"
-          className="rounded-md border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-2.5 py-2"
+          className="rounded-md border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-2.5 py-2"
         >
-          <div className="text-[11px] leading-relaxed text-[#fcd34d]">
+          <div className="text-[11px] leading-relaxed text-[var(--text-warn)]">
             ⚠ 跨库/跨源连接：字段名冲突与类型差异可能导致结果异常，建议先转换统一
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -1657,7 +1657,7 @@ function WindowEditor({
           </div>
         </>
       )}
-      <div className="rounded-md border border-[#f97316]/30 bg-[#f97316]/10 px-3 py-2 text-[11px] leading-relaxed text-[#fdba74]">
+      <div className="rounded-md border border-[#f97316]/30 bg-[#f97316]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-warn)]">
         典型用法：分组 TopN = row_number 分区排序后接「数据转换 · 分页」；环比 = lag 按日期排序取上一行销量。
       </div>
     </>
@@ -1683,7 +1683,7 @@ function UnionEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p
         optionLabels={UNION_LABELS}
         onChange={(v) => patchCfg({ operation: v })}
       />
-      <div className="rounded-md border border-[#14b8a6]/30 bg-[#14b8a6]/10 px-3 py-2 text-[11px] leading-relaxed text-[#5eead4]">
+      <div className="rounded-md border border-[#14b8a6]/30 bg-[#14b8a6]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-teal)]">
         可接入多条入边（数据流合并）。union 不去重，需要去重请在后接「数据转换 · 去重」。
       </div>
     </>
@@ -1880,9 +1880,9 @@ function ExcelSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchC
             </button>
           )}
         </div>
-        {uploadErr && <div className="mt-1 text-[11px] text-[#fca5a5]">{uploadErr}</div>}
+        {uploadErr && <div className="mt-1 text-[11px] text-[var(--text-danger)]">{uploadErr}</div>}
         {cfg.filename && (
-          <div className="mt-1.5 truncate font-mono text-[11px] text-[#86efac]" title={`文件 #${fileId}`}>
+          <div className="mt-1.5 truncate font-mono text-[11px] text-[var(--text-ok)]" title={`文件 #${fileId}`}>
             {cfg.filename}
           </div>
         )}
@@ -1929,7 +1929,7 @@ function ExcelSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchC
               </div>
             </div>
           )}
-          {previewErr && <div className="text-[11px] text-[#fca5a5]">{previewErr}</div>}
+          {previewErr && <div className="text-[11px] text-[var(--text-danger)]">{previewErr}</div>}
         </>
       )}
     </>
@@ -1982,7 +1982,7 @@ function ConstantEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg:
           value={jsonDraft}
           onChange={(e) => setJsonDraft(e.target.value)}
         />
-        {importErr && <div className="mt-1 text-[11px] text-[#f87171]">{importErr}</div>}
+        {importErr && <div className="mt-1 text-[11px] text-[var(--text-danger)]">{importErr}</div>}
         <button
           onClick={() => {
             try {
@@ -2197,7 +2197,7 @@ function FieldHints({ hints, onPick, empty }: { hints: string[]; onPick: (f: str
           key={f}
           type="button"
           onClick={() => onPick(f)}
-          className="rounded border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-0.5 font-mono text-[10px] text-[#93c5fd] transition-colors hover:border-[#3b82f6]/50 hover:bg-[#3b82f6]/10"
+          className="rounded border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-info)] transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--accent)]/10"
           title="来自上游节点的输出字段，点击填入"
         >
           {f}
@@ -2283,7 +2283,7 @@ function ChartEditor({
           {hints.length > 0 && <div className="mt-0.5 hint">点击上方字段可直接添加为系列。</div>}
         </div>
       </div>
-      <div className="rounded-md border border-[#f472b6]/30 bg-[#f472b6]/10 px-3 py-2 text-[11px] leading-relaxed text-[#f9a8d4]">
+      <div className="rounded-md border border-[#f472b6]/30 bg-[#f472b6]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-pink)]">
         聚合在引擎侧完成：试运行 / 发布后 ?format=chart 返回的就是图表配置 JSON，前端可直接渲染。
       </div>
     </>

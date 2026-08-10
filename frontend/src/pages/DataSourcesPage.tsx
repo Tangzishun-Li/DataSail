@@ -66,9 +66,9 @@ function TagInput({ value, onChange }: { value: string[]; onChange: (tags: strin
 /** 类型徽章：色点 + 弱底色（MySQL 蓝 / PostgreSQL 紫 / SQLite 青） */
 const DB_DOT: Record<string, string> = { mysql: '#3b82f6', postgresql: '#8b5cf6', sqlite: '#14b8a6' }
 const DB_BADGE: Record<string, string> = {
-  mysql: 'border-[rgba(59,130,246,0.4)] bg-[rgba(59,130,246,0.12)] text-[#93c5fd]',
-  postgresql: 'border-[rgba(139,92,246,0.4)] bg-[rgba(139,92,246,0.12)] text-[#c4b5fd]',
-  sqlite: 'border-[rgba(20,184,166,0.4)] bg-[rgba(20,184,166,0.12)] text-[#5eead4]',
+  mysql: 'border-[rgba(59,130,246,0.4)] bg-[rgba(59,130,246,0.12)] text-[var(--text-info)]',
+  postgresql: 'border-[rgba(139,92,246,0.4)] bg-[rgba(139,92,246,0.12)] text-[var(--text-violet)]',
+  sqlite: 'border-[rgba(20,184,166,0.4)] bg-[rgba(20,184,166,0.12)] text-[var(--text-teal)]',
 }
 
 /** 连接状态点：未测试灰 / 测试中蓝脉冲 / 成功绿脉动 / 失败红 */
@@ -79,7 +79,7 @@ function StatusDot({ state }: { state: 'none' | 'testing' | 'ok' | 'fail' }) {
     <span
       title={title}
       className={`h-2 w-2 shrink-0 rounded-full ${
-        state === 'testing' ? 'animate-pulse bg-[var(--accent)]' : state === 'fail' ? 'bg-[var(--danger)]' : 'bg-[#3a3a41]'
+        state === 'testing' ? 'animate-pulse bg-[var(--accent)]' : state === 'fail' ? 'bg-[var(--danger)]' : 'bg-[var(--border-strong)]'
       }`}
     />
   )
@@ -109,7 +109,7 @@ function HealthBadge({ ds, testing }: { ds: DataSource; testing: boolean }) {
   if (testing) {
     return (
       <span data-testid={`ds-health-${ds.id}`} data-state="testing" className="badge badge-blue ds-fade-in inline-flex shrink-0 items-center gap-1">
-        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#93c5fd]" />
+        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-hover)]" />
         测试中…
       </span>
     )
@@ -118,7 +118,7 @@ function HealthBadge({ ds, testing }: { ds: DataSource; testing: boolean }) {
   if (ts === null) {
     return (
       <span data-testid={`ds-health-${ds.id}`} data-state="none" className="badge inline-flex shrink-0 items-center gap-1" title="从未测试过连接">
-        <span className="h-1.5 w-1.5 rounded-full bg-[#3a3a41]" />
+        <span className="h-1.5 w-1.5 rounded-full bg-[var(--border-strong)]" />
         未测试
       </span>
     )
@@ -128,14 +128,14 @@ function HealthBadge({ ds, testing }: { ds: DataSource; testing: boolean }) {
   if (ds.last_test_ok === true) {
     return (
       <span data-testid={`ds-health-${ds.id}`} data-state="ok" title={title} className="badge badge-green ds-fade-in inline-flex shrink-0 items-center gap-1">
-        <span className="h-1.5 w-1.5 rounded-full bg-[#4ade80]" />
+        <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)]" />
         正常（{ago}测）
       </span>
     )
   }
   return (
     <span data-testid={`ds-health-${ds.id}`} data-state="fail" title={title} className="badge badge-red ds-fade-in inline-flex shrink-0 items-center gap-1">
-      <span className="h-1.5 w-1.5 rounded-full bg-[#f87171]" />
+      <span className="h-1.5 w-1.5 rounded-full bg-[var(--danger)]" />
       失败（{ago}）
     </span>
   )
@@ -332,7 +332,7 @@ export default function DataSourcesPage() {
       {failedItems.length > 0 && (
         <div
           data-testid="ds-health-alert"
-          className="mb-4 flex flex-wrap items-center gap-1.5 rounded-[12px] border border-[rgba(239,68,68,0.35)] bg-[rgba(239,68,68,0.08)] px-3 py-2 text-[12px] text-[#fca5a5]"
+          className="mb-4 flex flex-wrap items-center gap-1.5 rounded-[12px] border border-[rgba(239,68,68,0.35)] bg-[rgba(239,68,68,0.08)] px-3 py-2 text-[12px] text-[var(--text-danger)]"
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
@@ -509,7 +509,7 @@ export default function DataSourcesPage() {
                   {refs.flows.map((f) => (
                     <li
                       key={f.id}
-                      className="code-chip block truncate rounded-md border border-[var(--border)] px-2 py-1 font-mono text-[12px] text-[#fca5a5]"
+                      className="code-chip block truncate rounded-md border border-[var(--border)] px-2 py-1 font-mono text-[12px] text-[var(--text-danger)]"
                     >
                       #{f.id} {f.name}
                     </li>
