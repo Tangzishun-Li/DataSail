@@ -461,3 +461,21 @@ export const NOTE_FONT_SIZES: Record<string, { name: string; cls: string }> = {
   md: { name: '中', cls: 'text-xs' },
   lg: { name: '大', cls: 'text-sm' },
 }
+
+/* ---------- M4 便签增强（AFFiNE 借鉴）：宽度可配 + 折叠 + zoom 联动字号 ---------- */
+
+/** 便签宽度默认值（px）：原固定 176 → 可配置，默认 224 */
+export const NOTE_WIDTH_DEFAULT = 224
+/** 便签宽度范围（px） */
+export const NOTE_WIDTH_MIN = 160
+export const NOTE_WIDTH_MAX = 480
+/** zoom 阈值：低于 0.7 时便签内容字号升档（保证缩小时可读），≥ 0.7 恢复配置字号 */
+export const NOTE_ZOOM_ESCALATE = 0.7
+/** zoom 升档映射：配置字号 → 升一档（NOTE_FONT_SIZES 档位内，lg 封顶） */
+export const NOTE_FONT_ESCALATE: Record<string, string> = { sm: 'md', md: 'lg', lg: 'lg' }
+
+/** 宽度取值收敛到 [160, 480]，非法输入回落默认 224 */
+export function clampNoteWidth(v: number): number {
+  if (!Number.isFinite(v)) return NOTE_WIDTH_DEFAULT
+  return Math.max(NOTE_WIDTH_MIN, Math.min(NOTE_WIDTH_MAX, Math.round(v)))
+}

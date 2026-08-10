@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Edge, Node } from '@xyflow/react'
 import { dataSourceApi, filesApi } from '../api/client'
-import { NODE_META, NOTE_COLORS, NOTE_FONT_SIZES } from '../types'
+import { NODE_META, NOTE_COLORS, NOTE_FONT_SIZES, NOTE_WIDTH_DEFAULT, clampNoteWidth } from '../types'
 import type { StartParam, TableSchema } from '../types'
 import type { RFNodeData } from '../lib/dsl'
 import { MultiSelect, Segmented, Select, Toggle } from './ui'
@@ -1023,6 +1023,14 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
                 onChange={(v) => patchCfg({ font_size: v })}
                 optionLabels={Object.fromEntries(Object.entries(NOTE_FONT_SIZES).map(([k, v]) => [k, v.name]))}
               />
+              {/* M4：便签宽度可配（默认 224，范围 160-480），存 config.width 随 DSL 持久化 */}
+              <Field label="宽度" hint="160–480 px，刷新后保持">
+                <Input
+                  value={cfg.width ?? NOTE_WIDTH_DEFAULT}
+                  onChange={(v) => patchCfg({ width: clampNoteWidth(Number(v)) })}
+                  type="number"
+                />
+              </Field>
             </>
           )}
 
