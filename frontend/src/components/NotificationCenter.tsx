@@ -4,8 +4,10 @@ import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { notificationsApi } from '../api/client'
 import { connectSse } from '../lib/sse'
+import { toast } from '../lib/toast'
 import type { NotificationItem } from '../types'
 import EmptyState from './EmptyState'
+import { ConfirmDialog } from './ui'
 
 /**
  * F7 站内通知中心：顶栏铃铛 + 未读红点 + 右侧抽屉列表。
@@ -169,6 +171,32 @@ export default function NotificationCenter() {
     }
   }
 
+  // P2 清理：清空已读（only_read=true）/ 清理 30 天前（keep_days=30）；未读永不删除
+  const [cleanupMode, setCleanupMode] = useState<'read' | 'old' | null>(null)
+  const [cleaning, setCleaning] = useState(false)
+
+  const doCleanup = async () => {
+    if (!cleanupMode) return
+    setCleaning(true)
+    try {
+      const body =
+        cleanupMode === 'read' ? { onlyRead: true } : { keepDays: 30, onlyRead: false }
+      const res = await notificationsApi.cleanupNotifications(body)
+      setCleanupMode(null)
+      toast.success(
+        res.deleted > 0
+          ? `已清理 ${res.deleted} 条通知，剩余 ${res.remaining} 条`
+          : '没有需要清理的通知',
+      )
+      loadList()
+      refreshCount()
+    } catch (e: any) {
+      toast.error(`清理失败：${e.message}`)
+    } finally {
+      setCleaning(false)
+    }
+  }
+
   /** 条目点击：标记已读 + 跳转目标资源 */
   const jump = (n: NotificationItem) => {
     if (!n.read) markRead(n.id)
@@ -322,6 +350,30 @@ export default function NotificationCenter() {
                 })
               )}
             </div>
+            {/* P2 清理区：清空已读 / 清理 30 天前（未读永不删除，仅本人通知） */}
+            <div className="flex items-center justify-between border-t border-[var(--border)] px-4 py-2">
+              <span className="text-[10px] text-[var(--text-3)]">清理</span>
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => setCleanupMode('read')}
+                  disabled={cleaning || !items.some((n) => n.read)}
+                  className="rounded-md px-2 py-1 text-[11px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40"
+                  title="删除全部已读通知（未读保留）"
+                  data-testid="notification-cleanup-read"
+                >
+                  清空已读
+                </button>
+                <button
+                  onClick={() => setCleanupMode('old')}
+                  disabled={cleaning}
+                  className="rounded-md px-2 py-1 text-[11px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40"
+                  title="删除 30 天前的已读通知（未读保留）"
+                  data-testid="notification-cleanup-old"
+                >
+                  清理 30 天前
+                </button>
+              </div>
+            </div>
             {unreadCount > 0 && (
               <div className="border-t border-[var(--border)] px-4 py-2 text-[10px] text-[var(--text-3)]">
                 点击条目可跳转到对应资源（{unreadCount} 条未读）
@@ -329,6 +381,24 @@ export default function NotificationCenter() {
             )}
           </div>
         </div>,
+          document.body,
+        )}
+
+      {/* P2 清理二次确认弹窗（防误删；未读不受影响）— portal 到 body：与抽屉同 z-100 时 DOM 靠后在上层，避免被抽屉遮罩拦截点击 */}
+      {cleanupMode &&
+        createPortal(
+          <ConfirmDialog
+            title={cleanupMode === 'read' ? '清空已读通知' : '清理 30 天前的已读通知'}
+            danger
+            confirmText="清理"
+            message={
+              cleanupMode === 'read'
+                ? `将删除全部 ${items.filter((n) => n.read).length} 条已读通知，未读通知不受影响。此操作不可恢复。`
+                : '将删除 30 天前的已读通知（保留最近 30 天的已读与全部未读）。此操作不可恢复。'
+            }
+            onConfirm={doCleanup}
+            onClose={() => setCleanupMode(null)}
+          />,
           document.body,
         )}
     </>
