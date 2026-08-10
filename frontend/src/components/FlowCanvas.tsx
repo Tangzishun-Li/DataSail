@@ -1774,6 +1774,21 @@ export default function FlowCanvas({
     [setCenter, getZoom, setNodes]
   )
 
+  /* H1：⌘K 命令面板动作——「定位节点」（复用 focusNodeById 选中+居中+闪烁）与「适应画布」 */
+  useEffect(() => {
+    const onFocusNode = (e: Event) => {
+      const id = (e as CustomEvent<{ id?: string }>).detail?.id
+      if (typeof id === 'string') focusNodeById(id)
+    }
+    const onFitView = () => fitView({ padding: 0.25, duration: 300 })
+    window.addEventListener('datasail:focus-node', onFocusNode)
+    window.addEventListener('datasail:fit-view', onFitView)
+    return () => {
+      window.removeEventListener('datasail:focus-node', onFocusNode)
+      window.removeEventListener('datasail:fit-view', onFitView)
+    }
+  }, [focusNodeById, fitView])
+
   /* F2：↑/↓ 高亮选择、Enter/点击定位（搜索开启/换词时回到第一条） */
   const [searchIndex, setSearchIndex] = useState(0)
   useEffect(() => {

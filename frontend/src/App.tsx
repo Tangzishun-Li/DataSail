@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { HashRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import LoginPage from './pages/LoginPage'
@@ -21,6 +21,9 @@ import AboutDialog from './components/AboutDialog'
 import NotificationCenter from './components/NotificationCenter'
 import BackendStatus from './components/BackendStatus'
 import { applyTheme, getThemePref } from './lib/theme'
+import CommandPalette from './components/CommandPalette'
+import type { PaletteNavItem } from './components/CommandPalette'
+import { nodeSearchActive } from './components/FlowCanvas'
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -132,6 +135,13 @@ const IconAudit = (p: IconProps) => (
   </IconBase>
 )
 
+const IconGear = (p: IconProps) => (
+  <IconBase {...p}>
+    <circle cx="12" cy="12" r="3" />
+    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+  </IconBase>
+)
+
 const IconLogout = (p: IconProps) => (
   <IconBase {...p}>
     <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
@@ -212,6 +222,8 @@ function Layout() {
   const location = useLocation()
   const me = getMe()
   const [aboutOpen, setAboutOpen] = useState(false)
+  /* H1：全局 ⌘K 命令面板开关（Layout 内注册 = 登录后任意页面可用；编辑器内同样生效） */
+  const [paletteOpen, setPaletteOpen] = useState(false)
   const logout = () => {
     // 先向后端留登出审计痕迹（尽力而为，失败也照常清理本地登录态）
     authApi.logout().catch(() => {})
@@ -221,6 +233,30 @@ function Layout() {
   }
   // 问题10：进入流程编辑器后隐藏全局 TAB（沉浸式编辑，避免误点跳转丢失编辑内容）
   const inEditor = /^\/flows\/\d+/.test(location.pathname)
+
+  /* H1：⌘/Ctrl+K 全局唤起命令面板（编辑器内 F2/Ctrl+F 节点搜索开启期间让位——与
+     nodeSearchActive 让位约定一致，两键互斥不冲突；开启时再按 ⌘K 即关闭） */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k') return
+      if (nodeSearchActive.current) return
+      e.preventDefault()
+      setPaletteOpen((v) => !v)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  /* 命令面板导航数据源：NAV（App.tsx:152）+ 管理员项 + 设置（单源，不复写） */
+  const paletteNavItems = useMemo<PaletteNavItem[]>(() => {
+    const items: PaletteNavItem[] = [...NAV]
+    if (me?.is_admin) {
+      items.push({ to: '/users', label: '用户管理', icon: <IconUsers /> })
+      items.push({ to: '/audit-logs', label: '审计日志', icon: <IconAudit /> })
+    }
+    items.push({ to: '/settings', label: '设置', icon: <IconGear /> })
+    return items
+  }, [me?.is_admin])
   const linkCls = ({ isActive }: { isActive: boolean }) =>
     `group relative flex items-center gap-1.5 rounded-lg px-3 py-[6px] text-[13px] font-medium transition-[background-color,color] duration-150 ${
       isActive ? 'bg-(--accent-soft) text-(--text)' : 'text-(--text-2) hover:bg-(--bg3) hover:text-(--text)'
@@ -285,16 +321,7 @@ function Layout() {
           {/* F7 站内通知：铃铛 + 未读红点（编辑器内同样可见） */}
           <NotificationCenter />
           <NavLink to="/settings" className={`${linkCls} flex items-center gap-1.5`} title="设置">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden>
-              <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.8" />
-              <path
-                d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
+            <IconGear className="h-[13px] w-[13px]" />
             设置
           </NavLink>
           <BackendStatus />
@@ -309,6 +336,8 @@ function Layout() {
         </div>
       </header>
       {aboutOpen && <AboutDialog onClose={() => setAboutOpen(false)} />}
+      {/* H1：全局 ⌘K 命令面板（登录态任意页面；编辑器内节点搜索开启期间不弹出） */}
+      {paletteOpen && <CommandPalette navItems={paletteNavItems} onClose={() => setPaletteOpen(false)} />}
       <main className="min-h-0 flex-1 overflow-auto bg-(--bg0)">
         {/* 页面切换轻量 fade（T3 ds-fade-in，80ms；key=pathname 触发重播）+ W10 页内级错误边界：页面崩溃只替换内容区，顶栏导航保持可用（resetKey=pathname 导航即复位） */}
         <div key={location.pathname} className="ds-fade-in h-full" style={{ animationDuration: '80ms' }}>
