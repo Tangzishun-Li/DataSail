@@ -351,6 +351,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   share_revoke: '撤销分享',
   enable: '启用',
   disable: '禁用',
+  rotate: '轮换',
 }
 
 /** 资源类型 → 中文标签（与后端 resource_type 取值对齐） */
