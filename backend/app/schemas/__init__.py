@@ -148,7 +148,10 @@ class FlowOut(BaseModel):
     archived: bool = False
     starred: bool = False
     owner_id: int | None = None
+    created_at: datetime | None = None
     updated_at: datetime | None = None
+    # M1：列表自动摘要「N 个节点」由 Flow.node_count 属性推导（无存储字段）
+    node_count: int = 0
 
     class Config:
         from_attributes = True
