@@ -213,7 +213,18 @@ export default function FlowNodeCard({ data, selected }: { data: RFNodeData; sel
         }
       >
         <div className="flex items-center gap-1.5 border-b px-3 py-1.5" style={{ borderColor: `${c.border}33` }}>
-          <NodeIcon type="note" accent={accent} />
+          {data.config?.icon ? (
+            // M5：便签自定义 emoji 图标（16px，左上角；无图标不占位）
+            <span
+              data-testid="note-card-icon"
+              className="flex h-4 w-4 shrink-0 items-center justify-center text-[16px] leading-none"
+              aria-hidden="true"
+            >
+              {data.config.icon}
+            </span>
+          ) : (
+            <NodeIcon type="note" accent={accent} />
+          )}
           <span className="truncate text-[13px] font-semibold" style={{ color: c.text }}>
             {data.label || '便签'}
           </span>

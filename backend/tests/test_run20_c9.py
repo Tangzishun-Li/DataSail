@@ -3,7 +3,7 @@
 覆盖：
 - validator 放行：便签可无连线独立存在（孤立节点拓扑排序通过）
 - 引擎跳过：仅便签的流程试运行干净返回（无输出、不产生数据帧）
-- 样式字段透传：color / font_size 随 config 原样保存（保存路径 Node(**raw) 不丢键）
+- 样式字段透传：color / font_size / icon 随 config 原样保存（保存路径 Node(**raw) 不丢键）
 - 混合流程：便签 + 正常节点照常执行（便签不阻塞、不影响输出）
 """
 from __future__ import annotations
@@ -37,8 +37,8 @@ def test_engine_skips_isolated_note():
 
 
 def test_note_style_fields_survive_save_path():
-    """C9：底色/字号是画布样式偏好，随 config 原样持久化（保存路径不解析 NoteConfig）。"""
-    raw = {"text": "待办：核对口径", "color": "pink", "font_size": "lg"}
+    """C9：底色/字号/图标是画布样式偏好，随 config 原样持久化（保存路径不解析 NoteConfig）。"""
+    raw = {"text": "待办：核对口径", "color": "pink", "font_size": "lg", "icon": "📌"}
     node = Node(id="n1", type="note", label="便签", config=raw)
     # 保存路径（_dsl_to_flow）只做 Node(**raw) 透传：config 键原样保留
     assert node.config == raw
@@ -46,9 +46,11 @@ def test_note_style_fields_survive_save_path():
     cfg = NoteConfig(**raw)
     assert cfg.color == "pink"
     assert cfg.font_size == "lg"
+    assert cfg.icon == "📌"
     # 缺省回落默认值（旧便签数据兼容）
     assert NoteConfig(**{"text": "x"}).color == "yellow"
     assert NoteConfig(**{"text": "x"}).font_size == "md"
+    assert NoteConfig(**{"text": "x"}).icon == ""
 
 
 def test_mixed_flow_with_note_still_runs():

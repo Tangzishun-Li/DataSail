@@ -371,7 +371,7 @@ class NoteConfig(BaseModel):
     """便签节点（Run 13）：纯注释，不参与数据流执行。
 
     仅编辑态渲染；引擎执行时直接跳过（不产生数据帧、不参与拓扑）。
-    color / font_size 为画布样式偏好（前端透传，引擎不读取）。
+    color / font_size / icon 为画布样式偏好（前端透传，引擎不读取）。
     """
 
     text: str = ""
@@ -379,6 +379,8 @@ class NoteConfig(BaseModel):
     color: str = "yellow"
     # 字号：sm / md / lg
     font_size: str = "md"
+    # M5：便签 emoji 图标（画布左上角 16px 渲染；空 = 无图标）
+    icon: str = ""
 
 
 class ChartSeries(BaseModel):

@@ -66,7 +66,7 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
     case 'output':
       return { fields: [] }
     case 'note':
-      return { text: '', color: 'yellow', font_size: 'md' }
+      return { text: '', color: 'yellow', font_size: 'md', icon: '' }
   }
 }
 

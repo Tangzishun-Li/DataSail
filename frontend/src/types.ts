@@ -455,3 +455,50 @@ export const NOTE_FONT_SIZES: Record<string, { name: string; cls: string }> = {
   md: { name: '中', cls: 'text-xs' },
   lg: { name: '大', cls: 'text-sm' },
 }
+
+/* ---------- M5：便签 emoji 图标 + 节点库条目图标 ---------- */
+
+/** 便签节点配置（画布样式偏好；icon 随 DSL 持久化，后端原样透传） */
+export interface NoteConfig {
+  text: string
+  color: string
+  font_size: string
+  /** M5：便签 emoji 图标，空字符串 = 无图标（画布左上角不占位） */
+  icon?: string
+}
+
+/** M5：便签「图标」字段预设（12 个 emoji，属性面板可选；支持自定义输入任意 emoji） */
+export const NOTE_ICONS: { emoji: string; name: string }[] = [
+  { emoji: '📌', name: '图钉' },
+  { emoji: '💡', name: '灯泡' },
+  { emoji: '⭐', name: '星星' },
+  { emoji: '🔥', name: '火焰' },
+  { emoji: '⚠️', name: '警告' },
+  { emoji: '✅', name: '完成' },
+  { emoji: '❓', name: '疑问' },
+  { emoji: '📝', name: '笔记' },
+  { emoji: '🚀', name: '火箭' },
+  { emoji: '🎯', name: '目标' },
+  { emoji: '🔔', name: '提醒' },
+  { emoji: '🗂️', name: '归档' },
+]
+
+/** M5：节点库条目 emoji 图标（NodePalette 16px 渲染；无对应图标的类型渲染默认方块占位） */
+export const NODE_ICONS: Record<NodeType, string> = {
+  start: '▶️',
+  sql_source: '🗄️',
+  http_source: '🌐',
+  csv_source: '📄',
+  excel_source: '📊',
+  constant: '🔢',
+  join: '🔗',
+  union: '🔀',
+  transform: '🔄',
+  script: '📜',
+  branch: '⚖️',
+  chart: '📈',
+  validate: '✅',
+  window: '🪟',
+  output: '📤',
+  note: '📝',
+}
