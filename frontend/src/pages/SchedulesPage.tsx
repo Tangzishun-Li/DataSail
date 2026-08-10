@@ -62,6 +62,34 @@ function RunLogRow({ r }: { r: ScheduleRun }) {
   )
 }
 
+/* K3 多选：行首复选框（遵循全站「无原生 checkbox」约定，用设计令牌自绘） */
+function RowCheck({ checked, onChange, title }: { checked: boolean; onChange: () => void; title?: string }) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={checked}
+      aria-label={title}
+      title={title}
+      onClick={(e) => {
+        e.stopPropagation()
+        onChange()
+      }}
+      className={`flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-[5px] border transition-all duration-150 ${
+        checked
+          ? 'border-[var(--accent)] bg-[var(--accent)] shadow-[0_0_8px_color-mix(in_srgb,var(--accent)_40%,transparent)]'
+          : 'border-[var(--border-strong)] bg-transparent hover:border-[var(--accent)]'
+      }`}
+    >
+      {checked && (
+        <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="white" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 8.5l3.2 3.2L13 4.5" />
+        </svg>
+      )}
+    </button>
+  )
+}
+
 export default function SchedulesPage() {
   const navigate = useNavigate()
   const [items, setItems] = useState<ScheduleItem[]>([])
@@ -94,6 +122,11 @@ export default function SchedulesPage() {
   const [runsError, setRunsError] = useState('')
   const [runningId, setRunningId] = useState<number | null>(null)
 
+  // K3：多选批量启停 / 删除
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [batchBusy, setBatchBusy] = useState(false)
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
+
   const publishedFlows = useMemo(() => flows.filter((f) => f.current_version), [flows])
 
   const load = async () => {
@@ -103,6 +136,12 @@ export default function SchedulesPage() {
       const [s, f] = await Promise.all([scheduleApi.list(), flowApi.list()])
       setItems(s)
       setFlows(f)
+      // 刷新后剔除已被删除的选中项（保持勾选状态不漂移）
+      setSelected((prev) => {
+        const alive = new Set(s.map((i) => i.id))
+        const next = new Set([...prev].filter((id) => alive.has(id)))
+        return next.size === prev.size ? prev : next
+      })
     } catch (e: any) {
       setError(e.message)
     } finally {
@@ -236,6 +275,70 @@ export default function SchedulesPage() {
     }
   }
 
+  // K3：复制调度（副本默认停用，避免误触发）
+  const duplicate = async (s: ScheduleItem) => {
+    try {
+      const copy = await scheduleApi.duplicate(s.id)
+      toast.success(`已复制为「${copy.name}」（默认暂停，编辑调整后可启用）`)
+      await load()
+    } catch (err: any) {
+      toast.error(err.message)
+    }
+  }
+
+  // K3：多选
+  const allSelected = items.length > 0 && selected.size === items.length
+  const toggleAll = () => setSelected(allSelected ? new Set() : new Set(items.map((i) => i.id)))
+  const toggleOne = (id: number) =>
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+
+  // K3：批量启用/暂停（循环 PATCH enabled，与单行切换同一端点）
+  const batchToggle = async (enable: boolean) => {
+    setBatchBusy(true)
+    let ok = 0
+    const errors: string[] = []
+    for (const id of selected) {
+      try {
+        await scheduleApi.patch(id, { enabled: enable })
+        ok++
+      } catch (err: any) {
+        errors.push(err.message)
+      }
+    }
+    setBatchBusy(false)
+    setSelected(new Set())
+    const verb = enable ? '启用' : '暂停'
+    if (errors.length === 0) toast.success(`已批量${verb} ${ok} 个定时任务`)
+    else toast.error(`批量${verb}完成：成功 ${ok} 个，失败 ${errors.length} 个（${errors[0]}）`)
+    await load()
+  }
+
+  // K3：批量删除（确认弹窗后循环 DELETE）
+  const batchRemove = async () => {
+    setBatchBusy(true)
+    let ok = 0
+    const errors: string[] = []
+    for (const id of selected) {
+      try {
+        await scheduleApi.remove(id)
+        ok++
+      } catch (err: any) {
+        errors.push(err.message)
+      }
+    }
+    setBatchBusy(false)
+    setSelected(new Set())
+    setBatchDeleteOpen(false)
+    if (errors.length === 0) toast.success(`已批量删除 ${ok} 个定时任务`)
+    else toast.error(`批量删除完成：成功 ${ok} 个，失败 ${errors.length} 个（${errors[0]}）`)
+    await load()
+  }
+
   const openRuns = async (s: ScheduleItem) => {
     setRunLog(s)
     setRuns([])
@@ -302,9 +405,32 @@ export default function SchedulesPage() {
         <LoadError message={`定时任务列表加载失败：${error}`} onRetry={load} />
       ) : (
         <div className="card overflow-x-auto rounded-[14px]">
+          {/* K3 批量工具栏：选中后出现 */}
+          {selected.size > 0 && (
+            <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] px-4 py-2.5">
+              <span className="text-[12px] text-[var(--text-2)]">
+                已选 <span className="tnum font-medium text-[var(--text)]">{selected.size}</span> 项
+              </span>
+              <button onClick={() => batchToggle(true)} disabled={batchBusy} className="btn btn-ok px-2 py-1 text-[11px]">
+                批量启用
+              </button>
+              <button onClick={() => batchToggle(false)} disabled={batchBusy} className="btn px-2 py-1 text-[11px]">
+                批量暂停
+              </button>
+              <button onClick={() => setBatchDeleteOpen(true)} disabled={batchBusy} className="btn btn-danger px-2 py-1 text-[11px]">
+                批量删除
+              </button>
+              <button onClick={() => setSelected(new Set())} disabled={batchBusy} className="btn btn-ghost ml-auto px-2 py-1 text-[11px]">
+                取消选择
+              </button>
+            </div>
+          )}
           <table className="tbl">
             <thead>
               <tr>
+                <th className="w-10">
+                  <RowCheck checked={allSelected} onChange={toggleAll} title={allSelected ? '取消全选' : '全选'} />
+                </th>
                 <th>名称</th>
                 <th>流程 / 版本</th>
                 <th>cron</th>
@@ -317,6 +443,13 @@ export default function SchedulesPage() {
             <tbody>
               {items.map((s) => (
                 <tr key={s.id} className="odd:bg-white/[0.02]">
+                  <td>
+                    <RowCheck
+                      checked={selected.has(s.id)}
+                      onChange={() => toggleOne(s.id)}
+                      title={selected.has(s.id) ? `取消选择「${s.name}」` : `选择「${s.name}」`}
+                    />
+                  </td>
                   <td className="font-medium text-[var(--text)]">{s.name}</td>
                   <td>
                     {s.flow_name} <span className="font-mono text-[11px] text-[var(--text-3)]">#{s.flow_id} · {s.version}</span>
@@ -370,6 +503,9 @@ export default function SchedulesPage() {
                       <button onClick={() => openRuns(s)} className="btn btn-ghost px-2 py-1 text-[11px]">
                         最近运行
                       </button>
+                      <button onClick={() => duplicate(s)} className="btn btn-ghost px-2 py-1 text-[11px]" title="复制调度（副本默认停用）">
+                        复制
+                      </button>
                       <button onClick={() => openEdit(s)} className="btn btn-ghost px-2 py-1 text-[11px]">
                         编辑
                       </button>
@@ -382,7 +518,7 @@ export default function SchedulesPage() {
               ))}
               {items.length === 0 && (
                 <tr>
-                  <td colSpan={7}>
+                  <td colSpan={8}>
                     <EmptyState
                       bare
                       compact
@@ -566,6 +702,18 @@ export default function SchedulesPage() {
           danger
           onConfirm={() => remove(deleting)}
           onClose={() => setDeleting(null)}
+        />
+      )}
+
+      {/* K3：批量删除确认 */}
+      {batchDeleteOpen && (
+        <ConfirmDialog
+          title="批量删除定时任务"
+          message={`确定删除选中的 ${selected.size} 个定时任务？删除后均不再周期执行（各自的历史运行记录保留）。`}
+          confirmText={`删除 ${selected.size} 个`}
+          danger
+          onConfirm={batchRemove}
+          onClose={() => setBatchDeleteOpen(false)}
         />
       )}
 
