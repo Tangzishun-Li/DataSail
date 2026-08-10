@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
@@ -56,6 +57,9 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     # 登录成功：清零账号维度计数（IP 维度保留），并留痕
     clear_username(body.username)
     logger.info("login success user=%s", body.username)
+    # W2 用户零登录追踪：登录成功打点最近登录时间（仅 UPDATE 列，不动响应结构，
+    # 与 O4 在飞卡的 must_change_password 标志互不重叠）
+    user.last_login_at = datetime.now(timezone.utc)
     write_audit(db, user, "login", RESOURCE_AUTH, detail={"username": user.username}, ip=ip)
     db.commit()
     return TokenResponse(

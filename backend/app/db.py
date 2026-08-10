@@ -71,6 +71,8 @@ _MIGRATE_COLUMNS = {
         # S1 设置页：昵称 / 邮箱（存量库补列；邮箱唯一性走应用层校验，SQLite 无法 ADD COLUMN 带 UNIQUE）
         "nickname": "VARCHAR(64)",
         "email": "VARCHAR(128)",
+        # W2 用户零登录追踪：存量库补列（NULL = 从未登录，不回填）
+        "last_login_at": "DATETIME",
     },
     # F4 数据源标签：存量库补列（JSON 列表，默认 []）
     # H3 数据源健康状态：存量库补列（NULL = 从未测试）
