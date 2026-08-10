@@ -11,11 +11,12 @@ import {
 } from '@xyflow/react'
 import type { Connection, Edge, Node, Viewport } from '@xyflow/react'
 import FlowNodeCard, { nodeAccent } from './FlowNodeCard'
+import ConvertNodeMenu from './ConvertNodeMenu'
 import { CustomControls, HoverPreview, NodeSearchBar, ShortcutTable } from './FlowCanvasOverlays'
 import { capsuleClass } from './EmptyState'
 import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
-import { conditionEdgeProps, dslToRf, newId, nodeDefaults, rfToDsl } from '../lib/dsl'
+import { conditionEdgeProps, convertNodeConfig, convertNodeLabel, dslToRf, newId, nodeDefaults, rfToDsl } from '../lib/dsl'
 import type { RFNodeData } from '../lib/dsl'
 import { NODE_SIZE, applyLayout, layoutSubgraph, needsLayout } from '../lib/layout'
 import { getCanvasZoom } from '../lib/prefs'
@@ -354,6 +355,8 @@ export default function FlowCanvas({
   const [panelOpen, setPanelOpen] = useState(true)
   const [minimapOn, setMinimapOn] = useState(true)
   const [ctxMenu, setCtxMenu] = useState<CtxMenu>(null)
+  /* H2：节点类型转换菜单（/ 斜杠菜单与右键「转换为…」共用；跟随节点/光标位置弹出） */
+  const [convertMenu, setConvertMenu] = useState<null | { x: number; y: number; nodeId: string }>(null)
   /* Run 13：节点悬浮数据预览（hover 显示前 5 行） */
   const [hoverNode, setHoverNode] = useState<{ id: string; x: number; y: number } | null>(null)
   /* Run 13：画布节点搜索（Ctrl+F） */
@@ -932,6 +935,7 @@ export default function FlowCanvas({
   const deleteSelected = useCallback(() => {
     // 批量删除：框选/点击选中的节点与连线（node.selected / edge.selected），
     // 兼容面板单选的 selected 状态（点击时二者同步）
+    setConvertMenu(null)
     const selNodeIds = new Set(nodes.filter((n) => n.selected).map((n) => n.id))
     const selEdgeIds = new Set(edges.filter((e) => e.selected).map((e) => e.id))
     if (selected?.kind === 'node') selNodeIds.add(selected.id)
@@ -965,6 +969,45 @@ export default function FlowCanvas({
       commit(remaining, edgesRef.current, nextGroups)
     }, 160)
   }, [selected, setNodes, setEdges, nodes, edges, pushHistory, commit, flushPendingDelete])
+
+  /* ---------- H2：节点类型就地转换——保留 id 与连线，仅换 nodeType + 迁移/重置 config ---------- */
+  const convertNodeTo = useCallback(
+    (nodeId: string, type: NodeType) => {
+      const node = nodesRef.current.find((n) => n.id === nodeId)
+      if (!node) return
+      const d = node.data as RFNodeData
+      if (d.nodeType === type) {
+        setConvertMenu(null)
+        return
+      }
+      const label = convertNodeLabel(d.nodeType, type, d.label)
+      pushHistory()
+      const nextNames = { ...(d.nodeNames ?? {}), [nodeId]: label }
+      const nextData: RFNodeData = {
+        ...d,
+        nodeType: type,
+        label,
+        config: convertNodeConfig(d.nodeType, type, d.config),
+        nodeNames: nextNames,
+        // 注入型派生字段随类型变化失效：数据源名 / 试运行结果 / 图表小图一并清除
+        datasourceName: undefined,
+        debug: undefined,
+        runStatus: undefined,
+        runError: undefined,
+      }
+      // join 卡片显示名来自各节点 data.nodeNames：全画布同步刷新一次
+      const next = nodesRef.current.map((n) => {
+        if (n.id === nodeId) return { ...n, data: nextData }
+        const nd = n.data as RFNodeData
+        return nd.nodeNames ? { ...n, data: { ...nd, nodeNames: nextNames } } : n
+      })
+      setNodes(next)
+      emit(next, edgesRef.current)
+      setConvertMenu(null)
+      if (onValidationError) onValidationError(`已转换为「${NODE_META[type].label}」`)
+    },
+    [setNodes, emit, pushHistory, onValidationError]
+  )
 
   /* ---------- 复制 / 粘贴 / 快速复制（Ctrl/Cmd+C / V / D，框选多选后批量操作） ---------- */
   const clipboardRef = useRef<{ nodes: Node[]; edges: Edge[] } | null>(null)
@@ -1133,6 +1176,38 @@ export default function FlowCanvas({
     return () => window.removeEventListener('keydown', onKey)
   }, [searchOpen])
 
+  /* ---------- H2：选中节点按 / 弹出节点类型转换菜单（位置跟随节点；再按一次关闭） ---------- */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      const tag = t?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return
+      if (searchOpen || shortcutsOpen) return
+      const mod = e.metaKey || e.ctrlKey
+      // 与快捷键面板区分：Ctrl+/ 与 ?（Shift+/）走 shortcutsOpen；这里只接裸 /
+      if (mod || e.key !== '/' || e.shiftKey) return
+      if (!selected || selected.kind !== 'node') return
+      const node = nodesRef.current.find((n) => n.id === selected.id)
+      if (!node) return
+      e.preventDefault()
+      if (convertMenu) {
+        setConvertMenu(null)
+        return
+      }
+      // 菜单跟随节点位置：取节点元素屏幕矩形，弹在节点右侧
+      const el = document.querySelector(`[data-id="${selected.id}"]`) as HTMLElement | null
+      const rect = el?.getBoundingClientRect()
+      setCtxMenu(null)
+      setConvertMenu({
+        nodeId: selected.id,
+        x: rect ? rect.right + 8 : (window.innerWidth || 1440) / 2,
+        y: rect ? rect.top : 96,
+      })
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [selected, searchOpen, shortcutsOpen, convertMenu])
+
   // 搜索框打开时自动聚焦
   useEffect(() => {
     if (searchOpen) setTimeout(() => searchInputRef.current?.focus(), 60)
@@ -1181,6 +1256,7 @@ export default function FlowCanvas({
         setEdges((es) => es.map((e) => ({ ...e, selected: e.source === node.id || e.target === node.id })))
       }
       setCtxMenu({ x: e.clientX, y: e.clientY, kind: 'node', nodeId: node.id })
+      setConvertMenu(null)
     },
     [setNodes, setEdges]
   )
@@ -1190,6 +1266,7 @@ export default function FlowCanvas({
     e.preventDefault()
     setSelected(null)
     setCtxMenu({ x: e.clientX, y: e.clientY, kind: 'canvas' })
+    setConvertMenu(null)
   }, [])
 
   /* 右键菜单「复制」：与 Ctrl+C/V 同一剪贴板路径（复制选中节点+关联连线 → 粘贴 +40px 偏移） */
@@ -1370,11 +1447,31 @@ export default function FlowCanvas({
     setGroupModal(null)
   }, [groupModal, groupLabel, groupColor, createGroup, updateGroup])
 
-  // 关闭右键菜单：点击任意处 / 滚动画布 / Esc
+  // 关闭右键菜单 / 转换菜单：点击任意处 / 真实滚动 / Esc
   useEffect(() => {
-    const close = () => setCtxMenu(null)
+    const close = (e?: Event) => {
+      // 转换菜单内部的滚动（类型列表）不关闭菜单；点击菜单内部已由组件自身 stopPropagation
+      if (e && (e.target as HTMLElement | null)?.closest?.('[data-testid="convert-menu"]')) return
+      // H2：忽略「不可滚动容器」的滚动事件——overflow:hidden 的画布容器在程序化
+      // scrollIntoView / 合成输入下也会派发 scroll 事件（scrollTop 恒为 0），
+      // 真实用户只会滚动可滚动面板（属性面板/节点库/分组列表），这些仍会关闭菜单
+      if (e?.type === 'scroll') {
+        const el = e.target as HTMLElement | null
+        if (el && el.nodeType === 1) {
+          const cs = getComputedStyle(el)
+          const canY = cs.overflowY === 'auto' || cs.overflowY === 'scroll' || cs.overflowY === 'overlay'
+          const canX = cs.overflowX === 'auto' || cs.overflowX === 'scroll' || cs.overflowX === 'overlay'
+          if (!canY && !canX) return
+        }
+      }
+      setCtxMenu(null)
+      setConvertMenu(null)
+    }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setCtxMenu(null)
+      if (e.key === 'Escape') {
+        setCtxMenu(null)
+        setConvertMenu(null)
+      }
     }
     window.addEventListener('click', close)
     window.addEventListener('scroll', close, true)
@@ -1833,7 +1930,8 @@ export default function FlowCanvas({
                       items: [
                         ['单击节点', '选中并打开属性面板'],
                         ['左键拖拽', '框选多选'],
-                        ['右键节点', '复制 / 删除 / 断开连线 / 复制 ID'],
+                        ['右键节点', '复制 / 删除 / 断开连线 / 转换为…'],
+                        ['/（选中节点）', '就地转换为其他节点类型（可过滤）'],
                       ],
                     },
                   ]}
@@ -1963,6 +2061,21 @@ export default function FlowCanvas({
               断开所有连线
             </button>
             <div className="my-1 border-t border-[var(--border)]" />
+            {/* H2：节点类型就地转换（一级平铺菜单，不嵌套） */}
+            <button
+              onClick={() => {
+                setConvertMenu({ x: ctxMenu.x, y: ctxMenu.y, nodeId: ctxMenu.nodeId })
+                setCtxMenu(null)
+              }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
+                <path d="M13.5 5a5.5 5.5 0 0 0-10-2M2.5 11a5.5 5.5 0 0 0 10 2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                <path d="M13.5 1.5V5h-3.5M2.5 14.5V11h3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              转换为…
+            </button>
+            <div className="my-1 border-t border-[var(--border)]" />
             <button
               onClick={() => copyNodeId(ctxMenu.nodeId)}
               title="调试用：把节点内部 ID 复制到剪贴板"
@@ -1975,6 +2088,22 @@ export default function FlowCanvas({
             </button>
           </div>
         )}
+
+        {/* H2：节点类型转换菜单（/ 斜杠菜单与右键「转换为…」共用；跟随节点/光标位置，T2 Menu 毛玻璃） */}
+        {convertMenu &&
+          (() => {
+            const target = nodes.find((n) => n.id === convertMenu.nodeId)
+            if (!target) return null
+            return (
+              <ConvertNodeMenu
+                x={convertMenu.x}
+                y={convertMenu.y}
+                currentType={(target.data as RFNodeData).nodeType}
+                onSelect={(type) => convertNodeTo(convertMenu.nodeId, type)}
+                onClose={() => setConvertMenu(null)}
+              />
+            )
+          })()}
 
         {/* 空画布引导（问题7：0 节点时中央提示 + 模板入口；P1-4：淡入淡出 + 渐变卡片 + 模板预览） */}
         {dsl && guideVisible && (

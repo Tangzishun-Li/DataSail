@@ -11,6 +11,7 @@ backend/logs/
 node_modules/
 frontend/dist/
 frontend/.vite/
+frontend/.vite-*-cache/
 desktop/node_modules/
 
 # Rust / Tauri

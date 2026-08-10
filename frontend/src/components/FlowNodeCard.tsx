@@ -122,10 +122,11 @@ const NODE_ICONS: Record<string, ReactNode> = {
 
 const DEFAULT_ICON = <path d="M7 2.5L11.5 7 7 11.5 2.5 7z" />
 
-function NodeIcon({ type, accent }: { type: NodeType; accent: string }) {
+/** 节点类型图标（H2：转换菜单复用；颜色/边框/底色随强调色，150ms 过渡见注入样式） */
+export function NodeIcon({ type, accent }: { type: NodeType; accent: string }) {
   return (
     <span
-      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[8px]"
+      className="ds-node-icon flex h-6 w-6 shrink-0 items-center justify-center rounded-[8px]"
       style={{
         color: accent,
         border: `1px solid ${accent}40`,
@@ -153,7 +154,17 @@ function ensureNodeStyles() {
 .ds-node-card {
   transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
     border-color 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    box-shadow 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    box-shadow 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+/* H2：节点类型就地转换——图标（颜色/边框/渐变底）与表头分隔线 150ms 过渡（--dur-fast 同量级） */
+.ds-node-icon {
+  transition: color 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.ds-node-header {
+  transition: border-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .ds-node-card:hover {
   transform: translateY(-2px);
@@ -212,7 +223,7 @@ export default function FlowNodeCard({ data, selected }: { data: RFNodeData; sel
               }
         }
       >
-        <div className="flex items-center gap-1.5 border-b px-3 py-1.5" style={{ borderColor: `${c.border}33` }}>
+        <div className="ds-node-header flex items-center gap-1.5 border-b px-3 py-1.5" style={{ borderColor: `${c.border}33` }}>
           <NodeIcon type="note" accent={accent} />
           <span className="truncate text-[13px] font-semibold" style={{ color: c.text }}>
             {data.label || '便签'}
@@ -275,7 +286,7 @@ export default function FlowNodeCard({ data, selected }: { data: RFNodeData; sel
           }
         />
       )}
-      <div className="flex items-center gap-2 border-b px-3 py-2" style={{ borderColor: `${accent}26` }}>
+      <div className="ds-node-header flex items-center gap-2 border-b px-3 py-2" style={{ borderColor: `${accent}26` }}>
         <NodeIcon type={data.nodeType} accent={accent} />
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--text)]">{data.label || meta.label}</span>
         {/* 试运行状态角标（Run 13：成功绿 / 失败红 / 无状态不显示） */}
