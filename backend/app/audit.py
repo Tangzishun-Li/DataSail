@@ -19,6 +19,8 @@ RESOURCE_DATASOURCE = "datasource"
 RESOURCE_API_KEY = "api_key"
 RESOURCE_USER = "user"
 RESOURCE_SCHEDULE = "schedule"
+# Q1 告警推送配置（全局设置，仅管理员可改）
+RESOURCE_ALERT_CONFIG = "alert_config"
 
 
 def client_ip(request: Request | None) -> str:

@@ -10,6 +10,7 @@ from .config import APP_VERSION, settings
 from .db import init_db
 from .logging_config import setup_logging
 from .routers import (
+    admin,
     ai,
     apikeys,
     audit,
@@ -69,6 +70,7 @@ app.include_router(meta.router)
 app.include_router(notifications.router)
 app.include_router(users.router)
 app.include_router(audit.router)
+app.include_router(admin.router)
 app.include_router(datasources.router)
 app.include_router(events.router)
 app.include_router(files.router)

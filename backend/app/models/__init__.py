@@ -334,6 +334,21 @@ class Notification(Base):
     user: Mapped[User | None] = relationship()
 
 
+class AppSetting(Base):
+    """全局设置 KV（Q1 告警推送通道配置）。
+
+    与 config.py env 的关系：DB 值优先（管理端「设置 → 告警推送」写入，
+    免重启生效）；行不存在时回落到 env（DATASAIL_ALERT_*）。清空保存 =
+    删除行 = 恢复 env 值（未设 env 则为关闭）。
+    """
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+
 class AuditLog(Base):
     """审计日志（D4/E2）：关键操作留痕，管理员可查。
 
