@@ -52,14 +52,20 @@ export default function AuditLogsPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   // 筛选表单（与已应用的查询分离：改条件后点「查询」才生效）
-  const [form, setForm] = useState({ user: '', action: '', resource: '' })
-  const [query, setQuery] = useState({ user: '', action: '', resource: '' })
+  const [form, setForm] = useState({ user: '', action: '', resource: '', startDate: '', endDate: '' })
+  const [query, setQuery] = useState({ user: '', action: '', resource: '', startDate: '', endDate: '' })
 
   const load = useCallback(async () => {
     setLoading(true)
     setError('')
     try {
-      const r = await auditApi.list({ ...query, page, page_size: pageSize })
+      const r = await auditApi.list({
+        ...query,
+        start_at: query.startDate || undefined,
+        end_at: query.endDate || undefined,
+        page,
+        page_size: pageSize,
+      })
       setItems(r.items)
       setTotal(r.total)
     } catch (err: any) {
@@ -79,8 +85,8 @@ export default function AuditLogsPage() {
   }
 
   const resetFilter = () => {
-    setForm({ user: '', action: '', resource: '' })
-    setQuery({ user: '', action: '', resource: '' })
+    setForm({ user: '', action: '', resource: '', startDate: '', endDate: '' })
+    setQuery({ user: '', action: '', resource: '', startDate: '', endDate: '' })
     setPage(1)
   }
 
@@ -97,7 +103,7 @@ export default function AuditLogsPage() {
       {error && <div className="card mb-4 border-[var(--danger)]/40 p-3 text-xs text-[var(--text-danger)]">{error}</div>}
 
       {/* 筛选栏 */}
-      <div className="card mb-4 grid gap-3 p-4 sm:grid-cols-[1fr_180px_180px_auto_auto]">
+      <div className="card mb-4 grid gap-3 p-4 sm:grid-cols-[1fr_180px_180px_150px_150px_auto_auto]">
         <input
           className="input"
           placeholder="用户名（精确匹配，如 admin）"
@@ -129,6 +135,26 @@ export default function AuditLogsPage() {
             </option>
           ))}
         </select>
+        <input
+          type="date"
+          className="input"
+          value={form.startDate}
+          max={form.endDate || undefined}
+          onChange={(e) => setForm({ ...form, startDate: e.target.value })}
+          onKeyDown={(e) => e.key === 'Enter' && applyFilter()}
+          title="开始日期（含，00:00:00 起）"
+          aria-label="开始日期"
+        />
+        <input
+          type="date"
+          className="input"
+          value={form.endDate}
+          min={form.startDate || undefined}
+          onChange={(e) => setForm({ ...form, endDate: e.target.value })}
+          onKeyDown={(e) => e.key === 'Enter' && applyFilter()}
+          title="结束日期（含，23:59:59 止）"
+          aria-label="结束日期"
+        />
         <button onClick={applyFilter} className="btn btn-primary">
           查询
         </button>
