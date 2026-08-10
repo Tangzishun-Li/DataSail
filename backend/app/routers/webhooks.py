@@ -1,19 +1,28 @@
-"""Webhook 触发运行（Run 13 + I3 投递保障）。
+"""Webhook 触发运行（Run 13 + I3 投递保障 + L1 投递签名）。
 
 - POST /api/flows/{flow_id}/webhook：生成/替换 webhook（每次生成使旧 URL 立即失效）
-- GET  /api/flows/{flow_id}/webhook：当前状态（仅前缀，不含 token 明文）
+- GET  /api/flows/{flow_id}/webhook：当前状态（仅前缀，不含 token/密钥明文）
 - GET  /api/flows/{flow_id}/webhook/deliveries：投递日志（最近 20 条，I3）
 - DELETE /api/flows/{flow_id}/webhook：撤销
+- POST /api/flows/{flow_id}/webhook/secret：轮换签名密钥（旧密钥立即失效）
+- DELETE /api/flows/{flow_id}/webhook/secret：撤销签名密钥（恢复无签名投递）
 - POST /api/webhook/{token}：公开触发（不鉴权，token 即密钥）——以请求体为参数
   运行流程「最新已发布版本」，运行记录 source=webhook。
   I3 投递保障：运行失败按 1s/5s/30s 指数退避重试（共 1+3 次尝试，同步串行），
   每次尝试落一条 webhook_deliveries 日志；全部失败后写站内通知（run_failed
   事件源，同流程 1 小时内去重），响应返回最后一次失败原因。
+  L1 投递签名：配置签名密钥后，成功投递的响应带
+  X-DataSail-Signature: sha256=<hex> 与 X-DataSail-Timestamp（Unix 秒）两个头；
+  签名输入 = str(timestamp) + "." + 响应体原始字节（UTF-8），HMAC-SHA256(key=secret)。
+  消费方校验：|now - timestamp| ≤ 300s（防重放）后按同式重算比对（防篡改/来源伪造）。
+  未配置密钥时行为与旧版完全一致（不带头，向后兼容）。
 """
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
+import json
 import logging
 import secrets
 import time
@@ -21,16 +30,18 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..engine.sqlguard import SqlGuardError
 from ..engine.validator import DslValidationError
-from ..models import Flow, FlowVersion, FlowWebhook, User, WebhookDelivery
+from ..models import Flow, FlowVersion, FlowWebhook, User, WebhookDelivery, _now
 from ..notify import notify_run_failed
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run, row_count
+from ..security import decrypt_secret, encrypt_secret
 from .deps import get_current_user, get_owned_or_404
 
 router = APIRouter(tags=["webhook"])
@@ -44,9 +55,29 @@ RETRY_BACKOFFS = (1, 5, 30)
 # 投递日志 response_snippet 截断长度（与 notify 失败通知 body 截断一致）
 _SNIPPET_MAX = 200
 
+# L1：签名算法说明（GET 状态接口展示给 DocsPage / 消费方）
+SIGNATURE_ALGORITHM = (
+    "HMAC-SHA256；响应头 X-DataSail-Signature: sha256=<hex> 与 X-DataSail-Timestamp"
+    "（Unix 秒）；签名输入 = str(timestamp) + \".\" + 响应体原始字节（UTF-8）；"
+    "消费方需在 |now - timestamp| ≤ 300s 窗口内验签（防重放）"
+)
+# 消费方验签时间戳窗口（秒）
+SIGNATURE_TIMESTAMP_WINDOW = 300
+
 
 def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _sign_payload(secret: str, timestamp: int, body_raw: bytes) -> str:
+    """按规范计算投递签名：HMAC-SHA256(key=secret, msg=str(ts) + "." + body 原文)。"""
+    message = f"{timestamp}.".encode() + body_raw
+    return hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+
+
+def _new_secret() -> str:
+    """生成新签名密钥（urlsafe base64，~43 字符）。"""
+    return secrets.token_urlsafe(32)
 
 
 def _row(w: FlowWebhook, base_url: str = "") -> dict:
@@ -55,6 +86,11 @@ def _row(w: FlowWebhook, base_url: str = "") -> dict:
         "enabled": w.enabled,
         "url": f"{base_url}/api/webhook/{w.token_prefix}…",
         "created_at": w.created_at.isoformat() if w.created_at else None,
+        # L1：签名密钥状态（仅前缀/算法说明，绝不含明文）
+        "secret_configured": w.secret_enc is not None,
+        "secret_prefix": w.secret_prefix,
+        "secret_created_at": w.secret_created_at.isoformat() if w.secret_created_at else None,
+        "signature_algorithm": SIGNATURE_ALGORITHM if w.secret_enc else None,
     }
 
 
@@ -63,15 +99,22 @@ def _row(w: FlowWebhook, base_url: str = "") -> dict:
 @router.post("/api/flows/{flow_id}/webhook")
 def create_webhook(
     flow_id: int,
+    payload: dict | None = None,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """生成 webhook（已有则替换，旧 URL 立即失效）。"""
+    """生成 webhook（已有则替换，旧 URL 立即失效）。
+
+    L1：默认同时生成签名密钥（请求体 {"with_secret": false} 可关闭，恢复
+    旧版无签名行为）；密钥明文仅本次返回，库中 Fernet 加密存储。
+    """
     flow = get_owned_or_404(db, Flow, flow_id, user)
     if not flow.current_version:
         raise HTTPException(status_code=400, detail="请先发布流程，再生成 Webhook 触发链接")
     token = secrets.token_urlsafe(24)
     prefix = token[:8]
+    with_secret = bool((payload or {}).get("with_secret", True))
+    secret = _new_secret() if with_secret else None
     if flow.webhook:
         db.delete(flow.webhook)
         db.flush()
@@ -81,9 +124,49 @@ def create_webhook(
         token_prefix=prefix,
         enabled=True,
         created_by=user.id,
+        secret_enc=encrypt_secret(secret) if secret else None,
+        secret_prefix=secret[:6] if secret else None,
+        secret_created_at=_now() if secret else None,
     ))
     db.commit()
-    return {"token": token, "url": f"/api/webhook/{token}"}
+    resp: dict[str, Any] = {"token": token, "url": f"/api/webhook/{token}"}
+    if secret:
+        resp["secret"] = secret
+        resp["secret_prefix"] = secret[:6]
+    return resp
+
+
+@router.post("/api/flows/{flow_id}/webhook/secret")
+def rotate_webhook_secret(
+    flow_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """轮换签名密钥：旧密钥立即失效，新密钥明文仅本次返回。"""
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    if flow.webhook is None:
+        raise HTTPException(status_code=404, detail="尚未生成 Webhook")
+    secret = _new_secret()
+    flow.webhook.secret_enc = encrypt_secret(secret)
+    flow.webhook.secret_prefix = secret[:6]
+    flow.webhook.secret_created_at = _now()
+    db.commit()
+    return {"secret": secret, "secret_prefix": secret[:6]}
+
+
+@router.delete("/api/flows/{flow_id}/webhook/secret", status_code=204)
+def revoke_webhook_secret(
+    flow_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """撤销签名密钥：投递恢复为无签名（向后兼容）；幂等。"""
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    if flow.webhook is not None and flow.webhook.secret_enc is not None:
+        flow.webhook.secret_enc = None
+        flow.webhook.secret_prefix = None
+        flow.webhook.secret_created_at = None
+        db.commit()
 
 
 @router.get("/api/flows/{flow_id}/webhook")
@@ -186,6 +269,10 @@ async def trigger_webhook(
     I3：运行失败按 1s/5s/30s 指数退避重试（最多 1+3 次尝试，同步请求内串行，
     总延迟 ~40s 内，不引入后台任务框架）；每次尝试落一条投递日志；全部失败后
     写站内通知（run_failed 事件源，同流程 1 小时内去重）并返回最后失败原因。
+
+    L1：配置签名密钥时，成功响应带 X-DataSail-Signature / X-DataSail-Timestamp
+    两个头（签名输入 = str(timestamp) + "." + 响应体原始字节，HMAC-SHA256）；
+    未配置密钥时行为与旧版完全一致。
     """
     w = db.query(FlowWebhook).filter(FlowWebhook.token_hash == _hash_token(token)).first()
     if w is None or not w.enabled:
@@ -202,8 +289,10 @@ async def trigger_webhook(
     if version_row is None:
         raise HTTPException(status_code=404, detail=f"版本 {flow.current_version} 不存在")
 
+    # 先取请求体原文（L1 签名按原文字节计算，JSON 重排会破坏一致性）
+    raw_body = await request.body()
     try:
-        body = await request.json()
+        body = json.loads(raw_body) if raw_body else {}
         params = body if isinstance(body, dict) else {}
     except Exception:  # noqa: BLE001
         params = {}
@@ -252,7 +341,23 @@ async def trigger_webhook(
             request_params_masked=request_params_snapshot(params),
             output_preview=build_output_preview(attempt.output),
         )
-        return {"output": attempt.output, "duration_ms": attempt.latency_ms}
+        resp = {"output": attempt.output, "duration_ms": attempt.latency_ms}
+        # L1：配置签名密钥 → 响应带签名头（签名输入 = str(ts) + "." + 响应体原文，
+        # 与 Starlette JSONResponse 序列化参数保持一致，保证签的就是发出的字节）
+        if w.secret_enc:
+            timestamp = int(time.time())
+            body_raw = json.dumps(
+                resp, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+            ).encode("utf-8")
+            signature = _sign_payload(decrypt_secret(w.secret_enc), timestamp, body_raw)
+            return JSONResponse(
+                content=resp,
+                headers={
+                    "X-DataSail-Signature": f"sha256={signature}",
+                    "X-DataSail-Timestamp": str(timestamp),
+                },
+            )
+        return resp
 
     # 全部尝试失败：最后失败原因落运行历史 + 站内通知（run_failed，同流程 1h 去重）
     error = attempt.detail or "投递失败"

@@ -96,6 +96,12 @@ _MIGRATE_COLUMNS = {
         "retry_delay_minutes": "INTEGER NOT NULL DEFAULT 5",
         "retries_used": "INTEGER NOT NULL DEFAULT 0",
     },
+    # L1（Run 19）：Webhook 投递签名密钥（Fernet 加密存储 + 展示前缀）
+    "flow_webhooks": {
+        "secret_enc": "VARCHAR(512)",
+        "secret_prefix": "VARCHAR(16)",
+        "secret_created_at": "DATETIME",
+    },
     # Run 13：运行详情页（完整入参 / 节点耗时瀑布）+ S2 运行详情快照 + D2 数据对账快照
     "flow_runs": {
         "params": "JSON",

@@ -81,15 +81,26 @@ const SECTIONS: TocSection[] = [
     ],
   },
   {
-    id: 'sec-apikey',
+    id: 'sec-webhook',
     no: '06',
+    title: 'Webhook 触发与验签',
+    sub: '无鉴权 URL · 投递签名 HMAC-SHA256',
+    subs: [
+      { id: 'card-webhook-trigger', label: '生成与调用' },
+      { id: 'card-webhook-signature', label: '投递签名（HMAC-SHA256）' },
+      { id: 'card-webhook-verify', label: '消费方验签示例' },
+    ],
+  },
+  {
+    id: 'sec-apikey',
+    no: '07',
     title: 'API Key',
     sub: '作用域 · 过期 · 限流',
     subs: [{ id: 'card-key-isolation', label: '与登录态完全隔离' }],
   },
   {
     id: 'sec-benchmark',
-    no: '07',
+    no: '08',
     title: '思维链基准',
     sub: '18 节点电商经营分析',
     subs: [
@@ -99,7 +110,7 @@ const SECTIONS: TocSection[] = [
   },
   {
     id: 'sec-interact',
-    no: '08',
+    no: '09',
     title: '编辑体验',
     sub: '功能区 · 撤销重做 · 手势 · 字段字典',
     subs: [
@@ -112,7 +123,7 @@ const SECTIONS: TocSection[] = [
   },
   {
     id: 'sec-share',
-    no: '09',
+    no: '10',
     title: '导入导出与分享',
     sub: '跨环境迁移 · 只读链接',
     subs: [
@@ -122,7 +133,7 @@ const SECTIONS: TocSection[] = [
   },
   {
     id: 'sec-faq',
-    no: '10',
+    no: '11',
     title: '常见问题',
     sub: '布局 / 保存 / 管理',
     subs: [
@@ -737,8 +748,94 @@ curl "http://127.0.0.1:8000/api/open/1/v1?format=chart" \\
           </table>
         </section>
 
+        {/* Webhook 触发与验签 */}
+        <SectionHeading id="sec-webhook" no="06" title="Webhook 触发与验签" />
+        <Card id="card-webhook-trigger" title="生成与调用">
+          <p className="mb-2">
+            流程发布后，在编辑器「运行」功能区点 <b className="text-[#93c5fd]">Webhook</b> 生成一个无需鉴权的
+            <b className="text-[#93c5fd]"> 触发地址</b>：任何系统 <code>POST</code> 该地址即可触发本流程
+            「最新已发布版本」运行，请求体即流程参数（适合对接第三方系统、脚本、低代码平台）。
+          </p>
+          <p className="mb-2">
+            生成时自动同时生成一个<b className="text-[#93c5fd]"> 投递签名密钥</b>（也可后续单独「轮换」或「撤销」）；
+            密钥明文<b className="text-[#fca5a5]">仅生成/轮换时显示一次</b>，库中加密存储，状态接口只返回前缀。
+            撤销密钥后投递恢复为无签名，行为与旧版完全一致（向后兼容）。
+          </p>
+          <CodeBlock
+            label="curl · bash"
+            code={`# 触发运行（请求体 = 流程参数）：
+curl -X POST https://你的域名/api/webhook/<token> \\\\
+  -H "Content-Type: application/json" \\\\
+  -d '{"status": "PAID", "min_amount": 100}'
+
+# 响应：{"output": {...}, "duration_ms": N}
+# 配置签名密钥后，响应额外带两个头：
+#   X-DataSail-Signature: sha256=<hex>
+#   X-DataSail-Timestamp: <Unix 秒>
+# 用 -i 可查看响应头：curl -i -X POST ...`}
+          />
+        </Card>
+        <Card id="card-webhook-signature" title="投递签名（HMAC-SHA256）">
+          <p className="mb-2">
+            配置签名密钥后，每次<b className="text-[#93c5fd]">成功投递</b>的响应都带两个头，供调用方验证
+            「响应确实来自 DataSail、内容未被篡改、且不是重放的旧响应」：
+          </p>
+          <ul className="mb-2 list-disc space-y-1 pl-4">
+            <li><code>X-DataSail-Timestamp</code>：Unix 秒级时间戳（响应生成时刻）</li>
+            <li>
+              <code>X-DataSail-Signature: sha256=&lt;hex&gt;</code>：
+              HMAC-SHA256 签名，<b>签名输入 = str(timestamp) + "." + 响应体原始字节</b>（UTF-8，按收到/发出的字节原样计算）
+            </li>
+          </ul>
+          <p className="mb-2">
+            验签必须两步都过：① 时间戳在 5 分钟窗口内（<code>|now - ts| ≤ 300s</code>，防重放）；
+            ② 用共享密钥按同式重算签名并与响应头比对（防篡改/来源伪造）。窗口外的旧响应即使签名正确也一律拒绝。
+          </p>
+          <Callout kind="warn" title="密钥安全">
+            密钥等价于信任凭证：泄露后任何持有者都能伪造可验签通过的响应。发现泄露请立即在 Webhook
+            弹窗点「轮换」（旧密钥即刻失效）；不用的 Webhook 及时「撤销」。
+          </Callout>
+        </Card>
+        <Card id="card-webhook-verify" title="消费方验签示例">
+          <CodeBlock
+            label="python · requests"
+            code={`import hashlib, hmac, time
+import requests
+
+URL = "https://你的域名/api/webhook/<token>"
+SECRET = "<创建 Webhook 时返回的签名密钥>"
+
+r = requests.post(URL, json={"status": "PAID"}, timeout=60)
+assert r.status_code == 200
+
+# ① 时间戳窗口：5 分钟内才继续（防重放）
+ts = int(r.headers["X-DataSail-Timestamp"])
+assert abs(time.time() - ts) <= 300, "响应时间戳超出窗口，疑似重放"
+
+# ② 重算签名：str(ts) + "." + 响应体原始字节
+expected = "sha256=" + hmac.new(
+    SECRET.encode(),
+    f"{ts}.".encode() + r.content,   # r.content 为收到的原始字节
+    hashlib.sha256,
+).hexdigest()
+assert hmac.compare_digest(r.headers["X-DataSail-Signature"], expected), "验签失败"
+
+data = r.json()  # 验签通过后才可信
+print(data["output"])`}
+          />
+          <CodeBlock
+            label="bash · openssl"
+            code={`# 验签（先取响应头与响应体原文）：
+TS=$(curl -s -D - -o body.json -X POST "$URL" -H 'Content-Type: application/json' -d '{"status":"PAID"}' | grep -i x-datasail-timestamp | tr -d '\\r' | awk '{print $2}')
+SIG=$(curl -s -D - -o /dev/null -X POST "$URL" -H 'Content-Type: application/json' -d '{"status":"PAID"}' | grep -i x-datasail-signature | tr -d '\\r' | awk '{print $2}')
+# 窗口校验：$TS 需在当前时间 ±300s 内
+EXPECTED="sha256=$(printf '%s.' "$TS" | cat - body.json | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $2}')"
+[ "$SIG" = "$EXPECTED" ] && echo "验签通过" || echo "验签失败"`}
+          />
+        </Card>
+
         {/* API Key */}
-        <SectionHeading id="sec-apikey" no="06" title="API Key" />
+        <SectionHeading id="sec-apikey" no="07" title="API Key" />
         <Card id="card-key-isolation" title="与登录态完全隔离">
           <p className="mb-2">
             Key 与账号系统独立：调用方不需要账号，只拿 Key 就能调你的数据端口。
@@ -757,7 +854,7 @@ curl "http://127.0.0.1:8000/api/open/1/v1?format=chart" \\
         </Callout>
 
         {/* 思维链示例 */}
-        <SectionHeading id="sec-benchmark" no="07" title="基准验证：加长版数据库思维链（思维导图）" />
+        <SectionHeading id="sec-benchmark" no="08" title="基准验证：加长版数据库思维链（思维导图）" />
         <p className="mb-2 text-[13px] leading-relaxed text-[var(--text-2)]">
           用一条横跨 6 层、18 节点的「电商经营分析」思维链验证平台能力。节点按依赖分层自动布局，
           任何一层都不重叠——这正是自然语言自动生成流程时要求的「有条理」。
@@ -812,7 +909,7 @@ curl "http://127.0.0.1:8000/api/open/1/v1?format=chart" \\
         </Card>
 
         {/* 编辑体验 */}
-        <SectionHeading id="sec-interact" no="08" title="编辑体验" />
+        <SectionHeading id="sec-interact" no="09" title="编辑体验" />
         <Card id="card-ix-ribbon" title="功能区：工具分类摆放（Office/WPS 风格）">
           <p>
             编辑器顶部按「文件 / 编辑 / 运行 / 视图 / 数据」分类摆放工具，不再把所有按钮堆在一行：
@@ -854,7 +951,7 @@ curl "http://127.0.0.1:8000/api/open/1/v1?format=chart" \\
         </Card>
 
         {/* 导入导出与分享 */}
-        <SectionHeading id="sec-share" no="09" title="导入导出与分享" />
+        <SectionHeading id="sec-share" no="10" title="导入导出与分享" />
         <Card id="card-share-export" title="导出 / 导入（跨环境迁移）">
           <p>
             流程列表卡片菜单或编辑器「文件」功能区点<b className="text-[var(--text)]">导出</b>，下载 <code>.flow.json</code>
@@ -872,7 +969,7 @@ curl "http://127.0.0.1:8000/api/open/1/v1?format=chart" \\
         </Card>
 
         {/* 常见问题 */}
-        <SectionHeading id="sec-faq" no="10" title="常见问题" />
+        <SectionHeading id="sec-faq" no="11" title="常见问题" />
         <Card id="card-faq-layout" title="Q：节点位置乱/重叠怎么办？">
           <p>
             打开流程时自动检测重叠并整理；也可点画布右上角「自动整理」按拓扑分层排布（同级节点纵向排布、
