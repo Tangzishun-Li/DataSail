@@ -24,6 +24,7 @@ const SOURCE_LABEL: Record<string, string> = {
   debug: '试运行',
   schedule: '定时任务',
   webhook: 'Webhook',
+  rerun: '重新运行',
 }
 
 const SOURCE_BADGE: Record<string, string> = {
@@ -31,6 +32,7 @@ const SOURCE_BADGE: Record<string, string> = {
   debug: '',
   schedule: 'badge-violet',
   webhook: 'badge-amber',
+  rerun: 'badge-blue',
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -1687,7 +1689,7 @@ export default function MonitorPage() {
         />
       )}
 
-      {/* S2：单次运行详情抽屉（右侧滑出，遮罩点击/Esc 关闭） */}
+      {/* S2：单次运行详情抽屉（右侧滑出，遮罩点击/Esc 关闭；L5 重跑成功后刷新列表） */}
       {runDetail && (
         <RunDetailDrawer
           run={runDetail}
@@ -1700,6 +1702,7 @@ export default function MonitorPage() {
             setRunDetail(null)
             refresh()
           }}
+          onRerun={refresh}
         />
       )}
 
