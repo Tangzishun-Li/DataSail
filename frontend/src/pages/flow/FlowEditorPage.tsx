@@ -2117,7 +2117,14 @@ export default function FlowEditorPage() {
       )}
 
       {/* Run 13：Webhook 触发链接 */}
-      {webhookOpen && <WebhookDialog flowId={flowId} onClose={() => setWebhookOpen(false)} flash={flash} />}
+      {webhookOpen && (
+        <WebhookDialog
+          flowId={flowId}
+          onClose={() => setWebhookOpen(false)}
+          flash={flash}
+          currentParams={currentParamsObject()}
+        />
+      )}
 
       {/* S2：运行详情抽屉（单次调用请求/响应/耗时；历史数据优雅降级） */}
       {runDetail && (
@@ -2918,11 +2925,26 @@ function TestCasesDialog({
 
 /* ============ Run 13：Webhook 触发链接弹窗 ============ */
 
-function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: () => void; flash: (ok: boolean, text: string) => void }) {
+function WebhookDialog({
+  flowId,
+  onClose,
+  flash,
+  currentParams,
+}: {
+  flowId: number
+  onClose: () => void
+  flash: (ok: boolean, text: string) => void
+  /** M2：测试触发用的当前画布参数（打开弹窗时快照；画布被弹窗遮挡，期间不会变更） */
+  currentParams: Record<string, unknown>
+}) {
+  const navigate = useNavigate()
   const [info, setInfo] = useState<{ token_prefix: string; enabled: boolean; url: string; created_at: string | null } | null>(null)
   const [token, setToken] = useState<string | null>(null)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  /** M2：测试触发（轻量操作，无二次确认；busy 防连点） */
+  const [triggering, setTriggering] = useState(false)
+  const [triggerResult, setTriggerResult] = useState<{ ok: boolean; text: string } | null>(null)
   /** A4：破坏性操作（重新生成/撤销）需二次确认 */
   const [confirm, setConfirm] = useState<'regenerate' | 'revoke' | null>(null)
 
@@ -2968,7 +2990,37 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
     }
   }
 
-  const fullUrl = token ? `${window.location.origin}${token}` : null
+  /**
+   * 完整触发地址。仅生成后可用：token 只回显这一次，info.url 即后端返回的相对路径
+   * /api/webhook/{token}（重新打开弹窗时后端只回前缀，此时无 token，不展示地址）。
+   */
+  const fullUrl = token && info ? `${window.location.origin}${info.url}` : null
+
+  /** M2：测试触发——POST 完整 webhook URL，成功展示运行 id/耗时/输出行数，可跳调用记录；失败展示错误详情 */
+  const testTrigger = async () => {
+    if (!token || !info || triggering || busy) return
+    setTriggering(true)
+    setTriggerResult(null)
+    try {
+      const r = await webhookApi.trigger(info.url, currentParams)
+      const out = r.output as { count?: number } | unknown[] | null | undefined
+      const outRows = Array.isArray(out)
+        ? out.length
+        : out && typeof out === 'object' && typeof (out as { count?: number }).count === 'number'
+          ? (out as { count?: number }).count
+          : undefined
+      const text = `已触发，运行 #${r.run_id} 成功${typeof r.duration_ms === 'number' ? `，耗时 ${r.duration_ms}ms` : ''}${outRows !== undefined ? `，输出 ${outRows} 行` : ''}`
+      setTriggerResult({ ok: true, text })
+      flash(true, `Webhook 已触发，运行 #${r.run_id}`)
+    } catch (e: any) {
+      setTriggerResult({ ok: false, text: e.message || '触发失败，请检查后端服务' })
+    } finally {
+      setTriggering(false)
+    }
+  }
+
+  /** M2：查看调用记录——跳 MonitorPage 并预置 flow_id + source=webhook 过滤 */
+  const gotoMonitor = () => navigate(`/monitor?flow_id=${flowId}&source=webhook`)
 
   return (
     <Modal title="Webhook 触发运行" width={600} onClose={onClose}>
@@ -3008,21 +3060,75 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
           </div>
         )}
 
+        {/* M2：已生成状态下提供测试触发 + 调用记录直达（未生成时整组不可见） */}
+        {(token || info) && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={testTrigger}
+              disabled={!token || triggering || busy}
+              title={!token ? '触发地址（token）仅生成时显示一次，重新生成后可测试触发' : undefined}
+              className="btn text-[11px]"
+            >
+              {triggering ? '触发中…' : '测试触发'}
+            </button>
+            <button onClick={gotoMonitor} className="btn text-[11px]">
+              查看调用记录
+            </button>
+            {!token && (
+              <span className="text-[10px] text-[#6f6f78]">重新生成后可测试触发（触发地址仅生成时显示一次）</span>
+            )}
+          </div>
+        )}
+
+        {triggerResult && (
+          <div
+            className={
+              triggerResult.ok
+                ? 'rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 px-3 py-2 text-xs text-[#86efac]'
+                : 'rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]'
+            }
+          >
+            {triggerResult.ok ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span>{triggerResult.text}</span>
+                <button
+                  onClick={gotoMonitor}
+                  className="rounded border border-[#22c55e]/40 px-2 py-0.5 text-[11px] hover:bg-[#22c55e]/10"
+                >
+                  查看调用记录 →
+                </button>
+              </div>
+            ) : (
+              triggerResult.text
+            )}
+          </div>
+        )}
+
         <div className="flex gap-2">
           <button
             onClick={() => (token || info ? setConfirm('regenerate') : void create())}
-            disabled={busy}
+            disabled={busy || triggering}
             className="btn btn-primary text-[11px]"
           >
             {token ? '重新生成（旧链接失效）' : info ? '重新生成' : '生成 Webhook'}
           </button>
           {info && (
-            <button onClick={() => setConfirm('revoke')} disabled={busy} className="btn btn-danger text-[11px]">
+            <button
+              onClick={() => setConfirm('revoke')}
+              disabled={busy || triggering}
+              className="btn btn-danger text-[11px]"
+            >
               撤销
             </button>
           )}
         </div>
-        <div className="hint">Webhook 只运行「已发布」的最新版本；未发布流程请先发布。运行记录可在「调用记录」中查看（来源：Webhook）。</div>
+        <div className="hint">
+          Webhook 只运行「已发布」的最新版本；未发布流程请先发布。运行记录可在
+          <button onClick={gotoMonitor} className="mx-1 text-[#93c5fd] underline underline-offset-2 hover:text-[#bfdbfe]">
+            「调用记录」
+          </button>
+          中查看（来源：Webhook）。
+        </div>
       </div>
 
       {/* A4：重新生成 / 撤销 二次确认 */}

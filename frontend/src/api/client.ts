@@ -398,6 +398,16 @@ export const webhookApi = {
   create: (flowId: number) => api<{ token: string; url: string }>(`/api/flows/${flowId}/webhook`, { method: 'POST' }),
   info: (flowId: number) => api<{ token_prefix: string; enabled: boolean; url: string; created_at: string | null }>(`/api/flows/${flowId}/webhook`),
   revoke: (flowId: number) => api(`/api/flows/${flowId}/webhook`, { method: 'DELETE' }),
+  /**
+   * M2：公开触发（无需鉴权）——urlPath 为后端返回的相对地址 /api/webhook/{token}，请求体即流程参数。
+   * I3 失败重试最长 ~40s，超时放宽到 60s。
+   */
+  trigger: (urlPath: string, params: Record<string, unknown>) =>
+    api<{ run_id: number; output: unknown; duration_ms: number }>(urlPath, {
+      method: 'POST',
+      body: JSON.stringify(params),
+      timeoutMs: 60000,
+    }),
 }
 
 export const apiKeyApi = {

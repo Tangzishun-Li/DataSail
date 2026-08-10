@@ -711,6 +711,40 @@ export default function MonitorPage() {
     return Number.isFinite(n) && n > 0 ? n : undefined
   }, [searchParams])
 
+  // M2：来源过滤参数（WebhookDialog「查看调用记录」携带 source=webhook，与 flow_id 组合直达）
+  const focusSource = useMemo(() => {
+    const v = searchParams.get('source')
+    return v && ['open', 'debug', 'schedule', 'webhook'].includes(v) ? v : ''
+  }, [searchParams])
+
+  // URL 参数预置筛选状态（URL 优先）；用户在 Select 手动调整后以手动值为准（见 changeFlowFilter/changeSourceFilter）
+  useEffect(() => {
+    if (focusFlowId) setFlowFilter(String(focusFlowId))
+  }, [focusFlowId])
+  useEffect(() => {
+    if (focusSource) setSourceFilter(focusSource)
+  }, [focusSource])
+
+  /** 手动改流程筛选：状态为准并清除 URL 里的 flow_id，避免 banner 与筛选不一致 */
+  const changeFlowFilter = (v: string) => {
+    setFlowFilter(v)
+    if (v !== String(focusFlowId ?? '')) {
+      const sp = new URLSearchParams(searchParams)
+      sp.delete('flow_id')
+      setSearchParams(sp, { replace: true })
+    }
+  }
+
+  /** 手动改来源筛选：同上，清除 URL 里的 source */
+  const changeSourceFilter = (v: string) => {
+    setSourceFilter(v)
+    if (v !== focusSource) {
+      const sp = new URLSearchParams(searchParams)
+      sp.delete('source')
+      setSearchParams(sp, { replace: true })
+    }
+  }
+
   const loadRuns = useCallback(async () => {
     setRunsLoading(true)
     setRunsError('')
@@ -1077,7 +1111,11 @@ export default function MonitorPage() {
             <span className="text-[#f59e0b]">· 该流程不在当前窗口 Top 10（运行量较少或暂无记录）</span>
           )}
           <button
-            onClick={() => setSearchParams({})}
+            onClick={() => {
+              setSearchParams({})
+              setFlowFilter('')
+              setSourceFilter('')
+            }}
             className="ml-auto rounded-md border border-[var(--border)] bg-[var(--bg2)] px-2.5 py-1 text-[11px] text-[var(--text)] transition-colors hover:bg-[var(--bg3)]"
           >
             清除聚焦
@@ -1314,7 +1352,7 @@ export default function MonitorPage() {
                 value={sourceFilter}
                 options={['', 'open', 'debug', 'schedule', 'webhook']}
                 optionLabels={{ '': '全部来源', open: '开放端口', debug: '试运行', schedule: '定时任务', webhook: 'Webhook' }}
-                onChange={(v) => setSourceFilter(String(v))}
+                onChange={(v) => changeSourceFilter(String(v))}
               />
             </div>
             <div className="w-44">
@@ -1322,7 +1360,7 @@ export default function MonitorPage() {
                 value={flowFilter}
                 options={['', ...flows.map((f) => String(f.id))]}
                 optionLabels={{ '': '全部流程', ...Object.fromEntries(flows.map((f) => [String(f.id), f.name])) }}
-                onChange={(v) => setFlowFilter(String(v))}
+                onChange={(v) => changeFlowFilter(String(v))}
               />
             </div>
           </div>
