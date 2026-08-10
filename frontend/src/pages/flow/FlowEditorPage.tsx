@@ -14,6 +14,7 @@ import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../../component
 import { aiApi, ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../../api/client'
 import RunDetailDrawer from '../../components/RunDetailDrawer'
 import { applyLayout, needsLayout } from '../../lib/layout'
+import { EXPORT_NODE_WARN, exportFlowImage } from '../../lib/canvasExport'
 import { toast } from '../../lib/toast'
 import { checkFlowHealth } from '../../lib/healthcheck'
 import type { HealthIssue } from '../../lib/healthcheck'
@@ -830,6 +831,33 @@ export default function FlowEditorPage() {
     }
   }
 
+  /** M3：导出图片（SVG + PNG）——纯前端读取当前画布 DSL 序列化，不改画布、不请求后端 */
+  const [exportImgConfirm, setExportImgConfirm] = useState(false)
+  const doExportImage = async () => {
+    if (!dsl || dsl.nodes.length === 0) return
+    const safeName = (name || '流程').replace(/[\\/:*?"<>|]/g, '_')
+    try {
+      const r = await exportFlowImage(dsl, { title: name || '未命名流程', version, filename: `${safeName}_流程图` })
+      if (!r.svg) {
+        flash(false, '画布为空，无法导出图片')
+      } else if (r.png) {
+        flash(true, `已导出 ${safeName}_流程图.svg + .png（${dsl.nodes.length} 个节点）`)
+      } else {
+        flash(true, `已导出 ${safeName}_流程图.svg（PNG 转换失败，已降级为仅 SVG）`)
+      }
+    } catch (err: any) {
+      flash(false, `导出图片失败：${err.message}`)
+    }
+  }
+  const exportImage = () => {
+    if (!dsl || dsl.nodes.length === 0) return
+    if (dsl.nodes.length > EXPORT_NODE_WARN) {
+      setExportImgConfirm(true) // 节点过多：提示仍允许
+      return
+    }
+    void doExportImage()
+  }
+
   /** 导入流程包：创建新流程后跳转过去（warnings 在跳转前提示） */
   const importFlowFile = async (file: File) => {
     try {
@@ -1162,6 +1190,13 @@ export default function FlowEditorPage() {
                 <RibbonTool icon={RIBBON_ICONS.save} label="保存" hint="Ctrl/Cmd+S" primary onClick={save} />
                 <RibbonTool icon={RIBBON_ICONS.copy} label="另存为副本" onClick={duplicateFlow} />
                 <RibbonTool icon={RIBBON_ICONS.export} label="导出" hint=".flow.json" onClick={exportFlow} />
+                <RibbonTool
+                  icon={RIBBON_ICONS.image}
+                  label="导出图片"
+                  hint="SVG/PNG"
+                  onClick={exportImage}
+                  disabled={!dsl || dsl.nodes.length === 0}
+                />
                 <RibbonTool icon={RIBBON_ICONS.import} label="导入" onClick={() => importFileRef.current?.click()} />
               </RibbonGroup>
               <RibbonGroup>
@@ -1965,6 +2000,20 @@ export default function FlowEditorPage() {
         />
       )}
 
+      {/* M3：导出图片节点过多确认（提示仍允许） */}
+      {exportImgConfirm && dsl && (
+        <ConfirmDialog
+          title="导出大流程图？"
+          message={`当前画布有 ${dsl.nodes.length} 个节点，导出的图片可能较大（文件体积与节点数成正比）。仍要导出吗？`}
+          confirmText="继续导出"
+          onConfirm={() => {
+            setExportImgConfirm(false)
+            void doExportImage()
+          }}
+          onClose={() => setExportImgConfirm(false)}
+        />
+      )}
+
       {/* 未保存离开确认（B4：三选一——保存并离开 / 放弃修改并离开 / 取消） */}
       {leavePending && (
         <ConfirmDialog
@@ -2686,6 +2735,7 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
   copy: <RI d="M5 5h9v9H5z M2 11V2h9" />,
   export: <RI d="M8 2v8 M5 7l3 3 3-3 M2 13h12" />,
   import: <RI d="M8 2v8 M5 7l3-3 3 3 M2 13h12" />,
+  image: <RI d="M2 3h12v10H2z M4.5 10.5l2.5-3 2.5 3 M10.5 10.5l-1-1.5-1.5 1.5 M11 6.5h.01" />,
   share: <RI d="M6 5h7v7 M13 5L5 13 M11 9a2 2 0 11-3 3" />,
   archive: <RI d="M2 4h12v9H2z M2 4l1-2h10l1 2 M6 8h4" />,
   trash: <RI d="M2 4h12 M6 4V2h4v2 M4 4l1 10h6l1-10 M6.5 7v4 M9.5 7v4" />,
