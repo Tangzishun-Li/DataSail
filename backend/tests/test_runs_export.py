@@ -259,7 +259,9 @@ def test_export_no_snapshot_404(client):
     )
     assert r.status_code == 200
     r = client.post(f"/api/flows/{flow_id}/debug-run", json={"params": {}}, headers=_auth(token))
-    assert r.status_code == 400  # 执行失败 → 无快照
+    # K2：执行失败不再抛 400——200 返回 error 原文 + 节点级状态；无结果快照语义不变
+    assert r.status_code == 200, r.text
+    assert "数据源 #999 不存在" in r.json()["error"]
 
     runs = client.get("/api/runs", headers=_auth(token)).json()["items"]
     assert runs[0]["has_snapshot"] is False

@@ -328,7 +328,9 @@ def test_diff_api_no_snapshot_summary_only(client):
     )
     assert r.status_code == 200
     r = client.post(f"/api/flows/{flow_id}/debug-run", json={"params": {}}, headers=_auth(token))
-    assert r.status_code == 400  # 执行失败
+    # K2：执行失败不再抛 400——200 返回 error 原文 + 节点级状态
+    assert r.status_code == 200, r.text
+    assert "数据源 #999 不存在" in r.json()["error"]
 
     r = client.get("/api/runs", headers=_auth(token))
     runs = r.json()["items"]

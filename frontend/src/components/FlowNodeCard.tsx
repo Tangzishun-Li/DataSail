@@ -305,6 +305,7 @@ export default function FlowNodeCard({
 }: {
   data: RFNodeData
   selected?: boolean
+  /** React Flow 注入的节点 id（K2：失败节点 AI 分析入口用） */
   id?: string
   /** M4：标题条常驻折叠按钮回调（写 config.collapsed，随 DSL 持久化） */
   onToggleCollapse?: (noteId: string) => void
@@ -385,6 +386,31 @@ export default function FlowNodeCard({
       <div className="px-3 py-2 text-xs text-[var(--text-2)]">
         <NodeSummary data={data} />
       </div>
+      {/* K2：失败节点旁「AI 分析」入口（点击 → 编辑器弹窗展示原因分析 + 修复建议） */}
+      {status === 'error' && data.runError && typeof data.onExplainError === 'function' && (
+        <div className="border-t px-2 pb-1.5 pt-1" style={{ borderColor: 'rgba(239,68,68,0.25)' }}>
+          <button
+            data-testid="node-ai-explain"
+            onClick={(e) => {
+              e.stopPropagation()
+              data.onExplainError(id ?? '', data.runError)
+            }}
+            className="flex w-full items-center justify-center gap-1 rounded-md bg-[#ef4444]/10 py-1 text-[10px] font-medium text-[#fca5a5] transition-colors hover:bg-[#ef4444]/20 active:scale-[0.98]"
+            title="让 AI 结合流程 DSL 分析失败原因并给出修复建议"
+          >
+            <svg width="9" height="9" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path
+                d="M6 1.5v2M6 8.5v2M1.5 6h2M8.5 6h2M3 3l1.4 1.4M7.6 7.6L9 9M9 3L7.6 4.4M3 9l1.4-1.4"
+                stroke="currentColor"
+                strokeWidth="1.1"
+                strokeLinecap="round"
+              />
+              <circle cx="6" cy="6" r="1.6" stroke="currentColor" strokeWidth="1.1" />
+            </svg>
+            AI 分析
+          </button>
+        </div>
+      )}
       {/* B2：试运行后图表节点直接在卡片下方渲染小图 */}
       {chartSpec && (
         <div className="border-t px-2 pb-1 pt-1.5" style={{ borderColor: `${accent}1f` }}>
