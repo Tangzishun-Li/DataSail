@@ -221,6 +221,51 @@ def execute_schedule(db, schedule) -> dict:
     }
 
 
+def audit_cleanup(db) -> dict:
+    """U1：审计日志保留清理——删除 audit_retention_days 天前的记录（0 = 不清理）。
+
+    挂在 scheduler tick（与 Q2/T2 的清理函数按表分区、互不干扰；tick 每 30s 一次，
+    空闲时 deleted=0 开销可忽略）：
+    - 幂等：无过期记录时 deleted=0，不写自审日志——避免空清理每 30s 刷一条审计，
+      反而把 audit_logs 越清越多；
+    - 自审：实际删除 > 0 时写一条 audit_logs.cleanup 记录（谁触发 / 删了多少 /
+      保留天数 / 截止时间），user_id 为空 + detail.username=system 标识系统行为；
+    - 异常不阻断：任何异常仅记录日志并返回 error 字段，不影响 tick 其余任务。
+    """
+    from .audit import write_audit
+    from .config import settings
+    from .models import AuditLog
+
+    days = settings.audit_retention_days
+    if not days or days <= 0:
+        return {"deleted": 0, "retention_days": days, "skipped": True}
+    try:
+        cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days)
+        deleted = (
+            db.query(AuditLog)
+            .filter(AuditLog.created_at < cutoff)
+            .delete(synchronize_session=False)
+        )
+        if deleted > 0:
+            write_audit(
+                db,
+                None,
+                action="cleanup",
+                resource_type="audit_log",
+                detail={
+                    "username": "system",
+                    "trigger": "scheduler",
+                    "deleted": deleted,
+                    "retention_days": days,
+                    "cutoff": cutoff.isoformat(),
+                },
+            )
+        return {"deleted": deleted, "retention_days": days}
+    except Exception as exc:  # noqa: BLE001
+        logger.error("audit_cleanup failed error=%s", str(exc)[:300], exc_info=True)
+        return {"deleted": 0, "retention_days": days, "error": str(exc)}
+
+
 def tick_due_schedules() -> dict:
     """扫描并执行所有到期任务。Celery beat 每 30s 调用一次；测试可直接调用。"""
     from .db import SessionLocal
@@ -271,6 +316,9 @@ def tick_due_schedules() -> dict:
         from .notify import scan_key_warnings
 
         scan_key_warnings(db)
+        # U1：审计日志保留清理（audit_retention_days 天前的记录；0 = 不清理）。
+        # 与 Q2/T2 的清理函数按表分区、互不干扰；异常内部兜底不外抛。
+        audit_cleanup(db)
         db.commit()
     return {"executed": executed, "count": len(executed)}
 
