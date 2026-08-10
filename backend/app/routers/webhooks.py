@@ -235,7 +235,7 @@ async def trigger_webhook(
 
     assert attempt is not None
     if attempt.status_code < 400:
-        record_run(
+        run = record_run(
             db,
             flow_id=flow.id,
             version=flow.current_version,
@@ -251,11 +251,17 @@ async def trigger_webhook(
             request_params_masked=request_params_snapshot(params),
             output_preview=build_output_preview(attempt.output),
         )
-        return {"output": attempt.output, "duration_ms": attempt.latency_ms}
+        # N4：响应回显本次触发生成的 FlowRun.id，调用方可与运行历史关联
+        return {
+            "output": attempt.output,
+            "duration_ms": attempt.latency_ms,
+            "run_id": run.id,
+            "recorded": True,
+        }
 
     # 全部尝试失败：最后失败原因落运行历史 + 站内通知（run_failed，同流程 1h 去重）
     error = attempt.detail or "投递失败"
-    record_run(
+    run = record_run(
         db,
         flow_id=flow.id,
         version=flow.current_version,
@@ -268,7 +274,12 @@ async def trigger_webhook(
     )
     notify_run_failed(db, flow, version=flow.current_version, error=error)
     db.commit()
-    raise HTTPException(status_code=attempt.status_code, detail=error)
+    # N4：失败路径也回显 run_id（响应头，保持 {"detail": ...} 体形状不变）
+    raise HTTPException(
+        status_code=attempt.status_code,
+        detail=error,
+        headers={"X-DataSail-Run-Id": str(run.id)},
+    )
 
 
 # ---------- 投递日志（I3） ----------

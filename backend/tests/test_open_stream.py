@@ -99,6 +99,9 @@ def test_stream_basic_structure(client):
     assert body["meta"]["total"] == 50
     assert body["meta"]["truncated"] is False
     assert "truncated_at" not in body["meta"]
+    # N4：流式路径同样回显 run_id/recorded
+    assert isinstance(body["meta"]["run_id"], int)
+    assert body["meta"]["recorded"] is True
     assert body["result"]["count"] == 50
     assert len(body["result"]["records"]) == 50
     assert body["result"]["records"][0]["name"].startswith("name_")
