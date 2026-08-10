@@ -82,13 +82,13 @@ function StatCard({
   const v = useCountUp(target, { duration: 700, enabled: inView })
   const color =
     tone === 'green'
-      ? 'text-[#86efac]'
+      ? 'text-[var(--text-ok)]'
       : tone === 'red'
-        ? 'text-[#fca5a5]'
+        ? 'text-[var(--text-danger)]'
         : tone === 'amber'
-          ? 'text-[#fcd34d]'
+          ? 'text-[var(--text-warn)]'
           : tone === 'blue'
-            ? 'text-[#93c5fd]'
+            ? 'text-[var(--text-info)]'
             : 'text-[var(--text)]'
   return (
     <div ref={ref} className="card card-hover rounded-[14px] p-4" data-testid="stat-card">
@@ -206,7 +206,7 @@ export default function DashboardPage() {
     <div className="mx-auto max-w-6xl p-6" data-testid="dashboard-page">
       {/* ============ 欢迎区：问候 + 当前时间 + 新建流程主按钮 ============ */}
       <div className="card relative overflow-hidden rounded-[16px]! border-(--border-strong)/60! p-6">
-        <div className="pointer-events-none absolute -right-16 -top-24 h-56 w-56 rounded-full bg-[#3b82f6]/15 blur-3xl" aria-hidden />
+        <div className="pointer-events-none absolute -right-16 -top-24 h-56 w-56 rounded-full bg-[var(--accent)]/15 blur-3xl" aria-hidden />
         <div className="pointer-events-none absolute -bottom-24 right-24 h-48 w-48 rounded-full bg-[#8b5cf6]/15 blur-3xl" aria-hidden />
         <div className="relative flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -239,7 +239,7 @@ export default function DashboardPage() {
       {(backend === 'down' || todayFail > 0) && (
         <div className="mt-3 space-y-2">
           {backend === 'down' && (
-            <div className="flex items-center gap-2 rounded-xl border border-[#ef4444]/30 bg-[#ef4444]/10 px-4 py-2.5 text-[12px] text-[#fca5a5]" data-testid="banner-backend-down">
+            <div className="flex items-center gap-2 rounded-xl border border-[var(--danger)]/30 bg-[var(--danger)]/10 px-4 py-2.5 text-[12px] text-[var(--text-danger)]" data-testid="banner-backend-down">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" className="shrink-0">
                 <path d="M8 2.2L1.6 13.4h12.8L8 2.2zM8 6.6v3.2M8 11.4v.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
@@ -247,7 +247,7 @@ export default function DashboardPage() {
             </div>
           )}
           {todayFail > 0 && (
-            <div className="flex items-center gap-2 rounded-xl border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-4 py-2.5 text-[12px] text-[#fcd34d]" data-testid="banner-today-failed">
+            <div className="flex items-center gap-2 rounded-xl border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-4 py-2.5 text-[12px] text-[var(--text-warn)]" data-testid="banner-today-failed">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" className="shrink-0">
                 <path d="M8 2.2L1.6 13.4h12.8L8 2.2zM8 6.6v3.2M8 11.4v.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
               </svg>

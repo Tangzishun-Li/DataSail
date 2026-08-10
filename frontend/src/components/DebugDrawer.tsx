@@ -24,12 +24,12 @@ interface CallResult {
 }
 
 const STATUS_COLOR: Record<number, string> = {
-  200: 'bg-[#22c55e]/15 text-[#86efac] border-[#22c55e]/40',
-  400: 'bg-[#ef4444]/15 text-[#fca5a5] border-[#ef4444]/40',
-  401: 'bg-[#ef4444]/15 text-[#fca5a5] border-[#ef4444]/40',
-  403: 'bg-[#ef4444]/15 text-[#fca5a5] border-[#ef4444]/40',
-  404: 'bg-[#f59e0b]/15 text-[#fcd34d] border-[#f59e0b]/40',
-  429: 'bg-[#f59e0b]/15 text-[#fcd34d] border-[#f59e0b]/40',
+  200: 'bg-[var(--ok)]/15 text-[var(--text-ok)] border-[var(--ok)]/40',
+  400: 'bg-[var(--danger)]/15 text-[var(--text-danger)] border-[var(--danger)]/40',
+  401: 'bg-[var(--danger)]/15 text-[var(--text-danger)] border-[var(--danger)]/40',
+  403: 'bg-[var(--danger)]/15 text-[var(--text-danger)] border-[var(--danger)]/40',
+  404: 'bg-[var(--warn)]/15 text-[var(--text-warn)] border-[var(--warn)]/40',
+  429: 'bg-[var(--warn)]/15 text-[var(--text-warn)] border-[var(--warn)]/40',
 }
 
 /* 从 openapi.json 提取参数声明（POST body schema 优先，回退 GET query 参数） */
@@ -261,23 +261,23 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
     }
   }
 
-  const statusCls = result ? STATUS_COLOR[result.status] ?? (result.isError ? 'bg-[#ef4444]/15 text-[#fca5a5] border-[#ef4444]/40' : 'bg-[#22c55e]/15 text-[#86efac] border-[#22c55e]/40') : ''
+  const statusCls = result ? STATUS_COLOR[result.status] ?? (result.isError ? 'bg-[var(--danger)]/15 text-[var(--text-danger)] border-[var(--danger)]/40' : 'bg-[var(--ok)]/15 text-[var(--text-ok)] border-[var(--ok)]/40') : ''
 
   return (
     <div className="fixed inset-0 z-[100] bg-black/65 backdrop-blur-sm" onMouseDown={onClose}>
       <div
-        className="ds-modal-in absolute inset-y-0 right-0 flex w-full max-w-[880px] flex-col border-l border-[#3a3a41] bg-[#1c1c1f] shadow-[-24px_0_64px_rgba(0,0,0,.6)]"
+        className="ds-modal-in absolute inset-y-0 right-0 flex w-full max-w-[880px] flex-col border-l border-[var(--border-strong)] bg-[var(--bg1)] shadow-[-24px_0_64px_rgba(0,0,0,.6)]"
         onMouseDown={(e) => e.stopPropagation()}
       >
         {/* 头部 */}
-        <div className="flex items-center justify-between border-b border-[#333338] px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-3.5">
           <div>
-            <div className="text-[15px] font-semibold text-[#e4e4e7]">在线调试台</div>
-            <div className="mt-0.5 text-[11px] text-[#6f6f78]">
+            <div className="text-[15px] font-semibold text-[var(--text)]">在线调试台</div>
+            <div className="mt-0.5 text-[11px] text-[var(--text-3)]">
               参数表单由 openapi.json 驱动 · 真实调用开放端口 · 替代 curl
             </div>
           </div>
-          <button onClick={onClose} className="rounded-md p-1.5 text-[#6f6f78] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7]" title="关闭">
+          <button onClick={onClose} className="rounded-md p-1.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg3)] hover:text-[var(--text)]" title="关闭">
             <svg width="13" height="13" viewBox="0 0 12 12" fill="none">
               <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
             </svg>
@@ -286,7 +286,7 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
 
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {notice && (
-            <div className="rounded-lg border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-3 py-2 text-[12px] text-[#fcd34d]">
+            <div className="rounded-lg border border-[var(--warn)]/40 bg-[var(--warn)]/10 px-3 py-2 text-[12px] text-[var(--text-warn)]">
               {notice}
             </div>
           )}
@@ -294,7 +294,7 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
           {/* 目标选择 */}
           <div className="card grid gap-3 p-4 sm:grid-cols-[1fr_1fr_auto]">
             <div>
-              <div className="mb-1.5 text-[11px] font-medium text-[#6f6f78]">流程</div>
+              <div className="mb-1.5 text-[11px] font-medium text-[var(--text-3)]">流程</div>
               <Select
                 value={flowId ?? ''}
                 options={flows.map((f) => f.id)}
@@ -307,7 +307,7 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
               />
             </div>
             <div>
-              <div className="mb-1.5 text-[11px] font-medium text-[#6f6f78]">已发布版本</div>
+              <div className="mb-1.5 text-[11px] font-medium text-[var(--text-3)]">已发布版本</div>
               <Select
                 value={version}
                 options={versions}
@@ -330,9 +330,9 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
 
           {/* 鉴权 */}
           <div className="card p-4">
-            <div className="mb-1.5 text-[11px] font-medium text-[#6f6f78]">
+            <div className="mb-1.5 text-[11px] font-medium text-[var(--text-3)]">
               鉴权方式
-              <span className="ml-2 font-normal text-[#4a4a52]">留空则使用当前登录态（Token）调用</span>
+              <span className="ml-2 font-normal text-[var(--text-3)]">留空则使用当前登录态（Token）调用</span>
             </div>
             <input
               className="input font-mono"
@@ -345,24 +345,24 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
           {/* 参数表单 */}
           <div className="card p-4">
             <div className="mb-3 flex items-center justify-between">
-              <div className="text-[13px] font-medium text-[#e4e4e7]">
+              <div className="text-[13px] font-medium text-[var(--text)]">
                 请求参数
-                <span className="ml-2 text-[11px] font-normal text-[#6f6f78]">来自 start 节点声明（openapi.json schema）</span>
+                <span className="ml-2 text-[11px] font-normal text-[var(--text-3)]">来自 start 节点声明（openapi.json schema）</span>
               </div>
               {paramMeta.length > 0 && (
-                <button className="text-[11px] text-[#6f6f78] transition-colors hover:text-[#e4e4e7]" onClick={() => setParams(Object.fromEntries(paramMeta.map((p) => [p.name, p.default !== undefined && p.default !== null ? String(p.default) : ''])))}>
+                <button className="text-[11px] text-[var(--text-3)] transition-colors hover:text-[var(--text)]" onClick={() => setParams(Object.fromEntries(paramMeta.map((p) => [p.name, p.default !== undefined && p.default !== null ? String(p.default) : ''])))}>
                   重置默认值
                 </button>
               )}
             </div>
-            {flowId === null && <div className="py-6 text-center text-[12px] text-[#6f6f78]">请先选择流程</div>}
+            {flowId === null && <div className="py-6 text-center text-[12px] text-[var(--text-3)]">请先选择流程</div>}
             {flowId !== null && versions.length === 0 && (
-              <div className="py-6 text-center text-[12px] text-[#6f6f78]">
+              <div className="py-6 text-center text-[12px] text-[var(--text-3)]">
                 该流程尚未发布（无版本），请先到「流程」页发布后再调试。
               </div>
             )}
             {flowId !== null && versions.length > 0 && paramMeta.length === 0 && !notice && (
-              <div className="rounded-lg border border-dashed border-[#333338] py-6 text-center text-[12px] text-[#6f6f78]">
+              <div className="rounded-lg border border-dashed border-[var(--border)] py-6 text-center text-[12px] text-[var(--text-3)]">
                 本流程未声明开始节点参数，直接调用即可。
               </div>
             )}
@@ -370,11 +370,11 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
               <div className="grid gap-3 sm:grid-cols-2">
                 {paramMeta.map((p) => (
                   <div key={p.name}>
-                    <div className="mb-1 text-[12px] text-[#d4d4d8]">
-                      <span className="font-mono text-[#93c5fd]">{p.name}</span>
-                      {p.required && <span className="ml-1 text-[#f87171]">*必填</span>}
-                      <span className="ml-1.5 text-[10px] text-[#6f6f78]">{p.type}</span>
-                      {p.description && <span className="ml-1.5 text-[10px] text-[#6f6f78]">· {p.description}</span>}
+                    <div className="mb-1 text-[12px] text-[var(--text)]">
+                      <span className="font-mono text-[var(--text-info)]">{p.name}</span>
+                      {p.required && <span className="ml-1 text-[var(--text-danger)]">*必填</span>}
+                      <span className="ml-1.5 text-[10px] text-[var(--text-3)]">{p.type}</span>
+                      {p.description && <span className="ml-1.5 text-[10px] text-[var(--text-3)]">· {p.description}</span>}
                     </div>
                     {p.type === 'boolean' ? (
                       <Select
@@ -422,45 +422,45 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
               {showDoc ? '收起 OpenAPI 文档' : '查看 OpenAPI 文档'}
             </button>
             {doc && (
-              <button onClick={copyDocUrl} className="text-[11px] text-[#6f6f78] transition-colors hover:text-[#93c5fd]">
+              <button onClick={copyDocUrl} className="text-[11px] text-[var(--text-3)] transition-colors hover:text-[var(--text-info)]">
                 {copied ? '✓ 已复制链接' : '复制文档链接'}
               </button>
             )}
             {result?.remaining != null && (
-              <span className="ml-auto font-mono text-[11px] text-[#6f6f78]">剩余额度：{result.remaining}/min</span>
+              <span className="ml-auto font-mono text-[11px] text-[var(--text-3)]">剩余额度：{result.remaining}/min</span>
             )}
           </div>
-          <div className="text-[11px] leading-relaxed text-[#6f6f78]">
-            大结果集用 <code className="font-mono text-[#a1a1aa]">stream=1</code>（响应流式输出，超 1 万行截断并在 meta 提示），配合 CSV 导出全量
+          <div className="text-[11px] leading-relaxed text-[var(--text-3)]">
+            大结果集用 <code className="font-mono text-[var(--text-2)]">stream=1</code>（响应流式输出，超 1 万行截断并在 meta 提示），配合 CSV 导出全量
           </div>
 
           {/* 响应区 */}
           {result && (
             <div className="card overflow-hidden">
-              <div className="flex flex-wrap items-center gap-3 border-b border-[#333338] px-4 py-2.5">
+              <div className="flex flex-wrap items-center gap-3 border-b border-[var(--border)] px-4 py-2.5">
                 <span className={`rounded-full border px-2.5 py-0.5 font-mono text-[12px] font-semibold ${statusCls}`}>
                   {result.status === 0 ? '网络错误' : `HTTP ${result.status}`}
                 </span>
                 {result.durationMs != null && (
-                  <span className="text-[12px] text-[#a1a1aa]">
-                    耗时 <span className="font-mono text-[#e4e4e7]">{result.durationMs} ms</span>
+                  <span className="text-[12px] text-[var(--text-2)]">
+                    耗时 <span className="font-mono text-[var(--text)]">{result.durationMs} ms</span>
                   </span>
                 )}
                 {result.rowCount != null && (
-                  <span className="text-[12px] text-[#a1a1aa]">
-                    行数 <span className="font-mono text-[#e4e4e7]">{result.rowCount}</span>
+                  <span className="text-[12px] text-[var(--text-2)]">
+                    行数 <span className="font-mono text-[var(--text)]">{result.rowCount}</span>
                   </span>
                 )}
                 {result.data?.meta?.truncated && (
-                  <span className="rounded-full border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#fcd34d]">
+                  <span className="rounded-full border border-[var(--warn)]/40 bg-[var(--warn)]/10 px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-warn)]">
                     已截断：仅返回前 {result.data.meta.truncated_at} 行（共 {result.data.meta.total} 行）
                   </span>
                 )}
-                <span className="ml-auto text-[11px] text-[#6f6f78]">
+                <span className="ml-auto text-[11px] text-[var(--text-3)]">
                   {method} {path}
                 </span>
               </div>
-              <pre className="max-h-[320px] overflow-auto bg-[#151517] p-4 font-mono text-[12px] leading-relaxed text-[#d4d4d8]">
+              <pre className="max-h-[320px] overflow-auto bg-[var(--bg0)] p-4 font-mono text-[12px] leading-relaxed text-[var(--text)]">
                 {result.isError
                   ? typeof result.data === 'string'
                     ? result.rawText
@@ -473,11 +473,11 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
           {/* OpenAPI 文档 */}
           {showDoc && doc && (
             <div className="card overflow-hidden">
-              <div className="border-b border-[#333338] px-4 py-2.5 text-[12px] font-medium text-[#e4e4e7]">
+              <div className="border-b border-[var(--border)] px-4 py-2.5 text-[12px] font-medium text-[var(--text)]">
                 openapi.json
-                <span className="ml-2 font-mono text-[10px] text-[#6f6f78]">{docUrl}</span>
+                <span className="ml-2 font-mono text-[10px] text-[var(--text-3)]">{docUrl}</span>
               </div>
-              <pre className="max-h-[280px] overflow-auto bg-[#151517] p-4 font-mono text-[11px] leading-relaxed text-[#a1a1aa]">
+              <pre className="max-h-[280px] overflow-auto bg-[var(--bg0)] p-4 font-mono text-[11px] leading-relaxed text-[var(--text-2)]">
                 {JSON.stringify(doc, null, 2)}
               </pre>
             </div>
@@ -485,12 +485,12 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
 
           {/* 调用历史 */}
           <div className="card overflow-hidden">
-            <div className="flex items-center justify-between border-b border-[#333338] px-4 py-2.5">
-              <div className="text-[13px] font-medium text-[#e4e4e7]">调用历史</div>
-              <span className="text-[11px] text-[#6f6f78]">来自运行记录接口（source=open）</span>
+            <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-2.5">
+              <div className="text-[13px] font-medium text-[var(--text)]">调用历史</div>
+              <span className="text-[11px] text-[var(--text-3)]">来自运行记录接口（source=open）</span>
             </div>
             {history.length === 0 ? (
-              <div className="py-6 text-center text-[12px] text-[#6f6f78]">该流程还没有开放端口调用记录</div>
+              <div className="py-6 text-center text-[12px] text-[var(--text-3)]">该流程还没有开放端口调用记录</div>
             ) : (
               <table className="tbl">
                 <thead>
@@ -506,26 +506,26 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
                 <tbody>
                   {history.map((r) => (
                     <tr key={r.id}>
-                      <td className="whitespace-nowrap text-[12px] text-[#a1a1aa]">
+                      <td className="whitespace-nowrap text-[12px] text-[var(--text-2)]">
                         {r.created_at ? new Date(r.created_at).toLocaleString() : '—'}
                       </td>
                       <td>
                         <span
                           className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
                             r.status === 'ok'
-                              ? 'border-[#22c55e]/40 bg-[#22c55e]/10 text-[#86efac]'
+                              ? 'border-[var(--ok)]/40 bg-[var(--ok)]/10 text-[var(--text-ok)]'
                               : r.status === 'rate_limited'
-                                ? 'border-[#f59e0b]/40 bg-[#f59e0b]/10 text-[#fcd34d]'
-                                : 'border-[#ef4444]/40 bg-[#ef4444]/10 text-[#fca5a5]'
+                                ? 'border-[var(--warn)]/40 bg-[var(--warn)]/10 text-[var(--text-warn)]'
+                                : 'border-[var(--danger)]/40 bg-[var(--danger)]/10 text-[var(--text-danger)]'
                           }`}
                         >
                           {r.status === 'ok' ? '成功' : r.status === 'rate_limited' ? '限流' : '失败'}
                         </span>
                       </td>
-                      <td className="font-mono text-[12px] text-[#d4d4d8]">{r.version}</td>
-                      <td className="font-mono text-[12px] text-[#d4d4d8]">{r.duration_ms} ms</td>
-                      <td className="font-mono text-[12px] text-[#d4d4d8]">{r.row_count}</td>
-                      <td className="max-w-[220px] truncate font-mono text-[11px] text-[#6f6f78]" title={(r.params_keys ?? []).join(', ')}>
+                      <td className="font-mono text-[12px] text-[var(--text)]">{r.version}</td>
+                      <td className="font-mono text-[12px] text-[var(--text)]">{r.duration_ms} ms</td>
+                      <td className="font-mono text-[12px] text-[var(--text)]">{r.row_count}</td>
+                      <td className="max-w-[220px] truncate font-mono text-[11px] text-[var(--text-3)]" title={(r.params_keys ?? []).join(', ')}>
                         {(r.params_keys ?? []).join(', ') || '—'}
                       </td>
                     </tr>

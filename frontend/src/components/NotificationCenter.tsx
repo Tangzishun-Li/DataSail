@@ -194,7 +194,7 @@ export default function NotificationCenter() {
         </svg>
         {count > 0 && (
           <span
-            className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#ef4444] px-1 text-[10px] font-semibold leading-none text-white shadow-[0_0_6px_rgba(239,68,68,0.6)]"
+            className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--danger)] px-1 text-[10px] font-semibold leading-none text-white shadow-[0_0_6px_rgba(239,68,68,0.6)]"
             data-testid="notification-badge"
           >
             {count > 99 ? '99+' : count}
@@ -293,7 +293,7 @@ export default function NotificationCenter() {
                           </span>
                           {!n.read && (
                             <span
-                              className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#ef4444] shadow-[0_0_4px_rgba(239,68,68,0.7)]"
+                              className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[var(--danger)] shadow-[0_0_4px_rgba(239,68,68,0.7)]"
                               data-testid="notification-unread-dot"
                             />
                           )}

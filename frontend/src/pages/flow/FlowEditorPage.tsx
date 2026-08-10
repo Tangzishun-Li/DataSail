@@ -1049,9 +1049,9 @@ export default function FlowEditorPage() {
 
   return (
     // 问题1：页面不再随侧栏高度滚动——编辑器内部各面板自己滚动，画布高度决定视口
-    <div className="flex h-full flex-col overflow-hidden bg-[#151517]">
+    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg0)]">
       {/* 标题栏（问题10：沉浸式编辑——不再有跳转用的顶部 TAB，只保留返回/名称/版本） */}
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[#333338] bg-[#1c1c1f] px-3">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[var(--border)] bg-[var(--bg1)] px-3">
         <button onClick={backToFlows} className="btn btn-ghost -ml-1 shrink-0 px-2" title="返回流程列表">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
             <path d="M10 3L5 8l5 5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
@@ -1059,7 +1059,7 @@ export default function FlowEditorPage() {
           返回
         </button>
         <input
-          className="w-56 rounded-md border border-transparent bg-transparent px-2 py-1 text-[14px] font-semibold text-[#e4e4e7] transition-colors hover:border-[#333338] focus:border-[#3b82f6] focus:outline-none"
+          className="w-56 rounded-md border border-transparent bg-transparent px-2 py-1 text-[14px] font-semibold text-[var(--text)] transition-colors hover:border-[var(--border)] focus:border-[var(--accent)] focus:outline-none"
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="流程名称"
@@ -1074,7 +1074,7 @@ export default function FlowEditorPage() {
             {versions.length > 0 && (
               <button
                 onClick={openVersions}
-                className="flex items-center gap-1.5 rounded-md border border-[#333338] bg-[#232327] px-2.5 py-1 text-[11px] text-[#a1a1aa] transition-colors hover:border-[#4a4a52] hover:text-[#e4e4e7]"
+                className="flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg2)] px-2.5 py-1 text-[11px] text-[var(--text-2)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text)]"
                 title="版本历史：任意两版 DSL 对比、预览旧版本、一键回滚为新草稿（不覆盖历史版本 URL）"
               >
                 <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
@@ -1095,7 +1095,7 @@ export default function FlowEditorPage() {
                 navigator.clipboard?.writeText(openApiUrl(flowId, version))
                 flash(true, `已复制 ${version} 调用地址（POST /api/open/${flowId}/${version}）`)
               }}
-              className="shrink-0 rounded-md border border-[#333338] bg-[#232327] px-2 py-1 text-[11px] text-[#d4d4d8] transition-colors hover:border-[#3b82f6]/50 hover:text-[#93c5fd]"
+              className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--bg2)] px-2 py-1 text-[11px] text-[var(--text)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--text-info)]"
               title="复制当前版本开放 API 调用地址"
             >
               复制调用地址
@@ -1115,13 +1115,13 @@ export default function FlowEditorPage() {
             保存中…
           </span>
         ) : dirty ? (
-          <span className="ml-1 inline-flex items-center gap-1.5 rounded-md border border-[#fcd34d]/30 bg-[#fcd34d]/10 px-2 py-0.5 text-[10px] font-medium text-[#fcd34d]" title="有未保存的修改">
-            <i className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#fcd34d]" />
+          <span className="ml-1 inline-flex items-center gap-1.5 rounded-md border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-2 py-0.5 text-[10px] font-medium text-[var(--text-warn)]" title="有未保存的修改">
+            <i className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--warn)]" />
             未保存
           </span>
         ) : lastSavedAt ? (
           <span
-            className="ml-1 inline-flex items-center gap-1.5 rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 px-2 py-0.5 text-[10px] font-medium text-[#86efac]"
+            className="ml-1 inline-flex items-center gap-1.5 rounded-md border border-[var(--ok)]/30 bg-[var(--ok)]/10 px-2 py-0.5 text-[10px] font-medium text-[var(--text-ok)]"
             title="当前修改已全部保存"
           >
             <i className="ds-pulse-dot !h-1.5 !w-1.5" />
@@ -1134,8 +1134,8 @@ export default function FlowEditorPage() {
           onClick={openNote}
           className={`relative flex h-6 items-center gap-1 rounded-md border px-2 text-[10px] transition-colors ${
             description
-              ? 'border-[#3b82f6]/30 bg-[#3b82f6]/10 text-[#93c5fd] hover:bg-[#3b82f6]/20'
-              : 'border-[#333338] bg-transparent text-[#6f6f78] hover:bg-[#232327] hover:text-[#e4e4e7]'
+              ? 'border-[var(--accent)]/30 bg-[var(--accent)]/10 text-[var(--text-info)] hover:bg-[var(--accent)]/20'
+              : 'border-[var(--border)] bg-transparent text-[var(--text-3)] hover:bg-[var(--bg2)] hover:text-[var(--text)]'
           }`}
           title={description ? `备注：${description}` : '添加流程备注（数据口径、上游依赖、注意事项…）'}
         >
@@ -1152,8 +1152,8 @@ export default function FlowEditorPage() {
               onClick={() => setRibbonTab(t.key)}
               className={`relative flex h-full items-center rounded-t-[10px] px-3 text-[12px] font-medium transition-all duration-150 motion-reduce:transition-none ${
                 ribbonTab === t.key
-                  ? 'bg-[var(--accent-soft)] text-[#93c5fd] after:absolute after:inset-x-1.5 after:bottom-0 after:h-[2px] after:rounded-full after:bg-[#3b82f6]'
-                  : 'text-[#6f6f78] hover:bg-[rgba(255,255,255,0.03)] hover:text-[#d4d4d8]'
+                  ? 'bg-[var(--accent-soft)] text-[var(--text-info)] after:absolute after:inset-x-1.5 after:bottom-0 after:h-[2px] after:rounded-full after:bg-[var(--accent)]'
+                  : 'text-[var(--text-3)] hover:bg-[rgba(255,255,255,0.03)] hover:text-[var(--text)]'
               }`}
             >
               {t.label}
@@ -1163,7 +1163,7 @@ export default function FlowEditorPage() {
           {hasDsl && mode === 'visual' && (
             <button
               onClick={() => window.dispatchEvent(new Event('datasail:shortcuts-toggle'))}
-              className="mb-1 flex h-6 items-center gap-1 rounded-md border border-[#333338] bg-transparent px-2 text-[10px] text-[#6f6f78] transition-colors hover:bg-[#232327] hover:text-[#e4e4e7]"
+              className="mb-1 flex h-6 items-center gap-1 rounded-md border border-[var(--border)] bg-transparent px-2 text-[10px] text-[var(--text-3)] transition-colors hover:bg-[var(--bg2)] hover:text-[var(--text)]"
               title="快捷键 (?)"
               aria-label="快捷键速查"
             >
@@ -1212,11 +1212,11 @@ export default function FlowEditorPage() {
                 <span className="relative" onClick={(e) => e.stopPropagation()}>
                   <RibbonTool icon={RIBBON_ICONS.align} label="对齐" onClick={() => setAlignOpen((v) => !v)} />
                   {alignOpen && (
-                    <div className="absolute left-0 top-full z-50 mt-1 w-36 overflow-hidden rounded-lg border border-[#333338] bg-[#232327] py-1 shadow-xl">
+                    <div className="absolute left-0 top-full z-50 mt-1 w-36 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg2)] py-1 shadow-xl">
                       {ALIGN_ITEMS.map((a) => (
                         <button
                           key={a.key}
-                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#d4d4d8] hover:bg-[#2b2b30]"
+                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[var(--text)] hover:bg-[var(--bg3)]"
                           onClick={() => {
                             setAlignOpen(false)
                             window.dispatchEvent(new CustomEvent('datasail:align', { detail: a.key }))
@@ -1330,10 +1330,10 @@ export default function FlowEditorPage() {
           <div className="min-h-0 overflow-hidden">
             <div className="mx-4 my-2 flex flex-wrap items-center gap-2 rounded-[14px] border border-[var(--border)] bg-[var(--bg1)] px-4 py-2 shadow-[var(--shadow-low)]">
               {/* 问题6：解释「试运行参数」是什么 */}
-              <span className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-[#6f6f78]">
+              <span className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-[var(--text-3)]">
                 试运行参数
                 <span
-                  className="inline-flex h-3.5 w-3.5 cursor-help items-center justify-center rounded-full border border-[#4a4a52] text-[9px] font-bold text-[#8a8a92]"
+                  className="inline-flex h-3.5 w-3.5 cursor-help items-center justify-center rounded-full border border-[var(--border-strong)] text-[9px] font-bold text-[var(--text-3)]"
                   title="试运行参数 = 本次模拟调用传入流程的输入，由「开始」节点声明（名称/类型/必填/默认值）。发布后调用开放端口时，传入的就是同样的参数（POST 请求体或 GET query）。"
                 >
                   ?
@@ -1352,7 +1352,7 @@ export default function FlowEditorPage() {
                   ))}
                   <div className="ml-auto flex items-center gap-1.5">
                     <PresetControls presets={presets} onApply={applyPreset} onOpenSave={openPresetSave} onOpenManage={() => setPresetManageOpen(true)} />
-                    <span className="text-[10px] text-[#6f6f78]">参数由「开始」节点声明</span>
+                    <span className="text-[10px] text-[var(--text-3)]">参数由「开始」节点声明</span>
                   </div>
                 </>
               ) : (
@@ -1360,7 +1360,7 @@ export default function FlowEditorPage() {
                   {/* B2：裸 JSON 输入框实时校验——合法打绿勾 / 非法红框 + 错误信息 */}
                   <div className="relative">
                     <input
-                      className={`input w-72 pr-7 font-mono text-xs ${debugJsonError ? '!border-[#ef4444] focus:!border-[#ef4444]' : ''}`}
+                      className={`input w-72 pr-7 font-mono text-xs ${debugJsonError ? '!border-[var(--danger)] focus:!border-[var(--danger)]' : ''}`}
                       placeholder='{"status": "PAID", "page": 1}'
                       value={debugJson}
                       onChange={(e) => {
@@ -1371,14 +1371,14 @@ export default function FlowEditorPage() {
                     />
                     {debugJsonError ? (
                       <span
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[#ef4444]"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[var(--danger)]"
                         title={debugJsonError}
                       >
                         ✕
                       </span>
                     ) : debugJson.trim() ? (
                       <span
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[#22c55e]"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[var(--ok)]"
                         title="JSON 格式正确"
                       >
                         ✓
@@ -1386,21 +1386,21 @@ export default function FlowEditorPage() {
                     ) : null}
                   </div>
                   {debugJsonError && (
-                    <span className="max-w-[260px] truncate text-[11px] text-[#ef4444]" title={debugJsonError}>
+                    <span className="max-w-[260px] truncate text-[11px] text-[var(--danger)]" title={debugJsonError}>
                       JSON 错误：{debugJsonError}
                     </span>
                   )}
                   {/* B2：直达「开始」节点声明参数的入口 */}
                   <button
                     onClick={goToStartNode}
-                    className="text-[11px] text-[#3b82f6] transition-colors hover:text-[#60a5fa] hover:underline"
+                    className="text-[11px] text-[var(--accent)] transition-colors hover:text-[var(--accent-hover)] hover:underline"
                     title={hasStartNode ? '定位「开始」节点并展开属性面板，声明试运行参数' : '画布中还没有「开始」节点，请先添加'}
                   >
                     去开始节点添加参数 →
                   </button>
                   <div className="ml-auto flex items-center gap-1.5">
                     <PresetControls presets={presets} onApply={applyPreset} onOpenSave={openPresetSave} onOpenManage={() => setPresetManageOpen(true)} />
-                    <span className="text-[10px] text-[#6f6f78]">未声明参数，直接以 JSON 传入</span>
+                    <span className="text-[10px] text-[var(--text-3)]">未声明参数，直接以 JSON 传入</span>
                   </div>
                 </>
               )}
@@ -1433,8 +1433,8 @@ export default function FlowEditorPage() {
               /* JSON 双轨：专业模式直接编辑 DSL */
               <div className="m-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--bg1)] shadow-[var(--shadow-md)]">
                 <div className="flex items-center gap-2 border-b border-[var(--border)] bg-[rgba(255,255,255,0.02)] px-4 py-2">
-                  <span className="text-[10px] font-medium uppercase tracking-wider text-[#6f6f78]">流程 DSL（JSON）</span>
-                  <span className="text-[10px] text-[#6f6f78]">nodes + edges；字段与后端 DSL 校验对齐，保存时后端会二次校验</span>
+                  <span className="text-[10px] font-medium uppercase tracking-wider text-[var(--text-3)]">流程 DSL（JSON）</span>
+                  <span className="text-[10px] text-[var(--text-3)]">nodes + edges；字段与后端 DSL 校验对齐，保存时后端会二次校验</span>
                   <div className="ml-auto flex items-center gap-1.5">
                     <button onClick={formatJson} className="btn px-2 py-1 text-[11px]">
                       格式化
@@ -1445,7 +1445,7 @@ export default function FlowEditorPage() {
                   </div>
                 </div>
                 {jsonError && (
-                  <div className="border-b border-[#ef4444]/30 bg-[#ef4444]/10 px-4 py-1 text-xs text-[#fca5a5]">{jsonError}</div>
+                  <div className="border-b border-[var(--danger)]/30 bg-[var(--danger)]/10 px-4 py-1 text-xs text-[var(--text-danger)]">{jsonError}</div>
                 )}
                 <JsonEditor value={jsonText} onChange={handleJsonChange} />
               </div>
@@ -1471,12 +1471,12 @@ export default function FlowEditorPage() {
 
       {/* 发布信息（A6：展示完整 URL 一个 code 块 + 一键复制，去掉 replace 拆段） */}
       {publishInfo && (
-        <div className="border-t border-[#333338] bg-[#1c1c1f] px-4 py-2.5">
+        <div className="border-t border-[var(--border)] bg-[var(--bg1)] px-4 py-2.5">
           <div className="flex items-center gap-3 text-xs">
             <span className="badge badge-green shrink-0">已发布 {publishInfo.version}</span>
-            <span className="shrink-0 text-[#a1a1aa]">开放接口调用地址：</span>
+            <span className="shrink-0 text-[var(--text-2)]">开放接口调用地址：</span>
             <code
-              className="min-w-0 flex-1 break-all rounded bg-[#232327] px-2 py-1 font-mono text-[11px] text-[#86efac]"
+              className="min-w-0 flex-1 break-all rounded bg-[var(--bg2)] px-2 py-1 font-mono text-[11px] text-[var(--text-ok)]"
               title={openApiUrl(flowId, publishInfo.version)}
             >
               {openApiUrl(flowId, publishInfo.version)}
@@ -1490,7 +1490,7 @@ export default function FlowEditorPage() {
             >
               复制
             </button>
-            <span className="shrink-0 text-[#6f6f78]">支持 GET · 分页(?page&page_size) · 大结果用 stream=1（超 1 万行截断，配合 CSV 导出全量） · CSV 导出(Accept: text/csv) · 图表(?format=chart)，详见「文档」</span>
+            <span className="shrink-0 text-[var(--text-3)]">支持 GET · 分页(?page&page_size) · 大结果用 stream=1（超 1 万行截断，配合 CSV 导出全量） · CSV 导出(Accept: text/csv) · 图表(?format=chart)，详见「文档」</span>
             <button onClick={() => setPublishInfo(null)} className="btn btn-ghost ml-auto shrink-0 px-2 text-[11px]">
               关闭
             </button>
@@ -1510,30 +1510,30 @@ export default function FlowEditorPage() {
             footer={
               healthAction ? (
                 <>
-                  <span className="mr-auto self-center text-[11px] text-[#6f6f78]">
+                  <span className="mr-auto self-center text-[11px] text-[var(--text-3)]">
                     仍有 {errs} 个问题未处理，确定继续{healthAction === 'publish' ? '发布' : '试运行'}？点击「定位」可在画布上直接修改
                   </span>
                   <button
                     onClick={closeHealthPanel}
-                    className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]"
+                    className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-[13px] text-[var(--text)] transition-colors hover:bg-[var(--bg3)]"
                   >
                     取消
                   </button>
                   <button
                     onClick={continueHealthCheck}
-                    className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]"
+                    className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--accent-active)]"
                   >
                     忽略并继续{healthAction === 'publish' ? '发布' : '试运行'}
                   </button>
                 </>
               ) : (
                 <>
-                  <span className="mr-auto self-center text-[11px] text-[#6f6f78]">
+                  <span className="mr-auto self-center text-[11px] text-[var(--text-3)]">
                     {errs} 个错误会阻断{healthAction === 'publish' ? '发布' : '试运行'}；{warns} 个警告仅提示不影响运行
                   </span>
                   <button
                     onClick={closeHealthPanel}
-                    className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]"
+                    className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-[13px] text-[var(--text)] transition-colors hover:bg-[var(--bg3)]"
                   >
                     关闭
                   </button>
@@ -1541,7 +1541,7 @@ export default function FlowEditorPage() {
               )
             }
           >
-            <div className="mb-2 text-xs text-[#a1a1aa]">
+            <div className="mb-2 text-xs text-[var(--text-2)]">
               {healthAction ? `${healthAction === 'publish' ? '发布' : '试运行'}前检查发现以下问题，建议先处理（点击「定位」直达问题节点）：` : '当前画布静态检查发现以下问题（点击「定位」直达问题节点）：'}
             </div>
             <div className="max-h-[46vh] space-y-1.5 overflow-y-auto pr-1">
@@ -1551,12 +1551,12 @@ export default function FlowEditorPage() {
                   : undefined
                 const color = meta ? NODE_META[meta.type]?.color : '#6f6f78'
                 return (
-                  <div key={i} className="flex items-start gap-2 rounded-md border border-[#333338] bg-[#232327] px-3 py-2">
+                  <div key={i} className="flex items-start gap-2 rounded-md border border-[var(--border)] bg-[var(--bg2)] px-3 py-2">
                     <span
                       className={
                         issue.severity === 'error'
-                          ? 'mt-[2px] shrink-0 rounded border border-[#ef4444]/30 bg-[#ef4444]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#f87171]'
-                          : 'mt-[2px] shrink-0 rounded border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#fbbf24]'
+                          ? 'mt-[2px] shrink-0 rounded border border-[var(--danger)]/30 bg-[var(--danger)]/10 px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-danger)]'
+                          : 'mt-[2px] shrink-0 rounded border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-warn)]'
                       }
                     >
                       {issue.severity === 'error' ? '错误' : '警告'}
@@ -1566,13 +1566,13 @@ export default function FlowEditorPage() {
                       style={{ background: color }}
                       title={meta ? NODE_META[meta.type]?.label : '流程级'}
                     />
-                    <span className="min-w-0 flex-1 text-xs leading-relaxed text-[#e4e4e7]">{issue.message}</span>
+                    <span className="min-w-0 flex-1 text-xs leading-relaxed text-[var(--text)]">{issue.message}</span>
                     {issue.nodeId && (
                       <button
                         onClick={() =>
                           window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: issue.nodeId }))
                         }
-                        className="shrink-0 rounded border border-[#333338] bg-[#2b2b30] px-2 py-0.5 text-[11px] text-[#a1a1aa] transition-colors hover:text-[#e4e4e7]"
+                        className="shrink-0 rounded border border-[var(--border)] bg-[var(--bg3)] px-2 py-0.5 text-[11px] text-[var(--text-2)] transition-colors hover:text-[var(--text)]"
                         title={`定位画布节点 ${issue.nodeId}`}
                       >
                         定位
@@ -1595,19 +1595,19 @@ export default function FlowEditorPage() {
           footer={
             <button
               onClick={() => setHealthPass(false)}
-              className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]"
+              className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--accent-active)]"
             >
               确定
             </button>
           }
         >
           <div className="flex items-center gap-3 py-2">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#22c55e]/15 text-lg font-bold text-[#4ade80]">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--ok)]/15 text-lg font-bold text-[var(--text-ok)]">
               ✓
             </span>
             <div>
-              <div className="text-sm font-medium text-[#e4e4e7]">未发现问题</div>
-              <div className="mt-0.5 text-[11px] text-[#6f6f78]">当前画布通过体检，可以放心试运行或发布。</div>
+              <div className="text-sm font-medium text-[var(--text)]">未发现问题</div>
+              <div className="mt-0.5 text-[11px] text-[var(--text-3)]">当前画布通过体检，可以放心试运行或发布。</div>
             </div>
           </div>
         </Modal>
@@ -1639,7 +1639,7 @@ export default function FlowEditorPage() {
       {runsOpen && (
         <Modal title="调用记录" width={720} onClose={() => setRunsOpen(false)}>
           <div className="space-y-2">
-            <p className="text-xs text-[#6f6f78]">
+            <p className="text-xs text-[var(--text-3)]">
               最近 50 次：开放端口调用（open）与试运行（debug）都会记录在这里。点击行查看单次详情：脱敏参数与响应预览（敏感键只显示 ******）。
             </p>
             {runsError ? (
@@ -1647,14 +1647,14 @@ export default function FlowEditorPage() {
             ) : runs === null ? (
               <TableSkeleton rows={5} cols={6} />
             ) : runs.length === 0 ? (
-              <div className="py-6 text-center text-xs text-[#6f6f78]">
+              <div className="py-6 text-center text-xs text-[var(--text-3)]">
                 暂无调用记录。发布流程后用 API Key 调用开放端口，或点「试运行」，记录会出现在这里。
               </div>
             ) : (
-              <div className="overflow-x-auto rounded-md border border-[#333338]">
+              <div className="overflow-x-auto rounded-md border border-[var(--border)]">
                 <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="border-b border-[#333338] bg-[#232327] text-[10px] uppercase tracking-wider text-[#6f6f78]">
+                    <tr className="border-b border-[var(--border)] bg-[var(--bg2)] text-[10px] uppercase tracking-wider text-[var(--text-3)]">
                       <th className="px-3 py-2 font-medium">时间</th>
                       <th className="px-3 py-2 font-medium">来源</th>
                       <th className="px-3 py-2 font-medium">版本</th>
@@ -1670,11 +1670,11 @@ export default function FlowEditorPage() {
                     {runs.map((r) => (
                       <tr
                         key={r.id}
-                        className="cursor-pointer border-b border-[#26262b] transition-colors even:bg-[rgba(255,255,255,0.015)] last:border-0 hover:bg-[#232327]"
+                        className="cursor-pointer border-b border-[var(--border)] transition-colors even:bg-[rgba(255,255,255,0.015)] last:border-0 hover:bg-[var(--bg2)]"
                         onClick={() => openRunDetail(r)}
                         title="点击查看运行详情（入参/出参/节点耗时瀑布）"
                       >
-                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-[var(--text-2)]">
                           {r.created_at ? new Date(r.created_at).toLocaleString() : '—'}
                         </td>
                         <td className="px-3 py-2">
@@ -1682,18 +1682,18 @@ export default function FlowEditorPage() {
                             {r.source === 'debug' ? '试运行' : r.source === 'schedule' ? '定时任务' : r.source === 'webhook' ? 'Webhook' : '开放端口'}
                           </span>
                         </td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{r.version || '—'}</td>
+                        <td className="px-3 py-2 font-mono text-[11px] text-[var(--text-2)]">{r.version || '—'}</td>
                         <td className="px-3 py-2">
-                          {r.status === 'ok' && <span className="text-[#86efac]">成功</span>}
-                          {r.status === 'error' && <span className="text-[#fca5a5]">失败</span>}
-                          {r.status === 'rate_limited' && <span className="text-[#fcd34d]">限流</span>}
+                          {r.status === 'ok' && <span className="text-[var(--text-ok)]">成功</span>}
+                          {r.status === 'error' && <span className="text-[var(--text-danger)]">失败</span>}
+                          {r.status === 'rate_limited' && <span className="text-[var(--text-warn)]">限流</span>}
                         </td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{r.duration_ms}ms</td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{r.row_count}</td>
-                        <td className="max-w-[120px] truncate px-3 py-2 font-mono text-[11px] text-[#a1a1aa]" title={r.params_keys.join(', ')}>
+                        <td className="px-3 py-2 font-mono text-[11px] text-[var(--text-2)]">{r.duration_ms}ms</td>
+                        <td className="px-3 py-2 font-mono text-[11px] text-[var(--text-2)]">{r.row_count}</td>
+                        <td className="max-w-[120px] truncate px-3 py-2 font-mono text-[11px] text-[var(--text-2)]" title={r.params_keys.join(', ')}>
                           {r.params_keys.join(', ') || '—'}
                         </td>
-                        <td className="max-w-[180px] truncate px-3 py-2 text-[#fca5a5]" title={r.error}>
+                        <td className="max-w-[180px] truncate px-3 py-2 text-[var(--text-danger)]" title={r.error}>
                           {r.error || '—'}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2">
@@ -1706,7 +1706,7 @@ export default function FlowEditorPage() {
                               与上次对比
                             </button>
                           ) : (
-                            <span className="text-[10px] text-[#52525b]" title="失败/限流或无结果输出的运行没有结果快照，无法对比">
+                            <span className="text-[10px] text-[var(--text-2)]" title="失败/限流或无结果输出的运行没有结果快照，无法对比">
                               无快照
                             </span>
                           )}
@@ -1725,36 +1725,36 @@ export default function FlowEditorPage() {
       {diffFor && (
         <Modal title={`结果对比 · 运行 #${diffFor.id} 与上一次`} width={960} onClose={() => setDiffFor(null)}>
           <div className="space-y-3">
-            {diffError && <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{diffError}</div>}
-            {diffLoading && <div className="py-8 text-center text-xs text-[#6f6f78]">对比中…</div>}
+            {diffError && <div className="rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--text-danger)]">{diffError}</div>}
+            {diffLoading && <div className="py-8 text-center text-xs text-[var(--text-3)]">对比中…</div>}
             {diff && (
               <>
                 {/* 顶部汇总：+N / -N / 改 N */}
                 <div className="flex flex-wrap items-center gap-2">
                   {diff.summary.full ? (
                     <>
-                      <span className="rounded-md bg-[#22c55e]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[#86efac]">
+                      <span className="rounded-md bg-[var(--ok)]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[var(--text-ok)]">
                         +{diff.summary.added}
                       </span>
-                      <span className="rounded-md bg-[#ef4444]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[#fca5a5]">
+                      <span className="rounded-md bg-[var(--danger)]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[var(--text-danger)]">
                         -{diff.summary.removed}
                       </span>
-                      <span className="rounded-md bg-[#f59e0b]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[#fcd34d]">
+                      <span className="rounded-md bg-[var(--warn)]/15 px-2.5 py-1 font-mono text-[13px] font-bold text-[var(--text-warn)]">
                         改 {diff.summary.modified}
                       </span>
-                      <span className="rounded-md bg-[#232327] px-2.5 py-1 font-mono text-[13px] text-[#a1a1aa]">
+                      <span className="rounded-md bg-[var(--bg2)] px-2.5 py-1 font-mono text-[13px] text-[var(--text-2)]">
                         {diff.summary.unchanged} 行未变
                       </span>
                     </>
                   ) : (
-                    <span className="rounded-md bg-[#232327] px-2.5 py-1 font-mono text-[13px] text-[#a1a1aa]">
+                    <span className="rounded-md bg-[var(--bg2)] px-2.5 py-1 font-mono text-[13px] text-[var(--text-2)]">
                       行数 {diff.summary.old_row_count} → {diff.summary.new_row_count}
                       {diff.summary.col_changed.length > 0 && (
-                        <span className="ml-2 text-[#fcd34d]">列变化：{diff.summary.col_changed.join('、')}</span>
+                        <span className="ml-2 text-[var(--text-warn)]">列变化：{diff.summary.col_changed.join('、')}</span>
                       )}
                     </span>
                   )}
-                  <span className="text-[11px] text-[#6f6f78]">
+                  <span className="text-[11px] text-[var(--text-3)]">
                     运行 #{diff.against_id} → #{diff.run_id}（{diff.summary.old_row_count} 行 → {diff.summary.new_row_count} 行）
                     {diff.summary.full && (
                       <span className="ml-1.5">
@@ -1764,50 +1764,50 @@ export default function FlowEditorPage() {
                   </span>
                 </div>
                 {diff.note && (
-                  <div className="rounded-md border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-3 py-2 text-xs text-[#fcd34d]">{diff.note}</div>
+                  <div className="rounded-md border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-3 py-2 text-xs text-[var(--text-warn)]">{diff.note}</div>
                 )}
                 {/* 图例 + 显示选项 */}
                 <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3 text-[10px] text-[#6f6f78]">
+                  <div className="flex items-center gap-3 text-[10px] text-[var(--text-3)]">
                     <span className="flex items-center gap-1">
-                      <i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[#22c55e]/30" />
+                      <i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[var(--ok)]/30" />
                       新增
                     </span>
                     <span className="flex items-center gap-1">
-                      <i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[#ef4444]/30" />
+                      <i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[var(--danger)]/30" />
                       删除
                     </span>
                     <span className="flex items-center gap-1">
-                      <i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[#f59e0b]/30" />
+                      <i className="inline-block h-2.5 w-2.5 rounded-[2px] bg-[var(--warn)]/30" />
                       修改（旧值 → 新值）
                     </span>
                   </div>
-                  <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[#a1a1aa]">
+                  <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--text-2)]">
                     仅显示变化行
                     <Toggle checked={diffOnlyChanged} onChange={setDiffOnlyChanged} />
                   </label>
                 </div>
                 {/* 差异表 */}
                 {diff.rows.length === 0 && diff.summary.full && (
-                  <div className="rounded-md border border-dashed border-[#333338] p-6 text-center text-xs text-[#6f6f78]">
+                  <div className="rounded-md border border-dashed border-[var(--border)] p-6 text-center text-xs text-[var(--text-3)]">
                     两次运行结果完全一致，没有差异行。
                   </div>
                 )}
                 {diff.summary.columns.length === 0 && diff.summary.full && diff.rows.length === 0 && (
-                  <div className="rounded-md border border-dashed border-[#333338] p-6 text-center text-xs text-[#6f6f78]">
+                  <div className="rounded-md border border-dashed border-[var(--border)] p-6 text-center text-xs text-[var(--text-3)]">
                     两次运行结果均为空（0 行），无差异。
                   </div>
                 )}
                 {diff.summary.columns.length > 0 && (
-                  <div className="max-h-[46vh] overflow-auto rounded-md border border-[#333338]">
+                  <div className="max-h-[46vh] overflow-auto rounded-md border border-[var(--border)]">
                     <table className="w-full text-left text-xs">
                       <thead className="sticky top-0 z-10">
-                        <tr className="border-b border-[#333338] bg-[#232327] text-[10px] uppercase tracking-wider text-[#6f6f78]">
+                        <tr className="border-b border-[var(--border)] bg-[var(--bg2)] text-[10px] uppercase tracking-wider text-[var(--text-3)]">
                           <th className="w-16 px-3 py-2 font-medium">变化</th>
                           {diff.summary.columns.map((c) => (
                             <th key={c} className="whitespace-nowrap px-3 py-2 font-mono font-medium">
                               {c}
-                              {diff.summary.col_changed.includes(c) && <span className="ml-1 text-[#fcd34d]">*</span>}
+                              {diff.summary.col_changed.includes(c) && <span className="ml-1 text-[var(--text-warn)]">*</span>}
                             </th>
                           ))}
                         </tr>
@@ -1818,13 +1818,13 @@ export default function FlowEditorPage() {
                           .map((row, i) => (
                             <tr
                               key={i}
-                              className={`border-b border-[#26262b] last:border-0 ${
+                              className={`border-b border-[var(--border)] last:border-0 ${
                                 row.state === 'added'
-                                  ? 'bg-[#22c55e]/10'
+                                  ? 'bg-[var(--ok)]/10'
                                   : row.state === 'removed'
-                                    ? 'bg-[#ef4444]/10'
+                                    ? 'bg-[var(--danger)]/10'
                                     : row.state === 'modified'
-                                      ? 'bg-[#f59e0b]/10'
+                                      ? 'bg-[var(--warn)]/10'
                                       : 'opacity-45'
                               }`}
                             >
@@ -1832,12 +1832,12 @@ export default function FlowEditorPage() {
                                 <span
                                   className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                                     row.state === 'added'
-                                      ? 'bg-[#22c55e]/20 text-[#86efac]'
+                                      ? 'bg-[var(--ok)]/20 text-[var(--text-ok)]'
                                       : row.state === 'removed'
-                                        ? 'bg-[#ef4444]/20 text-[#fca5a5]'
+                                        ? 'bg-[var(--danger)]/20 text-[var(--text-danger)]'
                                         : row.state === 'modified'
-                                          ? 'bg-[#f59e0b]/20 text-[#fcd34d]'
-                                          : 'bg-[#232327] text-[#6f6f78]'
+                                          ? 'bg-[var(--warn)]/20 text-[var(--text-warn)]'
+                                          : 'bg-[var(--bg2)] text-[var(--text-3)]'
                                   }`}
                                 >
                                   {row.state === 'added' ? '新增' : row.state === 'removed' ? '删除' : row.state === 'modified' ? '修改' : '未变'}
@@ -1847,14 +1847,14 @@ export default function FlowEditorPage() {
                                 <td key={c} className="max-w-[240px] truncate px-3 py-1.5 font-mono text-[11px]" title={cellTitle(row, c)}>
                                   {row.state === 'modified' ? (
                                     <>
-                                      <span className="text-[#fca5a5] line-through">{fmtCell(row.old?.[c])}</span>
-                                      <span className="mx-1 text-[#52525b]">→</span>
-                                      <span className="text-[#fcd34d]">{fmtCell(row.new?.[c])}</span>
+                                      <span className="text-[var(--text-danger)] line-through">{fmtCell(row.old?.[c])}</span>
+                                      <span className="mx-1 text-[var(--text-2)]">→</span>
+                                      <span className="text-[var(--text-warn)]">{fmtCell(row.new?.[c])}</span>
                                     </>
                                   ) : row.state === 'removed' ? (
-                                    <span className="text-[#fca5a5]/90">{fmtCell(row.old?.[c])}</span>
+                                    <span className="text-[var(--text-danger)]/90">{fmtCell(row.old?.[c])}</span>
                                   ) : (
-                                    <span className="text-[#d4d4d8]">{fmtCell(row.new?.[c])}</span>
+                                    <span className="text-[var(--text)]">{fmtCell(row.new?.[c])}</span>
                                   )}
                                 </td>
                               ))}
@@ -1875,10 +1875,10 @@ export default function FlowEditorPage() {
         <Modal title="流程备注" width={560} onClose={() => setNoteOpen(false)}
           footer={
             <>
-              <button onClick={() => setNoteOpen(false)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]">
+              <button onClick={() => setNoteOpen(false)} className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-[13px] text-[var(--text)] transition-colors hover:bg-[var(--bg3)]">
                 取消
               </button>
-              <button onClick={saveNote} className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]">
+              <button onClick={saveNote} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--accent-active)]">
                 保存备注
               </button>
             </>
@@ -1900,22 +1900,22 @@ export default function FlowEditorPage() {
         <Modal title="字段字典（字段名 → 中文名/业务备注）" width={620} onClose={() => setFieldNotesOpen(false)}
           footer={
             <>
-              <button onClick={extractFieldsAuto} className="rounded-lg border border-[#3b82f6]/40 bg-[#3b82f6]/10 px-3 py-1.5 text-[13px] text-[#93c5fd] transition-colors hover:bg-[#3b82f6]/20" title="从 SQL / 表达式 / 输出字段正则扫描，自动补全缺失条目">
+              <button onClick={extractFieldsAuto} className="rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-3 py-1.5 text-[13px] text-[var(--text-info)] transition-colors hover:bg-[var(--accent)]/20" title="从 SQL / 表达式 / 输出字段正则扫描，自动补全缺失条目">
                 自动提取
               </button>
-              <button onClick={() => setFieldNotesOpen(false)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]">
+              <button onClick={() => setFieldNotesOpen(false)} className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-[13px] text-[var(--text)] transition-colors hover:bg-[var(--bg3)]">
                 关闭
               </button>
-              <button onClick={saveFieldNotes} className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]">
+              <button onClick={saveFieldNotes} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--accent-active)]">
                 保存字典
               </button>
             </>
           }
         >
           <div className="space-y-2">
-            <p className="text-xs text-[#6f6f78]">
-              给每个字段登记中文名/含义，之后在<strong className="text-[#a1a1aa]">试运行结果表头</strong>、
-              <strong className="text-[#a1a1aa]">画布属性面板</strong>和<strong className="text-[#a1a1aa]">节点编辑</strong>处都能看到，防止字段一多就糊涂。
+            <p className="text-xs text-[var(--text-3)]">
+              给每个字段登记中文名/含义，之后在<strong className="text-[var(--text-2)]">试运行结果表头</strong>、
+              <strong className="text-[var(--text-2)]">画布属性面板</strong>和<strong className="text-[var(--text-2)]">节点编辑</strong>处都能看到，防止字段一多就糊涂。
             </p>
             <div className="max-h-[46vh] space-y-1.5 overflow-y-auto pr-1">
               {Object.entries(notesDraft).map(([k, v]) => (
@@ -1950,7 +1950,7 @@ export default function FlowEditorPage() {
                 </div>
               ))}
               {Object.keys(notesDraft).length === 0 && (
-                <div className="rounded-md border border-dashed border-[#333338] p-4 text-center text-xs text-[#6f6f78]">
+                <div className="rounded-md border border-dashed border-[var(--border)] p-4 text-center text-xs text-[var(--text-3)]">
                   还没有字段备注。点击下方「添加一行」开始登记。
                 </div>
               )}
@@ -2014,18 +2014,18 @@ export default function FlowEditorPage() {
           onClose={() => setPresetSaveOpen(false)}
           footer={
             <>
-              <button onClick={() => setPresetSaveOpen(false)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] transition-colors hover:bg-[#2b2b30]">
+              <button onClick={() => setPresetSaveOpen(false)} className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-[13px] text-[var(--text)] transition-colors hover:bg-[var(--bg3)]">
                 取消
               </button>
-              <button onClick={trySavePreset} className="rounded-lg bg-[#3b82f6] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2563eb]">
+              <button onClick={trySavePreset} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--accent-active)]">
                 保存
               </button>
             </>
           }
         >
           <div className="space-y-2">
-            <p className="text-xs text-[#6f6f78]">
-              把当前试运行参数保存为预设；之后在参数栏预设下拉选择即可<strong className="text-[#a1a1aa]">一键回填并自动运行</strong>。预设保存在本浏览器，按流程隔离、刷新不丢。
+            <p className="text-xs text-[var(--text-3)]">
+              把当前试运行参数保存为预设；之后在参数栏预设下拉选择即可<strong className="text-[var(--text-2)]">一键回填并自动运行</strong>。预设保存在本浏览器，按流程隔离、刷新不丢。
             </p>
             <input
               autoFocus
@@ -2037,7 +2037,7 @@ export default function FlowEditorPage() {
                 if (e.key === 'Enter') trySavePreset()
               }}
             />
-            <div className="max-h-40 overflow-auto rounded-md border border-[#333338] bg-[#161618] p-2 font-mono text-[11px] text-[#a1a1aa]">
+            <div className="max-h-40 overflow-auto rounded-md border border-[var(--border)] bg-[var(--bg0)] p-2 font-mono text-[11px] text-[var(--text-2)]">
               {JSON.stringify(currentParamsObject(), null, 2)}
             </div>
           </div>
@@ -2063,21 +2063,21 @@ export default function FlowEditorPage() {
       {presetManageOpen && (
         <Modal title="管理参数预设" width={480} onClose={() => setPresetManageOpen(false)}>
           <div className="space-y-1.5">
-            <p className="text-xs text-[#6f6f78]">预设保存在本浏览器（localStorage），按流程隔离；删除流程时自动清理。</p>
+            <p className="text-xs text-[var(--text-3)]">预设保存在本浏览器（localStorage），按流程隔离；删除流程时自动清理。</p>
             {presets.length === 0 && (
-              <div className="rounded-md border border-dashed border-[#333338] p-4 text-center text-xs text-[#6f6f78]">
+              <div className="rounded-md border border-dashed border-[var(--border)] p-4 text-center text-xs text-[var(--text-3)]">
                 还没有预设。在参数栏点「保存为预设」即可把当前参数存下来。
               </div>
             )}
             {presets.map((p) => (
-              <div key={p.name} className="flex items-center gap-2 rounded-md border border-[#333338] bg-[#161618] px-2.5 py-2">
-                <span className="min-w-0 flex-1 truncate text-[13px] text-[#d4d4d8]" title={JSON.stringify(p.params)}>
+              <div key={p.name} className="flex items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--bg0)] px-2.5 py-2">
+                <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--text)]" title={JSON.stringify(p.params)}>
                   {p.name}
                 </span>
-                <span className="shrink-0 text-[10px] text-[#6f6f78]">{new Date(p.updated_at).toLocaleString()}</span>
+                <span className="shrink-0 text-[10px] text-[var(--text-3)]">{new Date(p.updated_at).toLocaleString()}</span>
                 <button
                   onClick={() => setPresetToDelete(p.name)}
-                  className="rounded-md px-2 py-1 text-[11px] text-[#f87171] transition-colors hover:bg-[#ef4444]/10"
+                  className="rounded-md px-2 py-1 text-[11px] text-[var(--text-danger)] transition-colors hover:bg-[var(--danger)]/10"
                   title="删除此预设"
                 >
                   删除
@@ -2178,21 +2178,21 @@ function DebugParamInput({
   invalid?: boolean
   onChange: (v: any) => void
 }) {
-  const cls = `input !w-40 font-mono text-xs ${invalid ? '!border-[#ef4444]' : ''}`
+  const cls = `input !w-40 font-mono text-xs ${invalid ? '!border-[var(--danger)]' : ''}`
   if (param.type === 'boolean') {
     return (
-      <label className={`flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${invalid ? '!border-[#ef4444]' : 'border-[#333338] bg-[#232327]'} ${value ? 'text-[#86efac]' : 'text-[#6f6f78]'}`} title={param.description}>
+      <label className={`flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${invalid ? '!border-[var(--danger)]' : 'border-[var(--border)] bg-[var(--bg2)]'} ${value ? 'text-[var(--text-ok)]' : 'text-[var(--text-3)]'}`} title={param.description}>
         <Toggle checked={!!value} onChange={onChange} />
         {param.name}
-        {param.required && <span className="text-[#ef4444]">*</span>}
+        {param.required && <span className="text-[var(--danger)]">*</span>}
       </label>
     )
   }
   return (
     <div className="flex items-center gap-1" title={param.description}>
-      <span className="text-[11px] text-[#a1a1aa]">
+      <span className="text-[11px] text-[var(--text-2)]">
         {param.name}
-        {param.required && <span className="ml-0.5 text-[#ef4444]">*</span>}
+        {param.required && <span className="ml-0.5 text-[var(--danger)]">*</span>}
       </span>
       <input
         className={cls}
@@ -2311,19 +2311,19 @@ function DebugPanel({
   return (
     <div className="ds-slide-up m-3 flex w-[380px] shrink-0 flex-col overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--bg1)] shadow-[var(--shadow-high)]">
       <div className="flex items-center justify-between border-b border-[var(--border)] bg-[rgba(255,255,255,0.02)] px-4 py-2.5">
-        <span className="flex items-center gap-2 text-[13px] font-semibold text-[#e4e4e7]">
+        <span className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text)]">
           试运行结果
           {nodeErrors > 0 ? (
             <span
-              className="inline-flex items-center gap-1 rounded-md border border-[#ef4444]/30 bg-[var(--danger-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[#fca5a5]"
+              className="inline-flex items-center gap-1 rounded-md border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-danger)]"
               title={`${nodeErrors} 个节点执行失败，详见各节点中间输出`}
             >
-              <i className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#ef4444]" />
+              <i className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--danger)]" />
               {nodeErrors} 个节点失败
             </span>
           ) : (
             <span
-              className="inline-flex items-center gap-1 rounded-md border border-[#22c55e]/30 bg-[var(--ok-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[#86efac]"
+              className="inline-flex items-center gap-1 rounded-md border border-[var(--ok)]/30 bg-[var(--ok-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-ok)]"
               title="本次试运行成功完成"
             >
               <i className="ds-pulse-dot !h-1.5 !w-1.5" />
@@ -2343,7 +2343,7 @@ function DebugPanel({
         </div>
       </div>
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
-        <div className="text-[11px] text-[#6f6f78]">
+        <div className="text-[11px] text-[var(--text-3)]">
           耗时 {debug.duration_ms} ms · 输出 {debug.output?.count ?? debug.output?.records.length ?? 0} 条
           {debug.output?.chart ? ' · 图表节点输出' : ''}
         </div>
@@ -2352,8 +2352,8 @@ function DebugPanel({
         {debug.output?.chart && (
           <div>
             <div className="label mb-1.5">图表预览</div>
-            <div className="rounded-md border border-[#333338] bg-[#151517] p-2">
-              <Suspense fallback={<div className="h-[260px] animate-pulse bg-[#1c1c1f]" />}>
+            <div className="rounded-md border border-[var(--border)] bg-[var(--bg0)] p-2">
+              <Suspense fallback={<div className="h-[260px] animate-pulse bg-[var(--bg1)]" />}>
                 <ChartView chart={debug.output.chart} />
               </Suspense>
             </div>
@@ -2367,17 +2367,17 @@ function DebugPanel({
           <div className="label mb-1.5">最终输出</div>
           {/* W1：SQL 结果超过行数上限被截断 → 明确提示（_truncated + warning 来自后端） */}
           {debug.output?._truncated && (
-            <div className="mb-1.5 rounded-md border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-3 py-2 text-[11px] leading-relaxed text-[#fcd34d]">
+            <div className="mb-1.5 rounded-md border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-warn)]">
               ⚠ {debug.output.warning || '结果行数超限已被截断'}
             </div>
           )}
           {output.length === 0 ? (
-            <div className="rounded-md border border-dashed border-[#333338] p-4 text-center text-xs text-[#6f6f78]">无记录</div>
+            <div className="rounded-md border border-dashed border-[var(--border)] p-4 text-center text-xs text-[var(--text-3)]">无记录</div>
           ) : (
             <>
               {/* A3：截断提示 + 查看全部 / 导出（导出不受截断限制，导出完整数据） */}
               <div className="mb-1.5 flex items-center justify-between gap-2">
-                <span className="text-[10px] leading-tight text-[#6f6f78]">
+                <span className="text-[10px] leading-tight text-[var(--text-3)]">
                   {truncated
                     ? expanded
                       ? `已展开全部 ${allCols.length} 列 · 已加载 ${visibleRows.length} / ${output.length} 行`
@@ -2428,7 +2428,7 @@ function DebugPanel({
                           {fieldNotes?.[c] ? (
                             <span className="block leading-tight">{fieldNotes[c]}</span>
                           ) : null}
-                          <span className={`${fieldNotes?.[c] ? 'block font-mono text-[9px] font-normal text-[#6f6f78]' : 'font-mono'}`}>
+                          <span className={`${fieldNotes?.[c] ? 'block font-mono text-[9px] font-normal text-[var(--text-3)]' : 'font-mono'}`}>
                             {c}
                           </span>
                         </th>
@@ -2452,7 +2452,7 @@ function DebugPanel({
               {expanded && output.length > rowLimit && (
                 <button
                   onClick={() => setRowLimit((l) => l + 200)}
-                  className="mt-1.5 w-full rounded-md border border-[#333338] bg-[#232327] px-2 py-1.5 text-[11px] text-[#a1a1aa] hover:text-[#e4e4e7]"
+                  className="mt-1.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg2)] px-2 py-1.5 text-[11px] text-[var(--text-2)] hover:text-[var(--text)]"
                 >
                   加载更多（已显示 {rowLimit} / {output.length} 行）
                 </button>
@@ -2467,11 +2467,11 @@ function DebugPanel({
             {Object.entries(debug.node_outputs || {}).map(([nid, df]) => {
               const meta = nodeMeta[nid]
               return (
-                <details key={nid} className="group rounded-md border border-[#333338] bg-[#232327]">
+                <details key={nid} className="group rounded-md border border-[var(--border)] bg-[var(--bg2)]">
                   {/* P1-2：显示名 + 类型色点 + 「N 行 · M 字段」分隔；点击选中画布对应节点 */}
                   <summary
                     onClick={() => onSelectNode(nid)}
-                    className="flex cursor-pointer items-center gap-2 px-3 py-2 text-xs text-[#a1a1aa] hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
+                    className="flex cursor-pointer items-center gap-2 px-3 py-2 text-xs text-[var(--text-2)] hover:bg-[var(--bg3)] hover:text-[var(--text)]"
                     title={`点击在画布中定位该节点${meta ? `（${meta.label}）` : ''}`}
                   >
                     <span
@@ -2483,7 +2483,7 @@ function DebugPanel({
                     {/* E3：该节点本次命中结果缓存 → 绿色小标签 */}
                     {df.cached && (
                       <span
-                        className="shrink-0 rounded bg-[#16a34a]/20 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#86efac]"
+                        className="shrink-0 rounded bg-[var(--ok-dim)]/20 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--text-ok)]"
                         title="本次运行命中结果缓存：相同参数组合在 TTL 内复用查询结果，未重复访问数据库"
                       >
                         缓存命中
@@ -2492,13 +2492,13 @@ function DebugPanel({
                     {/* W8：该节点本次使用示例数据（mock）→ 蓝色小徽标（与 E3 缓存徽标同风格） */}
                     {df.mocked && (
                       <span
-                        className="shrink-0 rounded bg-[#0ea5e9]/20 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#7dd3fc]"
+                        className="shrink-0 rounded bg-[#0ea5e9]/20 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--text-info)]"
                         title="该节点本次试运行使用示例数据（mock），未连接数据库"
                       >
                         示例数据
                       </span>
                     )}
-                    <span className="ml-auto shrink-0 whitespace-nowrap text-[#6f6f78]">
+                    <span className="ml-auto shrink-0 whitespace-nowrap text-[var(--text-3)]">
                       {df.records.length} 行 · {df.schema.length} 字段
                     </span>
                     <button
@@ -2507,7 +2507,7 @@ function DebugPanel({
                         e.stopPropagation()
                         onSelectNode(nid)
                       }}
-                      className="shrink-0 rounded border border-[#333338] bg-[#2b2b30] px-1.5 py-0.5 text-[10px] text-[#a1a1aa] hover:text-[#e4e4e7]"
+                      className="shrink-0 rounded border border-[var(--border)] bg-[var(--bg3)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)] hover:text-[var(--text)]"
                       title="定位到画布对应节点"
                     >
                       定位
@@ -2515,15 +2515,15 @@ function DebugPanel({
                   </summary>
                   {/* W1：SQL 结果超过行数上限被截断 → 明确提示（_truncated + warning 来自后端） */}
                   {df._truncated && (
-                    <div className="border-t border-[#f59e0b]/30 bg-[#f59e0b]/10 px-2 py-1 text-[10px] leading-relaxed text-[#fcd34d]">
+                    <div className="border-t border-[var(--warn)]/30 bg-[var(--warn)]/10 px-2 py-1 text-[10px] leading-relaxed text-[var(--text-warn)]">
                       ⚠ {df.warning || '结果行数超限已被截断'}
                     </div>
                   )}
-                  <pre className="max-h-48 overflow-auto border-t border-[#333338] p-2 font-mono text-[10px] leading-relaxed text-[#a1a1aa]">
+                  <pre className="max-h-48 overflow-auto border-t border-[var(--border)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-2)]">
                     {JSON.stringify(df.records.slice(0, 15).map((r) => cleanNumbers(r)), null, 1)}
                   </pre>
                   {df.records.length > 15 && (
-                    <div className="border-t border-[#333338] px-2 py-1 text-[9px] text-[#6f6f78]">
+                    <div className="border-t border-[var(--border)] px-2 py-1 text-[9px] text-[var(--text-3)]">
                       仅预览前 15 条（共 {df.records.length} 条）
                     </div>
                   )}
@@ -2542,10 +2542,10 @@ function DebugPanelSkeleton() {
   return (
     <div className="ds-fade-in m-3 flex w-[380px] shrink-0 flex-col overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--bg1)] shadow-[var(--shadow-high)]">
       <div className="flex items-center justify-between border-b border-[var(--border)] bg-[rgba(255,255,255,0.02)] px-4 py-2.5">
-        <span className="flex items-center gap-2 text-[13px] font-semibold text-[#e4e4e7]">
+        <span className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text)]">
           试运行结果
-          <span className="inline-flex items-center gap-1 rounded-md border border-[#3b82f6]/30 bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[#93c5fd]">
-            <i className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#60a5fa]" />
+          <span className="inline-flex items-center gap-1 rounded-md border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-info)]">
+            <i className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-hover)]" />
             运行中…
           </span>
         </span>
@@ -2681,24 +2681,24 @@ function RibbonTool({
       title={hint ? `${label}（${hint}）` : label}
       className={`flex min-w-[44px] flex-col items-center gap-0.5 rounded-[10px] border px-1.5 py-1 transition-all duration-150 motion-reduce:transition-none active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-35 disabled:active:scale-100 ${
         active
-          ? 'border-[var(--border-accent)] bg-[var(--accent-soft)] text-[#93c5fd] hover:bg-[color-mix(in_srgb,var(--accent)_18%,transparent)]'
+          ? 'border-[var(--border-accent)] bg-[var(--accent-soft)] text-[var(--text-info)] hover:bg-[color-mix(in_srgb,var(--accent)_18%,transparent)]'
           : primary
             ? 'btn-primary border-transparent text-white'
             : danger
-              ? 'border-transparent text-[#f87171] hover:border-[#ef4444]/40 hover:bg-[var(--danger-soft)] active:bg-[#ef4444]/15'
-              : 'border-transparent text-[#c9c9d1] hover:border-[var(--border-strong)] hover:bg-[var(--bg3)] active:bg-[#333338]'
+              ? 'border-transparent text-[var(--text-danger)] hover:border-[var(--danger)]/40 hover:bg-[var(--danger-soft)] active:bg-[var(--danger)]/15'
+              : 'border-transparent text-[var(--text-2)] hover:border-[var(--border-strong)] hover:bg-[var(--bg3)] active:bg-[var(--border)]'
       }`}
     >
-      <span className={`text-[#a1a1aa] ${active ? '!text-[#93c5fd]' : primary ? '!text-white/95' : danger ? '!text-[#f87171]' : ''}`}>{icon}</span>
+      <span className={`text-[var(--text-2)] ${active ? '!text-[var(--text-info)]' : primary ? '!text-white/95' : danger ? '!text-[var(--text-danger)]' : ''}`}>{icon}</span>
       <span className="whitespace-nowrap text-[10px] leading-none">{label}</span>
-      {hint && <span className={`whitespace-nowrap text-[8px] leading-none ${primary ? '!text-white/60' : 'text-[#6f6f78]'}`}>{hint}</span>}
+      {hint && <span className={`whitespace-nowrap text-[8px] leading-none ${primary ? '!text-white/60' : 'text-[var(--text-3)]'}`}>{hint}</span>}
     </button>
   )
 }
 
 /** 功能区分组：竖分隔线（Office 的「组」概念，不写字避免竖排文字） */
 function RibbonGroup({ children }: { children: ReactNode }) {
-  return <div className="flex h-full items-center gap-1.5 border-r border-[#2a2a30] pr-3 last:border-r-0">{children}</div>
+  return <div className="flex h-full items-center gap-1.5 border-r border-[var(--border)] pr-3 last:border-r-0">{children}</div>
 }
 
 /* 功能区图标（14px 线性图标，无 emoji） */
@@ -2836,13 +2836,13 @@ function TestCasesDialog({
   return (
     <Modal title="测试用例集（保存参数 + 期望输出，一键回归）" width={760} onClose={onClose}>
       <div className="space-y-3">
-        <p className="text-xs text-[#6f6f78]">
+        <p className="text-xs text-[var(--text-3)]">
           把当前试运行参数和输出保存为「用例」；流程改动后用「一键回归」对比，任何行为变化立即暴露。
         </p>
-        {err && <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{err}</div>}
+        {err && <div className="rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--text-danger)]">{err}</div>}
 
         {/* 保存当前试运行 */}
-        <div className="flex gap-2 rounded-md border border-[#333338] bg-[#232327] p-3">
+        <div className="flex gap-2 rounded-md border border-[var(--border)] bg-[var(--bg2)] p-3">
           <input
             className="input min-w-0 flex-1 text-xs"
             placeholder="用例名称（如：默认参数、北上广过滤）"
@@ -2853,7 +2853,7 @@ function TestCasesDialog({
             {saving ? '保存中…' : '保存当前参数+输出'}
           </button>
         </div>
-        <div className="flex items-center gap-2 text-[11px] text-[#6f6f78]">
+        <div className="flex items-center gap-2 text-[11px] text-[var(--text-3)]">
           <span>当前参数：{Object.keys(currentParams).length ? Object.keys(currentParams).join(', ') : '（无）'}</span>
           <span>·</span>
           <span>当前输出：{currentOutput?.count ?? 0} 条（保存后作为期望值）</span>
@@ -2865,10 +2865,10 @@ function TestCasesDialog({
           </button>
           {result && (
             <span className="text-[11px]">
-              <span className="text-[#86efac]">{result.passed} 通过</span>
-              <span className="mx-1 text-[#6f6f78]">/</span>
-              <span className="text-[#fca5a5]">{result.failed} 失败</span>
-              <span className="ml-1 text-[#6f6f78]">共 {result.total} 个</span>
+              <span className="text-[var(--text-ok)]">{result.passed} 通过</span>
+              <span className="mx-1 text-[var(--text-3)]">/</span>
+              <span className="text-[var(--text-danger)]">{result.failed} 失败</span>
+              <span className="ml-1 text-[var(--text-3)]">共 {result.total} 个</span>
             </span>
           )}
         </div>
@@ -2877,15 +2877,15 @@ function TestCasesDialog({
         {cases === null &&
           (err ? <LoadError compact message={`用例加载失败：${err}`} onRetry={load} /> : <TableSkeleton rows={4} cols={3} />)}
         {cases !== null && cases.length === 0 && (
-          <div className="rounded-md border border-dashed border-[#333338] p-6 text-center text-xs text-[#6f6f78]">
+          <div className="rounded-md border border-dashed border-[var(--border)] p-6 text-center text-xs text-[var(--text-3)]">
             还没有用例。先点「试运行」，再用上方输入框保存当前参数与输出。
           </div>
         )}
         {cases !== null && cases.length > 0 && (
-          <div className="max-h-[40vh] overflow-y-auto rounded-md border border-[#333338]">
+          <div className="max-h-[40vh] overflow-y-auto rounded-md border border-[var(--border)]">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr className="border-b border-[#333338] bg-[#232327] text-[10px] uppercase tracking-wider text-[#6f6f78]">
+                <tr className="border-b border-[var(--border)] bg-[var(--bg2)] text-[10px] uppercase tracking-wider text-[var(--text-3)]">
                   <th className="px-3 py-2 font-medium">用例</th>
                   <th className="px-3 py-2 font-medium">参数</th>
                   <th className="px-3 py-2 font-medium">期望行数</th>
@@ -2894,21 +2894,21 @@ function TestCasesDialog({
               </thead>
               <tbody>
                 {cases.map((c) => (
-                  <tr key={c.id} className="border-b border-[#26262b] last:border-0">
+                  <tr key={c.id} className="border-b border-[var(--border)] last:border-0">
                     <td className="max-w-[160px] truncate px-3 py-2" title={c.name}>
                       {c.name}
                     </td>
-                    <td className="max-w-[200px] truncate px-3 py-2 font-mono text-[10px] text-[#a1a1aa]" title={JSON.stringify(c.params)}>
+                    <td className="max-w-[200px] truncate px-3 py-2 font-mono text-[10px] text-[var(--text-2)]" title={JSON.stringify(c.params)}>
                       {Object.keys(c.params || {}).join(', ') || '—'}
                     </td>
-                    <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">
+                    <td className="px-3 py-2 font-mono text-[11px] text-[var(--text-2)]">
                       {Array.isArray(c.expected) ? c.expected.length : c.expected?.count ?? '—'}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2">
                       <button onClick={() => runOne(c.id)} className="btn px-2 py-1 text-[10px]">
                         运行
                       </button>
-                      <button onClick={() => removeCase(c.id)} className="btn btn-ghost px-2 py-1 text-[10px] text-[#f87171]">
+                      <button onClick={() => removeCase(c.id)} className="btn btn-ghost px-2 py-1 text-[10px] text-[var(--text-danger)]">
                         删除
                       </button>
                     </td>
@@ -2921,17 +2921,17 @@ function TestCasesDialog({
 
         {/* 回归结果明细 */}
         {result && result.results.length > 0 && (
-          <div className="rounded-md border border-[#333338] bg-[#232327] p-3">
+          <div className="rounded-md border border-[var(--border)] bg-[var(--bg2)] p-3">
             <div className="label !mb-1.5">回归明细</div>
             <div className="space-y-1">
               {result.results.map((r) => (
                 <div key={r.id} className="flex items-baseline gap-2 text-[11px]">
-                  <span className={r.pass ? 'text-[#86efac]' : 'text-[#fca5a5]'}>{r.pass ? '✓' : '✗'}</span>
-                  <span className="shrink-0 text-[#d4d4d8]">{r.name}</span>
+                  <span className={r.pass ? 'text-[var(--text-ok)]' : 'text-[var(--text-danger)]'}>{r.pass ? '✓' : '✗'}</span>
+                  <span className="shrink-0 text-[var(--text)]">{r.name}</span>
                   {r.error ? (
-                    <span className="truncate text-[#fca5a5]" title={r.error}>{r.error}</span>
+                    <span className="truncate text-[var(--text-danger)]" title={r.error}>{r.error}</span>
                   ) : (
-                    <span className="truncate text-[#a1a1aa]" title={r.detail}>{r.detail}</span>
+                    <span className="truncate text-[var(--text-2)]" title={r.detail}>{r.detail}</span>
                   )}
                 </div>
               ))}
@@ -3000,17 +3000,17 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
   return (
     <Modal title="Webhook 触发运行" width={600} onClose={onClose}>
       <div className="space-y-3">
-        <p className="text-xs text-[#6f6f78]">
-          生成一个无需鉴权的 URL：任何系统 <strong className="text-[#a1a1aa]">POST</strong> 该地址即可触发本流程
+        <p className="text-xs text-[var(--text-3)]">
+          生成一个无需鉴权的 URL：任何系统 <strong className="text-[var(--text-2)]">POST</strong> 该地址即可触发本流程
           「最新已发布版本」运行，请求体即流程参数。适合对接第三方系统、脚本、低代码平台。
         </p>
-        {err && <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">{err}</div>}
+        {err && <div className="rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--text-danger)]">{err}</div>}
 
         {token && (
-          <div className="rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 p-3">
-            <div className="label !mb-1 !text-[#86efac]">完整触发地址（仅显示这一次，请妥善保存）</div>
+          <div className="rounded-md border border-[var(--ok)]/30 bg-[var(--ok)]/10 p-3">
+            <div className="label !mb-1 !text-[var(--text-ok)]">完整触发地址（仅显示这一次，请妥善保存）</div>
             <div className="flex gap-1.5">
-              <code className="min-w-0 flex-1 break-all rounded bg-[#232327] px-2 py-1.5 font-mono text-[11px] text-[#86efac]">
+              <code className="min-w-0 flex-1 break-all rounded bg-[var(--bg2)] px-2 py-1.5 font-mono text-[11px] text-[var(--text-ok)]">
                 {fullUrl}
               </code>
               <button
@@ -3023,14 +3023,14 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
                 复制
               </button>
             </div>
-            <div className="mt-2 text-[11px] text-[#6f6f78]">
+            <div className="mt-2 text-[11px] text-[var(--text-3)]">
               调用示例：curl -X POST {fullUrl} -H "Content-Type: application/json" -d {'{"city": "Beijing"}'}
             </div>
           </div>
         )}
 
         {!token && info && (
-          <div className="rounded-md border border-[#333338] bg-[#232327] p-3 text-[11px] text-[#a1a1aa]">
+          <div className="rounded-md border border-[var(--border)] bg-[var(--bg2)] p-3 text-[11px] text-[var(--text-2)]">
             已有一个 Webhook（前缀 {info.token_prefix}，{info.enabled ? '启用中' : '已停用'}）。重新生成会替换旧链接。
           </div>
         )}
@@ -3056,13 +3056,13 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
       {confirm && (
         <Modal title={confirm === 'regenerate' ? '重新生成 Webhook' : '撤销 Webhook'} onClose={() => setConfirm(null)}>
           <div className="p-4">
-            <p className="text-[13px] leading-relaxed text-[#d4d4d8]">
+            <p className="text-[13px] leading-relaxed text-[var(--text)]">
               {confirm === 'regenerate'
                 ? '重新生成后，旧链接将立即失效。确定要重新生成 Webhook 吗？'
                 : '撤销后，当前 Webhook 链接将立即失效。确定要撤销吗？'}
             </p>
             <div className="mt-4 flex justify-end gap-2">
-              <button onClick={() => setConfirm(null)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
+              <button onClick={() => setConfirm(null)} className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-[13px] text-[var(--text)] hover:bg-[var(--bg3)]">
                 取消
               </button>
               <button
@@ -3070,7 +3070,7 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
                   setConfirm(null)
                   void (confirm === 'regenerate' ? create() : revoke())
                 }}
-                className="rounded-lg bg-[#3b82f6] px-4 py-1.5 text-[13px] font-medium text-white hover:bg-[#2563eb]"
+                className="rounded-lg bg-[var(--accent)] px-4 py-1.5 text-[13px] font-medium text-white hover:bg-[var(--accent-active)]"
               >
                 确认{confirm === 'regenerate' ? '重新生成' : '撤销'}
               </button>
@@ -3172,7 +3172,7 @@ function AiGenerateDialog({
       }
     >
       <div className="space-y-3">
-        <p className="text-xs text-[#6f6f78]">
+        <p className="text-xs text-[var(--text-3)]">
           用一句话描述你要的数据流程，AI 会生成节点与连线；可先预览再上画布，之后照常编辑、保存、试运行。
         </p>
         <textarea
@@ -3194,44 +3194,44 @@ function AiGenerateDialog({
           <button onClick={generate} disabled={!prompt.trim() || generating} className="btn btn-primary text-[12px]">
             {generating ? '生成中…（最长 30 秒）' : '生成'}
           </button>
-          <span className="text-[10px] text-[#6f6f78]">⌘/Ctrl+Enter 快捷生成</span>
+          <span className="text-[10px] text-[var(--text-3)]">⌘/Ctrl+Enter 快捷生成</span>
           {result && (
-            <span className="ml-auto rounded-md border border-[#3b82f6]/30 bg-[#3b82f6]/10 px-2 py-0.5 text-[11px] text-[#93c5fd]">
+            <span className="ml-auto rounded-md border border-[var(--accent)]/30 bg-[var(--accent)]/10 px-2 py-0.5 text-[11px] text-[var(--text-info)]">
               {result.nodes_summary.length} 节点 · {result.edges_count} 连线 · 已通过校验
             </span>
           )}
         </div>
 
         {err && (
-          <div className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs leading-relaxed text-[#fca5a5]">
+          <div className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs leading-relaxed text-[var(--text-danger)]">
             {err}
           </div>
         )}
 
         {result && (
-          <div className="rounded-md border border-[#333338] bg-[#232327]">
-            <div className="border-b border-[#333338] px-3 py-2 text-[11px] font-medium text-[#a1a1aa]">生成结果预览</div>
+          <div className="rounded-md border border-[var(--border)] bg-[var(--bg2)]">
+            <div className="border-b border-[var(--border)] px-3 py-2 text-[11px] font-medium text-[var(--text-2)]">生成结果预览</div>
             <div className="max-h-56 space-y-1 overflow-y-auto p-3">
               {result.nodes_summary.map((n, i) => {
                 const meta = NODE_META[n.type as keyof typeof NODE_META]
                 return (
                   <div key={n.name} className="flex items-center gap-2 text-[12px]">
-                    <span className="w-5 shrink-0 text-right font-mono text-[10px] text-[#6f6f78]">{i + 1}</span>
+                    <span className="w-5 shrink-0 text-right font-mono text-[10px] text-[var(--text-3)]">{i + 1}</span>
                     <span
                       className="inline-block h-2 w-2 shrink-0 rounded-full"
                       style={{ background: meta?.color ?? '#71717a' }}
                       title={meta?.label ?? n.type}
                     />
-                    <span className="shrink-0 text-[#e4e4e7]">{n.label}</span>
-                    <span className="rounded bg-[#2b2b31] px-1.5 py-0.5 font-mono text-[10px] text-[#6f6f78]">{n.type}</span>
+                    <span className="shrink-0 text-[var(--text)]">{n.label}</span>
+                    <span className="rounded bg-[var(--bg-input)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-3)]">{n.type}</span>
                   </div>
                 )
               })}
             </div>
             {result.warnings && result.warnings.length > 0 && (
-              <div className="space-y-1 border-t border-[#333338] px-3 py-2">
+              <div className="space-y-1 border-t border-[var(--border)] px-3 py-2">
                 {result.warnings.map((w, i) => (
-                  <div key={i} className="flex items-start gap-1.5 text-[11px] text-[#fcd34d]">
+                  <div key={i} className="flex items-start gap-1.5 text-[11px] text-[var(--text-warn)]">
                     <span className="mt-px shrink-0">⚠</span>
                     <span>{w}</span>
                   </div>
