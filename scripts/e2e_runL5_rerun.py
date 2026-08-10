@@ -10,7 +10,9 @@
 
 用法:
   python3 scripts/e2e_runL5_rerun.py [base_url] [api_url] [meta_db]
-前置: 本分支后端 + 前端 dev server（--host 127.0.0.1）已启动。
+前置: 本分支后端 + 前端 dev server（--host 127.0.0.1）已启动；
+      前端代理需指向该后端：VITE_PROXY_TARGET=http://127.0.0.1:<port> 启动 vite
+      （默认代理 8000，后端跑其他端口时浏览器侧 API 会 502）。
 """
 import json
 import os
