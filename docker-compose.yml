@@ -26,6 +26,11 @@ services:
     environment:
       DATASAIL_DATABASE_URL: postgresql+psycopg://datasail:datasail@postgres:5432/datasail
       DATASAIL_REDIS_URL: redis://redis:6379/0
+      # P0：数据源密码加密密钥（Fernet）。两服务必须注入同一把密钥——未设置时
+      # backend/worker 各自自动生成随机密钥：容器重建即丢失（密码永久不可解密），
+      # 且两把密钥不同导致 worker 无法解密 backend 加密的密码（定时任务全挂）。
+      # 生成方法见 docs/build-docker.md「密钥持久化」小节。
+      DATASAIL_SECRET_KEY: ${DATASAIL_SECRET_KEY:-}
       DATASAIL_JWT_SECRET: ${DATASAIL_JWT_SECRET:-change-me-in-production}
       DATASAIL_ADMIN_USERNAME: ${DATASAIL_ADMIN_USERNAME:-admin}
       DATASAIL_ADMIN_PASSWORD: ${DATASAIL_ADMIN_PASSWORD:-admin123}
@@ -50,6 +55,8 @@ services:
     environment:
       DATASAIL_DATABASE_URL: postgresql+psycopg://datasail:datasail@postgres:5432/datasail
       DATASAIL_REDIS_URL: redis://redis:6379/0
+      # P0：与 backend 同一把 Fernet 密钥（见上方 backend 注释与 docs/build-docker.md）
+      DATASAIL_SECRET_KEY: ${DATASAIL_SECRET_KEY:-}
       DATASAIL_JWT_SECRET: ${DATASAIL_JWT_SECRET:-change-me-in-production}
     volumes:
       # W11：与 backend 共享日志卷（worker 进程同样写 /app/logs/app.log）

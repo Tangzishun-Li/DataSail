@@ -1,10 +1,13 @@
 """应用配置：环境变量驱动，默认值便于本地/测试直接跑。"""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from pydantic import Field
 from pydantic_settings import BaseSettings
+
+logger = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -66,3 +69,29 @@ def get_fernet_key() -> bytes:
     key = Fernet.generate_key()
     _SECRET_FILE.write_bytes(key)
     return key
+
+
+def _is_production_like() -> bool:
+    """生产环境判定：environment=production，或 database_url 指向 PostgreSQL。"""
+    return settings.environment == "production" or settings.database_url.startswith("postgres")
+
+
+def warn_if_secret_key_missing() -> None:
+    """P0 告警：生产环境未显式配置 DATASAIL_SECRET_KEY 时打印一次醒目警告。
+
+    未配置时密钥自动生成并落在容器可写层（/app/.secret_key），容器重建（升级镜像/
+    force-recreate）即丢失，已保存的数据源密码将永久不可解密；且 backend 与 worker
+    是两个独立容器，各自自动生成会得到两把不同的密钥，worker 解密 backend 加密的
+    密码必然失败。本地/测试（development + SQLite）保持自动生成现状，不告警。
+    """
+    if settings.secret_key or not _is_production_like():
+        return
+    logger.warning(
+        "未配置 DATASAIL_SECRET_KEY，容器重建后数据源密码将不可解密。"
+        "请生成 Fernet 密钥并写入 .env（生成方法与 JWT_SECRET 的区别见 "
+        "docs/build-docker.md「密钥持久化」小节）。"
+    )
+
+
+# 启动即告警一次（进程内不再重复）
+warn_if_secret_key_missing()
