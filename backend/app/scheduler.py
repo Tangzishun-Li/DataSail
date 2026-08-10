@@ -13,6 +13,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from croniter import croniter
+from sqlalchemy import and_, or_
 
 from .runner import build_engine, build_flow_model, record_run, row_count
 
@@ -245,7 +246,109 @@ def tick_due_schedules() -> dict:
 
         scan_key_warnings(db)
         db.commit()
+    # Q2 数据保留：每日一次自动清理（运行历史 / 过期分享）。独立 try/except——
+    # 清理异常只记日志，不阻断本 tick 的其它任务（与 per-schedule 模式一致）。
+    # 幂等：同一天第二次 tick 由 maybe_run_retention 的 audit 判重直接跳过。
+    try:
+        with SessionLocal() as db:
+            maybe_run_retention(db)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("retention cleanup exception error=%s", str(exc)[:300])
     return {"executed": executed, "count": len(executed)}
+
+
+# ============ Q2 数据保留：每日一次自动清理（本卡新增区段，与 N1 归档逻辑独立，勿混放）============
+#
+# 方案：以审计记录判重——每次清理都会落一条 action="retention" 的 audit 记录
+# （即使 count=0 也落，保证「今天已跑」标记恒存在），下次 tick 按 created_at
+# 判断今天（Asia/Shanghai 自然日）是否已跑过。无需新增表/字段，随业务事务提交。
+# 清理口径：
+# - 运行历史（FlowRun）：created_at 早于保留窗口即删；与手动 cleanup 的
+#   keep_recent 语义独立、不叠加（手动「保留最近 N 条」不保护窗口外的旧数据）。
+# - 分享（FlowShare）：expires_at < now 过期即可删（访问层本就按 is_expired 过滤，
+#   过期行是纯垃圾）；expires_at 为空（无过期时间）的行以 retention_days 为兜底
+#   窗口，created_at 超期一并清。
+# 失败安全：调用点 try/except 只记日志，不阻断 tick 其它任务。
+RETENTION_AUDIT_ACTION = "retention"
+
+
+def _retention_ran_today(db) -> bool:
+    """今天（Asia/Shanghai 自然日）是否已跑过保留清理：查 retention audit 记录判重。"""
+    from .models import AuditLog
+
+    now_sh = _sh_now()
+    day_start_sh = now_sh.replace(hour=0, minute=0, second=0, microsecond=0)
+    start_utc = day_start_sh.astimezone(UTC).replace(tzinfo=None)
+    end_utc = start_utc + timedelta(days=1)
+    return (
+        db.query(AuditLog.id)
+        .filter(
+            AuditLog.action == RETENTION_AUDIT_ACTION,
+            AuditLog.created_at >= start_utc,
+            AuditLog.created_at < end_utc,
+        )
+        .first()
+        is not None
+    )
+
+
+def run_retention_cleanup(db) -> dict:
+    """执行一次保留清理（运行历史 + 过期分享），删除均落 audit，自行 commit。
+
+    返回 {"flow_runs_deleted", "flow_shares_deleted"}。retention_days ≤ 0 时直接
+    返回全 0（由 maybe_run_retention 拦截，此处防御性兜底）。
+    """
+    from .audit import write_audit
+    from .config import settings
+    from .models import FlowRun, FlowShare
+
+    days = settings.data_retention_days
+    if days <= 0:
+        return {"flow_runs_deleted": 0, "flow_shares_deleted": 0}
+    now_utc = datetime.now(UTC).replace(tzinfo=None)
+    cutoff = now_utc - timedelta(days=days)
+
+    # 运行历史：早于保留窗口即删（复用 runs.py 手动 cleanup 的「删行即物理删除
+    # 快照列」语义；bulk delete，避免逐行 ORM 删除在大表上过慢）
+    runs_q = db.query(FlowRun).filter(FlowRun.created_at < cutoff)
+    run_count = runs_q.count()
+    runs_q.delete(synchronize_session=False)
+    write_audit(
+        db, None, RETENTION_AUDIT_ACTION, "flow_run", None,
+        {"count": run_count, "retention_days": days, "cutoff": cutoff.isoformat()},
+    )
+
+    # 分享：过期即可删；无过期时间的以保留窗口兜底
+    share_q = db.query(FlowShare).filter(
+        or_(
+            and_(FlowShare.expires_at.isnot(None), FlowShare.expires_at < now_utc),
+            and_(FlowShare.expires_at.is_(None), FlowShare.created_at < cutoff),
+        )
+    )
+    share_count = share_q.count()
+    share_q.delete(synchronize_session=False)
+    write_audit(
+        db, None, RETENTION_AUDIT_ACTION, "flow_share", None,
+        {"count": share_count, "retention_days": days},
+    )
+
+    db.commit()
+    logger.info(
+        "retention cleanup days=%s cutoff=%s flow_runs_deleted=%s flow_shares_deleted=%s",
+        days, cutoff, run_count, share_count,
+    )
+    return {"flow_runs_deleted": run_count, "flow_shares_deleted": share_count}
+
+
+def maybe_run_retention(db) -> dict:
+    """每日一次入口：未跑过今天则执行清理，否则跳过（幂等，供 tick 与测试调用）。"""
+    from .config import settings
+
+    if settings.data_retention_days <= 0:
+        return {"skipped": "disabled"}
+    if _retention_ran_today(db):
+        return {"skipped": "already_ran_today"}
+    return run_retention_cleanup(db)
 
 
 def params_to_json_text(params: dict) -> str:

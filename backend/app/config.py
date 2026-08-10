@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     ai_model: str = Field(default="gpt-4o-mini", validation_alias="AI_MODEL")
     # I5：开放端口流式输出/CSV 导出的行数上限（超限截断 + 提示）。0 = 不限
     max_stream_rows: int = Field(default=10_000, ge=0)
+    # Q2 数据保留窗口（天）：调度器每日自动清理早于该窗口的运行历史与过期分享。
+    # 0 = 关闭自动清理（仅保留手动 cleanup 接口）。环境变量 DATASAIL_DATA_RETENTION_DAYS
+    data_retention_days: int = Field(default=90, ge=0)
 
     class Config:
         env_prefix = "DATASAIL_"

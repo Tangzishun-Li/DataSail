@@ -129,6 +129,11 @@ docker pull ghcr.io/<org>/datasail-backend:0.1.0
    host 端口即可，无需改代码。
 5. **自建镜像时**：在 NAS 上执行第 2 节命令（需在 NAS 上安装 buildx/QEMU），或
    在开发机 `--push` 到 ghcr.io 后在飞牛界面直接拉取，推荐后者。
+6. **数据保留策略（Q2）**：后端每日自动清理早于保留窗口的运行历史与过期分享
+   （调度器 tick 内执行，每日一次幂等，删除均落审计）。保留窗口由环境变量
+   `DATASAIL_DATA_RETENTION_DAYS` 控制，默认 90 天，设为 `0` 关闭自动清理
+   （仅保留手动清理接口）。如需调整，在 compose 的 backend 服务 environment
+   中追加该变量即可；`docker-compose.yml` 未显式列出时使用默认值 90。
 
 ## 6. 镜像内容说明（依赖修复记录）
 
