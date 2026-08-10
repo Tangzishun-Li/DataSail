@@ -175,6 +175,8 @@ fn log_msg(msg: String) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // J2 更新体验：shell open 用系统浏览器打开下载链接（allowlist 见 tauri.conf.json plugins.shell）
+        .plugin(tauri_plugin_shell::init())
         .invoke_handler(tauri::generate_handler![get_api_base, log_msg])
         .setup(|app| {
             // 主窗口默认尺寸/最小尺寸由 tauri.conf.json 的 app.windows.main 定义
