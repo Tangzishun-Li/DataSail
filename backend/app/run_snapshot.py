@@ -23,6 +23,12 @@ MAX_PARAMS_JSON_BYTES = 64 * 1024
 # 输出预览行数
 PREVIEW_ROWS = 10
 
+# M4 节点级输出快照：单节点预览行数（与 output_preview 同量级）与全量 JSON 字节上限。
+# 超限时逐节点降级行数，仍超则丢弃 records 只留行数/字段摘要（避免大结果集撑库）。
+NODE_PREVIEW_ROWS = 10
+NODE_PREVIEW_ROWS_MIN = 3
+MAX_NODE_OUTPUTS_JSON_BYTES = 64 * 1024
+
 
 def is_sensitive_key(key: str) -> bool:
     """键名是否敏感：大小写不敏感、子串匹配。"""
@@ -60,3 +66,67 @@ def output_preview(output: Any, limit: int = PREVIEW_ROWS) -> Any:
     if isinstance(output, dict) and isinstance(output.get("records"), list):
         return {"records": output["records"][:limit], "total": len(output["records"]), "wrapped": True}
     return output
+
+
+def _json_bytes(obj: Any) -> int:
+    """JSON 序列化字节数（UTF-8）。不可序列化时视为超限（走截断降级，不让运行报错）。"""
+    try:
+        return len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+    except TypeError:
+        return MAX_NODE_OUTPUTS_JSON_BYTES + 1
+
+
+def node_outputs_snapshot(result: Any) -> dict | None:
+    """RunResult → 节点级输出摘要（M4：全量运行落库，用于定位失败节点）。
+
+    与试运行面板同形状（schema/records/cached/_truncated/warning/mocked），另附：
+    - row_count：该节点实际总行数（records 只是预览前 N 行）；
+    - status / error：该节点执行状态与错误信息（失败节点无输出帧也进快照，方便
+      排查「定时/Webhook 运行挂在哪」）。
+
+    防撑库：每节点 records 只留前 NODE_PREVIEW_ROWS 行；全量 JSON 超
+    MAX_NODE_OUTPUTS_JSON_BYTES 时逐节点降级到 NODE_PREVIEW_ROWS_MIN 行，
+    仍超则丢弃全部 records 只留行数/字段摘要，并标记顶层 __records_dropped__。
+    无任何节点输出时返回 None（与老数据 null 语义一致）。
+    """
+    node_outputs = getattr(result, "node_outputs", None) or {}
+    snapshot: dict[str, Any] = {
+        nid: {
+            "schema": [c.model_dump() for c in df.schema],
+            "records": df.records[:NODE_PREVIEW_ROWS],
+            "row_count": len(df.records),
+            "cached": bool(getattr(result, "node_cached", {}).get(nid, False)),
+            "_truncated": df.truncated,
+            "warning": df.warning,
+            "mocked": bool(getattr(result, "node_mocked", {}).get(nid, False)),
+            "status": getattr(result, "node_status", {}).get(nid, "ok"),
+            "error": getattr(result, "node_errors", {}).get(nid, ""),
+        }
+        for nid, df in node_outputs.items()
+    }
+    # 失败节点也进快照（引擎只把成功帧放进 node_outputs，失败节点信息在 status/errors 里）
+    for nid, st in (getattr(result, "node_status", {}) or {}).items():
+        if nid not in snapshot and st == "error":
+            snapshot[nid] = {
+                "schema": [],
+                "records": [],
+                "row_count": 0,
+                "cached": False,
+                "_truncated": False,
+                "warning": "",
+                "mocked": False,
+                "status": "error",
+                "error": (getattr(result, "node_errors", {}) or {}).get(nid, ""),
+            }
+    if not snapshot:
+        return None
+    if _json_bytes(snapshot) > MAX_NODE_OUTPUTS_JSON_BYTES:
+        reduced = {nid: {**v, "records": v["records"][:NODE_PREVIEW_ROWS_MIN]} for nid, v in snapshot.items()}
+        if _json_bytes(reduced) <= MAX_NODE_OUTPUTS_JSON_BYTES:
+            snapshot = reduced
+        else:
+            snapshot = {
+                "__records_dropped__": True,
+                **{nid: {**v, "records": []} for nid, v in snapshot.items()},
+            }
+    return snapshot

@@ -44,6 +44,7 @@ from ..engine.validator import DslValidationError
 from ..models import Flow, FlowVersion, FlowWebhook, User, WebhookDelivery, _now
 from ..notify import notify_run_failed
 from ..ratelimit import check_rate_limit
+from ..run_snapshot import node_outputs_snapshot
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run, row_count
@@ -223,6 +224,8 @@ class _Attempt:
     output: Any = None  # 成功时的流程输出
     node_durations: dict | None = None
     cancelled: bool = False  # L2：执行中被用户取消（不重试、不通知）
+    # M4：本次尝试的节点级输出摘要（引擎跑过就有；供失败定位「哪个节点挂了」）
+    node_outputs: dict | None = None
 
 
 def _attempt_delivery(
@@ -248,13 +251,20 @@ def _attempt_delivery(
         if result.cancelled:
             return _Attempt(status_code=499, detail=result.error or "运行已取消", latency_ms=latency, cancelled=True)
         if result.error:
-            return _Attempt(status_code=400, detail=result.error, latency_ms=latency)
+            # 引擎内失败（含失败节点的 status/error 摘要），同样带节点输出供定位
+            return _Attempt(
+                status_code=400,
+                detail=result.error,
+                latency_ms=latency,
+                node_outputs=node_outputs_snapshot(result),
+            )
         return _Attempt(
             status_code=200,
             detail="",
             latency_ms=latency,
             output=result.output,
             node_durations=result.node_durations,
+            node_outputs=node_outputs_snapshot(result),
         )
     except (DslValidationError, SqlGuardError) as exc:
         return _Attempt(status_code=422, detail=f"DSL 校验失败: {exc}", latency_ms=0)
@@ -417,6 +427,7 @@ async def trigger_webhook(
             params_keys=list(params.keys()),
             params=params,
             output=attempt.output,
+            node_outputs=attempt.node_outputs,
             node_durations=attempt.node_durations,
             # S2：Webhook 同样打详情快照（脱敏入参 / 输出预览）
             request_params_masked=request_params_snapshot(params),
@@ -454,6 +465,10 @@ async def trigger_webhook(
         error=error,
         params_keys=list(params.keys()),
         params=params,
+        # M4：失败运行也带节点级输出（最后一次尝试，含失败节点 status/error）
+        node_outputs=attempt.node_outputs,
+        # S2：失败也打入参快照（has_detail=true，运行详情抽屉可查看节点定位）
+        request_params_masked=request_params_snapshot(params),
     )
     notify_run_failed(db, flow, version=flow.current_version, error=error)
     db.commit()

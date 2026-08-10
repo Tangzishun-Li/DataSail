@@ -5,7 +5,7 @@ import { aiApi, ApiError, flowApi, runsApi } from '../api/client'
 import { fmtTime } from '../lib/time'
 
 import { toast } from '../lib/toast'
-import type { FlowDSL, FlowRun } from '../types'
+import type { FlowDSL, FlowRun, NodeOutputFrame } from '../types'
 import AiExplainDialog from './AiExplainDialog'
 import { ConfirmDialog } from './ui'
 
@@ -113,6 +113,120 @@ function PreviewBlock({ preview }: { preview: any }) {
           ))}
         </tbody>
       </table>
+    </div>
+  )
+}
+
+/**
+ * M4 节点级结果区：全量运行（schedule/webhook/open）落库的是摘要——
+ * 每节点 id/名称 + 行数/字段数 + 前 N 行预览 + 缓存/mock/截断徽标；
+ * 失败节点红色标记 + 错误信息（排查「定时/Webhook 挂在哪」）。
+ * 老数据 node_outputs 为 null 时优雅降级（提示而非报错）。
+ */
+function NodeResultsSection({ run }: { run: FlowRun }) {
+  const nodeOutputs = run?.node_outputs as (Record<string, NodeOutputFrame> & { __records_dropped__?: boolean }) | null | undefined
+  // 节点显示名来自流程 DSL（抽屉不在画布上下文，按需拉取一次）；流程已删/失败 → 降级为节点 id
+  const [nodeLabels, setNodeLabels] = useState<Record<string, string> | null>(null)
+  useEffect(() => {
+    setNodeLabels(null)
+    if (!run?.flow_id || !nodeOutputs) return
+    flowApi
+      .getDsl(run.flow_id)
+      .then((dsl) => {
+        const m: Record<string, string> = {}
+        for (const n of dsl.nodes ?? []) m[n.id] = n.label || n.id
+        setNodeLabels(m)
+      })
+      .catch(() => setNodeLabels(null))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [run?.id])
+
+  if (nodeOutputs == null) {
+    return (
+      <div data-testid="run-node-results">
+        <div className="label mb-1.5">节点结果</div>
+        <div
+          className="rounded-md border border-dashed border-[var(--border)] p-3 text-center text-[11px] text-[var(--text-3)]"
+          data-testid="run-node-results-missing"
+        >
+          该运行未保存节点结果
+        </div>
+      </div>
+    )
+  }
+  const recordsDropped = !!nodeOutputs.__records_dropped__
+  const entries = Object.entries(nodeOutputs).filter(([k]) => k !== '__records_dropped__') as [string, NodeOutputFrame][]
+  return (
+    <div data-testid="run-node-results">
+      <div className="label mb-1.5">节点结果（{entries.length} 个节点）</div>
+      {recordsDropped && (
+        <div className="mb-2 rounded-md border border-dashed border-[#f59e0b]/40 bg-[#f59e0b]/5 px-3 py-2 text-[11px] text-[#fcd34d]">
+          结果过大（节点输出序列化超过 64KB），仅保存各节点行数/字段摘要，未保存行数据。
+        </div>
+      )}
+      {entries.length === 0 ? (
+        <div
+          className="rounded-md border border-dashed border-[var(--border)] p-3 text-center text-[11px] text-[var(--text-3)]"
+          data-testid="run-node-results-empty"
+        >
+          该运行无节点级输出
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {entries.map(([nid, df]) => {
+            const failed = df.status === 'error'
+            const rowCount = df.row_count ?? df.records.length
+            return (
+              <details key={nid} className="group rounded-md border border-[var(--border)] bg-[var(--bg2)]" data-testid={`node-output-${nid}`}>
+                <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 text-xs text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]">
+                  <span
+                    className={`inline-block h-2 w-2 shrink-0 rounded-full ${failed ? 'bg-[#ef4444]' : 'bg-[#22c55e]'}`}
+                  />
+                  <span className="truncate font-mono text-[11px]">{nodeLabels?.[nid] ? `${nodeLabels[nid]}（${nid}）` : nid}</span>
+                  {failed && <span className="badge badge-red !px-1.5 !py-0.5 text-[10px]">失败</span>}
+                  {df.cached && (
+                    <span
+                      className="shrink-0 rounded bg-[#16a34a]/20 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#86efac]"
+                      title="本次运行命中结果缓存：相同参数组合在 TTL 内复用查询结果"
+                    >
+                      缓存命中
+                    </span>
+                  )}
+                  {df.mocked && (
+                    <span
+                      className="shrink-0 rounded bg-[#0ea5e9]/20 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#7dd3fc]"
+                      title="该节点本次运行使用示例数据（mock），未连接数据库"
+                    >
+                      示例数据
+                    </span>
+                  )}
+                  <span className="ml-auto shrink-0 whitespace-nowrap text-[var(--text-3)]">
+                    {rowCount} 行 · {df.schema?.length ?? 0} 字段
+                  </span>
+                </summary>
+                {df._truncated && (
+                  <div className="border-t border-[#f59e0b]/30 bg-[#f59e0b]/10 px-2 py-1 text-[10px] leading-relaxed text-[#fcd34d]">
+                    ⚠ {df.warning || '结果行数超限已被截断'}
+                  </div>
+                )}
+                {failed && df.error && (
+                  <div className="border-t border-[#ef4444]/30 bg-[#ef4444]/10 px-2 py-1 text-[10px] leading-relaxed text-[#fca5a5]" data-testid={`node-error-${nid}`}>
+                    节点错误：{df.error}
+                  </div>
+                )}
+                <pre className="max-h-48 overflow-auto border-t border-[var(--border)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-2)]">
+                  {JSON.stringify(df.records.slice(0, 15), null, 1)}
+                </pre>
+                {df.records.length > 15 && (
+                  <div className="border-t border-[var(--border)] px-2 py-1 text-[9px] text-[var(--text-3)]">
+                    …仅预览前 15 行（共 {rowCount} 行）
+                  </div>
+                )}
+              </details>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }
@@ -473,6 +587,9 @@ export default function RunDetailDrawer({
                           </div>
                         </div>
                       )}
+
+                      {/* M4：节点级结果（全量运行摘要 / 试运行全量帧 / 老数据优雅降级） */}
+                      <NodeResultsSection run={run} />
 
                       {/* 完整输出 JSON（Run 13 兼容：默认折叠） */}
                       {hasFullOutput && (
