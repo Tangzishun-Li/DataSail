@@ -479,6 +479,7 @@ export const scheduleApi = {
   patch: (id: number, body: any) => api<ScheduleItem>(`/api/schedules/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   remove: (id: number) => api(`/api/schedules/${id}`, { method: 'DELETE' }),
   runNow: (id: number) => api(`/api/schedules/${id}/run`, { method: 'POST' }),
+  duplicate: (id: number) => api<ScheduleItem>(`/api/schedules/${id}/duplicate`, { method: 'POST' }),
   runs: (id: number, limit = 20) => api<ScheduleRun[]>(`/api/schedules/${id}/runs?limit=${limit}`),
 }
 

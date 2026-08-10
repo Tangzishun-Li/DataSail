@@ -96,8 +96,8 @@ def client(tmp_path, monkeypatch):
     return TestClient(app)
 
 
-def _login(client) -> str:
-    r = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+def _login(client, username: str = "admin", password: str = "admin123") -> str:
+    r = client.post("/api/auth/login", json={"username": username, "password": password})
     assert r.status_code == 200, r.text
     return r.json()["access_token"]
 
@@ -269,3 +269,113 @@ def test_schedule_params_placeholders_rendered_at_run(client, external_db):
     assert r.status_code == 200, r.text
     assert r.json()["ok"] is True
     assert r.json()["row_count"] == 0  # city='2026-08-08' 无匹配，但执行成功
+
+
+# ---------- K3：复制调度 + 批量启停（运维治理） ----------
+
+def test_schedule_duplicate_inherits_fields(client, external_db):
+    """复制：flow_id/version/cron/params/重试配置整体继承，名称追加「（副本）」，响应结构同 ScheduleOut。"""
+    token = _login(client)
+    flow_id, version = _setup_published_flow(client, token, external_db)
+    r = _make_schedule(
+        client, token, flow_id, cron="*/10 * * * *",
+        params={"city": "Beijing", "tag": "{{today}}"},
+        name="每日汇总",
+    )
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
+    r = client.post(f"/api/schedules/{sid}/duplicate", headers=_auth(token))
+    assert r.status_code == 201, r.text
+    copy = r.json()
+    assert copy["name"] == "每日汇总（副本）"
+    assert copy["id"] != sid
+    assert copy["flow_id"] == flow_id
+    assert copy["flow_name"] == "城市客户查询"
+    assert copy["version"] == version
+    assert copy["cron"] == "*/10 * * * *"
+    assert copy["params"] == {"city": "Beijing", "tag": "{{today}}"}  # 参数模板继承
+    assert copy["max_retries"] == 0 and copy["retry_delay_minutes"] == 5
+    # 列表出现 2 条（副本 + 源）
+    lst = client.get("/api/schedules", headers=_auth(token)).json()
+    assert [s["name"] for s in lst] == ["每日汇总（副本）", "每日汇总"]
+
+
+def test_schedule_duplicate_defaults_disabled(client, external_db):
+    """副本默认停用（enabled=False、next_run_at=None），源任务不受影响。"""
+    token = _login(client)
+    flow_id, version = _setup_published_flow(client, token, external_db)
+    r = _make_schedule(client, token, flow_id, params={"city": "Shanghai"})
+    sid = r.json()["id"]
+    assert r.json()["enabled"] is True and r.json()["next_run_at"] is not None
+
+    copy = client.post(f"/api/schedules/{sid}/duplicate", headers=_auth(token)).json()
+    assert copy["enabled"] is False
+    assert copy["next_run_at"] is None
+
+    # 副本与源独立：启用副本只影响副本；再停用副本不影响源
+    r = client.patch(f"/api/schedules/{copy['id']}", json={"enabled": True}, headers=_auth(token))
+    assert r.status_code == 200 and r.json()["enabled"] is True
+    assert r.json()["next_run_at"] is not None
+    src = client.get("/api/schedules", headers=_auth(token)).json()
+    src_row = next(s for s in src if s["id"] == sid)
+    assert src_row["enabled"] is True  # 源仍保持启用
+
+
+def test_schedule_duplicate_ownership_denied(client, external_db):
+    """越权：普通用户复制他人调度被拒（沿用 get_owned_or_404 统一 404 不泄露存在性）；不存在 id 亦 404。"""
+    admin = _login(client)
+    flow_id, version = _setup_published_flow(client, admin, external_db)
+    sid = _make_schedule(client, admin, flow_id).json()["id"]
+
+    r = client.post(
+        "/api/users", json={"username": "alice", "password": "pass123456", "is_admin": False},
+        headers=_auth(admin),
+    )
+    assert r.status_code == 201, r.text
+    alice = _login(client, "alice", "pass123456")
+
+    r = client.post(f"/api/schedules/{sid}/duplicate", headers=_auth(alice))
+    assert r.status_code == 404
+    assert client.post("/api/schedules/99999/duplicate", headers=_auth(admin)).status_code == 404
+    # 列表对 alice 不可见（复制未产生任何残留）
+    assert client.get("/api/schedules", headers=_auth(alice)).json() == []
+
+
+def test_schedule_batch_toggle_loop(client, external_db):
+    """批量启停（前端循环 PATCH enabled）：多任务逐条切换后状态一致、next_run_at 正确。"""
+    token = _login(client)
+    flow_id, version = _setup_published_flow(client, token, external_db)
+    ids = []
+    for name in ["批量甲", "批量乙", "批量丙"]:
+        r = _make_schedule(client, token, flow_id, params={"city": "Beijing"}, name=name)
+        assert r.status_code == 201, r.text
+        ids.append(r.json()["id"])
+
+    # 批量暂停：循环 PATCH enabled=False
+    for sid in ids:
+        r = client.patch(f"/api/schedules/{sid}", json={"enabled": False}, headers=_auth(token))
+        assert r.status_code == 200
+        assert r.json()["enabled"] is False and r.json()["next_run_at"] is None
+
+    # 批量启用：循环 PATCH enabled=True
+    for sid in ids:
+        r = client.patch(f"/api/schedules/{sid}", json={"enabled": True}, headers=_auth(token))
+        assert r.status_code == 200
+        assert r.json()["enabled"] is True and r.json()["next_run_at"] is not None
+
+    # 全量核对：与前端批量工具栏循环结果一致
+    rows = {s["id"]: s for s in client.get("/api/schedules", headers=_auth(token)).json()}
+    assert [rows[i]["enabled"] for i in ids] == [True, True, True]
+
+
+def test_schedule_duplicate_name_truncation(client, external_db):
+    """超长名称复制不越 128 上限（126 字 + 6 字后缀 → 截断为 122+6=128）。"""
+    token = _login(client)
+    flow_id, version = _setup_published_flow(client, token, external_db)
+    long_name = "长" * 126  # 恰在 128 上限内，但加后缀必超
+    r = _make_schedule(client, token, flow_id, name=long_name)
+    assert r.status_code == 201, r.text
+    copy = client.post(f"/api/schedules/{r.json()['id']}/duplicate", headers=_auth(token)).json()
+    assert len(copy["name"]) == 128
+    assert copy["name"].endswith("（副本）")
+    assert copy["name"].startswith("长" * 122)
