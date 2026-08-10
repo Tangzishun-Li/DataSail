@@ -30,6 +30,7 @@ from ..db import get_db
 from ..engine.dsl import Flow as FlowModel
 from ..models import Flow, FlowVersion, User
 from ..ratelimit import check_rate_limit
+from ..run_snapshot import node_outputs_snapshot
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run
@@ -208,11 +209,12 @@ def _execute(
     output_node: str | None = None,
     cancel_check: Any = None,
 ) -> dict:
-    """加载版本 → 校验 → 执行。返回 {output, outputs, duration_ms, error, cancelled}。
+    """加载版本 → 校验 → 执行。返回 {output, outputs, duration_ms, error, cancelled, node_outputs}。
 
     output_node 非空时（Run 13 多输出端点 ?output=<node_id>），返回指定输出节点的结果；
     否则返回最后执行的输出节点（与旧行为一致）。
     cancel_check（L2）：引擎协作式取消检查闭包（非空时每节点前 / SQL 分批读取内检查）。
+    node_outputs（M4）：节点级输出摘要（含失败节点 status/error），随运行历史落库供详情抽屉定位失败节点。
     """
     flow, dsl = _load_version(db, flow_id, version)
     f = _build_flow(flow, dsl)
@@ -239,6 +241,7 @@ def _execute(
         "error": result.error,
         "warnings": warnings,
         "cancelled": result.cancelled,
+        "node_outputs": node_outputs_snapshot(result),
     }
 
 
@@ -495,6 +498,10 @@ def _handle_open(
             error=error,
             params_keys=list(params.keys()),
             params=params,
+            # M4：失败运行也带节点级输出（含失败节点 status/error，详情抽屉可定位）
+            node_outputs=executed["node_outputs"],
+            # S2：失败也打入参快照（has_detail=true）
+            request_params_masked=request_params_snapshot(params),
         )
         # F7：开放端口调用失败 → 站内通知（仅已发布流程；同流程 1 小时内去重）
         from ..notify import notify_run_failed
@@ -529,6 +536,8 @@ def _handle_open(
         params_keys=list(params.keys()),
         params=params,
         output=output,
+        # M4：开放端口调用同样落节点级输出摘要
+        node_outputs=executed["node_outputs"],
         # S2：开放调用同样打详情快照（脱敏入参 / 输出预览），与试运行/定时/Webhook 一致
         request_params_masked=request_params_snapshot(params),
         output_preview=build_output_preview(output),

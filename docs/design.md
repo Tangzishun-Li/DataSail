@@ -167,7 +167,7 @@ DataSail/
 
 - 默认按 `edges` 拓扑排序；多入边 = 数据合并（上游记录 concat，schema 取并集）。
 - branch 节点的出边带 `condition: true/false` 标记，引擎只把记录路由到匹配的出边。
-- 无出边且非 output 的节点：结果进入 `node_outputs` 供 debug run 查看。
+- 无出边且非 output 的节点：结果进入 `node_outputs` 供 debug run 查看（M4 起全量运行都落库，试运行存全量帧，其余路径存摘要）。
 
 ### 3.3 SQL 安全（sqlguard）
 
@@ -209,7 +209,7 @@ POST /api/apikeys                       # 创建（作用域=flow, 过期, 限�
 POST /api/open/{flow_id}/{version}      # ★ 开放数据端口（API Key 鉴权；?page/page_size 分页，Accept: text/csv 导出，?format=chart 返回图表配置 JSON）
 GET  /api/open/{flow_id}/{version}      # ★ GET 调用（query string = 流程参数）
 GET  /api/runs                          # 运行历史（?flow_id=&source=&status=&limit=&offset=）
-GET  /api/runs/{id}                     # 运行详情（试运行含 node_outputs）
+GET  /api/runs/{id}                     # 运行详情（全量运行含 node_outputs：试运行全量帧，其余摘要）
 GET  /api/schedules                     # 定时任务列表
 POST /api/schedules                     # 创建（flow_id + 已发布 version + 5 段 cron + 参数模板）
 PATCH /api/schedules/{id}               # 改名 / 换版本 / 改 cron / 改参数 / 启停

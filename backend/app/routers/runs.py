@@ -156,11 +156,16 @@ def get_run(run_id: int, db: Session = Depends(get_db), user: User = Depends(get
     row["params"] = r.params
     row["node_durations"] = r.node_durations
     row["output"] = r.output if hasattr(r, "output") else None
-    # S2 运行详情快照：脱敏入参 / 输出预览（历史数据无快照字段 → null + has_detail=false）
+    # S2 运行详情快照：脱敏入参 / 输出预览（历史数据无快照字段 → null + has_detail=false）。
+    # M4：节点级输出也算详情（空参失败运行无入参快照，但 node_outputs 仍在 → 抽屉可见节点定位）
     row["started_at"] = row["created_at"]
     row["request_params_masked"] = r.request_params_masked
     row["output_preview"] = r.output_preview
-    row["has_detail"] = r.request_params_masked is not None or r.output_preview is not None
+    row["has_detail"] = (
+        r.request_params_masked is not None
+        or r.output_preview is not None
+        or r.node_outputs is not None
+    )
     return row
 
 
