@@ -355,6 +355,7 @@ export function Modal({
   footer,
   onClose,
   width = 420,
+  stopKeyPropagation = false,
 }: {
   /** 缺省时不渲染标题栏（H1：命令面板等无标题模态直接复用本组件） */
   title?: string
@@ -362,6 +363,8 @@ export function Modal({
   footer?: ReactNode
   onClose: () => void
   width?: number
+  /** 嵌套弹窗用：面板拦截键盘事件冒泡，避免外层弹窗的 Escape 监听同时触发 */
+  stopKeyPropagation?: boolean
 }) {
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
@@ -386,6 +389,7 @@ export function Modal({
         className="ds-modal-in motion-reduce:animate-none flex max-h-[85vh] max-w-[calc(100vw-48px)] flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_97%,transparent)] shadow-[0_32px_80px_rgba(0,0,0,.7),0_4px_16px_rgba(0,0,0,.4),inset_0_1px_0_rgba(255,255,255,.05)] backdrop-blur-xl"
         style={{ width }}
         onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={stopKeyPropagation ? (e) => e.stopPropagation() : undefined}
       >
         {title && (
           <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">

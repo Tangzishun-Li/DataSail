@@ -542,7 +542,12 @@ export interface AppMeta {
 
 export interface UpdateInfo {
   latest_version: string
+  /** 自托管 JSON 格式的旧字段（兼容透传） */
   notes?: string
+  /** 更新说明：GitHub Releases body 或更新源显式提供的 release_notes */
+  release_notes?: string
+  /** 安装包下载直链（GitHub Releases asset 或更新源显式提供）；缺省时前端仅提示无下载链接 */
+  download_url?: string
 }
 
 export const metaApi = {
