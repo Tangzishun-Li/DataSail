@@ -31,7 +31,7 @@ from ..notify import notify_run_failed
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run, row_count
-from .deps import get_current_user, get_owned_or_404
+from .deps import check_trigger_body, get_current_user, get_owned_or_404
 
 router = APIRouter(tags=["webhook"])
 
@@ -201,11 +201,16 @@ async def trigger_webhook(
     if version_row is None:
         raise HTTPException(status_code=404, detail=f"版本 {flow.current_version} 不存在")
 
+    # P3：公开触发端点请求体上限（DoS 防护）。先按 Content-Length 头快速拒绝
+    # （body 未解析前），chunked 等无头场景在解析后用 len(body) 兜底再查一次。
+    check_trigger_body(request)
     try:
         body = await request.json()
         params = body if isinstance(body, dict) else {}
     except Exception:  # noqa: BLE001
+        body = None
         params = {}
+    check_trigger_body(request, body)
 
     attempt: _Attempt | None = None
     for n in range(1, len(RETRY_BACKOFFS) + 2):  # 1 次初始 + len(RETRY_BACKOFFS) 次重试

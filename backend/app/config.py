@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     ai_model: str = Field(default="gpt-4o-mini", validation_alias="AI_MODEL")
     # I5：开放端口流式输出/CSV 导出的行数上限（超限截断 + 提示）。0 = 不限
     max_stream_rows: int = Field(default=10_000, ge=0)
+    # P3：公开触发端点（API Key / Webhook）请求体大小上限（DoS 防护：防止超大
+    # 请求体拖垮进程）。0 = 不限。环境变量 DATASAIL_MAX_TRIGGER_BODY_BYTES 可调
+    max_trigger_body_bytes: int = Field(default=1 * 1024 * 1024, ge=0)
 
     class Config:
         env_prefix = "DATASAIL_"
