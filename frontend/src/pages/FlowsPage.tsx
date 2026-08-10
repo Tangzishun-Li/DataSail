@@ -56,6 +56,7 @@ interface FlowItem {
 
 type Filter = 'all' | 'published' | 'draft' | 'archived' | 'trash'
 
+
 /** 流程卡片图标：统一品牌渐变（accent → violet）小方片 + 流程线框 */
 function FlowCardIcon({ dimmed }: { dimmed?: boolean }) {
   return (
@@ -900,6 +901,7 @@ export default function FlowsPage() {
                   <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--text-3)]">
                     <span className="truncate" title={`创建 ${f.created_at ?? '—'} · 更新 ${f.updated_at ?? '—'}`}>
                       创建 {formatTime(f.created_at)} · 更新 {formatTime(f.updated_at)}
+
                     </span>
                     {f.current_version && !f.archived && (
                       <button

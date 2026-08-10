@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { auditApi } from '../api/client'
+import { fmtTime } from '../lib/time'
 import {
   AUDIT_ACTION_LABEL,
   AUDIT_RESOURCE_LABEL,
@@ -155,7 +156,8 @@ export default function AuditLogsPage() {
             {items.map((it) => (
               <tr key={it.id}>
                 <td className="whitespace-nowrap text-[var(--text-2)]">
-                  {it.created_at ? new Date(it.created_at).toLocaleString() : '-'}
+                  {fmtTime(it.created_at, '-')}
+
                 </td>
                 <td className="whitespace-nowrap font-medium text-[var(--text)]">{it.username || `#${it.user_id ?? '?'}`}</td>
                 <td className="whitespace-nowrap">

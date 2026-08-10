@@ -6,6 +6,7 @@ import RunDetailDrawer from '../components/RunDetailDrawer'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal, Select, Toggle } from '../components/ui'
 import { toast } from '../lib/toast'
+import { fmtTime } from '../lib/time'
 import type { FlowRun, ScheduleItem, ScheduleRun } from '../types'
 // 常用 cron 快捷预设
 const CRON_PRESETS: { label: string; expr: string }[] = [
@@ -40,8 +41,6 @@ function renderParamsClient(params: Record<string, any>): Record<string, any> {
   }
   return walk(params)
 }
-
-const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
 
 /* 后端落库时间为 naive UTC（SQLite 存 naive 视作 UTC）：无时区后缀时补 Z 按 UTC 解析，
    否则本地时区会整体偏移 8 小时（与 DataSourcesPage/ApiKeysPage 同一约定） */

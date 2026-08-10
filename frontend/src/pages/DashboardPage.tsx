@@ -3,8 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { apiKeyApi, dataSourceApi, flowApi, getApiBase, getMe, runsApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { LoadError, SkeletonBlock } from '../components/Skeleton'
-import { formatTime } from '../lib/format'
 import { useCountUp, useInView } from '../lib/motion'
+import { fmtRelative } from '../lib/time'
 import type { FlowRun } from '../types'
 
 /* ================= F8 工作台首页：登录默认落地页 =================
@@ -331,7 +331,7 @@ export default function DashboardPage() {
                   <span className="tnum hidden shrink-0 text-[11px] text-[var(--text-3)] md:block">
                     {r.row_count != null ? `${r.row_count} 行` : fmtMs(r.duration_ms)}
                   </span>
-                  <span className="shrink-0 text-[11px] text-[var(--text-3)]">{formatTime(r.created_at)}</span>
+                  <span className="shrink-0 text-[11px] text-[var(--text-3)]">{fmtRelative(r.created_at)}</span>
                 </button>
               ))}
             </div>
@@ -381,7 +381,7 @@ export default function DashboardPage() {
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12px] font-medium text-[var(--text)]">{f.name}</span>
-                    <span className="block text-[10px] text-[var(--text-3)]">更新于 {formatTime(f.updated_at)}</span>
+                    <span className="block text-[10px] text-[var(--text-3)]">更新于 {fmtRelative(f.updated_at)}</span>
                   </span>
                   {f.current_version ? (
                     <span className="badge badge-blue shrink-0">已发布</span>
