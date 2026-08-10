@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     ai_model: str = Field(default="gpt-4o-mini", validation_alias="AI_MODEL")
     # I5：开放端口流式输出/CSV 导出的行数上限（超限截断 + 提示）。0 = 不限
     max_stream_rows: int = Field(default=10_000, ge=0)
+    # L4：Webhook 触发限流（per-token，60 次/分钟，与 API Key 默认一致）。
+    # key=`webhook:{token_hash}`，超限 429 + Retry-After；0 = 不限流
+    webhook_rate_per_minute: int = Field(default=60, ge=0)
 
     class Config:
         env_prefix = "DATASAIL_"
