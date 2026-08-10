@@ -618,11 +618,26 @@ export default function FlowsPage() {
                         </span>
                       </span>
                       {/* 行内操作：hover / 键盘聚焦时才淡入 */}
-                      <div className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none">
+                      <div className="flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none">
+                        {/* H3（A3-2）：⋮ 单入口拆出独立「复制」钮——一键复制为副本免进菜单 */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            duplicate(f)
+                          }}
+                          title="复制为副本"
+                          aria-label={`复制为副本 ${f.name}`}
+                          data-copy-flow
+                          className="shrink-0 rounded p-0.5 text-sm leading-none text-[var(--text-3)] transition-all duration-150 hover:scale-110 hover:text-[var(--text)] hover:opacity-100 motion-reduce:transition-none"
+                        >
+                          <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                            <path d="M5 5h9v9H5z M2 11V2h9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                          </svg>
+                        </button>
                         <Menu
                           items={[
                             { key: 'open', label: '打开', onClick: () => navigate(`/flows/${f.id}`) },
-                            { key: 'dup', label: '复制为副本', onClick: () => duplicate(f) },
                             { key: 'export', label: '导出 .flow.json', onClick: () => exportFlow(f) },
                             { key: 'share', label: '管理分享链接…', onClick: () => setSharing(f) },
                             {
