@@ -91,8 +91,8 @@ def main():
         page.click('[data-node-type="note"]')
         page.wait_for_timeout(600)
         note_card = page.locator(".react-flow__node", has_text="便签").first
-        # INTEG-H3 适配：H3 选中浮条也有同 aria-label 折叠钮，定位限定标题条常驻按钮（M4 契约）
-        collapse_btn = note_card.locator('.ds-node-header button[aria-label="折叠便签"]')
+        # aria-label 去重：标题条常驻钮为「收起便签/展开便签」，H3 浮条钮为「折叠便签/展开便签」（data-act="collapse"）
+        collapse_btn = note_card.locator('.ds-node-header button[aria-label="收起便签"]')
         check("标题条左侧常驻折叠按钮可见（未选中）", collapse_btn.count() == 1 and collapse_btn.is_visible())
 
         # 默认宽度 224（卡片内层 div）
@@ -122,7 +122,7 @@ def main():
         check("展开后正文恢复", has_content)
 
         # ============ 3. 折叠状态随 DSL 保存 + 重进保持 ============
-        note_card.locator('.ds-node-header button[aria-label="折叠便签"]').click(force=True)
+        note_card.locator('.ds-node-header button[aria-label="收起便签"]').click(force=True)
         page.wait_for_timeout(300)
         page.click("button:has-text('文件')")
         page.wait_for_timeout(200)
