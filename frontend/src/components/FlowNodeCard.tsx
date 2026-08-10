@@ -353,7 +353,7 @@ export default function FlowNodeCard({
     >
       <Handle type="target" position={Position.Left} />
       {/* H3：hover 快捷条（复制/断开连线/删除），浮在卡片右上角外缘 */}
-      <NodeHoverBar nodeId={id} />
+      <NodeHoverBar nodeId={id ?? ''} />
       {/* UI-T6：试运行状态点（左上角，成功绿/失败红 + 脉冲），保留右上角文字角标 */}
       {status && (
         <span
@@ -481,7 +481,11 @@ function NoteCard({
       </div>
       {/* 折叠态：仅保留标题条（36px 窄条）；展开态渲染正文 */}
       {!collapsed && (
-        <div className={`whitespace-pre-wrap break-words px-3 py-2 leading-relaxed ${fs.cls}`} style={{ color: c.text }}>
+        <div
+          data-note-body
+          className={`whitespace-pre-wrap break-words px-3 py-2 leading-relaxed ${fs.cls}`}
+          style={{ color: c.text }}
+        >
           {data.config?.text || <span className="opacity-60">双击编辑便签内容…</span>}
         </div>
       )}
