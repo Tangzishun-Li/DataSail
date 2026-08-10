@@ -95,7 +95,11 @@ def test_webhook_success_logs_single_delivery(client):
 
     r = client.post(url, json={})
     assert r.status_code == 200, r.text
-    assert r.json()["output"]["count"] == 2
+    data = r.json()
+    assert data["output"]["count"] == 2
+    # M2：成功响应带 run_id，且与运行历史一致
+    assert isinstance(data["run_id"], int)
+    assert data["duration_ms"] >= 0
 
     rows = _deliveries(client, token, flow_id)
     assert len(rows) == 1
@@ -107,10 +111,11 @@ def test_webhook_success_logs_single_delivery(client):
     assert d["latency_ms"] >= 0
     assert d["created_at"] is not None
 
-    # 运行历史照旧：source=webhook 一条
+    # 运行历史照旧：source=webhook 一条，且 run_id 与触发响应一致
     r = client.get("/api/runs?source=webhook", headers=_auth(token))
     assert r.status_code == 200
     assert r.json()["total"] == 1
+    assert r.json()["items"][0]["id"] == data["run_id"]
 
 
 # ============ 失败：重试 3 次 → 通知落库 ============
