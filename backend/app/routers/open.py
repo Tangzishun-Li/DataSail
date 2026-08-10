@@ -149,7 +149,8 @@ def _authorize(caller: tuple[str, Any], flow_id: int, db: Session) -> int:
     if kind == "key":
         return _check_key(ident, flow_id, db)
     flow = db.get(Flow, flow_id)
-    if not flow or not can_access(ident, flow):
+    # H6：软删除流程按 404 处理（开放端口引用语义）
+    if not flow or flow.deleted_at is not None or not can_access(ident, flow):
         raise HTTPException(status_code=404, detail="流程不存在")
     allowed, remaining = check_rate_limit(f"user:{ident.id}", _USER_RATE_LIMIT)
     if not allowed:
@@ -172,13 +173,15 @@ def _authorize_doc(caller: tuple[str, Any], flow_id: int, db: Session) -> None:
         _check_key_valid(ident, flow_id, db)
         return
     flow = db.get(Flow, flow_id)
-    if not flow or not can_access(ident, flow):
+    # H6：软删除流程按 404 处理（openapi.json 文档访问同样失效）
+    if not flow or flow.deleted_at is not None or not can_access(ident, flow):
         raise HTTPException(status_code=404, detail="流程不存在")
 
 
 def _load_version(db: Session, flow_id: int, version: str) -> tuple[Flow, dict]:
     flow = db.get(Flow, flow_id)
-    if not flow:
+    # H6：软删除流程按 404 处理（含 API Key 路径，Key 调用同样打不到）
+    if not flow or flow.deleted_at is not None:
         raise HTTPException(status_code=404, detail="流程不存在")
     version_row = (
         db.query(FlowVersion)

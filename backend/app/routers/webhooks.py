@@ -191,7 +191,8 @@ async def trigger_webhook(
     if w is None or not w.enabled:
         raise HTTPException(status_code=404, detail="Webhook 不存在或已停用")
     flow = db.get(Flow, w.flow_id)
-    if flow is None or not flow.current_version:
+    # H6：软删除流程的 webhook 按 404 处理（触发即失效，恢复后原样可用）
+    if flow is None or flow.deleted_at is not None or not flow.current_version:
         raise HTTPException(status_code=404, detail="流程不存在或未发布")
     version_row = (
         db.query(FlowVersion)
