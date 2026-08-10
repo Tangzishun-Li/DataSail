@@ -22,7 +22,7 @@ from ..models import DataSource, Flow, FlowShare, FlowVersion, User
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run, row_count
-from ..schemas import DebugRunRequest, FlowOut, FlowPatch, FlowSave, StarPatch
+from ..schemas import BatchFlowDeleteRequest, DebugRunRequest, FlowOut, FlowPatch, FlowSave, StarPatch
 from ..share import (
     default_expiry,
     hash_token,
@@ -171,6 +171,38 @@ def permanent_delete_flow(flow_id: int, request: Request, db: Session = Depends(
     )
     db.commit()
     logger.info("flow permanently deleted flow_id=%s name=%r user=%s", flow_id, name, user.username)
+
+
+@router.post("/batch-delete")
+def batch_delete_flows(
+    body: BatchFlowDeleteRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """K1 批量删除流程：逐条校验归属（管理员全量 / 普通用户仅自己的），
+    越权或不存在跳过不报错，返回 {deleted, skipped} 供前端精确反馈。"""
+    seen: set[int] = set()
+    deleted = 0
+    skipped: list[dict[str, Any]] = []
+    for flow_id in body.ids:
+        if flow_id in seen:  # 同一请求内重复 id 只处理一次
+            continue
+        seen.add(flow_id)
+        flow = db.get(Flow, flow_id)
+        if flow is None:
+            skipped.append({"id": flow_id, "reason": "not_found"})
+            continue
+        if not can_access(user, flow):
+            skipped.append({"id": flow_id, "reason": "forbidden"})
+            continue
+        name = flow.name
+        db.delete(flow)
+        write_audit(db, user, "delete", "flow", flow_id, {"name": name, "batch": True}, ip=client_ip(request))
+        deleted += 1
+    db.commit()
+    logger.info("flows batch-deleted count=%s skipped=%s user=%s", deleted, len(skipped), user.username)
+    return {"deleted": deleted, "skipped": skipped}
 
 
 @router.patch("/{flow_id}", response_model=FlowOut)
