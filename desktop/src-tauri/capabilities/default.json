@@ -3,5 +3,8 @@
   "identifier": "default",
   "description": "主窗口 core 默认权限",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "shell:allow-open"
+  ]
 }
