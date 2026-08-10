@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -43,6 +44,9 @@ def _row(c: FlowTestCase) -> dict:
         "name": c.name,
         "params": c.params or {},
         "expected": c.expected,
+        # W3：最近一次运行结果（NULL = 从未跑过）
+        "last_pass": c.last_pass,
+        "last_run_at": c.last_run_at.isoformat() if c.last_run_at else None,
         "created_at": c.created_at.isoformat() if c.created_at else None,
         "updated_at": c.updated_at.isoformat() if c.updated_at else None,
     }
@@ -178,13 +182,19 @@ def run_testcase(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """跑单个用例：用当前草稿 DSL 执行，与期望输出对比。"""
+    """跑单个用例：用当前草稿 DSL 执行，与期望输出对比。结果落库（W3）。"""
     c = get_owned_or_404(db, FlowTestCase, case_id, user)
     flow = get_owned_or_404(db, Flow, c.flow_id, user)
     r = _run_case(db, flow, c.params or {})
+    # W3：最近一次运行结果落库（异常路径也写 last_pass=False，时间始终记录）
+    c.last_run_at = datetime.now(timezone.utc)
     if r["error"]:
+        c.last_pass = False
+        db.commit()
         return {"id": c.id, "name": c.name, "pass": False, "error": r["error"], "duration_ms": r["duration_ms"]}
     cmp = _compare(r["records"] or [], c.expected)
+    c.last_pass = cmp["pass"]
+    db.commit()
     return {
         "id": c.id,
         "name": c.name,
@@ -201,7 +211,7 @@ def run_all_testcases(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """一键回归：全部用例按顺序执行并对比，返回逐用例结果 + 汇总。"""
+    """一键回归：全部用例按顺序执行并对比，返回逐用例结果 + 汇总。结果落库（W3）。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
     if not flow.dsl.get("nodes"):
         raise HTTPException(status_code=400, detail="流程为空，无法回归：请先添加节点")
@@ -220,6 +230,12 @@ def run_all_testcases(
             "row_count": len(r["records"] or []),
             "duration_ms": r["duration_ms"],
         })
+    # W3：汇总后逐条写回最近结果（异常路径也写 last_pass=False），一次提交
+    now = datetime.now(timezone.utc)
+    for c, res in zip(flow.testcases, results):
+        c.last_pass = res["pass"]
+        c.last_run_at = now
+    db.commit()
     return {
         "total": len(results),
         "passed": sum(1 for r in results if r["pass"]),
