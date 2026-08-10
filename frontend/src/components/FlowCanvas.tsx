@@ -11,13 +11,14 @@ import {
 } from '@xyflow/react'
 import type { Connection, Edge, Node, Viewport } from '@xyflow/react'
 import FlowNodeCard, { nodeAccent } from './FlowNodeCard'
-import { CustomControls, HoverPreview, NodeSearchBar, ShortcutTable } from './FlowCanvasOverlays'
+import { CustomControls, FirstRunHint, HoverPreview, NodeSearchBar, ShortcutTable } from './FlowCanvasOverlays'
 import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
 import { conditionEdgeProps, dslToRf, newId, nodeDefaults, rfToDsl } from '../lib/dsl'
 import type { RFNodeData } from '../lib/dsl'
 import { NODE_SIZE, applyLayout, layoutSubgraph, needsLayout } from '../lib/layout'
-import { getCanvasZoom } from '../lib/prefs'
+import { getCanvasBackground, getCanvasZoom, getControlsAutoCollapse } from '../lib/prefs'
+import type { CanvasBackgroundPref } from '../lib/prefs'
 import type { DebugResult, FlowDSL, FlowGroup } from '../types'
 import { NODE_META } from '../types'
 import type { NodeType } from '../types'
@@ -1405,6 +1406,9 @@ export default function FlowCanvas({
   /* ---------- C1：左下角缩放百分比显示（onMove 节流更新，避免高频 setState 重渲染） ---------- */
   const [zoomPct, setZoomPct] = useState(() => Math.round((getZoom() || 1) * 100))
   const zoomPctRef = useRef(zoomPct)
+  /* H4：画布背景三档 / 缩放控件自动收起 —— 挂载时读取 prefs（与 S1 缩放档同模式） */
+  const [canvasBg] = useState<CanvasBackgroundPref>(getCanvasBackground)
+  const [controlsAutoCollapse] = useState(getControlsAutoCollapse)
   const lastZoomSyncRef = useRef(0)
   const syncZoomPct = useCallback((zoom: number) => {
     const pct = Math.round(zoom * 100)
@@ -1702,11 +1706,21 @@ export default function FlowCanvas({
           /* 多选（Run 12）：左键拖动 = 框选多选，中键/右键拖动 = 平移 */
           selectionOnDrag
           panOnDrag={[1, 2]}
+          /* H4：空格键临时平移（React Flow 原生 panActivationKeyCode；按住空格时左键拖动 = 平移，
+             与 selectionOnDrag 框选不冲突——框架内部按激活键优先） */
+          panActivationKeyCode="Space"
           proOptions={{ hideAttribution: true }}
         >
-          {/* UI-T6：双层背景——64px 细网格线 + 16px 圆点（ComfyUI 系现代化网格） */}
-          <Background id="ds-bg-lines" variant={BackgroundVariant.Lines} gap={64} lineWidth={1} color="rgba(255,255,255,0.035)" />
-          <Background id="ds-bg-dots" variant={BackgroundVariant.Dots} gap={16} size={1} color="#2e2e35" />
+          {/* H4：画布背景三档（设置页 S1 + prefs 持久化）——
+             点阵（默认，单层 16px 圆点）/ 网格（保留原有双层：64px 细线 + 16px 圆点）/ 无 */}
+          {canvasBg === 'grid' ? (
+            <>
+              <Background id="ds-bg-lines" variant={BackgroundVariant.Lines} gap={64} lineWidth={1} color="rgba(255,255,255,0.035)" />
+              <Background id="ds-bg-dots" variant={BackgroundVariant.Dots} gap={16} size={1} color="#2e2e35" />
+            </>
+          ) : canvasBg === 'dots' ? (
+            <Background id="ds-bg-dots" variant={BackgroundVariant.Dots} gap={16} size={1} color="#2e2e35" />
+          ) : null}
           {/* 问题10：自定义中文缩放控件（放大 / 缩小 / 适应画布 + C1 缩放百分比显示与预设），替代默认英文 Controls */}
           <div className="ds-zoom-controls">
             <CustomControls
@@ -1715,8 +1729,11 @@ export default function FlowCanvas({
               onZoomOut={() => zoomOut()}
               onFit={() => fitView({ minZoom: 0.5, maxZoom: 1.5, padding: 0.1, duration: 300 })}
               onZoomTo={zoomToPreset}
+              autoCollapse={controlsAutoCollapse}
             />
           </div>
+          {/* H4：首次进入操作提示（localStorage ds_canvas_hint_seen，7s 自动消失 + 不再提示勾选） */}
+          <FirstRunHint />
           {minimapOn && (
             <MiniMap
               pannable
@@ -1803,6 +1820,7 @@ export default function FlowCanvas({
                         ['↑ / ↓ / Enter', '搜索结果中移动高亮 / 定位跳转'],
                         ['? / Ctrl/⌘ + /', '打开 / 关闭快捷键速查'],
                         ['Ctrl + 滚轮', '缩放画布'],
+                        ['Space + 左键拖拽', '临时平移画布'],
                         ['双击空白', '适应画布'],
                         ['右键空白', '粘贴 / 自动整理 / 适应画布 / 缩放预设'],
                         ['Esc', '取消选中 / 关闭浮层'],
