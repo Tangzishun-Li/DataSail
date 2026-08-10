@@ -68,7 +68,11 @@ def list_flows(
     q = db.query(Flow)
     if not user.is_admin:
         q = q.filter(Flow.owner_id == user.id)
-    if not archived:
+    # M7：归档筛选修复——原逻辑 archived=true 时不过滤（返回全部），导致归档 tab 与全部 tab 同列表，
+    # 空态 action 不可达；现按参数双向过滤（false=排除归档 / true=仅归档）
+    if archived:
+        q = q.filter(Flow.archived.is_(True))
+    else:
         q = q.filter(Flow.archived.is_(False))
     return q.order_by(Flow.id.desc()).all()
 

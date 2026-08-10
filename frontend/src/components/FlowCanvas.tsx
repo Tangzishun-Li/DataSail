@@ -12,6 +12,7 @@ import {
 import type { Connection, Edge, Node, Viewport } from '@xyflow/react'
 import FlowNodeCard, { nodeAccent } from './FlowNodeCard'
 import { CustomControls, HoverPreview, NodeSearchBar, ShortcutTable } from './FlowCanvasOverlays'
+import { capsuleClass } from './EmptyState'
 import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
 import { conditionEdgeProps, dslToRf, newId, nodeDefaults, rfToDsl } from '../lib/dsl'
@@ -2018,6 +2019,33 @@ export default function FlowCanvas({
                   <p className="text-[10px] leading-relaxed text-[#6f6f78]">
                     2 节点：常量数据 → 输出，无需任何数据源即可立即试跑
                   </p>
+                </div>
+                {/* M7：模板胶囊行（小入口，样式复用 EmptyState capsuleClass；事件由 FlowEditorPage 统一处理） */}
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 border-t border-[#2e2e35] pt-3">
+                  <button
+                    type="button"
+                    className={capsuleClass}
+                    title="打开场景模板库，按分类挑选完整流程"
+                    onClick={() => window.dispatchEvent(new Event('datasail:open-template-picker'))}
+                  >
+                    模板库
+                  </button>
+                  <button
+                    type="button"
+                    className={capsuleClass}
+                    title="导入 .flow.json 流程包（含字段字典/备注）"
+                    onClick={() => window.dispatchEvent(new Event('datasail:import-flow'))}
+                  >
+                    导入 .flow.json
+                  </button>
+                  <button
+                    type="button"
+                    className={capsuleClass}
+                    title="查看 18 节点思维链基准示例（官方文档）"
+                    onClick={() => window.dispatchEvent(new Event('datasail:open-examples'))}
+                  >
+                    查看示例
+                  </button>
                 </div>
               </div>
             </div>
