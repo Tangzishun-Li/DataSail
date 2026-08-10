@@ -279,7 +279,7 @@ export default function VersionHistoryModal({
                       onRollback(v.version)
                     }}
                     className="rounded border border-[var(--warn)]/40 bg-[var(--warn)]/10 px-1.5 py-0.5 text-[10px] text-[var(--text-warn)] transition-colors hover:bg-[var(--warn)]/20"
-                    title={`用 ${v.version} 的流程定义替换当前草稿（可继续编辑后发布为新版本）`}
+                    title={`用 ${v.version} 的流程定义替换当前内容并发布为新版本（历史版本保留）`}
                   >
                     回滚
                   </button>
