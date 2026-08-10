@@ -9,6 +9,25 @@
 //! 窗口状态记忆：主窗口尺寸/位置/最大化状态持久化到
 //! <app_data_dir>/window-state.json，跨启动恢复（见 setup）。
 
+// ── 单实例保护（端口锁，零依赖方案）────────────────────────────────
+/// 进程启动时先尝试绑定 127.0.0.1:SINGLE_INSTANCE_PORT，绑定成功才继续
+/// 初始化 Tauri 并持有该 listener 至应用退出；绑定失败说明已有 DataSail
+/// 实例在运行——重复启动/双击两次会开出两个窗口、各自连接后端，可同时
+/// 编辑同一流程互相覆盖（托盘/任务栏也会出现两个图标），此时打印提示、
+/// 尽力唤起已有实例的主窗口（见 setup 唤醒线程）后立即退出（exit 0）。
+///
+/// 选值理由：47173 落在 IANA 已注册端口区间（1024–49151）内，不属于常见
+/// 服务端口（后端 8000、vite dev 5173、postgres 5432、redis 6379 等），
+/// 被其他软件占用的概率极低；固定值便于文档与排障。
+const SINGLE_INSTANCE_HOST: &str = "127.0.0.1";
+const SINGLE_INSTANCE_PORT: u16 = 47173;
+
+/// 单实例锁：把 TcpListener 存入 Tauri state，随应用生命周期持有端口。
+/// 不用 std::mem::forget 的原因：state 在应用退出时会被 drop，端口随进程
+/// 自然释放、语义清晰；mem::forget 虽在进程退出时同样由内核回收 socket，
+/// 但会留下永久泄漏，不如 state 直观、可审计。
+struct SingleInstanceLock(std::net::TcpListener);
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
@@ -174,9 +193,48 @@ fn log_msg(msg: String) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 单实例保护：先抢端口锁再初始化 Tauri。绑定失败 = 已有实例在运行，
+    // 第二个实例在这里直接退出（exit 0），不会出现两个窗口/进程同时连
+    // 后端编辑同一流程互相覆盖的情况。
+    let lock = match std::net::TcpListener::bind((SINGLE_INSTANCE_HOST, SINGLE_INSTANCE_PORT)) {
+        Ok(lock) => lock,
+        Err(_) => {
+            eprintln!(
+                "[single-instance] DataSail 已在运行（127.0.0.1:{} 端口被占用），本实例退出",
+                SINGLE_INSTANCE_PORT
+            );
+            // 尽力唤起已有实例的主窗口（最小化/隐藏时恢复）：connect 即触发
+            // 对方唤醒线程的 accept，由对方执行 unminimize/show/set_focus。
+            let _ = std::net::TcpStream::connect((SINGLE_INSTANCE_HOST, SINGLE_INSTANCE_PORT));
+            std::process::exit(0);
+        }
+    };
+
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![get_api_base, log_msg])
         .setup(|app| {
+            // 唤醒线程：持有 listener 克隆，任一新连接（第二个实例的 connect）
+            // 即唤起主窗口。线程随进程退出终止，不阻塞应用退出。
+            if let Ok(wake_lock) = lock.try_clone() {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    for conn in wake_lock.incoming() {
+                        if conn.is_err() {
+                            continue;
+                        }
+                        if let Some(win) = handle.get_webview_window("main") {
+                            let _ = win.unminimize();
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                });
+            } else {
+                eprintln!("[single-instance] listener 克隆失败，唤醒功能不可用（端口锁仍生效）");
+            }
+            // 端口锁存入 state：随应用生命周期持有，退出时释放（见 SingleInstanceLock）
+            app.manage(SingleInstanceLock(lock));
+
             // 主窗口默认尺寸/最小尺寸由 tauri.conf.json 的 app.windows.main 定义
             //（create: false → 不自动创建，这里 from_config 手动构建，以便挂 on_page_load 诊断钩子）
             let win_cfg = app
