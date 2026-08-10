@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# K3 冒烟临时 preview 配置（smoke 脚本生成/使用，不入库）
+k3-preview.config.ts
