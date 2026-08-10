@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { flowApi, scheduleApi } from '../api/client'
+import { flowApi, runsApi, scheduleApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
+import RunDetailDrawer from '../components/RunDetailDrawer'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal, Select, Toggle } from '../components/ui'
 import { toast } from '../lib/toast'
-import type { ScheduleItem, ScheduleRun } from '../types'
+import type { FlowRun, ScheduleItem, ScheduleRun } from '../types'
 // 常用 cron 快捷预设
 const CRON_PRESETS: { label: string; expr: string }[] = [
   { label: '每 5 分钟', expr: '*/5 * * * *' },
@@ -41,6 +42,81 @@ function renderParamsClient(params: Record<string, any>): Record<string, any> {
 }
 
 const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
+
+/* 后端落库时间为 naive UTC（SQLite 存 naive 视作 UTC）：无时区后缀时补 Z 按 UTC 解析，
+   否则本地时区会整体偏移 8 小时（与 DataSourcesPage/ApiKeysPage 同一约定） */
+const parseBackendTime = (iso: string | null): number | null => {
+  if (!iso) return null
+  const d = new Date(/[zZ]|[+-]\d{2}:?\d{2}$/.test(iso) ? iso : iso + 'Z')
+  return Number.isNaN(d.getTime()) ? null : d.getTime()
+}
+
+/* L3：相对时间（刚刚 / N 分钟前 / N 小时前 / N 天前，超过 7 天回退具体日期） */
+const fmtRelative = (iso: string | null): string => {
+  const t = parseBackendTime(iso)
+  if (t === null) return '—'
+  const min = Math.floor((Date.now() - t) / 60000)
+  if (min < 1) return '刚刚'
+  if (min < 60) return `${min} 分钟前`
+  const h = Math.floor(min / 60)
+  if (h < 24) return `${h} 小时前`
+  const d = Math.floor(h / 24)
+  if (d < 7) return `${d} 天前`
+  return new Date(t).toLocaleDateString()
+}
+
+/* L3：完整时间（naive UTC 补 Z 后转本地，用于徽标 tooltip） */
+const fmtTimeUtc = (iso: string | null): string => {
+  const t = parseBackendTime(iso)
+  return t === null ? '—' : new Date(t).toLocaleString()
+}
+
+/* L3：上次运行状态徽标 —— 成功绿 / 失败红 / 限流黄 / 进行中蓝（spinner）/ 已取消灰；从未运行灰点「—」。
+   有 last_run_id 且非进行中时可点击，打开对应 run 的详情抽屉。 */
+const LAST_STATUS_META: Record<string, { label: string; cls: string; spin?: boolean }> = {
+  ok: { label: '成功', cls: 'badge-green' },
+  error: { label: '失败', cls: 'badge-red' },
+  rate_limited: { label: '限流', cls: 'badge-amber' },
+  running: { label: '进行中', cls: 'badge-blue', spin: true },
+  cancelled: { label: '已取消', cls: '' },
+}
+
+function LastRunCell({ s, onOpen }: { s: ScheduleItem; onOpen: (runId: number) => void }) {
+  if (!s.last_status) {
+    return (
+      <span className="flex items-center gap-1.5 text-[12px] text-[var(--text-3)]" title="从未运行">
+        <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--text-3)]/50" />—
+      </span>
+    )
+  }
+  const meta = LAST_STATUS_META[s.last_status] ?? { label: s.last_status, cls: '' }
+  const body = (
+    <>
+      {meta.spin && (
+        <span className="inline-block h-2.5 w-2.5 animate-spin rounded-full border-[1.5px] border-[#3b82f6]/30 border-t-[#3b82f6]" />
+      )}
+      {meta.label}
+      <span className="tnum text-[10px] opacity-75">{fmtRelative(s.last_run_at)}</span>
+      {s.last_duration_s != null && <span className="tnum text-[10px] opacity-60">{s.last_duration_s}s</span>}
+    </>
+  )
+  if (s.last_run_id && s.last_status !== 'running') {
+    return (
+      <button
+        onClick={() => onOpen(s.last_run_id!)}
+        title={`${fmtTimeUtc(s.last_run_at)} · 耗时 ${s.last_duration_s ?? 0}s（点击查看运行详情）`}
+        className={`badge cursor-pointer whitespace-nowrap transition-colors hover:brightness-125 ${meta.cls}`}
+      >
+        {body}
+      </button>
+    )
+  }
+  return (
+    <span className={`badge whitespace-nowrap ${meta.cls}`} title="进行中">
+      {body}
+    </span>
+  )
+}
 
 /* 最近运行弹窗内单条记录：状态徽章（成功绿/失败红/限流黄/已取消紫/运行中蓝）+ 版本 + 时间 + 耗时/行数 */
 function RunLogRow({ r }: { r: ScheduleRun }) {
@@ -132,6 +208,42 @@ export default function SchedulesPage() {
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [batchBusy, setBatchBusy] = useState(false)
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
+
+  // L3：点击「上次运行」徽标 → 运行详情抽屉（先用手头摘要撑头部，再拉完整快照）
+  const [runDetail, setRunDetail] = useState<FlowRun | null>(null)
+  const [runDetailItem, setRunDetailItem] = useState<ScheduleItem | null>(null)
+  const [runDetailLoading, setRunDetailLoading] = useState(false)
+  const [runDetailError, setRunDetailError] = useState('')
+
+  const openRunDetail = async (s: ScheduleItem, runId: number) => {
+    setRunDetailItem(s)
+    setRunDetailError('')
+    setRunDetail({
+      id: runId,
+      flow_id: s.flow_id,
+      flow_name: s.flow_name,
+      version: s.version,
+      source: 'schedule',
+      status: (s.last_status === 'ok' || s.last_status === 'error' || s.last_status === 'rate_limited'
+        ? s.last_status
+        : 'ok') as FlowRun['status'],
+      duration_ms: Math.round((s.last_duration_s ?? 0) * 1000),
+      error: '',
+      row_count: 0,
+      params_keys: [],
+      has_snapshot: false,
+      created_at: s.last_run_at,
+    })
+    setRunDetailLoading(true)
+    try {
+      const full = await runsApi.get(runId)
+      setRunDetail(full)
+    } catch (e: any) {
+      setRunDetailError(e.message || '加载失败')
+    } finally {
+      setRunDetailLoading(false)
+    }
+  }
 
   const publishedFlows = useMemo(() => flows.filter((f) => f.current_version), [flows])
 
@@ -406,7 +518,7 @@ export default function SchedulesPage() {
       )}
 
       {loading && items.length === 0 ? (
-        <TableSkeleton rows={7} cols={7} />
+        <TableSkeleton rows={7} cols={8} />
       ) : error && items.length === 0 ? (
         <LoadError message={`定时任务列表加载失败：${error}`} onRetry={load} />
       ) : (
@@ -442,6 +554,7 @@ export default function SchedulesPage() {
                 <th>cron</th>
                 <th>失败重试</th>
                 <th>下次运行</th>
+                <th>上次运行</th>
                 <th>状态</th>
                 <th className="text-right">操作</th>
               </tr>
@@ -485,6 +598,9 @@ export default function SchedulesPage() {
                     ) : (
                       <span className="text-[12px] text-[var(--text-3)]">—</span>
                     )}
+                  </td>
+                  <td>
+                    <LastRunCell s={s} onOpen={(runId) => openRunDetail(s, runId)} />
                   </td>
                   <td>
                     <div className="flex items-center gap-2">
@@ -750,6 +866,20 @@ export default function SchedulesPage() {
             )}
           </div>
         </Modal>
+      )}
+
+      {/* L3：点击「上次运行」徽标 → 运行详情抽屉 */}
+      {runDetail && (
+        <RunDetailDrawer
+          run={runDetail}
+          loading={runDetailLoading}
+          error={runDetailError}
+          onRetry={() => runDetailItem && runDetail.id && openRunDetail(runDetailItem, runDetail.id)}
+          onClose={() => {
+            setRunDetail(null)
+            setRunDetailItem(null)
+          }}
+        />
       )}
     </div>
   )
