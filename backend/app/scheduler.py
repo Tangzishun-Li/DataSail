@@ -128,24 +128,49 @@ def execute_schedule(db, schedule) -> dict:
     )
     f = build_flow_model(flow.id, flow.name, version_row.dsl)
     params = render_params(schedule.params or {})
-    # L2：先落 running 行（拿 run_id 供监控页取消），执行结束复用该行写终态
-    from . import cancellation
-    from .runner import build_cancel_check, start_run
+    # U2：同流程并发互斥——占用中跳过本次调度并记日志（不阻断 tick 循环、不重试）。
+    # 跳过时照常推进到下一周期并清零重试计数（与成功路径一致），避免下个 tick
+    # 立即重扫同一到期任务造成空转；「手动立即运行」同样返回 skipped 状态。
+    from .runner import acquire_flow_run, release_flow_run
 
-    run = start_run(
-        db,
-        flow_id=schedule.flow_id,
-        version=schedule.version,
-        source="schedule",
-        params_keys=list(params.keys()),
-        params=params,
-    )
-    cancellation.register(run.id)
+    if not acquire_flow_run(schedule.flow_id):
+        logger.warning(
+            "schedule run skipped flow busy schedule_id=%s flow_id=%s version=%s",
+            schedule.id,
+            schedule.flow_id,
+            schedule.version,
+        )
+        now_utc = datetime.now(UTC).replace(tzinfo=None)
+        schedule.retries_used = 0
+        schedule.next_run_at = next_run_utc(schedule.cron, now_utc)
+        db.commit()
+        return {
+            "status": "skipped",
+            "reason": "flow_busy",
+            "schedule_id": schedule.id,
+            "flow_id": schedule.flow_id,
+        }
     try:
-        engine = build_engine(db, cancel_check=build_cancel_check(run.id))
-        result = engine.run(f, params)
+        # L2：先落 running 行（拿 run_id 供监控页取消），执行结束复用该行写终态
+        from . import cancellation
+        from .runner import build_cancel_check, start_run
+
+        run = start_run(
+            db,
+            flow_id=schedule.flow_id,
+            version=schedule.version,
+            source="schedule",
+            params_keys=list(params.keys()),
+            params=params,
+        )
+        cancellation.register(run.id)
+        try:
+            engine = build_engine(db, cancel_check=build_cancel_check(run.id))
+            result = engine.run(f, params)
+        finally:
+            cancellation.finish(run.id)
     finally:
-        cancellation.finish(run.id)
+        release_flow_run(schedule.flow_id)
 
     now_utc = datetime.now(UTC).replace(tzinfo=None)
     # L2：被取消不算执行失败——不触发失败重试与失败通知
