@@ -444,7 +444,11 @@ def test_webhook_generate_trigger_revoke(client):
     # 公开触发（无鉴权）
     r = client.post(body["url"], json={})
     assert r.status_code == 200, r.text
-    assert r.json()["output"]["count"] == 2
+    data = r.json()
+    assert data["output"]["count"] == 2
+    # M2：成功响应带 run_id，前端「测试触发」可直达调用记录
+    assert isinstance(data["run_id"], int)
+    assert data["duration_ms"] >= 0
 
     # 运行历史 source=webhook
     r = client.get("/api/runs?source=webhook", headers=_auth(token))

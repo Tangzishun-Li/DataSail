@@ -235,7 +235,7 @@ async def trigger_webhook(
 
     assert attempt is not None
     if attempt.status_code < 400:
-        record_run(
+        run = record_run(
             db,
             flow_id=flow.id,
             version=flow.current_version,
@@ -251,7 +251,8 @@ async def trigger_webhook(
             request_params_masked=request_params_snapshot(params),
             output_preview=build_output_preview(attempt.output),
         )
-        return {"output": attempt.output, "duration_ms": attempt.latency_ms}
+        # M2：响应带 run_id，前端「测试触发」可直达调用记录
+        return {"run_id": run.id, "output": attempt.output, "duration_ms": attempt.latency_ms}
 
     # 全部尝试失败：最后失败原因落运行历史 + 站内通知（run_failed，同流程 1h 去重）
     error = attempt.detail or "投递失败"
