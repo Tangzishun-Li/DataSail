@@ -8,7 +8,7 @@ import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/u
 import { motionClasses, useCountUp, useInView } from '../lib/motion'
 import { connectSse } from '../lib/sse'
 import { toast } from '../lib/toast'
-import type { FlowRun, RunDiff, RunDiffRow, StatsOverview } from '../types'
+import type { FlowRun, RunDiff, RunDiffRow, StatsOverview, StatsTrendItem } from '../types'
 
 // 运行监控页：统计卡 + 图表（CSS 自绘，零新依赖）+ 运行历史表格，数据来自 /api/stats/overview 与 /api/runs
 const C = {
@@ -191,6 +191,128 @@ function DailyDurationChart({ daily }: { daily: StatsOverview['daily'] }) {
           </div>
         )
       })}
+    </div>
+  )
+}
+
+/* ---------- J4：运行趋势卡片 —— 近 7/30 天迷你柱状图（SVG 自绘，零第三方依赖） ---------- */
+
+/* SVG 迷你柱状图：成功(绿)/失败(红)/限流(黄·余量) 堆叠，悬停 <title> 显示 日期/次数/成功率/平均耗时 */
+function TrendBarChart({ items }: { items: StatsTrendItem[] }) {
+  const total = items.reduce((s, d) => s + d.runs, 0)
+  if (total === 0) {
+    return (
+      <div className="py-10 text-center text-[13px] text-[var(--text-3)]">
+        该窗口内还没有运行记录。去「流程」页试运行，或发布后调用开放端口，趋势会实时出现在这里。
+      </div>
+    )
+  }
+  const W = 560
+  const H = 148
+  const padTop = 10
+  const padBottom = 20
+  const plotH = H - padTop - padBottom
+  const max = Math.max(1, ...items.map((d) => d.runs))
+  const slot = W / items.length
+  const barW = Math.min(30, slot * 0.62)
+  const labelStep = items.length > 14 ? 5 : 1
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      className="h-40 w-full"
+      role="img"
+      aria-label="运行趋势柱状图"
+      data-testid="trend-chart"
+    >
+      {/* 水平参考线 25/50/75% */}
+      {[0.25, 0.5, 0.75].map((f) => (
+        <line
+          key={f}
+          x1={0}
+          x2={W}
+          y1={padTop + plotH * f}
+          y2={padTop + plotH * f}
+          stroke="var(--border)"
+          strokeWidth={1}
+          strokeDasharray="2 3"
+          opacity={0.45}
+        />
+      ))}
+      {items.map((d, i) => {
+        const x = i * slot + (slot - barW) / 2
+        const h = d.runs === 0 ? 0 : Math.max(3, (d.runs / max) * plotH)
+        const okH = d.runs === 0 ? 0 : (d.success / d.runs) * h
+        const failH = d.runs === 0 ? 0 : (d.failed / d.runs) * h
+        const limitH = d.runs === 0 ? 0 : h - okH - failH
+        const rate = d.runs ? (d.success / d.runs) * 100 : 0
+        const limitN = d.runs - d.success - d.failed
+        return (
+          <g key={d.date}>
+            {/* 悬停详情：日期/次数/成功率/平均耗时 */}
+            <title>{`${d.date}\n运行 ${d.runs} 次 · 成功 ${d.success} · 失败 ${d.failed}${limitN > 0 ? ` · 限流 ${limitN}` : ''}\n成功率 ${rate.toFixed(1)}% · 平均 ${fmtMs(d.avg_ms)}`}</title>
+            {/* 空日占位轨道 */}
+            {d.runs === 0 && <rect x={x} y={padTop} width={barW} height={plotH} rx={2} fill="var(--bg2)" opacity={0.55} />}
+            {/* 堆叠：失败(底) → 限流(中) → 成功(顶)；段高 <1px 时舍弃（浮点余量，避免亚像素色条） */}
+            {failH >= 1 && <rect x={x} y={padTop + plotH - failH} width={barW} height={failH} rx={1} fill={C.fail} />}
+            {limitH >= 1 && <rect x={x} y={padTop + plotH - failH - limitH} width={barW} height={limitH} rx={1} fill={C.limit} />}
+            {okH >= 1 && (
+              <rect x={x} y={padTop + plotH - failH - limitH - okH} width={barW} height={okH} rx={2} fill={C.ok} />
+            )}
+            {i % labelStep === 0 && (
+              <text x={x + barW / 2} y={H - 6} textAnchor="middle" fontSize={9} className="fill-[var(--text-3)]">
+                {fmtDay(d.date)}
+              </text>
+            )}
+          </g>
+        )
+      })}
+    </svg>
+  )
+}
+
+/* 运行趋势卡片：头部 SegmentedControl（近 7 天 / 近 30 天，与 F6 一致）+ 迷你柱状图 + 窗口合计 */
+function TrendCard({
+  days,
+  onDaysChange,
+  items,
+}: {
+  days: '7' | '30'
+  onDaysChange: (d: '7' | '30') => void
+  items: StatsTrendItem[]
+}) {
+  const totalRuns = items.reduce((s, d) => s + d.runs, 0)
+  const ok = items.reduce((s, d) => s + d.success, 0)
+  const hasLimit = items.some((d) => d.runs - d.success - d.failed > 0)
+  // 加权平均（按日均耗时 × 当日次数），与总览 avg_duration_ms 口径一致
+  const avgMs = totalRuns ? Math.round(items.reduce((s, d) => s + d.avg_ms * d.runs, 0) / totalRuns) : 0
+  return (
+    <div className="card mt-4 p-4" data-testid="trend-card">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="text-[13px] font-medium text-[var(--text)]">运行趋势</div>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-3 text-[10px] text-[var(--text-3)]">
+            <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.ok }} />成功</span>
+            <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.fail }} />失败</span>
+            {hasLimit && <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.limit }} />限流</span>}
+          </div>
+          <Segmented
+            value={days}
+            options={[
+              { value: '7', label: '近 7 天' },
+              { value: '30', label: '近 30 天' },
+            ]}
+            onChange={onDaysChange}
+          />
+        </div>
+      </div>
+      <TrendBarChart items={items} />
+      {totalRuns > 0 && (
+        <div className="mt-2 text-right text-[10px] text-[var(--text-3)]">
+          窗口合计 <span className="tnum font-medium text-[var(--text-2)]">{totalRuns}</span> 次 · 成功率{' '}
+          <span className="tnum font-medium text-[var(--text-2)]">{fmtPct(ok / totalRuns)}</span> · 平均耗时{' '}
+          <span className="tnum font-medium text-[var(--text-2)]">{fmtMs(avgMs)}</span>
+        </div>
+      )}
     </div>
   )
 }
@@ -666,6 +788,25 @@ export default function MonitorPage() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
 
+  // J4：运行趋势 —— 独立 7/30 天迷你窗口（与统计窗口解耦），ref 保证 loadTrend 稳定可被 SSE 刷新复用
+  const [trendDays, setTrendDays] = useState<'7' | '30'>('7')
+  const [trend, setTrend] = useState<StatsTrendItem[] | null>(null)
+  const trendDaysRef = useRef<'7' | '30'>('7')
+  useEffect(() => {
+    trendDaysRef.current = trendDays
+  }, [trendDays])
+  const loadTrend = useCallback(async () => {
+    try {
+      const t = await statsApi.trend(Number(trendDaysRef.current))
+      setTrend(t)
+    } catch {
+      // 趋势卡片拉取失败不影响主统计，保留上次数据
+    }
+  }, [])
+  useEffect(() => {
+    loadTrend()
+  }, [loadTrend, trendDays])
+
   // 运行历史表格
   const [runs, setRuns] = useState<FlowRun[] | null>(null)
   const [runsTotal, setRunsTotal] = useState(0)
@@ -832,7 +973,8 @@ export default function MonitorPage() {
   const refresh = useCallback(() => {
     load()
     loadRuns()
-  }, [load, loadRuns])
+    loadTrend()
+  }, [load, loadRuns, loadTrend])
 
   useEffect(() => {
     setLoading(true)
@@ -957,12 +1099,13 @@ export default function MonitorPage() {
       setDeletingRun(null)
       loadRuns()
       load()
+      loadTrend()
     } catch (e: any) {
       toast.error(e.status === 403 ? '无权删除该运行记录' : `删除失败：${e.message}`)
     } finally {
       setDeleting(false)
     }
-  }, [deletingRun, loadRuns, load])
+  }, [deletingRun, loadRuns, load, loadTrend])
 
   /** H1：批量清理运行历史——保留最近 N 条（可选早于某日期），二次确认后执行并展示删除数量 */
   const doCleanup = useCallback(async () => {
@@ -981,12 +1124,13 @@ export default function MonitorPage() {
       setCleanupStep('form')
       loadRuns()
       load()
+      loadTrend()
     } catch (e: any) {
       toast.error(`清理失败：${e.message}`)
     } finally {
       setCleaning(false)
     }
-  }, [cleanupKeep, cleanupBefore, loadRuns, load])
+  }, [cleanupKeep, cleanupBefore, loadRuns, load, loadTrend])
 
   // D4：监控页无数据 → 引导去试运行
   if (data && s && s.runs === 0) {
@@ -1039,7 +1183,7 @@ export default function MonitorPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <button onClick={load} className="btn btn-ghost px-3" disabled={loading}>
+          <button onClick={refresh} className="btn btn-ghost px-3" disabled={loading}>
             {loading ? '刷新中…' : '刷新'}
           </button>
           <button onClick={exportCsv} className="btn btn-ghost px-3" disabled={exporting || loading}>
@@ -1176,6 +1320,16 @@ export default function MonitorPage() {
               tone={s.rate_limited > 0 ? 'amber' : undefined}
             />
           </div>
+
+          {/* J4：运行趋势（近 7/30 天 SVG 迷你柱状图，独立窗口；删除/清理运行后随刷新同步减少） */}
+          {trend === null ? (
+            <div className="card mt-4 p-4">
+              <SkeletonBlock className="h-3.5 w-24" />
+              <SkeletonBlock className="mt-4 h-36 w-full" />
+            </div>
+          ) : (
+            <TrendCard days={trendDays} onDaysChange={setTrendDays} items={trend} />
+          )}
 
           <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
             {/* 按天运行量 */}
