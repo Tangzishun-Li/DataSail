@@ -6,7 +6,7 @@
 
 - 官网：`website/index.html`（随 Run16 落地）
 - 源码：[https://github.com/Tangzishun-Li/DataSail](https://github.com/Tangzishun-Li/DataSail)
-- 状态：开发迭代中 · 构建 ✅（pytest / tsc / vite build / Playwright 冒烟）· 版本 v0.1.0（统一版本口径见 docs/versioning.md，随 Run16 落地）
+- 状态：开发迭代中 · 构建 ✅（pytest / tsc / vite build / Playwright 冒烟）· 版本 v1.1.0（版本号单一来源：backend/app/config.py `APP_VERSION`，统一版本口径见 docs/versioning.md）
 
 ## 功能矩阵
 
@@ -17,21 +17,30 @@
 | | 流程模板库：空白骨架 / 查询→过滤→输出 / 常量数据演示 + 15 套场景模板（模板选择器） |
 | | 节点分组 + 批量操作（框选成组、组内整体移动、复制/删除/对齐）；节点右键菜单（复制/删除/断开全部连线） |
 | | 字段字典（字段名→中文备注，随 DSL 持久化）、节点备注多行编辑、试运行中间输出（节点名/行数/字段数 + 画布定位）、调用记录弹窗 |
-| | 流程管理：复制 / 归档 / 导入导出 / 只读分享 / 版本对比与回滚 / 测试用例集（保存参数与期望输出，一键回归逐行 diff） |
-| **数据接入** | 数据源管理：MySQL / PostgreSQL / SQLite（密码 Fernet 加密落库） |
+| | 流程管理：复制 / 归档 / 导入导出 / 只读分享（全局管理弹窗：剩余天数倒计时 + 即将过期高亮 + 一键撤销）/ 版本对比与回滚 / 测试用例集（保存参数与期望输出，一键回归逐行 diff）；流程星标收藏（starred 字段 + 列表置顶排序） |
+| | 发布前体检面板：试运行/发布前静态校验（孤立节点/缺参/未连线），错误/警告分级 +「未发现问题 ✓」态（便签节点豁免） |
+| | 节点搜索定位：Ctrl/Cmd+F 按名称/类型/数据源过滤，↑↓ 选择 + Enter 居中高亮 |
+| | 编辑防抖自动保存：dirty 后 9s 静默落库，失败保持 dirty 并 10s 重试 |
+| | 快捷键速查面板：「?」键唤起，内容与代码实际快捷键一一对应 |
+| **数据接入** | 数据源管理：MySQL / PostgreSQL / SQLite（密码 Fernet 加密落库）；数据源标签治理（tags 字段，存量库自动补列；列表 chips / 筛选条 + 画布下拉标签展示） |
+| | 数据源健康状态：连接测试结果落库（last_tested_at / last_test_ok）+ 列表三态徽标（绿/红/灰） |
 | | 文件数据源：CSV / Excel 上传（多 sheet、单元格类型自动识别、属性面板预览） |
 | | HTTP 请求节点：调用外部 REST API（URL/请求头/请求体 `{{参数}}` 模板、JSON 自动转数据帧、`data_path` 点分路径提取） |
 | | CSV 粘贴即用（无需数据库）；常量数据节点（粘贴 JSON 批量导入） |
 | **数据处理** | SQL 查询：`{{name}}` 绑定参数防注入 + sqlparse 只读校验（拦截 DDL/DML/多语句/危险函数）；SQL 节点支持 TTL 结果缓存（相同参数组合在缓存有效期秒内复用，定时/开放端口高频调用不再重复压库） |
 | | transform：map / filter / aggregate / dedup / compute / sort / limit |
-| | join（INNER/LEFT，重名字段自动加前缀）；union（合并/交集/差集）；branch 条件路由（true/false 出边逐条分流） |
+| | join（INNER/LEFT，重名字段自动加前缀；跨库 JOIN 识别：面板提示左右数据源来源 + 冲突列 `_2` 序号防覆盖）；union（合并/交集/差集）；branch 条件路由（true/false 出边逐条分流） |
 | | script 脚本计算（逐条表达式顺序求值，AST 白名单沙箱）；chart 图表节点（引擎聚合 + ECharts 渲染） |
 | **开放端口** | 一键发布为 REST API：`/api/open/{flow_id}/{version}`，版本号不可变（新版本不影响旧版本） |
-| | API Key 独立鉴权体系：绑定流程作用域、过期时间、每分钟限流（Redis 计数，无 Redis 降级内存） |
-| | POST / GET / HEAD 三种调用方式；query 参数自动转类型；分页（total/page/page_size）；CSV 导出（`format=csv` 或 `Accept: text/csv`） |
-| | Webhook 公开触发（token 即密钥，运行最新已发布版本）；运行历史入账（open/debug/schedule/webhook 来源，参数只记名称不记值） |
-| **运维监控** | 监控页：按天运行量/成功率/平均耗时（近 7/30 天）、Top 流程调用量/失败数、来源分布、限流次数，30s 自动刷新 |
+| | API Key 独立鉴权体系：绑定流程作用域、过期时间、每分钟限流（Redis 计数，无 Redis 降级内存）；使用审计（last_used_at 落库 + 列表「最近使用」列，僵尸 Key 一眼可见） |
+| | POST / GET / HEAD 三种调用方式；query 参数自动转类型；分页（total/page/page_size）；CSV 导出（`format=csv` 或 `Accept: text/csv`）；流式输出（`?stream=1` 大结果集 chunked 边算边发，超行数上限截断 + meta 提示） |
+| | Webhook 公开触发（token 即密钥，运行最新已发布版本）；投递保障（失败指数退避重试 1s/5s/30s + 投递日志 + 全败站内通知 1h 去重）；运行历史入账（open/debug/schedule/webhook 来源，参数只记名称不记值） |
+| **运维监控** | 监控页：按天运行量/成功率/平均耗时（近 7/30 天/自定义时间范围）、Top 流程调用量/失败数、来源分布、限流次数；SSE 事件实时刷新（运行完成/失败即时更新，连接断开自动降级 30s 轮询兜底） |
 | | 定时任务：5 段 cron（Asia/Shanghai）、Celery beat 每 30s 扫描到期任务、`{{today}}/{{yesterday}}/{{now}}` 占位符、暂停/恢复/立即运行 |
+| | 站内通知中心：顶栏铃铛 + 未读红点 + 右侧抽屉列表（定时任务失败重试耗尽、API Key 即将过期/已过期/用量接近上限、Webhook 投递全败 1h 去重），SSE 推送红点即时出现 |
+| | 工作台首页（登录默认落地页）：流程/数据源/API Key 数量 + 今日运行次数统计卡、最近运行动态、快捷新建流程 |
+| | 运行历史管理：单条删除 / 批量清理（保留最近 N 条，默认 100，二次确认）；运行详情一键导出结果 CSV / JSON（CSV UTF-8 BOM 中文不乱码，JSON `{records, meta}`，超 1 万行截断 + 提示） |
+| | 前端请求层健壮性：统一错误分类 toast（500 / 超时 / 502 / 断网）+ GET 自动重试（幂等请求精确 +2，POST 不重试） |
 | | 多用户与权限：JWT 登录、资源归属隔离（普通用户仅见自己，越权统一 404）、管理员用户管理（创建/重置密码/禁用，防自锁） |
 | | 内置文档页（操作手册 + 思维导图） |
 | **桌面端** | Tauri 2 桌面客户端（macOS）：与 Web 版完全同源前端，一键脚本自动拉起后端 |
