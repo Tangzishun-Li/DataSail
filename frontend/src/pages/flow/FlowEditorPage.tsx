@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas, { nodeSearchActive } from '../../components/FlowCanvas'
+import { clearFlowContext, commandPaletteActive, registerFlowContext } from '../../components/CommandPalette'
 import JsonEditor from '../../components/JsonEditor'
 import ShareDialog from '../../components/ShareDialog'
 import { CanvasSkeleton, LoadError, TableSkeleton } from '../../components/Skeleton'
@@ -440,11 +441,24 @@ export default function FlowEditorPage() {
     return clearAutoSaveTimer
   }, [autoSaveKey, autoSave, clearAutoSaveTimer])
 
+  /* H1：向全局 ⌘K 命令面板注册当前流程上下文（节点搜索数据源；卸载/换流程即注销，
+     clearFlowContext 按 flowId 校验避免快速切换时误清新流程注册） */
+  useEffect(() => {
+    if (!dsl || !flowId) return
+    registerFlowContext({
+      flowId,
+      name,
+      nodes: dsl.nodes.map((n) => ({ id: n.id, label: n.label ?? '', type: n.type })),
+    })
+    return () => clearFlowContext(flowId)
+  }, [dsl, flowId, name])
+
   /* Ctrl/Cmd+S 保存（Shift 留给「发布 Ctrl/Cmd+Shift+S」，见下方快捷键组）；
-     F2：节点搜索浮层开启期间让位（Ctrl+F 内不触发保存） */
+     F2：节点搜索浮层开启期间让位（Ctrl+F 内不触发保存）；
+     H1：⌘K 命令面板开启期间同样让位（面板输入框内 Ctrl+S 不触发保存） */
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (nodeSearchActive.current) return
+      if (nodeSearchActive.current || commandPaletteActive.current) return
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && !e.shiftKey) {
         e.preventDefault()
         save()
@@ -662,10 +676,16 @@ export default function FlowEditorPage() {
   runDebugRef.current = runDebug
   const publishRef = useRef(publish)
   publishRef.current = publish
+  /* H1：⌘K 命令面板「发布当前流程」动作（publish 经 ref 取最新版，避免 effect 反复重挂） */
+  useEffect(() => {
+    const onPublish = () => publishRef.current()
+    window.addEventListener('datasail:publish', onPublish)
+    return () => window.removeEventListener('datasail:publish', onPublish)
+  }, [])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // F2：节点搜索浮层开启期间其他快捷键让位
-      if (nodeSearchActive.current) return
+      // F2：节点搜索浮层开启期间其他快捷键让位；H1：⌘K 命令面板开启期间同样让位
+      if (nodeSearchActive.current || commandPaletteActive.current) return
       const t = e.target as HTMLElement | null
       const tag = t?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return
