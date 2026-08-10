@@ -59,6 +59,30 @@ def _require_nodes(dsl: dict, action: str) -> None:
         raise HTTPException(status_code=422, detail=f"流程至少需要一个节点才能{action}")
 
 
+def _publish_version(
+    db: Session,
+    flow: Flow,
+    user: User,
+    request: Request,
+    action: str = "publish",
+    extra: dict | None = None,
+) -> str:
+    """发布当前 flow.dsl 为新版本：写 FlowVersion 行 + 递增 current_version + 审计。
+
+    publish 与 rollback（X2「回滚并发布 vN+1」）共用同一实现，避免两处重复。
+    返回新版本号；审计 detail 默认 {name, version}，extra 会合并进去（如 from_version）。
+    """
+    _require_nodes(flow.dsl, "发布")
+    version = _next_version(flow.current_version)
+    db.add(FlowVersion(flow_id=flow.id, version=version, dsl=flow.dsl))
+    flow.current_version = version
+    detail = {"name": flow.name, "version": version}
+    if extra:
+        detail.update(extra)
+    write_audit(db, user, action, "flow", flow.id, detail, ip=client_ip(request))
+    return version
+
+
 @router.get("", response_model=list[FlowOut])
 def list_flows(
     archived: bool = False,
@@ -323,14 +347,7 @@ def _regen_ids(dsl: dict) -> dict:
 @router.post("/{flow_id}/publish")
 def publish_flow(flow_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     flow = get_owned_or_404(db, Flow, flow_id, user)
-    _require_nodes(flow.dsl, "发布")
-    version = _next_version(flow.current_version)
-    db.add(FlowVersion(flow_id=flow.id, version=version, dsl=flow.dsl))
-    flow.current_version = version
-    write_audit(
-        db, user, "publish", "flow", flow.id,
-        {"name": flow.name, "version": version}, ip=client_ip(request),
-    )
+    version = _publish_version(db, flow, user, request)
     db.commit()
     logger.info("flow published flow_id=%s version=%s user=%s", flow.id, version, user.username)
     return {"flow_id": flow.id, "version": version, "url": f"/api/open/{flow.id}/{version}"}
@@ -397,28 +414,37 @@ def diff_flow_version(
 def rollback_flow(
     flow_id: int,
     version: str,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """一键回滚：用历史版本 DSL 替换当前草稿（可继续编辑）。
+    """X2 一键回滚并发布：用历史版本 DSL 覆盖当前 DSL，并按 _next_version 递增发布。
 
-    - 不覆盖任何已发布版本：版本历史原样保留，旧版本 URL 不受影响
-    - 再次发布时按 current_version 迭代出新版本号（如回滚到 v1 后再发布 → v3）
-    - 字段字典（field_notes）是用户的「备注表」，历史版本未带时保留当前的
+    语义=「回滚并发布 vN+1」：回滚后 current_version 指向新版本号（如回滚到 v1 后
+    current_version 变 v3），与手动 publish 同一条审计路径（action=rollback 写审计）。
+    历史版本本身不被覆盖/删除，旧版本 URL 不受影响。
+
+    失败场景均带中文错误：流程不存在/非归属/已删除 → 404「资源不存在」；
+    版本不存在 → 404「版本 {version} 不存在」。
     """
     flow = get_owned_or_404(db, Flow, flow_id, user)
     dsl = _copy.deepcopy(_load_version_dsl(db, flow, version))
-    if "field_notes" not in dsl:
-        notes = flow.dsl.get("field_notes")
-        if notes:
-            dsl["field_notes"] = notes
     _dsl_to_flow(flow, dsl)  # 校验：发布过的版本必然合法，防手改库的脏数据
     flow.dsl = dsl
+    new_version = _publish_version(
+        db, flow, user, request,
+        action="rollback", extra={"from_version": version},
+    )
     db.commit()
     db.refresh(flow)
+    logger.info(
+        "flow rolled back flow_id=%s from=%s version=%s user=%s",
+        flow.id, version, new_version, user.username,
+    )
     return {
         "flow_id": flow.id,
-        "version": version,
+        "version": new_version,
+        "from_version": version,
         "current_version": flow.current_version,
         "dsl": flow.dsl,
     }
