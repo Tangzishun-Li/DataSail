@@ -14,6 +14,7 @@ import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../../component
 import { aiApi, ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../../api/client'
 import RunDetailDrawer from '../../components/RunDetailDrawer'
 import { applyLayout, needsLayout } from '../../lib/layout'
+import { fmtTime } from '../../lib/time'
 import { toast } from '../../lib/toast'
 import { checkFlowHealth } from '../../lib/healthcheck'
 import type { HealthIssue } from '../../lib/healthcheck'
@@ -1648,7 +1649,7 @@ export default function FlowEditorPage() {
                         title="点击查看运行详情（入参/出参/节点耗时瀑布）"
                       >
                         <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">
-                          {r.created_at ? new Date(r.created_at).toLocaleString() : '—'}
+                          {fmtTime(r.created_at)}
                         </td>
                         <td className="px-3 py-2">
                           <span className={`badge ${r.source === 'debug' ? '' : r.source === 'schedule' ? 'badge-violet' : r.source === 'webhook' ? 'badge-amber' : 'badge-blue'}`}>

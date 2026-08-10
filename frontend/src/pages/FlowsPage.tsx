@@ -9,6 +9,7 @@ import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { copyText } from '../lib/clipboard'
 import { Skeleton, Stagger, useCountUp } from '../lib/motion'
 import { getPageSize } from '../lib/prefs'
+import { fmtRelative } from '../lib/time'
 import { toast } from '../lib/toast'
 import { FLOW_TEMPLATES, bindTemplateDatasource, getTemplate } from '../lib/templates'
 import TemplatePickerModal from '../components/TemplatePickerModal'
@@ -45,19 +46,6 @@ interface FlowItem {
   /** F9：星标收藏（列表置顶） */
   starred: boolean
   updated_at: string | null
-}
-
-function formatTime(iso: string | null): string {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return '—'
-  const now = Date.now()
-  const diff = now - d.getTime()
-  if (diff < 60_000) return '刚刚'
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 type Filter = 'all' | 'published' | 'draft' | 'archived'
@@ -645,7 +633,7 @@ export default function FlowsPage() {
                   <p className="mt-1.5 line-clamp-2 min-h-[2em] text-xs leading-snug text-[var(--text-3)]">{f.description || '暂无描述'}</p>
                   <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--text-3)]">
                     <span className="truncate">
-                      #{f.id} · 更新于 {formatTime(f.updated_at)}
+                      #{f.id} · 更新于 {fmtRelative(f.updated_at)}
                     </span>
                     {f.current_version && !f.archived && (
                       <button

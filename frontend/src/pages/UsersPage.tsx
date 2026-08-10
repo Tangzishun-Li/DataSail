@@ -3,6 +3,7 @@ import { getMe, usersApi } from '../api/client'
 import { ConfirmDialog, Modal, Toggle } from '../components/ui'
 import EmptyState from '../components/EmptyState'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
+import { fmtTime } from '../lib/time'
 import { toast } from '../lib/toast'
 import type { User } from '../types'
 
@@ -171,7 +172,7 @@ export default function UsersPage() {
                         <span className="text-[11px] text-[var(--text-2)]">{u.is_active ? '启用' : '已禁用'}</span>
                       </span>
                     </td>
-                    <td className="text-[var(--text-2)]">{u.created_at ? new Date(u.created_at).toLocaleString() : '-'}</td>
+                    <td className="text-[var(--text-2)]">{fmtTime(u.created_at, '-')}</td>
                     <td className="text-right">
                       <div className="flex justify-end opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
                         <button

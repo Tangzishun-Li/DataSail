@@ -5,6 +5,7 @@
 // 因此历史分享只展示前缀与创建/过期时间，完整链接需重新生成后才能再次复制。
 import { useCallback, useEffect, useState } from 'react'
 import { flowApi, getApiBase } from '../api/client'
+import { fmtTime, parseServerTime } from '../lib/time'
 import { ConfirmDialog, Modal } from './ui'
 
 interface ShareInfo {
@@ -121,8 +122,8 @@ export default function ShareDialog({
     }
   }
 
-  const fmt = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
-  const expired = (iso: string | null) => !!iso && new Date(iso).getTime() < Date.now()
+  const fmt = (iso: string | null) => fmtTime(iso)
+  const expired = (iso: string | null) => !!iso && (parseServerTime(iso)?.getTime() ?? 0) < Date.now()
 
   return (
     <Modal

@@ -4,6 +4,7 @@ import { apiKeyApi, dataSourceApi, flowApi, getApiBase, getMe, runsApi } from '.
 import EmptyState from '../components/EmptyState'
 import { LoadError, SkeletonBlock } from '../components/Skeleton'
 import { useCountUp, useInView } from '../lib/motion'
+import { fmtRelative } from '../lib/time'
 import type { FlowRun } from '../types'
 
 /* ================= F8 工作台首页：登录默认落地页 =================
@@ -14,18 +15,6 @@ const STATUS_LABEL: Record<string, string> = { ok: '成功', error: '失败', ra
 const SOURCE_LABEL: Record<string, string> = { open: '开放端口', debug: '试运行', schedule: '定时任务', webhook: 'Webhook' }
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
-
-/** 相对时间：刚刚 / N 分钟前 / N 小时前 / 具体时间（与流程列表同款） */
-function formatTime(iso: string | null): string {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return '—'
-  const diff = Date.now() - d.getTime()
-  if (diff < 60_000) return '刚刚'
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
-}
 
 const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms} ms`)
 
@@ -334,7 +323,7 @@ export default function DashboardPage() {
                   <span className="tnum hidden shrink-0 text-[11px] text-[var(--text-3)] md:block">
                     {r.row_count != null ? `${r.row_count} 行` : fmtMs(r.duration_ms)}
                   </span>
-                  <span className="shrink-0 text-[11px] text-[var(--text-3)]">{formatTime(r.created_at)}</span>
+                  <span className="shrink-0 text-[11px] text-[var(--text-3)]">{fmtRelative(r.created_at)}</span>
                 </button>
               ))}
             </div>
@@ -384,7 +373,7 @@ export default function DashboardPage() {
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12px] font-medium text-[var(--text)]">{f.name}</span>
-                    <span className="block text-[10px] text-[var(--text-3)]">更新于 {formatTime(f.updated_at)}</span>
+                    <span className="block text-[10px] text-[var(--text-3)]">更新于 {fmtRelative(f.updated_at)}</span>
                   </span>
                   {f.current_version ? (
                     <span className="badge badge-blue shrink-0">已发布</span>

@@ -5,6 +5,7 @@
 // 因此一览里无法复制完整链接（需要完整链接请进具体流程的分享管理重新生成）。
 import { useCallback, useEffect, useState } from 'react'
 import { flowApi } from '../api/client'
+import { fmtTime } from '../lib/time'
 import { ConfirmDialog, Modal } from './ui'
 
 interface ShareOverviewItem {
@@ -82,7 +83,7 @@ export default function SharesDialog({
     }
   }
 
-  const fmt = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
+  const fmt = (iso: string | null) => fmtTime(iso)
   /** 剩余天数展示：≤2 天橙色高亮 + 「即将过期」徽标 */
   const daysLabel = (it: ShareOverviewItem) => {
     if (it.remaining_days <= 0) return { text: '已过期', urgent: true }
