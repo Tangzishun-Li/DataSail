@@ -5,15 +5,17 @@ import EmptyState from '../components/EmptyState'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Select } from '../components/ui'
 import { copyText } from '../lib/clipboard'
+import { fmtTime, parseServerTime } from '../lib/time'
 import { toast } from '../lib/toast'
 import DebugDrawer from '../components/DebugDrawer'
 import type { ApiKeyItem } from '../types'
 
 const EMPTY_FORM = { name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' }
 
-/** ISO 时间 → datetime-local 输入框值（本地时区） */
+/** 服务端时间串 → datetime-local 输入框值（本地时区） */
 const toLocalInput = (iso: string) => {
-  const d = new Date(iso)
+  const d = parseServerTime(iso)
+  if (!d) return ''
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
@@ -23,16 +25,9 @@ const EXPIRY_WINDOW_MS = 7 * DAY_MS
 /** 顶部预警条关闭标记（sessionStorage，仅本次会话记住） */
 const BANNER_KEY = 'apikeys_expiry_banner_dismissed'
 
-/** H2：后端 SQLite 存 naive UTC（无时区后缀），补 Z 按 UTC 解析，避免本地时区偏移 */
-function parseBackendTime(iso: string | null): Date | null {
-  if (!iso) return null
-  const d = new Date(/[zZ]|[+-]\d\d:\d\d$/.test(iso) ? iso : iso + 'Z')
-  return Number.isNaN(d.getTime()) ? null : d
-}
-
-/** H2：ISO 时间 → 相对时间（刚刚 / N 分钟前 / N 小时前 / 昨天 / M月D日） */
+/** H2：服务端时间串 → 相对时间（刚刚 / N 分钟前 / N 小时前 / 昨天 / M月D日） */
 function relativeTime(iso: string): string {
-  const d = parseBackendTime(iso)
+  const d = parseServerTime(iso)
   if (!d) return '—'
   const diff = Date.now() - d.getTime()
   if (diff < 60 * 1000) return '刚刚'
@@ -45,7 +40,7 @@ function relativeTime(iso: string): string {
 /** 过期预警：7 天内 → soon（黄徽章），已过期 → expired（红徽章），永久 → none */
 function expiryState(k: ApiKeyItem): { kind: 'none' | 'ok' | 'soon' | 'expired'; days?: number } {
   if (!k.expires_at) return { kind: 'none' }
-  const ms = new Date(k.expires_at).getTime() - Date.now()
+  const ms = (parseServerTime(k.expires_at)?.getTime() ?? 0) - Date.now()
   if (ms < 0) return { kind: 'expired' }
   if (ms <= EXPIRY_WINDOW_MS) return { kind: 'soon', days: Math.max(1, Math.ceil(ms / DAY_MS)) }
   return { kind: 'ok' }
@@ -86,13 +81,15 @@ export default function ApiKeysPage() {
   /** S3：按 expires_at 升序（即将到期/已过期排前），无过期时间排最后（后端列表接口不支持排序，前端排） */
   const sortedKeys = [...keys].sort((a, b) => {
     if (sortByRecent) {
-      const ta = a.last_used_at ? (parseBackendTime(a.last_used_at)?.getTime() ?? -1) : -1
-      const tb = b.last_used_at ? (parseBackendTime(b.last_used_at)?.getTime() ?? -1) : -1
+      const ta = a.last_used_at ? (parseServerTime(a.last_used_at)?.getTime() ?? -1) : -1
+      const tb = b.last_used_at ? (parseServerTime(b.last_used_at)?.getTime() ?? -1) : -1
       return tb - ta // 最近使用在前，从未使用（-1）垫底
     }
     if (!a.expires_at) return 1
     if (!b.expires_at) return -1
-    return new Date(a.expires_at).getTime() - new Date(b.expires_at).getTime()
+    const ta = parseServerTime(a.expires_at)?.getTime() ?? 0
+    const tb = parseServerTime(b.expires_at)?.getTime() ?? 0
+    return ta - tb
   })
   const soonCount = keys.filter((k) => expiryState(k).kind === 'soon').length
   const expiredCount = keys.filter((k) => expiryState(k).kind === 'expired').length
@@ -362,7 +359,8 @@ export default function ApiKeysPage() {
                     {k.expires_at ? (
                       <div className="flex items-center gap-1.5 whitespace-nowrap">
                         <span className={exp.kind === 'expired' ? 'text-[var(--text-danger)]' : 'text-[var(--text-2)]'}>
-                          {new Date(k.expires_at).toLocaleString()}
+                          {fmtTime(k.expires_at)}
+
                         </span>
                         {exp.kind === 'soon' && <span className="badge badge-amber ds-fade-in">{exp.days} 天后过期</span>}
                         {exp.kind === 'expired' && <span className="badge badge-red ds-fade-in">已过期</span>}
@@ -373,7 +371,7 @@ export default function ApiKeysPage() {
                   </td>
                   <td>
                     {k.last_used_at ? (
-                      <span className="whitespace-nowrap text-[var(--text-2)]" title={parseBackendTime(k.last_used_at)?.toLocaleString() ?? ''}>
+                      <span className="whitespace-nowrap text-[var(--text-2)]" title={fmtTime(k.last_used_at, '')}>
                         {relativeTime(k.last_used_at)}
                       </span>
                     ) : (

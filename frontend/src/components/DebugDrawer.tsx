@@ -2,6 +2,7 @@
 // 支持 API Key 或当前登录态两种鉴权；一键复制 curl；复用运行历史接口展示调用记录。
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { flowApi, getApiBase, getToken, openApiApi, openApiUrl, runsApi } from '../api/client'
+import { fmtTime } from '../lib/time'
 import { Segmented, Select } from './ui'
 import type { FlowRun } from '../types'
 
@@ -507,7 +508,8 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
                   {history.map((r) => (
                     <tr key={r.id}>
                       <td className="whitespace-nowrap text-[12px] text-[var(--text-2)]">
-                        {r.created_at ? new Date(r.created_at).toLocaleString() : '—'}
+                        {fmtTime(r.created_at)}
+
                       </td>
                       <td>
                         <span

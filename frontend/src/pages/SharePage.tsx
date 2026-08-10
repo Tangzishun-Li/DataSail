@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { flowApi, getApiBase, getToken } from '../api/client'
+import { fmtTime } from '../lib/time'
 import type { FlowDSL, NodeType } from '../types'
 import { NODE_META } from '../types'
 
@@ -182,7 +183,6 @@ export default function SharePage() {
     }
   }
 
-  const fmtExpiry = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
   const loggedIn = !!getToken()
 
   return (
@@ -197,7 +197,7 @@ export default function SharePage() {
         {data && (
           <span className="ml-2 hidden items-center gap-1.5 text-[11px] text-[var(--text-3)] sm:flex">
             <ClockIcon />
-            有效期至 {fmtExpiry(data.expires_at)}
+            有效期至 {fmtTime(data.expires_at)}
           </span>
         )}
         <div className="ml-auto flex items-center gap-2">

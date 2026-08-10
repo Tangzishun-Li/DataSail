@@ -7,6 +7,7 @@ import { LoadError, SkeletonBlock, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
 import { motionClasses, useCountUp, useInView } from '../lib/motion'
 import { connectSse } from '../lib/sse'
+import { fmtTime, parseServerTime } from '../lib/time'
 import { toast } from '../lib/toast'
 import type { FlowRun, RunDiff, RunDiffRow, StatsOverview, StatsTrendItem } from '../types'
 
@@ -51,8 +52,8 @@ const csvCell = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`
 
 const fmtCsvTime = (iso?: string | null) => {
   if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
+  const d = parseServerTime(iso)
+  if (!d) return iso
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
 }
 
@@ -80,7 +81,6 @@ const pad2 = (n: number) => String(n).padStart(2, '0')
 const fmtPct = (r: number) => `${(r * 100).toFixed(1)}%`
 const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms} ms`)
 const fmtDay = (iso: string) => iso.slice(5) // MM-DD
-const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
 
 /* ---------- 统计卡小图标（内联 SVG，零依赖） ---------- */
 const IcActivity = () => (
@@ -1044,6 +1044,8 @@ export default function MonitorPage() {
   )
 
   // 统计窗口起点（与 stats overview 的 window_start 对齐，运行历史按此过滤）
+  // window_start 是后端按 Asia/Shanghai 自然日算出的 naive 日期，前端按「本地日期
+  // 零点」解析即与用户日历一致（此处非服务端时刻串，不走 parseServerTime）。
   const windowStartMs = useMemo(() => {
     if (!data?.window_start) return 0
     const d = new Date(`${data.window_start}T00:00:00`)
@@ -1056,7 +1058,11 @@ export default function MonitorPage() {
       if (statusFilter && r.status !== statusFilter) return false
       if (sourceFilter && r.source !== sourceFilter) return false
       if (flowFilter && String(r.flow_id) !== flowFilter) return false
-      if (windowStartMs && r.created_at && new Date(r.created_at).getTime() < windowStartMs) return false
+      // r.created_at 为服务端 naive UTC 时刻串，须按 UTC 解析后再与本地零点比较
+      if (windowStartMs && r.created_at) {
+        const t = parseServerTime(r.created_at)
+        if (t && t.getTime() < windowStartMs) return false
+      }
       return true
     })
   }, [runs, statusFilter, sourceFilter, flowFilter, windowStartMs])
@@ -1452,7 +1458,8 @@ export default function MonitorPage() {
                         title="点击查看运行详情（脱敏参数/响应预览/耗时）"
                       >
                         <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-[var(--text-2)]">
-                          {r.created_at ? new Date(r.created_at).toLocaleString() : '—'}
+                          {fmtTime(r.created_at)}
+
                         </td>
                         <td className="max-w-[180px] truncate px-3 py-2 text-[var(--text)]" title={r.flow_name ?? `#${r.flow_id}`}>
                           {r.flow_name ?? (r.flow_id ? `#${r.flow_id}` : '—')}

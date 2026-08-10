@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import EmptyState from './EmptyState'
 import { LoadError, SkeletonBlock } from './Skeleton'
 import { aiApi, ApiError, flowApi, runsApi } from '../api/client'
+import { fmtTime } from '../lib/time'
+
 import { toast } from '../lib/toast'
 import type { FlowDSL, FlowRun } from '../types'
 import AiExplainDialog from './AiExplainDialog'
@@ -326,7 +328,7 @@ export default function RunDetailDrawer({
                     <span>
                       时间：
                       <span className="font-mono text-[var(--text)]">
-                        {run.started_at || run.created_at ? new Date(run.started_at || run.created_at!).toLocaleString() : '—'}
+                        {fmtTime(run.started_at || run.created_at)}
                       </span>
                     </span>
                     {/* L2：运行中的运行给取消入口 */}

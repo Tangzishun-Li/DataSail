@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { notificationsApi } from '../api/client'
 import { connectSse } from '../lib/sse'
+import { fmtRelativeShort } from '../lib/time'
 import type { NotificationItem } from '../types'
 import EmptyState from './EmptyState'
 
@@ -21,22 +22,6 @@ import EmptyState from './EmptyState'
  * ds-glass 带 backdrop-filter，会成为 position:fixed 的包含块，直接把
  * 抽屉 overlay 压缩成顶栏高度；portal 到 body 才能全屏。
  */
-
-/* 相对时间：刚刚 / N 分钟前 / N 小时前 / N 天前 / 月日 */
-const fmtTime = (iso: string | null) => {
-  if (!iso) return ''
-  const t = new Date(iso).getTime()
-  if (Number.isNaN(t)) return ''
-  const diff = Date.now() - t
-  const min = Math.floor(diff / 60000)
-  if (min < 1) return '刚刚'
-  if (min < 60) return `${min} 分钟前`
-  const h = Math.floor(min / 60)
-  if (h < 24) return `${h} 小时前`
-  const d = Math.floor(h / 24)
-  if (d < 7) return `${d} 天前`
-  return new Date(iso).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
-}
 
 const KIND_META: Record<
   NotificationItem['kind'],
@@ -302,7 +287,7 @@ export default function NotificationCenter() {
                           <div className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-[var(--text-3)]">{n.body}</div>
                         )}
                         <div className="mt-1 flex items-center justify-between">
-                          <span className="text-[10px] text-[var(--text-3)]">{fmtTime(n.created_at)}</span>
+                          <span className="text-[10px] text-[var(--text-3)]">{fmtRelativeShort(n.created_at)}</span>
                           {!n.read && (
                             <button
                               onClick={(e) => {
