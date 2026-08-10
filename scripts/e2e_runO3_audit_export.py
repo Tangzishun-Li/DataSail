@@ -102,9 +102,11 @@ def main():
           str(parsed[0]))
     check("API 导出行数与列表一致", len(parsed) - 1 == len(listed["items"]),
           f"csv={len(parsed)-1} list={len(listed['items'])}")
-    api_detail = json.loads(parsed[1][6])
-    check("detail 单元格为 JSON 文本且含中文流程名", isinstance(api_detail, dict) and "甲" in api_detail.get("name", ""),
-          str(api_detail)[:80])
+    # 导出行按 id 倒序，第一行是最新创建的流程（丙）——「甲」可能出现在任意行，逐行检查
+    api_details = [json.loads(r[6]) for r in parsed[1:]]
+    check("detail 单元格为 JSON 文本且含中文流程名",
+          all(isinstance(d, dict) for d in api_details) and any("甲" in d.get("name", "") for d in api_details),
+          str(api_details[0])[:80])
 
     with sync_playwright() as p:
         browser = p.chromium.launch()
