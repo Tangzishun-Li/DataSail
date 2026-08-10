@@ -150,7 +150,10 @@ class FlowOut(BaseModel):
     # H6：软删除回收站（null = 正常；非空 = 已删除，前端回收站视图展示）
     deleted_at: datetime | None = None
     owner_id: int | None = None
+    created_at: datetime | None = None
     updated_at: datetime | None = None
+    # M1：列表自动摘要「N 个节点」由 Flow.node_count 属性推导（无存储字段）
+    node_count: int = 0
 
     class Config:
         from_attributes = True
