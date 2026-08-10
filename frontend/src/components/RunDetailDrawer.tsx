@@ -16,13 +16,16 @@ import { ConfirmDialog } from './ui'
  * - 耗时/状态徽标、错误红色块；
  * - 历史数据（has_detail=false，无快照字段）→ EmptyState「该版本未记录详情」。
  *
- * L2：running 行提供「取消运行」入口（确认弹窗 → POST cancel → onCancelled 刷新）。
+ * L2：running 行提供「取消运行」入口（确认弹窗 → POST cancel → onCancelled 刷新）；
+ * L5：运行有参数快照时提供「重新运行」——确认弹窗预览参数（脱敏），
+ *   调 POST /api/runs/{id}/rerun 以最新已发布版本重跑，toast 新运行 id 并通知列表刷新。
  */
 const SOURCE_LABEL: Record<string, string> = {
   open: '开放端口',
   debug: '试运行',
   schedule: '定时任务',
   webhook: 'Webhook',
+  rerun: '重新运行',
 }
 
 const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms} ms`)
@@ -120,6 +123,7 @@ export default function RunDetailDrawer({
   onClose,
   flowDsl,
   onCancelled,
+  onRerun,
 }: {
   run: FlowRun | null
   loading: boolean
@@ -130,6 +134,8 @@ export default function RunDetailDrawer({
   flowDsl?: FlowDSL | null
   /** L2：取消成功后回调（监控页刷新列表并关闭抽屉） */
   onCancelled?: () => void
+  /** L5：重跑成功后通知列表刷新（监控页复用 loadRuns / SSE 机制） */
+  onRerun?: () => void
 }) {
   // Esc 关闭：用 capture 阶段监听，避免与 Modal 等 bubble 监听器同处一个派发队列时
   // 被 React 的同步 flush（先注册者 setState 触发重渲染 → 中途移除后注册者监听器）吞掉。
@@ -181,6 +187,13 @@ export default function RunDetailDrawer({
   const params = run?.request_params_masked
   const paramsTruncated = !!(params && (params as any).__truncated__)
   const paramsKeys = paramsTruncated ? (params as any).keys ?? [] : []
+  // L5：有参数快照（脱敏快照 / 完整入参任一非空）才提供「重新运行」；
+  // 无参数运行与历史数据（has_detail=false）不显示。预览一律用脱敏快照，敏感值不进确认弹窗。
+  const hasParamsSnapshot =
+    !!run &&
+    ((params && Object.keys(params).length > 0) ||
+      (run.params && Object.keys(run.params).length > 0))
+  const rerunPreview = params && Object.keys(params).length > 0 ? params : run?.params ?? {}
   const preview = run?.output_preview
   const previewTotal = typeof preview?.total === 'number' ? preview.total : null
   const durations = run?.node_durations ?? {}
@@ -233,6 +246,24 @@ export default function RunDetailDrawer({
       onCancelled?.()
     } finally {
       setCancelling(false)
+    }
+  }
+
+  // L5：一键重跑——确认弹窗预览参数（脱敏），成功后 toast 新运行 id + 通知列表刷新
+  const [confirmRerun, setConfirmRerun] = useState(false)
+  const [rerunning, setRerunning] = useState(false)
+  const doRerun = async () => {
+    if (!run || rerunning) return
+    setRerunning(true)
+    try {
+      const nr = await runsApi.rerun(run.id)
+      toast.success(`已创建新运行 #${nr.id}，以最新已发布版本 ${nr.version} 执行中`)
+      setConfirmRerun(false)
+      onRerun?.()
+    } catch (e) {
+      toast.error(`重新运行失败：${e instanceof ApiError ? e.message : '网络错误'}`)
+    } finally {
+      setRerunning(false)
     }
   }
 
@@ -311,25 +342,38 @@ export default function RunDetailDrawer({
                     )}
                   </div>
 
-                  {/* I4：导出结果（快照非空才显示；blob 下载 run_{id}.csv / run_{id}.json） */}
-                  {run.has_snapshot && (
+                  {/* L5 重新运行 + I4 导出结果（各自按快照条件显示；重跑以最新已发布版本执行） */}
+                  {(hasParamsSnapshot || run.has_snapshot) && (
                     <div className="flex items-center justify-end gap-2">
-                      <button
-                        data-testid="run-export-csv"
-                        onClick={() => doExport('csv')}
-                        disabled={exporting !== null}
-                        className="btn btn-ghost px-2.5 py-1 text-[11px]"
-                      >
-                        {exporting === 'csv' ? '导出中…' : '导出 CSV'}
-                      </button>
-                      <button
-                        data-testid="run-export-json"
-                        onClick={() => doExport('json')}
-                        disabled={exporting !== null}
-                        className="btn btn-ghost px-2.5 py-1 text-[11px]"
-                      >
-                        {exporting === 'json' ? '导出中…' : '导出 JSON'}
-                      </button>
+                      {hasParamsSnapshot && (
+                        <button
+                          data-testid="run-rerun"
+                          onClick={() => setConfirmRerun(true)}
+                          className="btn btn-ghost px-2.5 py-1 text-[11px]"
+                        >
+                          ↻ 重新运行
+                        </button>
+                      )}
+                      {run.has_snapshot && (
+                        <button
+                          data-testid="run-export-csv"
+                          onClick={() => doExport('csv')}
+                          disabled={exporting !== null}
+                          className="btn btn-ghost px-2.5 py-1 text-[11px]"
+                        >
+                          {exporting === 'csv' ? '导出中…' : '导出 CSV'}
+                        </button>
+                      )}
+                      {run.has_snapshot && (
+                        <button
+                          data-testid="run-export-json"
+                          onClick={() => doExport('json')}
+                          disabled={exporting !== null}
+                          className="btn btn-ghost px-2.5 py-1 text-[11px]"
+                        >
+                          {exporting === 'json' ? '导出中…' : '导出 JSON'}
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -451,6 +495,7 @@ export default function RunDetailDrawer({
       </div>
 
 
+
       {/* K2：AI 运行错误分析弹窗（失败行入口） */}
       {explain && (
         <AiExplainDialog error={explain.error} flowDsl={explain.dsl} onClose={() => setExplain(null)} />
@@ -471,6 +516,27 @@ export default function RunDetailDrawer({
           }
           onConfirm={doCancel}
           onClose={() => setConfirmCancel(false)}
+        />
+      )}
+
+      {/* L5：重新运行确认弹窗（流程名 + 参数预览 JSON，脱敏快照） */}
+      {confirmRerun && run && (
+        <ConfirmDialog
+          title="重新运行"
+          confirmText={rerunning ? '运行中…' : '重新运行'}
+          message={
+            <div className="space-y-2">
+              <div>
+                将使用该运行的参数快照，以 <span className="font-semibold text-[var(--text)]">{run.flow_name || `流程 #${run.flow_id ?? '—'}`}</span>{' '}
+                的<b>最新已发布版本</b>重新执行，参数预览：
+              </div>
+              <pre className="max-h-48 overflow-auto rounded-md border border-[var(--border)] bg-[var(--bg0)] p-2 font-mono text-[10px] leading-relaxed text-[#d4d4d8]">
+                {JSON.stringify(rerunPreview, null, 2)}
+              </pre>
+            </div>
+          }
+          onConfirm={doRerun}
+          onClose={() => setConfirmRerun(false)}
         />
       )}
     </div>
