@@ -154,6 +154,8 @@ export default function FlowEditorPage() {
   void saveEpoch // 仅作渲染触发信号（值本身无意义）
   /** T7：最近一次成功保存/加载的时间戳（顶部「已保存 HH:MM」状态徽章） */
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null)
+  /** M13：保存请求进行中（AFFiNE 式「保存中…」瞬态反馈；请求发出→成功/失败回调之间为 true，纯展示层） */
+  const [saving, setSaving] = useState(false)
   const lastHashRef = useRef(window.location.hash)
 
   const snapshot = useCallback(
@@ -361,6 +363,7 @@ export default function FlowEditorPage() {
   const save = useCallback(
     async (opts?: { silent?: boolean }) => {
       if (!dsl) return
+      setSaving(true) // M13：请求发出瞬间亮「保存中…」（成功/失败回调后熄灭）
       try {
         await flowApi.update(flowId, { name, description, dsl: { ...dsl, field_notes: fieldNotes } })
         savedRef.current = snapshot()
@@ -371,6 +374,8 @@ export default function FlowEditorPage() {
       } catch (err: any) {
         flash(false, `保存失败：${err.message}`)
         throw err
+      } finally {
+        setSaving(false)
       }
     },
     [dsl, flowId, name, description, fieldNotes, snapshot]
@@ -1089,7 +1094,15 @@ export default function FlowEditorPage() {
             草稿
           </span>
         )}
-        {dirty ? (
+        {saving ? (
+          <span
+            className="ml-1 inline-flex items-center gap-1.5 rounded-md border border-[#71717a]/40 bg-[#71717a]/15 px-2 py-0.5 text-[10px] font-medium text-[#a1a1aa]"
+            title="正在保存修改…"
+          >
+            <i className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#a1a1aa]" />
+            保存中…
+          </span>
+        ) : dirty ? (
           <span className="ml-1 inline-flex items-center gap-1.5 rounded-md border border-[#fcd34d]/30 bg-[#fcd34d]/10 px-2 py-0.5 text-[10px] font-medium text-[#fcd34d]" title="有未保存的修改">
             <i className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#fcd34d]" />
             未保存
