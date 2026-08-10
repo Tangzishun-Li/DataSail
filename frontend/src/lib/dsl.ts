@@ -70,6 +70,44 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
   }
 }
 
+/* ---------- H2：节点类型就地转换（/ 斜杠菜单 + 右键「转换为…」） ---------- */
+
+/**
+ * 转换时可「同名同语义」迁移的字段兼容组：
+ * - params / timeout：SQL 源 ↔ HTTP 源（请求参数映射 + 执行超时语义一致）
+ * - has_header：CSV ↔ Excel 源（首行表头）
+ * 注意：start.params 是参数定义列表（[{name,type,required,…}]），与 SQL/HTTP 的
+ * name→表达式映射形状不同，不迁移（重置为新类型默认值）。join/transform/chart/
+ * note 等其余类型配置字段互不兼容，全部重置为默认（不残留旧字段，不报错）。
+ */
+const CONFIG_KEEP_GROUPS: Record<string, NodeType[]> = {
+  params: ['sql_source', 'http_source'],
+  timeout: ['sql_source', 'http_source'],
+  has_header: ['csv_source', 'excel_source'],
+}
+
+/** 类型转换后的配置：先取新类型默认值，再按兼容组搬移可保留字段（旧字段不残留）。 */
+export function convertNodeConfig(
+  fromType: NodeType,
+  toType: NodeType,
+  config: Record<string, any>
+): Record<string, any> {
+  const next = nodeDefaults(toType)
+  if (!config || typeof config !== 'object') return next
+  for (const [field, types] of Object.entries(CONFIG_KEEP_GROUPS)) {
+    if (types.includes(fromType) && types.includes(toType) && config[field] !== undefined) {
+      next[field] = config[field]
+    }
+  }
+  return next
+}
+
+/** 类型转换后的显示名：未改名（label 仍是旧类型默认名）→ 跟随新类型默认名；用户自定义名保留。 */
+export function convertNodeLabel(fromType: NodeType, toType: NodeType, label: string): string {
+  if (label === NODE_META[fromType].label) return NODE_META[toType].label
+  return label
+}
+
 export function dslToRf(dsl: FlowDSL, datasources?: { id: number; name: string }[]): { nodes: RFNode[]; edges: RFEdge[] } {
   // P1-1：节点 id → 显示名（上游引用在卡片/面板上以显示名呈现，不再泄漏内部 id）
   const nodeNames: Record<string, string> = {}
