@@ -300,8 +300,21 @@ def rerun_run(
         f = build_flow_model(flow.id, flow.name, version_row.dsl)
     except Exception as exc:  # noqa: BLE001 与开放端口 _build_flow 同口径：DSL 问题统一 422
         raise HTTPException(status_code=422, detail=f"DSL 校验失败: {exc}") from exc
-    engine = build_engine(db, user)
-    result = engine.run(f, params)
+    # U2：同流程并发互斥——同一流程同时只允许一个执行实例（试运行/调度/开放端口/
+    # Webhook/用例运行与重跑互斥），占用中 409。
+    from ..runner import acquire_flow_run, release_flow_run
+
+    if not acquire_flow_run(flow.id):
+        logger.warning(
+            "run rerun rejected flow busy source_run_id=%s flow_id=%s user=%s",
+            run_id, flow.id, user.username,
+        )
+        raise HTTPException(status_code=409, detail="该流程正在运行中，请稍后再试")
+    try:
+        engine = build_engine(db, user)
+        result = engine.run(f, params)
+    finally:
+        release_flow_run(flow.id)
     write_audit(
         db, user, "rerun", "run", r.id,
         {"flow_id": flow.id, "version": flow.current_version, "source": r.source},

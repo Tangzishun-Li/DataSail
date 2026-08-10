@@ -355,48 +355,63 @@ async def trigger_webhook(
     except Exception:  # noqa: BLE001
         params = {}
 
-    # L2：先落 running 行（拿 run_id 供监控页取消），所有重试尝试共用这一条记录
-    from .. import cancellation
-    from ..runner import build_cancel_check, start_run
+    # U2：同流程并发互斥——占用中返回 429（与 L4 触发限流同语义：不产生运行记录、
+    # 不写投递日志、不触发投递重试；调用方可按限流节奏稍后重试）。锁覆盖整个投递
+    # 过程（含 I3 重试退避），保证同一流程同时只有一个 webhook 投递在执行。
+    from ..runner import acquire_flow_run, release_flow_run
 
-    run = start_run(
-        db,
-        flow_id=flow.id,
-        version=flow.current_version,
-        source="webhook",
-        params_keys=list(params.keys()),
-        params=params,
-    )
-    cancellation.register(run.id)
+    if not acquire_flow_run(flow.id):
+        logger.warning(
+            "webhook trigger rejected flow busy webhook_id=%s flow_id=%s",
+            w.id,
+            flow.id,
+        )
+        return JSONResponse(status_code=429, content={"detail": "该流程正在运行中，请稍后再试"})
     try:
-        attempt: _Attempt | None = None
-        for n in range(1, len(RETRY_BACKOFFS) + 2):  # 1 次初始 + len(RETRY_BACKOFFS) 次重试
-            attempt = _attempt_delivery(db, flow, version_row, params, run.id)
-            ok = attempt.status_code < 400
-            _log_delivery(
-                db,
-                w.id,
-                status="success" if ok else "failed",
-                attempts=n,
-                latency_ms=attempt.latency_ms,
-                response_status=attempt.status_code,
-                response_snippet=attempt.detail if not ok else "",
-            )
-            if ok or attempt.cancelled:
-                # 成功 / 被用户取消：都不再重试（取消不是失败，重试只会浪费资源）
-                break
-            logger.warning(
-                "webhook delivery failed flow_id=%s attempt=%s/%s status=%s error=%s",
-                flow.id,
-                n,
-                len(RETRY_BACKOFFS) + 1,
-                attempt.status_code,
-                attempt.detail[:_SNIPPET_MAX],
-            )
-            if n <= len(RETRY_BACKOFFS):
-                await asyncio.sleep(RETRY_BACKOFFS[n - 1])
+        # L2：先落 running 行（拿 run_id 供监控页取消），所有重试尝试共用这一条记录
+        from .. import cancellation
+        from ..runner import build_cancel_check, start_run
+
+        run = start_run(
+            db,
+            flow_id=flow.id,
+            version=flow.current_version,
+            source="webhook",
+            params_keys=list(params.keys()),
+            params=params,
+        )
+        cancellation.register(run.id)
+        try:
+            attempt: _Attempt | None = None
+            for n in range(1, len(RETRY_BACKOFFS) + 2):  # 1 次初始 + len(RETRY_BACKOFFS) 次重试
+                attempt = _attempt_delivery(db, flow, version_row, params, run.id)
+                ok = attempt.status_code < 400
+                _log_delivery(
+                    db,
+                    w.id,
+                    status="success" if ok else "failed",
+                    attempts=n,
+                    latency_ms=attempt.latency_ms,
+                    response_status=attempt.status_code,
+                    response_snippet=attempt.detail if not ok else "",
+                )
+                if ok or attempt.cancelled:
+                    # 成功 / 被用户取消：都不再重试（取消不是失败，重试只会浪费资源）
+                    break
+                logger.warning(
+                    "webhook delivery failed flow_id=%s attempt=%s/%s status=%s error=%s",
+                    flow.id,
+                    n,
+                    len(RETRY_BACKOFFS) + 1,
+                    attempt.status_code,
+                    attempt.detail[:_SNIPPET_MAX],
+                )
+                if n <= len(RETRY_BACKOFFS):
+                    await asyncio.sleep(RETRY_BACKOFFS[n - 1])
+        finally:
+            cancellation.finish(run.id)
     finally:
-        cancellation.finish(run.id)
+        release_flow_run(flow.id)
 
     assert attempt is not None
     if attempt.cancelled:

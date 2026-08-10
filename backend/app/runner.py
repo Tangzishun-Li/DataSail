@@ -9,10 +9,18 @@
 - start_run / record_run / row_count：运行历史写入与输出行数统计。
   L2 运行取消：start_run 先落 status='running' 行（拿到 run_id 供取消端点用），
   record_run(run=...) 复用该行写终态；build_cancel_check 生成引擎取消检查闭包。
+- acquire_flow_run / release_flow_run / flow_run_guard：U2 同流程并发运行互斥
+  （进程内）。试运行 / 定时调度 / 开放端口 / Webhook / 重跑 / 用例运行六条引擎
+  执行入口统一接入，保证同一流程同一时刻只有一个执行实例，避免并发触发造成
+  重复副作用（重 SQL 双跑、HTTP 节点/写库节点双写双调用）。
+  限制：进程内互斥只覆盖单进程部署（默认 uvicorn 单 worker + 调度线程）；
+  多 worker / 多实例需 DB 级 running 标记，见 docs/roadmap.md 展望（未实现）。
 """
 from __future__ import annotations
 
-from typing import Any, Callable
+import threading
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator
 
 from sqlalchemy.orm import Session
 
@@ -23,6 +31,52 @@ from .engine.sqlguard import validate_readonly_sql
 from .engine.validator import DslValidationError, topological_order, validate, validate_groups, validate_sql_source_node, validate_window_node
 from .models import DataSource, FileAsset, FlowRun
 from .runlog import build_snapshot
+
+# ---------------------------------------------------------------------------
+# U2：同流程并发运行互斥（进程内）
+# ---------------------------------------------------------------------------
+# 同一流程同时只允许一个执行实例。六条引擎执行入口共用：
+#   flows.debug_run（试运行）→ 占用中 409
+#   scheduler.execute_schedule（定时调度 / 手动立即运行）→ 占用中跳过并推进下一周期
+#   open._execute（开放端口 API）→ 占用中 429（与 L4 限流语义一致）
+#   webhooks.trigger_webhook（公开触发）→ 占用中 429
+#   runs.rerun_run（运行重跑）→ 占用中 409
+#   testcases._run_case（用例运行）→ 占用中 409
+# 非阻塞 try-acquire：占用中立即拒绝，不等待、不死锁；调用方负责 try/finally 释放。
+# 覆盖范围仅单进程部署（默认 uvicorn 单 worker + 调度线程）；多 worker / 多实例
+# 部署需 DB 级 running 标记（docs/roadmap.md 展望，未实现）。
+_flow_run_lock = threading.Lock()
+_active_flow_runs: set[int] = set()
+
+
+class FlowRunBusyError(Exception):
+    """同一流程已在运行中（进程内互斥拒绝）。"""
+
+
+def acquire_flow_run(flow_id: int) -> bool:
+    """非阻塞获取「流程运行互斥」。True=获取成功；False=该流程正在运行中。"""
+    with _flow_run_lock:
+        if flow_id in _active_flow_runs:
+            return False
+        _active_flow_runs.add(flow_id)
+        return True
+
+
+def release_flow_run(flow_id: int) -> None:
+    """释放「流程运行互斥」（幂等：未持有也安全）。"""
+    with _flow_run_lock:
+        _active_flow_runs.discard(flow_id)
+
+
+@contextmanager
+def flow_run_guard(flow_id: int) -> Iterator[None]:
+    """同流程运行互斥上下文管理器：占用中抛 FlowRunBusyError；正常/异常路径均释放。"""
+    if not acquire_flow_run(flow_id):
+        raise FlowRunBusyError(f"流程 {flow_id} 正在运行中")
+    try:
+        yield
+    finally:
+        release_flow_run(flow_id)
 
 
 def build_flow_model(
