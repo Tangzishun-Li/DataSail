@@ -6,9 +6,11 @@ W5：列表接口增加 flow_name（导出 CSV 需要流程名）与 days 窗口
 I4：单次运行结果导出（GET /api/runs/{run_id}/export?format=csv|json）——
 快照 complete 导全部行，否则导预览行 + meta 截断标记（供 UI 提示「结果过大仅导出预览」）。
 
-L5：运行历史一键重跑（POST /api/runs/{run_id}/rerun）——复用该运行存储的
-入参快照（FlowRun.params，历史数据回退脱敏快照），以最新已发布版本重新执行
-（source='rerun'），流程已删除/未发布分别 409/400，返回新运行对象。
+L5/X1：运行历史一键重跑（POST /api/runs/{run_id}/rerun）——复用该运行存储的
+入参快照（FlowRun.params，历史数据回退脱敏快照），以「当时版本」重新执行：
+存储的 version 非空且流程仍发布该版本 → 用该版本 DSL 完整复现当时执行；
+否则回退最新已发布版本（source='rerun'），流程已删除/未发布分别 409/400，
+返回新运行对象。
 """
 from __future__ import annotations
 
@@ -272,13 +274,19 @@ def rerun_run(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """L5：运行历史一键重跑——复用该运行存储的入参快照，以「最新已发布版本」重新执行。
+    """L5/X1：运行历史一键重跑——复用该运行存储的入参快照，以「当时版本」重新执行。
 
     - 鉴权与可见性复用 _get_visible_run（不存在/他人流程统一 404）；
     - 入参取 FlowRun.params 完整快照（Run 13 起记录），历史数据缺失时回退
       脱敏快照 request_params_masked，再兜底空参（与「无参数运行」兼容）；
-    - 流程已删除 / 运行未关联流程 → 409；从未发布 / 已发布版本缺失 → 400（中文 detail）；
-    - 以 source='rerun' 落一条新运行（执行失败也落库，监控页可见），返回新运行对象。
+    - 版本快照语义（X1）：该运行存储的 version 非空且流程仍发布该版本 →
+      加载该版本 DSL（与 flows.py _load_version_dsl 同口径）完整复现当时执行；
+      否则回退流程当前已发布版本；流程已删除 / 未发布 / 已发布版本缺失 →
+      409 / 400（中文 detail）；
+    - 执行失败照常落 FlowRun 历史并返回 200 + 新运行对象（status=error，
+      与 debug-run K2 口径一致：结果体承载错误，不做 4xx/5xx 传输），
+      仅 DSL 无法构建时 422 带错误；
+    - 以 source='rerun' 落一条新运行，返回新运行对象。
     """
     r = _get_visible_run(db, user, run_id)
     if r.flow_id is None:
@@ -286,15 +294,27 @@ def rerun_run(
     flow = db.get(Flow, r.flow_id)
     if flow is None:
         raise HTTPException(status_code=409, detail="流程已删除，无法重新运行")
-    if not flow.current_version:
-        raise HTTPException(status_code=400, detail="流程尚未发布，无法重新运行")
+    # X1：版本快照优先——存储的 version 仍是已发布版本则完整复现当时 DSL；
+    # 否则（draft/历史脏版本/版本已不存在）回退最新已发布版本
+    version = r.version or ""
     version_row = (
         db.query(FlowVersion)
-        .filter(FlowVersion.flow_id == flow.id, FlowVersion.version == flow.current_version)
+        .filter(FlowVersion.flow_id == flow.id, FlowVersion.version == version)
         .first()
+        if version
+        else None
     )
     if version_row is None:
-        raise HTTPException(status_code=400, detail="已发布版本不存在，无法重新运行")
+        version = flow.current_version
+        if not version:
+            raise HTTPException(status_code=400, detail="流程尚未发布，无法重新运行")
+        version_row = (
+            db.query(FlowVersion)
+            .filter(FlowVersion.flow_id == flow.id, FlowVersion.version == version)
+            .first()
+        )
+        if version_row is None:
+            raise HTTPException(status_code=400, detail="已发布版本不存在，无法重新运行")
     params = r.params if r.params is not None else (r.request_params_masked or {})
     try:
         f = build_flow_model(flow.id, flow.name, version_row.dsl)
@@ -304,13 +324,13 @@ def rerun_run(
     result = engine.run(f, params)
     write_audit(
         db, user, "rerun", "run", r.id,
-        {"flow_id": flow.id, "version": flow.current_version, "source": r.source},
+        {"flow_id": flow.id, "version": version, "source": r.source},
         ip=client_ip(request),
     )
     new_run = record_run(
         db,
         flow_id=flow.id,
-        version=flow.current_version,
+        version=version,
         source="rerun",
         status="ok" if not result.error else "error",
         duration_ms=result.duration_ms,
@@ -326,7 +346,7 @@ def rerun_run(
     )
     logger.info(
         "run rerun source_run_id=%s flow_id=%s version=%s user=%s status=%s new_run_id=%s",
-        run_id, flow.id, flow.current_version, user.username, new_run.status, new_run.id,
+        run_id, flow.id, version, user.username, new_run.status, new_run.id,
     )
     return _row(new_run)
 

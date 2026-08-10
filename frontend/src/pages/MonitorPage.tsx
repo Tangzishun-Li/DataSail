@@ -848,6 +848,9 @@ export default function MonitorPage() {
   const [cancellingRun, setCancellingRun] = useState<FlowRun | null>(null)
   const [cancelling, setCancelling] = useState(false)
 
+  // X1：运行行「重跑」按钮（复用入参快照 + 当时版本 DSL；行内直接触发，无确认弹窗）
+  const [rerunningId, setRerunningId] = useState<number | null>(null)
+
   // S2：最近运行列表（全部来源，点行进详情抽屉）
   const [recent, setRecent] = useState<FlowRun[] | null>(null)
   const [recentError, setRecentError] = useState('')
@@ -1169,6 +1172,31 @@ export default function MonitorPage() {
       setCancelling(false)
     }
   }, [cancellingRun, cancelling, loadRuns, load])
+
+  /** X1：运行历史一键重跑（行内直接触发，复用入参快照 + 当时版本 DSL）→ toast 新运行 + 刷新列表 */
+  const doRerunRun = useCallback(
+    async (r: FlowRun) => {
+      if (rerunningId !== null) return
+      setRerunningId(r.id)
+      try {
+        const nr = await runsApi.rerun(r.id)
+        if (nr.status === 'ok') {
+          toast.success(`重跑成功：新运行 #${nr.id}（${nr.row_count} 行）`)
+        } else {
+          toast.success(`重跑完成：新运行 #${nr.id} 状态「${STATUS_LABEL[nr.status] ?? nr.status}」`)
+        }
+        loadRuns()
+        load()
+      } catch (e: any) {
+        toast.error(`重跑失败：${e.message || '网络错误'}`)
+        loadRuns()
+        load()
+      } finally {
+        setRerunningId(null)
+      }
+    },
+    [rerunningId, loadRuns, load]
+  )
 
   /** H1：删除单条运行记录（确认弹窗 → 调接口 → 刷新列表与统计） */
   const doDeleteRun = useCallback(async () => {
@@ -1650,6 +1678,22 @@ export default function MonitorPage() {
                     </td>
                     <td className="whitespace-nowrap text-right">
                       <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            doRerunRun(r)
+                          }}
+                          disabled={rerunningId !== null}
+                          title="复用该运行的入参快照与当时版本 DSL 重新执行（失败行红色强调）"
+                          className={`btn btn-ghost px-2 py-1 text-[11px] ${
+                            r.status === 'error'
+                              ? 'text-[var(--danger)] hover:bg-[var(--danger-soft)]'
+                              : ''
+                          }`}
+                          data-testid={`btn-rerun-run-${r.id}`}
+                        >
+                          {rerunningId === r.id ? '重跑中…' : '重跑'}
+                        </button>
                         {r.status === 'running' && (
                           <button
                             onClick={(e) => {
