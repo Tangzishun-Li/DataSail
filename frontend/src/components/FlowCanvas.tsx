@@ -1394,16 +1394,8 @@ export default function FlowCanvas({
     [updateNode]
   )
 
-  /* 便签「折叠/展开」：config.collapsed 标记（显示层状态，随 DSL 持久化） */
-  const toggleNoteCollapse = useCallback(
-    (nodeId: string) => {
-      const node = nodesRef.current.find((n) => n.id === nodeId)
-      if (!node) return
-      const cfg = (node.data as RFNodeData)?.config ?? {}
-      updateNode(nodeId, { config: { ...cfg, collapsed: !cfg.collapsed } })
-    },
-    [updateNode]
-  )
+  /* 便签「折叠/展开」：config.collapsed 标记（显示层状态，随 DSL 持久化）。
+     与 M4 标题条常驻折叠按钮共用上方 toggleNoteCollapse（928 行，refs 最新态 + pushHistory）。 */
 
   const flowNodeActions: FlowNodeActions = useMemo(
     () => ({
