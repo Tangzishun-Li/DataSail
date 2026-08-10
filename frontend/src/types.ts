@@ -77,6 +77,8 @@ export interface Flow {
   archived: boolean
   /** F9：星标收藏（列表置顶） */
   starred: boolean
+  /** H6：回收站——非空 = 已软删除（仅回收站视图返回），恢复后清空 */
+  deleted_at: string | null
   owner_id: number | null
   updated_at: string | null
 }

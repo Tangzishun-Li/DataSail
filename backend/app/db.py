@@ -81,7 +81,8 @@ _MIGRATE_COLUMNS = {
         "last_test_ok": "BOOLEAN",
     },
     # F9：流程星标收藏（列表置顶）
-    "flows": {"owner_id": "INTEGER", "starred": "BOOLEAN NOT NULL DEFAULT 0"},
+    # H6：软删除回收站（deleted_at 非空 = 已删除，存量库补列）
+    "flows": {"owner_id": "INTEGER", "starred": "BOOLEAN NOT NULL DEFAULT 0", "deleted_at": "DATETIME"},
     "api_keys": {
         "owner_id": "INTEGER",
         # H2 使用审计：存量库补列（空 = 从未使用）

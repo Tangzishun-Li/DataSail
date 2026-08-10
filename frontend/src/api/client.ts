@@ -299,7 +299,9 @@ export const aiApi = {
 }
 
 export const flowApi = {
-  list: (archived = false) => api<Flow[]>(`/api/flows${archived ? '?archived=true' : ''}`),
+  /** H6：trash=1 拉回收站（软删除，deleted_at 倒序） */
+  list: (archived = false, trash = false) =>
+    api<Flow[]>(`/api/flows${trash ? '?trash=1' : archived ? '?archived=true' : ''}`),
   create: (body: any) => api<Flow>('/api/flows', { method: 'POST', body: JSON.stringify(body) }),
   get: (id: number) => api<Flow>(`/api/flows/${id}`),
   getDsl: (id: number) => api<FlowDSL>(`/api/flows/${id}/dsl`),
@@ -307,7 +309,12 @@ export const flowApi = {
   patch: (id: number, body: any) => api<Flow>(`/api/flows/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   /** F9：星标收藏 / 取消收藏（列表置顶） */
   star: (id: number, starred: boolean) => api<Flow>(`/api/flows/${id}/star`, { method: 'PATCH', body: JSON.stringify({ starred }) }),
+  /** H6：删除 = 移入回收站（软删除，可恢复） */
   remove: (id: number) => api(`/api/flows/${id}`, { method: 'DELETE' }),
+  /** H6：回收站恢复（清空 deleted_at，原样可用） */
+  restore: (id: number) => api<Flow>(`/api/flows/${id}/restore`, { method: 'POST' }),
+  /** H6：彻底删除（仅回收站内，级联清理且不可恢复） */
+  permanentRemove: (id: number) => api(`/api/flows/${id}/permanent`, { method: 'DELETE' }),
   duplicate: (id: number) => api<Flow>(`/api/flows/${id}/duplicate`, { method: 'POST' }),
   publish: (id: number) => api(`/api/flows/${id}/publish`, { method: 'POST' }),
   versions: (id: number) => api(`/api/flows/${id}/versions`),

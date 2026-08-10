@@ -33,7 +33,8 @@ def view_shared_flow(token: str, db: Session = Depends(get_db)):
     if share is None or is_expired(share.expires_at):
         raise HTTPException(status_code=404, detail="分享链接不存在或已失效")
     flow = db.get(Flow, share.flow_id)
-    if flow is None or flow.archived:
+    # H6：软删除的流程分享按 404 处理（与「不存在/已归档」同一语义）
+    if flow is None or flow.archived or flow.deleted_at is not None:
         raise HTTPException(status_code=404, detail="分享链接不存在或已失效")
     dsl, warnings = sanitize_for_share(flow.dsl)
     return {
@@ -61,12 +62,14 @@ def _remaining_days(expires_at: datetime | None) -> int:
 
 @admin_router.get("")
 def list_my_shares(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """全部活跃分享一览：仅本人创建、未过期、流程未归档；按到期时间升序（最紧迫在前）。"""
+    """全部活跃分享一览：仅本人创建、未过期、流程未归档/未删除；按到期时间升序（最紧迫在前）。"""
     shares = (
         db.query(FlowShare)
         .join(Flow, Flow.id == FlowShare.flow_id)
         .filter(FlowShare.created_by == user.id)
         .filter(Flow.archived.is_(False))
+        # H6：软删除流程的分享不出现在一览（分享视图已按 404 处理）
+        .filter(Flow.deleted_at.is_(None))
         .order_by(FlowShare.expires_at.asc())
         .all()
     )
