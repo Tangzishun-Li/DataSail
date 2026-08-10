@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Edge, Node } from '@xyflow/react'
 import { dataSourceApi, filesApi } from '../api/client'
-import { NODE_META, NOTE_COLORS, NOTE_FONT_SIZES } from '../types'
+import { NODE_META, NOTE_COLORS, NOTE_FONT_SIZES, NOTE_ICONS } from '../types'
 import type { StartParam, TableSchema } from '../types'
 import type { RFNodeData } from '../lib/dsl'
 import { MultiSelect, Segmented, Select, Toggle } from './ui'
@@ -1023,6 +1023,45 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
                 onChange={(v) => patchCfg({ font_size: v })}
                 optionLabels={Object.fromEntries(Object.entries(NOTE_FONT_SIZES).map(([k, v]) => [k, v.name]))}
               />
+              <Field label="图标" hint="便签左上角显示（点预设或自定义输入；再点已选中的预设可清除）">
+                <div className="flex flex-wrap gap-1">
+                  {NOTE_ICONS.map((it) => (
+                    <button
+                      key={it.emoji}
+                      type="button"
+                      data-note-icon={it.emoji}
+                      title={it.name}
+                      aria-label={`图标：${it.name}`}
+                      onClick={() => patchCfg({ icon: cfg.icon === it.emoji ? '' : it.emoji })}
+                      className={`flex h-7 w-7 items-center justify-center rounded-md border text-[15px] leading-none transition-transform hover:scale-105 ${
+                        cfg.icon === it.emoji
+                          ? 'border-[#f59e0b] ring-2 ring-[#f59e0b]/40'
+                          : 'border-[var(--border)] bg-[var(--bg-card)] hover:border-[var(--text-3)]'
+                      }`}
+                    >
+                      {it.emoji}
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-2 flex items-center gap-1.5">
+                  <input
+                    data-testid="note-icon-input"
+                    className="input h-8 flex-1 text-sm"
+                    placeholder="自定义 emoji…"
+                    value={cfg.icon ?? ''}
+                    onChange={(e) => patchCfg({ icon: e.target.value })}
+                  />
+                  {cfg.icon ? (
+                    <button
+                      type="button"
+                      onClick={() => patchCfg({ icon: '' })}
+                      className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--bg-card)] px-2 py-1 text-[11px] text-[var(--text-3)] transition-colors hover:text-[var(--text)]"
+                    >
+                      清除
+                    </button>
+                  ) : null}
+                </div>
+              </Field>
             </>
           )}
 
