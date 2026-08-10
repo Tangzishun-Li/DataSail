@@ -371,7 +371,7 @@ class NoteConfig(BaseModel):
     """便签节点（Run 13）：纯注释，不参与数据流执行。
 
     仅编辑态渲染；引擎执行时直接跳过（不产生数据帧、不参与拓扑）。
-    color / font_size 为画布样式偏好（前端透传，引擎不读取）。
+    color / font_size / width / collapsed 为画布样式偏好（前端透传，引擎不读取）。
     """
 
     text: str = ""
@@ -379,6 +379,10 @@ class NoteConfig(BaseModel):
     color: str = "yellow"
     # 字号：sm / md / lg
     font_size: str = "md"
+    # M4：便签宽度（px，默认 224，范围 160-480，前端收敛）
+    width: int = 224
+    # M4：折叠态（标题条常驻折叠按钮 / 选中浮条共用，随 DSL 持久化）
+    collapsed: bool = False
 
 
 class ChartSeries(BaseModel):
