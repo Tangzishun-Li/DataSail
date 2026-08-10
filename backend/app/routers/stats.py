@@ -77,6 +77,14 @@ def stats_overview(
         d = _day_bucket(run.created_at)
         if d < window_start or d > today_sh:
             continue  # 窗口边界外的（含未来脏数据）不计入
+        if run.status == "running":
+            # L2：运行中——计入 total.runs（监控页空态与「今日运行」依赖 total，
+            # 否则运行中的首条记录会让页面误判为「还没有运行记录」而隐藏全部表格），
+            # 但不进成功/失败/限流桶、不进平均耗时与按天图表（未终态不参与统计，
+            # 完成后再由 record_run 落终态聚合）
+            total["runs"] += 1
+            sources[run.source or "open"] += 1
+            continue
         b = daily.setdefault(d, {"runs": 0, "ok": 0, "failures": 0, "rate_limited": 0, "durations": []})
         b["runs"] += 1
         total["runs"] += 1

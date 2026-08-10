@@ -123,11 +123,28 @@ def execute_schedule(db, schedule) -> dict:
     )
     f = build_flow_model(flow.id, flow.name, version_row.dsl)
     params = render_params(schedule.params or {})
-    engine = build_engine(db)
-    result = engine.run(f, params)
+    # L2：先落 running 行（拿 run_id 供监控页取消），执行结束复用该行写终态
+    from . import cancellation
+    from .runner import build_cancel_check, start_run
+
+    run = start_run(
+        db,
+        flow_id=schedule.flow_id,
+        version=schedule.version,
+        source="schedule",
+        params_keys=list(params.keys()),
+        params=params,
+    )
+    cancellation.register(run.id)
+    try:
+        engine = build_engine(db, cancel_check=build_cancel_check(run.id))
+        result = engine.run(f, params)
+    finally:
+        cancellation.finish(run.id)
 
     now_utc = datetime.now(UTC).replace(tzinfo=None)
-    failed = bool(result.error)
+    # L2：被取消不算执行失败——不触发失败重试与失败通知
+    failed = bool(result.error) and not result.cancelled
     retrying = False
     if failed and schedule.max_retries and schedule.max_retries > 0:
         if schedule.retries_used < schedule.max_retries:
@@ -148,10 +165,11 @@ def execute_schedule(db, schedule) -> dict:
     _masked_params, _preview = _snapshots(params, result.output)
     record_run(
         db,
+        run=run,
         flow_id=schedule.flow_id,
         version=schedule.version,
         source="schedule",
-        status="ok" if not result.error else "error",
+        status="cancelled" if result.cancelled else ("ok" if not result.error else "error"),
         duration_ms=result.duration_ms,
         error=result.error or "",
         row_count=row_count(result.output),
@@ -161,7 +179,7 @@ def execute_schedule(db, schedule) -> dict:
         request_params_masked=_masked_params,
         output_preview=_preview,
     )
-    # F7：失败且重试耗尽（或未配置重试）→ 站内通知（同任务 1 小时内去重）
+    # F7：失败且重试耗尽（或未配置重试）→ 站内通知（同任务 1 小时内去重）；取消不通知
     if failed and not retrying:
         from .notify import notify_schedule_failed
 
@@ -187,7 +205,7 @@ def execute_schedule(db, schedule) -> dict:
             row_count(result.output),
         )
     return {
-        "status": "ok" if not result.error else "error",
+        "status": "cancelled" if result.cancelled else ("ok" if not result.error else "error"),
         "duration_ms": result.duration_ms,
         "row_count": row_count(result.output),
         "error": result.error,

@@ -306,7 +306,10 @@ class FlowRun(Base):
         ForeignKey("api_keys.id"), nullable=True
     )
     source: Mapped[str] = mapped_column(String(16), default="open")  # open / debug / schedule / webhook
-    status: Mapped[str] = mapped_column(String(16), default="ok")  # ok / error / rate_limited
+    status: Mapped[str] = mapped_column(String(16), default="ok")  # ok / error / rate_limited / running / cancelled
+    # L2 运行取消：cancel 端点落库的持久标记（内存登记表为引擎侧快路径，双保险）。
+    # 残留 running 行（进程重启中断）cancel 时据此识别并直接落终态。
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     duration_ms: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str] = mapped_column(Text, default="")
     row_count: Mapped[int] = mapped_column(Integer, default=0)  # 输出行数（列表输出时）

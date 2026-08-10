@@ -7,7 +7,7 @@ from typing import Any, Callable, cast
 from .cache import ResultCache, cache_key, result_cache
 from .dsl import (
     BranchConfig, ConstantConfig, CsvSourceConfig, DataFrame, ExcelSourceConfig,
-    Flow, HttpSourceConfig, JoinConfig, Node, OutputConfig, RunResult,
+    Flow, HttpSourceConfig, JoinConfig, Node, OutputConfig, RunCancelled, RunResult,
     ScriptConfig, SqlSourceConfig, StartConfig, TransformConfig, UnionConfig,
     ChartConfig, ValidateConfig,
 
@@ -34,11 +34,15 @@ class Engine:
         connection_provider: ConnectionProvider | Callable[[int], Any],
         file_provider: FileProvider | Callable[[int], bytes] | None = None,
         cache: ResultCache | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ):
         self.connection_provider = connection_provider
         self.file_provider = file_provider
         # E3：进程内共享结果缓存（默认模块单例；测试可注入带假时钟的实例）
         self.cache = cache if cache is not None else result_cache
+        # L2 协作式取消：返回 True 时引擎在检查点中止执行（抛 RunCancelled）。
+        # 检查点 = 每节点执行前 + SQL 数据源分批读取循环内（每 500 行）。
+        self.cancel_check = cancel_check
 
     # ---------- 主入口 ----------
 
@@ -56,6 +60,9 @@ class Engine:
             final_output: Any = None
 
             for node in ordered:
+                # L2 协作式取消：每节点执行前检查一次（含便签节点前）
+                if self.cancel_check is not None and self.cancel_check():
+                    raise RunCancelled("运行已取消")
                 # 便签节点（Run 13）：纯注释，跳过执行（不产生数据帧）
                 if node.type == "note":
                     result.node_status[node.id] = "ok"
@@ -153,6 +160,11 @@ class Engine:
                     result.node_outputs[node.id] = out
                     result.node_status[node.id] = "ok"
                 except Exception as exc:  # noqa: BLE001
+                    if isinstance(exc, RunCancelled):
+                        # L2：节点执行中被取消（SQL 分批读取检查点命中）——节点标记 cancelled
+                        result.node_status[node.id] = "cancelled"
+                        result.node_errors[node.id] = str(exc)
+                        raise
                     result.node_status[node.id] = "error"
                     result.node_errors[node.id] = f"{type(exc).__name__}: {exc}"
                     raise
@@ -163,7 +175,12 @@ class Engine:
             result.duration_ms = int((time.perf_counter() - t0) * 1000)
             return result
         except Exception as exc:  # noqa: BLE001
-            result.error = f"{type(exc).__name__}: {exc}"
+            if isinstance(exc, RunCancelled):
+                # L2：取消是主动中止而非执行失败——error 给可读文案，cancelled=True
+                result.cancelled = True
+                result.error = str(exc) or "运行已取消"
+            else:
+                result.error = f"{type(exc).__name__}: {exc}"
             result.duration_ms = int((time.perf_counter() - t0) * 1000)
             return result
 
@@ -196,10 +213,16 @@ class Engine:
             if hit is not None:
                 result.node_cached[node_id] = True
                 return hit
-            out = execute_sql_source(cfg, params, _as_provider(self.connection_provider), result.flow_id, node_id)
+            out = execute_sql_source(
+                cfg, params, _as_provider(self.connection_provider), result.flow_id, node_id,
+                cancel_check=self.cancel_check,
+            )
             self.cache.set(key, out, cfg.cache_ttl)
             return out
-        return execute_sql_source(cfg, params, _as_provider(self.connection_provider), result.flow_id, node_id)
+        return execute_sql_source(
+            cfg, params, _as_provider(self.connection_provider), result.flow_id, node_id,
+            cancel_check=self.cancel_check,
+        )
 
     def _collect_inputs(
         self,

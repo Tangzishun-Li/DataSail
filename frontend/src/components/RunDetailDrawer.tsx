@@ -5,6 +5,7 @@ import { aiApi, ApiError, flowApi, runsApi } from '../api/client'
 import { toast } from '../lib/toast'
 import type { FlowDSL, FlowRun } from '../types'
 import AiExplainDialog from './AiExplainDialog'
+import { ConfirmDialog } from './ui'
 
 /**
  * S2 运行详情抽屉：单次调用「发了什么参数（脱敏）、返回什么、多久」。
@@ -14,6 +15,8 @@ import AiExplainDialog from './AiExplainDialog'
  * - 响应预览表格（前 10 行，沿用试运行结果面板的表格样式）；
  * - 耗时/状态徽标、错误红色块；
  * - 历史数据（has_detail=false，无快照字段）→ EmptyState「该版本未记录详情」。
+ *
+ * L2：running 行提供「取消运行」入口（确认弹窗 → POST cancel → onCancelled 刷新）。
  */
 const SOURCE_LABEL: Record<string, string> = {
   open: '开放端口',
@@ -27,7 +30,17 @@ const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${m
 function StatusBadge({ status }: { status: FlowRun['status'] }) {
   if (status === 'ok') return <span className="badge badge-green">成功</span>
   if (status === 'error') return <span className="badge badge-red">失败</span>
-  return <span className="badge badge-amber">限流</span>
+  if (status === 'rate_limited') return <span className="badge badge-amber">限流</span>
+  // L2：已取消用紫色徽标（区别于失败红色）
+  if (status === 'cancelled') return <span className="badge badge-violet">已取消</span>
+  if (status === 'running')
+    return (
+      <span className="badge badge-blue flex items-center gap-1.5">
+        <i className="ds-pulse-dot inline-block" style={{ background: '#3b82f6' }} />
+        运行中
+      </span>
+    )
+  return <span className="badge">{status}</span>
 }
 
 const cellText = (v: unknown) => {
@@ -106,6 +119,7 @@ export default function RunDetailDrawer({
   onRetry,
   onClose,
   flowDsl,
+  onCancelled,
 }: {
   run: FlowRun | null
   loading: boolean
@@ -114,6 +128,8 @@ export default function RunDetailDrawer({
   onClose: () => void
   /** K2：当前画布 DSL（编辑器传实时状态）；缺省时点击「AI 分析」按 flow_id 拉取 */
   flowDsl?: FlowDSL | null
+  /** L2：取消成功后回调（监控页刷新列表并关闭抽屉） */
+  onCancelled?: () => void
 }) {
   // Esc 关闭：用 capture 阶段监听，避免与 Modal 等 bubble 监听器同处一个派发队列时
   // 被 React 的同步 flush（先注册者 setState 触发重渲染 → 中途移除后注册者监听器）吞掉。
@@ -200,6 +216,26 @@ export default function RunDetailDrawer({
     }
   }
 
+  // L2：取消运行（确认弹窗 → POST cancel → 回调刷新）
+  const [confirmCancel, setConfirmCancel] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+  const doCancel = async () => {
+    if (!run || cancelling) return
+    setCancelling(true)
+    try {
+      await runsApi.cancel(run.id)
+      toast.success(`已请求取消运行 #${run.id}`)
+      setConfirmCancel(false)
+      onCancelled?.()
+    } catch (e: any) {
+      toast.error(e.status === 409 ? '该运行已结束，无法取消' : `取消失败：${e.message}`)
+      setConfirmCancel(false)
+      onCancelled?.()
+    } finally {
+      setCancelling(false)
+    }
+  }
+
   return (
     <div
       className="fixed inset-0 z-[100] flex justify-end bg-black/60 backdrop-blur-sm"
@@ -262,6 +298,17 @@ export default function RunDetailDrawer({
                         {run.started_at || run.created_at ? new Date(run.started_at || run.created_at!).toLocaleString() : '—'}
                       </span>
                     </span>
+                    {/* L2：运行中的运行给取消入口 */}
+                    {run.status === 'running' && (
+                      <button
+                        data-testid="drawer-btn-cancel"
+                        onClick={() => setConfirmCancel(true)}
+                        disabled={cancelling}
+                        className="btn btn-ghost ml-auto px-2.5 py-1 text-[11px] text-[#f59e0b] hover:bg-[#f59e0b]/10"
+                      >
+                        {cancelling ? '取消中…' : '取消运行'}
+                      </button>
+                    )}
                   </div>
 
                   {/* I4：导出结果（快照非空才显示；blob 下载 run_{id}.csv / run_{id}.json） */}
@@ -403,9 +450,28 @@ export default function RunDetailDrawer({
         </div>
       </div>
 
+
       {/* K2：AI 运行错误分析弹窗（失败行入口） */}
       {explain && (
         <AiExplainDialog error={explain.error} flowDsl={explain.dsl} onClose={() => setExplain(null)} />
+      )}
+
+      {/* L2：取消运行确认弹窗 */}
+      {confirmCancel && run && (
+        <ConfirmDialog
+          title="取消运行"
+          danger
+          confirmText="取消运行"
+          message={
+            <>
+              确定取消运行 <span className="font-mono">#{run.id}</span>？
+              引擎将在下一个检查点（节点开始前 / SQL 大批量读取中）中止执行，
+              该运行将标记为「已取消」，不会产出结果。
+            </>
+          }
+          onConfirm={doCancel}
+          onClose={() => setConfirmCancel(false)}
+        />
       )}
     </div>
   )

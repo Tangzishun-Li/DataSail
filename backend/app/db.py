@@ -103,6 +103,7 @@ _MIGRATE_COLUMNS = {
         "secret_created_at": "DATETIME",
     },
     # Run 13：运行详情页（完整入参 / 节点耗时瀑布）+ S2 运行详情快照 + D2 数据对账快照
+    # L2：运行取消标记（取消端点落库双保险）
     "flow_runs": {
         "params": "JSON",
         "output": "JSON",
@@ -112,6 +113,8 @@ _MIGRATE_COLUMNS = {
         "output_preview": "JSON",
         # D2：结果快照（≤100 行全量 / 超限摘要），存量库补列
         "result_snapshot": "JSON",
+        # L2：取消请求标记（存量库补列；默认 0 = 未请求取消）
+        "cancel_requested": "BOOLEAN NOT NULL DEFAULT 0",
     },
 }
 
