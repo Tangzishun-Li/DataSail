@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import EmptyState from './EmptyState'
 import { LoadError, SkeletonBlock } from './Skeleton'
 import { ApiError, runsApi } from '../api/client'
@@ -111,6 +112,16 @@ export default function RunDetailDrawer({
   onRetry: () => void
   onClose: () => void
 }) {
+  // N2：跳转所属流程编辑器（/flows/:id）。仅当运行仍关联存活流程时显示
+  // （flow_id 非空且 flow_name 非空——流程已删/孤儿记录 flow_name 为 ""）。
+  const navigate = useNavigate()
+  const canOpenFlow = !!(run && run.flow_id != null && run.flow_name)
+  const openFlow = () => {
+    if (!run || run.flow_id == null) return
+    onClose()
+    navigate(`/flows/${run.flow_id}`)
+  }
+
   // Esc 关闭：用 capture 阶段监听，避免与 Modal 等 bubble 监听器同处一个派发队列时
   // 被 React 的同步 flush（先注册者 setState 触发重渲染 → 中途移除后注册者监听器）吞掉。
   useEffect(() => {
@@ -179,15 +190,28 @@ export default function RunDetailDrawer({
               {run?.version ? ` · ${run.version}` : ''}
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="rounded-md p-1 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] active:scale-90"
-            title="关闭（Esc）"
-          >
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
-              <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-            </svg>
-          </button>
+          <div className="flex items-center gap-2">
+            {/* N2：跳转所属流程编辑器（flow 已删/孤儿记录不显示） */}
+            {canOpenFlow && (
+              <button
+                data-testid="run-open-flow"
+                onClick={openFlow}
+                className="btn btn-ghost px-2.5 py-1 text-[11px]"
+                title="打开该运行所属流程的编辑器"
+              >
+                打开流程
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              className="rounded-md p-1 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] active:scale-90"
+              title="关闭（Esc）"
+            >
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+                <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
         </div>
 
         {/* 内容 */}
