@@ -3,9 +3,10 @@ import { dataSourceApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { CardListSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal, Select } from '../components/ui'
+import { copyText } from '../lib/clipboard'
 import { fmtTime, parseServerTime } from '../lib/time'
 import { toast } from '../lib/toast'
-import type { DataSource } from '../types'
+import type { DataSource, TableSchema } from '../types'
 
 const EMPTY = { name: '', db_type: 'mysql', host: '', port: 3306, database: '', username: '', password: '', options: {}, tags: [] }
 
@@ -71,6 +72,20 @@ const DB_BADGE: Record<string, string> = {
   postgresql: 'border-[rgba(139,92,246,0.4)] bg-[rgba(139,92,246,0.12)] text-[var(--text-violet)]',
   sqlite: 'border-[rgba(20,184,166,0.4)] bg-[rgba(20,184,166,0.12)] text-[var(--text-teal)]',
 }
+
+/** W1：表名/列名一键复制图标（样式对齐 ApiKeysPage 复制先例） */
+const IconCopy = ({ className = '' }: { className?: string }) => (
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <rect x="9" y="9" width="13" height="13" rx="2" />
+    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+  </svg>
+)
+
+const IconCheck = ({ className = '' }: { className?: string }) => (
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <polyline points="20 6 9 17 4 12" />
+  </svg>
+)
 
 /** 连接状态点：未测试灰 / 测试中蓝脉冲 / 成功绿脉动 / 失败红 */
 function StatusDot({ state }: { state: 'none' | 'testing' | 'ok' | 'fail' }) {
@@ -151,6 +166,14 @@ export default function DataSourcesPage() {
   const [loadError, setLoadError] = useState('')
   /** F4：标签筛选（null = 全部） */
   const [filterTag, setFilterTag] = useState<string | null>(null)
+  /** W1：浏览表结构弹窗（表列表 → 展开列结构；表名/列名一键复制） */
+  const [browsing, setBrowsing] = useState<DataSource | null>(null)
+  const [tables, setTables] = useState<TableSchema[] | null>(null)
+  const [tablesLoading, setTablesLoading] = useState(false)
+  const [tablesError, setTablesError] = useState('')
+  const [expandedTables, setExpandedTables] = useState<Set<string>>(new Set())
+  /** 最近复制的标识（`table:<名>` / `col:<表>.<列>`），用于按钮勾选反馈 */
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
 
   const load = async () => {
     setLoading(true)
@@ -237,6 +260,45 @@ export default function DataSourcesPage() {
       toast.error(`数据源 #${id}: ${detail && typeof detail === 'object' ? detail.message : detail}`)
     } finally {
       setTesting(null)
+    }
+  }
+
+  /** W1：打开「浏览表结构」弹窗并拉取表结构（失败 400 detail 透传展示，不白屏） */
+  const openBrowse = async (ds: DataSource) => {
+    setBrowsing(ds)
+    setTables(null)
+    setTablesError('')
+    setExpandedTables(new Set())
+    setCopiedKey(null)
+    setTablesLoading(true)
+    try {
+      const r = await dataSourceApi.tables(ds.id)
+      setTables(r.tables)
+      // 加载完成后默认展开第一张表，减少一次点击（对齐 SQL 编辑器表结构侧栏行为）
+      setExpandedTables(new Set(r.tables.slice(0, 1).map((t) => t.name)))
+    } catch (err: any) {
+      setTablesError(err?.message || String(err))
+    } finally {
+      setTablesLoading(false)
+    }
+  }
+
+  const toggleTable = (name: string) =>
+    setExpandedTables((prev) => {
+      const next = new Set(prev)
+      if (next.has(name)) next.delete(name)
+      else next.add(name)
+      return next
+    })
+
+  /** W1：表名/列名一键复制（Clipboard API + execCommand 降级，成功 toast + 按钮勾选反馈） */
+  const copyName = async (key: string, text: string) => {
+    if (await copyText(text)) {
+      setCopiedKey(key)
+      toast.success(`已复制「${text}」`)
+      setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1200)
+    } else {
+      toast.error('复制失败，请手动选择复制')
     }
   }
 
@@ -403,6 +465,9 @@ export default function DataSourcesPage() {
                 </div>
               )}
               <div className="mt-3 flex gap-2 border-t border-[var(--border)] pt-2.5">
+                <button onClick={() => openBrowse(ds)} className="btn text-[11px]">
+                  浏览
+                </button>
                 <button onClick={() => test(ds.id)} disabled={testing === ds.id} className="btn flex-1 justify-center text-[11px]">
                   {testing === ds.id ? '测试中…' : '测试连接'}
                 </button>
@@ -523,6 +588,117 @@ export default function DataSourcesPage() {
             setRefs(null)
           }}
         />
+      )}
+
+      {/* W1：浏览表结构：表列表（表名 + 行数）→ 展开列结构（列名/类型/可空）；表名/列名一键复制；失败态展示后端 detail */}
+      {browsing && (
+        <Modal title={`浏览表结构：${browsing.name}`} width={560} onClose={() => setBrowsing(null)}>
+          {tablesLoading ? (
+            <TableSkeleton rows={4} cols={3} />
+          ) : tablesError ? (
+            <div
+              data-testid="browse-error"
+              className="flex items-start gap-2 rounded-md border border-[rgba(239,68,68,0.35)] bg-[rgba(239,68,68,0.08)] px-3 py-2.5"
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="mt-0.5 shrink-0 text-[var(--text-danger)]"
+              >
+                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                <line x1="12" y1="9" x2="12" y2="13" />
+                <line x1="12" y1="17" x2="12.01" y2="17" />
+              </svg>
+              <div className="min-w-0">
+                <div className="text-[12px] font-medium text-[var(--text-danger)]">表结构加载失败</div>
+                <div className="mt-0.5 break-all font-mono text-[11px] leading-relaxed text-[var(--text-danger)]">{tablesError}</div>
+              </div>
+            </div>
+          ) : tables && tables.length === 0 ? (
+            <EmptyState bare title="该数据源没有表" description="建表后可在这里浏览表结构与列信息。" />
+          ) : (
+            <div data-testid="browse-tables" className="space-y-1.5">
+              {(tables ?? []).map((t) => {
+                const open = expandedTables.has(t.name)
+                const tKey = `table:${t.name}`
+                return (
+                  <div key={t.name} data-testid={`browse-table-${t.name}`} className="overflow-hidden rounded-md border border-[var(--border)] bg-[var(--bg-card)]">
+                    <div className="flex items-center gap-2 px-2.5 py-2">
+                      <button
+                        onClick={() => toggleTable(t.name)}
+                        title={open ? '收起列结构' : '展开列结构'}
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                      >
+                        <svg
+                          width="10"
+                          height="10"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className={`shrink-0 text-[var(--text-3)] transition-transform ${open ? 'rotate-90' : ''}`}
+                        >
+                          <polyline points="9 18 15 12 9 6" />
+                        </svg>
+                        <span className="truncate font-mono text-[12px] font-medium text-[var(--text)]">{t.name}</span>
+                        <span className="shrink-0 text-[10px] text-[var(--text-3)]">{t.row_count ?? '-'} 行</span>
+                      </button>
+                      <button
+                        onClick={() => copyName(tKey, t.name)}
+                        title={`复制表名 ${t.name}`}
+                        aria-label={`复制表名 ${t.name}`}
+                        className="shrink-0 rounded p-1 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-2)]"
+                      >
+                        {copiedKey === tKey ? <IconCheck className="ds-check text-[var(--text-ok)]" /> : <IconCopy />}
+                      </button>
+                    </div>
+                    {open && (
+                      <div className="border-t border-[var(--border)]">
+                        <div className="grid grid-cols-[minmax(0,1fr)_110px_44px_28px] items-center gap-2 bg-[var(--bg-inset)] px-2.5 py-1 text-[10px] text-[var(--text-3)]">
+                          <span>列名</span>
+                          <span className="truncate">类型</span>
+                          <span className="text-center">可空</span>
+                          <span />
+                        </div>
+                        {t.columns.map((c) => {
+                          const cKey = `col:${t.name}.${c.name}`
+                          return (
+                            <div
+                              key={c.name}
+                              className="grid grid-cols-[minmax(0,1fr)_110px_44px_28px] items-center gap-2 border-t border-[var(--border)] px-2.5 py-1.5"
+                            >
+                              <span className="truncate font-mono text-[11px] text-[var(--text)]">{c.name}</span>
+                              <span className="truncate font-mono text-[10px] text-[var(--text-2)]">{c.type}</span>
+                              <span className={`text-center text-[10px] ${c.nullable ? 'text-[var(--text-3)]' : 'text-[var(--text-2)]'}`}>
+                                {c.nullable ? '可空' : '非空'}
+                              </span>
+                              <button
+                                onClick={() => copyName(cKey, c.name)}
+                                title={`复制列名 ${c.name}`}
+                                aria-label={`复制列名 ${c.name}`}
+                                className="shrink-0 rounded p-1 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-2)]"
+                              >
+                                {copiedKey === cKey ? <IconCheck className="ds-check text-[var(--text-ok)]" /> : <IconCopy />}
+                              </button>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </Modal>
       )}
     </div>
   )
