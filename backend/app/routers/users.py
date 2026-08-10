@@ -60,6 +60,8 @@ def patch_user(
     changed: list[str] = []
     if body.password is not None:
         user.password_hash = hash_password(body.password)
+        # O4：管理员重置密码【不】清强制改密标志——重置后的密码由管理员选定并传达，
+        # 被重置者下次登录仍需自行改密，避免「管理员知晓的密码」长期有效。
         changed.append("password")
     if body.is_admin is not None:
         user.is_admin = body.is_admin

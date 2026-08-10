@@ -15,6 +15,8 @@ class LoginRequest(BaseModel):
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
+    # O4：强制改密标志（从 user 行读取）。前端据此跳转设置页安全 tab 并常驻提示横幅
+    must_change_password: bool = False
 
 
 class FirstRunOut(BaseModel):

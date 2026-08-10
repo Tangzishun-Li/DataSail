@@ -208,6 +208,23 @@ export function clearMe() {
   localStorage.removeItem(ME_KEY)
 }
 
+/** O4：登录响应 TokenResponse（must_change_password=true 时前端强制引导首登改密） */
+export interface TokenResponse {
+  access_token: string
+  token_type: string
+  must_change_password: boolean
+}
+
+/** O4：强制改密标志本地缓存——登录响应写入，改密成功后清除；供设置页常驻横幅（刷新后仍恢复） */
+const MUST_CHANGE_PASSWORD_KEY = 'datasail_must_change_password'
+export function getMustChangePassword(): boolean {
+  return localStorage.getItem(MUST_CHANGE_PASSWORD_KEY) === '1'
+}
+export function setMustChangePassword(v: boolean) {
+  if (v) localStorage.setItem(MUST_CHANGE_PASSWORD_KEY, '1')
+  else localStorage.removeItem(MUST_CHANGE_PASSWORD_KEY)
+}
+
 /** 资料更新后通知顶栏 UserChip 等消费方重新拉取 /api/auth/me（设置页保存后即时刷新） */
 export const ME_UPDATED_EVENT = 'datasail:me-updated'
 export function notifyMeUpdated() {
@@ -216,7 +233,7 @@ export function notifyMeUpdated() {
 
 export const authApi = {
   login: (username: string, password: string) =>
-    api<{ access_token: string }>('/api/auth/login', {
+    api<TokenResponse>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     }),

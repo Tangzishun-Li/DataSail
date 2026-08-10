@@ -27,6 +27,9 @@ class User(Base):
     email: Mapped[str | None] = mapped_column(String(128), nullable=True)  # 设置页：邮箱（应用层唯一性校验）
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)  # 禁用后不能登录
+    # O4：强制改密标志。仅新建的默认管理员置位；改密成功后清零。
+    # 存量库迁移默认 False（不强制老部署）；管理员重置他人密码不清零（被重置者下次登录仍需改密）。
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 
