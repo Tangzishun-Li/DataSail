@@ -42,7 +42,7 @@
 - 前端「关于」弹窗点「检查更新」：
   - `latest_version > 当前版本` → **「发现新版本」弹窗**：展示新版本号 / 当前版本 / 更新说明摘要 /
     「前往下载」按钮；点「前往下载」在 Tauri 桌面端用 `shell open` 打开系统浏览器到 `download_url`
-    （需 `tauri-plugin-shell`，权限见 `desktop/src-tauri/tauri.conf.json` 与 `capabilities/default.json`），
+    （需 `tauri-plugin-shell`，权限见 `desktop/src-tauri/capabilities/default.json` 的 `shell:allow-open`），
     Web 端降级 `window.open`（被拦截则复制链接到剪贴板）；
     更新源未提供 `download_url` 时按钮位置显示「发布渠道暂未提供下载链接」。
   - 否则提示「已是最新」；501 → 提示「未配置更新源」。

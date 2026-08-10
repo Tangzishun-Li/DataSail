@@ -175,7 +175,7 @@ fn log_msg(msg: String) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        // J2 更新体验：shell open 用系统浏览器打开下载链接（allowlist 见 tauri.conf.json plugins.shell）
+        // J2 更新体验：shell open 用系统浏览器打开下载链接（权限见 capabilities/default.json 的 shell:allow-open）
         .plugin(tauri_plugin_shell::init())
         .invoke_handler(tauri::generate_handler![get_api_base, log_msg])
         .setup(|app| {

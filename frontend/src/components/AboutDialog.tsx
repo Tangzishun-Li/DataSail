@@ -66,17 +66,33 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
     }
   }
 
-  /** 打开下载链接：Tauri 桌面端走 shell open（系统浏览器），Web 端 window.open，被拦截则复制链接。 */
+  /** 打开下载链接：Tauri 桌面端走 shell open（系统浏览器），Web 端 window.open，被拦截则复制链接。
+   *  Tauri v2 的 __TAURI__.shell 命名空间需前端引入 @tauri-apps/plugin-shell 才存在；本仓库桌面端
+   *  仅依赖 withGlobalTauri 注入的 core，故核心路径用 core.invoke 直调插件命令 plugin:shell|open
+   * （Rust 侧已注册 tauri-plugin-shell + capabilities 授予 shell:allow-open）。 */
   const openDownload = async (url: string) => {
     const tauri = (
-      window as unknown as { __TAURI__?: { shell?: { open?: (u: string) => Promise<void> } } }
+      window as unknown as {
+        __TAURI__?: {
+          shell?: { open?: (u: string) => Promise<void> }
+          core?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> }
+        }
+      }
     ).__TAURI__
     if (tauri?.shell?.open) {
       try {
         await tauri.shell.open(url)
         return
       } catch {
-        /* 桌面端打开失败：降级 window.open */
+        /* 桌面端 shell.open 失败：继续走 invoke 直调 */
+      }
+    }
+    if (tauri?.core?.invoke) {
+      try {
+        await tauri.core.invoke('plugin:shell|open', { path: url })
+        return
+      } catch {
+        /* 桌面端 invoke 失败（权限未授予等）：降级 window.open */
       }
     }
     const win = window.open(url, '_blank', 'noopener')
