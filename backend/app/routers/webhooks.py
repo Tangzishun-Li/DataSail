@@ -193,6 +193,9 @@ async def trigger_webhook(
     flow = db.get(Flow, w.flow_id)
     if flow is None or not flow.current_version:
         raise HTTPException(status_code=404, detail="流程不存在或未发布")
+    # N1：归档流程禁止 Webhook 触发（403 明确拒绝——归档是明确状态，不是不存在）
+    if flow.archived:
+        raise HTTPException(status_code=403, detail="流程已归档，无法触发运行")
     version_row = (
         db.query(FlowVersion)
         .filter(FlowVersion.flow_id == flow.id, FlowVersion.version == flow.current_version)

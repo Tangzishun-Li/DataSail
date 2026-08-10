@@ -18,7 +18,7 @@ from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..engine.diff import diff_dsl
 from ..engine.dsl import Flow as FlowModel
-from ..models import DataSource, Flow, FlowShare, FlowVersion, User
+from ..models import DataSource, Flow, FlowSchedule, FlowShare, FlowVersion, User
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run, row_count
@@ -143,9 +143,24 @@ def patch_flow(
     if body.archived is not None:
         flow.archived = body.archived
         changed.append("archived")
+    audit_detail: dict[str, Any] = {
+        "name": flow.name,
+        "changed": changed,
+        "archived": flow.archived,
+    }
+    if body.archived:
+        # N1：归档联动停调度——归档时将该流程所有 FlowSchedule.enabled 置 false；
+        # 取消归档不自动恢复（保守，用户手动重新启用）。
+        disabled = (
+            db.query(FlowSchedule)
+            .filter(FlowSchedule.flow_id == flow.id, FlowSchedule.enabled.is_(True))
+            .update({FlowSchedule.enabled: False}, synchronize_session=False)
+        )
+        if disabled:
+            audit_detail["note"] = f"归档自动停用 {disabled} 个调度"
     write_audit(
         db, user, "update", "flow", flow.id,
-        {"name": flow.name, "changed": changed, "archived": flow.archived},
+        audit_detail,
         ip=client_ip(request),
     )
     db.commit()

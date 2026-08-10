@@ -146,22 +146,27 @@ def _authorize(caller: tuple[str, Any], flow_id: int, db: Session) -> int:
     返回剩余额度。登录态调用者只能调自己（或管理员）拥有的流程，与 debug-run 同级权限。
     """
     kind, ident = caller
-    if kind == "key":
-        return _check_key(ident, flow_id, db)
     flow = db.get(Flow, flow_id)
-    if not flow or not can_access(ident, flow):
-        raise HTTPException(status_code=404, detail="流程不存在")
-    allowed, remaining = check_rate_limit(f"user:{ident.id}", _USER_RATE_LIMIT)
-    if not allowed:
-        _record(
-            db,
-            flow_id=flow_id,
-            version="",
-            api_key_id=None,
-            status="rate_limited",
-            params_keys=[],
-        )
-        raise HTTPException(status_code=429, detail="请求过于频繁，触发限流")
+    if kind == "key":
+        remaining = _check_key(ident, flow_id, db)
+    else:
+        if not flow or not can_access(ident, flow):
+            raise HTTPException(status_code=404, detail="流程不存在")
+        allowed, remaining = check_rate_limit(f"user:{ident.id}", _USER_RATE_LIMIT)
+        if not allowed:
+            _record(
+                db,
+                flow_id=flow_id,
+                version="",
+                api_key_id=None,
+                status="rate_limited",
+                params_keys=[],
+            )
+            raise HTTPException(status_code=429, detail="请求过于频繁，触发限流")
+    # N1：归档流程禁止开放端口触发（403 明确拒绝——归档是明确状态，不是不存在；
+    # key 未绑定流程且流程不存在时保持原有 404 语义，由 _load_version 兜底）
+    if flow is not None and flow.archived:
+        raise HTTPException(status_code=403, detail="流程已归档，无法触发运行")
     return remaining
 
 
