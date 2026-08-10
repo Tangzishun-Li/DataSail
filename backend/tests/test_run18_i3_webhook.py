@@ -189,10 +189,11 @@ def test_webhook_retry_succeeds_on_second_attempt(client, monkeypatch):
 
     shared: dict = {}
 
-    def _flaky_build(db):
+    def _flaky_build(db, **kwargs):
         # 同一实例跨多次尝试复用（否则 fail 计数每次归零，永远失败）
+        # **kwargs：L2 起 build_engine 带 cancel_check，透传给真实构造
         if "engine" not in shared:
-            shared["engine"] = _FlakyEngine(real_build_engine(db))
+            shared["engine"] = _FlakyEngine(real_build_engine(db, **kwargs))
         return shared["engine"]
 
     monkeypatch.setattr(webhooks_mod, "build_engine", _flaky_build)

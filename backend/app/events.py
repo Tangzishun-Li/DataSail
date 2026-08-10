@@ -11,8 +11,9 @@
 - publish 任何异常都不外抛——事件总线故障不得影响业务主流程。
 
 事件类型：
-- run.completed / run.failed：runner.record_run 落库后发布（status=ok 之外
-  一律 run.failed，含 rate_limited）
+- run.started：start_run 落库后发布（status=running，监控页即时显示「运行中」行）
+- run.completed / run.failed / run.cancelled：record_run 写终态后发布
+  （status=ok → completed；cancelled → cancelled；其余含 rate_limited → failed）
 - notification.created：notify.create_notification 写入后发布
 
 可见性：事件按 user_id 投递；管理员额外可见全部运行事件（与 /api/runs
@@ -138,7 +139,12 @@ def format_sse(event: dict) -> str:
 
 
 def publish_run(db, run: FlowRun) -> int | None:
-    """运行历史落库后发布事件：status=ok → run.completed，否则 run.failed。
+    """运行历史落库后发布事件（L2 起含运行中/已取消）：
+
+    - status='running'  → run.started（start_run 落库后发布，监控页即时显示「运行中」行）
+    - status='ok'       → run.completed
+    - status='cancelled'→ run.cancelled（用户主动取消，与执行失败区分）
+    - 其余（error/rate_limited 等）→ run.failed
 
     事件归属 = 流程 owner（管理员在订阅端额外可见全部运行事件）；
     流程已删除 / 未关联时 owner 为 None，仅管理员可见。
@@ -162,11 +168,15 @@ def publish_run(db, run: FlowRun) -> int | None:
         "row_count": run.row_count,
         "created_at": run.created_at.isoformat() if run.created_at else None,
     }
-    return publish(
-        "run.completed" if run.status == "ok" else "run.failed",
-        user_id=owner_id,
-        data=data,
-    )
+    if run.status == "ok":
+        etype = "run.completed"
+    elif run.status == "cancelled":
+        etype = "run.cancelled"
+    elif run.status == "running":
+        etype = "run.started"
+    else:
+        etype = "run.failed"
+    return publish(etype, user_id=owner_id, data=data)
 
 
 def publish_notification(n: Notification) -> int | None:

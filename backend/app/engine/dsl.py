@@ -5,6 +5,17 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+# ---------- 运行取消（L2） ----------
+
+
+class RunCancelled(Exception):
+    """运行取消信号：引擎检查点命中取消请求时抛出。
+
+    由 Engine.run 捕获并标记 result.cancelled=True（error 置「运行已取消」），
+    调用方据此落 status='cancelled'（终态），不触发失败重试/失败通知。
+    """
+
+
 # ---------- 数据帧 ----------
 
 NodeType = Literal[
@@ -517,3 +528,6 @@ class RunResult(BaseModel):
     node_mocked: dict[str, bool] = Field(default_factory=dict)
     duration_ms: int = 0
     error: Optional[str] = None
+    # L2：运行是否被用户取消（检查点命中 RunCancelled）。为 True 时 error 为「运行已取消」，
+    # 调用方据此落 status='cancelled'（终态），与普通执行失败区分（不触发重试/失败通知）。
+    cancelled: bool = False

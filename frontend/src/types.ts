@@ -204,7 +204,8 @@ export interface FlowRun {
   api_key_id?: number | null
   version: string
   source: 'open' | 'debug' | 'schedule' | 'webhook'
-  status: 'ok' | 'error' | 'rate_limited'
+  /** L2：running=执行中（可取消）；cancelled=用户主动取消（终态） */
+  status: 'ok' | 'error' | 'rate_limited' | 'running' | 'cancelled'
   duration_ms: number
   error: string
   row_count: number
@@ -323,7 +324,8 @@ export interface ScheduleItem {
 export interface ScheduleRun {
   id: number
   version: string
-  status: 'ok' | 'error' | 'rate_limited'
+  /** L2：running=执行中；cancelled=用户主动取消（终态） */
+  status: 'ok' | 'error' | 'rate_limited' | 'running' | 'cancelled'
   duration_ms: number
   error: string
   row_count: number

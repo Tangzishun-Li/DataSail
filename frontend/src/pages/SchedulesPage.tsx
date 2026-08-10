@@ -42,13 +42,19 @@ function renderParamsClient(params: Record<string, any>): Record<string, any> {
 
 const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
 
-/* 最近运行弹窗内单条记录：状态徽章（成功绿/失败红/限流黄）+ 版本 + 时间 + 耗时/行数 */
+/* 最近运行弹窗内单条记录：状态徽章（成功绿/失败红/限流黄/已取消紫/运行中蓝）+ 版本 + 时间 + 耗时/行数 */
 function RunLogRow({ r }: { r: ScheduleRun }) {
+  const statusLabel =
+    r.status === 'ok' ? '成功' : r.status === 'error' ? '失败' : r.status === 'rate_limited' ? '限流' : r.status === 'cancelled' ? '已取消' : r.status === 'running' ? '运行中' : r.status
   return (
     <div className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] p-3 transition-colors hover:border-[var(--border-strong)]">
       <div className="flex flex-wrap items-center gap-2">
-        <span className={`badge ${r.status === 'ok' ? 'badge-green' : r.status === 'error' ? 'badge-red' : 'badge-amber'}`}>
-          {r.status === 'ok' ? '成功' : r.status === 'error' ? '失败' : '限流'}
+        <span
+          className={`badge ${
+            r.status === 'ok' ? 'badge-green' : r.status === 'error' ? 'badge-red' : r.status === 'rate_limited' ? 'badge-amber' : r.status === 'cancelled' ? 'badge-violet' : r.status === 'running' ? 'badge-blue' : ''
+          }`}
+        >
+          {statusLabel}
         </span>
         <span className="code-chip">{r.version}</span>
         <span className="text-[11px] text-[var(--text-2)]">{fmtTime(r.created_at)}</span>
