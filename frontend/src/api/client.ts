@@ -12,6 +12,7 @@ import type {
   ScheduleItem,
   ScheduleRun,
   StatsOverview,
+  WebhookDelivery,
 } from '../types'
 
 const TOKEN_KEY = 'datasail_token'
@@ -398,6 +399,8 @@ export const webhookApi = {
   create: (flowId: number) => api<{ token: string; url: string }>(`/api/flows/${flowId}/webhook`, { method: 'POST' }),
   info: (flowId: number) => api<{ token_prefix: string; enabled: boolean; url: string; created_at: string | null }>(`/api/flows/${flowId}/webhook`),
   revoke: (flowId: number) => api(`/api/flows/${flowId}/webhook`, { method: 'DELETE' }),
+  /** O2：投递日志（I3 后端已就绪）——最近 20 条（新 → 旧） */
+  deliveries: (flowId: number) => api<WebhookDelivery[]>(`/api/flows/${flowId}/webhook/deliveries`),
 }
 
 export const apiKeyApi = {

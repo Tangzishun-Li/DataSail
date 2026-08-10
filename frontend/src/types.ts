@@ -215,6 +215,23 @@ export interface FlowRun {
   has_detail?: boolean
 }
 
+/** O2：Webhook 投递日志（GET /api/flows/{id}/webhook/deliveries，最近 20 条新→旧）。
+ * 字段与后端 webhooks.py `_delivery_row` 对齐：每次投递尝试落一条，
+ * status=success 表示该次尝试成功（response_snippet 为空）。 */
+export interface WebhookDelivery {
+  id: number
+  webhook_id: number
+  status: 'success' | 'failed'
+  /** 第几次尝试（1 起；失败按 1s/5s/30s 退避重试，一次调用最多 4 条） */
+  attempts: number
+  latency_ms: number
+  /** 该次尝试的 HTTP 状态（<400 视为成功）；成功尝试为 200 */
+  response_status: number | null
+  /** 失败原因片段（成功为空串） */
+  response_snippet: string
+  created_at: string | null
+}
+
 // ---------- 版本对比（C4：DSL diff） ----------
 export interface DslDiffChange {
   field: string
