@@ -12,8 +12,10 @@ import type { TemplatePick } from '../../components/TemplatePickerModal'
 import VersionHistoryModal from '../../components/VersionHistoryModal'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../../components/ui'
 import { aiApi, ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../../api/client'
+import type { WebhookInfo } from '../../api/client'
 import RunDetailDrawer from '../../components/RunDetailDrawer'
 import { applyLayout, needsLayout } from '../../lib/layout'
+import { copyText } from '../../lib/clipboard'
 import { toast } from '../../lib/toast'
 import { checkFlowHealth } from '../../lib/healthcheck'
 import type { HealthIssue } from '../../lib/healthcheck'
@@ -2919,12 +2921,14 @@ function TestCasesDialog({
 /* ============ Run 13：Webhook 触发链接弹窗 ============ */
 
 function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: () => void; flash: (ok: boolean, text: string) => void }) {
-  const [info, setInfo] = useState<{ token_prefix: string; enabled: boolean; url: string; created_at: string | null } | null>(null)
+  const [info, setInfo] = useState<WebhookInfo | null>(null)
   const [token, setToken] = useState<string | null>(null)
+  /** L1：签名密钥明文（仅创建/轮换时显示一次） */
+  const [secret, setSecret] = useState<string | null>(null)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
-  /** A4：破坏性操作（重新生成/撤销）需二次确认 */
-  const [confirm, setConfirm] = useState<'regenerate' | 'revoke' | null>(null)
+  /** A4：破坏性操作（重新生成/撤销/轮换/撤销密钥）需二次确认 */
+  const [confirm, setConfirm] = useState<'regenerate' | 'revoke' | 'rotate-secret' | 'revoke-secret' | null>(null)
 
   const load = async () => {
     setErr('')
@@ -2944,10 +2948,41 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
     try {
       const r = await webhookApi.create(flowId)
       setToken(r.token)
-      setInfo({ token_prefix: r.token.slice(0, 8), enabled: true, url: r.url, created_at: null })
+      setSecret(r.secret)
+      setInfo({ token_prefix: r.token.slice(0, 8), enabled: true, url: r.url, created_at: null, secret_configured: !!r.secret, secret_prefix: r.secret_prefix, secret_created_at: null, signature_algorithm: r.secret ? 'HMAC-SHA256' : null })
       flash(true, 'Webhook 已生成（旧链接已失效）')
     } catch (e: any) {
       setErr(e.message || '生成失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const rotateSecret = async () => {
+    setBusy(true)
+    setErr('')
+    try {
+      const r = await webhookApi.rotateSecret(flowId)
+      setSecret(r.secret)
+      setInfo((prev) => (prev ? { ...prev, secret_configured: true, secret_prefix: r.secret_prefix, secret_created_at: new Date().toISOString() } : prev))
+      flash(true, '签名密钥已轮换（旧密钥立即失效）')
+    } catch (e: any) {
+      setErr(e.message || '轮换失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const revokeSecret = async () => {
+    setBusy(true)
+    setErr('')
+    try {
+      await webhookApi.revokeSecret(flowId)
+      setSecret(null)
+      setInfo((prev) => (prev ? { ...prev, secret_configured: false, secret_prefix: null, secret_created_at: null, signature_algorithm: null } : prev))
+      flash(true, '签名密钥已撤销，投递恢复为无签名')
+    } catch (e: any) {
+      setErr(e.message || '撤销失败')
     } finally {
       setBusy(false)
     }
@@ -2960,6 +2995,7 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
       await webhookApi.revoke(flowId)
       setInfo(null)
       setToken(null)
+      setSecret(null)
       flash(true, 'Webhook 已撤销，旧链接立即失效')
     } catch (e: any) {
       setErr(e.message || '撤销失败')
@@ -2971,7 +3007,7 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
   const fullUrl = token ? `${window.location.origin}${token}` : null
 
   return (
-    <Modal title="Webhook 触发运行" width={600} onClose={onClose}>
+    <Modal title="Webhook 触发运行" width={640} onClose={onClose}>
       <div className="space-y-3">
         <p className="text-xs text-[#6f6f78]">
           生成一个无需鉴权的 URL：任何系统 <strong className="text-[#a1a1aa]">POST</strong> 该地址即可触发本流程
@@ -2988,7 +3024,7 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
               </code>
               <button
                 onClick={() => {
-                  navigator.clipboard?.writeText(fullUrl ?? '')
+                  void copyText(fullUrl ?? '')
                   flash(true, '已复制 Webhook 地址')
                 }}
                 className="btn shrink-0 px-2 py-1 text-[11px]"
@@ -3002,9 +3038,63 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
           </div>
         )}
 
+        {/* L1：签名密钥明文（创建/轮换后仅显示这一次） */}
+        {secret && (
+          <div className="rounded-md border border-[#22c55e]/30 bg-[#22c55e]/10 p-3">
+            <div className="label !mb-1 !text-[#86efac]">投递签名密钥（仅显示这一次，请复制给调用方）</div>
+            <div className="flex gap-1.5">
+              <code className="min-w-0 flex-1 break-all rounded bg-[#232327] px-2 py-1.5 font-mono text-[11px] text-[#86efac]">
+                {secret}
+              </code>
+              <button
+                onClick={() => {
+                  void copyText(secret)
+                  flash(true, '已复制签名密钥')
+                }}
+                className="btn shrink-0 px-2 py-1 text-[11px]"
+              >
+                复制
+              </button>
+            </div>
+            <div className="mt-2 text-[11px] text-[#6f6f78]">
+              配置后每次成功投递的响应带 <code>X-DataSail-Signature</code> 与 <code>X-DataSail-Timestamp</code> 头，
+              调用方可据此校验响应确来自 DataSail 且未被篡改（验签示例见「文档 · Webhook 触发与验签」）。
+            </div>
+          </div>
+        )}
+
         {!token && info && (
           <div className="rounded-md border border-[#333338] bg-[#232327] p-3 text-[11px] text-[#a1a1aa]">
             已有一个 Webhook（前缀 {info.token_prefix}，{info.enabled ? '启用中' : '已停用'}）。重新生成会替换旧链接。
+          </div>
+        )}
+
+        {/* L1：签名密钥状态（仅前缀，无明文） */}
+        {!secret && info && (
+          <div className="rounded-md border border-[#333338] bg-[#232327] p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[#a1a1aa]">
+                投递签名：
+                {info.secret_configured ? (
+                  <span className="text-[#86efac]">已配置（密钥前缀 {info.secret_prefix}）</span>
+                ) : (
+                  <span className="text-[#fca5a5]">未配置（响应不带签名头）</span>
+                )}
+              </span>
+              {info.secret_configured && (
+                <div className="flex gap-1.5">
+                  <button onClick={() => setConfirm('rotate-secret')} disabled={busy} className="btn px-2 py-1 text-[11px]">
+                    轮换
+                  </button>
+                  <button onClick={() => setConfirm('revoke-secret')} disabled={busy} className="btn btn-danger px-2 py-1 text-[11px]">
+                    撤销
+                  </button>
+                </div>
+              )}
+            </div>
+            {info.signature_algorithm && (
+              <div className="mt-1.5 text-[10px] leading-relaxed text-[#6f6f78]">算法：{info.signature_algorithm}</div>
+            )}
           </div>
         )}
 
@@ -3025,14 +3115,18 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
         <div className="hint">Webhook 只运行「已发布」的最新版本；未发布流程请先发布。运行记录可在「调用记录」中查看（来源：Webhook）。</div>
       </div>
 
-      {/* A4：重新生成 / 撤销 二次确认 */}
+      {/* A4：重新生成 / 撤销 / 轮换密钥 / 撤销密钥 二次确认 */}
       {confirm && (
-        <Modal title={confirm === 'regenerate' ? '重新生成 Webhook' : '撤销 Webhook'} onClose={() => setConfirm(null)}>
+        <Modal
+          title={confirm === 'regenerate' ? '重新生成 Webhook' : confirm === 'revoke' ? '撤销 Webhook' : confirm === 'rotate-secret' ? '轮换签名密钥' : '撤销签名密钥'}
+          onClose={() => setConfirm(null)}
+        >
           <div className="p-4">
             <p className="text-[13px] leading-relaxed text-[#d4d4d8]">
-              {confirm === 'regenerate'
-                ? '重新生成后，旧链接将立即失效。确定要重新生成 Webhook 吗？'
-                : '撤销后，当前 Webhook 链接将立即失效。确定要撤销吗？'}
+              {confirm === 'regenerate' && '重新生成后，旧链接将立即失效。确定要重新生成 Webhook 吗？'}
+              {confirm === 'revoke' && '撤销后，当前 Webhook 链接将立即失效。确定要撤销吗？'}
+              {confirm === 'rotate-secret' && '轮换后旧密钥立即失效，调用方必须改用新密钥验签。确定要轮换吗？'}
+              {confirm === 'revoke-secret' && '撤销后投递响应将不再携带签名头，调用方无法再校验来源。确定要撤销吗？'}
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button onClick={() => setConfirm(null)} className="rounded-lg border border-[#333338] bg-[#232327] px-3 py-1.5 text-[13px] text-[#d4d4d8] hover:bg-[#2b2b30]">
@@ -3041,11 +3135,14 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
               <button
                 onClick={() => {
                   setConfirm(null)
-                  void (confirm === 'regenerate' ? create() : revoke())
+                  if (confirm === 'regenerate') void create()
+                  else if (confirm === 'revoke') void revoke()
+                  else if (confirm === 'rotate-secret') void rotateSecret()
+                  else void revokeSecret()
                 }}
                 className="rounded-lg bg-[#3b82f6] px-4 py-1.5 text-[13px] font-medium text-white hover:bg-[#2563eb]"
               >
-                确认{confirm === 'regenerate' ? '重新生成' : '撤销'}
+                确认
               </button>
             </div>
           </div>

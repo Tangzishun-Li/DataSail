@@ -230,6 +230,10 @@ class FlowWebhook(Base):
 
     token 只存哈希；完整 URL 形如 {base}/api/webhook/{token}，
     POST 该 URL 以请求体为参数运行流程最新已发布版本。
+
+    L1 投递签名（Run 19）：签名密钥 secret 为共享密钥，服务端需用它为
+    响应体计算 HMAC-SHA256 签名，故以 Fernet 加密存储（secret_enc），
+    明文仅创建/轮换时返回一次；secret_prefix 供展示，绝不回显明文。
     """
 
     __tablename__ = "flow_webhooks"
@@ -241,6 +245,10 @@ class FlowWebhook(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_by: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    # L1：签名密钥（Fernet 加密存储；NULL = 未配置，投递不带签名头，向后兼容）
+    secret_enc: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    secret_prefix: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    secret_created_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     flow: Mapped[Flow] = relationship(back_populates="webhook")
     creator: Mapped[User | None] = relationship()

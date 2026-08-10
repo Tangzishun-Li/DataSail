@@ -393,11 +393,28 @@ export const testcaseApi = {
     ),
 }
 
-/** Run 13：Webhook 触发运行 */
+/** Run 13：Webhook 触发运行；L1（Run 19）：投递签名密钥（轮换/撤销） */
+export interface WebhookInfo {
+  token_prefix: string
+  enabled: boolean
+  url: string
+  created_at: string | null
+  secret_configured: boolean
+  secret_prefix: string | null
+  secret_created_at: string | null
+  signature_algorithm: string | null
+}
 export const webhookApi = {
-  create: (flowId: number) => api<{ token: string; url: string }>(`/api/flows/${flowId}/webhook`, { method: 'POST' }),
-  info: (flowId: number) => api<{ token_prefix: string; enabled: boolean; url: string; created_at: string | null }>(`/api/flows/${flowId}/webhook`),
+  /** 生成/替换 webhook（默认同时生成签名密钥，明文仅此一次返回） */
+  create: (flowId: number) =>
+    api<{ token: string; url: string; secret: string | null; secret_prefix: string | null }>(`/api/flows/${flowId}/webhook`, { method: 'POST' }),
+  info: (flowId: number) => api<WebhookInfo>(`/api/flows/${flowId}/webhook`),
   revoke: (flowId: number) => api(`/api/flows/${flowId}/webhook`, { method: 'DELETE' }),
+  /** L1：轮换签名密钥（旧密钥立即失效，新密钥明文仅此一次返回） */
+  rotateSecret: (flowId: number) =>
+    api<{ secret: string; secret_prefix: string }>(`/api/flows/${flowId}/webhook/secret`, { method: 'POST' }),
+  /** L1：撤销签名密钥（恢复无签名投递，幂等） */
+  revokeSecret: (flowId: number) => api(`/api/flows/${flowId}/webhook/secret`, { method: 'DELETE' }),
 }
 
 export const apiKeyApi = {
