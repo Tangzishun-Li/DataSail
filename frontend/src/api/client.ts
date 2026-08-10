@@ -431,6 +431,8 @@ export const runsApi = {
   diff: (id: number, against: number) => api<RunDiff>(`/api/runs/${id}/diff?against=${against}`),
   /** H1：删除单条运行记录（本人流程的运行；他人 403） */
   remove: (id: number) => api(`/api/runs/${id}`, { method: 'DELETE' }),
+  /** L5：一键重跑——复用该运行的入参快照，以最新已发布版本重新执行，返回新运行对象 */
+  rerun: (id: number) => api<FlowRun>(`/api/runs/${id}/rerun`, { method: 'POST' }),
   /** H1：批量清理——保留最近 keep_recent 条（默认 100），可选 flow_id / before 过滤，返回 {deleted} */
   cleanup: (body: { flowId?: number; before?: string; keepRecent?: number }) => {
     const payload: Record<string, unknown> = {}

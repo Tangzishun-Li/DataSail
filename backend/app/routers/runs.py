@@ -5,6 +5,10 @@ W5：列表接口增加 flow_name（导出 CSV 需要流程名）与 days 窗口
 
 I4：单次运行结果导出（GET /api/runs/{run_id}/export?format=csv|json）——
 快照 complete 导全部行，否则导预览行 + meta 截断标记（供 UI 提示「结果过大仅导出预览」）。
+
+L5：运行历史一键重跑（POST /api/runs/{run_id}/rerun）——复用该运行存储的
+入参快照（FlowRun.params，历史数据回退脱敏快照），以最新已发布版本重新执行
+（source='rerun'），流程已删除/未发布分别 409/400，返回新运行对象。
 """
 from __future__ import annotations
 
@@ -23,8 +27,11 @@ from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
 from ..db import get_db
-from ..models import Flow, FlowRun, User
+from ..models import Flow, FlowRun, FlowVersion, User
 from ..runlog import compare_snapshots
+from ..runner import build_engine, build_flow_model, record_run, row_count
+from ..run_snapshot import output_preview as build_output_preview
+from ..run_snapshot import request_params_snapshot
 from .deps import get_current_user
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
@@ -202,6 +209,72 @@ def delete_run(
     db.delete(r)
     db.commit()
     logger.info("run deleted run_id=%s flow_id=%s user=%s", run_id, r.flow_id, user.username)
+
+
+@router.post("/{run_id}/rerun")
+def rerun_run(
+    run_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """L5：运行历史一键重跑——复用该运行存储的入参快照，以「最新已发布版本」重新执行。
+
+    - 鉴权与可见性复用 _get_visible_run（不存在/他人流程统一 404）；
+    - 入参取 FlowRun.params 完整快照（Run 13 起记录），历史数据缺失时回退
+      脱敏快照 request_params_masked，再兜底空参（与「无参数运行」兼容）；
+    - 流程已删除 / 运行未关联流程 → 409；从未发布 / 已发布版本缺失 → 400（中文 detail）；
+    - 以 source='rerun' 落一条新运行（执行失败也落库，监控页可见），返回新运行对象。
+    """
+    r = _get_visible_run(db, user, run_id)
+    if r.flow_id is None:
+        raise HTTPException(status_code=409, detail="该运行未关联流程，无法重新运行")
+    flow = db.get(Flow, r.flow_id)
+    if flow is None:
+        raise HTTPException(status_code=409, detail="流程已删除，无法重新运行")
+    if not flow.current_version:
+        raise HTTPException(status_code=400, detail="流程尚未发布，无法重新运行")
+    version_row = (
+        db.query(FlowVersion)
+        .filter(FlowVersion.flow_id == flow.id, FlowVersion.version == flow.current_version)
+        .first()
+    )
+    if version_row is None:
+        raise HTTPException(status_code=400, detail="已发布版本不存在，无法重新运行")
+    params = r.params if r.params is not None else (r.request_params_masked or {})
+    try:
+        f = build_flow_model(flow.id, flow.name, version_row.dsl)
+    except Exception as exc:  # noqa: BLE001 与开放端口 _build_flow 同口径：DSL 问题统一 422
+        raise HTTPException(status_code=422, detail=f"DSL 校验失败: {exc}") from exc
+    engine = build_engine(db, user)
+    result = engine.run(f, params)
+    write_audit(
+        db, user, "rerun", "run", r.id,
+        {"flow_id": flow.id, "version": flow.current_version, "source": r.source},
+        ip=client_ip(request),
+    )
+    new_run = record_run(
+        db,
+        flow_id=flow.id,
+        version=flow.current_version,
+        source="rerun",
+        status="ok" if not result.error else "error",
+        duration_ms=result.duration_ms,
+        error=result.error or "",
+        row_count=row_count(result.output),
+        params_keys=list(params.keys()),
+        params=params,
+        output=result.output,
+        node_durations=result.node_durations or None,
+        # S2：重跑同样打详情快照（脱敏入参 / 输出预览）
+        request_params_masked=request_params_snapshot(params),
+        output_preview=build_output_preview(result.output),
+    )
+    logger.info(
+        "run rerun source_run_id=%s flow_id=%s version=%s user=%s status=%s new_run_id=%s",
+        run_id, flow.id, flow.current_version, user.username, new_run.status, new_run.id,
+    )
+    return _row(new_run)
 
 
 @router.post("/cleanup")

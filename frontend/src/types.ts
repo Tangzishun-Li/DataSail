@@ -195,7 +195,7 @@ export interface FlowRun {
   /** 开放端口调用方 API Key id（试运行/定时/Webhook 为 null；列表行附带，详情页同形状） */
   api_key_id?: number | null
   version: string
-  source: 'open' | 'debug' | 'schedule' | 'webhook'
+  source: 'open' | 'debug' | 'schedule' | 'webhook' | 'rerun'
   status: 'ok' | 'error' | 'rate_limited'
   duration_ms: number
   error: string
