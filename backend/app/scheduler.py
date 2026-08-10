@@ -27,12 +27,17 @@ def _sh_now() -> datetime:
     return datetime.now(TZ)
 
 
-def _snapshots(params: dict | None, output: Any) -> tuple[dict | None, Any]:
-    """S2：脱敏入参快照 + 输出预览（延迟 import，避免与 models 循环依赖）。"""
+def _snapshots(params: dict | None, result) -> tuple[dict | None, Any, dict | None]:
+    """S2：脱敏入参快照 + 输出预览 + M4 节点级输出摘要（延迟 import，避免与 models 循环依赖）。"""
+    from .run_snapshot import node_outputs_snapshot as build_node_outputs_snapshot
     from .run_snapshot import output_preview as build_output_preview
     from .run_snapshot import request_params_snapshot
 
-    return request_params_snapshot(params), build_output_preview(output)
+    return (
+        request_params_snapshot(params),
+        build_output_preview(result.output),
+        build_node_outputs_snapshot(result),
+    )
 
 
 def validate_cron(expr: str) -> None:
@@ -143,8 +148,8 @@ def execute_schedule(db, schedule) -> dict:
         schedule.retries_used = 0
         schedule.next_run_at = next_run_utc(schedule.cron, now_utc)
 
-    # S2：定时任务同样打详情快照（脱敏入参 / 输出预览）
-    _masked_params, _preview = _snapshots(params, result.output)
+    # S2：定时任务同样打详情快照（脱敏入参 / 输出预览）；M4：节点级输出摘要一并落库
+    _masked_params, _preview, _node_outputs = _snapshots(params, result)
     record_run(
         db,
         flow_id=schedule.flow_id,
@@ -156,6 +161,7 @@ def execute_schedule(db, schedule) -> dict:
         row_count=row_count(result.output),
         params_keys=list(params.keys()),
         params=params,
+        node_outputs=_node_outputs,
         node_durations=result.node_durations,
         request_params_masked=_masked_params,
         output_preview=_preview,
