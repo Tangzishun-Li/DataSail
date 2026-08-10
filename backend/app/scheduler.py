@@ -245,7 +245,97 @@ def tick_due_schedules() -> dict:
 
         scan_key_warnings(db)
         db.commit()
+    # T2 Webhook 投递日志保留：每日一次自动清理（created_at 早于保留窗口即删）。
+    # 独立 try/except——清理异常只记日志，不阻断本 tick 的其它任务（与 per-schedule
+    # 模式一致）。幂等：同一天第二次 tick 由 _webhook_delivery_retention_ran_today
+    # 的 audit 判重直接跳过。
+    # 注意（INTEG 叠加顺序）：本块须置于 Q2 的 maybe_run_retention 块之后——
+    # Q2 判重仅按 action="retention" 不过滤 resource_type，若本块先跑会使其
+    # 当日误判「已跑」而跳过 flow_run/flow_share 清理。
+    try:
+        with SessionLocal() as db:
+            maybe_run_webhook_delivery_cleanup(db)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("webhook delivery retention cleanup exception error=%s", str(exc)[:300])
     return {"executed": executed, "count": len(executed)}
+
+
+# ============ T2 Webhook 投递日志保留：每日一次自动清理（本卡新增区段，与 Q2 flow_run/flow_share 保留逻辑分区）============
+#
+# 方案 A（与 Q2 同构）：调度器每日清理 webhook_deliveries 中 created_at 早于
+# 保留窗口的行，删除量落 audit（action="retention"，resource_type="webhook_delivery"）。
+# 与 Q2 的判重差异：本卡的「今天已跑」判定额外过滤 resource_type，避免被 Q2
+# 的 flow_run/flow_share 保留记录误判；反向干扰（Q2 判重只看 action）由
+# tick 内的叠加顺序保证（本块在 Q2 块之后执行）。
+WEBHOOK_DELIVERY_AUDIT_ACTION = "retention"
+WEBHOOK_DELIVERY_AUDIT_RESOURCE = "webhook_delivery"
+
+
+def _webhook_delivery_retention_ran_today(db) -> bool:
+    """今天（Asia/Shanghai 自然日）是否已跑过投递日志保留清理：查 audit 记录判重。"""
+    from .models import AuditLog
+
+    now_sh = _sh_now()
+    day_start_sh = now_sh.replace(hour=0, minute=0, second=0, microsecond=0)
+    start_utc = day_start_sh.astimezone(UTC).replace(tzinfo=None)
+    end_utc = start_utc + timedelta(days=1)
+    return (
+        db.query(AuditLog.id)
+        .filter(
+            AuditLog.action == WEBHOOK_DELIVERY_AUDIT_ACTION,
+            AuditLog.resource_type == WEBHOOK_DELIVERY_AUDIT_RESOURCE,
+            AuditLog.created_at >= start_utc,
+            AuditLog.created_at < end_utc,
+        )
+        .first()
+        is not None
+    )
+
+
+def run_webhook_delivery_cleanup(db) -> dict:
+    """执行一次投递日志保留清理，删除均落 audit，自行 commit。
+
+    返回 {"webhook_deliveries_deleted": N}。retention_days ≤ 0 时直接返回全 0
+    （由 maybe_run_webhook_delivery_cleanup 拦截，此处防御性兜底）。
+    """
+    from .audit import write_audit
+    from .config import settings
+    from .models import WebhookDelivery
+
+    days = settings.webhook_delivery_retention_days
+    if days <= 0:
+        return {"webhook_deliveries_deleted": 0}
+    now_utc = datetime.now(UTC).replace(tzinfo=None)
+    cutoff = now_utc - timedelta(days=days)
+
+    q = db.query(WebhookDelivery).filter(WebhookDelivery.created_at < cutoff)
+    count = q.count()
+    q.delete(synchronize_session=False)
+    write_audit(
+        db,
+        None,
+        WEBHOOK_DELIVERY_AUDIT_ACTION,
+        WEBHOOK_DELIVERY_AUDIT_RESOURCE,
+        None,
+        {"count": count, "retention_days": days, "cutoff": cutoff.isoformat()},
+    )
+    db.commit()
+    logger.info(
+        "webhook delivery retention cleanup days=%s cutoff=%s deleted=%s",
+        days, cutoff, count,
+    )
+    return {"webhook_deliveries_deleted": count}
+
+
+def maybe_run_webhook_delivery_cleanup(db) -> dict:
+    """每日一次入口：未跑过今天则执行清理，否则跳过（幂等，供 tick 与测试调用）。"""
+    from .config import settings
+
+    if settings.webhook_delivery_retention_days <= 0:
+        return {"skipped": "disabled"}
+    if _webhook_delivery_retention_ran_today(db):
+        return {"skipped": "already_ran_today"}
+    return run_webhook_delivery_cleanup(db)
 
 
 def params_to_json_text(params: dict) -> str:

@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     ai_model: str = Field(default="gpt-4o-mini", validation_alias="AI_MODEL")
     # I5：开放端口流式输出/CSV 导出的行数上限（超限截断 + 提示）。0 = 不限
     max_stream_rows: int = Field(default=10_000, ge=0)
+    # T2 Webhook 投递日志保留窗口（天）：调度器每日自动清理早于该窗口的
+    # webhook_deliveries 记录（投递日志只增不减的兜底）。0 = 关闭自动清理。
+    # 环境变量 DATASAIL_WEBHOOK_DELIVERY_RETENTION_DAYS
+    webhook_delivery_retention_days: int = Field(default=30, ge=0)
 
     class Config:
         env_prefix = "DATASAIL_"
