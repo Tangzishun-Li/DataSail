@@ -296,6 +296,12 @@ export const aiApi = {
       method: 'POST',
       body: JSON.stringify({ prompt, flow_name }),
     }),
+  /** K2：试运行失败一键归因——当前画布 DSL + 错误原文（可带节点）→ 原因分析 + 修复建议 */
+  explainError: (body: { flow_dsl: FlowDSL; error: string; node_id?: string }) =>
+    api<{ analysis: string; suggestions: string[]; node_id?: string | null }>('/api/ai/explain-error', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 }
 
 export const flowApi = {

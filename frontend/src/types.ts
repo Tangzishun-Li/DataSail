@@ -185,6 +185,8 @@ export interface DebugResult {
   node_durations?: Record<string, number>
   /** Run 13：多输出节点（node_id -> 最终输出） */
   outputs?: Record<string, { records: any[]; count: number } | any[] | null>
+  /** K2：试运行执行失败时的错误原文（成功时为 undefined；前端据此 toast + 面板失败态） */
+  error?: string | null
 }
 
 export interface FlowRun {

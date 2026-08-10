@@ -5,6 +5,9 @@
   仍非法则 422 逐条列出错误；
 - 未配置 AI_API_KEY 时返回 501（前端据此隐藏入口并提示原因）。
 
+K2：试运行失败一键归因 — POST /api/ai/explain-error（DSL 摘要 + 错误原文 → 原因分析 +
+修复建议），复用 _call_chat；无 Key 503，LLM 失败/非法 JSON 回退友好文案。
+
 配置来自 .env：AI_BASE_URL / AI_API_KEY / AI_MODEL（见 app/config.py Settings）。
 """
 from __future__ import annotations
@@ -67,6 +70,14 @@ class GenerateFlowRequest(BaseModel):
     flow_name: str | None = Field(default=None, max_length=100, description="可选：生成流程的名称")
 
 
+class ExplainErrorRequest(BaseModel):
+    """K2：试运行失败一键归因入参——前端把当前画布 DSL + 错误原文（可带节点）交给 AI。"""
+
+    flow_dsl: dict = Field(description="当前流程 DSL（前端画布状态）")
+    error: str = Field(min_length=1, max_length=8000, description="运行错误原文（FlowRun.error）")
+    node_id: str | None = Field(default=None, max_length=200, description="可选：出错节点 id")
+
+
 @router.get("/status")
 def ai_status(user: User = Depends(get_current_user)):
     """AI 生成可用性探测：前端据此决定是否渲染「AI 生成」按钮。"""
@@ -98,6 +109,63 @@ def generate_flow(body: GenerateFlowRequest, user: User = Depends(get_current_us
         "edges_count": len(dsl["edges"]),
         "warnings": warnings or None,
     }
+
+
+# K2：试运行失败一键归因——DSL 摘要 + 错误原文 → 原因分析 + 修复建议（AI 能力闭环）
+EXPLAIN_SYSTEM_PROMPT = """你是 DataSail 数帆低代码平台的数据工程师，负责帮用户诊断试运行失败原因并给出修复建议。
+
+用户会提供：
+- 流程 DSL 摘要（节点 id/类型/名称 与 连线，可能含 SQL/表达式/HTTP 配置）；
+- 运行错误原文（可能包含 SQL 错误、Python 表达式错误、HTTP 请求失败、字段缺失等）；
+- 可选：出错节点 id。
+
+你的任务：
+1. 用通俗中文解释错误原因；结合 DSL 摘要定位到具体节点，若提供了节点 id 优先分析该节点；
+2. 给出 2-4 条可操作的修复建议，具体到字段名/SQL 写法/配置项，不要空话。
+
+硬性约束：
+1. 只输出一个 JSON 对象，不要 markdown 代码块、不要任何解释文字；
+2. JSON 结构必须是 {"analysis": "错误原因分析（中文，80-300 字）", "suggestions": ["建议1", "建议2", ...]}；
+3. suggestions 为 1-5 条字符串数组，每条不超过 100 字；
+4. 不要臆造 DSL 中不存在的节点或字段。"""
+
+# LLM 调用失败 / 返回非法 JSON 时的回退文案（需求约定：友好降级，不抛错打断用户）
+EXPLAIN_FALLBACK_ANALYSIS = "AI 分析暂不可用，请检查 LLM 配置"
+
+
+@router.post("/explain-error")
+def explain_error(body: ExplainErrorRequest, user: User = Depends(get_current_user)):
+    """试运行失败一键归因：DSL 摘要 + 错误原文 → {analysis, suggestions, node_id}。
+
+    - 复用 _call_chat（同一 LLM 配置 / 30s 超时 / OpenAI 兼容接口）；
+    - LLM 调用失败或返回非法 JSON → 200 回退友好文案（不打断用户）；
+    - 未配置 Key → 503（本卡验收固定 503；generate-flow 沿用 501，前端均按
+      ai_status 隐藏入口，两者互不影响）。
+    """
+    if not settings.ai_api_key:
+        raise HTTPException(status_code=503, detail="AI 未配置：请在 .env 设置 AI_API_KEY 后重启")
+
+    summary = _dsl_summary(body.flow_dsl)
+    node_hint = f"（出错节点：{body.node_id}）" if body.node_id else ""
+    user_msg = (
+        f"流程 DSL 摘要：\n{json.dumps(summary, ensure_ascii=False)}\n\n"
+        f"运行错误原文{node_hint}：\n{body.error}"
+    )
+    try:
+        content = _call_chat(
+            [
+                {"role": "system", "content": EXPLAIN_SYSTEM_PROMPT},
+                {"role": "user", "content": user_msg},
+            ]
+        )
+    except HTTPException:
+        # AI 服务 502（超时/上游错误/响应格式异常）：回退友好文案
+        return {"analysis": EXPLAIN_FALLBACK_ANALYSIS, "suggestions": [], "node_id": body.node_id}
+
+    analysis, suggestions = _parse_explain_result(content)
+    if analysis is None:
+        return {"analysis": EXPLAIN_FALLBACK_ANALYSIS, "suggestions": [], "node_id": body.node_id}
+    return {"analysis": analysis, "suggestions": suggestions, "node_id": body.node_id}
 
 
 # ---------- 内部实现 ----------
@@ -230,3 +298,62 @@ def _validate_generated_dsl(raw: str) -> tuple[dict | None, list[str], list[str]
         warnings.append("流程没有「开始」节点，无法声明请求参数（如无需参数可忽略）")
 
     return dsl, [], warnings
+
+
+def _dsl_summary(flow_dsl: dict) -> dict:
+    """把 DSL 压缩成给 LLM 的摘要：节点（id/type/label + 关键配置）+ 连线。
+
+    只挑诊断最相关的配置字段（SQL/运算/条件/请求地址/连接键），避免整份
+    DSL 超 token；对缺字段/非对象节点防御性跳过。
+    """
+    nodes: list[dict] = []
+    for n in flow_dsl.get("nodes") or []:
+        if not isinstance(n, dict):
+            continue
+        cfg = n.get("config") or {}
+        key: dict[str, Any] = {}
+        if n.get("type") == "sql_source":
+            key["sql"] = cfg.get("sql")
+        elif n.get("type") == "transform":
+            key["operation"] = cfg.get("operation")
+        elif n.get("type") == "branch":
+            key["condition"] = cfg.get("condition")
+        elif n.get("type") == "http_source":
+            key["method"] = cfg.get("method")
+            key["url"] = cfg.get("url")
+        elif n.get("type") == "join":
+            key["join_type"] = cfg.get("join_type")
+            key["left_key"] = cfg.get("left_key")
+            key["right_key"] = cfg.get("right_key")
+        nodes.append(
+            {
+                "id": n.get("id"),
+                "type": n.get("type"),
+                "label": n.get("label") or n.get("id"),
+                **key,
+            }
+        )
+    edges = [
+        {"source": e.get("source"), "target": e.get("target")}
+        for e in (flow_dsl.get("edges") or [])
+        if isinstance(e, dict)
+    ]
+    return {"nodes": nodes, "edges": edges}
+
+
+def _parse_explain_result(raw: str) -> tuple[str | None, list[str]]:
+    """解析 AI 的错误分析 JSON；非法 / 结构不符返回 (None, [])，调用方回退友好文案。"""
+    try:
+        data = json.loads(_strip_code_fence(raw))
+    except json.JSONDecodeError:
+        return None, []
+    if not isinstance(data, dict):
+        return None, []
+    analysis = data.get("analysis")
+    suggestions = data.get("suggestions")
+    if not isinstance(analysis, str) or not analysis.strip():
+        return None, []
+    if not isinstance(suggestions, list):
+        suggestions = []
+    clean = [s for s in suggestions if isinstance(s, str) and s.strip()]
+    return analysis.strip(), clean

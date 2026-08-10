@@ -237,6 +237,8 @@ interface Props {
   focusEpoch?: number
   /** 试运行各节点输出（B2：图表节点下方直接渲染图表） */
   debugOutputs?: Record<string, { schema: { name: string; type: string }[]; records: any[] }>
+  /** K2：失败节点「AI 分析」回调（nodeId, runError）——由编辑器打开分析弹窗 */
+  onExplainError?: (nodeId: string, error: string) => void
 }
 
 type Snapshot = { nodes: Node[]; edges: Edge[]; groups: FlowGroup[] }
@@ -345,7 +347,10 @@ export default function FlowCanvas({
   debugOutputs,
   nodeLabelById,
   focusEpoch = 0,
+  onExplainError,
 }: Props) {
+  // K2：失败节点「AI 分析」回调（父组件 useCallback 稳定引用，注入节点 data 供卡片调用）
+  const onExplainErrorProp = onExplainError ?? null
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [selected, setSelected] = useState<{ kind: 'node' | 'edge' | 'group'; id: string } | null>(null)
@@ -560,7 +565,12 @@ export default function FlowCanvas({
   useEffect(() => {
     if (!runResult) {
       // 关闭试运行结果：清掉着色与动画
-      setNodes((ns) => ns.map((n) => ({ ...n, data: { ...(n.data as any), runStatus: undefined, runError: undefined } })))
+      setNodes((ns) =>
+        ns.map((n) => ({
+          ...n,
+          data: { ...(n.data as any), runStatus: undefined, runError: undefined, onExplainError: undefined },
+        }))
+      )
       setEdges((es) => es.map((e) => ({ ...e, animated: false })))
       return
     }
@@ -576,6 +586,8 @@ export default function FlowCanvas({
             ...d,
             runStatus: st === 'ok' ? 'ok' : st === 'error' ? 'error' : undefined,
             runError: errors[n.id],
+            // K2：失败节点「AI 分析」入口回调（FlowNodeCard 只在 error 态渲染按钮）
+            onExplainError: onExplainErrorProp,
           },
         }
       })
@@ -591,7 +603,7 @@ export default function FlowCanvas({
         }
       })
     )
-  }, [runResult, setNodes, setEdges])
+  }, [runResult, onExplainErrorProp, setNodes, setEdges])
 
   /* ---------- 撤销 / 重做（问题11：Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y + 功能区按钮） ----------
    * 快照只存数组引用：所有修改都走不可变更新（spread 出新对象），旧快照不会被就地改动。
