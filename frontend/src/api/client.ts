@@ -2,6 +2,9 @@
 import type {
   ApiKeyItem,
   AuditLogItem,
+  BackupExportPayload,
+  BackupImportPreview,
+  BackupImportResult,
   DataSource,
   FileAsset,
   Flow,
@@ -241,6 +244,26 @@ export const meApi = {
     api<{ ok: boolean }>('/api/me/password', {
       method: 'POST',
       body: JSON.stringify({ old_password, new_password }),
+    }),
+}
+
+/** J1 全量备份/恢复：设置页数据导出导入（导出仅含密码密文，无 API Key/用户密码明文） */
+export const backupApi = {
+  /** 导出全量备份（流程+版本历史/数据源/定时任务/偏好），返回 JSON 由前端下载为文件 */
+  export: () => api<BackupExportPayload>('/api/backup/export', { method: 'POST', timeoutMs: 0 }),
+  /** dry_run 预览：校验备份文件并返回「将新建 X 流程 / Y 数据源」+ 名称冲突清单（不落库） */
+  preview: (data: unknown) =>
+    api<BackupImportPreview>('/api/backup/import', {
+      method: 'POST',
+      body: JSON.stringify({ data, dry_run: true, mode: 'error' }),
+      timeoutMs: 0,
+    }),
+  /** 正式导入：mode=error 名称冲突报 409 / mode=overwrite 覆盖同名资源 */
+  import: (data: unknown, mode: 'error' | 'overwrite' = 'error') =>
+    api<BackupImportResult>('/api/backup/import', {
+      method: 'POST',
+      body: JSON.stringify({ data, dry_run: false, mode }),
+      timeoutMs: 0,
     }),
 }
 

@@ -244,3 +244,15 @@ class ScheduleOut(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class BackupImportRequest(BaseModel):
+    """J1 全量备份导入请求。
+
+    data=备份文件 JSON（/api/backup/export 产物）；dry_run=True 仅做校验与
+    预览不落库；mode 为名称冲突策略：error=报错（409 逐条列出）/ overwrite=覆盖同名资源。
+    """
+
+    data: dict[str, Any]
+    dry_run: bool = False
+    mode: str = Field(default="error", pattern="^(error|overwrite)$")
