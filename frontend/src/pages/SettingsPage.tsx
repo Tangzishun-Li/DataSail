@@ -1,16 +1,21 @@
 import { useEffect, useState } from 'react'
 import { authApi, meApi, notifyMeUpdated, setMe } from '../api/client'
-import { Segmented } from '../components/ui'
+import { Segmented, Toggle } from '../components/ui'
 import { toast } from '../lib/toast'
 import {
+  CANVAS_BG_OPTIONS,
   CANVAS_ZOOM_OPTIONS,
   PAGE_SIZE_OPTIONS,
+  getCanvasBackground,
   getCanvasZoom,
+  getControlsAutoCollapse,
   getPageSize,
+  setCanvasBackground,
   setCanvasZoom,
+  setControlsAutoCollapse,
   setPageSize,
 } from '../lib/prefs'
-import type { CanvasZoomPref, PageSizePref } from '../lib/prefs'
+import type { CanvasBackgroundPref, CanvasZoomPref, PageSizePref } from '../lib/prefs'
 
 type Tab = 'profile' | 'security' | 'prefs'
 
@@ -113,6 +118,9 @@ export default function SettingsPage() {
   /* ---------- Tab3 偏好（localStorage，立即生效） ---------- */
   const [pageSize, setPageSizeState] = useState<PageSizePref>(getPageSize)
   const [canvasZoom, setCanvasZoomState] = useState<CanvasZoomPref>(getCanvasZoom)
+  /* H4：画布背景三档 + 缩放控件自动收起 */
+  const [canvasBg, setCanvasBgState] = useState<CanvasBackgroundPref>(getCanvasBackground)
+  const [controlsAutoCollapse, setControlsAutoCollapseState] = useState(getControlsAutoCollapse)
 
   const onPageSize = (v: PageSizePref) => {
     setPageSize(v)
@@ -125,6 +133,19 @@ export default function SettingsPage() {
     setCanvasZoomState(v)
     const label = CANVAS_ZOOM_OPTIONS.find((o) => o.value === v)?.label ?? v
     toast.success(`画布默认缩放已设为「${label}」`)
+  }
+
+  const onCanvasBg = (v: CanvasBackgroundPref) => {
+    setCanvasBackground(v)
+    setCanvasBgState(v)
+    const label = CANVAS_BG_OPTIONS.find((o) => o.value === v)?.label ?? v
+    toast.success(`画布背景已设为「${label}」`)
+  }
+
+  const onControlsAutoCollapse = (v: boolean) => {
+    setControlsAutoCollapse(v)
+    setControlsAutoCollapseState(v)
+    toast.success(v ? '缩放控件自动收起已开启' : '缩放控件自动收起已关闭')
   }
 
   return (
@@ -254,6 +275,28 @@ export default function SettingsPage() {
                 </div>
               </div>
               <Segmented<CanvasZoomPref> value={canvasZoom} onChange={onCanvasZoom} options={CANVAS_ZOOM_OPTIONS} />
+            </div>
+            <div className="h-px bg-[var(--border)]" />
+            {/* H4：缩放控件自动收起（AFFiNE 缩放条借鉴）——默认开，prefs 持久化 */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-[13px] font-medium text-[var(--text)]">缩放控件自动收起</div>
+                <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                  鼠标离开缩放控件 2 秒后收成百分比圆钮，悬停展开（180ms 动效）
+                </div>
+              </div>
+              <Toggle checked={controlsAutoCollapse} onChange={onControlsAutoCollapse} title="缩放控件自动收起" />
+            </div>
+          </div>
+          <div className="card grid gap-3 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-[13px] font-medium text-[var(--text)]">画布背景</div>
+                <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                  点阵（默认）· 网格（细线 + 圆点双层）· 无；切换后新打开的画布生效
+                </div>
+              </div>
+              <Segmented<CanvasBackgroundPref> value={canvasBg} onChange={onCanvasBg} options={CANVAS_BG_OPTIONS} />
             </div>
           </div>
         </div>

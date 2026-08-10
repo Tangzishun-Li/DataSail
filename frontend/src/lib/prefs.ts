@@ -1,8 +1,9 @@
 // 偏好设置（localStorage）：设置页读写，各页面消费（刷新不丢）。
-// 与后端无关的纯前端偏好：列表每页条数、画布默认缩放档。
+// 与后端无关的纯前端偏好：列表每页条数、画布默认缩放档、画布背景、缩放控件自动收起。
 
 export type PageSizePref = 10 | 20 | 50
 export type CanvasZoomPref = 'default' | '50' | '100' | 'fit'
+export type CanvasBackgroundPref = 'dots' | 'grid' | 'none'
 
 export const PAGE_SIZE_OPTIONS: PageSizePref[] = [10, 20, 50]
 export const CANVAS_ZOOM_OPTIONS: { value: CanvasZoomPref; label: string }[] = [
@@ -11,9 +12,17 @@ export const CANVAS_ZOOM_OPTIONS: { value: CanvasZoomPref; label: string }[] = [
   { value: '100', label: '100%' },
   { value: 'fit', label: '适应画布' },
 ]
+/* H4：画布背景三档（AFFiNE 点阵借鉴）——「网格」保留原有双层（64px 细线 + 16px 圆点）视觉 */
+export const CANVAS_BG_OPTIONS: { value: CanvasBackgroundPref; label: string }[] = [
+  { value: 'dots', label: '点阵' },
+  { value: 'grid', label: '网格' },
+  { value: 'none', label: '无' },
+]
 
 const PAGE_SIZE_KEY = 'datasail:pref:page_size'
 const CANVAS_ZOOM_KEY = 'datasail:pref:canvas_zoom'
+const CANVAS_BG_KEY = 'datasail:pref:canvas_bg'
+const CONTROLS_COLLAPSE_KEY = 'datasail:pref:controls_auto_collapse'
 
 /** 流程列表每页条数（默认 20；非法值回退默认） */
 export function getPageSize(): PageSizePref {
@@ -49,6 +58,45 @@ export function getCanvasZoom(): CanvasZoomPref {
 export function setCanvasZoom(v: CanvasZoomPref) {
   try {
     localStorage.setItem(CANVAS_ZOOM_KEY, v)
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 画布背景（'dots' 点阵（默认）/ 'grid' 网格（原双层）/ 'none' 无） */
+export function getCanvasBackground(): CanvasBackgroundPref {
+  try {
+    const raw = localStorage.getItem(CANVAS_BG_KEY)
+    if (CANVAS_BG_OPTIONS.some((o) => o.value === raw)) return raw as CanvasBackgroundPref
+  } catch {
+    /* ignore */
+  }
+  return 'dots'
+}
+
+export function setCanvasBackground(v: CanvasBackgroundPref) {
+  try {
+    localStorage.setItem(CANVAS_BG_KEY, v)
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 缩放控件自动收起（默认开：鼠标离开 2s 收成百分比圆钮，悬停展开） */
+export function getControlsAutoCollapse(): boolean {
+  try {
+    const raw = localStorage.getItem(CONTROLS_COLLAPSE_KEY)
+    if (raw === '0' || raw === 'false') return false
+    if (raw === '1' || raw === 'true') return true
+  } catch {
+    /* ignore */
+  }
+  return true
+}
+
+export function setControlsAutoCollapse(v: boolean) {
+  try {
+    localStorage.setItem(CONTROLS_COLLAPSE_KEY, v ? '1' : '0')
   } catch {
     /* ignore */
   }
