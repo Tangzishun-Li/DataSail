@@ -17,7 +17,7 @@ export const NODE_SIZE: Record<string, { w: number; h: number }> = {
   output: { w: 190, h: 76 },
   excel_source: { w: 200, h: 96 },
   validate: { w: 200, h: 96 },
-  note: { w: 180, h: 90 },
+  note: { w: 224, h: 90 },
 }
 
 const GAP_X = 64

@@ -37,8 +37,9 @@ def test_engine_skips_isolated_note():
 
 
 def test_note_style_fields_survive_save_path():
-    """C9：底色/字号是画布样式偏好，随 config 原样持久化（保存路径不解析 NoteConfig）。"""
-    raw = {"text": "待办：核对口径", "color": "pink", "font_size": "lg"}
+    """C9：底色/字号是画布样式偏好，随 config 原样持久化（保存路径不解析 NoteConfig）。
+    M4 扩展：width / collapsed 同样透传保存。"""
+    raw = {"text": "待办：核对口径", "color": "pink", "font_size": "lg", "width": 320, "collapsed": True}
     node = Node(id="n1", type="note", label="便签", config=raw)
     # 保存路径（_dsl_to_flow）只做 Node(**raw) 透传：config 键原样保留
     assert node.config == raw
@@ -46,9 +47,13 @@ def test_note_style_fields_survive_save_path():
     cfg = NoteConfig(**raw)
     assert cfg.color == "pink"
     assert cfg.font_size == "lg"
+    assert cfg.width == 320
+    assert cfg.collapsed is True
     # 缺省回落默认值（旧便签数据兼容）
     assert NoteConfig(**{"text": "x"}).color == "yellow"
     assert NoteConfig(**{"text": "x"}).font_size == "md"
+    assert NoteConfig(**{"text": "x"}).width == 224
+    assert NoteConfig(**{"text": "x"}).collapsed is False
 
 
 def test_mixed_flow_with_note_still_runs():
