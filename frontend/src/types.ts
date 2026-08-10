@@ -152,6 +152,12 @@ export interface ApiKeyItem {
 export interface NodeOutputFrame {
   schema: { name: string; type: string }[]
   records: any[]
+  /** M4：该节点实际总行数（全量运行落库的是摘要，records 仅预览前 N 行） */
+  row_count?: number
+  /** M4：该节点执行状态（非试运行路径落库时携带，失败节点用红色标记） */
+  status?: 'ok' | 'error'
+  /** M4：失败节点的错误信息（status=error 时展示） */
+  error?: string
   /** W1：结果被 max_rows 截断时标记 + 提示文案 */
   _truncated?: boolean
   warning?: string

@@ -275,7 +275,8 @@ class WebhookDelivery(Base):
 class FlowRun(Base):
     """运行历史：每次开放端口调用 / 试运行都记录（二期「运行监控」的第一块）。
 
-    params_keys 只存参数名不存值，避免敏感数据落库；debug 试运行额外存 node_outputs。
+    params_keys 只存参数名不存值，避免敏感数据落库；全量运行都存 node_outputs
+    （M4：节点级输出——试运行存全量帧，schedule/webhook/open 存摘要+失败节点定位）。
     Run 13：新增 params（完整入参，供运行详情页展示）与 node_durations（节点耗时瀑布）。
     """
 
@@ -297,7 +298,7 @@ class FlowRun(Base):
     params_keys: Mapped[list] = mapped_column(JSON, default=list)  # 参数名列表
     params: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 完整入参（Run 13 运行详情页）
     output: Mapped[Any | None] = mapped_column(JSON, nullable=True)  # 最终输出（Run 13 运行详情页）
-    node_outputs: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 试运行专用
+    node_outputs: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 节点级输出：试运行存全量，其余存摘要（M4）
     node_durations: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 节点耗时瀑布（Run 13）
     result_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 结果摘要（D2 对比用）
     request_params_masked: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # S2 脱敏后入参快照
