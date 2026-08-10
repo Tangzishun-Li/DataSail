@@ -147,6 +147,8 @@ class FlowOut(BaseModel):
     current_version: str = ""
     archived: bool = False
     starred: bool = False
+    # H6：软删除回收站（null = 正常；非空 = 已删除，前端回收站视图展示）
+    deleted_at: datetime | None = None
     owner_id: int | None = None
     updated_at: datetime | None = None
 

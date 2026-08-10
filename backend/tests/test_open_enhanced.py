@@ -401,8 +401,18 @@ def test_delete_flow_with_runs_and_keys(client, external_db):
 
     r = client.delete(f"/api/flows/{flow_id}", headers=headers)
     assert r.status_code == 204, r.text
-    # 流程没了，运行历史也没了，Key 也没了
+    # H6 软删除：流程按 404 处理，运行历史与 Key 保留（可恢复，不级联清理）
     assert client.get(f"/api/flows/{flow_id}", headers=headers).status_code == 404
+    assert client.get(f"/api/runs?flow_id={flow_id}", headers=headers).json()["total"] >= 2
+    keys = client.get("/api/apikeys", headers=headers).json()
+    assert any(k["flow_id"] == flow_id for k in keys)
+    # 回收站可见；Key 调用开放端口 → 404（引用语义）
+    trash = client.get("/api/flows?trash=1", headers=headers).json()
+    assert any(f["id"] == flow_id for f in trash)
+    assert client.get(f"/api/open/{flow_id}/v1", headers={"Authorization": f"Bearer {raw_key}"}).status_code == 404
+
+    # 彻底删除：级联清理运行历史 + 绑定 Key（不可恢复）
+    assert client.delete(f"/api/flows/{flow_id}/permanent", headers=headers).status_code == 204
     assert client.get(f"/api/runs?flow_id={flow_id}", headers=headers).json()["total"] == 0
     keys = client.get("/api/apikeys", headers=headers).json()
     assert all(k["flow_id"] != flow_id for k in keys)

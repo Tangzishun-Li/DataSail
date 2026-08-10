@@ -221,11 +221,13 @@ def test_schedule_run_error_records_failure(client, external_db):
     r = _make_schedule(client, token, flow_id)
     sid = r.json()["id"]
 
-    # 删除流程（级联删版本）→ 再运行应失败
+    # H6 软删除：流程进回收站，定时任务保留但引用失效 → 立即运行 400
     assert client.delete(f"/api/flows/{flow_id}", headers=_auth(token)).status_code == 204
-    # 级联删除：定时任务一并消失
-    assert client.get("/api/schedules", headers=_auth(token)).json() == []
-    assert client.post(f"/api/schedules/{sid}/run", headers=_auth(token)).status_code == 404
+    schedules = client.get("/api/schedules", headers=_auth(token)).json()
+    assert len(schedules) == 1  # 任务本身保留（可自行删除；流程恢复后原样可跑）
+    r = client.post(f"/api/schedules/{sid}/run", headers=_auth(token))
+    assert r.status_code == 400
+    assert "已删除" in r.json()["detail"]
 
 
 def test_schedule_tick_executes_due(client, external_db):

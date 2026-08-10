@@ -68,6 +68,9 @@ class Flow(Base):
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
     # F9：星标收藏（列表置顶），仅 UI 状态，不影响权限/运行语义
     starred: Mapped[bool] = mapped_column(Boolean, default=False)
+    # H6：软删除（回收站）——deleted_at 非空表示已删除（列表/详情/运行均按 404 处理），
+    # 可恢复（清空 deleted_at）；彻底删除（permanent）才物理删行
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
     owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
