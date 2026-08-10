@@ -42,6 +42,12 @@ function renderParamsClient(params: Record<string, any>): Record<string, any> {
 
 const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
 
+/* N5：版本号 vN 转数字（v10 > v9 需数值比较，字符串比较会错） */
+const versionNum = (v: string | undefined | null): number => {
+  const n = parseInt(String(v ?? '').replace(/^v/i, ''), 10)
+  return Number.isNaN(n) ? -1 : n
+}
+
 /* 最近运行弹窗内单条记录：状态徽章（成功绿/失败红/限流黄）+ 版本 + 时间 + 耗时/行数 */
 function RunLogRow({ r }: { r: ScheduleRun }) {
   return (
@@ -211,6 +217,22 @@ export default function SchedulesPage() {
     }
   }
 
+  // N5：一键把调度绑定版本升级到流程最新已发布版本
+  const [updatingId, setUpdatingId] = useState<number | null>(null)
+  const updateVersion = async (s: ScheduleItem) => {
+    if (!s.flow_latest_version || s.flow_latest_version === s.version) return
+    setUpdatingId(s.id)
+    try {
+      await scheduleApi.patch(s.id, { version: s.flow_latest_version })
+      toast.success(`「${s.name}」已更新到 ${s.flow_latest_version}`)
+      await load()
+    } catch (err: any) {
+      toast.error(err.message)
+    } finally {
+      setUpdatingId(null)
+    }
+  }
+
   const runNow = async (s: ScheduleItem) => {
     setRunningId(s.id)
     try {
@@ -319,7 +341,23 @@ export default function SchedulesPage() {
                 <tr key={s.id} className="odd:bg-white/[0.02]">
                   <td className="font-medium text-[var(--text)]">{s.name}</td>
                   <td>
-                    {s.flow_name} <span className="font-mono text-[11px] text-[var(--text-3)]">#{s.flow_id} · {s.version}</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-medium text-[var(--text)]">{s.flow_name}</span>
+                      <span className="font-mono text-[11px] text-[var(--text-3)]">#{s.flow_id} · {s.version}</span>
+                    </div>
+                    {/* N5：流程已有更新的已发布版本 → 提示一键更新 */}
+                    {s.flow_latest_version && versionNum(s.flow_latest_version) > versionNum(s.version) && (
+                      <div className="mt-1 flex items-center gap-1.5">
+                        <span className="badge badge-amber whitespace-nowrap">可更新 {s.version} → {s.flow_latest_version}</span>
+                        <button
+                          onClick={() => updateVersion(s)}
+                          disabled={updatingId === s.id}
+                          className="btn btn-primary px-2 py-0.5 text-[11px]"
+                        >
+                          {updatingId === s.id ? '更新中…' : '更新'}
+                        </button>
+                      </div>
+                    )}
                   </td>
                   <td>
                     <code className="code-chip text-[#93c5fd]">{s.cron}</code>

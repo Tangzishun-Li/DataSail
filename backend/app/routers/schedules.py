@@ -25,7 +25,7 @@ from .deps import get_current_user, get_owned_or_404
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
 
 
-def _row(s: FlowSchedule, flow_name: str = "") -> dict:
+def _row(s: FlowSchedule, flow_name: str = "", flow_latest_version: str = "") -> dict:
     return {
         "id": s.id,
         "name": s.name,
@@ -41,6 +41,8 @@ def _row(s: FlowSchedule, flow_name: str = "") -> dict:
         "created_at": s.created_at.isoformat() if s.created_at else None,
         "updated_at": s.updated_at.isoformat() if s.updated_at else None,
         "flow_name": flow_name,
+        # N5：流程当前已发布版本（判断「调度绑定版本是否落后」用）
+        "flow_latest_version": flow_latest_version,
         "owner_id": s.owner_id,
     }
 
@@ -104,10 +106,10 @@ def list_schedules(db: Session = Depends(get_db), user: User = Depends(get_curre
     if not user.is_admin:
         q = q.filter(FlowSchedule.owner_id == user.id)
     items = q.order_by(FlowSchedule.id.desc()).all()
-    flow_names = {
-        f.id: f.name for f in db.query(Flow).filter(Flow.id.in_([s.flow_id for s in items])).all()
-    } if items else {}
-    return [_row(s, flow_names.get(s.flow_id, "")) for s in items]
+    flows = db.query(Flow).filter(Flow.id.in_([s.flow_id for s in items])).all() if items else []
+    flow_names = {f.id: f.name for f in flows}
+    flow_latest = {f.id: f.current_version for f in flows}
+    return [_row(s, flow_names.get(s.flow_id, ""), flow_latest.get(s.flow_id, "")) for s in items]
 
 
 @router.post("", response_model=ScheduleOut, status_code=201)
@@ -142,7 +144,7 @@ def create_schedule(
     )
     db.commit()
     db.refresh(s)
-    return _row(s, flow.name)
+    return _row(s, flow.name, flow.current_version)
 
 
 @router.patch("/{schedule_id}", response_model=ScheduleOut)
@@ -167,7 +169,7 @@ def patch_schedule(
     db.commit()
     db.refresh(s)
     flow = db.get(Flow, s.flow_id)
-    return _row(s, flow.name if flow else "")
+    return _row(s, flow.name if flow else "", flow.current_version if flow else "")
 
 
 @router.delete("/{schedule_id}", status_code=204)
