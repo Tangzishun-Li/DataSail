@@ -80,7 +80,11 @@ export interface Flow {
   /** H6：回收站——非空 = 已软删除（仅回收站视图返回），恢复后清空 */
   deleted_at: string | null
   owner_id: number | null
+  /** AFFiNE-M1：创建时间戳（列表双时间展示） */
+  created_at: string | null
   updated_at: string | null
+  /** AFFiNE-M1：节点数（后端由 DSL 实时推导；旧后端可能缺失） */
+  node_count?: number
 }
 
 export interface DataSource {
