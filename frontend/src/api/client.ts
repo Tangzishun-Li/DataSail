@@ -407,6 +407,8 @@ export const apiKeyApi = {
   toggle: (id: number, enabled: boolean) => api(`/api/apikeys/${id}?enabled=${enabled}`, { method: 'PATCH' }),
   /** 编辑名称/作用域/限流/过期（expires_at 传 null 表示永久） */
   update: (id: number, body: any) => api(`/api/apikeys/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  /** O7：轮换 Key——同元数据换新密钥体，旧 Key 立即失效；响应含新明文（仅此一次） */
+  rotate: (id: number) => api<ApiKeyItem & { key: string }>(`/api/apikeys/${id}/rotate`, { method: 'POST' }),
 }
 
 /** 开放端口 OpenAPI 文档（调试台/导入 Postman 用，登录态可访问） */
