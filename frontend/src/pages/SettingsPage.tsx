@@ -91,7 +91,7 @@ export default function SettingsPage() {
     setSaving(true)
     try {
       const me = await meApi.update({ nickname: trimmedNick, email: trimmedEmail })
-      setMe({ id: me.id, username: me.username, nickname: me.nickname, email: me.email, is_admin: me.is_admin })
+      setMe({ id: me.id, username: me.username, nickname: me.nickname, email: me.email, is_admin: me.is_admin, is_active: me.is_active })
       notifyMeUpdated() // 顶栏 UserChip 即时刷新
       setNickname(me.nickname ?? '')
       setEmail(me.email ?? '')
