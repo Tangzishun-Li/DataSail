@@ -269,7 +269,18 @@ export const backupApi = {
 }
 
 export const usersApi = {
-  list: () => api<{ id: number; username: string; is_admin: boolean; is_active: boolean; created_at: string | null }[]>('/api/users'),
+  list: () =>
+    api<
+      {
+        id: number
+        username: string
+        is_admin: boolean
+        is_active: boolean
+        created_at: string | null
+        /** W2 用户零登录追踪：null = 从未登录 */
+        last_login_at: string | null
+      }[]
+    >('/api/users'),
   create: (body: { username: string; password: string; is_admin?: boolean }) =>
     api('/api/users', { method: 'POST', body: JSON.stringify(body) }),
   patch: (id: number, body: { password?: string; is_admin?: boolean; is_active?: boolean }) =>
