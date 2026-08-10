@@ -4,6 +4,7 @@ import type {
   AuditLogItem,
   DataSource,
   FileAsset,
+  FileRefs,
   Flow,
   FlowDSL,
   FlowRun,
@@ -279,7 +280,10 @@ export const filesApi = {
       `/api/files/${id}/preview?rows=5&sheet=${encodeURIComponent(sheet)}&has_header=${hasHeader}`
     ),
   list: () => api<FileAsset[]>('/api/files'),
-  remove: (id: number) => api(`/api/files/${id}`, { method: 'DELETE' }),
+  /** O5：删除前引用查询（扫描可见流程 DSL 的 excel_source config.file_id） */
+  refs: (id: number) => api<FileRefs>(`/api/files/${id}/refs`),
+  /** O5：force=true 为弹窗显式确认后的强制删除（有引用时默认 409 拦截） */
+  remove: (id: number, force = false) => api(`/api/files/${id}${force ? '?force=true' : ''}`, { method: 'DELETE' }),
 }
 
 /** E4：AI 辅助生成流程（自然语言 → DSL，OpenAI 兼容接口；未配置时后端 501） */

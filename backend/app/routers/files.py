@@ -2,7 +2,10 @@
 
 - POST /api/files：multipart 上传 .xlsx/.xlsm/.csv（上限 10MB），解析 sheet 名后落库
 - GET  /api/files/{id}/preview：返回前 N 行解析结果（属性面板预览）
-- DELETE /api/files/{id}：删除（引用它的流程节点运行时才会报错）
+- GET  /api/files/{id}/refs：删除前引用查询（O5，仿数据源 refs 先例）——
+  扫描可见流程 DSL，找 excel_source 节点 config.file_id 命中，返回 {total, flows:[{id,name}]}
+- DELETE /api/files/{id}：有引用时 409 拦截（detail 列出引用流程）；
+  前端弹窗显式确认后带 ?force=true 强制删除（引用它的流程运行时才会报错）
 文件内容以 BLOB 存库，归属隔离与其它资源一致（普通用户仅见自己的文件）。
 """
 from __future__ import annotations
@@ -12,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..engine.nodes import EXCEL_EXTENSIONS, parse_excel_bytes
-from ..models import FileAsset, User
+from ..models import FileAsset, Flow, User
 from .deps import get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/files", tags=["files"])
@@ -31,12 +34,62 @@ def _row(a: FileAsset) -> dict:
     }
 
 
+def _find_file_refs(db: Session, user: User, file_id: int) -> list[Flow]:
+    """扫描可见流程 DSL，返回引用该文件的流程（excel_source 节点 config.file_id 命中）。
+
+    与数据源 refs 同构：管理员扫描全部流程，普通用户仅自己创建的流程；
+    已归档流程同样计入（归档不代表永久弃用，删除后恢复即失效）。
+    兼容字符串/数字两种存法（导入文件可能把 id 写成字符串）。
+    """
+    q = db.query(Flow)
+    if not user.is_admin:
+        q = q.filter(Flow.owner_id == user.id)
+    return [
+        flow
+        for flow in q.order_by(Flow.id).all()
+        if any(
+            node.get("type") == "excel_source"
+            and str((node.get("config") or {}).get("file_id")) == str(file_id)
+            for node in (flow.dsl or {}).get("nodes", [])
+        )
+    ]
+
+
+def _file_ref_counts(db: Session, user: User) -> dict[int, int]:
+    """一次扫描可见流程 DSL，统计每个文件被多少个流程引用（列表引用数徽标）。"""
+    q = db.query(Flow)
+    if not user.is_admin:
+        q = q.filter(Flow.owner_id == user.id)
+    counts: dict[int, int] = {}
+    for flow in q.all():
+        seen: set[int] = set()
+        for node in (flow.dsl or {}).get("nodes", []):
+            if node.get("type") != "excel_source":
+                continue
+            raw = (node.get("config") or {}).get("file_id")
+            if raw is None:
+                continue
+            try:
+                fid = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if fid not in seen:
+                seen.add(fid)
+                counts[fid] = counts.get(fid, 0) + 1
+    return counts
+
+
 @router.get("")
 def list_files(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     q = db.query(FileAsset)
     if not user.is_admin:
         q = q.filter(FileAsset.owner_id == user.id)
-    return [_row(a) for a in q.order_by(FileAsset.id.desc()).all()]
+    assets = q.order_by(FileAsset.id.desc()).all()
+    counts = _file_ref_counts(db, user)
+    rows = [_row(a) for a in assets]
+    for row in rows:
+        row["ref_count"] = counts.get(row["id"], 0)
+    return rows
 
 
 @router.post("", status_code=201)
@@ -114,10 +167,39 @@ def preview_file(
     }
 
 
-@router.delete("/{file_id}", status_code=204)
-def delete_file(
+@router.get("/{file_id}/refs")
+def file_refs(
     file_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ):
+    """删除前引用查询：扫描可见流程的 DSL，返回引用该文件的流程列表。
+
+    与数据源 refs（B3）同构——管理员扫描全部流程；普通用户仅自己创建的流程；
+    已归档流程同样计入（归档不代表永久弃用，删除后恢复即失效）。
+    """
+    get_owned_or_404(db, FileAsset, file_id, user)
+    refs = [{"id": f.id, "name": f.name} for f in _find_file_refs(db, user, file_id)]
+    return {"total": len(refs), "flows": refs}
+
+
+@router.delete("/{file_id}", status_code=204)
+def delete_file(
+    file_id: int,
+    force: bool = Query(default=False, description="有引用时是否强制删除"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """删除文件。被 excel_source 节点引用时默认 409 拦截（detail 列出引用流程）；
+    前端弹窗显式确认后带 ?force=true 强制删除——引用它的流程运行时才会报错。"""
     asset = get_owned_or_404(db, FileAsset, file_id, user)
+    refs = _find_file_refs(db, user, file_id)
+    if refs and not force:
+        names = "、".join(f"「{f.name}」" for f in refs)
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"文件「{asset.filename}」被 {len(refs)} 个流程引用（{names}），"
+                "删除后这些流程将无法运行。请先解除引用，或确认强制删除。"
+            ),
+        )
     db.delete(asset)
     db.commit()

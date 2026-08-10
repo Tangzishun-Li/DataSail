@@ -120,6 +120,14 @@ export interface FileAsset {
   size: number
   sheet_names: string[]
   created_at: string | null
+  /** O5：引用该文件的流程数（excel_source 节点 config.file_id 命中；列表接口返回，上传响应为 0） */
+  ref_count?: number
+}
+
+/** O5：文件被引用的流程列表（GET /api/files/{id}/refs 响应） */
+export interface FileRefs {
+  total: number
+  flows: { id: number; name: string }[]
 }
 
 // 当前登录用户（/api/auth/me）
