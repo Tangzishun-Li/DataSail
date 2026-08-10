@@ -18,8 +18,9 @@ import { toast } from '../../lib/toast'
 import { checkFlowHealth } from '../../lib/healthcheck'
 import type { HealthIssue } from '../../lib/healthcheck'
 import { bindTemplateDatasource, getTemplate } from '../../lib/templates'
+import { fmtTime } from '../../lib/time'
 import { NODE_META } from '../../types'
-import type { DebugResult, FlowDSL, FlowNode, FlowRun, RunDiff, RunDiffRow, StartParam } from '../../types'
+import type { DebugResult, FlowDSL, FlowNode, FlowRun, RunDiff, RunDiffRow, StartParam, WebhookDelivery } from '../../types'
 
 // 按需加载 ECharts：只有试运行结果是图表节点时才拉取（避免全量打包爆体积）
 const ChartView = lazy(() => import('../../components/ChartView'))
@@ -2925,18 +2926,39 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
   const [busy, setBusy] = useState(false)
   /** A4：破坏性操作（重新生成/撤销）需二次确认 */
   const [confirm, setConfirm] = useState<'regenerate' | 'revoke' | null>(null)
+  /* ---------- O2：投递记录（I3 后端 GET /webhook/deliveries 已就绪；与 M2 测试触发按钮区分区） ---------- */
+  const [deliveries, setDeliveries] = useState<WebhookDelivery[] | null>(null) // null = 未加载
+  const [delivErr, setDelivErr] = useState('')
+  const [delivBusy, setDelivBusy] = useState(false)
+  const [expandedDelivId, setExpandedDelivId] = useState<number | null>(null)
 
   const load = async () => {
     setErr('')
     try {
       setInfo(await webhookApi.info(flowId))
+      void loadDeliveries()
     } catch {
       setInfo(null) // 404 = 尚未生成
+      setDeliveries(null)
     }
   }
   useEffect(() => {
     load()
   }, [flowId])
+
+  /** O2：拉取最近 20 条投递日志（新 → 旧） */
+  const loadDeliveries = async () => {
+    setDelivErr('')
+    setDelivBusy(true)
+    try {
+      setDeliveries(await webhookApi.deliveries(flowId))
+    } catch (e: any) {
+      setDelivErr(e.message || '投递记录加载失败')
+      setDeliveries([])
+    } finally {
+      setDelivBusy(false)
+    }
+  }
 
   const create = async () => {
     setBusy(true)
@@ -2945,6 +2967,7 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
       const r = await webhookApi.create(flowId)
       setToken(r.token)
       setInfo({ token_prefix: r.token.slice(0, 8), enabled: true, url: r.url, created_at: null })
+      void loadDeliveries() // O2：新 Webhook 无历史投递，刷新为空态
       flash(true, 'Webhook 已生成（旧链接已失效）')
     } catch (e: any) {
       setErr(e.message || '生成失败')
@@ -2960,6 +2983,7 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
       await webhookApi.revoke(flowId)
       setInfo(null)
       setToken(null)
+      setDeliveries(null) // O2：Webhook 已撤销，投递记录随之隐藏
       flash(true, 'Webhook 已撤销，旧链接立即失效')
     } catch (e: any) {
       setErr(e.message || '撤销失败')
@@ -3022,6 +3046,53 @@ function WebhookDialog({ flowId, onClose, flash }: { flowId: number; onClose: ()
             </button>
           )}
         </div>
+
+        {/* O2：投递记录（I3 后端 GET /webhook/deliveries 已就绪；与 M2 测试触发按钮区分区） */}
+        {(info || token) && (
+          <div className="rounded-md border border-[#333338] bg-[#1c1c20]">
+            <div className="flex items-center justify-between border-b border-[#333338] px-3 py-1.5">
+              <span className="text-[11px] font-medium text-[#a1a1aa]">投递记录（最近 20 条）</span>
+              <button onClick={() => void loadDeliveries()} disabled={delivBusy} className="btn px-2 py-0.5 text-[10px]">
+                {delivBusy ? '加载中…' : '刷新'}
+              </button>
+            </div>
+            {delivErr && <div className="border-b border-[#333338] px-3 py-1.5 text-[11px] text-[#fca5a5]">{delivErr}</div>}
+            {deliveries === null ? (
+              <div className="px-3 py-2.5 text-[11px] text-[#6f6f78]">加载中…</div>
+            ) : deliveries.length === 0 ? (
+              <div className="px-3 py-2.5 text-[11px] text-[#6f6f78]">暂无投递记录，触发一次 Webhook 后可见</div>
+            ) : (
+              <ul className="max-h-56 divide-y divide-[#2a2a2e] overflow-y-auto">
+                {deliveries.map((d) => (
+                  <li key={d.id} className="px-3 py-2">
+                    <div className="flex items-center gap-2 text-[11px]">
+                      {d.status === 'success' ? (
+                        <span className="badge badge-green">成功</span>
+                      ) : (
+                        <span className="badge badge-red">失败</span>
+                      )}
+                      <span className="font-mono text-[#a1a1aa]">
+                        {d.response_status != null ? `HTTP ${d.response_status}` : '—'}
+                      </span>
+                      <span className="text-[#6f6f78]">第 {d.attempts} 次尝试</span>
+                      {d.latency_ms > 0 && <span className="text-[#6f6f78]">{d.latency_ms} ms</span>}
+                      <span className="ml-auto shrink-0 text-[10px] text-[#6f6f78]">{fmtTime(d.created_at)}</span>
+                    </div>
+                    {d.response_snippet && (
+                      <button
+                        onClick={() => setExpandedDelivId(expandedDelivId === d.id ? null : d.id)}
+                        className="mt-1 block max-w-full truncate text-left text-[11px] text-[#fca5a5] hover:text-[#f87171]"
+                        title={expandedDelivId === d.id ? '' : d.response_snippet}
+                      >
+                        {expandedDelivId === d.id ? d.response_snippet : `${d.response_snippet} ▾`}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
         <div className="hint">Webhook 只运行「已发布」的最新版本；未发布流程请先发布。运行记录可在「调用记录」中查看（来源：Webhook）。</div>
       </div>
 
