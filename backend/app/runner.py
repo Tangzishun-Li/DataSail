@@ -164,6 +164,7 @@ def record_run(
     node_outputs: dict | None = None,
     node_durations: dict | None = None,
     api_key_id: int | None = None,
+    schedule_id: int | None = None,
     result_snapshot: dict | None = None,
     request_params_masked: dict | None = None,
     output_preview: Any = None,
@@ -184,6 +185,7 @@ def record_run(
     run.flow_id = flow_id
     run.version = version
     run.api_key_id = api_key_id
+    run.schedule_id = schedule_id
     run.source = source
     run.status = status
     run.duration_ms = duration_ms

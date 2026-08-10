@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
@@ -25,7 +26,9 @@ from .deps import get_current_user, get_owned_or_404
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
 
 
-def _row(s: FlowSchedule, flow_name: str = "") -> dict:
+def _row(s: FlowSchedule, flow_name: str = "", last_run: FlowRun | None = None) -> dict:
+    """序列化单条调度。last_run 为该任务最近一次运行（source=schedule 且 schedule_id 匹配），
+    None 表示从未运行——last_run_at/last_status/last_duration_s/last_run_id 全为 None。"""
     return {
         "id": s.id,
         "name": s.name,
@@ -38,11 +41,36 @@ def _row(s: FlowSchedule, flow_name: str = "") -> dict:
         "retry_delay_minutes": s.retry_delay_minutes,
         "retries_used": s.retries_used,
         "next_run_at": s.next_run_at.isoformat() if s.next_run_at else None,
+        # L3：上次运行反馈。duration_ms → 秒（保留 1 位小数）
+        "last_run_at": last_run.created_at.isoformat() if last_run and last_run.created_at else None,
+        "last_status": last_run.status if last_run else None,
+        "last_duration_s": round(last_run.duration_ms / 1000, 1) if last_run else None,
+        "last_run_id": last_run.id if last_run else None,
         "created_at": s.created_at.isoformat() if s.created_at else None,
         "updated_at": s.updated_at.isoformat() if s.updated_at else None,
         "flow_name": flow_name,
         "owner_id": s.owner_id,
     }
+
+
+def _latest_run_map(db: Session, schedule_ids: list[int]) -> dict[int, FlowRun]:
+    """每个调度任务最近一次运行（source=schedule 且 schedule_id 精确匹配）。
+
+    L3：一条「按 schedule_id 分组取最大 id」子查询拿全部任务的最新运行，
+    避免对每个调度各查一次（N+1）。从未运行的任务不在结果集中。
+    """
+    if not schedule_ids:
+        return {}
+    latest_ids = (
+        select(func.max(FlowRun.id))
+        .where(
+            FlowRun.source == "schedule",
+            FlowRun.schedule_id.in_(schedule_ids),
+        )
+        .group_by(FlowRun.schedule_id)
+    )
+    rows = db.scalars(select(FlowRun).where(FlowRun.id.in_(latest_ids))).all()
+    return {r.schedule_id: r for r in rows if r.schedule_id is not None}
 
 
 def _check_flow_version(db: Session, flow_id: int, version: str, user: User) -> Flow:
@@ -107,7 +135,8 @@ def list_schedules(db: Session = Depends(get_db), user: User = Depends(get_curre
     flow_names = {
         f.id: f.name for f in db.query(Flow).filter(Flow.id.in_([s.flow_id for s in items])).all()
     } if items else {}
-    return [_row(s, flow_names.get(s.flow_id, "")) for s in items]
+    last_runs = _latest_run_map(db, [s.id for s in items])
+    return [_row(s, flow_names.get(s.flow_id, ""), last_runs.get(s.id)) for s in items]
 
 
 @router.post("", response_model=ScheduleOut, status_code=201)
@@ -142,7 +171,7 @@ def create_schedule(
     )
     db.commit()
     db.refresh(s)
-    return _row(s, flow.name)
+    return _row(s, flow.name, _latest_run_map(db, [s.id]).get(s.id))
 
 
 @router.patch("/{schedule_id}", response_model=ScheduleOut)
@@ -167,7 +196,7 @@ def patch_schedule(
     db.commit()
     db.refresh(s)
     flow = db.get(Flow, s.flow_id)
-    return _row(s, flow.name if flow else "")
+    return _row(s, flow.name if flow else "", _latest_run_map(db, [s.id]).get(s.id))
 
 
 @router.post("/{schedule_id}/duplicate", response_model=ScheduleOut, status_code=201)

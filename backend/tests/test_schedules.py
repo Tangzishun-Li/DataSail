@@ -381,3 +381,104 @@ def test_schedule_duplicate_name_truncation(client, external_db):
     assert len(copy["name"]) == 128
     assert copy["name"].endswith("（副本）")
     assert copy["name"].startswith("长" * 122)
+
+# ---------- L3：上次运行反馈（last_run_at / last_status / last_duration_s / last_run_id） ----------
+
+def _list_schedule(client, token, sid: int) -> dict:
+    """列表里取出指定调度（列表是 id 降序，直接按 id 匹配更稳）。"""
+    for s in client.get("/api/schedules", headers=_auth(token)).json():
+        if s["id"] == sid:
+            return s
+    raise AssertionError(f"schedule {sid} 不在列表中")
+
+
+def test_schedule_last_run_fields_none_before_any_run(client, external_db):
+    """从未运行：last_run_at / last_status / last_duration_s / last_run_id 全为 None。"""
+    token = _login(client)
+    flow_id, _ = _setup_published_flow(client, token, external_db)
+    sid = _make_schedule(client, token, flow_id).json()["id"]
+
+    s = _list_schedule(client, token, sid)
+    assert s["last_run_at"] is None
+    assert s["last_status"] is None
+    assert s["last_duration_s"] is None
+    assert s["last_run_id"] is None
+
+
+def test_schedule_last_run_ok_with_duration_after_success(client, external_db):
+    """成功运行后：last_status=ok + last_run_at 非空 + last_duration_s≈耗时 + last_run_id 指向该 run。"""
+    token = _login(client)
+    flow_id, _ = _setup_published_flow(client, token, external_db)
+    sid = _make_schedule(client, token, flow_id).json()["id"]
+
+    r = client.post(f"/api/schedules/{sid}/run", headers=_auth(token))
+    assert r.status_code == 200 and r.json()["ok"] is True
+    run = client.get(f"/api/schedules/{sid}/runs", headers=_auth(token)).json()[0]
+
+    s = _list_schedule(client, token, sid)
+    assert s["last_status"] == "ok"
+    assert s["last_run_at"] is not None
+    assert s["last_run_id"] == run["id"]
+    assert s["last_duration_s"] == round(run["duration_ms"] / 1000, 1)
+    assert s["last_duration_s"] >= 0
+
+
+def test_schedule_last_run_error_passthrough(client, external_db):
+    """运行失败：last_status=error 透传，且 last_run_id 指向失败记录。"""
+    token = _login(client)
+    flow_id, _ = _setup_published_flow(client, token, external_db)
+    sid = _make_schedule(client, token, flow_id).json()["id"]
+
+    # 删掉外部表 → 引擎执行报错（execute_schedule 不抛异常，结果带 error）
+    conn = sqlite3.connect(str(external_db))
+    conn.execute("DROP TABLE customers")
+    conn.commit()
+    conn.close()
+    r = client.post(f"/api/schedules/{sid}/run", headers=_auth(token))
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is False
+
+    s = _list_schedule(client, token, sid)
+    assert s["last_status"] == "error"
+    assert s["last_run_at"] is not None
+    assert s["last_run_id"] is not None
+    run = client.get(f"/api/schedules/{sid}/runs", headers=_auth(token)).json()[0]
+    assert run["status"] == "error"
+    assert s["last_run_id"] == run["id"]
+
+
+def test_schedule_last_run_isolated_per_schedule_same_flow(client, external_db):
+    """同一流程下两个调度任务：各自精确关联自己的运行（互不串扰）。"""
+    token = _login(client)
+    flow_id, _ = _setup_published_flow(client, token, external_db)
+    sid_a = _make_schedule(client, token, flow_id, name="任务A").json()["id"]
+    sid_b = _make_schedule(client, token, flow_id, name="任务B").json()["id"]
+
+    # 只跑 A
+    r = client.post(f"/api/schedules/{sid_a}/run", headers=_auth(token))
+    assert r.json()["ok"] is True
+
+    a = _list_schedule(client, token, sid_a)
+    b = _list_schedule(client, token, sid_b)
+    assert a["last_status"] == "ok"
+    assert b["last_status"] is None  # B 从未运行，不受 A 影响
+    assert a["last_run_id"] != b["last_run_id"]
+
+
+def test_schedule_last_run_rate_limited_passthrough(client, external_db):
+    """历史限流记录：last_status=rate_limited 透传（直接插库模拟）。"""
+    token = _login(client)
+    flow_id, _ = _setup_published_flow(client, token, external_db)
+    sid = _make_schedule(client, token, flow_id).json()["id"]
+
+    from app import db as db_module
+    from app.models import FlowRun
+
+    with db_module.SessionLocal() as db:
+        db.add(FlowRun(flow_id=flow_id, version="v1", source="schedule", schedule_id=sid,
+                       status="rate_limited", duration_ms=0, error="limit"))
+        db.commit()
+
+    s = _list_schedule(client, token, sid)
+    assert s["last_status"] == "rate_limited"
+    assert s["last_run_id"] is not None
