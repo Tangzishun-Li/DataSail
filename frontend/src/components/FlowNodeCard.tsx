@@ -452,8 +452,8 @@ function NoteCard({
         <button
           type="button"
           className="flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-white/20"
-          title={collapsed ? '展开便签' : '折叠便签'}
-          aria-label={collapsed ? '展开便签' : '折叠便签'}
+          title={collapsed ? '展开便签' : '收起便签'}
+          aria-label={collapsed ? '展开便签' : '收起便签'}
           onClick={(e) => {
             e.stopPropagation()
             onToggleCollapse?.(id ?? '')
