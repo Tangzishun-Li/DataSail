@@ -11,7 +11,7 @@ import TemplatePickerModal from '../../components/TemplatePickerModal'
 import type { TemplatePick } from '../../components/TemplatePickerModal'
 import VersionHistoryModal from '../../components/VersionHistoryModal'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../../components/ui'
-import { aiApi, ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../../api/client'
+import { aiApi, ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, scheduleApi, testcaseApi, webhookApi } from '../../api/client'
 import RunDetailDrawer from '../../components/RunDetailDrawer'
 import { applyLayout, needsLayout } from '../../lib/layout'
 import { toast } from '../../lib/toast'
@@ -465,6 +465,14 @@ export default function FlowEditorPage() {
       const vs = await flowApi.versions(flowId)
       setVersions(vs ?? [])
       flash(true, `已发布 ${r.version}（不影响旧版本 URL）`)
+      // N5：发布后检查是否有定时任务仍绑定旧版本 → 提示可到定时任务页更新
+      try {
+        const scheds = await scheduleApi.list()
+        const stale = scheds.filter((s) => s.flow_id === flowId && s.version !== r.version).length
+        if (stale > 0) toast.info(`仍有 ${stale} 个定时任务使用旧版本，可到定时任务页更新`)
+      } catch {
+        // 提示非关键，失败静默
+      }
     } catch (err: any) {
       flash(false, `发布失败：${err.message}`)
     } finally {

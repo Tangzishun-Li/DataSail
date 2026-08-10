@@ -300,6 +300,8 @@ export interface ScheduleItem {
   flow_id: number
   flow_name: string
   version: string
+  /** N5：流程当前已发布版本（调度绑定落后时提示「可更新 vN → vM」） */
+  flow_latest_version?: string
   cron: string
   params: Record<string, any>
   enabled: boolean

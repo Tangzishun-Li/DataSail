@@ -241,6 +241,8 @@ class ScheduleOut(BaseModel):
     created_at: datetime | None = None
     updated_at: datetime | None = None
     flow_name: str = ""
+    # N5：流程当前已发布版本（调度绑定版本落后时前端提示「可更新」）
+    flow_latest_version: str = ""
 
     class Config:
         from_attributes = True
