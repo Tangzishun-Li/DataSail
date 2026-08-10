@@ -8,6 +8,10 @@
 - DELETE /api/flows/{flow_id}/webhook/secret：撤销签名密钥（恢复无签名投递）
 - POST /api/webhook/{token}：公开触发（不鉴权，token 即密钥）——以请求体为参数
   运行流程「最新已发布版本」，运行记录 source=webhook。
+  L4 触发限流：按 token（key=`webhook:{token_hash}`）限 60 次/分钟（config
+  WEBHOOK_RATE_PER_MINUTE 可覆盖，默认与 API Key 一致），超限 429 +
+  {detail, retry_after} 与 Retry-After 响应头；429 在触发执行前拦截——不产生
+  运行记录、不写投递日志、不触发投递重试/站内通知。不同 token 限流互相独立。
   I3 投递保障：运行失败按 1s/5s/30s 指数退避重试（共 1+3 次尝试，同步串行），
   每次尝试落一条 webhook_deliveries 日志；全部失败后写站内通知（run_failed
   事件源，同流程 1 小时内去重），响应返回最后一次失败原因。
@@ -33,11 +37,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..db import get_db
 from ..engine.sqlguard import SqlGuardError
 from ..engine.validator import DslValidationError
 from ..models import Flow, FlowVersion, FlowWebhook, User, WebhookDelivery, _now
 from ..notify import notify_run_failed
+from ..ratelimit import check_rate_limit
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run, row_count
@@ -54,6 +60,18 @@ logger = logging.getLogger(__name__)
 RETRY_BACKOFFS = (1, 5, 30)
 # 投递日志 response_snippet 截断长度（与 notify 失败通知 body 截断一致）
 _SNIPPET_MAX = 200
+# L4：限流窗口长度（秒），与 ratelimit.py 的 60s 窗口保持一致
+_RATE_WINDOW_SECONDS = 60
+
+
+def _rate_retry_after() -> int:
+    """429 的 retry_after：当前固定分钟窗口剩余秒数（1..60）。
+
+    ratelimit.py 的 Redis 路径为固定分钟桶（now // 60），内存路径为滑动窗口；
+    对两者该值都是「重置时间」的安全上界——客户端等到该时刻重试必不再因
+    同一窗口内的旧计数被拒。
+    """
+    return max(1, _RATE_WINDOW_SECONDS - (int(time.time()) % _RATE_WINDOW_SECONDS))
 
 # L1：签名算法说明（GET 状态接口展示给 DocsPage / 消费方）
 SIGNATURE_ALGORITHM = (
@@ -275,6 +293,9 @@ async def trigger_webhook(
 ):
     """POST /api/webhook/{token}：以请求体为参数运行最新已发布版本。
 
+    L4 触发限流：按 token（key=`webhook:{token_hash}`）限流，超限 429 +
+    {detail, retry_after} + Retry-After 头。429 在触发执行前拦截：不产生运行
+    记录、不写投递日志、不触发投递重试/站内通知；不同 token 互相独立。
     I3：运行失败按 1s/5s/30s 指数退避重试（最多 1+3 次尝试，同步请求内串行，
     总延迟 ~40s 内，不引入后台任务框架）；每次尝试落一条投递日志；全部失败后
     写站内通知（run_failed 事件源，同流程 1 小时内去重）并返回最后失败原因。
@@ -286,6 +307,24 @@ async def trigger_webhook(
     w = db.query(FlowWebhook).filter(FlowWebhook.token_hash == _hash_token(token)).first()
     if w is None or not w.enabled:
         raise HTTPException(status_code=404, detail="Webhook 不存在或已停用")
+
+    # L4：per-token 限流（token 已校验存在 → key 用其哈希，不泄露明文）。
+    # 在一切执行/投递之前拦截：超限不产生运行记录、不写投递日志。
+    allowed, _remaining = check_rate_limit(
+        f"webhook:{w.token_hash}", settings.webhook_rate_per_minute
+    )
+    if not allowed:
+        retry_after = _rate_retry_after()
+        logger.warning(
+            "webhook trigger rate_limited webhook_id=%s flow_id=%s",
+            w.id,
+            w.flow_id,
+        )
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "请求过于频繁，触发限流", "retry_after": retry_after},
+            headers={"Retry-After": str(retry_after)},
+        )
     flow = db.get(Flow, w.flow_id)
     # H6：软删除流程的 webhook 按 404 处理（触发即失效，恢复后原样可用）
     if flow is None or flow.deleted_at is not None or not flow.current_version:
