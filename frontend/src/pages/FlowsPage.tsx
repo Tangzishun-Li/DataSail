@@ -7,6 +7,7 @@ import SharesDialog from '../components/SharesDialog'
 import { LoadError } from '../components/Skeleton'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { copyText } from '../lib/clipboard'
+import { flowSummary, formatTime } from '../lib/format'
 import { Skeleton, Stagger, useCountUp } from '../lib/motion'
 import { getPageSize } from '../lib/prefs'
 import { toast } from '../lib/toast'
@@ -44,20 +45,11 @@ interface FlowItem {
   archived: boolean
   /** F9：星标收藏（列表置顶） */
   starred: boolean
+  /** AFFiNE-M1：创建时间戳（双时间展示） */
+  created_at: string | null
   updated_at: string | null
-}
-
-function formatTime(iso: string | null): string {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return '—'
-  const now = Date.now()
-  const diff = now - d.getTime()
-  if (diff < 60_000) return '刚刚'
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+  /** AFFiNE-M1：节点数（无 description 时自动摘要「N 个节点」；旧后端可能缺失） */
+  node_count?: number
 }
 
 type Filter = 'all' | 'published' | 'draft' | 'archived'
@@ -642,10 +634,13 @@ export default function FlowsPage() {
                       </div>
                     </div>
                   </div>
-                  <p className="mt-1.5 line-clamp-2 min-h-[2em] text-xs leading-snug text-[var(--text-3)]">{f.description || '暂无描述'}</p>
+                  {/* AFFiNE-M1：摘要行——description 非空直接显示；为空按节点数自动摘要（如「N 个节点」） */}
+                  <p className="mt-1.5 line-clamp-2 min-h-[2em] text-xs leading-snug text-[var(--text-3)]">
+                    {flowSummary(f.description, f.node_count)}
+                  </p>
                   <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--text-3)]">
-                    <span className="truncate">
-                      #{f.id} · 更新于 {formatTime(f.updated_at)}
+                    <span className="truncate" title={`创建 ${f.created_at ?? '—'} · 更新 ${f.updated_at ?? '—'}`}>
+                      创建 {formatTime(f.created_at)} · 更新 {formatTime(f.updated_at)}
                     </span>
                     {f.current_version && !f.archived && (
                       <button

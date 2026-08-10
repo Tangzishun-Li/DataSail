@@ -78,7 +78,11 @@ export interface Flow {
   /** F9：星标收藏（列表置顶） */
   starred: boolean
   owner_id: number | null
+  /** AFFiNE-M1：创建时间戳（列表双时间展示） */
+  created_at: string | null
   updated_at: string | null
+  /** AFFiNE-M1：节点数（后端由 DSL 实时推导；旧后端可能缺失） */
+  node_count?: number
 }
 
 export interface DataSource {

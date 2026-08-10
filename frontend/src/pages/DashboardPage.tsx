@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { apiKeyApi, dataSourceApi, flowApi, getApiBase, getMe, runsApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { LoadError, SkeletonBlock } from '../components/Skeleton'
+import { formatTime } from '../lib/format'
 import { useCountUp, useInView } from '../lib/motion'
 import type { FlowRun } from '../types'
 
@@ -14,18 +15,6 @@ const STATUS_LABEL: Record<string, string> = { ok: '成功', error: '失败', ra
 const SOURCE_LABEL: Record<string, string> = { open: '开放端口', debug: '试运行', schedule: '定时任务', webhook: 'Webhook' }
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
-
-/** 相对时间：刚刚 / N 分钟前 / N 小时前 / 具体时间（与流程列表同款） */
-function formatTime(iso: string | null): string {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return '—'
-  const diff = Date.now() - d.getTime()
-  if (diff < 60_000) return '刚刚'
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
-}
 
 const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms} ms`)
 

@@ -74,6 +74,11 @@ class Flow(Base):
 
     owner: Mapped[User | None] = relationship()
 
+    # M1：列表摘要行「N 个节点」由 DSL 实时推导（不新增存储字段）
+    @property
+    def node_count(self) -> int:
+        return len((self.dsl or {}).get("nodes") or [])
+
     versions: Mapped[list["FlowVersion"]] = relationship(
         back_populates="flow", cascade="all, delete-orphan"
     )
