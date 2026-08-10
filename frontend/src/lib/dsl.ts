@@ -67,6 +67,8 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
       return { fields: [] }
     case 'note':
       return { text: '', color: 'yellow', font_size: 'md', width: 224, icon: '' }
+    case 'subflow':
+      return { target_flow_id: null }
   }
 }
 
@@ -108,12 +110,19 @@ export function convertNodeLabel(fromType: NodeType, toType: NodeType, label: st
   return label
 }
 
-export function dslToRf(dsl: FlowDSL, datasources?: { id: number; name: string }[]): { nodes: RFNode[]; edges: RFEdge[] } {
+export function dslToRf(
+  dsl: FlowDSL,
+  datasources?: { id: number; name: string }[],
+  flows?: { id: number; name: string }[],
+): { nodes: RFNode[]; edges: RFEdge[] } {
   // P1-1：节点 id → 显示名（上游引用在卡片/面板上以显示名呈现，不再泄漏内部 id）
   const nodeNames: Record<string, string> = {}
   for (const n of dsl.nodes) nodeNames[n.id] = n.label || NODE_META[n.type].label
   const dsNames: Record<number, string> = {}
   for (const ds of datasources ?? []) dsNames[ds.id] = ds.name
+  // B5：流程 id → 名称（子流程节点卡片显示引用流程名，不泄漏 #id）
+  const flowNames: Record<number, string> = {}
+  for (const f of flows ?? []) flowNames[f.id] = f.name
 
   const nodes: RFNode[] = dsl.nodes.map((n, i) => ({
     id: n.id,
@@ -125,6 +134,7 @@ export function dslToRf(dsl: FlowDSL, datasources?: { id: number; name: string }
       config: n.config,
       nodeNames,
       datasourceName: n.config?.datasource_id != null ? dsNames[n.config.datasource_id] : undefined,
+      flowName: n.config?.target_flow_id != null ? flowNames[n.config.target_flow_id] : undefined,
     } as RFNodeData,
   }))
   const edges: RFEdge[] = dsl.edges.map((e) => ({

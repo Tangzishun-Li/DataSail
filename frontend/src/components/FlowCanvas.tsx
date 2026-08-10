@@ -237,6 +237,8 @@ interface Props {
   onOpenFieldNotes?: () => void
   /** 数据源列表：用于节点卡片显示数据源名称（不泄漏 #5 内部 ID） */
   datasources?: { id: number; name: string }[]
+  /** B5：流程列表：子流程节点卡片显示引用流程名 + 属性面板下拉候选 */
+  flows?: { id: number; name: string }[]
   /** 流程 id：用于视口记忆（localStorage 按流程恢复上次缩放位置） */
   flowId?: number
   /** Run 13：最近一次试运行结果（节点着色 + 悬浮数据预览 + 连线动画） */
@@ -352,6 +354,7 @@ export default function FlowCanvas({
   fieldNotes,
   onOpenFieldNotes,
   datasources = [],
+  flows = [],
   flowId,
   runResult,
   debugOutputs,
@@ -465,12 +468,12 @@ export default function FlowCanvas({
     const dsChanged = syncDsRef.current !== datasources
     if (same && !dsChanged && gSame) return
     syncDsRef.current = datasources
-    const { nodes: n, edges: e } = dslToRf(dsl, datasources)
+    const { nodes: n, edges: e } = dslToRf(dsl, datasources, flows)
     groupsRef.current = dsl.groups ?? []
     setNodes(n)
     setEdges(e)
     setGroups(dsl.groups ?? [])
-  }, [dsl, setNodes, setEdges, datasources])
+  }, [dsl, setNodes, setEdges, datasources, flows])
 
   /* ---------- P0-3 视口策略：设置页缩放档 > 记忆视口 > 开始节点 1:1 居中 > fitView（最小 0.5 倍） ---------- */
   useEffect(() => {
@@ -2425,6 +2428,8 @@ export default function FlowCanvas({
             upstreamFields={upstreamFields}
 
             schemasByNode={schemasByNode}
+            flowId={flowId}
+            flows={flows}
           />
           <button
             onClick={() => setPanelOpen(false)}

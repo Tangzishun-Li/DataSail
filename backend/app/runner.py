@@ -20,8 +20,12 @@ from .datasource import build_engine_map
 from .engine.dsl import Edge, Flow as FlowModel, FlowGroup, Node
 from .engine.engine import Engine
 from .engine.sqlguard import validate_readonly_sql
-from .engine.validator import DslValidationError, topological_order, validate, validate_groups, validate_sql_source_node, validate_window_node
-from .models import DataSource, FileAsset, FlowRun
+from .engine.validator import (
+    DslValidationError, FlowResolver, check_subflow_cycles, topological_order,
+    validate, validate_groups, validate_sql_source_node, validate_subflow_node,
+    validate_window_node,
+)
+from .models import DataSource, FileAsset, Flow, FlowRun
 from .runlog import build_snapshot
 
 
@@ -30,11 +34,15 @@ def build_flow_model(
     name: str,
     dsl: dict,
     allow_empty: bool = False,
+    flow_resolver: FlowResolver | None = None,
 ) -> FlowModel:
     """dict DSL → FlowModel，并做与保存口径一致的校验。
 
     allow_empty=True（新建/保存草稿）：跳过「至少一个节点」结构校验，
     其余校验（节点 id 唯一、拓扑、SQL 只读）保留。
+    flow_resolver（B5 子流程）：非空时对 subflow 节点做跨流程校验——
+    target_flow_id 必填/为整数（无 resolver 也校验形状）+ 目标存在性 +
+    引用链 DFS 防环（自引用/多层环保存即 422）。
     校验失败抛 DslValidationError / SqlGuardError，由调用方包装成 HTTP 错误。
     """
     f = FlowModel(
@@ -62,6 +70,13 @@ def build_flow_model(
             validate_sql_source_node(n)
         elif n.type == "window":
             validate_window_node(n, [e for e in f.edges if e.target == n.id])
+    # B5 子流程：配置形状必查（target_flow_id 必填/为整数）；提供 resolver 时
+    # 追加目标存在性 + 引用链防环（自引用/多层环保存即 422）
+    subflow_nodes = [n for n in f.nodes if n.type == "subflow"]
+    for n in subflow_nodes:
+        validate_subflow_node(n, flow_resolver)
+    if subflow_nodes and flow_resolver is not None:
+        check_subflow_cycles(f, flow_resolver)
     return f
 
 
@@ -93,7 +108,28 @@ def build_engine(db: Session, user: Any = None, cancel_check: Callable[[], bool]
             raise RuntimeError(f"文件 #{file_id} 不存在或无权访问")
         return asset.content
 
-    return Engine(connection_provider=provider, file_provider=file_provider, cancel_check=cancel_check)
+    def flow_provider(flow_id: int) -> FlowModel | None:
+        """B5 子流程目标加载：仅解析未删除且当前用户可见的流程（None = 不可见）。
+
+        user=None（开放端口/定时任务）时全量可见；软删除流程视为不存在（H6）。
+        DSL 解析失败也视为不可用（None），由引擎给出可读报错。
+        """
+        row = db.get(Flow, flow_id)
+        if row is None or row.deleted_at is not None:
+            return None
+        if user is not None and not user.is_admin and row.owner_id != user.id:
+            return None
+        try:
+            return build_flow_model(row.id, row.name, row.dsl or {}, allow_empty=True)
+        except Exception:  # noqa: BLE001 — 脏 DSL 视为不可解析
+            return None
+
+    return Engine(
+        connection_provider=provider,
+        file_provider=file_provider,
+        flow_provider=flow_provider,
+        cancel_check=cancel_check,
+    )
 
 
 def row_count(output: Any) -> int:

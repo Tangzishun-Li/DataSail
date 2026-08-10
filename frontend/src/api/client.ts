@@ -335,6 +335,8 @@ export const flowApi = {
   create: (body: any) => api<Flow>('/api/flows', { method: 'POST', body: JSON.stringify(body) }),
   get: (id: number) => api<Flow>(`/api/flows/${id}`),
   getDsl: (id: number) => api<FlowDSL>(`/api/flows/${id}/dsl`),
+  /** B5 子流程引用黑名单：引用这些流程会构成环（含自身），属性面板下拉禁用 */
+  subflowExclude: (id: number) => api<{ excluded: number[] }>(`/api/flows/${id}/subflow-exclude`),
   update: (id: number, body: any) => api<Flow>(`/api/flows/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   patch: (id: number, body: any) => api<Flow>(`/api/flows/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   /** F9：星标收藏 / 取消收藏（列表置顶） */
