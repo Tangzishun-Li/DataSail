@@ -492,6 +492,16 @@ export const webhookApi = {
     api<{ secret: string; secret_prefix: string }>(`/api/flows/${flowId}/webhook/secret`, { method: 'POST' }),
   /** L1：撤销签名密钥（恢复无签名投递，幂等） */
   revokeSecret: (flowId: number) => api(`/api/flows/${flowId}/webhook/secret`, { method: 'DELETE' }),
+  /**
+   * M2：公开触发（无需鉴权）——urlPath 为后端返回的相对地址 /api/webhook/{token}，请求体即流程参数。
+   * I3 失败重试最长 ~40s，超时放宽到 60s。
+   */
+  trigger: (urlPath: string, params: Record<string, unknown>) =>
+    api<{ run_id: number; output: unknown; duration_ms: number }>(urlPath, {
+      method: 'POST',
+      body: JSON.stringify(params),
+      timeoutMs: 60000,
+    }),
 }
 
 export const apiKeyApi = {

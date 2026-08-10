@@ -405,7 +405,7 @@ async def trigger_webhook(
         )
         return {"cancelled": True, "run_id": run.id, "duration_ms": attempt.latency_ms}
     if attempt.status_code < 400:
-        record_run(
+        run = record_run(
             db,
             run=run,
             flow_id=flow.id,
@@ -422,7 +422,8 @@ async def trigger_webhook(
             request_params_masked=request_params_snapshot(params),
             output_preview=build_output_preview(attempt.output),
         )
-        resp = {"output": attempt.output, "duration_ms": attempt.latency_ms}
+        # M2：响应带 run_id，前端「测试触发」可直达调用记录
+        resp = {"run_id": run.id, "output": attempt.output, "duration_ms": attempt.latency_ms}
         # L1：配置签名密钥 → 响应带签名头（签名输入 = str(ts) + "." + 响应体原文，
         # 与 Starlette JSONResponse 序列化参数保持一致，保证签的就是发出的字节）
         if w.secret_enc:
