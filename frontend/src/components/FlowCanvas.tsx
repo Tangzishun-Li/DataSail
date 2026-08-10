@@ -171,6 +171,26 @@ const SNAP_GRID: [number, number] = [16, 16]
 /** 撤销栈容量（超过则丢弃最旧状态） */
 const HISTORY_LIMIT = 60
 
+/* ---------- W4：节点锁定（防误拖/误删/误复制） ----------
+ * 锁定是纯视图/权限标志：不改变拓扑、不进 undo 历史。
+ * lockedRef（nodeId → boolean）是锁定状态的唯一事实源：
+ * - dsl 载入/重建时从 node.config.locked 同步（持久化走 config，零后端改动）；
+ * - 锁定/解锁只改 lockedRef + 节点 data/config，不 pushHistory；
+ * - undo/redo 恢复拓扑快照后按 lockedRef 重新施加锁定标志——
+ *   撤销历史里的旧快照不会把锁定状态一起回退（Ctrl+Z 不能解锁已锁定节点）。
+ * applyLockState：map 无该节点记录时保持快照原样；locked=false 时清掉 config.locked
+ * （解锁要清掉此前持久化的 true），并保证 data.locked 与 config 一致。
+ */
+function applyLockState(n: Node, locked: boolean | undefined): Node {
+  if (locked === undefined) return n
+  const d = n.data as RFNodeData
+  const cfg = { ...(d.config || {}) }
+  if (locked) cfg.locked = true
+  else delete cfg.locked
+  // nopan：防非 draggable 节点的右键被 pane 误判为空白右键平移（画布菜单盖节点菜单）
+  return { ...n, draggable: !locked, className: locked ? 'nopan' : undefined, data: { ...d, locked, config: cfg } }
+}
+
 /* ---------- C5 分组常量 ---------- */
 /** 分组矩形留白：顶部留给标题条 + 间距，其余三边 14px */
 const GROUP_PAD = { top: 34, right: 14, bottom: 14, left: 14 }
@@ -467,6 +487,10 @@ export default function FlowCanvas({
     syncDsRef.current = datasources
     const { nodes: n, edges: e } = dslToRf(dsl, datasources)
     groupsRef.current = dsl.groups ?? []
+    // W4：锁定事实源随 DSL 重建（config.locked 只在有定义时记账，避免给未参与锁定的节点补 false）
+    lockedRef.current = Object.fromEntries(
+      dsl.nodes.filter((nd) => nd.config?.locked !== undefined).map((nd) => [nd.id, nd.config.locked === true])
+    )
     setNodes(n)
     setEdges(e)
     setGroups(dsl.groups ?? [])
@@ -622,6 +646,9 @@ export default function FlowCanvas({
    * 在每次「结构性修改」前入栈：添加节点 / 连线 / 拖拽落点 / 删除 / 属性修改 / 连线条件。 */
   const undoRef = useRef<Snapshot[]>([])
   const redoRef = useRef<Snapshot[]>([])
+  /* W4：锁定事实源（nodeId → locked）。与 undo 快照相互独立：
+   * undo/redo 恢复拓扑后按本表重新施加锁定，旧快照不会回退锁定状态。 */
+  const lockedRef = useRef<Record<string, boolean>>({})
   const [, setHistVersion] = useState(0)
 
   const notifyHistory = useCallback(() => {
@@ -670,9 +697,10 @@ export default function FlowCanvas({
     redoRef.current.push({ nodes: nodesRef.current, edges: edgesRef.current, groups: groupsRef.current })
     groupsRef.current = prev.groups
     setGroups(prev.groups)
-    setNodes(prev.nodes)
+    // W4：撤销不改变锁定状态——恢复快照后按锁定事实源重新施加
+    setNodes(prev.nodes.map((n) => applyLockState(n, lockedRef.current[n.id])))
     setEdges(prev.edges)
-    emit(prev.nodes, prev.edges)
+    emit(prev.nodes.map((n) => applyLockState(n, lockedRef.current[n.id])), prev.edges)
     setHistVersion((v) => v + 1)
   }, [setNodes, setEdges, emit, cancelPendingDelete])
 
@@ -683,9 +711,10 @@ export default function FlowCanvas({
     undoRef.current.push({ nodes: nodesRef.current, edges: edgesRef.current, groups: groupsRef.current })
     groupsRef.current = next.groups
     setGroups(next.groups)
-    setNodes(next.nodes)
+    // W4：重做同样不改变锁定状态
+    setNodes(next.nodes.map((n) => applyLockState(n, lockedRef.current[n.id])))
     setEdges(next.edges)
-    emit(next.nodes, next.edges)
+    emit(next.nodes.map((n) => applyLockState(n, lockedRef.current[n.id])), next.edges)
     setHistVersion((v) => v + 1)
   }, [setNodes, setEdges, emit, cancelPendingDelete])
 
@@ -863,7 +892,9 @@ export default function FlowCanvas({
       setNodes((ns) =>
         ns.map((n) => {
           const p = memberIds.has(n.id) ? start[n.id] : undefined
-          return p ? { ...n, position: { x: snap(p.x + delta.x), y: snap(p.y + delta.y) } } : n
+          // W4：锁定成员不随组拖动位移（React Flow 原生也不拖锁定节点，这里同步补齐同样跳过）
+          if (!p || lockedRef.current[n.id]) return n
+          return { ...n, position: { x: snap(p.x + delta.x), y: snap(p.y + delta.y) } }
         })
       )
     },
@@ -887,7 +918,9 @@ export default function FlowCanvas({
             const snap = (v: number) => Math.round(v / 16) * 16
             ns = ns.map((n) => {
               const p = memberIds.has(n.id) ? start[n.id] : undefined
-              return p ? { ...n, position: { x: snap(p.x + delta.x), y: snap(p.y + delta.y) } } : n
+              // W4：锁定成员不随组拖动位移
+              if (!p || lockedRef.current[n.id]) return n
+              return { ...n, position: { x: snap(p.x + delta.x), y: snap(p.y + delta.y) } }
             })
           }
         }
@@ -985,7 +1018,7 @@ export default function FlowCanvas({
     // 兼容面板单选的 selected 状态（点击时二者同步）。
     // H3：传 explicitNodeIds 时只删指定节点（hover 快捷条用，不受当前选区/闭包旧态影响）。
     setConvertMenu(null)
-    const selNodeIds = explicitNodeIds
+    let selNodeIds = explicitNodeIds
       ? new Set(explicitNodeIds)
       : new Set(nodes.filter((n) => n.selected).map((n) => n.id))
     const selEdgeIds = explicitNodeIds
@@ -994,6 +1027,14 @@ export default function FlowCanvas({
     if (!explicitNodeIds) {
       if (selected?.kind === 'node') selNodeIds.add(selected.id)
       if (selected?.kind === 'edge') selEdgeIds.add(selected.id)
+    }
+    if (selNodeIds.size === 0 && selEdgeIds.size === 0) return
+    // W4：锁定节点不可删除——从待删集合剔除并 toast；连到锁定节点的边随节点保留
+    const lockedSkipped = nodes.filter((n) => selNodeIds.has(n.id) && lockedRef.current[n.id])
+    if (lockedSkipped.length) {
+      const lockedIds = new Set(lockedSkipped.map((n) => n.id))
+      selNodeIds = new Set([...selNodeIds].filter((id) => !lockedIds.has(id)))
+      if (onValidationError) onValidationError(`${lockedSkipped.length} 个节点已锁定，已跳过`)
     }
     if (selNodeIds.size === 0 && selEdgeIds.size === 0) return
     // 上次删除仍在淡出挂起期：先立即完成（收尾移除 leaving 节点），再开始本次删除
@@ -1023,7 +1064,7 @@ export default function FlowCanvas({
       setNodes(remaining)
       commit(remaining, edgesRef.current, nextGroups)
     }, 160)
-  }, [selected, setNodes, setEdges, nodes, edges, pushHistory, commit, flushPendingDelete])
+  }, [selected, setNodes, setEdges, nodes, edges, pushHistory, commit, flushPendingDelete, onValidationError])
 
   /* ---------- H2：节点类型就地转换——保留 id 与连线，仅换 nodeType + 迁移/重置 config ---------- */
   const convertNodeTo = useCallback(
@@ -1071,14 +1112,22 @@ export default function FlowCanvas({
     (explicit?: { nodeIds: Set<string>; edgeIds?: Set<string> }) => {
       // H3：hover 快捷条「复制」传 explicit（指定节点 + 其关联连线），
       // 不依赖 node.selected（同步调用时闭包仍是旧态，且不动当前选区）。
-      const ns = explicit ? nodes.filter((n) => explicit.nodeIds.has(n.id)) : nodes.filter((n) => n.selected)
-      const es = explicit
+      let ns = explicit ? nodes.filter((n) => explicit.nodeIds.has(n.id)) : nodes.filter((n) => n.selected)
+      let es = explicit
         ? edges.filter((e) =>
             explicit.edgeIds
               ? explicit.edgeIds.has(e.id)
               : explicit.nodeIds.has(e.source) || explicit.nodeIds.has(e.target)
           )
         : edges.filter((e) => e.selected)
+      // W4：锁定节点不可复制——剔除并 toast；其关联连线一并剔除（避免粘贴出指向锁定副本的悬空边）
+      const lockedSkipped = ns.filter((n) => lockedRef.current[n.id])
+      if (lockedSkipped.length) {
+        const lockedIds = new Set(lockedSkipped.map((n) => n.id))
+        ns = ns.filter((n) => !lockedIds.has(n.id))
+        es = es.filter((e) => !lockedIds.has(e.source) && !lockedIds.has(e.target))
+        if (onValidationError) onValidationError(`${lockedSkipped.length} 个节点已锁定，已跳过`)
+      }
       if (!ns.length && !es.length) return false
       clipboardRef.current = { nodes: ns, edges: es }
       // C6：记录剪贴板来源流程（localStorage），供跨流程粘贴检测
@@ -1130,12 +1179,23 @@ export default function FlowCanvas({
         if (!idMap.has(id)) idMap.set(id, newId())
         return idMap.get(id)!
       }
-      const newNodes: Node[] = parsed.nodes.map((n) => ({
-        ...n,
-        id: remap(n.id),
-        position: { x: (n.position?.x ?? 0) + offset, y: (n.position?.y ?? 0) + offset },
-        selected: false,
-      }))
+      const newNodes: Node[] = parsed.nodes.map((n) => {
+        // W4：粘贴出的副本永不继承锁定——复制路径已剔除锁定节点，此处兜底清掉
+        // 外部剪贴板（跨流程/旧版本）可能残留的 data.locked / config.locked / nopan
+        const d = { ...((n.data ?? {}) as RFNodeData) }
+        const cfg = { ...(d.config ?? {}) }
+        delete d.locked
+        delete cfg.locked
+        return {
+          ...n,
+          id: remap(n.id),
+          position: { x: (n.position?.x ?? 0) + offset, y: (n.position?.y ?? 0) + offset },
+          selected: false,
+          draggable: true,
+          className: undefined,
+          data: { ...d, config: cfg },
+        }
+      })
       // 只物化两端都在副本内的连线（外部端点连线丢弃，避免粘贴出悬空边）
       const newEdges: Edge[] = (parsed.edges ?? [])
         .filter((e) => idMap.has(e.source) && idMap.has(e.target))
@@ -1308,7 +1368,7 @@ export default function FlowCanvas({
   }, [])
   const onNodeMouseLeave = useCallback(() => setHoverNode(null), [])
 
-  /* ---------- 节点右键菜单：复制（含连线）/ 删除 / 断开全部连线 / 复制节点 ID ---------- */
+  /* ---------- 节点右键菜单：复制（含连线）/ 删除 / 断开全部连线 / 复制节点 ID / 锁定·解锁 ---------- */
   const onNodeContextMenu = useCallback(
     (e: React.MouseEvent, node: Node) => {
       e.preventDefault()
@@ -1325,6 +1385,20 @@ export default function FlowCanvas({
       setConvertMenu(null)
     },
     [setNodes, setEdges]
+  )
+
+  /* 多选 ≥2 个节点时 React Flow 在选区上方盖 nodesselection-rect（pointer-events: all），
+   * 右键会落在 rect 而非节点上（onNodeContextMenu 不触发）——补 onSelectionContextMenu，
+   * 让多选态右键同样弹出节点菜单（作用于整个选区；W4 锁定/解锁「混合→全部锁定」依赖此路径）。 */
+  const onSelectionContextMenu = useCallback(
+    (e: React.MouseEvent | MouseEvent, selectedNodes: Node[]) => {
+      e.preventDefault()
+      e.stopPropagation()
+      if (!selectedNodes.length) return
+      setCtxMenu({ x: e.clientX, y: e.clientY, kind: 'node', nodeId: selectedNodes[0].id })
+      setConvertMenu(null)
+    },
+    []
   )
 
   /* ---------- 画布空白右键菜单：粘贴 / 自动整理 / 适应画布 / 缩放预设（鼠标不离开画布） ---------- */
@@ -1360,13 +1434,50 @@ export default function FlowCanvas({
 
   const disconnectNode = useCallback(
     (nodeId: string) => {
+      // W4：锁定节点不可断开连线——跳过并提示（防误断配置好连接的数据源/SQL 链路）
+      if (lockedRef.current[nodeId]) {
+        if (onValidationError) onValidationError('1 个节点已锁定，已跳过')
+        setCtxMenu(null)
+        return
+      }
       pushHistory()
       const next = edgesRef.current.filter((e) => e.source !== nodeId && e.target !== nodeId)
       setEdges(next)
       emit(nodesRef.current, next)
       setCtxMenu(null)
     },
-    [pushHistory, setEdges, emit]
+    [pushHistory, setEdges, emit, onValidationError]
+  )
+
+  /* ---------- W4：节点锁定 / 解锁（右键菜单项，作用于当前节点或整个选区） ----------
+   * 全锁 → 解锁；全未锁 / 混合 → 全部锁定。
+   * 纯视图权限标志：只改 lockedRef + 节点 data/config，不 pushHistory（不进 undo）。
+   */
+  const toggleLock = useCallback(
+    (nodeIds: Set<string>) => {
+      const ns = nodesRef.current
+      const targets = ns.filter((n) => nodeIds.has(n.id))
+      if (!targets.length) return
+      const allLocked = targets.every((n) => lockedRef.current[n.id])
+      const locked = !allLocked
+      const nextLocked = { ...lockedRef.current }
+      const next = ns.map((n) => {
+        if (!nodeIds.has(n.id)) return n
+        nextLocked[n.id] = locked
+        const d = n.data as RFNodeData
+        const cfg = { ...(d.config || {}) }
+        if (locked) cfg.locked = true
+        else delete cfg.locked
+        return { ...n, draggable: !locked, className: locked ? 'nopan' : undefined, data: { ...d, locked, config: cfg } }
+      })
+      lockedRef.current = nextLocked
+      setNodes(next)
+      emit(next, edgesRef.current)
+      setCtxMenu(null)
+      setConvertMenu(null)
+      if (onValidationError) onValidationError(locked ? `已锁定 ${targets.length} 个节点` : `已解锁 ${targets.length} 个节点`)
+    },
+    [setNodes, emit, onValidationError]
   )
 
   /* ================= H3：节点就近操作（hover 快捷条 / 便签选中浮条） =================
@@ -1904,6 +2015,7 @@ export default function FlowCanvas({
           onNodeClick={onNodeClick}
           onEdgeClick={onEdgeClick}
           onNodeContextMenu={onNodeContextMenu}
+          onSelectionContextMenu={onSelectionContextMenu}
           onPaneContextMenu={onPaneContextMenu}
           onNodeMouseEnter={onNodeMouseEnter}
           onNodeMouseLeave={onNodeMouseLeave}
@@ -2172,13 +2284,38 @@ export default function FlowCanvas({
           )
         })}
 
-        {/* 节点右键菜单（复制 / 删除 / 断开全部连线 / 复制节点 ID）——UI-T6：T2 Menu 风格（圆角 + 毛玻璃 + ds-pop 入场） */}
-        {ctxMenu?.kind === 'node' && (
+        {/* 节点右键菜单（锁定/解锁 · 复制 / 删除 / 断开全部连线 / 复制节点 ID）——UI-T6：T2 Menu 风格（圆角 + 毛玻璃 + ds-pop 入场） */}
+        {ctxMenu?.kind === 'node' &&
+          (() => {
+            // W4：菜单「锁定/解锁」作用于整个选区（右键已选中节点时保留多选）：
+            // 全锁 → 解锁；全未锁 / 混合 → 全部锁定。
+            const selNodes = nodes.filter((n) => n.selected)
+            const hasCtx = selNodes.some((n) => n.id === ctxMenu.nodeId)
+            const targets = hasCtx
+              ? selNodes
+              : [...selNodes, nodes.find((n) => n.id === ctxMenu.nodeId)].filter((n): n is Node => Boolean(n))
+            const allLocked = targets.length > 0 && targets.every((n) => lockedRef.current[n.id])
+            return (
           <div
             className="ds-pop fixed z-50 w-44 overflow-hidden rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_92%,transparent)] py-1 shadow-[0_16px_48px_rgba(0,0,0,0.6),0_2px_8px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.05)] backdrop-blur-xl"
-            style={{ left: Math.min(ctxMenu.x, (window.innerWidth || 1200) - 190), top: Math.min(ctxMenu.y, (window.innerHeight || 800) - 150) }}
+            style={{ left: Math.min(ctxMenu.x, (window.innerWidth || 1200) - 190), top: Math.min(ctxMenu.y, (window.innerHeight || 800) - 290) }}
             onClick={(e) => e.stopPropagation()}
           >
+            <button
+              onClick={() => toggleLock(new Set(targets.map((n) => n.id)))}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
+                <rect x="3" y="7" width="10" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
+                {allLocked ? (
+                  <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                ) : (
+                  <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                )}
+              </svg>
+              {allLocked ? '解锁' : '锁定'}
+            </button>
+            <div className="my-1 border-t border-[var(--border)]" />
             <button
               onClick={() => copyNodeFromMenu(ctxMenu.nodeId)}
               className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
@@ -2237,7 +2374,8 @@ export default function FlowCanvas({
               复制节点 ID
             </button>
           </div>
-        )}
+            )
+          })()}
 
         {/* H2：节点类型转换菜单（/ 斜杠菜单与右键「转换为…」共用；跟随节点/光标位置，T2 Menu 毛玻璃） */}
         {convertMenu &&

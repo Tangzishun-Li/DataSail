@@ -12,6 +12,12 @@ export interface RFNodeData {
   nodeNames?: Record<string, string>
   /** P1-1：数据源名称（sql_source 卡片用），dslToRf 时注入 */
   datasourceName?: string
+  /**
+   * W4：节点锁定（防误拖/误删/误复制）。纯前端权限标志：
+   * 往返经 node.config.locked 持久化（不新增 DSL 字段、不碰后端）；
+   * 锁定/解锁不进入 undo 历史（undo/redo 恢复快照后按 lockedRef 重新施加）。
+   */
+  locked?: boolean
   [key: string]: any
 }
 
@@ -115,18 +121,29 @@ export function dslToRf(dsl: FlowDSL, datasources?: { id: number; name: string }
   const dsNames: Record<number, string> = {}
   for (const ds of datasources ?? []) dsNames[ds.id] = ds.name
 
-  const nodes: RFNode[] = dsl.nodes.map((n, i) => ({
-    id: n.id,
-    type: 'flowNode',
-    position: n.position ?? { x: 120 + (i % 4) * 60, y: 80 + Math.floor(i / 4) * 60 },
-    data: {
-      label: n.label || NODE_META[n.type].label,
-      nodeType: n.type,
-      config: n.config,
-      nodeNames,
-      datasourceName: n.config?.datasource_id != null ? dsNames[n.config.datasource_id] : undefined,
-    } as RFNodeData,
-  }))
+  const nodes: RFNode[] = dsl.nodes.map((n, i) => {
+    // W4：锁定状态从 config.locked 读入（持久化走 config，零后端改动）；
+    // 未锁定节点保持 undefined（rfToDsl 往返不补写，画布重建对比才不失配）
+    const locked = n.config?.locked === true ? true : undefined
+    return {
+      id: n.id,
+      type: 'flowNode',
+      position: n.position ?? { x: 120 + (i % 4) * 60, y: 80 + Math.floor(i / 4) * 60 },
+      // W4：锁定节点 draggable=false（React Flow 原生属性，拖动/组拖动均跳过）；
+      // nopan 类防画布右键平移误判：非 draggable 节点指针事件会冒泡到 pane，
+      // XYPanZoom 会把右键当成「空白处右键平移」触发画布菜单，盖掉节点菜单
+      draggable: !locked,
+      className: locked ? 'nopan' : undefined,
+      data: {
+        label: n.label || NODE_META[n.type].label,
+        nodeType: n.type,
+        config: n.config,
+        locked,
+        nodeNames,
+        datasourceName: n.config?.datasource_id != null ? dsNames[n.config.datasource_id] : undefined,
+      } as RFNodeData,
+    }
+  })
   const edges: RFEdge[] = dsl.edges.map((e) => ({
     id: e.id,
     source: e.source,
@@ -166,11 +183,19 @@ export function conditionEdgeProps(condition: boolean | undefined) {
 export function rfToDsl(nodes: RFNode[], edges: RFEdge[]): FlowDSL {
   const flowNodes: FlowNode[] = nodes.map((n) => {
     const data = n.data as RFNodeData
+    let config = data.config || {}
+    // W4：锁定状态随 config 持久化——只在需要写回时写：
+    // 锁定（true）必须落盘；解锁（false）需清掉此前持久化的 true；
+    // 从未参与锁定的节点（data.locked 为 undefined / false 且 config 无 locked）不补写，
+    // 保证 rfToDsl 往返与 dslToRf 输出一致（画布重建对比不失配、不产生噪音字段）。
+    if (data.locked === true || (data.locked === false && config.locked === true)) {
+      config = { ...config, locked: data.locked }
+    }
     return {
       id: n.id,
       type: data.nodeType,
       label: data.label,
-      config: data.config || {},
+      config,
       position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
     }
   })
