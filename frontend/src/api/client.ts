@@ -7,6 +7,7 @@ import type {
   Flow,
   FlowDSL,
   FlowRun,
+  NotificationCleanupResult,
   NotificationItem,
   RunDiff,
   ScheduleItem,
@@ -459,7 +460,7 @@ export const runsApi = {
   },
 }
 
-// ---------- F7 站内通知（失败/预警事件：列表 / 未读数 / 已读） ----------
+// ---------- F7 站内通知（失败/预警事件：列表 / 未读数 / 已读 / 清理） ----------
 export const notificationsApi = {
   list: (opts: { limit?: number; unread_only?: boolean } = {}) => {
     const p = new URLSearchParams()
@@ -471,6 +472,16 @@ export const notificationsApi = {
   unreadCount: () => api<{ count: number }>('/api/notifications/unread-count'),
   markRead: (id: number) => api(`/api/notifications/${id}/read`, { method: 'POST' }),
   markAllRead: () => api<{ updated: number }>('/api/notifications/read-all', { method: 'POST' }),
+  /** P2：清理通知——onlyRead=true 清空已读；否则删除 keepDays 天前的已读（未读永不删）。返回 {deleted, remaining} */
+  cleanupNotifications: (body: { keepDays?: number; onlyRead?: boolean } = {}) => {
+    const payload: Record<string, unknown> = {}
+    if (body.keepDays != null) payload.keep_days = body.keepDays
+    if (body.onlyRead != null) payload.only_read = body.onlyRead
+    return api<NotificationCleanupResult>('/api/notifications/cleanup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
 }
 
 export const scheduleApi = {

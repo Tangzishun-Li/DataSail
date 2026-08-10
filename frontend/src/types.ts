@@ -294,6 +294,12 @@ export interface NotificationItem {
   created_at: string | null
 }
 
+/** P2 清理通知结果：deleted 删除条数，remaining 清理后剩余条数 */
+export interface NotificationCleanupResult {
+  deleted: number
+  remaining: number
+}
+
 export interface ScheduleItem {
   id: number
   name: string
