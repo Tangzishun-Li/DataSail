@@ -1,11 +1,13 @@
-"""E4 AI 辅助生成流程测试：mock httpx 响应（合法 DSL / 非法 SQL 被拒 / 未配置 501 / 回退重试）。
+"""E4 AI 辅助生成流程测试 + K2 试运行失败一键归因：mock httpx 响应（合法 DSL / 非法 SQL 被拒 / 未配置 501 / 回退重试）。
 
 覆盖：
-- 未配置 AI_API_KEY → 501 明确提示；
+- 未配置 AI_API_KEY → 501 明确提示（explain-error 为 503）；
 - 合法 DSL → 200，返回 flow_dsl / nodes_summary / edges_count / warnings；
 - 非法 SQL（DELETE）→ 回退重试后仍非法 → 422 逐条可读；
 - 首次非法、重试合法 → 200（证明回退重试生效）；
-- markdown 围栏包裹的 JSON 也能解析。
+- markdown 围栏包裹的 JSON 也能解析；
+- explain-error：正常返回结构（analysis/suggestions/node_id 回显）/ 无 Key 503 /
+  非法 JSON 回退友好文案 / 上游 500 回退 / 结构不符回退 / 鉴权 401 / error 必填 422。
 """
 from __future__ import annotations
 
@@ -265,6 +267,144 @@ def test_generate_flow_ai_upstream_error_502(client):
     r = client.post("/api/ai/generate-flow", json={"prompt": "统计销量"}, headers=_auth(token))
     assert r.status_code == 502, r.text
     assert "500" in r.json()["detail"]
+
+
+# ---------- K2：试运行失败一键归因（explain-error） ----------
+
+EXPLAIN_OK = {
+    "analysis": "SQL 中引用了不存在的字段 amount，聚合前字段已丢失。",
+    "suggestions": ["检查 orders 表的实际字段名", "改用 SELECT * 先看表结构"],
+}
+
+
+def test_explain_error_valid(client):
+    """正常路径：返回 {analysis, suggestions, node_id}，prompt 带 DSL 摘要 + 错误原文 + JSON 约束。"""
+    _FakeClient.responses = [_FakeResponse(200, _completion(_json_dumps(EXPLAIN_OK)))]
+    token = _login(client)
+    r = client.post(
+        "/api/ai/explain-error",
+        json={"flow_dsl": VALID_DSL, "error": "no such column: amount", "node_id": "n2"},
+        headers=_auth(token),
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["analysis"] == EXPLAIN_OK["analysis"]
+    assert data["suggestions"] == EXPLAIN_OK["suggestions"]
+    assert data["node_id"] == "n2"
+    # prompt 组装：system 带 JSON 输出约束，user 带 DSL 摘要（含 SQL 与节点）+ 错误原文 + 节点提示
+    call = _FakeClient.calls[-1]
+    assert call["url"] == "http://fake-ai/v1/chat/completions"
+    sys_msg = call["json"]["messages"][0]["content"]
+    user_msg = call["json"]["messages"][1]["content"]
+    assert '"analysis"' in sys_msg and "suggestions" in sys_msg
+    assert "no such column: amount" in user_msg
+    assert "（出错节点：n2）" in user_msg
+    assert '"sql": "SELECT product, amount FROM orders"' in user_msg
+    assert "查订单" in user_msg  # 节点 label 进摘要
+
+
+def test_explain_error_no_node_id(client):
+    """node_id 缺省：正常返回且 node_id 回显为 None，prompt 无节点提示。"""
+    _FakeClient.responses = [_FakeResponse(200, _completion(_json_dumps(EXPLAIN_OK)))]
+    token = _login(client)
+    r = client.post(
+        "/api/ai/explain-error",
+        json={"flow_dsl": VALID_DSL, "error": "boom"},
+        headers=_auth(token),
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["node_id"] is None
+    assert "（出错节点" not in _FakeClient.calls[-1]["json"]["messages"][1]["content"]
+
+
+def test_explain_error_unconfigured_503(client, monkeypatch):
+    """未配置 AI_API_KEY → 503（本卡验收固定 503），detail 提示去 .env 配置。"""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "ai_api_key", "")
+    token = _login(client)
+    r = client.post(
+        "/api/ai/explain-error",
+        json={"flow_dsl": VALID_DSL, "error": "boom"},
+        headers=_auth(token),
+    )
+    assert r.status_code == 503, r.text
+    assert "AI 未配置" in r.json()["detail"]
+    assert "AI_API_KEY" in r.json()["detail"]
+
+
+def test_explain_error_invalid_json_fallback(client):
+    """LLM 返回非 JSON → 200 回退友好文案「AI 分析暂不可用」，不抛错。"""
+    _FakeClient.responses = [_FakeResponse(200, _completion("抱歉，我无法分析这条错误"))]
+    token = _login(client)
+    r = client.post(
+        "/api/ai/explain-error",
+        json={"flow_dsl": VALID_DSL, "error": "boom", "node_id": "n2"},
+        headers=_auth(token),
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert "AI 分析暂不可用" in data["analysis"]
+    assert data["suggestions"] == []
+    assert data["node_id"] == "n2"
+
+
+def test_explain_error_bad_shape_fallback(client):
+    """LLM 返回合法 JSON 但结构不符：analysis 非字符串 → 回退；仅缺 suggestions 仍可用。"""
+    _FakeClient.responses = [
+        _FakeResponse(200, _completion(_json_dumps({"analysis": 42, "suggestions": ["x"]}))),
+        _FakeResponse(200, _completion(_json_dumps({"analysis": "只有分析没有建议"}))),
+    ]
+    token = _login(client)
+    # analysis 非字符串 → 回退友好文案
+    r1 = client.post("/api/ai/explain-error", json={"flow_dsl": VALID_DSL, "error": "e1"}, headers=_auth(token))
+    assert r1.status_code == 200
+    assert "AI 分析暂不可用" in r1.json()["analysis"]
+    # 仅缺 suggestions → 分析仍可用，建议为空数组
+    r2 = client.post("/api/ai/explain-error", json={"flow_dsl": VALID_DSL, "error": "e2"}, headers=_auth(token))
+    assert r2.status_code == 200
+    assert r2.json()["analysis"] == "只有分析没有建议"
+    assert r2.json()["suggestions"] == []
+
+
+def test_explain_error_upstream_error_fallback(client):
+    """AI 服务 500 → 502 被拦截 → 200 回退友好文案（不把 502 抛给用户）。"""
+    _FakeClient.responses = [_FakeResponse(500, "boom")]
+    token = _login(client)
+    r = client.post(
+        "/api/ai/explain-error",
+        json={"flow_dsl": VALID_DSL, "error": "boom"},
+        headers=_auth(token),
+    )
+    assert r.status_code == 200, r.text
+    assert "AI 分析暂不可用" in r.json()["analysis"]
+
+
+def test_explain_error_fenced_json(client):
+    """模型输出 markdown 围栏包裹的 JSON 也能解析（复用 _strip_code_fence）。"""
+    _FakeClient.responses = [_FakeResponse(200, _completion("```json\n" + _json_dumps(EXPLAIN_OK) + "\n```"))]
+    token = _login(client)
+    r = client.post(
+        "/api/ai/explain-error",
+        json={"flow_dsl": VALID_DSL, "error": "boom"},
+        headers=_auth(token),
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["analysis"] == EXPLAIN_OK["analysis"]
+
+
+def test_explain_error_unauthorized_401(client):
+    """未登录 → 401（鉴权沿用 get_current_user）。"""
+    r = client.post("/api/ai/explain-error", json={"flow_dsl": VALID_DSL, "error": "boom"})
+    assert r.status_code == 401, r.text
+
+
+def test_explain_error_missing_error_422(client):
+    """error 字段必填（min_length=1）→ 422。"""
+    token = _login(client)
+    r = client.post("/api/ai/explain-error", json={"flow_dsl": VALID_DSL, "error": ""}, headers=_auth(token))
+    assert r.status_code == 422, r.text
 
 
 # ---------- 辅助 ----------
