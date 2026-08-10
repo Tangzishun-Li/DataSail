@@ -149,6 +149,10 @@ class FlowOut(BaseModel):
     starred: bool = False
     owner_id: int | None = None
     updated_at: datetime | None = None
+    # N3：最近一次运行聚合（流程列表「最近运行」列；无运行 = None，向后兼容）
+    last_run_id: int | None = None
+    last_run_status: str | None = None
+    last_run_at: datetime | None = None
 
     class Config:
         from_attributes = True

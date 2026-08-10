@@ -79,6 +79,10 @@ export interface Flow {
   starred: boolean
   owner_id: number | null
   updated_at: string | null
+  /** N3：最近一次运行聚合（流程列表「最近运行」列；无运行 = null） */
+  last_run_id?: number | null
+  last_run_status?: string | null
+  last_run_at?: string | null
 }
 
 export interface DataSource {
