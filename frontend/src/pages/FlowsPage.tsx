@@ -45,6 +45,27 @@ interface FlowItem {
   /** F9：星标收藏（列表置顶） */
   starred: boolean
   updated_at: string | null
+  /** N3：最近一次运行聚合（列表页「最近运行」列；无运行 = null） */
+  last_run_id?: number | null
+  last_run_status?: string | null
+  last_run_at?: string | null
+}
+
+/** N3：最近运行状态徽标颜色——ok 绿 / error 红 / rate_limited 黄 / cancelled 灰 / 未知灰 */
+function runDotClass(status: string | null | undefined): string {
+  if (status === 'ok') return 'bg-[var(--ok)]'
+  if (status === 'error') return 'bg-[var(--danger)]'
+  if (status === 'rate_limited') return 'bg-[var(--warn)]'
+  return 'bg-[var(--text-3)]'
+}
+
+/** N3：最近运行状态文案（与 MonitorPage 状态命名一致） */
+function runStatusLabel(status: string | null | undefined): string {
+  if (status === 'ok') return '成功'
+  if (status === 'error') return '失败'
+  if (status === 'rate_limited') return '限流'
+  if (status === 'cancelled') return '已取消'
+  return status || '未知'
 }
 
 function formatTime(iso: string | null): string {
@@ -643,6 +664,31 @@ export default function FlowsPage() {
                     </div>
                   </div>
                   <p className="mt-1.5 line-clamp-2 min-h-[2em] text-xs leading-snug text-[var(--text-3)]">{f.description || '暂无描述'}</p>
+                  {/* N3：最近运行——整行可点击（状态徽标 ok 绿 / error 红 / cancelled 灰 + 相对时间），点击跳转运行监控并按流程过滤 */}
+                  <div className="mt-2 flex items-center gap-1.5 text-[11px]">
+                    {f.last_run_at ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          navigate(`/monitor?flow_id=${f.id}`)
+                        }}
+                        title={`${runStatusLabel(f.last_run_status)} · ${formatTime(f.last_run_at)} — 点击查看运行历史`}
+                        className="flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                      >
+                        <span className="text-[var(--text-3)]">最近运行</span>
+                        <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${runDotClass(f.last_run_status)}`} />
+                        <span className="truncate">
+                          {runStatusLabel(f.last_run_status)} · {formatTime(f.last_run_at)}
+                        </span>
+                      </button>
+                    ) : (
+                      <>
+                        <span className="text-[var(--text-3)]">最近运行</span>
+                        <span className="text-[var(--text-3)]">—</span>
+                      </>
+                    )}
+                  </div>
                   <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--text-3)]">
                     <span className="truncate">
                       #{f.id} · 更新于 {formatTime(f.updated_at)}
