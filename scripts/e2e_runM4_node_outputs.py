@@ -239,9 +239,10 @@ def main():
         browser.close()
     check("全程 0 JS error / console error", len(ui_failures) == 0, "; ".join(ui_failures[:3]))
 
-    # ---- 清理 ----
+    # ---- 清理 ----（INTEG-H6 适配：DELETE 软删除 → permanent 彻底删除，级联清运行）
     for fid in ids.values():
         api(f"/api/flows/{fid}", "DELETE", token=token)
+        api(f"/api/flows/{fid}/permanent", "DELETE", token=token)
     conn = sqlite3.connect(META_DB, timeout=10)
     try:
         gone = conn.execute(
@@ -262,9 +263,9 @@ def insert_legacy_run(flow_id: int, ref_run_id: int) -> int:
     conn = sqlite3.connect(META_DB, timeout=10)
     try:
         cur = conn.execute(
-            "INSERT INTO flow_runs (flow_id, version, api_key_id, source, status, duration_ms, error, row_count, "
+            "INSERT INTO flow_runs (flow_id, version, api_key_id, source, status, cancel_requested, duration_ms, error, row_count, "
             "params_keys, node_outputs, request_params_masked, output_preview, created_at) "
-            "VALUES (?, 'v1', NULL, 'open', 'ok', 5, '', 0, '[]', NULL, '{}', '{\"records\": [], \"total\": 0}', datetime('now'))",
+            "VALUES (?, 'v1', NULL, 'open', 'ok', 0, 5, '', 0, '[]', NULL, '{}', '{\"records\": [], \"total\": 0}', datetime('now'))",
             (flow_id,),
         )
         conn.commit()

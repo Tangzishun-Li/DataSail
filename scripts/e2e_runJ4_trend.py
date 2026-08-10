@@ -64,12 +64,12 @@ def seed_runs(flow_id: int):
     for days_ago, status, dur in spec:
         noon_sh = (sh_now - timedelta(days=days_ago)).replace(hour=12, minute=0, second=0, microsecond=0)
         created = noon_sh.astimezone(timezone.utc).replace(tzinfo=None)
-        rows.append((flow_id, "v1", None, "open", status, dur, "", 1, "[]", None, created.strftime("%Y-%m-%d %H:%M:%S.%f")))
+        rows.append((flow_id, "v1", None, "open", 0, status, dur, "", 1, "[]", None, created.strftime("%Y-%m-%d %H:%M:%S.%f")))
     conn = sqlite3.connect(META_DB, timeout=10)
     try:
         conn.executemany(
-            "INSERT INTO flow_runs (flow_id, version, api_key_id, source, status, duration_ms, error, row_count, params_keys, node_outputs, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO flow_runs (flow_id, version, api_key_id, source, cancel_requested, status, duration_ms, error, row_count, params_keys, node_outputs, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rows,
         )
         conn.commit()
