@@ -463,7 +463,18 @@ function NoteCard({
             <path d={collapsed ? 'M1 3l3 3 3-3' : 'M1 5l3-3 3 3'} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </button>
-        <NodeIcon type="note" accent={accent} />
+        {data.config?.icon ? (
+          // M5：便签自定义 emoji 图标（16px，左上角；无图标不占位）
+          <span
+            data-testid="note-card-icon"
+            className="flex h-4 w-4 shrink-0 items-center justify-center text-[16px] leading-none"
+            aria-hidden="true"
+          >
+            {data.config.icon}
+          </span>
+        ) : (
+          <NodeIcon type="note" accent={accent} />
+        )}
         <span className="truncate text-[13px] font-semibold" style={{ color: c.text }}>
           {data.label || '便签'}
         </span>

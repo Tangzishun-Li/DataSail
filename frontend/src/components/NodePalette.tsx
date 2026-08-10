@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { useReactFlow } from '@xyflow/react'
 import type { NodeCategory, NodeType } from '../types'
-import { NODE_CATEGORY_LABEL, NODE_META } from '../types'
+import { NODE_CATEGORY_LABEL, NODE_ICONS, NODE_META } from '../types'
 import { newId, nodeDefaults } from '../lib/dsl'
 import { NODE_SIZE } from '../lib/layout'
 
@@ -280,10 +280,14 @@ export default function NodePalette() {
                       title={`点击添加到画布，或拖拽到指定位置（${meta.description}）`}
                     >
                       <div className="flex items-center gap-2">
-                        <span
-                          className="inline-block h-2 w-2 shrink-0 rounded-full"
-                          style={{ background: meta.color, boxShadow: `0 0 6px ${meta.color}66` }}
-                        />
+                        {/* M5：节点库条目 16px emoji 图标（无对应图标类型用默认方块占位） */}
+                        <span className="flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden="true">
+                          {NODE_ICONS[type] ? (
+                            <span className="text-[15px] leading-none">{NODE_ICONS[type]}</span>
+                          ) : (
+                            <span className="inline-block h-2.5 w-2.5 rounded-[3px] border border-[var(--border)] bg-[var(--bg-card)]" />
+                          )}
+                        </span>
                         <span className="truncate text-[13px] font-medium text-[var(--text)]">{meta.label}</span>
                         {floated && (
                           <span
@@ -300,7 +304,7 @@ export default function NodePalette() {
                           </span>
                         )}
                       </div>
-                      <div className="mt-0.5 pl-4 text-[11px] leading-snug text-[var(--text-3)]">{meta.description}</div>
+                      <div className="mt-0.5 pl-6 text-[11px] leading-snug text-[var(--text-3)]">{meta.description}</div>
                     </div>
                   )
                 })}
