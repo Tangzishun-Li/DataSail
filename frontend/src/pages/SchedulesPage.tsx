@@ -5,6 +5,7 @@ import EmptyState from '../components/EmptyState'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal, Select, Toggle } from '../components/ui'
 import { toast } from '../lib/toast'
+import { fmtTime } from '../lib/time'
 import type { ScheduleItem, ScheduleRun } from '../types'
 // 常用 cron 快捷预设
 const CRON_PRESETS: { label: string; expr: string }[] = [
@@ -39,8 +40,6 @@ function renderParamsClient(params: Record<string, any>): Record<string, any> {
   }
   return walk(params)
 }
-
-const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
 
 /* 最近运行弹窗内单条记录：状态徽章（成功绿/失败红/限流黄）+ 版本 + 时间 + 耗时/行数 */
 function RunLogRow({ r }: { r: ScheduleRun }) {

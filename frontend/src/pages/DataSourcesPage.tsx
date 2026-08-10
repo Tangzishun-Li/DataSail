@@ -3,6 +3,7 @@ import { dataSourceApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { CardListSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal, Select } from '../components/ui'
+import { fmtTime, parseServerTime } from '../lib/time'
 import { toast } from '../lib/toast'
 import type { DataSource } from '../types'
 
@@ -85,12 +86,6 @@ function StatusDot({ state }: { state: 'none' | 'testing' | 'ok' | 'fail' }) {
   )
 }
 
-/** 后端落库时间为 naive UTC（SQLite 存 naive 视作 UTC）：无时区后缀时按 UTC 解析 */
-const parseBackendTime = (iso: string): number | null => {
-  const d = new Date(/Z|[+-]\d{2}:?\d{2}$/.test(iso) ? iso : iso + 'Z')
-  return Number.isNaN(d.getTime()) ? null : d.getTime()
-}
-
 /** 相对时间：刚刚 / N 分钟前 / N 小时前 / N 天前 */
 const fmtAgo = (ms: number): string => {
   const mins = Math.max(0, Math.floor((Date.now() - ms) / 60000))
@@ -114,7 +109,7 @@ function HealthBadge({ ds, testing }: { ds: DataSource; testing: boolean }) {
       </span>
     )
   }
-  const ts = ds.last_tested_at ? parseBackendTime(ds.last_tested_at) : null
+  const ts = ds.last_tested_at ? (parseServerTime(ds.last_tested_at)?.getTime() ?? null) : null
   if (ts === null) {
     return (
       <span data-testid={`ds-health-${ds.id}`} data-state="none" className="badge inline-flex shrink-0 items-center gap-1" title="从未测试过连接">
@@ -124,7 +119,7 @@ function HealthBadge({ ds, testing }: { ds: DataSource; testing: boolean }) {
     )
   }
   const ago = fmtAgo(ts)
-  const title = `最近测试：${new Date(ts).toLocaleString()}`
+  const title = `最近测试：${fmtTime(ds.last_tested_at)}`
   if (ds.last_test_ok === true) {
     return (
       <span data-testid={`ds-health-${ds.id}`} data-state="ok" title={title} className="badge badge-green ds-fade-in inline-flex shrink-0 items-center gap-1">

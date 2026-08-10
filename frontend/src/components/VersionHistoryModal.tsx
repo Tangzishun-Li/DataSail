@@ -5,6 +5,7 @@ import type { ReactNode } from 'react'
 import { flowApi, openApiUrl } from '../api/client'
 import type { DslDiffEdge, DslDiffNode, DslDiffResult, FlowDSL, NodeType } from '../types'
 import { NODE_META } from '../types'
+import { fmtTime } from '../lib/time'
 import { Modal, Segmented, Select } from './ui'
 
 type VersionItem = { version: string; created_at: string | null }
@@ -154,7 +155,7 @@ export default function VersionHistoryModal({
     () => ({
       current: '当前草稿',
       ...Object.fromEntries(
-        versions.map((v) => [v.version, `${v.version} · ${v.created_at ? new Date(v.created_at).toLocaleString() : ''}`])
+        versions.map((v) => [v.version, `${v.version} · ${fmtTime(v.created_at, '')}`])
       ),
     }),
     [versions]
@@ -246,7 +247,7 @@ export default function VersionHistoryModal({
                     <span className="badge badge-blue !py-0 !text-[9px]">最新</span>
                   )}
                   <span className="ml-auto text-[10px] text-[#6f6f78]">
-                    {v.created_at ? new Date(v.created_at).toLocaleString() : ''}
+                    {fmtTime(v.created_at, '')}
                   </span>
                 </div>
                 <div className="mt-1.5 flex items-center gap-1">
