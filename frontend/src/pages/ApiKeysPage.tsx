@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { apiKeyApi, flowApi } from '../api/client'
+import { apiKeyApi, flowApi, openApiUrl } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
-import { ConfirmDialog, Select } from '../components/ui'
+import { ConfirmDialog, Modal, Select } from '../components/ui'
 import { copyText } from '../lib/clipboard'
 import { toast } from '../lib/toast'
 import DebugDrawer from '../components/DebugDrawer'
@@ -83,6 +83,12 @@ export default function ApiKeysPage() {
   /** H2：「最近使用」排序开关（默认按到期时间排，打开后按最近使用倒序、未使用垫底） */
   const [sortByRecent, setSortByRecent] = useState(false)
 
+  /* ============ R3 测试调用（独立按钮区，勿与 M1/O7 并行卡改动纠缠） ============ */
+  /** 测试弹窗：{item, plaintext}。plaintext 仅新建成功那一刻持有（Key 明文只展示一次），行内入口为空需粘贴 */
+  const [testing, setTesting] = useState<{ item: ApiKeyItem; plaintext: string } | null>(null)
+  /** 刚创建 Key 的完整对象（banner「测试调用」按钮用；明文见 newKey） */
+  const [createdItem, setCreatedItem] = useState<ApiKeyItem | null>(null)
+
   /** S3：按 expires_at 升序（即将到期/已过期排前），无过期时间排最后（后端列表接口不支持排序，前端排） */
   const sortedKeys = [...keys].sort((a, b) => {
     if (sortByRecent) {
@@ -140,6 +146,8 @@ export default function ApiKeysPage() {
         setNewKey(r.key)
         setCopiedNew(false)
         toast.success(`已创建 Key「${body.name}」`)
+        // R3：banner「测试调用」需要完整对象 + 明文（明文只展示一次，此刻持有）
+        setCreatedItem(r as ApiKeyItem)
       }
       setForm(EMPTY_FORM)
       load()
@@ -150,6 +158,7 @@ export default function ApiKeysPage() {
 
   const startEdit = (k: ApiKeyItem) => {
     setNewKey('')
+    setCreatedItem(null)
     setEditing(k)
     setForm({
       name: k.name,
@@ -262,6 +271,15 @@ export default function ApiKeysPage() {
             <button onClick={copyNewKey} title="复制 Key" aria-label="复制 Key" className="btn shrink-0 text-[11px]">
               {copiedNew ? <IconCheck className="ds-check text-[#4ade80]" /> : <IconCopy />}
               {copiedNew ? '已复制' : '复制'}
+            </button>
+            {/* R3 测试调用（独立按钮区）：新建即验证——用明文 Key 真实调一次绑定流程的开放端口 */}
+            <button
+              onClick={() => createdItem && setTesting({ item: createdItem, plaintext: newKey })}
+              disabled={!createdItem?.flow_id}
+              title={createdItem?.flow_id ? '用该 Key 真实调用绑定流程的开放端口（计入限流与使用记录）' : '先绑定流程'}
+              className="btn shrink-0 text-[11px]"
+            >
+              测试调用
             </button>
           </div>
         </div>
@@ -389,6 +407,15 @@ export default function ApiKeysPage() {
                   </td>
                   <td className="text-right">
                     <div className="flex justify-end gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+                      {/* R3 测试调用（独立按钮区）：绑定流程才可测；未绑定禁用 + tooltip */}
+                      <button
+                        onClick={() => setTesting({ item: k, plaintext: '' })}
+                        disabled={!k.flow_id}
+                        title={k.flow_id ? '用该 Key 真实调用绑定流程的开放端口（计入限流与使用记录）' : '先绑定流程'}
+                        className="btn px-2 py-1 text-[11px]"
+                      >
+                        测试调用
+                      </button>
                       <button onClick={() => startEdit(k)} className="btn px-2 py-1 text-[11px]">
                         编辑
                       </button>
@@ -425,6 +452,17 @@ export default function ApiKeysPage() {
         </div>
       )}
 
+      {/* R3 测试调用弹窗（真实调用：计入限流 + 最近使用） */}
+      {testing && (
+        <TestCallDialog
+          item={testing.item}
+          plaintext={testing.plaintext}
+          flows={flows}
+          onClose={() => setTesting(null)}
+          onDone={load}
+        />
+      )}
+
       {/* 删除确认 */}
       {deleting && (
         <ConfirmDialog
@@ -440,5 +478,157 @@ export default function ApiKeysPage() {
       {/* 在线调试台 */}
       {debug.open && <DebugDrawer flowId={debug.flowId} onClose={() => setDebug({ open: false, flowId: null })} />}
     </div>
+  )
+}
+
+/* ============ R3 测试调用（独立组件区：TestCallDialog + 错误分类，勿与 M1/O7 并行卡纠缠） ============ */
+
+/** 开放端口错误分类 → 用户可读提示（401/403/422 等按后端语义归类） */
+function classifyOpenError(status: number, detail: string): string {
+  if (status === 401) return `Key 无效：${detail || '未找到该 Key 或登录凭证'}`
+  if (status === 403) return detail || 'Key 无权访问该流程（禁用/过期/作用域不符）'
+  if (status === 404) return '流程或版本不存在（可能已删除或未发布）'
+  if (status === 422) return `参数缺失或校验失败：${detail || 'DSL 校验未通过'}`
+  if (status === 429) return '触发限流：该 Key 每分钟请求数已达上限'
+  if (status === 400) return `流程执行失败：${detail || '请检查流程参数'}`
+  return detail || `请求失败（HTTP ${status}）`
+}
+
+function TestCallDialog({
+  item,
+  plaintext,
+  flows,
+  onClose,
+  onDone,
+}: {
+  item: ApiKeyItem
+  /** 新建成功那一刻持有的 Key 明文；行内入口为空（服务端只存哈希） */
+  plaintext: string
+  flows: any[]
+  onClose: () => void
+  /** 调用成功后回调（父组件刷新列表，更新「最近使用」） */
+  onDone: () => void
+}) {
+  const [keyText, setKeyText] = useState(plaintext)
+  const [calling, setCalling] = useState(false)
+  const [result, setResult] = useState<{ ok: boolean; status: number; durationMs?: number; rows?: number; text: string } | null>(null)
+  const flow = flows.find((f) => f.id === item.flow_id)
+  const published = Boolean(flow?.current_version)
+
+  const run = async () => {
+    if (!flow || !published || !keyText.trim()) return
+    setCalling(true)
+    setResult(null)
+    const t0 = performance.now()
+    try {
+      const res = await fetch(openApiUrl(flow.id, flow.current_version), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${keyText.trim()}` },
+        body: '{}',
+      })
+      const rawText = await res.text()
+      let data: any = null
+      try {
+        data = rawText ? JSON.parse(rawText) : null
+      } catch {
+        data = rawText
+      }
+      const ms = Math.max(1, Math.round(performance.now() - t0))
+      if (res.ok) {
+        const meta = data?.meta ?? {}
+        const r = data?.result
+        const rows = r?.count ?? r?.records?.length ?? (Array.isArray(r) ? r.length : undefined)
+        const dur = Math.max(1, meta.duration_ms ?? ms)
+        setResult({ ok: true, status: res.status, durationMs: dur, rows, text: rawText.slice(0, 400) })
+        toast.success(`调用成功（用时 ${dur} ms${rows !== undefined ? `，${rows} 行` : ''}）`)
+        onDone()
+      } else {
+        const detail = typeof data?.detail === 'string' ? data.detail : ''
+        setResult({ ok: false, status: res.status, text: classifyOpenError(res.status, detail) })
+        toast.error(`测试调用失败（HTTP ${res.status}）`)
+      }
+    } catch (e: any) {
+      setResult({ ok: false, status: 0, text: `请求失败：${e?.message || e}` })
+      toast.error('测试调用失败：网络错误或超时')
+    } finally {
+      setCalling(false)
+    }
+  }
+
+  return (
+    <Modal title={`测试调用「${item.name}」`} width={560} onClose={onClose}>
+      <div className="space-y-3">
+        <p className="text-xs text-[#6f6f78]">
+          用该 Key 真实调用绑定流程的开放端口（空参数 POST{' '}
+          <code className="font-mono text-[#a1a1aa]">/api/open/&#123;flow_id&#125;/&#123;version&#125;</code>
+          ），验证 Key 是否可用、链路是否打通。
+        </p>
+
+        <div className="flex flex-wrap items-center gap-2 text-[12px]">
+          <span className="text-[var(--text-2)]">绑定流程：</span>
+          {flow ? (
+            <span className="code-chip">
+              #{flow.id} {flow.name}
+            </span>
+          ) : (
+            <span className="badge badge-red">流程不存在或已归档</span>
+          )}
+          {flow && (published ? <span className="badge badge-green">{flow.current_version} 已发布</span> : <span className="badge badge-amber">未发布</span>)}
+          <span className="code-chip tnum">{item.rate_limit_per_minute}/min</span>
+        </div>
+
+        {flow && !published && (
+          <div className="rounded-md border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-3 py-2 text-xs text-[#fbbf24]">
+            流程未发布，发布后可用——请先到「流程」页发布该流程，再回来测试。
+          </div>
+        )}
+
+        {!flow && (
+          <div className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">
+            绑定流程不存在或已归档，无法测试调用。
+          </div>
+        )}
+
+        {flow && published && (
+          <>
+            <div>
+              <div className="label !mb-1">API Key 明文</div>
+              <input
+                className="input font-mono text-[12px]"
+                placeholder="Key 明文仅在创建时展示一次，请粘贴…"
+                value={keyText}
+                onChange={(e) => setKeyText(e.target.value)}
+                spellCheck={false}
+              />
+              {!plaintext && (
+                <div className="mt-1 text-[11px] text-[var(--text-3)]">行内入口没有 Key 明文（服务端只存哈希），请粘贴创建时保存的 Key。</div>
+              )}
+            </div>
+            <div className="hint">
+              这是一次真实调用：计入该 Key 的每分钟限流（{item.rate_limit_per_minute}/min）与「最近使用」记录，并写入运行历史。
+            </div>
+            <div className="flex items-center gap-2">
+              <button onClick={run} disabled={calling || !keyText.trim()} className="btn btn-primary text-[12px]">
+                {calling ? '调用中…' : '开始测试（真实调用）'}
+              </button>
+              {result && (result.ok ? <span className="badge badge-green ds-fade-in">✓ 调用成功</span> : <span className="badge badge-red ds-fade-in">✗ 调用失败</span>)}
+            </div>
+            {result && (
+              <div
+                className={`ds-fade-in rounded-md border px-3 py-2 text-xs leading-relaxed ${
+                  result.ok
+                    ? 'border-[#22c55e]/30 bg-[#22c55e]/10 text-[#86efac]'
+                    : 'border-[#ef4444]/40 bg-[#ef4444]/10 text-[#fca5a5]'
+                }`}
+              >
+                {result.ok
+                  ? `调用成功（用时 ${result.durationMs ?? '—'} ms${result.rows !== undefined ? `，${result.rows} 行` : ''}）· HTTP ${result.status}`
+                  : result.text}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </Modal>
   )
 }
