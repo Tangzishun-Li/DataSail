@@ -455,3 +455,86 @@ export const NOTE_FONT_SIZES: Record<string, { name: string; cls: string }> = {
   md: { name: '中', cls: 'text-xs' },
   lg: { name: '大', cls: 'text-sm' },
 }
+
+/* ---------- J1 全量备份/恢复（设置页数据导出导入） ---------- */
+
+/** 备份文件中的流程项（含版本历史 DSL，可完整恢复） */
+export interface BackupFlowItem {
+  id?: number
+  name: string
+  description: string
+  dsl: FlowDSL
+  current_version: string
+  archived: boolean
+  starred: boolean
+  versions: { version: string; dsl: FlowDSL; created_at: string | null }[]
+}
+
+/** 备份文件中的数据源项（密码仅 Fernet 密文，无明文） */
+export interface BackupDatasourceItem {
+  id?: number
+  name: string
+  db_type: string
+  host: string
+  port: number
+  database: string
+  username: string
+  options: Record<string, any>
+  tags: string[]
+  has_password: boolean
+  password_encrypted: string | null
+}
+
+/** 备份文件中的定时任务项 */
+export interface BackupScheduleItem {
+  id?: number
+  name: string
+  flow_id: number
+  flow_name?: string
+  version: string
+  cron: string
+  params: Record<string, any>
+  enabled: boolean
+  max_retries: number
+  retry_delay_minutes: number
+}
+
+/** POST /api/backup/export 响应 */
+export interface BackupExportPayload {
+  format: string
+  schema_version: number
+  exported_at: string
+  exported_by: string
+  flows: BackupFlowItem[]
+  datasources: BackupDatasourceItem[]
+  schedules: BackupScheduleItem[]
+  settings: { key: string; value: string }[]
+}
+
+export type BackupAction = 'create' | 'overwrite' | 'conflict'
+
+/** POST /api/backup/import（dry_run）响应：预览 */
+export interface BackupImportPreview {
+  dry_run: true
+  preview: {
+    flows: { name: string; action: BackupAction }[]
+    datasources: { name: string; action: BackupAction }[]
+    schedules: { name: string; action: BackupAction }[]
+    counts: {
+      create: { flows: number; datasources: number; schedules: number }
+      overwrite: { flows: number; datasources: number; schedules: number }
+      conflict: { flows: number; datasources: number; schedules: number }
+    }
+    settings: { key: string; action: string }[]
+    warnings: { item: string; message: string }[]
+  }
+}
+
+/** POST /api/backup/import（正式）响应：结果 */
+export interface BackupImportResult {
+  dry_run: false
+  created: { flows: number; datasources: number; schedules: number }
+  overwritten: { flows: number; datasources: number; schedules: number }
+  settings: { key: string; applied: boolean; warning?: string }[]
+  warnings: { item: string; message: string }[]
+}

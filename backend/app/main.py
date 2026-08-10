@@ -14,6 +14,7 @@ from .routers import (
     apikeys,
     audit,
     auth,
+    backup,
     datasources,
     events,
     files,
@@ -66,6 +67,7 @@ app.add_middleware(
 app.include_router(auth.router)
 app.include_router(me.router)
 app.include_router(meta.router)
+app.include_router(backup.router)
 app.include_router(notifications.router)
 app.include_router(users.router)
 app.include_router(audit.router)
