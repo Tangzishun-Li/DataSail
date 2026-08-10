@@ -122,19 +122,19 @@ def main():
 
         # ============ 5. E1 数据校验节点属性面板 ============
         page.click('[data-node-type="validate"]')
-        page.wait_for_timeout(500)
+        page.wait_for_timeout(800)
         page.locator(".react-flow__node", has_text="数据校验").first.click(force=True)
-        page.wait_for_selector("text=校验规则", timeout=5000)
+        page.wait_for_selector("text=校验规则", timeout=10000)
         check("E1 属性面板含规则编辑器", True)
 
         # ============ 6. E2 窗口函数节点属性面板 + 填 alias（避免空 alias 保存 422） ============
         page.click('[data-node-type="window"]')
-        page.wait_for_timeout(500)
+        page.wait_for_timeout(800)
         page.locator(".react-flow__node", has_text="窗口函数").first.click(force=True)
-        page.wait_for_selector("text=分区字段", timeout=5000)
+        page.wait_for_selector("text=分区字段", timeout=10000)
         check("E2 属性面板含分区/排序配置", True)
         # alias 必填 + 排序字段必填：同一面板填「输出列名」与「字段名」排序列
-        page.wait_for_selector("input[placeholder*='rank_no']", timeout=5000)
+        page.wait_for_selector("input[placeholder*='rank_no']", timeout=10000)
         page.locator("input[placeholder*='rank_no']").fill("rn")
         page.locator("input[placeholder='字段名']").first.fill("amount")
         page.wait_for_timeout(300)

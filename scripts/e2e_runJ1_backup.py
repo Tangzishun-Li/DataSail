@@ -203,7 +203,9 @@ def main():
 
             ui_login(page)
             page.goto(f"{FRONT}/#/settings", wait_until="networkidle")
-            page.get_by_text("数据备份", exact=True).click()
+            # INTEG-H5 适配：设置页左分组导航（H5 落地），「数据备份」同时出现在导航项与卡内；
+            # 取首个 button（左侧导航项，名称含 hint）进入备份卡
+            page.locator("button", has_text="数据备份").first.click()
             page.wait_for_timeout(300)
 
             with page.expect_download() as dl_info:
@@ -239,7 +241,9 @@ def main():
             # ---------- 3) UI 导入：选文件 → dry_run 预览 → 确认恢复 ----------
             ui_login(page)  # 全新实例：账号重建，需重新登录
             page.goto(f"{FRONT}/#/settings", wait_until="networkidle")
-            page.get_by_text("数据备份", exact=True).click()
+            # INTEG-H5 适配：设置页左分组导航（H5 落地），「数据备份」同时出现在导航项与卡内；
+            # 取首个 button（左侧导航项，名称含 hint）进入备份卡
+            page.locator("button", has_text="数据备份").first.click()
             page.wait_for_timeout(300)
             page.locator('input[type="file"]').set_input_files(str(BACKUP_FILE))
 

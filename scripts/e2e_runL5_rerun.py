@@ -61,7 +61,9 @@ def seed():
     _, flows = api("/api/flows", token=token)
     for f in flows:
         if f["name"].startswith("L5重跑冒烟"):
+            # INTEG-H6 适配：DELETE 软删除 → permanent 彻底删除，级联清运行
             api(f"/api/flows/{f['id']}", "DELETE", token=token)
+            api(f"/api/flows/{f['id']}/permanent", "DELETE", token=token)
     dsl = {
         "nodes": [
             {
@@ -168,8 +170,9 @@ def main():
         check("0 JS 错误", len(js_errors) == 0 and len(page_errors) == 0, str(js_errors + page_errors)[:200])
         browser.close()
 
-    # 清理
+    # 清理（INTEG-H6 适配：DELETE 软删除 → permanent 彻底删除，级联清运行）
     api(f"/api/flows/{flow_id}", "DELETE", token=token)
+    api(f"/api/flows/{flow_id}/permanent", "DELETE", token=token)
     left = count_runs(flow_id)
     check("清理：流程删除后无残留运行记录", left == 0, f"left={left}")
 
