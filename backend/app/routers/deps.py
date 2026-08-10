@@ -41,10 +41,22 @@ def can_access(user: User, resource) -> bool:
     return resource.owner_id is not None and resource.owner_id == user.id
 
 
-def get_owned_or_404(db: Session, model, resource_id: int, user: User):
-    """按 id 取资源并做归属校验：不存在或无权访问统一 404（不泄露存在性）。"""
+def get_owned_or_404(
+    db: Session,
+    model,
+    resource_id: int,
+    user: User,
+    include_deleted: bool = False,
+):
+    """按 id 取资源并做归属校验：不存在或无权访问统一 404（不泄露存在性）。
+
+    include_deleted=False（默认）：带 deleted_at 字段的模型（H6 流程软删除），
+    已软删除的资源同样 404——回收站之外的引用语义（详情/运行/分享/定时任务）一致。
+    """
     resource = db.get(model, resource_id)
     if not resource or not can_access(user, resource):
+        raise HTTPException(status_code=404, detail="资源不存在")
+    if not include_deleted and getattr(resource, "deleted_at", None) is not None:
         raise HTTPException(status_code=404, detail="资源不存在")
     return resource
 

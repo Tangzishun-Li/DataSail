@@ -44,6 +44,8 @@ interface FlowItem {
   archived: boolean
   /** F9：星标收藏（列表置顶） */
   starred: boolean
+  /** H6：回收站——非空 = 已软删除（仅回收站视图返回） */
+  deleted_at: string | null
   updated_at: string | null
 }
 
@@ -60,7 +62,7 @@ function formatTime(iso: string | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-type Filter = 'all' | 'published' | 'draft' | 'archived'
+type Filter = 'all' | 'published' | 'draft' | 'archived' | 'trash'
 
 /** 流程卡片图标：统一品牌渐变（accent → violet）小方片 + 流程线框 */
 function FlowCardIcon({ dimmed }: { dimmed?: boolean }) {
@@ -125,6 +127,8 @@ export default function FlowsPage() {
   const [renaming, setRenaming] = useState<FlowItem | null>(null)
   const [renameText, setRenameText] = useState('')
   const [deleting, setDeleting] = useState<FlowItem | null>(null)
+  /** H6：回收站「彻底删除」二次确认（不可恢复） */
+  const [permanentDeleting, setPermanentDeleting] = useState<FlowItem | null>(null)
   const [templateOpen, setTemplateOpen] = useState(false)
   const [tplBusy, setTplBusy] = useState(false)
   const [sharing, setSharing] = useState<FlowItem | null>(null)
@@ -142,7 +146,8 @@ export default function FlowsPage() {
     setLoading(true)
     setLoadError('')
     try {
-      setFlows(await flowApi.list(filter === 'archived'))
+      // H6：回收站视图走 trash=1（软删除，deleted_at 倒序）
+      setFlows(await flowApi.list(filter === 'archived', filter === 'trash'))
     } catch (err: any) {
       toast.error(err.message)
       setLoadError(err.message)
@@ -259,10 +264,32 @@ export default function FlowsPage() {
   const remove = async (f: FlowItem) => {
     try {
       await flowApi.remove(f.id)
-      toast.success(`流程「${f.name}」已删除`)
+      toast.success(`流程「${f.name}」已移入回收站，可随时恢复`)
       load()
     } catch (err: any) {
       toast.error(`删除失败：${err.message}`)
+    }
+  }
+
+  /** H6：回收站恢复（清空 deleted_at，节点/连线/配置原样可用） */
+  const restore = async (f: FlowItem) => {
+    try {
+      await flowApi.restore(f.id)
+      toast.success(`流程「${f.name}」已恢复`)
+      load()
+    } catch (err: any) {
+      toast.error(`恢复失败：${err.message}`)
+    }
+  }
+
+  /** H6：回收站彻底删除（级联清理，不可恢复） */
+  const permanentRemove = async (f: FlowItem) => {
+    try {
+      await flowApi.permanentRemove(f.id)
+      toast.success(`流程「${f.name}」已彻底删除`)
+      load()
+    } catch (err: any) {
+      toast.error(`彻底删除失败：${err.message}`)
     }
   }
 
@@ -344,6 +371,8 @@ export default function FlowsPage() {
       if (!q) return true
       return f.name.toLowerCase().includes(q) || (f.description || '').toLowerCase().includes(q)
     })
+    // H6：回收站保持服务端 deleted_at 倒序（星标/更新时间语义不适用）
+    if (filter === 'trash') return list
     // F9：星标置顶——星标内按 updated_at 倒序，未星标保持原顺序随后（sort 稳定）
     return [...list].sort((a, b) => {
       if (a.starred !== b.starred) return a.starred ? -1 : 1
@@ -436,6 +465,8 @@ export default function FlowsPage() {
               { value: 'published', label: '已发布' },
               { value: 'draft', label: '草稿' },
               { value: 'archived', label: `归档${archivedCount ? ` ${archivedCount}` : ''}` },
+              // H6：回收站（软删除可恢复）
+              { value: 'trash', label: '回收站' },
             ]}
           />
           <div className="relative">
@@ -531,7 +562,9 @@ export default function FlowsPage() {
       ) : loadError && flows.length === 0 ? (
         <LoadError message={`流程列表加载失败：${loadError}`} onRetry={load} />
       ) : flows.length === 0 ? (
-        filter === 'archived' ? (
+        filter === 'trash' ? (
+          <EmptyState title="回收站是空的" description="删除的流程会先移入回收站，可随时恢复；彻底删除后不可找回" />
+        ) : filter === 'archived' ? (
           <EmptyState title="没有归档的流程" description="把不再使用的流程归档到这里，可随时取消归档" />
         ) : (
           <EmptyState
@@ -563,7 +596,51 @@ export default function FlowsPage() {
           variant="slide-up"
           className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 [&>div:has(.ds-pop)]:z-20"
         >
-          {paged.map((f) => (
+          {paged.map((f) =>
+            filter === 'trash' ? (
+              /* H6：回收站卡片——不可打开，提供恢复 / 彻底删除 */
+              <div
+                key={f.id}
+                className="group card flex h-full flex-col rounded-[14px]! p-4 opacity-80"
+                title="已删除的流程：可恢复或彻底删除"
+              >
+                <div className="flex items-start gap-3">
+                  <FlowCardIcon dimmed />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="truncate text-[15px] font-semibold text-[var(--text)]">{f.name}</span>
+                      <span className="badge shrink-0">已删除</span>
+                    </div>
+                    <p className="mt-1.5 line-clamp-2 min-h-[2em] text-xs leading-snug text-[var(--text-3)]">
+                      {f.description || '暂无描述'}
+                    </p>
+                    <div className="mt-3 border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--text-3)]">
+                      <span className="truncate">
+                        #{f.id} · 删除于 {formatTime(f.deleted_at)}
+                      </span>
+                    </div>
+                    <div className="mt-2.5 flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => restore(f)}
+                        className="btn flex-1 px-2 py-1 text-[11px]"
+                        title="恢复到流程列表，节点/连线/配置原样保留"
+                      >
+                        恢复
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPermanentDeleting(f)}
+                        className="btn btn-danger flex-1 px-2 py-1 text-[11px]"
+                        title="彻底删除该流程及其全部关联数据，不可恢复"
+                      >
+                        彻底删除
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
             <div
               key={f.id}
               onClick={() => navigate(`/flows/${f.id}`)}
@@ -667,7 +744,8 @@ export default function FlowsPage() {
                 </div>
               </div>
             </div>
-          ))}
+            )
+          )}
         </Stagger>
       )}
 
@@ -731,15 +809,27 @@ export default function FlowsPage() {
         </Modal>
       )}
 
-      {/* 删除确认 */}
+      {/* 删除确认（H6：软删除 → 移入回收站，可恢复） */}
       {deleting && (
         <ConfirmDialog
           title="删除流程"
-          message={`删除流程「${deleting.name}」？其所有版本与绑定的 API Key 将一并删除，且不可恢复。`}
-          confirmText="删除"
+          message={`将流程「${deleting.name}」移入回收站？其所有版本、绑定 API Key 与运行历史都会保留，可随时恢复；彻底删除前不会丢失数据。`}
+          confirmText="移入回收站"
           danger
           onConfirm={() => remove(deleting)}
           onClose={() => setDeleting(null)}
+        />
+      )}
+
+      {/* H6：回收站彻底删除确认（不可恢复） */}
+      {permanentDeleting && (
+        <ConfirmDialog
+          title="彻底删除流程"
+          message={`彻底删除流程「${permanentDeleting.name}」？其所有版本、运行历史与绑定的 API Key 将一并删除，此操作不可恢复。`}
+          confirmText="彻底删除"
+          danger
+          onConfirm={() => permanentRemove(permanentDeleting)}
+          onClose={() => setPermanentDeleting(null)}
         />
       )}
 

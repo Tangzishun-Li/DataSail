@@ -104,8 +104,9 @@ def execute_schedule(db, schedule) -> dict:
     from .models import Flow as FlowORM, FlowVersion
 
     flow = db.get(FlowORM, schedule.flow_id)
-    if flow is None:
-        raise ValueError("流程不存在")
+    # H6：软删除流程的定时任务不执行（与「流程不存在」同一语义，恢复后原样可跑）
+    if flow is None or flow.deleted_at is not None:
+        raise ValueError("流程不存在或已删除")
     version_row = (
         db.query(FlowVersion)
         .filter(FlowVersion.flow_id == schedule.flow_id, FlowVersion.version == schedule.version)

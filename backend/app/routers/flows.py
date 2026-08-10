@@ -62,12 +62,20 @@ def _require_nodes(dsl: dict, action: str) -> None:
 @router.get("", response_model=list[FlowOut])
 def list_flows(
     archived: bool = False,
+    trash: bool = False,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    """流程列表。trash=1 时列出回收站（软删除，deleted_at 倒序）；否则过滤已删除。
+
+    归档与删除语义互不干扰：归档是正常列表内的状态标记，删除进回收站（可恢复）。
+    """
     q = db.query(Flow)
     if not user.is_admin:
         q = q.filter(Flow.owner_id == user.id)
+    if trash:
+        return q.filter(Flow.deleted_at.isnot(None)).order_by(Flow.deleted_at.desc(), Flow.id.desc()).all()
+    q = q.filter(Flow.deleted_at.is_(None))
     if not archived:
         q = q.filter(Flow.archived.is_(False))
     return q.order_by(Flow.id.desc()).all()
@@ -115,12 +123,50 @@ def update_flow(flow_id: int, body: FlowSave, request: Request, db: Session = De
 
 @router.delete("/{flow_id}", status_code=204)
 def delete_flow(flow_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """H6 软删除：移入回收站（set deleted_at），数据完整保留，可恢复/彻底删除。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
     name = flow.name
-    db.delete(flow)
-    write_audit(db, user, "delete", "flow", flow.id, {"name": name}, ip=client_ip(request))
+    flow.deleted_at = now_utc()
+    write_audit(
+        db, user, "delete", "flow", flow.id,
+        {"name": name, "soft": True}, ip=client_ip(request),
+    )
     db.commit()
-    logger.info("flow deleted flow_id=%s name=%r user=%s", flow_id, flow.name, user.username)
+    logger.info("flow soft-deleted flow_id=%s name=%r user=%s", flow_id, flow.name, user.username)
+
+
+@router.post("/{flow_id}/restore", response_model=FlowOut)
+def restore_flow(flow_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """H6 回收站恢复：清空 deleted_at，节点/连线/配置/发布版本原样可用。"""
+    flow = get_owned_or_404(db, Flow, flow_id, user, include_deleted=True)
+    if flow.deleted_at is None:
+        raise HTTPException(status_code=400, detail="流程未删除，无需恢复")
+    name = flow.name
+    flow.deleted_at = None
+    write_audit(
+        db, user, "restore", "flow", flow.id,
+        {"name": name}, ip=client_ip(request),
+    )
+    db.commit()
+    db.refresh(flow)
+    logger.info("flow restored flow_id=%s name=%r user=%s", flow_id, flow.name, user.username)
+    return flow
+
+
+@router.delete("/{flow_id}/permanent", status_code=204)
+def permanent_delete_flow(flow_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """H6 彻底删除（仅回收站内）：物理删行，级联版本/运行/API Key/定时任务等，不可恢复。"""
+    flow = get_owned_or_404(db, Flow, flow_id, user, include_deleted=True)
+    if flow.deleted_at is None:
+        raise HTTPException(status_code=400, detail="流程未删除，请先移入回收站")
+    name = flow.name
+    db.delete(flow)
+    write_audit(
+        db, user, "delete", "flow", flow.id,
+        {"name": name, "permanent": True}, ip=client_ip(request),
+    )
+    db.commit()
+    logger.info("flow permanently deleted flow_id=%s name=%r user=%s", flow_id, name, user.username)
 
 
 @router.patch("/{flow_id}", response_model=FlowOut)
@@ -167,7 +213,7 @@ def set_flow_star(
     存在性」区分——星标是纯 UI 状态，明确拒绝比隐藏存在性更符合直觉）。
     """
     flow = db.get(Flow, flow_id)
-    if flow is None:
+    if flow is None or flow.deleted_at is not None:
         raise HTTPException(status_code=404, detail="流程不存在")
     if not can_access(user, flow):
         raise HTTPException(status_code=403, detail="无权操作该流程")
@@ -473,8 +519,11 @@ def _visible_datasources(db: Session, user: User) -> list[DataSource]:
 
 
 def _unique_import_name(db: Session, user: User, base: str) -> str:
-    """同 owner 命名空间内名称冲突自动加后缀：名称（导入）、名称（导入2）…"""
-    q = db.query(Flow.name)
+    """同 owner 命名空间内名称冲突自动加后缀：名称（导入）、名称（导入2）…
+
+    H6：回收站里的流程不参与重名判定（不可见即不占名）。
+    """
+    q = db.query(Flow.name).filter(Flow.deleted_at.is_(None))
     if user.is_admin:
         names = {r[0] for r in q.all()}
     else:
