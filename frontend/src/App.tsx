@@ -180,7 +180,7 @@ function UserChip() {
       authApi
         .me()
         .then((u) => {
-          const info = { id: u.id, username: u.username, nickname: u.nickname, email: u.email, is_admin: u.is_admin }
+          const info = { id: u.id, username: u.username, nickname: u.nickname, email: u.email, is_admin: u.is_admin, is_active: u.is_active }
           setMe(info) // 同步缓存，刷新页面后仍是最新资料
           setMeState(info)
         })

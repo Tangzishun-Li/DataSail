@@ -193,12 +193,17 @@ export interface MeInfo {
   nickname?: string | null
   email?: string | null
   is_admin: boolean
+  /** 账号启用状态（后端 UserOut 恒返回；旧缓存缺失时 getMe() 兜底为 true） */
+  is_active: boolean
 }
 
 export function getMe(): MeInfo | null {
   try {
     const raw = localStorage.getItem(ME_KEY)
-    return raw ? JSON.parse(raw) : null
+    if (!raw) return null
+    const me = JSON.parse(raw) as MeInfo
+    // 旧缓存缺 is_active：按启用兜底（后端 UserOut 默认 true），避免 UI 误判
+    return { ...me, is_active: me.is_active ?? true }
   } catch {
     return null
   }
@@ -237,7 +242,7 @@ export const authApi = {
 /** S1 设置页：当前用户修改个人资料 / 修改密码（仅能改自己） */
 export const meApi = {
   update: (body: { nickname?: string | null; email?: string | null }) =>
-    api<{ id: number; username: string; nickname: string | null; email: string | null; is_admin: boolean }>('/api/me', {
+    api<{ id: number; username: string; nickname: string | null; email: string | null; is_admin: boolean; is_active: boolean }>('/api/me', {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
