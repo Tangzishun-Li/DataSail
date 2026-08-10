@@ -607,6 +607,10 @@ curl "http://127.0.0.1:8000/api/open/1/v1?status=PAID&min_amount=100"
 
 # 响应：{"records": [...], "count": N}`}
           />
+          <p className="mt-2">
+            触发请求体上限 1MB（可配置 <code>DATASAIL_MAX_TRIGGER_BODY_BYTES</code>，0 = 不限），
+            超限返回 <code>413 Payload Too Large</code>。
+          </p>
         </Card>
         <Card id="card-api-openapi" title="OpenAPI 文档与在线调试台">
           <p className="mb-2">
@@ -716,6 +720,10 @@ curl "http://127.0.0.1:8000/api/open/1/v1?format=chart" \\
               <tr>
                 <td><code>429</code></td>
                 <td>超过每分钟限流</td>
+              </tr>
+              <tr>
+                <td><code>413</code></td>
+                <td>触发请求体超过上限（默认 1MB，可配置 <code>DATASAIL_MAX_TRIGGER_BODY_BYTES</code>，0 = 不限）</td>
               </tr>
               <tr>
                 <td><code>422</code></td>
