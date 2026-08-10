@@ -1,7 +1,7 @@
-import { Handle, Position } from '@xyflow/react'
+import { Handle, Position, useStore } from '@xyflow/react'
 import { lazy, Suspense } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
-import { NOTE_COLORS, NOTE_FONT_SIZES, NODE_META } from '../types'
+import { NOTE_COLORS, NOTE_FONT_SIZES, NOTE_FONT_ESCALATE, NOTE_WIDTH_DEFAULT, NOTE_ZOOM_ESCALATE, clampNoteWidth, NODE_META } from '../types'
 import type { NodeType } from '../types'
 import type { RFNodeData } from '../lib/dsl'
 import type { ChartSpec } from './ChartView'
@@ -188,43 +188,24 @@ function ensureNodeStyles() {
 }
 ensureNodeStyles()
 
-export default function FlowNodeCard({ data, selected }: { data: RFNodeData; selected?: boolean }) {
+export default function FlowNodeCard({
+  data,
+  selected,
+  id,
+  onToggleCollapse,
+}: {
+  data: RFNodeData
+  selected?: boolean
+  id?: string
+  /** M4：标题条常驻折叠按钮回调（写 config.collapsed，随 DSL 持久化） */
+  onToggleCollapse?: (noteId: string) => void
+}) {
   const meta = NODE_META[data.nodeType]
   const accent = nodeAccent(data.nodeType)
   // 便签节点：纯注释卡片，无连接点；底色/字号来自 config（C9）
   if (data.nodeType === 'note') {
-    const c = NOTE_COLORS[data.config?.color] ?? NOTE_COLORS.yellow
-    const fs = NOTE_FONT_SIZES[data.config?.font_size] ?? NOTE_FONT_SIZES.md
     return (
-      <div
-        className={`ds-node-card w-44 rounded-[12px] border bg-[#26262b]/95 ${selected ? 'ds-node-select' : 'ds-node-enter'} ${
-          data.leaving ? 'ds-node-leave' : ''
-        }`}
-        style={
-          selected
-            ? {
-                borderColor: '#3b82f6',
-                boxShadow: '0 0 0 1px rgba(59,130,246,0.4), 0 0 24px rgba(59,130,246,0.28), 0 4px 16px rgba(0,0,0,0.45)',
-              }
-            : {
-                borderColor: c.border,
-                boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.04), 0 2px 10px rgba(0,0,0,0.45)',
-              }
-        }
-      >
-        <div className="flex items-center gap-1.5 border-b px-3 py-1.5" style={{ borderColor: `${c.border}33` }}>
-          <NodeIcon type="note" accent={accent} />
-          <span className="truncate text-[13px] font-semibold" style={{ color: c.text }}>
-            {data.label || '便签'}
-          </span>
-        </div>
-        <div
-          className={`whitespace-pre-wrap break-words px-3 py-2 leading-relaxed ${fs.cls}`}
-          style={{ color: c.text }}
-        >
-          {data.config?.text || <span className="opacity-60">双击编辑便签内容…</span>}
-        </div>
-      </div>
+      <NoteCard data={data} selected={selected} id={id} onToggleCollapse={onToggleCollapse} />
     )
   }
   const status = data.runStatus as RunStatus
@@ -302,6 +283,84 @@ export default function FlowNodeCard({ data, selected }: { data: RFNodeData; sel
         </div>
       )}
       <Handle type="source" position={Position.Right} />
+    </div>
+  )
+}
+
+/* ---------- M4 便签增强（AFFiNE 借鉴）：标题条常驻折叠 + 宽度可配 + zoom 联动字号 ---------- */
+const NOTE_COLLAPSED_H = 36 // 折叠态窄条高度（px）
+
+function NoteCard({
+  data,
+  selected,
+  id,
+  onToggleCollapse,
+}: {
+  data: RFNodeData
+  selected?: boolean
+  id?: string
+  onToggleCollapse?: (noteId: string) => void
+}) {
+  const c = NOTE_COLORS[data.config?.color] ?? NOTE_COLORS.yellow
+  const accent = nodeAccent('note')
+  const collapsed = !!data.config?.collapsed
+  // M4：宽度可配（默认 224，范围 160-480），存 config.width 随 DSL 持久化
+  const width = clampNoteWidth(data.config?.width ?? NOTE_WIDTH_DEFAULT)
+  // M4：zoom < 0.7 → 内容字号升档（保证缩小时可读）；≥ 0.7 恢复配置字号
+  const zoom = useStore((s) => s.transform[2])
+  const fsKey = data.config?.font_size ?? 'md'
+  const fs = NOTE_FONT_SIZES[zoom < NOTE_ZOOM_ESCALATE ? (NOTE_FONT_ESCALATE[fsKey] ?? 'lg') : fsKey] ?? NOTE_FONT_SIZES.md
+
+  return (
+    <div
+      data-note-collapsed={collapsed ? 'true' : 'false'}
+      className={`ds-node-card rounded-[12px] border bg-[#26262b]/95 ${selected ? 'ds-node-select' : 'ds-node-enter'} ${
+        data.leaving ? 'ds-node-leave' : ''
+      }`}
+      style={{
+        width,
+        height: collapsed ? NOTE_COLLAPSED_H : undefined,
+        ...(selected
+          ? {
+              borderColor: '#3b82f6',
+              boxShadow: '0 0 0 1px rgba(59,130,246,0.4), 0 0 24px rgba(59,130,246,0.28), 0 4px 16px rgba(0,0,0,0.45)',
+            }
+          : {
+              borderColor: c.border,
+              boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.04), 0 2px 10px rgba(0,0,0,0.45)',
+            }),
+      }}
+    >
+      {/* 标题条：左侧常驻折叠按钮（不依赖选中态，复用分组 chevron 交互）+ 图标 + 标题 */}
+      <div
+        className={`flex items-center gap-1.5 border-b px-3 ${collapsed ? 'h-full' : 'py-1.5'}`}
+        style={{ borderColor: `${c.border}33` }}
+      >
+        <button
+          type="button"
+          className="flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-white/20"
+          title={collapsed ? '展开便签' : '折叠便签'}
+          aria-label={collapsed ? '展开便签' : '折叠便签'}
+          onClick={(e) => {
+            e.stopPropagation()
+            onToggleCollapse?.(id ?? '')
+          }}
+        >
+          <svg width="9" height="9" viewBox="0 0 8 8" fill="none">
+            <path d={collapsed ? 'M1 3l3 3 3-3' : 'M1 5l3-3 3 3'} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+        <NodeIcon type="note" accent={accent} />
+        <span className="truncate text-[13px] font-semibold" style={{ color: c.text }}>
+          {data.label || '便签'}
+        </span>
+      </div>
+      {/* 折叠态：仅保留标题条（36px 窄条）；展开态渲染正文 */}
+      {!collapsed && (
+        <div className={`whitespace-pre-wrap break-words px-3 py-2 leading-relaxed ${fs.cls}`} style={{ color: c.text }}>
+          {data.config?.text || <span className="opacity-60">双击编辑便签内容…</span>}
+        </div>
+      )}
     </div>
   )
 }

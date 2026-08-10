@@ -9,7 +9,7 @@ import {
   useReactFlow,
   useViewport,
 } from '@xyflow/react'
-import type { Connection, Edge, Node, Viewport } from '@xyflow/react'
+import type { Connection, Edge, Node, NodeProps, Viewport } from '@xyflow/react'
 import FlowNodeCard, { nodeAccent } from './FlowNodeCard'
 import { CustomControls, HoverPreview, NodeSearchBar, ShortcutTable } from './FlowCanvasOverlays'
 import NodePalette from './NodePalette'
@@ -22,7 +22,8 @@ import type { DebugResult, FlowDSL, FlowGroup } from '../types'
 import { NODE_META } from '../types'
 import type { NodeType } from '../types'
 
-const nodeTypes = { flowNode: FlowNodeCard }
+// M4：nodeTypes 在组件内 useMemo 构建（需向 FlowNodeCard 注入 onToggleCollapse 回调），
+// 不再用模块级常量。
 
 /* ---------- F2：节点搜索浮层开启标志 ----------
  * FlowEditorPage 的页面级快捷键（Ctrl+S 保存等）在搜索开启期间让位：
@@ -909,6 +910,34 @@ export default function FlowCanvas({
       emit(next, edges)
     },
     [setNodes, emit, nodes, edges, pushHistory]
+  )
+
+  // M4：便签标题条常驻折叠按钮 → 翻转 config.collapsed（随 DSL 持久化）。
+  // 用 refs 取最新状态，避免依赖 nodes/edges 闭包导致回调每次重建（nodeTypes 需稳定引用）
+  const toggleNoteCollapse = useCallback(
+    (noteId: string) => {
+      const target = nodesRef.current.find((n) => n.id === noteId)
+      if (!target) return
+      const data = target.data as RFNodeData
+      const next = nodesRef.current.map((n) =>
+        n.id === noteId
+          ? { ...n, data: { ...data, config: { ...(data.config || {}), collapsed: !data.config?.collapsed } } }
+          : n
+      )
+      pushHistory()
+      setNodes(next)
+      emit(next, edgesRef.current)
+    },
+    [pushHistory, setNodes, emit]
+  )
+
+  const nodeTypes = useMemo(
+    () => ({
+      flowNode: (props: NodeProps) => (
+        <FlowNodeCard id={props.id} data={props.data as RFNodeData} selected={props.selected} onToggleCollapse={toggleNoteCollapse} />
+      ),
+    }),
+    [toggleNoteCollapse]
   )
 
   const updateEdgeCondition = useCallback(
