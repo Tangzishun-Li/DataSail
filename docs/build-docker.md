@@ -165,3 +165,30 @@ docker run --rm datasail/frontend:test-amd64 nginx -v
 
 > 备注：镜像 ID 由构建内容决定。若重建时 RUN 步骤的代理环境变量（HTTP(S)_PROXY
 > build-arg）不同，层内容会变化，ID 也会不同，属正常现象。
+
+## 8. 告警推送配置（Q1）
+
+定时任务执行失败、开放端口运行失败、API Key 即将过期三类事件，除站内通知外，
+可同步推送到外部通道（值班人手机实时收警报）。通道由环境变量或管理端
+「设置 → 告警推送」配置，全部留空 = 仅站内通知、无外部推送。
+
+三个环境变量（`docker-compose.yml` 的 backend service 注入即可）：
+
+```yaml
+    environment:
+      # 通用 Webhook：POST 结构化 JSON {app, kind, title, body, detail, time}
+      - DATASAIL_ALERT_WEBHOOK_URL=https://example.com/hooks/datasail
+      # 企业微信群机器人：官方 {msgtype:"text", text:{content}} 格式
+      - DATASAIL_ALERT_WECOM_WEBHOOK_URL=https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxxxxxx
+      # 钉钉群机器人：官方 {msgtype:"text", text:{content}} 格式
+      - DATASAIL_ALERT_DINGTALK_WEBHOOK_URL=https://oapi.dingtalk.com/robot/send?access_token=xxxxxxxx
+```
+
+- **任一配置即启用对应通道**，多通道同时推送；推送超时 5s，失败仅记 warning，
+  绝不影响定时任务/开放端口主流程。
+- **推送频率跟随站内去重窗口**（失败类 1 小时、Key 预警 7 天），不会风暴刷屏。
+- 管理端「设置 → 告警推送」可运行时覆盖环境变量（写库免重启生效，URL 脱敏回显，
+  改动留审计）；清空 = 删除覆盖、恢复环境变量值。
+- 群机器人申请指引（一句话版）：企业微信 → 群设置 → 群机器人 → 添加机器人 → 复制
+  Webhook 地址；钉钉 → 群设置 → 智能群助手 → 添加机器人 → 自定义（加签模式需把
+  Secret 拼进 URL，见钉钉文档）→ 复制 Webhook 地址。

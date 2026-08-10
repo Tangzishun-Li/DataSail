@@ -44,6 +44,16 @@ class Settings(BaseSettings):
     ai_model: str = Field(default="gpt-4o-mini", validation_alias="AI_MODEL")
     # I5：开放端口流式输出/CSV 导出的行数上限（超限截断 + 提示）。0 = 不限
     max_stream_rows: int = Field(default=10_000, ge=0)
+    # Q1 告警推送：失败/预警事件的外部 Webhook 通道（部署期配置）。
+    # - alert_webhook_url：通用 Webhook（POST 结构化 JSON）
+    # - alert_wecom_webhook_url：企业微信群机器人（官方 {msgtype:text,text:{content}} 格式）
+    # - alert_dingtalk_webhook_url：钉钉群机器人（官方 {msgtype:text,text:{content}} 格式）
+    # 任一配置即启用对应通道；全部留空 = 仅站内通知、无外部推送。
+    # 管理端「设置 → 告警推送」可运行时覆盖（写入 app_settings，DB 值优先于此处 env），
+    # 见 docs/build-docker.md「告警推送配置」。
+    alert_webhook_url: str = ""
+    alert_wecom_webhook_url: str = ""
+    alert_dingtalk_webhook_url: str = ""
 
     class Config:
         env_prefix = "DATASAIL_"
