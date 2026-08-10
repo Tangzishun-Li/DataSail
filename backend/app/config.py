@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     # key=`webhook:{token_hash}`，超限 429 + Retry-After；0 = 不限流
     webhook_rate_per_minute: int = Field(default=60, ge=0)
 
+    # U1：审计日志保留天数（audit_logs 只增不减 → scheduler 每日 tick 删除
+    # retention 天数前的记录，见 scheduler.audit_cleanup）。0 = 不清理
+    audit_retention_days: int = Field(default=90, ge=0)
+
     class Config:
         env_prefix = "DATASAIL_"
         env_file = ".env"
