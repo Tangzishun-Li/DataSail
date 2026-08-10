@@ -25,7 +25,7 @@ export function MotionDemo() {
 
       {/* 2) 指标卡：视口进入后数字从 0 滚动到 1280 */}
       <div ref={metricRef} className="card p-4">
-        <div className="text-[11px] text-[#6f6f78]">总运行次数</div>
+        <div className="text-[11px] text-[var(--text-3)]">总运行次数</div>
         <div className="mt-1 text-[26px] font-bold leading-none">{total.toLocaleString()}</div>
       </div>
 

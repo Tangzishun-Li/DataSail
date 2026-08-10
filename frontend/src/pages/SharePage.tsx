@@ -211,7 +211,7 @@ export default function SharePage() {
         <div className="mx-auto max-w-4xl p-6">
           {error && (
             <div className="card empty ds-fade-in rounded-xl">
-              <span className="flex h-12 w-12 items-center justify-center rounded-full border border-[#ef4444]/30 bg-[#ef4444]/10 text-[#fca5a5]">
+              <span className="flex h-12 w-12 items-center justify-center rounded-full border border-[var(--danger)]/30 bg-[var(--danger)]/10 text-[var(--text-danger)]">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden>
                   <path
                     d="M12 3 21 19.5H3L12 3Z"
@@ -320,7 +320,7 @@ export default function SharePage() {
                                   {warns.map((w, i) => (
                                     <div
                                       key={i}
-                                      className="mt-1.5 flex items-start gap-1 rounded-md border border-[#fcd34d]/25 bg-[#fcd34d]/8 px-1.5 py-1 text-[10px] leading-snug text-[#fcd34d]"
+                                      className="mt-1.5 flex items-start gap-1 rounded-md border border-[var(--warn)]/25 bg-[var(--warn)]/8 px-1.5 py-1 text-[10px] leading-snug text-[var(--text-warn)]"
                                     >
                                       <svg width="9" height="9" viewBox="0 0 16 16" fill="none" aria-hidden className="mt-px shrink-0">
                                         <path d="M8 2 14 13H2L8 2Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
@@ -373,7 +373,7 @@ export default function SharePage() {
                         key={k}
                         className="rounded-md border border-[var(--border)] bg-[var(--bg1)] px-1.5 py-0.5 text-[11px] text-[var(--text-2)]"
                       >
-                        <span className="font-mono text-[#93c5fd]">{k}</span> = {v}
+                        <span className="font-mono text-[var(--text-info)]">{k}</span> = {v}
                       </span>
                     ))}
                   </div>

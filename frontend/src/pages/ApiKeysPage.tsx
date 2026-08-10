@@ -213,8 +213,8 @@ export default function ApiKeysPage() {
         <div>
           <h1 className="text-[20px] font-bold tracking-tight text-[var(--text)]">API Key</h1>
           <p className="mt-1 max-w-2xl text-[12px] leading-relaxed text-[var(--text-3)]">
-            调用开放端口 <code className="font-mono text-[#a1a1aa]">POST /api/open/&#123;flow_id&#125;/&#123;version&#125;</code>，请求头
-            <code className="font-mono text-[#a1a1aa]"> Authorization: Bearer *** Key&gt;</code>。Key 与登录态完全隔离，调用方无需账号。
+            调用开放端口 <code className="font-mono text-[var(--text-2)]">POST /api/open/&#123;flow_id&#125;/&#123;version&#125;</code>，请求头
+            <code className="font-mono text-[var(--text-2)]"> Authorization: Bearer *** Key&gt;</code>。Key 与登录态完全隔离，调用方无需账号。
             每行「调试」打开在线调试台（openapi.json 驱动参数表单，真实调用开放端口）。
           </p>
         </div>
@@ -230,7 +230,7 @@ export default function ApiKeysPage() {
           className="card mb-4 flex items-center justify-between gap-3 p-3"
           style={{ background: 'rgba(245, 158, 11, 0.1)', borderColor: 'rgba(245, 158, 11, 0.5)' }}
         >
-          <div className="flex items-center gap-2 text-[13px] text-[#fbbf24]">
+          <div className="flex items-center gap-2 text-[13px] text-[var(--text-warn)]">
             <span aria-hidden className="text-[15px] leading-none">⚠</span>
             <span>
               {expiryBannerText}，请及时续期或清理，避免调用方突然 401。
@@ -238,7 +238,7 @@ export default function ApiKeysPage() {
           </div>
           <button
             type="button"
-            className="btn btn-ghost shrink-0 px-1.5 py-0.5 text-[#fbbf24]/80"
+            className="btn btn-ghost shrink-0 px-1.5 py-0.5 text-[var(--text-warn)]/80"
             title="关闭（本次会话不再提示）"
             onClick={() => {
               setBannerDismissed(true)
@@ -251,7 +251,7 @@ export default function ApiKeysPage() {
       )}
       {newKey && (
         <div className="card ds-pop motion-reduce:animate-none mb-4 rounded-[14px] border-[rgba(34,197,94,0.4)] p-4">
-          <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-[#86efac]">
+          <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-[var(--text-ok)]">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
               <polyline points="20 6 9 17 4 12" />
             </svg>
@@ -260,7 +260,7 @@ export default function ApiKeysPage() {
           <div className="flex items-start gap-2">
             <code className="block flex-1 break-all rounded-md bg-[var(--bg-inset)] p-2.5 font-mono text-[13px] text-[var(--text)]">{newKey}</code>
             <button onClick={copyNewKey} title="复制 Key" aria-label="复制 Key" className="btn shrink-0 text-[11px]">
-              {copiedNew ? <IconCheck className="ds-check text-[#4ade80]" /> : <IconCopy />}
+              {copiedNew ? <IconCheck className="ds-check text-[var(--text-ok)]" /> : <IconCopy />}
               {copiedNew ? '已复制' : '复制'}
             </button>
           </div>
@@ -268,7 +268,7 @@ export default function ApiKeysPage() {
       )}
 
       {editing && (
-        <div className="card mb-4 rounded-[14px] border-[rgba(56,189,248,0.4)] p-3 text-xs text-[#7dd3fc]">
+        <div className="card mb-4 rounded-[14px] border-[rgba(56,189,248,0.4)] p-3 text-xs text-[var(--text-info)]">
           正在编辑 Key「{editing.name}」（Key 值保持不变，仅更新 名称/作用域/限流/过期）
         </div>
       )}
@@ -348,7 +348,7 @@ export default function ApiKeysPage() {
                         aria-label="复制前缀"
                         className="rounded p-0.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-2)]"
                       >
-                        {copiedId === k.id ? <IconCheck className="ds-check text-[#4ade80]" /> : <IconCopy />}
+                        {copiedId === k.id ? <IconCheck className="ds-check text-[var(--text-ok)]" /> : <IconCopy />}
                       </button>
                     </div>
                   </td>
@@ -361,7 +361,7 @@ export default function ApiKeysPage() {
                   <td>
                     {k.expires_at ? (
                       <div className="flex items-center gap-1.5 whitespace-nowrap">
-                        <span className={exp.kind === 'expired' ? 'text-[#fca5a5]' : 'text-[var(--text-2)]'}>
+                        <span className={exp.kind === 'expired' ? 'text-[var(--text-danger)]' : 'text-[var(--text-2)]'}>
                           {new Date(k.expires_at).toLocaleString()}
                         </span>
                         {exp.kind === 'soon' && <span className="badge badge-amber ds-fade-in">{exp.days} 天后过期</span>}

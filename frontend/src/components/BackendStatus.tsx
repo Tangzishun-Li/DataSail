@@ -28,10 +28,10 @@ export default function BackendStatus() {
 
   const cfg =
     state === 'ok'
-      ? { bg: '#22c55e', glow: 'rgba(34,197,94,0.4)', text: '服务正常', cls: 'text-[#86efac]' }
+      ? { bg: '#22c55e', glow: 'rgba(34,197,94,0.4)', text: '服务正常', cls: 'text-[var(--text-ok)]' }
       : state === 'down'
-        ? { bg: '#ef4444', glow: 'rgba(239,68,68,0.4)', text: '后端未连接', cls: 'text-[#fca5a5]' }
-        : { bg: '#f59e0b', glow: 'rgba(245,158,11,0.4)', text: '检测中…', cls: 'text-[#fcd34d]' }
+        ? { bg: '#ef4444', glow: 'rgba(239,68,68,0.4)', text: '后端未连接', cls: 'text-[var(--text-danger)]' }
+        : { bg: '#f59e0b', glow: 'rgba(245,158,11,0.4)', text: '检测中…', cls: 'text-[var(--text-warn)]' }
 
   return (
     <div

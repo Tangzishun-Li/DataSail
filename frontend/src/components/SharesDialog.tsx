@@ -146,9 +146,9 @@ export default function SharesDialog({
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[11px] text-[var(--text-3)]">
                       <span className="flex items-center gap-1.5">
                         <ClockIcon
-                          className={`shrink-0 ${d.urgent ? 'text-[#f59e0b]' : 'text-[var(--text-3)]'}`}
+                          className={`shrink-0 ${d.urgent ? 'text-[var(--text-warn)]' : 'text-[var(--text-3)]'}`}
                         />
-                        <b className={`font-medium ${d.urgent ? 'text-[#f59e0b]' : 'text-[var(--text-2)]'}`}>
+                        <b className={`font-medium ${d.urgent ? 'text-[var(--text-warn)]' : 'text-[var(--text-2)]'}`}>
                           {d.text}
                         </b>
                       </span>
@@ -160,7 +160,7 @@ export default function SharesDialog({
                   <button
                     onClick={() => setConfirmRevoke(it)}
                     disabled={busyId !== null}
-                    className="shrink-0 rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-2.5 py-1 text-[12px] text-[#fca5a5] transition-colors hover:bg-[#ef4444]/20 disabled:opacity-50"
+                    className="shrink-0 rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-2.5 py-1 text-[12px] text-[var(--text-danger)] transition-colors hover:bg-[var(--danger)]/20 disabled:opacity-50"
                   >
                     {busyId === it.flow_id ? '撤销中…' : '撤销'}
                   </button>

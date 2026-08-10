@@ -1635,7 +1635,7 @@ export default function FlowCanvas({
           <NodePalette />
           <button
             onClick={() => setPaletteOpen(false)}
-            className="absolute -right-[9px] top-2 z-20 flex h-5 w-[18px] items-center justify-center rounded-r border border-l-0 border-[#333338] bg-[#232327] text-[#6f6f78] hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
+            className="absolute -right-[9px] top-2 z-20 flex h-5 w-[18px] items-center justify-center rounded-r border border-l-0 border-[var(--border)] bg-[var(--bg2)] text-[var(--text-3)] hover:bg-[var(--bg3)] hover:text-[var(--text)]"
             title="收起节点库"
             aria-label="收起节点库"
           >
@@ -1647,7 +1647,7 @@ export default function FlowCanvas({
       ) : (
         <button
           onClick={() => setPaletteOpen(true)}
-          className="flex w-7 shrink-0 flex-col items-center gap-2 border-r border-[#333338] bg-[#1c1c1f] py-2 text-[#6f6f78] hover:text-[#e4e4e7]"
+          className="flex w-7 shrink-0 flex-col items-center gap-2 border-r border-[var(--border)] bg-[var(--bg1)] py-2 text-[var(--text-3)] hover:text-[var(--text)]"
           title="展开节点库"
           aria-label="展开节点库"
         >
@@ -1784,11 +1784,11 @@ export default function FlowCanvas({
             }}
           >
             <div
-              className="w-[440px] overflow-hidden rounded-xl border border-[#333338] bg-[#1c1c1f] shadow-2xl"
+              className="w-[440px] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg1)] shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="flex items-center justify-between border-b border-[#333338] px-4 py-2.5">
-                <span className="text-[13px] font-semibold text-[#e4e4e7]">快捷键速查</span>
+              <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-2.5">
+                <span className="text-[13px] font-semibold text-[var(--text)]">快捷键速查</span>
                 <button onClick={() => setShortcutsOpen(false)} className="btn btn-ghost px-2 py-1 text-[11px]">
                   关闭
                 </button>
@@ -1906,7 +1906,7 @@ export default function FlowCanvas({
                     </svg>
                   </button>
                   <button
-                    className="flex h-4 w-4 items-center justify-center rounded hover:bg-white/25 hover:text-[#fecaca]"
+                    className="flex h-4 w-4 items-center justify-center rounded hover:bg-white/25 hover:text-[var(--text-danger)]"
                     title="删除分组（节点保留）"
                     onClick={(e) => {
                       e.stopPropagation()
@@ -1989,14 +1989,14 @@ export default function FlowCanvas({
                 nodeCount === 0 ? 'ds-pop' : ''
               }`}
             >
-              <div className="rounded-[15px] bg-[#1b1b20]/95 p-6 text-center backdrop-blur">
+              <div className="rounded-[15px] bg-[var(--bg1)]/95 p-6 text-center backdrop-blur">
                 <div className="ds-guide-glow mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#3b82f6]/30 to-[#8b5cf6]/20 ring-1 ring-[#3b82f6]/30">
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
                     <path d="M4 17 L10 7 L15 13 L20 5" stroke="#93c5fd" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
                 </div>
-                <div className="text-sm font-semibold text-[#e4e4e7]">从左侧节点库拖入「数据查询」开始你的第一条数据流</div>
-                <div className="mt-1.5 text-xs leading-relaxed text-[#6f6f78]">
+                <div className="text-sm font-semibold text-[var(--text)]">从左侧节点库拖入「数据查询」开始你的第一条数据流</div>
+                <div className="mt-1.5 text-xs leading-relaxed text-[var(--text-3)]">
                   从左侧节点库开始你的第一条数据流：点击或拖入「数据查询」连接外部数据库；也可以先用「常量数据」快速试跑，不用建数据源。
                 </div>
                 <div className="mt-4 space-y-2.5">
@@ -2006,16 +2006,16 @@ export default function FlowCanvas({
                   >
                     使用示例模板（查询 → 过滤 → 输出）
                   </button>
-                  <p className="text-[10px] leading-relaxed text-[#6f6f78]">
+                  <p className="text-[10px] leading-relaxed text-[var(--text-3)]">
                     生成 4 节点骨架：开始 → 数据查询 → 数据转换 → 输出，选好数据源即可运行
                   </p>
                   <button
                     onClick={() => window.dispatchEvent(new CustomEvent('datasail:apply-template', { detail: 'constant-output' }))}
-                    className="w-full rounded-lg border border-[#3a3a41] bg-[#232327] px-3 py-2 text-xs font-medium text-[#d4d4d8] transition-all hover:border-[#4a4a52] hover:bg-[#2b2b30] active:scale-[0.98]"
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg2)] px-3 py-2 text-xs font-medium text-[var(--text)] transition-all hover:border-[var(--border-strong)] hover:bg-[var(--bg3)] active:scale-[0.98]"
                   >
                     常量数据演示
                   </button>
-                  <p className="text-[10px] leading-relaxed text-[#6f6f78]">
+                  <p className="text-[10px] leading-relaxed text-[var(--text-3)]">
                     2 节点：常量数据 → 输出，无需任何数据源即可立即试跑
                   </p>
                 </div>
@@ -2097,7 +2097,7 @@ export default function FlowCanvas({
         )}
 
         {/* 画布悬浮信息（只保留节点/连线计数与多选/复制提示） */}
-        <div className="pointer-events-none absolute right-3 top-3 z-10 rounded-md border border-[#333338] bg-[#1c1c1f]/90 px-2.5 py-1.5 text-[10px] text-[#a1a1aa] shadow-lg backdrop-blur">
+        <div className="pointer-events-none absolute right-3 top-3 z-10 rounded-md border border-[var(--border)] bg-[var(--bg1)]/90 px-2.5 py-1.5 text-[10px] text-[var(--text-2)] shadow-lg backdrop-blur">
           {nodeCount} 节点 · {edgeCount} 连线 · 左键框选多选 · Ctrl+C/V/D 复制粘贴 · 右键空白菜单
         </div>
       </div>
@@ -2121,7 +2121,7 @@ export default function FlowCanvas({
           />
           <button
             onClick={() => setPanelOpen(false)}
-            className="absolute -left-[9px] top-2 z-20 flex h-5 w-[18px] items-center justify-center rounded-l border border-r-0 border-[#333338] bg-[#232327] text-[#6f6f78] hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
+            className="absolute -left-[9px] top-2 z-20 flex h-5 w-[18px] items-center justify-center rounded-l border border-r-0 border-[var(--border)] bg-[var(--bg2)] text-[var(--text-3)] hover:bg-[var(--bg3)] hover:text-[var(--text)]"
             title="收起属性面板"
             aria-label="收起属性面板"
           >
@@ -2133,7 +2133,7 @@ export default function FlowCanvas({
       ) : (
         <button
           onClick={() => setPanelOpen(true)}
-          className="flex w-7 shrink-0 flex-col items-center gap-2 border-l border-[#333338] bg-[#1c1c1f] py-2 text-[#6f6f78] hover:text-[#e4e4e7]"
+          className="flex w-7 shrink-0 flex-col items-center gap-2 border-l border-[var(--border)] bg-[var(--bg1)] py-2 text-[var(--text-3)] hover:text-[var(--text)]"
           title="展开属性面板"
           aria-label="展开属性面板"
         >
@@ -2147,8 +2147,8 @@ export default function FlowCanvas({
       {/* C5 创建/编辑分组弹窗（命名 + 选色） */}
       {groupModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={() => setGroupModal(null)}>
-          <div className="w-80 rounded-xl border border-[#333338] bg-[#232327] p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <div className="mb-3 text-sm font-semibold text-[#e4e4e7]">
+          <div className="w-80 rounded-xl border border-[var(--border)] bg-[var(--bg2)] p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-3 text-sm font-semibold text-[var(--text)]">
               {groupModal.mode === 'create' ? '创建分组' : '编辑分组'}
             </div>
             <input
@@ -2174,7 +2174,7 @@ export default function FlowCanvas({
               ))}
             </div>
             {groupModal.mode === 'create' && (
-              <div className="mt-2 text-[11px] leading-relaxed text-[#6f6f78]">
+              <div className="mt-2 text-[11px] leading-relaxed text-[var(--text-3)]">
                 将当前框选/多选的 {nodes.filter((n) => n.selected).length} 个节点放入该分组；组内拖动任意节点会整体移动。
               </div>
             )}
@@ -2183,7 +2183,7 @@ export default function FlowCanvas({
                 取消
               </button>
               <button
-                className="rounded-md bg-[#3b82f6] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#2563eb]"
+                className="rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-active)]"
                 onClick={confirmGroupModal}
               >
                 {groupModal.mode === 'create' ? '创建' : '保存'}

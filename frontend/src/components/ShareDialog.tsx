@@ -177,8 +177,8 @@ export default function ShareDialog({
 
         {/* 刚生成的链接（仅显示一次，可复制） */}
         {fresh && (
-          <div className="ds-pop rounded-xl border border-[#22c55e]/30 bg-[#22c55e]/[0.08] p-3.5">
-            <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-[#86efac]">
+          <div className="ds-pop rounded-xl border border-[var(--ok)]/30 bg-[var(--ok)]/[0.08] p-3.5">
+            <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-[var(--text-ok)]">
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden className="ds-check shrink-0">
                 <circle cx="6" cy="6" r="5" stroke="currentColor" strokeWidth="1.2" />
                 <path d="M3.6 6.2 5.2 7.8 8.4 4.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
@@ -196,7 +196,7 @@ export default function ShareDialog({
                 onClick={() => copy(fullUrl(`/share/${fresh.token}`))}
                 className={`flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1.5 text-[12px] font-medium transition-all duration-200 ${
                   copied
-                    ? 'bg-[#22c55e]/15 text-[#86efac] ring-1 ring-[#22c55e]/40'
+                    ? 'bg-[var(--ok)]/15 text-[var(--text-ok)] ring-1 ring-[#22c55e]/40'
                     : 'bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)] active:scale-95'
                 }`}
               >
@@ -251,12 +251,12 @@ export default function ShareDialog({
               <button
                 onClick={revoke}
                 disabled={busy}
-                className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-2.5 py-1 text-[12px] text-[#fca5a5] transition-colors hover:bg-[#ef4444]/20 disabled:opacity-50"
+                className="rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-2.5 py-1 text-[12px] text-[var(--text-danger)] transition-colors hover:bg-[var(--danger)]/20 disabled:opacity-50"
               >
                 撤销
               </button>
             </div>
-            <div className="border-t border-[var(--border)] bg-[#1f1f23] px-3.5 py-2 text-[11px] text-[var(--text-3)]">
+            <div className="border-t border-[var(--border)] bg-[var(--bg1)] px-3.5 py-2 text-[11px] text-[var(--text-3)]">
               完整链接只在生成时显示一次；需要再次复制请点「重新生成链接」（旧链接立即失效）。
             </div>
           </div>

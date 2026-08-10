@@ -248,7 +248,7 @@ export default function RunDetailDrawer({
                   {/* 错误信息（红色块） */}
                   {run.error && (
                     <div
-                      className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]"
+                      className="rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--text-danger)]"
                       data-testid="run-detail-error"
                     >
                       错误：{run.error}
@@ -269,12 +269,12 @@ export default function RunDetailDrawer({
                         <div className="label mb-1.5">请求参数</div>
                         {paramsTruncated ? (
                           <div className="space-y-1.5">
-                            <div className="rounded-md border border-dashed border-[#f59e0b]/40 bg-[#f59e0b]/5 px-3 py-2 text-[11px] text-[#fcd34d]">
+                            <div className="rounded-md border border-dashed border-[var(--warn)]/40 bg-[var(--warn)]/5 px-3 py-2 text-[11px] text-[var(--text-warn)]">
                               参数较大（序列化超过 64KB），仅记录参数名，不保存参数值：
                             </div>
                             <div className="flex flex-wrap gap-1.5">
                               {paramsKeys.map((k: string) => (
-                                <span key={k} className="rounded bg-[var(--bg2)] px-2 py-1 font-mono text-[10px] text-[#93c5fd]">
+                                <span key={k} className="rounded bg-[var(--bg2)] px-2 py-1 font-mono text-[10px] text-[var(--text-info)]">
                                   {k}
                                 </span>
                               ))}
@@ -282,7 +282,7 @@ export default function RunDetailDrawer({
                           </div>
                         ) : params && Object.keys(params).length > 0 ? (
                           <div className="max-h-64 overflow-auto rounded-md border border-[var(--border)] bg-[var(--bg0)] p-3">
-                            <pre className="font-mono text-[10px] leading-relaxed text-[#d4d4d8]">
+                            <pre className="font-mono text-[10px] leading-relaxed text-[var(--text)]">
                               {JSON.stringify(params, null, 2)}
                             </pre>
                           </div>

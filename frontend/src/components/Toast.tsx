@@ -21,19 +21,19 @@ let nextId = 1
 /* ---------- 三态图标（15px stroke 风格，与全站图标一致） ---------- */
 const ICONS: Record<ToastType, ReactNode> = {
   success: (
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" className="shrink-0 text-[#4ade80]">
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" className="shrink-0 text-[var(--text-ok)]">
       <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.4" />
       <path d="M5.2 8.2l1.9 1.9 3.7-3.9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   ),
   error: (
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" className="shrink-0 text-[#f87171]">
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" className="shrink-0 text-[var(--text-danger)]">
       <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.4" />
       <path d="M6 6l4 4M10 6l-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   ),
   info: (
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" className="shrink-0 text-[#60a5fa]">
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" className="shrink-0 text-[var(--accent-hover)]">
       <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.4" />
       <path d="M8 7.2v3.4M8 4.8v.1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
@@ -41,9 +41,9 @@ const ICONS: Record<ToastType, ReactNode> = {
 }
 
 const BORDER: Record<ToastType, string> = {
-  success: 'border-[#22c55e]/40',
-  error: 'border-[#ef4444]/40',
-  info: 'border-[#3b82f6]/40',
+  success: 'border-[var(--ok)]/40',
+  error: 'border-[var(--danger)]/40',
+  info: 'border-[var(--accent)]/40',
 }
 
 function ToastCard({ item, onDone }: { item: ToastMsg; onDone: () => void }) {
@@ -55,13 +55,13 @@ function ToastCard({ item, onDone }: { item: ToastMsg; onDone: () => void }) {
   return (
     <div
       role="status"
-      className={`ds-toast-in pointer-events-auto flex w-full items-start gap-2.5 rounded-lg border ${BORDER[item.type]} bg-[#1e1e22]/95 px-3.5 py-2.5 shadow-[0_16px_48px_rgba(0,0,0,.6),0_2px_8px_rgba(0,0,0,.4)] backdrop-blur-md`}
+      className={`ds-toast-in pointer-events-auto flex w-full items-start gap-2.5 rounded-lg border ${BORDER[item.type]} bg-[var(--bg1)]/95 px-3.5 py-2.5 shadow-[0_16px_48px_rgba(0,0,0,.6),0_2px_8px_rgba(0,0,0,.4)] backdrop-blur-md`}
     >
       <span className="mt-0.5">{ICONS[item.type]}</span>
-      <span className="min-w-0 flex-1 break-words text-[13px] leading-snug text-[#e4e4e7]">{item.text}</span>
+      <span className="min-w-0 flex-1 break-words text-[13px] leading-snug text-[var(--text)]">{item.text}</span>
       <button
         onClick={onDone}
-        className="shrink-0 rounded p-0.5 text-[#6f6f78] transition-colors hover:text-[#e4e4e7]"
+        className="shrink-0 rounded p-0.5 text-[var(--text-3)] transition-colors hover:text-[var(--text)]"
         title="关闭"
         aria-label="关闭提示"
       >
