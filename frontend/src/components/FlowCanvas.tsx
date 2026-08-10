@@ -11,6 +11,8 @@ import {
 } from '@xyflow/react'
 import type { Connection, Edge, Node, Viewport } from '@xyflow/react'
 import FlowNodeCard, { nodeAccent } from './FlowNodeCard'
+import { FlowNodeActionsContext } from './flowNodeActions'
+import type { FlowNodeActions } from './flowNodeActions'
 import { CustomControls, HoverPreview, NodeSearchBar, ShortcutTable } from './FlowCanvasOverlays'
 import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
@@ -19,7 +21,7 @@ import type { RFNodeData } from '../lib/dsl'
 import { NODE_SIZE, applyLayout, layoutSubgraph, needsLayout } from '../lib/layout'
 import { getCanvasZoom } from '../lib/prefs'
 import type { DebugResult, FlowDSL, FlowGroup } from '../types'
-import { NODE_META } from '../types'
+import { NODE_META, NOTE_COLORS } from '../types'
 import type { NodeType } from '../types'
 
 const nodeTypes = { flowNode: FlowNodeCard }
@@ -51,6 +53,10 @@ function ensureCanvasStyles() {
 .ds-flow-canvas .react-flow__node.dragging,
 .ds-flow-canvas .react-flow__node.selecting {
   transition: none;
+}
+/* ---- H3：hover 快捷条浮在卡片外缘，hover 节点 z 抬高避免被相邻节点遮住 ---- */
+.ds-flow-canvas .react-flow__node:hover {
+  z-index: 15;
 }
 /* ---- UI-T6 缩放控件：容器圆角内边距 + 单个按钮圆角 + hover/按压动效 + 入场 ---- */
 .ds-zoom-controls > div {
@@ -928,13 +934,20 @@ export default function FlowCanvas({
     [setEdges, emit, nodes, edges, pushHistory]
   )
 
-  const deleteSelected = useCallback(() => {
+  const deleteSelected = useCallback((explicitNodeIds?: Set<string>) => {
     // 批量删除：框选/点击选中的节点与连线（node.selected / edge.selected），
-    // 兼容面板单选的 selected 状态（点击时二者同步）
-    const selNodeIds = new Set(nodes.filter((n) => n.selected).map((n) => n.id))
-    const selEdgeIds = new Set(edges.filter((e) => e.selected).map((e) => e.id))
-    if (selected?.kind === 'node') selNodeIds.add(selected.id)
-    if (selected?.kind === 'edge') selEdgeIds.add(selected.id)
+    // 兼容面板单选的 selected 状态（点击时二者同步）。
+    // H3：传 explicitNodeIds 时只删指定节点（hover 快捷条用，不受当前选区/闭包旧态影响）。
+    const selNodeIds = explicitNodeIds
+      ? new Set(explicitNodeIds)
+      : new Set(nodes.filter((n) => n.selected).map((n) => n.id))
+    const selEdgeIds = explicitNodeIds
+      ? new Set<string>()
+      : new Set(edges.filter((e) => e.selected).map((e) => e.id))
+    if (!explicitNodeIds) {
+      if (selected?.kind === 'node') selNodeIds.add(selected.id)
+      if (selected?.kind === 'edge') selEdgeIds.add(selected.id)
+    }
     if (selNodeIds.size === 0 && selEdgeIds.size === 0) return
     // 上次删除仍在淡出挂起期：先立即完成（收尾移除 leaving 节点），再开始本次删除
     flushPendingDelete()
@@ -968,29 +981,40 @@ export default function FlowCanvas({
   /* ---------- 复制 / 粘贴 / 快速复制（Ctrl/Cmd+C / V / D，框选多选后批量操作） ---------- */
   const clipboardRef = useRef<{ nodes: Node[]; edges: Edge[] } | null>(null)
 
-  const copySelection = useCallback(() => {
-    const ns = nodes.filter((n) => n.selected)
-    const es = edges.filter((e) => e.selected)
-    if (!ns.length && !es.length) return false
-    clipboardRef.current = { nodes: ns, edges: es }
-    // C6：记录剪贴板来源流程（localStorage），供跨流程粘贴检测
-    markClipboardSource(flowId)
-    const payload = JSON.stringify({
-      app: 'datasail',
-      version: 1,
-      nodes: ns.map((n) => ({ ...n, selected: false })),
-      edges: es.map((e) => ({ ...e, selected: false })),
-    })
-    try {
-      navigator.clipboard?.writeText(payload).catch(() => {
-        /* 剪贴板不可用（如部分 WebView）时仅保留内部缓冲 */
+  const copySelection = useCallback(
+    (explicit?: { nodeIds: Set<string>; edgeIds?: Set<string> }) => {
+      // H3：hover 快捷条「复制」传 explicit（指定节点 + 其关联连线），
+      // 不依赖 node.selected（同步调用时闭包仍是旧态，且不动当前选区）。
+      const ns = explicit ? nodes.filter((n) => explicit.nodeIds.has(n.id)) : nodes.filter((n) => n.selected)
+      const es = explicit
+        ? edges.filter((e) =>
+            explicit.edgeIds
+              ? explicit.edgeIds.has(e.id)
+              : explicit.nodeIds.has(e.source) || explicit.nodeIds.has(e.target)
+          )
+        : edges.filter((e) => e.selected)
+      if (!ns.length && !es.length) return false
+      clipboardRef.current = { nodes: ns, edges: es }
+      // C6：记录剪贴板来源流程（localStorage），供跨流程粘贴检测
+      markClipboardSource(flowId)
+      const payload = JSON.stringify({
+        app: 'datasail',
+        version: 1,
+        nodes: ns.map((n) => ({ ...n, selected: false })),
+        edges: es.map((e) => ({ ...e, selected: false })),
       })
-    } catch {
-      /* 同上 */
-    }
-    if (onValidationError) onValidationError(`已复制 ${ns.length} 个节点${es.length ? `、${es.length} 条连线` : ''}`)
-    return true
-  }, [nodes, edges, flowId, onValidationError])
+      try {
+        navigator.clipboard?.writeText(payload).catch(() => {
+          /* 剪贴板不可用（如部分 WebView）时仅保留内部缓冲 */
+        })
+      } catch {
+        /* 同上 */
+      }
+      if (onValidationError) onValidationError(`已复制 ${ns.length} 个节点${es.length ? `、${es.length} 条连线` : ''}`)
+      return true
+    },
+    [nodes, edges, flowId, onValidationError]
+  )
 
   const pasteNodes = useCallback(
     (payload?: string, offset = 32) => {
@@ -1223,6 +1247,65 @@ export default function FlowCanvas({
       setCtxMenu(null)
     },
     [pushHistory, setEdges, emit]
+  )
+
+  /* ================= H3：节点就近操作（hover 快捷条 / 便签选中浮条） =================
+   * 动作与右键菜单 / 快捷键同一路径（copySelection / deleteSelected / disconnectNode /
+   * updateNode），经 Context 提供给 FlowNodeCard 渲染的浮条按钮。
+   * 复制/删除走 copySelection/deleteSelected 的 explicit 参数路径：同步调用时
+   * node.selected 闭包仍是旧态，且悬停节点未必在选区内——显式指定目标最可靠。 */
+
+  /* hover 快捷条「复制」：复制该节点 + 其关联连线，粘贴到 +40px 偏移处 */
+  const copyNodeFromToolbar = useCallback(
+    (nodeId: string) => {
+      if (!nodesRef.current.some((n) => n.id === nodeId)) return
+      if (copySelection({ nodeIds: new Set([nodeId]) })) pasteNodes(undefined, 40)
+    },
+    [copySelection, pasteNodes]
+  )
+
+  /* hover 快捷条「删除」：只删该节点及其连线（不影响当前选区，避免悬停误删多选） */
+  const deleteNodeFromToolbar = useCallback(
+    (nodeId: string) => {
+      deleteSelected(new Set([nodeId]))
+    },
+    [deleteSelected]
+  )
+
+  /* 便签「改色」：按 NOTE_COLORS 键序循环（未设置过颜色 → 黄） */
+  const cycleNoteColor = useCallback(
+    (nodeId: string) => {
+      const node = nodesRef.current.find((n) => n.id === nodeId)
+      if (!node) return
+      const cfg = (node.data as RFNodeData)?.config ?? {}
+      const keys = Object.keys(NOTE_COLORS)
+      const cur = keys.indexOf(cfg.color)
+      const next = keys[cur < 0 ? 0 : (cur + 1) % keys.length]
+      updateNode(nodeId, { config: { ...cfg, color: next } })
+    },
+    [updateNode]
+  )
+
+  /* 便签「折叠/展开」：config.collapsed 标记（显示层状态，随 DSL 持久化） */
+  const toggleNoteCollapse = useCallback(
+    (nodeId: string) => {
+      const node = nodesRef.current.find((n) => n.id === nodeId)
+      if (!node) return
+      const cfg = (node.data as RFNodeData)?.config ?? {}
+      updateNode(nodeId, { config: { ...cfg, collapsed: !cfg.collapsed } })
+    },
+    [updateNode]
+  )
+
+  const flowNodeActions: FlowNodeActions = useMemo(
+    () => ({
+      copyNode: copyNodeFromToolbar,
+      disconnectNode,
+      deleteNode: deleteNodeFromToolbar,
+      cycleNoteColor,
+      toggleNoteCollapse,
+    }),
+    [copyNodeFromToolbar, disconnectNode, deleteNodeFromToolbar, cycleNoteColor, toggleNoteCollapse]
   )
 
   /* ================= C5 节点分组：创建 / 重命名 / 着色 / 删除 / 折叠 / 对齐 / 组内自动布局 ================= */
@@ -1628,8 +1711,9 @@ export default function FlowCanvas({
   )
 
   return (
-    <div className="flex h-full">
-      {/* 左侧节点库（可折叠；自身滚动，不撑高页面） */}
+    <FlowNodeActionsContext.Provider value={flowNodeActions}>
+      <div className="flex h-full">
+        {/* 左侧节点库（可折叠；自身滚动，不撑高页面） */}
       {paletteOpen ? (
         <div className="relative h-full">
           <NodePalette />
@@ -2192,7 +2276,8 @@ export default function FlowCanvas({
           </div>
         </div>
       )}
-    </div>
+      </div>
+    </FlowNodeActionsContext.Provider>
   )
 }
 

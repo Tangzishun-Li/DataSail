@@ -5,6 +5,7 @@ import { NOTE_COLORS, NOTE_FONT_SIZES, NODE_META } from '../types'
 import type { NodeType } from '../types'
 import type { RFNodeData } from '../lib/dsl'
 import type { ChartSpec } from './ChartView'
+import { useFlowNodeActions } from './flowNodeActions'
 
 // 按需加载 ECharts（~190KB gzip）：只有画布上出现图表节点小图时才拉取
 const ChartView = lazy(() => import('./ChartView'))
@@ -188,16 +189,114 @@ function ensureNodeStyles() {
 }
 ensureNodeStyles()
 
-export default function FlowNodeCard({ data, selected }: { data: RFNodeData; selected?: boolean }) {
+/* ---------- H3：节点 hover 快捷条 / 便签选中浮条（就近操作免右键） ----------
+ * 浮条定位在卡片右上角外缘（-top-2.5 -right-2.5），与 React Flow 选中态视觉区分：
+ * 深色毛玻璃胶囊 + 24px 图标钮；onPointerDown 拦截防误触拖拽，与 nodesDraggable 不冲突。
+ */
+const BAR_BASE =
+  'absolute -right-2.5 -top-2.5 z-20 flex items-center gap-0.5 rounded-[10px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_90%,transparent)] p-0.5 shadow-[0_8px_24px_rgba(0,0,0,0.5),0_1px_4px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-md transition-opacity duration-150 motion-reduce:transition-none'
+
+function ActionBtn({
+  dataAct,
+  label,
+  danger,
+  onClick,
+  children,
+}: {
+  dataAct: string
+  label: string
+  danger?: boolean
+  onClick: () => void
+  children: ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      data-act={dataAct}
+      title={label}
+      aria-label={label}
+      onClick={(e) => {
+        e.stopPropagation()
+        onClick()
+      }}
+      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-2)] transition-colors duration-100 active:scale-95 ${
+        danger
+          ? 'hover:bg-[color-mix(in_srgb,var(--danger)_16%,transparent)] hover:text-[#f87171]'
+          : 'hover:bg-white/10 hover:text-[var(--text)]'
+      }`}
+    >
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+        {children}
+      </svg>
+    </button>
+  )
+}
+
+/** 常规节点 hover 快捷条：复制 / 断开连线 / 删除（删除钮 hover 红色警示） */
+function NodeHoverBar({ nodeId }: { nodeId: string }) {
+  const actions = useFlowNodeActions()
+  if (!actions) return null
+  return (
+    <div
+      data-hover-bar
+      className={`${BAR_BASE} pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100`}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <ActionBtn dataAct="copy" label="复制节点（含连线）" onClick={() => actions.copyNode(nodeId)}>
+        <path d="M5 5h9v9H5z M2 11V2h9" />
+      </ActionBtn>
+      <ActionBtn dataAct="disconnect" label="断开所有连线" onClick={() => actions.disconnectNode(nodeId)}>
+        <path d="M8 1v6M8 8l4-4M8 8L4 4M8 8l4 4M8 8L4 12" />
+      </ActionBtn>
+      <ActionBtn dataAct="delete" danger label="删除节点" onClick={() => actions.deleteNode(nodeId)}>
+        <path d="M2 4h12 M6 4V2h4v2 M4 4l1 10h6l1-10" />
+      </ActionBtn>
+    </div>
+  )
+}
+
+/** 便签选中浮条：折叠 / 复制 / 改色（循环 NOTE_COLORS）/ 删除（A1-4 四钮适配版） */
+function NoteActionBar({ nodeId, selected, collapsed }: { nodeId: string; selected: boolean; collapsed: boolean }) {
+  const actions = useFlowNodeActions()
+  if (!actions) return null
+  return (
+    <div
+      data-note-bar
+      className={`${BAR_BASE} ${selected ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <ActionBtn dataAct="collapse" label={collapsed ? '展开便签' : '折叠便签'} onClick={() => actions.toggleNoteCollapse(nodeId)}>
+        <path d={collapsed ? 'M1 3l3 3 3-3' : 'M1 5l3-3 3 3'} />
+      </ActionBtn>
+      <ActionBtn dataAct="copy" label="复制便签" onClick={() => actions.copyNode(nodeId)}>
+        <path d="M5 5h9v9H5z M2 11V2h9" />
+      </ActionBtn>
+      <ActionBtn dataAct="color" label="改色（循环）" onClick={() => actions.cycleNoteColor(nodeId)}>
+        <path d="M8 1.8a6.2 6.2 0 1 0 0 12.4c1.2 0 1.6-.8 1.6-1.6 0-1 .8-1.5 1.7-1.5H12a2.9 2.9 0 0 0 2.9-2.9A6.2 6.2 0 0 0 8 1.8z" />
+        <circle cx="4.6" cy="6.4" r="0.9" fill="currentColor" stroke="none" />
+        <circle cx="8" cy="4.4" r="0.9" fill="currentColor" stroke="none" />
+        <circle cx="11.4" cy="6.4" r="0.9" fill="currentColor" stroke="none" />
+      </ActionBtn>
+      <ActionBtn dataAct="delete" danger label="删除便签" onClick={() => actions.deleteNode(nodeId)}>
+        <path d="M2 4h12 M6 4V2h4v2 M4 4l1 10h6l1-10" />
+      </ActionBtn>
+    </div>
+  )
+}
+
+export default function FlowNodeCard({ id, data, selected }: { id: string; data: RFNodeData; selected?: boolean }) {
   const meta = NODE_META[data.nodeType]
   const accent = nodeAccent(data.nodeType)
   // 便签节点：纯注释卡片，无连接点；底色/字号来自 config（C9）
   if (data.nodeType === 'note') {
     const c = NOTE_COLORS[data.config?.color] ?? NOTE_COLORS.yellow
     const fs = NOTE_FONT_SIZES[data.config?.font_size] ?? NOTE_FONT_SIZES.md
+    const collapsed = !!data.config?.collapsed
     return (
       <div
-        className={`ds-node-card w-44 rounded-[12px] border bg-[#26262b]/95 ${selected ? 'ds-node-select' : 'ds-node-enter'} ${
+        className={`ds-node-card relative w-44 rounded-[12px] border bg-[#26262b]/95 ${selected ? 'ds-node-select' : 'ds-node-enter'} ${
           data.leaving ? 'ds-node-leave' : ''
         }`}
         style={
@@ -212,18 +311,23 @@ export default function FlowNodeCard({ data, selected }: { data: RFNodeData; sel
               }
         }
       >
+        {/* H3：便签选中浮条（折叠/复制/改色/删除），浮在卡片右上角外缘 */}
+        <NoteActionBar nodeId={id} selected={!!selected} collapsed={collapsed} />
         <div className="flex items-center gap-1.5 border-b px-3 py-1.5" style={{ borderColor: `${c.border}33` }}>
           <NodeIcon type="note" accent={accent} />
           <span className="truncate text-[13px] font-semibold" style={{ color: c.text }}>
             {data.label || '便签'}
           </span>
         </div>
-        <div
-          className={`whitespace-pre-wrap break-words px-3 py-2 leading-relaxed ${fs.cls}`}
-          style={{ color: c.text }}
-        >
-          {data.config?.text || <span className="opacity-60">双击编辑便签内容…</span>}
-        </div>
+        {!collapsed && (
+          <div
+            data-note-body
+            className={`whitespace-pre-wrap break-words px-3 py-2 leading-relaxed ${fs.cls}`}
+            style={{ color: c.text }}
+          >
+            {data.config?.text || <span className="opacity-60">双击编辑便签内容…</span>}
+          </div>
+        )}
       </div>
     )
   }
@@ -256,12 +360,14 @@ export default function FlowNodeCard({ data, selected }: { data: RFNodeData; sel
     <div
       key={flashKey}
       data-node-type={data.nodeType}
-      className={`ds-node-card relative rounded-[12px] border bg-[var(--bg2)] ${data.flash ? 'node-flash' : ''} ${
+      className={`ds-node-card group relative rounded-[12px] border bg-[var(--bg2)] ${data.flash ? 'node-flash' : ''} ${
         selected ? 'ds-node-select' : 'ds-node-enter'
       } ${data.leaving ? 'ds-node-leave' : ''} ${selected ? 'ring-2 ring-[#3b82f6]/25' : ''}`}
       style={cardStyle}
     >
       <Handle type="target" position={Position.Left} />
+      {/* H3：hover 快捷条（复制/断开连线/删除），浮在卡片右上角外缘 */}
+      <NodeHoverBar nodeId={id} />
       {/* UI-T6：试运行状态点（左上角，成功绿/失败红 + 脉冲），保留右上角文字角标 */}
       {status && (
         <span
