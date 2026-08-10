@@ -124,16 +124,17 @@ def main():
 
         # 审计日志页：筛选 action=create + resource=flow
         page.goto(BASE + "/#/audit-logs")
-        page.wait_for_selector("h1:has-text('审计日志')", timeout=10000)
+        page.wait_for_selector("h1:has-text('审计日志')", timeout=30000)
         page.locator("select.input").nth(0).select_option("create")
         page.locator("select.input").nth(1).select_option("flow")
         page.click("button:has-text('查询')")
-        page.wait_for_timeout(1200)
+        # 等待列表加载出数据行（机器高负载时响应慢，放宽等待）
+        page.wait_for_selector("tbody tr:not(:has(td[colspan]))", timeout=30000)
         rows_visible = page.locator("tbody tr:not(:has(td[colspan]))").count()
         check("筛选后表格出现 create/flow 行", rows_visible >= 3, f"rows={rows_visible}")
 
         # 导出 CSV：沿用筛选条件
-        with page.expect_download(timeout=20000) as dl_info:
+        with page.expect_download(timeout=60000) as dl_info:
             page.click("[data-testid=audit-export-csv]")
         dl = dl_info.value
         check("下载文件名 audit_logs_YYYYMMDD_HHMMSS.csv", dl.suggested_filename.startswith("audit_logs_") and dl.suggested_filename.endswith(".csv"),
@@ -147,7 +148,7 @@ def main():
         check("下载 CSV 含中文流程名", any("甲" in json.loads(r[6])["name"] for r in lines[1:] if r[6]))
 
         # 连续导出：按钮导出中禁用（防重复点击），下载完成后可再次导出
-        with page.expect_download(timeout=20000) as dl_info2:
+        with page.expect_download(timeout=60000) as dl_info2:
             page.click("[data-testid=audit-export-csv]")
         check("再次导出仍可触发下载", dl_info2.value.suggested_filename.endswith(".csv"))
 
