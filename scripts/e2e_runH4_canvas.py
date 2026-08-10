@@ -289,18 +289,19 @@ def main():
               f"{transform_before} -> {transform_after_pan}")
 
         # ============ 5. 设置页 S1 ============
+        # INTEG-H5 适配：设置页左分组导航（H5 落地），原「偏好」tab 更名「默认配置」
         page.goto(BASE + "/#/settings")
-        page.wait_for_selector("text=偏好", timeout=15000)
+        page.wait_for_selector("text=默认配置", timeout=15000)
         # 用 button 定位（text= 会命中外层容器，点击中心可能落到相邻 tab）
-        page.locator("button", has_text="偏好").first.click()
+        page.locator("button", has_text="默认配置").first.click()
         page.wait_for_selector("text=缩放控件自动收起", timeout=10000)
         check("S1 含「缩放控件自动收起」开关", True)
         toggle = page.locator('[role="switch"]')
         # 当前应为开（前面已恢复默认）
         page.evaluate("localStorage.removeItem('datasail:pref:controls_auto_collapse')")
         page.reload()
-        page.wait_for_selector("text=偏好", timeout=15000)
-        page.locator("button", has_text="偏好").first.click()
+        page.wait_for_selector("text=默认配置", timeout=15000)
+        page.locator("button", has_text="默认配置").first.click()
         page.wait_for_selector('[role="switch"]', timeout=10000)
         check("自动收起开关默认开", toggle.get_attribute("aria-checked") == "true")
         toggle.click()

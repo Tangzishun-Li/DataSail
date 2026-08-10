@@ -215,8 +215,10 @@ def main():
         browser.close()
 
     # ============ 11. 清理：删除冒烟流程（运行记录随流程级联删除） ============
+    # INTEG-H6 适配：DELETE 已走软删除（流程进回收站、运行记录保留），改用 permanent 彻底删除
     for fid in created_ids:
         api(f"/api/flows/{fid}", "DELETE", token=token)
+        api(f"/api/flows/{fid}/permanent", "DELETE", token=token)
     _, runs_after = api("/api/runs?days=1&limit=500", token=token)
     leftover = [r for r in runs_after.get("items", []) if ok_name in (r.get("flow_name") or "") or bad_name in (r.get("flow_name") or "")]
     check("清理：冒烟流程与运行记录已删除", not leftover, f"残留 {len(leftover)}")
