@@ -2,11 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Edge, Node } from '@xyflow/react'
 import { dataSourceApi, filesApi } from '../api/client'
-<<<<<<< HEAD
-import { NODE_META, NOTE_COLORS, NOTE_FONT_SIZES, NOTE_WIDTH_DEFAULT, clampNoteWidth } from '../types'
-=======
-import { NODE_META, NOTE_COLORS, NOTE_FONT_SIZES, NOTE_ICONS } from '../types'
->>>>>>> data/t_0833e97a-affine-m5-emoji
+import { NODE_META, NOTE_COLORS, NOTE_FONT_SIZES, NOTE_ICONS, NOTE_WIDTH_DEFAULT, clampNoteWidth } from '../types'
 import type { StartParam, TableSchema } from '../types'
 import type { RFNodeData } from '../lib/dsl'
 import { MultiSelect, Segmented, Select, Toggle } from './ui'
@@ -1027,7 +1023,6 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
                 onChange={(v) => patchCfg({ font_size: v })}
                 optionLabels={Object.fromEntries(Object.entries(NOTE_FONT_SIZES).map(([k, v]) => [k, v.name]))}
               />
-<<<<<<< HEAD
               {/* M4：便签宽度可配（默认 224，范围 160-480），存 config.width 随 DSL 持久化 */}
               <Field label="宽度" hint="160–480 px，刷新后保持">
                 <Input
@@ -1035,7 +1030,7 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
                   onChange={(v) => patchCfg({ width: clampNoteWidth(Number(v)) })}
                   type="number"
                 />
-=======
+              </Field>
               <Field label="图标" hint="便签左上角显示（点预设或自定义输入；再点已选中的预设可清除）">
                 <div className="flex flex-wrap gap-1">
                   {NOTE_ICONS.map((it) => (
@@ -1074,7 +1069,6 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
                     </button>
                   ) : null}
                 </div>
->>>>>>> data/t_0833e97a-affine-m5-emoji
               </Field>
             </>
           )}
