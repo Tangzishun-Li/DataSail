@@ -115,3 +115,93 @@ def test_meta_updates_invalid_payload_502(client, monkeypatch):
     r = client.get("/api/meta/updates")
     assert r.status_code == 502
     assert "latest_version" in r.json()["detail"]
+
+
+# ---------- J2 更新体验：GitHub Releases API 解析 + 新字段 ----------
+
+GITHUB_URL = "https://api.github.com/repos/example/datasail/releases/latest"
+
+
+def test_meta_updates_github_releases_parse(client, monkeypatch):
+    """UPDATE_URL 指向 GitHub Releases latest API → 自动解析 tag_name/body/assets。"""
+    monkeypatch.setattr(meta_module.settings, "update_url", GITHUB_URL)
+    monkeypatch.setattr(
+        "httpx.get",
+        lambda url, timeout: _FakeResp(
+            {
+                "tag_name": "v1.2.0",
+                "name": "v1.2.0",
+                "body": "新版本特性：\n- 发现新版本弹窗\n- 一键跳转下载",
+                "assets": [
+                    {"name": "source.zip", "browser_download_url": "https://github.com/example/datasail/archive/refs/tags/v1.2.0.zip"},
+                    {"name": "DataSail_1.2.0.dmg", "browser_download_url": "https://github.com/example/datasail/releases/download/v1.2.0/DataSail_1.2.0.dmg"},
+                ],
+            }
+        ),
+    )
+    r = client.get("/api/meta/updates")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["latest_version"] == "v1.2.0"
+    assert body["release_notes"] == "新版本特性：\n- 发现新版本弹窗\n- 一键跳转下载"
+    assert body["download_url"] == "https://github.com/example/datasail/releases/download/v1.2.0/DataSail_1.2.0.dmg"
+
+
+def test_meta_updates_github_prefers_installer_asset(client, monkeypatch):
+    """GitHub assets 乱序 → 优先选安装包扩展名（.exe），而非第一个 asset。"""
+    monkeypatch.setattr(meta_module.settings, "update_url", GITHUB_URL)
+    monkeypatch.setattr(
+        "httpx.get",
+        lambda url, timeout: _FakeResp(
+            {
+                "tag_name": "v1.2.0",
+                "body": "fix",
+                "assets": [
+                    {"name": "checksums.txt", "browser_download_url": "https://x/checksums.txt"},
+                    {"name": "DataSail-Setup-1.2.0.exe", "browser_download_url": "https://x/DataSail-Setup-1.2.0.exe"},
+                ],
+            }
+        ),
+    )
+    body = client.get("/api/meta/updates").json()
+    assert body["download_url"] == "https://x/DataSail-Setup-1.2.0.exe"
+
+
+def test_meta_updates_github_without_assets(client, monkeypatch):
+    """GitHub release 无 assets → 响应无 download_url 字段，release_notes 仍在。"""
+    monkeypatch.setattr(meta_module.settings, "update_url", GITHUB_URL)
+    monkeypatch.setattr("httpx.get", lambda url, timeout: _FakeResp({"tag_name": "v1.2.0", "body": "fix"}))
+    body = client.get("/api/meta/updates").json()
+    assert body == {"latest_version": "v1.2.0", "release_notes": "fix"}
+
+
+def test_meta_updates_github_missing_tag_name_502(client, monkeypatch):
+    """GitHub 响应缺 tag_name → 502 格式提示（含字段名）。"""
+    monkeypatch.setattr(meta_module.settings, "update_url", GITHUB_URL)
+    monkeypatch.setattr("httpx.get", lambda url, timeout: _FakeResp({"body": "fix"}))
+    r = client.get("/api/meta/updates")
+    assert r.status_code == 502
+    assert "tag_name" in r.json()["detail"]
+
+
+def test_meta_updates_plain_json_new_fields_passthrough(client, monkeypatch):
+    """自托管 JSON 显式提供 release_notes/download_url → 原样透传（不破坏旧 notes 兼容）。"""
+    monkeypatch.setattr(meta_module.settings, "update_url", "https://example.com/updates.json")
+    monkeypatch.setattr(
+        "httpx.get",
+        lambda url, timeout: _FakeResp(
+            {
+                "latest_version": "0.3.0",
+                "notes": "旧字段",
+                "release_notes": "新字段说明",
+                "download_url": "https://example.com/datasail/DataSail-0.3.0.dmg",
+            }
+        ),
+    )
+    body = client.get("/api/meta/updates").json()
+    assert body == {
+        "latest_version": "0.3.0",
+        "notes": "旧字段",
+        "release_notes": "新字段说明",
+        "download_url": "https://example.com/datasail/DataSail-0.3.0.dmg",
+    }
