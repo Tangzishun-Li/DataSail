@@ -1,6 +1,7 @@
 // 内置官方文档：快速开始 / 数据源 / 节点参考 / DSL 双轨 / API 调用 / API Key / 思维链示例
 // 左侧固定侧边目录（滚动高亮 + 小节缩进），窄屏降级为可折叠目录
 import { useEffect, useState, type ReactNode } from 'react'
+import { useLocation } from 'react-router-dom'
 
 interface TocSub {
   id: string
@@ -426,6 +427,17 @@ function TocMobile({ active, onJump }: { active: string; onJump: (id: string) =>
 export default function DocsPage() {
   const [active, setActive] = useState(SECTIONS[0].id)
   const [anchor, setAnchor] = useState(SECTIONS[0].id)
+  const location = useLocation()
+
+  // M7：深链直达——从空画布「查看示例」等入口带 #sec-xxx 进入时，滚动到对应小节
+  useEffect(() => {
+    const id = location.hash.replace(/^#/, '')
+    if (!id) return
+    const t = window.setTimeout(() => {
+      document.getElementById(id)?.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' })
+    }, 80)
+    return () => window.clearTimeout(t)
+  }, [location.hash])
 
   // 滚动监听：当前视口内的章节 / 小节高亮（目录激活项跟随）
   useEffect(() => {

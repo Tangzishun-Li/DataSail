@@ -532,7 +532,26 @@ export default function FlowsPage() {
         <LoadError message={`流程列表加载失败：${loadError}`} onRetry={load} />
       ) : flows.length === 0 ? (
         filter === 'archived' ? (
-          <EmptyState title="没有归档的流程" description="把不再使用的流程归档到这里，可随时取消归档" />
+          <EmptyState
+            title="没有归档的流程"
+            description="把不再使用的流程归档到这里，可随时取消归档"
+            action={
+              <button onClick={() => setFilter('all')} className="btn">
+                返回全部流程
+              </button>
+            }
+            secondaryAction={
+              <button
+                onClick={() => {
+                  setFilter('all')
+                  setCreating(true)
+                }}
+                className="btn btn-primary"
+              >
+                去创建流程
+              </button>
+            }
+          />
         ) : (
           <EmptyState
             title="还没有流程"

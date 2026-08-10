@@ -1045,7 +1045,7 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
                 value={cfg.condition}
                 onChange={(v) => patchCfg({ condition: v })}
                 rows={4}
-                placeholder="stock < 20"
+                placeholder="输入 @ 引用字段"
                 hint="可引用记录字段与「开始」节点参数；支持比较/算术/布尔运算。"
               />
               <div className="rounded-md border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-3 py-2 text-[11px] leading-relaxed text-[#fcd34d]">
