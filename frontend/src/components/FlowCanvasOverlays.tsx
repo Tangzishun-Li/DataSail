@@ -1,31 +1,99 @@
 /* FlowCanvas 浮层组件：中文缩放控件 / 节点悬浮预览 / 节点搜索浮层 / 快捷键面板。
  * 从 FlowCanvas 拆出（A6 结构优化）：纯展示组件与画布主逻辑解耦。 */
-import type { RefObject } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { CSSProperties, RefObject } from 'react'
 import type { Node } from '@xyflow/react'
 import { NODE_META } from '../types'
 import type { RFNodeData } from '../lib/dsl'
 import { nodeAccent } from './FlowNodeCard'
 
-/* ============ 自定义中文缩放控件（替代默认英文 Controls，含 C1 缩放百分比显示与 50%/100%/适应画布预设） ============ */
+/* ============ 自定义中文缩放控件（替代默认英文 Controls，含 C1 缩放百分比显示与 50%/100%/适应画布预设） ============
+ * H4：自动收起（默认开）——鼠标离开 2s 收成单个百分比圆钮（180ms ds-pop 悬停展开）；
+ * 开关由设置页 S1 持久化到 prefs，经 autoCollapse prop 传入。 */
 export function CustomControls({
   zoomPct,
   onZoomIn,
   onZoomOut,
   onFit,
   onZoomTo,
+  autoCollapse = true,
 }: {
   zoomPct: number
   onZoomIn: () => void
   onZoomOut: () => void
   onFit: () => void
   onZoomTo: (pct: number) => void
+  autoCollapse?: boolean
 }) {
+  const [collapsed, setCollapsed] = useState(false)
+  const rootRef = useRef<HTMLElement | null>(null)
+  const leaveTimer = useRef<number | null>(null)
+  const pointerInside = useRef(false)
+  const setRootRef = (el: HTMLElement | null) => {
+    rootRef.current = el
+  }
+  const clearTimer = () => {
+    if (leaveTimer.current !== null) {
+      window.clearTimeout(leaveTimer.current)
+      leaveTimer.current = null
+    }
+  }
+  /* H4 自动收起：document mousemove + getBoundingClientRect 判定悬停。
+   * 不用 React onMouseLeave —— 收起↔展开会替换根元素（DOM 交换），浏览器对静止指针下的 DOM 替换
+   * 不派发 mouseout（下一次 mousemove 的 mouseout 落在已脱离文档的旧元素上，leave 事件丢失，
+   * 表现为悬停展开后移开不再收起）；矩形判定与 DOM 交换无关，天然免疫。 */
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      const el = rootRef.current
+      if (!el) return
+      const r = el.getBoundingClientRect()
+      const inside =
+        e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom
+      if (inside === pointerInside.current) return
+      pointerInside.current = inside
+      if (!autoCollapse) return
+      clearTimer()
+      if (inside) {
+        setCollapsed(false)
+      } else {
+        leaveTimer.current = window.setTimeout(() => setCollapsed(true), 2000)
+      }
+    }
+    window.addEventListener('mousemove', onMove)
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      clearTimer()
+    }
+  }, [autoCollapse])
+  const popStyle = { '--dur': '180ms' } as CSSProperties
   const btn =
     'flex h-7 w-14 items-center justify-center text-[#a1a1aa] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7]'
   const presetBtn =
     'flex h-7 w-14 items-center justify-center text-[11px] text-[#a1a1aa] transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7]'
+  /* 收起态：单个百分比圆钮（悬停/点击展开） */
+  if (autoCollapse && collapsed) {
+    return (
+      <button
+        ref={setRootRef}
+        className="ds-pop motion-reduce:animate-none absolute bottom-3 left-3 z-10 flex h-11 w-11 items-center justify-center rounded-full border border-[#333338] bg-[#1c1c1f]/90 font-mono text-[11px] tabular-nums text-[#a1a1aa] shadow-lg backdrop-blur transition-colors hover:bg-[#2b2b30] hover:text-[#e4e4e7]"
+        style={popStyle}
+        onClick={(e) => {
+          e.stopPropagation()
+          setCollapsed(false)
+        }}
+        title={`缩放控件（当前 ${Math.round(zoomPct)}%）· 悬停展开`}
+        aria-label="展开缩放控件"
+      >
+        {Math.round(zoomPct)}%
+      </button>
+    )
+  }
   return (
-    <div className="absolute bottom-3 left-3 z-10 flex flex-col overflow-hidden rounded-lg border border-[#333338] bg-[#1c1c1f]/90 shadow-lg backdrop-blur">
+    <div
+      ref={setRootRef}
+      className="ds-pop motion-reduce:animate-none absolute bottom-3 left-3 z-10 flex flex-col overflow-hidden rounded-lg border border-[#333338] bg-[#1c1c1f]/90 shadow-lg backdrop-blur"
+      style={popStyle}
+    >
       <button className={btn} onClick={onZoomIn} title="放大（Ctrl+滚轮）" aria-label="放大">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
           <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
@@ -54,6 +122,55 @@ export function CustomControls({
       <button className={presetBtn} onClick={onFit} title="适应画布" aria-label="适应画布">
         适应画布
       </button>
+    </div>
+  )
+}
+
+/* ============ H4：首次进入操作提示（localStorage ds_canvas_hint_seen） ============
+ * 挂载时若无标记 → 缩放控件上方气泡，7s 自动消失（不持久化，下次进入仍会提示）；
+ * 勾选「不再提示」→ 写入 localStorage，此后不再出现。
+ * 注：DataSail 缩放控件位于左下（AFFiNE 在右下），气泡锚定在缩放控件上方。 */
+export function FirstRunHint() {
+  const [visible, setVisible] = useState(() => {
+    try {
+      return !localStorage.getItem('ds_canvas_hint_seen')
+    } catch {
+      return false
+    }
+  })
+  useEffect(() => {
+    if (!visible) return
+    const t = window.setTimeout(() => setVisible(false), 7000)
+    return () => window.clearTimeout(t)
+  }, [visible])
+  const dismissForever = () => {
+    try {
+      localStorage.setItem('ds_canvas_hint_seen', '1')
+    } catch {
+      /* ignore */
+    }
+    setVisible(false)
+  }
+  if (!visible) return null
+  return (
+    <div
+      data-testid="ds-first-run-hint"
+      className="ds-pop motion-reduce:animate-none absolute bottom-56 left-3 z-20 w-[300px] rounded-lg border border-[#3b82f6]/30 bg-[#1c1c1f]/95 p-3 shadow-xl backdrop-blur"
+      style={{ '--dur': '180ms' } as CSSProperties}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="text-[11px] leading-relaxed text-[#e4e4e7]">
+        滚轮缩放 · 中/右键拖动平移 · Ctrl+滚轮缩放 · 双击节点聚焦
+      </div>
+      <label className="mt-2 flex w-fit cursor-pointer select-none items-center gap-1.5 text-[10px] text-[#6f6f78] hover:text-[#a1a1aa]">
+        <input
+          type="checkbox"
+          className="h-3 w-3 accent-[#3b82f6]"
+          onChange={dismissForever}
+          aria-label="不再提示"
+        />
+        不再提示
+      </label>
     </div>
   )
 }
