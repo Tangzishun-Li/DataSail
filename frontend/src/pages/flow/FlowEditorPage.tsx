@@ -18,7 +18,7 @@ import RunDetailDrawer from '../../components/RunDetailDrawer'
 import AiExplainDialog from '../../components/AiExplainDialog'
 import { applyLayout, needsLayout } from '../../lib/layout'
 import { copyText } from '../../lib/clipboard'
-import { fmtTime } from '../../lib/time'
+import { fmtRelative, fmtTime } from '../../lib/time'
 import { EXPORT_NODE_WARN, exportFlowImage } from '../../lib/canvasExport'
 import { toast } from '../../lib/toast'
 import { checkFlowHealth } from '../../lib/healthcheck'
@@ -2861,7 +2861,16 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
 
 /* ============ Run 13：测试用例集弹窗（保存参数集 + 期望输出，一键回归） ============ */
 
-type TestCaseItem = { id: number; name: string; params: Record<string, any>; expected: any; created_at: string | null }
+type TestCaseItem = {
+  id: number
+  name: string
+  params: Record<string, any>
+  expected: any
+  created_at: string | null
+  /** W3：最近一次运行结果（null = 从未跑过；false = 上次失败） */
+  last_pass: boolean | null
+  last_run_at: string | null
+}
 
 function TestCasesDialog({
   flowId,
@@ -2922,6 +2931,7 @@ function TestCasesDialog({
       const r = await testcaseApi.runAll(flowId)
       setResult(r)
       flash(true, `回归完成：${r.passed}/${r.total} 通过`)
+      await load() // W3：结果已落库，刷新列表让「上次结果」徽标即时更新
     } catch (e: any) {
       setErr(e.message || '回归失败')
     } finally {
@@ -2935,6 +2945,7 @@ function TestCasesDialog({
       const r = await testcaseApi.run(id)
       const label = r.pass ? '通过' : `失败：${r.detail || r.error || ''}`
       flash(r.pass, `用例「${r.name}」${label}`)
+      await load() // W3：结果已落库，刷新列表让「上次结果」徽标即时更新
     } catch (e: any) {
       setErr(e.message || '运行失败')
     }
@@ -3005,6 +3016,7 @@ function TestCasesDialog({
                   <th className="px-3 py-2 font-medium">用例</th>
                   <th className="px-3 py-2 font-medium">参数</th>
                   <th className="px-3 py-2 font-medium">期望行数</th>
+                  <th className="px-3 py-2 font-medium">上次结果</th>
                   <th className="px-3 py-2 font-medium">操作</th>
                 </tr>
               </thead>
@@ -3019,6 +3031,21 @@ function TestCasesDialog({
                     </td>
                     <td className="px-3 py-2 font-mono text-[11px] text-[var(--text-2)]">
                       {Array.isArray(c.expected) ? c.expected.length : c.expected?.count ?? '—'}
+                    </td>
+                    {/* W3：上次结果徽标 —— 通过绿 / 失败红 / 从未跑过灰（复用 MonitorPage 状态徽标样式） */}
+                    <td className="whitespace-nowrap px-3 py-2">
+                      {c.last_pass === null || c.last_pass === undefined ? (
+                        <span className="badge">从未跑过</span>
+                      ) : (
+                        <>
+                          <span className={`badge ${c.last_pass ? 'badge-green' : 'badge-red'}`}>
+                            {c.last_pass ? '通过' : '失败'}
+                          </span>
+                          <span className="ml-1.5 text-[10px] text-[var(--text-3)]" title={c.last_run_at ?? undefined}>
+                            {fmtRelative(c.last_run_at, '')}
+                          </span>
+                        </>
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2">
                       <button onClick={() => runOne(c.id)} className="btn px-2 py-1 text-[10px]">
