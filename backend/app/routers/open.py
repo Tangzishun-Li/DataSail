@@ -197,15 +197,23 @@ def _build_flow(flow: Flow, dsl: dict) -> FlowModel:
         raise HTTPException(status_code=422, detail=f"DSL 校验失败: {exc}") from exc
 
 
-def _execute(db: Session, flow_id: int, version: str, params: dict[str, Any], output_node: str | None = None) -> dict:
-    """加载版本 → 校验 → 执行。返回 {output, outputs, duration_ms, error}。
+def _execute(
+    db: Session,
+    flow_id: int,
+    version: str,
+    params: dict[str, Any],
+    output_node: str | None = None,
+    cancel_check: Any = None,
+) -> dict:
+    """加载版本 → 校验 → 执行。返回 {output, outputs, duration_ms, error, cancelled}。
 
     output_node 非空时（Run 13 多输出端点 ?output=<node_id>），返回指定输出节点的结果；
     否则返回最后执行的输出节点（与旧行为一致）。
+    cancel_check（L2）：引擎协作式取消检查闭包（非空时每节点前 / SQL 分批读取内检查）。
     """
     flow, dsl = _load_version(db, flow_id, version)
     f = _build_flow(flow, dsl)
-    engine = build_engine(db)
+    engine = build_engine(db, cancel_check=cancel_check)
     result = engine.run(f, params)
     # W1：SQL 节点结果被 max_rows 截断 → 按节点收集提示文案，随响应 meta 透出
     warnings = {
@@ -227,6 +235,7 @@ def _execute(db: Session, flow_id: int, version: str, params: dict[str, Any], ou
         "duration_ms": result.duration_ms,
         "error": result.error,
         "warnings": warnings,
+        "cancelled": result.cancelled,
     }
 
 
@@ -414,9 +423,55 @@ def _handle_open(
             status_code=400,
             detail="stream 与 page/page_size 互斥：大结果请用 stream=1 流式取数，分页请单独使用 page/page_size",
         )
-    executed = _execute(db, flow_id, version, params, output_node)
+    # L2：先落 running 行（拿 run_id 供监控页取消），执行结束复用该行写终态
+    from .. import cancellation
+    from ..runner import build_cancel_check, start_run
+
+    run = start_run(
+        db,
+        flow_id=flow_id,
+        version=version,
+        api_key_id=api_key_id,
+        source="open",
+        params_keys=list(params.keys()),
+        params=params,
+    )
+    cancellation.register(run.id)
+    try:
+        executed = _execute(
+            db, flow_id, version, params, output_node,
+            cancel_check=build_cancel_check(run.id),
+        )
+    except HTTPException:
+        # 校验/取数失败（版本 404、DSL 422、输出节点 404）：执行未开始即失败，
+        # 不落运行历史（与旧行为一致）——删掉刚建的 running 行，避免残留死行
+        db.delete(run)
+        db.commit()
+        raise
+    finally:
+        cancellation.finish(run.id)
     error = executed["error"]
     if error:
+        if executed["cancelled"]:
+            # L2：运行被用户取消——落终态 cancelled，不触发失败通知，返回 503 提示
+            record_run(
+                db,
+                run=run,
+                flow_id=flow_id,
+                version=version,
+                api_key_id=api_key_id,
+                source="open",
+                status="cancelled",
+                duration_ms=executed["duration_ms"],
+                error=error,
+                params_keys=list(params.keys()),
+                params=params,
+            )
+            logger.warning(
+                "open api call cancelled flow_id=%s version=%s run_id=%s duration_ms=%s api_key_id=%s",
+                flow_id, version, run.id, executed["duration_ms"], api_key_id,
+            )
+            raise HTTPException(status_code=503, detail=error)
         logger.warning(
             "open api call flow_id=%s version=%s status=error duration_ms=%s api_key_id=%s error=%s",
             flow_id,
@@ -427,6 +482,7 @@ def _handle_open(
         )
         record_run(
             db,
+            run=run,
             flow_id=flow_id,
             version=version,
             api_key_id=api_key_id,
@@ -459,6 +515,7 @@ def _handle_open(
     )
     record_run(
         db,
+        run=run,
         flow_id=flow_id,
         version=version,
         api_key_id=api_key_id,

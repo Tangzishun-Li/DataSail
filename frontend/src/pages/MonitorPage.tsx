@@ -37,6 +37,8 @@ const STATUS_LABEL: Record<string, string> = {
   ok: '成功',
   error: '失败',
   rate_limited: '限流',
+  running: '运行中',
+  cancelled: '已取消',
 }
 
 /* ---------- W5 CSV 导出：前端拼 CSV（UTF-8 带 BOM，Excel 打开中文不乱码） ---------- */
@@ -333,11 +335,13 @@ function RangeSwitcher({
   )
 }
 
-/* ---------- 运行状态徽章：成功绿 / 失败红 / 限流黄 / 运行中蓝 + 脉冲点 ---------- */
+/* ---------- 运行状态徽章：成功绿 / 失败红 / 限流黄 / 已取消紫 / 运行中蓝 + 脉冲点 ---------- */
 function StatusBadge({ status }: { status: string }) {
   if (status === 'ok') return <span className="badge badge-green">成功</span>
   if (status === 'error') return <span className="badge badge-red">失败</span>
   if (status === 'rate_limited') return <span className="badge badge-amber">限流</span>
+  // L2：已取消（用户主动中止）用紫色徽标，与「失败」红色区分
+  if (status === 'cancelled') return <span className="badge badge-violet">已取消</span>
   if (status === 'running')
     return (
       <span className="badge badge-blue flex items-center gap-1.5">
@@ -697,6 +701,10 @@ export default function MonitorPage() {
   const [cleanupStep, setCleanupStep] = useState<'form' | 'confirm'>('form')
   const [cleaning, setCleaning] = useState(false)
 
+  // L2：取消运行中的执行（确认弹窗 → POST cancel → SSE/轮询刷新）
+  const [cancellingRun, setCancellingRun] = useState<FlowRun | null>(null)
+  const [cancelling, setCancelling] = useState(false)
+
   // S2：最近运行列表（全部来源，点行进详情抽屉）
   const [recent, setRecent] = useState<FlowRun[] | null>(null)
   const [recentError, setRecentError] = useState('')
@@ -840,7 +848,14 @@ export default function MonitorPage() {
     loadRuns()
     const dispose = connectSse(
       (e) => {
-        if (e.type === 'run.completed' || e.type === 'run.failed') refresh()
+        // L2：run.started（开始执行）/ run.cancelled（被取消）同样即时刷新
+        if (
+          e.type === 'run.completed' ||
+          e.type === 'run.failed' ||
+          e.type === 'run.started' ||
+          e.type === 'run.cancelled'
+        )
+          refresh()
       },
       { onStatusChange: (s) => setSseLive(s === 'open') },
     )
@@ -946,6 +961,30 @@ export default function MonitorPage() {
       setDiffLoading(false)
     }
   }
+
+  /** L2：取消运行（确认弹窗 → POST /api/runs/{id}/cancel → 刷新列表与统计） */
+  const doCancelRun = useCallback(async () => {
+    if (!cancellingRun || cancelling) return
+    setCancelling(true)
+    try {
+      const res = await runsApi.cancel(cancellingRun.id)
+      if (res.status === 'cancelled') {
+        toast.success(`运行 #${cancellingRun.id} 已取消`)
+      } else {
+        toast.success(`已请求取消运行 #${cancellingRun.id}，引擎将在下一个检查点中止`)
+      }
+      setCancellingRun(null)
+      loadRuns()
+      load()
+    } catch (e: any) {
+      toast.error(e.status === 409 ? '该运行已结束，无法取消' : `取消失败：${e.message}`)
+      setCancellingRun(null)
+      loadRuns()
+      load()
+    } finally {
+      setCancelling(false)
+    }
+  }, [cancellingRun, cancelling, loadRuns, load])
 
   /** H1：删除单条运行记录（确认弹窗 → 调接口 → 刷新列表与统计） */
   const doDeleteRun = useCallback(async () => {
@@ -1271,6 +1310,9 @@ export default function MonitorPage() {
                           {r.status === 'ok' && <span className="text-[#86efac]">成功</span>}
                           {r.status === 'error' && <span className="text-[#fca5a5]">失败</span>}
                           {r.status === 'rate_limited' && <span className="text-[#fcd34d]">限流</span>}
+                          {/* L2：运行中 / 已取消状态（区别于失败） */}
+                          {r.status === 'running' && <span className="text-[#93c5fd]">运行中</span>}
+                          {r.status === 'cancelled' && <span className="text-[#c4b5fd]">已取消</span>}
                         </td>
                         <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{fmtMs(r.duration_ms)}</td>
                         <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{r.row_count}</td>
@@ -1304,8 +1346,8 @@ export default function MonitorPage() {
             <div className="w-28">
               <Select
                 value={statusFilter}
-                options={['', 'ok', 'error', 'rate_limited']}
-                optionLabels={{ '': '全部状态', ok: '成功', error: '失败', rate_limited: '限流' }}
+                options={['', 'ok', 'error', 'rate_limited', 'running', 'cancelled']}
+                optionLabels={{ '': '全部状态', ok: '成功', error: '失败', rate_limited: '限流', running: '运行中', cancelled: '已取消' }}
                 onChange={(v) => setStatusFilter(String(v))}
               />
             </div>
@@ -1390,6 +1432,19 @@ export default function MonitorPage() {
                     </td>
                     <td className="whitespace-nowrap text-right">
                       <div className="flex items-center justify-end gap-1.5">
+                        {r.status === 'running' && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setCancellingRun(r)
+                            }}
+                            title="请求取消该运行（引擎在下一个检查点中止，结果不落快照）"
+                            className="btn btn-ghost px-2 py-1 text-[11px] text-[#f59e0b] hover:bg-[#f59e0b]/10"
+                            data-testid={`btn-cancel-run-${r.id}`}
+                          >
+                            取消
+                          </button>
+                        )}
                         <button
                           onClick={(e) => {
                             e.stopPropagation()
@@ -1469,6 +1524,30 @@ export default function MonitorPage() {
           error={runDetailError}
           onRetry={() => runDetail && openRunDetail(runDetail)}
           onClose={() => setRunDetail(null)}
+          onCancelled={() => {
+            // L2：抽屉里取消成功后关闭抽屉并刷新（SSE/轮询双路径兜底）
+            setRunDetail(null)
+            refresh()
+          }}
+        />
+      )}
+
+      {/* L2：取消运行确认弹窗（防误触；取消是协作式的，结果不落快照） */}
+      {cancellingRun && (
+        <ConfirmDialog
+          title="取消运行"
+          danger
+          confirmText="取消运行"
+          message={
+            <>
+              确定取消运行记录 <span className="font-mono">#{cancellingRun.id}</span>
+              {cancellingRun.flow_name ? `（${cancellingRun.flow_name}）` : ''}？
+              引擎将在下一个检查点（节点开始前 / SQL 大批量读取中）中止执行，
+              该运行将标记为「已取消」，不会产出结果。
+            </>
+          }
+          onConfirm={doCancelRun}
+          onClose={() => setCancellingRun(null)}
         />
       )}
 

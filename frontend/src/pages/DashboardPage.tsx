@@ -10,7 +10,13 @@ import type { FlowRun } from '../types'
    数据全部来自现有接口（flows/datasources/apikeys 列表 length + runs 列表），
    不加后端：流程数 / 数据源数 / API Key 数 / 今日运行次数（days=1 窗口 total）。 */
 
-const STATUS_LABEL: Record<string, string> = { ok: '成功', error: '失败', rate_limited: '限流' }
+const STATUS_LABEL: Record<string, string> = {
+  ok: '成功',
+  error: '失败',
+  rate_limited: '限流',
+  running: '运行中',
+  cancelled: '已取消',
+}
 const SOURCE_LABEL: Record<string, string> = { open: '开放端口', debug: '试运行', schedule: '定时任务', webhook: 'Webhook' }
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
@@ -37,11 +43,13 @@ function greeting(h: number): string {
   return '晚上好'
 }
 
-/* ---------- 运行状态徽章：与运行历史同款（成功绿 / 失败红 / 限流黄） ---------- */
+/* ---------- 运行状态徽章：与运行历史同款（成功绿 / 失败红 / 限流黄 / 已取消紫 / 运行中蓝） ---------- */
 function StatusBadge({ status }: { status: string }) {
   if (status === 'ok') return <span className="badge badge-green">成功</span>
   if (status === 'error') return <span className="badge badge-red">失败</span>
   if (status === 'rate_limited') return <span className="badge badge-amber">限流</span>
+  if (status === 'cancelled') return <span className="badge badge-violet">已取消</span>
+  if (status === 'running') return <span className="badge badge-blue">运行中</span>
   return <span className="badge">{status || '—'}</span>
 }
 

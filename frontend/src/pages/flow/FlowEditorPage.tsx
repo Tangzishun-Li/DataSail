@@ -1660,6 +1660,9 @@ export default function FlowEditorPage() {
                           {r.status === 'ok' && <span className="text-[#86efac]">成功</span>}
                           {r.status === 'error' && <span className="text-[#fca5a5]">失败</span>}
                           {r.status === 'rate_limited' && <span className="text-[#fcd34d]">限流</span>}
+                          {/* L2：运行中 / 已取消状态（区别于失败） */}
+                          {r.status === 'running' && <span className="text-[#93c5fd]">运行中</span>}
+                          {r.status === 'cancelled' && <span className="text-[#c4b5fd]">已取消</span>}
                         </td>
                         <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{r.duration_ms}ms</td>
                         <td className="px-3 py-2 font-mono text-[11px] text-[#a1a1aa]">{r.row_count}</td>

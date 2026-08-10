@@ -429,6 +429,8 @@ export const runsApi = {
   get: (id: number) => api<FlowRun>(`/api/runs/${id}`),
   /** 两次运行结果对比（D2）：against 为对比对象（上一次运行 id） */
   diff: (id: number, against: number) => api<RunDiff>(`/api/runs/${id}/diff?against=${against}`),
+  /** L2：取消运行中的流程执行（协作式；已终态 409，返回 {run_id, status: cancelling|cancelled}） */
+  cancel: (id: number) => api<{ run_id: number; status: string; immediate: boolean }>(`/api/runs/${id}/cancel`, { method: 'POST' }),
   /** H1：删除单条运行记录（本人流程的运行；他人 403） */
   remove: (id: number) => api(`/api/runs/${id}`, { method: 'DELETE' }),
   /** H1：批量清理——保留最近 keep_recent 条（默认 100），可选 flow_id / before 过滤，返回 {deleted} */
