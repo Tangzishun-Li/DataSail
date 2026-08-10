@@ -91,7 +91,8 @@ def main():
         page.click('[data-node-type="note"]')
         page.wait_for_timeout(600)
         note_card = page.locator(".react-flow__node", has_text="便签").first
-        collapse_btn = note_card.locator('button[aria-label="折叠便签"]')
+        # INTEG-H3 适配：H3 选中浮条也有同 aria-label 折叠钮，定位限定标题条常驻按钮（M4 契约）
+        collapse_btn = note_card.locator('.ds-node-header button[aria-label="折叠便签"]')
         check("标题条左侧常驻折叠按钮可见（未选中）", collapse_btn.count() == 1 and collapse_btn.is_visible())
 
         # 默认宽度 224（卡片内层 div）
@@ -112,7 +113,7 @@ def main():
         check("折叠后正文隐藏", "便签" in body_text and "编辑" not in body_text, body_text[:40])
 
         # 展开恢复
-        note_card.locator('button[aria-label="展开便签"]').click(force=True)
+        note_card.locator('.ds-node-header button[aria-label="展开便签"]').click(force=True)
         page.wait_for_timeout(400)
         note_card = page.locator(".react-flow__node", has_text="便签").first
         h2 = note_card.locator("div").first.evaluate("el => getComputedStyle(el).height")
@@ -121,7 +122,7 @@ def main():
         check("展开后正文恢复", has_content)
 
         # ============ 3. 折叠状态随 DSL 保存 + 重进保持 ============
-        note_card.locator('button[aria-label="折叠便签"]').click(force=True)
+        note_card.locator('.ds-node-header button[aria-label="折叠便签"]').click(force=True)
         page.wait_for_timeout(300)
         page.click("button:has-text('文件')")
         page.wait_for_timeout(200)
@@ -165,24 +166,24 @@ def main():
 
         # ============ 5. zoom 联动字号：50% → 升档；100% → 恢复 ============
         # 展开便签以便读正文：面板里点展开按钮（标题条按钮）
-        note_card.locator('button[aria-label="展开便签"]').click(force=True)
+        note_card.locator('.ds-node-header button[aria-label="展开便签"]').click(force=True)
         page.wait_for_timeout(300)
-        # 先读基准字号（展开态正文 div 是卡片第 3 个 div：根/标题条/正文）
+        # 先读基准字号（INTEG-H3 适配：浮条 div 插入后 nth 索引漂移，改按 data-note-body 定位）
         note_card = page.locator(".react-flow__node", has_text="便签").first
-        body_el = note_card.locator("div").nth(2)
+        body_el = note_card.locator("[data-note-body]")
         fs_base = body_el.evaluate("el => parseFloat(getComputedStyle(el).fontSize)")
         # 点 50% 预设（zoom=0.5 < 0.7）→ 配置字号升一档（md→lg，字号变大）
         page.click("button[title='缩放到 50%']")
         page.wait_for_timeout(700)
         note_card = page.locator(".react-flow__node", has_text="便签").first
-        body_el = note_card.locator("div").nth(2)
+        body_el = note_card.locator("[data-note-body]")
         fs50 = body_el.evaluate("el => parseFloat(getComputedStyle(el).fontSize)")
         check("zoom 50% 正文字号升档（> 基准）", fs50 > fs_base, f"{fs_base}→{fs50}px")
         # 回 100% → 恢复基准字号
         page.click("button[title='回到 100%']")
         page.wait_for_timeout(700)
         note_card = page.locator(".react-flow__node", has_text="便签").first
-        body_el = note_card.locator("div").nth(2)
+        body_el = note_card.locator("[data-note-body]")
         fs100 = body_el.evaluate("el => parseFloat(getComputedStyle(el).fontSize)")
         check("zoom 100% 字号恢复基准", abs(fs100 - fs_base) < 0.01, f"{fs_base}→{fs100}px")
 

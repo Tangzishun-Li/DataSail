@@ -92,7 +92,8 @@ def main():
 
         # ============ 3. 回收站视图：恢复 ============
         page.get_by_role("button", name="回收站", exact=True).click()
-        page.wait_for_selector(f"text={flow_name}", timeout=10000)
+        # INTEG 适配：Toast 文案含流程名会抢先命中 text= 等待（同 81 行模式），限定卡片容器再等
+        page.wait_for_selector(f"div.card >> text={flow_name}", timeout=10000)
         trash_card = page.locator("div.card", has_text=flow_name).first
         check("回收站卡片可见（已删除徽标）", trash_card.count() == 1 and "已删除" in trash_card.inner_text())
         check("回收站卡片显示删除时间", "删除于" in trash_card.inner_text())
