@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { apiKeyApi, flowApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
@@ -22,6 +22,13 @@ const toLocalInput = (iso: string) => {
 
 const DAY_MS = 24 * 3600 * 1000
 const EXPIRY_WINDOW_MS = 7 * DAY_MS
+/** Run20-C：状态筛选选项（valid = 未过期含永久，与 expiryState kind 对应） */
+const STATUS_FILTERS: { value: 'all' | 'valid' | 'soon' | 'expired'; label: string }[] = [
+  { value: 'all', label: '全部' },
+  { value: 'valid', label: '有效' },
+  { value: 'soon', label: '即将过期' },
+  { value: 'expired', label: '已过期' },
+]
 /** 顶部预警条关闭标记（sessionStorage，仅本次会话记住） */
 const BANNER_KEY = 'apikeys_expiry_banner_dismissed'
 
@@ -77,6 +84,10 @@ export default function ApiKeysPage() {
   const [bannerDismissed, setBannerDismissed] = useState(() => sessionStorage.getItem(BANNER_KEY) === '1')
   /** H2：「最近使用」排序开关（默认按到期时间排，打开后按最近使用倒序、未使用垫底） */
   const [sortByRecent, setSortByRecent] = useState(false)
+  /** Run20-C：名称搜索（≥1 字符即时过滤，Esc/清空按钮复原） */
+  const [query, setQuery] = useState('')
+  /** Run20-C：状态筛选（all / valid 有效含永久 / soon 7 天内 / expired 已过期） */
+  const [filterStatus, setFilterStatus] = useState<'all' | 'valid' | 'soon' | 'expired'>('all')
 
   /** S3：按 expires_at 升序（即将到期/已过期排前），无过期时间排最后（后端列表接口不支持排序，前端排） */
   const sortedKeys = [...keys].sort((a, b) => {
@@ -93,6 +104,17 @@ export default function ApiKeysPage() {
   })
   const soonCount = keys.filter((k) => expiryState(k).kind === 'soon').length
   const expiredCount = keys.filter((k) => expiryState(k).kind === 'expired').length
+  /** Run20-C：搜索 + 状态筛选叠加（AND）；统计/预警条始终基于全量 keys（全局事实，仅列表过滤） */
+  const filteredKeys = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return sortedKeys.filter((k) => {
+      if (q && !k.name.toLowerCase().includes(q)) return false
+      if (filterStatus === 'all') return true
+      const kind = expiryState(k).kind
+      if (filterStatus === 'valid') return kind === 'ok' || kind === 'none'
+      return kind === filterStatus
+    })
+  }, [sortedKeys, query, filterStatus])
   const showExpiryBanner = !bannerDismissed && (soonCount > 0 || expiredCount > 0)
   const expiryBannerText =
     soonCount > 0 && expiredCount > 0
@@ -293,6 +315,74 @@ export default function ApiKeysPage() {
         </div>
       </form>
 
+      {/* Run20-C：结果计数 + 名称搜索 + 状态筛选（仅在有 Key 时展示；预警条统计仍按全量计算） */}
+      {keys.length > 0 && (
+        <div className="mb-4">
+          <div className="mb-2 flex flex-wrap items-center gap-3">
+            <span data-testid="apikey-count" className="badge tnum">
+              {filteredKeys.length} / {keys.length} 个 Key
+            </span>
+            <div className="ml-auto">
+              <div className="relative">
+                <svg
+                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                >
+                  <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+                  <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+                <input
+                  data-testid="apikey-search"
+                  className={`input w-64 pl-7 ${query ? 'pr-7' : ''}`}
+                  placeholder="搜索 Key 名称"
+                  aria-label="搜索 Key 名称"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setQuery('')
+                  }}
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery('')}
+                    title="清空搜索"
+                    aria-label="清空搜索"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                  >
+                    <svg width="9" height="9" viewBox="0 0 9 9" fill="none">
+                      <path d="M2 2L7 7M7 2L2 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+          <div data-testid="apikey-status-filter" className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-[11px] text-[var(--text-3)]">按状态筛选</span>
+            {STATUS_FILTERS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                data-testid={`apikey-status-${opt.value}`}
+                onClick={() => setFilterStatus(filterStatus === opt.value ? 'all' : opt.value)}
+                aria-pressed={filterStatus === opt.value}
+                className={`rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+                  filterStatus === opt.value
+                    ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--bg-card)] text-[var(--text-2)] hover:border-[var(--text-3)]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {loading && keys.length === 0 ? (
         <TableSkeleton rows={6} cols={8} />
       ) : loadError && keys.length === 0 ? (
@@ -328,7 +418,7 @@ export default function ApiKeysPage() {
             </tr>
           </thead>
           <tbody>
-            {sortedKeys.map((k) => {
+            {filteredKeys.map((k) => {
               const exp = expiryState(k)
               return (
                 <tr
@@ -412,6 +502,29 @@ export default function ApiKeysPage() {
                     action={
                       <button onClick={() => navigate('/flows')} className="btn btn-primary">
                         去发布流程
+                      </button>
+                    }
+                  />
+                </td>
+              </tr>
+            )}
+            {filteredKeys.length === 0 && keys.length > 0 && (
+              <tr>
+                <td colSpan={8}>
+                  <EmptyState
+                    bare
+                    compact
+                    title="没有匹配的 Key"
+                    description="换个关键词或筛选条件试试"
+                    action={
+                      <button
+                        onClick={() => {
+                          setQuery('')
+                          setFilterStatus('all')
+                        }}
+                        className="btn"
+                      >
+                        清空筛选
                       </button>
                     }
                   />
