@@ -6,7 +6,19 @@
 import { useCallback, useEffect, useState } from 'react'
 import { flowApi, getApiBase } from '../api/client'
 import { fmtTime, parseServerTime } from '../lib/time'
-import { ConfirmDialog, Modal } from './ui'
+import { ConfirmDialog, Modal, Select } from './ui'
+
+/** 有效期选项：值 → 标签（0 = 长期有效，与后端 null/0 契约一致） */
+const EXPIRY_OPTIONS = [1, 7, 30, 90, 365, 0] as const
+const EXPIRY_LABELS: Record<string, string> = {
+  '1': '1 天',
+  '7': '7 天',
+  '30': '30 天',
+  '90': '90 天',
+  '365': '365 天',
+  '0': '长期有效',
+}
+const expiryLabel = (days: number | null) => (days === null ? '长期有效' : `${days} 天`)
 
 interface ShareInfo {
   token_prefix: string
@@ -61,6 +73,8 @@ export default function ShareDialog({
   const [fresh, setFresh] = useState<{ token: string; expires_at: string | null } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  /** 生成时有效期（Run 19-B）：null = 长期有效；默认 7 天与后端缺省一致 */
+  const [days, setDays] = useState<number | null>(7)
   /** 复制成功反馈（1.6s 后自动复原） */
   const [copied, setCopied] = useState(false)
   /** A4：撤销分享（旧链接立即失效）需确认 */
@@ -95,10 +109,10 @@ export default function ShareDialog({
     setBusy(true)
     setError('')
     try {
-      const r = await flowApi.share(flowId)
+      const r = await flowApi.share(flowId, days)
       setFresh(r)
       await load()
-      onChanged?.('已生成分享链接（7 天有效）')
+      onChanged?.(`已生成分享链接（${expiryLabel(days)}有效）`)
     } catch (err: any) {
       setError(err.message || '生成失败')
     } finally {
@@ -157,18 +171,35 @@ export default function ShareDialog({
           <LinkIcon className="mt-0.5 shrink-0 text-[var(--accent)]" />
           <span>
             分享链接为<strong className="text-[var(--text)]">只读</strong>：任何人拿到链接都可查看流程结构（数据源引用会隐藏），
-            但无法修改；默认 <strong className="text-[var(--text)]">7 天</strong>后过期，可随时撤销。
+            但无法修改；有效期可选（1～365 天或长期有效），可随时撤销。
             同一流程同时只保留一个分享链接，重新生成会使旧链接立即失效。
           </span>
         </p>
 
-        {/* 有效期说明（后端固定 7 天默认，生成时计算到期时间） */}
+        {/* 有效期选择（生成/重新生成时生效）+ 当前链接到期时间（Run 19-B） */}
         <div className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2 text-[11px] text-[var(--text-2)]">
           <ClockIcon className="shrink-0 text-[var(--text-3)]" />
-          <span>
-            有效期：<b className="font-medium text-[var(--text)]">7 天</b>
-            {fresh?.expires_at && <span className="text-[var(--text-3)]"> · 本链接到期 {fmt(fresh.expires_at)}</span>}
-            {!fresh && info?.expires_at && <span className="text-[var(--text-3)]"> · 当前链接到期 {fmt(info.expires_at)}</span>}
+          <span className="shrink-0">有效期</span>
+          <div className="w-28 shrink-0">
+            <Select
+              value={days === null ? 0 : days}
+              options={[...EXPIRY_OPTIONS]}
+              optionLabels={EXPIRY_LABELS}
+              onChange={(v) => setDays(v === 0 ? null : Number(v))}
+              disabled={busy}
+              searchable={false}
+            />
+          </div>
+          <span className="ml-auto truncate text-[var(--text-3)]">
+            {fresh
+              ? fresh.expires_at
+                ? `本链接到期 ${fmt(fresh.expires_at)}`
+                : '本链接长期有效'
+              : info
+                ? info.expires_at
+                  ? `当前链接到期 ${fmt(info.expires_at)}`
+                  : '当前链接长期有效'
+                : `生成后按所选有效期生效（${expiryLabel(days)}）`}
           </span>
         </div>
 
@@ -220,7 +251,7 @@ export default function ShareDialog({
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-[11px] text-[var(--text-3)]">
                 <ClockIcon />
-                有效期至 {fmt(fresh.expires_at)}
+                {fresh.expires_at ? <>有效期至 {fmt(fresh.expires_at)}</> : '长期有效'}
               </span>
             </div>
           </div>

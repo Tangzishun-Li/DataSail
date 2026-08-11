@@ -448,8 +448,12 @@ export const flowApi = {
     a.click()
     URL.revokeObjectURL(url)
   },
-  /** 生成/替换只读分享链接（返回 token 明文，仅此一次） */
-  share: (id: number) => api<{ token: string; url: string; expires_at: string | null }>(`/api/flows/${id}/share`, { method: 'POST' }),
+  /** 生成/替换只读分享链接（返回 token 明文，仅此一次；expiresDays: 1/7/30/90/365 或 null=长期有效，缺省后端 7 天） */
+  share: (id: number, expiresDays?: number | null) =>
+    api<{ token: string; url: string; expires_at: string | null }>(`/api/flows/${id}/share`, {
+      method: 'POST',
+      ...(expiresDays === undefined ? {} : { body: JSON.stringify({ expires_days: expiresDays }) }),
+    }),
   /** 当前分享状态（仅前缀 + 有效期，无 token 明文） */
   shareInfo: (id: number) => api<{ url: string; token_prefix: string; expires_at: string | null; created_at: string | null }>(`/api/flows/${id}/share`),
   /** 撤销分享 */

@@ -148,6 +148,16 @@ class BatchFlowDeleteRequest(BaseModel):
     ids: list[int]
 
 
+class ShareCreate(BaseModel):
+    """Run 19-B：生成分享链接的可选有效期参数。
+
+    expires_days 白名单 {1,7,30,90,365}；null/0 = 长期有效（expires_at=None）；
+    字段缺失 = 后端缺省 7 天（向后兼容旧客户端不传 body）。
+    """
+
+    expires_days: int | None = None
+
+
 class FlowOut(BaseModel):
     id: int
     name: str
