@@ -112,6 +112,8 @@ export interface DataSource {
   /** H3 健康状态：最近一次测试连接结果（null = 从未测试；失败也记录） */
   last_tested_at?: string | null
   last_test_ok?: boolean | null
+  /** Run25-D：创建时间（列表表头排序用；后端 DataSourceOut 自 Run25-D 起暴露） */
+  created_at?: string | null
 }
 
 // 表结构浏览器（GET /api/datasources/{id}/tables）

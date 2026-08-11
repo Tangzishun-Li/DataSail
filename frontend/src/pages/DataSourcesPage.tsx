@@ -164,6 +164,77 @@ const healthOf = (ds: DataSource): Exclude<HealthFilter, 'all'> =>
   ds.last_test_ok === true ? 'ok' : ds.last_test_ok === false ? 'fail' : 'none'
 const HEALTH_LABEL: Record<string, string> = { ok: '正常', fail: '连接失败', none: '未测试' }
 
+/* ---------- Run25-D 列表排序（纯前端内存态，作用于搜索/筛选之后；三态循环 升序→降序→取消） ---------- */
+type SortKey = 'name' | 'db_type' | 'health' | 'last_tested_at' | 'created_at'
+type SortDir = 'asc' | 'desc'
+type SortState = { key: SortKey; dir: SortDir } | null
+const SORT_COLUMNS: { key: SortKey; label: string }[] = [
+  { key: 'name', label: '名称' },
+  { key: 'db_type', label: '类型' },
+  { key: 'health', label: '健康状态' },
+  { key: 'last_tested_at', label: '最近测试' },
+  { key: 'created_at', label: '创建时间' },
+]
+
+/** 排序列取值：名称/类型按显示文本、健康按语义序（正常→异常→未知）、时间按时间戳（空值恒排最后） */
+const sortValue = (ds: DataSource, key: SortKey): string | number | null => {
+  switch (key) {
+    case 'name':
+      return ds.name
+    case 'db_type':
+      return DB_LABELS[ds.db_type] || ds.db_type
+    case 'health':
+      return healthOf(ds) === 'ok' ? 0 : healthOf(ds) === 'fail' ? 1 : 2
+    case 'last_tested_at':
+      return ds.last_tested_at ? (parseServerTime(ds.last_tested_at)?.getTime() ?? null) : null
+    case 'created_at':
+      return ds.created_at ? (parseServerTime(ds.created_at)?.getTime() ?? null) : null
+  }
+}
+
+/** 排序条按钮（卡片网格布局无表格表头，用筛选条同款交互承载排序；点击 升序→降序→取消 循环） */
+function SortBar({ sort, onToggle }: { sort: SortState; onToggle: (k: SortKey) => void }) {
+  return (
+    <div data-testid="ds-sort-bar" className="mb-4 flex flex-wrap items-center gap-1.5">
+      <span className="mr-1 text-[11px] text-[var(--text-3)]">排序</span>
+      {SORT_COLUMNS.map((col) => {
+        const active = sort?.key === col.key
+        const dir = active ? sort!.dir : null
+        const sortLabel = active ? `，当前${dir === 'asc' ? '升序' : '降序'}` : ''
+        return (
+          <button
+            key={col.key}
+            type="button"
+            data-testid={`ds-sort-${col.key}`}
+            onClick={() => onToggle(col.key)}
+            aria-label={`按${col.label}排序${sortLabel}`}
+            aria-pressed={active}
+            title={
+              !active
+                ? `按${col.label}排序`
+                : dir === 'asc'
+                  ? `按${col.label}排序（当前升序，再次点击降序）`
+                  : `按${col.label}排序（当前降序，再次点击取消）`
+            }
+            className={`inline-flex cursor-pointer select-none items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+              active
+                ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--bg-card)] text-[var(--text-2)] hover:border-[var(--text-3)]'
+            }`}
+          >
+            {col.label}
+            {active && (
+              <span aria-label={`排序指示：按${col.label}${dir === 'asc' ? '升序' : '降序'}`} className="text-[9px] leading-none text-[var(--accent)]">
+                {dir === 'asc' ? '▲' : '▼'}
+              </span>
+            )}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 /* Run24-D 多选：卡片首复选框（同 SchedulesPage K3 / ApiKeysPage Run23-E——全站「无原生 checkbox」约定，设计令牌自绘） */
 function RowCheck({ checked, onChange, title, testId }: { checked: boolean; onChange: () => void; title?: string; testId?: string }) {
   return (
@@ -229,6 +300,15 @@ export default function DataSourcesPage() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   /** Run24-D：健康状态筛选（all = 全部；与名称搜索、标签筛选 AND 叠加） */
   const [filterHealth, setFilterHealth] = useState<HealthFilter>('all')
+  /** Run25-D：列表排序（纯前端内存态；点击循环 升序→降序→取消，null=未排序恢复后端顺序） */
+  const [sort, setSort] = useState<SortState>(null)
+  const onSortToggle = (key: SortKey) => {
+    setSort((s) => {
+      if (!s || s.key !== key) return { key, dir: 'asc' }
+      if (s.dir === 'asc') return { key, dir: 'desc' }
+      return null
+    })
+  }
   /** Run24-D：多选批量删除（Set<number>，K3 同款交互；批量操作只作用于当前筛选下可见的选中项） */
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [batchBusy, setBatchBusy] = useState(false)
@@ -446,6 +526,26 @@ export default function DataSourcesPage() {
       return true
     })
   }, [items, debouncedKeyword, filterTag, filterHealth])
+  /** Run25-D：排序派生（副本排序不改原始 items；Array.sort 稳定 → 等值保持后端顺序；作用于筛选结果之后，与搜索/筛选叠加不丢行） */
+  const sortedItems = useMemo(() => {
+    if (!sort) return filteredItems
+    const { key, dir } = sort
+    const sign = dir === 'asc' ? 1 : -1
+    return [...filteredItems].sort((a, b) => {
+      const va = sortValue(a, key)
+      const vb = sortValue(b, key)
+      const aEmpty = va === null || va === undefined
+      const bEmpty = vb === null || vb === undefined
+      if (aEmpty && bEmpty) return 0
+      if (aEmpty) return 1
+      if (bEmpty) return -1
+      const cmp =
+        typeof va === 'number' && typeof vb === 'number'
+          ? va - vb
+          : String(va).localeCompare(String(vb), 'zh-CN')
+      return cmp * sign
+    })
+  }, [filteredItems, sort])
   /** H3：上次测试失败的数据源（异常汇总条） */
   const failedItems = items.filter((ds) => ds.last_test_ok === false)
   /** Run24-D：全选本页（以当前筛选结果为准）；visibleSelected = 当前可见且被勾选（搜索/筛选变化后隐藏的选中项不参与批量操作） */
@@ -590,6 +690,9 @@ export default function DataSourcesPage() {
         </div>
       )}
 
+      {/* Run25-D：排序条（名称/类型/健康状态/最近测试/创建时间；点击 升序→降序→取消 循环，作用于筛选结果之上） */}
+      {items.length > 0 && <SortBar sort={sort} onToggle={onSortToggle} />}
+
       {/* Run24-D 批量工具栏：勾选后出现（K3/ApiKeys 同款；空选择不渲染即天然禁用） */}
       {visibleSelected.length > 0 && (
         <div
@@ -699,7 +802,7 @@ export default function DataSourcesPage() {
         />
       ) : (
         <div className="ds-fade-in grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {filteredItems.map((ds) => (
+          {sortedItems.map((ds) => (
             <div
               key={ds.id}
               className={`card card-hover rounded-[14px] flex flex-col p-4 transition-shadow ${
