@@ -15,9 +15,16 @@ from sqlalchemy.orm import Session
 from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..models import User
-from ..schemas import RetentionSettingsUpdate
+from ..schemas import RetentionSettingsUpdate, SessionSettingsUpdate
 from ..scheduler import audit_cleanup, notifications_cleanup, runs_cleanup
-from ..settings_store import RETENTION_KEYS, get_retention_settings, set_retention_settings
+from ..settings_store import (
+    SESSION_TTL_KEY,
+    RETENTION_KEYS,
+    get_retention_settings,
+    get_session_ttl_minutes,
+    set_retention_settings,
+    set_session_ttl_minutes,
+)
 from .deps import require_admin
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -91,3 +98,45 @@ def cleanup_retention(
     )
     db.commit()
     return result
+
+
+# ---------- Run28-D：登录会话时长（JWT 有效分钟数） ----------
+
+@router.get("/session")
+def get_session_ttl(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> dict:
+    """当前生效的登录会话时长（分钟）：DB 覆盖值，未设置回落到 config/env 默认。"""
+    return {SESSION_TTL_KEY: get_session_ttl_minutes(db)}
+
+
+@router.put("/session")
+def update_session_ttl(
+    body: SessionSettingsUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """更新登录会话时长（白名单校验：非法值回退当前生效值，不落库）。
+
+    只影响之后签发的 token（exp 按签发时定格自然过期），不强制现有会话失效
+    （不做踢人）。写审计日志后返回最新生效值。
+    """
+    if body.session_ttl_minutes is None:
+        return {SESSION_TTL_KEY: get_session_ttl_minutes(db)}
+    current = set_session_ttl_minutes(db, body.session_ttl_minutes)
+    write_audit(
+        db,
+        admin,
+        action="update",
+        resource_type="setting",
+        detail={
+            "key": SESSION_TTL_KEY,
+            "value": current,
+            "requested": body.session_ttl_minutes,
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {SESSION_TTL_KEY: current}

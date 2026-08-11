@@ -357,3 +357,14 @@ class RetentionSettingsUpdate(BaseModel):
     runs_retention_days: int | None = Field(default=None, ge=0)
     notifications_retention_days: int | None = Field(default=None, ge=0)
     audit_retention_days: int | None = Field(default=None, ge=0)
+
+
+class SessionSettingsUpdate(BaseModel):
+    """Run28-D：登录会话时长（分钟）更新。
+
+    值域白名单 [15, 60, 480, 1440, 10080]（15min/1h/8h/24h/7d）由
+    settings_store 校验：非法值不落库、回退当前生效值（不报错，见 PUT /session）。
+    ge=1 仅拦截非正数（如 0/-1 这种明显手滑），白名单外正值走回退语义。
+    """
+
+    session_ttl_minutes: int | None = Field(default=None, ge=1)

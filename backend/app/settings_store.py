@@ -27,6 +27,50 @@ RETENTION_KEYS: tuple[str, ...] = (
 # runs/notifications 未设置时的默认（0 = 不清理，与引入本功能前的行为一致）
 _DEFAULT_RETENTION_DAYS = 0
 
+# Run28-D：登录会话时长（JWT 有效分钟数）键与值域白名单。
+# 白名单 [15, 60, 480, 1440, 10080] = 15min / 1h / 8h / 24h / 7d；
+# 未设置/非法值回落到 config.jwt_expire_minutes（env DATASAIL_JWT_EXPIRE_MINUTES 可覆盖，
+# 默认 1440 = 24h）；config 值本身不在白名单时终保 1440（非法回退默认）。
+SESSION_TTL_KEY = "session_ttl_minutes"
+SESSION_TTL_WHITELIST: tuple[int, ...] = (15, 60, 480, 1440, 10080)
+DEFAULT_SESSION_TTL_MINUTES = 1440
+
+
+def get_session_ttl_minutes(db: Session) -> int:
+    """当前生效的登录会话时长（分钟）：DB 覆盖 → config/env 兜底 → 1440 终保。
+
+    security.create_access_token 签发 JWT 时读取（AppSetting 优先、config 兜底），
+    改动只影响之后签发的 token（exp 自然过期，不做踢人）。
+    """
+    row = db.get(AppSetting, SESSION_TTL_KEY)
+    if row is not None and row.value != "":
+        try:
+            value = int(row.value)
+        except (TypeError, ValueError):
+            value = 0
+        if value in SESSION_TTL_WHITELIST:
+            return value
+    # 未设置或 DB 值非法：回落 config/env；config 不在白名单时终保 1440
+    if settings.jwt_expire_minutes in SESSION_TTL_WHITELIST:
+        return settings.jwt_expire_minutes
+    return DEFAULT_SESSION_TTL_MINUTES
+
+
+def set_session_ttl_minutes(db: Session, value: int) -> int:
+    """写入登录会话时长（白名单校验：非法值不落库，回退当前生效值）。
+
+    调用方负责事务提交与审计日志；返回值即持久化后的生效值（供路由回显）。
+    """
+    if value not in SESSION_TTL_WHITELIST:
+        return get_session_ttl_minutes(db)
+    row = db.get(AppSetting, SESSION_TTL_KEY)
+    if row is None:
+        db.add(AppSetting(key=SESSION_TTL_KEY, value=str(value)))
+    else:
+        row.value = str(value)
+    db.flush()
+    return value
+
 
 def _parse(value: str, fallback: int) -> int:
     """字符串 → int，非法值回落（DB 值只经 PUT 校验写入，防御脏数据）。"""
