@@ -551,6 +551,30 @@ kbd {
     border-bottom: none;
   }
 
+  /* Run20-B：ResultTable 列宽拖拽手柄（表头 th 右侧 4px，th 自身 sticky/relative 承担定位上下文） */
+  .ds-col-resizer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 4px;
+    cursor: col-resize;
+    background: transparent;
+    transition: background var(--dur-fast) var(--ease);
+    z-index: 4;
+  }
+  .ds-col-resizer:hover,
+  .ds-col-resizer:active {
+    background: rgba(59, 130, 246, 0.55);
+  }
+  /* 拖动期间全局态：不选中文本、光标保持 col-resize（拖出表外也生效） */
+  body.ds-col-resizing,
+  body.ds-col-resizing * {
+    cursor: col-resize !important;
+    user-select: none !important;
+    -webkit-user-select: none !important;
+  }
+
   /* 徽章 */
   .badge {
     display: inline-block;

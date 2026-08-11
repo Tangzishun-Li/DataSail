@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import EmptyState from './EmptyState'
 import { LoadError, SkeletonBlock } from './Skeleton'
+import ResultTable from './ResultTable'
 import { aiApi, ApiError, flowApi, runsApi } from '../api/client'
 import { fmtTime } from '../lib/time'
 
@@ -48,11 +49,6 @@ function StatusBadge({ status }: { status: FlowRun['status'] }) {
   return <span className="badge">{status}</span>
 }
 
-const cellText = (v: unknown) => {
-  if (v === null || v === undefined) return ''
-  return typeof v === 'object' ? JSON.stringify(v) : String(v)
-}
-
 /** I4：解析导出响应头里的元信息（截断标记 / 行数），失败静默降级为 null */
 function parseExportMeta(raw: string | null): { truncated?: boolean; row_count?: number; exported_rows?: number } | null {
   if (!raw) return null
@@ -90,30 +86,15 @@ function PreviewBlock({ preview }: { preview: any }) {
     )
   }
   return (
-    <div className="overflow-x-auto rounded-md border border-[var(--border)]">
-      <table className="tbl !text-xs">
-        <thead>
-          <tr>
-            {cols.map((c) => (
-              <th key={c} className="font-mono">
-                {c}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {records.map((r: any, i: number) => (
-            <tr key={i}>
-              {cols.map((c) => (
-                <td key={c} className="max-w-[140px] truncate font-mono text-[11px]" title={cellText(r?.[c])}>
-                  {cellText(r?.[c])}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <ResultTable
+      wrapperClassName="rounded-md border border-[var(--border)]"
+      tableClassName="!text-xs"
+      columns={cols.map((c) => ({ key: c, label: c, width: 140, mono: true }))}
+      rows={records as Record<string, unknown>[]}
+      resizable
+      maxHeight={320}
+      emptyText="无输出记录"
+    />
   )
 }
 

@@ -6,6 +6,7 @@ import type { Node } from '@xyflow/react'
 import { NODE_META } from '../types'
 import type { RFNodeData } from '../lib/dsl'
 import { nodeAccent } from './FlowNodeCard'
+import ResultTable from './ResultTable'
 
 /* ============ 自定义中文缩放控件（替代默认英文 Controls，含 C1 缩放百分比显示与 50%/100%/适应画布预设） ============
  * H4：自动收起（默认开）——鼠标离开 2s 收成单个百分比圆钮（180ms ds-pop 悬停展开）；
@@ -181,12 +182,15 @@ export function HoverPreview({
   label,
   x,
   y,
+  onEnter,
   onClose,
 }: {
   data: { schema: { name: string; type: string }[]; records: any[] }
   label: string
   x: number
   y: number
+  /** 指针进入卡片：取消 FlowCanvas 侧的关闭宽限（节点→卡片过渡不闪关） */
+  onEnter?: () => void
   onClose: () => void
 }) {
   const records = data.records ?? []
@@ -197,6 +201,7 @@ export function HoverPreview({
     <div
       className="pointer-events-auto absolute z-30 w-[330px] overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg1)]/98 shadow-2xl backdrop-blur"
       style={{ left, top }}
+      onMouseEnter={onEnter}
       onMouseLeave={onClose}
     >
       <div className="flex items-center gap-2 border-b border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5">
@@ -209,39 +214,20 @@ export function HoverPreview({
       {records.length === 0 ? (
         <div className="px-3 py-3 text-center text-[11px] text-[var(--text-3)]">无记录</div>
       ) : (
-        <div className="overflow-x-auto p-2">
-          <table className="tbl !text-[10px]">
-            <thead>
-              <tr>
-                {cols.map((c) => (
-                  <th key={c}>{c}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {records.slice(0, 5).map((r, i) => (
-                <tr key={i}>
-                  {cols.map((c) => (
-                    <td key={c} className="max-w-[90px] truncate font-mono">
-                      {formatHoverCell(r[c])}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        // p-2 放滚动容器外：sticky 表头贴齐滚动区顶边，滚动时不留空隙带
+        <div className="p-2">
+          <ResultTable
+            tableClassName="!text-[10px]"
+            columns={cols.map((c) => ({ key: c, label: c, width: 90, mono: true }))}
+            rows={records.slice(0, 5) as Record<string, unknown>[]}
+            resizable
+            maxHeight={160}
+            emptyText="无记录"
+          />
         </div>
       )}
     </div>
   )
-}
-
-function formatHoverCell(v: any): string {
-  if (typeof v === 'number' && Number.isFinite(v)) {
-    if (Number.isInteger(v)) return v.toLocaleString('zh-CN')
-    return Number(v.toFixed(6)).toLocaleString('zh-CN', { maximumFractionDigits: 6 })
-  }
-  return String(v ?? '')
 }
 
 /* ============ Run 13：快捷键面板（Ctrl+/） ============ */
