@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -447,3 +448,120 @@ def test_audit_export_admin_only(client):
     assert r.status_code == 200
     assert "text/csv" in r.headers["content-type"]
     assert "attachment" in r.headers["content-disposition"]
+
+
+# ---------- S2 时间范围筛选（start_at/end_at，t_fb2a1596） ----------
+
+def _seed_audit(client, *created_ats, action="login", resource_type="auth"):
+    """直插审计行（显式 created_at，naive UTC），返回插入的 id 列表。"""
+    from app import db as db_module
+    from app.models import AuditLog
+
+    ids = []
+    db = db_module.SessionLocal()
+    try:
+        for ts in created_ats:
+            row = AuditLog(
+                action=action,
+                resource_type=resource_type,
+                detail={"username": "admin", "seed": ts.isoformat()},
+                ip="127.0.0.1",
+                created_at=ts,
+            )
+            db.add(row)
+            db.flush()
+            ids.append(row.id)
+        db.commit()
+    finally:
+        db.close()
+    return ids
+
+
+def test_audit_filter_start_at(client):
+    token = _admin_token(client)
+    base = datetime(2026, 8, 5, 12, 0, 0)
+    ids = _seed_audit(client, base, base + timedelta(days=1), base + timedelta(days=2))
+
+    items = _actions(client, token, start_at="2026-08-06")
+    got = {i["id"] for i in items}
+    assert ids[1] in got and ids[2] in got  # 08-06 00:00:00 起的条目
+    assert ids[0] not in got  # 08-05 12:00 在窗口外
+
+    # ISO 时间串精确到秒（>= 含边界：12:00:00 整点仍命中，12:00:01 起才排除）
+    items = _actions(client, token, start_at="2026-08-06T12:00:01")
+    got = {i["id"] for i in items}
+    assert ids[2] in got and ids[1] not in got
+    assert ids[0] not in got
+
+
+def test_audit_filter_end_at(client):
+    token = _admin_token(client)
+    base = datetime(2026, 8, 5, 12, 0, 0)
+    ids = _seed_audit(client, base, base + timedelta(days=1), base + timedelta(days=2))
+
+    items = _actions(client, token, end_at="2026-08-06")
+    got = {i["id"] for i in items}
+    assert ids[0] in got and ids[1] in got  # 08-06 23:59:59 及以前
+    assert ids[2] not in got
+
+
+def test_audit_filter_interval(client):
+    token = _admin_token(client)
+    base = datetime(2026, 8, 5, 12, 0, 0)
+    ids = _seed_audit(client, base, base + timedelta(days=1), base + timedelta(days=2))
+
+    items = _actions(client, token, start_at="2026-08-06", end_at="2026-08-07T11:59:59")
+    got = {i["id"] for i in items}
+    assert got == {ids[1]}
+
+
+def test_audit_date_string_boundary_inclusive(client):
+    """日期串边界含入：start 00:00:00 含当天 0 点整；end 23:59:59 含当天 23:59:59。"""
+    token = _admin_token(client)
+    ids = _seed_audit(
+        client,
+        datetime(2026, 8, 6, 0, 0, 0),        # 恰在 start 边界上
+        datetime(2026, 8, 6, 23, 59, 59),     # 恰在 end 边界上
+        datetime(2026, 8, 7, 0, 0, 1),
+    )
+    items = _actions(client, token, start_at="2026-08-06", end_at="2026-08-06")
+    assert {i["id"] for i in items} == {ids[0], ids[1]}
+
+
+def test_audit_invalid_time_422(client):
+    token = _admin_token(client)
+    for bad in ("not-a-date", "2026-13-99", "2026-08-01T25:00:00"):
+        r = client.get(f"/api/admin/audit-logs?start_at={bad}", headers=_auth(token))
+        assert r.status_code == 422
+        assert r.json()["detail"]
+    r = client.get("/api/admin/audit-logs?end_at=2026-08-01", headers=_auth(token))
+    assert r.status_code == 200
+    r = client.get("/api/admin/audit-logs?end_at=oops", headers=_auth(token))
+    assert r.status_code == 422
+    assert "无效的时间参数" in r.json()["detail"]
+
+
+def test_audit_time_range_and_action_stacked(client):
+    token = _admin_token(client)
+    base = datetime(2026, 8, 5, 12, 0, 0)
+    ids = _seed_audit(
+        client,
+        base,
+        base + timedelta(days=1),
+        base + timedelta(days=2),
+        action="login_failed",
+        resource_type="auth",
+    )
+
+    # 区间 + action 叠加（AND）：窗口内只有 login_failed 条目
+    items = _actions(client, token, start_at="2026-08-06", action="login_failed")
+    got = {i["id"] for i in items}
+    assert got == {ids[1], ids[2]}
+    # 换 action 互斥
+    items = _actions(client, token, start_at="2026-08-06", action="create")
+    assert {i["id"] for i in items} == set()
+    # 用户筛选 + 时间叠加（测试自身的 admin 登录也会产生窗口内的审计行，
+    # 故用包含断言：种子行全命中、窗口外种子行排除即可）
+    items = _actions(client, token, start_at="2026-08-06", user="admin")
+    got = {i["id"] for i in items}
+    assert {ids[1], ids[2]} <= got and ids[0] not in got
