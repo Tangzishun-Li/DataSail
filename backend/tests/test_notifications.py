@@ -113,20 +113,21 @@ def test_notification_list_unread_read(client):
         notify.create_notification(db, user_id=admin.id, kind="key_expiring", title="T2", body="B2")
         db.commit()
 
-    rows = client.get("/api/notifications", headers=headers).json()
+    rows = client.get("/api/notifications", headers=headers).json()["items"]
     assert [r["title"] for r in rows] == ["T2", "T1"]  # 新 → 旧
     assert rows[0]["kind"] == "key_expiring" and rows[0]["read"] is False
     assert rows[1]["schedule_id"] == 1
 
-    assert client.get("/api/notifications?unread_only=1", headers=headers).json() == rows
-    assert client.get("/api/notifications?limit=1", headers=headers).json() == [rows[0]]
+    assert client.get("/api/notifications?unread_only=1", headers=headers).json()["items"] == rows
+    assert client.get("/api/notifications?limit=1", headers=headers).json()["items"] == [rows[0]]
+    assert client.get("/api/notifications", headers=headers).json()["has_more"] is False
     assert client.get("/api/notifications/unread-count", headers=headers).json() == {"count": 2}
 
     nid = rows[1]["id"]
     assert client.post(f"/api/notifications/{nid}/read", headers=headers).json() == {"ok": True}
     assert client.post(f"/api/notifications/{nid}/read", headers=headers).json() == {"ok": True}  # 幂等
     assert client.get("/api/notifications/unread-count", headers=headers).json() == {"count": 1}
-    assert client.get("/api/notifications?unread_only=1", headers=headers).json()[0]["id"] == rows[0]["id"]
+    assert client.get("/api/notifications?unread_only=1", headers=headers).json()["items"][0]["id"] == rows[0]["id"]
 
     assert client.post("/api/notifications/read-all", headers=headers).json() == {"updated": 1}
     assert client.get("/api/notifications/unread-count", headers=headers).json() == {"count": 0}
@@ -152,11 +153,11 @@ def test_notification_ownership_isolation(client):
     b_headers = _auth(b_token)
 
     # B 看不到 A 的通知
-    assert client.get("/api/notifications", headers=b_headers).json() == []
+    assert client.get("/api/notifications", headers=b_headers).json()["items"] == []
     assert client.get("/api/notifications/unread-count", headers=b_headers).json() == {"count": 0}
 
     # B 标记 A 的通知 → 404（不泄露存在性）
-    nid = client.get("/api/notifications", headers=headers).json()[0]["id"]
+    nid = client.get("/api/notifications", headers=headers).json()["items"][0]["id"]
     assert client.post(f"/api/notifications/{nid}/read", headers=b_headers).status_code == 404
     assert client.get("/api/notifications/unread-count", headers=headers).json() == {"count": 1}  # 未被 B 改动
 
@@ -165,7 +166,49 @@ def test_notification_ownership_isolation(client):
     assert client.get("/api/notifications/unread-count", headers=headers).json() == {"count": 1}
 
     # 管理员同样只看到自己的（不做全局可见）
-    assert [r["title"] for r in client.get("/api/notifications", headers=headers).json()] == ["A的通知"]
+    assert [r["title"] for r in client.get("/api/notifications", headers=headers).json()["items"]] == ["A的通知"]
+
+
+def test_notification_list_cursor_pagination(client):
+    """游标分页：造 60 条 → limit 50 首屏 has_more=true → before_id 翻页得剩余 10 条 has_more=false。
+
+    不传 before_id 与旧行为一致（最新 50 条、新→旧、行结构不变）；has_more 仅在
+    limit+1 判截断为 true 时为 true；翻到最后一页后为 false。
+    """
+    token = _login(client)
+    headers = _auth(token)
+    from app import notify
+    from app.models import User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        for i in range(60):
+            notify.create_notification(db, user_id=admin.id, kind="run_failed", title=f"N{i:02d}", body="")
+        db.commit()
+
+    # 首屏：不传 before_id → 最新 50 条 + has_more=true（还有更早记录）
+    first = client.get("/api/notifications?limit=50", headers=headers).json()
+    assert len(first["items"]) == 50
+    assert first["has_more"] is True
+    assert [n["title"] for n in first["items"]] == [f"N{i:02d}" for i in range(59, 9, -1)]  # 新 → 旧
+
+    # 翻页：before_id=当前页最后一条 id → 剩余 10 条，无更早记录
+    last_id = first["items"][-1]["id"]
+    second = client.get(f"/api/notifications?limit=50&before_id={last_id}", headers=headers).json()
+    assert len(second["items"]) == 10
+    assert second["has_more"] is False
+    assert [n["title"] for n in second["items"]] == [f"N{i:02d}" for i in range(9, -1, -1)]
+    assert all(n["id"] < last_id for n in second["items"])
+
+    # 边界：恰好 50 条时 has_more=false；before_id 无更早记录时 items 为空
+    exact = client.get("/api/notifications?limit=50&before_id={}".format(second["items"][0]["id"]), headers=headers).json()
+    assert len(exact["items"]) == 9 and exact["has_more"] is False
+    empty = client.get("/api/notifications?limit=50&before_id={}".format(second["items"][-1]["id"]), headers=headers).json()
+    assert empty["items"] == [] and empty["has_more"] is False
+
+    # 不传 before_id 与旧行为一致（重复请求结果稳定；行结构不变）
+    again = client.get("/api/notifications?limit=50", headers=headers).json()
+    assert again == first
 
 
 # ---------------- 写入去重 ----------------

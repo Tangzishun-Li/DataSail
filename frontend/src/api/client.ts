@@ -10,7 +10,7 @@ import type {
   Flow,
   FlowDSL,
   FlowRun,
-  NotificationItem,
+  NotificationList,
   RunDiff,
   ScheduleItem,
   ScheduleRun,
@@ -592,12 +592,13 @@ export const runsApi = {
 
 // ---------- F7 站内通知（失败/预警事件：列表 / 未读数 / 已读） ----------
 export const notificationsApi = {
-  list: (opts: { limit?: number; unread_only?: boolean } = {}) => {
+  list: (opts: { limit?: number; unread_only?: boolean; before_id?: number } = {}) => {
     const p = new URLSearchParams()
     if (opts.limit) p.set('limit', String(opts.limit))
     if (opts.unread_only) p.set('unread_only', '1')
+    if (opts.before_id) p.set('before_id', String(opts.before_id))
     const qs = p.toString()
-    return api<NotificationItem[]>(`/api/notifications${qs ? `?${qs}` : ''}`)
+    return api<NotificationList>(`/api/notifications${qs ? `?${qs}` : ''}`)
   },
   unreadCount: () => api<{ count: number }>('/api/notifications/unread-count'),
   markRead: (id: number) => api(`/api/notifications/${id}/read`, { method: 'POST' }),

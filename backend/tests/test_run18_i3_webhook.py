@@ -153,7 +153,7 @@ def test_webhook_failure_retries_then_notifies(client, monkeypatch):
     # 站内通知：run_failed 事件源，同流程 1h 去重
     r = client.get("/api/notifications", headers=_auth(token))
     assert r.status_code == 200
-    failed_notices = [n for n in r.json() if n["kind"] == "run_failed" and n["flow_id"] == flow_id]
+    failed_notices = [n for n in r.json()["items"] if n["kind"] == "run_failed" and n["flow_id"] == flow_id]
     assert len(failed_notices) == 1
     assert "回归流程" in failed_notices[0]["title"]
     assert "数据源" in failed_notices[0]["body"]
@@ -169,7 +169,7 @@ def test_webhook_failure_retries_then_notifies(client, monkeypatch):
     r = client.post(url, json={})
     assert r.status_code == 400
     r = client.get("/api/notifications", headers=_auth(token))
-    assert len([n for n in r.json() if n["kind"] == "run_failed" and n["flow_id"] == flow_id]) == 1
+    assert len([n for n in r.json()["items"] if n["kind"] == "run_failed" and n["flow_id"] == flow_id]) == 1
 
 
 def test_webhook_retry_succeeds_on_second_attempt(client, monkeypatch):
@@ -222,7 +222,7 @@ def test_webhook_retry_succeeds_on_second_attempt(client, monkeypatch):
 
     # 失败尝试不产生站内通知（最终成功），运行历史只记成功那次
     r = client.get("/api/notifications", headers=_auth(token))
-    assert all(n["kind"] != "run_failed" for n in r.json())
+    assert all(n["kind"] != "run_failed" for n in r.json()["items"])
     r = client.get("/api/runs?source=webhook", headers=_auth(token))
     assert r.json()["total"] == 1
 
@@ -294,4 +294,4 @@ def test_webhook_deliveries_limit_20(client, monkeypatch):
     assert rows[0]["id"] > rows[-1]["id"]
     # 站内通知仍只有 1 条（1h 去重）
     r = client.get("/api/notifications", headers=_auth(token))
-    assert len([n for n in r.json() if n["kind"] == "run_failed" and n["flow_id"] == flow_id]) == 1
+    assert len([n for n in r.json()["items"] if n["kind"] == "run_failed" and n["flow_id"] == flow_id]) == 1
