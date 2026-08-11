@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { getMe, usersApi } from '../api/client'
 import { ConfirmDialog, Modal, Toggle } from '../components/ui'
 import EmptyState from '../components/EmptyState'
@@ -18,6 +18,15 @@ export default function UsersPage() {
   /** D2：列表加载态 / 加载失败态 */
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
+  /** F1：用户名/昵称搜索——≥1 字符即前端过滤（username+nickname 子串匹配，大小写不敏感），Esc 清空 */
+  const [query, setQuery] = useState('')
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return users
+    return users.filter(
+      (u) => u.username.toLowerCase().includes(q) || (u.nickname ?? '').toLowerCase().includes(q)
+    )
+  }, [users, query])
 
   const load = async () => {
     setLoading(true)
@@ -127,21 +136,62 @@ export default function UsersPage() {
       ) : loadError && users.length === 0 ? (
         <LoadError message={`用户列表加载失败：${loadError}`} onRetry={load} />
       ) : (
-        <div className="card ds-fade-in overflow-x-auto rounded-[14px]">
-          <table className="tbl">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>用户名</th>
-                <th>角色</th>
-                <th>状态</th>
-                <th>最后登录</th>
-                <th>创建时间</th>
-                <th className="text-right">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {users.map((u) => {
+        <>
+          {/* F1 用户名/昵称搜索：≥1 字符即时过滤，Esc/清空按钮复原 */}
+          {users.length > 0 && (
+            <div className="mb-3 flex justify-end">
+              <div className="relative">
+                <svg
+                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                >
+                  <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+                  <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+                <input
+                  className={`input w-64 pl-7 ${query ? 'pr-7' : ''}`}
+                  placeholder="搜索用户名 / 昵称"
+                  aria-label="搜索用户名 / 昵称"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setQuery('')
+                  }}
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery('')}
+                    title="清空搜索"
+                    aria-label="清空搜索"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                  >
+                    <svg width="9" height="9" viewBox="0 0 9 9" fill="none">
+                      <path d="M2 2L7 7M7 2L2 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          <div className="card ds-fade-in overflow-x-auto rounded-[14px]">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>用户名</th>
+                  <th>角色</th>
+                  <th>状态</th>
+                  <th>最后登录</th>
+                  <th>创建时间</th>
+                  <th className="text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((u) => {
                 const isSelf = me?.id === u.id
                 return (
                   <tr key={u.id} className={isSelf ? 'group bg-[var(--bg2)]/60' : 'group odd:bg-white/[0.02]'}>
@@ -215,9 +265,27 @@ export default function UsersPage() {
                   </td>
                 </tr>
               )}
+              {filtered.length === 0 && query.trim() && (
+                <tr>
+                  <td colSpan={7}>
+                    <EmptyState
+                      bare
+                      compact
+                      title="没有匹配的用户"
+                      description="换个关键词试试"
+                      action={
+                        <button onClick={() => setQuery('')} className="btn">
+                          清空搜索
+                        </button>
+                      }
+                    />
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
-        </div>
+          </div>
+        </>
       )}
 
       {/* 重置密码 */}
