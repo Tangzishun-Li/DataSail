@@ -625,7 +625,14 @@ export const notificationsApi = {
 }
 
 export const scheduleApi = {
-  list: () => api<ScheduleItem[]>('/api/schedules'),
+  /** Run23-A：列表搜索（keyword 匹配任务名/关联流程名，大小写不敏感）+ 启用状态筛选（省略=全部） */
+  list: (opts: { keyword?: string; enabled?: boolean } = {}) => {
+    const p = new URLSearchParams()
+    if (opts.keyword) p.set('keyword', opts.keyword)
+    if (opts.enabled !== undefined) p.set('enabled', String(opts.enabled))
+    const qs = p.toString()
+    return api<ScheduleItem[]>(`/api/schedules${qs ? `?${qs}` : ''}`)
+  },
   create: (body: any) => api<ScheduleItem>('/api/schedules', { method: 'POST', body: JSON.stringify(body) }),
   patch: (id: number, body: any) => api<ScheduleItem>(`/api/schedules/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   remove: (id: number) => api(`/api/schedules/${id}`, { method: 'DELETE' }),
