@@ -150,6 +150,22 @@ export function NodeIcon({ type, accent }: { type: NodeType; accent: string }) {
   )
 }
 
+/* ---------- W4：锁定角标（右上角小锁图标，样式对齐现有状态角标：圆角胶囊 + 淡色底） ---------- */
+export function LockBadge() {
+  return (
+    <span
+      data-locked-badge
+      className="flex shrink-0 items-center gap-0.5 rounded bg-[#f59e0b]/15 px-1 py-px text-[#fbbf24]"
+      title="已锁定：不可拖动 / 删除 / 复制 / 断开（属性面板仍可编辑配置）"
+    >
+      <svg width="9" height="9" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <rect x="3" y="7" width="10" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
+        <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" strokeWidth="1.4" />
+      </svg>
+    </span>
+  )
+}
+
 /* ---------- UI-T6：节点卡片动效（本组件自注入，随组件加载生效） ---------- */
 let nodeStylesInjected = false
 function ensureNodeStyles() {
@@ -378,6 +394,8 @@ export default function FlowNodeCard({
       <div className="ds-node-header flex items-center gap-2 border-b px-3 py-2" style={{ borderColor: `${accent}26` }}>
         <NodeIcon type={data.nodeType} accent={accent} />
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--text)]">{data.label || meta.label}</span>
+        {/* W4：锁定角标（右上角小锁图标；锁定节点防误拖/误删/误复制） */}
+        {data.locked && <LockBadge />}
         {/* 试运行状态角标（Run 13：成功绿 / 失败红 / 无状态不显示） */}
         {status && (
           <span
@@ -511,6 +529,8 @@ function NoteCard({
         <span className="truncate text-[13px] font-semibold" style={{ color: c.text }}>
           {data.label || '便签'}
         </span>
+        {/* W4：便签锁定角标（与常规节点卡一致） */}
+        {data.locked && <LockBadge />}
       </div>
       {/* 折叠态：仅保留标题条（36px 窄条）；展开态渲染正文 */}
       {!collapsed && (
