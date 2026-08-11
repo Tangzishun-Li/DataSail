@@ -95,6 +95,10 @@ _MIGRATE_COLUMNS = {
         "last_login_at": "DATETIME",
         # O4：强制改密标志。存量库默认 0（不强制老部署改密），仅新建默认管理员置位
         "must_change_password": "BOOLEAN NOT NULL DEFAULT 0",
+        # Run29-A 登录失败锁定：连续失败计数 / 锁定截止时间（存量库补列；
+        # 默认 0 = 无失败、NULL = 未锁定，升级不误伤存量账号）
+        "failed_login_count": "INTEGER NOT NULL DEFAULT 0",
+        "locked_until": "DATETIME",
     },
     # F4 数据源标签：存量库补列（JSON 列表，默认 []）
     # H3 数据源健康状态：存量库补列（NULL = 从未测试）
