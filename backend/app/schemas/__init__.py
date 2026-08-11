@@ -1,6 +1,7 @@
 """Pydantic 请求/响应模型。"""
 from __future__ import annotations
 
+import ipaddress
 from datetime import datetime
 from typing import Any
 
@@ -203,11 +204,41 @@ class DebugRunRequest(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+def _validate_allow_ips(v: list[str] | None) -> list[str] | None:
+    """Run29-E 来源 IP 白名单条目校验：每条须为合法 IPv4 地址或 IPv4 CIDR，非法 → 422。
+
+    空串条目自动剔除（前端按逗号拆分后可能残留空白）；None（显式置空）原样返回，
+    由调用方按「不限来源」处理。
+    """
+    if v is None:
+        return v
+    cleaned: list[str] = []
+    for entry in v:
+        entry = entry.strip()
+        if not entry:
+            continue
+        try:
+            net = ipaddress.ip_network(entry, strict=False)
+        except ValueError as exc:
+            raise ValueError(f"非法 IP/CIDR：{entry}") from exc
+        if net.version != 4:
+            raise ValueError(f"仅支持 IPv4 地址/CIDR：{entry}")
+        cleaned.append(entry)
+    return cleaned
+
+
 class ApiKeyCreate(BaseModel):
     name: str
     flow_id: int | None = None  # 作用域：绑定流程
     expires_at: datetime | None = None
     rate_limit_per_minute: int = 60
+    # Run29-E：来源 IP 白名单（IPv4 或 CIDR，如 ["10.0.0.0/8","192.168.1.5"]；空数组 = 不限）
+    allow_ips: list[str] = Field(default_factory=list)
+
+    @field_validator("allow_ips")
+    @classmethod
+    def _check_allow_ips(cls, v: list[str] | None) -> list[str] | None:
+        return _validate_allow_ips(v)
 
 
 class ApiKeyOut(BaseModel):
@@ -223,6 +254,8 @@ class ApiKeyOut(BaseModel):
     # H2 使用审计：最近一次成功鉴权时间/来源（None = 从未使用，便于清理僵尸 Key）
     last_used_at: datetime | None = None
     last_used_source: str | None = None
+    # Run29-E：来源 IP 白名单（空数组/None = 不限来源）
+    allow_ips: list[str] = Field(default_factory=list)
 
     class Config:
         from_attributes = True
@@ -235,6 +268,13 @@ class ApiKeyUpdate(BaseModel):
     flow_id: int | None = None  # 作用域：绑定流程（null = 不限流程）
     expires_at: datetime | None = None
     rate_limit_per_minute: int | None = None
+    # Run29-E：来源 IP 白名单（显式传 [] = 清除限制；条目非法 → 422）
+    allow_ips: list[str] | None = None
+
+    @field_validator("allow_ips")
+    @classmethod
+    def _check_allow_ips(cls, v: list[str] | None) -> list[str] | None:
+        return _validate_allow_ips(v)
 
 
 class ApiKeyCreated(ApiKeyOut):
