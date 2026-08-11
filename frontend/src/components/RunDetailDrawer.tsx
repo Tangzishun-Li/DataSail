@@ -92,6 +92,8 @@ function PreviewBlock({ preview }: { preview: any }) {
       columns={cols.map((c) => ({ key: c, label: c, width: 140, mono: true }))}
       rows={records as Record<string, unknown>[]}
       resizable
+      columnToggle
+      storageKey="run-detail-preview"
       maxHeight={320}
       emptyText="无输出记录"
     />

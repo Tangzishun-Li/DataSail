@@ -560,6 +560,8 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
                 rows={history as unknown as Record<string, unknown>[]}
                 rowKey={(r) => String(r.id ?? '')}
                 resizable
+                columnToggle
+                storageKey="debug-history"
                 maxHeight={360}
               />
             )}
