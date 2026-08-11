@@ -117,8 +117,8 @@ def insert_old_run(flow_id: int) -> int:
     conn = sqlite3.connect(META_DB, timeout=10)
     try:
         cur = conn.execute(
-            "INSERT INTO flow_runs (flow_id, version, source, status, duration_ms, row_count, params_keys, error, created_at)"
-            " VALUES (?, 'v1', 'open', 'ok', 12, 1, ?, '', datetime('now'))",
+            "INSERT INTO flow_runs (flow_id, version, source, status, duration_ms, row_count, params_keys, error, cancel_requested, created_at)"
+            " VALUES (?, 'v1', 'open', 'ok', 12, 1, ?, '', 0, datetime('now'))",
             (flow_id, json.dumps(["city"])),
         )
         conn.commit()

@@ -102,7 +102,7 @@ def insert_big_run(flow_id: int):
     try:
         cur = conn.execute(
             "INSERT INTO flow_runs (flow_id, version, api_key_id, source, status, duration_ms, error, row_count, "
-            "params_keys, result_snapshot, created_at) VALUES (?, 'draft', NULL, 'debug', 'ok', 10, '', ?, '[]', ?, datetime('now'))",
+            "params_keys, result_snapshot, cancel_requested, created_at) VALUES (?, 'draft', NULL, 'debug', 'ok', 10, '', ?, '[]', ?, 0, datetime('now'))",
             (flow_id, n, json.dumps(snap, ensure_ascii=False)),
         )
         conn.commit()
