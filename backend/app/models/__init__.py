@@ -135,6 +135,8 @@ class FlowShare(Base):
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_by: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    # Run29-D 访问统计：每次成功查看公开分享视图 +1（404/过期不计数）；创建/重发不归零
+    view_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     flow: Mapped[Flow] = relationship(back_populates="share")
     creator: Mapped[User | None] = relationship()

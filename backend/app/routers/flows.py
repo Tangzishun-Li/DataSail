@@ -955,6 +955,8 @@ def get_share_info(flow_id: int, db: Session = Depends(get_db), user: User = Dep
         "token_prefix": share.token_prefix,
         "expires_at": share.expires_at.isoformat() if share.expires_at else None,
         "created_at": share.created_at.isoformat() if share.created_at else None,
+        # Run29-D 访问统计：该分享链接被成功查看的次数（创建/重发后归 0）
+        "view_count": share.view_count or 0,
     }
 
 

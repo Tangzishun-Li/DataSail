@@ -531,11 +531,12 @@ export const flowApi = {
       method: 'POST',
       ...(expiresDays === undefined ? {} : { body: JSON.stringify({ expires_days: expiresDays }) }),
     }),
-  /** 当前分享状态（仅前缀 + 有效期，无 token 明文） */
-  shareInfo: (id: number) => api<{ url: string; token_prefix: string; expires_at: string | null; created_at: string | null }>(`/api/flows/${id}/share`),
+  /** 当前分享状态（仅前缀 + 有效期 + 访问次数，无 token 明文） */
+  shareInfo: (id: number) =>
+    api<{ url: string; token_prefix: string; expires_at: string | null; created_at: string | null; view_count: number }>(`/api/flows/${id}/share`),
   /** 撤销分享 */
   revokeShare: (id: number) => api(`/api/flows/${id}/share`, { method: 'DELETE' }),
-  /** H5：全部活跃分享一览（仅本人创建，自动过滤已过期/已归档） */
+  /** H5：全部活跃分享一览（仅本人创建，自动过滤已过期/已归档；含 Run29-D 访问次数） */
   listShares: () =>
     api<
       {
@@ -545,6 +546,7 @@ export const flowApi = {
         expires_at: string | null
         created_at: string | null
         remaining_days: number
+        view_count: number
       }[]
     >('/api/shares'),
   /** H5：撤销指定流程的分享（复用现有撤销逻辑，幂等 204） */
