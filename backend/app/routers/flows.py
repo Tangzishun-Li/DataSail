@@ -13,13 +13,14 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..engine.diff import diff_dsl
 from ..engine.dsl import Flow as FlowModel
-from ..models import DataSource, Flow, FlowShare, FlowVersion, User
+from ..models import DataSource, Flow, FlowRun, FlowShare, FlowVersion, User
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run, row_count
@@ -151,7 +152,29 @@ def list_flows(
         q = q.filter(Flow.archived.is_(True))
     else:
         q = q.filter(Flow.archived.is_(False))
-    return q.order_by(Flow.id.desc()).all()
+    flows = q.order_by(Flow.id.desc()).all()
+    if flows:
+        # N3：最近一次运行聚合——group by flow_id 取 max(id) 再回查该行（共 2 次查询，避免 N+1）。
+        # 以 max(id) 而非 max(created_at) 判定「最近」：id 自增单调，同秒多运行也稳定。
+        max_ids = dict(
+            db.query(FlowRun.flow_id, func.max(FlowRun.id))
+            .filter(FlowRun.flow_id.in_([f.id for f in flows]))
+            .group_by(FlowRun.flow_id)
+            .all()
+        )
+        if max_ids:
+            latest = {
+                r.flow_id: r
+                for r in db.query(FlowRun)
+                .filter(FlowRun.id.in_(list(max_ids.values())))
+                .all()
+            }
+            for f in flows:
+                run = latest.get(f.id)
+                f.last_run_id = run.id if run else None
+                f.last_run_status = run.status if run else None
+                f.last_run_at = run.created_at if run else None
+    return flows
 
 
 @router.post("", response_model=FlowOut, status_code=201)
