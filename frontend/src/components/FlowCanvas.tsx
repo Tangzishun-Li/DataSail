@@ -267,6 +267,22 @@ const GROUP_HEADER_H = 24
 const GROUP_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#ec4899', '#8b5cf6', '#14b8a6', '#f97316']
 
 export type AlignKind = 'left' | 'right' | 'top' | 'bottom' | 'centerH' | 'centerV'
+/** 等距分布：distH 水平 / distV 垂直（选区包围盒两端为边界，中间节点均分） */
+export type DistributeKind = 'distH' | 'distV'
+
+/* ---------- Run22-C：对齐 / 分布动作元数据（顶部浮动工具栏 + 右键子菜单共用） ---------- */
+export const ALIGN_ACTIONS: { key: AlignKind; label: string; icon: string }[] = [
+  { key: 'left', label: '左对齐', icon: 'M2 8h12 M5 4l-3 4 3 4 M14 4l-3 4 3 4' },
+  { key: 'right', label: '右对齐', icon: 'M2 8h12 M5 4l-3 4 3 4 M14 4l-3 4 3 4' },
+  { key: 'top', label: '顶对齐', icon: 'M8 2v12 M4 5l4-3 4 3 M4 14l4-3 4 3' },
+  { key: 'bottom', label: '底对齐', icon: 'M8 2v12 M4 5l4-3 4 3 M4 14l4-3 4 3' },
+  { key: 'centerH', label: '水平居中', icon: 'M2 8h12 M8 2l4 6-4 6' },
+  { key: 'centerV', label: '垂直居中', icon: 'M8 2v12 M2 8l6 4 6-4' },
+]
+export const DISTRIBUTE_ACTIONS: { key: DistributeKind; label: string; icon: string }[] = [
+  { key: 'distH', label: '水平等距分布', icon: 'M2 5h12 M2 11h12 M5 3L2 5l3 2 M11 9l3 2-3 2' },
+  { key: 'distV', label: '垂直等距分布', icon: 'M5 2v12 M11 2v12 M3 5l2-3 2 3 M9 11l2 3 2-3' },
+]
 
 /** 分组包围盒（flow 坐标，含留白）；成员节点缺失时返回 null */
 function groupRect(g: FlowGroup, nodes: Node[]): { x: number; y: number; w: number; h: number } | null {
@@ -460,6 +476,8 @@ export default function FlowCanvas({
   /* 用户反馈：试运行结果画布叠加（节点着色/连线动画/悬浮预览/节点图表）可开关——关掉后画布回到纯编辑态，右侧结果面板不受影响 */
   const [runResultOn, setRunResultOn] = useState(true)
   const [ctxMenu, setCtxMenu] = useState<CtxMenu>(null)
+  /* Run22-C：右键菜单「对齐 / 分布」飞出于菜单（选区多选 ≥2 时可用，作用于整个选区） */
+  const [ctxAlignMenu, setCtxAlignMenu] = useState<{ x: number; y: number } | null>(null)
   /* H2：节点类型转换菜单（/ 斜杠菜单与右键「转换为…」共用；跟随节点/光标位置弹出） */
   const [convertMenu, setConvertMenu] = useState<null | { x: number; y: number; nodeId: string }>(null)
   /* Run 13：节点悬浮数据预览（hover 显示前 5 行） */
@@ -1520,6 +1538,7 @@ export default function FlowCanvas({
       }
       setCtxMenu({ x: e.clientX, y: e.clientY, kind: 'node', nodeId: node.id })
       setConvertMenu(null)
+      setCtxAlignMenu(null)
     },
     [setNodes, setEdges]
   )
@@ -1534,6 +1553,7 @@ export default function FlowCanvas({
       if (!selectedNodes.length) return
       setCtxMenu({ x: e.clientX, y: e.clientY, kind: 'node', nodeId: selectedNodes[0].id })
       setConvertMenu(null)
+      setCtxAlignMenu(null)
     },
     []
   )
@@ -1544,6 +1564,7 @@ export default function FlowCanvas({
     setSelected(null)
     setCtxMenu({ x: e.clientX, y: e.clientY, kind: 'canvas' })
     setConvertMenu(null)
+    setCtxAlignMenu(null)
   }, [])
 
   /* 右键菜单「复制」：与 Ctrl+C/V 同一剪贴板路径（复制选中节点+关联连线 → 粘贴 +40px 偏移） */
@@ -1752,28 +1773,48 @@ export default function FlowCanvas({
     [pushHistory, commit, setNodes, setEdges]
   )
 
-  /** 对齐：左/右/顶/底/水平居中/垂直居中（作用于多选节点；选中分组时作用于组内成员） */
+  /** 解析对齐/分布的作用目标：多选节点优先，选中分组时用组内成员 */
+  const resolveAlignTargets = useCallback(() => {
+    let targets = nodesRef.current.filter((n) => n.selected)
+    if (!targets.length && selected?.kind === 'group') {
+      const g = groupsRef.current.find((x) => x.id === selected.id)
+      if (g) targets = nodesRef.current.filter((n) => g.node_ids.includes(n.id))
+    }
+    return targets
+  }, [selected])
+
+  /** W4 / Run21-D：锁定与禁用节点不参与位移（movers 排除），但参与几何参考（bbox 含其边界） */
+  const isMovable = useCallback((n: Node) => {
+    if (lockedRef.current[n.id]) return false
+    if ((n.data as RFNodeData).enabled === false) return false
+    return true
+  }, [])
+
+  /** 对齐：左/右/顶/底/水平居中/垂直居中（作用于多选节点；选中分组时作用于组内成员）。
+   * Run22-C：锁定/禁用节点不移动但参与包围盒参考；全部位移进 undo 历史，走 UI-T6 平滑过渡。 */
   const alignSelection = useCallback(
     (align: AlignKind) => {
-      let targets = nodesRef.current.filter((n) => n.selected)
-      if (!targets.length && selected?.kind === 'group') {
-        const g = groupsRef.current.find((x) => x.id === selected.id)
-        if (g) targets = nodesRef.current.filter((n) => g.node_ids.includes(n.id))
-      }
+      const targets = resolveAlignTargets()
       if (targets.length < 2) {
         if (onValidationError) onValidationError('对齐需要至少选中 2 个节点（或先点击分组标题选中分组）')
         return
       }
+      const movers = targets.filter(isMovable)
+      if (!movers.length) {
+        if (onValidationError) onValidationError('所选节点均已锁定或禁用，无需对齐')
+        return
+      }
       pushHistory()
       const sizeOf = (n: Node) => NODE_SIZE[(n.data as RFNodeData)?.nodeType] ?? { w: 200, h: 96 }
+      // 几何参考：全部选中节点（含锁定/禁用）的包围盒
       const minX = Math.min(...targets.map((n) => n.position.x))
       const minY = Math.min(...targets.map((n) => n.position.y))
       const maxX = Math.max(...targets.map((n) => n.position.x + sizeOf(n).w))
       const maxY = Math.max(...targets.map((n) => n.position.y + sizeOf(n).h))
-      const targetIds = new Set(targets.map((n) => n.id))
+      const moverIds = new Set(movers.map((n) => n.id))
       const snap = (v: number) => Math.round(v / 16) * 16
       const next = nodesRef.current.map((n) => {
-        if (!targetIds.has(n.id)) return n
+        if (!moverIds.has(n.id)) return n
         const size = sizeOf(n)
         let { x, y } = n.position
         switch (align) {
@@ -1798,9 +1839,62 @@ export default function FlowCanvas({
         }
         return { ...n, position: { x: snap(x), y: snap(y) } }
       })
+      setNodes(next)
       commit(next, edgesRef.current, groupsRef.current)
     },
-    [pushHistory, commit, selected, onValidationError]
+    [pushHistory, commit, resolveAlignTargets, isMovable, setNodes, onValidationError]
+  )
+
+  /** 等距分布：水平（distH）/ 垂直（distV）。
+   * 边界 = 选区包围盒两端（含锁定/禁用节点的几何参考）；中间可位移节点按等间距均分。
+   * 锁定/禁用节点不参与位移；全部位移进 undo 历史，走 UI-T6 平滑过渡。 */
+  const distributeSelection = useCallback(
+    (kind: DistributeKind) => {
+      const targets = resolveAlignTargets()
+      if (targets.length < 2) {
+        if (onValidationError) onValidationError('分布需要至少选中 2 个节点（或先点击分组标题选中分组）')
+        return
+      }
+      const movers = targets.filter(isMovable).sort((a, b) => {
+        const pa = kind === 'distH' ? a.position.x : a.position.y
+        const pb = kind === 'distH' ? b.position.x : b.position.y
+        return pa - pb
+      })
+      if (movers.length < 2) {
+        if (onValidationError) onValidationError('分布需要至少 2 个可移动节点（锁定/禁用节点不参与位移）')
+        return
+      }
+      pushHistory()
+      const sizeOf = (n: Node) => NODE_SIZE[(n.data as RFNodeData)?.nodeType] ?? { w: 200, h: 96 }
+      const horizontal = kind === 'distH'
+      const spanOf = (n: Node) => (horizontal ? sizeOf(n).w : sizeOf(n).h)
+      // 包围盒两端（含锁定/禁用节点）为分布边界
+      const min = horizontal ? Math.min(...targets.map((n) => n.position.x)) : Math.min(...targets.map((n) => n.position.y))
+      const max = horizontal
+        ? Math.max(...targets.map((n) => n.position.x + sizeOf(n).w))
+        : Math.max(...targets.map((n) => n.position.y + sizeOf(n).h))
+      const totalSpan = max - min
+      const sizes = movers.map(spanOf)
+      const sumSize = sizes.reduce((a, b) => a + b, 0)
+      // 等间距：首尾节点贴包围盒两端，中间节点均分剩余空隙
+      const gap = Math.max(0, (totalSpan - sumSize) / (movers.length - 1))
+      const moverIds = new Set(movers.map((n) => n.id))
+      const positions = new Map<string, number>()
+      let cursor = min
+      movers.forEach((n, i) => {
+        positions.set(n.id, cursor)
+        cursor += sizes[i] + gap
+      })
+      const next = nodesRef.current.map((n) => {
+        if (!moverIds.has(n.id)) return n
+        const p = positions.get(n.id)!
+        return horizontal ? { ...n, position: { x: p, y: n.position.y } } : { ...n, position: { x: n.position.x, y: p } }
+      })
+      setNodes(next)
+      commit(next, edgesRef.current, groupsRef.current)
+      if (onValidationError) onValidationError(horizontal ? `已水平等距分布 ${movers.length} 个节点` : `已垂直等距分布 ${movers.length} 个节点`)
+    },
+    [pushHistory, commit, resolveAlignTargets, isMovable, setNodes, onValidationError]
   )
 
   /** 组内自动布局：复用 lib/layout.ts 对子图重排（选中分组 → 组内成员；否则多选节点） */
@@ -1857,11 +1951,13 @@ export default function FlowCanvas({
       }
       setCtxMenu(null)
       setConvertMenu(null)
+      setCtxAlignMenu(null)
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setCtxMenu(null)
         setConvertMenu(null)
+        setCtxAlignMenu(null)
       }
     }
     window.addEventListener('click', close)
@@ -1961,6 +2057,7 @@ export default function FlowCanvas({
       setGroupModal({ mode: 'create' })
     }
     const onAlign = (e: Event) => alignSelection((e as CustomEvent).detail as AlignKind)
+    const onDistribute = (e: Event) => distributeSelection((e as CustomEvent).detail as DistributeKind)
     const onLayoutSelection = () => layoutSelection()
     const onTogglePalette = () => setPaletteOpen((v) => !v)
     const onTogglePanel = () => setPanelOpen((v) => !v)
@@ -1974,6 +2071,7 @@ export default function FlowCanvas({
     window.addEventListener('datasail:paste', onPaste)
     window.addEventListener('datasail:create-group', onCreateGroup)
     window.addEventListener('datasail:align', onAlign)
+    window.addEventListener('datasail:distribute', onDistribute)
     window.addEventListener('datasail:layout-selection', onLayoutSelection)
     window.addEventListener('datasail:toggle-palette', onTogglePalette)
     window.addEventListener('datasail:toggle-panel', onTogglePanel)
@@ -1988,13 +2086,14 @@ export default function FlowCanvas({
       window.removeEventListener('datasail:paste', onPaste)
       window.removeEventListener('datasail:create-group', onCreateGroup)
       window.removeEventListener('datasail:align', onAlign)
+      window.removeEventListener('datasail:distribute', onDistribute)
       window.removeEventListener('datasail:layout-selection', onLayoutSelection)
       window.removeEventListener('datasail:toggle-palette', onTogglePalette)
       window.removeEventListener('datasail:toggle-panel', onTogglePanel)
       window.removeEventListener('datasail:toggle-minimap', onToggleMinimap)
       window.removeEventListener('datasail:toggle-run-result', onToggleRunResult)
     }
-  }, [undo, redo, onChange, onValidationError, deleteSelected, copySelection, pasteNodes, alignSelection, layoutSelection, runAutoLayout])
+  }, [undo, redo, onChange, onValidationError, deleteSelected, copySelection, pasteNodes, alignSelection, distributeSelection, layoutSelection, runAutoLayout])
 
   // 面板开关状态变化 → 通知功能区按钮显示开关状态
   useEffect(() => {
@@ -2010,6 +2109,30 @@ export default function FlowCanvas({
 
   const nodeCount = nodes.length
   const edgeCount = edges.length
+
+  /* ---------- Run22-C：多选 ≥2 节点 → 选区上方浮动对齐/分布工具栏 ----------
+   * 一键作用于整个选区；锁定/禁用节点不位移但参与几何参考。
+   * 框选拖拽期间（selecting）与节点拖拽期间（draggingRef）隐藏，避免干扰交互。
+   * selecting 用 state 而非 ref：ref 变更不触发重渲染，框选松手后工具栏不会出现。 */
+  const [selecting, setSelecting] = useState(false)
+  const multiSelNodes = useMemo(() => nodes.filter((n) => n.selected), [nodes])
+  const multiSelToolbar = useMemo(() => {
+    if (multiSelNodes.length < 2) return null
+    const sizeOf = (n: Node) => NODE_SIZE[(n.data as RFNodeData)?.nodeType] ?? { w: 200, h: 96 }
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (const n of multiSelNodes) {
+      minX = Math.min(minX, n.position.x)
+      minY = Math.min(minY, n.position.y)
+      maxX = Math.max(maxX, n.position.x + sizeOf(n).w)
+      maxY = Math.max(maxY, n.position.y + sizeOf(n).h)
+    }
+    // 选区包围盒顶部中心 → 屏幕坐标（依赖 viewport：平移/缩放后跟随选区重定位）
+    const c = flowToScreenPosition({ x: (minX + maxX) / 2, y: minY })
+    return { x: c.x, y: c.y }
+  }, [multiSelNodes, flowToScreenPosition, viewport])
 
   /* ---------- F2：节点搜索匹配（按显示名 / 类型中英文 / 数据源名 / ID / 配置关键字） ---------- */
   const searchMatches = useMemo(() => {
@@ -2193,6 +2316,13 @@ export default function FlowCanvas({
           onNodeDragStart={onNodeDragStart}
           onNodeDrag={onNodeDrag}
           onNodeDragStop={onNodeDragStop}
+          /* Run22-C：框选拖拽期间隐藏多选浮动工具栏（避免拖拽中被工具栏拦截） */
+          onSelectionStart={() => {
+            setSelecting(true)
+          }}
+          onSelectionEnd={() => {
+            setSelecting(false)
+          }}
           onMove={(_e, vp) => syncZoomPct(vp.zoom)}
           onMoveEnd={(_e, vp) => {
             onMoveEnd(_e, vp)
@@ -2285,6 +2415,50 @@ export default function FlowCanvas({
             />
           )}
         </ReactFlow>
+
+        {/* Run22-C：多选 ≥2 节点 → 选区上方浮动对齐/分布工具栏（一键作用于整个选区）。
+         * 渲染在画布容器内（flowToScreenPosition 屏幕坐标），zIndex 高于节点层；
+         * 锁定/禁用节点不位移但参与几何参考，点击按钮不落画布（stopPropagation 防清选区）。 */}
+        {multiSelToolbar && !draggingRef.current && !selecting && !ctxMenu && !convertMenu && (
+          <div
+            data-testid="ds-multiselect-toolbar"
+            className="ds-pop absolute z-40 flex -translate-x-1/2 items-center gap-0.5 rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_94%,transparent)] px-1.5 py-1 shadow-[0_10px_32px_rgba(0,0,0,0.5),0_2px_8px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-xl"
+            style={{ left: multiSelToolbar.x, top: multiSelToolbar.y - 10 }}
+            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.stopPropagation()}
+          >
+            {ALIGN_ACTIONS.map((a) => (
+              <button
+                key={a.key}
+                data-testid={`align-${a.key}`}
+                title={a.label}
+                aria-label={a.label}
+                onClick={() => alignSelection(a.key)}
+                className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_8%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_12%,transparent)]"
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                  <path d={a.icon} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+            ))}
+            <div className="mx-0.5 h-4 w-px bg-[var(--border)]" />
+            {DISTRIBUTE_ACTIONS.map((d) => (
+              <button
+                key={d.key}
+                data-testid={`distribute-${d.key}`}
+                title={d.label}
+                aria-label={d.label}
+                onClick={() => distributeSelection(d.key)}
+                className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_8%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_12%,transparent)]"
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                  <path d={d.icon} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* 画布纯色（用户偏好：不要渐变色；原 vignette 已移除） */}
 
@@ -2519,6 +2693,20 @@ export default function FlowCanvas({
               {allDisabled ? '启用' : '禁用'}
             </button>
             <div className="my-1 border-t border-[var(--border)]" />
+            {/* Run22-C：对齐 / 等距分布（多选 ≥2 时作用于整个选区；锁定/禁用节点不位移但参与几何参考） */}
+            <button
+              data-testid="menu-toggle-align"
+              onClick={() => {
+                setCtxAlignMenu({ x: Math.min(ctxMenu.x + 176, (window.innerWidth || 1200) - 168), y: ctxMenu.y })
+                setConvertMenu(null)
+              }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
+                <path d="M2 8h12 M5 4l-3 4 3 4 M14 4l-3 4 3 4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              对齐 / 分布
+            </button>
             <button
               onClick={() => copyNodeFromMenu(ctxMenu.nodeId)}
               className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
@@ -2579,6 +2767,55 @@ export default function FlowCanvas({
           </div>
             )
           })()}
+
+        {/* Run22-C：右键「对齐 / 分布」飞出于菜单（6 对齐 + 2 等距分布，作用于整个选区；
+         * 锁定/禁用节点不位移但参与几何参考；点击动作后随主菜单一起关闭） */}
+        {ctxAlignMenu && ctxMenu?.kind === 'node' && (
+          <div
+            data-testid="ds-align-flyout"
+            className="ds-pop fixed z-50 w-40 overflow-hidden rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_92%,transparent)] py-1 shadow-[0_16px_48px_rgba(0,0,0,0.6),0_2px_8px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.05)] backdrop-blur-xl"
+            style={{ left: ctxAlignMenu.x, top: Math.min(ctxAlignMenu.y, (window.innerHeight || 800) - 360) }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-3 pb-1 pt-1.5 text-[10px] font-medium text-[var(--text-3)]">对齐</div>
+            {ALIGN_ACTIONS.map((a) => (
+              <button
+                key={a.key}
+                data-testid={`menu-align-${a.key}`}
+                onClick={() => {
+                  alignSelection(a.key)
+                  setCtxMenu(null)
+                  setCtxAlignMenu(null)
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
+              >
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
+                  <path d={a.icon} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                {a.label}
+              </button>
+            ))}
+            <div className="my-1 border-t border-[var(--border)]" />
+            <div className="px-3 pb-1 pt-1.5 text-[10px] font-medium text-[var(--text-3)]">等距分布</div>
+            {DISTRIBUTE_ACTIONS.map((d) => (
+              <button
+                key={d.key}
+                data-testid={`menu-distribute-${d.key}`}
+                onClick={() => {
+                  distributeSelection(d.key)
+                  setCtxMenu(null)
+                  setCtxAlignMenu(null)
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
+              >
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
+                  <path d={d.icon} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                {d.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* H2：节点类型转换菜单（/ 斜杠菜单与右键「转换为…」共用；跟随节点/光标位置，T2 Menu 毛玻璃） */}
         {convertMenu &&
