@@ -50,7 +50,7 @@ from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run, row_count
 from ..security import decrypt_secret, encrypt_secret
-from .deps import get_current_user, get_owned_or_404
+from .deps import check_trigger_body, get_current_user, get_owned_or_404
 
 router = APIRouter(tags=["webhook"])
 
@@ -370,13 +370,20 @@ async def trigger_webhook(
     if version_row is None:
         raise HTTPException(status_code=404, detail=f"版本 {flow.current_version} 不存在")
 
+    # P3：公开触发端点请求体上限（DoS 防护）。先按 Content-Length 头快速拒绝
+    # （body 未解析前），chunked 等无头场景在解析后用 len(body) 兜底再查一次。
+    check_trigger_body(request)
     # 先取请求体原文（L1 签名按原文字节计算，JSON 重排会破坏一致性）
     raw_body = await request.body()
     try:
         body = json.loads(raw_body) if raw_body else {}
         params = body if isinstance(body, dict) else {}
     except Exception:  # noqa: BLE001
+        body = None
         params = {}
+    # P3：chunked 等无 Content-Length 场景，用已解析 body 的序列化字节数兜底
+    check_trigger_body(request, body)
+    check_trigger_body(request, body)
 
     # U2：同流程并发互斥——占用中返回 429（与 L4 触发限流同语义：不产生运行记录、
     # 不写投递日志、不触发投递重试；调用方可按限流节奏稍后重试）。锁覆盖整个投递
