@@ -18,7 +18,9 @@ import EmptyState from './EmptyState'
  *   key_expiring（无关联资源）→ /apikeys；点击即标记已读；
  * - 条目内「已读」按钮 + 顶部「全部已读」；已读/未读样式区分（未读蓝底+红点）；
  * - 游标分页：首屏最新 50 条，底部「加载更早」按 before_id 追加下一页，
- *   has_more=false 时显示「已显示全部」；新通知 SSE 推送后重置回最新一页。
+ *   has_more=false 时显示「已显示全部」；新通知 SSE 推送后重置回最新一页；
+ * - Run21-C「全部 / 未读」筛选 tab：未读 tab 请求带 unread_only=1，切换即重置
+ *   游标分页；未读 tab 下 SSE 新通知（未读）顶部即时插入，全部 tab 行为不变。
  *
  * 注意：抽屉用 createPortal 挂到 document.body —— 铃铛在顶栏内，而顶栏
  * ds-glass 带 backdrop-filter，会成为 position:fixed 的包含块，直接把
@@ -72,6 +74,8 @@ export default function NotificationCenter() {
   const [loading, setLoading] = useState(false)
   const [hasMore, setHasMore] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
+  // Run21-C：筛选 tab —— 'all' 不过滤；'unread' 带 unread_only=1
+  const [tab, setTab] = useState<'all' | 'unread'>('all')
 
   const refreshCount = useCallback(async () => {
     try {
@@ -106,19 +110,23 @@ export default function NotificationCenter() {
     return () => document.removeEventListener('keydown', esc, true)
   }, [open])
 
-  // 首屏 / 刷新：回到最新一页（新通知 SSE 推送后同样重置分页状态）
-  const loadList = useCallback(async () => {
-    setLoading(true)
-    try {
-      const r = await notificationsApi.list({ limit: 50 })
-      setItems(r.items)
-      setHasMore(r.has_more)
-    } catch {
-      /* 忽略：轮询会在下一次纠正 */
-    } finally {
-      setLoading(false)
-    }
-  }, [])
+  // 首屏 / 刷新：回到最新一页（新通知 SSE 推送后同样重置分页状态）。
+  // t 显式传参：切换 tab 后立刻调用时避免 setState 闭包读到旧 tab（默认取当前 tab）
+  const loadList = useCallback(
+    async (t: 'all' | 'unread' = tab) => {
+      setLoading(true)
+      try {
+        const r = await notificationsApi.list({ limit: 50, unread_only: t === 'unread' })
+        setItems(r.items)
+        setHasMore(r.has_more)
+      } catch {
+        /* 忽略：轮询会在下一次纠正 */
+      } finally {
+        setLoading(false)
+      }
+    },
+    [tab],
+  )
 
   // 加载更早：游标 = 当前最后一条 id；追加期间按钮 loading；追加后保持滚动位置
   const loadMore = useCallback(async () => {
@@ -126,7 +134,11 @@ export default function NotificationCenter() {
     if (!last || loadingMore) return
     setLoadingMore(true)
     try {
-      const r = await notificationsApi.list({ limit: 50, before_id: last.id })
+      const r = await notificationsApi.list({
+        limit: 50,
+        unread_only: tab === 'unread',
+        before_id: last.id,
+      })
       setItems((prev) => [...prev, ...r.items])
       setHasMore(r.has_more)
     } catch {
@@ -134,7 +146,16 @@ export default function NotificationCenter() {
     } finally {
       setLoadingMore(false)
     }
-  }, [items, loadingMore])
+  }, [items, loadingMore, tab])
+
+  // 切换「全部 / 未读」：清空旧列表防闪现，从第一页重新加载（游标分页重置）
+  const switchTab = (t: 'all' | 'unread') => {
+    if (t === tab) return
+    setTab(t)
+    setItems([])
+    setHasMore(false)
+    loadList(t)
+  }
 
   // I1 SSE：收到通知事件即时刷红点+列表（抽屉开着时）；卸载时断开连接
   useEffect(() => {
@@ -142,12 +163,22 @@ export default function NotificationCenter() {
       (e) => {
         if (e.type !== 'notification.created') return
         refreshCount()
-        if (openRef.current) loadList()
+        if (!openRef.current) return
+        const n = e.data as NotificationItem
+        if (tab === 'unread') {
+          // 未读 tab：新通知未读 → 顶部即时插入（SSE payload 与列表行同构）；
+          // 防御去重（重连补发场景），已读通知（创建即未读，理论不发生）不插入
+          if (!n.read) {
+            setItems((prev) => (prev.some((x) => x.id === n.id) ? prev : [n, ...prev]))
+          }
+        } else {
+          loadList() // 全部 tab：行为不变，回到最新一页
+        }
       },
       { onStatusChange: (s) => setSseLive(s === 'open') },
     )
     return dispose
-  }, [refreshCount, loadList])
+  }, [refreshCount, loadList, tab])
 
   const openDrawer = () => {
     setOpen(true)
@@ -158,7 +189,12 @@ export default function NotificationCenter() {
 
   const markRead = async (id: number) => {
     // 乐观更新：红点与列表立即降，失败由下一次轮询纠正
-    setItems((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)))
+    if (tab === 'unread') {
+      // 未读 tab：已读即从列表移除（与后端 unread_only 口径一致）
+      setItems((prev) => prev.filter((n) => n.id !== id))
+    } else {
+      setItems((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)))
+    }
     setCount((c) => Math.max(0, c - 1))
     try {
       await notificationsApi.markRead(id)
@@ -168,7 +204,11 @@ export default function NotificationCenter() {
   }
 
   const markAllRead = async () => {
-    setItems((prev) => prev.map((n) => ({ ...n, read: true })))
+    if (tab === 'unread') {
+      setItems([]) // 未读 tab：全部已读后列表清空 → 空态「没有未读通知」
+    } else {
+      setItems((prev) => prev.map((n) => ({ ...n, read: true })))
+    }
     setCount(0)
     try {
       await notificationsApi.markAllRead()
@@ -249,6 +289,40 @@ export default function NotificationCenter() {
               </div>
             </div>
 
+            {/* 筛选：全部 / 未读（小 pill 切换，未读带计数徽标） */}
+            <div className="flex items-center gap-1 border-b border-[var(--border)] px-4 py-2">
+              <button
+                onClick={() => switchTab('all')}
+                className={`rounded-full px-2.5 py-[3px] text-[11px] transition-colors ${
+                  tab === 'all'
+                    ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
+                    : 'text-[var(--text-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]'
+                }`}
+                data-testid="notification-tab-all"
+              >
+                全部
+              </button>
+              <button
+                onClick={() => switchTab('unread')}
+                className={`rounded-full px-2.5 py-[3px] text-[11px] transition-colors ${
+                  tab === 'unread'
+                    ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
+                    : 'text-[var(--text-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]'
+                }`}
+                data-testid="notification-tab-unread"
+              >
+                未读
+                {count > 0 && (
+                  <span
+                    className="ml-1.5 rounded-full bg-[var(--danger)] px-1 py-px text-[9px] font-semibold leading-none text-white"
+                    data-testid="notification-tab-unread-badge"
+                  >
+                    {count > 99 ? '99+' : count}
+                  </span>
+                )}
+              </button>
+            </div>
+
             {/* 列表：可滚动 */}
             <div className="flex-1 overflow-y-auto">
               {loading && items.length === 0 ? (
@@ -267,8 +341,12 @@ export default function NotificationCenter() {
                       <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
                     </svg>
                   }
-                  title="暂无通知"
-                  description="定时任务失败、API Key 预警、开放端口运行失败都会在这里留痕。"
+                  title={tab === 'unread' ? '没有未读通知' : '暂无通知'}
+                  description={
+                    tab === 'unread'
+                      ? '所有通知都已阅读，可切到「全部」查看历史。'
+                      : '定时任务失败、API Key 预警、开放端口运行失败都会在这里留痕。'
+                  }
                 />
               ) : (
                 items.map((n) => {
