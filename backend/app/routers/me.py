@@ -1,9 +1,10 @@
 """当前用户自助设置：修改个人资料 / 修改密码（仅能改自己）。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
+from ..audit import RESOURCE_USER, client_ip, write_audit
 from ..db import get_db
 from ..models import User
 from ..schemas import MePatch, PasswordChange, UserOut
@@ -43,15 +44,28 @@ def update_me(
 @router.post("/me/password")
 def change_password(
     body: PasswordChange,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     """当前用户修改密码：需验证旧密码；成功后现有 token 继续有效（不强制登出）。
 
     新密码长度由 PasswordChange 校验（≥6 位，不满足返回 422）。
+    成功/失败均审计留痕（change_password / change_password_failed），
+    与 login_failed 先例一致：只记用户名与失败原因，绝不记录密码原文。
     """
     if not verify_password(body.old_password, user.password_hash):
+        write_audit(
+            db, user, "change_password_failed", RESOURCE_USER, user.id,
+            detail={"username": user.username, "reason": "wrong_old_password"},
+            ip=client_ip(request),
+        )
+        db.commit()
         raise HTTPException(status_code=400, detail="旧密码不正确")
     user.password_hash = hash_password(body.new_password)
+    write_audit(
+        db, user, "change_password", RESOURCE_USER, user.id,
+        detail={"username": user.username}, ip=client_ip(request),
+    )
     db.commit()
     return {"ok": True}

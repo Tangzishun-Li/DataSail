@@ -189,3 +189,56 @@ def test_change_password_token_stays_valid(client):
 def test_change_password_requires_auth(client):
     r = client.post("/api/me/password", json={"old_password": "x", "new_password": "newpass123"})
     assert r.status_code == 401
+
+
+def test_change_password_success_writes_audit(client):
+    """改密成功落 change_password 审计：resource=user、resource_id=user.id、detail 含 username。"""
+    from app.db import SessionLocal
+    from app.models import AuditLog
+
+    token = _admin_token(client)
+    r = client.post(
+        "/api/me/password",
+        json={"old_password": "admin123", "new_password": "newpass123"},
+        headers=_auth(token),
+    )
+    assert r.status_code == 200
+
+    with SessionLocal() as db:
+        rows = db.query(AuditLog).filter(AuditLog.action == "change_password").all()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.resource_type == "user"
+    assert row.resource_id is not None  # user.id
+    assert row.user_id is not None
+    assert row.detail.get("username") == "admin"
+    assert row.ip  # 来源 IP 留痕
+    # 敏感值不落库（旧/新密码原文均不得出现；action/reason 含 "password" 字样属正常）
+    assert "admin123" not in str(row.detail)
+    assert "newpass123" not in str(row.detail)
+
+
+def test_change_password_old_wrong_writes_audit(client):
+    """旧密码错误落 change_password_failed 审计：detail 含 username 与失败原因（与 login_failed 先例一致）。"""
+    from app.db import SessionLocal
+    from app.models import AuditLog
+
+    token = _admin_token(client)
+    r = client.post(
+        "/api/me/password",
+        json={"old_password": "wrong-old", "new_password": "newpass123"},
+        headers=_auth(token),
+    )
+    assert r.status_code == 400
+
+    with SessionLocal() as db:
+        row = db.query(AuditLog).filter(AuditLog.action == "change_password_failed").first()
+    assert row is not None
+    assert row.resource_type == "user"
+    assert row.resource_id is not None
+    assert row.detail.get("username") == "admin"
+    assert row.detail.get("reason") == "wrong_old_password"
+    assert row.ip
+    # 敏感值不落库（旧/新密码原文均不得出现；reason "wrong_old_password" 中的 password 是原因词而非密码）
+    assert "wrong-old" not in str(row.detail)
+    assert "newpass123" not in str(row.detail)
