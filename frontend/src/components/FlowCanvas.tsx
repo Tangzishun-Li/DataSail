@@ -19,6 +19,7 @@ import { CustomControls, FirstRunHint, HoverPreview, NodeSearchBar, ShortcutTabl
 import { capsuleClass } from './EmptyState'
 import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
+import { resultFullscreenActive } from './ResultFullscreen'
 import { conditionEdgeProps, convertNodeConfig, convertNodeLabel, dslToRf, newId, nodeDefaults, rfToDsl } from '../lib/dsl'
 import type { RFNodeData } from '../lib/dsl'
 import { NODE_SIZE, applyLayout, layoutSubgraph, needsLayout } from '../lib/layout'
@@ -824,10 +825,11 @@ export default function FlowCanvas({
     setHistVersion((v) => v + 1)
   }, [setNodes, setEdges, emit, cancelPendingDelete])
 
-  // 快捷键：Ctrl/Cmd+Z 撤销、Ctrl/Cmd+Shift+Z 或 Ctrl/Cmd+Y 重做（输入框内不劫持；F2：搜索开启期间让位）
+  // 快捷键：Ctrl/Cmd+Z 撤销、Ctrl/Cmd+Shift+Z 或 Ctrl/Cmd+Y 重做（输入框内不劫持；F2：搜索开启期间让位；
+  // Run27-D：结果全屏浮层开启期间同样让位）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (searchOpen) return
+      if (searchOpen || resultFullscreenActive.current) return
       const t = e.target as HTMLElement | null
       const tag = t?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return
@@ -1371,10 +1373,11 @@ export default function FlowCanvas({
     if (copySelection()) pasteNodes()
   }, [copySelection, pasteNodes])
 
-  // 快捷键：Ctrl/Cmd+C 复制、Ctrl/Cmd+V 粘贴、Ctrl/Cmd+D 快速复制（输入框内不劫持；F2：搜索开启期间让位）
+  // 快捷键：Ctrl/Cmd+C 复制、Ctrl/Cmd+V 粘贴、Ctrl/Cmd+D 快速复制（输入框内不劫持；F2：搜索开启期间让位；
+  // Run27-D：结果全屏浮层开启期间同样让位）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (searchOpen) return
+      if (searchOpen || resultFullscreenActive.current) return
       const t = e.target as HTMLElement | null
       const tag = t?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return
@@ -1402,13 +1405,14 @@ export default function FlowCanvas({
     return () => window.removeEventListener('keydown', onKey)
   }, [copySelection, pasteNodes, duplicateSelection, searchOpen])
 
-  // Delete / Backspace 删除选中对象（避免在输入框内误删；F2：搜索开启期间让位，防误删定位中的节点）
+  // Delete / Backspace 删除选中对象（避免在输入框内误删；F2：搜索开启期间让位，防误删定位中的节点；
+  // Run27-D：结果全屏浮层开启期间同样让位，防全屏浏览时误删画布节点）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // F2：搜索开启期间让位。Delete/Backspace 仍需 preventDefault——
       // 浏览器历史行为可能把 Backspace 当「后退」；且 React Flow 内置删除已通过
       // deleteKeyCode={null} 关闭（见 ReactFlow props），删除只走 deleteSelected 一条路径
-      if (searchOpen) {
+      if (searchOpen || resultFullscreenActive.current) {
         if (e.key === 'Delete' || e.key === 'Backspace') e.preventDefault()
         return
       }
@@ -1424,10 +1428,12 @@ export default function FlowCanvas({
     return () => window.removeEventListener('keydown', onKey)
   }, [deleteSelected, searchOpen])
 
-  /* ---------- Run 13：Ctrl+F 画布节点搜索 / Ctrl+/ 快捷键面板（F2：搜索开启期间 Ctrl+/ 让位） ----------
+  /* ---------- Run 13：Ctrl+F 画布节点搜索 / Ctrl+/ 快捷键面板（F2：搜索开启期间 Ctrl+/ 让位；
+     Run27-D：结果全屏浮层开启期间同样让位） ----------
      H4：? 键与 Ctrl+/ 同入口唤起「快捷键速查」；输入框内由上方守卫让位，与既有快捷键守卫一致 */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (resultFullscreenActive.current) return
       const t = e.target as HTMLElement | null
       const tag = t?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return
@@ -1452,9 +1458,11 @@ export default function FlowCanvas({
     return () => window.removeEventListener('keydown', onKey)
   }, [searchOpen])
 
-  /* ---------- H2：选中节点按 / 弹出节点类型转换菜单（位置跟随节点；再按一次关闭） ---------- */
+  /* ---------- H2：选中节点按 / 弹出节点类型转换菜单（位置跟随节点；再按一次关闭；
+     Run27-D：结果全屏浮层开启期间同样让位） ---------- */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (resultFullscreenActive.current) return
       const t = e.target as HTMLElement | null
       const tag = t?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return
