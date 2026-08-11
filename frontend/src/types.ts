@@ -389,7 +389,7 @@ export interface RunDiff {
 // ---------- F7 站内通知（失败/预警事件，顶栏铃铛） ----------
 export interface NotificationItem {
   id: number
-  kind: 'schedule_failed' | 'key_expiring' | 'run_failed'
+  kind: 'schedule_failed' | 'schedule_auto_paused' | 'key_expiring' | 'run_failed'
   title: string
   body: string
   flow_id: number | null
@@ -424,6 +424,9 @@ export interface ScheduleItem {
   max_retries: number
   retry_delay_minutes: number
   retries_used: number
+  consecutive_failures: number
+  /** Run30-F：当前生效的连续失败自动暂停阈值（默认 5；tooltip 展示用） */
+  auto_pause_threshold?: number
   next_run_at: string | null
   /** L3：上次运行反馈（数据治理闭环）。last_status 取值 None（从未运行）/ running / ok / error / rate_limited / cancelled */
   last_run_at: string | null

@@ -201,6 +201,9 @@ class FlowSchedule(Base):
     max_retries: Mapped[int] = mapped_column(Integer, default=0)
     retry_delay_minutes: Mapped[int] = mapped_column(Integer, default=5)
     retries_used: Mapped[int] = mapped_column(Integer, default=0)
+    # Run30-F：连续失败熔断。每次「最终失败」（重试耗尽/未配置重试/执行异常）+1；
+    # 成功清零；取消不计。≥ schedule_auto_pause_threshold（默认 5）→ 自动 enabled=False
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
     owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)

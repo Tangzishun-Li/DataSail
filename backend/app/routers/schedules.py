@@ -22,15 +22,29 @@ from ..scheduler import (
     validate_cron,
 )
 from ..schemas import ScheduleCreate, ScheduleOut, SchedulePatch
+from ..settings_store import get_schedule_auto_pause_threshold
 from .deps import get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
 
 
-def _row(s: FlowSchedule, flow_name: str = "", last_run: FlowRun | None = None, flow_latest_version: str = "") -> dict:
+def _row(
+    db: Session,
+    s: FlowSchedule,
+    flow_name: str = "",
+    last_run: FlowRun | None = None,
+    flow_latest_version: str = "",
+    auto_pause_threshold: int | None = None,
+) -> dict:
     """序列化单条调度。last_run 为该任务最近一次运行（source=schedule 且 schedule_id 匹配），
     None 表示从未运行——last_run_at/last_status/last_duration_s/last_run_id 全为 None。
-    flow_latest_version 为流程当前已发布版本（N5：调度绑定版本落后提示用）。"""
+    flow_latest_version 为流程当前已发布版本（N5：调度绑定版本落后提示用）。
+    auto_pause_threshold 为当前生效的连续失败自动暂停阈值（Run30-F，前端 tooltip 用；
+    未传时按调用点现读 settings_store，保证单条响应口径一致）。"""
+    if auto_pause_threshold is None:
+        from ..settings_store import get_schedule_auto_pause_threshold
+
+        auto_pause_threshold = get_schedule_auto_pause_threshold(db)
     return {
         "id": s.id,
         "name": s.name,
@@ -42,6 +56,9 @@ def _row(s: FlowSchedule, flow_name: str = "", last_run: FlowRun | None = None, 
         "max_retries": s.max_retries,
         "retry_delay_minutes": s.retry_delay_minutes,
         "retries_used": s.retries_used,
+        # Run30-F：连续失败计数（0 = 无失败；前端 enabled=false 且 ≥1 显示「自动暂停」）
+        "consecutive_failures": s.consecutive_failures or 0,
+        "auto_pause_threshold": auto_pause_threshold,
         "next_run_at": s.next_run_at.isoformat() if s.next_run_at else None,
         # L3：上次运行反馈。duration_ms → 秒（保留 1 位小数）
         "last_run_at": last_run.created_at.isoformat() if last_run and last_run.created_at else None,
@@ -117,6 +134,9 @@ def _apply_patch(s: FlowSchedule, body: SchedulePatch) -> None:
         s.params = body.params
     if body.enabled is not None:
         s.enabled = body.enabled
+        # Run30-F：手动恢复启用（false→true 路径）→ 连续失败计数清零，熔断解除
+        if body.enabled is True and not was_enabled:
+            s.consecutive_failures = 0
     if body.max_retries is not None:
         s.max_retries = body.max_retries
         s.retries_used = 0  # 改配置后重置重试计数
@@ -155,7 +175,11 @@ def list_schedules(
     flow_names = {f.id: f.name for f in flows}
     flow_latest = {f.id: f.current_version for f in flows}
     last_runs = _latest_run_map(db, [s.id for s in items])
-    return [_row(s, flow_names.get(s.flow_id, ""), last_runs.get(s.id), flow_latest.get(s.flow_id, "")) for s in items]
+    threshold = get_schedule_auto_pause_threshold(db)
+    return [
+        _row(db, s, flow_names.get(s.flow_id, ""), last_runs.get(s.id), flow_latest.get(s.flow_id, ""), threshold)
+        for s in items
+    ]
 
 
 @router.get("/next_runs")
@@ -208,7 +232,7 @@ def create_schedule(
     )
     db.commit()
     db.refresh(s)
-    return _row(s, flow.name, _latest_run_map(db, [s.id]).get(s.id), flow.current_version)
+    return _row(db, s, flow.name, _latest_run_map(db, [s.id]).get(s.id), flow.current_version)
 
 
 @router.patch("/{schedule_id}", response_model=ScheduleOut)
@@ -233,7 +257,7 @@ def patch_schedule(
     db.commit()
     db.refresh(s)
     flow = db.get(Flow, s.flow_id)
-    return _row(s, flow.name if flow else "", _latest_run_map(db, [s.id]).get(s.id), flow.current_version if flow else "")
+    return _row(db, s, flow.name if flow else "", _latest_run_map(db, [s.id]).get(s.id), flow.current_version if flow else "")
 
 
 @router.post("/{schedule_id}/duplicate", response_model=ScheduleOut, status_code=201)
@@ -270,7 +294,7 @@ def duplicate_schedule(
     db.commit()
     db.refresh(copy)
     flow = db.get(Flow, copy.flow_id)
-    return _row(copy, flow.name if flow else "", None, flow.current_version if flow else "")
+    return _row(db, copy, flow.name if flow else "", None, flow.current_version if flow else "")
 
 
 @router.delete("/{schedule_id}", status_code=204)
