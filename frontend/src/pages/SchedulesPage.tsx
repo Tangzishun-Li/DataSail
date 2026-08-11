@@ -206,7 +206,7 @@ function RunLogRow({ r }: { r: ScheduleRun }) {
 }
 
 /* K3 多选：行首复选框（遵循全站「无原生 checkbox」约定，用设计令牌自绘） */
-function RowCheck({ checked, onChange, title }: { checked: boolean; onChange: () => void; title?: string }) {
+function RowCheck({ checked, onChange, title, testId }: { checked: boolean; onChange: () => void; title?: string; testId?: string }) {
   return (
     <button
       type="button"
@@ -214,6 +214,7 @@ function RowCheck({ checked, onChange, title }: { checked: boolean; onChange: ()
       aria-checked={checked}
       aria-label={title}
       title={title}
+      data-testid={testId}
       onClick={(e) => {
         e.stopPropagation()
         onChange()
@@ -270,6 +271,8 @@ export default function SchedulesPage() {
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [batchBusy, setBatchBusy] = useState(false)
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
+  // Run22-A：批量「立即执行」进度（执行中 i/N，按钮文案用）
+  const [batchRunProgress, setBatchRunProgress] = useState<{ done: number; total: number } | null>(null)
 
   // L3：点击「上次运行」徽标 → 运行详情抽屉（先用手头摘要撑头部，再拉完整快照）
   const [runDetail, setRunDetail] = useState<FlowRun | null>(null)
@@ -534,6 +537,32 @@ export default function SchedulesPage() {
     await load()
   }
 
+  // Run22-A：批量「立即执行」——对选中调度逐条串行调用 runNow（防并发打爆，与批量启停同款循环模式）；
+  // 进度「执行中 i/N」；完成 toast 汇总「成功 N 个 / 失败 M 个」+ 首个失败原因；结束清空选中并刷新列表（last_run 更新）
+  const batchRunNow = async () => {
+    if (batchBusy) return
+    setBatchBusy(true)
+    let ok = 0
+    const errors: string[] = []
+    const ids = [...selected]
+    for (let i = 0; i < ids.length; i++) {
+      setBatchRunProgress({ done: i + 1, total: ids.length })
+      try {
+        const r = await scheduleApi.runNow(ids[i])
+        if (r.ok) ok++
+        else errors.push(`#${ids[i]} ${r.error || '执行失败'}`)
+      } catch (err: any) {
+        errors.push(`#${ids[i]} ${err.message || '网络错误'}`)
+      }
+    }
+    setBatchBusy(false)
+    setBatchRunProgress(null)
+    setSelected(new Set())
+    if (errors.length === 0) toast.success(`已批量执行 ${ok} 个定时任务`)
+    else toast.error(`批量执行完成：成功 ${ok} 个，失败 ${errors.length} 个（${errors[0]}）`)
+    await load()
+  }
+
   const openRuns = async (s: ScheduleItem) => {
     setRunLog(s)
     setRuns([])
@@ -626,12 +655,26 @@ export default function SchedulesPage() {
         <LoadError message={`定时任务列表加载失败：${error}`} onRetry={load} />
       ) : (
         <div className="card overflow-x-auto rounded-[14px]">
-          {/* K3 批量工具栏：选中后出现 */}
+          {/* K3 批量工具栏：选中后出现（Run22-A 新增「立即执行」，空选择时不渲染即天然禁用） */}
           {selected.size > 0 && (
-            <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] px-4 py-2.5">
+            <div
+              data-testid="batch-toolbar"
+              className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] px-4 py-2.5"
+            >
               <span className="text-[12px] text-[var(--text-2)]">
                 已选 <span className="tnum font-medium text-[var(--text)]">{selected.size}</span> 项
               </span>
+              <button
+                onClick={batchRunNow}
+                disabled={batchBusy}
+                className="btn btn-primary px-2 py-1 text-[11px]"
+                title="对选中的定时任务逐条串行立即执行一次（结果写入各自运行历史）"
+                data-testid="btn-batch-run-now"
+              >
+                {batchBusy && batchRunProgress
+                  ? `执行中 ${batchRunProgress.done}/${batchRunProgress.total}`
+                  : `立即执行 ${selected.size} 个`}
+              </button>
               <button onClick={() => batchToggle(true)} disabled={batchBusy} className="btn btn-ok px-2 py-1 text-[11px]">
                 批量启用
               </button>
@@ -650,7 +693,7 @@ export default function SchedulesPage() {
             <thead>
               <tr>
                 <th className="w-10">
-                  <RowCheck checked={allSelected} onChange={toggleAll} title={allSelected ? '取消全选' : '全选'} />
+                  <RowCheck checked={allSelected} onChange={toggleAll} title={allSelected ? '取消全选' : '全选'} testId="schedule-check-all" />
                 </th>
                 <th>名称</th>
                 <th>流程 / 版本</th>
@@ -670,6 +713,7 @@ export default function SchedulesPage() {
                       checked={selected.has(s.id)}
                       onChange={() => toggleOne(s.id)}
                       title={selected.has(s.id) ? `取消选择「${s.name}」` : `选择「${s.name}」`}
+                      testId={`schedule-check-${s.id}`}
                     />
                   </td>
                   <td className="font-medium text-[var(--text)]">{s.name}</td>
@@ -722,6 +766,7 @@ export default function SchedulesPage() {
                         onClick={() => runNow(s)}
                         disabled={runningId === s.id}
                         className="btn btn-ok px-2 py-1 text-[11px]"
+                        data-testid={`btn-run-now-${s.id}`}
                       >
                         {runningId === s.id ? '运行中…' : '立即运行'}
                       </button>
