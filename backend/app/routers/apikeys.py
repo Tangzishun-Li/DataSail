@@ -2,20 +2,41 @@
 from __future__ import annotations
 
 import hashlib
+from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
 from ..db import get_db
-from ..models import ApiKey, Flow, User
-from ..schemas import ApiKeyBatchRequest, ApiKeyCreate, ApiKeyCreated, ApiKeyOut, ApiKeyUpdate
+from ..models import ApiKey, Flow, FlowRun, User
+from ..schemas import (
+    ApiKeyBatchRequest,
+    ApiKeyCreate,
+    ApiKeyCreated,
+    ApiKeyOut,
+    ApiKeyUpdate,
+    ApiKeyUsage,
+    ApiKeyUsageDaily,
+)
 from ..security import generate_api_key
 from .deps import can_access, get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/apikeys", tags=["apikeys"])
 # Run23-E：批量操作按需求文档挂在 /api/keys 前缀（与 /api/apikeys 单条端点并存）
 batch_router = APIRouter(prefix="/api/keys", tags=["apikeys"])
+
+# 日期口径与 stats 模块一致：Asia/Shanghai 自然日（created_at 落库为 UTC naive）
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+def _day_bucket(dt: datetime) -> date:
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(SHANGHAI).date()
 
 
 @router.get("", response_model=list[ApiKeyOut])
@@ -24,6 +45,84 @@ def list_api_keys(db: Session = Depends(get_db), user: User = Depends(get_curren
     if not user.is_admin:
         q = q.filter(ApiKey.owner_id == user.id)
     return q.order_by(ApiKey.id.desc()).all()
+
+
+@router.get("/usage", response_model=list[ApiKeyUsage])
+def api_key_usage(
+    days: int = 30,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run24-C：每个 Key 的调用量统计（总次数 / 成功 / 失败 / 限流 / 近 7 天趋势 / 首次调用）。
+
+    聚合口径与 stats 模块一致：flow_runs 按 api_key_id 归属（api_key_id 非空即
+    Key 鉴权的开放端口调用），days 为统计窗口（近 N 天，默认 30，1~365）；
+    daily 固定为最近 7 个自然日（Asia/Shanghai，无数据日期补 0）。
+    首次调用时间为该 Key 全历史最早一次（窗口外也计入）。
+    权限：管理员全量，普通用户仅本人 Key；无调用记录的 Key 返回全 0。
+    """
+    if days < 1 or days > 365:
+        raise HTTPException(status_code=400, detail=f"days 需在 1~365 之间（收到 {days}）")
+
+    keys_q = db.query(ApiKey)
+    if not user.is_admin:
+        keys_q = keys_q.filter(ApiKey.owner_id == user.id)
+    visible = keys_q.all()
+    visible_ids = {k.id for k in visible}
+
+    now_utc = datetime.now(timezone.utc)
+    # SQLite 列存 naive UTC：取 UTC 口径的宽松下限（同 stats.py），避免 tz 比较
+    start_naive = now_utc.replace(tzinfo=None) - timedelta(days=days)
+    rows = (
+        db.query(FlowRun.api_key_id, FlowRun.status, FlowRun.created_at)
+        .filter(FlowRun.api_key_id.isnot(None), FlowRun.created_at >= start_naive)
+        .all()
+    )
+    today_sh = _day_bucket(now_utc)
+    window7_start = today_sh - timedelta(days=6)
+
+    totals: dict[int, Counter] = defaultdict(Counter)
+    daily: dict[int, dict[date, int]] = defaultdict(lambda: defaultdict(int))
+    for kid, status, created_at in rows:
+        if kid not in visible_ids:
+            continue  # 越权隔离：普通用户不泄露他人 Key 的调用量
+        totals[kid][status or ""] += 1
+        d = _day_bucket(created_at)
+        if d >= window7_start:
+            daily[kid][d] += 1
+
+    # 首次调用时间（全历史，不受 days 窗口限制）
+    first_map: dict[int, datetime] = {}
+    if visible_ids:
+        first_rows = (
+            db.query(FlowRun.api_key_id, func.min(FlowRun.created_at))
+            .filter(FlowRun.api_key_id.isnot(None))
+            .group_by(FlowRun.api_key_id)
+            .all()
+        )
+        first_map = {kid: min_dt for kid, min_dt in first_rows}
+
+    result: list[ApiKeyUsage] = []
+    for k in sorted(visible, key=lambda x: x.id):
+        c = totals[k.id]
+        result.append(
+            ApiKeyUsage(
+                api_key_id=k.id,
+                total=sum(c.values()),
+                success=c.get("ok", 0),
+                failed=c.get("error", 0),
+                rate_limited=c.get("rate_limited", 0),
+                first_used_at=first_map.get(k.id),
+                daily=[
+                    ApiKeyUsageDaily(
+                        date=(window7_start + timedelta(days=i)).isoformat(),
+                        total=daily[k.id].get(window7_start + timedelta(days=i), 0),
+                    )
+                    for i in range(7)
+                ],
+            )
+        )
+    return result
 
 
 @router.post("", response_model=ApiKeyCreated, status_code=201)
