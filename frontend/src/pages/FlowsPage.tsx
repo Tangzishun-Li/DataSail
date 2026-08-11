@@ -5,6 +5,7 @@ import EmptyState from '../components/EmptyState'
 import ShareDialog from '../components/ShareDialog'
 import SharesDialog from '../components/SharesDialog'
 import { LoadError } from '../components/Skeleton'
+import VersionHistoryModal from '../components/VersionHistoryModal'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { copyText } from '../lib/clipboard'
 import { flowSummary, formatTime } from '../lib/format'
@@ -147,6 +148,11 @@ export default function FlowsPage() {
   const [sharing, setSharing] = useState<FlowItem | null>(null)
   /** H5：分享管理一览（全部活跃分享 + 过期倒计时 + 一键撤销） */
   const [sharesOpen, setSharesOpen] = useState(false)
+  /** X2：版本历史弹窗（流程卡菜单入口）——版本列表 + 当前版本标记 + diff 对比 + 一键回滚 */
+  const [versionsFlow, setVersionsFlow] = useState<FlowItem | null>(null)
+  const [flowVersions, setFlowVersions] = useState<{ version: string; created_at: string | null }[]>([])
+  /** X2：回滚二次确认（仿删除确认弹窗样式） */
+  const [rollbackTarget, setRollbackTarget] = useState<{ flow: FlowItem; version: string } | null>(null)
   const [importing, setImporting] = useState(false)
   const importRef = useRef<HTMLInputElement>(null)
   const [copiedId, setCopiedId] = useState<number | null>(null)
@@ -322,6 +328,37 @@ export default function FlowsPage() {
       load()
     } catch (err: any) {
       toast.error(`操作失败：${err.message}`)
+    }
+  }
+
+  /* ---------- X2：版本历史（列表卡片菜单入口）——打开弹窗拉版本列表 ---------- */
+
+  const openVersions = async (f: FlowItem) => {
+    setVersionsFlow(f)
+    setFlowVersions([])
+    try {
+      const vs = await flowApi.versions(f.id)
+      setFlowVersions(Array.isArray(vs) ? vs : [])
+    } catch (err: any) {
+      toast.error(`版本历史加载失败：${err.message}`)
+    }
+  }
+
+  /** X2：一键回滚并发布——调 POST /rollback/{version}，成功后 toast + 刷新版本列表与流程列表 */
+  const doRollback = async () => {
+    const t = rollbackTarget
+    setRollbackTarget(null)
+    if (!t) return
+    try {
+      const r = await flowApi.rollback(t.flow.id, t.version)
+      toast.success(`已回滚到 ${t.version} 并发布为新版本 ${r.version}`)
+      // 刷新弹窗内版本列表（current_version 标记随新版本移动）+ 列表卡片徽标
+      const vs = await flowApi.versions(t.flow.id)
+      setFlowVersions(Array.isArray(vs) ? vs : [])
+      setVersionsFlow((prev) => (prev && prev.id === t.flow.id ? { ...prev, current_version: r.current_version } : prev))
+      load()
+    } catch (err: any) {
+      toast.error(`回滚失败：${err.message}`)
     }
   }
 
@@ -876,6 +913,10 @@ export default function FlowsPage() {
                           items={[
                             { key: 'open', label: '打开', onClick: () => navigate(`/flows/${f.id}`) },
                             { key: 'export', label: '导出 .flow.json', onClick: () => exportFlow(f) },
+                            // X2：版本历史入口——发布历史列表 + 对比 + 一键回滚（仅已发布流程有意义）
+                            ...(f.current_version
+                              ? [{ key: 'versions', label: '版本历史…', onClick: () => openVersions(f) }]
+                              : []),
                             { key: 'share', label: '管理分享链接…', onClick: () => setSharing(f) },
                             {
                               key: 'rename',
@@ -1064,6 +1105,28 @@ export default function FlowsPage() {
             ))}
           </div>
         </Modal>
+      )}
+
+      {/* X2：版本历史弹窗——版本列表 + 当前版本标记 + diff 对比 + 每行回滚（复用编辑器同款弹窗） */}
+      {versionsFlow && (
+        <VersionHistoryModal
+          flowId={versionsFlow.id}
+          versions={flowVersions}
+          currentVersion={versionsFlow.current_version}
+          onClose={() => setVersionsFlow(null)}
+          onRollback={(v) => setRollbackTarget({ flow: versionsFlow, version: v })}
+        />
+      )}
+
+      {/* X2：回滚二次确认（仿删除确认样式）——回滚 = 覆盖当前 DSL 并发布 vN+1，历史版本保留 */}
+      {rollbackTarget && (
+        <ConfirmDialog
+          title="回滚到此版本？"
+          message={`将流程「${rollbackTarget.flow.name}」回滚到 ${rollbackTarget.version}？回滚会用该版本的流程定义覆盖当前内容，并立即发布为新版本（历史版本原样保留，可随时再回滚）。`}
+          confirmText="回滚并发布"
+          onConfirm={doRollback}
+          onClose={() => setRollbackTarget(null)}
+        />
       )}
 
       {/* 生成分享链接（C2：只读、7 天过期、可撤销） */}

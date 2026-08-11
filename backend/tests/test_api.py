@@ -444,6 +444,128 @@ def test_version_dsl_retrieval_and_rollback(client, external_db):
     assert v1_after["nodes"][1]["config"]["rules"] == [{"expr": "amount >= 500"}]
 
 
+# ---------- X2：一键回滚（回滚并发布 vN+1） ----------
+
+
+def test_rollback_publishes_new_version(client, external_db):
+    """X2：回滚 = 历史版本 DSL 覆盖当前 DSL + 按 _next_version 递增发布。
+
+    回滚到 v1 后 current_version 变 v3（语义「回滚并发布 vN+1」），
+    v3 的 DSL 与 v1 完全一致，历史版本 v1/v2 原样保留。
+    """
+    token = _login(client)
+    headers = _auth(token)
+    client.post(
+        "/api/datasources",
+        json={"name": "库", "db_type": "sqlite", "options": {"path": str(external_db)}},
+        headers=headers,
+    )
+    flow_id = client.post("/api/flows", json={"name": "回滚发布", "dsl": _make_flow_dsl()}, headers=headers).json()["id"]
+
+    # 发布 v1 → 改 DSL → 发布 v2
+    assert client.post(f"/api/flows/{flow_id}/publish", headers=headers).json()["version"] == "v1"
+    dsl2 = _make_flow_dsl()
+    dsl2["nodes"][1]["config"]["rules"] = [{"expr": "amount >= 1000"}]
+    client.put(f"/api/flows/{flow_id}", json={"name": "回滚发布", "dsl": dsl2}, headers=headers)
+    assert client.post(f"/api/flows/{flow_id}/publish", headers=headers).json()["version"] == "v2"
+    v1_dsl = client.get(f"/api/flows/{flow_id}/versions/v1/dsl", headers=headers).json()
+
+    # 回滚到 v1 → 新版本 v3，current_version 指向 v3
+    r = client.post(f"/api/flows/{flow_id}/rollback/v1", headers=headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["version"] == "v3"
+    assert body["from_version"] == "v1"
+    assert body["current_version"] == "v3"
+    assert body["dsl"] == v1_dsl
+
+    # 流程当前 DSL = v1；版本历史 v1/v2/v3，v3 的 DSL = v1
+    flow = client.get(f"/api/flows/{flow_id}", headers=headers).json()
+    assert flow["current_version"] == "v3"
+    assert client.get(f"/api/flows/{flow_id}/dsl", headers=headers).json() == v1_dsl
+    versions = client.get(f"/api/flows/{flow_id}/versions", headers=headers).json()
+    assert [v["version"] for v in versions] == ["v1", "v2", "v3"]
+    assert client.get(f"/api/flows/{flow_id}/versions/v3/dsl", headers=headers).json() == v1_dsl
+
+    # 再回滚到 v2 → v4（连续回滚持续递增）
+    r = client.post(f"/api/flows/{flow_id}/rollback/v2", headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["current_version"] == "v4"
+
+
+def test_rollback_missing_version_404(client, external_db):
+    """回滚不存在的版本 → 404 中文错误。"""
+    token = _login(client)
+    headers = _auth(token)
+    flow_id = client.post("/api/flows", json={"name": "回滚404", "dsl": _make_flow_dsl()}, headers=headers).json()["id"]
+    client.post(f"/api/flows/{flow_id}/publish", headers=headers)
+    r = client.post(f"/api/flows/{flow_id}/rollback/v99", headers=headers)
+    assert r.status_code == 404
+    assert "版本 v99 不存在" in r.json()["detail"]
+
+
+def test_rollback_not_owned_404(client, external_db):
+    """非归属用户回滚他人流程 → 404（统一不泄露存在性）。"""
+    admin_headers = _auth(_login(client))
+    # 管理员建两个普通用户：alice 建流程，bob 越权回滚
+    for name in ("alice", "bob"):
+        r = client.post("/api/users", json={"username": name, "password": "pass123456", "is_admin": False}, headers=admin_headers)
+        assert r.status_code == 201, r.text
+    alice_token = client.post("/api/auth/login", json={"username": "alice", "password": "pass123456"}).json()["access_token"]
+    bob_token = client.post("/api/auth/login", json={"username": "bob", "password": "pass123456"}).json()["access_token"]
+    alice_headers = _auth(alice_token)
+    flow_id = client.post("/api/flows", json={"name": "alice流程", "dsl": _make_flow_dsl()}, headers=alice_headers).json()["id"]
+    client.post(f"/api/flows/{flow_id}/publish", headers=alice_headers)
+
+    r = client.post(f"/api/flows/{flow_id}/rollback/v1", headers=_auth(bob_token))
+    assert r.status_code == 404
+    assert "资源不存在" in r.json()["detail"]
+
+    # alice 自己可以回滚（对照：归属正常路径 200）
+    r = client.post(f"/api/flows/{flow_id}/rollback/v1", headers=alice_headers)
+    assert r.status_code == 200, r.text
+
+
+def test_rollback_deleted_flow_404(client, external_db):
+    """已软删除（回收站）流程回滚 → 404。"""
+    token = _login(client)
+    headers = _auth(token)
+    flow_id = client.post("/api/flows", json={"name": "回滚删除", "dsl": _make_flow_dsl()}, headers=headers).json()["id"]
+    client.post(f"/api/flows/{flow_id}/publish", headers=headers)
+    assert client.delete(f"/api/flows/{flow_id}", headers=headers).status_code == 204
+    r = client.post(f"/api/flows/{flow_id}/rollback/v1", headers=headers)
+    assert r.status_code == 404
+    assert "资源不存在" in r.json()["detail"]
+
+
+def test_rollback_writes_audit(client, external_db):
+    """回滚写审计：action=rollback，detail 含新版本号 version + 目标版本 from_version。"""
+    from app.db import SessionLocal
+    from app.models import AuditLog
+
+    token = _login(client)
+    headers = _auth(token)
+    flow_id = client.post("/api/flows", json={"name": "回滚审计", "dsl": _make_flow_dsl()}, headers=headers).json()["id"]
+    client.post(f"/api/flows/{flow_id}/publish", headers=headers)  # v1
+    dsl2 = _make_flow_dsl()
+    dsl2["nodes"][1]["config"]["rules"] = [{"expr": "amount >= 1000"}]
+    client.put(f"/api/flows/{flow_id}", json={"name": "回滚审计", "dsl": dsl2}, headers=headers)
+    client.post(f"/api/flows/{flow_id}/publish", headers=headers)  # v2
+    client.post(f"/api/flows/{flow_id}/rollback/v1", headers=headers)
+
+    with SessionLocal() as db:
+        rows = db.query(AuditLog).filter(
+            AuditLog.resource_type == "flow", AuditLog.resource_id == flow_id
+        ).all()
+    actions = [r.action for r in rows]
+    assert "rollback" in actions, actions
+    rb = [r for r in rows if r.action == "rollback"][-1]
+    assert rb.detail["version"] == "v3"
+    assert rb.detail["from_version"] == "v1"
+    # 与手动 publish 同一条审计路径：detail 同时含流程名
+    assert rb.detail["name"] == "回滚审计"
+
+
 def test_invalid_dsl_rejected(client, external_db):
     token = _login(client)
     bad_dsl = {

@@ -313,7 +313,12 @@ def test_diff_unknown_version_404(client):
     assert "v9" in r.json()["detail"]
 
 
-def test_rollback_creates_draft_and_keeps_history(client, external_db):
+def test_rollback_publishes_new_version_and_keeps_history(client, external_db):
+    """X2：回滚 = 历史版本 DSL 覆盖当前 DSL + 递增发布（「回滚并发布 vN+1」）。
+
+    回滚到 v1 后 current_version 直接变 v3（不需要再手动 publish），
+    历史版本 v1/v2 原样保留；之后手动发布 → v4。
+    """
     token = _login(client)
     headers = _auth(token)
     client.post(
@@ -330,28 +335,32 @@ def test_rollback_creates_draft_and_keeps_history(client, external_db):
     client.put(f"/api/flows/{flow_id}", json={"name": "回滚流", "dsl": dsl2}, headers=headers)
     client.post(f"/api/flows/{flow_id}/publish", headers=headers)  # v2
 
-    # 回滚到 v1：草稿变回 v1 内容
+    # 回滚到 v1：DSL 变回 v1 内容，且立即发布为新版本 v3（current_version 递增）
     r = client.post(f"/api/flows/{flow_id}/rollback/v1", headers=headers)
     assert r.status_code == 200, r.text
     data = r.json()
-    assert data["version"] == "v1"
-    assert data["current_version"] == "v2"  # 已发布版本不被覆盖
+    assert data["version"] == "v3"
+    assert data["from_version"] == "v1"
+    assert data["current_version"] == "v3"
     assert data["dsl"]["nodes"][1]["config"]["rules"] == [{"expr": "amount >= 500"}]
 
-    # 版本历史原样保留
+    # 版本历史保留 v1/v2，新增 v3（内容 = v1）
     versions = client.get(f"/api/flows/{flow_id}/versions", headers=headers).json()
-    assert [v["version"] for v in versions] == ["v1", "v2"]
+    assert [v["version"] for v in versions] == ["v1", "v2", "v3"]
+    v3_dsl = client.get(f"/api/flows/{flow_id}/versions/v3/dsl", headers=headers).json()
+    assert v3_dsl["nodes"][1]["config"]["rules"] == [{"expr": "amount >= 500"}]
 
-    # 回滚后的草稿可继续发布 → 新版本 v3（不占用 v1/v2）
+    # 回滚后继续手动发布 → v4
     r = client.post(f"/api/flows/{flow_id}/publish", headers=headers)
-    assert r.json()["version"] == "v3"
+    assert r.json()["version"] == "v4"
 
     # 回滚到不存在的版本 → 404
     r = client.post(f"/api/flows/{flow_id}/rollback/v99", headers=headers)
     assert r.status_code == 404
 
 
-def test_rollback_preserves_field_notes(client, external_db):
+def test_rollback_uses_exact_version_dsl(client, external_db):
+    """X2：回滚出的新版本 DSL 与目标版本逐字节一致（不注入当前草稿的 field_notes）。"""
     token = _login(client)
     headers = _auth(token)
     client.post(
@@ -370,9 +379,12 @@ def test_rollback_preserves_field_notes(client, external_db):
     client.put(f"/api/flows/{flow_id}", json={"name": "备注流", "dsl": dsl2}, headers=headers)
     client.post(f"/api/flows/{flow_id}/publish", headers=headers)
 
-    # 回滚到 v1（该版本无 field_notes）→ 保留当前的字段字典
+    # 回滚到 v1（该版本无 field_notes）→ 新版本 DSL 与 v1 完全一致（不带当前草稿的备注）
     r = client.post(f"/api/flows/{flow_id}/rollback/v1", headers=headers)
-    assert r.json()["dsl"].get("field_notes") == {"amount": "金额", "city": "城市"}
+    assert r.status_code == 200, r.text
+    v1_dsl = client.get(f"/api/flows/{flow_id}/versions/v1/dsl", headers=headers).json()
+    assert r.json()["dsl"] == v1_dsl
+    assert "field_notes" not in r.json()["dsl"]
 
 
 def test_rollback_old_url_still_works(client, external_db):
