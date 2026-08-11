@@ -562,6 +562,17 @@ export const apiKeyApi = {
   toggle: (id: number, enabled: boolean) => api(`/api/apikeys/${id}?enabled=${enabled}`, { method: 'PATCH' }),
   /** 编辑名称/作用域/限流/过期（expires_at 传 null 表示永久） */
   update: (id: number, body: any) => api(`/api/apikeys/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  /** Run23-E：批量启停/删除（越权/不存在由后端跳过，返回 {updated, deleted, skipped}） */
+  batchToggle: (ids: number[], enabled: boolean) =>
+    api<{ updated: number; deleted: number; skipped: number }>('/api/keys/batch-toggle', {
+      method: 'POST',
+      body: JSON.stringify({ ids, enabled }),
+    }),
+  batchDelete: (ids: number[]) =>
+    api<{ updated: number; deleted: number; skipped: number }>('/api/keys/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
 }
 
 /** 开放端口 OpenAPI 文档（调试台/导入 Postman 用，登录态可访问） */

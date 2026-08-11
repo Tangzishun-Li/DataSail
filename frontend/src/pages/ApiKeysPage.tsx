@@ -65,6 +65,35 @@ const IconCheck = ({ className = '' }: { className?: string }) => (
     <polyline points="20 6 9 17 4 12" />
   </svg>
 )
+
+/* Run23-E 多选：行首复选框（同 SchedulesPage K3——全站「无原生 checkbox」约定，设计令牌自绘） */
+function RowCheck({ checked, onChange, title, testId }: { checked: boolean; onChange: () => void; title?: string; testId?: string }) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={checked}
+      aria-label={title}
+      title={title}
+      data-testid={testId}
+      onClick={(e) => {
+        e.stopPropagation()
+        onChange()
+      }}
+      className={`flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-[5px] border transition-all duration-150 ${
+        checked
+          ? 'border-[var(--accent)] bg-[var(--accent)] shadow-[0_0_8px_color-mix(in_srgb,var(--accent)_40%,transparent)]'
+          : 'border-[var(--border-strong)] bg-transparent hover:border-[var(--accent)]'
+      }`}
+    >
+      {checked && (
+        <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="white" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 8.5l3.2 3.2L13 4.5" />
+        </svg>
+      )}
+    </button>
+  )
+}
 export default function ApiKeysPage() {
   const [keys, setKeys] = useState<ApiKeyItem[]>([])
   const [flows, setFlows] = useState<any[]>([])
@@ -88,6 +117,10 @@ export default function ApiKeysPage() {
   const [query, setQuery] = useState('')
   /** Run20-C：状态筛选（all / valid 有效含永久 / soon 7 天内 / expired 已过期） */
   const [filterStatus, setFilterStatus] = useState<'all' | 'valid' | 'soon' | 'expired'>('all')
+  /** Run23-E：多选批量（Set<number>，K3 同款交互；批量操作只作用于当前筛选下可见的选中项） */
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [batchBusy, setBatchBusy] = useState(false)
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
 
   /** S3：按 expires_at 升序（即将到期/已过期排前），无过期时间排最后（后端列表接口不支持排序，前端排） */
   const sortedKeys = [...keys].sort((a, b) => {
@@ -115,6 +148,9 @@ export default function ApiKeysPage() {
       return kind === filterStatus
     })
   }, [sortedKeys, query, filterStatus])
+  /** Run23-E：全选本页（以当前筛选结果为准）；visibleSelected = 当前可见且被勾选（搜索/筛选变化后隐藏的选中项不参与批量操作） */
+  const allSelected = filteredKeys.length > 0 && filteredKeys.every((k) => selected.has(k.id))
+  const visibleSelected = useMemo(() => filteredKeys.filter((k) => selected.has(k.id)), [filteredKeys, selected])
   const showExpiryBanner = !bannerDismissed && (soonCount > 0 || expiredCount > 0)
   const expiryBannerText =
     soonCount > 0 && expiredCount > 0
@@ -201,6 +237,51 @@ export default function ApiKeysPage() {
       load()
     } catch (err: any) {
       toast.error(`删除失败：${err.message}`)
+    }
+  }
+
+  /** Run23-E：全选/单选切换（全选作用于当前筛选结果 filteredKeys） */
+  const toggleAll = () => setSelected(allSelected ? new Set() : new Set(filteredKeys.map((k) => k.id)))
+  const toggleOne = (id: number) =>
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+
+  /** Run23-E：批量启停（一次请求走后端 batch-toggle；结束后清空选中并刷新） */
+  const batchToggle = async (enable: boolean) => {
+    if (batchBusy || visibleSelected.length === 0) return
+    setBatchBusy(true)
+    try {
+      const r = await apiKeyApi.batchToggle(visibleSelected.map((k) => k.id), enable)
+      const skip = r.skipped > 0 ? `（跳过 ${r.skipped} 个无权/不存在）` : ''
+      toast.success(`${enable ? '已启用' : '已禁用'} ${r.updated} 个 Key${skip}`)
+      setSelected(new Set())
+      load()
+    } catch (err: any) {
+      toast.error(`批量操作失败：${err.message}`)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  /** Run23-E：批量删除（确认弹窗后一次请求走后端 batch-delete） */
+  const batchRemove = async () => {
+    if (batchBusy || visibleSelected.length === 0) return
+    setBatchBusy(true)
+    try {
+      const r = await apiKeyApi.batchDelete(visibleSelected.map((k) => k.id))
+      setBatchDeleteOpen(false)
+      const skip = r.skipped > 0 ? `（跳过 ${r.skipped} 个无权/不存在）` : ''
+      toast.success(`已删除 ${r.deleted} 个 Key${skip}`)
+      setSelected(new Set())
+      load()
+    } catch (err: any) {
+      toast.error(`批量删除失败：${err.message}`)
+    } finally {
+      setBatchBusy(false)
     }
   }
 
@@ -389,9 +470,35 @@ export default function ApiKeysPage() {
         <LoadError message={`API Key 列表加载失败：${loadError}`} onRetry={load} />
       ) : (
         <div className="card ds-fade-in overflow-x-auto rounded-[14px]">
+          {/* Run23-E 批量工具栏：勾选后出现（K3 同款；空选择不渲染即天然禁用） */}
+          {visibleSelected.length > 0 && (
+            <div
+              data-testid="apikey-batch-toolbar"
+              className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] px-4 py-2.5"
+            >
+              <span className="text-[12px] text-[var(--text-2)]">
+                已选 <span className="tnum font-medium text-[var(--text)]">{visibleSelected.length}</span> 项
+              </span>
+              <button onClick={() => batchToggle(true)} disabled={batchBusy} className="btn btn-ok px-2 py-1 text-[11px]" data-testid="btn-batch-enable">
+                批量启用
+              </button>
+              <button onClick={() => batchToggle(false)} disabled={batchBusy} className="btn px-2 py-1 text-[11px]" data-testid="btn-batch-disable">
+                批量禁用
+              </button>
+              <button onClick={() => setBatchDeleteOpen(true)} disabled={batchBusy} className="btn btn-danger px-2 py-1 text-[11px]" data-testid="btn-batch-delete-open">
+                批量删除
+              </button>
+              <button onClick={() => setSelected(new Set())} disabled={batchBusy} className="btn btn-ghost ml-auto px-2 py-1 text-[11px]">
+                取消选择
+              </button>
+            </div>
+          )}
           <table className="tbl">
           <thead>
             <tr>
+              <th className="w-10">
+                <RowCheck checked={allSelected} onChange={toggleAll} title={allSelected ? '取消全选' : '全选本页'} testId="apikey-check-all" />
+              </th>
               <th>名称</th>
               <th>Key</th>
               <th>作用域</th>
@@ -425,6 +532,14 @@ export default function ApiKeysPage() {
                   key={k.id}
                   className={`group odd:bg-white/[0.02]${exp.kind === 'soon' ? ' row-warn' : exp.kind === 'expired' ? ' row-expired' : ''}`}
                 >
+                  <td>
+                    <RowCheck
+                      checked={selected.has(k.id)}
+                      onChange={() => toggleOne(k.id)}
+                      title={selected.has(k.id) ? `取消选择「${k.name}」` : `选择「${k.name}」`}
+                      testId={`apikey-check-${k.id}`}
+                    />
+                  </td>
                   <td className="font-medium text-[var(--text)]">{k.name}</td>
                   <td>
                     <div className="flex items-center gap-1">
@@ -493,7 +608,7 @@ export default function ApiKeysPage() {
             })}
             {keys.length === 0 && (
               <tr>
-                <td colSpan={8}>
+                <td colSpan={9}>
                   <EmptyState
                     bare
                     compact
@@ -510,7 +625,7 @@ export default function ApiKeysPage() {
             )}
             {filteredKeys.length === 0 && keys.length > 0 && (
               <tr>
-                <td colSpan={8}>
+                <td colSpan={9}>
                   <EmptyState
                     bare
                     compact
@@ -545,6 +660,18 @@ export default function ApiKeysPage() {
           danger
           onConfirm={() => remove(deleting)}
           onClose={() => setDeleting(null)}
+        />
+      )}
+
+      {/* Run23-E 批量删除确认 */}
+      {batchDeleteOpen && (
+        <ConfirmDialog
+          title={`批量删除 ${visibleSelected.length} 个 Key`}
+          message={`确定删除选中的 ${visibleSelected.length} 个 Key？使用它们的调用方将立即无法访问开放端口，此操作不可撤销。`}
+          confirmText="批量删除"
+          danger
+          onConfirm={batchRemove}
+          onClose={() => setBatchDeleteOpen(false)}
         />
       )}
 
