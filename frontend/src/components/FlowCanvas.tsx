@@ -359,6 +359,8 @@ interface Props {
   debugOutputs?: Record<string, { schema: { name: string; type: string }[]; records: any[] }>
   /** K2：失败节点「AI 分析」回调（nodeId, runError）——由编辑器打开分析弹窗 */
   onExplainError?: (nodeId: string, error: string) => void
+  /** Run25-B：沉浸式全屏编辑——隐藏左侧节点库与右侧属性面板（仅画布最大化；开关状态保留，退出后原样恢复） */
+  immersive?: boolean
 }
 
 type Snapshot = { nodes: Node[]; edges: Edge[]; groups: FlowGroup[] }
@@ -469,6 +471,7 @@ export default function FlowCanvas({
   nodeLabelById,
   focusEpoch = 0,
   onExplainError,
+  immersive = false,
 }: Props) {
   // K2：失败节点「AI 分析」回调（父组件 useCallback 稳定引用，注入节点 data 供卡片调用）
   const onExplainErrorProp = onExplainError ?? null
@@ -2280,8 +2283,8 @@ export default function FlowCanvas({
   return (
     <FlowNodeActionsContext.Provider value={flowNodeActions}>
       <div className="flex h-full">
-        {/* 左侧节点库（可折叠；自身滚动，不撑高页面） */}
-      {paletteOpen ? (
+        {/* 左侧节点库（可折叠；自身滚动，不撑高页面）——Run25-B：沉浸式全屏时整块隐藏（开关状态保留） */}
+      {!immersive && (paletteOpen ? (
         <div className="relative h-full">
           <NodePalette />
           <button
@@ -2307,7 +2310,7 @@ export default function FlowCanvas({
           </svg>
           <span className="text-[9px] [writing-mode:vertical-lr] tracking-widest">节点库</span>
         </button>
-      )}
+      ))}
 
       {/* 画布 */}
       <div
@@ -3002,8 +3005,8 @@ export default function FlowCanvas({
         </div>
       </div>
 
-      {/* 右侧属性面板（可折叠，拉通到底） */}
-      {panelOpen ? (
+      {/* 右侧属性面板（可折叠，拉通到底）——Run25-B：沉浸式全屏时整块隐藏（开关状态保留） */}
+      {!immersive && (panelOpen ? (
         <div className="relative h-full">
           <PropertyPanel
             nodes={nodes}
@@ -3044,7 +3047,7 @@ export default function FlowCanvas({
           </svg>
           <span className="text-[9px] [writing-mode:vertical-lr] tracking-widest">属性</span>
         </button>
-      )}
+      ))}
 
       {/* C5 创建/编辑分组弹窗（命名 + 选色） */}
       {groupModal && (

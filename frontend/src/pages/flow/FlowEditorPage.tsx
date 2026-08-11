@@ -120,6 +120,9 @@ export default function FlowEditorPage() {
   const [alignOpen, setAlignOpen] = useState(false)
   /* Run22-C：分布下拉（水平/垂直等距分布，复用对齐事件总线 datasail:distribute） */
   const [distributeOpen, setDistributeOpen] = useState(false)
+  /* ---------- Run25-B：全屏编辑（大画布沉浸——隐藏标题栏/功能区/节点库/属性面板/试运行结果面板，
+     Esc 或悬浮「退出全屏」按钮退出；所有编辑器状态保留，退出后原样恢复） ---------- */
+  const [fullscreen, setFullscreen] = useState(false)
   /* ---------- C7：试运行参数预设 UI 状态 ---------- */
   const [presets, setPresets] = useState<ParamsPreset[]>([])
   const [presetSaveOpen, setPresetSaveOpen] = useState(false)
@@ -502,6 +505,21 @@ export default function FlowEditorPage() {
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
   }, [save])
+
+  /* Run25-B：全屏模式 Esc 退出。让位约定与既有快捷键一致——节点搜索/命令面板开启时先关浮层（再按一次才退出）；
+     输入框/内容可编辑区域（如分组命名）内不劫持，避免打断正在进行的输入 */
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !fullscreen) return
+      if (nodeSearchActive.current || commandPaletteActive.current) return
+      const t = e.target as HTMLElement | null
+      const tag = t?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return
+      setFullscreen(false)
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [fullscreen])
 
   const doPublish = async () => {
     setPublishing(true)
@@ -1135,8 +1153,12 @@ export default function FlowEditorPage() {
 
   return (
     // 问题1：页面不再随侧栏高度滚动——编辑器内部各面板自己滚动，画布高度决定视口
-    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg0)]">
-      {/* 标题栏（问题10：沉浸式编辑——不再有跳转用的顶部 TAB，只保留返回/名称/版本） */}
+    // Run25-B：全屏编辑时整页浮层盖住应用顶栏（fixed inset-0 z-50），退出后恢复常规文档流布局
+    <div
+      className={`${fullscreen ? 'fixed inset-0 z-50 ' : ''}flex h-full flex-col overflow-hidden bg-[var(--bg0)]`}
+    >
+      {/* 标题栏（问题10：沉浸式编辑——不再有跳转用的顶部 TAB，只保留返回/名称/版本）——Run25-B：全屏时隐藏 */}
+      {!fullscreen && (
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[var(--border)] bg-[var(--bg1)] px-3">
         <button onClick={backToFlows} className="btn btn-ghost -ml-1 shrink-0 px-2" title="返回流程列表">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
@@ -1263,9 +1285,10 @@ export default function FlowEditorPage() {
           )}
         </div>
       </div>
+      )}
 
-      {/* 功能区工具组（随标签切换，Office 风格分组） */}
-      {hasDsl && (
+      {/* 功能区工具组（随标签切换，Office 风格分组）——Run25-B：全屏时隐藏 */}
+      {hasDsl && !fullscreen && (
         <div className="glass flex h-11 shrink-0 items-center gap-2 overflow-x-auto border-b-[var(--border)] border-x-0 border-t-0 px-3 shadow-[0_1px_0_rgba(255,255,255,0.03)_inset]">
           {ribbonTab === 'file' && (
             <>
@@ -1412,6 +1435,16 @@ export default function FlowEditorPage() {
                 {/* Run25-A：分支「是/否」连线标签全局开关（视图层隐藏，condition 数据不受影响） */}
                 <RibbonTool icon={RIBBON_ICONS.tag} label={`分支标签 ${uiState.branchLabelsOn ? '开' : '关'}`} onClick={canvasCmd('toggle-branch-labels')} />
               </RibbonGroup>
+              {/* Run25-B：全屏编辑（大画布沉浸——隐藏标题栏/功能区/节点库/属性面板，Esc 或悬浮按钮退出） */}
+              <RibbonGroup>
+                <RibbonTool
+                  icon={RIBBON_ICONS.fullscreen}
+                  label="全屏编辑"
+                  hint="Esc 退出"
+                  testid="ribbon-fullscreen"
+                  onClick={() => setFullscreen(true)}
+                />
+              </RibbonGroup>
             </>
           )}
           {ribbonTab === 'data' && (
@@ -1440,9 +1473,9 @@ export default function FlowEditorPage() {
 
       {/* P2：备注已并入标题栏（图标按钮 + 悬停全文 + 点击弹窗），不再单独占行 */}
 
-      {/* 试运行参数栏（P2：可折叠，声明了参数时默认展开；「参数」按钮可开关） */}
+      {/* 试运行参数栏（P2：可折叠，声明了参数时默认展开；「参数」按钮可开关）——Run25-B：全屏时隐藏（参数值保留） */}
       {/* T7：展开/收起用 grid-rows 0fr→1fr 过渡（200ms；prefers-reduced-motion 下直接瞬切） */}
-      {hasDsl && mode === 'visual' && (
+      {hasDsl && mode === 'visual' && !fullscreen && (
         <div
           className={`grid transition-[grid-template-rows] duration-200 ease-[var(--ease)] motion-reduce:transition-none ${
             paramsOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
@@ -1530,7 +1563,29 @@ export default function FlowEditorPage() {
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1">
+        {/* Run25-B：全屏模式悬浮「退出全屏」按钮（Esc 同效；画布左上角，不遮挡节点） */}
+        {fullscreen && (
+          <button
+            data-testid="ds-fullscreen-exit"
+            onClick={() => setFullscreen(false)}
+            className="ds-pop absolute left-3 top-3 z-30 flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_94%,transparent)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-2)] shadow-[0_10px_32px_rgba(0,0,0,0.5),0_2px_8px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-xl transition-colors hover:bg-[color-mix(in_srgb,var(--bg-panel)_88%,transparent)] hover:text-[var(--text)]"
+            title="退出全屏编辑 (Esc)"
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden>
+              <path
+                d="M2 6V2h4 M14 6V2h-4 M2 10v4h4 M14 10v4h-4"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+              />
+            </svg>
+            退出全屏
+            <kbd className="rounded border border-[var(--border-strong)] bg-[var(--bg3)] px-1 text-[9px] leading-[14px] text-[var(--text-3)]">
+              Esc
+            </kbd>
+          </button>
+        )}
         <div className="min-w-0 flex-1">
           {hasDsl ? (
             mode === 'visual' ? (
@@ -1550,6 +1605,7 @@ export default function FlowEditorPage() {
                   focusEpoch={focusEpoch}
                   debugOutputs={debug?.node_outputs}
                   onExplainError={aiEnabled !== false ? handleExplainNode : undefined}
+                  immersive={fullscreen}
                 />
               </ReactFlowProvider>
             ) : (
@@ -1580,8 +1636,8 @@ export default function FlowEditorPage() {
           )}
         </div>
 
-        {running && !debug && <DebugPanelSkeleton />}
-        {debug && (
+        {!fullscreen && running && !debug && <DebugPanelSkeleton />}
+        {!fullscreen && debug && (
           <DebugPanel
             debug={debug}
             onClose={() => setDebug(null)}
@@ -1592,8 +1648,8 @@ export default function FlowEditorPage() {
         )}
       </div>
 
-      {/* 发布信息（A6：展示完整 URL 一个 code 块 + 一键复制，去掉 replace 拆段） */}
-      {publishInfo && (
+      {/* 发布信息（A6：展示完整 URL 一个 code 块 + 一键复制，去掉 replace 拆段）——Run25-B：全屏时隐藏（数据保留） */}
+      {!fullscreen && publishInfo && (
         <div className="border-t border-[var(--border)] bg-[var(--bg1)] px-4 py-2.5">
           <div className="flex items-center gap-3 text-xs">
             <span className="badge badge-green shrink-0">已发布 {publishInfo.version}</span>
@@ -2467,7 +2523,10 @@ function DebugPanel({
   }
 
   return (
-    <div className="ds-slide-up m-3 flex w-[380px] shrink-0 flex-col overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--bg1)] shadow-[var(--shadow-high)]">
+    <div
+      data-testid="debug-panel"
+      className="ds-slide-up m-3 flex w-[380px] shrink-0 flex-col overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--bg1)] shadow-[var(--shadow-high)]"
+    >
       <div className="flex items-center justify-between border-b border-[var(--border)] bg-[rgba(255,255,255,0.02)] px-4 py-2.5">
         <span className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text)]">
           试运行结果
@@ -2708,7 +2767,10 @@ function DebugPanel({
 /* ---------- T7：试运行中骨架屏（结果面板位置占位，运行完成自动替换为真实面板） ---------- */
 function DebugPanelSkeleton() {
   return (
-    <div className="ds-fade-in m-3 flex w-[380px] shrink-0 flex-col overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--bg1)] shadow-[var(--shadow-high)]">
+    <div
+      data-testid="debug-panel"
+      className="ds-fade-in m-3 flex w-[380px] shrink-0 flex-col overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--bg1)] shadow-[var(--shadow-high)]"
+    >
       <div className="flex items-center justify-between border-b border-[var(--border)] bg-[rgba(255,255,255,0.02)] px-4 py-2.5">
         <span className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text)]">
           试运行结果
@@ -2831,6 +2893,7 @@ function RibbonTool({
   danger,
   primary,
   active,
+  testid,
 }: {
   icon: ReactNode
   label: string
@@ -2841,11 +2904,14 @@ function RibbonTool({
   primary?: boolean
   /** P2：开关态（如「参数」栏折叠开关） */
   active?: boolean
+  /** E2E 冒烟定位用 */
+  testid?: string
 }) {
   return (
     <button
       onClick={onClick}
       disabled={disabled}
+      data-testid={testid}
       title={hint ? `${label}（${hint}）` : label}
       className={`flex min-w-[44px] flex-col items-center gap-0.5 rounded-[10px] border px-1.5 py-1 transition-all duration-150 motion-reduce:transition-none active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-35 disabled:active:scale-100 ${
         active
@@ -2914,6 +2980,8 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
   sparkles: <RI d="M8 1.5L9.8 6.2 14.5 8 9.8 9.8 8 14.5 6.2 9.8 1.5 8z M13 1.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z" />,
   // F1：体检（心电图脉冲）
   health: <RI d="M1.5 12h3l1.5-6 3 9 1.5-5h3.5" />,
+  // Run25-B：全屏编辑（四角向外扩张箭头）
+  fullscreen: <RI d="M3 6V3h3 M13 3h3v3 M3 10v3h3 M13 13h3v-3" />,
 }
 /* ============ 空画布模板（问题7：一键生成骨架） ============ */
 
