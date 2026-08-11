@@ -232,6 +232,13 @@ export default function NotificationCenter() {
     refreshKindCounts()
   }
 
+  // Run28-A：工作台「待办与风险」未读通知卡片 → 全局事件打开抽屉
+  // （跨组件松耦合：Dashboard 不持有本组件状态，只发事件，订阅即开）
+  useEffect(() => {
+    window.addEventListener('datasail:open-notification-center', openDrawer)
+    return () => window.removeEventListener('datasail:open-notification-center', openDrawer)
+  }, [openDrawer])
+
   const markRead = async (id: number) => {
     const target = items.find((n) => n.id === id)
     const wasUnread = !!target && !target.read

@@ -1008,6 +1008,12 @@ export default function MonitorPage() {
     return v && ['open', 'debug', 'schedule', 'webhook'].includes(v) ? v : ''
   }, [searchParams])
 
+  // Run28-A：状态过滤参数（工作台「今日失败运行」卡片携带 status=error 直达失败筛选）
+  const focusStatus = useMemo(() => {
+    const v = searchParams.get('status')
+    return v && ['ok', 'error', 'rate_limited', 'running', 'cancelled'].includes(v) ? v : ''
+  }, [searchParams])
+
   // URL 参数预置筛选状态（URL 优先）；用户在 Select 手动调整后以手动值为准（见 changeFlowFilter/changeSourceFilter）
   useEffect(() => {
     if (focusFlowId) setFlowFilter(String(focusFlowId))
@@ -1015,6 +1021,9 @@ export default function MonitorPage() {
   useEffect(() => {
     if (focusSource) setSourceFilter(focusSource)
   }, [focusSource])
+  useEffect(() => {
+    if (focusStatus) setStatusFilter(focusStatus)
+  }, [focusStatus])
 
   /** 手动改流程筛选：状态为准并清除 URL 里的 flow_id，避免 banner 与筛选不一致 */
   const changeFlowFilter = (v: string) => {
@@ -1022,6 +1031,16 @@ export default function MonitorPage() {
     if (v !== String(focusFlowId ?? '')) {
       const sp = new URLSearchParams(searchParams)
       sp.delete('flow_id')
+      setSearchParams(sp, { replace: true })
+    }
+  }
+
+  /** Run28-A：手动改状态筛选同样清除 URL 里的 status（与 flow_id/source 同口径） */
+  const changeStatusFilter = (v: string) => {
+    setStatusFilter(v)
+    if (v !== focusStatus) {
+      const sp = new URLSearchParams(searchParams)
+      sp.delete('status')
       setSearchParams(sp, { replace: true })
     }
   }
@@ -1850,7 +1869,7 @@ export default function MonitorPage() {
                 value={statusFilter}
                 options={['', 'ok', 'error', 'rate_limited', 'running', 'cancelled']}
                 optionLabels={{ '': '全部状态', ok: '成功', error: '失败', rate_limited: '限流', running: '运行中', cancelled: '已取消' }}
-                onChange={(v) => setStatusFilter(String(v))}
+                onChange={(v) => changeStatusFilter(String(v))}
               />
             </div>
             <div className="w-32">
