@@ -77,7 +77,18 @@ class Settings(BaseSettings):
     # 见 docs/build-docker.md「告警推送配置」。
     alert_webhook_url: str = ""
     alert_wecom_webhook_url: str = ""
-    alert_dingtalk_webhook_url: str = "" 
+    alert_dingtalk_webhook_url: str = ""
+
+    # Run27-A：多实例运行互斥（roadmap #12）。默认关 = 保持既有进程内互斥行为
+    # （默认 uvicorn 单 worker + 调度线程场景）；开启后 acquire_flow_run/release
+    # 走 DB 级认领（flow_run_locks 表，以本进程 instance_id 写 claimed_by/claimed_at），
+    # uvicorn 多 worker / Docker 多副本 / backend 与 celery worker 跨进程互斥生效。
+    # 环境变量 DATASAIL_MULTI_INSTANCE_LOCK
+    multi_instance_lock: bool = False
+
+    # DB 认领超时（秒）：claimed_at 超过该时长视为孤儿锁（进程崩溃残留），
+    # 启动回收与认领强占均以此为阈值。环境变量 DATASAIL_MULTI_INSTANCE_LOCK_TIMEOUT_SECONDS
+    multi_instance_lock_timeout_seconds: int = Field(default=600, ge=1)
 
     class Config:
         env_prefix = "DATASAIL_"

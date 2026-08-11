@@ -40,6 +40,11 @@ services:
       DATASAIL_JWT_SECRET: ${DATASAIL_JWT_SECRET:-change-me-in-production}
       DATASAIL_ADMIN_USERNAME: ${DATASAIL_ADMIN_USERNAME:-admin}
       DATASAIL_ADMIN_PASSWORD: ${DATASAIL_ADMIN_PASSWORD:-admin123}
+      # Run27-A：多实例运行互斥（roadmap #12）。默认关 = 进程内互斥（单副本保持
+      # 现状）；backend 多 worker / Docker 多副本部署时设 true，DB 级认领
+      # （flow_run_locks 表）跨进程/跨容器互斥同一流程不并发执行。
+      # 见 docs/build-docker.md「多实例部署」。worker 侧同样注入（见下）。
+      DATASAIL_MULTI_INSTANCE_LOCK: ${DATASAIL_MULTI_INSTANCE_LOCK:-false}
     volumes:
       # W11：日志落盘持久化（容器内 /app/logs = backend/logs，轮转保留 3 份），重启不丢
       - applogs:/app/logs
@@ -66,6 +71,9 @@ services:
       # P0：与 backend 同一把 Fernet 密钥（见上方 backend 注释与 docs/build-docker.md）
       DATASAIL_SECRET_KEY: ${DATASAIL_SECRET_KEY:-}
       DATASAIL_JWT_SECRET: ${DATASAIL_JWT_SECRET:-change-me-in-production}
+      # Run27-A：与 backend 保持同一开关——worker（定时调度/手动立即运行）也是
+      # 六入口之一，多副本部署时需与 backend 一起开 DB 级互斥
+      DATASAIL_MULTI_INSTANCE_LOCK: ${DATASAIL_MULTI_INSTANCE_LOCK:-false}
     volumes:
       # W11：与 backend 共享日志卷（worker 进程同样写 /app/logs/app.log）
       - applogs:/app/logs
