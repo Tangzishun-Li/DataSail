@@ -44,6 +44,67 @@ const STATUS_LABEL: Record<string, string> = {
   cancelled: '已取消',
 }
 
+/** Run21-E：可批量重跑行 = 失败态（error/rate_limited 与后端 run.failed 口径一致）；
+ *  成功/运行中/已取消行 checkbox 禁用，批量重跑时自动跳过并在 toast 说明原因 */
+const isRerunnable = (r: FlowRun) => r.status === 'error' || r.status === 'rate_limited'
+
+/* ---------- Run21-E 批量重跑：行首选择框（遵循全站「无原生 checkbox」约定自绘，对齐 K3） ---------- */
+function RunCheck({
+  checked,
+  partial,
+  disabled,
+  highlight,
+  onChange,
+  title,
+  testId,
+}: {
+  checked: boolean
+  /** 表头半选态（部分行已选时显示短横线） */
+  partial?: boolean
+  disabled?: boolean
+  /** 可重跑行高亮提示（accent 描边，提示可批量重跑） */
+  highlight?: boolean
+  onChange: () => void
+  title?: string
+  testId?: string
+}) {
+  return (
+    <span onClick={(e) => e.stopPropagation()}>
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={checked}
+        aria-disabled={disabled || undefined}
+        aria-label={title}
+        title={title}
+        disabled={disabled}
+        data-testid={testId}
+        onClick={onChange}
+        className={`flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-[5px] border transition-all duration-150 ${
+          disabled
+            ? 'cursor-not-allowed border-[var(--border)] opacity-40'
+            : checked
+              ? 'border-[var(--accent)] bg-[var(--accent)] shadow-[0_0_8px_color-mix(in_srgb,var(--accent)_40%,transparent)]'
+              : highlight
+                ? 'border-[var(--accent)]/70 hover:border-[var(--accent)]'
+                : 'border-[var(--border-strong)] bg-transparent hover:border-[var(--accent)]'
+        }`}
+      >
+        {checked && (
+          <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="white" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 8.5l3.2 3.2L13 4.5" />
+          </svg>
+        )}
+        {partial && !checked && (
+          <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="var(--accent)" strokeWidth="2.4" strokeLinecap="round">
+            <path d="M4 8h8" />
+          </svg>
+        )}
+      </button>
+    </span>
+  )
+}
+
 /* ---------- W5 CSV 导出：前端拼 CSV（UTF-8 带 BOM，Excel 打开中文不乱码） ---------- */
 const EXPORT_MAX_ROWS = 10000 // 导出条数上限
 const EXPORT_PAGE = 500 // 后端单页上限
@@ -915,6 +976,11 @@ export default function MonitorPage() {
   // X1：运行行「重跑」按钮（复用入参快照 + 当时版本 DSL；行内直接触发，无确认弹窗）
   const [rerunningId, setRerunningId] = useState<number | null>(null)
 
+  // Run21-E：批量重跑失败运行（当前页多选；仅 error/rate_limited 可重跑，其余行 checkbox 禁用）
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
+  const [batchRerunning, setBatchRerunning] = useState(false)
+  const [batchRerunProgress, setBatchRerunProgress] = useState<{ done: number; total: number } | null>(null)
+
   // S2：最近运行列表（全部来源，点行进详情抽屉）
   const [recent, setRecent] = useState<FlowRun[] | null>(null)
   const [recentError, setRecentError] = useState('')
@@ -1203,6 +1269,27 @@ export default function MonitorPage() {
   const safePage = Math.min(page, totalPages)
   const pageItems = useMemo(() => sortedRuns.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE), [sortedRuns, safePage])
 
+  // Run21-E：当前页多选（不做跨页记忆——翻页/改筛选/改排序即清空选中）
+  const pageAllSelected = pageItems.length > 0 && selectedIds.size === pageItems.length
+  const pageSomeSelected = selectedIds.size > 0 && !pageAllSelected
+  const toggleSelectAll = () => setSelectedIds(pageAllSelected ? new Set() : new Set(pageItems.map((r) => r.id)))
+  const toggleSelectOne = (id: number) =>
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  // 批量重跑按钮计数：仅统计选中的可重跑行（不可重跑行会在执行时跳过并 toast 说明原因）
+  const rerunnableSelected = useMemo(
+    () => pageItems.filter((r) => selectedIds.has(r.id) && isRerunnable(r)).length,
+    [pageItems, selectedIds]
+  )
+
+  useEffect(() => {
+    setSelectedIds(new Set())
+  }, [page, statusFilter, sourceFilter, flowFilter, windowDays, sortKey, sortDir])
+
   useEffect(() => {
     setPage(1)
   }, [statusFilter, sourceFilter, flowFilter, windowDays, sortKey, sortDir])
@@ -1292,6 +1379,42 @@ export default function MonitorPage() {
     },
     [rerunningId, loadRuns, load]
   )
+
+  /** Run21-E：批量重跑——逐条串行调用 rerun（防并发打爆），仅对可重跑行生效：
+   *  不可重跑行自动跳过并在 toast 说明原因；进度反馈「重跑中 i/N」；结束刷新列表。 */
+  const doBatchRerun = useCallback(async () => {
+    if (batchRerunning) return
+    const targets = pageItems.filter((r) => selectedIds.has(r.id))
+    const rerunnable = targets.filter(isRerunnable)
+    const skipped = targets.filter((r) => !isRerunnable(r))
+    if (rerunnable.length === 0) {
+      toast.info('所选行均不可重跑，未执行')
+      return
+    }
+    setBatchRerunning(true)
+    let ok = 0
+    const errors: string[] = []
+    for (let i = 0; i < rerunnable.length; i++) {
+      setBatchRerunProgress({ done: i + 1, total: rerunnable.length })
+      try {
+        await runsApi.rerun(rerunnable[i].id)
+        ok++
+      } catch (e: any) {
+        errors.push(`#${rerunnable[i].id} ${e.message || '网络错误'}`)
+      }
+    }
+    setBatchRerunning(false)
+    setBatchRerunProgress(null)
+    setSelectedIds(new Set())
+    loadRuns()
+    load()
+    if (ok > 0) toast.success(`重跑 ${ok} 条成功`)
+    if (errors.length > 0) toast.error(`重跑失败 ${errors.length} 条：${errors[0]}`)
+    if (skipped.length > 0) {
+      const reasons = skipped.map((r) => `#${r.id}（${STATUS_LABEL[r.status] ?? r.status}）`).join('、')
+      toast.info(`跳过 ${skipped.length} 条不可重跑：${reasons}`)
+    }
+  }, [batchRerunning, pageItems, selectedIds, loadRuns, load])
 
   /** H1：删除单条运行记录（确认弹窗 → 调接口 → 刷新列表与统计） */
   const doDeleteRun = useCallback(async () => {
@@ -1658,7 +1781,8 @@ export default function MonitorPage() {
       )}
 
       {/* 运行历史：筛选（状态/流程/时间）+ 表格 + 分页 */}
-      <div className={`card mt-4 overflow-hidden rounded-[14px] ${motionClasses.slideUp}`}>
+      {/* overflow-clip 而非 hidden：既裁圆角又不建立滚动容器，批量工具条 sticky 才能吸顶于页面滚动容器 */}
+      <div className={`card mt-4 overflow-clip rounded-[14px] ${motionClasses.slideUp}`}>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
           <div>
             <div className="text-[13px] font-medium text-[var(--text)]">运行历史</div>
@@ -1693,6 +1817,37 @@ export default function MonitorPage() {
             </div>
           </div>
         </div>
+
+        {/* Run21-E：批量工具条——选中 ≥1 条时出现（吸顶）；重跑仅对可重跑行生效，不可重跑行跳过并 toast 说明 */}
+        {selectedIds.size > 0 && (
+          <div
+            data-testid="batch-toolbar"
+            className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent)_7%,var(--bg2))] px-4 py-2.5"
+          >
+            <span className="text-[12px] text-[var(--text-2)]">
+              已选 <span className="tnum font-medium text-[var(--accent)]">{selectedIds.size}</span> 条
+              {rerunnableSelected < selectedIds.size && (
+                <span className="ml-1.5 text-[11px] text-[var(--text-3)]">（可重跑 {rerunnableSelected} 条，其余自动跳过）</span>
+              )}
+            </span>
+            <button
+              onClick={doBatchRerun}
+              disabled={batchRerunning || rerunnableSelected === 0}
+              className="btn btn-primary px-2.5 py-1 text-[11px]"
+              title="逐条串行重跑选中的失败运行（复用各自入参快照 + 当时版本 DSL）；不可重跑行自动跳过"
+              data-testid="btn-batch-rerun"
+            >
+              {batchRerunning && batchRerunProgress ? `重跑中 ${batchRerunProgress.done}/${batchRerunProgress.total}` : `重跑 ${rerunnableSelected} 条`}
+            </button>
+            <button
+              onClick={() => setSelectedIds(new Set())}
+              disabled={batchRerunning}
+              className="btn btn-ghost ml-auto px-2.5 py-1 text-[11px]"
+            >
+              取消选择
+            </button>
+          </div>
+        )}
 
         {runsLoading && !runs ? (
           <TableSkeleton rows={6} cols={8} />
@@ -1735,6 +1890,14 @@ export default function MonitorPage() {
             <table className="tbl">
               <thead>
                 <tr>
+                  <th className="w-10 px-3 py-2">
+                    <RunCheck
+                      checked={pageAllSelected}
+                      partial={pageSomeSelected}
+                      onChange={toggleSelectAll}
+                      title={pageAllSelected ? '取消全选' : '全选本页'}
+                    />
+                  </th>
                   <SortHeader col="time" label="时间" sortKey={sortKey} sortDir={sortDir} onToggle={toggleSort} />
                   <SortHeader col="flow" label="流程" sortKey={sortKey} sortDir={sortDir} onToggle={toggleSort} />
                   <th className="px-3 py-2 font-medium">来源</th>
@@ -1754,6 +1917,22 @@ export default function MonitorPage() {
                     onClick={() => openDetail(r)}
                     title="点击查看运行详情（入参/出参/节点耗时瀑布）"
                   >
+                    <td className="px-3 py-2">
+                      <RunCheck
+                        checked={selectedIds.has(r.id)}
+                        disabled={!isRerunnable(r)}
+                        highlight={isRerunnable(r)}
+                        onChange={() => toggleSelectOne(r.id)}
+                        title={
+                          isRerunnable(r)
+                            ? selectedIds.has(r.id)
+                              ? `取消选择运行 #${r.id}（失败，可批量重跑）`
+                              : `选择运行 #${r.id}（失败，可批量重跑）`
+                            : `运行 #${r.id} 状态「${STATUS_LABEL[r.status] ?? r.status}」，不可批量重跑`
+                        }
+                        testId={`run-check-${r.id}`}
+                      />
+                    </td>
                     <td className="whitespace-nowrap font-mono text-[11px]">{fmtTime(r.created_at)}</td>
                     <td className="max-w-[180px]">
                       <span className="truncate font-medium text-[var(--text)]">{flowNameMap.get(r.flow_id ?? -1) ?? `#${r.flow_id}`}</span>
