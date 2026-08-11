@@ -10,9 +10,9 @@ from ..audit import client_ip, write_audit
 from ..datasource import list_table_structure, test_connection
 from ..db import get_db
 from ..models import DataSource, Flow, User
-from ..schemas import DataSourceCreate, DataSourceOut, DataSourcePatch, FlowRef
+from ..schemas import BatchDataSourceDeleteRequest, DataSourceCreate, DataSourceOut, DataSourcePatch, FlowRef
 from ..security import encrypt_secret
-from .deps import get_current_user, get_owned_or_404
+from .deps import can_access, get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/datasources", tags=["datasources"])
 
@@ -103,6 +103,42 @@ def delete_datasource(
     db.delete(ds)
     write_audit(db, user, "delete", "datasource", ds.id, {"name": name}, ip=client_ip(request))
     db.commit()
+
+
+@router.post("/batch-delete")
+def batch_delete_datasources(
+    body: BatchDataSourceDeleteRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run24-D 批量删除数据源：逐条校验归属（管理员全量 / 普通用户仅自己的），
+    越权或不存在跳过不报错，返回 {deleted, skipped} 供前端精确反馈（仿 K1 流程批量删除语义）。"""
+    if not body.ids:
+        raise HTTPException(status_code=400, detail="ids 不能为空")
+    seen: set[int] = set()
+    deleted = 0
+    skipped: list[dict] = []
+    for ds_id in body.ids:
+        if ds_id in seen:  # 同一请求内重复 id 只处理一次
+            continue
+        seen.add(ds_id)
+        ds = db.get(DataSource, ds_id)
+        if ds is None:
+            skipped.append({"id": ds_id, "reason": "not_found"})
+            continue
+        if not can_access(user, ds):
+            skipped.append({"id": ds_id, "reason": "forbidden"})
+            continue
+        name = ds.name
+        db.delete(ds)
+        write_audit(
+            db, user, "delete", "datasource", ds_id,
+            {"name": name, "batch": True, "batch_size": len(body.ids)}, ip=client_ip(request),
+        )
+        deleted += 1
+    db.commit()
+    return {"deleted": deleted, "skipped": skipped}
 
 
 @router.patch("/{ds_id}", response_model=DataSourceOut)
