@@ -793,10 +793,11 @@ export default function ApiKeysPage() {
                   <EmptyState
                     bare
                     compact
+                    dataTestId="apikey-empty"
                     title="还没有 API Key"
                     description="先发布一个流程，再创建 Key 绑定开放端口；调用方凭 Key 即可访问，无需登录。"
                     action={
-                      <button onClick={() => navigate('/flows')} className="btn btn-primary">
+                      <button onClick={() => navigate('/flows')} className="btn btn-primary" data-testid="btn-go-flows">
                         去发布流程
                       </button>
                     }
