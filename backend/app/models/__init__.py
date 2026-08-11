@@ -78,6 +78,9 @@ class Flow(Base):
     # H6：软删除（回收站）——deleted_at 非空表示已删除（列表/详情/运行均按 404 处理），
     # 可恢复（清空 deleted_at）；彻底删除（permanent）才物理删行
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    # Run27-E：开放端口下架开关（flow 级生命周期治理）——True = 已下架，开放端口触发
+    # 路径（POST/GET /api/open/{id}/{version}）统一返回 409；定时任务/Webhook/试运行不受影响
+    open_disabled: Mapped[bool] = mapped_column(Boolean, default=False)
     owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)

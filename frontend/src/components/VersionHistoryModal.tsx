@@ -127,12 +127,15 @@ export default function VersionHistoryModal({
   flowId,
   versions,
   currentVersion,
+  openDisabled,
   onClose,
   onRollback,
 }: {
   flowId: number
   versions: VersionItem[]
   currentVersion: string
+  /** Run27-E：开放端口已下架时顶部提示（版本历史/回滚不受下架影响，仅对外端口停用） */
+  openDisabled?: boolean
   onClose: () => void
   onRollback: (version: string) => void
 }) {
@@ -223,6 +226,12 @@ export default function VersionHistoryModal({
 
   return (
     <Modal title={`版本历史（${versions.length}）`} width={960} onClose={onClose}>
+      {/* Run27-E：开放端口已下架 → 版本历史提示（各历史版本 URL 同样停用，恢复后立即可用） */}
+      {openDisabled && (
+        <div className="mb-3 rounded-md border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-warn)]">
+          ⚠ 开放端口已下架：所有已发布版本（含下方各版本）的外部调用均返回 409。版本历史 / 回滚不受影响；恢复开放后原地址立即可用。
+        </div>
+      )}
       <div className="flex h-[62vh] min-h-[380px] gap-3">
         {/* 左列：版本列表 */}
         <div className="flex w-64 shrink-0 flex-col overflow-hidden rounded-md border border-[var(--border)]">

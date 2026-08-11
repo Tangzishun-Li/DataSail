@@ -419,6 +419,9 @@ export const flowApi = {
   permanentRemove: (id: number) => api(`/api/flows/${id}/permanent`, { method: 'DELETE' }),
   duplicate: (id: number) => api<Flow>(`/api/flows/${id}/duplicate`, { method: 'POST' }),
   publish: (id: number) => api(`/api/flows/${id}/publish`, { method: 'POST' }),
+  /** Run27-E：下架开放端口（触发路径 409）／恢复开放（原 URL 立即可用），均返回 Flow */
+  openDisable: (id: number) => api<Flow>(`/api/flows/${id}/open-disable`, { method: 'POST' }),
+  openEnable: (id: number) => api<Flow>(`/api/flows/${id}/open-enable`, { method: 'POST' }),
   versions: (id: number) => api(`/api/flows/${id}/versions`),
   /** C4：取任意历史版本的 DSL（只读，版本回滚预览用） */
   versionDsl: (id: number, version: string) => api(`/api/flows/${id}/versions/${version}/dsl`),
