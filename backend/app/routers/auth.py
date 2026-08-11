@@ -95,7 +95,9 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     logger.info("login success user=%s", body.username)
     # W2 用户零登录追踪：登录成功打点最近登录时间（仅 UPDATE 列，不动响应结构，
     # 与 O4 在飞卡的 must_change_password 标志互不重叠）
+    # Run30-D 最后登录来源 IP：与时间同点写入（失败来源由 audit 记录，此处不留脏数据）
     user.last_login_at = datetime.now(timezone.utc)
+    user.last_login_ip = ip
     write_audit(db, user, "login", RESOURCE_AUTH, detail={"username": user.username}, ip=ip)
     db.commit()
     return TokenResponse(

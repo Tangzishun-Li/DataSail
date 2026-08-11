@@ -38,6 +38,8 @@ class UserOut(BaseModel):
     created_at: datetime | None = None
     # W2 用户零登录追踪：最近一次登录成功时间（None = 从未登录）
     last_login_at: datetime | None = None
+    # Run30-D 最后登录来源 IP（None = 从未登录；管理员列表识别异地/异常登录）
+    last_login_ip: str | None = None
 
     class Config:
         from_attributes = True
