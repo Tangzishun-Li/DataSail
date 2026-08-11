@@ -4,6 +4,8 @@
 export type PageSizePref = 10 | 20 | 50
 export type CanvasZoomPref = 'default' | '50' | '100' | 'fit'
 export type CanvasBackgroundPref = 'dots' | 'grid' | 'none'
+/** Run27-C：流程列表视图——卡片网格 / 表格列表（datasail:flows_view 持久化） */
+export type FlowsViewPref = 'card' | 'list'
 
 export const PAGE_SIZE_OPTIONS: PageSizePref[] = [10, 20, 50]
 export const CANVAS_ZOOM_OPTIONS: { value: CanvasZoomPref; label: string }[] = [
@@ -118,6 +120,27 @@ export function getMagneticGuide(): boolean {
 export function setMagneticGuide(v: boolean) {
   try {
     localStorage.setItem(MAGNETIC_GUIDE_KEY, v ? '1' : '0')
+  } catch {
+    /* ignore */
+  }
+}
+
+const FLOWS_VIEW_KEY = 'datasail:flows_view'
+
+/** 流程列表视图（卡片网格 / 表格列表，默认卡片；非法值回退默认） */
+export function getFlowsView(): FlowsViewPref {
+  try {
+    const raw = localStorage.getItem(FLOWS_VIEW_KEY)
+    if (raw === 'card' || raw === 'list') return raw
+  } catch {
+    /* ignore */
+  }
+  return 'card'
+}
+
+export function setFlowsView(v: FlowsViewPref) {
+  try {
+    localStorage.setItem(FLOWS_VIEW_KEY, v)
   } catch {
     /* ignore */
   }
