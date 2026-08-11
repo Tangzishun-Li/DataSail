@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { HashRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { ME_UPDATED_EVENT, authApi, clearMe, clearToken, getMe, getToken, setMe } from './api/client'
@@ -283,66 +283,86 @@ function Layout() {
     return items
   }, [me?.is_admin])
   const linkCls = ({ isActive }: { isActive: boolean }) =>
-    `group relative flex items-center gap-1.5 rounded-lg px-3 py-[6px] text-[13px] font-medium transition-[background-color,color] duration-150 ${
+    `group relative flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-[6px] text-[13px] font-medium transition-[background-color,color] duration-150 ${
       isActive ? 'bg-(--accent-soft) text-(--text)' : 'text-(--text-2) hover:bg-(--bg3) hover:text-(--text)'
     }`
+
+  /* G1 窄窗口顶栏自适应：导航区横向滚动（滚轮纵向滚动转横向；仅在有溢出时生效，
+     触控板原生横向手势与宽窗口均不受影响）。logo 与右侧操作区固定不动。 */
+  const navRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = navRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth > el.clientWidth && e.deltaY !== 0) {
+        e.preventDefault()
+        el.scrollLeft += e.deltaY
+      }
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
 
   return (
     <div className="flex h-full flex-col">
       {/* 现代深色玻璃导航：毛玻璃 + 细边框，按 T1 令牌统一高度与间距 */}
       <header className="ds-glass relative z-20 flex h-[52px] shrink-0 items-center gap-1.5 border-b border-(--border) border-x-0 border-t-0 px-4 shadow-(--shadow-low)">
-        <div className="mr-6 flex items-center gap-2.5">
+        <div className="mr-6 flex shrink-0 items-center gap-2.5">
           <Logo size={22} />
-          <span className="text-[15px] font-bold tracking-wide text-(--text)">
+          <span className="whitespace-nowrap text-[15px] font-bold tracking-wide text-(--text)">
             DataSail <span className="font-normal text-(--text-3)">数帆</span>
           </span>
         </div>
-        {!inEditor &&
-          NAV.map((n) => (
-            <NavLink key={n.to} to={n.to} className={linkCls}>
-              {({ isActive }) => (
-                <>
-                  <span className="transition-transform duration-150 group-hover:scale-110">{n.icon}</span>
-                  {n.label}
-                  {/* 激活指示条：底部渐变短线 */}
-                  {isActive && (
-                    <span className="absolute -bottom-[11px] left-1/2 h-[2px] w-6 -translate-x-1/2 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />
+        {/* G1 导航区：flex-1 min-w-0 允许收缩，窄窗口横向滚动（no-scrollbar 隐藏滚动条）；logo 与右侧操作区固定 */}
+        {!inEditor && (
+          <div ref={navRef} className="ds-topnav no-scrollbar flex h-full min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+            {NAV.map((n) => (
+              <NavLink key={n.to} to={n.to} className={linkCls}>
+                {({ isActive }) => (
+                  <>
+                    <span className="transition-transform duration-150 group-hover:scale-110">{n.icon}</span>
+                    {n.label}
+                    {/* 激活指示条：底部渐变短线 */}
+                    {isActive && (
+                      <span className="absolute -bottom-[9px] left-1/2 h-[2px] w-6 -translate-x-1/2 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />
+                    )}
+                  </>
+                )}
+              </NavLink>
+            ))}
+            {me?.is_admin && (
+              <>
+                <NavLink to="/users" className={linkCls}>
+                  {({ isActive }) => (
+                    <>
+                      <span className="transition-transform duration-150 group-hover:scale-110">
+                        <IconUsers />
+                      </span>
+                      用户管理
+                      {isActive && (
+                        <span className="absolute -bottom-[9px] left-1/2 h-[2px] w-6 -translate-x-1/2 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />
+                      )}
+                    </>
                   )}
-                </>
-              )}
-            </NavLink>
-          ))}
-        {!inEditor && me?.is_admin && (
-          <>
-            <NavLink to="/users" className={linkCls}>
-              {({ isActive }) => (
-                <>
-                  <span className="transition-transform duration-150 group-hover:scale-110">
-                    <IconUsers />
-                  </span>
-                  用户管理
-                  {isActive && (
-                    <span className="absolute -bottom-[11px] left-1/2 h-[2px] w-6 -translate-x-1/2 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />
+                </NavLink>
+                <NavLink to="/audit-logs" className={linkCls}>
+                  {({ isActive }) => (
+                    <>
+                      <span className="transition-transform duration-150 group-hover:scale-110">
+                        <IconAudit />
+                      </span>
+                      审计日志
+                      {isActive && (
+                        <span className="absolute -bottom-[9px] left-1/2 h-[2px] w-6 -translate-x-1/2 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />
+                      )}
+                    </>
                   )}
-                </>
-              )}
-            </NavLink>
-            <NavLink to="/audit-logs" className={linkCls}>
-              {({ isActive }) => (
-                <>
-                  <span className="transition-transform duration-150 group-hover:scale-110">
-                    <IconAudit />
-                  </span>
-                  审计日志
-                  {isActive && (
-                    <span className="absolute -bottom-[11px] left-1/2 h-[2px] w-6 -translate-x-1/2 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />
-                  )}
-                </>
-              )}
-            </NavLink>
-          </>
+                </NavLink>
+              </>
+            )}
+          </div>
         )}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-2">
           {/* F7 站内通知：铃铛 + 未读红点（编辑器内同样可见） */}
           <NotificationCenter />
           <NavLink to="/settings" className={`${linkCls} flex items-center gap-1.5`} title="设置">
