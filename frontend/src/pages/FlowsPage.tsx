@@ -728,15 +728,16 @@ export default function FlowsPage() {
           />
         ) : (
           <EmptyState
+            dataTestId="flows-empty"
             title="还没有流程"
             description="从模板一键生成骨架，或从空白开始拖入节点编排；发布后即可开放为 API 端口。"
             action={
-              <button onClick={() => setTemplateOpen(true)} className="btn btn-primary">
+              <button onClick={() => setTemplateOpen(true)} className="btn btn-primary" data-testid="btn-create-from-template">
                 从模板新建
               </button>
             }
             secondaryAction={
-              <button onClick={() => setCreating(true)} className="btn">
+              <button onClick={() => setCreating(true)} className="btn" data-testid="btn-create-flow">
                 新建流程
               </button>
             }
