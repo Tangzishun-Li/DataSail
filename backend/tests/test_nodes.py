@@ -1090,3 +1090,170 @@ def test_nodetype_literal_contract():
         Node.model_validate({"id": "x", "type": "bogus"})
 
 
+
+
+# ---------- Run21-D：节点禁用/启用（enabled=False 跳过执行 + 透传） ----------
+
+def _qfa_flow(*, transform_enabled: bool = True):
+    """查询 → 转换(filter) → 输出 的标准流（转换节点按需禁用）。"""
+    return _flow(
+        "q-f-a",
+        [
+            Node(id="n1", type="sql_source", config={
+                "datasource_id": 1,
+                "sql": "SELECT user_id, amount FROM orders",
+                "params": {},
+            }),
+            Node(id="n2", type="transform", enabled=transform_enabled, config={
+                "operation": "filter", "rules": [{"expr": "amount > 100"}],
+            }),
+            Node(id="n3", type="output", config={
+                "fields": [{"field": "user_id", "as": "userId"}, {"field": "amount", "as": "amount"}],
+            }),
+        ],
+        [
+            Edge(id="e1", source="n1", target="n2"),
+            Edge(id="e2", source="n2", target="n3"),
+        ],
+    )
+
+
+def test_disabled_transform_skipped_output_passthrough(engine):
+    """禁用 transform（enabled=False）：不执行过滤逻辑，输出透传上游原始帧。"""
+    flow = _qfa_flow(transform_enabled=False)
+    result = engine.run(flow)
+    assert result.error is None, result.error
+    # 过滤被跳过 → 全量 5 行原样透传（若执行了过滤只剩 4 行）
+    assert result.output["count"] == 5
+    amounts = sorted(r["amount"] for r in result.output["records"])
+    assert amounts == [50.0, 120.5, 199.0, 300.0, 999.0]
+    # 禁用节点不进 node_status（不参与失败计数/着色），但 node_outputs 有透传帧
+    assert "n2" not in result.node_status
+    assert result.node_outputs["n2"].records == result.node_outputs["n1"].records
+    # 上游/下游正常执行
+    assert result.node_status["n1"] == "ok"
+    assert result.node_status["n3"] == "ok"
+
+
+def test_disabled_sql_source_not_executed(engine):
+    """禁用 sql_source（enabled=False）：不执行查询（数据源不存在也不报错），输出空帧。"""
+    flow = _flow(
+        "disabled-src",
+        [
+            # datasource_id=999 不存在——一旦执行必然 RuntimeError；禁用则必须跳过
+            Node(id="n1", type="sql_source", enabled=False, config={
+                "datasource_id": 999,
+                "sql": "SELECT * FROM nonexistent",
+                "params": {},
+            }),
+            Node(id="n2", type="output", config={"fields": []}),
+        ],
+        [Edge(id="e1", source="n1", target="n2")],
+    )
+    result = engine.run(flow)
+    assert result.error is None, result.error
+    assert result.output == {"records": [], "count": 0}
+    assert "n1" not in result.node_status
+
+
+def test_disabled_node_skips_required_validation():
+    """禁用节点跳过必填校验：空 SQL/未选数据源不再 422（保存/发布不阻塞）。"""
+    from app.engine.validator import validate
+    from app.runner import build_flow_model
+
+    nodes = [
+        Node(id="n1", type="sql_source", enabled=False, config={
+            "datasource_id": None, "sql": "", "params": {},
+        }),
+        Node(id="n2", type="output", enabled=False, config={"fields": []}),
+    ]
+    flow = _flow("bad-disabled", nodes, [Edge(id="e1", source="n1", target="n2")])
+    # validate（发布/试运行路径）与 build_flow_model（保存路径）都不再抛错
+    order = validate(flow)
+    assert [n.id for n in order] == ["n1", "n2"]
+    build_flow_model(1, "bad-disabled", flow.model_dump(), allow_empty=True)
+    # 对照组：同一节点启用时必填校验照常拦截——空 SQL 在 build_flow_model 被
+    # SqlGuardError「SQL 不能为空」拦截；非法配置（timeout=-1）被 validate 422
+    flow2 = _flow(
+        "bad-enabled",
+        [
+            Node(id="n1", type="sql_source", config={"datasource_id": None, "sql": "", "params": {}}),
+            Node(id="n2", type="output", config={"fields": []}),
+        ],
+        [Edge(id="e1", source="n1", target="n2")],
+    )
+    from app.engine.sqlguard import SqlGuardError
+
+    with pytest.raises(SqlGuardError):
+        build_flow_model(1, "bad-enabled", flow2.model_dump(), allow_empty=True)
+    flow3 = _flow(
+        "bad-config",
+        [
+            Node(id="n1", type="sql_source", config={
+                "datasource_id": 1, "sql": "SELECT 1", "params": {}, "timeout": -1,
+            }),
+            Node(id="n2", type="output", config={"fields": []}),
+        ],
+        [Edge(id="e1", source="n1", target="n2")],
+    )
+    with pytest.raises(DslValidationError):
+        validate(flow3)
+
+
+def test_old_dsl_without_enabled_defaults_enabled(engine):
+    """旧 DSL 无 enabled 字段 → 默认启用：节点照常执行。"""
+    # 直接以 dict 形状构造（模拟旧 DSL 原始 JSON，不含 enabled 键）
+    node_dict = {
+        "id": "n2", "type": "transform",
+        "config": {"operation": "filter", "rules": [{"expr": "amount > 100"}]},
+    }
+    n = Node(**node_dict)
+    assert n.enabled is True
+    flow = _qfa_flow(transform_enabled=True)
+    # 等价性：显式 enabled=True 与缺省行为一致
+    result = engine.run(flow)
+    assert result.error is None, result.error
+    assert result.output["count"] == 4  # 过滤生效
+    assert result.node_status["n2"] == "ok"
+
+
+def test_validator_accepts_enabled_field():
+    """校验器接受 enabled 字段：False 节点仍参与拓扑，字段随模型往返。"""
+    from app.engine.validator import validate
+
+    flow = _qfa_flow(transform_enabled=False)
+    order = validate(flow)  # 不抛错 = 字段被接受
+    assert [n.id for n in order] == ["n1", "n2", "n3"]
+    dumped = {n.id: n.model_dump() for n in flow.nodes}
+    assert dumped["n2"]["enabled"] is False
+    assert dumped["n1"]["enabled"] is True  # 缺省补 True
+
+    # 反向：DSL 字典形状（含 enabled 键）→ Node 解析
+    n = Node.model_validate({"id": "x", "type": "output", "config": {}, "enabled": False})
+    assert n.enabled is False
+
+
+def test_disabled_branch_routes_passthrough(engine):
+    """禁用 branch：不判断条件，两条出边都无条件收到上游帧（下游不空）。"""
+    flow = _flow(
+        "disabled-branch",
+        [
+            Node(id="n1", type="sql_source", config={
+                "datasource_id": 1, "sql": "SELECT user_id, amount FROM orders", "params": {},
+            }),
+            Node(id="n2", type="branch", enabled=False, config={"condition": "amount > 100"}),
+            Node(id="n3", type="output", config={"fields": []}),
+            Node(id="n4", type="output", config={"fields": []}),
+        ],
+        [
+            Edge(id="e1", source="n1", target="n2"),
+            Edge(id="e2", source="n2", target="n3", condition=True),
+            Edge(id="e3", source="n2", target="n4", condition=False),
+        ],
+    )
+    result = engine.run(flow)
+    assert result.error is None, result.error
+    # 两条出边都收到全量 5 行（条件未求值）
+    assert result.outputs["n3"]["count"] == 5
+    assert result.outputs["n4"]["count"] == 5
+    assert "n2" not in result.node_status

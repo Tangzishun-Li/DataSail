@@ -114,6 +114,8 @@ export function checkFlowHealth(dsl: FlowDSL): HealthIssue[] {
   for (const n of nodes) {
     // 便签节点不参与数据流执行：跳过全部检查
     if (n.type === 'note') continue
+    // Run21-D：禁用节点引擎跳过执行（输出透传），必填/连线检查一并跳过（不阻塞保存/试运行）
+    if (n.enabled === false) continue
     const ins = inEdges.get(n.id) ?? []
     const outs = outEdges.get(n.id) ?? []
     const label = nodeLabel(n)

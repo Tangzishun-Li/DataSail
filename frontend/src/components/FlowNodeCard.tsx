@@ -346,6 +346,8 @@ export default function FlowNodeCard({
     )
   }
   const status = data.runStatus as RunStatus
+  // Run21-D：禁用节点——半透明 + 「已禁用」角标（enabled=false 时引擎跳过执行）
+  const disabled = data.enabled === false
   // P1-2：定位反馈——data.flash 为时间戳时以 key 重挂载，触发描边闪烁动画（清除后回到静态 key，不反复重挂）
   const flashKey = data.flash ?? 'static'
   const chartSpec = nodeChartSpec(data)
@@ -368,12 +370,15 @@ export default function FlowNodeCard({
     maxWidth: 320,
     borderColor,
     boxShadow,
+    // Run21-D：禁用节点半透明（保留布局与连线，视觉上「休眠」）
+    ...(disabled ? { opacity: 0.45 } : {}),
   }
 
   return (
     <div
       key={flashKey}
       data-node-type={data.nodeType}
+      data-node-disabled={disabled ? 'true' : undefined}
       className={`ds-node-card group relative rounded-[12px] border bg-[var(--bg2)] ${data.flash ? 'node-flash' : ''} ${
         selected ? 'ds-node-select' : 'ds-node-enter'
       } ${data.leaving ? 'ds-node-leave' : ''} ${selected ? 'ring-2 ring-[#3b82f6]/25' : ''}`}
@@ -398,6 +403,16 @@ export default function FlowNodeCard({
       <div className="ds-node-header flex items-center gap-2 border-b px-3 py-2" style={{ borderColor: `${accent}26` }}>
         <NodeIcon type={data.nodeType} accent={accent} />
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--text)]">{data.label || meta.label}</span>
+        {/* Run21-D：已禁用角标（浅灰胶囊，排在锁定角标前） */}
+        {disabled && (
+          <span
+            data-testid="node-disabled-badge"
+            className="shrink-0 rounded bg-[#71717a]/20 px-1 py-px text-[9px] font-medium text-[var(--text-3)]"
+            title="已禁用：引擎跳过执行，输出透传上游输入"
+          >
+            已禁用
+          </span>
+        )}
         {/* W4：锁定角标（右上角小锁图标；锁定节点防误拖/误删/误复制） */}
         {data.locked && <LockBadge />}
         {/* 试运行状态角标（Run 13：成功绿 / 失败红 / 无状态不显示） */}
@@ -470,6 +485,8 @@ function NoteCard({
   const c = NOTE_COLORS[data.config?.color] ?? NOTE_COLORS.yellow
   const accent = nodeAccent('note')
   const collapsed = !!data.config?.collapsed
+  // Run21-D：禁用便签同样半透明（引擎本就跳过便签，纯视觉提示）
+  const disabled = data.enabled === false
   // M4：宽度可配（默认 224，范围 160-480），存 config.width 随 DSL 持久化
   const width = clampNoteWidth(data.config?.width ?? NOTE_WIDTH_DEFAULT)
   // M4：zoom < 0.7 → 内容字号升档（保证缩小时可读）；≥ 0.7 恢复配置字号
@@ -480,12 +497,15 @@ function NoteCard({
   return (
     <div
       data-note-collapsed={collapsed ? 'true' : 'false'}
+      data-node-disabled={disabled ? 'true' : undefined}
       className={`ds-node-card relative rounded-[12px] border bg-[#26262b]/95 ${selected ? 'ds-node-select' : 'ds-node-enter'} ${
         data.leaving ? 'ds-node-leave' : ''
       }`}
       style={{
         width,
         height: collapsed ? NOTE_COLLAPSED_H : undefined,
+        // Run21-D：禁用便签半透明
+        ...(disabled ? { opacity: 0.45 } : {}),
         ...(selected
           ? {
               borderColor: '#3b82f6',
