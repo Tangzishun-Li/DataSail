@@ -113,6 +113,8 @@ _MIGRATE_COLUMNS = {
         # H2 使用审计：存量库补列（空 = 从未使用）
         "last_used_at": "DATETIME",
         "last_used_source": "VARCHAR(16)",
+        # Run29-E 来源 IP 白名单：存量库补列（NULL = 不限来源，与空数组同语义）
+        "allow_ips": "JSON",
     },
     # Run 13：定时任务失败重试
     "flow_schedules": {

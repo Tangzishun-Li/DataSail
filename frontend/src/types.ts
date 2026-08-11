@@ -176,6 +176,8 @@ export interface ApiKeyItem {
   /** H2 使用审计：最近一次成功鉴权时间（null = 从未使用，僵尸 Key 排查） */
   last_used_at: string | null
   last_used_source?: string | null
+  /** Run29-E：来源 IP 白名单（IPv4/CIDR 条目，如 ['10.0.0.0/8','192.168.1.5']；空数组 = 不限来源） */
+  allow_ips: string[]
   created_at: string | null
 }
 

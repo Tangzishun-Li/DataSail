@@ -165,6 +165,9 @@ class ApiKey(Base):
     # H2 使用审计：最近一次成功鉴权时间与来源（open=开放端口）。空 = 从未使用（僵尸 Key 排查）
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_used_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Run29-E：来源 IP 白名单（IPv4 或 CIDR 条目，如 ["10.0.0.0/8","192.168.1.5"]）。
+    # 空 / None = 不限来源（兼容存量 Key）；调用时来源 IP 不匹配 → 403 并落调用记录。
+    allow_ips: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
 
     flow: Mapped[Flow | None] = relationship(back_populates="api_keys")
     owner: Mapped[User | None] = relationship()
