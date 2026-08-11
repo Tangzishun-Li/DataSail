@@ -515,7 +515,8 @@ export default function UsersPage() {
                         <span className="text-[11px] text-[var(--text-2)]">{u.is_active ? '启用' : '已禁用'}</span>
                       </span>
                     </td>
-                    {/* Run29-C 最近登录：相对时间（title 悬浮完整绝对时间）；从未登录灰色「从未登录」（空值排序列恒垫底，Run22-D 既有语义） */}
+                    {/* Run29-C 最近登录：相对时间（title 悬浮完整绝对时间）；从未登录灰色「从未登录」（空值排序列恒垫底，Run22-D 既有语义）
+                        Run30-D 时间下方小字显示登录来源 IP（NULL 显示「—」），管理员可识别异地/异常登录 */}
                     <td data-testid={`run29c-last-login-${u.id}`} className="tnum text-[var(--text-2)]">
                       {u.last_login_at ? (
                         <span title={fmtTime(u.last_login_at)} className="cursor-help">
@@ -524,6 +525,13 @@ export default function UsersPage() {
                       ) : (
                         <span className="text-[var(--text-3)]">从未登录</span>
                       )}
+                      <div
+                        data-testid={`run30d-last-login-ip-${u.id}`}
+                        className="mt-0.5 text-[11px] text-[var(--text-3)]"
+                        title={u.last_login_ip ? `登录来源 IP：${u.last_login_ip}` : '从未记录登录 IP'}
+                      >
+                        {u.last_login_ip || '—'}
+                      </div>
                     </td>
                     <td className="text-[var(--text-2)]">{fmtTime(u.created_at, '-')}</td>
                     <td className="text-right">
