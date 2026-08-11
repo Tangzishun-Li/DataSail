@@ -9,7 +9,7 @@ import { motionClasses, useCountUp, useInView } from '../lib/motion'
 import { connectSse } from '../lib/sse'
 import { fmtTime, parseServerTime } from '../lib/time'
 import { toast } from '../lib/toast'
-import type { FlowRun, RunDiff, RunDiffRow, StatsOverview, StatsTrendItem } from '../types'
+import type { FlowRun, RunDiff, RunDiffRow, StatsErrorItem, StatsOverview, StatsTrendItem } from '../types'
 
 // 运行监控页：统计卡 + 图表（CSS 自绘，零新依赖）+ 运行历史表格，数据来自 /api/stats/overview 与 /api/runs
 const C = {
@@ -441,6 +441,82 @@ function TrendCard({
           窗口合计 <span className="tnum font-medium text-[var(--text-2)]">{totalRuns}</span> 次 · 成功率{' '}
           <span className="tnum font-medium text-[var(--text-2)]">{fmtPct(ok / totalRuns)}</span> · 平均耗时{' '}
           <span className="tnum font-medium text-[var(--text-2)]">{fmtMs(avgMs)}</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/* ---------- Run29-B：失败原因 Top —— error 文本分组横向条形（count 宽度比例）+ 摘要 + N 次 + 最近时间 ---------- */
+/* 点击行 → 关键词筛选框联动（Run28-E run28e-keyword 输入框状态），再点取消；空态「近 N 天无失败运行」。 */
+function ErrorTopCard({
+  days,
+  onDaysChange,
+  items,
+  activeError,
+  onToggle,
+}: {
+  days: '7' | '30'
+  onDaysChange: (d: '7' | '30') => void
+  items: StatsErrorItem[] | null
+  /** 当前联动选中的完整错误文本（null = 未联动） */
+  activeError: string | null
+  onToggle: (e: StatsErrorItem) => void
+}) {
+  const max = Math.max(1, ...(items ?? []).map((e) => e.count))
+  return (
+    <div className="card mt-4 p-4" data-testid="run29b-error-top">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="text-[13px] font-medium text-[var(--text)]">失败原因 Top</div>
+        <Segmented
+          value={days}
+          options={[
+            { value: '7', label: '近 7 天' },
+            { value: '30', label: '近 30 天' },
+          ]}
+          onChange={onDaysChange}
+          testIdPrefix="run29b-days"
+        />
+      </div>
+      {items === null ? (
+        <div className="space-y-2">
+          {[0, 1, 2].map((i) => (
+            <SkeletonBlock key={i} className="h-8 w-full" />
+          ))}
+        </div>
+      ) : items.length === 0 ? (
+        <div className="py-8 text-center text-[12px] text-[var(--text-3)]" data-testid="run29b-empty">
+          近 {days} 天无失败运行
+        </div>
+      ) : (
+        <div className="space-y-1.5">
+          {items.map((e, i) => {
+            const active = activeError === e.error
+            return (
+              <button
+                key={`${e.error}-${i}`}
+                type="button"
+                data-testid={`run29b-item-${i}`}
+                aria-pressed={active}
+                title={active ? '取消关键词筛选' : '点击将该错误设为关键词筛选'}
+                onClick={() => onToggle(e)}
+                className={`flex w-full items-center gap-3 rounded-md px-1.5 py-1.5 text-left transition-colors ${
+                  active ? 'bg-[var(--accent)]/10 ring-1 ring-[#3b82f6]/60' : 'hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                <div className="w-44 shrink-0 truncate text-[12px] text-[var(--text)]" title={e.error}>
+                  {e.error}
+                </div>
+                <div className="flex h-3.5 flex-1 overflow-hidden rounded-[3px] bg-[var(--bg2)]" title={`${e.error}：${e.count} 次`}>
+                  <div style={{ width: `${(e.count / max) * 100}%`, background: C.fail }} />
+                </div>
+                <div className="w-14 shrink-0 text-right text-[11px] font-medium text-[var(--text)]">
+                  <span className="tnum">{e.count} 次</span>
+                </div>
+                <div className="w-28 shrink-0 text-right font-mono text-[10px] text-[var(--text-3)]">{fmtTime(e.latest_at)}</div>
+              </button>
+            )
+          })}
         </div>
       )}
     </div>
@@ -939,6 +1015,24 @@ export default function MonitorPage() {
     loadTrend()
   }, [loadTrend, trendDays])
 
+  // Run29-B：失败原因 Top —— 独立 7/30 天窗口（与趋势卡同款），SSE 刷新复用 ref 保持 loadErrorTop 稳定
+  const [errTopDays, setErrTopDays] = useState<'7' | '30'>('7')
+  const [errTop, setErrTop] = useState<StatsErrorItem[] | null>(null)
+  const errTopDaysRef = useRef<'7' | '30'>('7')
+  useEffect(() => {
+    errTopDaysRef.current = errTopDays
+  }, [errTopDays])
+  const loadErrorTop = useCallback(async () => {
+    try {
+      setErrTop(await statsApi.errors(Number(errTopDaysRef.current), 10))
+    } catch {
+      // 失败原因拉取失败不影响主统计，保留上次数据
+    }
+  }, [])
+  useEffect(() => {
+    loadErrorTop()
+  }, [loadErrorTop, errTopDays])
+
   // 运行历史表格
   const [runs, setRuns] = useState<FlowRun[] | null>(null)
   const [runsTotal, setRunsTotal] = useState(0)
@@ -956,6 +1050,30 @@ export default function MonitorPage() {
     const t = setTimeout(() => setDebouncedKeyword(keyword), 300)
     return () => clearTimeout(t)
   }, [keyword])
+
+  // Run29-B：点击失败原因行 → 关键词框设为该错误摘要（前 40 字符）并滚动到列表区；再点取消。
+  // 联动选中态以完整 error 文本为键；关键词被手动修改（与摘要不一致）即视为用户接管，取消高亮。
+  const [activeErrFilter, setActiveErrFilter] = useState<string | null>(null)
+  const toggleErrorFilter = useCallback(
+    (e: StatsErrorItem) => {
+      const kw = e.error.slice(0, 40)
+      if (activeErrFilter === e.error) {
+        setActiveErrFilter(null)
+        setKeyword('')
+      } else {
+        setActiveErrFilter(e.error)
+        setKeyword(kw)
+        // 滚动到运行历史筛选区（关键词输入框处，等效用户手动输入）
+        document.querySelector('[data-testid="run28e-keyword"]')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }
+    },
+    [activeErrFilter]
+  )
+  useEffect(() => {
+    if (activeErrFilter && keyword !== activeErrFilter.slice(0, 40)) {
+      setActiveErrFilter(null)
+    }
+  }, [keyword, activeErrFilter])
   const [page, setPage] = useState(1)
   // Run20-F：运行历史表头排序（默认时间倒序=现状；随组件挂载重置，不持久化）
   const [sortKey, setSortKey] = useState<SortKey>('time')
@@ -1205,7 +1323,8 @@ export default function MonitorPage() {
     load()
     loadRuns()
     loadTrend()
-  }, [load, loadRuns, loadTrend])
+    loadErrorTop()
+  }, [load, loadRuns, loadTrend, loadErrorTop])
 
   useEffect(() => {
     setLoading(true)
@@ -1805,6 +1924,15 @@ export default function MonitorPage() {
           ) : (
             <TrendCard days={trendDays} onDaysChange={setTrendDays} items={trend} />
           )}
+
+          {/* Run29-B：失败原因 Top（error 文本分组聚合；点击行联动关键词筛选，再点取消） */}
+          <ErrorTopCard
+            days={errTopDays}
+            onDaysChange={setErrTopDays}
+            items={errTop}
+            activeError={activeErrFilter}
+            onToggle={toggleErrorFilter}
+          />
 
           <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
             {/* 按天运行量 */}
