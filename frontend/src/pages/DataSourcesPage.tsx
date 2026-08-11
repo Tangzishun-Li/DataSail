@@ -151,6 +151,48 @@ function HealthBadge({ ds, testing }: { ds: DataSource; testing: boolean }) {
   )
 }
 
+/** Run24-D 健康状态筛选档位：全部 / 正常 / 连接失败 / 未测试（口径=测试落库的 last_test_ok） */
+type HealthFilter = 'all' | 'ok' | 'fail' | 'none'
+const HEALTH_FILTERS: { value: HealthFilter; label: string }[] = [
+  { value: 'all', label: '全部' },
+  { value: 'ok', label: '正常' },
+  { value: 'fail', label: '连接失败' },
+  { value: 'none', label: '未测试' },
+]
+/** 数据源当前健康状态（与 HealthBadge 同一口径：ok / fail / none） */
+const healthOf = (ds: DataSource): Exclude<HealthFilter, 'all'> =>
+  ds.last_test_ok === true ? 'ok' : ds.last_test_ok === false ? 'fail' : 'none'
+const HEALTH_LABEL: Record<string, string> = { ok: '正常', fail: '连接失败', none: '未测试' }
+
+/* Run24-D 多选：卡片首复选框（同 SchedulesPage K3 / ApiKeysPage Run23-E——全站「无原生 checkbox」约定，设计令牌自绘） */
+function RowCheck({ checked, onChange, title, testId }: { checked: boolean; onChange: () => void; title?: string; testId?: string }) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={checked}
+      aria-label={title}
+      title={title}
+      data-testid={testId}
+      onClick={(e) => {
+        e.stopPropagation()
+        onChange()
+      }}
+      className={`flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-[5px] border transition-all duration-150 ${
+        checked
+          ? 'border-[var(--accent)] bg-[var(--accent)] shadow-[0_0_8px_color-mix(in_srgb,var(--accent)_40%,transparent)]'
+          : 'border-[var(--border-strong)] bg-transparent hover:border-[var(--accent)]'
+      }`}
+    >
+      {checked && (
+        <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="white" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 8.5l3.2 3.2L13 4.5" />
+        </svg>
+      )}
+    </button>
+  )
+}
+
 export default function DataSourcesPage() {
   const [items, setItems] = useState<DataSource[]>([])
   const [form, setForm] = useState<any>(EMPTY)
@@ -185,6 +227,12 @@ export default function DataSourcesPage() {
   const [expandedTables, setExpandedTables] = useState<Set<string>>(new Set())
   /** 最近复制的标识（`table:<名>` / `col:<表>.<列>`），用于按钮勾选反馈 */
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
+  /** Run24-D：健康状态筛选（all = 全部；与名称搜索、标签筛选 AND 叠加） */
+  const [filterHealth, setFilterHealth] = useState<HealthFilter>('all')
+  /** Run24-D：多选批量删除（Set<number>，K3 同款交互；批量操作只作用于当前筛选下可见的选中项） */
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [batchBusy, setBatchBusy] = useState(false)
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
 
   const load = async () => {
     setLoading(true)
@@ -379,12 +427,13 @@ export default function DataSourcesPage() {
     items.forEach((ds) => (ds.tags || []).forEach((t) => seen.add(t)))
     return [...seen]
   }, [items])
-  /** B23：名称搜索 + 标签筛选叠加（AND）——先 keyword 后 tag，语义不变；hasFilter 驱动过滤条件指示器 */
-  const hasFilter = debouncedKeyword.trim() !== '' || filterTag !== null
-  /** B23：无匹配 EmptyState 的当前条件描述（如：关键词「x」 + 标签「y」） */
+  /** B23/Run24-D：名称搜索 + 标签筛选 + 健康状态叠加（AND）；hasFilter 驱动过滤条件指示器 */
+  const hasFilter = debouncedKeyword.trim() !== '' || filterTag !== null || filterHealth !== 'all'
+  /** B23/Run24-D：无匹配 EmptyState 的当前条件描述（如：关键词「x」 + 标签「y」 + 状态「连接失败」） */
   const filterDesc = [
     debouncedKeyword.trim() !== '' ? `关键词「${debouncedKeyword.trim()}」` : '',
     filterTag ? `标签「${filterTag}」` : '',
+    filterHealth !== 'all' ? `状态「${HEALTH_LABEL[filterHealth]}」` : '',
   ]
     .filter(Boolean)
     .join(' + ')
@@ -393,11 +442,41 @@ export default function DataSourcesPage() {
     return items.filter((ds) => {
       if (q && !ds.name.toLowerCase().includes(q)) return false
       if (filterTag && !(ds.tags || []).includes(filterTag)) return false
+      if (filterHealth !== 'all' && healthOf(ds) !== filterHealth) return false
       return true
     })
-  }, [items, debouncedKeyword, filterTag])
+  }, [items, debouncedKeyword, filterTag, filterHealth])
   /** H3：上次测试失败的数据源（异常汇总条） */
   const failedItems = items.filter((ds) => ds.last_test_ok === false)
+  /** Run24-D：全选本页（以当前筛选结果为准）；visibleSelected = 当前可见且被勾选（搜索/筛选变化后隐藏的选中项不参与批量操作） */
+  const allSelected = filteredItems.length > 0 && filteredItems.every((ds) => selected.has(ds.id))
+  const visibleSelected = useMemo(() => filteredItems.filter((ds) => selected.has(ds.id)), [filteredItems, selected])
+  const toggleAll = () => setSelected(allSelected ? new Set() : new Set(filteredItems.map((ds) => ds.id)))
+  const toggleOne = (id: number) =>
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  /** Run24-D：批量删除——一次请求走后端 batch-delete（越权/不存在跳过）；结束后清空选中并刷新（列表与健康统计联动） */
+  const batchRemove = async () => {
+    if (batchBusy || visibleSelected.length === 0) return
+    setBatchBusy(true)
+    try {
+      const r = await dataSourceApi.batchDelete(visibleSelected.map((ds) => ds.id))
+      setBatchDeleteOpen(false)
+      const skippedNames = r.skipped.map((s) => items.find((ds) => ds.id === s.id)?.name ?? `#${s.id}`)
+      const suffix = skippedNames.length ? `，${skippedNames.length} 项跳过（${skippedNames.join('、')}）` : ''
+      toast.success(`已删除 ${r.deleted} 个数据源${suffix}`)
+      setSelected(new Set())
+      load()
+    } catch (err: any) {
+      toast.error(`批量删除失败：${err.message}`)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
 
   return (
     <div className="mx-auto max-w-6xl p-6">
@@ -470,11 +549,15 @@ export default function DataSourcesPage() {
               <span className="rounded-md bg-[var(--bg-hover)] px-1.5 py-0.5">关键词「{debouncedKeyword.trim()}」</span>
             )}
             {filterTag && <span className="rounded-md bg-[var(--bg-hover)] px-1.5 py-0.5">标签「{filterTag}」</span>}
+            {filterHealth !== 'all' && (
+              <span className="rounded-md bg-[var(--bg-hover)] px-1.5 py-0.5">状态「{HEALTH_LABEL[filterHealth]}」</span>
+            )}
             <button
               type="button"
               onClick={() => {
                 setKeyword('')
                 setFilterTag(null)
+                setFilterHealth('all')
               }}
               className="rounded-md px-1.5 py-0.5 text-[var(--text-info)] transition-colors hover:bg-[var(--bg-hover)]"
             >
@@ -483,6 +566,55 @@ export default function DataSourcesPage() {
           </div>
         )}
       </div>
+
+      {/* Run24-D：健康状态筛选 chip 组（全部 / 正常 / 连接失败 / 未测试）；与搜索、标签筛选 AND 叠加 */}
+      {items.length > 0 && (
+        <div data-testid="ds-health-filter" className="mb-4 flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-[11px] text-[var(--text-3)]">按状态筛选</span>
+          {HEALTH_FILTERS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              data-testid={`ds-health-${opt.value}`}
+              onClick={() => setFilterHealth(filterHealth === opt.value ? 'all' : opt.value)}
+              aria-pressed={filterHealth === opt.value}
+              className={`rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+                filterHealth === opt.value
+                  ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)]'
+                  : 'border-[var(--border)] bg-[var(--bg-card)] text-[var(--text-2)] hover:border-[var(--text-3)]'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Run24-D 批量工具栏：勾选后出现（K3/ApiKeys 同款；空选择不渲染即天然禁用） */}
+      {visibleSelected.length > 0 && (
+        <div
+          data-testid="ds-batch-toolbar"
+          className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent)_7%,transparent)] px-3 py-2"
+        >
+          <span className="text-[12px] text-[var(--text-2)]">
+            已选 <span className="tnum font-medium text-[var(--text)]">{visibleSelected.length}</span> 项
+          </span>
+          <button onClick={toggleAll} disabled={batchBusy} data-testid="ds-check-all" className="btn px-2 py-1 text-[11px]">
+            {allSelected ? '取消全选' : '全选本页'}
+          </button>
+          <button
+            onClick={() => setBatchDeleteOpen(true)}
+            disabled={batchBusy}
+            data-testid="btn-batch-delete-open"
+            className="btn btn-danger px-2 py-1 text-[11px]"
+          >
+            批量删除
+          </button>
+          <button onClick={() => setSelected(new Set())} disabled={batchBusy} className="btn btn-ghost ml-auto px-2 py-1 text-[11px]">
+            取消选择
+          </button>
+        </div>
+      )}
 
       {/* F4：标签筛选条（仅当存在标签时展示；点击切换筛选） */}
       {allTags.length > 0 && (
@@ -557,6 +689,7 @@ export default function DataSourcesPage() {
               onClick={() => {
                 setKeyword('')
                 setFilterTag(null)
+                setFilterHealth('all')
               }}
               className="btn"
             >
@@ -567,8 +700,19 @@ export default function DataSourcesPage() {
       ) : (
         <div className="ds-fade-in grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {filteredItems.map((ds) => (
-            <div key={ds.id} className="card card-hover rounded-[14px] flex flex-col p-4">
+            <div
+              key={ds.id}
+              className={`card card-hover rounded-[14px] flex flex-col p-4 transition-shadow ${
+                selected.has(ds.id) ? 'ring-1 ring-[var(--accent)]' : ''
+              }`}
+            >
               <div className="flex items-center gap-2">
+                <RowCheck
+                  checked={selected.has(ds.id)}
+                  onChange={() => toggleOne(ds.id)}
+                  title={selected.has(ds.id) ? `取消选择「${ds.name}」` : `选择「${ds.name}」`}
+                  testId={`ds-check-${ds.id}`}
+                />
                 <StatusDot state={isTesting(ds.id) ? 'testing' : ds.last_test_ok === true ? 'ok' : ds.last_test_ok === false ? 'fail' : 'none'} />
                 <HealthBadge ds={ds} testing={isTesting(ds.id)} />
                 <span className="truncate text-[15px] font-semibold text-[var(--text)]">{ds.name}</span>
@@ -725,6 +869,18 @@ export default function DataSourcesPage() {
             setDeleting(null)
             setRefs(null)
           }}
+        />
+      )}
+
+      {/* Run24-D 批量删除确认（复用后端 batch-delete：越权/不存在跳过，{deleted, skipped} 精确反馈） */}
+      {batchDeleteOpen && (
+        <ConfirmDialog
+          title={`批量删除 ${visibleSelected.length} 个数据源`}
+          message={`确定删除选中的 ${visibleSelected.length} 个数据源？引用它们的流程查询节点将无法运行，此操作不可撤销。`}
+          confirmText="批量删除"
+          danger
+          onConfirm={batchRemove}
+          onClose={() => setBatchDeleteOpen(false)}
         />
       )}
 

@@ -154,6 +154,12 @@ class BatchFlowDeleteRequest(BaseModel):
     ids: list[int]
 
 
+class BatchDataSourceDeleteRequest(BaseModel):
+    """Run24-D 批量删除数据源：ids 去重后逐条校验归属，越权/不存在跳过不报错。"""
+
+    ids: list[int]
+
+
 class ShareCreate(BaseModel):
     """Run 19-B：生成分享链接的可选有效期参数。
 
