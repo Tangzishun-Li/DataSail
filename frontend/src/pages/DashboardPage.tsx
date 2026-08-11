@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { apiKeyApi, dataSourceApi, flowApi, getApiBase, getMe, runsApi } from '../api/client'
+import { apiKeyApi, dataSourceApi, flowApi, getApiBase, getMe, runsApi, scheduleApi, statsApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { LoadError, SkeletonBlock } from '../components/Skeleton'
 import { useCountUp, useInView } from '../lib/motion'
-import { fmtRelative } from '../lib/time'
-import type { FlowRun } from '../types'
+import { fmtRelative, fmtRelativeShort, fmtTime } from '../lib/time'
+import type { FlowRun, ScheduleItem } from '../types'
 
 /* ================= F8 工作台首页：登录默认落地页 =================
    数据全部来自现有接口（flows/datasources/apikeys 列表 length + runs 列表），
@@ -124,6 +124,67 @@ function CardHeader({ title, onMore }: { title: string; onMore: () => void }) {
   )
 }
 
+/* ================= Run19-E 定时任务区块：调度可见性（谁在跑 / 谁在反复失败，不必进 SchedulesPage） ================= */
+
+/* 内联统计项：沿用统计卡色板，紧凑版 */
+function SchedStat({
+  testid,
+  label,
+  value,
+  sub,
+  tone,
+}: {
+  testid: string
+  label: string
+  value: number
+  sub: string
+  tone?: 'green' | 'red' | 'amber' | 'blue'
+}) {
+  const color =
+    tone === 'green'
+      ? 'text-[var(--text-ok)]'
+      : tone === 'red'
+        ? 'text-[var(--text-danger)]'
+        : tone === 'amber'
+          ? 'text-[var(--text-warn)]'
+          : tone === 'blue'
+            ? 'text-[var(--text-info)]'
+            : 'text-[var(--text)]'
+  return (
+    <div className="rounded-[10px] border border-[var(--border)] bg-[var(--bg2)]/60 px-3 py-2" data-testid={testid}>
+      <div className="text-[10px] text-[var(--text-3)]">{label}</div>
+      <div className={`tnum text-[20px] font-bold leading-tight ${color}`}>{value}</div>
+      <div className="truncate text-[10px] text-[var(--text-3)]">{sub}</div>
+    </div>
+  )
+}
+
+/* 「上次运行」徽标：与 SchedulesPage 同款 STATUS 色板（成功绿/失败红/限流黄/进行中蓝/已取消灰；从未运行灰点 —） */
+const SCHED_STATUS_META: Record<string, { label: string; cls: string }> = {
+  ok: { label: '成功', cls: 'badge-green' },
+  error: { label: '失败', cls: 'badge-red' },
+  rate_limited: { label: '限流', cls: 'badge-amber' },
+  running: { label: '进行中', cls: 'badge-blue' },
+  cancelled: { label: '已取消', cls: '' },
+}
+
+function SchedLastStatus({ s }: { s: ScheduleItem }) {
+  if (!s.last_status) {
+    return (
+      <span className="flex items-center gap-1.5 text-[12px] text-[var(--text-3)]" title="从未运行">
+        <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--text-3)]/50" />—
+      </span>
+    )
+  }
+  const meta = SCHED_STATUS_META[s.last_status] ?? { label: s.last_status, cls: '' }
+  return (
+    <span className={`badge shrink-0 whitespace-nowrap ${meta.cls}`} title={`上次运行：${meta.label}`}>
+      {meta.label}
+      <span className="tnum text-[10px] opacity-75">{fmtRelativeShort(s.last_run_at)}</span>
+    </span>
+  )
+}
+
 export default function DashboardPage() {
   const navigate = useNavigate()
   const me = getMe()
@@ -133,6 +194,9 @@ export default function DashboardPage() {
   const [runs, setRuns] = useState<FlowRun[]>([])
   const [todayItems, setTodayItems] = useState<FlowRun[]>([])
   const [todayTotal, setTodayTotal] = useState(0)
+  /* Run19-E：定时任务区块（调度可见性）——列表 + 今日触发次数（stats overview 的 source=schedule 桶） */
+  const [schedules, setSchedules] = useState<ScheduleItem[]>([])
+  const [scheduleToday, setScheduleToday] = useState(0)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   /* 健康提示：后端连通性（与顶栏 BackendStatus 同一逻辑）+ 今日失败运行 */
@@ -144,12 +208,15 @@ export default function DashboardPage() {
     setLoading(true)
     setLoadError('')
     try {
-      const [f, d, k, r, t] = await Promise.all([
+      const [f, d, k, r, t, sched, ov] = await Promise.all([
         flowApi.list(),
         dataSourceApi.list(),
         apiKeyApi.list(),
         runsApi.list({ limit: 8 }),
         runsApi.list({ days: 1, limit: 50 }),
+        scheduleApi.list(),
+        // 今日触发 = stats overview 的 source=schedule 桶（聚合精确值）；失败回退今日运行列表计数
+        statsApi.overview(1).catch(() => null),
       ])
       setFlows(f as any[])
       setDss(d as any[])
@@ -157,6 +224,11 @@ export default function DashboardPage() {
       setRuns((r?.items ?? []) as FlowRun[])
       setTodayItems((t?.items ?? []) as FlowRun[])
       setTodayTotal((t?.total ?? 0) as number)
+      setSchedules((sched ?? []) as ScheduleItem[])
+      const schedBucket = (ov?.sources ?? []).find((x) => x.source === 'schedule')
+      setScheduleToday(
+        schedBucket ? (schedBucket.runs ?? 0) : ((t?.items ?? []) as FlowRun[]).filter((x) => x.source === 'schedule').length
+      )
     } catch (err: any) {
       setLoadError(err.message || '加载失败')
     } finally {
@@ -209,6 +281,23 @@ export default function DashboardPage() {
   const todayFail = todayItems.filter((r) => r.status === 'error').length
   const todayOk = todayItems.filter((r) => r.status === 'ok').length
   const todayLimit = todayItems.filter((r) => r.status === 'rate_limited').length
+
+  /* 定时任务统计：启用数 / 上次运行失败的调度数（谁在反复失败，运维视角） */
+  const enabledSchedules = schedules.filter((s) => s.enabled).length
+  const failedSchedules = schedules.filter((s) => s.last_status === 'error').length
+  /* 最近 5 条：启用在前，按下一次运行时间近→远（无下次运行的排后），再按更新时间新→旧 */
+  const recentSchedules = useMemo(() => {
+    const t = (iso: string | null) => (iso ? new Date(iso).getTime() : Number.MAX_SAFE_INTEGER)
+    return [...schedules]
+      .sort((a, b) => {
+        if (a.enabled !== b.enabled) return a.enabled ? -1 : 1
+        const na = t(a.next_run_at)
+        const nb = t(b.next_run_at)
+        if (na !== nb) return na - nb
+        return ((b.updated_at ?? '') as string).localeCompare((a.updated_at ?? '') as string)
+      })
+      .slice(0, 5)
+  }, [schedules])
 
   return (
     <div className="mx-auto max-w-6xl p-6" data-testid="dashboard-page">
@@ -284,6 +373,76 @@ export default function DashboardPage() {
           </>
         )}
       </div>
+
+      {/* ============ 定时任务：统计行 + 最近 5 条（调度可见性：启用数/今日触发/谁在反复失败） ============ */}
+      <section className="card mt-4 rounded-[14px]! p-4" data-testid="sched-block">
+        <CardHeader title="定时任务" onMore={() => navigate('/schedules')} />
+        {loading ? (
+          <div className="space-y-1.5">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <div key={i} className="flex items-center gap-3 px-2 py-2">
+                <SkeletonBlock className="h-5 w-12 shrink-0" />
+                <SkeletonBlock className="h-3 flex-1" />
+                <SkeletonBlock className="h-3 w-24" />
+              </div>
+            ))}
+          </div>
+        ) : schedules.length === 0 ? (
+          <EmptyState
+            bare
+            compact
+            title="还没有定时任务"
+            description="发布流程后新建定时任务，按 cron 周期自动执行并记录运行历史"
+            action={
+              <button onClick={() => navigate('/schedules?new=1')} className="btn btn-primary px-4 text-[12px]">
+                新建定时任务
+              </button>
+            }
+          />
+        ) : (
+          <>
+            <div className="grid grid-cols-3 gap-3" data-testid="sched-stats">
+              <SchedStat testid="sched-stat-enabled" label="启用" value={enabledSchedules} sub="个定时任务" tone="green" />
+              <SchedStat testid="sched-stat-today" label="今日触发" value={scheduleToday} sub="次（定时来源）" tone="blue" />
+              <SchedStat testid="sched-stat-failed" label="最近失败" value={failedSchedules} sub="个调度上次运行失败" tone="red" />
+            </div>
+            <div className="mt-2 space-y-0.5">
+              {recentSchedules.map((s) => (
+                <button
+                  key={s.id}
+                  onClick={() => navigate('/schedules')}
+                  className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-(--bg3)"
+                  title={`定时任务：${s.name}`}
+                  data-testid="sched-row"
+                >
+                  <span className={`badge shrink-0 ${s.enabled ? 'badge-green' : ''}`}>{s.enabled ? '启用' : '暂停'}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12px] font-medium text-[var(--text)]">{s.name}</span>
+                    <span className="block truncate text-[10px] text-[var(--text-3)]">
+                      {s.flow_name} · <span className="font-mono">{s.cron}</span>
+                    </span>
+                  </span>
+                  <SchedLastStatus s={s} />
+                  {s.next_run_at ? (
+                    <span
+                      className="badge badge-blue hidden shrink-0 items-center gap-1.5 whitespace-nowrap sm:flex"
+                      title="下次运行"
+                    >
+                      <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+                        <circle cx="8" cy="8" r="6.2" />
+                        <path d="M8 4.6V8l2.4 1.6" />
+                      </svg>
+                      {fmtTime(s.next_run_at)}
+                    </span>
+                  ) : (
+                    <span className="hidden shrink-0 text-[12px] text-[var(--text-3)] sm:block">—</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </section>
 
       {/* ============ 最近运行 + 最近流程 ============ */}
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
