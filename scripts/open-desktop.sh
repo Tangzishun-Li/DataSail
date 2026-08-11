@@ -45,9 +45,10 @@ if curl -s -m 2 "$BACKEND_URL/api/health" >/dev/null 2>&1; then
 else
   echo "[..] 后端未运行，正在启动…"
   if [ -x "backend/.venv/bin/python" ]; then
-    (cd backend && nohup ./.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 >/tmp/datasail-backend.log 2>&1 &)
+    # env -u PYTHONPATH：本机全局 PYTHONPATH 指向 hermes venv，会撞 pydantic_core 导致后端起不来（已知坑）
+    (cd backend && nohup env -u PYTHONPATH ./.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 >/tmp/datasail-backend.log 2>&1 &)
   elif command -v uv >/dev/null 2>&1; then
-    (cd backend && nohup uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 >/tmp/datasail-backend.log 2>&1 &)
+    (cd backend && nohup env -u PYTHONPATH uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 >/tmp/datasail-backend.log 2>&1 &)
   else
     echo "找不到 Python 运行环境（backend/.venv 或 uv），请先安装依赖"
     exit 1
