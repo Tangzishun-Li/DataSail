@@ -20,7 +20,11 @@ import EmptyState from './EmptyState'
  * - 游标分页：首屏最新 50 条，底部「加载更早」按 before_id 追加下一页，
  *   has_more=false 时显示「已显示全部」；新通知 SSE 推送后重置回最新一页；
  * - Run21-C「全部 / 未读」筛选 tab：未读 tab 请求带 unread_only=1，切换即重置
- *   游标分页；未读 tab 下 SSE 新通知（未读）顶部即时插入，全部 tab 行为不变。
+ *   游标分页；未读 tab 下 SSE 新通知（未读）顶部即时插入，全部 tab 行为不变；
+ * - Run24-B「全部 / 未读 / 定时任务失败 / 运行失败 / API Key 预警」五档：类型 tab
+ *   请求带 kind 参数（KIND_META key 复用），切换同样重置分页；类型 tab 下 SSE
+ *   新通知按 kind 匹配才顶部插入、不匹配不插入；各类型 tab 显示该类型未读角标
+ *   （后端 unread-count?kind= 计数），类型筛选与未读语义可叠加（未读且该类型）。
  *
  * 注意：抽屉用 createPortal 挂到 document.body —— 铃铛在顶栏内，而顶栏
  * ds-glass 带 backdrop-filter，会成为 position:fixed 的包含块，直接把
@@ -74,8 +78,23 @@ export default function NotificationCenter() {
   const [loading, setLoading] = useState(false)
   const [hasMore, setHasMore] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
-  // Run21-C：筛选 tab —— 'all' 不过滤；'unread' 带 unread_only=1
-  const [tab, setTab] = useState<'all' | 'unread'>('all')
+  // Run24-B：筛选 tab —— 'all' 不过滤；'unread' 带 unread_only=1；类型 tab 带 kind
+  type TabId = 'all' | 'unread' | NotificationItem['kind']
+  const [tab, setTab] = useState<TabId>('all')
+  // 类型 tab 的未读角标：后端 unread-count?kind= 按类型计数（打开/SSE/已读时刷新）
+  const [kindCounts, setKindCounts] = useState<Record<NotificationItem['kind'], number>>({
+    schedule_failed: 0,
+    run_failed: 0,
+    key_expiring: 0,
+  })
+
+  // Run24-B：tab 顺序「全部 / 未读 / 定时任务失败 / 运行失败 / API Key 预警」，label 复用 KIND_META
+  const KIND_ORDER: NotificationItem['kind'][] = ['schedule_failed', 'run_failed', 'key_expiring']
+  const TABS: { id: TabId; label: string }[] = [
+    { id: 'all', label: '全部' },
+    { id: 'unread', label: '未读' },
+    ...KIND_ORDER.map((k) => ({ id: k, label: KIND_META[k].label })),
+  ]
 
   const refreshCount = useCallback(async () => {
     try {
@@ -83,6 +102,20 @@ export default function NotificationCenter() {
       setCount(r.count)
     } catch {
       /* 401 已由 api() 统一处理（清 token 回登录页） */
+    }
+  }, [])
+
+  // Run24-B：各类型未读角标一次并行拉取（顺序与 KIND_ORDER 对齐）
+  const refreshKindCounts = useCallback(async () => {
+    try {
+      const counts = await Promise.all(KIND_ORDER.map((k) => notificationsApi.unreadCount(k)))
+      setKindCounts({
+        schedule_failed: counts[0].count,
+        run_failed: counts[1].count,
+        key_expiring: counts[2].count,
+      })
+    } catch {
+      /* 401 已由 api() 统一处理 */
     }
   }, [])
 
@@ -113,10 +146,14 @@ export default function NotificationCenter() {
   // 首屏 / 刷新：回到最新一页（新通知 SSE 推送后同样重置分页状态）。
   // t 显式传参：切换 tab 后立刻调用时避免 setState 闭包读到旧 tab（默认取当前 tab）
   const loadList = useCallback(
-    async (t: 'all' | 'unread' = tab) => {
+    async (t: TabId = tab) => {
       setLoading(true)
       try {
-        const r = await notificationsApi.list({ limit: 50, unread_only: t === 'unread' })
+        const r = await notificationsApi.list({
+          limit: 50,
+          unread_only: t === 'unread',
+          kind: t === 'all' || t === 'unread' ? undefined : t,
+        })
         setItems(r.items)
         setHasMore(r.has_more)
       } catch {
@@ -137,6 +174,7 @@ export default function NotificationCenter() {
       const r = await notificationsApi.list({
         limit: 50,
         unread_only: tab === 'unread',
+        kind: tab === 'all' || tab === 'unread' ? undefined : tab,
         before_id: last.id,
       })
       setItems((prev) => [...prev, ...r.items])
@@ -148,8 +186,8 @@ export default function NotificationCenter() {
     }
   }, [items, loadingMore, tab])
 
-  // 切换「全部 / 未读」：清空旧列表防闪现，从第一页重新加载（游标分页重置）
-  const switchTab = (t: 'all' | 'unread') => {
+  // 切换筛选 tab（全部/未读/类型）：清空旧列表防闪现，从第一页重新加载（游标分页重置）
+  const switchTab = (t: TabId) => {
     if (t === tab) return
     setTab(t)
     setItems([])
@@ -163,6 +201,7 @@ export default function NotificationCenter() {
       (e) => {
         if (e.type !== 'notification.created') return
         refreshCount()
+        refreshKindCounts()
         if (!openRef.current) return
         const n = e.data as NotificationItem
         if (tab === 'unread') {
@@ -171,31 +210,44 @@ export default function NotificationCenter() {
           if (!n.read) {
             setItems((prev) => (prev.some((x) => x.id === n.id) ? prev : [n, ...prev]))
           }
-        } else {
+        } else if (tab === 'all') {
           loadList() // 全部 tab：行为不变，回到最新一页
+        } else if (n.kind === tab && !n.read) {
+          // Run24-B 类型 tab：按 kind 匹配才顶部插入，不匹配不插入
+          setItems((prev) => (prev.some((x) => x.id === n.id) ? prev : [n, ...prev]))
         }
       },
       { onStatusChange: (s) => setSseLive(s === 'open') },
     )
     return dispose
-  }, [refreshCount, loadList, tab])
+  }, [refreshCount, refreshKindCounts, loadList, tab])
 
   const openDrawer = () => {
     setOpen(true)
     setItems([]) // 清空上次会话的旧列表：新请求返回前显示骨架，避免闪现旧数据
     loadList()
     refreshCount()
+    refreshKindCounts()
   }
 
   const markRead = async (id: number) => {
+    const target = items.find((n) => n.id === id)
+    const wasUnread = !!target && !target.read
     // 乐观更新：红点与列表立即降，失败由下一次轮询纠正
     if (tab === 'unread') {
       // 未读 tab：已读即从列表移除（与后端 unread_only 口径一致）
       setItems((prev) => prev.filter((n) => n.id !== id))
     } else {
+      // 全部 / 类型 tab：条目保留，仅样式转已读
       setItems((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)))
     }
-    setCount((c) => Math.max(0, c - 1))
+    if (wasUnread) {
+      setCount((c) => Math.max(0, c - 1))
+      if (target) {
+        // Run24-B：该类型的未读角标同步减一
+        setKindCounts((prev) => ({ ...prev, [target.kind]: Math.max(0, prev[target.kind] - 1) }))
+      }
+    }
     try {
       await notificationsApi.markRead(id)
     } catch {
@@ -210,6 +262,7 @@ export default function NotificationCenter() {
       setItems((prev) => prev.map((n) => ({ ...n, read: true })))
     }
     setCount(0)
+    setKindCounts({ schedule_failed: 0, run_failed: 0, key_expiring: 0 }) // 后端 read-all 全局生效
     try {
       await notificationsApi.markAllRead()
     } catch {
@@ -289,38 +342,39 @@ export default function NotificationCenter() {
               </div>
             </div>
 
-            {/* 筛选：全部 / 未读（小 pill 切换，未读带计数徽标） */}
+            {/* 筛选：全部 / 未读 / 定时任务失败 / 运行失败 / API Key 预警（pill 切换，
+                未读 tab 带总数徽标，类型 tab 带该类型未读角标） */}
             <div className="flex items-center gap-1 border-b border-[var(--border)] px-4 py-2">
-              <button
-                onClick={() => switchTab('all')}
-                className={`rounded-full px-2.5 py-[3px] text-[11px] transition-colors ${
-                  tab === 'all'
-                    ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
-                    : 'text-[var(--text-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]'
-                }`}
-                data-testid="notification-tab-all"
-              >
-                全部
-              </button>
-              <button
-                onClick={() => switchTab('unread')}
-                className={`rounded-full px-2.5 py-[3px] text-[11px] transition-colors ${
-                  tab === 'unread'
-                    ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
-                    : 'text-[var(--text-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]'
-                }`}
-                data-testid="notification-tab-unread"
-              >
-                未读
-                {count > 0 && (
-                  <span
-                    className="ml-1.5 rounded-full bg-[var(--danger)] px-1 py-px text-[9px] font-semibold leading-none text-white"
-                    data-testid="notification-tab-unread-badge"
-                  >
-                    {count > 99 ? '99+' : count}
-                  </span>
-                )}
-              </button>
+              {TABS.map((t) => (
+                <button
+                  key={t.id}
+                  onClick={() => switchTab(t.id)}
+                  className={`rounded-full px-2.5 py-[3px] text-[11px] transition-colors ${
+                    tab === t.id
+                      ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
+                      : 'text-[var(--text-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]'
+                  }`}
+                  data-testid={`notification-tab-${t.id}`}
+                >
+                  {t.label}
+                  {t.id === 'unread' && count > 0 && (
+                    <span
+                      className="ml-1.5 rounded-full bg-[var(--danger)] px-1 py-px text-[9px] font-semibold leading-none text-white"
+                      data-testid="notification-tab-unread-badge"
+                    >
+                      {count > 99 ? '99+' : count}
+                    </span>
+                  )}
+                  {t.id !== 'all' && t.id !== 'unread' && kindCounts[t.id] > 0 && (
+                    <span
+                      className="ml-1.5 rounded-full bg-[var(--danger)] px-1 py-px text-[9px] font-semibold leading-none text-white"
+                      data-testid={`notification-tab-${t.id}-badge`}
+                    >
+                      {kindCounts[t.id] > 99 ? '99+' : kindCounts[t.id]}
+                    </span>
+                  )}
+                </button>
+              ))}
             </div>
 
             {/* 列表：可滚动 */}
@@ -341,11 +395,19 @@ export default function NotificationCenter() {
                       <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
                     </svg>
                   }
-                  title={tab === 'unread' ? '没有未读通知' : '暂无通知'}
+                  title={
+                    tab === 'unread'
+                      ? '没有未读通知'
+                      : tab === 'all'
+                        ? '暂无通知'
+                        : `暂无${KIND_META[tab].label}通知`
+                  }
                   description={
                     tab === 'unread'
                       ? '所有通知都已阅读，可切到「全部」查看历史。'
-                      : '定时任务失败、API Key 预警、开放端口运行失败都会在这里留痕。'
+                      : tab === 'all'
+                        ? '定时任务失败、API Key 预警、开放端口运行失败都会在这里留痕。'
+                        : `这里只会出现「${KIND_META[tab].label}」类型的通知。`
                   }
                 />
               ) : (
