@@ -47,10 +47,13 @@ def init_db():
     _migrate_columns()
     with SessionLocal() as db:
         if db.query(models.User).count() == 0:
+            # O4：默认管理员用默认/配置密码创建，必须强制首登改密（默认口令漏洞基线）。
+            # 无论 admin_password 是否被显式覆盖都置位：新建部署统一走「首登改密」流程。
             db.add(models.User(
                 username=settings.admin_username,
                 password_hash=hash_password(settings.admin_password),
                 is_admin=True,
+                must_change_password=True,
             ))
             db.commit()
         _backfill_owners(db)
@@ -73,6 +76,8 @@ _MIGRATE_COLUMNS = {
         "email": "VARCHAR(128)",
         # W2 用户零登录追踪：存量库补列（NULL = 从未登录，不回填）
         "last_login_at": "DATETIME",
+        # O4：强制改密标志。存量库默认 0（不强制老部署改密），仅新建默认管理员置位
+        "must_change_password": "BOOLEAN NOT NULL DEFAULT 0",
     },
     # F4 数据源标签：存量库补列（JSON 列表，默认 []）
     # H3 数据源健康状态：存量库补列（NULL = 从未测试）

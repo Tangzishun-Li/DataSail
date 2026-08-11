@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { authApi, backupApi, meApi, notifyMeUpdated, setMe, settingsApi } from '../api/client'
+import { useSearchParams } from 'react-router-dom'
+import { authApi, backupApi, getMustChangePassword, meApi, notifyMeUpdated, setMe, setMustChangePassword, settingsApi } from '../api/client'
 import { ConfirmDialog, Segmented, Toggle } from '../components/ui'
 import { toast } from '../lib/toast'
 import type { RetentionCleanupResult, RetentionSettings } from '../types'
@@ -53,7 +54,19 @@ function fmtErr(err: any): string[] {
 }
 
 export default function SettingsPage() {
-  const [tab, setTab] = useState<Tab>('account')
+  // O4：登录页首登改密引导跳转 /settings?tab=security，这里读取 URL 参数落位 tab；
+  // tab 切换同步回 URL（replace，不产生历史记录）
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [tab, setTabState] = useState<Tab>(() =>
+    searchParams.get('tab') === 'security' ? 'security' : 'account'
+  )
+  /** O4：强制改密标志（登录响应缓存于 localStorage）——置位时常驻横幅，改密成功后消失 */
+  const [mustChange, setMustChange] = useState<boolean>(getMustChangePassword)
+
+  const setTab = (t: Tab) => {
+    setTabState(t)
+    setSearchParams({ tab: t }, { replace: true })
+  }
 
   /* ---------- 账号：个人资料 ---------- */
   const [loaded, setLoaded] = useState(false)
@@ -151,6 +164,9 @@ export default function SettingsPage() {
       setOldPwd('')
       setNewPwd('')
       setConfirmPwd('')
+      // O4：改密成功 → 清除本地强制改密缓存，常驻横幅即时消失（后端标志已同步清零）
+      setMustChangePassword(false)
+      setMustChange(false)
       toast.success('密码已修改，请使用新密码登录')
     } catch (err: any) {
       toast.error(err.message || '修改失败')
@@ -397,6 +413,22 @@ export default function SettingsPage() {
             </button>
           ))}
         </nav>
+
+      {/* O4：强制改密常驻横幅（首登默认密码时显示，改密成功后消失） */}
+      {mustChange && (
+        <div
+          role="alert"
+          data-testid="banner-must-change-password"
+          className="mb-5 flex items-center gap-2 rounded-xl border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-4 py-2.5 text-[12px] text-[#fcd34d]"
+        >
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" className="shrink-0" aria-hidden>
+            <path d="M8 2.2 1.6 13.4h12.8L8 2.2zM8 6.6v3.2M8 11.4v.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <span>
+            首次登录请修改默认密码，完成修改后本提示自动消失
+          </span>
+        </div>
+      )}
 
         <div className="min-w-0 flex-1">
           {/* 顶部横向 Segmented（md 以下折叠态） */}
