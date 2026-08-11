@@ -4,7 +4,9 @@
 覆盖：
 1) 预置必败流程（sql_source 数据源未配置）→ 发布 v1 → 试运行落 status=error；
 2) 监控页找到失败运行行 → 行内「重跑」按钮存在且失败行红色强调；
-3) 点重跑（不打开详情抽屉）→ 按钮 loading → toast「重跑完成/成功：新运行 #N」→ 列表刷新；
+3) 点重跑（不打开详情抽屉）→ 弹「重跑 #id」参数编辑弹窗（Run28-C 起）→
+   参数 JSON 预填（无入参=空对象）→ 点「重跑（原参数）」→ 按钮 loading →
+   toast「重跑完成/成功：新运行 #N」→ 列表刷新、弹窗关闭；
 4) API 校验：新运行 source=rerun / status=error（错误原文落新行）/ version=v1
    （原运行 version=draft 无快照版本 → 回退当前已发布版本 v1）；
 5) 旧记录不被触碰（status/error 原样）；
@@ -134,30 +136,34 @@ def main():
         page.wait_for_selector("h1:has-text('运行监控')", timeout=90000)
         row = page.locator("tr", has_text=flow_name).first
         row.wait_for(timeout=30000)
-        btn = page.locator(f"[data-testid=btn-rerun-run-{run_id}]")
+        btn = page.locator(f"[data-testid=run28c-rerun-btn-{run_id}]")
         btn.wait_for(timeout=30000)
         check("失败运行行出现「重跑」按钮", btn.is_visible())
         check("失败行重跑按钮红色强调", "text-[var(--danger)]" in (btn.get_attribute("class") or ""))
 
-        # 点重跑：不打开详情抽屉 → 按钮 loading → toast 结果 → 列表刷新
-        # 拦截 rerun 请求延迟 0.8s，确定性断言「重跑中…」loading 态（本地执行太快，直接等会错过）
+        # 点重跑：Run28-C 起弹参数编辑弹窗（不打开详情抽屉）→ 预填空对象 → 点「重跑（原参数）」
+        btn.click()
+        page.wait_for_selector("[data-testid=run28c-params-input]", timeout=15000)
+        check("弹窗打开且未误开详情抽屉", page.locator("[data-testid=run-detail-drawer]").count() == 0)
+        check("无入参快照时 JSON 预填空对象", page.locator("[data-testid=run28c-params-input]").input_value().strip() == "{}")
+        # 拦截 rerun 请求延迟 0.8s，确定性断言弹窗按钮「重跑中…」loading 态
         page.route(
             "**/api/runs/*/rerun",
             lambda route: (time.sleep(0.8), route.continue_())[1],
         )
-        btn.click()
+        page.locator("[data-testid=run28c-confirm]").click()
         page.wait_for_function(
-            "() => { const b = document.querySelector('[data-testid=btn-rerun-run-%d]'); return b && b.innerText.includes('重跑中'); }" % run_id,
+            "() => { const b = document.querySelector('[data-testid=run28c-confirm]'); return b && b.innerText.includes('重跑中'); }",
             timeout=5000,
         )
-        check("点击后按钮进入 loading（重跑中…）", True)
+        check("确认后按钮进入 loading（重跑中…）", True)
         page.unroute("**/api/runs/*/rerun")
         page.wait_for_function(
             "() => document.body.innerText.includes('重跑成功') || document.body.innerText.includes('重跑完成')",
             timeout=20000,
         )
         check("toast「重跑完成/成功：新运行 #N」", True)
-        check("点击未误开详情抽屉", page.locator("[data-testid=run-detail-drawer]").count() == 0)
+        check("重跑后弹窗自动关闭", page.locator("[data-testid=run28c-params-input]").count() == 0)
         page.wait_for_timeout(1500)
 
         # API 校验：新运行 source=rerun / error / version=v1（draft 快照回退当前已发布版本）
