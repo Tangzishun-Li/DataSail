@@ -65,6 +65,21 @@ function validateCron(expr: string): { ok: true } | { ok: false; msg: string } {
   return { ok: true }
 }
 
+/* Run26-E：参数 JSON 即时校验（输入即反馈，与 FlowEditorPage validateDebugJson 同款思路）。
+   口径与保存时 parseParams 兜底一致：空串/{} 视为合法（等价无参数）；必须是 JSON 对象（数组/标量报「必须是 JSON 对象」）。
+   返回错误信息，null = 合法。 */
+function validateParamsJson(v: string): string | null {
+  const t = v.trim()
+  if (!t) return null
+  try {
+    const parsed = JSON.parse(t)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return '必须是 JSON 对象'
+    return null
+  } catch (e: any) {
+    return e?.message ?? 'JSON 语法错误'
+  }
+}
+
 /* Run20-D：后端按 Asia/Shanghai 返回触发时间，固定时区格式化 MM-DD HH:mm（不受浏览器时区影响） */
 function fmtSh(iso: string): string {
   const d = new Date(iso)
@@ -674,6 +689,9 @@ export default function SchedulesPage() {
   const cronInvalid = !cronCheck.ok
   // Run26-C：cron 中文描述（仅合法且可描述时展示；非法/无法描述留空，不重复报错）
   const cronHuman = useMemo(() => (cronInvalid ? '' : (cronHumanOrNull(form.cron) ?? '')), [form.cron, cronInvalid])
+  // Run26-E：参数 JSON 即时校验（非法标红 + 禁用保存；合法显示 ✓；编辑预填后随 form.params 自动重算）
+  const paramsCheck = useMemo(() => validateParamsJson(form.params), [form.params])
+  const paramsInvalid = paramsCheck !== null
   const [nextRuns, setNextRuns] = useState<string[] | null>(null)
   const cronTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const cronReqRef = useRef(0)
@@ -1004,7 +1022,7 @@ export default function SchedulesPage() {
               <button onClick={closeForm} className="btn-dialog">
                 取消
               </button>
-              <button onClick={submit} disabled={saving || cronInvalid} className="btn-dialog btn-dialog-primary">
+              <button onClick={submit} disabled={saving || cronInvalid || paramsInvalid} className="btn-dialog btn-dialog-primary">
                 {saving ? '保存中…' : editing ? '保存修改' : '创建'}
               </button>
             </>
@@ -1110,11 +1128,22 @@ export default function SchedulesPage() {
                 参数（JSON，支持占位符）
               </label>
               <textarea
-                className="input h-24 w-full resize-y font-mono text-[12px]"
+                data-testid="params-input"
+                className={`input h-24 w-full resize-y font-mono text-[12px] ${paramsInvalid ? 'input-danger' : ''}`}
                 value={form.params}
                 onChange={(e) => setForm({ ...form, params: e.target.value })}
                 spellCheck={false}
               />
+              {/* Run26-E：参数 JSON 即时校验 —— 非法红字报具体错误 / 合法绿 ✓（空串合法但不显示 ✓，同 FlowEditor B2） */}
+              {paramsInvalid ? (
+                <div data-testid="params-error" className="mt-1 text-[11px] text-[var(--text-danger)]">
+                  ✕ 参数 JSON：{paramsCheck}
+                </div>
+              ) : form.params.trim() ? (
+                <div data-testid="params-ok" className="mt-1 text-[11px] text-[var(--text-ok)]">
+                  ✓ 参数合法
+                </div>
+              ) : null}
               {paramsPreview !== null && (
                 <div className="mt-1 rounded-md border border-[var(--border)] bg-[var(--bg0)] p-2">
                   <div className="mb-0.5 text-[10px] text-[var(--text-3)]">渲染预览（实际以服务端 Asia/Shanghai 时间为准）</div>
