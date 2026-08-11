@@ -1,7 +1,8 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { useReactFlow } from '@xyflow/react'
 import type { NodeCategory, NodeType } from '../types'
-import { NODE_CATEGORY_LABEL, NODE_ICONS, NODE_META } from '../types'
+import { NODE_CATEGORY_LABEL, NODE_META } from '../types'
+import { NODE_ICONS, DEFAULT_ICON } from './FlowNodeCard'
 import { newId, nodeDefaults } from '../lib/dsl'
 import { NODE_SIZE } from '../lib/layout'
 
@@ -280,10 +281,21 @@ export default function NodePalette() {
                       title={`点击添加到画布，或拖拽到指定位置（${meta.description}）`}
                     >
                       <div className="flex items-center gap-2">
-                        {/* M5：节点库条目 16px emoji 图标（无对应图标类型用默认方块占位） */}
+                        {/* 节点库条目 14px 线性 SVG 图标（与画布节点卡片同源，随节点类型色渲染；无对应图标的类型用默认方块占位） */}
                         <span className="flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden="true">
                           {NODE_ICONS[type] ? (
-                            <span className="text-[15px] leading-none">{NODE_ICONS[type]}</span>
+                            <svg
+                              width="14"
+                              height="14"
+                              viewBox="0 0 14 14"
+                              fill="none"
+                              stroke={meta.color}
+                              strokeWidth="1.4"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            >
+                              {NODE_ICONS[type] ?? DEFAULT_ICON}
+                            </svg>
                           ) : (
                             <span className="inline-block h-2.5 w-2.5 rounded-[3px] border border-[var(--border)] bg-[var(--bg-card)]" />
                           )}
