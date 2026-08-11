@@ -73,6 +73,11 @@ export interface ResultTableProps {
   columnToggle?: boolean
   /** 列显隐 localStorage 命名空间（表格场景标识，如 'run-detail-preview'）；columnToggle 时建议显式传入 */
   storageKey?: string
+  /** Run30-B 数值列汇总行（默认 true）：底部固定行（tfoot，纵向吸底、横向随表滚动对齐列），
+   * 对每列自动判型——可解析数值（number / 字符串数字如 "123.45"，NaN/空串跳过）≥1 个即视为
+   * number 类列，显示 合计/均值/最小/最大/计数；非数值列仅计数（null/undefined/空串视为空）。
+   * 与行内搜索同一数据源（匹配行），过滤联动重算；无匹配行 / 全非数值列时隐藏。 */
+  summary?: boolean
 }
 
 const MIN_COL_W = 60
@@ -94,6 +99,38 @@ export function formatCell(v: unknown): string {
     }
   }
   return String(v)
+}
+
+/** Run30-B 数值解析：number 直接纳入；字符串数字（"123.45"、"-5"、".5"、"1e3"）按可解析数值纳入；
+ * NaN/Infinity/空串/非数字串（"N/A"、"12px"、"0x1F" 十六进制等）跳过。 */
+export function parseNumeric(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null
+  if (typeof v !== 'string') return null
+  const s = v.trim()
+  if (s === '') return null
+  if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(s)) return null
+  const n = Number(s)
+  return Number.isFinite(n) ? n : null
+}
+
+/** Run30-B 汇总数值展示：整数千分位、浮点最多 6 位小数（与 formatCell 口径一致）。 */
+export function fmtSummary(n: number): string {
+  if (!Number.isFinite(n)) return '—'
+  if (Number.isInteger(n)) return n.toLocaleString('zh-CN')
+  return Number(n.toFixed(6)).toLocaleString('zh-CN', { maximumFractionDigits: 6 })
+}
+
+/** Run30-B 单列统计（循环求 min/max 防大数组 spread 爆栈）。 */
+function sumMinMax(nums: number[]): { sum: number; avg: number; min: number; max: number } {
+  let sum = 0
+  let min = Infinity
+  let max = -Infinity
+  for (const n of nums) {
+    sum += n
+    if (n < min) min = n
+    if (n > max) max = n
+  }
+  return { sum, avg: sum / nums.length, min, max }
 }
 
 /** Run23-C 单元格复制文本：null/undefined→空串；对象→JSON；其余 String()。
@@ -155,6 +192,7 @@ export default function ResultTable({
   searchable = true,
   columnToggle = false,
   storageKey,
+  summary = true,
   maxHeight,
   emptyText = '无数据',
   rowKey,
@@ -394,6 +432,28 @@ export default function ResultTable({
     })
   }, [filteredRows, sort, sortable])
 
+  /* Run30-B 数值列汇总：与「共 N 行 · 匹配 M 行」同一数据源（filteredRows），随行内搜索过滤联动重算。
+   * 列判型：至少 1 个可解析数值 → number 类列（合计/均值/最小/最大，计数=纳入数值个数）；
+   * 否则非数值列仅计数（null/undefined/空串视为空）。无匹配行 / 全非数值列时整体隐藏。 */
+  const summaryMap = useMemo(() => {
+    if (!summary || filteredRows.length === 0) return null
+    const map: Record<string, { parsed: number[]; nonEmpty: number }> = {}
+    for (const c of visibleColumns) {
+      const parsed: number[] = []
+      let nonEmpty = 0
+      for (const r of filteredRows) {
+        const v = r?.[c.key]
+        if (v !== null && v !== undefined && v !== '') nonEmpty++
+        const n = parseNumeric(v)
+        if (n !== null) parsed.push(n)
+      }
+      map[c.key] = { parsed, nonEmpty }
+    }
+    return map
+  }, [summary, filteredRows, visibleColumns])
+  const hasNumericCol =
+    summaryMap != null && visibleColumns.some((c) => (summaryMap[c.key]?.parsed.length ?? 0) > 0)
+
   /* 拖动期间挂 window 级 mousemove/mouseup：表内表外都能跟手；
    * body 加 .ds-col-resizing（user-select none + cursor col-resize），拖出表外不选中文本、光标不变。 */
   useEffect(() => {
@@ -627,6 +687,50 @@ export default function ResultTable({
               ))
             )}
           </tbody>
+          {/* Run30-B 数值列汇总行：tfoot 底部固定（纵向吸底、横向随表滚动与列对齐）。
+           * 空表 / 过滤无命中 / 全非数值列时隐藏；数据源 = 匹配行（与搜索统计联动）。 */}
+          {summaryMap && hasNumericCol && (
+            <tfoot>
+              <tr data-testid="result-summary">
+                {visibleColumns.map((c) => {
+                  const s = summaryMap[c.key]
+                  const numeric = (s?.parsed.length ?? 0) > 0
+                  const st = numeric ? sumMinMax(s!.parsed) : null
+                  return (
+                    <td
+                      key={c.key}
+                      data-testid={`result-summary-${c.key}`}
+                      data-numeric={numeric ? '1' : '0'}
+                      data-count={String(numeric ? s!.parsed.length : s!.nonEmpty)}
+                      {...(st
+                        ? {
+                            'data-sum': String(st.sum),
+                            'data-avg': String(st.avg),
+                            'data-min': String(st.min),
+                            'data-max': String(st.max),
+                          }
+                        : {})}
+                      className="ds-summary-cell"
+                      style={{ textAlign: c.align ?? 'left' }}
+                    >
+                      {numeric ? (
+                        <span className="flex flex-col gap-0.5 leading-tight">
+                          <span className="whitespace-nowrap">合计 {fmtSummary(st!.sum)}</span>
+                          <span className="whitespace-nowrap">均值 {fmtSummary(st!.avg)}</span>
+                          <span className="whitespace-nowrap">
+                            最小 {fmtSummary(st!.min)} · 最大 {fmtSummary(st!.max)}
+                          </span>
+                          <span className="whitespace-nowrap text-[var(--text-3)]">计数 {s!.parsed.length}</span>
+                        </span>
+                      ) : (
+                        <span className="whitespace-nowrap text-[var(--text-3)]">计数 {s!.nonEmpty}</span>
+                      )}
+                    </td>
+                  )
+                })}
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
       {/* Run23-C 单元格右键菜单：自绘轻量（参照 FlowCanvas T2 Menu 风格），createPortal 到 body
