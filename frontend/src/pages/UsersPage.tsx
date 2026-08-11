@@ -7,6 +7,73 @@ import { fmtTime } from '../lib/time'
 import { toast } from '../lib/toast'
 import type { User } from '../types'
 
+/* ---------- Run22-D 表头排序（纯前端，仿 Run20-F MonitorPage SortKey/SortDir + Run21-A ResultTable 三态循环） ---------- */
+type UserSortKey = 'id' | 'username' | 'is_admin' | 'is_active' | 'last_login_at' | 'created_at'
+type UserSortDir = 'asc' | 'desc'
+
+/** 排序列取值：数值列返回 number（布尔转 0/1）、时间列返回 ISO 串或 null（空值恒排最后） */
+const sortValue = (u: User, key: UserSortKey): string | number | null => {
+  switch (key) {
+    case 'id':
+      return u.id
+    case 'username':
+      return u.username
+    case 'is_admin':
+      return u.is_admin ? 1 : 0
+    case 'is_active':
+      return u.is_active ? 1 : 0
+    case 'last_login_at':
+      return u.last_login_at ?? null
+    case 'created_at':
+      return u.created_at ?? null
+  }
+}
+
+/** 可排序表头：点击 升序→降序→取消 循环（null=未排序）；当前列 ▲/▼ 指示 + aria-label 供冒烟断言 */
+function SortHeader({
+  col,
+  label,
+  sort,
+  onToggle,
+}: {
+  col: UserSortKey
+  label: string
+  sort: { key: UserSortKey; dir: UserSortDir } | null
+  onToggle: (c: UserSortKey) => void
+}) {
+  const active = sort?.key === col
+  const dir = active ? sort!.dir : null
+  const sortLabel = active ? `，当前${dir === 'asc' ? '升序' : '降序'}` : ''
+  const sortTitle = !active
+    ? `按${label}排序`
+    : dir === 'asc'
+      ? `按${label}排序（当前升序，再次点击降序）`
+      : `按${label}排序（当前降序，再次点击取消）`
+  return (
+    <th>
+      <button
+        type="button"
+        onClick={() => onToggle(col)}
+        aria-label={`按${label}排序${sortLabel}`}
+        title={sortTitle}
+        className={`flex w-full cursor-pointer select-none items-center gap-1 transition-colors ${
+          active ? 'text-[var(--text-2)]' : 'hover:text-[var(--text-2)]'
+        }`}
+      >
+        {label}
+        {active && (
+          <span
+            aria-label={`排序指示：按${label}${dir === 'asc' ? '升序' : '降序'}`}
+            className="text-[9px] leading-none text-[var(--accent)]"
+          >
+            {dir === 'asc' ? '▲' : '▼'}
+          </span>
+        )}
+      </button>
+    </th>
+  )
+}
+
 export default function UsersPage() {
   const [users, setUsers] = useState<User[]>([])
   const [form, setForm] = useState({ username: '', password: '', is_admin: false })
@@ -27,6 +94,37 @@ export default function UsersPage() {
       (u) => u.username.toLowerCase().includes(q) || (u.nickname ?? '').toLowerCase().includes(q)
     )
   }, [users, query])
+
+  /** Run22-D 表头排序：点击循环 升序→降序→取消（null=未排序），纯前端不动后端 */
+  const [sort, setSort] = useState<{ key: UserSortKey; dir: UserSortDir } | null>(null)
+  const onSortToggle = (key: UserSortKey) => {
+    setSort((s) => {
+      if (!s || s.key !== key) return { key, dir: 'asc' }
+      if (s.dir === 'asc') return { key, dir: 'desc' }
+      return null
+    })
+  }
+  /* 排序派生行：副本排序不改原始 rows（Array.sort 稳定 → 等值保持原序）；数值按数值比、
+   * 字符串 localeCompare('zh-CN')（ISO 时间串按字符串比即时间序）、空值恒排最后。 */
+  const sortedRows = useMemo(() => {
+    if (!sort) return filtered
+    const { key, dir } = sort
+    const sign = dir === 'asc' ? 1 : -1
+    return [...filtered].sort((a, b) => {
+      const va = sortValue(a, key)
+      const vb = sortValue(b, key)
+      const aEmpty = va === null || va === undefined
+      const bEmpty = vb === null || vb === undefined
+      if (aEmpty && bEmpty) return 0
+      if (aEmpty) return 1
+      if (bEmpty) return -1
+      const cmp =
+        typeof va === 'number' && typeof vb === 'number'
+          ? va - vb
+          : String(va).localeCompare(String(vb), 'zh-CN')
+      return cmp * sign
+    })
+  }, [filtered, sort])
 
   const load = async () => {
     setLoading(true)
@@ -181,17 +279,17 @@ export default function UsersPage() {
             <table className="tbl">
               <thead>
                 <tr>
-                  <th>ID</th>
-                  <th>用户名</th>
-                  <th>角色</th>
-                  <th>状态</th>
-                  <th>最后登录</th>
-                  <th>创建时间</th>
+                  <SortHeader col="id" label="ID" sort={sort} onToggle={onSortToggle} />
+                  <SortHeader col="username" label="用户名" sort={sort} onToggle={onSortToggle} />
+                  <SortHeader col="is_admin" label="角色" sort={sort} onToggle={onSortToggle} />
+                  <SortHeader col="is_active" label="状态" sort={sort} onToggle={onSortToggle} />
+                  <SortHeader col="last_login_at" label="最后登录" sort={sort} onToggle={onSortToggle} />
+                  <SortHeader col="created_at" label="创建时间" sort={sort} onToggle={onSortToggle} />
                   <th className="text-right">操作</th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((u) => {
+                {sortedRows.map((u) => {
                 const isSelf = me?.id === u.id
                 return (
                   <tr key={u.id} className={isSelf ? 'group bg-[var(--bg2)]/60' : 'group odd:bg-white/[0.02]'}>
