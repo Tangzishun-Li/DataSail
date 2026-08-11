@@ -308,7 +308,7 @@ export default function DashboardPage() {
         <div className="relative flex flex-wrap items-center justify-between gap-4">
           <div>
             <div className="text-[16px] font-bold text-[var(--text)]">
-              {greeting(now.getHours())}，{me?.nickname || me?.username || '朋友'} 👋
+              {greeting(now.getHours())}，{me?.nickname || me?.username || '朋友'}
             </div>
             <div className="mt-1.5 flex items-center gap-2 text-[12px] text-[var(--text-3)]">
               <span>
