@@ -393,3 +393,15 @@ class SessionSettingsUpdate(BaseModel):
     """
 
     session_ttl_minutes: int | None = Field(default=None, ge=1)
+
+
+class SecuritySettingsUpdate(BaseModel):
+    """Run29-A：登录失败锁定阈值更新（部分更新：只提交出现的键）。
+
+    login_fail_limit 白名单 [3,5,8,10]（次）、login_lock_minutes 白名单
+    [1,5,10,15,30,60]（分钟）由 settings_store 校验：非法值不落库、回退
+    当前生效值（不报错，见 PUT /api/settings/security）。ge=1 仅拦截非正数。
+    """
+
+    login_fail_limit: int | None = Field(default=None, ge=1)
+    login_lock_minutes: int | None = Field(default=None, ge=1)

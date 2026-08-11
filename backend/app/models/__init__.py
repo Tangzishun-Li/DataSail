@@ -35,6 +35,10 @@ class User(Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # W2 用户零登录追踪：最近一次登录成功时间（NULL = 从未登录，僵尸账号排查）
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Run29-A 登录失败锁定：连续失败计数（成功登录/锁定期满清零）与锁定截止时间
+    # （NULL = 未锁定；锁定期内即使密码正确也拒绝 423）。DB 持久化，重启不丢。
+    failed_login_count: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 def _owner_fk() -> Mapped[int | None]:

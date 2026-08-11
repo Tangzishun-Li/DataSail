@@ -733,3 +733,11 @@ export interface RetentionCleanupResult {
 export interface SessionSettings {
   session_ttl_minutes: number
 }
+
+/** Run29-A：登录失败锁定阈值（GET/PUT /api/settings/security，仅管理员）。
+ *  值域白名单 login_fail_limit [3,5,8,10]（次）/ login_lock_minutes [1,5,10,15,30,60]（分钟）；
+ *  非法值后端回退不落库 */
+export interface SecuritySettings {
+  login_fail_limit: number
+  login_lock_minutes: number
+}
