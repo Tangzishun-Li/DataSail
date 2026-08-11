@@ -1066,10 +1066,11 @@ def test_full_flow_chart_node(engine):
 # ---------- NodeType 契约（R3 清理：Literal 去重后成员全集） ----------
 
 def test_nodetype_literal_contract():
-    """契约：NodeType 为单一去重列表，恰好覆盖全部 16 种节点；未知类型被 Node 拒绝。
+    """契约：NodeType 为单一去重列表，恰好覆盖全部 17 种节点；未知类型被 Node 拒绝。
 
     防回归：历次 Run13/16 追加节点时 Literal 直接续写产生重复成员（合并残留），
     本用例锁定成员全集与唯一性——误删/误加/再引入重复都会被 pytest 抓住。
+    （B5 子流程节点并入后由 16 → 17 成员，INTEG 合并时同步更新。）
     """
     import pytest
     from pydantic import ValidationError
@@ -1081,7 +1082,7 @@ def test_nodetype_literal_contract():
     assert set(members) == {
         "start", "sql_source", "join", "transform", "branch", "output",
         "union", "constant", "script", "http_source", "csv_source",
-        "excel_source", "note", "chart", "validate", "window",
+        "excel_source", "note", "chart", "validate", "window", "subflow",
     }
     for t in members:
         assert Node(id="x", type=t).type == t

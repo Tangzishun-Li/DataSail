@@ -113,6 +113,13 @@ const NODE_ICONS: Record<string, ReactNode> = {
       <path d="M2.5 11.5h9" />
     </>
   ),
+  subflow: (
+    <>
+      <rect x="2" y="2" width="10" height="10" rx="1.6" />
+      <rect x="5" y="5" width="5.5" height="5.5" rx="1" />
+      <path d="M7.75 8.25v2.25" />
+    </>
+  ),
   note: (
     <>
       <path d="M3 2.5h8v7L8 12.5H3z" />
@@ -614,6 +621,15 @@ function NodeSummary({ data }: { data: RFNodeData }) {
       return (
         <div className="text-[11px] text-[var(--text-3)]">
           {(cfg.rules || []).length} 条规则 · {cfg.mode === 'rows' ? '异常行' : '校验报告'}
+        </div>
+      )
+    case 'subflow':
+      return (
+        <div
+          className="text-[11px] text-[var(--text-2)]"
+          title={cfg.target_flow_id != null ? `流程 #${cfg.target_flow_id}` : undefined}
+        >
+          {cfg.target_flow_id != null ? data.flowName || `流程 #${cfg.target_flow_id}` : '未选择流程'}
         </div>
       )
     case 'output':

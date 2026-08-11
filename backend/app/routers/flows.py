@@ -8,6 +8,7 @@ import logging
 import re
 import time as _time
 import urllib.parse
+from collections import defaultdict
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
@@ -46,11 +47,45 @@ def _next_version(current: str) -> str:
     return f"v{n + 1}"
 
 
-def _dsl_to_flow(flow: Flow, dsl: dict, allow_empty: bool = False) -> FlowModel:
+def _dsl_to_flow(
+    flow: Flow,
+    dsl: dict,
+    allow_empty: bool = False,
+    db: Session | None = None,
+    user: User | None = None,
+) -> FlowModel:
     try:
-        return build_flow_model(flow.id, flow.name, dsl, allow_empty=allow_empty)
+        return build_flow_model(
+            flow.id,
+            flow.name,
+            dsl,
+            allow_empty=allow_empty,
+            flow_resolver=_make_flow_resolver(db, user) if (db is not None and user is not None) else None,
+        )
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=f"DSL 校验失败: {exc}") from exc
+
+
+def _make_flow_resolver(db: Session, user: User):
+    """B5 子流程目标解析器：仅解析当前用户可见（本人或管理员）且未删除的流程。
+
+    目标不存在 / 已软删除（H6）/ 无权访问一律返回 None → 上层 422「不存在或无权访问」
+    （与全站统一 404 不泄露存在性的口径一致）。嵌套流程用 allow_empty=True 解析
+    （不递归校验其子流程引用，防解析器自递归）。
+    """
+
+    def resolve(flow_id: int) -> FlowModel | None:
+        row = db.get(Flow, flow_id)
+        if row is None or row.deleted_at is not None:
+            return None
+        if not user.is_admin and row.owner_id != user.id:
+            return None
+        try:
+            return build_flow_model(row.id, row.name, row.dsl or {}, allow_empty=True)
+        except Exception:  # noqa: BLE001 — 脏 DSL 视为不可引用
+            return None
+
+    return resolve
 
 
 def _require_nodes(dsl: dict, action: str) -> None:
@@ -111,7 +146,7 @@ def list_flows(
 
 @router.post("", response_model=FlowOut, status_code=201)
 def create_flow(body: FlowSave, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    _dsl_to_flow(Flow(id=0, name=body.name), body.dsl, allow_empty=True)  # 先校验（允许空画布起步）
+    _dsl_to_flow(Flow(id=0, name=body.name), body.dsl, allow_empty=True, db=db, user=user)  # 先校验（允许空画布起步）
     # 边界：空/纯空白名称回退默认名，避免产生无名流程
     name = body.name.strip() or "未命名流程"
     flow = Flow(name=name, description=body.description, dsl=body.dsl, owner_id=user.id)
@@ -135,10 +170,49 @@ def get_flow_dsl(flow_id: int, db: Session = Depends(get_db), user: User = Depen
     return flow.dsl
 
 
+@router.get("/{flow_id}/subflow-exclude")
+def get_subflow_exclude(
+    flow_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """B5 子流程引用黑名单：引用这些流程会构成环（含当前流程自身）。
+
+    计算口径 = 反向可达集：沿「谁引用了谁」从当前流程反向 BFS——任何能（直接或
+    间接）引用到当前流程的流程 X，被当前流程引用都会成环（X→…→当前→X）。
+    前端属性面板下拉据此禁用选项；保存校验（422）仍是最终防线。
+    软删除流程不参与；仅统计当前用户可见的流程。
+    """
+    get_owned_or_404(db, Flow, flow_id, user)
+    q = db.query(Flow).filter(Flow.deleted_at.is_(None))
+    if not user.is_admin:
+        q = q.filter(Flow.owner_id == user.id)
+    reverse: dict[int, list[int]] = defaultdict(list)  # 目标流程 id -> 引用它的流程 id
+    for row in q.all():
+        try:
+            f = build_flow_model(row.id, row.name, row.dsl or {}, allow_empty=True)
+        except Exception:  # noqa: BLE001 — 脏 DSL 流程不参与图构建
+            continue
+        for n in f.nodes:
+            if n.type == "subflow":
+                target = n.config.get("target_flow_id")
+                if isinstance(target, int):
+                    reverse[target].append(row.id)
+    excluded = {flow_id}
+    queue = [flow_id]
+    while queue:
+        cur = queue.pop()
+        for src in reverse.get(cur, []):
+            if src not in excluded:
+                excluded.add(src)
+                queue.append(src)
+    return {"excluded": sorted(excluded)}
+
+
 @router.put("/{flow_id}", response_model=FlowOut)
 def update_flow(flow_id: int, body: FlowSave, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     flow = get_owned_or_404(db, Flow, flow_id, user)
-    _dsl_to_flow(flow, body.dsl, allow_empty=True)  # 先校验（允许空画布保存，校验后置到发布/试运行）
+    _dsl_to_flow(flow, body.dsl, allow_empty=True, db=db, user=user)  # 先校验（允许空画布保存，校验后置到发布/试运行）
     flow.name = body.name
     flow.description = body.description
     flow.dsl = body.dsl
@@ -429,7 +503,9 @@ def rollback_flow(
     """
     flow = get_owned_or_404(db, Flow, flow_id, user)
     dsl = _copy.deepcopy(_load_version_dsl(db, flow, version))
-    _dsl_to_flow(flow, dsl)  # 校验：发布过的版本必然合法，防手改库的脏数据
+    # X2 契约：回滚出的新版本 DSL 与目标版本逐字节一致（不注入 field_notes）；
+    # B5 兼容：带 db/user 让子流程引用在回滚校验中可解析。
+    _dsl_to_flow(flow, dsl, db=db, user=user)  # 校验：发布过的版本必然合法，防手改库的脏数据
     flow.dsl = dsl
     new_version = _publish_version(
         db, flow, user, request,
@@ -459,7 +535,8 @@ def debug_run(
 ):
     flow = get_owned_or_404(db, Flow, flow_id, user)
     _require_nodes(flow.dsl, "试运行")
-    f = _dsl_to_flow(flow, flow.dsl)
+    # B5 兼容：带 db/user 让子流程引用在试运行校验中可解析
+    f = _dsl_to_flow(flow, flow.dsl, db=db, user=user)
     # U2：同流程并发互斥——先占锁再落 running 行；占用中返回 409（试运行双击、
     # 或与调度/开放端口/Webhook/重跑并发触发同一流程时拒绝，不产生运行记录）。
     from ..runner import acquire_flow_run, release_flow_run

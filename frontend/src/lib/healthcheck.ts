@@ -276,6 +276,14 @@ export function checkFlowHealth(dsl: FlowDSL): HealthIssue[] {
         }
         break
       }
+      case 'subflow': {
+        // B5 子流程：未选目标流程 = 死节点；引用环由后端保存校验把关（这里查得到）
+        const target = (n.config ?? {}).target_flow_id
+        if (target == null || target === '') {
+          issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」未选择目标流程` })
+        }
+        break
+      }
       case 'output': {
         for (const f of (n.config?.fields ?? []) as Array<{ field?: string }>) {
           if (!f?.field?.trim()) issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」有缺少字段名的输出项` })

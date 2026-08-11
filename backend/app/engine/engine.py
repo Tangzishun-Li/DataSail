@@ -8,8 +8,8 @@ from .cache import ResultCache, cache_key, result_cache
 from .dsl import (
     BranchConfig, ConstantConfig, CsvSourceConfig, DataFrame, ExcelSourceConfig,
     Flow, HttpSourceConfig, JoinConfig, Node, OutputConfig, RunCancelled, RunResult,
-    ScriptConfig, SqlSourceConfig, StartConfig, TransformConfig, UnionConfig,
-    ChartConfig, ValidateConfig,
+    ScriptConfig, SqlSourceConfig, StartConfig, SubflowConfig, TransformConfig,
+    UnionConfig, ChartConfig, ValidateConfig,
 
     WindowConfig,
 )
@@ -35,6 +35,7 @@ class Engine:
         file_provider: FileProvider | Callable[[int], bytes] | None = None,
         cache: ResultCache | None = None,
         cancel_check: Callable[[], bool] | None = None,
+        flow_provider: Callable[[int], Flow | None] | None = None,
     ):
         self.connection_provider = connection_provider
         self.file_provider = file_provider
@@ -43,16 +44,42 @@ class Engine:
         # L2 协作式取消：返回 True 时引擎在检查点中止执行（抛 RunCancelled）。
         # 检查点 = 每节点执行前 + SQL 数据源分批读取循环内（每 500 行）。
         self.cancel_check = cancel_check
+        # B5 子流程：按 flow_id 加载目标流程 DSL 的解析器（None = 未注入，运行期报错）。
+        # 由 runner.build_engine 注入 DB 实现；测试可注入内存 dict 版。
+        self.flow_provider = flow_provider
+        # B5 子流程防环：当前执行链上的 flow id 栈（run() 进入时压栈、退出时弹栈）。
+        self._subflow_stack: list[int] = []
 
     # ---------- 主入口 ----------
 
-    def run(self, flow: Flow, params: dict[str, Any] | None = None) -> RunResult:
+    def run(
+        self,
+        flow: Flow,
+        params: dict[str, Any] | None = None,
+        seed_frames: dict[str, DataFrame] | None = None,
+    ) -> RunResult:
+        """执行流程。
+
+        seed_frames（B5 子流程入参注入）：node_id → 预置输出帧，命中节点视为已执行
+        跳过；start 节点仍照常解析参数上下文（子流程内部表达式可引用父流程参数）。
+        """
         params = params or {}
         t0 = time.perf_counter()
         result = RunResult(flow_id=flow.id)
+        # B5 子流程防环（运行期兜底）：执行栈上已存在本流程 = 引用环（保存校验之外
+        # 的防线——流程可能被直接改库/绕过保存路径，运行期必须自证无环）。
+        if flow.id is not None and flow.id in self._subflow_stack:
+            result.error = (
+                "子流程引用存在循环: 流程 #"
+                + " → ".join(str(x) for x in [*self._subflow_stack, flow.id])
+            )
+            result.duration_ms = int((time.perf_counter() - t0) * 1000)
+            return result
+        if flow.id is not None:
+            self._subflow_stack.append(flow.id)
         try:
             ordered = validate(flow)
-            frames: dict[str, DataFrame] = {}
+            frames: dict[str, DataFrame] = dict(seed_frames or {})
             # 分支路由槽：<target_id>:in -> DataFrame（同目标多分支边自动 concat）
             routes: dict[str, DataFrame] = {}
             # 参数上下文：开始节点输出（含默认值/类型转换），供表达式求值引用
@@ -67,6 +94,13 @@ class Engine:
                 if node.type == "note":
                     result.node_status[node.id] = "ok"
                     result.node_durations[node.id] = 0
+                    continue
+                # B5 子流程入参注入：预置帧节点视为已执行；start 仍解析参数上下文
+                # （子流程内部 SQL/表达式照常引用父流程参数）
+                if node.id in frames:
+                    if node.type == "start":
+                        out = execute_start(StartConfig(**node.config), params)
+                        param_ctx = out.records[0] if out.records else {}
                     continue
                 node_t0 = time.perf_counter()
                 try:
@@ -131,6 +165,14 @@ class Engine:
 
                     elif node.type == "window":
                         out = execute_window(WindowConfig(**node.config), _merge_inputs(inputs))
+                    elif node.type == "subflow":
+                        # B5 子流程：活引用目标流程执行，输出帧作为本节点输出透传；
+                        # 参数上下文沿用父流程解析结果（无入边时子流程独立运行）
+                        out = self._run_subflow(
+                            SubflowConfig(**node.config),
+                            _merge_inputs(inputs),
+                            param_ctx if param_ctx else params,
+                        )
                     elif node.type == "output":
                         merged = _merge_inputs(inputs)
                         out = merged
@@ -183,6 +225,10 @@ class Engine:
                 result.error = f"{type(exc).__name__}: {exc}"
             result.duration_ms = int((time.perf_counter() - t0) * 1000)
             return result
+        finally:
+            # B5：退出本流程执行链（子流程防环栈与 run() 进入时压栈成对）
+            if flow.id is not None:
+                self._subflow_stack.pop()
 
     def run_or_raise(self, flow: Flow, params: dict[str, Any] | None = None) -> RunResult:
         result = self.run(flow, params)
@@ -223,6 +269,49 @@ class Engine:
             cfg, params, _as_provider(self.connection_provider), result.flow_id, node_id,
             cancel_check=self.cancel_check,
         )
+
+    def _run_subflow(
+        self,
+        cfg: SubflowConfig,
+        input_frame: DataFrame,
+        params: dict[str, Any],
+    ) -> DataFrame:
+        """B5 子流程执行：按引用加载目标流程 → 注入入参帧 → 复用本引擎递归执行。
+
+        - 目标不存在 / 已删除 / 无权访问 → RuntimeError（父流程节点标红报错）
+        - 防环：run() 入口的执行栈检查保证任何引用环都在递归加深前被截断
+        - 输出帧取子流程最终输出（输出节点投影后形状优先），作为本节点输出透传
+        - 子流程内部节点输出/状态不并入父流程结果（node_outputs 按父节点 id 组织）
+        """
+        if self.flow_provider is None:
+            raise RuntimeError("子流程节点需要 flow_provider（当前环境未注入）")
+        target = self.flow_provider(cfg.target_flow_id)
+        if target is None:
+            raise RuntimeError(
+                f"子流程引用的目标流程 #{cfg.target_flow_id} 不存在或已删除"
+            )
+        seed: dict[str, DataFrame] | None = None
+        if input_frame.schema or input_frame.records:
+            # 父流程有数据入边 → 注入子流程开始节点输出（无入边时子流程独立运行，
+            # 其开始节点照常按参数解析）
+            start_id = next((n.id for n in target.nodes if n.type == "start"), None)
+            if start_id is not None:
+                seed = {start_id: input_frame}
+        sub_result = self.run(target, params=params, seed_frames=seed)
+        if sub_result.cancelled:
+            raise RunCancelled(sub_result.error or "运行已取消")
+        if sub_result.error:
+            raise RuntimeError(f"子流程执行失败: {sub_result.error}")
+        out = sub_result.output
+        if isinstance(out, DataFrame):
+            return out
+        if isinstance(out, dict) and isinstance(out.get("records"), list):
+            # 输出节点产出 {records, count} 形状 → 转回数据帧
+            return DataFrame.from_records(out["records"])
+        if sub_result.node_outputs:
+            # 无输出节点：取子流程最后一个成功执行节点的帧
+            return list(sub_result.node_outputs.values())[-1]
+        return DataFrame.empty()
 
     def _collect_inputs(
         self,

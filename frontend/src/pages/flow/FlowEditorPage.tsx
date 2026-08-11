@@ -93,6 +93,8 @@ export default function FlowEditorPage() {
   const [focusEpoch, setFocusEpoch] = useState(0)
   /** P1-1：数据源列表（画布卡片显示数据源名称） */
   const [datasources, setDatasources] = useState<{ id: number; name: string }[]>([])
+  /** B5：流程列表（子流程节点卡片显示引用流程名 + 属性面板下拉候选） */
+  const [flows, setFlows] = useState<{ id: number; name: string }[]>([])
   const [runsOpen, setRunsOpen] = useState(false)
   const [runs, setRuns] = useState<FlowRun[] | null>(null)
   const [runsError, setRunsError] = useState('')
@@ -207,6 +209,11 @@ export default function FlowEditorPage() {
         .list()
         .then((list) => setDatasources((list ?? []).map((ds: any) => ({ id: ds.id, name: ds.name }))))
         .catch(() => setDatasources([]))
+      // B5：流程列表（子流程节点卡片显示引用流程名 + 属性面板下拉候选）
+      flowApi
+        .list()
+        .then((list) => setFlows((list ?? []).map((f: any) => ({ id: f.id, name: f.name }))))
+        .catch(() => setFlows([]))
     } catch (err: any) {
       toast.error(err.message)
       setLoadError(err.message)
@@ -1491,6 +1498,7 @@ export default function FlowEditorPage() {
                   fieldNotes={fieldNotes}
                   onOpenFieldNotes={openFieldNotes}
                   datasources={datasources}
+                  flows={flows}
                   flowId={flowId}
                   runResult={debug}
                   nodeLabelById={dsl ? Object.fromEntries(dsl.nodes.map((n) => [n.id, n.label || NODE_META[n.type].label])) : undefined}
