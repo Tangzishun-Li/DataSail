@@ -348,6 +348,8 @@ export const usersApi = {
     api('/api/users', { method: 'POST', body: JSON.stringify(body) }),
   patch: (id: number, body: { password?: string; is_admin?: boolean; is_active?: boolean }) =>
     api(`/api/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  /** Run30-A 删除用户：级联删除其流程/数据源/API Key/定时任务/分享/测试用例（运行历史与审计日志保留） */
+  remove: (id: number) => api(`/api/users/${id}`, { method: 'DELETE' }),
   /** Run23-D 批量启停：{updated, skipped}（skipped 逐条注明 not_found / self_lock 原因） */
   batchDisable: (ids: number[]) =>
     api<{ updated: number; skipped: { id: number; reason: string }[] }>('/api/users/batch-disable', {
