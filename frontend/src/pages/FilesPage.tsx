@@ -221,7 +221,7 @@ export default function FilesPage() {
           ) : previewErr ? (
             <div className="text-[12px] text-[#fca5a5]">{previewErr}</div>
           ) : (
-            <div className="py-4 text-center text-[12px] text-[var(--text-3)]">加载中…</div>
+            <TableSkeleton rows={4} cols={4} />
           )}
         </Modal>
       )}
