@@ -3,14 +3,13 @@
 > 版本号以 backend APP_VERSION 为单一来源（1.2.0），各端展示版本一律从后端读取，不在多处硬编码。
 > 变更记录按语义化版本组织（MAJOR.MINOR.PATCH），发布规范见 [docs/versioning.md](docs/versioning.md)。
 
-## [1.2.0] — 对应 Run17.5/18/18.5 批次（运维补充 × 前后端健壮性 × 数据安全与发行）
+## [1.2.0] — 对应 Run17.5/18/18.5 + AFFiNE 借鉴批 + Run18.19 批次（运维治理 × 实时通道 × 画布体验 × 数据安全）
 
-> 本版本对应 Run17.5（H1-H5 五卡）、Run18（I1-I5+R3 六卡）、Run18.5（J1-J4/K1-K3/L1-L5/M1-M4 十六卡）
-> 三个迭代批次共 27 张卡，功能明细见 docs/轨迹日志.md 的 Run 17.5 / Run 18 / Run 18.5 落地结果段。
-> 回归全绿（699 pytest + 9 个 Playwright 冒烟脚本 166 断言 0 JS error + tsc/vite build）后定档发布，
+> 本版本对应 v1.1.0（Run17）之后合入 main 的全部功能批次：Run17.5（H1-H5 五卡）、Run18（I1-I5+R3 六卡）、
+> AFFiNE 借鉴批（11 卡）、Run18.5（J1-J4/K1-K3/L1-L5/M1-M4 十六卡）、Run18.19（U1/U2/B5/W1/W2/W3/W4/X1/X2+R3 十卡），
+> 共 48 张卡，功能明细见 docs/轨迹日志.md 的 Run 17.5 / Run 18 / AFFiNE 借鉴批 / Run 18.5 / Run 18.19 落地结果各段。
+> 回归全绿（699 pytest + 多脚本 Playwright 冒烟 0 JS error + tsc/vite build）后定档发布，
 > 正式解决 INTEG18.5 遗留 1「CHANGELOG 未升版——版本定档并入下次版本卡」。
-> 注：AFFiNE 借鉴批（11 卡）与 Run18.19 波次（10 卡）亦已并入 main，按版本卡定档惯例（INTEG18.5
-> 遗留 1 延续约定）其明细随后续版本卡补记，功能见 docs/轨迹日志.md 对应落地结果段。
 
 ### Added
 
@@ -44,6 +43,29 @@
   - M2 Webhook 测试触发：WebhookDialog 内置测试入口（currentParams 画布参数快照）+ 触发响应带 run_id 直达调用记录
   - M3 流程图导出图片：SVG（无 script）/PNG（2 倍尺寸）导出 + 大流程确认框（提交信息误标为 M2，内容与回归均正确）
   - M4 节点级输出落库：node_outputs 从仅 debug 扩展至 schedule/webhook/open 全路径（大结果截断/失败节点定位/老数据降级）
+- **画布体验与交互（AFFiNE 借鉴批 11 卡）**
+  - H1 全局 ⌘K 命令面板：搜索节点/跳转页面/执行命令一体（f5052b4）
+  - H2 节点类型就地转换：选中按「/」斜杠菜单 + 右键「转换为…」（5c9de0a）
+  - H3 节点/便签 hover 快捷操作条：就近操作免右键（e39eed1）
+  - H4 画布体验小件批：首次操作提示 + 空格平移 + 缩放自动收起 + 背景三档（b13b041）
+  - H5 亮/暗主题三档 + 设置页左分组导航：令牌级切换（6eff631）
+  - H6 软删除 + 回收站：deleted_at 迁移 / DELETE 软删 / trash+restore+permanent 端点 / 回收站视图（bc2b56b）
+  - M1 列表行信息密度：双时间戳 + 首段摘要 + naive UTC 解析修复（f873abb）
+  - M4 便签增强：标题条常驻折叠 + 宽度可配 + zoom 字号升档（963487a）
+  - M5 图标化：便签 emoji 图标 + 节点库条目图标（2dc7b74）
+  - M7 空态引导规范：模板徽章行/表达式提示/bare 空行补 action + archived 过滤修复（ffc8bb5）
+  - M13 保存时机反馈：「保存中…」瞬态徽章 +「已保存 HH:MM」流转（ad64a7f）
+- **工程收口（Run18.19 十卡）**
+  - U1 审计日志保留清理：audit_retention_days（默认 90）+ scheduler tick 惰性清理 + 自审计防刷（97640d7）
+  - U2 同流程并发运行互斥：flow_run_lock 六入口统一接入（409/429/跳周期）（e32ad4f）
+  - B5 子流程节点落地：DSL/递归执行/防环双防线/subflow-exclude 黑名单/属性面板适配（9507f79）
+  - W1 数据源页浏览表结构：卡片浏览按钮 + 弹窗表/列结构 + 表名列名一键复制 + 失败态（e4f89bf）
+  - W2 用户最后登录时间：User.last_login_at 存量库补列 + 登录打点 + UsersPage「最后登录」列（f31f723）
+  - W3 测试用例结果持久化：last_pass/last_run_at 落库 + TestCasesDialog「上次结果」徽标（028ecd8）
+  - W4 画布节点锁定：右键锁定/解锁（config.locked 持久化，locked 不入 undo 历史 + 框选删除/复制跳过）（7e72bfb）
+  - X1 失败运行一键重跑：POST /runs/{id}/rerun 版本快照复现 + MonitorPage 行内重跑按钮（e613ce2）
+  - X2 发布历史 + 一键回滚：POST /rollback/{version} 回滚并发布 vN+1 + FlowsPage「版本历史」入口（fa8a709）
+  - R3 遗留清理批：dsl.py NodeType Literal 去重（16 成员单一列表）+ FlowsPage FlowItem 复用 Flow(Omit owner_id) + MeInfo 补 is_active（1671d74）
 
 ### Changed
 
@@ -52,12 +74,14 @@
   test_meta / e2e 断言（O1 版本专项 / INTEG 综合 / J2 更新体验）
 - README 状态行版本 v0.1.0 → v1.2.0（S1 卡 t_d6a8d985 的功能矩阵补齐在其分支上，随后续合并落地；
   本卡仅修正版本号引用，矩阵未重写）
-- 官网「当前版本」展示（website/index.html）与更新源 update.json 待 v1.2.0 实际打包发布（tag + Release）时同步
+- 官网「当前版本」展示（website/index.html）v1.1.0 → v1.2.0；更新源 update.json 待 v1.2.0 实际打包
+  发布（tag + Release）时同步
 
 ### Fixed
 
-- 本版本无独立缺陷修复批次：M1 全站时间戳时区修复（8 小时偏差）与 R3 前后端契约审计修复
-  均随对应功能批次卡一并并入（见上 Added 各批条目），延续 v1.1.0 的批次内修复惯例
+- M1 全站时间戳时区修复：naive UTC 补 Z 解析，列表/运行/审计时间消除 8 小时偏差（597c820，随 Run18.5 批并入）
+- R3 前后端契约审计（Run18）：types.ts 类型漂移修复 + client.ts 方法返回类型化 + 审查文档
+  docs/audit-run18-contract.md（f765f97，随 Run18 批并入）
 
 ---
 
