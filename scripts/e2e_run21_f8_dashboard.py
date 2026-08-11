@@ -89,10 +89,11 @@ def main():
     created_ids = [ok_id, bad_id]
 
     s3, _ = api(f"/api/flows/{ok_id}/debug-run", "POST", {"params": {}}, token)
-    s4, _ = api(f"/api/flows/{bad_id}/debug-run", "POST", {"params": {}}, token)
+    s4, bad_resp = api(f"/api/flows/{bad_id}/debug-run", "POST", {"params": {}}, token)
     check("预置：好流程试运行 200", s3 == 200, f"http {s3}")
-    # 失败运行：引擎错误 → 400 响应，但运行历史已记录 status=error（后端行为，便于排查）
-    check("预置：坏流程试运行 400 且已记录 error 运行", s4 == 400, f"http {s4}")
+    # 失败运行：引擎错误 → 200 响应体内 error（L2/U2 改版后契约：错误不抛 HTTP 状态，
+    # 运行历史落 status=error 行），关键不变量是 error 运行已记录
+    check("预置：坏流程试运行返回体含 error", s4 == 200 and bool(bad_resp.get("error")), f"http {s4}")
 
     # 校验今日运行里同时存在 ok 与 error
     _, runs_today = api("/api/runs?days=1&limit=50", token=token)
