@@ -327,7 +327,11 @@ export default function FlowsPage() {
   const archive = async (f: FlowItem, archived: boolean) => {
     try {
       await flowApi.patch(f.id, { archived })
-      toast.success(archived ? `流程「${f.name}」已归档` : `流程「${f.name}」已取消归档`)
+      toast.success(
+        archived
+          ? `流程「${f.name}」已归档，定时任务/Webhook/API Key 触发将停止`
+          : `流程「${f.name}」已取消归档（定时任务需手动重新启用）`,
+      )
       load()
     } catch (err: any) {
       toast.error(`操作失败：${err.message}`)

@@ -126,6 +126,18 @@ def execute_schedule(db, schedule) -> dict:
     # H6：软删除流程的定时任务不执行（与「流程不存在」同一语义，恢复后原样可跑）
     if flow is None or flow.deleted_at is not None:
         raise ValueError("流程不存在或已删除")
+    # N1：归档流程防御性跳过——即使有遗漏的 enabled 调度（历史遗留或手动
+    # 重新启用）也不触发运行；推进 next_run_at 避免每次 tick 反复命中。
+    if flow.archived:
+        logger.warning(
+            "schedule skipped (flow archived) schedule_id=%s flow_id=%s version=%s",
+            schedule.id,
+            schedule.flow_id,
+            schedule.version,
+        )
+        schedule.next_run_at = next_run_utc(schedule.cron, datetime.now(UTC).replace(tzinfo=None))
+        db.commit()
+        return {"status": "skipped", "reason": "archived"}
     version_row = (
         db.query(FlowVersion)
         .filter(FlowVersion.flow_id == schedule.flow_id, FlowVersion.version == schedule.version)
