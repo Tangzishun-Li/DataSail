@@ -434,30 +434,40 @@ def debug_run(
     flow = get_owned_or_404(db, Flow, flow_id, user)
     _require_nodes(flow.dsl, "试运行")
     f = _dsl_to_flow(flow, flow.dsl)
+    # U2：同流程并发互斥——先占锁再落 running 行；占用中返回 409（试运行双击、
+    # 或与调度/开放端口/Webhook/重跑并发触发同一流程时拒绝，不产生运行记录）。
+    from ..runner import acquire_flow_run, release_flow_run
+
+    if not acquire_flow_run(flow_id):
+        logger.warning("debug run rejected flow busy flow_id=%s user=%s", flow_id, user.username)
+        raise HTTPException(status_code=409, detail="该流程正在运行中，请稍后再试")
     logger.info(
         "debug run start flow_id=%s user=%s params=%s",
         flow_id,
         user.username,
         sorted((body.params or {}).keys()),
     )
-    # L2：先落 running 行（拿 run_id 供监控页取消），执行结束复用该行写终态
-    from .. import cancellation
-    from ..runner import build_cancel_check, start_run
-
-    run = start_run(
-        db,
-        flow_id=flow_id,
-        version="draft",
-        source="debug",
-        params_keys=list((body.params or {}).keys()),
-        params=body.params or None,
-    )
-    cancellation.register(run.id)
     try:
-        engine = build_engine(db, user, cancel_check=build_cancel_check(run.id))
-        result = engine.run(f, body.params)
+        # L2：先落 running 行（拿 run_id 供监控页取消），执行结束复用该行写终态
+        from .. import cancellation
+        from ..runner import build_cancel_check, start_run
+
+        run = start_run(
+            db,
+            flow_id=flow_id,
+            version="draft",
+            source="debug",
+            params_keys=list((body.params or {}).keys()),
+            params=body.params or None,
+        )
+        cancellation.register(run.id)
+        try:
+            engine = build_engine(db, user, cancel_check=build_cancel_check(run.id))
+            result = engine.run(f, body.params)
+        finally:
+            cancellation.finish(run.id)
     finally:
-        cancellation.finish(run.id)
+        release_flow_run(flow_id)
     node_outputs = {
         nid: {
             "schema": [c.model_dump() for c in df.schema],
