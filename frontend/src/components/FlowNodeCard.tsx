@@ -138,7 +138,7 @@ export function NodeIcon({ type, accent }: { type: NodeType; accent: string }) {
       style={{
         color: accent,
         border: `1px solid ${accent}40`,
-        background: `linear-gradient(135deg, ${accent}3d 0%, ${accent}12 100%)`,
+        background: `${accent}24`,
         boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.08)',
       }}
       aria-hidden="true"
