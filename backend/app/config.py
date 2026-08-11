@@ -57,6 +57,10 @@ class Settings(BaseSettings):
     # 环境变量 DATASAIL_WEBHOOK_DELIVERY_RETENTION_DAYS
     webhook_delivery_retention_days: int = Field(default=30, ge=0)
 
+    # Q2 数据保留窗口（天）：调度器每日自动清理早于该窗口的运行历史与过期分享。
+    # 0 = 关闭自动清理（仅保留手动 cleanup 接口）。环境变量 DATASAIL_DATA_RETENTION_DAYS
+    data_retention_days: int = Field(default=90, ge=0)
+
     class Config:
         env_prefix = "DATASAIL_"
         env_file = ".env"
