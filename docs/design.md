@@ -178,7 +178,7 @@ DataSail/
 
 - 数据源密码：Fernet（密钥来自 `DATASAIL_SECRET_KEY` env，自动生成持久化）。
 - 管理端：JWT 登录（用户表，默认 admin/admin123 引导改密）。
-- 开放端口：`POST/GET /api/open/{flow_id}/{version}`，独立 API Key（绑定 flow 作用域、过期时间、每分钟限流，Redis 计数，无 Redis 时降级内存计数）。GET 的 query string 即流程参数（JSON 可解析的自动转类型）。`?page&page_size` 分页（meta 返回 total/page/page_size），`Accept: text/csv` 或 `?format=csv` 导出 CSV（utf-8-sig BOM，Excel 友好）。每次调用（含限流拒绝与执行失败）写入 `flow_runs` 表，试运行（source=debug）也记录；删除流程时级联清理运行历史与绑定 Key。API Key 列表可见最近使用时间（last_used_at，未使用为「从未使用」），便于清理僵尸 Key。
+- 开放端口：`POST/GET /api/open/{flow_id}/{version}`，独立 API Key（绑定 flow 作用域、过期时间、每分钟限流，Redis 计数，无 Redis 时降级内存计数）。GET 的 query string 即流程参数（JSON 可解析的自动转类型）。`?page&page_size` 分页（meta 返回 total/page/page_size），`Accept: text/csv` 或 `?format=csv` 导出 CSV（utf-8-sig BOM，Excel 友好）。每次调用（含限流拒绝与执行失败）写入 `flow_runs` 表，试运行（source=debug）也记录；删除流程时级联清理运行历史与绑定 Key。API Key 列表可见最近使用时间（last_used_at，未使用为「从未使用」），便于清理僵尸 Key。**生命周期治理（Run27-E）**：flow 级 `open_disabled` 开关可下架/恢复开放端口（`POST /api/flows/{id}/open-disable|open-enable`，审计落库）——下架后触发路径统一返回 409 且不写运行历史，恢复后原 URL 立即可用；仅影响开放端口触发，定时任务/Webhook/试运行不受影响。
 
 ## 4. 阶段划分（交付节奏）
 
@@ -208,6 +208,8 @@ GET  /api/apikeys                       # API Key 列表
 POST /api/apikeys                       # 创建（作用域=flow, 过期, 限流）
 POST /api/open/{flow_id}/{version}      # ★ 开放数据端口（API Key 鉴权；?page/page_size 分页，Accept: text/csv 导出，?format=chart 返回图表配置 JSON）
 GET  /api/open/{flow_id}/{version}      # ★ GET 调用（query string = 流程参数）
+POST /api/flows/{id}/open-disable       # ★ 下架开放端口（触发路径立即 409，审计 open_disable；调度/Webhook 不受影响）
+POST /api/flows/{id}/open-enable        # ★ 恢复开放端口（原 URL 立即可用，无需重新发布；审计 open_enable）
 GET  /api/runs                          # 运行历史（?flow_id=&source=&status=&limit=&offset=）
 GET  /api/runs/{id}                     # 运行详情（全量运行含 node_outputs：试运行全量帧，其余摘要）
 GET  /api/schedules                     # 定时任务列表

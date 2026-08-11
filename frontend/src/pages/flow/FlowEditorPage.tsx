@@ -78,6 +78,10 @@ export default function FlowEditorPage() {
   /** A4：发布中按钮禁用态（防止重复发布） */
   const [publishing, setPublishing] = useState(false)
   const [publishInfo, setPublishInfo] = useState<{ version: string; url: string } | null>(null)
+  // Run27-E：开放端口下架开关（flow 级）——下架后开放端口触发 409，调度/Webhook 不受影响
+  const [openDisabled, setOpenDisabled] = useState(false)
+  const [openDisableConfirm, setOpenDisableConfirm] = useState(false)
+  const [openToggling, setOpenToggling] = useState(false)
   const [debugParams, setDebugParams] = useState<Record<string, any>>({})
   const [paramErrors, setParamErrors] = useState<string[]>([])
   const [debugJson, setDebugJson] = useState('{}')
@@ -192,6 +196,7 @@ export default function FlowEditorPage() {
       setName(flow.name)
       setDescription(flow.description)
       setVersion(flow.current_version)
+      setOpenDisabled(!!flow.open_disabled)
       let d = await flowApi.getDsl(flowId)
       // 自动化生成/JSON 导入的流程可能没有位置或全部叠放 → 自动布局（不重叠、有条理）
       if (needsLayout(d)) {
@@ -544,6 +549,22 @@ export default function FlowEditorPage() {
       flash(false, `发布失败：${err.message}`)
     } finally {
       setPublishing(false)
+    }
+  }
+
+  /** Run27-E：开放端口下架/恢复。下架 = 触发路径 409 急停（数据源故障/参数错误/临时维护）；
+     恢复 = 原 URL（各历史版本）立即可用，无需重新发布。仅影响开放端口，调度/Webhook 照常。 */
+  const setOpenPort = async (disabled: boolean) => {
+    setOpenToggling(true)
+    try {
+      const flow = disabled ? await flowApi.openDisable(flowId) : await flowApi.openEnable(flowId)
+      setOpenDisabled(!!flow.open_disabled)
+      flash(true, disabled ? '开放端口已下架：外部调用将返回 409' : '开放端口已恢复：原调用地址立即可用')
+    } catch (err: any) {
+      flash(false, `${disabled ? '下架' : '恢复'}失败：${err.message}`)
+    } finally {
+      setOpenToggling(false)
+      setOpenDisableConfirm(false)
     }
   }
 
@@ -1643,38 +1664,97 @@ export default function FlowEditorPage() {
             onClose={() => setDebug(null)}
             fieldNotes={fieldNotes}
             nodes={dsl?.nodes ?? []}
+            openDisabled={openDisabled}
             onSelectNode={(id) => window.dispatchEvent(new CustomEvent('datasail:select-node', { detail: { id } }))}
           />
         )}
       </div>
 
-      {/* 发布信息（A6：展示完整 URL 一个 code 块 + 一键复制，去掉 replace 拆段）——Run25-B：全屏时隐藏（数据保留） */}
+      {/* 发布信息（A6：展示完整 URL 一个 code 块 + 一键复制，去掉 replace 拆段）——Run25-B：全屏时隐藏（数据保留）
+          Run27-E：下架后横幅变灰显示「已下架」+ 恢复开放按钮；仅影响开放端口，调度/Webhook 不受影响 */}
       {!fullscreen && publishInfo && (
-        <div className="border-t border-[var(--border)] bg-[var(--bg1)] px-4 py-2.5">
+        <div className={`border-t border-[var(--border)] px-4 py-2.5 ${openDisabled ? 'bg-[var(--bg0)] opacity-90' : 'bg-[var(--bg1)]'}`}>
           <div className="flex items-center gap-3 text-xs">
-            <span className="badge badge-green shrink-0">已发布 {publishInfo.version}</span>
-            <span className="shrink-0 text-[var(--text-2)]">开放接口调用地址：</span>
-            <code
-              className="min-w-0 flex-1 break-all rounded bg-[var(--bg2)] px-2 py-1 font-mono text-[11px] text-[var(--text-ok)]"
-              title={openApiUrl(flowId, publishInfo.version)}
-            >
-              {openApiUrl(flowId, publishInfo.version)}
-            </code>
-            <button
-              onClick={() => {
-                navigator.clipboard?.writeText(openApiUrl(flowId, publishInfo.version))
-                flash(true, '已复制调用地址')
-              }}
-              className="btn shrink-0 px-2 py-1 text-[11px]"
-            >
-              复制
-            </button>
-            <span className="shrink-0 text-[var(--text-3)]">支持 GET · 分页(?page&page_size) · 大结果用 stream=1（超 1 万行截断，配合 CSV 导出全量） · CSV 导出(Accept: text/csv) · 图表(?format=chart)，详见「文档」</span>
-            <button onClick={() => setPublishInfo(null)} className="btn btn-ghost ml-auto shrink-0 px-2 text-[11px]">
-              关闭
-            </button>
+            {openDisabled ? (
+              <>
+                <span className="badge shrink-0" title="开放端口已下架：外部调用将返回 409（409 非 404：端口仍存在，恢复后原地址立即可用）">
+                  已下架
+                </span>
+                <span className="shrink-0 text-[var(--text-2)]">开放接口调用地址（已停用）：</span>
+                <code
+                  className="min-w-0 flex-1 break-all rounded bg-[var(--bg2)] px-2 py-1 font-mono text-[11px] text-[var(--text-3)]"
+                  title={openApiUrl(flowId, publishInfo.version)}
+                >
+                  {openApiUrl(flowId, publishInfo.version)}
+                </code>
+                <button
+                  onClick={() => {
+                    navigator.clipboard?.writeText(openApiUrl(flowId, publishInfo.version))
+                    flash(true, '已复制调用地址')
+                  }}
+                  className="btn shrink-0 px-2 py-1 text-[11px]"
+                >
+                  复制
+                </button>
+                <span className="shrink-0 text-[var(--text-3)]">下架期间外部调用返回 409；定时任务 / Webhook / 试运行不受影响</span>
+                <button
+                  onClick={() => setOpenPort(false)}
+                  disabled={openToggling}
+                  className="btn btn-primary shrink-0 px-2 py-1 text-[11px]"
+                  title="恢复开放：原调用地址（各历史版本）立即可用，无需重新发布"
+                >
+                  恢复开放
+                </button>
+                <button onClick={() => setPublishInfo(null)} className="btn btn-ghost ml-auto shrink-0 px-2 text-[11px]">
+                  关闭
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="badge badge-green shrink-0">已发布 {publishInfo.version}</span>
+                <span className="shrink-0 text-[var(--text-2)]">开放接口调用地址：</span>
+                <code
+                  className="min-w-0 flex-1 break-all rounded bg-[var(--bg2)] px-2 py-1 font-mono text-[11px] text-[var(--text-ok)]"
+                  title={openApiUrl(flowId, publishInfo.version)}
+                >
+                  {openApiUrl(flowId, publishInfo.version)}
+                </code>
+                <button
+                  onClick={() => {
+                    navigator.clipboard?.writeText(openApiUrl(flowId, publishInfo.version))
+                    flash(true, '已复制调用地址')
+                  }}
+                  className="btn shrink-0 px-2 py-1 text-[11px]"
+                >
+                  复制
+                </button>
+                <span className="shrink-0 text-[var(--text-3)]">支持 GET · 分页(?page&page_size) · 大结果用 stream=1（超 1 万行截断，配合 CSV 导出全量） · CSV 导出(Accept: text/csv) · 图表(?format=chart)，详见「文档」</span>
+                <button
+                  onClick={() => setOpenDisableConfirm(true)}
+                  disabled={openToggling}
+                  className="btn shrink-0 px-2 py-1 text-[11px]"
+                  title="临时停用开放端口：外部调用立即返回 409，不再消耗 Key 额度；可随时「恢复开放」"
+                >
+                  下架开放端口
+                </button>
+                <button onClick={() => setPublishInfo(null)} className="btn btn-ghost ml-auto shrink-0 px-2 text-[11px]">
+                  关闭
+                </button>
+              </>
+            )}
           </div>
         </div>
+      )}
+
+      {/* Run27-E：下架确认（可逆操作——恢复开放后原地址立即可用，无需重新发布） */}
+      {openDisableConfirm && (
+        <ConfirmDialog
+          title="下架开放端口？"
+          message={`将临时停用「${name}」的开放端口：所有已发布版本（含 ${publishInfo?.version}）的外部调用立即返回 409，不再消耗 API Key 额度、不写运行历史。定时任务 / Webhook / 试运行不受影响。可随时「恢复开放」，原调用地址立即可用。`}
+          confirmText="下架"
+          onConfirm={() => setOpenPort(true)}
+          onClose={() => setOpenDisableConfirm(false)}
+        />
       )}
 
       {/* B1/F1 体检结果面板：发布/试运行前发现问题时弹出，点击「定位」直达画布节点；手动「体检」也可查看 */}
@@ -1798,6 +1878,7 @@ export default function FlowEditorPage() {
           flowId={flowId}
           versions={versions}
           currentVersion={version}
+          openDisabled={openDisabled}
           onClose={() => setVersionsOpen(false)}
           onRollback={(v) => setRollbackConfirm(v)}
         />
@@ -2462,6 +2543,7 @@ function DebugPanel({
   onClose,
   fieldNotes,
   nodes,
+  openDisabled,
   onSelectNode,
 }: {
   debug: DebugResult
@@ -2469,6 +2551,8 @@ function DebugPanel({
   fieldNotes?: Record<string, string>
   /** P1-2：画布节点（把中间输出的裸 id 换成显示名 + 类型色点） */
   nodes: FlowNode[]
+  /** Run27-E：开放端口已下架时调试台提示（试运行本身不受影响） */
+  openDisabled?: boolean
   /** P1-2：点击节点输出 → 画布选中并居中该节点 */
   onSelectNode: (id: string) => void
 }) {
@@ -2564,6 +2648,13 @@ function DebugPanel({
           耗时 {debug.duration_ms} ms · 输出 {debug.output?.count ?? debug.output?.records.length ?? 0} 条
           {debug.output?.chart ? ' · 图表节点输出' : ''}
         </div>
+
+        {/* Run27-E：开放端口已下架 → 调试台提示（试运行是站内调试路径，不受下架影响） */}
+        {openDisabled && (
+          <div className="rounded-md border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-warn)]">
+            ⚠ 开放端口已下架：外部调用 /api/open/… 将返回 409（定时任务 / Webhook / 试运行不受影响）。如需对外恢复，点击下方横幅「恢复开放」。
+          </div>
+        )}
 
         {/* K2：试运行执行失败 → 面板内错误原文（失败节点旁另有「AI 分析」入口） */}
         {debug.error && (

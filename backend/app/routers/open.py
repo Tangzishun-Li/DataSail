@@ -182,6 +182,12 @@ def _authorize(caller: tuple[str, Any], flow_id: int, db: Session) -> int:
     # key 未绑定流程且流程不存在时保持原有 404 语义，由 _load_version 兜底）
     if flow is not None and flow.archived:
         raise HTTPException(status_code=403, detail="流程已归档，无法触发运行")
+    # Run27-E：开放端口下架（flow 级 open_disabled 开关）——触发路径统一 409 明确告知
+    # 已下架（409 而非 404：端口是真实存在的资源，只是被临时停用，恢复后原 URL 立即可用）。
+    # 与归档 403 的区别：下架是「可逆临时停用」语义，恢复不需要重新发布。
+    # 仅开放端口触发路径检查：定时任务/Webhook/试运行/版本历史预览均不受影响。
+    if flow is not None and flow.open_disabled:
+        raise HTTPException(status_code=409, detail="开放端口已下架（已停用），无法触发运行")
     return remaining
 
 
