@@ -38,6 +38,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from ..config import settings
+from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..engine.sqlguard import SqlGuardError
 from ..engine.validator import DslValidationError
@@ -118,6 +119,7 @@ def _row(w: FlowWebhook, base_url: str = "") -> dict:
 @router.post("/api/flows/{flow_id}/webhook")
 def create_webhook(
     flow_id: int,
+    request: Request,
     payload: dict | None = None,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
@@ -130,6 +132,8 @@ def create_webhook(
     flow = get_owned_or_404(db, Flow, flow_id, user)
     if not flow.current_version:
         raise HTTPException(status_code=400, detail="请先发布流程，再生成 Webhook 触发链接")
+    # 替换语义：原 webhook 存在即为隐式撤销旧 token（旧 URL 立即失效）
+    replaced = flow.webhook is not None
     token = secrets.token_urlsafe(24)
     prefix = token[:8]
     with_secret = bool((payload or {}).get("with_secret", True))
@@ -147,6 +151,13 @@ def create_webhook(
         secret_prefix=secret[:6] if secret else None,
         secret_created_at=_now() if secret else None,
     ))
+    # T1：token 即密钥（公开端不鉴权），生成/替换必须留痕——replaced 标记
+    # 是否隐式撤销旧 token；token 明文绝不落审计（与 apikeys 约定一致）
+    write_audit(
+        db, user, "create", "webhook", flow.id,
+        {"flow_id": flow.id, "flow_name": flow.name, "replaced": replaced},
+        ip=client_ip(request),
+    )
     db.commit()
     resp: dict[str, Any] = {"token": token, "url": f"/api/webhook/{token}"}
     if secret:
@@ -203,12 +214,21 @@ def get_webhook(
 @router.delete("/api/flows/{flow_id}/webhook", status_code=204)
 def revoke_webhook(
     flow_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     flow = get_owned_or_404(db, Flow, flow_id, user)
     if flow.webhook:
         db.delete(flow.webhook)
+        db.flush()
+        # T1：撤销即密钥失效，必须留痕；无 webhook 时保持 204 幂等且
+        # 不落审计（状态未变，避免噪音——审计只记录真实的状态变更）
+        write_audit(
+            db, user, "revoke", "webhook", flow.id,
+            {"flow_name": flow.name},
+            ip=client_ip(request),
+        )
         db.commit()
 
 
