@@ -658,8 +658,13 @@ export const runsApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  /** L5：一键重跑——复用该运行的入参快照，以最新已发布版本重新执行，返回新运行对象 */
-  rerun: (id: number) => api<FlowRun>(`/api/runs/${id}/rerun`, { method: 'POST' }),
+  /** L5：一键重跑——复用该运行的入参快照，以最新已发布版本重新执行，返回新运行对象。
+   *  Run28-C：可选 params——传 JSON 对象则后端覆盖入参快照执行；缺省/undefined 不传 body，走原快照逻辑。 */
+  rerun: (id: number, params?: Record<string, unknown>) =>
+    api<FlowRun>(`/api/runs/${id}/rerun`, {
+      method: 'POST',
+      body: params === undefined ? undefined : JSON.stringify({ params }),
+    }),
   /** H1：批量清理——保留最近 keep_recent 条（默认 100），可选 flow_id / before 过滤，返回 {deleted} */
   cleanup: (body: { flowId?: number; before?: string; keepRecent?: number }) => {
     const payload: Record<string, unknown> = {}

@@ -353,3 +353,133 @@ def test_rerun_requires_auth(client):
     """未登录 → 401。"""
     r = client.post("/api/runs/1/rerun")
     assert r.status_code == 401
+
+
+# ---------- Run28-C：可选 body {params} 覆盖入参快照 ----------
+
+
+def test_rerun_override_params_take_effect(client):
+    """Run28-C：显式传 params 覆盖快照——新运行以新参数执行，输出与落库均反映覆盖。"""
+    token = _login(client)
+    flow_id = _create_flow(client, token, _param_flow_dsl())
+    _publish(client, token, flow_id)
+    _debug_run(client, token, flow_id, _param_flow_dsl(), {"name": "张三", "count": 3})
+    old_id = _latest_run_id(client, token)
+
+    override = {"name": "李四", "count": 5}
+    r = client.post(f"/api/runs/{old_id}/rerun", json={"params": override}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["source"] == "rerun"
+    assert body["status"] == "ok"
+    assert set(body["params_keys"]) == {"name", "count"}
+    # 覆盖后新运行 params 落库（完整值，非脱敏）
+    detail = client.get(f"/api/runs/{body['id']}", headers=_auth(token)).json()
+    assert detail["params"] == override
+    # 执行确实用新参数：输出记录 name=李四、count=5（参数透传 DSL）
+    rec = detail["output_preview"]["records"][0]
+    assert rec["name"] == "李四"
+    assert rec["count"] == 5
+    # 原运行快照不被改动
+    old = client.get(f"/api/runs/{old_id}", headers=_auth(token)).json()
+    assert old["params"] == {"name": "张三", "count": 3}
+
+
+def test_rerun_override_empty_object_keeps_snapshot(client):
+    """Run28-C：显式传空对象 {}（params 缺省即 null）→ 不覆盖，保持原快照语义。"""
+    token = _login(client)
+    flow_id = _create_flow(client, token, _param_flow_dsl())
+    _publish(client, token, flow_id)
+    params = {"name": "张三", "count": 3}
+    _debug_run(client, token, flow_id, _param_flow_dsl(), params)
+    old_id = _latest_run_id(client, token)
+
+    r = client.post(f"/api/runs/{old_id}/rerun", json={}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    detail = client.get(f"/api/runs/{r.json()['id']}", headers=_auth(token)).json()
+    assert detail["params"] == params
+    assert detail["output_preview"]["records"][0]["name"] == "张三"
+
+
+def test_rerun_override_null_keeps_snapshot(client):
+    """Run28-C：显式传 null（{"params": null}）→ 保持原快照语义，与缺省行为一致。"""
+    token = _login(client)
+    flow_id = _create_flow(client, token, _param_flow_dsl())
+    _publish(client, token, flow_id)
+    params = {"name": "张三", "count": 3}
+    _debug_run(client, token, flow_id, _param_flow_dsl(), params)
+    old_id = _latest_run_id(client, token)
+
+    r = client.post(
+        f"/api/runs/{old_id}/rerun", json={"params": None}, headers=_auth(token)
+    )
+    assert r.status_code == 200, r.text
+    detail = client.get(f"/api/runs/{r.json()['id']}", headers=_auth(token)).json()
+    assert detail["params"] == params
+
+
+def test_rerun_override_invalid_422(client):
+    """Run28-C：params 非 JSON 对象（字符串 / 数组）→ 422，不产生新运行。"""
+    token = _login(client)
+    flow_id = _create_flow(client, token, _param_flow_dsl())
+    _publish(client, token, flow_id)
+    _debug_run(client, token, flow_id, _param_flow_dsl(), {"name": "张三"})
+    old_id = _latest_run_id(client, token)
+    before = len(client.get("/api/runs", headers=_auth(token)).json()["items"])
+
+    for bad in ({"params": "not-an-object"}, {"params": [1, 2, 3]}):
+        r = client.post(f"/api/runs/{old_id}/rerun", json=bad, headers=_auth(token))
+        assert r.status_code == 422, (bad, r.text)
+    # 两次非法请求零副作用：运行数不变、无 source=rerun 新行
+    runs = client.get("/api/runs", headers=_auth(token)).json()["items"]
+    assert len(runs) == before
+    assert all(x["source"] != "rerun" for x in runs)
+
+
+def test_rerun_override_unauthorized_404(client):
+    """Run28-C：普通用户带 params 覆盖重跑他人流程的运行 → 404（含覆盖体零副作用）。"""
+    token = _login(client)
+    flow_id = _create_flow(client, token, _param_flow_dsl())
+    _publish(client, token, flow_id)
+    _debug_run(client, token, flow_id, _param_flow_dsl(), {"name": "张三"})
+    run_id = _latest_run_id(client, token)
+
+    r = client.post(
+        "/api/users",
+        json={"username": "alice", "password": "alice123", "is_admin": False},
+        headers=_auth(token),
+    )
+    assert r.status_code == 201, r.text
+    r = client.post("/api/auth/login", json={"username": "alice", "password": "alice123"})
+    at = r.json()["access_token"]
+
+    r = client.post(
+        f"/api/runs/{run_id}/rerun", json={"params": {"name": "越权"}}, headers=_auth(at)
+    )
+    assert r.status_code == 404
+    assert "运行记录不存在" in r.json()["detail"]
+    runs = client.get("/api/runs", headers=_auth(token)).json()["items"]
+    assert all(x["source"] != "rerun" for x in runs)
+
+
+def test_rerun_override_no_start_params_flow(client):
+    """Run28-C：无 start 参数声明流程（constant→output）带 params 覆盖重跑 → 兼容执行并落库。"""
+    token = _login(client)
+    flow_id = _create_flow(client, token, _dsl_v2_constant())
+    _publish(client, token, flow_id)
+    _debug_run(client, token, flow_id, _dsl_v2_constant(), {})
+    old_id = _latest_run_id(client, token)
+
+    r = client.post(
+        f"/api/runs/{old_id}/rerun",
+        json={"params": {"date_from": "2026-01-01", "table": "orders"}},
+        headers=_auth(token),
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["source"] == "rerun"
+    assert body["version"] == "v1"
+    detail = client.get(f"/api/runs/{body['id']}", headers=_auth(token)).json()
+    assert detail["params"] == {"date_from": "2026-01-01", "table": "orders"}
+    # 无 start 参数：引擎忽略入参透传，输出仍为该版本 DSL 的常量结果
+    assert detail["output_preview"]["records"][0]["v"] == 42
