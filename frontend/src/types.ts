@@ -626,3 +626,17 @@ export interface BackupImportResult {
   settings: { key: string; applied: boolean; warning?: string }[]
   warnings: { item: string; message: string }[]
 }
+
+/** Run22-B：数据保留策略（GET/PUT /api/settings/retention）。0 = 不清理 */
+export interface RetentionSettings {
+  runs_retention_days: number
+  notifications_retention_days: number
+  audit_retention_days: number
+}
+
+/** POST /api/settings/retention/cleanup 响应：三类数据各自清理结果 */
+export interface RetentionCleanupResult {
+  runs: { deleted: number; retention_days: number; skipped?: boolean }
+  notifications: { deleted: number; retention_days: number; skipped?: boolean }
+  audit: { deleted: number; retention_days: number; skipped?: boolean }
+}

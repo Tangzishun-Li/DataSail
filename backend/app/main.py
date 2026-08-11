@@ -25,6 +25,7 @@ from .routers import (
     open as open_router,
     runs,
     schedules,
+    settings as settings_router,
     shares,
     stats,
     testcases,
@@ -82,6 +83,7 @@ app.include_router(shares.router)
 app.include_router(shares.admin_router)
 app.include_router(runs.router)
 app.include_router(schedules.router)
+app.include_router(settings_router.router)
 app.include_router(stats.router)
 app.include_router(testcases.router)
 app.include_router(webhooks.router)

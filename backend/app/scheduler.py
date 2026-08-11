@@ -259,40 +259,43 @@ def execute_schedule(db, schedule) -> dict:
     }
 
 
-def audit_cleanup(db) -> dict:
-    """U1：审计日志保留清理——删除 audit_retention_days 天前的记录（0 = 不清理）。
+def _cleanup_by_days(
+    db,
+    *,
+    model,
+    resource_type: str,
+    days: int,
+    trigger: str,
+    status_filter=None,
+) -> dict:
+    """保留清理通用骨架：按保留天数删旧记录（0 = 不清理）。
 
-    挂在 scheduler tick（与 Q2/T2 的清理函数按表分区、互不干扰；tick 每 30s 一次，
-    空闲时 deleted=0 开销可忽略）：
-    - 幂等：无过期记录时 deleted=0，不写自审日志——避免空清理每 30s 刷一条审计，
+    - status_filter：可选状态白名单（如 flow_runs 只删终态，避免与在飞运行互斥）；
+    - 幂等：无过期记录时 deleted=0，不写自审——避免空清理每 30s 刷一条审计，
       反而把 audit_logs 越清越多；
     - 自审：实际删除 > 0 时写一条 audit_logs.cleanup 记录（谁触发 / 删了多少 /
       保留天数 / 截止时间），user_id 为空 + detail.username=system 标识系统行为；
     - 异常不阻断：任何异常仅记录日志并返回 error 字段，不影响 tick 其余任务。
     """
     from .audit import write_audit
-    from .config import settings
-    from .models import AuditLog
 
-    days = settings.audit_retention_days
     if not days or days <= 0:
         return {"deleted": 0, "retention_days": days, "skipped": True}
     try:
         cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days)
-        deleted = (
-            db.query(AuditLog)
-            .filter(AuditLog.created_at < cutoff)
-            .delete(synchronize_session=False)
-        )
+        q = db.query(model).filter(model.created_at < cutoff)
+        if status_filter is not None:
+            q = q.filter(status_filter)
+        deleted = q.delete(synchronize_session=False)
         if deleted > 0:
             write_audit(
                 db,
                 None,
                 action="cleanup",
-                resource_type="audit_log",
+                resource_type=resource_type,
                 detail={
                     "username": "system",
-                    "trigger": "scheduler",
+                    "trigger": trigger,
                     "deleted": deleted,
                     "retention_days": days,
                     "cutoff": cutoff.isoformat(),
@@ -300,8 +303,56 @@ def audit_cleanup(db) -> dict:
             )
         return {"deleted": deleted, "retention_days": days}
     except Exception as exc:  # noqa: BLE001
-        logger.error("audit_cleanup failed error=%s", str(exc)[:300], exc_info=True)
+        logger.error("cleanup %s failed error=%s", resource_type, str(exc)[:300], exc_info=True)
         return {"deleted": 0, "retention_days": days, "error": str(exc)}
+
+
+def audit_cleanup(db, trigger: str = "scheduler") -> dict:
+    """U1：审计日志保留清理——删除 audit_retention_days 天前的记录（0 = 不清理）。
+
+    Run22-B：保留天数改为读 DB 键值表覆盖值（未设置回落 config/env 默认），
+    并支持手动触发（设置页「立即清理」，trigger=manual）。
+    """
+    from .models import AuditLog
+    from .settings_store import get_retention_days
+
+    days = get_retention_days(db, "audit_retention_days")
+    return _cleanup_by_days(
+        db, model=AuditLog, resource_type="audit_log", days=days, trigger=trigger
+    )
+
+
+def runs_cleanup(db, trigger: str = "scheduler") -> dict:
+    """Run22-B：运行历史保留清理——删除 runs_retention_days 天前的记录（0 = 不清理）。
+
+    只删终态（ok/error/rate_limited/cancelled），保留 running——避免与在飞运行互斥。
+    """
+    from .models import FlowRun
+    from .settings_store import get_retention_days
+
+    days = get_retention_days(db, "runs_retention_days")
+    return _cleanup_by_days(
+        db,
+        model=FlowRun,
+        resource_type="flow_run",
+        days=days,
+        trigger=trigger,
+        status_filter=FlowRun.status != "running",
+    )
+
+
+def notifications_cleanup(db, trigger: str = "scheduler") -> dict:
+    """Run22-B：站内通知保留清理——删除 notifications_retention_days 天前的记录（0 = 不清理）。
+
+    通知是不可变事件（无在飞状态），直接按创建时间删除。
+    """
+    from .models import Notification
+    from .settings_store import get_retention_days
+
+    days = get_retention_days(db, "notifications_retention_days")
+    return _cleanup_by_days(
+        db, model=Notification, resource_type="notification", days=days, trigger=trigger
+    )
 
 
 def tick_due_schedules() -> dict:
@@ -355,8 +406,11 @@ def tick_due_schedules() -> dict:
 
         scan_key_warnings(db)
         # U1：审计日志保留清理（audit_retention_days 天前的记录；0 = 不清理）。
-        # 与 Q2/T2 的清理函数按表分区、互不干扰；异常内部兜底不外抛。
+        # Run22-B：运行历史 / 站内通知保留清理同挂此处（保留天数均读 DB 键值表，
+        # 未设置回落默认）；与 Q2/T2 的清理函数按表分区、互不干扰；异常内部兜底不外抛。
         audit_cleanup(db)
+        runs_cleanup(db)
+        notifications_cleanup(db)
         db.commit()
     return {"executed": executed, "count": len(executed)}
 
