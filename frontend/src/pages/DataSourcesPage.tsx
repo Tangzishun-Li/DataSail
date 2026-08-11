@@ -157,7 +157,11 @@ export default function DataSourcesPage() {
   const [editing, setEditing] = useState<DataSource | null>(null)
   const [showForm, setShowForm] = useState(false)
   const [showPwd, setShowPwd] = useState(false)
-  const [testing, setTesting] = useState<number | null>(null)
+  /** B21：测试中状态机——单行测试与批量测试共用同一集合；非空即视为有测试在跑 */
+  const [testingIds, setTestingIds] = useState<Set<number>>(new Set())
+  /** B21：批量测试进行中（禁用「全部测试」防连点，行内测试按钮同步禁用防并发） */
+  const [batchTesting, setBatchTesting] = useState(false)
+  const isTesting = (id: number) => testingIds.has(id)
   const [deleting, setDeleting] = useState<DataSource | null>(null)
   const [refs, setRefs] = useState<{ total: number; flows: { id: number; name: string }[] } | null>(null)
   const [refsLoading, setRefsLoading] = useState(false)
@@ -246,20 +250,52 @@ export default function DataSourcesPage() {
     }
   }
 
-  /** H3：测试连接结果落库；用响应里的 tested_at 即时刷新卡片徽标（失败 400 的 detail 也带 tested_at） */
-  const test = async (id: number) => {
-    setTesting(id)
+  /**
+   * H3/B21：测试单条连接并落库健康状态；返回是否成功（批量汇总用）。
+   * 单行测试与批量测试共用同一流转：灰 → 蓝脉冲（测试中）→ 绿/红。
+   * 失败 400 的 detail 也带 tested_at，即时刷新卡片徽标。
+   * silent=true 时抑制单条 toast（批量场景由末尾汇总 toast 统一汇报）。
+   */
+  const test = async (id: number, opts: { silent?: boolean } = {}): Promise<boolean> => {
+    setTestingIds((prev) => new Set(prev).add(id))
+    let ok = false
     try {
       const r = await dataSourceApi.test(id)
       setItems((prev) => prev.map((ds) => (ds.id === id ? { ...ds, last_test_ok: true, last_tested_at: r.tested_at ?? new Date().toISOString() } : ds)))
-      toast.success(`数据源 #${id}: ${r.message}`)
+      ok = true
+      if (!opts.silent) toast.success(`数据源 #${id}: ${r.message}`)
     } catch (err: any) {
       const detail = err?.message
       const testedAt = detail && typeof detail === 'object' ? detail.tested_at : undefined
       setItems((prev) => prev.map((ds) => (ds.id === id ? { ...ds, last_test_ok: false, last_tested_at: testedAt ?? new Date().toISOString() } : ds)))
-      toast.error(`数据源 #${id}: ${detail && typeof detail === 'object' ? detail.message : detail}`)
+      if (!opts.silent) toast.error(`数据源 #${id}: ${detail && typeof detail === 'object' ? detail.message : detail}`)
     } finally {
-      setTesting(null)
+      setTestingIds((prev) => {
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
+    }
+    return ok
+  }
+
+  /** B21：一键全部测试——串行逐条调用既有测试端点（避免并发打爆连接），结束 toast 汇总「N 个成功 / M 个失败」。 */
+  const testAll = async () => {
+    if (batchTesting || testingIds.size > 0 || items.length === 0) return
+    setBatchTesting(true)
+    const results: { name: string; ok: boolean }[] = []
+    try {
+      for (const ds of items) {
+        results.push({ name: ds.name, ok: await test(ds.id, { silent: true }) })
+      }
+    } finally {
+      setBatchTesting(false)
+    }
+    const failed = results.filter((r) => !r.ok)
+    if (failed.length === 0) {
+      toast.success(`全部测试通过：${results.length} 个成功 / 0 个失败`)
+    } else {
+      toast.error(`测试完成：${results.length - failed.length} 个成功 / ${failed.length} 个失败：${failed.map((f) => `「${f.name}」`).join('、')}`)
     }
   }
 
@@ -350,9 +386,20 @@ export default function DataSourcesPage() {
             连接外部业务库，供流程节点查询。连接密码加密存储。
           </p>
         </div>
-        <button onClick={openCreate} className="btn btn-primary">
-          新增数据源
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={testAll}
+            disabled={batchTesting || testingIds.size > 0 || items.length === 0}
+            data-testid="ds-test-all"
+            className="btn"
+            title={items.length === 0 ? '暂无数据源' : batchTesting ? '测试进行中…' : '串行测试全部数据源连接'}
+          >
+            {batchTesting ? '测试中…' : '全部测试'}
+          </button>
+          <button onClick={openCreate} className="btn btn-primary">
+            新增数据源
+          </button>
+        </div>
       </div>
 
       {/* F4：标签筛选条（仅当存在标签时展示；点击切换筛选） */}
@@ -431,8 +478,8 @@ export default function DataSourcesPage() {
           {filteredItems.map((ds) => (
             <div key={ds.id} className="card card-hover rounded-[14px] flex flex-col p-4">
               <div className="flex items-center gap-2">
-                <StatusDot state={testing === ds.id ? 'testing' : ds.last_test_ok === true ? 'ok' : ds.last_test_ok === false ? 'fail' : 'none'} />
-                <HealthBadge ds={ds} testing={testing === ds.id} />
+                <StatusDot state={isTesting(ds.id) ? 'testing' : ds.last_test_ok === true ? 'ok' : ds.last_test_ok === false ? 'fail' : 'none'} />
+                <HealthBadge ds={ds} testing={isTesting(ds.id)} />
                 <span className="truncate text-[15px] font-semibold text-[var(--text)]">{ds.name}</span>
                 <span className={`badge ds-fade-in ml-auto inline-flex shrink-0 items-center gap-1.5 ${DB_BADGE[ds.db_type] || ''}`}>
                   <span className="h-1.5 w-1.5 rounded-full" style={{ background: DB_DOT[ds.db_type] || '#a1a1aa' }} />
@@ -468,8 +515,8 @@ export default function DataSourcesPage() {
                 <button onClick={() => openBrowse(ds)} className="btn text-[11px]">
                   浏览
                 </button>
-                <button onClick={() => test(ds.id)} disabled={testing === ds.id} className="btn flex-1 justify-center text-[11px]">
-                  {testing === ds.id ? '测试中…' : '测试连接'}
+                <button onClick={() => test(ds.id)} disabled={batchTesting || isTesting(ds.id)} className="btn flex-1 justify-center text-[11px]">
+                  {isTesting(ds.id) ? '测试中…' : '测试连接'}
                 </button>
                 <button onClick={() => openEdit(ds)} className="btn text-[11px]">
                   编辑
