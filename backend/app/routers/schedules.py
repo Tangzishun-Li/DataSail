@@ -27,9 +27,10 @@ from .deps import get_current_user, get_owned_or_404
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
 
 
-def _row(s: FlowSchedule, flow_name: str = "", last_run: FlowRun | None = None) -> dict:
+def _row(s: FlowSchedule, flow_name: str = "", last_run: FlowRun | None = None, flow_latest_version: str = "") -> dict:
     """序列化单条调度。last_run 为该任务最近一次运行（source=schedule 且 schedule_id 匹配），
-    None 表示从未运行——last_run_at/last_status/last_duration_s/last_run_id 全为 None。"""
+    None 表示从未运行——last_run_at/last_status/last_duration_s/last_run_id 全为 None。
+    flow_latest_version 为流程当前已发布版本（N5：调度绑定版本落后提示用）。"""
     return {
         "id": s.id,
         "name": s.name,
@@ -50,6 +51,8 @@ def _row(s: FlowSchedule, flow_name: str = "", last_run: FlowRun | None = None) 
         "created_at": s.created_at.isoformat() if s.created_at else None,
         "updated_at": s.updated_at.isoformat() if s.updated_at else None,
         "flow_name": flow_name,
+        # N5：流程当前已发布版本（判断「调度绑定版本是否落后」用）
+        "flow_latest_version": flow_latest_version,
         "owner_id": s.owner_id,
     }
 
@@ -148,11 +151,11 @@ def list_schedules(
     if enabled is not None:
         q = q.filter(FlowSchedule.enabled == enabled)
     items = q.order_by(FlowSchedule.id.desc()).all()
-    flow_names = {
-        f.id: f.name for f in db.query(Flow).filter(Flow.id.in_([s.flow_id for s in items])).all()
-    } if items else {}
+    flows = db.query(Flow).filter(Flow.id.in_([s.flow_id for s in items])).all() if items else []
+    flow_names = {f.id: f.name for f in flows}
+    flow_latest = {f.id: f.current_version for f in flows}
     last_runs = _latest_run_map(db, [s.id for s in items])
-    return [_row(s, flow_names.get(s.flow_id, ""), last_runs.get(s.id)) for s in items]
+    return [_row(s, flow_names.get(s.flow_id, ""), last_runs.get(s.id), flow_latest.get(s.flow_id, "")) for s in items]
 
 
 @router.get("/next_runs")
@@ -205,7 +208,7 @@ def create_schedule(
     )
     db.commit()
     db.refresh(s)
-    return _row(s, flow.name, _latest_run_map(db, [s.id]).get(s.id))
+    return _row(s, flow.name, _latest_run_map(db, [s.id]).get(s.id), flow.current_version)
 
 
 @router.patch("/{schedule_id}", response_model=ScheduleOut)
@@ -230,7 +233,7 @@ def patch_schedule(
     db.commit()
     db.refresh(s)
     flow = db.get(Flow, s.flow_id)
-    return _row(s, flow.name if flow else "", _latest_run_map(db, [s.id]).get(s.id))
+    return _row(s, flow.name if flow else "", _latest_run_map(db, [s.id]).get(s.id), flow.current_version if flow else "")
 
 
 @router.post("/{schedule_id}/duplicate", response_model=ScheduleOut, status_code=201)
@@ -267,7 +270,7 @@ def duplicate_schedule(
     db.commit()
     db.refresh(copy)
     flow = db.get(Flow, copy.flow_id)
-    return _row(copy, flow.name if flow else "")
+    return _row(copy, flow.name if flow else "", None, flow.current_version if flow else "")
 
 
 @router.delete("/{schedule_id}", status_code=204)
