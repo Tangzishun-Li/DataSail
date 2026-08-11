@@ -1,7 +1,65 @@
 # Changelog — DataSail 数帆
 
-> 版本号以 backend APP_VERSION 为单一来源（1.1.0），各端展示版本一律从后端读取，不在多处硬编码。
+> 版本号以 backend APP_VERSION 为单一来源（1.2.0），各端展示版本一律从后端读取，不在多处硬编码。
 > 变更记录按语义化版本组织（MAJOR.MINOR.PATCH），发布规范见 [docs/versioning.md](docs/versioning.md)。
+
+## [1.2.0] — 对应 Run17.5/18/18.5 批次（运维补充 × 前后端健壮性 × 数据安全与发行）
+
+> 本版本对应 Run17.5（H1-H5 五卡）、Run18（I1-I5+R3 六卡）、Run18.5（J1-J4/K1-K3/L1-L5/M1-M4 十六卡）
+> 三个迭代批次共 27 张卡，功能明细见 docs/轨迹日志.md 的 Run 17.5 / Run 18 / Run 18.5 落地结果段。
+> 回归全绿（699 pytest + 9 个 Playwright 冒烟脚本 166 断言 0 JS error + tsc/vite build）后定档发布，
+> 正式解决 INTEG18.5 遗留 1「CHANGELOG 未升版——版本定档并入下次版本卡」。
+> 注：AFFiNE 借鉴批（11 卡）与 Run18.19 波次（10 卡）亦已并入 main，按版本卡定档惯例（INTEG18.5
+> 遗留 1 延续约定）其明细随后续版本卡补记，功能见 docs/轨迹日志.md 对应落地结果段。
+
+### Added
+
+- **Run17.5 运维补充（H1-H5）**
+  - H1 运行历史清理：DELETE /api/runs/{id} 单条删除 + POST /api/runs/cleanup 批量清理（保留最近 N 条策略，二次确认 + Toast 计数）+ MonitorPage 删除/清理入口
+  - H2 API Key 使用审计：last_used_at/last_used_source 落库 + ApiKeysPage 最近使用列（按最近使用排序）
+  - H3 数据源健康持久化：last_tested_at/last_test_ok 落库 + 列表健康徽标（灰/绿/红三态 + 异常汇总条）
+  - H4 快捷键速查面板：? 键 / 标题栏按钮唤起 19 项速查面板（与代码实现一一对应）
+  - H5 分享链接管理：GET /api/shares 全部活跃分享一览 + DELETE /api/shares/{flow_id} 一键撤销 + SharesDialog 弹窗（剩余天数倒计时，撤销后原链 404）
+- **Run18 前后端健壮性（I1-I5 + R3）**
+  - I1 SSE 实时通道：/api/events 长连接推送运行/通知事件，替换 30s 轮询（运行结束、通知红点即时刷新，指数退避重连）
+  - I2 前端请求层健壮性：api() 默认 15s 超时（timeoutMs 可覆盖）+ 调用方 AbortSignal 可取消 + GET 幂等请求失败重试 1 次（指数退避 500ms，非 GET 不重试）+ 统一网络错误提示（超时/断网/5xx/4xx 友好中文）
+  - I3 Webhook 投递保障：失败指数退避重试（1s/5s/30s×3）+ webhook_deliveries 投递日志（每次尝试落一条）+ deliveries 列表端点（最近 20 条，归属隔离）+ 全败写 run_failed 站内通知（1h 去重）
+  - I4 运行结果导出：GET /api/runs/{id}/export CSV/JSON（CSV utf-8-sig BOM 中文原样）+ 详情抽屉导出按钮（复用结果快照）
+  - I5 开放端口流式输出：stream=1 chunked 响应 + MAX_STREAM_ROWS 截断（meta total/truncated/truncated_at，stream×page 400 互斥，roadmap P1 #8 务实版）
+  - R3 前后端契约审计：types.ts 类型漂移修复 + client.ts 方法返回类型化 + 审查文档 docs/audit-run18-contract.md
+- **Run18.5 数据安全 × 发行成熟度 × 运行治理（J1-J4 / K1-K3 / L1-L5 / M1-M4）**
+  - J1 全量备份/恢复：POST /api/backup/export（可见流程含版本历史/数据源/定时任务/用户偏好，密码仅 Fernet 密文绝不落明文）+ POST /api/backup/import（dry_run 预览不落库 → 正式导入 old→new ID 重映射 + 名称冲突 error=409/overwrite=覆盖 + 逐条校验 422 + 审计落库）+ 设置页「数据备份」页签（导出下载/选文件预览/确认恢复）
+  - J2 桌面端更新体验：发现新版本弹窗（新版本号/更新说明摘要）+ 一键前往下载（自动更新务实版，Web 降级 window.open）
+  - J3 官网补全：下载区 + 桌面端快速上手 + 更新日志入口 + FAQ 增至 7 条
+  - J4 监控运行趋势图：/api/stats/trend 按天聚合 + SVG 迷你柱状图（近 7/30 天切换）
+  - K1 流程列表批量管理：名称搜索 + 多选批量删除/导出 DSL
+  - K2 AI 运行错误分析：试运行失败一键归因 + 修复建议
+  - K3 定时任务增强：复制调度 + 多选批量启停/删除
+  - L1 Webhook 投递签名校验：HMAC-SHA256 + 共享密钥轮换 + 时间戳防重放
+  - L2 运行取消/停止：POST /api/runs/{id}/cancel + MonitorPage 取消入口
+  - L3 定时任务上次运行反馈：last_run_at/last_status 落调度列表 + 状态徽标
+  - L4 Webhook 触发限流：per-token 60/min + 429/Retry-After
+  - L5 运行历史一键重跑：POST /api/runs/{id}/rerun 复用参数快照 + RunDetailDrawer 重跑按钮
+  - M1 全站时间戳时区修复：naive UTC 补 Z 解析，列表/运行/审计时间消除 8 小时偏差
+  - M2 Webhook 测试触发：WebhookDialog 内置测试入口（currentParams 画布参数快照）+ 触发响应带 run_id 直达调用记录
+  - M3 流程图导出图片：SVG（无 script）/PNG（2 倍尺寸）导出 + 大流程确认框（提交信息误标为 M2，内容与回归均正确）
+  - M4 节点级输出落库：node_outputs 从仅 debug 扩展至 schedule/webhook/open 全路径（大结果截断/失败节点定位/老数据降级）
+
+### Changed
+
+- 版本号 1.1.0 → 1.2.0（Run17.5/18/18.5 功能批次，语义化 MINOR 递增）；单一来源 backend `APP_VERSION`，
+  同步 pyproject / frontend·desktop package.json（含 lockfile）/ tauri.conf.json / Cargo.toml(+lock) /
+  test_meta / e2e 断言（O1 版本专项 / INTEG 综合 / J2 更新体验）
+- README 状态行版本 v0.1.0 → v1.2.0（S1 卡 t_d6a8d985 的功能矩阵补齐在其分支上，随后续合并落地；
+  本卡仅修正版本号引用，矩阵未重写）
+- 官网「当前版本」展示（website/index.html）与更新源 update.json 待 v1.2.0 实际打包发布（tag + Release）时同步
+
+### Fixed
+
+- 本版本无独立缺陷修复批次：M1 全站时间戳时区修复（8 小时偏差）与 R3 前后端契约审计修复
+  均随对应功能批次卡一并并入（见上 Added 各批条目），延续 v1.1.0 的批次内修复惯例
+
+---
 
 ## [1.1.0] — 对应 Run17 批次（画板细节 × 数据治理 × 发行成熟度）
 
