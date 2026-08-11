@@ -39,6 +39,37 @@ def _day_bucket(dt: datetime) -> date:
     return dt.astimezone(SHANGHAI).date()
 
 
+def _key_secret(raw: str) -> tuple[str, str]:
+    """密钥体 → (sha256 哈希, 前 10 位前缀)。create / rotate 共用同一套生成逻辑。"""
+    return hashlib.sha256(raw.encode()).hexdigest(), raw[:10]
+
+
+def _issue_key_record(
+    db: Session,
+    *,
+    name: str,
+    flow_id: int | None,
+    expires_at,
+    rate_limit_per_minute: int,
+    owner_id: int,
+) -> tuple[ApiKey, str]:
+    """生成新密钥体并构造 ApiKey 记录（明文仅本次返回，落库只存 sha256 哈希）。"""
+    raw = generate_api_key()
+    key_hash, key_prefix = _key_secret(raw)
+    api_key = ApiKey(
+        name=name,
+        key_hash=key_hash,
+        key_prefix=key_prefix,
+        flow_id=flow_id,
+        expires_at=expires_at,
+        rate_limit_per_minute=rate_limit_per_minute,
+        owner_id=owner_id,
+    )
+    db.add(api_key)
+    db.flush()
+    return api_key, raw
+
+
 @router.get("", response_model=list[ApiKeyOut])
 def list_api_keys(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     q = db.query(ApiKey)
@@ -130,22 +161,43 @@ def create_api_key(body: ApiKeyCreate, request: Request, db: Session = Depends(g
     if body.flow_id is not None:
         # 绑定的流程必须在自己的可见范围内（管理员全量）
         get_owned_or_404(db, Flow, body.flow_id, user)
-    raw = generate_api_key()
-    key_hash = hashlib.sha256(raw.encode()).hexdigest()
-    api_key = ApiKey(
+    api_key, raw = _issue_key_record(
+        db,
         name=body.name,
-        key_hash=key_hash,
-        key_prefix=raw[:10],
         flow_id=body.flow_id,
         expires_at=body.expires_at,
         rate_limit_per_minute=body.rate_limit_per_minute,
         owner_id=user.id,
     )
-    db.add(api_key)
-    db.flush()
     # 只记名称/作用域，Key 明文绝不落审计
     write_audit(
         db, user, "create", "api_key", api_key.id,
+        {"name": api_key.name, "flow_id": api_key.flow_id}, ip=client_ip(request),
+    )
+    db.commit()
+    db.refresh(api_key)
+    return ApiKeyCreated(**ApiKeyOut.model_validate(api_key).model_dump(), key=raw)
+
+
+@router.post("/{key_id}/rotate", response_model=ApiKeyCreated)
+def rotate_api_key(
+    key_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """轮换 API Key（O7）：同一条记录换新密钥体，旧密钥体立即失效（哈希已更新）。
+
+    保留 name/flow_id/rate_limit_per_minute/expires_at/enabled 全部元数据与
+    id / created_at / last_used_at（审计连续性）；被禁用的 Key 也可轮换
+    （轮换 ≠ 启用）。响应与 POST 创建同构，新明文仅此一次返回。
+    """
+    api_key = get_owned_or_404(db, ApiKey, key_id, user)
+    raw = generate_api_key()
+    api_key.key_hash, api_key.key_prefix = _key_secret(raw)
+    # 只记名称/作用域，Key 明文绝不落审计
+    write_audit(
+        db, user, "rotate", "api_key", api_key.id,
         {"name": api_key.name, "flow_id": api_key.flow_id}, ip=client_ip(request),
     )
     db.commit()
