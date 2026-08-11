@@ -3238,10 +3238,13 @@ function WebhookDialog({
   const [triggerResult, setTriggerResult] = useState<{ ok: boolean; text: string } | null>(null)
   /** A4：破坏性操作（重新生成/撤销/轮换/撤销密钥）需二次确认 */
   const [confirm, setConfirm] = useState<'regenerate' | 'revoke' | 'rotate-secret' | 'revoke-secret' | null>(null)
-  /* ---------- O2：投递记录（I3 后端 GET /webhook/deliveries 已就绪；与 M2 测试触发按钮区分区） ---------- */
+  /* ---------- O2：投递记录（I3 后端 GET /webhook/deliveries 已就绪；Run26-B 分页加载更早） ---------- */
   const [deliveries, setDeliveries] = useState<WebhookDelivery[] | null>(null) // null = 未加载
   const [delivErr, setDelivErr] = useState('')
   const [delivBusy, setDelivBusy] = useState(false)
+  /** Run26-B：投递总条数（hasMore = deliveries.length < delivTotal）+ 加载更早中标记 */
+  const [delivTotal, setDelivTotal] = useState(0)
+  const [delivLoadingMore, setDelivLoadingMore] = useState(false)
   const [expandedDelivId, setExpandedDelivId] = useState<number | null>(null)
 
   const load = async () => {
@@ -3258,17 +3261,21 @@ function WebhookDialog({
     load()
   }, [flowId])
 
-  /** O2：拉取最近 20 条投递日志（新 → 旧） */
-  const loadDeliveries = async () => {
+  /** O2：投递日志分页（Run26-B）——offset=0 拉最新一页替换列表；offset>0 追加更早一页 */
+  const loadDeliveries = async (offset = 0) => {
     setDelivErr('')
-    setDelivBusy(true)
+    if (offset === 0) setDelivBusy(true)
+    else setDelivLoadingMore(true)
     try {
-      setDeliveries(await webhookApi.deliveries(flowId))
+      const r = await webhookApi.deliveries(flowId, { offset, limit: 20 })
+      setDeliveries((prev) => (offset === 0 ? r.items : [...(prev ?? []), ...r.items]))
+      setDelivTotal(r.total)
     } catch (e: any) {
       setDelivErr(e.message || '投递记录加载失败')
-      setDeliveries([])
+      if (offset === 0) setDeliveries([])
     } finally {
       setDelivBusy(false)
+      setDelivLoadingMore(false)
     }
   }
 
@@ -3531,12 +3538,18 @@ function WebhookDialog({
         </div>
 
 
-        {/* O2：投递记录（I3 后端 GET /webhook/deliveries 已就绪；与 M2 测试触发按钮区分区） */}
+        {/* O2：投递记录（I3 后端 GET /webhook/deliveries 已就绪；Run26-B 分页加载更早） */}
         {(info || token) && (
           <div className="rounded-md border border-[#333338] bg-[#1c1c20]">
             <div className="flex items-center justify-between border-b border-[#333338] px-3 py-1.5">
-              <span className="text-[11px] font-medium text-[#a1a1aa]">投递记录（最近 20 条）</span>
-              <button onClick={() => void loadDeliveries()} disabled={delivBusy} className="btn px-2 py-0.5 text-[10px]">
+              <span className="text-[11px] font-medium text-[#a1a1aa]">
+                投递记录{deliveries !== null ? `（共 ${delivTotal} 条）` : ''}
+              </span>
+              <button
+                onClick={() => void loadDeliveries()}
+                disabled={delivBusy || delivLoadingMore}
+                className="btn px-2 py-0.5 text-[10px]"
+              >
                 {delivBusy ? '加载中…' : '刷新'}
               </button>
             </div>
@@ -3575,6 +3588,25 @@ function WebhookDialog({
                 ))}
               </ul>
             )}
+            {/* Run26-B：分页——有更多时「加载更早」追加，到底显示「已加载全部」（仿 NotificationCenter） */}
+            {deliveries !== null && deliveries.length > 0 &&
+              (deliveries.length < delivTotal ? (
+                <button
+                  onClick={() => void loadDeliveries(deliveries.length)}
+                  disabled={delivLoadingMore}
+                  className="m-3 w-[calc(100%-24px)] rounded-md border border-[var(--border)] bg-[var(--bg-hover)] py-1.5 text-[11px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg3)] hover:text-[var(--text)] disabled:cursor-wait disabled:opacity-60"
+                  data-testid="delivery-load-more"
+                >
+                  {delivLoadingMore ? '加载中…' : '加载更早'}
+                </button>
+              ) : (
+                <div
+                  className="px-4 py-2.5 text-center text-[10px] text-[var(--text-3)]"
+                  data-testid="delivery-end"
+                >
+                  已加载全部
+                </div>
+              ))}
           </div>
         )}
         <div className="hint">Webhook 只运行「已发布」的最新版本；未发布流程请先发布。运行记录可在「调用记录」中查看（来源：Webhook）。</div>

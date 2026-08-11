@@ -81,9 +81,10 @@ def _make_webhook(client, token: str, flow_id: int) -> str:
 
 
 def _deliveries(client, token: str, flow_id: int) -> list[dict]:
+    """投递日志（Run26-B 起返回 {items, total, offset, limit}，helper 解包 items）。"""
     r = client.get(f"/api/flows/{flow_id}/webhook/deliveries", headers=_auth(token))
     assert r.status_code == 200, r.text
-    return r.json()
+    return r.json()["items"]
 
 
 # ============ 成功：只记 1 次尝试 ============
@@ -303,3 +304,94 @@ def test_webhook_deliveries_limit_20(client, monkeypatch):
     # 站内通知仍只有 1 条（1h 去重）
     r = client.get("/api/notifications", headers=_auth(token))
     assert len([n for n in r.json()["items"] if n["kind"] == "run_failed" and n["flow_id"] == flow_id]) == 1
+
+
+# ============ Run26-B：offset/limit 分页 ============
+
+def test_webhook_deliveries_pagination(client, monkeypatch):
+    """造 25 条投递（24 次失败尝试 + 1 次成功）→ 默认第一页 20 条 → offset=20 拿剩余 5 条 → total=25。"""
+    import app.routers.webhooks as webhooks_mod
+
+    monkeypatch.setattr(webhooks_mod, "RETRY_BACKOFFS", (0, 0, 0))
+    real_build_engine = webhooks_mod.build_engine
+
+    class _FlakyEngine:
+        """前 24 次尝试抛网络类异常（24 条 failed），之后委托真实引擎（1 条 success）。"""
+
+        def __init__(self, inner):
+            self.inner = inner
+            self.calls = 0
+
+        def run(self, flow, params=None):
+            self.calls += 1
+            if self.calls <= 24:
+                raise RuntimeError("外部服务暂时不可用")
+            return self.inner.run(flow, params)
+
+    shared: dict = {}
+
+    def _flaky_build(db, **kwargs):
+        if "engine" not in shared:
+            shared["engine"] = _FlakyEngine(real_build_engine(db, **kwargs))
+        return shared["engine"]
+
+    monkeypatch.setattr(webhooks_mod, "build_engine", _flaky_build)
+
+    token = _login(client)
+    flow_id = _make_flow(client, token)  # 成功流程（constant → output）
+    url = _make_webhook(client, token, flow_id)
+
+    # 25 条 = 6 次失败调用 × 4 次尝试（24 条，网络异常 → 500）+ 第 7 次调用第 1 次尝试成功（1 条）
+    for _ in range(6):
+        r = client.post(url, json={})
+        assert r.status_code == 500, r.text
+    r = client.post(url, json={})
+    assert r.status_code == 200, r.text
+
+    # 默认参数：limit=20, offset=0 → 第一页 20 条，total=25
+    r = client.get(f"/api/flows/{flow_id}/webhook/deliveries", headers=_auth(token))
+    assert r.status_code == 200
+    body = r.json()
+    assert body["offset"] == 0 and body["limit"] == 20
+    assert body["total"] == 25
+    assert len(body["items"]) == 20
+    assert body["items"][0]["status"] == "success"  # 最新一条是成功触发
+
+    # offset=20 → 剩余 5 条（新 → 旧延续，无重叠）
+    r = client.get(f"/api/flows/{flow_id}/webhook/deliveries?offset=20", headers=_auth(token))
+    assert r.status_code == 200
+    body2 = r.json()
+    assert body2["offset"] == 20 and body2["limit"] == 20
+    assert body2["total"] == 25
+    assert len(body2["items"]) == 5
+    ids1 = [d["id"] for d in body["items"]]
+    ids2 = [d["id"] for d in body2["items"]]
+    assert set(ids1).isdisjoint(ids2)
+    assert min(ids1) > max(ids2)  # 第一页最新，第二页更早
+
+    # limit 显式传 25 → 一页拿全（含 offset 回显）
+    r = client.get(f"/api/flows/{flow_id}/webhook/deliveries?limit=25&offset=3", headers=_auth(token))
+    assert r.status_code == 200
+    body3 = r.json()
+    assert body3["offset"] == 3 and body3["limit"] == 25
+    assert len(body3["items"]) == 22
+
+    # limit 上限 100 / 下限 1 由 Query 约束：超界 422
+    r = client.get(f"/api/flows/{flow_id}/webhook/deliveries?limit=101", headers=_auth(token))
+    assert r.status_code == 422
+    r = client.get(f"/api/flows/{flow_id}/webhook/deliveries?limit=0", headers=_auth(token))
+    assert r.status_code == 422
+    r = client.get(f"/api/flows/{flow_id}/webhook/deliveries?offset=-1", headers=_auth(token))
+    assert r.status_code == 422
+
+
+def test_webhook_deliveries_pagination_empty(client):
+    """无投递日志时：items 空数组 + total=0，结构完整。"""
+    token = _login(client)
+    flow_id = _make_flow(client, token)
+    _make_webhook(client, token, flow_id)
+
+    r = client.get(f"/api/flows/{flow_id}/webhook/deliveries", headers=_auth(token))
+    assert r.status_code == 200
+    body = r.json()
+    assert body == {"items": [], "total": 0, "offset": 0, "limit": 20}
