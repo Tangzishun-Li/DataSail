@@ -211,6 +211,78 @@ def test_notification_list_cursor_pagination(client):
     assert again == first
 
 
+# ---------------- Run24-B：按类型筛选（kind 参数） ----------------
+
+def test_notification_list_kind_filter(client):
+    """列表按 kind 筛选：只返回该类型；与 unread_only 叠加按「未读且该类型」过滤；
+    kind + 游标分页组合翻页只在该类型内；未读数接口支持按类型计数。"""
+    token = _login(client)
+    headers = _auth(token)
+    from app import notify
+    from app.models import User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        for i in range(3):
+            notify.create_notification(db, user_id=admin.id, kind="schedule_failed", title=f"SF{i}", body="")
+        notify.create_notification(db, user_id=admin.id, kind="run_failed", title="RF0", body="")
+        notify.create_notification(db, user_id=admin.id, kind="key_expiring", title="KE0", body="")
+        db.commit()
+
+    # kind 筛选：仅该类型，新 → 旧；其他类型互不影响
+    r = client.get("/api/notifications?kind=schedule_failed", headers=headers).json()
+    assert [n["title"] for n in r["items"]] == ["SF2", "SF1", "SF0"]
+    assert r["has_more"] is False
+    assert all(n["kind"] == "schedule_failed" for n in r["items"])
+    assert [n["title"] for n in client.get("/api/notifications?kind=run_failed", headers=headers).json()["items"]] == ["RF0"]
+    assert [n["title"] for n in client.get("/api/notifications?kind=key_expiring", headers=headers).json()["items"]] == ["KE0"]
+    # 不传 kind = 全部（兼容旧行为）
+    assert len(client.get("/api/notifications", headers=headers).json()["items"]) == 5
+
+    # 未读数按类型计数
+    assert client.get("/api/notifications/unread-count", headers=headers).json()["count"] == 5
+    assert client.get("/api/notifications/unread-count?kind=schedule_failed", headers=headers).json()["count"] == 3
+    assert client.get("/api/notifications/unread-count?kind=key_expiring", headers=headers).json()["count"] == 1
+
+    # 类型 + 未读叠加：标 KE0 已读后，「key_expiring 且未读」为空，其他类型不受影响
+    ke0 = client.get("/api/notifications?kind=key_expiring", headers=headers).json()["items"][0]
+    assert client.post(f"/api/notifications/{ke0['id']}/read", headers=headers).status_code == 200
+    assert client.get("/api/notifications?kind=key_expiring&unread_only=1", headers=headers).json()["items"] == []
+    assert len(client.get("/api/notifications?kind=schedule_failed&unread_only=1", headers=headers).json()["items"]) == 3
+    assert client.get("/api/notifications/unread-count?kind=key_expiring", headers=headers).json()["count"] == 0
+    assert client.get("/api/notifications/unread-count", headers=headers).json()["count"] == 4
+
+    # kind + 游标分页：RF0 + 61 条 = 62 条 run_failed → 首屏 50 + has_more，翻页剩余 12 条全为该类型
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        for i in range(61):
+            notify.create_notification(db, user_id=admin.id, kind="run_failed", title=f"RFB{i:02d}", body="")
+        db.commit()
+    first = client.get("/api/notifications?kind=run_failed&limit=50", headers=headers).json()
+    assert len(first["items"]) == 50 and first["has_more"] is True
+    last_id = first["items"][-1]["id"]
+    second = client.get(f"/api/notifications?kind=run_failed&limit=50&before_id={last_id}", headers=headers).json()
+    assert len(second["items"]) == 12 and second["has_more"] is False
+    assert all(n["kind"] == "run_failed" for n in second["items"])
+    assert all(n["id"] < last_id for n in second["items"])
+
+
+def test_notification_list_invalid_kind_400(client):
+    """非法 kind → 400（列表与未读数接口都校验，不落查询）。"""
+    token = _login(client)
+    headers = _auth(token)
+    r = client.get("/api/notifications?kind=bogus", headers=headers)
+    assert r.status_code == 400
+    assert "未知通知类型" in r.json()["detail"]
+    r = client.get("/api/notifications?kind=run_failed&unread_only=1&kind=xx", headers=headers)
+    # FastAPI 重复参数取最后值 → 仍非法 → 400
+    assert r.status_code == 400
+    r = client.get("/api/notifications/unread-count?kind=schedule_failedx", headers=headers)
+    assert r.status_code == 400
+    # 合法 kind 不受影响
+    assert client.get("/api/notifications?kind=run_failed", headers=headers).status_code == 200
+
+
 # ---------------- 写入去重 ----------------
 
 def test_notify_schedule_failed_dedupe_and_owner_skip(client):
