@@ -7,7 +7,7 @@ import FlowCanvas, { nodeSearchActive } from '../../components/FlowCanvas'
 import { clearFlowContext, commandPaletteActive, registerFlowContext } from '../../components/CommandPalette'
 import JsonEditor from '../../components/JsonEditor'
 import ShareDialog from '../../components/ShareDialog'
-import { CanvasSkeleton, LoadError, TableSkeleton } from '../../components/Skeleton'
+import { CanvasSkeleton, LoadError, SkeletonBlock, TableSkeleton } from '../../components/Skeleton'
 import TemplatePickerModal from '../../components/TemplatePickerModal'
 import type { TemplatePick } from '../../components/TemplatePickerModal'
 import VersionHistoryModal from '../../components/VersionHistoryModal'
@@ -3542,7 +3542,11 @@ function WebhookDialog({
             </div>
             {delivErr && <div className="border-b border-[#333338] px-3 py-1.5 text-[11px] text-[#fca5a5]">{delivErr}</div>}
             {deliveries === null ? (
-              <div className="px-3 py-2.5 text-[11px] text-[#6f6f78]">加载中…</div>
+              <div className="space-y-1.5 px-3 py-2.5" data-testid="skeleton" role="status" aria-busy="true" aria-label="加载中">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <SkeletonBlock key={i} className="h-3 w-full" />
+                ))}
+              </div>
             ) : deliveries.length === 0 ? (
               <div className="px-3 py-2.5 text-[11px] text-[#6f6f78]">暂无投递记录，触发一次 Webhook 后可见</div>
             ) : (

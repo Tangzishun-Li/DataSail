@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { auditApi } from '../api/client'
 import { fmtTime } from '../lib/time'
+import { LoadError, TableSkeleton } from '../components/Skeleton'
 import {
   AUDIT_ACTION_LABEL,
   AUDIT_RESOURCE_LABEL,
@@ -51,6 +52,8 @@ export default function AuditLogsPage() {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
   const [loading, setLoading] = useState(false)
+  /** D2：列表加载失败态（与导出类 error 分离；失败显示 LoadError + 重试） */
+  const [loadError, setLoadError] = useState('')
   const [error, setError] = useState('')
   // 筛选表单（与已应用的查询分离：改条件后点「查询」才生效）
   const [form, setForm] = useState({ user: '', action: '', resource: '', startDate: '', endDate: '' })
@@ -59,7 +62,7 @@ export default function AuditLogsPage() {
 
   const load = useCallback(async () => {
     setLoading(true)
-    setError('')
+    setLoadError('')
     try {
       const r = await auditApi.list({
         ...query,
@@ -71,7 +74,7 @@ export default function AuditLogsPage() {
       setItems(r.items)
       setTotal(r.total)
     } catch (err: any) {
-      setError(err.message || '加载失败')
+      setLoadError(err.message || '加载失败')
     } finally {
       setLoading(false)
     }
@@ -194,62 +197,61 @@ export default function AuditLogsPage() {
       </div>
 
       {/* 日志表格 */}
-      <div className="card overflow-x-auto">
-        <table className="tbl">
-          <thead>
-            <tr>
-              <th>时间</th>
-              <th>用户</th>
-              <th>操作</th>
-              <th>资源</th>
-              <th>资源 ID</th>
-              <th>详情</th>
-              <th>IP</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((it) => (
-              <tr key={it.id}>
-                <td className="whitespace-nowrap text-[var(--text-2)]">
-                  {fmtTime(it.created_at, '-')}
+      {loading && items.length === 0 ? (
+        <TableSkeleton rows={6} cols={7} />
+      ) : loadError && items.length === 0 ? (
+        <LoadError message={`审计日志加载失败：${loadError}`} onRetry={load} />
+      ) : (
+        <div className="card overflow-x-auto">
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>用户</th>
+                <th>操作</th>
+                <th>资源</th>
+                <th>资源 ID</th>
+                <th>详情</th>
+                <th>IP</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((it) => (
+                <tr key={it.id}>
+                  <td className="whitespace-nowrap text-[var(--text-2)]">
+                    {fmtTime(it.created_at, '-')}
 
-                </td>
-                <td className="whitespace-nowrap font-medium text-[var(--text)]">{it.username || `#${it.user_id ?? '?'}`}</td>
-                <td className="whitespace-nowrap">
-                  <span className={actionBadge(it.action)}>
-                    {AUDIT_ACTION_LABEL[it.action] || it.action}
-                  </span>
-                </td>
-                <td className="whitespace-nowrap text-[var(--text-2)]">
-                  {AUDIT_RESOURCE_LABEL[it.resource_type] || it.resource_type}
-                </td>
-                <td className="whitespace-nowrap text-[var(--text-3)]">{it.resource_id ?? '-'}</td>
-                <td
-                  className="max-w-[420px] truncate font-mono text-[11px] text-[var(--text-info)]"
-                  title={JSON.stringify(it.detail)}
-                >
-                  {detailText(it.detail)}
-                </td>
-                <td className="whitespace-nowrap font-mono text-[11px] text-[var(--text-3)]">{it.ip || '-'}</td>
-              </tr>
-            ))}
-            {items.length === 0 && !loading && (
-              <tr>
-                <td colSpan={7} className="py-10 text-center text-[var(--text-3)]">
-                  暂无审计记录
-                </td>
-              </tr>
-            )}
-            {loading && (
-              <tr>
-                <td colSpan={7} className="py-10 text-center text-[var(--text-3)]">
-                  加载中…
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+                  </td>
+                  <td className="whitespace-nowrap font-medium text-[var(--text)]">{it.username || `#${it.user_id ?? '?'}`}</td>
+                  <td className="whitespace-nowrap">
+                    <span className={actionBadge(it.action)}>
+                      {AUDIT_ACTION_LABEL[it.action] || it.action}
+                    </span>
+                  </td>
+                  <td className="whitespace-nowrap text-[var(--text-2)]">
+                    {AUDIT_RESOURCE_LABEL[it.resource_type] || it.resource_type}
+                  </td>
+                  <td className="whitespace-nowrap text-[var(--text-3)]">{it.resource_id ?? '-'}</td>
+                  <td
+                    className="max-w-[420px] truncate font-mono text-[11px] text-[var(--text-info)]"
+                    title={JSON.stringify(it.detail)}
+                  >
+                    {detailText(it.detail)}
+                  </td>
+                  <td className="whitespace-nowrap font-mono text-[11px] text-[var(--text-3)]">{it.ip || '-'}</td>
+                </tr>
+              ))}
+              {items.length === 0 && !loading && (
+                <tr>
+                  <td colSpan={7} className="py-10 text-center text-[var(--text-3)]">
+                    暂无审计记录
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* 分页 */}
       <div className="mt-4 flex items-center justify-between text-[12px] text-[var(--text-2)]">
