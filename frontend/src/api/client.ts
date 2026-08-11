@@ -18,6 +18,7 @@ import type {
   ScheduleRun,
   StatsOverview,
   StatsTrendItem,
+  ApiKeyUsageItem,
 } from '../types'
 
 const TOKEN_KEY = 'datasail_token'
@@ -573,6 +574,8 @@ export const apiKeyApi = {
       method: 'POST',
       body: JSON.stringify({ ids }),
     }),
+  /** Run24-C：每个 Key 的调用量统计（次数/成功率/近 7 天趋势/首次调用；days = 聚合窗口天数） */
+  usage: (days = 30) => api<ApiKeyUsageItem[]>(`/api/apikeys/usage?days=${days}`),
 }
 
 /** 开放端口 OpenAPI 文档（调试台/导入 Postman 用，登录态可访问） */

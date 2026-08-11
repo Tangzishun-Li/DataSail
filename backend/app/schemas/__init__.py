@@ -242,6 +242,30 @@ class ApiKeyBatchRequest(BaseModel):
     enabled: bool | None = None
 
 
+class ApiKeyUsageDaily(BaseModel):
+    """Run24-C：某 Key 某自然日（Asia/Shanghai）的调用次数。"""
+
+    date: str  # YYYY-MM-DD
+    total: int = 0
+
+
+class ApiKeyUsage(BaseModel):
+    """Run24-C：某 Key 在统计窗口内的调用聚合。
+
+    窗口口径与 stats 模块一致：按 days 参数（默认 30 天）过滤 flow_runs，
+    daily 固定为最近 7 个自然日（含今天，无数据日期补 0）。
+    first_used_at 为该 Key 全历史首次调用时间（窗口外也计入）。
+    """
+
+    api_key_id: int
+    total: int = 0
+    success: int = 0  # status == "ok"
+    failed: int = 0  # status == "error"
+    rate_limited: int = 0  # status == "rate_limited"
+    first_used_at: datetime | None = None
+    daily: list[ApiKeyUsageDaily] = Field(default_factory=list)
+
+
 class ScheduleCreate(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     flow_id: int
