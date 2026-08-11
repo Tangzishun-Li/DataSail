@@ -142,7 +142,7 @@ def _setup_published_flow(client, token, external_db) -> tuple[int, str]:
     return flow_id, "v1"
 
 
-def _make_schedule(client, token, flow_id, version="v1", cron="0 9 * * *", params=None, name="每日汇总"):
+def _make_schedule(client, token, flow_id, version="v1", cron="0 9 * * *", params=None, name="每日汇总", enabled=True):
     return client.post(
         "/api/schedules",
         json={
@@ -151,7 +151,7 @@ def _make_schedule(client, token, flow_id, version="v1", cron="0 9 * * *", param
             "version": version,
             "cron": cron,
             "params": params or {"city": "Beijing"},
-            "enabled": True,
+            "enabled": enabled,
         },
         headers=_auth(token),
     )
@@ -603,3 +603,80 @@ def test_runs_list_schedule_id_excludes_other_sources(client, external_db):
     all_runs = client.get(f"/api/runs?flow_id={flow_id}", headers=_auth(token)).json()
     assert all_runs["total"] >= 2
     assert {it["source"] for it in all_runs["items"]} >= {"schedule", "debug"}
+
+
+# ---------- Run23-A：列表搜索（keyword）与状态筛选（enabled） ----------
+
+def _list_by(client, token, **params) -> list[dict]:
+    """带过滤参数的调度列表（FastAPI TestClient 的 params 直接映射 query 参数）。"""
+    r = client.get("/api/schedules", params=params or None, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_schedule_list_keyword_matches_name_and_flow_name(client, external_db):
+    """keyword：大小写不敏感命中任务名或关联流程名；未命中返回空；空 keyword 等同全量。"""
+    token = _login(client)
+    flow_id, _version = _setup_published_flow(client, token, external_db)  # 流程「城市客户查询」
+    _make_schedule(client, token, flow_id, name="Daily Report", params={"city": "Beijing"})
+    _make_schedule(client, token, flow_id, name="周报导出", params={"city": "Shanghai"})
+
+    # 命中任务名（ASCII 大小写不敏感：daily 命中 Daily）
+    hit = _list_by(client, token, keyword="daily")
+    assert [s["name"] for s in hit] == ["Daily Report"]
+    # 中文任务名命中
+    hit = _list_by(client, token, keyword="周报")
+    assert [s["name"] for s in hit] == ["周报导出"]
+    # 命中关联流程名（flow_name=城市客户查询）→ 两条都出现
+    hit = _list_by(client, token, keyword="城市客户")
+    assert {s["name"] for s in hit} == {"Daily Report", "周报导出"}
+    assert all(s["flow_name"] == "城市客户查询" for s in hit)
+    # 未命中 → 空列表（非空状态提示依赖空数组）
+    assert _list_by(client, token, keyword="不存在的关键词xyz") == []
+    # 空白 keyword 视同不过滤
+    assert len(_list_by(client, token, keyword="  ")) == 2
+
+
+def test_schedule_list_enabled_filter(client, external_db):
+    """enabled=true/false 过滤，不传 = 全部（默认行为不变）。"""
+    token = _login(client)
+    flow_id, _version = _setup_published_flow(client, token, external_db)
+    _make_schedule(client, token, flow_id, name="启用甲")
+    _make_schedule(client, token, flow_id, name="启用乙")
+    _make_schedule(client, token, flow_id, name="暂停丙", enabled=False)
+
+    enabled_rows = _list_by(client, token, enabled=True)
+    assert {s["name"] for s in enabled_rows} == {"启用甲", "启用乙"}
+    disabled_rows = _list_by(client, token, enabled=False)
+    assert [s["name"] for s in disabled_rows] == ["暂停丙"]
+    assert len(_list_by(client, token)) == 3  # 不传 = 全部
+
+
+def test_schedule_list_keyword_enabled_stack_with_owner_isolation(client, external_db):
+    """keyword + enabled 叠加过滤，且普通用户只见本人任务（owner 隔离叠加不越界）。"""
+    admin = _login(client)
+    flow_id, _version = _setup_published_flow(client, admin, external_db)
+    _make_schedule(client, admin, flow_id, name="管理报表甲", enabled=True)
+    _make_schedule(client, admin, flow_id, name="管理报表乙", enabled=False)
+
+    # 普通用户 alice：建自己的流程 + 调度（与管理员同名关键词，验证隔离）
+    r = client.post(
+        "/api/users", json={"username": "alice", "password": "pass123456", "is_admin": False},
+        headers=_auth(admin),
+    )
+    assert r.status_code == 201, r.text
+    alice = _login(client, "alice", "pass123456")
+    alice_flow_id, alice_version = _setup_published_flow(client, alice, external_db)
+    _make_schedule(client, alice, alice_flow_id, name="个人报表甲", enabled=True)
+
+    # alice：keyword=报表 → 只见自己的 1 条（管理员两条不可见）
+    rows = _list_by(client, alice, keyword="报表")
+    assert [s["name"] for s in rows] == ["个人报表甲"]
+    # alice：keyword + enabled 叠加 → 仍只命中自己的启用任务
+    rows = _list_by(client, alice, keyword="报表", enabled=True)
+    assert [s["name"] for s in rows] == ["个人报表甲"]
+    # admin 同参数 → 管理员可见全部（含 alice 的启用任务；隔离只约束普通用户）
+    rows = _list_by(client, admin, keyword="报表", enabled=True)
+    assert {s["name"] for s in rows} == {"管理报表甲", "个人报表甲"}
+    # alice 空参数列表也只见本人（owner 隔离基线不受新参数影响）
+    assert len(_list_by(client, alice)) == 1

@@ -5,7 +5,7 @@ import EmptyState from '../components/EmptyState'
 import RunDetailDrawer from '../components/RunDetailDrawer'
 import RunHistoryDrawer from '../components/RunHistoryDrawer'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
-import { ConfirmDialog, Modal, Select, Toggle } from '../components/ui'
+import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
 import { toast } from '../lib/toast'
 import { fmtTime } from '../lib/time'
 import type { FlowRun, ScheduleItem, ScheduleRun } from '../types'
@@ -246,6 +246,23 @@ export default function SchedulesPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
+  /* Run23-A：名称/流程名搜索 300ms 防抖 + 启用状态筛选——走服务端 keyword/enabled 参数，
+     输入即时回显、过滤用防抖值（与 FlowsPage:107 同款防抖，搜索与筛选叠加生效） */
+  const [query, setQuery] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState('')
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQuery(query), 300)
+    return () => clearTimeout(t)
+  }, [query])
+  type StatusFilter = 'all' | 'enabled' | 'disabled'
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const filtering = debouncedQuery.trim() !== '' || statusFilter !== 'all'
+  /** 清除搜索和筛选（空态「清除」按钮用；防抖 300ms 后列表自动复原） */
+  const clearFilter = () => {
+    setQuery('')
+    setStatusFilter('all')
+  }
+
   // 表单（新建 / 编辑共用）
   const [editing, setEditing] = useState<ScheduleItem | null>(null)
   const [formOpen, setFormOpen] = useState(false)
@@ -316,11 +333,22 @@ export default function SchedulesPage() {
 
   const publishedFlows = useMemo(() => flows.filter((f) => f.current_version), [flows])
 
+  /** Run23-A：请求序号防竞态——搜索/筛选快速连发时只采纳最后一次响应的结果 */
+  const listReqRef = useRef(0)
   const load = async () => {
+    const reqId = ++listReqRef.current
     setLoading(true)
     setError('')
     try {
-      const [s, f] = await Promise.all([scheduleApi.list(), flowApi.list()])
+      const kw = debouncedQuery.trim()
+      const [s, f] = await Promise.all([
+        scheduleApi.list({
+          keyword: kw || undefined,
+          enabled: statusFilter === 'all' ? undefined : statusFilter === 'enabled',
+        }),
+        flowApi.list(),
+      ])
+      if (listReqRef.current !== reqId) return
       setItems(s)
       setFlows(f)
       // 刷新后剔除已被删除的选中项（保持勾选状态不漂移）
@@ -330,14 +358,17 @@ export default function SchedulesPage() {
         return next.size === prev.size ? prev : next
       })
     } catch (e: any) {
+      if (listReqRef.current !== reqId) return
       setError(e.message)
     } finally {
-      setLoading(false)
+      if (listReqRef.current === reqId) setLoading(false)
     }
   }
+  // 挂载 + 搜索/筛选变化（防抖后）重新拉取；增删改后的刷新仍直接调 load()
   useEffect(() => {
     load()
-  }, [])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debouncedQuery, statusFilter])
 
   /* Run19-E：工作台空态「新建定时任务」→ /schedules?new=1 直达新建弹窗（处理完即清参数，避免刷新重复弹） */
   const handledNewRef = useRef(false)
@@ -644,6 +675,57 @@ export default function SchedulesPage() {
         </button>
       </div>
 
+      {/* Run23-A：状态筛选（Segmented）+ 名称/流程名搜索（300ms 防抖，服务端过滤）——搜索与筛选叠加生效，与批量工具条共存 */}
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <Segmented<StatusFilter>
+          value={statusFilter}
+          onChange={setStatusFilter}
+          testIdPrefix="schedule-status"
+          options={[
+            { value: 'all', label: '全部' },
+            { value: 'enabled', label: '启用' },
+            { value: 'disabled', label: '暂停' },
+          ]}
+        />
+        <div className="relative ml-auto">
+          <svg
+            aria-hidden="true"
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+            width="12"
+            height="12"
+            viewBox="0 0 16 16"
+            fill="none"
+          >
+            <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+            <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+          <input
+            data-testid="schedule-search"
+            className={`input w-56 pl-7 ${query ? 'pr-7' : ''}`}
+            placeholder="搜索任务名或流程名…"
+            aria-label="搜索任务名或流程名"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setQuery('')
+            }}
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              title="清空搜索"
+              aria-label="清空搜索"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+            >
+              <svg width="9" height="9" viewBox="0 0 9 9" fill="none">
+                <path d="M2 2L7 7M7 2L2 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </button>
+          )}
+        </div>
+      </div>
+
       {error && (
         <div className="card mb-4 border-[var(--danger)]/40 p-3 text-[13px] text-[var(--text-danger)]">
           {error}
@@ -801,24 +883,49 @@ export default function SchedulesPage() {
               {items.length === 0 && (
                 <tr>
                   <td colSpan={8}>
-                    <EmptyState
-                      bare
-                      compact
-                      title="还没有定时任务"
-                      description="先发布一个流程，再新建定时任务，让它按 cron 周期自动跑起来并记录运行历史。"
-                      action={
-                        <button onClick={openCreate} className="btn btn-primary">
-                          新建定时任务
-                        </button>
-                      }
-                      secondaryAction={
-                        publishedFlows.length === 0 ? (
-                          <button onClick={() => navigate('/flows')} className="btn">
-                            去发布流程
+                    {filtering ? (
+                      /* Run23-A：搜索/筛选无结果——提示匹配范围 + 一键清除（区别于「还没有定时任务」全局空态） */
+                      <EmptyState
+                        bare
+                        compact
+                        dataTestId="schedule-empty-filtered"
+                        title="没有匹配的定时任务"
+                        description={`${
+                          debouncedQuery.trim()
+                            ? `没有名称或关联流程匹配「${debouncedQuery.trim()}」的定时任务`
+                            : '当前状态下没有定时任务'
+                        }${
+                          statusFilter !== 'all'
+                            ? `（筛选：${statusFilter === 'enabled' ? '启用' : '暂停'}）`
+                            : ''
+                        }，换个关键词或筛选条件试试。`}
+                        action={
+                          <button onClick={clearFilter} className="btn btn-primary" data-testid="btn-clear-filter">
+                            清除搜索和筛选
                           </button>
-                        ) : undefined
-                      }
-                    />
+                        }
+                      />
+                    ) : (
+                      <EmptyState
+                        bare
+                        compact
+                        dataTestId="schedule-empty"
+                        title="还没有定时任务"
+                        description="先发布一个流程，再新建定时任务，让它按 cron 周期自动跑起来并记录运行历史。"
+                        action={
+                          <button onClick={openCreate} className="btn btn-primary">
+                            新建定时任务
+                          </button>
+                        }
+                        secondaryAction={
+                          publishedFlows.length === 0 ? (
+                            <button onClick={() => navigate('/flows')} className="btn">
+                              去发布流程
+                            </button>
+                          ) : undefined
+                        }
+                      />
+                    )}
                   </td>
                 </tr>
               )}
