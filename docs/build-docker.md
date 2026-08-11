@@ -135,7 +135,26 @@ docker pull ghcr.io/<org>/datasail-backend:0.1.0
    （仅保留手动清理接口）。如需调整，在 compose 的 backend 服务 environment
    中追加该变量即可；`docker-compose.yml` 未显式列出时使用默认值 90。
 
-### 5.1 部署自愈（restart 策略与健康检查）
+### 5.1 多实例运行互斥（Run27-A，roadmap #12）
+
+默认 `docker-compose.yml` 为 backend 单副本 + worker 单副本：同一流程的并发
+运行互斥走进程内实现即可满足（backend 的 API 六入口、worker 的定时调度各自
+进程内互斥）。当 backend 以多 worker（`uvicorn --workers N`）或 Docker 多副本
+（`docker compose up --scale backend=N`）部署时，各进程互不感知，同一流程可能
+被并发触发（重 SQL 双跑、HTTP/写库节点双写）。此时开启 DB 级认领：
+
+- 在 compose 同目录 `.env` 设置 `DATASAIL_MULTI_INSTANCE_LOCK=true`（backend 与
+  worker 两个服务均已注入该变量，同时生效）。
+- 开启后 `acquire_flow_run/release_flow_run` 走 `flow_run_locks` 表认领
+  （claimed_by = 实例 id，默认进程 uuid，可用 `DATASAIL_INSTANCE_ID` 固定为
+  容器名便于排查），跨进程/跨容器互斥同一流程。
+- 孤儿锁自动回收：进程启动（init_db）时回收本实例遗留锁与全部超时锁；
+  认领时 `claimed_at` 超过 `DATASAIL_MULTI_INSTANCE_LOCK_TIMEOUT_SECONDS`
+  （默认 600s）的锁可被原子强占——进程崩溃残留不阻塞流程重新触发。
+- 开关关闭时保持既有进程内互斥行为，互不干扰；DB 认领失败（如锁表缺失）
+  自动降级进程内互斥，不阻断运行。
+
+### 5.2 部署自愈（restart 策略与健康检查）
 
 `docker-compose.yml` 中 5 个服务（postgres / redis / backend / worker / frontend）
 均配置了 `restart: unless-stopped`：
