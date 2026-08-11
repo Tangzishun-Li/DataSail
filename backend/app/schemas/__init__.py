@@ -117,6 +117,8 @@ class DataSourceOut(BaseModel):
     # H3 数据源健康状态：最近一次测试连接结果（None = 从未测试；失败也记录）
     last_tested_at: datetime | None = None
     last_test_ok: bool | None = None
+    # Run25-D 表头排序：创建时间（存量行由迁移默认值回填，恒非空）
+    created_at: datetime | None = None
 
     @field_validator("tags", mode="before")
     @classmethod
