@@ -1,5 +1,7 @@
-"""用户管理（仅管理员）：创建用户 / 重置密码 / 改角色 / 禁用启用。审计不落密码。"""
+"""用户管理（仅管理员）：创建用户 / 重置密码 / 改角色 / 禁用启用 / 批量启停。审计不落密码。"""
 from __future__ import annotations
+
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
@@ -7,9 +9,11 @@ from sqlalchemy.orm import Session
 from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..models import User
-from ..schemas import UserCreate, UserOut, UserPatch
+from ..schemas import BatchUserIdsRequest, UserCreate, UserOut, UserPatch
 from ..security import hash_password
 from .deps import require_admin
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
@@ -75,3 +79,66 @@ def patch_user(
     db.commit()
     db.refresh(user)
     return user
+
+
+def _batch_set_active(
+    body: BatchUserIdsRequest,
+    request: Request,
+    db: Session,
+    admin: User,
+    active: bool,
+) -> dict:
+    """Run23-D 批量启停公共实现：与 flows.py batchDelete 同款语义——ids 去重后逐条校验，
+    不存在跳过不报错，返回 {updated, skipped}；防自锁：禁用时包含当前管理员自己
+    一律跳过（reason=self_lock），避免管理员把自己锁在系统外。整批只落一条审计。"""
+    action = "batch_enable" if active else "batch_disable"
+    seen: set[int] = set()
+    updated = 0
+    skipped: list[dict] = []
+    for user_id in body.ids:
+        if user_id in seen:  # 同一请求内重复 id 只处理一次
+            continue
+        seen.add(user_id)
+        user = db.get(User, user_id)
+        if user is None:
+            skipped.append({"id": user_id, "reason": "not_found"})
+            continue
+        if not active and user.id == admin.id:
+            skipped.append({"id": user_id, "reason": "self_lock"})
+            continue
+        user.is_active = active
+        updated += 1
+    # 只落一条审计：action 区分启/停，detail 带本次实际处理的 id 列表与跳过明细（不含任何密码）
+    write_audit(
+        db, admin, action, "user", None,
+        {"ids": sorted(seen), "count": updated, "skipped": skipped},
+        ip=client_ip(request),
+    )
+    db.commit()
+    logger.info(
+        "users batch-%s updated=%s skipped=%s user=%s",
+        "enable" if active else "disable", updated, len(skipped), admin.username,
+    )
+    return {"updated": updated, "skipped": skipped}
+
+
+@router.post("/batch-disable")
+def batch_disable_users(
+    body: BatchUserIdsRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Run23-D 批量禁用用户：逐条校验，防自锁（拒绝包含自己，skipped 注明原因）。"""
+    return _batch_set_active(body, request, db, admin, active=False)
+
+
+@router.post("/batch-enable")
+def batch_enable_users(
+    body: BatchUserIdsRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Run23-D 批量启用用户：逐条校验，不存在跳过不报错。"""
+    return _batch_set_active(body, request, db, admin, active=True)

@@ -74,6 +74,35 @@ function SortHeader({
   )
 }
 
+/* Run23-D 多选：行首复选框（遵循全站「无原生 checkbox」约定，与 SchedulesPage K3 同款设计令牌自绘） */
+function RowCheck({ checked, onChange, title, testId }: { checked: boolean; onChange: () => void; title?: string; testId?: string }) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={checked}
+      aria-label={title}
+      title={title}
+      data-testid={testId}
+      onClick={(e) => {
+        e.stopPropagation()
+        onChange()
+      }}
+      className={`flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-[5px] border transition-all duration-150 ${
+        checked
+          ? 'border-[var(--accent)] bg-[var(--accent)] shadow-[0_0_8px_color-mix(in_srgb,var(--accent)_40%,transparent)]'
+          : 'border-[var(--border-strong)] bg-transparent hover:border-[var(--accent)]'
+      }`}
+    >
+      {checked && (
+        <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="white" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 8.5l3.2 3.2L13 4.5" />
+        </svg>
+      )}
+    </button>
+  )
+}
+
 export default function UsersPage() {
   const [users, setUsers] = useState<User[]>([])
   const [form, setForm] = useState({ username: '', password: '', is_admin: false })
@@ -81,6 +110,10 @@ export default function UsersPage() {
   const [resetTarget, setResetTarget] = useState<User | null>(null)
   const [resetPwd, setResetPwd] = useState('')
   const [disableTarget, setDisableTarget] = useState<User | null>(null)
+  /** Run23-D 批量启停：多选集合 / 批量请求中 / 批量禁用确认弹窗 */
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [batchBusy, setBatchBusy] = useState(false)
+  const [batchDisableOpen, setBatchDisableOpen] = useState(false)
   const me = getMe()
   /** D2：列表加载态 / 加载失败态 */
   const [loading, setLoading] = useState(true)
@@ -190,6 +223,43 @@ export default function UsersPage() {
     }
   }
 
+  /** Run23-D 多选：全选本页（当前过滤+排序视图） ↔ 清空 */
+  const allSelected = sortedRows.length > 0 && selected.size === sortedRows.length
+  const toggleAll = () => setSelected(allSelected ? new Set() : new Set(sortedRows.map((u) => u.id)))
+  const toggleOne = (id: number) =>
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  /** 防自锁提示：选中集合含当前管理员自己 → 批量禁用按钮置灰并说明原因 */
+  const selectedHasSelf = me != null && [...selected].some((id) => id === me.id)
+
+  /** 批量禁用/启用：一次请求提交全部 id，后端逐条校验返回 {updated, skipped}（防自锁后端兜底） */
+  const batchSetActive = async (enable: boolean) => {
+    if (batchBusy) return
+    setBatchBusy(true)
+    setBatchDisableOpen(false)
+    const ids = [...selected]
+    try {
+      const r = enable ? await usersApi.batchEnable(ids) : await usersApi.batchDisable(ids)
+      const verb = enable ? '启用' : '禁用'
+      const skipNote =
+        r.skipped.length > 0
+          ? `，跳过 ${r.skipped.length} 个（${r.skipped.map((s) => `#${s.id} ${s.reason}`).join('、')}）`
+          : ''
+      if (r.updated > 0) toast.success(`已批量${verb} ${r.updated} 个用户${skipNote}`)
+      else toast.error(`未${verb}任何用户${skipNote}`)
+    } catch (err: any) {
+      toast.error(err.message || '批量操作失败')
+    } finally {
+      setBatchBusy(false)
+      setSelected(new Set())
+      load()
+    }
+  }
+
   return (
     <div className="mx-auto max-w-6xl p-6">
       {/* 页面标题区：标题 + 说明 */}
@@ -276,9 +346,57 @@ export default function UsersPage() {
             </div>
           )}
           <div className="card ds-fade-in overflow-x-auto rounded-[14px]">
+            {/* Run23-D 批量工具栏：选中后出现（含自己时禁用按钮置灰，空选择时不渲染即天然禁用） */}
+            {selected.size > 0 && (
+              <div
+                data-testid="batch-toolbar"
+                className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] px-4 py-2.5"
+              >
+                <span className="text-[12px] text-[var(--text-2)]">
+                  已选 <span className="tnum font-medium text-[var(--text)]">{selected.size}</span> 项
+                </span>
+                <button
+                  onClick={() => setBatchDisableOpen(true)}
+                  disabled={batchBusy || selectedHasSelf}
+                  className="btn btn-danger px-2 py-1 text-[11px]"
+                  title={
+                    selectedHasSelf
+                      ? '选中的账号包含你自己，不能禁用自己'
+                      : '对选中的用户批量禁用，禁用后其登录立即失效'
+                  }
+                  data-testid="btn-batch-disable"
+                >
+                  批量禁用
+                </button>
+                <button
+                  onClick={() => batchSetActive(true)}
+                  disabled={batchBusy}
+                  className="btn btn-ok px-2 py-1 text-[11px]"
+                  title="对选中的用户批量启用，恢复其登录权限"
+                  data-testid="btn-batch-enable"
+                >
+                  批量启用
+                </button>
+                <button
+                  onClick={() => setSelected(new Set())}
+                  disabled={batchBusy}
+                  className="btn btn-ghost ml-auto px-2 py-1 text-[11px]"
+                >
+                  取消选择
+                </button>
+              </div>
+            )}
             <table className="tbl">
               <thead>
                 <tr>
+                  <th className="w-10">
+                    <RowCheck
+                      checked={allSelected}
+                      onChange={toggleAll}
+                      title={allSelected ? '取消全选' : '全选本页'}
+                      testId="user-check-all"
+                    />
+                  </th>
                   <SortHeader col="id" label="ID" sort={sort} onToggle={onSortToggle} />
                   <SortHeader col="username" label="用户名" sort={sort} onToggle={onSortToggle} />
                   <SortHeader col="is_admin" label="角色" sort={sort} onToggle={onSortToggle} />
@@ -293,6 +411,14 @@ export default function UsersPage() {
                 const isSelf = me?.id === u.id
                 return (
                   <tr key={u.id} className={isSelf ? 'group bg-[var(--bg2)]/60' : 'group odd:bg-white/[0.02]'}>
+                    <td>
+                      <RowCheck
+                        checked={selected.has(u.id)}
+                        onChange={() => toggleOne(u.id)}
+                        title={selected.has(u.id) ? `取消选择「${u.username}」` : `选择「${u.username}」`}
+                        testId={`user-check-${u.id}`}
+                      />
+                    </td>
                     <td className="tnum font-mono text-[var(--text-3)]">#{u.id}</td>
                     <td className="font-medium text-[var(--text)]">
                       {u.username}
@@ -342,7 +468,7 @@ export default function UsersPage() {
               })}
               {users.length === 0 && (
                 <tr>
-                  <td colSpan={7}>
+                  <td colSpan={8}>
                     <EmptyState
                       bare
                       compact
@@ -365,7 +491,7 @@ export default function UsersPage() {
               )}
               {filtered.length === 0 && query.trim() && (
                 <tr>
-                  <td colSpan={7}>
+                  <td colSpan={8}>
                     <EmptyState
                       bare
                       compact
@@ -425,6 +551,18 @@ export default function UsersPage() {
           danger
           onConfirm={() => toggleActive(disableTarget)}
           onClose={() => setDisableTarget(null)}
+        />
+      )}
+
+      {/* Run23-D 批量禁用确认 */}
+      {batchDisableOpen && (
+        <ConfirmDialog
+          title="批量禁用用户"
+          message={`确定禁用选中的 ${selected.size} 个用户？禁用后其将无法登录，已签发的登录态也会立即失效。`}
+          confirmText={`禁用 ${selected.size} 个`}
+          danger
+          onConfirm={() => batchSetActive(false)}
+          onClose={() => setBatchDisableOpen(false)}
         />
       )}
     </div>
