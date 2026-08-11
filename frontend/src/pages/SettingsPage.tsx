@@ -9,10 +9,12 @@ import {
   getCanvasBackground,
   getCanvasZoom,
   getControlsAutoCollapse,
+  getMagneticGuide,
   getPageSize,
   setCanvasBackground,
   setCanvasZoom,
   setControlsAutoCollapse,
+  setMagneticGuide,
   setPageSize,
 } from '../lib/prefs'
 import type { CanvasBackgroundPref, CanvasZoomPref, PageSizePref } from '../lib/prefs'
@@ -157,6 +159,8 @@ export default function SettingsPage() {
   /* H4：画布背景三档 + 缩放控件自动收起 */
   const [canvasBg, setCanvasBgState] = useState<CanvasBackgroundPref>(getCanvasBackground)
   const [controlsAutoCollapse, setControlsAutoCollapseState] = useState(getControlsAutoCollapse)
+  /* Run20-A：拖动对齐辅助线开关（localStorage 持久化，默认开） */
+  const [magneticGuide, setMagneticGuideState] = useState(getMagneticGuide)
 
   const onPageSize = (v: PageSizePref) => {
     setPageSize(v)
@@ -182,6 +186,12 @@ export default function SettingsPage() {
     setControlsAutoCollapse(v)
     setControlsAutoCollapseState(v)
     toast.success(v ? '缩放控件自动收起已开启' : '缩放控件自动收起已关闭')
+  }
+
+  const onMagneticGuide = (v: boolean) => {
+    setMagneticGuide(v)
+    setMagneticGuideState(v)
+    toast.success(v ? '已开启拖动对齐辅助线' : '已关闭拖动对齐辅助线')
   }
 
   /* ---------- Tab5 数据备份/恢复（J1 全量导出导入） ---------- */
@@ -417,6 +427,17 @@ export default function SettingsPage() {
                     </div>
                   </div>
                   <Segmented<CanvasBackgroundPref> value={canvasBg} onChange={onCanvasBg} options={CANVAS_BG_OPTIONS} />
+                </div>
+                <div className="h-px bg-[var(--border)]" />
+                {/* Run20-A：拖动对齐辅助线（localStorage 持久化，默认开） */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[13px] font-medium text-[var(--text)]">拖动对齐辅助线</div>
+                    <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                      拖动节点时与其它节点的边缘/中心线自动对齐（≤6px 吸附并显示参考线，优先于 16px 网格）；切换后重开画布生效
+                    </div>
+                  </div>
+                  <Toggle checked={magneticGuide} onChange={onMagneticGuide} title="拖动对齐辅助线" />
                 </div>
               </div>
             </div>

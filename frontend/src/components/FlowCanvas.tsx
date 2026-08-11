@@ -8,6 +8,7 @@ import {
   useNodesState,
   useReactFlow,
   useViewport,
+  ViewportPortal,
 } from '@xyflow/react'
 import type { Connection, Edge, Node, NodeProps, Viewport } from '@xyflow/react'
 import FlowNodeCard, { nodeAccent } from './FlowNodeCard'
@@ -21,7 +22,7 @@ import PropertyPanel from './PropertyPanel'
 import { conditionEdgeProps, convertNodeConfig, convertNodeLabel, dslToRf, newId, nodeDefaults, rfToDsl } from '../lib/dsl'
 import type { RFNodeData } from '../lib/dsl'
 import { NODE_SIZE, applyLayout, layoutSubgraph, needsLayout } from '../lib/layout'
-import { getCanvasBackground, getCanvasZoom, getControlsAutoCollapse } from '../lib/prefs'
+import { getCanvasBackground, getCanvasZoom, getControlsAutoCollapse, getMagneticGuide } from '../lib/prefs'
 import type { CanvasBackgroundPref } from '../lib/prefs'
 import type { DebugResult, FlowDSL, FlowGroup } from '../types'
 import { NODE_META, NOTE_COLORS } from '../types'
@@ -91,6 +92,16 @@ function ensureCanvasStyles() {
   border-color: #3a3a41;
   background: rgba(28, 28, 31, 0.95);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+/* ---- Run20-A 拖动对齐辅助线：--accent 半透明细线，不拦截指针。
+   ViewportPortal 渲染在视口变换层（.react-flow__viewport-portal）内：
+   z-index 500 = 高于连线（0）低于节点（拖动中节点被选中提升到 1000） ---- */
+.ds-flow-canvas .ds-guide-line {
+  position: absolute;
+  pointer-events: none;
+  background: var(--accent);
+  opacity: 0.6;
+  z-index: 500;
 }
 @media (prefers-reduced-motion: reduce) {
   .ds-flow-canvas .react-flow__node { transition: none !important; }
@@ -167,6 +178,62 @@ function inferNodeFields(id: string, nodes: Node[], edges: Edge[], seen: Set<str
 
 // 画布吸附网格（ComfyUI 风格：16px 对齐）
 const SNAP_GRID: [number, number] = [16, 16]
+
+/* ---------- Run20-A：拖动对齐辅助线（magnetic guideline） ----------
+ * 拖动节点时把四边（左/右/顶/底）与水平/垂直中心线同其它「未选中且未锁定」节点的对应线做
+ * ≤MAGNETIC_PX 阈值匹配：命中即显示贯穿画布的参考线（--accent 半透明细线，ViewportPortal
+ * 渲染在视口变换层内，z-index 高于连线低于节点），并把拖动中的节点吸附到精确对齐
+ * （参考线优先于 16px 网格，未命中回落到网格）。参考线是纯视觉辅助：不进 undo 历史、
+ * 不改变 DSL 拓扑；开关在设置页「默认配置」持久化（localStorage，默认开）。 */
+const MAGNETIC_PX = 6
+
+/** 对齐参考线：axis='x' 为竖线（左/中/右边缘对齐），value 为画布坐标；'y' 为横线（顶/中/底） */
+interface GuideLine {
+  axis: 'x' | 'y'
+  value: number
+}
+
+/** 节点实际宽高：优先 measured（渲染后实测值），否则 NODE_SIZE 类型估算兜底 */
+function measuredSize(n: Node): { w: number; h: number } {
+  const m = n.measured
+  if (m?.width && m?.height) return { w: m.width, h: m.height }
+  return NODE_SIZE[(n.data as RFNodeData)?.nodeType] ?? { w: 200, h: 96 }
+}
+
+/**
+ * 对齐辅助线命中计算（纯函数）：以 base 位置摆放的拖动节点，与 refs 中每个节点的
+ * 3 条对应线（左/中/右 或 顶/中/底）做 ≤MAGNETIC_PX 匹配。返回全部命中参考线
+ * （去重）+ 两轴吸附偏移（取绝对值最小的命中）；无命中返回 null。
+ */
+function computeMagnetic(base: { x: number; y: number }, node: Node, refs: Node[]): { lines: GuideLine[]; dx: number; dy: number } | null {
+  const s = measuredSize(node)
+  const myX = [base.x, base.x + s.w / 2, base.x + s.w]
+  const myY = [base.y, base.y + s.h / 2, base.y + s.h]
+  const lines: GuideLine[] = []
+  let dx = 0
+  let dy = 0
+  for (const r of refs) {
+    const rs = measuredSize(r)
+    const rx = [r.position.x, r.position.x + rs.w / 2, r.position.x + rs.w]
+    const ry = [r.position.y, r.position.y + rs.h / 2, r.position.y + rs.h]
+    for (let i = 0; i < 3; i++) {
+      for (let j = 0; j < 3; j++) {
+        const ddx = rx[j] - myX[i]
+        if (Math.abs(ddx) <= MAGNETIC_PX) {
+          if (!lines.some((l) => l.axis === 'x' && l.value === rx[j])) lines.push({ axis: 'x', value: rx[j] })
+          if (dx === 0 || Math.abs(ddx) < Math.abs(dx)) dx = ddx
+        }
+        const ddy = ry[j] - myY[i]
+        if (Math.abs(ddy) <= MAGNETIC_PX) {
+          if (!lines.some((l) => l.axis === 'y' && l.value === ry[j])) lines.push({ axis: 'y', value: ry[j] })
+          if (dy === 0 || Math.abs(ddy) < Math.abs(dy)) dy = ddy
+        }
+      }
+    }
+  }
+  if (!lines.length) return null
+  return { lines, dx, dy }
+}
 
 /** 撤销栈容量（超过则丢弃最旧状态） */
 const HISTORY_LIMIT = 60
@@ -866,8 +933,6 @@ export default function FlowCanvas({
     return () => window.removeEventListener('datasail:select-node', handler)
   }, [focusNode, setNodes])
 
-  // 拖动开始：先把当前位置入撤销栈（Undo 可回到拖动前位置）
-
   // 拖动开始：先把当前位置入撤销栈（Undo 可回到拖动前位置）；
   // 记录全量节点起始位置供分组偏移同步（onNodeDragStart 的 nodes 参数只含被拖/选中节点，不能用）
   const onNodeDragStart = useCallback(
@@ -876,28 +941,54 @@ export default function FlowCanvas({
       dragStartRef.current = Object.fromEntries(
         nodesRef.current.map((n) => [n.id, { x: n.position.x, y: n.position.y }])
       )
+      setGuideLines([])
       pushHistory()
     },
     [pushHistory]
   )
 
-  // C5 组内整体平移：被拖节点属于某分组时，拖动期间把其余成员按同一偏移同步移动
+  // C5 组内整体平移：被拖节点属于某分组时，拖动期间把其余成员按同一偏移同步移动。
+  // Run20-A：组内/原生拖动统一在 16px 网格位置之上做对齐辅助线吸附（参考线优先于网格）。
   const onNodeDrag = useCallback(
     (_e: unknown, node: Node) => {
       const start = dragStartRef.current
       if (!start?.[node.id]) return
-      const g = groupsRef.current.find((x) => x.node_ids.includes(node.id))
-      if (!g) return // 不在分组内：React Flow 原生拖动
       const delta = { x: node.position.x - start[node.id].x, y: node.position.y - start[node.id].y }
       if (!delta.x && !delta.y) return
-      const memberIds = new Set(g.node_ids)
+      const g = groupsRef.current.find((x) => x.node_ids.includes(node.id))
+      const memberIds = g ? new Set(g.node_ids) : null
+      // 本次拖动实际参与位移的节点：被选中节点 ∪ 被拖节点所在分组的全部成员（W4 锁定节点除外）
+      const dragged = nodesRef.current.filter((n) => !lockedRef.current[n.id] && (n.selected || memberIds?.has(n.id)))
+      const draggedIds = new Set(dragged.map((n) => n.id))
+      // base：所有拖动节点按 16px 网格从起始位置同步位移（原生拖动节点 RF 已吸附，公式等价）
       const snap = (v: number) => Math.round(v / 16) * 16
+      const baseOf = (n: Node) => {
+        const p = start[n.id]
+        return p ? { x: snap(p.x + delta.x), y: snap(p.y + delta.y) } : undefined
+      }
+      let off = { x: 0, y: 0 }
+      let lines: GuideLine[] = []
+      if (magneticGuide) {
+        // 参考节点：未选中、未锁定、且不在本次拖动集合内（移动中的目标会抖，不能当基准）
+        const refs = nodesRef.current.filter(
+          (n) => n.id !== node.id && !draggedIds.has(n.id) && !lockedRef.current[n.id]
+        )
+        const hit = computeMagnetic(baseOf(node) ?? { x: node.position.x, y: node.position.y }, node, refs)
+        if (hit) {
+          off = { x: hit.dx, y: hit.dy }
+          lines = hit.lines
+        }
+      }
+      setGuideLines(lines)
+      // 无命中且非分组：原生拖动由 React Flow 自己跟手，无需干预
+      if (!off.x && !off.y && !g) return
       setNodes((ns) =>
         ns.map((n) => {
-          const p = memberIds.has(n.id) ? start[n.id] : undefined
-          // W4：锁定成员不随组拖动位移（React Flow 原生也不拖锁定节点，这里同步补齐同样跳过）
-          if (!p || lockedRef.current[n.id]) return n
-          return { ...n, position: { x: snap(p.x + delta.x), y: snap(p.y + delta.y) } }
+          // 只位移本次拖动集合内的节点（start 快照含全量节点，不能拿它当位移依据）
+          if (!draggedIds.has(n.id)) return n
+          const b = baseOf(n)
+          if (!b) return n
+          return { ...n, position: { x: b.x + off.x, y: b.y + off.y } }
         })
       )
     },
@@ -908,28 +999,48 @@ export default function FlowCanvas({
     (_e: unknown, node: Node) => {
       draggingRef.current = false
       lastDragEndRef.current = Date.now()
+      setGuideLines([])
       const start = dragStartRef.current
-      // 被拖节点本身：取 React Flow 最终位置（已吸附网格）
-      let ns = nodesRef.current.map((n) => (n.id === node.id ? { ...n, position: node.position } : n))
-      // 分组成员：按起始位置 + 最终偏移补齐（不依赖渲染时序）
+      // 与 onNodeDrag 同源公式：起始位置 + 最终偏移 → 16px 网格 → 对齐辅助线吸附。
+      // 被拖节点不直接取 RF 最终 position（避免原生网格与辅助线吸附互相覆盖），
+      // 分组成员按起始位置 + 最终偏移补齐（不依赖渲染时序）。
       if (start?.[node.id]) {
-        const g = groupsRef.current.find((x) => x.node_ids.includes(node.id))
-        if (g) {
-          const delta = { x: node.position.x - start[node.id].x, y: node.position.y - start[node.id].y }
-          if (delta.x || delta.y) {
-            const memberIds = new Set(g.node_ids)
-            const snap = (v: number) => Math.round(v / 16) * 16
-            ns = ns.map((n) => {
-              const p = memberIds.has(n.id) ? start[n.id] : undefined
-              // W4：锁定成员不随组拖动位移
-              if (!p || lockedRef.current[n.id]) return n
-              return { ...n, position: { x: snap(p.x + delta.x), y: snap(p.y + delta.y) } }
-            })
+        const delta = { x: node.position.x - start[node.id].x, y: node.position.y - start[node.id].y }
+        if (delta.x || delta.y) {
+          const g = groupsRef.current.find((x) => x.node_ids.includes(node.id))
+          const memberIds = g ? new Set(g.node_ids) : null
+          const draggedIds = new Set(
+            nodesRef.current
+              .filter((n) => !lockedRef.current[n.id] && (n.selected || memberIds?.has(n.id)))
+              .map((n) => n.id)
+          )
+          const snap = (v: number) => Math.round(v / 16) * 16
+          const baseOf = (n: Node) => {
+            const p = start[n.id]
+            return p ? { x: snap(p.x + delta.x), y: snap(p.y + delta.y) } : undefined
           }
+          let off = { x: 0, y: 0 }
+          if (magneticGuide) {
+            const refs = nodesRef.current.filter(
+              (n) => n.id !== node.id && !draggedIds.has(n.id) && !lockedRef.current[n.id]
+            )
+            const hit = computeMagnetic(baseOf(node) ?? { x: node.position.x, y: node.position.y }, node, refs)
+            if (hit) off = { x: hit.dx, y: hit.dy }
+          }
+          const ns = nodesRef.current.map((n) => {
+            if (!draggedIds.has(n.id)) return n
+            const b = baseOf(n)
+            return b ? { ...n, position: { x: b.x + off.x, y: b.y + off.y } } : n
+          })
+          commit(ns, edgesRef.current, groupsRef.current)
+        } else {
+          // 无位移：不做任何拓扑变更（避免把离网格的导入位置吸附掉）
+          commit(nodesRef.current, edgesRef.current, groupsRef.current)
         }
+      } else {
+        commit(nodesRef.current, edgesRef.current, groupsRef.current)
       }
       dragStartRef.current = null
-      commit(ns, edgesRef.current, groupsRef.current)
     },
     [commit]
   )
@@ -1737,6 +1848,10 @@ export default function FlowCanvas({
   /* H4：画布背景三档 / 缩放控件自动收起 —— 挂载时读取 prefs（与 S1 缩放档同模式） */
   const [canvasBg] = useState<CanvasBackgroundPref>(getCanvasBackground)
   const [controlsAutoCollapse] = useState(getControlsAutoCollapse)
+  /* Run20-A：拖动对齐辅助线开关（设置页「默认配置」持久化，默认开；重开画布生效，与背景档同模式） */
+  const [magneticGuide] = useState(getMagneticGuide)
+  /* Run20-A：拖动中命中的对齐参考线（纯视觉辅助，不进 undo、不改拓扑；松手即清） */
+  const [guideLines, setGuideLines] = useState<GuideLine[]>([])
   const lastZoomSyncRef = useRef(0)
   const syncZoomPct = useCallback((zoom: number) => {
     const pct = Math.round(zoom * 100)
@@ -2079,6 +2194,27 @@ export default function FlowCanvas({
           </div>
           {/* H4：首次进入操作提示（localStorage ds_canvas_hint_seen，7s 自动消失 + 不再提示勾选） */}
           <FirstRunHint />
+          {/* Run20-A：拖动对齐辅助线（ViewportPortal 渲染进视口变换层——画布坐标直用；
+              1/zoom 反缩放保证任何缩放级别下都是 1 物理像素细线） */}
+          {guideLines.length > 0 && (
+            <ViewportPortal>
+              {guideLines.map((g) =>
+                g.axis === 'x' ? (
+                  <div
+                    key={`guide-x-${g.value}`}
+                    className="ds-guide-line"
+                    style={{ left: g.value, top: 0, width: 1 / viewport.zoom, height: '100%' }}
+                  />
+                ) : (
+                  <div
+                    key={`guide-y-${g.value}`}
+                    className="ds-guide-line"
+                    style={{ top: g.value, left: 0, height: 1 / viewport.zoom, width: '100%' }}
+                  />
+                )
+              )}
+            </ViewportPortal>
+          )}
           {minimapOn && (
             <MiniMap
               pannable
