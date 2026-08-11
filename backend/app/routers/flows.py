@@ -23,8 +23,17 @@ from ..models import DataSource, Flow, FlowShare, FlowVersion, User
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run, row_count
-from ..schemas import BatchFlowDeleteRequest, DebugRunRequest, FlowOut, FlowPatch, FlowSave, StarPatch
+from ..schemas import (
+    BatchFlowDeleteRequest,
+    DebugRunRequest,
+    FlowOut,
+    FlowPatch,
+    FlowSave,
+    ShareCreate,
+    StarPatch,
+)
 from ..share import (
+    SHARE_DEFAULT_DAYS,
     default_expiry,
     hash_token,
     is_expired,
@@ -34,6 +43,7 @@ from ..share import (
     revoke_flow_share,
     sanitize_for_import,
     sanitize_for_share,
+    validate_expires_days,
 )
 from .deps import can_access, get_current_user, get_owned_or_404
 
@@ -806,10 +816,30 @@ async def import_flow(
 
 
 @router.post("/{flow_id}/share")
-def share_flow(flow_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """生成只读分享链接（默认 7 天过期）。已有分享则直接替换（旧链接立即失效）。"""
+def share_flow(
+    flow_id: int,
+    request: Request,
+    body: ShareCreate | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """生成只读分享链接：默认 7 天过期，body.expires_days 可选（1/7/30/90/365 天或 null=长期有效）。
+
+    已有分享则直接替换（旧链接立即失效）。
+    """
     flow = get_owned_or_404(db, Flow, flow_id, user)
     renewed = flow.share is not None
+    # 有效期解析：body 缺失 / 未携带 expires_days → 缺省 7 天（向后兼容旧客户端）；
+    # 显式 null / 0 → 长期有效（expires_at=None，is_expired 已按 None 处理）；白名单外 → 422
+    if body is None or "expires_days" not in body.model_fields_set:
+        expires_days = SHARE_DEFAULT_DAYS
+    else:
+        expires_days = body.expires_days
+    try:
+        validate_expires_days(expires_days)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    expires_at = None if (expires_days is None or expires_days == 0) else default_expiry(expires_days)
     token, prefix, token_hash = make_share_token()
     # 每个流程同时只保留一个分享：重发即撤销旧链接
     if flow.share:
@@ -819,12 +849,12 @@ def share_flow(flow_id: int, request: Request, db: Session = Depends(get_db), us
         flow_id=flow.id,
         token_hash=token_hash,
         token_prefix=prefix,
-        expires_at=default_expiry(),
+        expires_at=expires_at,
         created_by=user.id,
     ))
     write_audit(
         db, user, "share_create", "flow_share", flow.id,
-        {"name": flow.name, "renewed": renewed}, ip=client_ip(request),
+        {"name": flow.name, "renewed": renewed, "expires_days": expires_days}, ip=client_ip(request),
     )
     db.commit()
     share = db.query(FlowShare).filter(FlowShare.flow_id == flow.id).one()

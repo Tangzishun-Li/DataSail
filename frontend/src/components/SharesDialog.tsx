@@ -84,8 +84,9 @@ export default function SharesDialog({
   }
 
   const fmt = (iso: string | null) => fmtTime(iso)
-  /** 剩余天数展示：≤2 天橙色高亮 + 「即将过期」徽标 */
+  /** 剩余天数展示：-1=长期有效（不设过期）；≤0 已过期；≤2 天橙色高亮 + 「即将过期」徽标 */
   const daysLabel = (it: ShareOverviewItem) => {
+    if (it.remaining_days === -1) return { text: '长期有效', urgent: false }
     if (it.remaining_days <= 0) return { text: '已过期', urgent: true }
     return { text: `剩余 ${it.remaining_days} 天`, urgent: it.remaining_days <= 2 }
   }
@@ -106,8 +107,8 @@ export default function SharesDialog({
           <LinkIcon className="mt-0.5 shrink-0 text-[var(--accent)]" />
           <span>
             当前共有 <strong className="text-[var(--text)]">{items.length} 个活跃分享</strong>
-            （仅本人创建；已过期 / 已归档流程自动隐藏）。分享为只读、默认
-            <strong className="text-[var(--text)]"> 7 天</strong>过期，撤销后链接立即失效。
+            （仅本人创建；已过期 / 已归档流程自动隐藏）。分享为只读，有效期生成时可选
+            <strong className="text-[var(--text)]"> 1～365 天或长期有效</strong>，撤销后链接立即失效。
           </span>
         </p>
 
@@ -155,7 +156,7 @@ export default function SharesDialog({
                       </span>
                       <span className="font-mono">{it.token_prefix}…</span>
                       <span>创建 {fmt(it.created_at)}</span>
-                      <span>到期 {fmt(it.expires_at)}</span>
+                      {it.expires_at ? <span>到期 {fmt(it.expires_at)}</span> : <span>长期有效</span>}
                     </div>
                   </div>
                   <button

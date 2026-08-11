@@ -14,6 +14,10 @@ from datetime import datetime, timedelta, timezone
 
 SHARE_DEFAULT_DAYS = 7
 
+# 分享有效期天数白名单（Run 19-B）：前端下拉与后端共用同一契约；
+# 另有 null/0 表示长期有效（expires_at=None），不在此白名单内
+SHARE_EXPIRY_DAYS_WHITELIST = (1, 7, 30, 90, 365)
+
 # 敏感配置键：命中即擦除（对 config 里的键名做匹配；constant 的 rows 与
 # start 的 params 属于数据/表达式，不在此列，见 _scrub_value 的跳过路径）
 _SENSITIVE_KEY = re.compile(
@@ -52,6 +56,20 @@ def hash_token(token: str) -> str:
 
 def default_expiry(days: int = SHARE_DEFAULT_DAYS) -> datetime:
     return now_utc() + timedelta(days=days)
+
+
+def validate_expires_days(days: int | None) -> None:
+    """校验分享有效期天数：None/0=长期有效；白名单 {1,7,30,90,365} 合法；其余抛 ValueError。
+
+    调用方（flows.py share_flow）把 ValueError 转 HTTPException(422)，
+    与 schedules.py _validate_cron_or_422 同一先例。
+    """
+    if days is None or days == 0:
+        return
+    if days not in SHARE_EXPIRY_DAYS_WHITELIST:
+        raise ValueError(
+            f"expires_days 必须为 {SHARE_EXPIRY_DAYS_WHITELIST} 天之一，或 null/0 表示长期有效；当前值: {days}"
+        )
 
 
 def revoke_flow_share(db, flow, user, ip: str) -> bool:
