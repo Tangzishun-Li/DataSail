@@ -21,7 +21,7 @@ class RunCancelled(Exception):
 NodeType = Literal[
     "start", "sql_source", "join", "transform", "branch", "output",
     "union", "constant", "script", "http_source", "csv_source",
-    "excel_source", "note", "chart", "validate", "window",
+    "excel_source", "note", "chart", "validate", "window", "subflow",
 ]
 
 
@@ -392,6 +392,18 @@ class NoteConfig(BaseModel):
     collapsed: bool = False
     # M5：便签 emoji 图标（画布左上角 16px 渲染；空 = 无图标）
     icon: str = ""
+
+
+class SubflowConfig(BaseModel):
+    """子流程节点（B5）：按 id 活引用另一个流程，把该流程的输出帧作为本节点输出。
+
+    target_flow_id 指向流程库中的流程（跨流程引用，不是画布内节点）；
+    子流程内部改动自动生效（活引用，区别于模板库的静态拷贝）。
+    防环在保存/运行两处把关：validator 保存时 DFS 校验引用链（422），
+    引擎运行期维护执行栈兜底（流程被删改/绕过保存校验时仍不无限递归）。
+    """
+
+    target_flow_id: int = Field(..., description="被引用的目标流程 id（必填）")
 
 
 class ChartSeries(BaseModel):

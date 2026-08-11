@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict, deque
+from typing import Callable
 
 from pydantic import ValidationError
 
-from .dsl import Edge, Flow, Node, SqlSourceConfig, WindowConfig
+from .dsl import Edge, Flow, Node, SqlSourceConfig, SubflowConfig, WindowConfig
 
 VALIDATE_RULE_TYPES = ("not_null", "type", "range", "enum", "regex")
 VALIDATE_EXPECT_TYPES = ("integer", "float", "string", "boolean")
@@ -221,3 +222,62 @@ def validate_window_node(n: Node, edges: list[Edge]) -> None:
         raise DslValidationError(f"窗口函数节点「{n.label or n.id}」配置非法: {exc}") from exc
     except ValueError as exc:
         raise DslValidationError(f"窗口函数节点「{n.label or n.id}」配置非法: {exc}") from exc
+
+
+# ---------- B5 子流程节点 ----------
+
+FlowResolver = Callable[[int], "Flow | None"]
+
+
+def validate_subflow_node(n: Node, resolve_flow: FlowResolver | None = None) -> None:
+    """子流程节点：config.target_flow_id 必填且为整数；提供 resolver 时校验目标存在。
+
+    存在性检查依赖调用方传入 resolve_flow（有 DB 访问权的层负责构造）：
+    目标不存在 / 已软删除 / 无权访问一律视为「不存在」（与全站 404 不泄露一致）。
+    resolver 为空时只做配置形状校验（引擎运行期再兜底报错）。
+    """
+    label = n.label or n.id
+    try:
+        cfg = SubflowConfig(**n.config)
+    except ValidationError as exc:
+        raise DslValidationError(f"子流程节点「{label}」配置非法: {exc}") from exc
+    except ValueError as exc:
+        raise DslValidationError(f"子流程节点「{label}」配置非法: {exc}") from exc
+    if resolve_flow is not None:
+        target = resolve_flow(cfg.target_flow_id)
+        if target is None:
+            raise DslValidationError(
+                f"子流程节点「{label}」引用的目标流程 #{cfg.target_flow_id} 不存在或无权访问"
+            )
+
+
+def check_subflow_cycles(flow: Flow, resolve_flow: FlowResolver) -> None:
+    """DFS 检测子流程引用链环（跨流程）：A→B→A 在保存时即 422。
+
+    以 flow 为根，沿每个 subflow 节点的 target_flow_id 递归展开；
+    栈上出现重复 flow id = 环（含自引用）；已完成的节点剪枝防指数爆炸。
+    目标流程不存在时跳过（存在性由各流程自己的保存校验负责）。
+    """
+    done: set[int] = set()
+
+    def dfs(current: Flow, stack: list[int]) -> None:
+        if current.id is None:
+            return
+        if current.id in done:
+            return
+        if current.id in stack:
+            chain = " → ".join(str(x) for x in [*stack, current.id])
+            raise DslValidationError(f"子流程引用存在循环: 流程 #{chain}")
+        stack.append(current.id)
+        for n in current.nodes:
+            if n.type == "subflow":
+                target_id = (n.config or {}).get("target_flow_id")
+                if isinstance(target_id, int):
+                    sub = resolve_flow(target_id)
+                    if sub is not None:
+                        dfs(sub, stack)
+        stack.pop()
+        done.add(current.id)
+
+    if flow.id is not None:
+        dfs(flow, [])

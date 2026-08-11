@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Edge, Node } from '@xyflow/react'
-import { dataSourceApi, filesApi } from '../api/client'
+import { dataSourceApi, filesApi, flowApi } from '../api/client'
 import { NODE_META, NOTE_COLORS, NOTE_FONT_SIZES, NOTE_ICONS, NOTE_WIDTH_DEFAULT, clampNoteWidth } from '../types'
 import type { StartParam, TableSchema } from '../types'
 import type { RFNodeData } from '../lib/dsl'
@@ -24,6 +24,10 @@ interface Props {
   upstreamFields?: string[]
   /** C6：最近一次试运行结果缓存的各节点 schema（node_id → 字段列表），供 transform 字段选择器取上游字段 */
   schemasByNode?: Record<string, { name: string; type: string }[]>
+  /** B5：当前流程 id（子流程属性面板排除自身 / 已构成环的流程） */
+  flowId?: number
+  /** B5：流程列表（子流程属性面板下拉候选） */
+  flows?: { id: number; name: string }[]
 }
 
 /* ---------- 基础控件 ---------- */
@@ -820,11 +824,17 @@ function SqlSourceEditor({
 
 /* ---------- 主面板 ---------- */
 
-export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes, upstreamFields = [], schemasByNode }: Props) {
+export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes, upstreamFields = [], schemasByNode, flowId, flows: flowsProp }: Props) {
   const data = node?.data as RFNodeData | undefined
   const cfg = useMemo(() => data?.config || {}, [data?.config])
   const [datasources, setDatasources] = useState<{ id: number; name: string; db_type: string; tags?: string[] }[]>([])
   const [datasourcesLoading, setDatasourcesLoading] = useState(true)
+  /* B5 子流程：流程列表（下拉候选）+ 引用黑名单（引用即成环，含自身） */
+  const [flows, setFlows] = useState<{ id: number; name: string }[]>([])
+  const [flowsLoading, setFlowsLoading] = useState(true)
+  const [subflowExclude, setSubflowExclude] = useState<Set<number>>(new Set())
+  // 父组件（FlowCanvas）已注入流程列表时优先用注入值，否则自取兜底
+  const flowsList = flowsProp ?? flows
 
   useEffect(() => {
     let alive = true
@@ -844,6 +854,41 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
       alive = false
     }
   }, [])
+
+  useEffect(() => {
+    let alive = true
+    flowApi
+      .list()
+      .then((list) => {
+        if (alive) setFlows((list ?? []).map((f) => ({ id: f.id, name: f.name })))
+      })
+      .catch(() => {
+        if (alive) setFlows([])
+      })
+      .finally(() => {
+        if (alive) setFlowsLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  // B5：当前流程的反向可达集（引用这些流程会成环）——只有打开已有流程时才有意义
+  useEffect(() => {
+    if (!flowId) return
+    let alive = true
+    flowApi
+      .subflowExclude(flowId)
+      .then((r) => {
+        if (alive) setSubflowExclude(new Set(r.excluded ?? []))
+      })
+      .catch(() => {
+        if (alive) setSubflowExclude(new Set([flowId]))
+      })
+    return () => {
+      alive = false
+    }
+  }, [flowId])
 
   const patchCfg = (patch: Record<string, any>) => {
     if (node) onUpdateNode(node.id, { config: { ...cfg, ...patch } })
@@ -1083,6 +1128,10 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
 
           {nodeType === 'window' && (
             <WindowEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields ?? []} />
+          )}
+
+          {nodeType === 'subflow' && (
+            <SubflowEditor cfg={cfg} patchCfg={patchCfg} flows={flowsList} flowsLoading={flowsLoading} exclude={subflowExclude} />
           )}
 
           {nodeType === 'branch' && (
@@ -1599,6 +1648,54 @@ function FieldPicker({
     )
   }
   return <Input label={label} value={value} onChange={onChange} mono placeholder={placeholder} hint={hint} />
+}
+
+/* ---------- B5 子流程节点 ---------- */
+
+function SubflowEditor({
+  cfg,
+  patchCfg,
+  flows,
+  flowsLoading,
+  exclude,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  flows: { id: number; name: string }[]
+  flowsLoading: boolean
+  /** 引用即成环的流程 id 集合（含当前流程自身）——后端 subflow-exclude 计算 */
+  exclude: Set<number>
+}) {
+  const target = cfg.target_flow_id ?? null
+  const options = flows.filter((f) => !exclude.has(f.id))
+  const optionLabels: Record<string, string> = {}
+  for (const f of options) optionLabels[f.id] = f.name
+  return (
+    <>
+      <SelectField
+        label="目标流程"
+        value={target}
+        options={options.map((f) => f.id)}
+        optionLabels={optionLabels}
+        onChange={(v) => patchCfg({ target_flow_id: v === '' || v == null ? null : Number(v) })}
+        placeholder={flowsLoading ? '加载中…' : '选择要引用的流程…'}
+      />
+      <div className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] px-3 py-2 text-[11px] leading-relaxed text-[var(--text-2)]">
+        <div className="mb-1 flex items-center gap-1 font-medium text-[var(--text)]">
+          <svg width="11" height="11" viewBox="0 0 14 14" fill="none" className="shrink-0 text-[var(--text-3)]">
+            <rect x="2" y="2" width="10" height="10" rx="1.6" stroke="currentColor" strokeWidth="1.3" />
+            <rect x="5" y="5" width="5.5" height="5.5" rx="1" stroke="currentColor" strokeWidth="1.3" />
+          </svg>
+          子流程 = 活引用
+        </div>
+        <ul className="list-disc space-y-0.5 pl-4 text-[var(--text-3)]">
+          <li>执行被引用流程，其输出帧作为本节点输出（改动自动生效）</li>
+          <li>被引用流程建议包含「输出」节点以确定返回字段</li>
+          <li>引用会构成环的流程（含当前流程）已从下拉中排除</li>
+        </ul>
+      </div>
+    </>
+  )
 }
 
 function WindowEditor({

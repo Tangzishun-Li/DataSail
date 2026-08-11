@@ -190,6 +190,8 @@ function nodeSummary(n: FlowNode): string[] {
     }
     case 'validate':
       return [`${(cfg.rules || []).length} 条规则 · ${cfg.mode === 'rows' ? '异常行' : '校验报告'}`]
+    case 'subflow':
+      return [cfg.target_flow_id != null ? `引用流程 #${cfg.target_flow_id}` : '未选择流程']
     case 'output':
       return [`${(cfg.fields || []).length ? `${(cfg.fields || []).length} 个输出字段` : '输出全部字段'}`]
     default:

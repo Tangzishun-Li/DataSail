@@ -19,6 +19,8 @@ export type NodeType =
 
   | 'window'
 
+  | 'subflow'
+
 export type NodeCategory = 'input' | 'process' | 'output'
 
 export interface FlowNode {
@@ -462,6 +464,7 @@ export const NODE_META: Record<NodeType, NodeMeta> = {
   validate: { label: '数据校验', color: '#f43f5e', category: 'process', description: '按规则校验数据质量（非空/类型/范围/枚举/正则）' },
 
   window: { label: '窗口函数', color: '#f97316', category: 'process', description: 'row_number/rank/lag 分区排序（over 语义）：分组 TopN、环比对比' },
+  subflow: { label: '子流程', color: '#8b5cf6', category: 'process', description: '引用另一个流程执行（活引用）：改动自动生效，输出其输出帧' },
   output: { label: '输出', color: '#a78bfa', category: 'output', description: 'JSON 响应（字段裁剪/重命名）' },
   note: { label: '便签', color: '#facc15', category: 'process', description: '画布注释（纯备注，不参与数据流执行）' },
 }
@@ -549,6 +552,7 @@ export const NODE_ICONS: Record<NodeType, string> = {
   chart: '📈',
   validate: '✅',
   window: '🪟',
+  subflow: '🧩',
   output: '📤',
   note: '📝',
 }
