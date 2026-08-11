@@ -562,6 +562,23 @@ kbd {
   .tbl tr:last-child td {
     border-bottom: none;
   }
+  /* Run30-B：ResultTable 数值汇总行（tfoot 吸底固定，横向随表滚动与列对齐；
+   * 背景不透传防行穿透，hover 保持底色不闪） */
+  .tbl tfoot tr td {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    padding: 6px 12px;
+    border-top: 1px solid var(--border);
+    border-bottom: none;
+    background: var(--bg1);
+    color: var(--text-2);
+    font-size: var(--text-sm);
+    vertical-align: top;
+  }
+  .tbl tfoot tr:hover td {
+    background: var(--bg1);
+  }
 
   /* Run20-B：ResultTable 列宽拖拽手柄（表头 th 右侧 4px，th 自身 sticky/relative 承担定位上下文） */
   .ds-col-resizer {
