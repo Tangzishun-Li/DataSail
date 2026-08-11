@@ -1,6 +1,6 @@
 // 内置官方文档：快速开始 / 数据源 / 节点参考 / DSL 双轨 / API 调用 / API Key / 思维链示例
 // 左侧固定侧边目录（滚动高亮 + 小节缩进），窄屏降级为可折叠目录
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
 
 interface TocSub {
@@ -151,6 +151,28 @@ for (const s of SECTIONS) {
   for (const sub of s.subs ?? []) ANCHOR_SECTION[sub.id] = s.id
 }
 
+/* ================= 全文搜索（Run19-A） ================= */
+
+/* 命中高亮 / 未命中置灰 / 首个命中闪烁的样式类（字面量写在此处以供 Tailwind 扫描生成） */
+const SEARCH_HIT_CLS = ['ring-1', 'ring-[var(--accent)]/40']
+const SEARCH_DIM_CLS = ['opacity-35']
+const SEARCH_FLASH_CLS = ['animate-pulse', 'ring-2', 'ring-[var(--accent)]/70']
+
+/* 中英别名：用户可能用英文关键词搜中文功能（如 cron → 定时任务） */
+const SEARCH_ALIASES: Record<string, string[]> = {
+  cron: ['定时任务', '定时'],
+  export: ['导出'],
+  import: ['导入'],
+}
+
+interface SearchHits {
+  ids: string[] // 按文档顺序排列的命中元素 id
+  sections: Set<string> // 有命中的章节
+  total: number
+}
+
+const EMPTY_HITS: SearchHits = { ids: [], sections: new Set(), total: 0 }
+
 const reducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
@@ -158,7 +180,7 @@ const reducedMotion = () =>
 
 function SectionHeading({ id, no, title }: { id: string; no: string; title: string }) {
   return (
-    <h2 id={id} className="mb-3 mt-10 flex scroll-mt-28 items-baseline gap-2.5 border-b border-[var(--border-soft)] pb-2">
+    <h2 id={id} data-sec={id} data-title={title} className="mb-3 mt-10 flex scroll-mt-28 items-baseline gap-2.5 border-b border-[var(--border-soft)] pb-2">
       <span className="font-mono text-[11px] font-semibold tracking-[0.16em] text-[var(--accent)]">{no}</span>
       <span className="text-[17px] font-bold tracking-tight text-[var(--text)]">{title}</span>
     </h2>
@@ -166,8 +188,9 @@ function SectionHeading({ id, no, title }: { id: string; no: string; title: stri
 }
 
 function Card({ id, title, children }: { id?: string; title: string; children: ReactNode }) {
+  const sec = id ? ANCHOR_SECTION[id] : undefined
   return (
-    <section id={id} className={`card mb-3 rounded-xl p-4 ${id ? 'scroll-mt-24' : ''}`}>
+    <section id={id} data-title={title} data-sec={sec} className={`card mb-3 rounded-xl p-4 transition-opacity duration-200 ${id ? 'scroll-mt-24' : ''}`}>
       <h3 className="mb-2 flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text)]">
         <span className="h-3.5 w-1 shrink-0 rounded-full bg-gradient-to-b from-[var(--accent)] to-[var(--accent-dim)]" />
         {title}
@@ -202,13 +225,13 @@ function CalloutIcon({ kind }: { kind: 'info' | 'warn' }) {
 }
 
 /* 提示块（info / warn）：彩色左边条 + 图标 */
-function Callout({ kind, title, children }: { kind: 'info' | 'warn'; title?: string; children: ReactNode }) {
+function Callout({ kind, title, id, sec, children }: { kind: 'info' | 'warn'; title?: string; id?: string; sec?: string; children: ReactNode }) {
   const isWarn = kind === 'warn'
   const palette = isWarn
     ? { box: 'border-[var(--warn)]/25 bg-[var(--warn)]/[0.06]', bar: 'bg-[var(--warn)]', head: 'text-[var(--text-warn)]' }
     : { box: 'border-[var(--accent)]/25 bg-[var(--accent)]/[0.06]', bar: 'bg-[var(--accent)]', head: 'text-[var(--text-info)]' }
   return (
-    <div className={`my-3 flex gap-3 overflow-hidden rounded-lg border px-4 py-3 ${palette.box}`}>
+    <div id={id} data-title={title} data-sec={sec} className={`my-3 flex gap-3 overflow-hidden rounded-lg border px-4 py-3 ${palette.box}`}>
       <span className={`w-1 shrink-0 self-stretch rounded-full ${palette.bar}`} />
       <CalloutIcon kind={kind} />
       <div className="min-w-0 text-[12.5px] leading-relaxed text-[var(--text)]">
@@ -482,14 +505,163 @@ export default function DocsPage() {
   const jump = (id: string) =>
     document.getElementById(id)?.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' })
 
+  /* ================= Run19-A 全文搜索 ================= */
+  const [query, setQuery] = useState('')
+  const [hits, setHits] = useState<SearchHits>(EMPTY_HITS)
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  const flashElRef = useRef<HTMLElement | null>(null)
+  const flashTimerRef = useRef<number | undefined>(undefined)
+  const searching = query.trim().length >= 2
+
+  // 搜索过滤：≥2 字符 → 命中高亮 / 未命中章节隐藏、章节内未命中项置灰 / 首个命中滚动定位+闪烁；<2 字符 → 恢复全文
+  useEffect(() => {
+    const q = query.trim().toLowerCase()
+    const root = contentRef.current
+    window.clearTimeout(flashTimerRef.current)
+    if (flashElRef.current) {
+      flashElRef.current.classList.remove('ds-search-flash', ...SEARCH_FLASH_CLS)
+      flashElRef.current = null
+    }
+    if (q.length < 2) {
+      root?.querySelectorAll<HTMLElement>('[data-sec]').forEach((el) => el.classList.remove('hidden'))
+      root?.querySelectorAll<HTMLElement>('[data-title]').forEach((el) => {
+        el.classList.remove('ds-search-hit', ...SEARCH_HIT_CLS, 'ds-search-dim', ...SEARCH_DIM_CLS)
+      })
+      setHits(EMPTY_HITS)
+      return
+    }
+    const terms = [q, ...(SEARCH_ALIASES[q] ?? [])]
+    const includes = (text: string) => terms.some((t) => text.toLowerCase().includes(t))
+
+    // 章节自身标签（标题 + 副标题 + 小节名）命中
+    const secHit = new Set<string>()
+    for (const s of SECTIONS) {
+      const labelText = [s.title, s.sub, ...(s.subs ?? []).map((x) => x.label)].join(' ')
+      if (includes(labelText)) secHit.add(s.id)
+    }
+
+    // 卡片 / 小节 / 提示块：标题 + 正文全文命中（含别名展开，如 cron → 定时任务）
+    const hitIds: string[] = []
+    const hitSet = new Set<string>()
+    const items = root?.querySelectorAll<HTMLElement>('[data-title]') ?? []
+    items.forEach((el) => {
+      const id = el.id
+      const sec = el.dataset.sec
+      if (includes(`${el.dataset.title ?? ''} ${el.textContent ?? ''}`)) {
+        if (id) {
+          hitIds.push(id)
+          hitSet.add(id)
+        }
+        if (sec) secHit.add(sec)
+        else {
+          // 嵌套元素（如卡片内的提示块）：把归属卡片的章节也算命中
+          const hostSec = el.closest<HTMLElement>('[data-sec]')?.dataset.sec
+          if (hostSec) secHit.add(hostSec)
+        }
+      }
+    })
+
+    // 未命中章节整体隐藏
+    root?.querySelectorAll<HTMLElement>('[data-sec]').forEach((el) => {
+      const sec = el.dataset.sec
+      el.classList.toggle('hidden', !!sec && !secHit.has(sec))
+    })
+    // 命中项高亮；章节内未命中项置灰（章节标题本身不置灰）
+    items.forEach((el) => {
+      const isHit = hitSet.has(el.id)
+      const sec = el.dataset.sec
+      const isHeading = el.id !== '' && el.id === sec
+      el.classList.toggle('ds-search-hit', isHit)
+      if (isHit) el.classList.add(...SEARCH_HIT_CLS)
+      else el.classList.remove(...SEARCH_HIT_CLS)
+      const dim = !!sec && secHit.has(sec) && !isHit && !isHeading
+      el.classList.toggle('ds-search-dim', dim)
+      if (dim) el.classList.add(...SEARCH_DIM_CLS)
+      else el.classList.remove(...SEARCH_DIM_CLS)
+    })
+
+    // 首个命中滚动定位 + 闪烁高亮（1.5s 后消退）
+    const firstId = hitIds[0]
+    if (firstId) {
+      const target = document.getElementById(firstId)
+      target?.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' })
+      if (target) {
+        target.classList.add('ds-search-flash', ...SEARCH_FLASH_CLS)
+        flashElRef.current = target
+        flashTimerRef.current = window.setTimeout(() => {
+          target.classList.remove('ds-search-flash', ...SEARCH_FLASH_CLS)
+          flashElRef.current = null
+        }, 1500)
+      }
+    }
+    setHits({ ids: hitIds, sections: secHit, total: hitIds.length })
+  }, [query])
+
+  // 卸载时清理闪烁定时器
+  useEffect(() => () => window.clearTimeout(flashTimerRef.current), [])
+
   return (
     <div className="mx-auto flex max-w-6xl items-start gap-8 px-6 py-6">
       <TocSidebar active={active} anchor={anchor} onJump={jump} />
-      <div className="min-w-0 max-w-4xl flex-1">
+      <div ref={contentRef} className="min-w-0 max-w-4xl flex-1">
         {/* 页头 */}
         <div className="border-b border-[var(--border-soft)] pb-4">
           <h1 className="text-[20px] font-bold tracking-tight text-[var(--text)]">官方文档</h1>
           <p className="mt-1 text-[12px] text-[var(--text-3)]">从数据源到开放 API 的完整指南 · 本页内置，无需联网</p>
+
+          {/* Run19-A 全文搜索：≥2 字符过滤，Esc/✕ 清空恢复 */}
+          <div className="relative mt-3">
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              aria-hidden
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+            >
+              <circle cx="7" cy="7" r="4.75" stroke="currentColor" strokeWidth="1.4" />
+              <path d="M10.8 10.8 14 14" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== 'Escape') return
+                setQuery('')
+                e.currentTarget.blur()
+              }}
+              aria-label="搜索文档"
+              placeholder="搜索文档：webhook 签名 / cron / 导出…"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-inset)] py-2 pl-9 pr-8 text-[13px] text-[var(--text)] shadow-[var(--shadow-low)] outline-none transition-colors placeholder:text-[var(--text-3)] focus:border-[var(--accent)]/50 focus:bg-[var(--bg1)]"
+            />
+            {query !== '' && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="清空搜索"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-[var(--text-3)] transition-colors hover:text-[var(--text)]"
+              >
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden>
+                  <path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+              </button>
+            )}
+          </div>
+          <p className="mt-1.5 text-[11px] text-[var(--text-3)]">输入 ≥2 字符开始过滤；Esc 或 ✕ 清空恢复全文</p>
+          {searching && hits.total > 0 && (
+            <div role="status" className="mt-2 text-[11px] text-[var(--text-3)]">
+              共 {hits.total} 处命中 · 命中高亮，未命中已隐藏/置灰
+            </div>
+          )}
+          {searching && hits.total === 0 && (
+            <div
+              role="status"
+              className="mt-2 rounded-lg border border-[var(--warn)]/25 bg-[var(--warn)]/[0.06] px-3 py-2 text-[12px] text-[var(--text-2)]"
+            >
+              未找到与「{query.trim()}」相关的文档内容，试试 webhook / cron / 导出…
+            </div>
+          )}
         </div>
 
         <TocMobile active={active} onJump={jump} />
@@ -512,7 +684,7 @@ export default function DocsPage() {
             <li><b>JSON</b>：直接编辑 DSL（nodes + edges），可粘贴、批量改、版本化复用；「应用」后自动整理布局。</li>
           </ul>
         </Card>
-        <Callout kind="info" title="DSL 双轨同源">
+        <Callout kind="info" title="DSL 双轨同源" id="callout-dsl-sync" sec="sec-quick">
           两种模式保存的是同一份 DSL，后端保存/执行时做同一套校验，都能跑通。
         </Callout>
 
@@ -551,7 +723,7 @@ export default function DocsPage() {
             Docker 部署时挂载卷即可。演示数据可用 <code>examples/inventory/seed.py</code> 生成。
           </p>
         </Card>
-        <Callout kind="warn" title="只读安全">
+        <Callout kind="warn" title="只读安全" id="callout-readonly" sec="sec-datasource">
           所有 SQL 节点强制只读：保存与执行时解析 SQL，拦截 DDL/DML（INSERT/UPDATE/DELETE/DROP/ALTER 等），
           参数一律用 <code>&#123;&#123;参数名&#125;&#125;</code> 绑定占位符（防注入），参数值来自请求体或「开始」节点。
         </Callout>
@@ -711,7 +883,7 @@ curl "http://127.0.0.1:8000/api/open/1/v1?format=chart" \\
             结果超过 1 万行或缺少结果快照（失败/限流运行）时仅提供行数与列统计变化汇总。
           </p>
         </Card>
-        <section id="card-api-errors" className="card mb-3 scroll-mt-24 overflow-hidden rounded-xl">
+        <section id="card-api-errors" data-title="错误码" data-sec="sec-api" className="card mb-3 scroll-mt-24 overflow-hidden rounded-xl">
           <div className="flex items-center gap-1.5 px-4 pb-1 pt-3.5">
             <span className="h-3.5 w-1 shrink-0 rounded-full bg-gradient-to-b from-[var(--accent)] to-[var(--accent-dim)]" />
             <h3 className="text-[13px] font-semibold text-[var(--text)]">错误码</h3>
@@ -791,7 +963,7 @@ curl -X POST https://你的域名/api/webhook/<token> \\\\
             验签必须两步都过：① 时间戳在 5 分钟窗口内（<code>|now - ts| ≤ 300s</code>，防重放）；
             ② 用共享密钥按同式重算签名并与响应头比对（防篡改/来源伪造）。窗口外的旧响应即使签名正确也一律拒绝。
           </p>
-          <Callout kind="warn" title="密钥安全">
+          <Callout kind="warn" title="密钥安全" id="callout-secret">
             密钥等价于信任凭证：泄露后任何持有者都能伪造可验签通过的响应。发现泄露请立即在 Webhook
             弹窗点「轮换」（旧密钥即刻失效）；不用的 Webhook 及时「撤销」。
           </Callout>
@@ -849,17 +1021,17 @@ EXPECTED="sha256=$(printf '%s.' "$TS" | cat - body.json | openssl dgst -sha256 -
             请求头格式：<code>Authorization: Bearer ds_liv...</code>（与登录 JWT 同字段，后端按 Key 前缀分流）。
           </p>
         </Card>
-        <Callout kind="warn" title="明文只显示一次">
+        <Callout kind="warn" title="明文只显示一次" id="callout-key-once" sec="sec-apikey">
           Key 明文仅创建时显示一次，库中只存 sha256 哈希。请立即复制保存。
         </Callout>
 
         {/* 思维链示例 */}
         <SectionHeading id="sec-benchmark" no="08" title="基准验证：加长版数据库思维链（思维导图）" />
-        <p className="mb-2 text-[13px] leading-relaxed text-[var(--text-2)]">
+        <p data-sec="sec-benchmark" className="mb-2 text-[13px] leading-relaxed text-[var(--text-2)]">
           用一条横跨 6 层、18 节点的「电商经营分析」思维链验证平台能力。节点按依赖分层自动布局，
           任何一层都不重叠——这正是自然语言自动生成流程时要求的「有条理」。
         </p>
-        <div id="bench-map" className="scroll-mt-24">
+        <div id="bench-map" data-title="思维导图" data-sec="sec-benchmark" className="scroll-mt-24">
           <MindMap
             root={<MindNode label="电商经营分析" sub="思维链根节点" color="#a78bfa" />}
             children={[
