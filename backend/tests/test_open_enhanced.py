@@ -201,6 +201,9 @@ def test_csv_via_accept_header(client, external_db):
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/csv")
     assert "attachment" in r.headers["content-disposition"]
+    # N4：CSV 体无法带 JSON meta，run_id 走响应头
+    assert int(r.headers["x-datasail-run-id"]) > 0
+    assert r.headers["x-datasail-recorded"] == "true"
     text = r.text
     assert text.startswith("\ufeff")  # BOM，Excel 打开中文不乱码
     lines = text.lstrip("\ufeff").strip().splitlines()
@@ -284,6 +287,58 @@ def test_runs_requires_login(client, external_db):
     assert r.status_code == 401
 
 
+def test_open_response_run_id_matches_runs_list(client, external_db):
+    """N4：成功响应 meta 回显 run_id/recorded，且与运行历史最新一条一致。
+
+    POST 与 GET 各触发一次，取响应中的 run_id 到 /api/runs 按 source+flow 核对。
+    """
+    raw_key, flow_id, token = _setup(client, external_db)
+    h = {"Authorization": f"Bearer {raw_key}"}
+    headers = _auth(token)
+
+    r = client.post(
+        f"/api/open/{flow_id}/v1",
+        json={"city": "Beijing", "min_amount": 100},
+        headers=h,
+    )
+    assert r.status_code == 200, r.text
+    meta = r.json()["meta"]
+    assert "run_id" in meta
+    assert isinstance(meta["run_id"], int)
+    assert meta["recorded"] is True
+
+    r2 = client.get(
+        f"/api/open/{flow_id}/v1?city=Beijing&min_amount=100",
+        headers=h,
+    )
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["meta"]["recorded"] is True
+
+    runs = client.get(
+        f"/api/runs?source=open&flow_id={flow_id}&limit=5", headers=headers
+    ).json()["items"]
+    assert runs[0]["id"] == r2.json()["meta"]["run_id"]  # 最新一条 = 最后一次触发
+    assert runs[1]["id"] == meta["run_id"]
+
+
+def test_open_error_response_carries_run_id_header(client, external_db):
+    """N4：执行失败（引擎 error，记录已落）响应头带 run_id，body 形状不变。"""
+    raw_key, flow_id, token = _setup(client, external_db)
+    h = {"Authorization": f"Bearer {raw_key}"}
+
+    r = client.post(f"/api/open/{flow_id}/v1", json={}, headers=h)  # 缺参数 → 400
+    assert r.status_code == 400, r.text
+    assert r.json()["detail"]  # {"detail": ...} 形状保持
+    run_id = int(r.headers["X-DataSail-Run-Id"])
+    assert run_id > 0
+
+    runs = client.get(
+        f"/api/runs?source=open&status=error&flow_id={flow_id}&limit=1",
+        headers=_auth(token),
+    ).json()["items"]
+    assert runs and runs[0]["id"] == run_id
+
+
 def test_rate_limited_run_recorded(client, external_db):
     """限流拒绝也进运行历史，status=rate_limited。"""
     token = _login(client)
@@ -307,10 +362,13 @@ def test_rate_limited_run_recorded(client, external_db):
     client.post(f"/api/open/{flow_id}/v1", json={"city": "Beijing", "min_amount": 100}, headers=h)
     r2 = client.post(f"/api/open/{flow_id}/v1", json={"city": "Beijing", "min_amount": 100}, headers=h)
     assert r2.status_code == 429
+    # N4：限流记录同样落库（status=rate_limited），响应头回显 run_id
+    rl_run_id = int(r2.headers["X-DataSail-Run-Id"])
+    assert rl_run_id > 0
 
     runs = client.get(f"/api/runs?flow_id={flow_id}", headers=headers).json()
     assert runs["total"] >= 2
-    assert any(it["status"] == "rate_limited" for it in runs["items"])
+    assert any(it["status"] == "rate_limited" and it["id"] == rl_run_id for it in runs["items"])
 
 
 def test_debug_run_recorded(client, external_db):
@@ -486,6 +544,8 @@ def test_open_format_chart(client, external_db):
     assert chart["series"][0]["values"] == [2230.0, 300.0]  # 1200+880+150 / 300
     assert body["meta"]["format"] == "chart"
     assert body["meta"]["flow_id"] == flow_id
+    assert body["meta"]["run_id"] > 0  # N4：chart 路径同样回显 run_id
+    assert body["meta"]["recorded"] is True
 
 
 def test_open_format_chart_debug_run_same_shape(client, external_db):

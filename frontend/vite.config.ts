@@ -7,6 +7,10 @@ import tailwindcss from '@tailwindcss/vite'
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf-8'))
 
 export default defineConfig({
+  // N4 冒烟：多 worktree 并行跑 vite dev 时共享主仓 node_modules/.vite 缓存会互相
+  // 踩踏（re-optimize 循环 + 启动 50s+），本 worktree 用独立缓存目录规避。
+  // 仅 dev 模式生效，不影响 build/CI。
+  cacheDir: '.vite-cache',
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
   },
