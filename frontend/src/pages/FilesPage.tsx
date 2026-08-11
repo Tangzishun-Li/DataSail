@@ -1,0 +1,274 @@
+import { useEffect, useState } from 'react'
+import { filesApi } from '../api/client'
+import EmptyState from '../components/EmptyState'
+import { CardListSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
+import { ConfirmDialog, Modal } from '../components/ui'
+import { toast } from '../lib/toast'
+import { fmtTime } from '../lib/time'
+import type { FileAsset, FileRefs } from '../types'
+
+/** 文件大小人性化：B / KB / MB（保留 1 位小数） */
+function fmtSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+/** 预览数据（GET /api/files/{id}/preview 响应） */
+interface PreviewData {
+  schema: { name: string; type: string }[]
+  records: any[]
+  total: number
+}
+
+/** 引用数徽标：>0 红色警示（删除会被拦截），=0 灰色「未引用」 */
+function RefBadge({ count }: { count: number }) {
+  if (count > 0) {
+    return (
+      <span
+        data-testid="file-ref-badge"
+        data-refs={count}
+        title={`被 ${count} 个流程引用，删除需显式确认`}
+        className="badge badge-red inline-flex shrink-0 items-center gap-1"
+      >
+        <span className="h-1.5 w-1.5 rounded-full bg-[#f87171]" />
+        被 {count} 个流程引用
+      </span>
+    )
+  }
+  return (
+    <span data-testid="file-ref-badge" data-refs={0} className="badge inline-flex shrink-0 items-center gap-1">
+      <span className="h-1.5 w-1.5 rounded-full bg-[#3a3a41]" />
+      未引用
+    </span>
+  )
+}
+
+/** O5 文件资产管理页：列表（文件名/大小/sheet 数/上传时间/引用徽标）+ 预览 + 删除保护。 */
+export default function FilesPage() {
+  const [items, setItems] = useState<FileAsset[]>([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  // 预览弹窗
+  const [previewFile, setPreviewFile] = useState<FileAsset | null>(null)
+  const [preview, setPreview] = useState<PreviewData | null>(null)
+  const [previewErr, setPreviewErr] = useState('')
+  // 删除确认（先查引用，仿数据源 B3 先例）
+  const [deleting, setDeleting] = useState<FileAsset | null>(null)
+  const [refs, setRefs] = useState<FileRefs | null>(null)
+  const [refsLoading, setRefsLoading] = useState(false)
+
+  const load = async () => {
+    setLoading(true)
+    setLoadError('')
+    try {
+      setItems(await filesApi.list())
+    } catch (err: any) {
+      setLoadError(err.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+  useEffect(() => {
+    load()
+  }, [])
+
+  const openPreview = async (f: FileAsset) => {
+    setPreviewFile(f)
+    setPreview(null)
+    setPreviewErr('')
+    try {
+      setPreview(await filesApi.preview(f.id, f.sheet_names?.[0] ?? '', true))
+    } catch (err: any) {
+      setPreviewErr(err.message || '预览失败')
+    }
+  }
+
+  const confirmDelete = async (f: FileAsset) => {
+    setDeleting(f)
+    setRefs(null)
+    setRefsLoading(true)
+    try {
+      setRefs(await filesApi.refs(f.id))
+    } catch {
+      setRefs(null) // 查询失败则退化为现状文案，不阻断删除
+    } finally {
+      setRefsLoading(false)
+    }
+  }
+
+  const remove = async (f: FileAsset) => {
+    // 有引用时必须经过上方弹窗显式确认（红色警示 + 列出流程）才带 force 强删
+    const force = !!refs && refs.total > 0
+    try {
+      await filesApi.remove(f.id, force)
+      setDeleting(null)
+      setRefs(null)
+      toast.success(force ? `已强制删除文件「${f.filename}」（引用它的流程运行时将报错）` : `已删除文件「${f.filename}」`)
+      load()
+    } catch (err: any) {
+      // 竞态兜底：确认后引用新增导致 409，detail 已含引用流程名
+      toast.error(`删除失败：${err.message}`)
+    }
+  }
+
+  return (
+    <div className="mx-auto max-w-6xl p-6">
+      <div className="page-head">
+        <div>
+          <h1 className="text-[20px] font-bold tracking-tight text-[var(--text)]">文件资产</h1>
+          <p className="mt-1 max-w-2xl text-[12px] leading-relaxed text-[var(--text-3)]">
+            Excel/CSV 文件统一管理：上传入口在流程编辑器的 excel_source 节点属性面板，本页可预览与删除。
+            被流程引用的文件删除前需显式确认（引用它的流程运行时将报错）。
+          </p>
+        </div>
+      </div>
+
+      {loading && items.length === 0 ? (
+        <CardListSkeleton count={4} />
+      ) : loadError && items.length === 0 ? (
+        <LoadError message={`文件列表加载失败：${loadError}`} onRetry={load} />
+      ) : items.length === 0 ? (
+        <EmptyState
+          title="还没有文件资产"
+          description="在流程编辑器的 Excel/CSV 节点属性面板上传 .xlsx / .xlsm / .csv 文件后，会出现在这里。"
+        />
+      ) : (
+        <div className="card ds-fade-in overflow-x-auto rounded-[14px]">
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th>文件名</th>
+                <th>大小</th>
+                <th>Sheet 数</th>
+                <th>上传时间</th>
+                <th>引用</th>
+                <th className="text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((f) => (
+                <tr key={f.id} data-testid={`file-row-${f.id}`}>
+                  <td>
+                    <div className="flex items-center gap-2">
+                      <span className="max-w-[260px] truncate font-mono text-[12px] text-[var(--text)]" title={f.filename}>
+                        {f.filename}
+                      </span>
+                      <span className="badge shrink-0 text-[10px]">#{f.id}</span>
+                    </div>
+                  </td>
+                  <td className="tnum whitespace-nowrap text-[12px] text-[var(--text-2)]">{fmtSize(f.size)}</td>
+                  <td className="tnum text-[12px] text-[var(--text-2)]">{f.sheet_names?.length ?? 1}</td>
+                  <td className="whitespace-nowrap text-[12px] text-[var(--text-2)]" title={f.created_at ?? undefined}>
+                    {fmtTime(f.created_at)}
+                  </td>
+                  <td>
+                    <RefBadge count={f.ref_count ?? 0} />
+                  </td>
+                  <td>
+                    <div className="flex justify-end gap-2">
+                      <button onClick={() => openPreview(f)} data-testid="file-preview-btn" className="btn px-2.5 py-1 text-[11px]">
+                        预览
+                      </button>
+                      <button
+                        onClick={() => confirmDelete(f)}
+                        data-testid="file-delete-btn"
+                        className="btn btn-danger px-2.5 py-1 text-[11px]"
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* 预览弹窗：前 5 行解析结果（与属性面板同款表格） */}
+      {previewFile && (
+        <Modal title={`预览：${previewFile.filename}`} width={640} onClose={() => setPreviewFile(null)}>
+          {preview ? (
+            <div>
+              <div className="mb-2 text-[11px] text-[var(--text-3)]">
+                前 {preview.records.length} 行 · 共 {preview.total} 行
+                {previewFile.sheet_names?.length ? ` · Sheet: ${previewFile.sheet_names[0]}` : ''}
+              </div>
+              <div className="overflow-x-auto rounded-md border border-[var(--border)]">
+                <table className="tbl !text-[10px]">
+                  <thead>
+                    <tr>
+                      {preview.schema.map((c) => (
+                        <th key={c.name}>{c.name}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {preview.records.map((r, i) => (
+                      <tr key={i}>
+                        {preview.schema.map((c) => (
+                          <td key={c.name} className="max-w-[90px] truncate font-mono">
+                            {r[c.name] === null || r[c.name] === undefined ? '' : String(r[c.name])}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : previewErr ? (
+            <div className="text-[12px] text-[#fca5a5]">{previewErr}</div>
+          ) : (
+            <div className="py-4 text-center text-[12px] text-[var(--text-3)]">加载中…</div>
+          )}
+        </Modal>
+      )}
+
+      {/* 删除确认：先查引用（O5），有引用时红色警示列出流程，显式确认后才强制删除 */}
+      {deleting && (
+        <ConfirmDialog
+          title="删除文件"
+          message={
+            refsLoading ? (
+              <div className="py-2">
+                <div className="mb-2 text-xs text-[var(--text-3)]">正在查询引用该文件的流程…</div>
+                <TableSkeleton rows={2} cols={3} />
+              </div>
+            ) : refs && refs.total > 0 ? (
+              <div>
+                <div className="mb-2 text-[12px] leading-relaxed text-[#fca5a5]">
+                  文件「{deleting.filename}」被 <b>{refs.total}</b> 个流程的 excel_source 节点引用，
+                  删除后这些流程将无法运行：
+                </div>
+                <ul className="max-h-40 space-y-1 overflow-y-auto">
+                  {refs.flows.map((f) => (
+                    <li
+                      key={f.id}
+                      className="code-chip block truncate rounded-md border border-[var(--border)] px-2 py-1 font-mono text-[12px] text-[#fca5a5]"
+                    >
+                      #{f.id} {f.name}
+                    </li>
+                  ))}
+                </ul>
+                <div className="mt-2 text-[11px] text-[var(--text-3)]">确认后将以「强制删除」执行（仅文件，流程与引用配置保留）。</div>
+              </div>
+            ) : (
+              <span>
+                删除文件「{deleting.filename}」？没有被任何流程引用，删除后不可恢复。
+              </span>
+            )
+          }
+          confirmText={refs && refs.total > 0 ? '强制删除' : '删除'}
+          danger
+          onConfirm={() => remove(deleting)}
+          onClose={() => {
+            setDeleting(null)
+            setRefs(null)
+          }}
+        />
+      )}
+    </div>
+  )
+}
