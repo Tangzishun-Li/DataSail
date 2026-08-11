@@ -172,9 +172,41 @@ class ShareCreate(BaseModel):
 
     expires_days 白名单 {1,7,30,90,365}；null/0 = 长期有效（expires_at=None）；
     字段缺失 = 后端缺省 7 天（向后兼容旧客户端不传 body）。
+    Run30-E：access_code 可选访问码（≤32 字符，空白/缺省 = 不设）。
     """
 
     expires_days: int | None = None
+    access_code: str | None = None
+
+    @field_validator("access_code")
+    @classmethod
+    def _norm_access_code(cls, v: str | None) -> str | None:
+        """空白 → None（不设）；超长 → 422（与 expires_days 白名单同一 ValueError 转 422 先例）。"""
+        if v is None:
+            return None
+        v = v.strip()
+        if len(v) > 32:
+            raise ValueError("access_code 不能超过 32 个字符")
+        return v or None
+
+
+class SharePatch(BaseModel):
+    """Run30-E 编辑分享：仅更新 access_code（token 不变，不重发链接）。
+
+    字段缺省 = 不修改既有码；显式空串/空白 = 清除访问码；非空 ≤32 字符 = 设置。
+    """
+
+    access_code: str | None = None
+
+    @field_validator("access_code")
+    @classmethod
+    def _norm_access_code(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip()
+        if len(v) > 32:
+            raise ValueError("access_code 不能超过 32 个字符")
+        return v or None
 
 
 class FlowOut(BaseModel):

@@ -31,11 +31,13 @@ from ..schemas import (
     FlowPatch,
     FlowSave,
     ShareCreate,
+    SharePatch,
     StarPatch,
 )
 from ..share import (
     SHARE_DEFAULT_DAYS,
     default_expiry,
+    hash_access_code,
     hash_token,
     is_expired,
     make_share_token,
@@ -901,7 +903,8 @@ def share_flow(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """生成只读分享链接：默认 7 天过期，body.expires_days 可选（1/7/30/90/365 天或 null=长期有效）。
+    """生成只读分享链接：默认 7 天过期，body.expires_days 可选（1/7/30/90/365 天或 null=长期有效），
+    body.access_code 可选访问码（≤32 字符，空白/缺省 = 不设；明文不落库，只存 sha256）。
 
     已有分享则直接替换（旧链接立即失效）。
     """
@@ -918,6 +921,9 @@ def share_flow(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     expires_at = None if (expires_days is None or expires_days == 0) else default_expiry(expires_days)
+    # Run30-E 访问码：schema 已把空白归一为 None；非 None 才落 hash
+    access_code = body.access_code if body is not None else None
+    access_code_hash = hash_access_code(access_code) if access_code else None
     token, prefix, token_hash = make_share_token()
     # 每个流程同时只保留一个分享：重发即撤销旧链接
     if flow.share:
@@ -929,10 +935,12 @@ def share_flow(
         token_prefix=prefix,
         expires_at=expires_at,
         created_by=user.id,
+        access_code_hash=access_code_hash,
     ))
     write_audit(
         db, user, "share_create", "flow_share", flow.id,
-        {"name": flow.name, "renewed": renewed, "expires_days": expires_days}, ip=client_ip(request),
+        {"name": flow.name, "renewed": renewed, "expires_days": expires_days,
+         "access_code_set": access_code_hash is not None}, ip=client_ip(request),
     )
     db.commit()
     share = db.query(FlowShare).filter(FlowShare.flow_id == flow.id).one()
@@ -940,6 +948,7 @@ def share_flow(
         "token": token,
         "url": f"/share/{token}",
         "expires_at": share.expires_at.isoformat() if share.expires_at else None,
+        "has_access_code": share.access_code_hash is not None,
     }
 
 
@@ -957,6 +966,43 @@ def get_share_info(flow_id: int, db: Session = Depends(get_db), user: User = Dep
         "created_at": share.created_at.isoformat() if share.created_at else None,
         # Run29-D 访问统计：该分享链接被成功查看的次数（创建/重发后归 0）
         "view_count": share.view_count or 0,
+        # Run30-E 访问码保护：是否已设置访问码（不回传 hash/明文，仅布尔）
+        "has_access_code": share.access_code_hash is not None,
+    }
+
+
+@router.patch("/{flow_id}/share")
+def edit_share(
+    flow_id: int,
+    request: Request,
+    body: SharePatch | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """编辑分享访问码（Run30-E）：token 不变、不重发链接。
+
+    access_code 字段缺省 = 不修改既有码；显式空串/空白 = 清除；非空 ≤32 字符 = 设置。
+    body 整体缺省（旧客户端 PATCH 无 body）→ 仅返回当前状态，不报错。
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    share = flow.share
+    if not share:
+        raise HTTPException(status_code=404, detail="尚未生成分享链接")
+    if body is not None and "access_code" in body.model_fields_set:
+        new_hash = hash_access_code(body.access_code) if body.access_code else None
+        share.access_code_hash = new_hash
+        write_audit(
+            db, user, "share_edit_access_code", "flow_share", flow.id,
+            {"name": flow.name, "access_code_set": new_hash is not None}, ip=client_ip(request),
+        )
+        db.commit()
+    return {
+        "url": f"/share/{share.token_prefix}…",
+        "token_prefix": share.token_prefix,
+        "expires_at": share.expires_at.isoformat() if share.expires_at else None,
+        "created_at": share.created_at.isoformat() if share.created_at else None,
+        "view_count": share.view_count or 0,
+        "has_access_code": share.access_code_hash is not None,
     }
 
 

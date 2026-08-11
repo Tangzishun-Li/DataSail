@@ -54,6 +54,11 @@ def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def hash_access_code(code: str) -> str:
+    """访问码哈希：同 token_hash 的 sha256 约定，明文不落库。"""
+    return hash_token(code)
+
+
 def default_expiry(days: int = SHARE_DEFAULT_DAYS) -> datetime:
     return now_utc() + timedelta(days=days)
 

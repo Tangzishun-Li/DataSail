@@ -529,18 +529,29 @@ export const flowApi = {
     a.click()
     URL.revokeObjectURL(url)
   },
-  /** 生成/替换只读分享链接（返回 token 明文，仅此一次；expiresDays: 1/7/30/90/365 或 null=长期有效，缺省后端 7 天） */
-  share: (id: number, expiresDays?: number | null) =>
-    api<{ token: string; url: string; expires_at: string | null }>(`/api/flows/${id}/share`, {
+  /** 生成/替换只读分享链接（返回 token 明文，仅此一次；expiresDays: 1/7/30/90/365 或 null=长期有效，缺省后端 7 天；
+   *  accessCode: 可选访问码 ≤32 字符，空白/缺省 = 不设，明文只发这一次、服务端只存 sha256） */
+  share: (id: number, expiresDays?: number | null, accessCode?: string) => {
+    const body: Record<string, unknown> = {}
+    if (expiresDays !== undefined) body.expires_days = expiresDays
+    if (accessCode && accessCode.trim()) body.access_code = accessCode.trim()
+    return api<{ token: string; url: string; expires_at: string | null; has_access_code: boolean }>(`/api/flows/${id}/share`, {
       method: 'POST',
-      ...(expiresDays === undefined ? {} : { body: JSON.stringify({ expires_days: expiresDays }) }),
-    }),
-  /** 当前分享状态（仅前缀 + 有效期 + 访问次数，无 token 明文） */
+      ...(Object.keys(body).length ? { body: JSON.stringify(body) } : {}),
+    })
+  },
+  /** 当前分享状态（仅前缀 + 有效期 + 访问次数 + 是否设码，无 token/码明文） */
   shareInfo: (id: number) =>
-    api<{ url: string; token_prefix: string; expires_at: string | null; created_at: string | null; view_count: number }>(`/api/flows/${id}/share`),
+    api<{ url: string; token_prefix: string; expires_at: string | null; created_at: string | null; view_count: number; has_access_code: boolean }>(`/api/flows/${id}/share`),
+  /** Run30-E 编辑分享访问码：token 不变；accessCode 空串 = 清除，非空 ≤32 字符 = 设置 */
+  patchShareCode: (id: number, accessCode: string) =>
+    api<{ token_prefix: string; expires_at: string | null; created_at: string | null; view_count: number; has_access_code: boolean }>(
+      `/api/flows/${id}/share`,
+      { method: 'PATCH', body: JSON.stringify({ access_code: accessCode.trim() }) },
+    ),
   /** 撤销分享 */
   revokeShare: (id: number) => api(`/api/flows/${id}/share`, { method: 'DELETE' }),
-  /** H5：全部活跃分享一览（仅本人创建，自动过滤已过期/已归档；含 Run29-D 访问次数） */
+  /** H5：全部活跃分享一览（仅本人创建，自动过滤已过期/已归档；含 Run29-D 访问次数 + Run30-E 是否设码） */
   listShares: () =>
     api<
       {
@@ -551,6 +562,7 @@ export const flowApi = {
         created_at: string | null
         remaining_days: number
         view_count: number
+        has_access_code: boolean
       }[]
     >('/api/shares'),
   /** H5：撤销指定流程的分享（复用现有撤销逻辑，幂等 204） */

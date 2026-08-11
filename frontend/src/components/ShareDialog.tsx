@@ -24,6 +24,8 @@ interface ShareInfo {
   token_prefix: string
   expires_at: string | null
   created_at: string | null
+  /** Run30-E 访问码保护：是否已设置访问码（不回传 hash/明文） */
+  has_access_code: boolean
 }
 
 const LinkIcon = ({ className = '' }: { className?: string }) => (
@@ -34,6 +36,13 @@ const LinkIcon = ({ className = '' }: { className?: string }) => (
       strokeWidth="1.3"
       strokeLinecap="round"
     />
+  </svg>
+)
+
+const LockIcon = ({ className = '' }: { className?: string }) => (
+  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden className={className}>
+    <rect x="3" y="7" width="10" height="7" rx="1.8" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
   </svg>
 )
 
@@ -75,6 +84,10 @@ export default function ShareDialog({
   const [error, setError] = useState('')
   /** 生成时有效期（Run 19-B）：null = 长期有效；默认 7 天与后端缺省一致 */
   const [days, setDays] = useState<number | null>(7)
+  /** Run30-E 访问码（可选）：生成时随 POST 设置；已有分享时可通过「保存访问码」PATCH 修改/清除 */
+  const [accessCode, setAccessCode] = useState('')
+  /** 编辑访问码中（PATCH） */
+  const [savingCode, setSavingCode] = useState(false)
   /** 复制成功反馈（1.6s 后自动复原） */
   const [copied, setCopied] = useState(false)
   /** A4：撤销分享（旧链接立即失效）需确认 */
@@ -109,14 +122,31 @@ export default function ShareDialog({
     setBusy(true)
     setError('')
     try {
-      const r = await flowApi.share(flowId, days)
+      const r = await flowApi.share(flowId, days, accessCode)
       setFresh(r)
+      setAccessCode('')
       await load()
-      onChanged?.(`已生成分享链接（${expiryLabel(days)}有效）`)
+      onChanged?.(`已生成分享链接（${expiryLabel(days)}有效${r.has_access_code ? '，已设访问码' : ''}）`)
     } catch (err: any) {
       setError(err.message || '生成失败')
     } finally {
       setBusy(false)
+    }
+  }
+
+  /** Run30-E：编辑访问码（token 不变）；空输入 = 清除，非空 ≤32 字符 = 设置 */
+  const saveCode = async () => {
+    setSavingCode(true)
+    setError('')
+    try {
+      const r = await flowApi.patchShareCode(flowId, accessCode)
+      setAccessCode('')
+      await load()
+      onChanged?.(r.has_access_code ? '已设置访问码，打开链接需输入访问码' : '已清除访问码，链接恢复免密访问')
+    } catch (err: any) {
+      setError(err.message || '保存失败')
+    } finally {
+      setSavingCode(false)
     }
   }
 
@@ -171,7 +201,7 @@ export default function ShareDialog({
           <LinkIcon className="mt-0.5 shrink-0 text-[var(--accent)]" />
           <span>
             分享链接为<strong className="text-[var(--text)]">只读</strong>：任何人拿到链接都可查看流程结构（数据源引用会隐藏），
-            但无法修改；有效期可选（1～365 天或长期有效），可随时撤销。
+            但无法修改；有效期可选（1～365 天或长期有效），可设置访问码（≤32 字符，可选），可随时撤销。
             同一流程同时只保留一个分享链接，重新生成会使旧链接立即失效。
           </span>
         </p>
@@ -201,6 +231,35 @@ export default function ShareDialog({
                   : '当前链接长期有效'
                 : `生成后按所选有效期生效（${expiryLabel(days)}）`}
           </span>
+        </div>
+
+        {/* Run30-E 访问码（可选）：生成时生效；已有分享可单独修改/清除（token 不变） */}
+        <div className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2 text-[11px] text-[var(--text-2)]">
+          <LockIcon className="shrink-0 text-[var(--text-3)]" />
+          <span className="shrink-0">访问码</span>
+          <input
+            value={accessCode}
+            onChange={(e) => setAccessCode(e.target.value)}
+            maxLength={32}
+            disabled={busy || savingCode}
+            placeholder={info?.has_access_code ? '已设访问码 · 留空保存 = 清除' : '可选，留空 = 不设'}
+            className="input h-8 min-w-0 flex-1 px-2.5 font-mono text-[11px]"
+            data-testid="run30e-access-code-input"
+          />
+          {info && (
+            <button
+              onClick={saveCode}
+              disabled={busy || savingCode}
+              className={`shrink-0 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors disabled:opacity-50 ${
+                info.has_access_code && !accessCode.trim()
+                  ? 'border border-[var(--danger)]/40 bg-[var(--danger)]/10 text-[var(--text-danger)] hover:bg-[var(--danger)]/20'
+                  : 'bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)]'
+              }`}
+              data-testid="run30e-save-access-code"
+            >
+              {savingCode ? '保存中…' : info.has_access_code && !accessCode.trim() ? '清除访问码' : '保存访问码'}
+            </button>
+          )}
         </div>
 
         {error && (
@@ -274,6 +333,12 @@ export default function ShareDialog({
                 <div className="flex items-center gap-1.5 font-mono text-[12px] text-[var(--text)]">
                   <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)] shadow-[0_0_5px_rgba(34,197,94,0.7)]" />
                   {info.token_prefix}…
+                  {/* Run30-E 访问码状态（仅布尔，不泄露码） */}
+                  {info.has_access_code && (
+                    <span className="badge badge-blue ml-1 rounded-md" data-testid="run30e-has-code-badge">
+                      已设访问码
+                    </span>
+                  )}
                 </div>
                 <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-[var(--text-3)]">
                   <span>创建 {fmt(info.created_at)}</span>
