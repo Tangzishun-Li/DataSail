@@ -25,6 +25,8 @@ interface EmptyStateProps {
   bare?: boolean
   /** 紧凑内边距（表格行内） */
   compact?: boolean
+  /** Run23-A：测试锚点，透传到根 div（供冒烟脚本定位空态） */
+  dataTestId?: string
   className?: string
 }
 
@@ -41,10 +43,12 @@ export default function EmptyState({
   capsules,
   bare = false,
   compact = false,
+  dataTestId,
   className = '',
 }: EmptyStateProps) {
   return (
     <div
+      data-testid={dataTestId}
       className={`${bare ? '' : 'card !border-dashed rounded-xl! border-[color-mix(in_srgb,var(--border-strong)_50%,transparent)]! ds-pop motion-reduce:animate-none'} flex flex-col items-center gap-2 text-center ${
         compact ? 'px-4 py-10' : 'px-6 py-14'
       } ${className}`}

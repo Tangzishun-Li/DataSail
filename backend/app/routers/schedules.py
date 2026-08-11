@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
@@ -128,10 +128,25 @@ def _apply_patch(s: FlowSchedule, body: SchedulePatch) -> None:
 
 
 @router.get("")
-def list_schedules(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def list_schedules(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    keyword: str | None = Query(default=None, max_length=128),
+    enabled: bool | None = Query(default=None),
+):
+    """调度列表。可选 keyword（匹配任务名或关联流程名，大小写不敏感）与 enabled（true/false）过滤，
+    不传时保持旧行为：管理员全部 / 普通用户本人全部。"""
     q = db.query(FlowSchedule)
     if not user.is_admin:
         q = q.filter(FlowSchedule.owner_id == user.id)
+    if keyword and keyword.strip():
+        kw = f"%{keyword.strip()}%"
+        # 关联流程名走外连接（流程不存在/已删时 flow_name 为空，不参与匹配）
+        q = q.outerjoin(Flow, Flow.id == FlowSchedule.flow_id).filter(
+            or_(FlowSchedule.name.ilike(kw), Flow.name.ilike(kw))
+        )
+    if enabled is not None:
+        q = q.filter(FlowSchedule.enabled == enabled)
     items = q.order_by(FlowSchedule.id.desc()).all()
     flow_names = {
         f.id: f.name for f in db.query(Flow).filter(Flow.id.in_([s.flow_id for s in items])).all()
