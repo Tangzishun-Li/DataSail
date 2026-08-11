@@ -8,7 +8,7 @@
 4) C8 节点右键菜单：复制/删除/断开所有连线/复制节点 ID + Esc 关闭；
 5) C9 便签节点：淡黄底卡片 + 无端口 + 属性面板编辑 + 不参与执行；
 6) S1 设置页：个人资料 Tab + 昵称输入；
-7) O1 关于弹窗：版本 1.1.0 + 检查更新按钮；
+7) O1 关于弹窗：版本 1.2.0 + 检查更新按钮；
 8) 全程 0 JS 错误；结束清理（删除临时流程与 Key）。
 
 用法: /Users/litz/codespace/DataSail/.venv/bin/python3 scripts/e2e_run20_integ.py [base_url] [api_url]
@@ -160,7 +160,7 @@ def main():
         page.click("button:has-text('关于')")
         page.wait_for_selector("text=当前版本", timeout=5000)
         body_text = page.locator("body").inner_text()
-        check("关于弹窗显示版本 1.1.0", "1.1.0" in body_text)
+        check("关于弹窗显示版本 1.2.0", "1.2.0" in body_text)
         check("关于弹窗含检查更新按钮", "检查更新" in body_text)
         page.keyboard.press("Escape")
         page.wait_for_timeout(300)
