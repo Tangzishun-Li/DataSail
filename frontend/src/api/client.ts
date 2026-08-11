@@ -633,15 +633,19 @@ export const runsApi = {
 
 // ---------- F7 站内通知（失败/预警事件：列表 / 未读数 / 已读） ----------
 export const notificationsApi = {
-  list: (opts: { limit?: number; unread_only?: boolean; before_id?: number } = {}) => {
+  // Run24-B：kind 参数（schedule_failed / key_expiring / run_failed）按类型筛选，可与 unread_only 叠加
+  list: (opts: { limit?: number; unread_only?: boolean; before_id?: number; kind?: string } = {}) => {
     const p = new URLSearchParams()
     if (opts.limit) p.set('limit', String(opts.limit))
     if (opts.unread_only) p.set('unread_only', '1')
     if (opts.before_id) p.set('before_id', String(opts.before_id))
+    if (opts.kind) p.set('kind', opts.kind)
     const qs = p.toString()
     return api<NotificationList>(`/api/notifications${qs ? `?${qs}` : ''}`)
   },
-  unreadCount: () => api<{ count: number }>('/api/notifications/unread-count'),
+  // Run24-B：kind 传类型时只统计该类型未读（类型 tab 角标）；不传为总未读
+  unreadCount: (kind?: string) =>
+    api<{ count: number }>(`/api/notifications/unread-count${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`),
   markRead: (id: number) => api(`/api/notifications/${id}/read`, { method: 'POST' }),
   markAllRead: () => api<{ updated: number }>('/api/notifications/read-all', { method: 'POST' }),
 }
