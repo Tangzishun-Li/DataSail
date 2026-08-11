@@ -307,6 +307,17 @@ export const usersApi = {
     api('/api/users', { method: 'POST', body: JSON.stringify(body) }),
   patch: (id: number, body: { password?: string; is_admin?: boolean; is_active?: boolean }) =>
     api(`/api/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  /** Run23-D 批量启停：{updated, skipped}（skipped 逐条注明 not_found / self_lock 原因） */
+  batchDisable: (ids: number[]) =>
+    api<{ updated: number; skipped: { id: number; reason: string }[] }>('/api/users/batch-disable', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+  batchEnable: (ids: number[]) =>
+    api<{ updated: number; skipped: { id: number; reason: string }[] }>('/api/users/batch-enable', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
 }
 
 export const dataSourceApi = {
