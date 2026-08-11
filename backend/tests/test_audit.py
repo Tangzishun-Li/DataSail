@@ -565,3 +565,141 @@ def test_audit_time_range_and_action_stacked(client):
     items = _actions(client, token, start_at="2026-08-06", user="admin")
     got = {i["id"] for i in items}
     assert {ids[1], ids[2]} <= got and ids[0] not in got
+
+
+# ---------- Run31-B 关键词搜索（keyword，t_3ec21a69） ----------
+
+def _seed_audit_detail(client, *rows):
+    """直插审计行（自定义 detail/action/resource_type），返回插入的 id 列表。"""
+    from app import db as db_module
+    from app.models import AuditLog
+
+    ids = []
+    db = db_module.SessionLocal()
+    try:
+        for detail, action, resource_type in rows:
+            row = AuditLog(
+                action=action,
+                resource_type=resource_type,
+                detail=detail,
+                ip="127.0.0.1",
+            )
+            db.add(row)
+            db.flush()
+            ids.append(row.id)
+        db.commit()
+    finally:
+        db.close()
+    return ids
+
+
+def test_audit_keyword_matches_username(client):
+    """keyword 命中用户名（alice 本人的登录/建流程，及 admin 建 alice 的审计行）。"""
+    token = _admin_token(client)
+    client.post("/api/users", json={"username": "alice", "password": "pass123456"}, headers=_auth(token))
+    t2 = _login(client, "alice", "pass123456")
+    _make_flow(client, t2, "alice的流程")
+
+    items = _actions(client, token, keyword="alice")
+    assert items
+    # alice 本人的 login + create flow 都在命中集内
+    by_action = {(i["action"], i["resource_type"]) for i in items}
+    assert ("login", "auth") in by_action
+    assert ("create", "flow") in by_action
+    # 命中的每行都「提到」alice：用户名命中，或详情文本命中
+    # （如 admin 建 alice 用户那条：detail.name == "alice"，属关键词搜索的预期行为）
+    assert all(
+        i["username"] == "alice" or "alice" in json.dumps(i["detail"], ensure_ascii=False)
+        for i in items
+    )
+
+
+def test_audit_keyword_matches_action(client):
+    """keyword 命中操作类型（publish/duplicate），资源类型同参（flow）。"""
+    token = _admin_token(client)
+    fid = _make_flow(client, token, "关键词动作流程")
+    client.post(f"/api/flows/{fid}/publish", headers=_auth(token))
+    r = client.post(f"/api/flows/{fid}/duplicate", headers=_auth(token))
+    copy_id = r.json()["id"]
+    client.delete(f"/api/flows/{copy_id}", headers=_auth(token))
+
+    items = _actions(client, token, keyword="publish")
+    assert items and {i["action"] for i in items} == {"publish"}
+    items = _actions(client, token, keyword="duplicate")
+    assert items and {i["action"] for i in items} == {"duplicate"}
+    # resource_type 命中：只有 flow 类条目
+    items = _actions(client, token, keyword="flow")
+    assert items and all(i["resource_type"] == "flow" for i in items)
+
+
+def test_audit_keyword_matches_detail_resource_name(client):
+    """keyword 命中详情里的资源名称（detail JSON 文本）。"""
+    token = _admin_token(client)
+    _make_flow(client, token, "虹膜扫描风险流程")
+    _make_flow(client, token, "普通流程")
+
+    items = _actions(client, token, keyword="虹膜")
+    assert items
+    assert all(i["detail"].get("name") == "虹膜扫描风险流程" for i in items)
+    # 反向：普通流程不命中虹膜
+    assert _actions(client, token, keyword="虹膜不存在") == []
+
+
+def test_audit_keyword_no_match_empty(client):
+    """关键词不命中返回空列表且 total=0（分页/计数随过滤联动）。"""
+    token = _admin_token(client)
+    _make_flow(client, token, "关键词流程")
+    got = _audit(client, token, keyword="zzz_不存在的关键词")
+    assert got["items"] == [] and got["total"] == 0
+
+
+def test_audit_keyword_special_chars_literal(client):
+    """%/_ 转义按字面匹配（防通配符注入）：只命中含字面字符的行，且不报错。"""
+    token = _admin_token(client)
+    ids = _seed_audit_detail(
+        client,
+        ({"name": "进度100%完成", "username": "admin"}, "update", "flow"),
+        ({"name": "进度完成", "username": "admin"}, "update", "flow"),
+        ({"name": "折扣_方案", "username": "admin"}, "update", "flow"),
+        ({"name": "折扣方案", "username": "admin"}, "update", "flow"),
+    )
+    # '%' 字面：只命中含 % 的行（不作任意通配）
+    r = client.get("/api/admin/audit-logs?keyword=%25", headers=_auth(token))
+    assert r.status_code == 200
+    assert {i["id"] for i in r.json()["items"]} == {ids[0]}
+    # '_' 字面：只命中含下划线的那行（_ 不作单字符通配）
+    r = client.get("/api/admin/audit-logs?keyword=%E6%8A%98%E6%89%A3_", headers=_auth(token))  # 折扣_
+    assert r.status_code == 200
+    assert {i["id"] for i in r.json()["items"]} == {ids[2]}
+    # 反斜杠等特殊字符组合不报错
+    r = client.get("/api/admin/audit-logs?keyword=%25_%5C%25", headers=_auth(token))  # %_\%
+    assert r.status_code == 200
+
+
+def test_audit_keyword_stacked_with_filters(client):
+    """keyword 与 user/action 叠加（AND）。"""
+    token = _admin_token(client)
+    _make_flow(client, token, "星空检索流程")
+    _make_flow(client, token, "麦田数据流程")
+
+    items = _actions(client, token, keyword="星空", action="create")
+    assert items and all(i["detail"].get("name") == "星空检索流程" for i in items)
+    # 互斥组合：publish 里没有「星空」（未发布）
+    assert _actions(client, token, keyword="星空", action="publish") == []
+    items = _actions(client, token, keyword="麦田", user="admin")
+    assert items and all(i["detail"].get("name") == "麦田数据流程" for i in items)
+
+
+def test_audit_keyword_total_and_pagination(client):
+    """total 随关键词过滤联动，分页只在过滤子集内翻页。"""
+    token = _admin_token(client)
+    for i in range(3):
+        _make_flow(client, token, f"分页流程{i}")
+    _make_flow(client, token, "独立流程")
+
+    p1 = _audit(client, token, keyword="分页流程", page=1, page_size=2)
+    assert p1["total"] == 3 and len(p1["items"]) == 2
+    p2 = _audit(client, token, keyword="分页流程", page=2, page_size=2)
+    assert p2["total"] == 3 and len(p2["items"]) == 1
+    names = {i["detail"]["name"] for i in p1["items"] + p2["items"]}
+    assert names == {"分页流程0", "分页流程1", "分页流程2"}

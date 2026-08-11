@@ -57,7 +57,9 @@ export default function AuditLogsPage() {
   const [error, setError] = useState('')
   // 筛选表单（与已应用的查询分离：改条件后点「查询」才生效）
   const [form, setForm] = useState({ user: '', action: '', resource: '', startDate: '', endDate: '' })
-  const [query, setQuery] = useState({ user: '', action: '', resource: '', startDate: '', endDate: '' })
+  const [query, setQuery] = useState({ user: '', action: '', resource: '', startDate: '', endDate: '', keyword: '' })
+  // 关键词搜索：输入防抖 300ms 即时生效，与下方条件 AND 叠加（空关键词=不过滤）
+  const [kw, setKw] = useState('')
   const [exporting, setExporting] = useState(false)
 
   const load = useCallback(async () => {
@@ -84,14 +86,25 @@ export default function AuditLogsPage() {
     load()
   }, [load])
 
+  // 关键词搜索防抖：停止输入 300ms 后应用，并回到第一页（与查询按钮的条件 AND 叠加）
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setQuery((q) => (q.keyword === kw ? q : { ...q, keyword: kw }))
+      setPage(1)
+    }, 300)
+    return () => clearTimeout(t)
+  }, [kw])
+
   const applyFilter = () => {
     setPage(1)
-    setQuery({ ...form })
+    // 保留当前已生效的关键词，与表单条件叠加（AND）
+    setQuery({ ...form, keyword: kw })
   }
 
   const resetFilter = () => {
     setForm({ user: '', action: '', resource: '', startDate: '', endDate: '' })
-    setQuery({ user: '', action: '', resource: '', startDate: '', endDate: '' })
+    setKw('')
+    setQuery({ user: '', action: '', resource: '', startDate: '', endDate: '', keyword: '' })
     setPage(1)
   }
 
@@ -133,8 +146,30 @@ export default function AuditLogsPage() {
       {error && <div className="card mb-4 border-[var(--danger)]/40 p-3 text-xs text-[var(--text-danger)]">{error}</div>}
 
       {/* 筛选栏 */}
-      <div className="card mb-4 grid gap-3 p-4 sm:grid-cols-[1fr_180px_180px_150px_150px_auto_auto]">
-        <input
+      <div className="card mb-4 p-4">
+        {/* 关键词搜索：防抖即时生效，与下方条件 AND 叠加（空关键词=不过滤） */}
+        <div className="relative mb-3">
+          <input
+            className="input pr-9"
+            placeholder="搜索关键词：匹配 用户名 / 操作 / 资源 / 详情 中的任意文本"
+            value={kw}
+            onChange={(e) => setKw(e.target.value)}
+            data-testid="audit-keyword-search"
+          />
+          {kw && (
+            <button
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-3)] transition-colors hover:text-[var(--text)]"
+              onClick={() => setKw('')}
+              title="清空关键词"
+              aria-label="清空关键词"
+              data-testid="audit-keyword-clear"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+        <div className="grid gap-3 sm:grid-cols-[1fr_180px_180px_150px_150px_auto_auto]">
+          <input
           className="input"
           placeholder="用户名（精确匹配，如 admin）"
           value={form.user}
@@ -194,6 +229,7 @@ export default function AuditLogsPage() {
         <button onClick={exportCsv} disabled={exporting} className="btn btn-ghost" data-testid="audit-export-csv">
           {exporting ? '导出中…' : '导出 CSV'}
         </button>
+        </div>
       </div>
 
       {/* 日志表格 */}
