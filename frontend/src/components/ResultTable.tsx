@@ -5,9 +5,13 @@
  * - resizable：表头单元格右侧 4px 拖拽手柄（onMouseDown 记起始 X+列宽 → window mousemove 更新 → mouseup 结束），
  *   夹取 60–600px；table-layout fixed + width max-content 配合，整表宽超出容器时横向滚动；
  *   拖动中 e.preventDefault + body 级 user-select none，不选中文本、不滚动表外元素；
+ * - sortable（Run21-A）：表头按钮点击 升序→降序→取消 循环，▲/▼ 指示 + aria-label；
+ *   数值按数值排（避免字符串序）、字符串 localeCompare('zh-CN')（ISO 日期串按字符串比即可）、
+ *   空值（null/undefined）恒排最后；useMemo 派生 sortedRows 不改原始 rows；
+ *   与列宽拖拽共存——按钮占表头主体、拖拽手柄独立 4px 右缘（z-index 4 优先），互不抢事件；
  * - 默认单元格：null/undefined→「—」、数值千分位、对象 JSON 化、字符串 >200 字符截断 + title 全文；
  * - emptyText：空数据行（表头保留，空态下仍可识别列含义）。 */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 
 export interface ResultColumn {
@@ -29,6 +33,8 @@ export interface ResultTableProps {
   stickyHeader?: boolean
   /** 列宽拖拽（默认 false） */
   resizable?: boolean
+  /** 列排序（默认 true）：表头点击 升序→降序→取消 循环，▲/▼ 指示 */
+  sortable?: boolean
   /** 容器最大高度（px），超出后纵向滚动 */
   maxHeight?: number
   /** 空数据文案（默认「无数据」） */
@@ -67,6 +73,7 @@ export default function ResultTable({
   rows,
   stickyHeader = true,
   resizable = false,
+  sortable = true,
   maxHeight,
   emptyText = '无数据',
   rowKey,
@@ -80,6 +87,39 @@ export default function ResultTable({
     return resizable ? init : {}
   })
   const dragRef = useRef<{ key: string; startX: number; startW: number } | null>(null)
+
+  /* Run21-A 列排序：表头点击 升序→降序→取消 循环（null=未排序） */
+  const [sort, setSort] = useState<{ key: string; dir: 'asc' | 'desc' } | null>(null)
+  const onSortToggle = (key: string) => {
+    setSort((s) => {
+      if (!s || s.key !== key) return { key, dir: 'asc' }
+      if (s.dir === 'asc') return { key, dir: 'desc' }
+      return null
+    })
+  }
+
+  /* 排序派生行：不改原始 rows（副本排序，Array.sort 稳定 → 等值保持原序）；
+   * 数值按数值比（避免「10」<「9」字符串序）、字符串 localeCompare('zh-CN')（ISO 日期串按字符串比即可）、
+   * 空值（null/undefined）恒排最后（升/降序都最后）。 */
+  const sortedRows = useMemo(() => {
+    if (!sortable || !sort) return rows
+    const { key, dir } = sort
+    const sign = dir === 'asc' ? 1 : -1
+    return [...rows].sort((a, b) => {
+      const va = a?.[key]
+      const vb = b?.[key]
+      const aEmpty = va === null || va === undefined
+      const bEmpty = vb === null || vb === undefined
+      if (aEmpty && bEmpty) return 0
+      if (aEmpty) return 1
+      if (bEmpty) return -1
+      const cmp =
+        typeof va === 'number' && typeof vb === 'number'
+          ? va - vb
+          : String(va).localeCompare(String(vb), 'zh-CN')
+      return cmp * sign
+    })
+  }, [rows, sort, sortable])
 
   /* 拖动期间挂 window 级 mousemove/mouseup：表内表外都能跟手；
    * body 加 .ds-col-resizing（user-select none + cursor col-resize），拖出表外不选中文本、光标不变。 */
@@ -131,6 +171,17 @@ export default function ResultTable({
     background: stickyHeader ? 'var(--bg1)' : undefined,
   })
 
+  const alignClass = (c: ResultColumn) =>
+    c.align === 'right' ? 'justify-end' : c.align === 'center' ? 'justify-center' : ''
+
+  const active = sort ? sort.key : null
+  const sortLabel = (c: ResultColumn) =>
+    active === c.key ? `，当前${sort!.dir === 'asc' ? '升序' : '降序'}` : ''
+  const sortTitle = (c: ResultColumn) => {
+    if (active !== c.key) return `按${c.label}排序`
+    return sort!.dir === 'asc' ? `按${c.label}排序（当前升序，再次点击降序）` : `按${c.label}排序（当前降序，再次点击取消）`
+  }
+
   return (
     <div className={`overflow-auto ${wrapperClassName}`.trim()} style={containerStyle}>
       <table className={`tbl ${tableClassName}`.trim()} style={tableStyle}>
@@ -138,13 +189,29 @@ export default function ResultTable({
           <tr>
             {columns.map((c) => (
               <th key={c.key} style={headStyle(c)}>
-                <span
-                  className={`flex items-center ${
-                    c.align === 'right' ? 'justify-end' : c.align === 'center' ? 'justify-center' : ''
-                  }`}
-                >
-                  {c.label}
-                </span>
+                {sortable ? (
+                  <button
+                    type="button"
+                    onClick={() => onSortToggle(c.key)}
+                    aria-label={`按${c.label}排序${sortLabel(c)}`}
+                    title={sortTitle(c)}
+                    className={`flex w-full cursor-pointer select-none items-center gap-1 transition-colors ${alignClass(c)} ${
+                      active === c.key ? 'text-[var(--text-2)]' : 'hover:text-[var(--text-2)]'
+                    }`}
+                  >
+                    {c.label}
+                    {active === c.key && (
+                      <span
+                        aria-label={`排序指示：按${c.label}${sort!.dir === 'asc' ? '升序' : '降序'}`}
+                        className="text-[9px] leading-none text-[var(--accent)]"
+                      >
+                        {sort!.dir === 'asc' ? '▲' : '▼'}
+                      </span>
+                    )}
+                  </button>
+                ) : (
+                  <span className={`flex items-center ${alignClass(c)}`}>{c.label}</span>
+                )}
                 {resizable && (
                   <span
                     className="ds-col-resizer"
@@ -158,14 +225,14 @@ export default function ResultTable({
           </tr>
         </thead>
         <tbody>
-          {rows.length === 0 ? (
+          {sortedRows.length === 0 ? (
             <tr>
               <td colSpan={columns.length} className="py-6 text-center text-[12px] text-[var(--text-3)]">
                 {emptyText}
               </td>
             </tr>
           ) : (
-            rows.map((r, i) => (
+            sortedRows.map((r, i) => (
               <tr key={rowKey ? rowKey(r, i) : i}>
                 {columns.map((c) => {
                   const v = r?.[c.key]
