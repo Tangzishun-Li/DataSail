@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { getMe, usersApi } from '../api/client'
-import { ConfirmDialog, Modal, Toggle } from '../components/ui'
+import { ConfirmDialog, Modal, Segmented, Toggle } from '../components/ui'
 import EmptyState from '../components/EmptyState'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
 import { fmtTime } from '../lib/time'
@@ -120,13 +120,31 @@ export default function UsersPage() {
   const [loadError, setLoadError] = useState('')
   /** F1：用户名/昵称搜索——≥1 字符即前端过滤（username+nickname 子串匹配，大小写不敏感），Esc 清空 */
   const [query, setQuery] = useState('')
+  /** Run24-E 维度筛选：角色（全部/管理员/普通用户）× 状态（全部/启用/停用）——纯前端，与搜索 AND 叠加 */
+  type RoleFilter = 'all' | 'admin' | 'user'
+  type StatusFilter = 'all' | 'active' | 'disabled'
+  const [roleFilter, setRoleFilter] = useState<RoleFilter>('all')
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  /** 是否处于检索/筛选态（空态「无匹配用户」提示与清除按钮的判断依据） */
+  const filtering = query.trim() !== '' || roleFilter !== 'all' || statusFilter !== 'all'
+  /** 清除搜索与全部筛选（Run24-E 空态「清除搜索和筛选」按钮用） */
+  const clearFilter = () => {
+    setQuery('')
+    setRoleFilter('all')
+    setStatusFilter('all')
+  }
+  /** filtered 链：query 搜索 → 角色 → 状态（AND 叠加），再进排序 */
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    if (!q) return users
-    return users.filter(
-      (u) => u.username.toLowerCase().includes(q) || (u.nickname ?? '').toLowerCase().includes(q)
-    )
-  }, [users, query])
+    return users.filter((u) => {
+      if (q && !(u.username.toLowerCase().includes(q) || (u.nickname ?? '').toLowerCase().includes(q))) return false
+      if (roleFilter === 'admin' && !u.is_admin) return false
+      if (roleFilter === 'user' && u.is_admin) return false
+      if (statusFilter === 'active' && !u.is_active) return false
+      if (statusFilter === 'disabled' && u.is_active) return false
+      return true
+    })
+  }, [users, query, roleFilter, statusFilter])
 
   /** Run22-D 表头排序：点击循环 升序→降序→取消（null=未排序），纯前端不动后端 */
   const [sort, setSort] = useState<{ key: UserSortKey; dir: UserSortDir } | null>(null)
@@ -305,10 +323,30 @@ export default function UsersPage() {
         <LoadError message={`用户列表加载失败：${loadError}`} onRetry={load} />
       ) : (
         <>
-          {/* F1 用户名/昵称搜索：≥1 字符即时过滤，Esc/清空按钮复原 */}
+          {/* Run24-E 维度筛选：角色 + 状态（Segmented 与 Run23-A 同款）；搜索/筛选/排序/批量启停叠加共存 */}
           {users.length > 0 && (
-            <div className="mb-3 flex justify-end">
-              <div className="relative">
+            <div className="mb-3 flex flex-wrap items-center gap-3">
+              <Segmented<RoleFilter>
+                value={roleFilter}
+                onChange={setRoleFilter}
+                testIdPrefix="user-role"
+                options={[
+                  { value: 'all', label: '全部' },
+                  { value: 'admin', label: '管理员' },
+                  { value: 'user', label: '普通用户' },
+                ]}
+              />
+              <Segmented<StatusFilter>
+                value={statusFilter}
+                onChange={setStatusFilter}
+                testIdPrefix="user-status"
+                options={[
+                  { value: 'all', label: '全部' },
+                  { value: 'active', label: '启用' },
+                  { value: 'disabled', label: '停用' },
+                ]}
+              />
+              <div className="relative ml-auto">
                 <svg
                   className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
                   width="12"
@@ -354,6 +392,10 @@ export default function UsersPage() {
               >
                 <span className="text-[12px] text-[var(--text-2)]">
                   已选 <span className="tnum font-medium text-[var(--text)]">{selected.size}</span> 项
+                </span>
+                {/* Run24-E：当前筛选范围内可操作数（全选/批量动作的作用域提示） */}
+                <span className="text-[12px] text-[var(--text-3)]" data-testid="batch-scope-count">
+                  当前筛选范围内 {sortedRows.length} 个用户
                 </span>
                 <button
                   onClick={() => setBatchDisableOpen(true)}
@@ -489,17 +531,31 @@ export default function UsersPage() {
                   </td>
                 </tr>
               )}
-              {filtered.length === 0 && query.trim() && (
+              {/* Run24-E：检索/筛选无匹配 → 「无匹配用户」+ 一键清除（区别于「暂无用户」全局空态；仅当确实有用户但被筛空时显示） */}
+              {filtered.length === 0 && filtering && users.length > 0 && (
                 <tr>
                   <td colSpan={8}>
                     <EmptyState
                       bare
                       compact
+                      dataTestId="users-empty-filtered"
                       title="没有匹配的用户"
-                      description="换个关键词试试"
+                      description={`${
+                        query.trim()
+                          ? `没有用户名或昵称匹配「${query.trim()}」的用户`
+                          : '当前筛选条件下没有用户'
+                      }${
+                        roleFilter !== 'all' || statusFilter !== 'all'
+                          ? `（筛选：${
+                              roleFilter === 'admin' ? '管理员' : roleFilter === 'user' ? '普通用户' : '全部角色'
+                            }、${
+                              statusFilter === 'active' ? '启用' : statusFilter === 'disabled' ? '停用' : '全部状态'
+                            }）`
+                          : ''
+                      }，换个关键词或筛选条件试试。`}
                       action={
-                        <button onClick={() => setQuery('')} className="btn">
-                          清空搜索
+                        <button onClick={clearFilter} className="btn btn-primary" data-testid="btn-clear-filter">
+                          清除搜索和筛选
                         </button>
                       }
                     />
