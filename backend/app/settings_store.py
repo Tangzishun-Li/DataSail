@@ -72,6 +72,78 @@ def set_session_ttl_minutes(db: Session, value: int) -> int:
     return value
 
 
+# Run29-A：登录失败锁定阈值（DB 键值表运行时覆盖，未设置回落默认）。
+# - login_fail_limit    连续失败锁定阈值（默认 5 次），白名单 [3,5,8,10]
+# - login_lock_minutes  锁定分钟数（默认 10 分钟），白名单 [1,5,10,15,30,60]
+# 白名单只放整数档位，避免任意值造成 UI 下拉与 DB 值对不上；非法值不落库、
+# 读回退默认（与 session_ttl 同一语义）。
+LOGIN_FAIL_LIMIT_KEY = "login_fail_limit"
+LOGIN_LOCK_MINUTES_KEY = "login_lock_minutes"
+LOGIN_FAIL_LIMIT_WHITELIST: tuple[int, ...] = (3, 5, 8, 10)
+LOGIN_LOCK_MINUTES_WHITELIST: tuple[int, ...] = (1, 5, 10, 15, 30, 60)
+DEFAULT_LOGIN_FAIL_LIMIT = 5
+DEFAULT_LOGIN_LOCK_MINUTES = 10
+
+
+def get_login_fail_limit(db: Session) -> int:
+    """当前生效的连续失败锁定阈值（次）：DB 覆盖 → 默认 5。"""
+    row = db.get(AppSetting, LOGIN_FAIL_LIMIT_KEY)
+    if row is not None and row.value != "":
+        try:
+            value = int(row.value)
+        except (TypeError, ValueError):
+            value = 0
+        if value in LOGIN_FAIL_LIMIT_WHITELIST:
+            return value
+    return DEFAULT_LOGIN_FAIL_LIMIT
+
+
+def get_login_lock_minutes(db: Session) -> int:
+    """当前生效的锁定分钟数：DB 覆盖 → 默认 10。"""
+    row = db.get(AppSetting, LOGIN_LOCK_MINUTES_KEY)
+    if row is not None and row.value != "":
+        try:
+            value = int(row.value)
+        except (TypeError, ValueError):
+            value = 0
+        if value in LOGIN_LOCK_MINUTES_WHITELIST:
+            return value
+    return DEFAULT_LOGIN_LOCK_MINUTES
+
+
+def get_login_lock_settings(db: Session) -> dict:
+    """全量登录失败锁定配置（GET /api/settings/security 与登录校验共用）。"""
+    return {
+        LOGIN_FAIL_LIMIT_KEY: get_login_fail_limit(db),
+        LOGIN_LOCK_MINUTES_KEY: get_login_lock_minutes(db),
+    }
+
+
+def set_login_lock_settings(db: Session, values: dict) -> dict:
+    """写入登录失败锁定阈值（key 白名单 + 值域白名单过滤），返回全量最新值。
+
+    非法值跳过不落库（保持当前生效值）；调用方负责事务提交与审计日志。
+    """
+    whitelists = {
+        LOGIN_FAIL_LIMIT_KEY: LOGIN_FAIL_LIMIT_WHITELIST,
+        LOGIN_LOCK_MINUTES_KEY: LOGIN_LOCK_MINUTES_WHITELIST,
+    }
+    for key, whitelist in whitelists.items():
+        if key not in values:
+            continue
+        value = values[key]
+        if value not in whitelist:
+            continue
+        row = db.get(AppSetting, key)
+        if row is None:
+            db.add(AppSetting(key=key, value=str(value)))
+        else:
+            row.value = str(value)
+    # autoflush=False 的 session 下，pending 写入需 flush 后同事务内才能读到
+    db.flush()
+    return get_login_lock_settings(db)
+
+
 def _parse(value: str, fallback: int) -> int:
     """字符串 → int，非法值回落（DB 值只经 PUT 校验写入，防御脏数据）。"""
     try:

@@ -9,23 +9,27 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..models import User
-from ..schemas import RetentionSettingsUpdate, SessionSettingsUpdate
+from ..schemas import RetentionSettingsUpdate, SecuritySettingsUpdate, SessionSettingsUpdate
 from ..scheduler import audit_cleanup, notifications_cleanup, runs_cleanup
 from ..settings_store import (
     SESSION_TTL_KEY,
+    LOGIN_FAIL_LIMIT_KEY,
+    LOGIN_LOCK_MINUTES_KEY,
     RETENTION_KEYS,
+    get_login_lock_settings,
     get_retention_settings,
     get_session_ttl_minutes,
+    set_login_lock_settings,
     set_retention_settings,
     set_session_ttl_minutes,
 )
-from .deps import require_admin
+from .deps import get_current_user, require_admin
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -140,3 +144,56 @@ def update_session_ttl(
     )
     db.commit()
     return {SESSION_TTL_KEY: current}
+
+
+# ---------- Run29-A：登录失败锁定阈值（连续失败 N 次锁定 X 分钟） ----------
+
+def _require_admin_hidden(user: User = Depends(get_current_user)) -> User:
+    """仅管理员可见；普通用户 404（不暴露安全策略端点存在性，区别于 403 语义）。"""
+    if not user.is_admin:
+        raise HTTPException(status_code=404, detail="资源不存在")
+    return user
+
+
+@router.get("/security")
+def get_security_settings(
+    db: Session = Depends(get_db),
+    _: User = Depends(_require_admin_hidden),
+) -> dict:
+    """当前生效的登录失败锁定阈值：DB 覆盖值，未设置回落默认（5 次 / 10 分钟）。"""
+    return get_login_lock_settings(db)
+
+
+@router.put("/security")
+def update_security_settings(
+    body: SecuritySettingsUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(_require_admin_hidden),
+) -> dict:
+    """更新登录失败锁定阈值（部分更新 + 白名单校验：非法值回退当前生效值不落库）。
+
+    立即生效（下一次登录校验即按新阈值判定）；已处于锁定期的不受改动影响
+    （按触发时的时长自然到期）。写审计日志后返回全量最新值。
+    """
+    values = body.model_dump(exclude_none=True)
+    if not values:
+        return get_login_lock_settings(db)
+    current = set_login_lock_settings(db, values)
+    write_audit(
+        db,
+        admin,
+        action="update",
+        resource_type="setting",
+        detail={
+            "key": "security",
+            "values": {
+                LOGIN_FAIL_LIMIT_KEY: current[LOGIN_FAIL_LIMIT_KEY],
+                LOGIN_LOCK_MINUTES_KEY: current[LOGIN_LOCK_MINUTES_KEY],
+            },
+            "requested": values,
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
+    return current

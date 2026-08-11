@@ -5,7 +5,7 @@ import type { AlertConfigState } from '../api/client'
 import { ConfirmDialog, Segmented, Toggle } from '../components/ui'
 import { SkeletonBlock } from '../components/Skeleton'
 import { toast } from '../lib/toast'
-import type { RetentionCleanupResult, RetentionSettings, SessionSettings } from '../types'
+import type { RetentionCleanupResult, RetentionSettings, SecuritySettings, SessionSettings } from '../types'
 import {
   CANVAS_BG_OPTIONS,
   CANVAS_ZOOM_OPTIONS,
@@ -57,6 +57,23 @@ const SESSION_TTL_OPTIONS: { value: number; label: string }[] = [
   { value: 480, label: '8 小时' },
   { value: 1440, label: '24 小时' },
   { value: 10080, label: '7 天' },
+]
+
+/** Run29-A：登录失败锁定下拉选项（与后端白名单 [3,5,8,10] / [1,5,10,15,30,60] 对齐） */
+const FAIL_LIMIT_OPTIONS: { value: number; label: string }[] = [
+  { value: 3, label: '3 次' },
+  { value: 5, label: '5 次' },
+  { value: 8, label: '8 次' },
+  { value: 10, label: '10 次' },
+]
+
+const LOCK_MINUTES_OPTIONS: { value: number; label: string }[] = [
+  { value: 1, label: '1 分钟' },
+  { value: 5, label: '5 分钟' },
+  { value: 10, label: '10 分钟' },
+  { value: 15, label: '15 分钟' },
+  { value: 30, label: '30 分钟' },
+  { value: 60, label: '60 分钟' },
 ]
 
 /** Run28-D：分钟数 → 展示文案（toast 回显用；未知值兜底「N 分钟」） */
@@ -339,6 +356,43 @@ export default function SettingsPage() {
       toast.error(`保存失败：${err.message}`)
     } finally {
       setSavingSession(false)
+    }
+  }
+
+  /* ---------- Run29-A 登录失败锁定（仅管理员；DB 持久化，保存即生效） ---------- */
+  const [loginLock, setLoginLock] = useState<SecuritySettings | null>(null)
+  const [savingLoginLock, setSavingLoginLock] = useState(false)
+
+  useEffect(() => {
+    if (!isAdmin) return
+    let cancelled = false
+    settingsApi
+      .getSecurity()
+      .then((r) => {
+        if (!cancelled) setLoginLock(r)
+      })
+      .catch((err: any) => {
+        if (!cancelled) toast.error(`加载登录失败锁定配置失败：${err.message}`)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isAdmin])
+
+  const onLoginLockChange = async (values: Partial<SecuritySettings>) => {
+    if (savingLoginLock) return
+    setSavingLoginLock(true)
+    try {
+      // 后端白名单校验：非法值回退当前生效值，回显后端实际值（保存即生效）
+      const r = await settingsApi.updateSecurity(values)
+      setLoginLock(r)
+      const limitLabel = FAIL_LIMIT_OPTIONS.find((o) => o.value === r.login_fail_limit)?.label ?? `${r.login_fail_limit} 次`
+      const minutesLabel = LOCK_MINUTES_OPTIONS.find((o) => o.value === r.login_lock_minutes)?.label ?? `${r.login_lock_minutes} 分钟`
+      toast.success(`登录失败锁定已更新：连续失败 ${limitLabel} 锁定 ${minutesLabel}，立即生效`)
+    } catch (err: any) {
+      toast.error(`保存失败：${err.message}`)
+    } finally {
+      setSavingLoginLock(false)
     }
   }
 
@@ -699,6 +753,55 @@ export default function SettingsPage() {
                     </select>
                   </div>
                   {savingSession && <span className="text-xs text-[var(--text-3)]">保存中…</span>}
+                </div>
+              )}
+              {/* Run29-A：登录失败锁定（系统级安全策略，仅管理员；保存即生效） */}
+              {isAdmin && (
+                <div className="card grid gap-3 p-5" data-testid="run29a-login-lock-card">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[13px] font-medium text-[var(--text)]">登录失败锁定</div>
+                      <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                        连续失败达到阈值后锁定该用户名，锁定期间即使密码正确也拒绝登录；
+                        锁定期满自动解除（计数清零）。保存即生效，已处于锁定期的不受影响
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <label className="block">
+                        <span className="label mb-1 block">失败阈值</span>
+                        <select
+                          className="input w-28"
+                          value={loginLock?.login_fail_limit ?? ''}
+                          onChange={(e) => onLoginLockChange({ login_fail_limit: Number(e.target.value) })}
+                          disabled={loginLock === null || savingLoginLock}
+                          data-testid="run29a-fail-limit"
+                        >
+                          {FAIL_LIMIT_OPTIONS.map((o) => (
+                            <option key={o.value} value={o.value}>
+                              {o.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="block">
+                        <span className="label mb-1 block">锁定时长</span>
+                        <select
+                          className="input w-28"
+                          value={loginLock?.login_lock_minutes ?? ''}
+                          onChange={(e) => onLoginLockChange({ login_lock_minutes: Number(e.target.value) })}
+                          disabled={loginLock === null || savingLoginLock}
+                          data-testid="run29a-lock-minutes"
+                        >
+                          {LOCK_MINUTES_OPTIONS.map((o) => (
+                            <option key={o.value} value={o.value}>
+                              {o.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+                  {savingLoginLock && <span className="text-xs text-[var(--text-3)]">保存中…</span>}
                 </div>
               )}
               <form onSubmit={changePassword} className="card grid gap-4 p-5">
