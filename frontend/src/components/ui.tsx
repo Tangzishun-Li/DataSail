@@ -472,10 +472,13 @@ export function Segmented<T extends string | number>({
   value,
   options,
   onChange,
+  testIdPrefix,
 }: {
   value: T
   options: { value: T; label: string }[]
   onChange: (v: T) => void
+  /** Run23-A：可选测试锚点，生成 data-testid=`${testIdPrefix}-${value}` */
+  testIdPrefix?: string
 }) {
   return (
     <div className="flex items-center gap-0.5 whitespace-nowrap rounded-[10px] border border-[var(--border)] bg-[var(--bg-panel)] p-0.5">
@@ -484,6 +487,7 @@ export function Segmented<T extends string | number>({
           key={o.value}
           type="button"
           aria-pressed={value === o.value}
+          data-testid={testIdPrefix ? `${testIdPrefix}-${o.value}` : undefined}
           onClick={() => onChange(o.value)}
           className={`rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap transition-all duration-150 active:scale-95 motion-reduce:transition-none ${
             value === o.value
