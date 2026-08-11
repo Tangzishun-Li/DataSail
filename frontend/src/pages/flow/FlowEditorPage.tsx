@@ -114,7 +114,7 @@ export default function FlowEditorPage() {
   const [noteOpen, setNoteOpen] = useState(false)
   const [canUndo, setCanUndo] = useState(false)
   const [canRedo, setCanRedo] = useState(false)
-  const [uiState, setUiState] = useState({ paletteOpen: true, panelOpen: true, minimapOn: true, runResultOn: true })
+  const [uiState, setUiState] = useState({ paletteOpen: true, panelOpen: true, minimapOn: true, runResultOn: true, branchLabelsOn: true })
   const [confirmAction, setConfirmAction] = useState<null | 'archive' | 'delete'>(null)
   /* ---------- C5：对齐菜单开关 ---------- */
   const [alignOpen, setAlignOpen] = useState(false)
@@ -863,7 +863,7 @@ export default function FlowEditorPage() {
       setCanRedo(detail.canRedo)
     }
     const onUiState = (e: Event) => {
-      const detail = (e as CustomEvent).detail as { paletteOpen: boolean; panelOpen: boolean; minimapOn: boolean; runResultOn: boolean }
+      const detail = (e as CustomEvent).detail as { paletteOpen: boolean; panelOpen: boolean; minimapOn: boolean; runResultOn: boolean; branchLabelsOn: boolean }
       setUiState(detail)
     }
     window.addEventListener('datasail:history', onHistory)
@@ -1401,6 +1401,8 @@ export default function FlowEditorPage() {
                 <RibbonTool icon={RIBBON_ICONS.minimap} label={`小地图 ${uiState.minimapOn ? '开' : '关'}`} onClick={canvasCmd('toggle-minimap')} />
                 {/* 用户反馈：试运行结果画布叠加（节点着色/连线动画/悬浮预览/节点图表）可开关——关掉后画布回到纯编辑态，右侧结果面板不受影响 */}
                 <RibbonTool icon={RIBBON_ICONS.eye} label={`试运行结果 ${uiState.runResultOn ? '开' : '关'}`} onClick={canvasCmd('toggle-run-result')} />
+                {/* Run25-A：分支「是/否」连线标签全局开关（视图层隐藏，condition 数据不受影响） */}
+                <RibbonTool icon={RIBBON_ICONS.tag} label={`分支标签 ${uiState.branchLabelsOn ? '开' : '关'}`} onClick={canvasCmd('toggle-branch-labels')} />
               </RibbonGroup>
             </>
           )}
@@ -2888,6 +2890,8 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
   panel: <RI d="M2 2h12v12H2z M6 2v12" />,
   minimap: <RI d="M2 4a2 2 0 012-2h8a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2z M2 6h12" />,
   eye: <RI d="M1.5 8s2.5-5 6.5-5 6.5 5 6.5 5-2.5 5-6.5 5S1.5 8 1.5 8z M8 10a2 2 0 100-4 2 2 0 000 4z" />,
+  /* Run25-A：分支「是/否」连线标签（小标签图标） */
+  tag: <RI d="M2 2h7l7 7-7 7-7-7z M6.5 6.5h.01" />,
   book: <RI d="M2 2h4a3 3 0 013 3v9a3 3 0 00-3-3H2z M14 2h-4a3 3 0 00-3 3v9a3 3 0 013-3h4z" />,
   db: <RI d="M2 4c0-1.1 2.7-2 6-2s6 .9 6 2-2.7 2-6 2-6-.9-6-2z M2 4v8c0 1.1 2.7 2 6 2s6-.9 6-2V4 M2 8c0 1.1 2.7 2 6 2s6-.9 6-2" />,
   // Run 13：测试用例（烧瓶）/ Webhook（节点与钩子）
