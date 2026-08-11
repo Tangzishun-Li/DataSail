@@ -10,7 +10,7 @@ import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { copyText } from '../lib/clipboard'
 import { flowSummary, formatTime } from '../lib/format'
 import { Skeleton, Stagger, useCountUp } from '../lib/motion'
-import { getPageSize } from '../lib/prefs'
+import { getFlowsView, getPageSize, setFlowsView, type FlowsViewPref } from '../lib/prefs'
 import { toast } from '../lib/toast'
 import { FLOW_TEMPLATES, bindTemplateDatasource, getTemplate } from '../lib/templates'
 import TemplatePickerModal from '../components/TemplatePickerModal'
@@ -107,6 +107,53 @@ function FlowsGridSkeleton({ count = 6 }: { count?: number }) {
   )
 }
 
+/** 列表视图骨架屏（Run27-C）：表格行 shimmer，列结构与列表视图对齐 */
+function FlowsListSkeleton({ count = 5 }: { count?: number }) {
+  return (
+    <div className="card rounded-[14px]! p-0" data-testid="skeleton" role="status" aria-busy="true" aria-label="加载中">
+      <table className="tbl">
+        <thead>
+          <tr>
+            <th className="w-10" />
+            <th>名称</th>
+            <th>版本</th>
+            <th>上次运行</th>
+            <th>更新时间</th>
+            <th className="w-40" />
+          </tr>
+        </thead>
+        <tbody>
+          {Array.from({ length: count }).map((_, i) => (
+            <tr key={i}>
+              <td>
+                <Skeleton w={16} h={16} r={4} />
+              </td>
+              <td>
+                <Skeleton w="55%" h={13} r={6} />
+              </td>
+              <td>
+                <Skeleton w={40} h={13} r={6} />
+              </td>
+              <td>
+                <Skeleton w={120} h={13} r={6} />
+              </td>
+              <td>
+                <Skeleton w={90} h={13} r={6} />
+              </td>
+              <td>
+                <div className="flex justify-end gap-2">
+                  <Skeleton w={44} h={22} r={6} />
+                  <Skeleton w={44} h={22} r={6} />
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
 export default function FlowsPage() {
   const [flows, setFlows] = useState<FlowItem[]>([])
   const [error, setError] = useState('')
@@ -121,6 +168,12 @@ export default function FlowsPage() {
   const [busy, setBusy] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
+  /** Run27-C：流程列表视图（卡片网格 / 表格列表），localStorage datasail:flows_view 持久化（刷新保持） */
+  const [view, setView] = useState<FlowsViewPref>(getFlowsView)
+  const changeView = (v: FlowsViewPref) => {
+    setView(v)
+    setFlowsView(v)
+  }
   /** K1：名称搜索 300ms 防抖——本地过滤（与 all/published/draft/archived 筛选叠加），
    * 输入即时回显、过滤用防抖值，避免大列表每键重算 */
   const [debouncedQuery, setDebouncedQuery] = useState('')
@@ -420,6 +473,27 @@ export default function FlowsPage() {
     }
   }
 
+  /* Run27-C：卡片与列表视图共用的「更多」菜单项（单一数据源，防两处维护漂移） */
+  const menuItemsFor = (f: FlowItem) => [
+    { key: 'open', label: '打开', onClick: () => navigate(`/flows/${f.id}`) },
+    { key: 'export', label: '导出 .flow.json', onClick: () => exportFlow(f) },
+    // X2：版本历史入口——发布历史列表 + 对比 + 一键回滚（仅已发布流程有意义）
+    ...(f.current_version ? [{ key: 'versions', label: '版本历史…', onClick: () => openVersions(f) }] : []),
+    { key: 'share', label: '管理分享链接…', onClick: () => setSharing(f) },
+    {
+      key: 'rename',
+      label: '重命名',
+      onClick: () => {
+        setRenameText(f.name)
+        setRenaming(f)
+      },
+    },
+    ...(f.archived
+      ? [{ key: 'unarchive', label: '取消归档', onClick: () => archive(f, false) }]
+      : [{ key: 'archive', label: '归档', onClick: () => archive(f, true) }]),
+    { key: 'delete', label: '删除…', danger: true, onClick: () => setDeleting(f) },
+  ]
+
   const filtered = useMemo(() => {
     const q = debouncedQuery.trim().toLowerCase()
     const list = flows.filter((f) => {
@@ -464,6 +538,11 @@ export default function FlowsPage() {
   const selectAllRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
     if (selectAllRef.current) selectAllRef.current.indeterminate = selectedOnPage > 0 && !allPagedSelected
+  }, [selectedOnPage, allPagedSelected])
+  /* Run27-C：列表视图表头全选 checkbox（与批量工具栏各自持有 ref，半选态同步） */
+  const selectAllHeadRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (selectAllHeadRef.current) selectAllHeadRef.current.indeterminate = selectedOnPage > 0 && !allPagedSelected
   }, [selectedOnPage, allPagedSelected])
   const toggleSelectAllPage = () => {
     setSelected((prev) => {
@@ -578,9 +657,20 @@ export default function FlowsPage() {
           {archivedCount > 0 && <span className="badge tnum">{archivedCount} 已归档</span>}
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
+          {/* Run27-C：视图切换（卡片网格 / 表格列表），localStorage 持久化，刷新保持 */}
+          <Segmented<FlowsViewPref>
+            value={view}
+            onChange={changeView}
+            options={[
+              { value: 'card', label: '卡片' },
+              { value: 'list', label: '列表' },
+            ]}
+            testIdPrefix="flows-view"
+          />
           <Segmented<Filter>
             value={filter}
             onChange={setFilter}
+            testIdPrefix="flows-filter"
             options={[
               { value: 'all', label: '全部' },
               { value: 'published', label: '已发布' },
@@ -720,7 +810,7 @@ export default function FlowsPage() {
       )}
 
       {loading && flows.length === 0 ? (
-        <FlowsGridSkeleton count={6} />
+        view === 'list' ? <FlowsListSkeleton count={8} /> : <FlowsGridSkeleton count={6} />
       ) : loadError && flows.length === 0 ? (
         <LoadError message={`流程列表加载失败：${loadError}`} onRetry={load} />
       ) : flows.length === 0 ? (
@@ -774,6 +864,200 @@ export default function FlowsPage() {
             </button>
           }
         />
+      ) : view === 'list' ? (
+        /* Run27-C：表格列表视图——勾选 | 名称（星标/归档/草稿-已发布徽标）| 版本 | 上次运行（N3）| 更新时间 | 操作。
+           行点击语义与卡片一致（K1）：有选中时切换勾选防误导航，无选中时打开流程；
+           行内交互（勾选/星标/上次运行/操作）均 stopPropagation 互不干扰。 */
+        <div className="card overflow-x-clip rounded-[14px]! p-0" data-testid="flows-list">
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th className="w-10">
+                  {/* 回收站行无勾选（与卡片一致），表头全选同步隐藏 */}
+                  {filter !== 'trash' && (
+                    <input
+                      ref={selectAllHeadRef}
+                      type="checkbox"
+                      checked={allPagedSelected}
+                      onChange={toggleSelectAllPage}
+                      aria-label="全选本页"
+                      className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent)]"
+                    />
+                  )}
+                </th>
+                <th>名称</th>
+                <th className="w-20">版本</th>
+                <th className="w-52">上次运行</th>
+                <th className="w-36">更新时间</th>
+                <th className="w-44 text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {paged.map((f) =>
+                filter === 'trash' ? (
+                  /* H6：回收站行——不可打开，提供恢复 / 彻底删除 */
+                  <tr key={f.id} className="opacity-80" title="已删除的流程：可恢复或彻底删除">
+                    <td />
+                    <td>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate font-medium text-[var(--text)]">{f.name}</span>
+                        <span className="badge shrink-0">已删除</span>
+                      </div>
+                    </td>
+                    <td>
+                      <span className="text-[var(--text-3)]">—</span>
+                    </td>
+                    <td>
+                      <span className="text-[var(--text-3)]">—</span>
+                    </td>
+                    <td>
+                      <span className="tnum whitespace-nowrap text-[12px]">删除于 {formatTime(f.deleted_at)}</span>
+                    </td>
+                    <td>
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => restore(f)}
+                          className="btn px-2 py-1 text-[11px]"
+                          title="恢复到流程列表，节点/连线/配置原样保留"
+                        >
+                          恢复
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPermanentDeleting(f)}
+                          className="btn btn-danger px-2 py-1 text-[11px]"
+                          title="彻底删除该流程及其全部关联数据，不可恢复"
+                        >
+                          彻底删除
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ) : (
+                  <tr
+                    key={f.id}
+                    onClick={() => (selected.size > 0 ? toggleSelect(f.id) : navigate(`/flows/${f.id}`))}
+                    className={`cursor-pointer ${
+                      selected.has(f.id) ? 'bg-[color-mix(in_srgb,var(--accent)_7%,transparent)]' : ''
+                    }`}
+                    title="打开流程"
+                  >
+                    <td>
+                      {/* K1：多选——勾选与行导航互不干扰（checkbox 点击不冒泡） */}
+                      <input
+                        type="checkbox"
+                        checked={selected.has(f.id)}
+                        onChange={() => toggleSelect(f.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        aria-label={`选择 ${f.name}`}
+                        data-testid={`flow-check-${f.id}`}
+                        className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
+                      />
+                    </td>
+                    <td>
+                      <div className="flex min-w-0 items-center gap-2">
+                        {/* F9：星标收藏——常显，点击乐观切换 + 置顶重排 */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            toggleStar(f)
+                          }}
+                          disabled={starring.has(f.id)}
+                          title={f.starred ? '取消星标' : '星标收藏（列表置顶）'}
+                          aria-label={f.starred ? `取消星标 ${f.name}` : `星标 ${f.name}`}
+                          aria-pressed={f.starred}
+                          className={`shrink-0 text-sm leading-none transition-all duration-150 motion-reduce:transition-none disabled:opacity-40 ${
+                            f.starred
+                              ? 'text-[var(--warn)] hover:scale-110 hover:text-[var(--warn-dim)]'
+                              : 'text-[var(--text-3)] opacity-50 hover:scale-110 hover:text-[var(--warn)] hover:opacity-100'
+                          }`}
+                        >
+                          {f.starred ? '★' : '☆'}
+                        </button>
+                        <Link
+                          to={`/flows/${f.id}`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="truncate font-medium text-[var(--text)] transition-colors hover:text-[var(--accent-hover)]"
+                        >
+                          {f.name}
+                        </Link>
+                        {/* 归档 / 草稿-已发布徽标（版本号在独立列，不重复） */}
+                        {f.archived ? (
+                          <span className="badge shrink-0">已归档</span>
+                        ) : f.current_version ? (
+                          <span className="badge badge-green shrink-0">已发布</span>
+                        ) : (
+                          <span className="badge shrink-0">草稿</span>
+                        )}
+                      </div>
+                    </td>
+                    <td>
+                      {f.current_version ? (
+                        <span className="font-mono text-[12px] text-[var(--text-2)]">{f.current_version}</span>
+                      ) : (
+                        <span className="text-[var(--text-3)]">—</span>
+                      )}
+                    </td>
+                    <td>
+                      {/* N3：最近运行——状态徽标 + 时间，点击跳转运行监控并按流程过滤 */}
+                      {f.last_run_at ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            navigate(`/monitor?flow_id=${f.id}`)
+                          }}
+                          title={`${runStatusLabel(f.last_run_status)} · ${formatTime(f.last_run_at)} — 点击查看运行历史`}
+                          className="flex items-center gap-1.5 rounded px-1 py-0.5 text-[12px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                        >
+                          <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${runDotClass(f.last_run_status)}`} />
+                          <span className="whitespace-nowrap">
+                            {runStatusLabel(f.last_run_status)} · {formatTime(f.last_run_at)}
+                          </span>
+                        </button>
+                      ) : (
+                        <span className="text-[var(--text-3)]">—</span>
+                      )}
+                    </td>
+                    <td>
+                      <span className="tnum whitespace-nowrap text-[12px]">{formatTime(f.updated_at)}</span>
+                    </td>
+                    <td>
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            navigate(`/flows/${f.id}`)
+                          }}
+                          className="btn px-2 py-1 text-[11px]"
+                          title="打开流程编辑器"
+                          data-testid={`flow-open-${f.id}`}
+                        >
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setSharing(f)
+                          }}
+                          className="btn px-2 py-1 text-[11px]"
+                          title="管理分享链接"
+                        >
+                          分享
+                        </button>
+                        <Menu items={menuItemsFor(f)} />
+                      </div>
+                    </td>
+                  </tr>
+                ),
+              )}
+            </tbody>
+          </table>
+        </div>
       ) : (
         /* T3 Stagger：卡片级联入场（每项 30ms 延迟）；key 随列表 id 集合变化，使列表重载时重放入场，
            搜索/筛选过程中已挂载卡片保持不动、新匹配卡片自然滑入。
@@ -917,29 +1201,7 @@ export default function FlowsPage() {
                             <path d="M5 5h9v9H5z M2 11V2h9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
                           </svg>
                         </button>
-                        <Menu
-                          items={[
-                            { key: 'open', label: '打开', onClick: () => navigate(`/flows/${f.id}`) },
-                            { key: 'export', label: '导出 .flow.json', onClick: () => exportFlow(f) },
-                            // X2：版本历史入口——发布历史列表 + 对比 + 一键回滚（仅已发布流程有意义）
-                            ...(f.current_version
-                              ? [{ key: 'versions', label: '版本历史…', onClick: () => openVersions(f) }]
-                              : []),
-                            { key: 'share', label: '管理分享链接…', onClick: () => setSharing(f) },
-                            {
-                              key: 'rename',
-                              label: '重命名',
-                              onClick: () => {
-                                setRenameText(f.name)
-                                setRenaming(f)
-                              },
-                            },
-                            ...(f.archived
-                              ? [{ key: 'unarchive', label: '取消归档', onClick: () => archive(f, false) }]
-                              : [{ key: 'archive', label: '归档', onClick: () => archive(f, true) }]),
-                            { key: 'delete', label: '删除…', danger: true, onClick: () => setDeleting(f) },
-                          ]}
-                        />
+                        <Menu items={menuItemsFor(f)} />
                       </div>
                     </div>
                   </div>
