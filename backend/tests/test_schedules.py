@@ -680,3 +680,86 @@ def test_schedule_list_keyword_enabled_stack_with_owner_isolation(client, extern
     assert {s["name"] for s in rows} == {"管理报表甲", "个人报表甲"}
     # alice 空参数列表也只见本人（owner 隔离基线不受新参数影响）
     assert len(_list_by(client, alice)) == 1
+# ---------- N5 调度版本同步 ----------
+
+def test_schedule_patch_version_upgrade(client, external_db):
+    """N5：发布 v2 后调度仍绑 v1 → 列表带 flow_latest_version=v2；PATCH version=v2 升级成功且旧字段不变。"""
+    token = _login(client)
+    flow_id, _ = _setup_published_flow(client, token, external_db)
+    r = _make_schedule(client, token, flow_id)
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
+    assert r.json()["version"] == "v1"
+    assert r.json()["flow_latest_version"] == "v1"  # 刚发布，最新版本就是绑定的
+
+    # 再次发布 → v2（调度不动）
+    r = client.post(f"/api/flows/{flow_id}/publish", headers=_auth(token))
+    assert r.status_code == 200, r.text
+    assert r.json()["version"] == "v2"
+
+    # 列表：调度仍绑 v1，但 flow_latest_version=v2
+    r = client.get("/api/schedules", headers=_auth(token))
+    assert r.status_code == 200
+    row = next(x for x in r.json() if x["id"] == sid)
+    assert row["version"] == "v1"
+    assert row["flow_latest_version"] == "v2"
+    # 旧字段不变（新增字段不影响既有契约）
+    for k in ("id", "name", "flow_id", "cron", "enabled", "next_run_at", "flow_name", "owner_id"):
+        assert k in row
+
+    # PATCH version=v2 升级成功
+    r = client.patch(f"/api/schedules/{sid}", json={"version": "v2"}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["version"] == "v2"
+    assert body["flow_latest_version"] == "v2"
+    # 旧字段不变
+    assert body["name"] == "每日汇总"
+    assert body["cron"] == "0 9 * * *"
+    assert body["enabled"] is True
+
+    # 升级后列表不再提示可更新
+    r = client.get("/api/schedules", headers=_auth(token))
+    row = next(x for x in r.json() if x["id"] == sid)
+    assert row["version"] == row["flow_latest_version"] == "v2"
+
+
+def test_schedule_patch_version_invalid(client, external_db):
+    """N5：PATCH version 指向未发布版本 → 400；同版本幂等 → 200。"""
+    token = _login(client)
+    flow_id, _ = _setup_published_flow(client, token, external_db)
+    sid = _make_schedule(client, token, flow_id).json()["id"]
+
+    r = client.patch(f"/api/schedules/{sid}", json={"version": "v99"}, headers=_auth(token))
+    assert r.status_code == 400, r.text
+    assert "未发布" in r.json()["detail"]
+
+    # version 未变化 → 跳过校验，正常 200
+    r = client.patch(f"/api/schedules/{sid}", json={"version": "v1"}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    assert r.json()["version"] == "v1"
+
+
+def test_schedule_patch_version_cross_user_denied(client, external_db):
+    """N5：非本人调度改版本 → 404（全站归属约定：无权访问统一 404 不泄露存在性）。"""
+    token = _login(client)
+    flow_id, _ = _setup_published_flow(client, token, external_db)
+    sid = _make_schedule(client, token, flow_id).json()["id"]
+
+    # 建第二个普通用户并登录
+    r = client.post(
+        "/api/users",
+        json={"username": "alice", "password": "pass123456", "is_admin": False},
+        headers=_auth(token),
+    )
+    assert r.status_code == 201, r.text
+    r = client.post("/api/auth/login", json={"username": "alice", "password": "pass123456"})
+    assert r.status_code == 200, r.text
+    alice = r.json()["access_token"]
+
+    # alice 改 admin 的调度版本 → 404（调度本身不可见）
+    r = client.patch(f"/api/schedules/{sid}", json={"version": "v2"}, headers=_auth(alice))
+    assert r.status_code == 404, r.text
+    # alice 的列表里也没有这条调度
+    r = client.get("/api/schedules", headers=_auth(alice))
+    assert r.json() == []
