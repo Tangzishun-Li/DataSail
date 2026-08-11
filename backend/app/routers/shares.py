@@ -15,6 +15,7 @@ from ..audit import client_ip
 from ..db import get_db
 from ..models import Flow, FlowShare, User
 from ..share import (
+    hash_access_code,
     hash_token,
     is_expired,
     now_utc,
@@ -28,7 +29,15 @@ admin_router = APIRouter(prefix="/api/shares", tags=["shares"])
 
 
 @router.get("/{token}")
-def view_shared_flow(token: str, db: Session = Depends(get_db)):
+def view_shared_flow(token: str, code: str | None = None, db: Session = Depends(get_db)):
+    """公开只读分享视图（不鉴权）。Run30-E 访问码保护：
+
+    - 未设访问码 → 行为不变（直接返回脱敏流程视图，view_count +1）；
+    - 设了访问码且未带 code → 200 + {"need_code": true, "token_prefix"}（不计数，
+      用 200 而非 401 让公开页能把「需要输码」当正常状态渲染，避免泄露链接有效性语义）；
+    - 设了访问码且 code 错误 → 401（detail="访问码错误"，不计数）；
+    - code 正确 → 正常返回脱敏流程视图（view_count +1，统计仅计成功查看）。
+    """
     share = db.query(FlowShare).filter(FlowShare.token_hash == hash_token(token)).first()
     if share is None or is_expired(share.expires_at):
         raise HTTPException(status_code=404, detail="分享链接不存在或已失效")
@@ -36,8 +45,14 @@ def view_shared_flow(token: str, db: Session = Depends(get_db)):
     # H6：软删除的流程分享按 404 处理（与「不存在/已归档」同一语义）
     if flow is None or flow.archived or flow.deleted_at is not None:
         raise HTTPException(status_code=404, detail="分享链接不存在或已失效")
+    # Run30-E 访问码闸门：先验码、再计数（与 Run29-D「成功查看才 +1」语义一致）
+    if share.access_code_hash:
+        if not code:
+            return {"need_code": True, "token_prefix": share.token_prefix}
+        if hash_access_code(code.strip()) != share.access_code_hash:
+            raise HTTPException(status_code=401, detail="访问码错误")
     dsl, warnings = sanitize_for_share(flow.dsl)
-    # Run29-D 访问统计：校验全部通过后 +1（404/过期/归档均不计数；创建/编辑不影响计数）
+    # Run29-D 访问统计：校验全部通过后 +1（404/过期/归档/未输码/错码均不计数）
     share.view_count = (share.view_count or 0) + 1
     db.commit()
     return {
@@ -89,6 +104,8 @@ def list_my_shares(db: Session = Depends(get_db), user: User = Depends(get_curre
             "created_at": s.created_at.isoformat() if s.created_at else None,
             "remaining_days": _remaining_days(s.expires_at),
             "view_count": s.view_count or 0,
+            # Run30-E 访问码保护：是否已设置访问码（不回传 hash/明文，仅布尔）
+            "has_access_code": s.access_code_hash is not None,
         })
     return items
 

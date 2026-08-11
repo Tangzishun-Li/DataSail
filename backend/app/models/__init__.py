@@ -137,6 +137,8 @@ class FlowShare(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     # Run29-D 访问统计：每次成功查看公开分享视图 +1（404/过期不计数）；创建/重发不归零
     view_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Run30-E 访问码保护：可选访问码的 sha256（明文不落库，同 token_hash 约定）；NULL = 未设访问码
+    access_code_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     flow: Mapped[Flow] = relationship(back_populates="share")
     creator: Mapped[User | None] = relationship()

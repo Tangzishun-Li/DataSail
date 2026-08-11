@@ -121,31 +121,64 @@ export default function SharePage() {
   const [error, setError] = useState('')
   const [copying, setCopying] = useState(false)
   const [copiedMsg, setCopiedMsg] = useState('')
+  /** Run30-E 访问码闸门：need_code 响应时展示输码框；通过前不渲染流程内容 */
+  const [needCode, setNeedCode] = useState(false)
+  const [code, setCode] = useState('')
+  const [codeError, setCodeError] = useState('')
+  const [checking, setChecking] = useState(false)
 
-  const load = useCallback(async () => {
-    if (!token) return
-    try {
-      const res = await fetch(`${getApiBase()}/share/${token}`)
-      if (!res.ok) {
-        let detail = res.statusText
-        try {
-          detail = (await res.json()).detail || detail
-        } catch {
-          /* ignore */
+  const load = useCallback(
+    async (withCode?: string) => {
+      if (!token) return
+      try {
+        const url = `${getApiBase()}/share/${token}${withCode ? `?code=${encodeURIComponent(withCode)}` : ''}`
+        const res = await fetch(url)
+        if (res.status === 401) {
+          // Run30-E：访问码错误（链接有效但码不对）
+          setCodeError('访问码错误，请重新输入')
+          return
         }
-        throw new Error(detail)
+        if (!res.ok) {
+          let detail = res.statusText
+          try {
+            detail = (await res.json()).detail || detail
+          } catch {
+            /* ignore */
+          }
+          throw new Error(detail)
+        }
+        const body = await res.json()
+        if (body?.need_code) {
+          // Run30-E：该分享设置了访问码，渲染输码框（token 不变）
+          setNeedCode(true)
+          setCodeError('')
+          return
+        }
+        setData(body)
+        setNeedCode(false)
+        setError('')
+        setCode('')
+        setCodeError('')
+      } catch (err: any) {
+        setError(err.message || '链接无效')
+        setData(null)
       }
-      setData(await res.json())
-      setError('')
-    } catch (err: any) {
-      setError(err.message || '链接无效')
-      setData(null)
-    }
-  }, [token])
+    },
+    [token],
+  )
 
   useEffect(() => {
     load()
   }, [load])
+
+  /** Run30-E：提交访问码重新请求（链接/token 不变，仅带 code 参数） */
+  const submitCode = () => {
+    setChecking(true)
+    setCodeError('')
+    load(code.trim())
+      .catch(() => {})
+      .finally(() => setChecking(false))
+  }
 
   const columns = useColumns(data?.dsl ?? null)
   const depths = useMemo(() => [...new Set(columns.map((c) => c.depth))].sort((a, b) => a - b), [columns])
@@ -240,7 +273,51 @@ export default function SharePage() {
             </div>
           )}
 
-          {!data && !error && <div className="loading">加载分享内容…</div>}
+          {!data && !error && !needCode && <div className="loading">加载分享内容…</div>}
+
+          {/* Run30-E 访问码闸门：分享设置了访问码，先输码再看内容（token 不变） */}
+          {needCode && !data && !error && (
+            <div className="card ds-fade-in mx-auto max-w-sm rounded-xl p-6 text-center">
+              <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-[var(--accent)]/30 bg-[var(--accent)]/10 text-[var(--accent)]">
+                <svg width="20" height="20" viewBox="0 0 16 16" fill="none" aria-hidden>
+                  <rect x="3" y="7" width="10" height="7" rx="1.8" stroke="currentColor" strokeWidth="1.4" />
+                  <path d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                </svg>
+              </span>
+              <div className="empty-title mt-3">该分享已设置访问码</div>
+              <div className="empty-hint">输入访问码后即可查看流程内容</div>
+              <div className="mt-4 flex gap-2">
+                <input
+                  value={code}
+                  onChange={(e) => {
+                    setCode(e.target.value)
+                    setCodeError('')
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && code.trim() && !checking) submitCode()
+                  }}
+                  maxLength={32}
+                  placeholder="访问码"
+                  autoFocus
+                  className={`input h-10 flex-1 px-3 text-center font-mono text-[13px] ${codeError ? 'border-[var(--danger)]' : ''}`}
+                  data-testid="run30e-code-input"
+                />
+                <button
+                  onClick={submitCode}
+                  disabled={!code.trim() || checking}
+                  className="btn btn-primary h-10 shrink-0 px-4"
+                  data-testid="run30e-code-submit"
+                >
+                  {checking ? <Spinner /> : '确认'}
+                </button>
+              </div>
+              {codeError && (
+                <div className="mt-2 text-[12px] text-[var(--text-danger)]" data-testid="run30e-code-error">
+                  {codeError}
+                </div>
+              )}
+            </div>
+          )}
 
           {data && (
             <>
