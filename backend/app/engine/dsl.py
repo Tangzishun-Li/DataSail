@@ -21,11 +21,7 @@ class RunCancelled(Exception):
 NodeType = Literal[
     "start", "sql_source", "join", "transform", "branch", "output",
     "union", "constant", "script", "http_source", "csv_source",
-    "excel_source", "note", "chart",
-
-    "excel_source", "note", "validate",
-
-    "excel_source", "note", "window",
+    "excel_source", "note", "chart", "validate", "window",
 ]
 
 

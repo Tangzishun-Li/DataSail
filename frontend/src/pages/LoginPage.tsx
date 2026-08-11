@@ -111,7 +111,7 @@ export default function LoginPage() {
       const { access_token } = await authApi.login(username, password)
       setToken(access_token)
       const me = await authApi.me() // 缓存登录态（用户名/角色），供顶栏展示
-      setMe({ id: me.id, username: me.username, is_admin: me.is_admin })
+      setMe({ id: me.id, username: me.username, is_admin: me.is_admin, is_active: me.is_active })
       setPhase('success')
       // 成功过渡：短暂展示成功态再进入工作台
       window.setTimeout(() => navigate('/dashboard'), 450)

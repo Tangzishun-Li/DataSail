@@ -15,7 +15,7 @@ import { toast } from '../lib/toast'
 import { FLOW_TEMPLATES, bindTemplateDatasource, getTemplate } from '../lib/templates'
 import TemplatePickerModal from '../components/TemplatePickerModal'
 import type { TemplatePick } from '../components/TemplatePickerModal'
-import type { FlowDSL } from '../types'
+import type { Flow, FlowDSL } from '../types'
 
 /** 新建流程模板：空白（带开始节点）/ 查询→过滤→输出骨架 / 常量→输出演示 */
 const CREATE_TEMPLATES = [
@@ -38,22 +38,8 @@ function templateDsl(key: CreateTemplate): FlowDSL {
   }
 }
 
-interface FlowItem {
-  id: number
-  name: string
-  description: string
-  current_version: string
-  archived: boolean
-  /** F9：星标收藏（列表置顶） */
-  starred: boolean
-  /** H6：回收站——非空 = 已软删除（仅回收站视图返回） */
-  deleted_at: string | null
-  /** AFFiNE-M1：创建时间戳（双时间展示） */
-  created_at: string | null
-  updated_at: string | null
-  /** AFFiNE-M1：节点数（无 description 时自动摘要「N 个节点」；旧后端可能缺失） */
-  node_count?: number
-}
+/** 流程列表项 = Flow 去掉 owner_id（复用 types.ts 单一类型，防字段漂移） */
+type FlowItem = Omit<Flow, 'owner_id'>
 
 type Filter = 'all' | 'published' | 'draft' | 'archived' | 'trash'
 
