@@ -82,6 +82,56 @@ const fmtPct = (r: number) => `${(r * 100).toFixed(1)}%`
 const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms} ms`)
 const fmtDay = (iso: string) => iso.slice(5) // MM-DD
 
+/* ---------- Run20-F 运行历史表头排序（纯前端，作用于 filteredRuns 全量后再分页） ---------- */
+type SortKey = 'time' | 'flow' | 'duration' | 'rows'
+type SortDir = 'asc' | 'desc'
+
+/** 可排序表头：点击切换 asc/desc，同列再点反转；当前排序列显示 ▲/▼（aria-label 供冒烟断言） */
+function SortHeader({
+  col,
+  label,
+  sortKey,
+  sortDir,
+  onToggle,
+  className,
+  alignRight,
+}: {
+  col: SortKey
+  label: string
+  sortKey: SortKey
+  sortDir: SortDir
+  onToggle: (c: SortKey) => void
+  className?: string
+  /** 数值列与右对齐单元格对齐（.tbl th 的 text-align:left 优先级高于工具类，用 w-full+justify-end 实现） */
+  alignRight?: boolean
+}) {
+  const active = sortKey === col
+  const dirLabel = sortDir === 'asc' ? '升序' : '降序'
+  return (
+    <th className={className}>
+      <button
+        type="button"
+        onClick={() => onToggle(col)}
+        aria-label={`按${label}排序${active ? `，当前${dirLabel}` : ''}`}
+        title={`按${label}排序${active ? `（当前${dirLabel}，再次点击反转）` : ''}`}
+        className={`inline-flex cursor-pointer select-none items-center gap-1 font-medium uppercase tracking-wider transition-colors ${
+          alignRight ? 'w-full justify-end' : ''
+        } ${active ? 'text-[var(--text-2)]' : 'hover:text-[var(--text-2)]'}`}
+      >
+        {label}
+        {active && (
+          <span
+            aria-label={`排序指示：按${label}${dirLabel}`}
+            className="text-[9px] leading-none text-[var(--accent)]"
+          >
+            {sortDir === 'asc' ? '▲' : '▼'}
+          </span>
+        )}
+      </button>
+    </th>
+  )
+}
+
 /* ---------- 统计卡小图标（内联 SVG，零依赖） ---------- */
 const IcActivity = () => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -823,6 +873,20 @@ export default function MonitorPage() {
   const [sourceFilter, setSourceFilter] = useState('')
   const [flowFilter, setFlowFilter] = useState('')
   const [page, setPage] = useState(1)
+  // Run20-F：运行历史表头排序（默认时间倒序=现状；随组件挂载重置，不持久化）
+  const [sortKey, setSortKey] = useState<SortKey>('time')
+  const [sortDir, setSortDir] = useState<SortDir>('desc')
+  const toggleSort = useCallback(
+    (col: SortKey) => {
+      if (col === sortKey) {
+        setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))
+      } else {
+        setSortKey(col)
+        setSortDir(col === 'time' ? 'desc' : 'asc')
+      }
+    },
+    [sortKey],
+  )
   const PAGE_SIZE = 20
 
   // 运行详情 / 对比弹窗
@@ -1104,13 +1168,44 @@ export default function MonitorPage() {
     })
   }, [runs, statusFilter, sourceFilter, flowFilter, windowStartMs])
 
-  const totalPages = Math.max(1, Math.ceil(filteredRuns.length / PAGE_SIZE))
+  // Run20-F：排序作用于筛选后的全量数据，再分页（时间按 created_at、流程按名称、耗时/行数按数值）
+  const sortedRuns = useMemo(() => {
+    const arr = [...filteredRuns]
+    const dir = sortDir === 'asc' ? 1 : -1
+    arr.sort((a, b) => {
+      let cmp = 0
+      switch (sortKey) {
+        case 'time': {
+          const ta = parseServerTime(a.created_at)?.getTime() ?? 0
+          const tb = parseServerTime(b.created_at)?.getTime() ?? 0
+          cmp = ta - tb
+          break
+        }
+        case 'flow': {
+          const na = a.flow_name ?? ''
+          const nb = b.flow_name ?? ''
+          cmp = na.localeCompare(nb, 'zh') || (a.flow_id ?? 0) - (b.flow_id ?? 0)
+          break
+        }
+        case 'duration':
+          cmp = (a.duration_ms ?? 0) - (b.duration_ms ?? 0)
+          break
+        case 'rows':
+          cmp = (a.row_count ?? 0) - (b.row_count ?? 0)
+          break
+      }
+      return cmp * dir
+    })
+    return arr
+  }, [filteredRuns, sortKey, sortDir])
+
+  const totalPages = Math.max(1, Math.ceil(sortedRuns.length / PAGE_SIZE))
   const safePage = Math.min(page, totalPages)
-  const pageItems = useMemo(() => filteredRuns.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE), [filteredRuns, safePage])
+  const pageItems = useMemo(() => sortedRuns.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE), [sortedRuns, safePage])
 
   useEffect(() => {
     setPage(1)
-  }, [statusFilter, sourceFilter, flowFilter, windowDays])
+  }, [statusFilter, sourceFilter, flowFilter, windowDays, sortKey, sortDir])
 
   const flowNameMap = useMemo(() => new Map(flows.map((f) => [f.id, f.name])), [flows])
 
@@ -1640,15 +1735,15 @@ export default function MonitorPage() {
             <table className="tbl">
               <thead>
                 <tr>
-                  <th>时间</th>
-                  <th>流程</th>
-                  <th>来源</th>
-                  <th>版本</th>
-                  <th>状态</th>
-                  <th className="text-right">耗时</th>
-                  <th className="text-right">行数</th>
-                  <th>参数</th>
-                  <th className="text-right">操作</th>
+                  <SortHeader col="time" label="时间" sortKey={sortKey} sortDir={sortDir} onToggle={toggleSort} />
+                  <SortHeader col="flow" label="流程" sortKey={sortKey} sortDir={sortDir} onToggle={toggleSort} />
+                  <th className="px-3 py-2 font-medium">来源</th>
+                  <th className="px-3 py-2 font-medium">版本</th>
+                  <th className="px-3 py-2 font-medium">状态</th>
+                  <SortHeader col="duration" label="耗时" sortKey={sortKey} sortDir={sortDir} onToggle={toggleSort} alignRight />
+                  <SortHeader col="rows" label="行数" sortKey={sortKey} sortDir={sortDir} onToggle={toggleSort} alignRight />
+                  <th className="px-3 py-2 font-medium">参数</th>
+                  <th className="px-3 py-2 text-right font-medium">操作</th>
                 </tr>
               </thead>
               <tbody>
