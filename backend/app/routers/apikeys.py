@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -18,6 +18,8 @@ from ..schemas import (
     ApiKeyCreate,
     ApiKeyCreated,
     ApiKeyOut,
+    ApiKeyRunItem,
+    ApiKeyRunList,
     ApiKeyUpdate,
     ApiKeyUsage,
     ApiKeyUsageDaily,
@@ -154,6 +156,55 @@ def api_key_usage(
             )
         )
     return result
+
+
+@router.get("/{key_id}/runs", response_model=ApiKeyRunList)
+def api_key_runs(
+    key_id: int,
+    status: str | None = Query(
+        default=None, description="ok / error / rate_limited / running / cancelled 精确过滤"
+    ),
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run28-B：某 Key 的调用明细（单次调用记录分页下钻）。
+
+    数据源 = flow_runs 按 api_key_id 归属（api_key_id 非空即 Key 鉴权的开放
+    端口调用，与 /usage 聚合口径一致）；归属校验复用 get_owned_or_404
+    （管理员全量、普通用户仅本人 Key，不存在/越权统一 404 不泄露存在性）；
+    分页 limit/offset 与 runs.py list_runs 同风格（新→旧，默认 50 上限 500）；
+    status 可选精确过滤。flow_name 一次 outerjoin 取出，避免逐行懒加载（N+1），
+    流程已删除的孤儿行返回空名（与 list_runs 一致）。
+    """
+    get_owned_or_404(db, ApiKey, key_id, user)
+    q = (
+        db.query(FlowRun, Flow.name)
+        .outerjoin(Flow, Flow.id == FlowRun.flow_id)
+        .filter(FlowRun.api_key_id == key_id)
+    )
+    if status:
+        q = q.filter(FlowRun.status == status)
+    total = q.count()
+    items = q.order_by(FlowRun.id.desc()).offset(offset).limit(limit).all()
+    return {
+        "items": [
+            ApiKeyRunItem(
+                run_id=r.id,
+                created_at=r.created_at,
+                flow_id=r.flow_id,
+                flow_name=name if name is not None else (r.flow.name if r.flow else ""),
+                version=r.version,
+                status=r.status,
+                duration_ms=r.duration_ms,
+                row_count=r.row_count,
+                error=r.error,
+            )
+            for r, name in items
+        ],
+        "total": total,
+    }
 
 
 @router.post("", response_model=ApiKeyCreated, status_code=201)
