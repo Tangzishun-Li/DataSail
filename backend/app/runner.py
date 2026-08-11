@@ -9,21 +9,29 @@
 - start_run / record_run / row_count：运行历史写入与输出行数统计。
   L2 运行取消：start_run 先落 status='running' 行（拿到 run_id 供取消端点用），
   record_run(run=...) 复用该行写终态；build_cancel_check 生成引擎取消检查闭包。
-- acquire_flow_run / release_flow_run / flow_run_guard：U2 同流程并发运行互斥
-  （进程内）。试运行 / 定时调度 / 开放端口 / Webhook / 重跑 / 用例运行六条引擎
+- acquire_flow_run / release_flow_run / flow_run_guard：U2 同流程并发运行互斥。
+  默认进程内（原 U2）；settings.multi_instance_lock=True 时升级为 DB 级认领
+  （flow_run_locks 表 + instance_id，覆盖 uvicorn 多 worker / Docker 多副本 /
+  backend 与 celery worker 跨进程部署），见 roadmap.md #12。
+  试运行 / 定时调度 / 开放端口 / Webhook / 重跑 / 用例运行六条引擎
   执行入口统一接入，保证同一流程同一时刻只有一个执行实例，避免并发触发造成
   重复副作用（重 SQL 双跑、HTTP 节点/写库节点双写双调用）。
-  限制：进程内互斥只覆盖单进程部署（默认 uvicorn 单 worker + 调度线程）；
-  多 worker / 多实例需 DB 级 running 标记，见 docs/roadmap.md 展望（未实现）。
 """
 from __future__ import annotations
 
+import logging
+import os
 import threading
+import uuid
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterator
 
+from sqlalchemy import delete, or_, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from .config import settings
 from .datasource import build_engine_map
 from .engine.dsl import Edge, Flow as FlowModel, FlowGroup, Node
 from .engine.engine import Engine
@@ -33,11 +41,11 @@ from .engine.validator import (
     validate, validate_groups, validate_sql_source_node, validate_subflow_node,
     validate_window_node,
 )
-from .models import DataSource, FileAsset, Flow, FlowRun
+from .models import DataSource, FileAsset, Flow, FlowRun, FlowRunLock
 from .runlog import build_snapshot
 
 # ---------------------------------------------------------------------------
-# U2：同流程并发运行互斥（进程内）
+# U2：同流程并发运行互斥（进程内 + Run27-A DB 级认领）
 # ---------------------------------------------------------------------------
 # 同一流程同时只允许一个执行实例。六条引擎执行入口共用：
 #   flows.debug_run（试运行）→ 占用中 409
@@ -47,18 +55,106 @@ from .runlog import build_snapshot
 #   runs.rerun_run（运行重跑）→ 占用中 409
 #   testcases._run_case（用例运行）→ 占用中 409
 # 非阻塞 try-acquire：占用中立即拒绝，不等待、不死锁；调用方负责 try/finally 释放。
-# 覆盖范围仅单进程部署（默认 uvicorn 单 worker + 调度线程）；多 worker / 多实例
-# 部署需 DB 级 running 标记（docs/roadmap.md 展望，未实现）。
+#
+# 覆盖范围：
+# - settings.multi_instance_lock=False（默认，保持既有行为）：仅进程内互斥
+#   （默认 uvicorn 单 worker + 调度线程场景）。
+# - settings.multi_instance_lock=True：DB 级认领（flow_run_locks 表，跨进程 /
+#   跨容器生效——uvicorn 多 worker、Docker 多副本、backend 与 celery worker
+#   分属不同进程时仍互斥）。认领以 instance_id（进程 uuid，可用
+#   DATASAIL_INSTANCE_ID 固定）写入 claimed_by + claimed_at；DB 不可用时降级
+#   进程内互斥（开关语义：DB 认领优先，可退回）。
+#
+# 孤儿回收（进程崩溃残留）：进程启动（init_db）时回收本 instance_id 遗留锁 +
+# 全部超时锁；认领时 claimed_at 超过 multi_instance_lock_timeout_seconds
+# （默认 600s）的锁可被原子强占，不阻塞流程重新触发。
 _flow_run_lock = threading.Lock()
 _active_flow_runs: set[int] = set()
 
+logger = logging.getLogger(__name__)
+UTC = timezone.utc
+
+# 本进程实例标识（认领者）：默认每次启动生成 uuid；部署可用 DATASAIL_INSTANCE_ID
+# 固定（如容器名/hostname），便于跨进程识别认领者，启动时回收本实例遗留锁。
+instance_id: str = os.environ.get("DATASAIL_INSTANCE_ID") or uuid.uuid4().hex
+
 
 class FlowRunBusyError(Exception):
-    """同一流程已在运行中（进程内互斥拒绝）。"""
+    """同一流程已在运行中（进程内/DB 互斥拒绝）。"""
+
+
+def _now_utc() -> datetime:
+    """当前 UTC 时刻（naive，与库内 DateTime 口径一致）。"""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _lock_cutoff(now: datetime) -> datetime:
+    """认领超时阈值：claimed_at 早于该时刻的锁视为孤儿（可回收/可强占）。"""
+    return now - timedelta(seconds=settings.multi_instance_lock_timeout_seconds)
+
+
+def _db_claim(flow_id: int) -> bool:
+    """DB 级原子认领（Run27-A）。True=本进程认领成功；False=他方持有（未超时）。
+
+    两步均依赖写事务串行化保证并发安全（SQLite 单写者 / PostgreSQL 行锁）：
+    1) INSERT（flow_id 主键冲突即失败）→ 成功即认领，claimed_by/claimed_at 落库；
+    2) 冲突时条件 UPDATE——仅 claimed_at 早于超时阈值的孤儿锁可强占，且以
+       行数 =1 判定：两个进程同时强占同一过期锁时只有一个能命中（UPDATE 的
+       WHERE 在各自串行化的写事务内重估，先提交者赢）。
+    """
+    now = _now_utc()
+    from .db import SessionLocal
+
+    with SessionLocal() as db:
+        db.add(FlowRunLock(flow_id=flow_id, claimed_by=instance_id, claimed_at=now))
+        try:
+            db.commit()
+            return True
+        except IntegrityError:
+            db.rollback()
+        res = db.execute(
+            update(FlowRunLock)
+            .where(FlowRunLock.flow_id == flow_id, FlowRunLock.claimed_at < _lock_cutoff(now))
+            .values(claimed_by=instance_id, claimed_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        db.commit()
+        return res.rowcount == 1
+
+
+def _db_release(flow_id: int) -> None:
+    """释放本进程持有的 DB 锁。只删 claimed_by=本 instance_id 的行：若锁已被
+    他方超时强占，不得误删他人锁（强占方运行期未结束）。"""
+    from .db import SessionLocal
+
+    with SessionLocal() as db:
+        db.execute(
+            delete(FlowRunLock).where(
+                FlowRunLock.flow_id == flow_id,
+                FlowRunLock.claimed_by == instance_id,
+            )
+        )
+        db.commit()
 
 
 def acquire_flow_run(flow_id: int) -> bool:
-    """非阻塞获取「流程运行互斥」。True=获取成功；False=该流程正在运行中。"""
+    """非阻塞获取「流程运行互斥」。True=获取成功；False=该流程正在运行中。
+
+    multi_instance_lock=True 时 DB 认领优先（跨进程/跨容器互斥）：DB 占用中
+    直接拒绝；DB 不可用（表缺失、锁等待超时等）降级进程内互斥并告警。
+    """
+    if settings.multi_instance_lock:
+        try:
+            if _db_claim(flow_id):
+                return True
+        except Exception:  # noqa: BLE001 — DB 认领失败降级进程内互斥（开关「可退回」语义）
+            logger.warning(
+                "flow lock DB claim unavailable, fallback to in-process flow_id=%s",
+                flow_id,
+                exc_info=True,
+            )
+        else:
+            return False  # DB 占用中（锁存在且未超时）
     with _flow_run_lock:
         if flow_id in _active_flow_runs:
             return False
@@ -67,9 +163,40 @@ def acquire_flow_run(flow_id: int) -> bool:
 
 
 def release_flow_run(flow_id: int) -> None:
-    """释放「流程运行互斥」（幂等：未持有也安全）。"""
+    """释放「流程运行互斥」（幂等：未持有也安全）。DB 模式只释放本实例的认领；
+    释放失败不影响进程内路径，残留锁由超时回收兜底。"""
+    if settings.multi_instance_lock:
+        try:
+            _db_release(flow_id)
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "flow lock DB release failed flow_id=%s", flow_id, exc_info=True,
+            )
     with _flow_run_lock:
         _active_flow_runs.discard(flow_id)
+
+
+def reclaim_orphan_locks() -> int:
+    """孤儿锁回收（进程启动 / 运维调用）：删除本 instance_id 遗留锁 + 全部超时锁。
+
+    返回删除行数。进程崩溃残留的 running 互斥由此自动清理、流程可被重新触发；
+    他方持有的新鲜锁不受影响（在飞运行不会被误杀）。仅操作 flow_run_locks 表，
+    不改动 flow_runs 运行历史。
+    """
+    now = _now_utc()
+    from .db import SessionLocal
+
+    with SessionLocal() as db:
+        res = db.execute(
+            delete(FlowRunLock).where(
+                or_(
+                    FlowRunLock.claimed_by == instance_id,
+                    FlowRunLock.claimed_at < _lock_cutoff(now),
+                )
+            )
+        )
+        db.commit()
+        return res.rowcount
 
 
 @contextmanager

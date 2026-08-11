@@ -343,6 +343,23 @@ class FlowRun(Base):
     flow: Mapped[Flow | None] = relationship(back_populates="runs")
 
 
+class FlowRunLock(Base):
+    """运行互斥锁（Run27-A）：DB 级同流程并发运行互斥。
+
+    flow_id 为主键——一行 = 一个流程当前被某实例认领的锁。claimed_by 为认领
+    实例标识（进程 uuid，可用 DATASAIL_INSTANCE_ID 固定），claimed_at 为认领
+    时刻；claimed_at 超过 multi_instance_lock_timeout_seconds（默认 600s）的锁
+    视为孤儿（进程崩溃残留），可被其它实例原子强占（见 runner._db_claim）。
+    新表由 init_db 的 create_all 幂等建表，无需登记迁移。
+    """
+
+    __tablename__ = "flow_run_locks"
+
+    flow_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    claimed_by: Mapped[str] = mapped_column(String(64), default="")
+    claimed_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
 class Notification(Base):
     """站内通知（F7）：失败/预警事件在站内留痕，顶栏铃铛红点提醒。
 

@@ -1,7 +1,7 @@
 """元数据库：SQLAlchemy 2.x。生产 PostgreSQL，测试/本地 SQLite。"""
 from __future__ import annotations
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from .config import settings
@@ -13,10 +13,22 @@ class Base(DeclarativeBase):
 
 def build_engine(url: str | None = None):
     url = url or settings.database_url
-    kwargs = {"pool_pre_ping": True}
+    kwargs: dict = {"pool_pre_ping": True}
     if url.startswith("sqlite"):
-        kwargs["connect_args"] = {"check_same_thread": False}
-    return create_engine(url, **kwargs)
+        # Run27-A：DB 级运行互斥（flow_run_locks 认领）依赖 SQLite WAL——
+        # 认领用独立连接即时提交，WAL 下读者（请求会话）不阻塞写者提交；
+        # 写锁等待放宽到 30s（默认 5s 在多 worker/多副本竞争认领时易误报
+        # database is locked）。WAL 对 :memory: 库为 no-op，不会报错。
+        kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
+    engine = create_engine(url, **kwargs)
+    if url.startswith("sqlite"):
+
+        @event.listens_for(engine, "connect")
+        def _set_sqlite_pragma(dbapi_connection, connection_record):  # noqa: ARG001
+            dbapi_connection.execute("PRAGMA journal_mode=WAL")
+            dbapi_connection.execute("PRAGMA synchronous=NORMAL")
+
+    return engine
 
 
 engine = build_engine()
@@ -45,6 +57,11 @@ def init_db():
 
     Base.metadata.create_all(bind=engine)
     _migrate_columns()
+    # Run27-A：进程启动即回收孤儿运行锁（本实例遗留锁 + 超时锁），
+    # 进程崩溃残留的 running 互斥不阻塞流程重新触发（见 runner.reclaim_orphan_locks）
+    from .runner import reclaim_orphan_locks
+
+    reclaim_orphan_locks()
     with SessionLocal() as db:
         if db.query(models.User).count() == 0:
             # O4：默认管理员用默认/配置密码创建，必须强制首登改密（默认口令漏洞基线）。
