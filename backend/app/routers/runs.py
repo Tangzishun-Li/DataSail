@@ -3,6 +3,9 @@
 W5：列表接口增加 flow_name（导出 CSV 需要流程名）与 days 窗口参数
 （近 N 天，Asia/Shanghai 自然日含今天，与 /api/stats/overview 口径一致）。
 
+Run28-E：列表接口新增 q 关键词——error 文本 / 流程名 ILIKE 模糊匹配
+（大小写不敏感，% _ 转义按字面量，与 flow_id/source/status/days 叠加）。
+
 I4：单次运行结果导出（GET /api/runs/{run_id}/export?format=csv|json）——
 快照 complete 导全部行，否则导预览行 + meta 截断标记（供 UI 提示「结果过大仅导出预览」）。
 
@@ -26,6 +29,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
@@ -103,6 +107,12 @@ def _row(r: FlowRun, flow_name: str | None = None) -> dict:
     }
 
 
+def _like_pattern(s: str) -> str:
+    """ILIKE 模糊模式：转义 LIKE 通配符 % _ 与转义符本身（escape='\\'），按字面量匹配。"""
+    escaped = s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def _window_start_naive(days: int) -> datetime:
     """近 N 天（含今天）窗口的 UTC naive 起点，与 stats 的 Asia/Shanghai 自然日口径一致。"""
     today_sh = datetime.now(SHANGHAI).date()
@@ -158,29 +168,42 @@ def list_runs(
     days: int | None = Query(
         default=None, ge=1, le=90, description="近 N 天窗口（Asia/Shanghai 自然日含今天，与监控页一致）"
     ),
+    q: str | None = Query(
+        default=None,
+        max_length=128,
+        description="Run28-E 关键词：error 文本或流程名 ILIKE 模糊匹配（%q%，大小写不敏感；"
+        "% / _ / \\ 自动转义按字面量匹配；空串/纯空白等同不传）",
+    ),
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     # 与 stats 一致：join 一次取出流程名，避免逐行懒加载（N+1）
-    q = db.query(FlowRun, Flow.name).outerjoin(Flow, Flow.id == FlowRun.flow_id)
+    query = db.query(FlowRun, Flow.name).outerjoin(Flow, Flow.id == FlowRun.flow_id)
     if not user.is_admin:
-        q = q.filter(Flow.owner_id == user.id)
+        query = query.filter(Flow.owner_id == user.id)
     if flow_id is not None:
-        q = q.filter(FlowRun.flow_id == flow_id)
+        query = query.filter(FlowRun.flow_id == flow_id)
     # Run22-E：调度运行历史下钻——schedule_id 全局唯一，即便调用方未传 source
     # 也强制 source=schedule（FlowRun.schedule_id 仅该来源非空，防御性双条件）
     if schedule_id is not None:
-        q = q.filter(FlowRun.source == "schedule", FlowRun.schedule_id == schedule_id)
+        query = query.filter(FlowRun.source == "schedule", FlowRun.schedule_id == schedule_id)
     if source:
-        q = q.filter(FlowRun.source == source)
+        query = query.filter(FlowRun.source == source)
     if status:
-        q = q.filter(FlowRun.status == status)
+        query = query.filter(FlowRun.status == status)
     if days is not None:
-        q = q.filter(FlowRun.created_at >= _window_start_naive(days))
-    total = q.count()
-    items = q.order_by(FlowRun.id.desc()).offset(offset).limit(limit).all()
+        query = query.filter(FlowRun.created_at >= _window_start_naive(days))
+    # Run28-E：关键词——error 文本或流程名 ILIKE 模糊匹配（%q%，大小写不敏感），
+    # 与 flow_id/source/status/days 全部 AND 叠加；空串/纯空白等同不传。
+    if q is not None and q.strip():
+        kw = _like_pattern(q.strip())
+        query = query.filter(
+            or_(FlowRun.error.ilike(kw, escape="\\"), Flow.name.ilike(kw, escape="\\"))
+        )
+    total = query.count()
+    items = query.order_by(FlowRun.id.desc()).offset(offset).limit(limit).all()
     return {"items": [_row(r, name) for r, name in items], "total": total}
 
 
