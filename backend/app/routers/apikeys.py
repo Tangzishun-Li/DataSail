@@ -54,6 +54,7 @@ def _issue_key_record(
     expires_at,
     rate_limit_per_minute: int,
     owner_id: int,
+    allow_ips: list[str] | None = None,
 ) -> tuple[ApiKey, str]:
     """生成新密钥体并构造 ApiKey 记录（明文仅本次返回，落库只存 sha256 哈希）。"""
     raw = generate_api_key()
@@ -66,6 +67,7 @@ def _issue_key_record(
         expires_at=expires_at,
         rate_limit_per_minute=rate_limit_per_minute,
         owner_id=owner_id,
+        allow_ips=allow_ips if allow_ips is not None else [],
     )
     db.add(api_key)
     db.flush()
@@ -219,6 +221,7 @@ def create_api_key(body: ApiKeyCreate, request: Request, db: Session = Depends(g
         expires_at=body.expires_at,
         rate_limit_per_minute=body.rate_limit_per_minute,
         owner_id=user.id,
+        allow_ips=body.allow_ips,
     )
     # 只记名称/作用域，Key 明文绝不落审计
     write_audit(
