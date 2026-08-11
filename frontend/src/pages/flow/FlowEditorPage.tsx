@@ -118,6 +118,8 @@ export default function FlowEditorPage() {
   const [confirmAction, setConfirmAction] = useState<null | 'archive' | 'delete'>(null)
   /* ---------- C5：对齐菜单开关 ---------- */
   const [alignOpen, setAlignOpen] = useState(false)
+  /* Run22-C：分布下拉（水平/垂直等距分布，复用对齐事件总线 datasail:distribute） */
+  const [distributeOpen, setDistributeOpen] = useState(false)
   /* ---------- C7：试运行参数预设 UI 状态 ---------- */
   const [presets, setPresets] = useState<ParamsPreset[]>([])
   const [presetSaveOpen, setPresetSaveOpen] = useState(false)
@@ -326,6 +328,13 @@ export default function FlowEditorPage() {
     window.addEventListener('click', close)
     return () => window.removeEventListener('click', close)
   }, [alignOpen])
+  // Run22-C：分布菜单：点击任意处关闭
+  useEffect(() => {
+    if (!distributeOpen) return
+    const close = () => setDistributeOpen(false)
+    window.addEventListener('click', close)
+    return () => window.removeEventListener('click', close)
+  }, [distributeOpen])
 
   const confirmLeave = () => {
     if (leavePending) doLeave(leavePending.target)
@@ -1302,6 +1311,30 @@ export default function FlowEditorPage() {
                             <path d={a.icon} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
                           </svg>
                           {a.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </span>
+                {/* Run22-C：分布下拉（水平/垂直等距分布；与对齐共用事件总线，作用于整个选区） */}
+                <span className="relative" onClick={(e) => e.stopPropagation()}>
+                  <RibbonTool icon={RIBBON_ICONS.distribute} label="分布" onClick={() => setDistributeOpen((v) => !v)} />
+                  {distributeOpen && (
+                    <div className="absolute left-0 top-full z-50 mt-1 w-40 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg2)] py-1 shadow-xl">
+                      {DISTRIBUTE_ITEMS.map((d) => (
+                        <button
+                          key={d.key}
+                          data-testid={`ribbon-distribute-${d.key}`}
+                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[var(--text)] hover:bg-[var(--bg3)]"
+                          onClick={() => {
+                            setDistributeOpen(false)
+                            window.dispatchEvent(new CustomEvent('datasail:distribute', { detail: d.key }))
+                          }}
+                        >
+                          <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+                            <path d={d.icon} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                          {d.label}
                         </button>
                       ))}
                     </div>
@@ -2862,6 +2895,8 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
   webhook: <RI d="M8 13a3 3 0 100-6 3 3 0 000 6z M8 13v3 M5.5 11L3 13 M11 9l4-4 M13 5h2v2" />,
   group: <RI d="M3 3h10v10H3z M6 6h4v4H6z M2 14h2 M14 14h-2" />,
   align: <RI d="M2 8h12 M8 2l4 6-4 6" />,
+  // Run22-C：等距分布（双向箭头向两端展开）
+  distribute: <RI d="M2 5h12 M2 11h12 M5 3L2 5l3 2 M11 9l3 2-3 2" />,
   sublayout: <RI d="M3 3h4v4H3z M9 3h4v4H9z M3 9h4v4H3z M9 9h4v4H9z M13 13l2 2M15 13l-2 2" />,
   // E4：AI 生成（四角星）
   sparkles: <RI d="M8 1.5L9.8 6.2 14.5 8 9.8 9.8 8 14.5 6.2 9.8 1.5 8z M13 1.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z" />,
@@ -3447,6 +3482,12 @@ const ALIGN_ITEMS: { key: string; label: string; icon: string }[] = [
   { key: 'bottom', label: '底对齐', icon: 'M8 2v12 M4 5l4-3 4 3 M4 14l4-3 4 3' },
   { key: 'centerH', label: '水平居中', icon: 'M2 8h12 M8 2l4 6-4 6' },
   { key: 'centerV', label: '垂直居中', icon: 'M8 2v12 M2 8l6 4 6-4' },
+]
+
+/* Run22-C：等距分布菜单项（水平/垂直） */
+const DISTRIBUTE_ITEMS: { key: string; label: string; icon: string }[] = [
+  { key: 'distH', label: '水平等距分布', icon: 'M2 5h12 M2 11h12 M5 3L2 5l3 2 M11 9l3 2-3 2' },
+  { key: 'distV', label: '垂直等距分布', icon: 'M5 2v12 M11 2v12 M3 5l2-3 2 3 M9 11l2 3 2-3' },
 ]
 
 /* ============ E4：AI 辅助生成弹窗（自然语言 → DSL 预览 → 上画布） ============ */
