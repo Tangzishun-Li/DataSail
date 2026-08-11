@@ -92,6 +92,10 @@ export interface Flow {
   updated_at: string | null
   /** AFFiNE-M1：节点数（后端由 DSL 实时推导；旧后端可能缺失） */
   node_count?: number
+  /** N3：最近一次运行聚合（流程列表「最近运行」列；无运行 = null） */
+  last_run_id?: number | null
+  last_run_status?: string | null
+  last_run_at?: string | null
 }
 
 export interface DataSource {
