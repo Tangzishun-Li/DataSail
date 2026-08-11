@@ -225,6 +225,17 @@ class ApiKeyPatch(BaseModel):
     enabled: bool | None = None
 
 
+class ApiKeyBatchRequest(BaseModel):
+    """Run23-E API Key 批量操作请求体。
+
+    ids 逐条校验：不存在 / 越权（普通用户操作他人 Key）跳过，返回 {updated, deleted, skipped}。
+    enabled 仅 batch-toggle 使用（缺失 → 400）；batch-delete 忽略。
+    """
+
+    ids: list[int] = Field(default_factory=list)
+    enabled: bool | None = None
+
+
 class ScheduleCreate(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     flow_id: int
