@@ -18,6 +18,11 @@ export interface RFNodeData {
    * 锁定/解锁不进入 undo 历史（undo/redo 恢复快照后按 lockedRef 重新施加）。
    */
   locked?: boolean
+  /**
+   * Run21-D：节点禁用（enabled=false 时引擎跳过执行、输出透传上游输入）。
+   * 随 DSL 顶层 enabled 字段往返：禁用才落盘 false，启用删除键（同 locked 模式）。
+   */
+  enabled?: boolean
   [key: string]: any
 }
 
@@ -134,6 +139,8 @@ export function dslToRf(
     // W4：锁定状态从 config.locked 读入（持久化走 config，零后端改动）；
     // 未锁定节点保持 undefined（rfToDsl 往返不补写，画布重建对比才不失配）
     const locked = n.config?.locked === true ? true : undefined
+    // Run21-D：禁用状态从 DSL 顶层 enabled 读入；启用节点保持 undefined（往返不补写）
+    const enabled = n.enabled === false ? false : undefined
     return {
       id: n.id,
       type: 'flowNode',
@@ -148,6 +155,7 @@ export function dslToRf(
         nodeType: n.type,
         config: n.config,
         locked,
+        enabled,
         nodeNames,
         datasourceName: n.config?.datasource_id != null ? dsNames[n.config.datasource_id] : undefined,
         flowName: n.config?.target_flow_id != null ? flowNames[n.config.target_flow_id] : undefined,
@@ -201,13 +209,20 @@ export function rfToDsl(nodes: RFNode[], edges: RFEdge[]): FlowDSL {
     if (data.locked === true || (data.locked === false && config.locked === true)) {
       config = { ...config, locked: data.locked }
     }
-    return {
+    const dslNode: FlowNode = {
       id: n.id,
       type: data.nodeType,
       label: data.label,
       config,
       position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
     }
+    // Run21-D：禁用状态随 DSL 顶层 enabled 持久化——只在需要写回时写：
+    // 禁用（false）必须落盘；重新启用（true）清掉此前持久化的 false；
+    // 从未参与禁用的节点（data.enabled 为 undefined）不补写（往返与 dslToRf 一致）。
+    if (data.enabled !== undefined) {
+      dslNode.enabled = data.enabled
+    }
+    return dslNode
   })
   const flowEdges: FlowEdge[] = edges.map((e) => ({
     id: e.id,

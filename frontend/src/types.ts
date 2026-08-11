@@ -30,6 +30,11 @@ export interface FlowNode {
   config: Record<string, any>
   /** 画布坐标（前端持久化；后端 DSL 校验忽略该字段） */
   position?: { x: number; y: number }
+  /**
+   * Run21-D：节点禁用开关（enabled=False 时引擎跳过执行、输出透传上游输入）。
+   * 缺省 = 启用（旧 DSL 无该字段行为不变）；前端往返时禁用才落盘，启用即删除键。
+   */
+  enabled?: boolean
 }
 
 export interface FlowEdge {

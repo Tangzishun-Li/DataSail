@@ -101,7 +101,18 @@ def validate(flow: Flow) -> list[Node]:
                     raise DslValidationError(
                         f"连接节点「{n.label or n.id}」的{role}引用 {ref!r} 不存在"
                     )
+    # Run21-D：逐节点必填/形状校验（禁用节点跳过——enabled=False 不阻塞保存/发布）
+    _node_checks(flow)
+    validate_groups(flow)
+    return topological_order(flow)
+
+
+def _node_checks(flow: Flow) -> None:
+    """逐节点必填/形状校验（Run21-D：禁用节点跳过——enabled=False 不阻塞保存/发布）。"""
+
     for n in flow.nodes:
+        if not n.enabled:
+            continue
         if n.type == "sql_source":
             # W8：mock 配置早拦截（dict 级友好文案）——必须先于 pydantic 解析，
             # 否则 literal_error 会抢在「类型非法/缺少字段名」之前抛出
@@ -111,8 +122,6 @@ def validate(flow: Flow) -> list[Node]:
             _check_validate_node(n)
         elif n.type == "window":
             validate_window_node(n, incoming_edges(flow, n.id))
-    validate_groups(flow)
-    return topological_order(flow)
 
 
 MOCK_TYPES = {"string", "number", "date", "bool"}
