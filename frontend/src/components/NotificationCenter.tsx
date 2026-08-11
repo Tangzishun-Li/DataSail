@@ -48,6 +48,19 @@ const KIND_META: Record<
       </svg>
     ),
   },
+  // Run30-F：连续失败达阈值自动暂停（熔断）
+  schedule_auto_paused: {
+    label: '定时任务自动暂停',
+    color: '#f87171',
+    bg: 'rgba(248,113,113,0.12)',
+    icon: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <circle cx="12" cy="12" r="9" />
+        <line x1="8" y1="9" x2="8" y2="15" />
+        <line x1="12" y1="9" x2="12" y2="15" />
+      </svg>
+    ),
+  },
   key_expiring: {
     label: 'API Key 预警',
     color: '#f59e0b',
@@ -86,12 +99,13 @@ export default function NotificationCenter() {
   // 类型 tab 的未读角标：后端 unread-count?kind= 按类型计数（打开/SSE/已读时刷新）
   const [kindCounts, setKindCounts] = useState<Record<NotificationItem['kind'], number>>({
     schedule_failed: 0,
+    schedule_auto_paused: 0,
     run_failed: 0,
     key_expiring: 0,
   })
 
   // Run24-B：tab 顺序「全部 / 未读 / 定时任务失败 / 运行失败 / API Key 预警」，label 复用 KIND_META
-  const KIND_ORDER: NotificationItem['kind'][] = ['schedule_failed', 'run_failed', 'key_expiring']
+  const KIND_ORDER: NotificationItem['kind'][] = ['schedule_failed', 'schedule_auto_paused', 'run_failed', 'key_expiring']
   const TABS: { id: TabId; label: string }[] = [
     { id: 'all', label: '全部' },
     { id: 'unread', label: '未读' },
@@ -113,8 +127,9 @@ export default function NotificationCenter() {
       const counts = await Promise.all(KIND_ORDER.map((k) => notificationsApi.unreadCount(k)))
       setKindCounts({
         schedule_failed: counts[0].count,
-        run_failed: counts[1].count,
-        key_expiring: counts[2].count,
+        schedule_auto_paused: counts[1].count,
+        run_failed: counts[2].count,
+        key_expiring: counts[3].count,
       })
     } catch {
       /* 401 已由 api() 统一处理 */
@@ -271,7 +286,7 @@ export default function NotificationCenter() {
       setItems((prev) => prev.map((n) => ({ ...n, read: true })))
     }
     setCount(0)
-    setKindCounts({ schedule_failed: 0, run_failed: 0, key_expiring: 0 }) // 后端 read-all 全局生效
+    setKindCounts({ schedule_failed: 0, schedule_auto_paused: 0, run_failed: 0, key_expiring: 0 }) // 后端 read-all 全局生效
     try {
       await notificationsApi.markAllRead()
     } catch {

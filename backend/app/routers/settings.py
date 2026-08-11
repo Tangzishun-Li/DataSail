@@ -15,18 +15,26 @@ from sqlalchemy.orm import Session
 from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..models import User
-from ..schemas import RetentionSettingsUpdate, SecuritySettingsUpdate, SessionSettingsUpdate
+from ..schemas import (
+    RetentionSettingsUpdate,
+    ScheduleAutoPauseUpdate,
+    SecuritySettingsUpdate,
+    SessionSettingsUpdate,
+)
 from ..scheduler import audit_cleanup, notifications_cleanup, runs_cleanup
 from ..settings_store import (
     SESSION_TTL_KEY,
     LOGIN_FAIL_LIMIT_KEY,
     LOGIN_LOCK_MINUTES_KEY,
     RETENTION_KEYS,
+    SCHEDULE_AUTO_PAUSE_KEY,
     get_login_lock_settings,
     get_retention_settings,
+    get_schedule_auto_pause_threshold,
     get_session_ttl_minutes,
     set_login_lock_settings,
     set_retention_settings,
+    set_schedule_auto_pause_threshold,
     set_session_ttl_minutes,
 )
 from .deps import get_current_user, require_admin
@@ -197,3 +205,45 @@ def update_security_settings(
     )
     db.commit()
     return current
+
+
+# ---------- Run30-F：调度连续失败自动暂停阈值 ----------
+
+@router.get("/schedule-auto-pause")
+def get_schedule_auto_pause(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> dict:
+    """当前生效的调度连续失败自动暂停阈值（次）：DB 覆盖值，未设置回落默认 5。"""
+    return {SCHEDULE_AUTO_PAUSE_KEY: get_schedule_auto_pause_threshold(db)}
+
+
+@router.put("/schedule-auto-pause")
+def update_schedule_auto_pause(
+    body: ScheduleAutoPauseUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """更新调度自动暂停阈值（白名单校验：非法值回退当前生效值不落库）。
+
+    立即生效（下一次最终失败判定即按新阈值）；已自动暂停的任务不受改动影响
+    （需手动启用，启用时计数清零）。写审计日志后返回最新生效值。
+    """
+    if body.schedule_auto_pause_threshold is None:
+        return {SCHEDULE_AUTO_PAUSE_KEY: get_schedule_auto_pause_threshold(db)}
+    current = set_schedule_auto_pause_threshold(db, body.schedule_auto_pause_threshold)
+    write_audit(
+        db,
+        admin,
+        action="update",
+        resource_type="setting",
+        detail={
+            "key": SCHEDULE_AUTO_PAUSE_KEY,
+            "value": current,
+            "requested": body.schedule_auto_pause_threshold,
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {SCHEDULE_AUTO_PAUSE_KEY: current}

@@ -22,7 +22,7 @@ from .deps import get_current_user
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
 
 # Run24-B：通知类型白名单（列表 kind 筛选 / 未读数按类型计数共用；与前端 KIND_META 对齐）
-VALID_KINDS = {"schedule_failed", "key_expiring", "run_failed"}
+VALID_KINDS = {"schedule_failed", "schedule_auto_paused", "key_expiring", "run_failed"}
 
 
 def _check_kind(kind: str | None) -> None:

@@ -1,7 +1,8 @@
 """站内通知（F7）+ 外部告警推送（Q1）：通知写入 / 去重 / API Key 预警扫描。
 
-写通知的三个事件源：
+写通知的事件源：
 - schedule_failed：定时任务执行失败且重试耗尽（scheduler.execute_schedule）
+- schedule_auto_paused：连续失败达到阈值自动暂停（Run30-F 熔断，scheduler）
 - run_failed：开放端口调用失败（routers/open.py，仅已发布流程）
 - key_expiring：API Key 7 天内过期 / 已过期未禁用 / 近 24h 用量 ≥80% 日限流容量
   （scan_key_warnings 扫描，挂在天tick 与启动时执行）
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 UTC = timezone.utc
 
 KIND_SCHEDULE_FAILED = "schedule_failed"
+KIND_SCHEDULE_AUTO_PAUSED = "schedule_auto_paused"
 KIND_KEY_EXPIRING = "key_expiring"
 KIND_RUN_FAILED = "run_failed"
 
@@ -233,6 +235,46 @@ def notify_schedule_failed(db: Session, schedule: FlowSchedule, error: str) -> N
         schedule_id=schedule.id,
     )
     logger.info("notification created kind=schedule_failed schedule_id=%s user_id=%s", schedule.id, user_id)
+
+
+def notify_schedule_auto_paused(
+    db: Session, schedule: FlowSchedule, failures: int, threshold: int
+) -> None:
+    """Run30-F：连续失败达到阈值自动暂停（熔断）→ 站内通知，文案注明次数与阈值。
+
+    与 notify_schedule_failed 使用不同 kind（schedule_auto_paused），避免被
+    同一窗口内的失败通知去重吞掉；暂停后任务不再触发，1 小时去重窗口足够。
+    """
+    user_id = schedule.owner_id
+    if user_id is None:
+        return
+    if _has_recent(
+        db,
+        user_id=user_id,
+        kind=KIND_SCHEDULE_AUTO_PAUSED,
+        schedule_id=schedule.id,
+        hours=_FAIL_DEDUPE_HOURS,
+    ):
+        return
+    flow = db.get(Flow, schedule.flow_id)
+    flow_name = flow.name if flow else f"流程 #{schedule.flow_id}"
+    create_notification(
+        db,
+        user_id=user_id,
+        kind=KIND_SCHEDULE_AUTO_PAUSED,
+        title=f"定时任务「{schedule.name}」已自动暂停",
+        body=f"{flow_name}（{schedule.cron}）：连续失败 {failures} 次已达阈值 {threshold}，"
+        "已自动暂停，请检查数据源或流程配置后手动启用。",
+        flow_id=schedule.flow_id,
+        schedule_id=schedule.id,
+    )
+    logger.warning(
+        "notification created kind=schedule_auto_paused schedule_id=%s user_id=%s failures=%s threshold=%s",
+        schedule.id,
+        user_id,
+        failures,
+        threshold,
+    )
 
 
 def notify_run_failed(db: Session, flow: Flow, *, version: str = "", error: str = "") -> None:
