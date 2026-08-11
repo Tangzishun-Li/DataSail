@@ -4,6 +4,7 @@ import { flowApi, runsApi, statsApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import RunDetailDrawer from '../components/RunDetailDrawer'
 import { LoadError, SkeletonBlock, TableSkeleton } from '../components/Skeleton'
+import { SortHeader, type SortDir } from '../components/SortHeader'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
 import { motionClasses, useCountUp, useInView } from '../lib/motion'
 import { connectSse } from '../lib/sse'
@@ -158,55 +159,9 @@ const fmtPct = (r: number) => `${(r * 100).toFixed(1)}%`
 const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms} ms`)
 const fmtDay = (iso: string) => iso.slice(5) // MM-DD
 
-/* ---------- Run20-F 运行历史表头排序（纯前端，作用于 filteredRuns 全量后再分页） ---------- */
+/* ---------- Run20-F 运行历史表头排序（纯前端，作用于 filteredRuns 全量后再分页；
+ * 排序按钮组件 Run31-C 起抽为共用 components/SortHeader.tsx，MonitorPage 与 RunHistoryDrawer 共用） ---------- */
 type SortKey = 'time' | 'flow' | 'duration' | 'rows'
-type SortDir = 'asc' | 'desc'
-
-/** 可排序表头：点击切换 asc/desc，同列再点反转；当前排序列显示 ▲/▼（aria-label 供冒烟断言） */
-function SortHeader({
-  col,
-  label,
-  sortKey,
-  sortDir,
-  onToggle,
-  className,
-  alignRight,
-}: {
-  col: SortKey
-  label: string
-  sortKey: SortKey
-  sortDir: SortDir
-  onToggle: (c: SortKey) => void
-  className?: string
-  /** 数值列与右对齐单元格对齐（.tbl th 的 text-align:left 优先级高于工具类，用 w-full+justify-end 实现） */
-  alignRight?: boolean
-}) {
-  const active = sortKey === col
-  const dirLabel = sortDir === 'asc' ? '升序' : '降序'
-  return (
-    <th className={className}>
-      <button
-        type="button"
-        onClick={() => onToggle(col)}
-        aria-label={`按${label}排序${active ? `，当前${dirLabel}` : ''}`}
-        title={`按${label}排序${active ? `（当前${dirLabel}，再次点击反转）` : ''}`}
-        className={`inline-flex cursor-pointer select-none items-center gap-1 font-medium uppercase tracking-wider transition-colors ${
-          alignRight ? 'w-full justify-end' : ''
-        } ${active ? 'text-[var(--text-2)]' : 'hover:text-[var(--text-2)]'}`}
-      >
-        {label}
-        {active && (
-          <span
-            aria-label={`排序指示：按${label}${dirLabel}`}
-            className="text-[9px] leading-none text-[var(--accent)]"
-          >
-            {sortDir === 'asc' ? '▲' : '▼'}
-          </span>
-        )}
-      </button>
-    </th>
-  )
-}
 
 /* ---------- 统计卡小图标（内联 SVG，零依赖） ---------- */
 const IcActivity = () => (
@@ -1430,10 +1385,25 @@ export default function MonitorPage() {
           break
         }
         case 'duration':
-          cmp = (a.duration_ms ?? 0) - (b.duration_ms ?? 0)
+          // Run31-C：NULL 恒排最后（不受方向影响），与后端 sort=duration_ms 兜底口径一致
+          {
+            const da = a.duration_ms
+            const db = b.duration_ms
+            const na = da == null
+            const nb = db == null
+            if (na || nb) return na && nb ? 0 : na ? 1 : -1
+            cmp = da - db
+          }
           break
         case 'rows':
-          cmp = (a.row_count ?? 0) - (b.row_count ?? 0)
+          {
+            const ra = a.row_count
+            const rb = b.row_count
+            const na = ra == null
+            const nb = rb == null
+            if (na || nb) return na && nb ? 0 : na ? 1 : -1
+            cmp = ra - rb
+          }
           break
       }
       return cmp * dir
