@@ -537,6 +537,15 @@ export interface StatsTrendItem {
   avg_ms: number
 }
 
+// Run29-B：失败原因聚合（/api/stats/errors）单条分组（error 文本 Top）
+export interface StatsErrorItem {
+  error: string
+  count: number
+  latest_at: string
+  flow_ids: number[]
+  flow_names: string[]
+}
+
 export interface NodeMeta {
   label: string
   color: string

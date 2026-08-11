@@ -168,6 +168,71 @@ def stats_overview(
     }
 
 
+@router.get("/errors")
+def stats_errors(
+    days: int = Query(default=7, ge=1, le=90, description="统计窗口（近 N 天，含今天；仅支持 1/7/14/30/90，其余 422）"),
+    limit: int = Query(default=10, ge=1, le=50, description="返回的错误分组条数上限"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """监控页「失败原因 Top」：按 error 文本分组统计失败运行。
+
+    Run29-B：对 status='error' 的运行按 error 文本精确分组（error 为空/Null 的
+    运行不参与聚合），按 count 降序返回 Top（并列按最近时间倒序）。days 白名单、
+    归属隔离（普通用户只统计自己流程）与 /overview 一致；分组键为完整 error 文本，
+    响应中的 error 截断为 ≤120 字符展示摘要（前端点击时取前 40 字符作关键词，
+    是完整文本的前缀，ILIKE 必命中）。
+    """
+    if days not in ALLOWED_DAYS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"days 仅支持 {'/'.join(map(str, ALLOWED_DAYS))}（收到 {days}）",
+        )
+    now_utc = datetime.now(timezone.utc)
+    today_sh = _day_bucket(now_utc)
+    window_start = today_sh - timedelta(days=days - 1)
+    # SQLite 列存 naive UTC；取 UTC 口径的宽松下限，避免 tz 比较
+    start_naive = now_utc.replace(tzinfo=None) - timedelta(days=days)
+
+    q = (
+        db.query(FlowRun, Flow.name)
+        .outerjoin(Flow, Flow.id == FlowRun.flow_id)
+        .filter(FlowRun.created_at >= start_naive)
+        .filter(FlowRun.status == "error")
+        # 空/Null error 无聚合意义（如运行中断未留文案），跳过
+        .filter(FlowRun.error.isnot(None), FlowRun.error != "")
+    )
+    if not user.is_admin:
+        q = q.filter(Flow.owner_id == user.id)
+    rows = q.order_by(FlowRun.created_at.desc()).all()
+
+    # 分组键为完整 error 文本；首见即最近（created_at 降序），latest_at 直接取首见时间
+    groups: dict[str, dict] = {}
+    for run, flow_name in rows:
+        d = _day_bucket(run.created_at)
+        if d < window_start or d > today_sh:
+            continue  # 窗口边界外的（含未来脏数据）不计入
+        g = groups.get(run.error)
+        if g is None:
+            g = {
+                "error": run.error[:120],  # 截断展示摘要（分组键仍为完整文本）
+                "count": 0,
+                "latest_at": run.created_at.isoformat() if run.created_at else None,
+                "flow_ids": [],
+                "flow_names": [],
+            }
+            groups[run.error] = g
+        g["count"] += 1
+        if run.flow_id is not None and run.flow_id not in g["flow_ids"]:
+            g["flow_ids"].append(run.flow_id)
+        name = flow_name or (f"#{run.flow_id}" if run.flow_id else "")
+        if name and name not in g["flow_names"] and len(g["flow_names"]) < 3:
+            g["flow_names"].append(name)
+
+    # count 降序，并列按最近时间倒序（ISO 串字典序即时间序）
+    return sorted(groups.values(), key=lambda g: (g["count"], g["latest_at"] or ""), reverse=True)[:limit]
+
+
 @router.get("/trend")
 def stats_trend(
     days: int = Query(default=7, ge=1, le=90, description="趋势窗口（近 N 天，含今天；仅支持 1/7/14/30/90，其余 422）"),
