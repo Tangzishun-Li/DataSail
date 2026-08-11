@@ -313,6 +313,12 @@ export interface NotificationItem {
   created_at: string | null
 }
 
+/** 通知列表分页响应：items 新 → 旧；has_more 是否还有更早记录（游标 before_id 翻页）。 */
+export interface NotificationList {
+  items: NotificationItem[]
+  has_more: boolean
+}
+
 export interface ScheduleItem {
   id: number
   name: string

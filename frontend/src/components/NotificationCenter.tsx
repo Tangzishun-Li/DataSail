@@ -16,7 +16,9 @@ import EmptyState from './EmptyState'
  * - 抽屉 360px 右侧滑出（沿用 RunDetailDrawer 玻璃样式），列表可滚动；
  * - 条目点击跳转：schedule_id → /schedules，flow_id → /monitor?flow_id=N，
  *   key_expiring（无关联资源）→ /apikeys；点击即标记已读；
- * - 条目内「已读」按钮 + 顶部「全部已读」；已读/未读样式区分（未读蓝底+红点）。
+ * - 条目内「已读」按钮 + 顶部「全部已读」；已读/未读样式区分（未读蓝底+红点）；
+ * - 游标分页：首屏最新 50 条，底部「加载更早」按 before_id 追加下一页，
+ *   has_more=false 时显示「已显示全部」；新通知 SSE 推送后重置回最新一页。
  *
  * 注意：抽屉用 createPortal 挂到 document.body —— 铃铛在顶栏内，而顶栏
  * ds-glass 带 backdrop-filter，会成为 position:fixed 的包含块，直接把
@@ -68,6 +70,8 @@ export default function NotificationCenter() {
   const [count, setCount] = useState(0)
   const [items, setItems] = useState<NotificationItem[]>([])
   const [loading, setLoading] = useState(false)
+  const [hasMore, setHasMore] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
 
   const refreshCount = useCallback(async () => {
     try {
@@ -102,16 +106,35 @@ export default function NotificationCenter() {
     return () => document.removeEventListener('keydown', esc, true)
   }, [open])
 
+  // 首屏 / 刷新：回到最新一页（新通知 SSE 推送后同样重置分页状态）
   const loadList = useCallback(async () => {
     setLoading(true)
     try {
-      setItems(await notificationsApi.list({ limit: 50 }))
+      const r = await notificationsApi.list({ limit: 50 })
+      setItems(r.items)
+      setHasMore(r.has_more)
     } catch {
       /* 忽略：轮询会在下一次纠正 */
     } finally {
       setLoading(false)
     }
   }, [])
+
+  // 加载更早：游标 = 当前最后一条 id；追加期间按钮 loading；追加后保持滚动位置
+  const loadMore = useCallback(async () => {
+    const last = items[items.length - 1]
+    if (!last || loadingMore) return
+    setLoadingMore(true)
+    try {
+      const r = await notificationsApi.list({ limit: 50, before_id: last.id })
+      setItems((prev) => [...prev, ...r.items])
+      setHasMore(r.has_more)
+    } catch {
+      /* 忽略：可再次点击重试 */
+    } finally {
+      setLoadingMore(false)
+    }
+  }, [items, loadingMore])
 
   // I1 SSE：收到通知事件即时刷红点+列表（抽屉开着时）；卸载时断开连接
   useEffect(() => {
@@ -306,6 +329,25 @@ export default function NotificationCenter() {
                   )
                 })
               )}
+              {/* 分页：has_more 时显示「加载更早」，加载到底显示「已显示全部」 */}
+              {items.length > 0 &&
+                (hasMore ? (
+                  <button
+                    onClick={loadMore}
+                    disabled={loadingMore}
+                    className="m-3 w-[calc(100%-24px)] rounded-md border border-[var(--border)] bg-[var(--bg-hover)] py-1.5 text-[11px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg3)] hover:text-[var(--text)] disabled:cursor-wait disabled:opacity-60"
+                    data-testid="notification-load-more"
+                  >
+                    {loadingMore ? '加载中…' : '加载更早'}
+                  </button>
+                ) : (
+                  <div
+                    className="px-4 py-2.5 text-center text-[10px] text-[var(--text-3)]"
+                    data-testid="notification-end"
+                  >
+                    已显示全部
+                  </div>
+                ))}
             </div>
             {unreadCount > 0 && (
               <div className="border-t border-[var(--border)] px-4 py-2 text-[10px] text-[var(--text-3)]">

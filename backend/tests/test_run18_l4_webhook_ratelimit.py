@@ -120,7 +120,7 @@ def test_webhook_rate_limit_429_no_run_no_delivery(client, monkeypatch):
 
     # 无 run_failed 站内通知
     r = client.get("/api/notifications", headers=_auth(token))
-    assert all(n["kind"] != "run_failed" for n in r.json())
+    assert all(n["kind"] != "run_failed" for n in r.json()["items"])
 
 
 # ============ 不同 token 互相独立 ============
