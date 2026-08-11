@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { flowApi, runsApi, scheduleApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import RunDetailDrawer from '../components/RunDetailDrawer'
+import RunHistoryDrawer from '../components/RunHistoryDrawer'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal, Select, Toggle } from '../components/ui'
 import { toast } from '../lib/toast'
@@ -279,6 +280,9 @@ export default function SchedulesPage() {
   const [runDetailItem, setRunDetailItem] = useState<ScheduleItem | null>(null)
   const [runDetailLoading, setRunDetailLoading] = useState(false)
   const [runDetailError, setRunDetailError] = useState('')
+
+  // Run22-E：行内「历史」按钮 → 运行历史抽屉（全部运行记录下钻）
+  const [historyFor, setHistoryFor] = useState<ScheduleItem | null>(null)
 
   const openRunDetail = async (s: ScheduleItem, runId: number) => {
     setRunDetailItem(s)
@@ -773,6 +777,14 @@ export default function SchedulesPage() {
                       <button onClick={() => openRuns(s)} className="btn btn-ghost px-2 py-1 text-[11px]">
                         最近运行
                       </button>
+                      {/* Run22-E：运行历史下钻（全部记录 + 分页 + 详情） */}
+                      <button
+                        onClick={() => setHistoryFor(s)}
+                        className="btn btn-ghost px-2 py-1 text-[11px]"
+                        title="查看该任务全部运行记录（分页加载，可点开单次详情）"
+                      >
+                        历史
+                      </button>
                       <button onClick={() => duplicate(s)} className="btn btn-ghost px-2 py-1 text-[11px]" title="复制调度（副本默认停用）">
                         复制
                       </button>
@@ -1040,6 +1052,9 @@ export default function SchedulesPage() {
           }}
         />
       )}
+
+      {/* Run22-E：行内「历史」→ 运行历史抽屉（独立组件，与 Run22-A 批量工具条互不干扰） */}
+      {historyFor && <RunHistoryDrawer schedule={historyFor} onClose={() => setHistoryFor(null)} />}
     </div>
   )
 }
