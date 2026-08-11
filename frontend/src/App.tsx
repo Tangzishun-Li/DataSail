@@ -20,6 +20,7 @@ import ErrorBoundary from './components/ErrorBoundary'
 import AboutDialog from './components/AboutDialog'
 import NotificationCenter from './components/NotificationCenter'
 import BackendStatus from './components/BackendStatus'
+import NotFoundPage from './components/NotFoundPage'
 import { applyTheme, getThemePref } from './lib/theme'
 import CommandPalette from './components/CommandPalette'
 import type { PaletteNavItem } from './components/CommandPalette'
@@ -363,6 +364,8 @@ function Layout() {
             <Route path="/audit-logs" element={<AuditLogsPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/docs" element={<DocsPage />} />
+            {/* 未知路径兜底：404 页（只匹配 Layout 内未命中路由，不影响现有路由） */}
+            <Route path="*" element={<NotFoundPage />} />
             </Routes>
           </ErrorBoundary>
         </div>
