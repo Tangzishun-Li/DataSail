@@ -578,6 +578,8 @@ export const apiKeyApi = {
     }),
   /** Run24-C：每个 Key 的调用量统计（次数/成功率/近 7 天趋势/首次调用；days = 聚合窗口天数） */
   usage: (days = 30) => api<ApiKeyUsageItem[]>(`/api/apikeys/usage?days=${days}`),
+  /** O7：轮换 Key——同元数据换新密钥体，旧 Key 立即失效；响应含新明文（仅此一次） */
+  rotate: (id: number) => api<ApiKeyItem & { key: string }>(`/api/apikeys/${id}/rotate`, { method: 'POST' }),
 }
 
 /** 开放端口 OpenAPI 文档（调试台/导入 Postman 用，登录态可访问） */

@@ -145,8 +145,12 @@ export default function ApiKeysPage() {
   const [flows, setFlows] = useState<any[]>([])
   const [form, setForm] = useState(EMPTY_FORM)
   const [newKey, setNewKey] = useState('')
+  /** T10 一次性展示卡标题：创建 / 轮换 两种语境（O7 轮换复用同一展示区） */
+  const [newKeyTitle, setNewKeyTitle] = useState('Key 创建成功（仅显示一次，请立即保存）')
   const [editing, setEditing] = useState<ApiKeyItem | null>(null)
   const [deleting, setDeleting] = useState<ApiKeyItem | null>(null)
+  /** O7：轮换确认弹窗（行内「轮换」→ 确认 → 展示新明文一次） */
+  const [rotating, setRotating] = useState<ApiKeyItem | null>(null)
   const navigate = useNavigate()
   /** D2：列表加载态 / 加载失败态 */
   const [loading, setLoading] = useState(true)
@@ -250,6 +254,7 @@ export default function ApiKeysPage() {
         if (form.expires_at) body.expires_at = new Date(form.expires_at).toISOString()
         const r = await apiKeyApi.create(body)
         setNewKey(r.key)
+        setNewKeyTitle('Key 创建成功（仅显示一次，请立即保存）')
         setCopiedNew(false)
         toast.success(`已创建 Key「${body.name}」`)
       }
@@ -342,6 +347,21 @@ export default function ApiKeysPage() {
     }
   }
 
+  /** O7：轮换 Key——同元数据换新密钥体，旧 Key 立即失效；新明文走 T10 一次性展示 */
+  const rotate = async (k: ApiKeyItem) => {
+    try {
+      const r = await apiKeyApi.rotate(k.id)
+      setRotating(null)
+      setNewKey(r.key)
+      setNewKeyTitle('Key 轮换成功（旧 Key 已失效，新 Key 仅显示一次，请立即保存）')
+      setCopiedNew(false)
+      toast.success(`已轮换 Key「${k.name}」`)
+      load()
+    } catch (err: any) {
+      toast.error(`轮换失败：${err.message}`)
+    }
+  }
+
   /** T10：一键复制（Clipboard API + execCommand 降级），成功勾选反馈 + toast */
   const copyNewKey = async () => {
     if (await copyText(newKey)) {
@@ -412,7 +432,7 @@ export default function ApiKeysPage() {
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
               <polyline points="20 6 9 17 4 12" />
             </svg>
-            Key 创建成功（仅显示一次，请立即保存）
+            {newKeyTitle}
           </div>
           <div className="flex items-start gap-2">
             <code className="block flex-1 break-all rounded-md bg-[var(--bg-inset)] p-2.5 font-mono text-[13px] text-[var(--text)]">{newKey}</code>
@@ -695,6 +715,13 @@ export default function ApiKeysPage() {
                       <button onClick={() => setDebug({ open: true, flowId: k.flow_id })} className="btn btn-ghost px-2 py-1 text-[11px]">
                         调试
                       </button>
+                      <button
+                        onClick={() => setRotating(k)}
+                        className="btn px-2 py-1 text-[11px]"
+                        title="同元数据换新密钥体，旧 Key 立即失效；配置与审计保留"
+                      >
+                        轮换
+                      </button>
                       <button onClick={() => setDeleting(k)} className="btn btn-danger px-2 py-1 text-[11px]">
                         删除
                       </button>
@@ -799,6 +826,17 @@ export default function ApiKeysPage() {
           danger
           onConfirm={batchRemove}
           onClose={() => setBatchDeleteOpen(false)}
+        />
+      )}
+
+      {/* O7：轮换确认——同元数据换新密钥体，旧 Key 立即失效 */}
+      {rotating && (
+        <ConfirmDialog
+          title="轮换 API Key"
+          message={`轮换 Key「${rotating.name}」？将生成新 Key 明文（仅显示一次），旧 Key 立即失效；名称/作用域/限流/过期配置与使用审计全部保留。`}
+          confirmText="轮换"
+          onConfirm={() => rotate(rotating)}
+          onClose={() => setRotating(null)}
         />
       )}
 

@@ -1030,6 +1030,10 @@ EXPECTED="sha256=$(printf '%s.' "$TS" | cat - body.json | openssl dgst -sha256 -
             便于清理长期不用的僵尸 Key。
           </p>
           <p>
+            Key 疑似泄露时请用「轮换」而非删了重建：同一条记录换新密钥体，
+            旧 Key 立即失效，作用域/限流/过期配置与使用审计全部保留。
+          </p>
+          <p>
             请求头格式：<code>Authorization: Bearer ds_liv...</code>（与登录 JWT 同字段，后端按 Key 前缀分流）。
           </p>
         </Card>
