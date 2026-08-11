@@ -738,11 +738,21 @@ export const adminApi = {
 
 // ---------- D4 审计日志（仅管理员） ----------
 export const auditApi = {
-  list: (params: { user?: string; action?: string; resource?: string; page?: number; page_size?: number }) => {
+  list: (params: {
+    user?: string
+    action?: string
+    resource?: string
+    start_at?: string
+    end_at?: string
+    page?: number
+    page_size?: number
+  }) => {
     const qs = new URLSearchParams()
     if (params.user) qs.set('user', params.user)
     if (params.action) qs.set('action', params.action)
     if (params.resource) qs.set('resource', params.resource)
+    if (params.start_at) qs.set('start_at', params.start_at)
+    if (params.end_at) qs.set('end_at', params.end_at)
     if (params.page) qs.set('page', String(params.page))
     if (params.page_size) qs.set('page_size', String(params.page_size))
     const q = qs.toString()

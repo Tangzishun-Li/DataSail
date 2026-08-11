@@ -1,8 +1,11 @@
 """审计日志查询（仅管理员，D4/E2）+ 全量导出（O3）。
 
-GET /api/admin/audit-logs?user=&action=&resource=&page=&page_size=
+GET /api/admin/audit-logs?user=&action=&resource=&start_at=&end_at=&page=&page_size=
 - user：按用户名过滤（精确匹配；同时匹配 detail 中冗余的 username，用户被删除后仍可查）
 - action：操作类型精确匹配；resource：资源类型精确匹配
+- start_at/end_at：时间范围筛选（S2，t_fb2a1596）。ISO 时间串或 "YYYY-MM-DD" 日期串
+  （日期串补 00:00:00 / 23:59:59 边界），naive UTC 口径与库中 created_at 存储一致；
+  解析失败 422 带 detail。与 user/action/resource 叠加（AND）
 - 时间倒序（id desc），分页返回
 
 GET /api/admin/audit-logs/export?user=&action=&resource=&max_rows=
@@ -19,10 +22,10 @@ from __future__ import annotations
 import csv
 import io
 import json
-from datetime import datetime
+from datetime import date, datetime, timezone
 from typing import Iterator
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy import String, and_, cast, or_
 from sqlalchemy.orm import Query as SAQuery
@@ -59,6 +62,34 @@ def _apply_filters(db: Session, user: str, action: str, resource: str) -> SAQuer
     if resource:
         q = q.filter(AuditLog.resource_type == resource)
     return q
+
+
+# ---------- S2 时间范围筛选（t_fb2a1596） ----------
+def _parse_bound(raw: str, *, upper: bool = False) -> datetime:
+    """宽松解析 start_at/end_at 边界。
+
+    - "YYYY-MM-DD" 日期串 → 补边界：开始 00:00:00，结束 23:59:59；
+    - ISO 时间串（如 "2026-08-01T10:30:00"，带 Z/偏移也可）→ 原样，统一转 naive UTC；
+    - naive UTC 口径与库中 created_at 存储一致（参考 stats.py 宽松下限写法）。
+    解析失败抛 ValueError（路由层转 422 带 detail）。
+    """
+    s = raw.strip()
+    try:
+        d = date.fromisoformat(s)
+        if upper:
+            return datetime(d.year, d.month, d.day, 23, 59, 59)
+        return datetime(d.year, d.month, d.day)
+    except ValueError:
+        pass
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError as e:
+        raise ValueError(
+            f"无效的时间参数 {raw!r}：支持 YYYY-MM-DD 日期串或 ISO 时间串"
+        ) from e
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
 
 
 def _export_cell(v) -> str:
@@ -104,12 +135,25 @@ def list_audit_logs(
     user: str = Query(default=""),
     action: str = Query(default=""),
     resource: str = Query(default=""),
+    start_at: str = Query(default="", description="起始时间（YYYY-MM-DD 或 ISO 时间串，naive UTC）"),
+    end_at: str = Query(default="", description="结束时间（YYYY-MM-DD 或 ISO 时间串，naive UTC）"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
     q = _apply_filters(db, user, action, resource)
+
+    # ---------- S2 时间范围筛选（start_at/end_at，naive UTC 口径，与上叠加 AND） ----------
+    try:
+        start = _parse_bound(start_at) if start_at else None
+        end = _parse_bound(end_at, upper=True) if end_at else None
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    if start is not None:
+        q = q.filter(AuditLog.created_at >= start)
+    if end is not None:
+        q = q.filter(AuditLog.created_at <= end)
 
     total = q.count()
     rows = (
