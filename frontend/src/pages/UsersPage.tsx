@@ -514,6 +514,7 @@ export default function UsersPage() {
                     <EmptyState
                       bare
                       compact
+                      dataTestId="users-empty"
                       title="暂无用户"
                       description="管理员可创建用户并分配角色；普通用户仅能看到自己创建的资源。"
                       action={
@@ -523,6 +524,7 @@ export default function UsersPage() {
                             document.querySelector<HTMLInputElement>('form input')?.focus()
                           }}
                           className="btn btn-primary"
+                          data-testid="btn-create-user"
                         >
                           去创建用户
                         </button>
