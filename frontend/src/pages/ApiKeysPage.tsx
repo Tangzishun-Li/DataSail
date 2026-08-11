@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { apiKeyApi, flowApi, openApiUrl } from '../api/client'
 import EmptyState from '../components/EmptyState'
@@ -8,7 +8,7 @@ import { copyText } from '../lib/clipboard'
 import { fmtTime, parseServerTime } from '../lib/time'
 import { toast } from '../lib/toast'
 import DebugDrawer from '../components/DebugDrawer'
-import type { ApiKeyItem, ApiKeyUsageItem } from '../types'
+import type { ApiKeyItem, ApiKeyRunItem, ApiKeyUsageItem } from '../types'
 
 const EMPTY_FORM = { name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' }
 
@@ -175,6 +175,8 @@ export default function ApiKeysPage() {
   const [usageMap, setUsageMap] = useState<Record<number, ApiKeyUsageItem>>({})
   /** Run24-C：当前展开近 7 天趋势图的 Key id（null = 全部收起） */
   const [expandedId, setExpandedId] = useState<number | null>(null)
+  /** Run28-B：调用明细分页抽屉（当前查看的 Key，null = 关闭） */
+  const [runsKey, setRunsKey] = useState<ApiKeyItem | null>(null)
 
   /* ============ R3 测试调用（独立按钮区，勿与 M1/O7 并行卡改动纠缠） ============ */
   /** 测试弹窗：{item, plaintext}。plaintext 仅新建成功那一刻持有（Key 明文只展示一次），行内入口为空需粘贴 */
@@ -742,6 +744,15 @@ export default function ApiKeysPage() {
                       <button onClick={() => setDebug({ open: true, flowId: k.flow_id })} className="btn btn-ghost px-2 py-1 text-[11px]">
                         调试
                       </button>
+                      {/* Run28-B：单次调用记录分页下钻（数据源 = flow_runs 按 Key 归属，与调用量聚合同口径） */}
+                      <button
+                        onClick={() => setRunsKey(k)}
+                        data-testid={`run28b-runs-btn-${k.id}`}
+                        className="btn px-2 py-1 text-[11px]"
+                        title="查看该 Key 的每次开放端口调用记录（时间/流程/版本/状态/耗时/错误），点击行可跳监控页"
+                      >
+                        调用明细
+                      </button>
                       <button
                         onClick={() => setRotating(k)}
                         className="btn px-2 py-1 text-[11px]"
@@ -881,6 +892,9 @@ export default function ApiKeysPage() {
 
       {/* 在线调试台 */}
       {debug.open && <DebugDrawer flowId={debug.flowId} onClose={() => setDebug({ open: false, flowId: null })} />}
+
+      {/* Run28-B：调用明细分页抽屉（单次调用记录下钻） */}
+      {runsKey && <KeyRunsDrawer item={runsKey} onClose={() => setRunsKey(null)} />}
     </div>
   )
 }
@@ -1032,6 +1046,167 @@ function TestCallDialog({
             )}
           </>
         )}
+      </div>
+    </Modal>
+  )
+}
+
+/* ============ Run28-B 调用明细抽屉（分页列表，点击行跳 MonitorPage） ============ */
+
+const RUNS_PAGE_SIZE = 20
+
+/** 状态徽标（与 MonitorPage / RunDetailDrawer 同款语义配色） */
+const RUN_STATUS_LABEL: Record<string, { label: string; cls: string }> = {
+  ok: { label: '成功', cls: 'badge-green' },
+  error: { label: '失败', cls: 'badge-red' },
+  rate_limited: { label: '限流', cls: 'badge-amber' },
+  running: { label: '运行中', cls: 'badge-blue' },
+  cancelled: { label: '已取消', cls: 'badge-violet' },
+}
+
+const RUNS_PAGE_BTN =
+  'rounded-md border border-[var(--border)] bg-[var(--bg2)] px-2.5 py-1 text-[11px] text-[var(--text-2)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg3)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40'
+
+function KeyRunsDrawer({ item, onClose }: { item: ApiKeyItem; onClose: () => void }) {
+  const [items, setItems] = useState<ApiKeyRunItem[] | null>(null)
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(1)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const navigate = useNavigate()
+  const totalPages = Math.max(1, Math.ceil(total / RUNS_PAGE_SIZE))
+
+  /** 拉取指定页（1 起）：limit/offset 同 list_runs 风格，新 → 旧 */
+  const load = useCallback(
+    async (p: number) => {
+      setLoading(true)
+      setError('')
+      try {
+        const r = await apiKeyApi.runs(item.id, { limit: RUNS_PAGE_SIZE, offset: (p - 1) * RUNS_PAGE_SIZE })
+        setItems(r.items)
+        setTotal(r.total)
+        setPage(p)
+      } catch (err: any) {
+        setError(err.message)
+      } finally {
+        setLoading(false)
+      }
+    },
+    [item.id],
+  )
+
+  useEffect(() => {
+    load(1)
+  }, [load])
+
+  /** 点击行 → 监控页对应 run 列表（?flow_id=&source=open 直达；孤儿行无流程可定位） */
+  const jump = (r: ApiKeyRunItem) => {
+    if (!r.flow_id) return
+    navigate(`/monitor?flow_id=${r.flow_id}&source=open`)
+  }
+
+  const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms} ms`)
+
+  return (
+    <Modal title={`调用明细「${item.name}」`} width={860} onClose={onClose}>
+      <div data-testid="run28b-runs-drawer" className="space-y-3">
+        <div className="flex items-center justify-between text-[12px] text-[var(--text-2)]">
+          <span>
+            Key <span className="code-chip">#{item.id}</span> 的开放端口调用记录（新 → 旧）
+          </span>
+          {items && (
+            <span data-testid="run28b-runs-total" className="tnum">
+              共 {total} 次调用
+            </span>
+          )}
+        </div>
+
+        {error && <LoadError message={`调用明细加载失败：${error}`} onRetry={() => load(page)} />}
+        {loading && items === null ? (
+          <div data-testid="run28b-runs-loading" className="py-2">
+            <TableSkeleton rows={6} cols={7} />
+          </div>
+        ) : items && items.length === 0 ? (
+          <EmptyState
+            bare
+            compact
+            dataTestId="run28b-runs-empty"
+            title="暂无调用记录"
+            description={`Key「${item.name}」还没有任何开放端口调用。绑定流程后由调用方以该 Key 鉴权触发的运行（来源 open）会逐条出现在这里。`}
+          />
+        ) : items ? (
+          <>
+            <div className="overflow-x-auto rounded-lg border border-[var(--border)]">
+              <table data-testid="run28b-runs-table" className="tbl">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>流程</th>
+                    <th>版本</th>
+                    <th>状态</th>
+                    <th className="text-right">耗时</th>
+                    <th className="text-right">行数</th>
+                    <th>错误摘要</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((r) => {
+                    const st = RUN_STATUS_LABEL[r.status]
+                    return (
+                      <tr
+                        key={r.run_id}
+                        data-testid={`run28b-run-row-${r.run_id}`}
+                        onClick={() => jump(r)}
+                        title={r.flow_id ? `运行 #${r.run_id} · 点击查看监控页` : `运行 #${r.run_id}`}
+                        className={r.flow_id ? 'cursor-pointer' : ''}
+                      >
+                        <td className="whitespace-nowrap text-[var(--text-2)]">{fmtTime(r.created_at)}</td>
+                        <td className="max-w-[170px] truncate" title={r.flow_name || (r.flow_id ? `#${r.flow_id}` : '')}>
+                          {r.flow_name || (r.flow_id ? <span className="font-mono text-[11px]">#{r.flow_id}</span> : '—')}
+                        </td>
+                        <td className="font-mono text-[11px] text-[var(--text-2)]">{r.version || '—'}</td>
+                        <td>
+                          <span className={`badge ${st ? st.cls : ''}`}>{st ? st.label : r.status}</span>
+                        </td>
+                        <td className="tnum whitespace-nowrap text-right text-[var(--text-2)]">{fmtMs(r.duration_ms)}</td>
+                        <td className="tnum text-right text-[var(--text-2)]">{r.row_count}</td>
+                        <td
+                          className="max-w-[240px] truncate text-[11px] text-[var(--text-3)]"
+                          title={r.error || undefined}
+                        >
+                          {r.error || '—'}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="tnum text-[11px] text-[var(--text-3)]">
+                第 {page} / {totalPages} 页{loading ? ' · 加载中…' : ''}
+              </span>
+              <div className="flex gap-1">
+                <button
+                  data-testid="run28b-runs-prev"
+                  className={RUNS_PAGE_BTN}
+                  disabled={loading || page <= 1}
+                  onClick={() => load(page - 1)}
+                >
+                  ‹ 上一页
+                </button>
+                <button
+                  data-testid="run28b-runs-next"
+                  className={RUNS_PAGE_BTN}
+                  disabled={loading || page >= totalPages}
+                  onClick={() => load(page + 1)}
+                >
+                  下一页 ›
+                </button>
+              </div>
+            </div>
+          </>
+        ) : null}
       </div>
     </Modal>
   )
