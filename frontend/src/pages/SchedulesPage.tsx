@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { flowApi, runsApi, scheduleApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import RunDetailDrawer from '../components/RunDetailDrawer'
@@ -173,6 +173,7 @@ function RowCheck({ checked, onChange, title }: { checked: boolean; onChange: ()
 
 export default function SchedulesPage() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const [items, setItems] = useState<ScheduleItem[]>([])
   const [flows, setFlows] = useState<any[]>([])
   const [versions, setVersions] = useState<{ version: string }[]>([])
@@ -268,6 +269,17 @@ export default function SchedulesPage() {
   useEffect(() => {
     load()
   }, [])
+
+  /* Run19-E：工作台空态「新建定时任务」→ /schedules?new=1 直达新建弹窗（处理完即清参数，避免刷新重复弹） */
+  const handledNewRef = useRef(false)
+  useEffect(() => {
+    if (searchParams.get('new') === '1' && !handledNewRef.current) {
+      handledNewRef.current = true
+      openCreate()
+      navigate('/schedules', { replace: true })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, navigate])
 
   const loadVersions = async (flowId: string) => {
     if (!flowId) {
