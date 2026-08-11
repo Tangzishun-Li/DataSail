@@ -10,7 +10,8 @@ L5/X1：运行历史一键重跑（POST /api/runs/{run_id}/rerun）——复用�
 入参快照（FlowRun.params，历史数据回退脱敏快照），以「当时版本」重新执行：
 存储的 version 非空且流程仍发布该版本 → 用该版本 DSL 完整复现当时执行；
 否则回退最新已发布版本（source='rerun'），流程已删除/未发布分别 409/400，
-返回新运行对象。
+返回新运行对象。Run28-C：可选 body {params: dict|null}——显式传 JSON 对象
+覆盖入参快照（非法非对象 422），null/缺省保持原快照语义，返回体不变。
 """
 from __future__ import annotations
 
@@ -72,6 +73,16 @@ class BatchRunDeleteBody(BaseModel):
 
     ids: list[int] | None = None
     filter: RunDeleteFilter | None = None
+
+
+class RerunBody(BaseModel):
+    """Run28-C 重跑入参覆盖：可选 body {params: dict | null}。
+
+    - 显式传 JSON 对象 → 覆盖该运行存储的入参快照执行（非法非对象由 Pydantic 422 拦截）；
+    - null / 缺省（不传 body）→ 保持 X1 原快照语义（复用该运行存储的入参快照）。
+    """
+
+    params: dict | None = None
 
 
 def _row(r: FlowRun, flow_name: str | None = None) -> dict:
@@ -381,6 +392,7 @@ def batch_delete_runs(
 def rerun_run(
     run_id: int,
     request: Request,
+    body: RerunBody | None = None,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -389,6 +401,8 @@ def rerun_run(
     - 鉴权与可见性复用 _get_visible_run（不存在/他人流程统一 404）；
     - 入参取 FlowRun.params 完整快照（Run 13 起记录），历史数据缺失时回退
       脱敏快照 request_params_masked，再兜底空参（与「无参数运行」兼容）；
+    - Run28-C：可选 body {params: dict | null}——显式传 JSON 对象则覆盖快照
+      （非法非对象 Pydantic 422）；null / 缺省保持原快照语义；返回体不变；
     - 版本快照语义（X1）：该运行存储的 version 非空且流程仍发布该版本 →
       加载该版本 DSL（与 flows.py _load_version_dsl 同口径）完整复现当时执行；
       否则回退流程当前已发布版本；流程已删除 / 未发布 / 已发布版本缺失 →
@@ -426,6 +440,9 @@ def rerun_run(
         if version_row is None:
             raise HTTPException(status_code=400, detail="已发布版本不存在，无法重新运行")
     params = r.params if r.params is not None else (r.request_params_masked or {})
+    # Run28-C：显式传 JSON 对象则覆盖入参快照（null/缺省保持原快照语义；非法非对象 Pydantic 已 422）
+    if body is not None and body.params is not None:
+        params = body.params
     try:
         f = build_flow_model(flow.id, flow.name, version_row.dsl)
     except Exception as exc:  # noqa: BLE001 与开放端口 _build_flow 同口径：DSL 问题统一 422
