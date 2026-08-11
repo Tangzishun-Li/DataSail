@@ -52,6 +52,11 @@ class Settings(BaseSettings):
     # retention 天数前的记录，见 scheduler.audit_cleanup）。0 = 不清理
     audit_retention_days: int = Field(default=90, ge=0)
 
+    # T2 Webhook 投递日志保留窗口（天）：调度器每日自动清理早于该窗口的
+    # webhook_deliveries 记录（投递日志只增不减的兜底）。0 = 关闭自动清理。
+    # 环境变量 DATASAIL_WEBHOOK_DELIVERY_RETENTION_DAYS
+    webhook_delivery_retention_days: int = Field(default=30, ge=0)
+
     class Config:
         env_prefix = "DATASAIL_"
         env_file = ".env"
