@@ -298,6 +298,31 @@ export default function NotificationCenter() {
     }
   }
 
+  // Run26-A 单条删除：hover × → 二次确认 → DELETE → 本地移除 + 未读数联动
+  const [deleteTarget, setDeleteTarget] = useState<NotificationItem | null>(null)
+  const [deleting, setDeleting] = useState(false)
+
+  const doDelete = async () => {
+    if (!deleteTarget) return
+    setDeleting(true)
+    try {
+      await notificationsApi.deleteNotification(deleteTarget.id)
+      const wasUnread = !deleteTarget.read
+      // 本地移除该条；未读数与类型角标按 mark_read 同款口径联动（未读才减）
+      setItems((prev) => prev.filter((n) => n.id !== deleteTarget.id))
+      if (wasUnread) {
+        setCount((c) => Math.max(0, c - 1))
+        setKindCounts((prev) => ({ ...prev, [deleteTarget.kind]: Math.max(0, prev[deleteTarget.kind] - 1) }))
+      }
+      toast.success('通知已删除')
+    } catch (e: any) {
+      toast.error(`删除失败：${e.message}`)
+      refreshCount() // 失败后由下一次拉取纠正
+    } finally {
+      setDeleting(false)
+    }
+  }
+
   /** 条目点击：标记已读 + 跳转目标资源 */
   const jump = (n: NotificationItem) => {
     if (!n.read) markRead(n.id)
@@ -461,7 +486,7 @@ export default function NotificationCenter() {
                       <div className="min-w-0 flex-1">
                         <div className="flex items-start justify-between gap-2">
                           <span
-                            className={`truncate text-[12.5px] font-medium ${
+                            className={`min-w-0 flex-1 truncate text-[12.5px] font-medium ${
                               n.read ? 'text-[var(--text-2)]' : 'text-[var(--text)]'
                             }`}
                           >
@@ -473,6 +498,22 @@ export default function NotificationCenter() {
                               data-testid="notification-unread-dot"
                             />
                           )}
+                          {/* Run26-A：hover 显示删除 ×（右侧；键盘聚焦同样可见）；点击先二次确认防误删 */}
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setDeleteTarget(n)
+                            }}
+                            disabled={deleting}
+                            className="shrink-0 rounded-md p-1 text-[var(--text-3)] opacity-0 transition-opacity hover:bg-[var(--bg3)] hover:text-[var(--danger)] focus-visible:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
+                            aria-label="删除通知"
+                            title="删除通知"
+                            data-testid="notification-delete"
+                          >
+                            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden>
+                              <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                            </svg>
+                          </button>
                         </div>
                         {n.body && (
                           <div className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-[var(--text-3)]">{n.body}</div>
@@ -565,6 +606,20 @@ export default function NotificationCenter() {
             }
             onConfirm={doCleanup}
             onClose={() => setCleanupMode(null)}
+          />,
+          document.body,
+        )}
+
+      {/* Run26-A 单条删除二次确认（防误删）— 同样 portal 到 body */}
+      {deleteTarget &&
+        createPortal(
+          <ConfirmDialog
+            title="删除通知"
+            danger
+            confirmText="删除"
+            message={`将删除「${deleteTarget.title}」，此操作不可恢复。`}
+            onConfirm={doDelete}
+            onClose={() => setDeleteTarget(null)}
           />,
           document.body,
         )}

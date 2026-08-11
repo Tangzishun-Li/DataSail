@@ -186,3 +186,29 @@ def mark_all_read(db: Session = Depends(get_db), user: User = Depends(get_curren
     )
     db.commit()
     return {"updated": updated}
+
+
+@router.delete("/{notification_id}")
+def delete_notification(
+    notification_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run26-A：删除单条通知（前端 hover × + 二次确认）。
+
+    归属校验与标记已读同口径：只能删自己的通知，他人的（或不存在）统一 404
+    （不泄露存在性）；已读/未读均可删。返回 {"deleted": true}，写审计。
+    """
+    n = db.get(Notification, notification_id)
+    if not n or n.user_id != user.id:
+        raise HTTPException(status_code=404, detail="通知不存在")
+    title = n.title
+    db.delete(n)
+    write_audit(
+        db, user, "delete", "notification", n.id,
+        {"title": title},
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"deleted": True}
