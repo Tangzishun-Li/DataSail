@@ -16,6 +16,7 @@ import { aiApi, ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsAp
 import type { WebhookInfo } from '../../api/client'
 import RunDetailDrawer from '../../components/RunDetailDrawer'
 import AiExplainDialog from '../../components/AiExplainDialog'
+import ResultFullscreen, { resultFullscreenActive } from '../../components/ResultFullscreen'
 import { applyLayout, needsLayout } from '../../lib/layout'
 import { copyText } from '../../lib/clipboard'
 import { fmtRelative, fmtTime } from '../../lib/time'
@@ -496,7 +497,7 @@ export default function FlowEditorPage() {
      H1：⌘K 命令面板开启期间同样让位（面板输入框内 Ctrl+S 不触发保存） */
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (nodeSearchActive.current || commandPaletteActive.current) return
+      if (nodeSearchActive.current || commandPaletteActive.current || resultFullscreenActive.current) return
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && !e.shiftKey) {
         e.preventDefault()
         save()
@@ -507,11 +508,12 @@ export default function FlowEditorPage() {
   }, [save])
 
   /* Run25-B：全屏模式 Esc 退出。让位约定与既有快捷键一致——节点搜索/命令面板开启时先关浮层（再按一次才退出）；
+     Run27-D：结果全屏浮层开启时由浮层自身处理 Esc，此处同样让位；
      输入框/内容可编辑区域（如分组命名）内不劫持，避免打断正在进行的输入 */
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || !fullscreen) return
-      if (nodeSearchActive.current || commandPaletteActive.current) return
+      if (nodeSearchActive.current || commandPaletteActive.current || resultFullscreenActive.current) return
       const t = e.target as HTMLElement | null
       const tag = t?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return
@@ -748,8 +750,9 @@ export default function FlowEditorPage() {
   }, [])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // F2：节点搜索浮层开启期间其他快捷键让位；H1：⌘K 命令面板开启期间同样让位
-      if (nodeSearchActive.current || commandPaletteActive.current) return
+      // F2：节点搜索浮层开启期间其他快捷键让位；H1：⌘K 命令面板开启期间同样让位；
+      // Run27-D：结果全屏浮层开启期间同样让位（浮层内 Esc/加载更多自管）
+      if (nodeSearchActive.current || commandPaletteActive.current || resultFullscreenActive.current) return
       const t = e.target as HTMLElement | null
       const tag = t?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return
@@ -2472,6 +2475,8 @@ function DebugPanel({
   /** P1-2：点击节点输出 → 画布选中并居中该节点 */
   onSelectNode: (id: string) => void
 }) {
+  // Run27-D：结果全屏浮层开关（浮层 portal 到 body，复用 ResultTable；Esc/右上「退出」关闭）
+  const [fsOpen, setFsOpen] = useState(false)
   // 稳定引用：debug 不变时 records 数组引用不变（否则 useMemo 每次渲染都会重算）
   const output = useMemo(() => debug.output?.records ?? [], [debug])
   // T7：节点级失败数（node_status 标记 error 的节点）——面板头部状态着色
@@ -2523,6 +2528,7 @@ function DebugPanel({
   }
 
   return (
+    <>
     <div
       data-testid="debug-panel"
       className="ds-slide-up m-3 flex w-[380px] shrink-0 flex-col overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--bg1)] shadow-[var(--shadow-high)]"
@@ -2554,6 +2560,15 @@ function DebugPanel({
               下载 CSV
             </button>
           )}
+          {/* Run27-D：全屏查看——大结果集沉浸浏览（复用 ResultTable：吸顶表头/列宽拖拽/右键复制/单元格 title） */}
+          <button
+            onClick={() => setFsOpen(true)}
+            className="btn px-2 py-1 text-[11px]"
+            title="全屏查看结果（Esc 退出）"
+            data-testid="debug-fullscreen-open"
+          >
+            全屏
+          </button>
           <button onClick={onClose} className="btn btn-ghost px-2 py-1 text-[11px]">
             关闭
           </button>
@@ -2761,6 +2776,9 @@ function DebugPanel({
         </div>
       </div>
     </div>
+      {/* Run27-D：全屏查看浮层（portal 到 body，fixed inset-0 z-50；数据沿用面板同一 debug 对象，不重新拉取） */}
+      {fsOpen && <ResultFullscreen debug={debug} fieldNotes={fieldNotes} onClose={() => setFsOpen(false)} />}
+    </>
   )
 }
 
