@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import csv
 import io
+import ipaddress
 import json
 import logging
 from datetime import datetime, timezone
@@ -25,6 +26,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
+from ..audit import client_ip
 from ..config import settings
 from ..db import get_db
 from ..engine.dsl import Flow as FlowModel
@@ -119,9 +121,62 @@ def _check_key_valid(api_key, flow_id: int, db: Session) -> None:
     api_key.last_used_source = "open"
 
 
-def _check_key(api_key, flow_id: int, db: Session) -> int:
-    """Key 有效性 + 作用域 + 限流。通过则返回剩余额度，失败抛 HTTPException 并记录。"""
+def _check_key_ip(api_key, ip: str) -> bool:
+    """Run29-E：来源 IP 白名单匹配。True = 放行，False = 拒绝。
+
+    allow_ips 为空/None → 不限来源（兼容存量 Key）；条目为 IPv4 或 CIDR，
+    单 IP 按 /32 参与匹配；来源 IP 本身无法解析（非 IP 字面量，如反代直连
+    的 testclient）一律拒绝——白名单语义下「无法证明来源」即不放行。
+    非法条目在写入时已被 schema 校验拦截（422），此处跳过即可。
+    """
+    allow = api_key.allow_ips or []
+    if not allow:
+        return True
+    try:
+        src = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    for entry in allow:
+        try:
+            if src in ipaddress.ip_network(entry, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _check_key(api_key, flow_id: int, db: Session, request: Request, version: str = "") -> int:
+    """Key 有效性 + 作用域 + 来源 IP + 限流。通过则返回剩余额度，失败抛 HTTPException 并记录。
+
+    Run29-E：来源 IP 白名单在限流前校验（拒绝不占限流额度），命中拒绝 → 403 并
+    落一条 status=error 调用记录（保持 Run28-B 调用明细兼容：error 文案可见、计入
+    /usage failed 聚合），不写审计（与限流拒绝同语义：仅调用记录）。
+    """
     _check_key_valid(api_key, flow_id, db)
+    src_ip = client_ip(request)
+    if not _check_key_ip(api_key, src_ip):
+        logger.warning(
+            "open api call ip_denied flow_id=%s api_key_id=%s ip=%s",
+            flow_id,
+            api_key.id,
+            src_ip,
+        )
+        run = record_run(
+            db,
+            flow_id=flow_id,
+            version=version,
+            api_key_id=api_key.id,
+            source="open",
+            status="error",
+            error="来源 IP 不在白名单",
+            params_keys=[],
+        )
+        # N4 同款：响应头回显 run_id，调用方可与运行历史关联核对
+        raise HTTPException(
+            status_code=403,
+            detail="来源 IP 不在白名单",
+            headers={"X-DataSail-Run-Id": str(run.id)},
+        )
     allowed, remaining = check_rate_limit(
         f"key:{api_key.key_hash[:16]}", api_key.rate_limit_per_minute
     )
@@ -149,15 +204,18 @@ def _check_key(api_key, flow_id: int, db: Session) -> int:
     return remaining
 
 
-def _authorize(caller: tuple[str, Any], flow_id: int, db: Session) -> int:
-    """开放端口调用授权：API Key（有效性+作用域+限流）或登录态（归属校验+限流）。
+def _authorize(
+    caller: tuple[str, Any], flow_id: int, db: Session, request: Request, version: str = ""
+) -> int:
+    """开放端口调用授权：API Key（有效性+作用域+来源 IP+限流）或登录态（归属校验+限流）。
 
     返回剩余额度。登录态调用者只能调自己（或管理员）拥有的流程，与 debug-run 同级权限。
+    Run29-E：来源 IP 白名单仅对 API Key 调用方生效（登录态站内调用不受限）。
     """
     kind, ident = caller
     flow = db.get(Flow, flow_id)
     if kind == "key":
-        remaining = _check_key(ident, flow_id, db)
+        remaining = _check_key(ident, flow_id, db, request, version)
     else:
         # H6：软删除流程按 404 处理（开放端口引用语义）
         if not flow or flow.deleted_at is not None or not can_access(ident, flow):
@@ -191,11 +249,14 @@ def _authorize(caller: tuple[str, Any], flow_id: int, db: Session) -> int:
     return remaining
 
 
-def _authorize_doc(caller: tuple[str, Any], flow_id: int, db: Session) -> None:
-    """openapi.json 访问授权：Key 校验（不占限流额度）或登录态归属校验。"""
+def _authorize_doc(caller: tuple[str, Any], flow_id: int, db: Session, request: Request) -> None:
+    """openapi.json 访问授权：Key 校验（含来源 IP 白名单，不占限流额度）或登录态归属校验。"""
     kind, ident = caller
     if kind == "key":
         _check_key_valid(ident, flow_id, db)
+        # Run29-E：文档访问同样受来源 IP 白名单约束（Key 白名单是 Key 级策略，不随端点区分）
+        if not _check_key_ip(ident, client_ip(request)):
+            raise HTTPException(status_code=403, detail="来源 IP 不在白名单")
         return
     flow = db.get(Flow, flow_id)
     # H6：软删除流程按 404 处理（openapi.json 文档访问同样失效）
@@ -685,7 +746,7 @@ def open_api_post(
     # P3：公开触发端点请求体上限（DoS 防护）。Content-Length 头或已解析 body
     # 大小超限 → 413 Payload Too Large（与限流 429 区分：413 体量、429 频率）。
     check_trigger_body(request, body)
-    remaining = _authorize(caller, flow_id, db)
+    remaining = _authorize(caller, flow_id, db, request, version)
     return _handle_open(
         db, flow_id, version, body, caller, remaining, accept, fmt, page, page_size, output, stream
     )
@@ -729,7 +790,7 @@ def open_api_get(
                 stream = v.strip().lower() in ("1", "true", "yes", "on")
         else:
             params[k] = _parse_query_value(v)
-    remaining = _authorize(caller, flow_id, db)
+    remaining = _authorize(caller, flow_id, db, request, version)
     return _handle_open(
         db, flow_id, version, params, caller, remaining, accept, fmt, page, page_size, output, stream
     )
@@ -979,6 +1040,7 @@ def _generate_openapi(flow: Flow, dsl: dict, version: str) -> dict:
 def openapi_doc(
     flow_id: int,
     version: str,
+    request: Request,
     caller=Depends(resolve_open_caller),
     db: Session = Depends(get_db),
 ):
@@ -987,6 +1049,6 @@ def openapi_doc(
     持有有效 API Key 的调用者或登录态用户均可访问（Key 不占限流额度）。
     可直接导入 Postman / 生成 SDK。
     """
-    _authorize_doc(caller, flow_id, db)
+    _authorize_doc(caller, flow_id, db, request)
     flow, dsl = _load_version(db, flow_id, version)
     return _generate_openapi(flow, dsl, version)

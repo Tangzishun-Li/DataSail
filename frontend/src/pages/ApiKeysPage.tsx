@@ -10,7 +10,7 @@ import { toast } from '../lib/toast'
 import DebugDrawer from '../components/DebugDrawer'
 import type { ApiKeyItem, ApiKeyRunItem, ApiKeyUsageItem } from '../types'
 
-const EMPTY_FORM = { name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' }
+const EMPTY_FORM = { name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '', allow_ips: '' }
 
 /** 服务端时间串 → datetime-local 输入框值（本地时区） */
 const toLocalInput = (iso: string) => {
@@ -246,10 +246,13 @@ export default function ApiKeysPage() {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
+    // Run29-E：来源 IP 白名单——逗号拆分去空白；编辑时恒提交（空数组 = 清除限制）
+    const allowIps = form.allow_ips.split(',').map((s) => s.trim()).filter(Boolean)
     const body: any = {
       name: form.name,
       flow_id: form.flow_id ? Number(form.flow_id) : null,
       rate_limit_per_minute: Number(form.rate_limit_per_minute),
+      allow_ips: allowIps,
     }
     try {
       if (editing) {
@@ -284,6 +287,7 @@ export default function ApiKeysPage() {
       flow_id: k.flow_id ? String(k.flow_id) : '',
       rate_limit_per_minute: k.rate_limit_per_minute,
       expires_at: k.expires_at ? toLocalInput(k.expires_at) : '',
+      allow_ips: (k.allow_ips || []).join(', '),
     })
   }
 
@@ -466,7 +470,7 @@ export default function ApiKeysPage() {
 
       {editing && (
         <div className="card mb-4 rounded-[14px] border-[rgba(56,189,248,0.4)] p-3 text-xs text-[var(--text-info)]">
-          正在编辑 Key「{editing.name}」（Key 值保持不变，仅更新 名称/作用域/限流/过期）
+          正在编辑 Key「{editing.name}」（Key 值保持不变，仅更新 名称/作用域/限流/过期/来源白名单）
         </div>
       )}
 
@@ -481,6 +485,14 @@ export default function ApiKeysPage() {
         />
         <input className="input" type="number" min={1} placeholder="每分钟限流" value={form.rate_limit_per_minute} onChange={(e) => setForm({ ...form, rate_limit_per_minute: Number(e.target.value) })} />
         <input className="input" type="datetime-local" value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} />
+        {/* Run29-E：来源 IP 白名单（逗号分隔 IPv4/CIDR；留空 = 不限来源） */}
+        <input
+          data-testid="run29e-allow-ips-input"
+          className="input sm:col-span-5"
+          placeholder="来源 IP 白名单（逗号分隔，支持 IPv4/CIDR，如 10.0.0.0/8, 192.168.1.5；留空 = 不限来源）"
+          value={form.allow_ips}
+          onChange={(e) => setForm({ ...form, allow_ips: e.target.value })}
+        />
         <div className="flex gap-2">
           <button type="submit" className="btn btn-primary flex-1">
             {editing ? '保存修改' : '创建 Key'}
@@ -600,6 +612,11 @@ export default function ApiKeysPage() {
               <th>Key</th>
               <th>作用域</th>
               <th>限流</th>
+              <th>
+                <div className="flex items-center gap-1" title="来源 IP 白名单：配置后仅白名单内来源 IP 可调用（IPv4/CIDR）">
+                  来源限制
+                </div>
+              </th>
               <th>过期时间</th>
               <th>
                 <div className="flex items-center gap-1">
@@ -664,6 +681,22 @@ export default function ApiKeysPage() {
                     <span className="code-chip tnum" title={`每分钟最多 ${k.rate_limit_per_minute} 次请求`}>
                       {k.rate_limit_per_minute}/min
                     </span>
+                  </td>
+                  <td>
+                    {/* Run29-E：来源 IP 白名单展示（限 N 个网段，title 悬停明细） */}
+                    {k.allow_ips && k.allow_ips.length > 0 ? (
+                      <span
+                        className="code-chip"
+                        data-testid={`run29e-allow-ips-${k.id}`}
+                        title={`白名单：${k.allow_ips.join('，')}（来源 IP 不在白名单的调用将返回 403）`}
+                      >
+                        限 {k.allow_ips.length} 个网段
+                      </span>
+                    ) : (
+                      <span className="whitespace-nowrap text-[var(--text-3)]" title="未限制来源 IP">
+                        不限
+                      </span>
+                    )}
                   </td>
                   <td>
                     {k.expires_at ? (
@@ -769,7 +802,7 @@ export default function ApiKeysPage() {
                 {/* Run24-C：展开的近 7 天调用趋势（SVG 迷你柱状图 + 分状态计数 + 首次调用） */}
                 {expanded && u && (
                   <tr className="odd:bg-white/[0.02]" data-testid={`apikey-usage-row-${k.id}`}>
-                    <td colSpan={10} className="px-6 pb-3 pt-1">
+                    <td colSpan={11} className="px-6 pb-3 pt-1">
                       <div className="flex flex-wrap items-center gap-5 rounded-[10px] border border-[var(--border)] bg-[var(--bg-inset)]/50 px-4 py-3">
                         <UsageSpark u={u} id={k.id} />
                         <div className="flex min-w-0 flex-col gap-1.5 text-[11px]">
@@ -800,7 +833,7 @@ export default function ApiKeysPage() {
             })}
             {keys.length === 0 && (
               <tr>
-                <td colSpan={10}>
+                <td colSpan={11}>
                   <EmptyState
                     bare
                     compact
@@ -818,7 +851,7 @@ export default function ApiKeysPage() {
             )}
             {filteredKeys.length === 0 && keys.length > 0 && (
               <tr>
-                <td colSpan={10}>
+                <td colSpan={11}>
                   <EmptyState
                     bare
                     compact
