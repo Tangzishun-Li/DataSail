@@ -933,6 +933,14 @@ export default function MonitorPage() {
   const [statusFilter, setStatusFilter] = useState('')
   const [sourceFilter, setSourceFilter] = useState('')
   const [flowFilter, setFlowFilter] = useState('')
+  // Run28-E：关键词——error 文本 / 流程名模糊匹配（300ms 防抖、即时输入回显，
+  // 过滤用防抖值；交互同 DataSourcesPage 名称搜索）
+  const [keyword, setKeyword] = useState('')
+  const [debouncedKeyword, setDebouncedKeyword] = useState('')
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedKeyword(keyword), 300)
+    return () => clearTimeout(t)
+  }, [keyword])
   const [page, setPage] = useState(1)
   // Run20-F：运行历史表头排序（默认时间倒序=现状；随组件挂载重置，不持久化）
   const [sortKey, setSortKey] = useState<SortKey>('time')
@@ -1228,7 +1236,10 @@ export default function MonitorPage() {
 
   const filteredRuns = useMemo(() => {
     if (!runs) return []
+    // Run28-E：关键词——error 文本或流程名，大小写不敏感（与后端 q 参数口径一致；防抖值生效）
+    const kw = debouncedKeyword.trim().toLowerCase()
     return runs.filter((r) => {
+      if (kw && !(r.error || '').toLowerCase().includes(kw) && !(r.flow_name || '').toLowerCase().includes(kw)) return false
       if (statusFilter && r.status !== statusFilter) return false
       if (sourceFilter && r.source !== sourceFilter) return false
       if (flowFilter && String(r.flow_id) !== flowFilter) return false
@@ -1239,7 +1250,7 @@ export default function MonitorPage() {
       }
       return true
     })
-  }, [runs, statusFilter, sourceFilter, flowFilter, windowStartMs])
+  }, [runs, debouncedKeyword, statusFilter, sourceFilter, flowFilter, windowStartMs])
 
   // Run20-F：排序作用于筛选后的全量数据，再分页（时间按 created_at、流程按名称、耗时/行数按数值）
   const sortedRuns = useMemo(() => {
@@ -1295,11 +1306,11 @@ export default function MonitorPage() {
 
   useEffect(() => {
     setSelectedIds(new Set())
-  }, [page, statusFilter, sourceFilter, flowFilter, windowDays, sortKey, sortDir])
+  }, [page, statusFilter, sourceFilter, flowFilter, debouncedKeyword, windowDays, sortKey, sortDir])
 
   useEffect(() => {
     setPage(1)
-  }, [statusFilter, sourceFilter, flowFilter, windowDays, sortKey, sortDir])
+  }, [statusFilter, sourceFilter, flowFilter, debouncedKeyword, windowDays, sortKey, sortDir])
 
   const flowNameMap = useMemo(() => new Map(flows.map((f) => [f.id, f.name])), [flows])
 
@@ -1868,6 +1879,41 @@ export default function MonitorPage() {
                 optionLabels={{ '': '全部流程', ...Object.fromEntries(flows.map((f) => [String(f.id), f.name])) }}
                 onChange={(v) => changeFlowFilter(String(v))}
               />
+            </div>
+            {/* Run28-E：关键词——error 文本 / 流程名模糊匹配（300ms 防抖即时应用，清空按钮恢复全量） */}
+            <div className="relative">
+              <svg
+                aria-hidden="true"
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+                width="12"
+                height="12"
+                viewBox="0 0 16 16"
+                fill="none"
+              >
+                <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+                <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+              <input
+                data-testid="run28e-keyword"
+                className={`input w-44 pl-7 ${keyword ? 'pr-7' : ''}`}
+                placeholder="关键词（错误信息/流程名）…"
+                value={keyword}
+                onChange={(e) => setKeyword(e.target.value)}
+              />
+              {keyword && (
+                <button
+                  type="button"
+                  onClick={() => setKeyword('')}
+                  title="清空关键词"
+                  aria-label="清空关键词"
+                  data-testid="run28e-keyword-clear"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                >
+                  <svg width="9" height="9" viewBox="0 0 9 9" fill="none">
+                    <path d="M2 2L7 7M7 2L2 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                  </svg>
+                </button>
+              )}
             </div>
             {/* Run27-B：条件清理入口——状态筛选生效时出现（status=error 等），删除全部符合该状态的记录 */}
             {statusFilter && (
