@@ -121,8 +121,8 @@ docker pull ghcr.io/<org>/datasail-backend:0.1.0
 1. **选对架构**：飞牛OS 在 x86 设备上自动拉取 amd64 镜像、在 ARM 设备上自动拉取
    arm64 镜像——只要镜像 manifest 是双架构的（`--push` 构建），无需手工指定。
 2. **导入编排**：飞牛 Docker → 编排/Compose → 导入仓库根目录的 `docker-compose.yml`。
-   该文件 4 个 service（postgres / redis / backend ×2 / frontend）均无 `platform:`
-   硬编码，双架构通用。
+   该文件 5 个 service（postgres / redis / backend / worker / frontend，其中 backend
+   与 worker 共用 backend 镜像）均无 `platform:` 硬编码，双架构通用。
 3. **数据持久化**：确认 `docker-compose.yml` 中 postgres/redis 数据卷挂载到 NAS
    存储池路径（飞牛界面可改卷位置），容器重建不丢数据。
 4. **端口映射**：默认前端 80、后端 8000。如与 NAS 其他服务冲突，在界面调整
@@ -134,6 +134,32 @@ docker pull ghcr.io/<org>/datasail-backend:0.1.0
    `DATASAIL_DATA_RETENTION_DAYS` 控制，默认 90 天，设为 `0` 关闭自动清理
    （仅保留手动清理接口）。如需调整，在 compose 的 backend 服务 environment
    中追加该变量即可；`docker-compose.yml` 未显式列出时使用默认值 90。
+
+### 5.1 部署自愈（restart 策略与健康检查）
+
+`docker-compose.yml` 中 5 个服务（postgres / redis / backend / worker / frontend）
+均配置了 `restart: unless-stopped`：
+
+- **语义**：容器因异常退出（OOM、进程崩溃、`docker kill` 之外的错误）或宿主机
+  重启后，Docker 会自动重新拉起，服务不会静默下线；仅当用户主动
+  `docker compose stop` 时才保持停止，不会违背运维意图。
+- **适用场景**：NAS 断电重启、容器 OOM、进程异常退出——无需人工 `docker compose up`
+  即可恢复。
+
+**worker 健康检查口径**：worker（celery -B 调度心跳）无 HTTP 端口，无法像 backend
+那样探测 `/api/health`，因此 healthcheck 探测其唯一硬依赖 **Redis**（broker/backend
+双用）——Redis 不可达则 worker 必然不可用。这是「依赖链判活」：能发现 Redis 挂掉或
+网络异常导致的 worker 不可用；如需进程级判活（worker 进程僵死但 Redis 正常），
+人工复核：
+
+```bash
+docker compose ps                    # STATUS 列：healthy / unhealthy / Restarting
+docker compose logs -f worker        # 观察 celery beat 心跳与任务执行日志
+docker compose exec worker celery -A app.tasks.celery_app inspect ping   # 进程级应答
+```
+
+`docker compose ps` 中 worker 显示 `unhealthy` 时，配合 `docker compose logs worker`
+排查；显示 `Restarting` 说明容器反复拉起失败，查看日志定位启动报错。
 
 ## 6. 密钥持久化（P0 必读）
 
@@ -175,6 +201,7 @@ docker compose config | grep DATASAIL_SECRET_KEY
 > （轮换需全部数据源密码重填）。密钥请放入密码管理器或私有仓库备份。
 
 ## 7. 镜像内容说明（依赖修复记录）
+
 
 `backend/Dockerfile` 的 `pip install` 与 `pyproject.toml dependencies` 保持一致，
 并显式加了 `--only-binary=:all:`。历史上镜像曾漏装两个运行时依赖（已修复并注释）：
