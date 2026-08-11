@@ -7,6 +7,7 @@ import RunHistoryDrawer from '../components/RunHistoryDrawer'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
 import { toast } from '../lib/toast'
+import { cronHumanOrNull } from '../lib/cronHuman'
 import { fmtTime } from '../lib/time'
 import type { FlowRun, ScheduleItem, ScheduleRun } from '../types'
 // 常用 cron 快捷预设
@@ -239,6 +240,23 @@ function RowCheck({ checked, onChange, title, testId }: { checked: boolean; onCh
         </svg>
       )}
     </button>
+  )
+}
+
+/* Run26-C：cron 列 = 原文 code-chip + 灰色小字中文描述（title 悬浮原文；无法描述时仅剩 chip） */
+function CronCell({ cron }: { cron: string }) {
+  const desc = cronHumanOrNull(cron)
+  return (
+    <div className="flex items-baseline gap-1.5">
+      <code className="code-chip text-[var(--text-info)]" title={cron}>
+        {cron}
+      </code>
+      {desc && (
+        <span data-testid="schedule-cron-human" title={cron} className="whitespace-nowrap text-[11px] text-[var(--text-3)]">
+          {desc}
+        </span>
+      )}
+    </div>
   )
 }
 
@@ -654,6 +672,8 @@ export default function SchedulesPage() {
   // Run20-D：cron 即时校验（非法标红 + 禁用保存；合法显示 ✓ + 下次运行预览）
   const cronCheck = useMemo(() => validateCron(form.cron), [form.cron])
   const cronInvalid = !cronCheck.ok
+  // Run26-C：cron 中文描述（仅合法且可描述时展示；非法/无法描述留空，不重复报错）
+  const cronHuman = useMemo(() => (cronInvalid ? '' : (cronHumanOrNull(form.cron) ?? '')), [form.cron, cronInvalid])
   const [nextRuns, setNextRuns] = useState<string[] | null>(null)
   const cronTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const cronReqRef = useRef(0)
@@ -846,7 +866,7 @@ export default function SchedulesPage() {
                     )}
                   </td>
                   <td>
-                    <code className="code-chip text-[var(--text-info)]">{s.cron}</code>
+                    <CronCell cron={s.cron} />
                   </td>
                   <td>
                     {s.max_retries > 0 ? (
@@ -1041,6 +1061,7 @@ export default function SchedulesPage() {
               <label className="label">cron 表达式（5 段：分 时 日 月 周）</label>
               <div className="flex items-center gap-2">
                 <input
+                  data-testid="schedule-cron-input"
                   className={`input font-mono ${cronInvalid ? 'input-danger' : ''}`}
                   placeholder="0 9 * * *"
                   value={form.cron}
@@ -1052,7 +1073,15 @@ export default function SchedulesPage() {
               {cronInvalid ? (
                 <div className="mt-1 text-[11px] text-[var(--text-danger)]">✕ {cronCheck.msg}</div>
               ) : (
-                <div className="mt-1 text-[11px] text-[var(--text-ok)]">✓ 表达式有效</div>
+                <div className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[11px]">
+                  <span className="text-[var(--text-ok)]">✓ 表达式有效</span>
+                  {/* Run26-C：合法时紧随展示中文描述（非法/无法描述不渲染，不重复报错） */}
+                  {cronHuman && (
+                    <span data-testid="schedule-cron-desc" className="text-[var(--text-info)]">
+                      · {cronHuman}
+                    </span>
+                  )}
+                </div>
               )}
               {nextRuns && (
                 <div className="mt-0.5 text-[11px] text-[var(--text-2)]">
