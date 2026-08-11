@@ -35,15 +35,24 @@ def _row(n: Notification) -> dict:
 def list_notifications(
     limit: int = Query(default=50, ge=1, le=200),
     unread_only: int = Query(default=0, ge=0, le=1),
+    before_id: int | None = Query(default=None, ge=1),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """通知列表（新 → 旧）。unread_only=1 只返回未读。仅本人可见。"""
+    """通知列表（新 → 旧，游标分页）。unread_only=1 只返回未读。仅本人可见。
+
+    before_id：游标分页——非 None 时只返回 id < before_id 的更早通知；
+    has_more：当前页之后是否还有更早记录（取 limit+1 判截断）。不传
+    before_id 即最新一页（与旧行为一致，仅包一层 items/has_more）。
+    """
     q = db.query(Notification).filter(Notification.user_id == user.id)
     if unread_only:
         q = q.filter(Notification.read_at.is_(None))
-    rows = q.order_by(Notification.id.desc()).limit(limit).all()
-    return [_row(n) for n in rows]
+    if before_id is not None:
+        q = q.filter(Notification.id < before_id)
+    rows = q.order_by(Notification.id.desc()).limit(limit + 1).all()
+    has_more = len(rows) > limit
+    return {"items": [_row(n) for n in rows[:limit]], "has_more": has_more}
 
 
 @router.get("/unread-count")
