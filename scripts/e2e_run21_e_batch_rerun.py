@@ -7,12 +7,13 @@
 覆盖（验收标准逐条）：
 1) 造数：1 个流程先失败 DSL（constant→script(1/0)→output）跑 3 次 debug-run → 3 条失败运行；
    换成功 DSL（constant→output）保存并发布 → 再跑 1 次 → 1 条成功运行；
-2) 失败行 checkbox 高亮可重跑；成功行 checkbox 禁用（aria-disabled=true）；点禁用 checkbox 不选中不弹详情；
+2) 失败行 checkbox 高亮可重跑；Run27-B 起全行可选（成功行也可勾选做批量删除）；
+   点成功行 checkbox 选中且不弹详情；选中态下点行切换勾选（防误导航）；
 3) 点失败行 checkbox → 批量工具条「已选 1 条 / 重跑 1 条」；取消选择 → 工具条消失；
 4) 全选本页 → 「已选 4 条」+「重跑 3 条」（可重跑 3 条，其余自动跳过提示）；
 5) 批量重跑（拦截 rerun 接口延迟 700ms）→ 按钮进度「重跑中 i/3」→ 请求数恰为 3（成功行被跳过）；
 6) Toast 汇总「重跑 3 条成功」+ 跳过原因「跳过 1 条不可重跑：#id（成功）」→ 工具条消失（选中清空）；
-7) 列表刷新出 3 条「重新运行」来源行（API 复核 source=rerun 且 status=ok）；新行 checkbox 同样禁用；
+7) 列表刷新出 3 条「重新运行」来源行（API 复核 source=rerun 且 status=ok）；新行 checkbox 同样可选；
 8) 全程 0 JS 错误；结束清理（删流程级联删运行）。
 """
 import json
@@ -144,17 +145,27 @@ def main():
             page.wait_for_selector(f'[data-testid="run-check-{failed_ids[0]}"]', timeout=15000)
             check("监控页运行历史表格渲染（4 行 checkbox）", True)
 
-            # 失败行 checkbox 可点（无 aria-disabled）；成功行 checkbox 禁用
-            disabled_ok = page.locator(f'[data-testid="run-check-{ok_id}"]').get_attribute("aria-disabled") == "true"
-            enabled_failed = all(
-                page.locator(f'[data-testid="run-check-{i}"]').get_attribute("aria-disabled") is None for i in failed_ids
-            )
-            check("失败行 checkbox 可重跑/成功行 checkbox 禁用", disabled_ok and enabled_failed)
+            # Run27-B 起 checkbox 全行可选（成功行也可勾选做批量删除）；仅高亮提示可重跑。
+            # 点击成功行 checkbox：选中且不弹详情（checkbox 点击不冒泡）
+            page.locator(f'[data-testid="run-check-{ok_id}"]').click(timeout=5000)
+            page.wait_for_selector('[data-testid="batch-toolbar"]', timeout=5000)
+            tb = page.locator('[data-testid="batch-toolbar"]').inner_text().replace("\n", " ")
+            check("成功行 checkbox 可勾选（工具条出现，未弹详情）",
+                  "已选 1 条" in tb and page.locator('[role="dialog"]').count() == 0, tb)
+            page.click("button:has-text('取消选择')")
+            page.wait_for_timeout(300)
+            check("取消选择后工具条消失", page.locator('[data-testid="batch-toolbar"]').count() == 0)
 
-            # 点禁用 checkbox：不选中（工具条不出现）也不弹详情
-            page.locator(f'[data-testid="run-check-{ok_id}"]').click(force=True, timeout=5000)
-            page.wait_for_timeout(400)
-            check("点击禁用 checkbox 不选中不弹详情", page.locator('[data-testid="batch-toolbar"]').count() == 0)
+            # 选中态下点击行切换勾选（防批量操作途中误导航），不弹详情
+            page.locator(f'[data-testid="run-check-{failed_ids[0]}"]').click()
+            page.wait_for_selector('[data-testid="batch-toolbar"]', timeout=5000)
+            page.click(f'tr:has([data-testid="run-check-{ok_id}"])')
+            page.wait_for_timeout(300)
+            tb = page.locator('[data-testid="batch-toolbar"]').inner_text().replace("\n", " ")
+            check("选中态下点行切换勾选且不弹详情",
+                  "已选 2 条" in tb and page.locator('[role="dialog"]').count() == 0, tb)
+            page.click("button:has-text('取消选择')")
+            page.wait_for_timeout(300)
 
             # 单行选择 → 工具条出现；取消选择 → 消失
             page.locator(f'[data-testid="run-check-{failed_ids[0]}"]').click()
@@ -212,16 +223,16 @@ def main():
             check("API 复核：3 条 rerun 来源且均成功",
                   len(rerun_runs) == 3 and all(r["status"] == "ok" for r in rerun_runs),
                   f"total={len(runs2['items'])}")
-            # 新行 checkbox 同为禁用（ok 状态）
-            new_disabled = all(
-                page.locator(f'[data-testid="run-check-{r["id"]}"]').get_attribute("aria-disabled") == "true"
+            # 新行 checkbox 同样可选（Run27-B 起全行可选），高亮仅失败行
+            new_ok = all(
+                page.locator(f'[data-testid="run-check-{r["id"]}"]').get_attribute("aria-disabled") is None
                 for r in rerun_runs
             )
-            check("重跑新行 checkbox 禁用", new_disabled)
+            check("重跑新行 checkbox 可选", new_ok)
 
-            # 成功行 checkbox 依然禁用
-            check("成功运行行 checkbox 仍禁用",
-                  page.locator(f'[data-testid="run-check-{ok_id}"]').get_attribute("aria-disabled") == "true")
+            # 成功行 checkbox 同样可选（与重跑新行一致）
+            check("成功运行行 checkbox 可选",
+                  page.locator(f'[data-testid="run-check-{ok_id}"]').get_attribute("aria-disabled") is None)
 
             real_errors = [e for e in js_errors if "ERR_CONNECTION_REFUSED" not in e]
             check("全程 0 JS console error", len(real_errors) == 0, "; ".join(real_errors[:3]))
