@@ -3,7 +3,7 @@ import { getMe, usersApi } from '../api/client'
 import { ConfirmDialog, Modal, Segmented, Toggle } from '../components/ui'
 import EmptyState from '../components/EmptyState'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
-import { fmtTime } from '../lib/time'
+import { fmtRelative, fmtTime } from '../lib/time'
 import { toast } from '../lib/toast'
 import type { User } from '../types'
 
@@ -35,11 +35,13 @@ function SortHeader({
   label,
   sort,
   onToggle,
+  testId,
 }: {
   col: UserSortKey
   label: string
   sort: { key: UserSortKey; dir: UserSortDir } | null
   onToggle: (c: UserSortKey) => void
+  testId?: string
 }) {
   const active = sort?.key === col
   const dir = active ? sort!.dir : null
@@ -50,7 +52,7 @@ function SortHeader({
       ? `按${label}排序（当前升序，再次点击降序）`
       : `按${label}排序（当前降序，再次点击取消）`
   return (
-    <th>
+    <th data-testid={testId}>
       <button
         type="button"
         onClick={() => onToggle(col)}
@@ -443,7 +445,7 @@ export default function UsersPage() {
                   <SortHeader col="username" label="用户名" sort={sort} onToggle={onSortToggle} />
                   <SortHeader col="is_admin" label="角色" sort={sort} onToggle={onSortToggle} />
                   <SortHeader col="is_active" label="状态" sort={sort} onToggle={onSortToggle} />
-                  <SortHeader col="last_login_at" label="最后登录" sort={sort} onToggle={onSortToggle} />
+                  <SortHeader col="last_login_at" label="最近登录" sort={sort} onToggle={onSortToggle} testId="run29c-sort-last-login" />
                   <SortHeader col="created_at" label="创建时间" sort={sort} onToggle={onSortToggle} />
                   <th className="text-right">操作</th>
                 </tr>
@@ -489,8 +491,16 @@ export default function UsersPage() {
                         <span className="text-[11px] text-[var(--text-2)]">{u.is_active ? '启用' : '已禁用'}</span>
                       </span>
                     </td>
-                    {/* W2 用户零登录追踪：未登录显示「—」（fmtTime 默认占位） */}
-                    <td className="tnum text-[var(--text-2)]">{fmtTime(u.last_login_at)}</td>
+                    {/* Run29-C 最近登录：相对时间（title 悬浮完整绝对时间）；从未登录灰色「从未登录」（空值排序列恒垫底，Run22-D 既有语义） */}
+                    <td data-testid={`run29c-last-login-${u.id}`} className="tnum text-[var(--text-2)]">
+                      {u.last_login_at ? (
+                        <span title={fmtTime(u.last_login_at)} className="cursor-help">
+                          {fmtRelative(u.last_login_at)}
+                        </span>
+                      ) : (
+                        <span className="text-[var(--text-3)]">从未登录</span>
+                      )}
+                    </td>
                     <td className="text-[var(--text-2)]">{fmtTime(u.created_at, '-')}</td>
                     <td className="text-right">
                       <div className="flex justify-end opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
