@@ -639,6 +639,12 @@ export const runsApi = {
   cancel: (id: number) => api<{ run_id: number; status: string; immediate: boolean }>(`/api/runs/${id}/cancel`, { method: 'POST' }),
   /** H1：删除单条运行记录（本人流程的运行；他人 403） */
   remove: (id: number) => api(`/api/runs/${id}`, { method: 'DELETE' }),
+  /** Run27-B：批量删除运行历史——ids 与 filter 二选一；逐条校验归属，越权/不存在跳过，返回 {deleted, skipped} */
+  batchDelete: (body: { ids?: number[]; filter?: { status?: string; older_than_days?: number } }) =>
+    api<{ deleted: number; skipped: { id: number; reason: string }[] }>('/api/runs/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   /** L5：一键重跑——复用该运行的入参快照，以最新已发布版本重新执行，返回新运行对象 */
   rerun: (id: number) => api<FlowRun>(`/api/runs/${id}/rerun`, { method: 'POST' }),
   /** H1：批量清理——保留最近 keep_recent 条（默认 100），可选 flow_id / before 过滤，返回 {deleted} */
