@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import { adminApi, authApi, backupApi, getMustChangePassword, meApi, notifyMeUpdated, setMe, setMustChangePassword, settingsApi } from '../api/client'
 import type { AlertConfigState } from '../api/client'
 import { ConfirmDialog, Segmented, Toggle } from '../components/ui'
+import { SkeletonBlock } from '../components/Skeleton'
 import { toast } from '../lib/toast'
 import type { RetentionCleanupResult, RetentionSettings } from '../types'
 import {
@@ -788,7 +789,17 @@ export default function SettingsPage() {
             </div>
             <div className="h-px bg-[var(--border)]" />
             {!retentionLoaded ? (
-              <div className="text-xs text-[var(--text-3)]">加载中…</div>
+              <div className="space-y-3" data-testid="skeleton" role="status" aria-busy="true" aria-label="加载中">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <div key={i} className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <SkeletonBlock className="h-3.5 w-40" />
+                      <SkeletonBlock className="mt-1.5 h-3 w-64" />
+                    </div>
+                    <SkeletonBlock className="h-8 w-24 rounded-md" />
+                  </div>
+                ))}
+              </div>
             ) : (
               retention && (
                 <>
