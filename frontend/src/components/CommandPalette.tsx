@@ -1,12 +1,14 @@
 // H1：全局 ⌘K 命令面板（AFFiNE 借鉴）——搜索节点 / 跳转页面 / 执行命令一个输入框搞定
 // 复用 components/ui.tsx Modal（title 缺省时无标题栏）+ index.css 令牌样式与 kbd（index.css:231）
-// 交互：输入即过滤（按 节点/导航/命令 三段分组）· ↑↓ 选择 · Enter 执行 · Esc 关闭 · 焦点自动落入输入框
+// 交互：输入即过滤（按 流程/节点/导航/命令 四段分组）· ↑↓ 选择 · Enter 执行 · Esc 关闭 · 焦点自动落入输入框
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { Modal } from './ui'
-import { NODE_META } from '../types'
+import { NODE_META, type Flow } from '../types'
 import { toast } from '../lib/toast'
+import { flowApi } from '../api/client'
+import { formatTime } from '../lib/format'
 
 /* ---------- 编辑器内让位标志（与 FlowCanvas.nodeSearchActive 同一约定） ----------
  * 面板开启期间 FlowEditorPage 的页面级快捷键（Ctrl+S 保存等）让位；
@@ -35,6 +37,38 @@ export function clearFlowContext(flowId: number) {
   if (flowContext.current?.flowId === flowId) flowContext.current = null
 }
 
+/* ---------- 「打开流程」检索：懒加载一次 + 30s 缓存（避免每次弹面板都请求） ---------- */
+const FLOW_LIST_CACHE_TTL = 30_000
+let flowListCache: { flows: Flow[]; at: number } | null = null
+
+/* 本地最近打开（localStorage，最多 5 条，按时间倒序去重；不可用时静默降级） */
+interface RecentFlow {
+  id: number
+  name: string
+  at: number
+}
+const RECENT_FLOWS_KEY = 'datasail:recentFlows'
+const RECENT_FLOWS_MAX = 5
+
+function loadRecentFlows(): RecentFlow[] {
+  try {
+    const raw = localStorage.getItem(RECENT_FLOWS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.slice(0, RECENT_FLOWS_MAX) : []
+  } catch {
+    return []
+  }
+}
+
+function saveRecentFlows(recents: RecentFlow[]) {
+  try {
+    localStorage.setItem(RECENT_FLOWS_KEY, JSON.stringify(recents.slice(0, RECENT_FLOWS_MAX)))
+  } catch {
+    /* localStorage 不可用（隐私模式等）时静默降级 */
+  }
+}
+
 export interface PaletteNavItem {
   to: string
   label: string
@@ -42,7 +76,7 @@ export interface PaletteNavItem {
 }
 
 /* ---------- 条目模型 ---------- */
-type Section = '节点' | '导航' | '命令'
+type Section = '节点' | '流程' | '导航' | '命令'
 interface CmdEntry {
   id: string
   section: Section
@@ -55,7 +89,7 @@ interface CmdEntry {
   run: () => void
 }
 
-const SECTION_ORDER: Section[] = ['节点', '导航', '命令']
+const SECTION_ORDER: Section[] = ['节点', '流程', '导航', '命令']
 
 export default function CommandPalette({
   navItems,
@@ -87,12 +121,61 @@ export default function CommandPalette({
     return () => window.clearTimeout(t)
   }, [])
 
+  /* 「打开流程」数据：面板打开即懒加载一次（30s 缓存，避免每次弹面板都请求）；失败静默降级为无结果 */
+  const [flows, setFlows] = useState<Flow[] | null>(null)
+  const [flowsFailed, setFlowsFailed] = useState(false)
+  const [recents, setRecents] = useState<RecentFlow[]>(() => loadRecentFlows())
+  useEffect(() => {
+    if (flowListCache && Date.now() - flowListCache.at < FLOW_LIST_CACHE_TTL) {
+      setFlows(flowListCache.flows)
+      return
+    }
+    let alive = true
+    flowApi
+      .list()
+      .then((data) => {
+        if (!alive) return
+        flowListCache = { flows: data, at: Date.now() }
+        setFlows(data)
+      })
+      .catch(() => {
+        if (!alive) return
+        setFlowsFailed(true)
+        setFlows([])
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
+
   const close = () => {
     commandPaletteActive.current = false
     onClose()
   }
 
-  /* 三类条目：① 当前流程节点（仅编辑器内）② 导航（NAV + 设置 + 管理员项）③ 命令（动作注册表） */
+  const q = query.trim().toLowerCase()
+
+  /** 打开流程：写入本地最近打开（去重置顶、最多 5 条）后跳转编辑器 */
+  const openFlow = (f: Flow) => {
+    const next = [{ id: f.id, name: f.name, at: Date.now() }, ...recents.filter((r) => r.id !== f.id)].slice(
+      0,
+      RECENT_FLOWS_MAX
+    )
+    saveRecentFlows(next)
+    setRecents(next)
+    navigate(`/flows/${f.id}`)
+  }
+  const flowEntry = (f: Flow, recent = false): CmdEntry => ({
+    id: `flow-${f.id}`,
+    section: '流程',
+    label: f.name,
+    sub: `#${f.id} · 更新于 ${formatTime(f.updated_at)}`,
+    kbd: recent ? '最近' : '↵',
+    hay: `${f.name} ${f.id}`,
+    run: () => openFlow(f),
+  })
+
+  /* 四类条目：① 当前流程节点（仅编辑器内）② 流程检索（全局）③ 导航（NAV + 设置 + 管理员项）④ 命令（动作注册表） */
   const entries = useMemo<CmdEntry[]>(() => {
     const list: CmdEntry[] = []
     const fc = flowContext.current
@@ -110,6 +193,30 @@ export default function CommandPalette({
             window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: { id: n.id } }))
           },
         })
+      }
+    }
+    /* ② 流程检索（全局，编辑器内外均可用）：空关键字 = 最近打开置顶 + 其余按更新时间倒序；有关键字 = 按名称/ID 模糊匹配 */
+    if (flows) {
+      const sorted = [...flows].sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))
+      if (q) {
+        for (const f of sorted) {
+          if (f.name.toLowerCase().includes(q) || String(f.id).includes(q)) list.push(flowEntry(f))
+        }
+      } else {
+        const seen = new Set<number>()
+        for (const r of recents) {
+          const f = sorted.find((x) => x.id === r.id)
+          if (f && !seen.has(f.id)) {
+            seen.add(f.id)
+            list.push(flowEntry(f, true))
+          }
+        }
+        for (const f of sorted) {
+          if (!seen.has(f.id)) {
+            seen.add(f.id)
+            list.push(flowEntry(f))
+          }
+        }
       }
     }
     for (const n of navItems) {
@@ -162,9 +269,8 @@ export default function CommandPalette({
       }
     )
     return list
-  }, [inEditor, navItems, navigate])
+  }, [inEditor, navItems, navigate, flows, recents, q])
 
-  const q = query.trim().toLowerCase()
   /* 输入即过滤（命中 label / 类型 / 路径 / 关键字） */
   const filtered = useMemo(
     () => (q ? entries.filter((e) => e.hay.toLowerCase().includes(q)) : entries),
@@ -241,7 +347,7 @@ export default function CommandPalette({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={onKeyDown}
-          placeholder="搜索节点、跳转页面、执行命令…"
+          placeholder="搜索流程、节点、跳转页面、执行命令…"
           aria-label="命令面板搜索"
           data-testid="cmd-palette-input"
           className="min-w-0 flex-1 bg-transparent text-[14px] text-[var(--text)] outline-none placeholder:text-[var(--text-3)]"
@@ -261,7 +367,11 @@ export default function CommandPalette({
               key={`h-${r.section}`}
               className="px-2.5 pb-1 pt-2.5 text-[10px] font-semibold tracking-wider text-[var(--text-3)]"
             >
-              {r.section === '节点' && fc ? `节点 · ${fc.name}` : r.section}
+              {r.section === '节点' && fc
+                ? `节点 · ${fc.name}`
+                : r.section === '流程' && flows
+                  ? `流程 · ${flows.length}`
+                  : r.section}
             </div>
           ) : (
             <button
@@ -291,6 +401,12 @@ export default function CommandPalette({
               {r.entry.kbd && <kbd className="shrink-0">{r.entry.kbd}</kbd>}
             </button>
           )
+        )}
+        {flowsFailed && (
+          <div className="px-3 py-2.5 text-center text-[12px] text-[var(--text-3)]">流程加载失败</div>
+        )}
+        {!flowsFailed && flows === null && (
+          <div className="px-3 py-2.5 text-center text-[12px] text-[var(--text-3)]">加载流程中…</div>
         )}
       </div>
       {/* 底部快捷键提示 */}
