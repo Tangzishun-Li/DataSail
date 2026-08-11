@@ -20,7 +20,14 @@
  *   Esc / × / 空态「清除」一键清空；
  * - 任意可见列值子串匹配（大小写不敏感，数值/日期转字符串后匹配），命中单元格关键字高亮（<mark> 分段）；
  * - 先过滤后排序（filteredRows 派生自 rows → sortedRows 派生自 filteredRows，均不改原始 rows 引用）；
- * - 过滤无命中显示「无匹配行」（rows 本身为空仍显示 emptyText）。 */
+ * - 过滤无命中显示「无匹配行」（rows 本身为空仍显示 emptyText）。
+ * Run25-C：列显隐（大结果集按需显示列）——
+ * - columnToggle（默认 false）+ storageKey（场景命名空间）：工具条「列设置」按钮 + 表头右键菜单
+ *   （隐藏此列 / 列设置…）；面板列出全部列名 + 勾选显隐 + 「重置默认」恢复全部列；
+ * - 隐藏列不参与渲染（thead/tbody 均跳过）但数据保留：搜索仍匹配隐藏列值、排序仍生效、
+ *   CSV 导出（后端快照）不受影响；整行复制只含当前可见列（所见即所拷）；
+ * - 选择持久化 localStorage（ds.resulttable.hidden.<storageKey>，按表格场景区分 key 避免串扰），
+ *   读取容错 + 清空即移除；面板/表头菜单均 portal 到 body（z-[130]），Esc / 外部点击关闭。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
@@ -60,6 +67,12 @@ export interface ResultTableProps {
   wrapperClassName?: string
   /** 追加到 <table> 的 class（如字号 !text-xs） */
   tableClassName?: string
+  /** 列显隐控制（默认 false）：工具条「列设置」按钮 + 表头右键菜单；
+   * 隐藏列不参与渲染但数据保留（搜索/排序/CSV 导出不受影响）；
+   * 选择按 storageKey 持久化到 localStorage，按表格场景区分 key 避免多表串扰。 */
+  columnToggle?: boolean
+  /** 列显隐 localStorage 命名空间（表格场景标识，如 'run-detail-preview'）；columnToggle 时建议显式传入 */
+  storageKey?: string
 }
 
 const MIN_COL_W = 60
@@ -140,6 +153,8 @@ export default function ResultTable({
   resizable = false,
   sortable = true,
   searchable = true,
+  columnToggle = false,
+  storageKey,
   maxHeight,
   emptyText = '无数据',
   rowKey,
@@ -153,6 +168,108 @@ export default function ResultTable({
     return resizable ? init : {}
   })
   const dragRef = useRef<{ key: string; startX: number; startW: number } | null>(null)
+
+  /* Run25-C 列显隐：隐藏列不渲染但数据保留（搜索/排序/CSV 导出不受影响）。
+   * 持久化：localStorage key = ds.resulttable.hidden.<storageKey>（场景隔离，避免多表串扰）；
+   * 读取容错（损坏 JSON / 隐私模式 / 旧列名残留列自然被过滤忽略）；清空即移除 key。 */
+  const lsKey = columnToggle ? `ds.resulttable.hidden.${storageKey || 'default'}` : null
+  const [hiddenKeys, setHiddenKeys] = useState<Set<string>>(() => {
+    if (!lsKey) return new Set()
+    try {
+      const raw = window.localStorage.getItem(lsKey)
+      if (!raw) return new Set()
+      const arr: unknown = JSON.parse(raw)
+      return new Set(Array.isArray(arr) ? arr.filter((k): k is string => typeof k === 'string') : [])
+    } catch {
+      return new Set()
+    }
+  })
+  useEffect(() => {
+    if (!lsKey) return
+    try {
+      if (hiddenKeys.size === 0) window.localStorage.removeItem(lsKey)
+      else window.localStorage.setItem(lsKey, JSON.stringify([...hiddenKeys]))
+    } catch {
+      /* localStorage 不可用（隐私模式等）静默降级为仅本次会话生效 */
+    }
+  }, [lsKey, hiddenKeys])
+
+  const visibleColumns = useMemo(
+    () => (columnToggle ? columns.filter((c) => !hiddenKeys.has(c.key)) : columns),
+    [columns, hiddenKeys, columnToggle]
+  )
+  const toggleColumn = useCallback((key: string) => {
+    setHiddenKeys((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }, [])
+  const resetColumns = useCallback(() => setHiddenKeys(new Set()), [])
+
+  /* Run25-C「列设置」面板 + 表头右键菜单状态（与 Run23-C 单元格菜单并存、互不干扰） */
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const settingsOpenRef = useRef(false)
+  const [panelPos, setPanelPos] = useState<{ right: number; top: number }>({ right: 8, top: 40 })
+  const settingsBtnRef = useRef<HTMLButtonElement | null>(null)
+  const panelRef = useRef<HTMLDivElement | null>(null)
+  const [headCtx, setHeadCtx] = useState<{ x: number; y: number; colKey: string } | null>(null)
+  const headMenuRef = useRef<HTMLDivElement | null>(null)
+
+  const openSettings = useCallback(() => {
+    const r = settingsBtnRef.current?.getBoundingClientRect()
+    setPanelPos(r ? { right: Math.max(8, window.innerWidth - r.right), top: r.bottom + 6 } : { right: 8, top: 40 })
+    settingsOpenRef.current = true
+    setSettingsOpen(true)
+  }, [])
+  const closeSettings = useCallback(() => {
+    settingsOpenRef.current = false
+    setSettingsOpen(false)
+  }, [])
+  const openHeadCtx = useCallback((e: ReactMouseEvent<HTMLTableCellElement>, colKey: string) => {
+    e.preventDefault() // 屏蔽浏览器默认右键菜单
+    e.stopPropagation()
+    setHeadCtx({ x: e.clientX, y: e.clientY, colKey })
+  }, [])
+
+  /* 面板/表头菜单打开期间挂 window 级 capture 监听：表格外左键点击 / 任意右键 / Esc → 关闭；
+   * 点「列设置」按钮本身不拦截（按钮自管开关）；菜单内点击由容器 contains 判定保留。 */
+  useEffect(() => {
+    if (!columnToggle) return
+    const onDocClick = (e: MouseEvent) => {
+      const t = e.target as Node
+      if (settingsBtnRef.current && settingsBtnRef.current.contains(t)) return
+      const inPanel = panelRef.current?.contains(t) ?? false
+      const inHeadMenu = headMenuRef.current?.contains(t) ?? false
+      if (inPanel) {
+        // 面板内点击：保留面板（勾选项/重置按钮自管），关闭表头菜单
+        setHeadCtx(null)
+        return
+      }
+      if (inHeadMenu) return // 表头菜单内点击：两者都保留（菜单项自己收尾，如「列设置…」要沿用面板）
+      closeSettings()
+      setHeadCtx(null)
+    }
+    const onDocCtx = (e: MouseEvent) => {
+      if (headMenuRef.current && !headMenuRef.current.contains(e.target as Node)) setHeadCtx(null)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeSettings()
+        setHeadCtx(null)
+      }
+    }
+    window.addEventListener('click', onDocClick, true)
+    window.addEventListener('contextmenu', onDocCtx, true)
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('click', onDocClick, true)
+      window.removeEventListener('contextmenu', onDocCtx, true)
+      window.removeEventListener('keydown', onKey, true)
+    }
+  }, [columnToggle, closeSettings])
+
 
   /* Run23-C 单元格右键菜单状态：右键时记录光标位置 + 行对象引用 + 列 key。
    * 行对象直接引用 sortedRows 中的原对象（排序不改引用），菜单动作时无需再查行。 */
@@ -200,12 +317,12 @@ export default function ResultTable({
     [doCopy]
   )
   const copyRow = useCallback(
-    (row: Record<string, unknown>) => doCopy(rowCopyText(row, columns), `已复制整行（${columns.length} 列）`),
-    [doCopy, columns]
+    (row: Record<string, unknown>) => doCopy(rowCopyText(row, visibleColumns), `已复制整行（${visibleColumns.length} 列）`),
+    [doCopy, visibleColumns]
   )
   const copyRowAsJson = useCallback(
-    (row: Record<string, unknown>) => doCopy(rowCopyJson(row, columns), '已复制整行 JSON'),
-    [doCopy, columns]
+    (row: Record<string, unknown>) => doCopy(rowCopyJson(row, visibleColumns), '已复制整行 JSON'),
+    [doCopy, visibleColumns]
   )
 
   /* Run21-A 列排序：表头点击 升序→降序→取消 循环（null=未排序） */
@@ -388,14 +505,48 @@ export default function ResultTable({
           >
             共 {rows.length} 行 · 匹配 {filteredRows.length} 行
           </span>
+          {columnToggle && (
+            <button
+              ref={settingsBtnRef}
+              type="button"
+              data-testid="result-col-toggle"
+              onClick={() => (settingsOpenRef.current ? closeSettings() : openSettings())}
+              className={`flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors ${
+                settingsOpen
+                  ? 'border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--accent)]'
+                  : 'border-[var(--border)] text-[var(--text-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]'
+              }`}
+              title="列设置：勾选控制各列显示/隐藏"
+              aria-label="列设置"
+              aria-expanded={settingsOpen}
+            >
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M2 4.5h12M2 8h12M2 11.5h12" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                <circle cx="6" cy="4.5" r="1.7" fill="var(--bg-panel)" stroke="currentColor" strokeWidth="1.2" />
+                <circle cx="10.5" cy="8" r="1.7" fill="var(--bg-panel)" stroke="currentColor" strokeWidth="1.2" />
+                <circle cx="5" cy="11.5" r="1.7" fill="var(--bg-panel)" stroke="currentColor" strokeWidth="1.2" />
+              </svg>
+              列设置
+              {visibleColumns.length < columns.length && (
+                <span className="rounded bg-[var(--accent)]/20 px-1 text-[9px] leading-[14px] text-[var(--accent)]">
+                  {visibleColumns.length}/{columns.length}
+                </span>
+              )}
+            </button>
+          )}
         </div>
       )}
       <div className="overflow-auto" style={containerStyle}>
         <table className={`tbl ${tableClassName}`.trim()} style={tableStyle}>
           <thead>
             <tr>
-              {columns.map((c) => (
-                <th key={c.key} style={headStyle(c)}>
+              {visibleColumns.map((c) => (
+                <th
+                  key={c.key}
+                  style={headStyle(c)}
+                  onContextMenu={columnToggle ? (e) => openHeadCtx(e, c.key) : undefined}
+                  title={columnToggle ? '右键：隐藏此列 / 列设置' : undefined}
+                >
                   {sortable ? (
                     <button
                       type="button"
@@ -434,7 +585,7 @@ export default function ResultTable({
           <tbody>
             {sortedRows.length === 0 ? (
               <tr>
-                <td colSpan={columns.length} className="py-6 text-center text-[12px] text-[var(--text-3)]">
+                <td colSpan={visibleColumns.length || 1} className="py-6 text-center text-[12px] text-[var(--text-3)]">
                   {rows.length === 0 ? (
                     emptyText
                   ) : (
@@ -456,7 +607,7 @@ export default function ResultTable({
             ) : (
               sortedRows.map((r, i) => (
                 <tr key={rowKey ? rowKey(r, i) : i}>
-                  {columns.map((c) => {
+                  {visibleColumns.map((c) => {
                     const v = r?.[c.key]
                     const text = formatCell(v)
                     const display = text.length > MAX_TEXT_LEN ? `${text.slice(0, MAX_TEXT_LEN)}…` : text
@@ -526,6 +677,107 @@ export default function ResultTable({
               </svg>
               复制整行（JSON）
             </button>
+          </div>,
+          document.body
+        )}
+      {/* Run25-C 表头右键菜单：隐藏此列 / 打开列设置（z-[130] 高于单元格菜单 z-[120]，避免覆盖） */}
+      {columnToggle &&
+        headCtx &&
+        createPortal(
+          <div
+            ref={headMenuRef}
+            data-testid="result-head-ctx-menu"
+            className="ds-pop fixed z-[140] w-48 overflow-hidden rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_92%,transparent)] py-1 shadow-[0_16px_48px_rgba(0,0,0,0.6),0_2px_8px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.05)] backdrop-blur-xl"
+            style={{
+              left: Math.min(headCtx.x, (window.innerWidth || 1200) - 184 - 8),
+              top: Math.min(headCtx.y, (window.innerHeight || 800) - 96),
+            }}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              data-testid="head-menu-hide"
+              onClick={() => {
+                toggleColumn(headCtx.colKey)
+                setHeadCtx(null)
+              }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
+                <path d="M2 8h12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                <circle cx="6.5" cy="8" r="2.2" fill="var(--bg-panel)" stroke="currentColor" strokeWidth="1.3" />
+              </svg>
+              隐藏「{columns.find((c) => c.key === headCtx.colKey)?.label ?? headCtx.colKey}」列
+            </button>
+            <button
+              type="button"
+              data-testid="head-menu-settings"
+              onClick={() => {
+                setHeadCtx(null)
+                openSettings()
+              }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
+                <path d="M2 4.5h12M2 8h12M2 11.5h12" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                <circle cx="6" cy="4.5" r="1.7" fill="var(--bg-panel)" stroke="currentColor" strokeWidth="1.2" />
+                <circle cx="10.5" cy="8" r="1.7" fill="var(--bg-panel)" stroke="currentColor" strokeWidth="1.2" />
+                <circle cx="5" cy="11.5" r="1.7" fill="var(--bg-panel)" stroke="currentColor" strokeWidth="1.2" />
+              </svg>
+              列设置…
+            </button>
+          </div>,
+          document.body
+        )}
+      {/* Run25-C「列设置」面板：全部列名 + 勾选显隐 + 重置默认（portal 到 body 防 overflow 裁剪） */}
+      {columnToggle &&
+        settingsOpen &&
+        createPortal(
+          <div
+            ref={panelRef}
+            data-testid="result-col-settings"
+            className="ds-pop fixed z-[130] w-64 overflow-hidden rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_97%,transparent)] shadow-[0_16px_48px_rgba(0,0,0,0.6),0_2px_8px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.05)] backdrop-blur-xl"
+            style={{ right: panelPos.right, top: panelPos.top, maxHeight: 'min(60vh, 380px)' }}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2">
+              <span className="text-[12px] font-medium text-[var(--text)]">列设置</span>
+              <span data-testid="result-col-count" className="text-[10px] text-[var(--text-3)]">
+                显示 {visibleColumns.length} / {columns.length} 列
+              </span>
+            </div>
+            <div className="max-h-56 overflow-y-auto p-1">
+              {columns.map((c) => (
+                <label
+                  key={c.key}
+                  data-col-key={c.key}
+                  className="flex cursor-pointer select-none items-center gap-2 rounded-md px-2 py-1.5 text-[12px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                >
+                  <input
+                    type="checkbox"
+                    data-testid="result-col-check"
+                    checked={!hiddenKeys.has(c.key)}
+                    onChange={() => toggleColumn(c.key)}
+                    className="accent-[var(--accent)]"
+                  />
+                  <span className="truncate" title={c.label}>
+                    {c.label}
+                  </span>
+                </label>
+              ))}
+            </div>
+            <div className="border-t border-[var(--border)] px-2 py-1.5">
+              <button
+                type="button"
+                data-testid="result-col-reset"
+                onClick={resetColumns}
+                className="w-full rounded-md border border-[var(--border)] px-2 py-1 text-[11px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+              >
+                重置默认（显示全部列）
+              </button>
+            </div>
           </div>,
           document.body
         )}
