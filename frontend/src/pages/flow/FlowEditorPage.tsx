@@ -68,6 +68,9 @@ export default function FlowEditorPage() {
 
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
+  /** Run31-D：流程标签（chips 编辑：回车/逗号添加、× 删除、去重/trim/空过滤），随保存落库 */
+  const [tags, setTags] = useState<string[]>([])
+  const [tagInput, setTagInput] = useState('')
   const [dsl, setDsl] = useState<FlowDSL | null>(null)
   const [version, setVersion] = useState('')
   const [versions, setVersions] = useState<{ version: string; created_at: string | null }[]>([])
@@ -166,7 +169,7 @@ export default function FlowEditorPage() {
   /* ---------- K2：试运行失败一键归因（节点失败态入口 → AI 分析弹窗） ---------- */
   const [aiExplain, setAiExplain] = useState<{ nodeId?: string; error: string } | null>(null)
 
-  // 未保存状态追踪：name/description/dsl 任一变化即 dirty
+  // 未保存状态追踪：name/description/tags/dsl 任一变化即 dirty
   const savedRef = useRef('')
   const dirtyRef = useRef(false)
   /** 保存完成时 +1：强制重渲染刷新「未保存」标记（savedRef 是 ref，不会自行触发渲染） */
@@ -179,8 +182,8 @@ export default function FlowEditorPage() {
   const lastHashRef = useRef(window.location.hash)
 
   const snapshot = useCallback(
-    () => JSON.stringify({ name, description, dsl, fieldNotes }),
-    [name, description, dsl, fieldNotes]
+    () => JSON.stringify({ name, description, dsl, fieldNotes, tags }),
+    [name, description, dsl, fieldNotes, tags]
   )
   const dirty = dsl !== null && snapshot() !== savedRef.current
 
@@ -196,6 +199,7 @@ export default function FlowEditorPage() {
       const flow = await flowApi.get(flowId)
       setName(flow.name)
       setDescription(flow.description)
+      setTags(flow.tags ?? [])
       setVersion(flow.current_version)
       setOpenDisabled(!!flow.open_disabled)
       let d = await flowApi.getDsl(flowId)
@@ -210,7 +214,7 @@ export default function FlowEditorPage() {
       d = { ...d, field_notes: notes }
       setDsl(d)
       setFocusEpoch((e) => e + 1) // P0-3：触发视口策略（记忆视口 > 开始节点 1:1 居中）
-      savedRef.current = JSON.stringify({ name: flow.name, description: flow.description, dsl: d, fieldNotes: notes })
+      savedRef.current = JSON.stringify({ name: flow.name, description: flow.description, dsl: d, fieldNotes: notes, tags: flow.tags ?? [] })
       dirtyRef.current = false
       setLastSavedAt(Date.now()) // T7：加载成功视为与服务器同步，状态徽章显示「已保存」
       const vs = await flowApi.versions(flowId)
@@ -405,7 +409,7 @@ export default function FlowEditorPage() {
       if (!dsl) return
       setSaving(true) // M13：请求发出瞬间亮「保存中…」（成功/失败回调后熄灭）
       try {
-        await flowApi.update(flowId, { name, description, dsl: { ...dsl, field_notes: fieldNotes } })
+        await flowApi.update(flowId, { name, description, tags, dsl: { ...dsl, field_notes: fieldNotes } })
         savedRef.current = snapshot()
         dirtyRef.current = false
         setSaveEpoch((e) => e + 1) // 强制重渲染刷新「未保存」标记
@@ -418,7 +422,7 @@ export default function FlowEditorPage() {
         setSaving(false)
       }
     },
-    [dsl, flowId, name, description, fieldNotes, snapshot]
+    [dsl, flowId, name, description, tags, fieldNotes, snapshot]
   )
 
   /** 运行/发布前自动保存（用户要求：运行前提前保存）——有未保存修改时先落库再执行 */
@@ -428,6 +432,32 @@ export default function FlowEditorPage() {
       flash(true, '已自动保存，开始运行')
     }
   }, [save])
+
+  /* ---------- Run31-D：标签 chips 编辑（回车/逗号添加、× 删除、去重/trim/空过滤） ---------- */
+  const commitTagInput = useCallback(() => {
+    const raw = tagInput
+    setTagInput('')
+    const parts = raw
+      .split(/[,，]/) // 兼容中英文逗号（粘贴 "a,b" 一次加两个）
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (!parts.length) return
+    setTags((prev) => {
+      const seen = new Set(prev)
+      const next = [...prev]
+      for (const p of parts) {
+        if (!seen.has(p)) {
+          seen.add(p)
+          next.push(p)
+        }
+      }
+      return next
+    })
+  }, [tagInput])
+
+  const removeTag = useCallback((t: string) => {
+    setTags((prev) => prev.filter((x) => x !== t))
+  }, [])
 
   /* ---------- F3：编辑防抖自动保存（dirty 后 9s 不动自动落库；静默成功，失败 toast + 保持 dirty） ---------- */
   const AUTO_SAVE_DELAY = 9000
@@ -644,10 +674,10 @@ export default function FlowEditorPage() {
       setVersionsOpen(false)
       if (layoutApplied) {
         // 布局是编辑器侧产物：静默落库，保证草稿与画布一致（不误报「未保存」）
-        await flowApi.update(flowId, { name, description, dsl: d })
+        await flowApi.update(flowId, { name, description, tags, dsl: d })
       }
       // 服务端已写草稿：编辑器与之一致，不算未保存
-      savedRef.current = JSON.stringify({ name, description, dsl: d, fieldNotes: notes })
+      savedRef.current = JSON.stringify({ name, description, dsl: d, fieldNotes: notes, tags })
       dirtyRef.current = false
       flash(
         true,
@@ -1333,6 +1363,56 @@ export default function FlowEditorPage() {
                 <RibbonTool icon={RIBBON_ICONS.share} label="分享链接管理" onClick={() => setShareOpen(true)} />
                 <RibbonTool icon={RIBBON_ICONS.archive} label="归档" onClick={() => setConfirmAction('archive')} />
                 <RibbonTool icon={RIBBON_ICONS.trash} label="删除" danger onClick={() => setConfirmAction('delete')} />
+              </RibbonGroup>
+              {/* Run31-D：流程标签编辑——chips 输入（回车/逗号添加、× 删除、去重/trim/空过滤），随保存落库 */}
+              <RibbonGroup>
+                <div className="flex items-center gap-1.5" data-testid="editor-tags">
+                  <span className="flex items-center gap-1 text-[10px] text-[var(--text-3)]" title="流程标签：主题归类（报表/订单/日志…），列表顶部可按标签筛选">
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+                      <path d="M2 2h5l7 7-5 5-7-7V2z M6 5h.01" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                    </svg>
+                    标签
+                  </span>
+                  <div className="flex max-w-80 items-center gap-1 overflow-x-auto py-1">
+                    {tags.map((t) => (
+                      <span
+                        key={t}
+                        data-testid={`editor-tag-${t}`}
+                        className="flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border)] bg-[var(--bg2)] py-px pl-2 pr-0.5 text-[10px] text-[var(--text-2)]"
+                      >
+                        {t}
+                        <button
+                          type="button"
+                          onClick={() => removeTag(t)}
+                          aria-label={`删除标签 ${t}`}
+                          title="删除标签"
+                          className="rounded-full p-0.5 leading-none text-[var(--text-3)] transition-colors hover:bg-[var(--bg3)] hover:text-[var(--danger)]"
+                        >
+                          <svg width="8" height="8" viewBox="0 0 9 9" fill="none">
+                            <path d="M2 2L7 7M7 2L2 7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                          </svg>
+                        </button>
+                      </span>
+                    ))}
+                    <input
+                      value={tagInput}
+                      onChange={(e) => setTagInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ',') {
+                          e.preventDefault()
+                          commitTagInput()
+                        } else if (e.key === 'Backspace' && !tagInput && tags.length) {
+                          removeTag(tags[tags.length - 1])
+                        }
+                      }}
+                      onBlur={commitTagInput}
+                      placeholder={tags.length ? '' : '回车/逗号添加'}
+                      title="输入标签后回车或逗号添加；× 删除；重复/空白自动忽略"
+                      data-testid="editor-tag-input"
+                      className="h-5 w-24 shrink-0 rounded-full border border-dashed border-[var(--border)] bg-transparent px-2 text-[10px] text-[var(--text)] placeholder:text-[var(--text-3)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </div>
+                </div>
               </RibbonGroup>
             </>
           )}

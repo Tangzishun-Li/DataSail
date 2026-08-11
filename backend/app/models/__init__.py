@@ -87,6 +87,9 @@ class Flow(Base):
     # Run27-E：开放端口下架开关（flow 级生命周期治理）——True = 已下架，开放端口触发
     # 路径（POST/GET /api/open/{id}/{version}）统一返回 409；定时任务/Webhook/试运行不受影响
     open_disabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Run31-D 流程标签：字符串列表，默认 []（主题归类：报表/订单/日志…，列表筛选用；
+    # 与 F4 数据源标签同构；存量库由 db._migrate_columns 补列，NULL 在 FlowOut 序列化为 []）
+    tags: Mapped[list] = mapped_column(JSON, default=list)
     owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)

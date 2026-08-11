@@ -86,6 +86,8 @@ export interface Flow {
   starred: boolean
   /** Run27-E：开放端口下架开关（True = 已下架，触发返回 409；调度/Webhook 不受影响） */
   open_disabled?: boolean
+  /** Run31-D：流程标签（字符串列表；列表 chips 展示 + 顶部标签筛选条聚合；旧后端缺失 = 无标签） */
+  tags?: string[]
   /** H6：回收站——非空 = 已软删除（仅回收站视图返回），恢复后清空 */
   deleted_at: string | null
   owner_id: number | null
