@@ -21,6 +21,7 @@ import type {
   StatsOverview,
   StatsTrendItem,
   ApiKeyUsageItem,
+  ApiKeyRunList,
   DeliveryList,
 } from '../types'
 
@@ -612,6 +613,15 @@ export const apiKeyApi = {
     }),
   /** Run24-C：每个 Key 的调用量统计（次数/成功率/近 7 天趋势/首次调用；days = 聚合窗口天数） */
   usage: (days = 30) => api<ApiKeyUsageItem[]>(`/api/apikeys/usage?days=${days}`),
+  /** Run28-B：某 Key 调用明细分页（limit/offset 同 list_runs 风格；status 可选过滤） */
+  runs: (keyId: number, opts: { status?: string; limit?: number; offset?: number } = {}) => {
+    const p = new URLSearchParams()
+    if (opts.status) p.set('status', opts.status)
+    if (opts.limit) p.set('limit', String(opts.limit))
+    if (opts.offset) p.set('offset', String(opts.offset))
+    const qs = p.toString()
+    return api<ApiKeyRunList>(`/api/apikeys/${keyId}/runs${qs ? `?${qs}` : ''}`)
+  },
   /** O7：轮换 Key——同元数据换新密钥体，旧 Key 立即失效；响应含新明文（仅此一次） */
   rotate: (id: number) => api<ApiKeyItem & { key: string }>(`/api/apikeys/${id}/rotate`, { method: 'POST' }),
 }
