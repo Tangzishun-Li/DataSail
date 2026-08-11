@@ -170,6 +170,13 @@ export default function DataSourcesPage() {
   const [loadError, setLoadError] = useState('')
   /** F4：标签筛选（null = 全部） */
   const [filterTag, setFilterTag] = useState<string | null>(null)
+  /** B23：名称搜索——输入即时回显、过滤用 300ms 防抖值（与 tag 筛选 AND 叠加，大小写不敏感） */
+  const [keyword, setKeyword] = useState('')
+  const [debouncedKeyword, setDebouncedKeyword] = useState('')
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedKeyword(keyword), 300)
+    return () => clearTimeout(t)
+  }, [keyword])
   /** W1：浏览表结构弹窗（表列表 → 展开列结构；表名/列名一键复制） */
   const [browsing, setBrowsing] = useState<DataSource | null>(null)
   const [tables, setTables] = useState<TableSchema[] | null>(null)
@@ -372,7 +379,23 @@ export default function DataSourcesPage() {
     items.forEach((ds) => (ds.tags || []).forEach((t) => seen.add(t)))
     return [...seen]
   }, [items])
-  const filteredItems = filterTag ? items.filter((ds) => (ds.tags || []).includes(filterTag)) : items
+  /** B23：名称搜索 + 标签筛选叠加（AND）——先 keyword 后 tag，语义不变；hasFilter 驱动过滤条件指示器 */
+  const hasFilter = debouncedKeyword.trim() !== '' || filterTag !== null
+  /** B23：无匹配 EmptyState 的当前条件描述（如：关键词「x」 + 标签「y」） */
+  const filterDesc = [
+    debouncedKeyword.trim() !== '' ? `关键词「${debouncedKeyword.trim()}」` : '',
+    filterTag ? `标签「${filterTag}」` : '',
+  ]
+    .filter(Boolean)
+    .join(' + ')
+  const filteredItems = useMemo(() => {
+    const q = debouncedKeyword.trim().toLowerCase()
+    return items.filter((ds) => {
+      if (q && !ds.name.toLowerCase().includes(q)) return false
+      if (filterTag && !(ds.tags || []).includes(filterTag)) return false
+      return true
+    })
+  }, [items, debouncedKeyword, filterTag])
   /** H3：上次测试失败的数据源（异常汇总条） */
   const failedItems = items.filter((ds) => ds.last_test_ok === false)
 
@@ -400,6 +423,65 @@ export default function DataSourcesPage() {
             新增数据源
           </button>
         </div>
+      </div>
+
+      {/* B23：名称搜索（300ms 防抖，大小写不敏感）；任一过滤生效时展示当前条件并可一键清除 */}
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <div className="relative">
+          <svg
+            aria-hidden="true"
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+            width="12"
+            height="12"
+            viewBox="0 0 16 16"
+            fill="none"
+          >
+            <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+            <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+          <input
+            data-testid="ds-search"
+            className={`input w-56 pl-7 ${keyword ? 'pr-7' : ''}`}
+            placeholder="搜索数据源名称…"
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+          />
+          {keyword && (
+            <button
+              type="button"
+              onClick={() => setKeyword('')}
+              title="清空搜索"
+              aria-label="清空搜索"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+            >
+              <svg width="9" height="9" viewBox="0 0 9 9" fill="none">
+                <path d="M2 2L7 7M7 2L2 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </button>
+          )}
+        </div>
+        {hasFilter && (
+          <div
+            data-testid="ds-filter-state"
+            className="inline-flex flex-wrap items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] text-[var(--text-2)]"
+          >
+            <span className="text-[var(--text-3)]">过滤：</span>
+            {debouncedKeyword.trim() !== '' && (
+              <span className="rounded-md bg-[var(--bg-hover)] px-1.5 py-0.5">关键词「{debouncedKeyword.trim()}」</span>
+            )}
+            {filterTag && <span className="rounded-md bg-[var(--bg-hover)] px-1.5 py-0.5">标签「{filterTag}」</span>}
+            <button
+              type="button"
+              onClick={() => {
+                setKeyword('')
+                setFilterTag(null)
+              }}
+              className="rounded-md px-1.5 py-0.5 text-[var(--text-info)] transition-colors hover:bg-[var(--bg-hover)]"
+            >
+              清除
+            </button>
+          </div>
+        )}
       </div>
 
       {/* F4：标签筛选条（仅当存在标签时展示；点击切换筛选） */}
@@ -467,12 +549,21 @@ export default function DataSourcesPage() {
           }
         />
       ) : filteredItems.length === 0 ? (
-        <div className="card ds-fade-in flex flex-col items-center gap-2 rounded-[14px] px-6 py-10 text-center">
-          <div className="text-[13px] font-medium text-[var(--text-2)]">没有带「{filterTag}」标签的数据源</div>
-          <button onClick={() => setFilterTag(null)} className="btn text-[11px]">
-            清除筛选
-          </button>
-        </div>
+        <EmptyState
+          title="没有匹配的数据源"
+          description={`当前筛选（${filterDesc}）没有匹配的数据源，试试更换条件或清除筛选。`}
+          action={
+            <button
+              onClick={() => {
+                setKeyword('')
+                setFilterTag(null)
+              }}
+              className="btn"
+            >
+              清除筛选
+            </button>
+          }
+        />
       ) : (
         <div className="ds-fade-in grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {filteredItems.map((ds) => (
