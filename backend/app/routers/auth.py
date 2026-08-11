@@ -63,7 +63,8 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     write_audit(db, user, "login", RESOURCE_AUTH, detail={"username": user.username}, ip=ip)
     db.commit()
     return TokenResponse(
-        access_token=create_access_token(user.id, user.username, user.is_admin)
+        access_token=create_access_token(user.id, user.username, user.is_admin),
+        must_change_password=user.must_change_password,
     )
 
 

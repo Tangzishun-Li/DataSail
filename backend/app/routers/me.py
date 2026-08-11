@@ -53,6 +53,7 @@ def change_password(
     新密码长度由 PasswordChange 校验（≥6 位，不满足返回 422）。
     成功/失败均审计留痕（change_password / change_password_failed），
     与 login_failed 先例一致：只记用户名与失败原因，绝不记录密码原文。
+    O4：改密成功即清强制改密标志（无论改的是不是默认密码——用户已自证掌握新密码）。
     """
     if not verify_password(body.old_password, user.password_hash):
         write_audit(
@@ -63,6 +64,7 @@ def change_password(
         db.commit()
         raise HTTPException(status_code=400, detail="旧密码不正确")
     user.password_hash = hash_password(body.new_password)
+    user.must_change_password = False
     write_audit(
         db, user, "change_password", RESOURCE_USER, user.id,
         detail={"username": user.username}, ip=client_ip(request),

@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { authApi, setMe, setToken } from '../api/client'
+import { authApi, setMe, setMustChangePassword, setToken } from '../api/client'
 
 /* ================= 登录页专属动效（文件内注入一次，不改全局样式） =================
    ds-shake：登录失败错误提示抖动；ds-orb-a/b：背景光晕缓慢漂浮。
@@ -108,13 +108,15 @@ export default function LoginPage() {
     setPhase('loading')
     setError('')
     try {
-      const { access_token } = await authApi.login(username, password)
+      const { access_token, must_change_password } = await authApi.login(username, password)
       setToken(access_token)
       const me = await authApi.me() // 缓存登录态（用户名/角色），供顶栏展示
       setMe({ id: me.id, username: me.username, is_admin: me.is_admin, is_active: me.is_active })
+      // O4：登录响应带强制改密标志 → 本地缓存（设置页横幅刷新后仍显示），并跳转设置页安全 tab
+      setMustChangePassword(must_change_password)
       setPhase('success')
-      // 成功过渡：短暂展示成功态再进入工作台
-      window.setTimeout(() => navigate('/dashboard'), 450)
+      // 成功过渡：短暂展示成功态再进入工作台；首登默认密码 → 强制引导到设置页安全 tab
+      window.setTimeout(() => navigate(must_change_password ? '/settings?tab=security' : '/dashboard'), 450)
     } catch (err: any) {
       setPhase('idle')
       setError(err.message || '登录失败')
