@@ -680,6 +680,8 @@ export const notificationsApi = {
     api<{ count: number }>(`/api/notifications/unread-count${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`),
   markRead: (id: number) => api(`/api/notifications/${id}/read`, { method: 'POST' }),
   markAllRead: () => api<{ updated: number }>('/api/notifications/read-all', { method: 'POST' }),
+  /** Run26-A：删除单条通知（hover ×，二次确认后调用）。他人/不存在的通知后端统一 404。 */
+  deleteNotification: (id: number) => api<{ deleted: boolean }>(`/api/notifications/${id}`, { method: 'DELETE' }),
   /** P2：清理通知——onlyRead=true 清空已读；否则删除 keepDays 天前的已读（未读永不删）。返回 {deleted, remaining} */
   cleanupNotifications: (body: { keepDays?: number; onlyRead?: boolean } = {}) => {
     const payload: Record<string, unknown> = {}

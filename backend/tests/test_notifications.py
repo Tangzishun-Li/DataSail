@@ -683,3 +683,82 @@ def test_open_failure_writes_notification_and_dedupes(client, external_db):
         assert len(rows) == 1  # 1 小时内去重
         assert rows[0].flow_id == flow_id
         assert rows[0].title == "流程「F」开放端口运行失败"
+
+
+# ---------------- Run26-A：单条删除（DELETE /api/notifications/{id}） ----------------
+
+def test_notification_delete_own(client):
+    """删自己的通知成功：返回 {"deleted": true}，列表与未读数联动，写审计。"""
+    token = _login(client)
+    headers = _auth(token)
+    from app import notify
+    from app.models import User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        notify.create_notification(db, user_id=admin.id, kind="run_failed", title="要删的", body="")
+        notify.create_notification(db, user_id=admin.id, kind="key_expiring", title="保留的", body="")
+        db.commit()
+
+    assert client.get("/api/notifications/unread-count", headers=headers).json() == {"count": 2}
+
+    nid = next(n["id"] for n in client.get("/api/notifications", headers=headers).json()["items"] if n["title"] == "要删的")
+    r = client.delete(f"/api/notifications/{nid}", headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"deleted": True}
+
+    rows = client.get("/api/notifications", headers=headers).json()["items"]
+    assert [n["title"] for n in rows] == ["保留的"]
+    assert client.get("/api/notifications/unread-count", headers=headers).json() == {"count": 1}
+
+    # 重复删除同一条 → 404（幂等删除语义：不存在即 404）
+    assert client.delete(f"/api/notifications/{nid}", headers=headers).status_code == 404
+
+    # 审计落 delete/notification 记录，detail 含标题
+    with _db() as db:
+        from app.models import AuditLog
+
+        log = db.query(AuditLog).filter(AuditLog.action == "delete", AuditLog.resource_type == "notification").one()
+        assert log.detail["title"] == "要删的"
+
+
+def test_notification_delete_ownership_and_missing_404(client):
+    """越权/不存在统一 404：删他人通知 404（不泄露存在性），删不存在 404；未读数不受影响。"""
+    token = _login(client)
+    headers = _auth(token)
+    from app import notify
+    from app.models import User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        notify.create_notification(db, user_id=admin.id, kind="run_failed", title="A的", body="")
+        db.commit()
+
+    # 建普通用户 B，自己的通知
+    assert client.post("/api/users", json={"username": "bob", "password": "bob123"}, headers=headers).status_code == 201
+    b_token = client.post("/api/auth/login", json={"username": "bob", "password": "bob123"}).json()["access_token"]
+    b_headers = _auth(b_token)
+    with _db() as db:
+        bob = db.query(User).filter(User.username == "bob").one()
+        notify.create_notification(db, user_id=bob.id, kind="key_expiring", title="B的", body="")
+        db.commit()
+
+    a_nid = client.get("/api/notifications", headers=headers).json()["items"][0]["id"]
+    b_nid = client.get("/api/notifications", headers=b_headers).json()["items"][0]["id"]
+
+    # B 删 A 的通知 → 404；A 的通知仍在（未被 B 改动）
+    assert client.delete(f"/api/notifications/{a_nid}", headers=b_headers).status_code == 404
+    assert [n["title"] for n in client.get("/api/notifications", headers=headers).json()["items"]] == ["A的"]
+    assert client.get("/api/notifications/unread-count", headers=headers).json() == {"count": 1}
+
+    # A 删 B 的通知 → 404；B 的列表不受影响
+    assert client.delete(f"/api/notifications/{b_nid}", headers=headers).status_code == 404
+    assert [n["title"] for n in client.get("/api/notifications", headers=b_headers).json()["items"]] == ["B的"]
+    assert client.get("/api/notifications/unread-count", headers=b_headers).json() == {"count": 1}
+
+    # 不存在 id → 404（谁删都 404）
+    assert client.delete("/api/notifications/99999", headers=headers).status_code == 404
+    assert client.delete("/api/notifications/99999", headers=b_headers).status_code == 404
+
+    # 未登录 → 401
+    assert client.delete(f"/api/notifications/{a_nid}").status_code == 401
