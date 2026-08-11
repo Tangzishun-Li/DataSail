@@ -11,6 +11,8 @@ node_modules
 dist
 dist-ssr
 *.local
+# N4 冒烟：vite dev 独立依赖缓存（多 worktree 并行防踩踏，见 vite.config.ts cacheDir）
+.vite-cache
 
 # Editor directories and files
 .vscode/*

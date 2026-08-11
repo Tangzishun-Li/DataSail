@@ -469,7 +469,8 @@ async def trigger_webhook(
             output_preview=build_output_preview(attempt.output),
         )
         # M2：响应带 run_id，前端「测试触发」可直达调用记录
-        resp = {"run_id": run.id, "output": attempt.output, "duration_ms": attempt.latency_ms}
+        # N4：recorded 标记确认本次触发已落运行历史
+        resp = {"run_id": run.id, "output": attempt.output, "duration_ms": attempt.latency_ms, "recorded": True}
         # L1：配置签名密钥 → 响应带签名头（签名输入 = str(ts) + "." + 响应体原文，
         # 与 Starlette JSONResponse 序列化参数保持一致，保证签的就是发出的字节）
         if w.secret_enc:
@@ -489,7 +490,7 @@ async def trigger_webhook(
 
     # 全部尝试失败：最后失败原因落运行历史 + 站内通知（run_failed，同流程 1h 去重）
     error = attempt.detail or "投递失败"
-    record_run(
+    run = record_run(
         db,
         run=run,
         flow_id=flow.id,
@@ -507,7 +508,12 @@ async def trigger_webhook(
     )
     notify_run_failed(db, flow, version=flow.current_version, error=error)
     db.commit()
-    raise HTTPException(status_code=attempt.status_code, detail=error)
+    # N4：失败路径也回显 run_id（响应头，保持 {"detail": ...} 体形状不变）
+    raise HTTPException(
+        status_code=attempt.status_code,
+        detail=error,
+        headers={"X-DataSail-Run-Id": str(run.id)},
+    )
 
 
 # ---------- 投递日志（I3） ----------

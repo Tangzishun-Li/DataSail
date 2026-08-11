@@ -97,9 +97,13 @@ def test_webhook_success_logs_single_delivery(client):
     assert r.status_code == 200, r.text
     data = r.json()
     assert data["output"]["count"] == 2
-    # M2：成功响应带 run_id，且与运行历史一致
+    # M2：成功响应带 run_id，且与运行历史一致；N4：recorded 标记 + 与历史最新一条一致
     assert isinstance(data["run_id"], int)
+    assert data["run_id"] > 0
+    assert data["recorded"] is True
     assert data["duration_ms"] >= 0
+    runs = client.get("/api/runs?source=webhook", headers=_auth(token)).json()
+    assert runs["items"][0]["id"] == data["run_id"]
 
     rows = _deliveries(client, token, flow_id)
     assert len(rows) == 1
@@ -140,6 +144,9 @@ def test_webhook_failure_retries_then_notifies(client, monkeypatch):
     r = client.post(url, json={})
     assert r.status_code == 400, r.text
     assert "数据源" in r.json()["detail"]
+    # N4：失败路径响应头带 run_id（记录已落），body 形状不变
+    run_id = int(r.headers["X-DataSail-Run-Id"])
+    assert run_id > 0
 
     # 每次尝试落一条：1 初始 + 3 重试 = 4 条，全部 failed，序号 1..4
     rows = _deliveries(client, token, flow_id)
@@ -164,6 +171,7 @@ def test_webhook_failure_retries_then_notifies(client, monkeypatch):
     runs = [x for x in r.json()["items"] if x["flow_id"] == flow_id]
     assert len(runs) == 1
     assert runs[0]["status"] == "error"
+    assert runs[0]["id"] == run_id  # N4：响应头 run_id 与落库记录一致
 
     # 再去重：1 小时内重复失败不再刷通知（去重策略与 open 端口一致）
     r = client.post(url, json={})

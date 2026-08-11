@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
 from ..engine.dsl import Flow as FlowModel
-from ..models import Flow, FlowVersion, User
+from ..models import Flow, FlowRun, FlowVersion, User
 from ..ratelimit import check_rate_limit
 from ..run_snapshot import node_outputs_snapshot
 from ..run_snapshot import output_preview as build_output_preview
@@ -69,9 +69,12 @@ def _record(
     node_outputs: dict | None = None,
     node_durations: dict | None = None,
     result_snapshot: dict | None = None,
-) -> None:
-    """写一条运行历史（A5 统一走 runner.record_run：error 截断 + D2 快照自动构建；S2 脱敏入参/输出预览）。"""
-    record_run(
+) -> FlowRun:
+    """写一条运行历史并返回 FlowRun（N4：响应需回显 run_id）。
+
+    A5 统一走 runner.record_run：error 截断 + D2 快照自动构建；S2 脱敏入参/输出预览。
+    """
+    return record_run(
         db,
         flow_id=flow_id,
         version=version,
@@ -128,7 +131,7 @@ def _check_key(api_key, flow_id: int, db: Session) -> int:
             api_key.flow_id,
             api_key.id,
         )
-        record_run(
+        run = record_run(
             db,
             flow_id=api_key.flow_id,  # 限流发生在取版本前，用作用域绑定的流程兜底
             version="",
@@ -137,7 +140,12 @@ def _check_key(api_key, flow_id: int, db: Session) -> int:
             status="rate_limited",
             params_keys=[],
         )
-        raise HTTPException(status_code=429, detail="请求过于频繁，触发限流")
+        # N4：限流记录同样落库（status=rate_limited），响应头回显 run_id 便于调用方核对
+        raise HTTPException(
+            status_code=429,
+            detail="请求过于频繁，触发限流",
+            headers={"X-DataSail-Run-Id": str(run.id)},
+        )
     return remaining
 
 
@@ -155,7 +163,7 @@ def _authorize(caller: tuple[str, Any], flow_id: int, db: Session) -> int:
         raise HTTPException(status_code=404, detail="流程不存在")
     allowed, remaining = check_rate_limit(f"user:{ident.id}", _USER_RATE_LIMIT)
     if not allowed:
-        _record(
+        run = _record(
             db,
             flow_id=flow_id,
             version="",
@@ -163,7 +171,12 @@ def _authorize(caller: tuple[str, Any], flow_id: int, db: Session) -> int:
             status="rate_limited",
             params_keys=[],
         )
-        raise HTTPException(status_code=429, detail="请求过于频繁，触发限流")
+        # N4：限流记录同样落库，响应头回显 run_id
+        raise HTTPException(
+            status_code=429,
+            detail="请求过于频繁，触发限流",
+            headers={"X-DataSail-Run-Id": str(run.id)},
+        )
     return remaining
 
 
@@ -338,12 +351,14 @@ def _csv_response(
     *,
     total: int | None = None,
     truncated: bool = False,
+    run_id: int | None = None,
 ) -> Response:
     """列表输出 → CSV 下载响应。
 
     I5：超 MAX_STREAM_ROWS 时调用方已截断 records，这里通过响应头透出 meta 提示：
     X-DataSail-Total（全量行数）、X-DataSail-Truncated（是否截断）、
     X-DataSail-Truncated-At（截断位置行数）。
+    N4：CSV 体无法带 JSON meta，run_id 走响应头（X-DataSail-Run-Id / X-DataSail-Recorded）。
     """
     body = "\ufeff" + _to_csv(records)
     headers = {
@@ -353,6 +368,9 @@ def _csv_response(
         headers["X-DataSail-Total"] = str(total)
         headers["X-DataSail-Truncated"] = "true"
         headers["X-DataSail-Truncated-At"] = str(_MAX_STREAM_ROWS)
+    if run_id is not None:
+        headers["X-DataSail-Run-Id"] = str(run_id)
+        headers["X-DataSail-Recorded"] = "true"
     return Response(
         content=body,
         media_type="text/csv; charset=utf-8",
@@ -501,7 +519,7 @@ def _handle_open(
             api_key_id,
             error[:300],
         )
-        record_run(
+        run = record_run(
             db,
             run=run,
             flow_id=flow_id,
@@ -525,7 +543,12 @@ def _handle_open(
         if flow is not None:
             notify_run_failed(db, flow, version=version, error=error)
             db.commit()
-        raise HTTPException(status_code=400, detail=error)
+        # N4：错误路径也回显 run_id（响应头，保持 {"detail": ...} 体形状不变）
+        raise HTTPException(
+            status_code=400,
+            detail=error,
+            headers={"X-DataSail-Run-Id": str(run.id)},
+        )
 
     output = executed["output"]
     records, wrapped = _extract_records(output)
@@ -538,7 +561,7 @@ def _handle_open(
         row_count,
         api_key_id,
     )
-    record_run(
+    run = record_run(
         db,
         run=run,
         flow_id=flow_id,
@@ -558,6 +581,7 @@ def _handle_open(
         output_preview=build_output_preview(output),
         result_snapshot=build_snapshot(output),
     )
+    run_id = run.id  # N4：响应回显本次触发生成的 FlowRun.id
 
     # chart 导出：流程最终输出为「图表」节点时，返回可复用渲染的 chart 配置 JSON
     if fmt == "chart":
@@ -572,6 +596,8 @@ def _handle_open(
             "version": version,
             "duration_ms": executed["duration_ms"],
             "format": "chart",
+            "run_id": run_id,
+            "recorded": True,
         }
         return Response(
             content=json.dumps({"result": chart, "meta": meta}, ensure_ascii=False),
@@ -586,14 +612,17 @@ def _handle_open(
     if executed["outputs"]:
         meta_extra["outputs"] = sorted(executed["outputs"])
         meta_extra["output"] = output_node or "last"
+    # N4：本次触发的运行记录 id 随 meta 回显，调用方可与运行历史关联
+    meta_extra["run_id"] = run_id
+    meta_extra["recorded"] = True
 
     # CSV 导出优先（输出含记录列表时；I5：超行数上限截断 + 响应头提示）
     if records is not None and _wants_csv(accept, fmt):
         total = len(records)
         rows, truncated = _stream_rows(records)
         if truncated:
-            return _csv_response(rows, flow_id, version, total=total, truncated=True)
-        return _csv_response(records, flow_id, version)
+            return _csv_response(rows, flow_id, version, total=total, truncated=True, run_id=run_id)
+        return _csv_response(records, flow_id, version, run_id=run_id)
 
     # stream=1：Transfer-Encoding: chunked，行级边序列化边 flush（超限截断，meta 提示）
     if stream:
@@ -834,6 +863,8 @@ def _generate_openapi(flow: Flow, dsl: dict, version: str) -> dict:
                     "flow_id": {"type": "integer"},
                     "version": {"type": "string"},
                     "duration_ms": {"type": "integer", "description": "耗时（毫秒）"},
+                    "run_id": {"type": "integer", "description": "本次触发写入的运行记录 id（与「运行监控」列表对应，可关联查询）"},
+                    "recorded": {"type": "boolean", "description": "本次调用是否已写入运行历史（恒为 true）"},
                     "total": {"type": "integer", "description": "总行数（分页或流式时返回）"},
                     "page": {"type": "integer"},
                     "page_size": {"type": "integer"},
