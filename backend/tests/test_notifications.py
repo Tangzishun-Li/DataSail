@@ -398,6 +398,194 @@ def test_scan_key_warnings(client):
         assert db.query(Notification).filter(Notification.kind == "key_expiring").count() == 3
 
 
+# ---------------- P2 清理（cleanup）：清空已读 / 清理 N 天前 ----------------
+
+def _mk_notification(db, user_id, title="N", *, age_days=0, read=False, kind="run_failed"):
+    """造一条通知并直接改写 created_at / read_at（时间戳/已读态由测试控制）。"""
+    from app import notify
+
+    n = notify.create_notification(db, user_id=user_id, kind=kind, title=title, body="")
+    n.created_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=age_days)
+    if read:
+        n.read_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.commit()
+    return n
+
+
+def test_cleanup_only_read_clears_read_keeps_unread(client):
+    """only_read=true：清掉全部已读，未读一条不动；返回 deleted/remaining。"""
+    token = _login(client)
+    headers = _auth(token)
+    from app.models import User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        _mk_notification(db, admin.id, "已读1", read=True)
+        _mk_notification(db, admin.id, "已读2", age_days=90, read=True)
+        _mk_notification(db, admin.id, "未读1", age_days=90)  # 老未读也不动
+        _mk_notification(db, admin.id, "未读2")
+
+    r = client.post("/api/notifications/cleanup", json={"only_read": True}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"deleted": 2, "remaining": 2}
+
+    titles = [n["title"] for n in client.get("/api/notifications", headers=headers).json()]
+    assert sorted(titles) == ["未读1", "未读2"]
+    assert client.get("/api/notifications/unread-count", headers=headers).json() == {"count": 2}
+
+
+def test_cleanup_keep_days_window_and_cutoff(client):
+    """only_read=false（keep_days=30）：30 天内已读保留，早于 cutoff 的已读删除。"""
+    token = _login(client)
+    headers = _auth(token)
+    from app.models import User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        _mk_notification(db, admin.id, "近5天已读", age_days=5, read=True)
+        _mk_notification(db, admin.id, "近29天已读", age_days=29, read=True)  # 窗口内边缘
+        _mk_notification(db, admin.id, "31天已读", age_days=31, read=True)  # 窗口外边缘
+        _mk_notification(db, admin.id, "90天已读", age_days=90, read=True)
+
+    r = client.post(
+        "/api/notifications/cleanup", json={"keep_days": 30, "only_read": False}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert r.json() == {"deleted": 2, "remaining": 2}
+
+    titles = [n["title"] for n in client.get("/api/notifications", headers=headers).json()]
+    assert sorted(titles) == ["近29天已读", "近5天已读"]
+
+
+def test_cleanup_keep_days_never_deletes_unread(client):
+    """keep_days 模式下未读一律不删——无论多老（未读是用户待办信号）。"""
+    token = _login(client)
+    headers = _auth(token)
+    from app.models import User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        _mk_notification(db, admin.id, "老未读", age_days=400)
+        _mk_notification(db, admin.id, "老已读", age_days=400, read=True)
+
+    r = client.post(
+        "/api/notifications/cleanup", json={"keep_days": 30, "only_read": False}, headers=headers
+    )
+    assert r.json() == {"deleted": 1, "remaining": 1}
+    rows = client.get("/api/notifications", headers=headers).json()
+    assert [n["title"] for n in rows] == ["老未读"]
+
+
+def test_cleanup_ownership_isolation(client):
+    """越权隔离：A 的清理只动 A 自己的通知，B 不受影响（管理员同样不越界）。"""
+    token = _login(client)
+    headers = _auth(token)
+    from app.models import User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        _mk_notification(db, admin.id, "A已读", read=True)
+        _mk_notification(db, admin.id, "A未读")
+
+    # 建普通用户 B，两条通知（一读一未读）
+    assert client.post("/api/users", json={"username": "bob", "password": "bob123"}, headers=headers).status_code == 201
+    b_token = client.post("/api/auth/login", json={"username": "bob", "password": "bob123"}).json()["access_token"]
+    b_headers = _auth(b_token)
+    with _db() as db:
+        bob = db.query(User).filter(User.username == "bob").one()
+        _mk_notification(db, bob.id, "B已读", read=True)
+        _mk_notification(db, bob.id, "B未读")
+
+    # B 清理 only_read=true → 只删 B 自己的已读
+    r = client.post("/api/notifications/cleanup", json={"only_read": True}, headers=b_headers)
+    assert r.json() == {"deleted": 1, "remaining": 1}
+    assert [n["title"] for n in client.get("/api/notifications", headers=b_headers).json()] == ["B未读"]
+    # A 的列表毫发无损
+    a_titles = [n["title"] for n in client.get("/api/notifications", headers=headers).json()]
+    assert sorted(a_titles) == ["A已读", "A未读"]
+
+    # 反过来：管理员 A 清理（keep_days 极长窗口）也不碰 B
+    r = client.post("/api/notifications/cleanup", json={"only_read": True}, headers=headers)
+    assert r.json() == {"deleted": 1, "remaining": 1}
+    assert [n["title"] for n in client.get("/api/notifications", headers=b_headers).json()] == ["B未读"]
+
+
+def test_cleanup_writes_audit(client):
+    """审计落 cleanup/notification 记录，detail 含删除数与策略参数。"""
+    token = _login(client)
+    headers = _auth(token)
+    from app.models import User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        _mk_notification(db, admin.id, "已读", age_days=31, read=True)  # 30 天窗口外，会被删
+
+    client.post(
+        "/api/notifications/cleanup", json={"keep_days": 30, "only_read": False}, headers=headers
+    )
+
+    with _db() as db:
+        from app.models import AuditLog
+
+        log = db.query(AuditLog).filter(AuditLog.action == "cleanup").one()
+        assert log.resource_type == "notification"
+        assert log.user_id is not None
+        assert log.detail["count"] == 1
+        assert log.detail["remaining"] == 0
+        assert log.detail["only_read"] is False
+        assert log.detail["keep_days"] == 30
+
+
+def test_cleanup_param_validation(client):
+    """参数校验：keep_days 负数 / 0 → 422；未登录 → 401。"""
+    token = _login(client)
+    headers = _auth(token)
+    assert client.post("/api/notifications/cleanup", json={"keep_days": -1}, headers=headers).status_code == 422
+    assert client.post("/api/notifications/cleanup", json={"keep_days": 0}, headers=headers).status_code == 422
+    assert client.post("/api/notifications/cleanup", json={"keep_days": 30}).status_code == 401
+    # 空 body 用默认值（keep_days=30, only_read=false）也能跑
+    with _db() as db:
+        from app.models import User
+
+        admin = db.query(User).filter(User.username == "admin").one()
+        _mk_notification(db, admin.id, "老已读", age_days=100, read=True)
+    r = client.post("/api/notifications/cleanup", json={}, headers=headers)
+    assert r.status_code == 200 and r.json() == {"deleted": 1, "remaining": 0}
+
+
+def test_cleanup_idempotent_and_all_admin_only(client):
+    """重复清理 deleted=0；all=true 仅管理员可用（普通用户 403），管理员可全局清理。"""
+    token = _login(client)
+    headers = _auth(token)
+    from app.models import User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        _mk_notification(db, admin.id, "A已读", read=True)
+    assert client.post("/api/notifications/cleanup", json={"only_read": True}, headers=headers).json() == {
+        "deleted": 1, "remaining": 0
+    }
+    # 幂等：再清一次 0 条
+    assert client.post("/api/notifications/cleanup", json={"only_read": True}, headers=headers).json() == {
+        "deleted": 0, "remaining": 0
+    }
+
+    # 普通用户 all=true → 403
+    assert client.post("/api/users", json={"username": "bob", "password": "bob123"}, headers=headers).status_code == 201
+    b_token = client.post("/api/auth/login", json={"username": "bob", "password": "bob123"}).json()["access_token"]
+    b_headers = _auth(b_token)
+    with _db() as db:
+        bob = db.query(User).filter(User.username == "bob").one()
+        _mk_notification(db, bob.id, "B已读", read=True)
+    assert client.post("/api/notifications/cleanup", json={"all": True}, headers=b_headers).status_code == 403
+
+    # 管理员 all=true：全局清理（B 的已读也被删）
+    r = client.post("/api/notifications/cleanup", json={"only_read": True, "all": True}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"deleted": 1, "remaining": 0}
+    assert client.get("/api/notifications", headers=b_headers).json() == []
+
+
 # ---------------- 失败埋点集成 ----------------
 
 def test_schedule_failure_writes_notification_after_retries_exhausted(client, external_db):
