@@ -981,6 +981,13 @@ export default function MonitorPage() {
   const [batchRerunning, setBatchRerunning] = useState(false)
   const [batchRerunProgress, setBatchRerunProgress] = useState<{ done: number; total: number } | null>(null)
 
+  // Run27-B：批量删除——确认弹窗列出影响面（选中行快照），执行后按 {deleted, skipped} 精确反馈
+  const [batchDeleteTargets, setBatchDeleteTargets] = useState<FlowRun[] | null>(null)
+  const [batchDeleting, setBatchDeleting] = useState(false)
+  // Run27-B：条件清理（筛选后「清理筛选结果」）——仅 status 筛选生效时出现
+  const [filterClearing, setFilterClearing] = useState(false)
+  const [filterClearOpen, setFilterClearOpen] = useState(false)
+
   // S2：最近运行列表（全部来源，点行进详情抽屉）
   const [recent, setRecent] = useState<FlowRun[] | null>(null)
   const [recentError, setRecentError] = useState('')
@@ -1296,6 +1303,13 @@ export default function MonitorPage() {
 
   const flowNameMap = useMemo(() => new Map(flows.map((f) => [f.id, f.name])), [flows])
 
+  // Run27-B：批量删除确认弹窗的影响面构成（按状态计数），随选中行快照派生
+  const deleteBreakdown = useMemo(() => {
+    const m = new Map<string, number>()
+    for (const r of batchDeleteTargets ?? []) m.set(r.status, (m.get(r.status) ?? 0) + 1)
+    return [...m.entries()].map(([s, n]) => `${STATUS_LABEL[s] ?? s} ${n}`).join(' · ')
+  }, [batchDeleteTargets])
+
   const openDetail = async (r: FlowRun) => {
     setDetail(r)
     setDetailLoading(true)
@@ -1415,6 +1429,46 @@ export default function MonitorPage() {
       toast.info(`跳过 ${skipped.length} 条不可重跑：${reasons}`)
     }
   }, [batchRerunning, pageItems, selectedIds, loadRuns, load])
+
+  /** Run27-B：批量删除选中运行（确认弹窗 → POST /api/runs/batch-delete → 按 {deleted, skipped} 精确反馈）。
+   *  后端逐条校验归属：越权/不存在自动跳过；结束后清空选中并刷新列表与统计。 */
+  const doBatchDelete = useCallback(async () => {
+    if (!batchDeleteTargets || batchDeleteTargets.length === 0 || batchDeleting) return
+    setBatchDeleting(true)
+    try {
+      const r = await runsApi.batchDelete({ ids: batchDeleteTargets.map((x) => x.id) })
+      const skippedText = r.skipped.length ? `，${r.skipped.length} 条跳过（无权限或不存在）` : ''
+      toast.success(`已删除 ${r.deleted} 条运行记录${skippedText}`)
+      setBatchDeleteTargets(null)
+      setSelectedIds(new Set())
+      loadRuns()
+      load()
+      loadTrend()
+    } catch (e: any) {
+      toast.error(`批量删除失败：${e.message || '网络错误'}`)
+    } finally {
+      setBatchDeleting(false)
+    }
+  }, [batchDeleteTargets, batchDeleting, loadRuns, load, loadTrend])
+
+  /** Run27-B：条件清理——按当前状态筛选删除全部历史（全量，不受本页/窗口限制），确认后执行 */
+  const doFilterClear = useCallback(async () => {
+    if (!statusFilter || filterClearing) return
+    setFilterClearing(true)
+    try {
+      const r = await runsApi.batchDelete({ filter: { status: statusFilter } })
+      toast.success(r.deleted > 0 ? `已清理 ${r.deleted} 条「${STATUS_LABEL[statusFilter] ?? statusFilter}」运行记录` : '没有符合筛选条件的运行记录')
+      setFilterClearOpen(false)
+      setSelectedIds(new Set())
+      loadRuns()
+      load()
+      loadTrend()
+    } catch (e: any) {
+      toast.error(`清理失败：${e.message || '网络错误'}`)
+    } finally {
+      setFilterClearing(false)
+    }
+  }, [statusFilter, filterClearing, loadRuns, load, loadTrend])
 
   /** H1：删除单条运行记录（确认弹窗 → 调接口 → 刷新列表与统计） */
   const doDeleteRun = useCallback(async () => {
@@ -1815,6 +1869,18 @@ export default function MonitorPage() {
                 onChange={(v) => changeFlowFilter(String(v))}
               />
             </div>
+            {/* Run27-B：条件清理入口——状态筛选生效时出现（status=error 等），删除全部符合该状态的记录 */}
+            {statusFilter && (
+              <button
+                onClick={() => setFilterClearOpen(true)}
+                disabled={filterClearing}
+                className="btn px-2.5 py-1 text-[11px] !border-[var(--danger)]/50 !text-[var(--danger)] hover:!bg-[var(--danger-soft)]"
+                title={`删除全部「${STATUS_LABEL[statusFilter] ?? statusFilter}」状态的运行记录（全量历史，不受当前窗口/分页限制，不可恢复）`}
+                data-testid="btn-clear-filter"
+              >
+                清理筛选结果
+              </button>
+            )}
           </div>
         </div>
 
@@ -1839,9 +1905,19 @@ export default function MonitorPage() {
             >
               {batchRerunning && batchRerunProgress ? `重跑中 ${batchRerunProgress.done}/${batchRerunProgress.total}` : `重跑 ${rerunnableSelected} 条`}
             </button>
+            {/* Run27-B：批量删除——确认弹窗列出影响面（状态构成 + 明细列表），防误删 */}
+            <button
+              onClick={() => setBatchDeleteTargets(pageItems.filter((r) => selectedIds.has(r.id)))}
+              disabled={batchDeleting}
+              className="btn px-2.5 py-1 text-[11px] !border-[var(--danger)]/50 !text-[var(--danger)] hover:!bg-[var(--danger-soft)]"
+              title="删除选中的运行记录（不可恢复，含结果快照 / 节点输出）"
+              data-testid="btn-batch-delete"
+            >
+              {batchDeleting ? '删除中…' : `删除 ${selectedIds.size} 条`}
+            </button>
             <button
               onClick={() => setSelectedIds(new Set())}
-              disabled={batchRerunning}
+              disabled={batchRerunning || batchDeleting}
               className="btn btn-ghost ml-auto px-2.5 py-1 text-[11px]"
             >
               取消选择
@@ -1913,22 +1989,20 @@ export default function MonitorPage() {
                 {pageItems.map((r) => (
                   <tr
                     key={r.id}
-                    className="cursor-pointer odd:bg-white/[0.02]"
-                    onClick={() => openDetail(r)}
-                    title="点击查看运行详情（入参/出参/节点耗时瀑布）"
+                    className={`cursor-pointer odd:bg-white/[0.02] ${selectedIds.size > 0 ? 'hover:bg-[var(--bg2)]' : ''}`}
+                    // Run27-B：复用 FlowsPage K1 交互——有选中时行点击切换勾选（防批量操作途中误导航），无选中时进详情
+                    onClick={() => (selectedIds.size > 0 ? toggleSelectOne(r.id) : openDetail(r))}
+                    title={selectedIds.size > 0 ? '批量选择模式：点击行切换勾选' : '点击查看运行详情（入参/出参/节点耗时瀑布）'}
                   >
                     <td className="px-3 py-2">
                       <RunCheck
                         checked={selectedIds.has(r.id)}
-                        disabled={!isRerunnable(r)}
                         highlight={isRerunnable(r)}
                         onChange={() => toggleSelectOne(r.id)}
                         title={
-                          isRerunnable(r)
-                            ? selectedIds.has(r.id)
-                              ? `取消选择运行 #${r.id}（失败，可批量重跑）`
-                              : `选择运行 #${r.id}（失败，可批量重跑）`
-                            : `运行 #${r.id} 状态「${STATUS_LABEL[r.status] ?? r.status}」，不可批量重跑`
+                          selectedIds.has(r.id)
+                            ? `取消选择运行 #${r.id}（${STATUS_LABEL[r.status] ?? r.status}）`
+                            : `选择运行 #${r.id}（${STATUS_LABEL[r.status] ?? r.status}${isRerunnable(r) ? '，可批量重跑' : ''}）`
                         }
                         testId={`run-check-${r.id}`}
                       />
@@ -2103,6 +2177,59 @@ export default function MonitorPage() {
           }
           onConfirm={doDeleteRun}
           onClose={() => setDeletingRun(null)}
+        />
+      )}
+
+      {/* Run27-B：批量删除确认弹窗——列出影响面（状态构成 + 明细列表），防误删 */}
+      {batchDeleteTargets && batchDeleteTargets.length > 0 && (
+        <ConfirmDialog
+          title="批量删除运行记录"
+          danger
+          confirmText={`删除 ${batchDeleteTargets.length} 条`}
+          message={
+            <>
+              <div className="mb-2 text-[13px] leading-relaxed text-[var(--text-danger)]">
+                将删除选中的 <span className="font-mono">{batchDeleteTargets.length}</span> 条运行记录，
+                此操作不可恢复，运行详情 / 结果快照 / 节点输出将一并删除。
+              </div>
+              <div className="mb-2 text-[11px] text-[var(--text-3)]">
+                影响面：{deleteBreakdown}（无权限 / 不存在的记录会自动跳过）
+              </div>
+              <ul className="max-h-40 overflow-y-auto rounded-md border border-[var(--border)] bg-[var(--bg2)] px-2.5 py-1.5 text-[11px] leading-relaxed text-[var(--text-2)]">
+                {batchDeleteTargets.slice(0, 8).map((r) => (
+                  <li key={r.id} className="flex items-center gap-2">
+                    <span className="font-mono text-[var(--text-3)]">#{r.id}</span>
+                    <span className="font-mono">{fmtTime(r.created_at)}</span>
+                    <span className="truncate">{flowNameMap.get(r.flow_id ?? -1) ?? `#${r.flow_id}`}</span>
+                    <span className="ml-auto shrink-0">{STATUS_LABEL[r.status] ?? r.status}</span>
+                  </li>
+                ))}
+                {batchDeleteTargets.length > 8 && (
+                  <li className="pt-1 text-[var(--text-3)]">…等共 {batchDeleteTargets.length} 条</li>
+                )}
+              </ul>
+            </>
+          }
+          onConfirm={doBatchDelete}
+          onClose={() => setBatchDeleteTargets(null)}
+        />
+      )}
+
+      {/* Run27-B：条件清理确认弹窗——按当前状态筛选删除全部历史 */}
+      {filterClearOpen && statusFilter && (
+        <ConfirmDialog
+          title="清理筛选结果"
+          danger
+          confirmText="确认清理"
+          message={
+            <>
+              将删除全部「<span className="font-medium">{STATUS_LABEL[statusFilter] ?? statusFilter}</span>」
+              状态的运行记录（全量历史，不受当前窗口 / 分页限制），
+              此操作不可恢复，运行详情 / 结果快照 / 节点输出将一并删除。
+            </>
+          }
+          onConfirm={doFilterClear}
+          onClose={() => setFilterClearOpen(false)}
         />
       )}
 

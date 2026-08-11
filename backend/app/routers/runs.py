@@ -55,6 +55,25 @@ class CleanupBody(BaseModel):
     keep_recent: int = Field(default=100, ge=0, le=100000)
 
 
+class RunDeleteFilter(BaseModel):
+    """Run27-B 条件清理筛选：status 精确匹配；older_than_days = 早于 N 天
+    （UTC naive 口径，与 created_at 列一致）。两者可组合，均可省略。"""
+
+    status: str | None = None
+    older_than_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class BatchRunDeleteBody(BaseModel):
+    """Run27-B 批量删除运行历史：ids 与 filter 二选一。
+
+    - ids：逐条校验归属（管理员全量 / 普通用户仅自己流程），越权或不存在跳过；
+    - filter：按状态 / 早于 N 天筛选后删除，普通用户仅作用自己流程的运行。
+    """
+
+    ids: list[int] | None = None
+    filter: RunDeleteFilter | None = None
+
+
 def _row(r: FlowRun, flow_name: str | None = None) -> dict:
     return {
         "id": r.id,
@@ -270,6 +289,92 @@ def delete_run(
     db.delete(r)
     db.commit()
     logger.info("run deleted run_id=%s flow_id=%s user=%s", run_id, r.flow_id, user.username)
+
+
+@router.post("/batch-delete")
+def batch_delete_runs(
+    body: BatchRunDeleteBody,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run27-B 批量删除运行历史：ids 与 filter 二选一，逐条校验归属。
+
+    - ids 模式：同请求内重复 id 只处理一次；不存在 → skipped(not_found)，
+      他人流程（或 flow_id 为空的孤儿行）→ skipped(forbidden)，与 flows K1 同口径；
+    - filter 模式：status 精确匹配 + older_than_days（早于 N 天，UTC naive），
+      普通用户仅作用自己流程的运行（内连接排除孤儿行），管理员全量；
+    - 审计：ids 模式每条删除落一行（resource_id=run id，batch=True）；
+      filter 模式汇总一行（resource_id=None，detail 记 count/筛选条件）。
+    """
+    if (body.ids is not None) == (body.filter is not None):
+        raise HTTPException(status_code=422, detail="ids 与 filter 必须二选一")
+    if body.ids is not None:
+        if not body.ids:
+            raise HTTPException(status_code=422, detail="ids 不能为空")
+        seen: set[int] = set()
+        deleted = 0
+        skipped: list[dict[str, Any]] = []
+        for run_id in body.ids:
+            if run_id in seen:  # 同一请求内重复 id 只处理一次
+                continue
+            seen.add(run_id)
+            r = db.get(FlowRun, run_id)
+            if r is None:
+                skipped.append({"id": run_id, "reason": "not_found"})
+                continue
+            if not user.is_admin:
+                if r.flow_id is None:
+                    skipped.append({"id": run_id, "reason": "forbidden"})
+                    continue
+                flow = db.get(Flow, r.flow_id)
+                if flow is None or flow.owner_id != user.id:
+                    skipped.append({"id": run_id, "reason": "forbidden"})
+                    continue
+            write_audit(
+                db, user, "delete", "run", r.id,
+                {"flow_id": r.flow_id, "source": r.source, "status": r.status, "batch": True},
+                ip=client_ip(request),
+            )
+            db.delete(r)
+            deleted += 1
+        db.commit()
+        logger.info(
+            "runs batch-deleted count=%s skipped=%s user=%s",
+            deleted, len(skipped), user.username,
+        )
+        return {"deleted": deleted, "skipped": skipped}
+    # filter 模式：条件筛选后删除，scope 与 cleanup 一致
+    q = db.query(FlowRun)
+    if not user.is_admin:
+        q = q.join(Flow, Flow.id == FlowRun.flow_id).filter(Flow.owner_id == user.id)
+    if body.filter and body.filter.status:
+        q = q.filter(FlowRun.status == body.filter.status)
+    if body.filter and body.filter.older_than_days is not None:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=body.filter.older_than_days)
+        q = q.filter(FlowRun.created_at < cutoff.replace(tzinfo=None))
+    victims = q.all()
+    for r in victims:
+        db.delete(r)
+    write_audit(
+        db, user, "delete", "run", None,
+        {
+            "count": len(victims),
+            "status": body.filter.status if body.filter else None,
+            "older_than_days": body.filter.older_than_days if body.filter else None,
+            "batch": True,
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
+    logger.info(
+        "runs batch-deleted by filter count=%s status=%s older_than_days=%s user=%s",
+        len(victims),
+        body.filter.status if body.filter else None,
+        body.filter.older_than_days if body.filter else None,
+        user.username,
+    )
+    return {"deleted": len(victims), "skipped": []}
 
 
 @router.post("/{run_id}/rerun")
