@@ -102,6 +102,28 @@ class Engine:
                         out = execute_start(StartConfig(**node.config), params)
                         param_ctx = out.records[0] if out.records else {}
                     continue
+                # Run21-D：禁用节点（enabled=False）——跳过逻辑执行，输出透传上游输入：
+                # 单输入节点直接透传；多输入取第一个非空上游帧；无输入 = 空帧。
+                # 不进 node_status（试运行面板按「未执行」呈现，不参与失败计数/着色），
+                # 但照常写 frames / node_outputs，下游连线数据流经它继续。
+                if not node.enabled:
+                    inputs = self._collect_inputs(flow, node, frames, routes)
+                    merged = _merge_inputs(inputs)
+                    if node.type == "branch":
+                        # 分支被禁用：不判断条件，全部出边无条件直通（上游帧原样下发）
+                        out = merged
+                        for e in outgoing_edges(flow, node.id):
+                            slot = f"{e.target}:in"
+                            routes[slot] = _concat_route(routes.get(slot), merged)
+                    else:
+                        out = next(
+                            (f for f in inputs if f.schema or f.records),
+                            DataFrame.empty(),
+                        )
+                    frames[node.id] = out
+                    result.node_outputs[node.id] = out
+                    result.node_durations[node.id] = 0
+                    continue
                 node_t0 = time.perf_counter()
                 try:
                     inputs = self._collect_inputs(flow, node, frames, routes)

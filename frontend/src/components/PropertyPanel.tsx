@@ -13,7 +13,7 @@ interface Props {
   edges?: Edge[]
   node?: Node
   edge?: Edge
-  onUpdateNode: (id: string, patch: Partial<{ label: string; config: Record<string, any> }>) => void
+  onUpdateNode: (id: string, patch: Partial<{ label: string; config: Record<string, any>; enabled: boolean }>) => void
   onUpdateEdgeCondition: (id: string, condition: boolean | undefined) => void
   onDelete: () => void
   /** 字段字典：字段名 → 中文备注（问题9：节点编辑时也能看到字段含义） */
@@ -1019,6 +1019,10 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
       >
         <Section title="基本信息" accent="#3b82f6">
           <Input label="显示名称" value={data?.label} onChange={(v) => node && onUpdateNode(node.id, { label: v })} />
+          {/* Run21-D：节点启用开关（禁用 = 引擎跳过执行、输出透传上游输入） */}
+          <Field label="启用节点" hint="禁用后引擎跳过该节点，输出透传上游输入（排查数据流时临时停用）">
+            <Toggle checked={data?.enabled !== false} onChange={(v) => node && onUpdateNode(node.id, { enabled: v })} />
+          </Field>
         </Section>
 
         <Section title="节点配置" accent={meta.color}>
