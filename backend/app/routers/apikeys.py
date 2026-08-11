@@ -9,11 +9,13 @@ from sqlalchemy.orm import Session
 from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..models import ApiKey, Flow, User
-from ..schemas import ApiKeyCreate, ApiKeyCreated, ApiKeyOut, ApiKeyUpdate
+from ..schemas import ApiKeyBatchRequest, ApiKeyCreate, ApiKeyCreated, ApiKeyOut, ApiKeyUpdate
 from ..security import generate_api_key
-from .deps import get_current_user, get_owned_or_404
+from .deps import can_access, get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/apikeys", tags=["apikeys"])
+# Run23-E：批量操作按需求文档挂在 /api/keys 前缀（与 /api/apikeys 单条端点并存）
+batch_router = APIRouter(prefix="/api/keys", tags=["apikeys"])
 
 
 @router.get("", response_model=list[ApiKeyOut])
@@ -91,3 +93,79 @@ def delete_api_key(key_id: int, request: Request, db: Session = Depends(get_db),
     db.delete(api_key)
     write_audit(db, user, "delete", "api_key", api_key.id, {"name": name}, ip=client_ip(request))
     db.commit()
+
+
+# ---------- Run23-E 批量操作 ----------
+
+def _batch_collect(db: Session, ids: list[int], user: User) -> tuple[list[ApiKey], int]:
+    """逐条校验批量目标：管理员全量，普通用户仅本人 Key；不存在/越权/重复 id 跳过。
+
+    返回 (可操作的 Key 列表, 跳过数)。不主动 commit，由调用方统一提交。
+    """
+    keys: list[ApiKey] = []
+    skipped = 0
+    seen: set[int] = set()
+    for kid in ids:
+        if kid in seen:
+            continue  # 重复 id 不重复计数
+        seen.add(kid)
+        k = db.get(ApiKey, kid)
+        if not k or not can_access(user, k):
+            skipped += 1
+            continue
+        keys.append(k)
+    return keys, skipped
+
+
+@batch_router.post("/batch-delete")
+def batch_delete_keys(
+    body: ApiKeyBatchRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """批量删除 Key：越权/不存在跳过，返回 {updated: 0, deleted, skipped}。"""
+    if not body.ids:
+        raise HTTPException(status_code=400, detail="ids 不能为空")
+    keys, skipped = _batch_collect(db, body.ids, user)
+    deleted = 0
+    for k in keys:
+        name = k.name
+        db.delete(k)
+        write_audit(
+            db, user, "batch_delete_key", "api_key", k.id,
+            {"name": name, "batch_size": len(body.ids)}, ip=client_ip(request),
+        )
+        deleted += 1
+    db.commit()
+    return {"updated": 0, "deleted": deleted, "skipped": skipped}
+
+
+@batch_router.post("/batch-toggle")
+def batch_toggle_keys(
+    body: ApiKeyBatchRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """批量启停 Key：enabled 必填，越权/不存在跳过，返回 {updated, deleted: 0, skipped}。
+
+    已处于目标状态的 Key 计入 updated（不重复写审计）；实际翻转才落审计。
+    """
+    if not body.ids:
+        raise HTTPException(status_code=400, detail="ids 不能为空")
+    if body.enabled is None:
+        raise HTTPException(status_code=400, detail="batch-toggle 需要 enabled 参数")
+    keys, skipped = _batch_collect(db, body.ids, user)
+    updated = 0
+    for k in keys:
+        if k.enabled != body.enabled:
+            k.enabled = body.enabled
+            write_audit(
+                db, user, "batch_toggle_key", "api_key", k.id,
+                {"name": k.name, "enabled": body.enabled, "batch_size": len(body.ids)},
+                ip=client_ip(request),
+            )
+        updated += 1
+    db.commit()
+    return {"updated": updated, "deleted": 0, "skipped": skipped}
