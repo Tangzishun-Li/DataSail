@@ -1,14 +1,50 @@
-"""共享依赖：当前用户、数据源引擎映射、资源归属校验。"""
+"""共享依赖：当前用户、数据源引擎映射、资源归属校验、公开触发端点请求体上限。"""
 from __future__ import annotations
 
 import hashlib
+import json
+from typing import Any
 
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, Header, HTTPException, Request
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..db import get_db
 from ..models import ApiKey, User
 from ..security import decode_token
+
+
+def check_trigger_body(request: Request, body: Any = None) -> None:
+    """公开触发端点（API Key / Webhook）请求体大小检查（P3 DoS 防护）。
+
+    优先读 Content-Length 头（body 未解析前即可快速拒绝）；头缺失
+    （chunked 等）时用已解析 body 的 JSON 序列化字节数兜底。超限抛
+    413 Payload Too Large，detail 说明上限。与限流（429）区分：
+    413 是体量、429 是频率。
+
+    上限来自 settings.max_trigger_body_bytes（环境变量
+    DATASAIL_MAX_TRIGGER_BODY_BYTES 可调，0 = 不限）。
+    """
+    limit = settings.max_trigger_body_bytes
+    if limit <= 0:
+        return
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > limit:
+        raise HTTPException(
+            status_code=413,
+            detail=f"触发请求体超过上限 {limit} 字节（{limit // (1024 * 1024)} MB），请减小请求体或调整 DATASAIL_MAX_TRIGGER_BODY_BYTES",
+        )
+    if body is None:
+        return
+    try:
+        size = len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
+    except (TypeError, ValueError):
+        size = len(str(body).encode("utf-8"))
+    if size > limit:
+        raise HTTPException(
+            status_code=413,
+            detail=f"触发请求体超过上限 {limit} 字节（{limit // (1024 * 1024)} MB），请减小请求体或调整 DATASAIL_MAX_TRIGGER_BODY_BYTES",
+        )
 
 
 def get_current_user(

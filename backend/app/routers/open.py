@@ -35,7 +35,7 @@ from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run
 from ..runlog import build_snapshot
-from .deps import can_access, resolve_open_caller
+from .deps import can_access, check_trigger_body, resolve_open_caller
 
 router = APIRouter(prefix="/api/open", tags=["open"])
 
@@ -666,6 +666,7 @@ def open_api_post(
     flow_id: int,
     version: str,
     body: dict[str, Any],
+    request: Request,
     caller=Depends(resolve_open_caller),
     db: Session = Depends(get_db),
     accept: str = Header(default=""),
@@ -675,6 +676,9 @@ def open_api_post(
     output: str | None = Query(default=None, description="多输出端点：选取输出节点 id（Run 13）"),
     stream: bool = Query(default=False, description="流式输出：大结果集用 stream=1（超 1 万行截断，meta 提示；与 page/page_size 互斥）"),
 ):
+    # P3：公开触发端点请求体上限（DoS 防护）。Content-Length 头或已解析 body
+    # 大小超限 → 413 Payload Too Large（与限流 429 区分：413 体量、429 频率）。
+    check_trigger_body(request, body)
     remaining = _authorize(caller, flow_id, db)
     return _handle_open(
         db, flow_id, version, body, caller, remaining, accept, fmt, page, page_size, output, stream
@@ -903,6 +907,7 @@ def _generate_openapi(flow: Flow, dsl: dict, version: str) -> dict:
             },
             "401": {"description": "缺少/无效 API Key 或登录凭证"},
             "403": {"description": "Key 被禁用 / 已过期 / 无权访问该流程"},
+            "413": {"description": "触发请求体超过上限（默认 1MB，可配置 DATASAIL_MAX_TRIGGER_BODY_BYTES）"},
             "429": {"description": "触发限流"},
         },
     }

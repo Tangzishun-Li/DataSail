@@ -64,6 +64,10 @@ class Settings(BaseSettings):
     # 0 = 关闭自动清理（仅保留手动 cleanup 接口）。环境变量 DATASAIL_DATA_RETENTION_DAYS
     data_retention_days: int = Field(default=90, ge=0)
 
+    # P3：公开触发端点（API Key / Webhook）请求体大小上限（DoS 防护：防止超大
+    # 请求体拖垮进程）。0 = 不限。环境变量 DATASAIL_MAX_TRIGGER_BODY_BYTES 可调
+    max_trigger_body_bytes: int = Field(default=1 * 1024 * 1024, ge=0)
+
     class Config:
         env_prefix = "DATASAIL_"
         env_file = ".env"
