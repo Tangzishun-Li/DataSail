@@ -583,7 +583,7 @@ def test_cleanup_idempotent_and_all_admin_only(client):
     r = client.post("/api/notifications/cleanup", json={"only_read": True, "all": True}, headers=headers)
     assert r.status_code == 200, r.text
     assert r.json() == {"deleted": 1, "remaining": 0}
-    assert client.get("/api/notifications", headers=b_headers).json() == []
+    assert client.get("/api/notifications", headers=b_headers).json()["items"] == []
 
 
 # ---------------- 失败埋点集成 ----------------
