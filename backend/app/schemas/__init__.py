@@ -282,6 +282,31 @@ class ApiKeyUsage(BaseModel):
     daily: list[ApiKeyUsageDaily] = Field(default_factory=list)
 
 
+class ApiKeyRunItem(BaseModel):
+    """Run28-B：某 Key 单次调用记录（flow_runs 行投影，按 Key 归属下钻）。
+
+    error 为错误摘要全文（前端负责截断展示 + title 悬停）；flow_id 为 NULL
+    的孤儿行（流程已物理删除）flow_name 为空串，与 list_runs 口径一致。
+    """
+
+    run_id: int
+    created_at: datetime | None = None
+    flow_id: int | None = None
+    flow_name: str = ""
+    version: str = ""
+    status: str = ""  # ok / error / rate_limited / running / cancelled
+    duration_ms: int = 0
+    row_count: int = 0
+    error: str = ""
+
+
+class ApiKeyRunList(BaseModel):
+    """Run28-B：某 Key 调用明细分页结果（items 新→旧，与 list_runs 一致）。"""
+
+    items: list[ApiKeyRunItem] = Field(default_factory=list)
+    total: int = 0
+
+
 class ScheduleCreate(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     flow_id: int

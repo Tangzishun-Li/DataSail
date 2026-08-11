@@ -196,6 +196,25 @@ export interface ApiKeyUsageItem {
   daily: ApiKeyUsageDaily[] // 近 7 天，旧→新
 }
 
+/** Run28-B：某 Key 单次调用记录（GET /api/apikeys/{key_id}/runs 明细行） */
+export interface ApiKeyRunItem {
+  run_id: number
+  created_at: string | null
+  flow_id: number | null
+  flow_name: string
+  version: string
+  status: string // ok / error / rate_limited / running / cancelled
+  duration_ms: number
+  row_count: number
+  error: string // 错误摘要全文（前端截断展示 + title 悬停）
+}
+
+/** Run28-B：某 Key 调用明细分页结果（items 新→旧） */
+export interface ApiKeyRunList {
+  items: ApiKeyRunItem[]
+  total: number
+}
+
 /** 单节点输出帧：schema + records；W1 起含截断标记（_truncated + warning 文案），W8 起含 mock 标记，E3 起含缓存命中标记 */
 export interface NodeOutputFrame {
   schema: { name: string; type: string }[]
