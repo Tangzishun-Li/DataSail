@@ -1115,7 +1115,7 @@ export default function FlowsPage() {
         />
       )}
 
-      {/* 生成分享链接（C2：只读、7 天过期、可撤销） */}
+      {/* 生成分享链接（C2：只读、有效期可配置 1～365 天或长期有效、可撤销） */}
       {sharing && (
         <ShareDialog
           flowId={sharing.id}
