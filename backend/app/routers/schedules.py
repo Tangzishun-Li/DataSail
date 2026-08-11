@@ -18,6 +18,7 @@ from ..models import Flow, FlowRun, FlowSchedule, FlowVersion, User
 from ..scheduler import (
     execute_schedule,
     next_run_utc,
+    next_runs_preview,
     validate_cron,
 )
 from ..schemas import ScheduleCreate, ScheduleOut, SchedulePatch
@@ -137,6 +138,24 @@ def list_schedules(db: Session = Depends(get_db), user: User = Depends(get_curre
     } if items else {}
     last_runs = _latest_run_map(db, [s.id for s in items])
     return [_row(s, flow_names.get(s.flow_id, ""), last_runs.get(s.id)) for s in items]
+
+
+@router.get("/next_runs")
+def schedule_next_runs(
+    cron: str = Query(..., min_length=1, max_length=128),
+    count: int = Query(default=3, ge=1, le=10),
+    user: User = Depends(get_current_user),
+):
+    """给定 cron 表达式的未来 N 次触发时间预览（Asia/Shanghai，默认 3 次）。
+
+    Run20-D：编辑弹窗「下次运行」预告用；非法表达式返回 400（预览口径），
+    保存时的既有 422 校验保持不变。
+    """
+    try:
+        validate_cron(cron)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"cron": cron.strip(), "next_runs": next_runs_preview(cron, count)}
 
 
 @router.post("", response_model=ScheduleOut, status_code=201)
