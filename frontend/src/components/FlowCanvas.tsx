@@ -1073,7 +1073,7 @@ export default function FlowCanvas({
 
   // 面板修改 → 同步画布 + DSL（用闭包取最新值，避免在 setState updater 内触发父组件更新）
   const updateNode = useCallback(
-    (id: string, patch: Partial<{ label: string; config: Record<string, any> }>) => {
+    (id: string, patch: Partial<{ label: string; config: Record<string, any>; enabled: boolean }>) => {
       pushHistory()
       const next = nodes.map((n) => (n.id === id ? { ...n, data: { ...(n.data as any), ...patch } } : n))
       setNodes(next)
@@ -1608,6 +1608,32 @@ export default function FlowCanvas({
       if (onValidationError) onValidationError(locked ? `已锁定 ${targets.length} 个节点` : `已解锁 ${targets.length} 个节点`)
     },
     [setNodes, emit, onValidationError]
+  )
+
+  /* ---------- Run21-D：节点禁用 / 启用（右键菜单项，作用于当前节点或整个选区） ----------
+   * 全禁 → 启用；全未禁 / 混合 → 全部禁用。语义变更（引擎跳过执行、输出透传），
+   * 进 undo 历史；状态存 data.enabled，随 DSL 顶层 enabled 字段持久化。
+   */
+  const toggleNodeEnabled = useCallback(
+    (nodeIds: Set<string>) => {
+      const ns = nodesRef.current
+      const targets = ns.filter((n) => nodeIds.has(n.id))
+      if (!targets.length) return
+      const allDisabled = targets.every((n) => (n.data as RFNodeData).enabled === false)
+      const enabled = allDisabled
+      pushHistory()
+      const next = ns.map((n) => {
+        if (!nodeIds.has(n.id)) return n
+        const d = n.data as RFNodeData
+        return { ...n, data: { ...d, enabled } }
+      })
+      setNodes(next)
+      emit(next, edgesRef.current)
+      setCtxMenu(null)
+      setConvertMenu(null)
+      if (onValidationError) onValidationError(enabled ? `已启用 ${targets.length} 个节点` : `已禁用 ${targets.length} 个节点`)
+    },
+    [setNodes, emit, pushHistory, onValidationError]
   )
 
   /* ================= H3：节点就近操作（hover 快捷条 / 便签选中浮条） =================
@@ -2447,6 +2473,8 @@ export default function FlowCanvas({
               ? selNodes
               : [...selNodes, nodes.find((n) => n.id === ctxMenu.nodeId)].filter((n): n is Node => Boolean(n))
             const allLocked = targets.length > 0 && targets.every((n) => lockedRef.current[n.id])
+            // Run21-D：菜单「禁用/启用」作用于整个选区（全禁 → 启用；其余 → 禁用）
+            const allDisabled = targets.length > 0 && targets.every((n) => (n.data as RFNodeData).enabled === false)
             return (
           <div
             className="ds-pop fixed z-50 w-44 overflow-hidden rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_92%,transparent)] py-1 shadow-[0_16px_48px_rgba(0,0,0,0.6),0_2px_8px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.05)] backdrop-blur-xl"
@@ -2466,6 +2494,19 @@ export default function FlowCanvas({
                 )}
               </svg>
               {allLocked ? '解锁' : '锁定'}
+            </button>
+            {/* Run21-D：禁用/启用（跳过执行 + 输出透传；语义变更进 undo 历史） */}
+            <button
+              data-testid="menu-toggle-enabled"
+              onClick={() => toggleNodeEnabled(new Set(targets.map((n) => n.id)))}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
+                <path d="M8 1.5V8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                <path d="M4.3 3.6a5.5 5.5 0 1 0 7.4 0" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                {!allDisabled && <path d="M2.5 8h11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />}
+              </svg>
+              {allDisabled ? '启用' : '禁用'}
             </button>
             <div className="my-1 border-t border-[var(--border)]" />
             <button

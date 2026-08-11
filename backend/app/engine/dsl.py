@@ -482,6 +482,9 @@ class Node(BaseModel):
     type: NodeType
     label: str = ""
     config: dict[str, Any] = Field(default_factory=dict)
+    # Run21-D：节点禁用开关——enabled=False 时引擎跳过执行、输出透传上游输入，
+    # 仍保留在画布/拓扑中。默认 True（向后兼容：旧 DSL 无该字段按启用处理）。
+    enabled: bool = True
 
 
 class Edge(BaseModel):
