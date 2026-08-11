@@ -103,6 +103,11 @@ function ensureCanvasStyles() {
   opacity: 0.6;
   z-index: 500;
 }
+/* ---- Run25-A 分支「是/否」标签全局开关：视图层隐藏（display:none 对 SVG <g> 生效），
+   不触碰 edge.label / edge.data，condition 随 DSL 往返无损 ---- */
+.ds-flow-canvas.ds-hide-branch-labels .react-flow__edge-textwrapper {
+  display: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .ds-flow-canvas .react-flow__node { transition: none !important; }
   .ds-zoom-controls button { transition: none; }
@@ -475,6 +480,9 @@ export default function FlowCanvas({
   const [minimapOn, setMinimapOn] = useState(true)
   /* 用户反馈：试运行结果画布叠加（节点着色/连线动画/悬浮预览/节点图表）可开关——关掉后画布回到纯编辑态，右侧结果面板不受影响 */
   const [runResultOn, setRunResultOn] = useState(true)
+  /* Run25-A：分支「是/否」连线标签全局开关——只做视图层隐藏（CSS 类），不动 edge.label，
+     保证 condition 数据随 DSL 往返无损（rfToDsl 仍从 e.label === '是'/'否' 还原） */
+  const [branchLabelsOn, setBranchLabelsOn] = useState(true)
   const [ctxMenu, setCtxMenu] = useState<CtxMenu>(null)
   /* Run22-C：右键菜单「对齐 / 分布」飞出于菜单（选区多选 ≥2 时可用，作用于整个选区） */
   const [ctxAlignMenu, setCtxAlignMenu] = useState<{ x: number; y: number } | null>(null)
@@ -2063,6 +2071,7 @@ export default function FlowCanvas({
     const onTogglePanel = () => setPanelOpen((v) => !v)
     const onToggleMinimap = () => setMinimapOn((v) => !v)
     const onToggleRunResult = () => setRunResultOn((v) => !v)
+    const onToggleBranchLabels = () => setBranchLabelsOn((v) => !v)
     window.addEventListener('datasail:undo', onUndo)
     window.addEventListener('datasail:redo', onRedo)
     window.addEventListener('datasail:auto-layout', onAutoLayout)
@@ -2077,6 +2086,7 @@ export default function FlowCanvas({
     window.addEventListener('datasail:toggle-panel', onTogglePanel)
     window.addEventListener('datasail:toggle-minimap', onToggleMinimap)
     window.addEventListener('datasail:toggle-run-result', onToggleRunResult)
+    window.addEventListener('datasail:toggle-branch-labels', onToggleBranchLabels)
     return () => {
       window.removeEventListener('datasail:undo', onUndo)
       window.removeEventListener('datasail:redo', onRedo)
@@ -2092,15 +2102,18 @@ export default function FlowCanvas({
       window.removeEventListener('datasail:toggle-panel', onTogglePanel)
       window.removeEventListener('datasail:toggle-minimap', onToggleMinimap)
       window.removeEventListener('datasail:toggle-run-result', onToggleRunResult)
+      window.removeEventListener('datasail:toggle-branch-labels', onToggleBranchLabels)
     }
   }, [undo, redo, onChange, onValidationError, deleteSelected, copySelection, pasteNodes, alignSelection, distributeSelection, layoutSelection, runAutoLayout])
 
   // 面板开关状态变化 → 通知功能区按钮显示开关状态
   useEffect(() => {
     window.dispatchEvent(
-      new CustomEvent('datasail:ui-state', { detail: { paletteOpen, panelOpen, minimapOn, runResultOn } }),
+      new CustomEvent('datasail:ui-state', {
+        detail: { paletteOpen, panelOpen, minimapOn, runResultOn, branchLabelsOn },
+      }),
     )
-  }, [paletteOpen, panelOpen, minimapOn, runResultOn])
+  }, [paletteOpen, panelOpen, minimapOn, runResultOn, branchLabelsOn])
 
   // 撤销/重做可用性 → 通知功能区按钮禁用态
   useEffect(() => {
@@ -2297,7 +2310,11 @@ export default function FlowCanvas({
       )}
 
       {/* 画布 */}
-      <div className="ds-flow-canvas relative min-w-0 flex-1" onClick={onPaneClick} onDoubleClick={onPaneDoubleClick}>
+      <div
+        className={`ds-flow-canvas relative min-w-0 flex-1${branchLabelsOn ? '' : ' ds-hide-branch-labels'}`}
+        onClick={onPaneClick}
+        onDoubleClick={onPaneDoubleClick}
+      >
         <ReactFlow
           nodes={nodes}
           edges={edges}
