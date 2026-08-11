@@ -87,13 +87,13 @@ def _latest_run_id(client, token) -> int:
     return runs[0]["id"]
 
 
-def _insert_run(client, token, flow_id, **kw) -> int:
+def _insert_run(client, token, flow_id, version="v1", **kw) -> int:
     """直接落一条 FlowRun（模拟限流记录 / 历史数据等无法通过执行产生的行）。"""
     from app import db as db_module
     from app.models import FlowRun
 
     with db_module.SessionLocal() as db:
-        run = FlowRun(flow_id=flow_id, version="v1", source="open", **kw)
+        run = FlowRun(flow_id=flow_id, version=version, source="open", **kw)
         db.add(run)
         db.commit()
         return run.id
@@ -165,7 +165,113 @@ def test_rerun_uses_latest_published_version(client):
     assert detail["output_preview"]["records"][0]["v"] == 42
 
 
+# ---------- X1 版本快照语义 ----------
+
+
+def _dsl_v2_constant() -> dict:
+    """v2 专用 DSL：constant 输出 42（与参数透传的 v1 输出可区分）。"""
+    return {
+        "nodes": [
+            {"id": "n1", "type": "constant", "label": "常量", "config": {"rows": [{"v": 42}]}},
+            {"id": "n2", "type": "output", "label": "输出", "config": {"fields": []}},
+        ],
+        "edges": [{"id": "e1", "source": "n1", "target": "n2"}],
+    }
+
+
+def test_rerun_stored_version_snapshot(client):
+    """X1：存储 version 仍发布 → 用该版本 DSL 重跑（完整复现当时执行，不受后续发布影响）。"""
+    token = _login(client)
+    flow_id = _create_flow(client, token, _param_flow_dsl())
+    _publish(client, token, flow_id)  # v1：参数透传流程
+    r = client.put(
+        f"/api/flows/{flow_id}",
+        json={"name": "重跑测试流程", "description": "", "dsl": _dsl_v2_constant()},
+        headers=_auth(token),
+    )
+    assert r.status_code == 200, r.text
+    assert _publish(client, token, flow_id) == "v2"  # 当前已是 v2（constant 输出）
+    params = {"name": "张三", "count": 2}
+    old_id = _insert_run(client, token, flow_id, version="v1", status="ok", params=params, params_keys=list(params))
+
+    r = client.post(f"/api/runs/{old_id}/rerun", headers=_auth(token))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["source"] == "rerun"
+    assert body["version"] == "v1", "快照版本仍发布 → 新运行必须记录 v1 而非 v2"
+    assert body["status"] == "ok"
+    detail = client.get(f"/api/runs/{body['id']}", headers=_auth(token)).json()
+    assert detail["params"] == params
+    # v1 是参数透传 DSL：输出体现「当时」的执行结果，而不是 v2 的常量 42
+    assert detail["output_preview"]["records"][0]["name"] == "张三"
+
+
+def test_rerun_fallback_current_version_when_snapshot_stale(client):
+    """X1：存储 version 已不存在（历史脏版本/被清）→ 回退流程当前已发布版本执行。"""
+    token = _login(client)
+    flow_id = _create_flow(client, token, _param_flow_dsl())
+    _publish(client, token, flow_id)  # v1
+    r = client.put(
+        f"/api/flows/{flow_id}",
+        json={"name": "重跑测试流程", "description": "", "dsl": _dsl_v2_constant()},
+        headers=_auth(token),
+    )
+    assert r.status_code == 200, r.text
+    assert _publish(client, token, flow_id) == "v2"
+    old_id = _insert_run(client, token, flow_id, version="v0", status="error", params={"name": "张三"})
+
+    r = client.post(f"/api/runs/{old_id}/rerun", headers=_auth(token))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["version"] == "v2", "快照版本 v0 不存在 → 回退当前已发布版本 v2"
+    detail = client.get(f"/api/runs/{body['id']}", headers=_auth(token)).json()
+    # v2 是 constant 输出 42，参数透传不再生效
+    assert detail["output_preview"]["records"][0]["v"] == 42
+
+
 # ---------- 失败路径 ----------
+
+
+def _failing_dsl() -> dict:
+    """运行时必败 DSL：sql_source 数据源未配置 → 引擎落 status=error（见 test_logging 同款）。"""
+    return {
+        "nodes": [
+            {"id": "n1", "type": "start", "label": "开始", "config": {"params": []}},
+            {
+                "id": "n2",
+                "type": "sql_source",
+                "label": "数据查询",
+                "config": {"datasource_id": None, "sql": "SELECT 1", "params": {}},
+            },
+            {"id": "n3", "type": "output", "label": "输出", "config": {"fields": []}},
+        ],
+        "edges": [
+            {"id": "e1", "source": "n1", "target": "n2"},
+            {"id": "e2", "source": "n2", "target": "n3"},
+        ],
+    }
+
+
+def test_rerun_failed_run_records_error_and_old_unchanged(client):
+    """X1：失败运行重跑 → 新记录 status=error（错误原文落新行），旧记录原样不变。"""
+    token = _login(client)
+    flow_id = _create_flow(client, token, _failing_dsl())
+    assert _publish(client, token, flow_id) == "v1"
+    old_id = _insert_run(client, token, flow_id, version="v1", status="error", error="历史错误", params={})
+
+    r = client.post(f"/api/runs/{old_id}/rerun", headers=_auth(token))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["source"] == "rerun"
+    assert body["version"] == "v1"
+    assert body["status"] == "error"
+    assert "数据源未配置" in body["error"]
+
+    # 旧记录不被触碰：仍为原来的 error 与错误文案
+    old = client.get(f"/api/runs/{old_id}", headers=_auth(token)).json()
+    assert old["id"] == old_id
+    assert old["status"] == "error"
+    assert old["error"] == "历史错误"
 
 
 def test_rerun_unpublished_flow_400(client):
