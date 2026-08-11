@@ -548,3 +548,58 @@ def test_next_runs_boundary_expressions(client):
     assert r.status_code == 200 and len(r.json()["next_runs"]) == 5
     assert _next_runs(client, token, "0 9 * * *", count=0).status_code == 422
     assert _next_runs(client, token, "0 9 * * *", count=99).status_code == 422
+
+
+# ---------- Run22-E：list_runs 按 schedule_id 筛选（调度运行历史下钻） ----------
+
+def test_runs_list_schedule_id_filter(client, external_db):
+    """两条调度各产生若干运行，list_runs?schedule_id= 只返回该调度的记录。"""
+    token = _login(client)
+    flow_id, _version = _setup_published_flow(client, token, external_db)
+    s1 = _make_schedule(client, token, flow_id, name="历史A").json()
+    s2 = _make_schedule(client, token, flow_id, name="历史B").json()
+    for _ in range(3):
+        assert client.post(f"/api/schedules/{s1['id']}/run", headers=_auth(token)).status_code == 200
+    for _ in range(2):
+        assert client.post(f"/api/schedules/{s2['id']}/run", headers=_auth(token)).status_code == 200
+
+    # 全量 schedule 运行（可能含其他测试遗留，只验证 >= 自己造的 5 条）
+    all_runs = client.get("/api/runs?source=schedule", headers=_auth(token)).json()
+    assert all_runs["total"] >= 5
+
+    # schedule_id 精确匹配：即使不传 source 也只返回该调度（防御性强制 source=schedule）
+    r1 = client.get(f"/api/runs?schedule_id={s1['id']}", headers=_auth(token)).json()
+    assert r1["total"] == 3
+    assert all(it["source"] == "schedule" for it in r1["items"])
+    assert all(it["flow_id"] == flow_id for it in r1["items"])
+
+    r2 = client.get(f"/api/runs?schedule_id={s2['id']}&limit=1&offset=1", headers=_auth(token)).json()
+    assert r2["total"] == 2
+    assert len(r2["items"]) == 1  # 分页生效
+
+    # 与 flow_id / source 叠加过滤仍一致
+    r3 = client.get(f"/api/runs?schedule_id={s1['id']}&flow_id={flow_id}&source=schedule", headers=_auth(token)).json()
+    assert r3["total"] == 3
+
+    # 未运行/不存在的调度 id → 空列表
+    r4 = client.get("/api/runs?schedule_id=99999", headers=_auth(token)).json()
+    assert r4["total"] == 0 and r4["items"] == []
+
+
+def test_runs_list_schedule_id_excludes_other_sources(client, external_db):
+    """非 schedule 来源的运行（debug 试运行）不会混入 schedule_id 筛选结果。"""
+    token = _login(client)
+    flow_id, _version = _setup_published_flow(client, token, external_db)
+    sid = _make_schedule(client, token, flow_id).json()["id"]
+    assert client.post(f"/api/schedules/{sid}/run", headers=_auth(token)).status_code == 200
+    # 同一流程再跑一次 debug（schedule_id 为空）
+    r = client.post(f"/api/flows/{flow_id}/debug-run", json={"params": {"city": "Beijing"}}, headers=_auth(token))
+    assert r.status_code == 200
+
+    filtered = client.get(f"/api/runs?schedule_id={sid}", headers=_auth(token)).json()
+    assert filtered["total"] == 1
+    assert all(it["source"] == "schedule" for it in filtered["items"])
+    # 不带 schedule_id 时两种来源都可见
+    all_runs = client.get(f"/api/runs?flow_id={flow_id}", headers=_auth(token)).json()
+    assert all_runs["total"] >= 2
+    assert {it["source"] for it in all_runs["items"]} >= {"schedule", "debug"}

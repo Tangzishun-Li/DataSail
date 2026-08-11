@@ -559,10 +559,12 @@ export const openApiApi = {
 }
 
 export const runsApi = {
-  /** W5：运行历史列表。days=近 N 天窗口（与监控页一致）；导出用 limit+offset 循环拉全量 */
-  list: (opts: { flowId?: number; limit?: number; offset?: number; days?: number; source?: string } = {}) => {
+  /** W5：运行历史列表。days=近 N 天窗口（与监控页一致）；导出用 limit+offset 循环拉全量。
+   *  Run22-E：scheduleId=只看某定时任务的运行（后端强制 source=schedule）。 */
+  list: (opts: { flowId?: number; scheduleId?: number; limit?: number; offset?: number; days?: number; source?: string } = {}) => {
     const p = new URLSearchParams()
     if (opts.flowId) p.set('flow_id', String(opts.flowId))
+    if (opts.scheduleId) p.set('schedule_id', String(opts.scheduleId))
     if (opts.limit) p.set('limit', String(opts.limit))
     if (opts.offset) p.set('offset', String(opts.offset))
     if (opts.days) p.set('days', String(opts.days))

@@ -122,6 +122,7 @@ def _to_utc_naive(dt: datetime) -> datetime:
 @router.get("")
 def list_runs(
     flow_id: int | None = Query(default=None, description="只看某个流程"),
+    schedule_id: int | None = Query(default=None, description="只看某个定时任务（Run22-E：source=schedule 且 schedule_id 精确匹配）"),
     source: str | None = Query(default=None, description="open / debug / schedule / webhook"),
     status: str | None = Query(default=None, description="ok / error / rate_limited"),
     days: int | None = Query(
@@ -138,6 +139,10 @@ def list_runs(
         q = q.filter(Flow.owner_id == user.id)
     if flow_id is not None:
         q = q.filter(FlowRun.flow_id == flow_id)
+    # Run22-E：调度运行历史下钻——schedule_id 全局唯一，即便调用方未传 source
+    # 也强制 source=schedule（FlowRun.schedule_id 仅该来源非空，防御性双条件）
+    if schedule_id is not None:
+        q = q.filter(FlowRun.source == "schedule", FlowRun.schedule_id == schedule_id)
     if source:
         q = q.filter(FlowRun.source == source)
     if status:
