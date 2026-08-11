@@ -1475,12 +1475,28 @@ export default function FlowCanvas({
   }, [])
 
   // 节点悬浮：记录位置（用于 hover 数据预览浮层）；离开画布清除
+  // B（Run20）：离开节点不清除，而是 180ms 宽限——指针落到预览卡上时由 onEnter 取消，
+  // 预览卡可交互（列宽拖拽/滚动）；否则指针一离开节点预览即消失，卡片永远点不到。
+  const hoverCloseTimer = useRef<number | null>(null)
   const onNodeMouseEnter = useCallback((_e: React.MouseEvent, node: Node) => {
+    if (hoverCloseTimer.current !== null) {
+      window.clearTimeout(hoverCloseTimer.current)
+      hoverCloseTimer.current = null
+    }
     const el = document.querySelector(`[data-id="${node.id}"]`) as HTMLElement | null
     const rect = el?.getBoundingClientRect()
     setHoverNode({ id: node.id, x: rect ? rect.right + 8 : 0, y: rect ? rect.top : 0 })
   }, [])
-  const onNodeMouseLeave = useCallback(() => setHoverNode(null), [])
+  const onNodeMouseLeave = useCallback(() => {
+    if (hoverCloseTimer.current !== null) window.clearTimeout(hoverCloseTimer.current)
+    hoverCloseTimer.current = window.setTimeout(() => setHoverNode(null), 180)
+  }, [])
+  const cancelHoverClose = useCallback(() => {
+    if (hoverCloseTimer.current !== null) {
+      window.clearTimeout(hoverCloseTimer.current)
+      hoverCloseTimer.current = null
+    }
+  }, [])
 
   /* ---------- 节点右键菜单：复制（含连线）/ 删除 / 断开全部连线 / 复制节点 ID / 锁定·解锁 ---------- */
   const onNodeContextMenu = useCallback(
@@ -2247,6 +2263,7 @@ export default function FlowCanvas({
             label={nodeLabelById?.[hoverNode.id] ?? hoverNode.id}
             x={hoverNode.x}
             y={hoverNode.y}
+            onEnter={cancelHoverClose}
             onClose={() => setHoverNode(null)}
           />
         )}
