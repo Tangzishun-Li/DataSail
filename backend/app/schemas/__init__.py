@@ -287,3 +287,14 @@ class BackupImportRequest(BaseModel):
     data: dict[str, Any]
     dry_run: bool = False
     mode: str = Field(default="error", pattern="^(error|overwrite)$")
+
+
+class RetentionSettingsUpdate(BaseModel):
+    """Run22-B：数据保留策略更新（部分更新：只提交出现的键）。
+
+    三个字段均为 0 = 不清理；ge=0 拒绝负值（防手滑把历史全删）。
+    """
+
+    runs_retention_days: int | None = Field(default=None, ge=0)
+    notifications_retention_days: int | None = Field(default=None, ge=0)
+    audit_retention_days: int | None = Field(default=None, ge=0)

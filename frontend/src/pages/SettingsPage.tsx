@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { authApi, backupApi, meApi, notifyMeUpdated, setMe } from '../api/client'
-import { Segmented, Toggle } from '../components/ui'
+import { authApi, backupApi, meApi, notifyMeUpdated, setMe, settingsApi } from '../api/client'
+import { ConfirmDialog, Segmented, Toggle } from '../components/ui'
 import { toast } from '../lib/toast'
+import type { RetentionCleanupResult, RetentionSettings } from '../types'
 import {
   CANVAS_BG_OPTIONS,
   CANVAS_ZOOM_OPTIONS,
@@ -22,9 +23,10 @@ import { THEME_OPTIONS, applyThemeAndNotify, getThemePref, setThemePref } from '
 import type { ThemePref } from '../lib/theme'
 import type { BackupExportPayload, BackupImportPreview } from '../types'
 
-/* 左分组导航（AFFiNE 借鉴 H5）：账号 / 外观 / 默认配置 / 安全 / 数据备份；
-   md 断点以下折叠为顶部横向 Segmented（复用 components/ui.tsx Segmented） */
-type Tab = 'account' | 'appearance' | 'prefs' | 'security' | 'backup'
+/* 左分组导航（AFFiNE 借鉴 H5）：账号 / 外观 / 默认配置 / 安全 / 数据备份 / 数据保留；
+   md 断点以下折叠为顶部横向 Segmented（复用 components/ui.tsx Segmented）。
+   数据保留为系统级策略，仅管理员展示（TABS 按 isAdmin 过滤渲染）。 */
+type Tab = 'account' | 'appearance' | 'prefs' | 'security' | 'backup' | 'retention'
 
 const TABS: { value: Tab; label: string; hint: string }[] = [
   { value: 'account', label: '账号', hint: '用户名、昵称与邮箱' },
@@ -32,6 +34,7 @@ const TABS: { value: Tab; label: string; hint: string }[] = [
   { value: 'prefs', label: '默认配置', hint: '列表分页与画布缩放' },
   { value: 'security', label: '安全', hint: '登录密码修改' },
   { value: 'backup', label: '数据备份', hint: '全量导出 / 恢复导入' },
+  { value: 'retention', label: '数据保留', hint: '运行记录 / 通知 / 审计保留天数' },
 ]
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
@@ -58,6 +61,8 @@ export default function SettingsPage() {
   const [nickname, setNickname] = useState('')
   const [email, setEmail] = useState('')
   const [saving, setSaving] = useState(false)
+  /* Run22-B：数据保留为系统级策略，仅管理员展示该 tab */
+  const [isAdmin, setIsAdmin] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -68,6 +73,7 @@ export default function SettingsPage() {
         setUsername(u.username)
         setNickname(u.nickname ?? '')
         setEmail(u.email ?? '')
+        setIsAdmin(u.is_admin)
         setLoaded(true)
       })
       .catch((err: any) => {
@@ -194,6 +200,73 @@ export default function SettingsPage() {
     toast.success(v ? '已开启拖动对齐辅助线' : '已关闭拖动对齐辅助线')
   }
 
+  /* ---------- Tab6 数据保留（Run22-B：仅管理员；DB 持久化，重启生效） ---------- */
+  const [retention, setRetention] = useState<RetentionSettings | null>(null)
+  const [retentionLoaded, setRetentionLoaded] = useState(false)
+  const [savingRetention, setSavingRetention] = useState(false)
+  const [cleaning, setCleaning] = useState(false)
+  const [cleanupConfirm, setCleanupConfirm] = useState(false)
+
+  useEffect(() => {
+    if (!isAdmin) return
+    let cancelled = false
+    settingsApi
+      .getRetention()
+      .then((r) => {
+        if (!cancelled) {
+          setRetention(r)
+          setRetentionLoaded(true)
+        }
+      })
+      .catch((err: any) => {
+        if (!cancelled) toast.error(`加载数据保留策略失败：${err.message}`)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isAdmin])
+
+  const setRetentionField = (key: keyof RetentionSettings, raw: string) => {
+    setRetention((prev) => {
+      if (!prev) return prev
+      const n = Math.max(0, Math.floor(Number(raw) || 0))
+      return { ...prev, [key]: n }
+    })
+  }
+
+  const saveRetention = async () => {
+    if (!retention) return
+    setSavingRetention(true)
+    try {
+      const updated = await settingsApi.updateRetention(retention)
+      setRetention(updated)
+      toast.success('数据保留策略已保存')
+    } catch (err: any) {
+      toast.error(`保存失败：${err.message}`)
+    } finally {
+      setSavingRetention(false)
+    }
+  }
+
+  const runCleanup = async () => {
+    setCleanupConfirm(false)
+    setCleaning(true)
+    try {
+      const r: RetentionCleanupResult = await settingsApi.cleanup()
+      const parts: string[] = []
+      if (r.runs.deleted > 0) parts.push(`运行记录 ${r.runs.deleted} 条`)
+      if (r.notifications.deleted > 0) parts.push(`通知 ${r.notifications.deleted} 条`)
+      if (r.audit.deleted > 0) parts.push(`审计日志 ${r.audit.deleted} 条`)
+      toast.success(parts.length ? `清理完成：${parts.join('、')}` : '没有需要清理的历史数据')
+      // 清理可能改动了运行/通知/审计数据，刷新设置值（保留天数不变，但回显最新）
+      setRetention(await settingsApi.getRetention())
+    } catch (err: any) {
+      toast.error(`清理失败：${err.message}`)
+    } finally {
+      setCleaning(false)
+    }
+  }
+
   /* ---------- Tab5 数据备份/恢复（J1 全量导出导入） ---------- */
   const [exporting, setExporting] = useState(false)
   const importRef = useRef<HTMLInputElement>(null)
@@ -292,6 +365,8 @@ export default function SettingsPage() {
   const conflictTotal = counts ? counts.conflict.flows + counts.conflict.datasources + counts.conflict.schedules : 0
   const overwriteTotal = counts ? counts.overwrite.flows + counts.overwrite.datasources + counts.overwrite.schedules : 0
   const previewWarnings = preview?.warnings ?? []
+  /* 数据保留为系统级策略：仅管理员可见该 tab（导航 + Segmented 同步过滤） */
+  const visibleTabs = isAdmin ? TABS : TABS.filter((t) => t.value !== 'retention')
 
   return (
     <div className="mx-auto max-w-4xl p-6">
@@ -303,7 +378,7 @@ export default function SettingsPage() {
       <div className="flex items-start gap-6">
         {/* 左 200px 竖向分组导航（md 及以上） */}
         <nav aria-label="设置分组" className="sticky top-6 hidden w-[200px] shrink-0 flex-col gap-1 md:flex">
-          {TABS.map((t) => (
+          {visibleTabs.map((t) => (
             <button
               key={t.value}
               type="button"
@@ -326,7 +401,7 @@ export default function SettingsPage() {
         <div className="min-w-0 flex-1">
           {/* 顶部横向 Segmented（md 以下折叠态） */}
           <div className="mb-5 overflow-x-auto md:hidden">
-            <Segmented<Tab> value={tab} onChange={setTab} options={TABS.map((t) => ({ value: t.value, label: t.label }))} />
+            <Segmented<Tab> value={tab} onChange={setTab} options={visibleTabs.map((t) => ({ value: t.value, label: t.label }))} />
           </div>
 
           {tab === 'account' && (
@@ -596,6 +671,78 @@ export default function SettingsPage() {
             )}
           </div>
         </div>
+      )}
+
+      {tab === 'retention' && (
+        <div className="grid gap-4">
+          <div className="card grid gap-4 p-5">
+            <div>
+              <div className="text-[13px] font-medium text-[var(--text)]">数据保留</div>
+              <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                超过保留天数的历史数据由系统每日定时清理；0 = 不清理。保存后立即生效并持久化到服务端数据库
+                （重启服务端不丢失）。运行记录只清理已结束的运行，在飞的运行不受影响。
+              </div>
+            </div>
+            <div className="h-px bg-[var(--border)]" />
+            {!retentionLoaded ? (
+              <div className="text-xs text-[var(--text-3)]">加载中…</div>
+            ) : (
+              retention && (
+                <>
+                  {(
+                    [
+                      ['runs_retention_days', '运行记录', '监控页运行历史（flow_runs）'],
+                      ['notifications_retention_days', '通知', '站内通知（铃铛红点）'],
+                      ['audit_retention_days', '审计日志', '审计日志（audit_logs）'],
+                    ] as [keyof RetentionSettings, string, string][]
+                  ).map(([key, label, hint]) => (
+                    <div key={key} className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[13px] font-medium text-[var(--text)]">{label}保留天数</div>
+                        <div className="mt-0.5 text-xs text-[var(--text-3)]">{hint}</div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          className="input w-24"
+                          type="number"
+                          min={0}
+                          step={1}
+                          value={retention[key]}
+                          onChange={(e) => setRetentionField(key, e.target.value)}
+                          data-testid={`retention-${key}`}
+                        />
+                        <span className="text-xs text-[var(--text-3)]">天（0 = 不清理）</span>
+                      </div>
+                    </div>
+                  ))}
+                  <div className="h-px bg-[var(--border)]" />
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button className="btn btn-primary" onClick={saveRetention} disabled={savingRetention}>
+                      {savingRetention ? '保存中…' : '保存'}
+                    </button>
+                    <button className="btn" onClick={() => setCleanupConfirm(true)} disabled={cleaning}>
+                      {cleaning ? '清理中…' : '立即清理'}
+                    </button>
+                    <span className="text-xs text-[var(--text-3)]">
+                      立即清理按当前保留天数删除超期历史数据（各表实际删除时写审计日志）
+                    </span>
+                  </div>
+                </>
+              )
+            )}
+          </div>
+        </div>
+      )}
+
+      {cleanupConfirm && (
+        <ConfirmDialog
+          title="立即清理历史数据"
+          message="将按当前保留天数立即删除超期的运行记录、通知与审计日志（0 天对应的项跳过；在飞的运行不会被删除）。此操作不可撤销，确定继续？"
+          confirmText="立即清理"
+          danger
+          onConfirm={runCleanup}
+          onClose={() => setCleanupConfirm(false)}
+        />
       )}
       </div>
     </div>
