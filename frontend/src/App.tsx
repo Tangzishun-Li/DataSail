@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { HashRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+
 import { ME_UPDATED_EVENT, authApi, clearMe, clearToken, getMe, getToken, setMe } from './api/client'
 import { ToastHost } from './components/Toast'
 import ErrorBoundary from './components/ErrorBoundary'
@@ -21,6 +22,7 @@ const SharePage = lazy(() => import('./pages/SharePage'))
 const DashboardPage = lazy(() => import('./pages/DashboardPage'))
 const FlowsPage = lazy(() => import('./pages/FlowsPage'))
 const FlowEditorPage = lazy(() => import('./pages/flow/FlowEditorPage'))
+const FilesPage = lazy(() => import('./pages/FilesPage'))
 const DataSourcesPage = lazy(() => import('./pages/DataSourcesPage'))
 const ApiKeysPage = lazy(() => import('./pages/ApiKeysPage'))
 const SchedulesPage = lazy(() => import('./pages/SchedulesPage'))
@@ -116,6 +118,15 @@ const IconDatabase = (p: IconProps) => (
   </IconBase>
 )
 
+const IconFile = (p: IconProps) => (
+  <IconBase {...p}>
+    <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2Z" />
+    <polyline points="14 2 14 8 20 8" />
+    <line x1="8" y1="13" x2="16" y2="13" />
+    <line x1="8" y1="17" x2="16" y2="17" />
+  </IconBase>
+)
+
 const IconKey = (p: IconProps) => (
   <IconBase {...p}>
     <path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777Zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4" />
@@ -189,6 +200,7 @@ const NAV = [
   { to: '/dashboard', label: '工作台', icon: <IconHome /> },
   { to: '/flows', label: '流程', icon: <IconFlow /> },
   { to: '/datasources', label: '数据源', icon: <IconDatabase /> },
+  { to: '/files', label: '文件资产', icon: <IconFile /> },
   { to: '/apikeys', label: 'API Key', icon: <IconKey /> },
   { to: '/schedules', label: '定时任务', icon: <IconClock /> },
   { to: '/monitor', label: '监控', icon: <IconActivity /> },
@@ -401,6 +413,7 @@ function Layout() {
                 }
               />
             <Route path="/datasources" element={<LazyRoute fallback={<CardListSkeleton />}><DataSourcesPage /></LazyRoute>} />
+            <Route path="/files" element={<LazyRoute fallback={<CardListSkeleton />}><FilesPage /></LazyRoute>} />
             <Route path="/apikeys" element={<LazyRoute fallback={<TableSkeleton />}><ApiKeysPage /></LazyRoute>} />
             <Route path="/schedules" element={<LazyRoute fallback={<TableSkeleton />}><SchedulesPage /></LazyRoute>} />
             <Route path="/monitor" element={<LazyRoute fallback={<CardListSkeleton />}><MonitorPage /></LazyRoute>} />
