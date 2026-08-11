@@ -61,6 +61,8 @@ powershell -ExecutionPolicy Bypass -File scripts\open-desktop.ps1
 
 > 后端端口可用环境变量 `DATASAIL_API_BASE` 覆盖（如 `$env:DATASAIL_API_BASE = 'http://127.0.0.1:9000'`），与 open-desktop.sh 行为一致。
 
+> **单实例行为**：DataSail 桌面端内置端口锁（`127.0.0.1:47173`，见 `src-tauri/src/lib.rs` 顶部常量）。重复启动（双击两次/多开）时，第二个实例会打印提示并立即退出，同时尝试唤起已有实例的主窗口（最小化/隐藏时自动恢复），不会出现两个窗口同时编辑互相覆盖的情况。
+
 ## 5. Windows 打包配置复核（tauri.conf.json 只读审查结论）
 
 对 `desktop/src-tauri/tauri.conf.json` 的 Windows 打包相关配置复核结果（**只读，未修改**）：
