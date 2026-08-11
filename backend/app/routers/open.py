@@ -218,8 +218,23 @@ def _execute(
     """
     flow, dsl = _load_version(db, flow_id, version)
     f = _build_flow(flow, dsl)
-    engine = build_engine(db, cancel_check=cancel_check)
-    result = engine.run(f, params)
+    # U2：同流程并发互斥——占用中返回 429（与 L4 限流语义一致：调用方按限流节奏
+    # 稍后重试即可）。锁覆盖 engine.run 执行期，执行结束即释放；占用中拒绝不落
+    # 运行历史（_handle_open 的 except HTTPException 会删掉刚建的 running 行）。
+    from ..runner import acquire_flow_run, release_flow_run
+
+    if not acquire_flow_run(flow_id):
+        logger.warning(
+            "open api call rejected flow busy flow_id=%s version=%s",
+            flow_id,
+            version,
+        )
+        raise HTTPException(status_code=429, detail="该流程正在运行中，请稍后再试")
+    try:
+        engine = build_engine(db, cancel_check=cancel_check)
+        result = engine.run(f, params)
+    finally:
+        release_flow_run(flow_id)
     # W1：SQL 节点结果被 max_rows 截断 → 按节点收集提示文案，随响应 meta 透出
     warnings = {
         nid: df.warning for nid, df in result.node_outputs.items() if df.truncated

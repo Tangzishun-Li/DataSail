@@ -88,8 +88,17 @@ def _compare(actual: list, expected: Any) -> dict:
 def _run_case(db: Session, flow: Flow, params: dict) -> dict:
     """用流程当前草稿 DSL 执行一次，返回 {output, records, duration_ms, error}。"""
     f = _load_dsl(flow)
-    engine = build_engine(db)
-    result = engine.run(f, params or {})
+    # U2：同流程并发互斥——同一流程同时只允许一个执行实例（试运行/调度/开放端口/
+    # Webhook/重跑与用例运行互斥），占用中 409。
+    from ..runner import acquire_flow_run, release_flow_run
+
+    if not acquire_flow_run(flow.id):
+        raise HTTPException(status_code=409, detail="该流程正在运行中，请稍后再试")
+    try:
+        engine = build_engine(db)
+        result = engine.run(f, params or {})
+    finally:
+        release_flow_run(flow.id)
     records = _extract_records(result.output)
     return {
         "output": result.output,
