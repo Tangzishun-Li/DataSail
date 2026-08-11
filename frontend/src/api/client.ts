@@ -20,6 +20,7 @@ import type {
   StatsOverview,
   StatsTrendItem,
   ApiKeyUsageItem,
+  WebhookDelivery,
 } from '../types'
 
 const TOKEN_KEY = 'datasail_token'
@@ -557,6 +558,8 @@ export const webhookApi = {
       body: JSON.stringify(params),
       timeoutMs: 60000,
     }),
+  /** O2：投递日志（I3 后端已就绪）——最近 20 条（新 → 旧） */
+  deliveries: (flowId: number) => api<WebhookDelivery[]>(`/api/flows/${flowId}/webhook/deliveries`),
 }
 
 export const apiKeyApi = {
