@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""M5 E2E 冒烟：便签 emoji 图标 + 节点库条目图标
+"""M5 E2E 冒烟：便签图标 + 节点库条目图标（少用 emoji：默认文本符号 + SVG 线性图标）
 
 覆盖：
-1) 节点库每条渲染 16px emoji 图标（NODE_ICONS 映射，纯文字条目视觉升级）；
-2) 便签默认无图标（不占位）；属性面板「图标」字段：12 预设 + 自定义输入 + 清除；
-3) 点预设 📌 → 画布便签左上角渲染 16px emoji；
-4) 自定义输入 🧪 → 画布实时更新；
+1) 节点库每条渲染 14px SVG 线性图标（与画布节点卡片同源，随节点类型色）；
+2) 便签默认无图标（不占位）；属性面板「图标」字段：6 预设 + 自定义输入 + 清除；
+3) 点预设 ★ → 画布便签左上角渲染 ★（文本符号，跨平台一致）；
+4) 自定义输入 🧪 → 画布实时更新（自定义仍支持 emoji，尊重用户选择）；
 5) 保存 DSL → 重进流程图标保留（前端渲染 + 后端 DSL config.icon 双重校验）；
 6) 清除图标 → 画布不再渲染（无图标不占位）；
 7) 全程 0 JS error / 0 pageerror；结束清理（删临时流程）。
@@ -31,7 +31,7 @@ failed: list[str] = []
 
 def check(name: str, ok: bool, extra: str = ""):
     (passed if ok else failed).append(name)
-    print(("  PASS " if ok else "  FAIL ") + name + (f"  [{extra}]" if extra else ""))
+    print((f"  PASS " if ok else "  FAIL ") + name + (f"  [{extra}]" if extra else ""))
 
 
 def api(path: str, method: str = "GET", body: dict | None = None, token: str = ""):
@@ -76,7 +76,7 @@ def main():
         token = page.evaluate("localStorage.getItem('datasail_token') || ''")
         check("拿到登录 token", bool(token))
 
-        # ============ 1. 节点库条目 emoji 图标 ============
+        # ============ 1. 节点库条目 SVG 线性图标 ============
         page.click("button:has-text('新建流程')")
         page.wait_for_selector("input[placeholder*='流程名称']", timeout=5000)
         page.locator("input[placeholder*='流程名称']").fill(flow_name)
@@ -88,30 +88,40 @@ def main():
         page.wait_for_timeout(1500)
         page.wait_for_selector('[data-testid="node-palette"]', timeout=10000)
 
-        # 每条目渲染 16px emoji：节点库内 emoji 数量 = NODE_META 条目数（16 类）
-        emoji_count = page.locator('[data-testid="node-palette"] [aria-hidden="true"] span').count()
-        check("节点库条目渲染 16px emoji 图标", emoji_count >= 16, f"emoji={emoji_count}")
+        # 每条目渲染 14px SVG 线性图标：节点库内 SVG 数量 = NODE_META 条目数（16 类）
+        svg_count = page.locator('[data-testid="node-palette"] [aria-hidden="true"] svg').count()
+        check("节点库条目渲染 14px SVG 线性图标", svg_count >= 16, f"svg={svg_count}")
+        # 节点库条目不再渲染彩色 emoji（画布 app 少用 emoji）
+        palette_text = page.locator('[data-testid="node-palette"]').inner_text()
+        check(
+            "节点库不再出现彩色 emoji（📝/🗄️ 等）",
+            "📝" not in palette_text and "🗄️" not in palette_text and "🌐" not in palette_text,
+        )
         note_item = page.locator('[data-node-type="note"]').first
-        check("便签条目带 📝 图标", "📝" in note_item.inner_text(), note_item.inner_text()[:30])
+        check(
+            "便签条目带 SVG 图标（非 emoji）",
+            note_item.locator('svg').count() >= 1,
+            note_item.inner_text()[:30],
+        )
 
-        # ============ 2. 便签默认无图标 + 属性面板设预设 📌 ============
+        # ============ 2. 便签默认无图标 + 属性面板设预设 ★ ============
         page.click('[data-node-type="note"]')
         page.wait_for_selector(".react-flow__node", timeout=5000)
         note_card = page.locator(".react-flow__node", has_text="便签").first
-        check("便签默认无 emoji 图标（不占位）", note_card.locator('[data-testid="note-card-icon"]').count() == 0)
+        check("便签默认无图标（不占位）", note_card.locator('[data-testid="note-card-icon"]').count() == 0)
 
         page.locator(".react-flow__node", has_text="便签").first.click(force=True)
         page.wait_for_selector("text=便签内容", timeout=5000)
         page.wait_for_selector('[data-testid="note-icon-input"]', timeout=5000)
         preset_count = page.locator('[data-note-icon]').count()
-        check("属性面板图标字段 12 个预设", preset_count == 12, f"presets={preset_count}")
+        check("属性面板图标字段 6 个文本符号预设", preset_count == 6, f"presets={preset_count}")
 
-        page.click('[data-note-icon="📌"]')
+        page.click('[data-note-icon="★"]')
         page.wait_for_timeout(300)
         icon_el = note_card.locator('[data-testid="note-card-icon"]').first
-        check("点预设 📌 → 画布左上角渲染 emoji", icon_el.count() == 1 and "📌" in icon_el.inner_text())
+        check("点预设 ★ → 画布左上角渲染符号", icon_el.count() == 1 and "★" in icon_el.inner_text())
 
-        # ============ 3. 自定义输入 🧪 ============
+        # ============ 3. 自定义输入 🧪（少用 emoji ≠ 禁用：自定义仍支持） ============
         page.fill('[data-testid="note-icon-input"]', "🧪")
         page.wait_for_timeout(300)
         icon_el2 = note_card.locator('[data-testid="note-card-icon"]').first

@@ -515,53 +515,29 @@ export function clampNoteWidth(v: number): number {
   return Math.max(NOTE_WIDTH_MIN, Math.min(NOTE_WIDTH_MAX, Math.round(v)))
 }
 
-/* ---------- M5：便签 emoji 图标 + 节点库条目图标 ---------- */
+/* ---------- 便签图标预设（少用 emoji：默认只提供文本符号，跨平台渲染一致；自定义输入仍支持任意字符含 emoji） ---------- */
 
 /** 便签节点配置（画布样式偏好；icon 随 DSL 持久化，后端原样透传） */
 export interface NoteConfig {
   text: string
   color: string
   font_size: string
-  /** M5：便签 emoji 图标，空字符串 = 无图标（画布左上角不占位） */
+  /** M5：便签图标（任意单字符，通常为文本符号；空字符串 = 无图标，画布左上角不占位） */
   icon?: string
 }
 
-/** M5：便签「图标」字段预设（12 个 emoji，属性面板可选；支持自定义输入任意 emoji） */
+/** M5：便签「图标」字段预设（6 个文本符号，属性面板可选；支持自定义输入任意字符） */
 export const NOTE_ICONS: { emoji: string; name: string }[] = [
-  { emoji: '📌', name: '图钉' },
-  { emoji: '💡', name: '灯泡' },
-  { emoji: '⭐', name: '星星' },
-  { emoji: '🔥', name: '火焰' },
-  { emoji: '⚠️', name: '警告' },
-  { emoji: '✅', name: '完成' },
-  { emoji: '❓', name: '疑问' },
-  { emoji: '📝', name: '笔记' },
-  { emoji: '🚀', name: '火箭' },
-  { emoji: '🎯', name: '目标' },
-  { emoji: '🔔', name: '提醒' },
-  { emoji: '🗂️', name: '归档' },
+  { emoji: '★', name: '星标' },
+  { emoji: '⚠', name: '警告' },
+  { emoji: '✓', name: '完成' },
+  { emoji: '?', name: '疑问' },
+  { emoji: '!', name: '提醒' },
+  { emoji: '✎', name: '笔记' },
 ]
 
-/** M5：节点库条目 emoji 图标（NodePalette 16px 渲染；无对应图标的类型渲染默认方块占位） */
-export const NODE_ICONS: Record<NodeType, string> = {
-  start: '▶️',
-  sql_source: '🗄️',
-  http_source: '🌐',
-  csv_source: '📄',
-  excel_source: '📊',
-  constant: '🔢',
-  join: '🔗',
-  union: '🔀',
-  transform: '🔄',
-  script: '📜',
-  branch: '⚖️',
-  chart: '📈',
-  validate: '✅',
-  window: '🪟',
-  subflow: '🧩',
-  output: '📤',
-  note: '📝',
-}
+/* 注：节点库条目图标不再用 emoji —— NodePalette 渲染 FlowNodeCard 导出的同源 SVG
+ * 线性图标（14px，随节点类型强调色），与画布节点卡片视觉一致。 */
 
 /* ---------- J1 全量备份/恢复（设置页数据导出导入） ---------- */
 

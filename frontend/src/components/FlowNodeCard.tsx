@@ -32,8 +32,11 @@ export function nodeAccent(type: NodeType): string {
   return TYPE_ACCENT[type] ?? (meta ? meta.color : '#3f3f46')
 }
 
-/* ---------- 节点图标（内联 SVG，14px 网格，随强调色渲染） ---------- */
-const NODE_ICONS: Record<string, ReactNode> = {
+/* ---------- 节点图标（内联 SVG，14px 网格，随强调色渲染） ----------
+ * 导出供 NodePalette（节点库条目 14px）与画布节点卡片共用同一套线性图标；
+ * 画布 app 统一用 SVG 图标，不依赖彩色 emoji 的平台差异渲染。
+ */
+export const NODE_ICONS: Record<string, ReactNode> = {
   start: <path d="M5 3l6 4-6 4z" />,
   sql_source: (
     <>
@@ -129,6 +132,7 @@ const NODE_ICONS: Record<string, ReactNode> = {
 }
 
 const DEFAULT_ICON = <path d="M7 2.5L11.5 7 7 11.5 2.5 7z" />
+export { DEFAULT_ICON }
 
 /** 节点类型图标（H2：转换菜单复用；颜色/边框/底色随强调色，150ms 过渡见注入样式） */
 export function NodeIcon({ type, accent }: { type: NodeType; accent: string }) {
@@ -515,7 +519,7 @@ function NoteCard({
           </svg>
         </button>
         {data.config?.icon ? (
-          // M5：便签自定义 emoji 图标（16px，左上角；无图标不占位）
+          // M5：便签自定义图标（16px，左上角；无图标不占位）
           <span
             data-testid="note-card-icon"
             className="flex h-4 w-4 shrink-0 items-center justify-center text-[16px] leading-none"

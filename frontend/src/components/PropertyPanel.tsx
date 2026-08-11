@@ -746,7 +746,18 @@ function SqlSourceEditor({
                           className="flex w-full items-baseline gap-1.5 rounded px-1 py-0.5 text-left hover:bg-[var(--bg-hover)]"
                           title={`${c.type}${c.primary_key ? ' · 主键' : ''}${c.nullable ? '' : ' · 非空'} — 点击插入`}
                         >
-                          {c.primary_key && <span className="shrink-0 text-[9px] text-[var(--text-warn)]">🔑</span>}
+                          {c.primary_key && (
+                            <span
+                              className="shrink-0 text-[var(--text-warn)]"
+                              title="主键"
+                              aria-label="主键"
+                            >
+                              <svg width="10" height="10" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <circle cx="5.2" cy="5" r="2.6" />
+                                <path d="M7.4 7.2 12 11.8M12 11.8l-2.4-2.4M10.6 13.2l-2-2" />
+                              </svg>
+                            </span>
+                          )}
                           <span className="truncate font-mono text-[11px] text-[var(--text-info)]">{c.name}</span>
                           <span className="ml-auto shrink-0 truncate text-[9px] text-[var(--text-3)]">{c.type}</span>
                         </button>
@@ -1100,7 +1111,7 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
                   <input
                     data-testid="note-icon-input"
                     className="input h-8 flex-1 text-sm"
-                    placeholder="自定义 emoji…"
+                    placeholder="自定义图标…"
                     value={cfg.icon ?? ''}
                     onChange={(e) => patchCfg({ icon: e.target.value })}
                   />
