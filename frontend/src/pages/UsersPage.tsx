@@ -112,6 +112,8 @@ export default function UsersPage() {
   const [resetTarget, setResetTarget] = useState<User | null>(null)
   const [resetPwd, setResetPwd] = useState('')
   const [disableTarget, setDisableTarget] = useState<User | null>(null)
+  /** Run30-A 行内删除：确认弹窗目标（级联后果说明后二次确认） */
+  const [deleteTarget, setDeleteTarget] = useState<User | null>(null)
   /** Run23-D 批量启停：多选集合 / 批量请求中 / 批量禁用确认弹窗 */
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [batchBusy, setBatchBusy] = useState(false)
@@ -255,6 +257,28 @@ export default function UsersPage() {
     })
   /** 防自锁提示：选中集合含当前管理员自己 → 批量禁用按钮置灰并说明原因 */
   const selectedHasSelf = me != null && [...selected].some((id) => id === me.id)
+
+  /** Run30-A 删除可用性：自己与「最后一名管理员」不可删（按钮直接不渲染，后端 400 兜底）。 */
+  const adminCount = users.filter((u) => u.is_admin).length
+  const canDeleteUser = (u: User) => u.id !== me?.id && !(u.is_admin && adminCount <= 1)
+
+  /** Run30-A 删除用户：级联其流程/数据源/API Key/定时任务/分享/测试用例，运行历史与审计保留 */
+  const deleteUser = async () => {
+    if (!deleteTarget) return
+    try {
+      await usersApi.remove(deleteTarget.id)
+      toast.success(`已删除用户「${deleteTarget.username}」及其关联资源`)
+      setSelected((prev) => {
+        const next = new Set(prev)
+        next.delete(deleteTarget.id)
+        return next
+      })
+      setDeleteTarget(null)
+      load()
+    } catch (err: any) {
+      toast.error(err.message || '删除失败')
+    }
+  }
 
   /** 批量禁用/启用：一次请求提交全部 id，后端逐条校验返回 {updated, skipped}（防自锁后端兜底） */
   const batchSetActive = async (enable: boolean) => {
@@ -503,7 +527,7 @@ export default function UsersPage() {
                     </td>
                     <td className="text-[var(--text-2)]">{fmtTime(u.created_at, '-')}</td>
                     <td className="text-right">
-                      <div className="flex justify-end opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+                      <div className="flex justify-end gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
                         <button
                           onClick={() => {
                             setResetTarget(u)
@@ -513,6 +537,17 @@ export default function UsersPage() {
                         >
                           重置密码
                         </button>
+                        {/* Run30-A 删除：自己与最后管理员行不渲染（后端 400 兜底）；danger 色 + 级联确认弹窗 */}
+                        {canDeleteUser(u) && (
+                          <button
+                            onClick={() => setDeleteTarget(u)}
+                            className="btn btn-danger px-2 py-1 text-[11px]"
+                            data-testid={`btn-delete-user-${u.id}`}
+                            title="删除用户及其全部关联资源（不可恢复）"
+                          >
+                            删除
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -631,6 +666,18 @@ export default function UsersPage() {
           danger
           onConfirm={() => batchSetActive(false)}
           onClose={() => setBatchDisableOpen(false)}
+        />
+      )}
+
+      {/* Run30-A 删除确认：明示级联后果（不可恢复），复用防自锁确认弹窗模式 */}
+      {deleteTarget && (
+        <ConfirmDialog
+          title="删除用户"
+          message={`删除「${deleteTarget.username}」后不可恢复：其拥有的流程、数据源、API Key、定时任务、分享与测试用例将一并删除；运行历史与审计日志会保留。确定删除？`}
+          confirmText="删除"
+          danger
+          onConfirm={deleteUser}
+          onClose={() => setDeleteTarget(null)}
         />
       )}
     </div>

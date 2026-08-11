@@ -1,4 +1,4 @@
-"""用户管理（仅管理员）：创建用户 / 重置密码 / 改角色 / 禁用启用 / 批量启停。审计不落密码。"""
+"""用户管理（仅管理员）：创建用户 / 重置密码 / 改角色 / 禁用启用 / 批量启停 / 删除。审计不落密码。"""
 from __future__ import annotations
 
 import logging
@@ -8,7 +8,20 @@ from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
 from ..db import get_db
-from ..models import User
+from ..models import (
+    ApiKey,
+    AuditLog,
+    DataSource,
+    FileAsset,
+    Flow,
+    FlowRun,
+    FlowSchedule,
+    FlowShare,
+    FlowTestCase,
+    FlowWebhook,
+    Notification,
+    User,
+)
 from ..schemas import BatchUserIdsRequest, UserCreate, UserOut, UserPatch
 from ..security import hash_password
 from .deps import require_admin
@@ -144,3 +157,126 @@ def batch_enable_users(
 ):
     """Run23-D 批量启用用户：逐条校验，不存在跳过不报错。"""
     return _batch_set_active(body, request, db, admin, active=True)
+
+
+@router.delete("/{user_id}", status_code=204)
+def delete_user(
+    user_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Run30-A 删除用户（生命周期管理最后缺口）：级联删除该用户拥有的资源。
+
+    - 防自删：user_id == 当前管理员 → 400「不能删除自己」；
+    - 防删最后管理员：目标是管理员且库中管理员仅此一人 → 400（防御性兜底——
+      require_admin 下调用者必是管理员，库中仅一名管理员时该管理员必是自己、
+      已被自删拦截；保留此闸门防未来其它删除路径把系统锁死）；
+    - 级联删除：flows（ORM 级联 versions/shares/webhook+deliveries/testcases/
+      schedules/api_keys）、datasources、api_keys、schedules、shares（创建者）、
+      testcases、file_assets、notifications；
+    - 保留：flow_runs 运行历史（解除 flow/api_key/schedule 引用后行不删）与
+      audit_logs 审计日志（user_id 置空，username 冗余在 detail 仍可追溯）。
+    生产 PostgreSQL 开启外键约束：必须先断子表引用再删父行，否则 IntegrityError。
+    """
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    if target.id == admin.id:
+        raise HTTPException(status_code=400, detail="不能删除自己")
+    if target.is_admin:
+        admin_count = db.query(User).filter(User.is_admin.is_(True)).count()
+        if admin_count <= 1:
+            raise HTTPException(status_code=400, detail="不能删除最后一个管理员")
+
+    # ---- 收集该用户拥有的资源 id（审计计数；随后一并删除） ----
+    flow_ids = [row[0] for row in db.query(Flow.id).filter(Flow.owner_id == user_id).all()]
+    api_key_ids = [row[0] for row in db.query(ApiKey.id).filter(ApiKey.owner_id == user_id).all()]
+    schedule_ids = [row[0] for row in db.query(FlowSchedule.id).filter(FlowSchedule.owner_id == user_id).all()]
+    cascade = {
+        "flows": len(flow_ids),
+        "datasources": db.query(DataSource.id).filter(DataSource.owner_id == user_id).count(),
+        "api_keys": len(api_key_ids),
+        "schedules": len(schedule_ids),
+        "shares": db.query(FlowShare.id).filter(FlowShare.created_by == user_id).count(),
+        "testcases": db.query(FlowTestCase.id).filter(FlowTestCase.owner_id == user_id).count(),
+        "file_assets": db.query(FileAsset.id).filter(FileAsset.owner_id == user_id).count(),
+    }
+
+    # ---- 运行历史保留：解除 flow/api_key/schedule 引用（FK 约束下先断链再删父行） ----
+    # 注：除了「用户自己的」Key/调度，还有「他人 Key/调度挂在用户流程上」的情况
+    # （flow 级联会一并删掉它们），所以按 flow_id 作用域再补一轮断链。
+    if flow_ids:
+        db.query(FlowRun).filter(FlowRun.flow_id.in_(flow_ids)).update(
+            {FlowRun.flow_id: None}, synchronize_session=False
+        )
+        scoped_key_ids = [
+            row[0] for row in db.query(ApiKey.id).filter(ApiKey.flow_id.in_(flow_ids)).all()
+        ]
+        if scoped_key_ids:
+            db.query(FlowRun).filter(FlowRun.api_key_id.in_(scoped_key_ids)).update(
+                {FlowRun.api_key_id: None}, synchronize_session=False
+            )
+        scoped_sched_ids = [
+            row[0]
+            for row in db.query(FlowSchedule.id).filter(FlowSchedule.flow_id.in_(flow_ids)).all()
+        ]
+        if scoped_sched_ids:
+            db.query(FlowRun).filter(FlowRun.schedule_id.in_(scoped_sched_ids)).update(
+                {FlowRun.schedule_id: None}, synchronize_session=False
+            )
+    if api_key_ids:
+        db.query(FlowRun).filter(FlowRun.api_key_id.in_(api_key_ids)).update(
+            {FlowRun.api_key_id: None}, synchronize_session=False
+        )
+    if schedule_ids:
+        db.query(FlowRun).filter(FlowRun.schedule_id.in_(schedule_ids)).update(
+            {FlowRun.schedule_id: None}, synchronize_session=False
+        )
+
+    # ---- 站内通知随账号删除；其它用户通知里引用本用户流程/任务的也一并删（防悬空 FK） ----
+    db.query(Notification).filter(Notification.user_id == user_id).delete(synchronize_session=False)
+    if flow_ids:
+        db.query(Notification).filter(Notification.flow_id.in_(flow_ids)).delete(
+            synchronize_session=False
+        )
+    if schedule_ids:
+        db.query(Notification).filter(Notification.schedule_id.in_(schedule_ids)).delete(
+            synchronize_session=False
+        )
+
+    # ---- 审计日志保留：解除 user_id 引用（AuditLog 设计：username 冗余进 detail，删后仍可追溯） ----
+    db.query(AuditLog).filter(AuditLog.user_id == user_id).update(
+        {AuditLog.user_id: None}, synchronize_session=False
+    )
+
+    # ---- 其余 owner 资源（先于流程 ORM 级联删除：用户自有的行由批量删除处理，
+    #      避免与 flow 级联重复 DELETE 触发 SAWarning；流程级联只负责「挂在用户
+    #      流程上但归他人所有」的残留子行） ----
+    db.query(DataSource).filter(DataSource.owner_id == user_id).delete(synchronize_session=False)
+    db.query(FileAsset).filter(FileAsset.owner_id == user_id).delete(synchronize_session=False)
+    db.query(ApiKey).filter(ApiKey.owner_id == user_id).delete(synchronize_session=False)
+    db.query(FlowSchedule).filter(FlowSchedule.owner_id == user_id).delete(synchronize_session=False)
+    db.query(FlowTestCase).filter(FlowTestCase.owner_id == user_id).delete(synchronize_session=False)
+    # 分享归创建者：其创建的分享一并删除；webhook 属于流程（一流程一个），仅解除创建者引用
+    db.query(FlowShare).filter(FlowShare.created_by == user_id).delete(synchronize_session=False)
+    db.query(FlowWebhook).filter(FlowWebhook.created_by == user_id).update(
+        {FlowWebhook.created_by: None}, synchronize_session=False
+    )
+
+    # ---- 级联删除流程（ORM 级联：versions/shares/webhook+deliveries/testcases/schedules/
+    #      api_keys；runs 已断链故不随删，运行历史保留） ----
+    for flow in db.query(Flow).filter(Flow.owner_id == user_id).all():
+        db.delete(flow)
+
+    # ---- 审计 + 删除用户（同一事务，随业务一起 commit） ----
+    write_audit(
+        db, admin, "delete", "user", target.id,
+        {"username": target.username, "cascade": cascade}, ip=client_ip(request),
+    )
+    db.delete(target)
+    db.commit()
+    logger.info(
+        "user deleted user_id=%s username=%r by=%s cascade=%s",
+        user_id, target.username, admin.username, cascade,
+    )
