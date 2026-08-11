@@ -382,6 +382,10 @@ class ScheduleOut(BaseModel):
     max_retries: int = 0
     retry_delay_minutes: int = 5
     retries_used: int = 0
+    # Run30-F：连续失败计数（0 = 无失败；enabled=false 且 ≥1 = 自动暂停）与
+    # 当前生效的自动暂停阈值（默认 5，settings_store 可配）——前端徽标 tooltip 用
+    consecutive_failures: int = 0
+    auto_pause_threshold: int = 5
     next_run_at: datetime | None = None
     # L3：上次运行反馈（数据治理闭环最后一环）。last_status 取值
     # None（从未运行）/ running / ok / error / rate_limited / cancelled；
@@ -445,3 +449,14 @@ class SecuritySettingsUpdate(BaseModel):
 
     login_fail_limit: int | None = Field(default=None, ge=1)
     login_lock_minutes: int | None = Field(default=None, ge=1)
+
+
+class ScheduleAutoPauseUpdate(BaseModel):
+    """Run30-F：调度连续失败自动暂停阈值更新。
+
+    schedule_auto_pause_threshold 白名单 [3,5,8,10]（次）由 settings_store 校验：
+    非法值不落库、回退当前生效值（不报错，见 PUT /api/settings/schedule-auto-pause）。
+    ge=1 仅拦截非正数。
+    """
+
+    schedule_auto_pause_threshold: int | None = Field(default=None, ge=1)
