@@ -15,6 +15,8 @@ interface ShareData {
   warnings: { node_id: string; message: string }[]
   expires_at: string | null
   created_at: string | null
+  /** Run29-D 访问统计：本链接已被成功查看的次数（含本次） */
+  view_count: number
 }
 
 /* 品牌 Logo：渐变底 + 数据帆 */
@@ -198,6 +200,10 @@ export default function SharePage() {
           <span className="ml-2 hidden items-center gap-1.5 text-[11px] text-[var(--text-3)] sm:flex">
             <ClockIcon />
             有效期至 {fmtTime(data.expires_at)}
+            {/* Run29-D 访问统计：灰字小标签（含本次访问） */}
+            <span className="ml-2 flex items-center gap-1" data-testid="run29d-view-count">
+              {data.view_count > 0 ? `访问 ${data.view_count} 次` : '未访问'}
+            </span>
           </span>
         )}
         <div className="ml-auto flex items-center gap-2">

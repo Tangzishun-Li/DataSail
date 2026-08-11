@@ -15,6 +15,8 @@ interface ShareOverviewItem {
   expires_at: string | null
   created_at: string | null
   remaining_days: number
+  /** Run29-D 访问统计：分享链接被成功查看的次数（0 = 尚未被访问） */
+  view_count: number
 }
 
 const LinkIcon = ({ className = '' }: { className?: string }) => (
@@ -32,6 +34,14 @@ const ClockIcon = ({ className = '' }: { className?: string }) => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden className={className}>
     <circle cx="8" cy="8" r="6.2" stroke="currentColor" strokeWidth="1.3" />
     <path d="M8 4.8V8l2.2 1.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </svg>
+)
+
+/** Run29-D 访问统计小图标（灰字小标签用） */
+const EyeIcon = ({ className = '' }: { className?: string }) => (
+  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden className={className}>
+    <path d="M1.5 8s2.6-4.2 6.5-4.2S14.5 8 14.5 8 11.9 12.2 8 12.2 1.5 8 1.5 8Z" stroke="currentColor" strokeWidth="1.3" />
+    <circle cx="8" cy="8" r="1.8" stroke="currentColor" strokeWidth="1.3" />
   </svg>
 )
 
@@ -134,6 +144,7 @@ export default function SharesDialog({
               return (
                 <div
                   key={it.flow_id}
+                  data-testid={`run29d-share-row-${it.flow_id}`}
                   className={`grid grid-cols-[1fr_auto] items-center gap-3 px-3.5 py-3 text-xs ${
                     idx > 0 ? 'border-t border-[var(--border)]' : ''
                   }`}
@@ -155,6 +166,11 @@ export default function SharesDialog({
                         </b>
                       </span>
                       <span className="font-mono">{it.token_prefix}…</span>
+                      <span className="flex items-center gap-1">
+                        <EyeIcon className="shrink-0" />
+                        {/* Run29-D 访问统计：灰字小标签，未访问显示「未访问」 */}
+                        <span data-testid="run29d-view-count">{it.view_count > 0 ? `访问 ${it.view_count} 次` : '未访问'}</span>
+                      </span>
                       <span>创建 {fmt(it.created_at)}</span>
                       {it.expires_at ? <span>到期 {fmt(it.expires_at)}</span> : <span>长期有效</span>}
                     </div>

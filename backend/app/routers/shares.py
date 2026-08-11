@@ -37,6 +37,9 @@ def view_shared_flow(token: str, db: Session = Depends(get_db)):
     if flow is None or flow.archived or flow.deleted_at is not None:
         raise HTTPException(status_code=404, detail="分享链接不存在或已失效")
     dsl, warnings = sanitize_for_share(flow.dsl)
+    # Run29-D 访问统计：校验全部通过后 +1（404/过期/归档均不计数；创建/编辑不影响计数）
+    share.view_count = (share.view_count or 0) + 1
+    db.commit()
     return {
         "name": flow.name,
         "description": flow.description,
@@ -45,6 +48,7 @@ def view_shared_flow(token: str, db: Session = Depends(get_db)):
         "warnings": warnings,
         "expires_at": share.expires_at.isoformat() if share.expires_at else None,
         "created_at": share.created_at.isoformat() if share.created_at else None,
+        "view_count": share.view_count,
     }
 
 
@@ -84,6 +88,7 @@ def list_my_shares(db: Session = Depends(get_db), user: User = Depends(get_curre
             "expires_at": s.expires_at.isoformat() if s.expires_at else None,
             "created_at": s.created_at.isoformat() if s.created_at else None,
             "remaining_days": _remaining_days(s.expires_at),
+            "view_count": s.view_count or 0,
         })
     return items
 
