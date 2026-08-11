@@ -109,8 +109,9 @@ def test_last_run_after_error_debug_run(client):
     token = _login(client)
     fid = _create_flow(client, token, "坏流程", _make_bad_dsl())
     r = client.post(f"/api/flows/{fid}/debug-run", json={"params": {}}, headers=_auth(token))
-    # 引擎错误 → 400 响应，但运行历史已记录 status=error（后端既有行为，便于排查）
-    assert r.status_code == 400, r.text
+# 引擎错误 → 200 响应带 error 原文（K2 契约），运行历史已记录 status=error
+    assert r.status_code == 200, r.text
+    assert r.json().get("error")
 
     item = _item(_list_items(client, token), fid)
     assert item["last_run_status"] == "error"
@@ -120,8 +121,9 @@ def test_last_run_after_error_debug_run(client):
 def test_last_run_takes_most_recent_run(client):
     token = _login(client)
     fid = _create_flow(client, token, "先坏后好", _make_bad_dsl())
-    # 第一次运行失败 → 记录 error
-    assert client.post(f"/api/flows/{fid}/debug-run", json={"params": {}}, headers=_auth(token)).status_code == 400
+# 第一次运行失败 → 记录 error（K2：200 响应带 error 原文）
+    r = client.post(f"/api/flows/{fid}/debug-run", json={"params": {}}, headers=_auth(token))
+    assert r.status_code == 200 and r.json().get("error")
     # 修好 DSL 再跑一次成功 → 最近一次应为 ok（以 max(id) 判定，不受同秒 created_at 影响）
     r = client.put(f"/api/flows/{fid}", json={"name": "先坏后好", "dsl": _make_flow_dsl()}, headers=_auth(token))
     assert r.status_code == 200, r.text

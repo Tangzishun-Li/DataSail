@@ -429,7 +429,7 @@ def test_cleanup_only_read_clears_read_keeps_unread(client):
     assert r.status_code == 200, r.text
     assert r.json() == {"deleted": 2, "remaining": 2}
 
-    titles = [n["title"] for n in client.get("/api/notifications", headers=headers).json()]
+    titles = [n["title"] for n in client.get("/api/notifications", headers=headers).json()["items"]]
     assert sorted(titles) == ["未读1", "未读2"]
     assert client.get("/api/notifications/unread-count", headers=headers).json() == {"count": 2}
 
@@ -453,7 +453,7 @@ def test_cleanup_keep_days_window_and_cutoff(client):
     assert r.status_code == 200, r.text
     assert r.json() == {"deleted": 2, "remaining": 2}
 
-    titles = [n["title"] for n in client.get("/api/notifications", headers=headers).json()]
+    titles = [n["title"] for n in client.get("/api/notifications", headers=headers).json()["items"]]
     assert sorted(titles) == ["近29天已读", "近5天已读"]
 
 
@@ -472,7 +472,7 @@ def test_cleanup_keep_days_never_deletes_unread(client):
         "/api/notifications/cleanup", json={"keep_days": 30, "only_read": False}, headers=headers
     )
     assert r.json() == {"deleted": 1, "remaining": 1}
-    rows = client.get("/api/notifications", headers=headers).json()
+    rows = client.get("/api/notifications", headers=headers).json()["items"]
     assert [n["title"] for n in rows] == ["老未读"]
 
 
@@ -499,15 +499,15 @@ def test_cleanup_ownership_isolation(client):
     # B 清理 only_read=true → 只删 B 自己的已读
     r = client.post("/api/notifications/cleanup", json={"only_read": True}, headers=b_headers)
     assert r.json() == {"deleted": 1, "remaining": 1}
-    assert [n["title"] for n in client.get("/api/notifications", headers=b_headers).json()] == ["B未读"]
+    assert [n["title"] for n in client.get("/api/notifications", headers=b_headers).json()["items"]] == ["B未读"]
     # A 的列表毫发无损
-    a_titles = [n["title"] for n in client.get("/api/notifications", headers=headers).json()]
+    a_titles = [n["title"] for n in client.get("/api/notifications", headers=headers).json()["items"]]
     assert sorted(a_titles) == ["A已读", "A未读"]
 
     # 反过来：管理员 A 清理（keep_days 极长窗口）也不碰 B
     r = client.post("/api/notifications/cleanup", json={"only_read": True}, headers=headers)
     assert r.json() == {"deleted": 1, "remaining": 1}
-    assert [n["title"] for n in client.get("/api/notifications", headers=b_headers).json()] == ["B未读"]
+    assert [n["title"] for n in client.get("/api/notifications", headers=b_headers).json()["items"]] == ["B未读"]
 
 
 def test_cleanup_writes_audit(client):

@@ -105,10 +105,10 @@ def test_login_failure_does_not_touch_last_login_at(client):
 
 
 def test_login_response_structure_unchanged(client):
-    """登录响应结构不变：仅 access_token / token_type，不新增字段。"""
+    """登录响应结构：access_token / token_type / must_change_password（O4 强制改密标志）。"""
     r = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
     assert r.status_code == 200, r.text
-    assert set(r.json().keys()) == {"access_token", "token_type"}
+    assert set(r.json().keys()) == {"access_token", "token_type", "must_change_password"}
 
 
 # ---------- 存量库补列迁移 ----------
