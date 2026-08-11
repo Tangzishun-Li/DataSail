@@ -23,6 +23,7 @@ const PAGE_SIZE_KEY = 'datasail:pref:page_size'
 const CANVAS_ZOOM_KEY = 'datasail:pref:canvas_zoom'
 const CANVAS_BG_KEY = 'datasail:pref:canvas_bg'
 const CONTROLS_COLLAPSE_KEY = 'datasail:pref:controls_auto_collapse'
+const MAGNETIC_GUIDE_KEY = 'datasail:pref:magnetic_guide'
 
 /** 流程列表每页条数（默认 20；非法值回退默认） */
 export function getPageSize(): PageSizePref {
@@ -97,6 +98,26 @@ export function getControlsAutoCollapse(): boolean {
 export function setControlsAutoCollapse(v: boolean) {
   try {
     localStorage.setItem(CONTROLS_COLLAPSE_KEY, v ? '1' : '0')
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 画布拖动对齐辅助线（默认开：节点与其它节点边缘/中心线 ≤6px 时吸附并显示贯穿参考线） */
+export function getMagneticGuide(): boolean {
+  try {
+    const raw = localStorage.getItem(MAGNETIC_GUIDE_KEY)
+    if (raw === '0' || raw === 'false') return false
+    if (raw === '1' || raw === 'true') return true
+  } catch {
+    /* ignore */
+  }
+  return true
+}
+
+export function setMagneticGuide(v: boolean) {
+  try {
+    localStorage.setItem(MAGNETIC_GUIDE_KEY, v ? '1' : '0')
   } catch {
     /* ignore */
   }
