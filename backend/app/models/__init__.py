@@ -225,6 +225,10 @@ class FlowTestCase(Base):
     name: Mapped[str] = mapped_column(String(128))
     params: Mapped[dict] = mapped_column(JSON, default=dict)
     expected: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 期望输出
+    # W3 测试用例结果持久化：最近一次运行结果（NULL = 从未跑过；失败也记录，
+    # 便于「上次回归全绿了吗」随时可答）
+    last_pass: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)

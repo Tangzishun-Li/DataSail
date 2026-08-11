@@ -118,6 +118,11 @@ _MIGRATE_COLUMNS = {
         # L2：取消请求标记（存量库补列；默认 0 = 未请求取消）
         "cancel_requested": "BOOLEAN NOT NULL DEFAULT 0",
     },
+    # W3 测试用例结果持久化：最近一次运行结果（存量库补列；NULL = 从未跑过）
+    "flow_testcases": {
+        "last_pass": "BOOLEAN",
+        "last_run_at": "DATETIME",
+    },
 }
 
 

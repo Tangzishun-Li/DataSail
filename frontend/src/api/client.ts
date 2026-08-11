@@ -457,7 +457,8 @@ export const flowApi = {
 
 /** Run 13：测试用例集（保存参数集 + 期望输出，一键回归） */
 export const testcaseApi = {
-  list: (flowId: number) => api<{ id: number; name: string; params: any; expected: any; created_at: string | null }[]>(`/api/flows/${flowId}/testcases`),
+  list: (flowId: number) =>
+    api<{ id: number; name: string; params: any; expected: any; created_at: string | null; updated_at?: string | null; last_pass: boolean | null; last_run_at: string | null }[]>(`/api/flows/${flowId}/testcases`),
   create: (flowId: number, body: { name: string; params: any; expected?: any }) =>
     api(`/api/flows/${flowId}/testcases`, { method: 'POST', body: JSON.stringify(body) }),
   patch: (caseId: number, body: any) => api(`/api/testcases/${caseId}`, { method: 'PATCH', body: JSON.stringify(body) }),
