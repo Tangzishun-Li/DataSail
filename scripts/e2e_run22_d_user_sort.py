@@ -2,11 +2,11 @@
 """Run22-D E2E 冒烟：用户管理表头点击循环排序（升序→降序→取消，纯前端）。
 
 覆盖（验收清单）：
-1) 造多用户（6 个，中文名拼音序可断言 + 混合角色/状态/最后登录空值）→ 用户列表出现；
+1) 造多用户（6 个，中文名拼音序可断言 + 混合角色/状态/最近登录空值）→ 用户列表出现；
 2) 各列排序：ID（数值）/用户名（中文 localeCompare zh-CN 拼音序）/角色（普通用户→管理员）/
-   状态（已禁用→启用）/最后登录（有值→空值恒最后）/创建时间（ISO 串比即时间序）；
+   状态（已禁用→启用）/最近登录（有值→空值恒最后）/创建时间（ISO 串比即时间序）；
 3) 方向循环：同列 升序→降序→取消（取消后还原初始序，▲/▼ 指示与 aria-label 可断言）；
-4) 空值恒排最后：最后登录列 6 人中仅 1 人有值，升/降序空值都垫底；
+4) 空值恒排最后：最近登录列 6 人中仅 1 人有值，升/降序空值都垫底；
 5) 排序与搜索共存（搜索过滤后仍可排序、清空还原）；排序后行内「重置密码」按钮仍可用（互不干扰）；
 6) 全程 0 JS error；结束清理（直连隔离库删测试用户 + 审计行）。
 
@@ -31,7 +31,7 @@ SHOTS = os.path.join(WORKTREE, "docs", "screenshots", "run22-d-user-sort")
 PASSWORD = "pass123456"
 
 # 测试用户：创建序（id 序）故意与拼音序错开；陈<李<刘<王<张<赵（zh-CN pinyin）
-# 角色：赵六/李四 管理员，其余普通；状态：陈七 禁用；最后登录：仅 张三 登录过（其余 null）
+# 角色：赵六/李四 管理员，其余普通；状态：陈七 禁用；最近登录：仅 张三 登录过（其余 null）
 # 创建序: 王五(2) 张三(3) 赵六(4) 陈七(5) 刘八(6) 李四(7)  —— admin 占 id=1
 CREATION = ["王五", "张三", "赵六", "陈七", "刘八", "李四"]
 PYINYIN_ASC = ["陈七", "李四", "刘八", "王五", "张三", "赵六"]
@@ -247,16 +247,16 @@ def main():
             sbtn.click()
             page.wait_for_timeout(300)
 
-            # ===== 6) 最后登录列：空值恒排最后（升/降序都垫底） =====
-            lbtn = head_btn().filter(has_text="最后登录").first
+            # ===== 6) 最近登录列：空值恒排最后（升/降序都垫底） =====
+            lbtn = head_btn().filter(has_text="最近登录").first
             lbtn.click()
             page.wait_for_timeout(300)
-            expect("最后登录升序=有值(张三)在前、空值垫底", LASTLOGIN_ASC)
-            check("最后登录升序空值行显示 —", page.locator("table.tbl tbody tr", has_text="李四").inner_text().find("—") >= 0)
+            expect("最近登录升序=有值(张三)在前、空值垫底", LASTLOGIN_ASC)
+            check("最近登录升序空值行显示 从未登录", page.locator("table.tbl tbody tr", has_text="李四").inner_text().find("从未登录") >= 0)
             lbtn.click()
             page.wait_for_timeout(300)
-            check("最后登录降序指示 ▼", ind("按最后登录降序").count() == 1)
-            expect("最后登录降序空值仍垫底（张三仍最前）", LASTLOGIN_DESC)
+            check("最近登录降序指示 ▼", ind("按最近登录降序").count() == 1)
+            expect("最近登录降序空值仍垫底（张三仍最前）", LASTLOGIN_DESC)
             lbtn.click()
             page.wait_for_timeout(300)
 

@@ -5,8 +5,8 @@
 1) API：admin 登录后 /api/users 中 admin 的 last_login_at 非空；
 2) API：新建用户 last_login_at 为 null（从未登录）；
 3) API：新用户登录一次后 last_login_at 变为非空；
-4) UI：用户管理页表头含「最后登录」列；admin 行该列有值（非「—」）；
-5) UI：新建用户行「最后登录」显示「—」；
+4) UI：用户管理页表头含「最近登录」列；admin 行该列有值（相对时间，非「从未登录」）；
+5) UI：新建用户行「最近登录」显示灰色「从未登录」；
 6) 全程 0 JS error；结束清理测试用户（用户管理无删除 API，直连隔离库删行）。
 
 用法: /Users/litz/codespace/DataSail/.venv/bin/python3 scripts/e2e_runW2_last_login.py [base_url] [api_url] [meta_db]
@@ -112,29 +112,29 @@ def main():
             page.wait_for_selector("text=用户管理", timeout=10000)
             page.wait_for_selector("table.tbl tbody tr", timeout=10000)
 
-            check("UI：表头含「最后登录」列", page.locator("table.tbl thead th", has_text="最后登录").count() == 1)
+            check("UI：表头含「最近登录」列", page.locator("table.tbl thead th", has_text="最近登录").count() == 1)
 
-            # admin 行（第 1 行）：「最后登录」列（第 5 列）有值且非「—」
+            # admin 行（第 1 行）：「最近登录」列（第 5 列）有值且非「从未登录」
             admin_row = user_row(page, "admin")
             cell = admin_row.locator("td:nth-child(5)")
             text = cell.inner_text()
-            check("UI：admin 行「最后登录」有值", cell.count() == 1 and text not in ("—", "", "-"), text)
+            check("UI：admin 行「最近登录」有值", cell.count() == 1 and text not in ("—", "", "-", "从未登录"), text)
 
-            # 从未登录用户（API 已建，未登录过）→ 该行「最后登录」显示「—」
+            # 从未登录用户（API 已建，未登录过）→ 该行「最近登录」显示灰色「从未登录」
             new_row = user_row(page, fresh_name)
             cell2 = new_row.locator("td:nth-child(5)")
-            check("UI：从未登录用户行「最后登录」显示 —", cell2.count() == 1 and cell2.inner_text() == "—",
+            check("UI：从未登录用户行「最近登录」显示 从未登录", cell2.count() == 1 and cell2.inner_text() == "从未登录",
                   cell2.inner_text() if cell2.count() else "none")
             page.screenshot(path=f"{SHOTS}/1_users_last_login.png")
 
-            # UI 建一个新用户 → 行内也显示「—」
+            # UI 建一个新用户 → 行内也显示「从未登录」
             page.locator("form input").first.fill(f"{PREFIX}ui{stamp}")
             page.locator("form input[type=password]").fill("pass123456")
             page.click("button:has-text('创建用户')")
             page.wait_for_selector(f"text={PREFIX}ui{stamp}", timeout=10000)
             ui_row = user_row(page, f"{PREFIX}ui{stamp}")
-            check("UI：页面新建用户行「最后登录」显示 —",
-                  ui_row.locator("td:nth-child(5)").inner_text() == "—")
+            check("UI：页面新建用户行「最近登录」显示 从未登录",
+                  ui_row.locator("td:nth-child(5)").inner_text() == "从未登录")
             page.screenshot(path=f"{SHOTS}/2_new_user_dash.png")
 
             check("0 JS error", len(js_errors) == 0 and len(page_errors) == 0,
