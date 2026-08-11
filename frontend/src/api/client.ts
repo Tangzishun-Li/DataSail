@@ -17,6 +17,7 @@ import type {
   RetentionSettings,
   RunDiff,
   ScheduleItem,
+  SecuritySettings,
   SessionSettings,
   ScheduleRun,
   StatsOverview,
@@ -318,6 +319,14 @@ export const settingsApi = {
     api<SessionSettings>('/api/settings/session', {
       method: 'PUT',
       body: JSON.stringify({ session_ttl_minutes: minutes }),
+    }),
+  /** Run29-A：当前生效的登录失败锁定阈值（仅管理员；默认 5 次 / 10 分钟） */
+  getSecurity: () => api<SecuritySettings>('/api/settings/security'),
+  /** 更新登录失败锁定阈值（部分更新；值域白名单校验，非法值后端回退不落库） */
+  updateSecurity: (values: Partial<SecuritySettings>) =>
+    api<SecuritySettings>('/api/settings/security', {
+      method: 'PUT',
+      body: JSON.stringify(values),
     }),
 }
 
