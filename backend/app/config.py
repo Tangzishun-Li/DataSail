@@ -10,7 +10,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 # 应用元信息（版本号唯一来源：前端 /api/meta、main.py FastAPI version 均从这里读）
 APP_NAME = "DataSail"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 
 class Settings(BaseSettings):
