@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { apiKeyApi, dataSourceApi, flowApi, getApiBase, getMe, runsApi, scheduleApi, statsApi } from '../api/client'
+import { apiKeyApi, dataSourceApi, flowApi, getApiBase, getMe, notificationsApi, runsApi, scheduleApi, statsApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { LoadError, SkeletonBlock } from '../components/Skeleton'
 import { useCountUp, useInView } from '../lib/motion'
-import { fmtRelative, fmtRelativeShort, fmtTime } from '../lib/time'
+import { fmtRelative, fmtRelativeShort, fmtTime, parseServerTime } from '../lib/time'
 import type { FlowRun, ScheduleItem } from '../types'
 
 /* ================= F8 工作台首页：登录默认落地页 =================
@@ -168,6 +168,67 @@ const SCHED_STATUS_META: Record<string, { label: string; cls: string }> = {
   cancelled: { label: '已取消', cls: '' },
 }
 
+/* ================= Run28-A 待办与风险区块：未读通知 / 到期 Key / 失败数据源 / 今日失败运行 ================= */
+
+/* 风险项小卡片：图标 + 计数 + 说明，整卡可点直达对应管理页 */
+function RiskCard({
+  testid,
+  label,
+  count,
+  sub,
+  tone,
+  icon,
+  ariaLabel,
+  onClick,
+}: {
+  testid: string
+  label: string
+  count: number
+  sub: string
+  tone: 'red' | 'amber' | 'blue'
+  icon: ReactNode
+  ariaLabel: string
+  onClick: () => void
+}) {
+  const color =
+    tone === 'red' ? 'text-[var(--text-danger)]' : tone === 'amber' ? 'text-[var(--text-warn)]' : 'text-[var(--text-info)]'
+  const iconBg =
+    tone === 'red'
+      ? 'bg-[var(--danger)]/12 text-[var(--text-danger)]'
+      : tone === 'amber'
+        ? 'bg-[var(--warn)]/12 text-[var(--text-warn)]'
+        : 'bg-[var(--info)]/12 text-[var(--text-info)]'
+  return (
+    <button
+      onClick={onClick}
+      aria-label={ariaLabel}
+      data-testid={testid}
+      className="flex items-center gap-3 rounded-[10px] border border-[var(--border)] bg-[var(--bg2)]/60 px-3 py-2.5 text-left transition-colors hover:border-(--border-strong) hover:bg-(--bg3)"
+    >
+      <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] ${iconBg}`}>{icon}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-[10px] text-[var(--text-3)]">{label}</span>
+        <span className={`tnum block text-[18px] font-bold leading-tight ${color}`}>{count}</span>
+        <span className="block truncate text-[10px] text-[var(--text-3)]">{sub}</span>
+      </span>
+    </button>
+  )
+}
+
+/* 风险项图标（内联 SVG，与统计卡同风格） */
+const IcBell = () => (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+    <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+  </svg>
+)
+const IcAlert = () => (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d="M10.3 3.6 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.6a2 2 0 0 0-3.4 0Z" />
+    <path d="M12 9v4M12 17h.01" />
+  </svg>
+)
+
 function SchedLastStatus({ s }: { s: ScheduleItem }) {
   if (!s.last_status) {
     return (
@@ -197,6 +258,8 @@ export default function DashboardPage() {
   /* Run19-E：定时任务区块（调度可见性）——列表 + 今日触发次数（stats overview 的 source=schedule 桶） */
   const [schedules, setSchedules] = useState<ScheduleItem[]>([])
   const [scheduleToday, setScheduleToday] = useState(0)
+  /* Run28-A：未读通知数（待办与风险区块；复用 notificationsApi.unreadCount） */
+  const [unread, setUnread] = useState(0)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   /* 健康提示：后端连通性（与顶栏 BackendStatus 同一逻辑）+ 今日失败运行 */
@@ -208,7 +271,7 @@ export default function DashboardPage() {
     setLoading(true)
     setLoadError('')
     try {
-      const [f, d, k, r, t, sched, ov] = await Promise.all([
+      const [f, d, k, r, t, sched, ov, unc] = await Promise.all([
         flowApi.list(),
         dataSourceApi.list(),
         apiKeyApi.list(),
@@ -217,6 +280,8 @@ export default function DashboardPage() {
         scheduleApi.list(),
         // 今日触发 = stats overview 的 source=schedule 桶（聚合精确值）；失败回退今日运行列表计数
         statsApi.overview(1).catch(() => null),
+        // Run28-A：未读通知数（失败不阻断整页加载，静默保持 0）
+        notificationsApi.unreadCount().catch(() => null),
       ])
       setFlows(f as any[])
       setDss(d as any[])
@@ -225,6 +290,7 @@ export default function DashboardPage() {
       setTodayItems((t?.items ?? []) as FlowRun[])
       setTodayTotal((t?.total ?? 0) as number)
       setSchedules((sched ?? []) as ScheduleItem[])
+      setUnread((unc?.count ?? 0) as number)
       const schedBucket = (ov?.sources ?? []).find((x) => x.source === 'schedule')
       setScheduleToday(
         schedBucket ? (schedBucket.runs ?? 0) : ((t?.items ?? []) as FlowRun[]).filter((x) => x.source === 'schedule').length
@@ -281,6 +347,19 @@ export default function DashboardPage() {
   const todayFail = todayItems.filter((r) => r.status === 'error').length
   const todayOk = todayItems.filter((r) => r.status === 'ok').length
   const todayLimit = todayItems.filter((r) => r.status === 'rate_limited').length
+
+  /* Run28-A 待办与风险计数：
+     - 到期 Key：启用且 7 天内到期（与 ApiKeysPage expiryState 的 soon 口径一致，不含已过期/永久/已禁用）
+     - 失败数据源：last_test_ok === false（null = 从未测试，不算风险）
+     - 今日失败运行：复用 todayItems 的 error 计数 */
+  const DAY_MS = 24 * 3600 * 1000
+  const expiringKeys = keys.filter((k) => {
+    if (!k.enabled || !k.expires_at) return false
+    const ms = (parseServerTime(k.expires_at)?.getTime() ?? 0) - Date.now()
+    return ms >= 0 && ms <= 7 * DAY_MS
+  }).length
+  const failedDss = dss.filter((d) => d.last_test_ok === false).length
+  const riskTotal = unread + expiringKeys + failedDss + todayFail
 
   /* 定时任务统计：启用数 / 上次运行失败的调度数（谁在反复失败，运维视角） */
   const enabledSchedules = schedules.filter((s) => s.enabled).length
@@ -373,6 +452,95 @@ export default function DashboardPage() {
           </>
         )}
       </div>
+
+      {/* ============ Run28-A 待办与风险：未读通知 / 到期 Key / 失败数据源 / 今日失败运行，一键直达 ============ */}
+      <section className="card mt-4 rounded-[14px]! p-4" data-testid="risk-block">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h2 className="text-[13px] font-semibold text-[var(--text)]">待办与风险</h2>
+          {!loading && riskTotal > 0 && (
+            <span className="text-[11px] text-[var(--text-3)]" data-testid="run28a-risk-total">
+              共 {riskTotal} 项待处理
+            </span>
+          )}
+        </div>
+        {loading ? (
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="flex items-center gap-3 rounded-[10px] border border-[var(--border)] bg-[var(--bg2)]/60 px-3 py-2.5">
+                <SkeletonBlock className="h-8 w-8 shrink-0 rounded-[9px]" />
+                <div className="min-w-0 flex-1">
+                  <SkeletonBlock className="h-2.5 w-14" />
+                  <SkeletonBlock className="mt-1.5 h-5 w-8" />
+                  <SkeletonBlock className="mt-1 h-2.5 w-20" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : riskTotal === 0 ? (
+          <div
+            className="flex items-center gap-2.5 rounded-[10px] border border-dashed border-[var(--border)] bg-[var(--bg2)]/40 px-4 py-3 text-[12px] text-[var(--text-3)]"
+            data-testid="run28a-risk-ok"
+          >
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--ok)]/12 text-[var(--text-ok)]">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
+                <path d="M3 8.5 6.5 12 13 4.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </span>
+            一切正常 — 没有待办的风险项
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" data-testid="risk-cards">
+            {unread > 0 && (
+              <RiskCard
+                testid="run28a-risk-unread"
+                label="未读通知"
+                count={unread}
+                sub="打开通知中心"
+                tone="blue"
+                icon={<IcBell />}
+                ariaLabel={`未读通知 ${unread} 条，打开通知中心`}
+                onClick={() => window.dispatchEvent(new CustomEvent('datasail:open-notification-center'))}
+              />
+            )}
+            {expiringKeys > 0 && (
+              <RiskCard
+                testid="run28a-risk-key"
+                label="7 天内到期 Key"
+                count={expiringKeys}
+                sub="前往 API Key 管理"
+                tone="amber"
+                icon={<IcKey />}
+                ariaLabel={`${expiringKeys} 个 API Key 将在 7 天内到期，前往 API Key 管理`}
+                onClick={() => navigate('/apikeys')}
+              />
+            )}
+            {failedDss > 0 && (
+              <RiskCard
+                testid="run28a-risk-datasource"
+                label="连接失败数据源"
+                count={failedDss}
+                sub="前往数据源管理"
+                tone="red"
+                icon={<IcDatabase />}
+                ariaLabel={`${failedDss} 个数据源连接失败，前往数据源管理`}
+                onClick={() => navigate('/datasources')}
+              />
+            )}
+            {todayFail > 0 && (
+              <RiskCard
+                testid="run28a-risk-runs"
+                label="今日失败运行"
+                count={todayFail}
+                sub="前往监控查看"
+                tone="red"
+                icon={<IcAlert />}
+                ariaLabel={`今日有 ${todayFail} 次失败运行，前往监控查看`}
+                onClick={() => navigate('/monitor?status=error')}
+              />
+            )}
+          </div>
+        )}
+      </section>
 
       {/* ============ 定时任务：统计行 + 最近 5 条（调度可见性：启用数/今日触发/谁在反复失败） ============ */}
       <section className="card mt-4 rounded-[14px]! p-4" data-testid="sched-block">
