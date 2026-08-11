@@ -775,10 +775,11 @@ export default function DataSourcesPage() {
         <LoadError message={`数据源列表加载失败：${loadError}`} onRetry={load} />
       ) : items.length === 0 ? (
         <EmptyState
+          dataTestId="ds-empty"
           title="还没有数据源"
           description="新增一个 MySQL / PostgreSQL / SQLite 连接，供流程查询节点使用。"
           action={
-            <button onClick={openCreate} className="btn btn-primary">
+            <button onClick={openCreate} className="btn btn-primary" data-testid="btn-create-ds">
               新增数据源
             </button>
           }

@@ -952,13 +952,13 @@ export default function SchedulesPage() {
                         title="还没有定时任务"
                         description="先发布一个流程，再新建定时任务，让它按 cron 周期自动跑起来并记录运行历史。"
                         action={
-                          <button onClick={openCreate} className="btn btn-primary">
+                          <button onClick={openCreate} className="btn btn-primary" data-testid="btn-create-schedule">
                             新建定时任务
                           </button>
                         }
                         secondaryAction={
                           publishedFlows.length === 0 ? (
-                            <button onClick={() => navigate('/flows')} className="btn">
+                            <button onClick={() => navigate('/flows')} className="btn" data-testid="btn-go-publish">
                               去发布流程
                             </button>
                           ) : undefined
