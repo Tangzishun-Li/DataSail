@@ -181,6 +181,8 @@ class FlowOut(BaseModel):
     current_version: str = ""
     archived: bool = False
     starred: bool = False
+    # Run27-E：开放端口下架开关（True = 已下架，触发返回 409；调度/Webhook 不受影响）
+    open_disabled: bool = False
     # H6：软删除回收站（null = 正常；非空 = 已删除，前端回收站视图展示）
     deleted_at: datetime | None = None
     owner_id: int | None = None
