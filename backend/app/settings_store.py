@@ -152,6 +152,44 @@ def _parse(value: str, fallback: int) -> int:
         return fallback
 
 
+# Run30-F：调度连续失败自动暂停阈值（DB 键值表运行时覆盖，未设置回落默认）。
+# - schedule_auto_pause_threshold  连续最终失败 N 次自动 enabled=False（默认 5）
+# 白名单只放整数档位，避免任意值造成 UI 下拉与 DB 值对不上；非法值不落库、
+# 读回退默认（与 session_ttl / login 锁定同一语义）。
+SCHEDULE_AUTO_PAUSE_KEY = "schedule_auto_pause_threshold"
+SCHEDULE_AUTO_PAUSE_WHITELIST: tuple[int, ...] = (3, 5, 8, 10)
+DEFAULT_SCHEDULE_AUTO_PAUSE = 5
+
+
+def get_schedule_auto_pause_threshold(db: Session) -> int:
+    """当前生效的调度连续失败自动暂停阈值（次）：DB 覆盖 → 默认 5。"""
+    row = db.get(AppSetting, SCHEDULE_AUTO_PAUSE_KEY)
+    if row is not None and row.value != "":
+        try:
+            value = int(row.value)
+        except (TypeError, ValueError):
+            value = 0
+        if value in SCHEDULE_AUTO_PAUSE_WHITELIST:
+            return value
+    return DEFAULT_SCHEDULE_AUTO_PAUSE
+
+
+def set_schedule_auto_pause_threshold(db: Session, value: int) -> int:
+    """写入调度自动暂停阈值（白名单校验：非法值不落库，回退当前生效值）。
+
+    调用方负责事务提交与审计日志；返回值即持久化后的生效值（供路由回显）。
+    """
+    if value not in SCHEDULE_AUTO_PAUSE_WHITELIST:
+        return get_schedule_auto_pause_threshold(db)
+    row = db.get(AppSetting, SCHEDULE_AUTO_PAUSE_KEY)
+    if row is None:
+        db.add(AppSetting(key=SCHEDULE_AUTO_PAUSE_KEY, value=str(value)))
+    else:
+        row.value = str(value)
+    db.flush()
+    return value
+
+
 def get_retention_days(db: Session, key: str) -> int:
     """单项保留天数：DB 覆盖 → 否则 audit 回落 config/env，runs/notifications 默认 0。"""
     row = db.get(AppSetting, key)

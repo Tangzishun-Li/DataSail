@@ -913,15 +913,28 @@ export default function SchedulesPage() {
                     <LastRunCell s={s} onOpen={(runId) => openRunDetail(s, runId)} />
                   </td>
                   <td>
-                    <div className="flex items-center gap-2">
-                      <Toggle checked={s.enabled} onChange={() => toggle(s)} title={s.enabled ? '暂停任务' : '启用任务'} />
-                      <button
-                        onClick={() => toggle(s)}
-                        className={`badge cursor-pointer transition-colors ${s.enabled ? 'badge-green' : ''}`}
-                      >
-                        {s.enabled ? '启用' : '暂停'}
-                      </button>
-                    </div>
+                    {/* Run30-F：连续失败达阈值自动暂停 → 「自动暂停」徽标（tooltip 显示
+                        失败次数与阈值）；Toggle 与徽标按钮仍照旧可手动恢复启用 */}
+                    {(() => {
+                      const autoPaused = !s.enabled && (s.consecutive_failures ?? 0) > 0
+                      return (
+                        <div className="flex items-center gap-2">
+                          <Toggle checked={s.enabled} onChange={() => toggle(s)} title={s.enabled ? '暂停任务' : '启用任务'} />
+                          <button
+                            onClick={() => toggle(s)}
+                            data-testid={autoPaused ? 'schedule-auto-paused' : undefined}
+                            title={
+                              autoPaused
+                                ? `连续失败 ${s.consecutive_failures} 次（阈值 ${s.auto_pause_threshold ?? 5}）已自动暂停，请修复数据源/流程后手动启用`
+                                : undefined
+                            }
+                            className={`badge cursor-pointer transition-colors ${s.enabled ? 'badge-green' : autoPaused ? 'badge-red' : ''}`}
+                          >
+                            {s.enabled ? '启用' : autoPaused ? '自动暂停' : '暂停'}
+                          </button>
+                        </div>
+                      )
+                    })()}
                   </td>
                   <td className="text-right">
                     <div className="flex items-center justify-end gap-1.5">

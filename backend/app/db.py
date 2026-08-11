@@ -123,11 +123,13 @@ _MIGRATE_COLUMNS = {
         "allow_ips": "JSON",
     },
     # Run 13：定时任务失败重试
+    # Run30-F：连续失败熔断计数（存量库补列；默认 0 = 无失败，升级不误伤在跑任务）
     "flow_schedules": {
         "owner_id": "INTEGER",
         "max_retries": "INTEGER NOT NULL DEFAULT 0",
         "retry_delay_minutes": "INTEGER NOT NULL DEFAULT 5",
         "retries_used": "INTEGER NOT NULL DEFAULT 0",
+        "consecutive_failures": "INTEGER NOT NULL DEFAULT 0",
     },
     # L1（Run 19）：Webhook 投递签名密钥（Fernet 加密存储 + 展示前缀）
     "flow_webhooks": {

@@ -242,25 +242,33 @@ def execute_schedule(db, schedule) -> dict:
         from .notify import notify_schedule_failed
 
         notify_schedule_failed(db, schedule, result.error or "执行失败")
+        # Run30-F：最终失败计 1 次连续失败；达阈值自动暂停（熔断）
+        _count_failure_and_maybe_pause(db, schedule)
+    elif not result.error and not result.cancelled:
+        # 成功（status=ok）→ 连续失败计数清零；重试中（failed 但 retrying）与
+        # 取消均不动计数（不增不清）
+        schedule.consecutive_failures = 0
     db.commit()
     if result.error:
         logger.warning(
-            "schedule run failed schedule_id=%s flow_id=%s version=%s status=error duration_ms=%s error=%s retrying=%s",
+            "schedule run failed schedule_id=%s flow_id=%s version=%s status=error duration_ms=%s error=%s retrying=%s consecutive_failures=%s",
             schedule.id,
             schedule.flow_id,
             schedule.version,
             result.duration_ms,
             result.error[:300],
             retrying,
+            schedule.consecutive_failures,
         )
     else:
         logger.info(
-            "schedule run end schedule_id=%s flow_id=%s version=%s status=ok duration_ms=%s rows=%s",
+            "schedule run end schedule_id=%s flow_id=%s version=%s status=ok duration_ms=%s rows=%s consecutive_failures=%s",
             schedule.id,
             schedule.flow_id,
             schedule.version,
             result.duration_ms,
             row_count(result.output),
+            schedule.consecutive_failures,
         )
     return {
         "status": "cancelled" if result.cancelled else ("ok" if not result.error else "error"),
@@ -269,7 +277,53 @@ def execute_schedule(db, schedule) -> dict:
         "error": result.error,
         "retrying": retrying,
         "retries_used": schedule.retries_used,
+        "consecutive_failures": schedule.consecutive_failures,
+        "auto_paused": not schedule.enabled,
     }
+
+
+def _count_failure_and_maybe_pause(db, schedule) -> None:
+    """Run30-F：连续失败计数 + 达到阈值自动暂停（熔断）。
+
+    每次「最终失败」（重试耗尽 / 未配置重试 / tick 执行异常）计数 +1——
+    单次触发内的多次重试只算 1 次最终失败（计数点在重试分支之外）。
+    计数 ≥ 阈值（settings_store 可配 `schedule_auto_pause_threshold`，默认 5）
+    → 自动 enabled=False + next_run_at 置空 + 站内通知（文案注明次数与阈值）
+    + 审计（system 行为）+ 日志。手动 PATCH enabled=true 时计数清零（routers）。
+    与调用方同一事务，不自行 commit。
+    """
+    from .audit import write_audit
+    from .notify import notify_schedule_auto_paused
+    from .settings_store import get_schedule_auto_pause_threshold
+
+    schedule.consecutive_failures = (schedule.consecutive_failures or 0) + 1
+    threshold = get_schedule_auto_pause_threshold(db)
+    if schedule.consecutive_failures < threshold:
+        return
+    # 熔断：停用 + 清空下次触发，杜绝每周期反复失败刷通知
+    schedule.enabled = False
+    schedule.next_run_at = None
+    notify_schedule_auto_paused(db, schedule, schedule.consecutive_failures, threshold)
+    write_audit(
+        db,
+        None,
+        action="auto_pause",
+        resource_type="schedule",
+        resource_id=schedule.id,
+        detail={
+            "username": "system",
+            "reason": "auto_pause",
+            "consecutive_failures": schedule.consecutive_failures,
+            "threshold": threshold,
+        },
+    )
+    logger.warning(
+        "schedule auto-paused schedule_id=%s flow_id=%s consecutive_failures=%s threshold=%s",
+        schedule.id,
+        schedule.flow_id,
+        schedule.consecutive_failures,
+        threshold,
+    )
 
 
 def _cleanup_by_days(
@@ -409,8 +463,11 @@ def tick_due_schedules() -> dict:
                     status="error",
                     error=str(exc),
                 )
-                # F7：异常同样视为失败（无重试机会）→ 站内通知
+                # F7：异常同样视为失败（无重试机会）→ 站内通知；
+                # Run30-F：同样计 1 次连续失败，达阈值自动暂停（流程被删/改坏等
+                # 场景正是反复失败刷屏的主要来源，熔断同样适用）
                 notify_schedule_failed(db, s, str(exc))
+                _count_failure_and_maybe_pause(db, s)
                 db.commit()
                 executed.append({"schedule_id": s.id, "flow_id": s.flow_id, "status": "error", "error": str(exc)})
         # F7：API Key 预警扫描（即将过期 / 已过期 / 用量接近上限）→ 站内通知。
