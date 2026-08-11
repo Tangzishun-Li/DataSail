@@ -457,6 +457,8 @@ export default function FlowCanvas({
   const [paletteOpen, setPaletteOpen] = useState(true)
   const [panelOpen, setPanelOpen] = useState(true)
   const [minimapOn, setMinimapOn] = useState(true)
+  /* 用户反馈：试运行结果画布叠加（节点着色/连线动画/悬浮预览/节点图表）可开关——关掉后画布回到纯编辑态，右侧结果面板不受影响 */
+  const [runResultOn, setRunResultOn] = useState(true)
   const [ctxMenu, setCtxMenu] = useState<CtxMenu>(null)
   /* H2：节点类型转换菜单（/ 斜杠菜单与右键「转换为…」共用；跟随节点/光标位置弹出） */
   const [convertMenu, setConvertMenu] = useState<null | { x: number; y: number; nodeId: string }>(null)
@@ -633,18 +635,22 @@ export default function FlowCanvas({
     [flowId]
   )
 
-  // 试运行输出 → 注入节点 data.debug（图表节点下方渲染小图；不写回 DSL）
+  // 试运行输出 → 注入节点 data.debug（图表节点下方渲染小图；不写回 DSL）。
+  // runResultOn=false（用户关闭「试运行结果」叠加）时不注入，并清掉已注入的 debug。
   useEffect(() => {
-    if (!debugOutputs) return
     setNodes((prev) =>
       prev.map((n) => {
         const d = n.data as RFNodeData
-        const out = debugOutputs[n.id]
+        const out = runResultOn ? debugOutputs?.[n.id] : undefined
         if (out && d.debug !== out) return { ...n, data: { ...d, debug: out } }
+        if (!out && d.debug !== undefined) {
+          const { debug: _drop, ...rest } = d
+          return { ...n, data: rest as RFNodeData }
+        }
         return n
       })
     )
-  }, [debugOutputs, setNodes])
+  }, [debugOutputs, runResultOn, setNodes])
 
 
   /** C5：分组变化 → 更新状态 + 随 DSL 持久化（emit 的升级版，groups 显式传入） */
@@ -667,9 +673,10 @@ export default function FlowCanvas({
   /* ---------- Run 13：试运行结果着色 + 连线动画 ----------
    * node_status: ok → 绿边；error → 红边；未执行 → 灰（不覆盖 selected 高亮）。
    * 连边：全部执行成功时加流动动画（animated）；有失败节点时失败节点的下游边保持静态灰。
+   * runResultOn=false（用户关闭「试运行结果」叠加）时等同于无结果：清掉着色与动画。
    */
   useEffect(() => {
-    if (!runResult) {
+    if (!runResult || !runResultOn) {
       // 关闭试运行结果：清掉着色与动画
       setNodes((ns) =>
         ns.map((n) => ({
@@ -709,7 +716,7 @@ export default function FlowCanvas({
         }
       })
     )
-  }, [runResult, onExplainErrorProp, setNodes, setEdges])
+  }, [runResult, runResultOn, onExplainErrorProp, setNodes, setEdges])
 
   /* ---------- 撤销 / 重做（问题11：Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y + 功能区按钮） ----------
    * 快照只存数组引用：所有修改都走不可变更新（spread 出新对象），旧快照不会被就地改动。
@@ -1958,6 +1965,7 @@ export default function FlowCanvas({
     const onTogglePalette = () => setPaletteOpen((v) => !v)
     const onTogglePanel = () => setPanelOpen((v) => !v)
     const onToggleMinimap = () => setMinimapOn((v) => !v)
+    const onToggleRunResult = () => setRunResultOn((v) => !v)
     window.addEventListener('datasail:undo', onUndo)
     window.addEventListener('datasail:redo', onRedo)
     window.addEventListener('datasail:auto-layout', onAutoLayout)
@@ -1970,6 +1978,7 @@ export default function FlowCanvas({
     window.addEventListener('datasail:toggle-palette', onTogglePalette)
     window.addEventListener('datasail:toggle-panel', onTogglePanel)
     window.addEventListener('datasail:toggle-minimap', onToggleMinimap)
+    window.addEventListener('datasail:toggle-run-result', onToggleRunResult)
     return () => {
       window.removeEventListener('datasail:undo', onUndo)
       window.removeEventListener('datasail:redo', onRedo)
@@ -1983,15 +1992,16 @@ export default function FlowCanvas({
       window.removeEventListener('datasail:toggle-palette', onTogglePalette)
       window.removeEventListener('datasail:toggle-panel', onTogglePanel)
       window.removeEventListener('datasail:toggle-minimap', onToggleMinimap)
+      window.removeEventListener('datasail:toggle-run-result', onToggleRunResult)
     }
   }, [undo, redo, onChange, onValidationError, deleteSelected, copySelection, pasteNodes, alignSelection, layoutSelection, runAutoLayout])
 
   // 面板开关状态变化 → 通知功能区按钮显示开关状态
   useEffect(() => {
     window.dispatchEvent(
-      new CustomEvent('datasail:ui-state', { detail: { paletteOpen, panelOpen, minimapOn } }),
+      new CustomEvent('datasail:ui-state', { detail: { paletteOpen, panelOpen, minimapOn, runResultOn } }),
     )
-  }, [paletteOpen, panelOpen, minimapOn])
+  }, [paletteOpen, panelOpen, minimapOn, runResultOn])
 
   // 撤销/重做可用性 → 通知功能区按钮禁用态
   useEffect(() => {
@@ -2278,8 +2288,8 @@ export default function FlowCanvas({
 
         {/* 画布纯色（用户偏好：不要渐变色；原 vignette 已移除） */}
 
-        {/* Run 13：节点悬浮数据预览（hover 显示前 5 行） */}
-        {hoverNode && runResult?.node_outputs?.[hoverNode.id] && (
+        {/* Run 13：节点悬浮数据预览（hover 显示前 5 行；关闭「试运行结果」叠加时不显示） */}
+        {runResultOn && hoverNode && runResult?.node_outputs?.[hoverNode.id] && (
           <HoverPreview
             data={runResult.node_outputs[hoverNode.id]}
             label={nodeLabelById?.[hoverNode.id] ?? hoverNode.id}
