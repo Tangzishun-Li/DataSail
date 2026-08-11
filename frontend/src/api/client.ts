@@ -11,6 +11,8 @@ import type {
   FlowDSL,
   FlowRun,
   NotificationList,
+  RetentionCleanupResult,
+  RetentionSettings,
   RunDiff,
   ScheduleItem,
   ScheduleRun,
@@ -271,6 +273,21 @@ export const backupApi = {
       body: JSON.stringify({ data, dry_run: false, mode }),
       timeoutMs: 0,
     }),
+}
+
+/** Run22-B：数据保留策略（设置页「数据保留」区块，仅管理员可见） */
+export const settingsApi = {
+  /** 当前生效的保留策略（含回落默认：audit 90 / runs、notifications 0） */
+  getRetention: () => api<RetentionSettings>('/api/settings/retention'),
+  /** 部分更新保留天数（只提交出现的键）；0 = 不清理 */
+  updateRetention: (body: Partial<RetentionSettings>) =>
+    api<RetentionSettings>('/api/settings/retention', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  /** 立即按当前策略清理三类历史数据，返回各项删除数量 */
+  cleanup: () =>
+    api<RetentionCleanupResult>('/api/settings/retention/cleanup', { method: 'POST' }),
 }
 
 export const usersApi = {

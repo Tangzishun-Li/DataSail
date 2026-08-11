@@ -390,3 +390,19 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
 
     user: Mapped[User | None] = relationship()
+
+
+class AppSetting(Base):
+    """应用级键值设置（Run22-B）：DB 持久化的运行时覆盖值。
+
+    config.py 是 pydantic-settings env 只读（进程启动即定格），需要运行时
+    可改的配置（如数据保留策略）走本表：key 为主键，value 存字符串，
+    读取方负责类型转换，未设置时回落到 config/env 默认（见 settings_store）。
+    新表由 init_db 的 create_all 幂等建表，无需登记迁移。
+    """
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(String(512), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)

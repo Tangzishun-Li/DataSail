@@ -1,0 +1,93 @@
+"""数据保留策略（Run22-B）：DB 键值表运行时覆盖，未设置回落 config/env 默认。
+
+- GET  /api/settings/retention           → 全量保留天数（含回落默认）
+- PUT  /api/settings/retention           → 部分更新（只写提交的键），写审计日志
+- POST /api/settings/retention/cleanup   → 立即按当前策略清理三类历史数据
+
+鉴权：仅管理员（系统级数据策略，同 /api/admin/audit-logs 口径）；
+普通用户设置页不展示该区块。
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Request
+from sqlalchemy.orm import Session
+
+from ..audit import client_ip, write_audit
+from ..db import get_db
+from ..models import User
+from ..schemas import RetentionSettingsUpdate
+from ..scheduler import audit_cleanup, notifications_cleanup, runs_cleanup
+from ..settings_store import RETENTION_KEYS, get_retention_settings, set_retention_settings
+from .deps import require_admin
+
+router = APIRouter(prefix="/api/settings", tags=["settings"])
+
+
+@router.get("/retention")
+def get_retention(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> dict:
+    """当前生效的保留策略：DB 覆盖值，未设置回落到 config/env 默认。"""
+    return get_retention_settings(db)
+
+
+@router.put("/retention")
+def update_retention(
+    body: RetentionSettingsUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """更新保留策略（部分更新），写审计日志后返回全量最新值。"""
+    values = body.model_dump(exclude_none=True)
+    if not values:
+        return get_retention_settings(db)
+    current = set_retention_settings(db, values)
+    write_audit(
+        db,
+        admin,
+        action="update",
+        resource_type="setting",
+        detail={
+            "key": "retention",
+            "values": {k: current[k] for k in RETENTION_KEYS},
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
+    return current
+
+
+@router.post("/retention/cleanup")
+def cleanup_retention(
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """立即按当前保留策略清理三类历史数据（跳过 0 = 不清理的项）。
+
+    与 scheduler tick 共用同一批清理函数；实际删除时各自写 self-audit
+    （trigger=manual，标识设置页手动触发）。
+    """
+    result = {
+        "runs": runs_cleanup(db, trigger="manual"),
+        "notifications": notifications_cleanup(db, trigger="manual"),
+        "audit": audit_cleanup(db, trigger="manual"),
+    }
+    # 空清理不写自审（scheduler 约定），此处补一条「手动清理已执行」审计，
+    # 便于管理员在审计日志中确认动作发生（含各项清理结果）
+    write_audit(
+        db,
+        admin,
+        action="cleanup",
+        resource_type="setting",
+        detail={
+            "key": "retention",
+            "trigger": "manual",
+            "result": result,
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
+    return result
