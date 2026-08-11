@@ -475,6 +475,46 @@ def publish_flow(flow_id: int, request: Request, db: Session = Depends(get_db), 
     return {"flow_id": flow.id, "version": version, "url": f"/api/open/{flow.id}/{version}"}
 
 
+def _set_open_disabled(db: Session, flow: Flow, user: User, request: Request, disabled: bool) -> Flow:
+    """Run27-E：开放端口下架/恢复共用实现——改开关 + 审计（detail 带版本，便于定位受影响端口）。"""
+    flow.open_disabled = disabled
+    write_audit(
+        db,
+        user,
+        "open_disable" if disabled else "open_enable",
+        "flow",
+        flow.id,
+        {"name": flow.name, "version": flow.current_version or ""},
+        ip=client_ip(request),
+    )
+    return flow
+
+
+@router.post("/{flow_id}/open-disable", response_model=FlowOut)
+def open_disable(flow_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """下架开放端口：已发布的所有版本触发路径立即返回 409（调度/Webhook/试运行不受影响）。
+
+    幂等：已下架再次下架不报错（开关保持 True）。恢复用 open-enable。
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    _set_open_disabled(db, flow, user, request, True)
+    db.commit()
+    db.refresh(flow)
+    logger.info("open port disabled flow_id=%s user=%s", flow.id, user.username)
+    return flow
+
+
+@router.post("/{flow_id}/open-enable", response_model=FlowOut)
+def open_enable(flow_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """恢复开放端口：原 URL（各历史版本）立即可调，无需重新发布。幂等。"""
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    _set_open_disabled(db, flow, user, request, False)
+    db.commit()
+    db.refresh(flow)
+    logger.info("open port enabled flow_id=%s user=%s", flow.id, user.username)
+    return flow
+
+
 @router.get("/{flow_id}/versions")
 def list_versions(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     flow = get_owned_or_404(db, Flow, flow_id, user)

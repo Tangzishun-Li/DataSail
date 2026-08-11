@@ -84,6 +84,8 @@ export interface Flow {
   archived: boolean
   /** F9：星标收藏（列表置顶） */
   starred: boolean
+  /** Run27-E：开放端口下架开关（True = 已下架，触发返回 409；调度/Webhook 不受影响） */
+  open_disabled?: boolean
   /** H6：回收站——非空 = 已软删除（仅回收站视图返回），恢复后清空 */
   deleted_at: string | null
   owner_id: number | null

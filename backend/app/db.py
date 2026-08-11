@@ -106,7 +106,8 @@ _MIGRATE_COLUMNS = {
     },
     # F9：流程星标收藏（列表置顶）
     # H6：软删除回收站（deleted_at 非空 = 已删除，存量库补列）
-    "flows": {"owner_id": "INTEGER", "starred": "BOOLEAN NOT NULL DEFAULT 0", "deleted_at": "DATETIME"},
+    # Run27-E：开放端口下架开关（存量库补列；默认 0 = 开放端口可用）
+    "flows": {"owner_id": "INTEGER", "starred": "BOOLEAN NOT NULL DEFAULT 0", "deleted_at": "DATETIME", "open_disabled": "BOOLEAN NOT NULL DEFAULT 0"},
     "api_keys": {
         "owner_id": "INTEGER",
         # H2 使用审计：存量库补列（空 = 从未使用）
