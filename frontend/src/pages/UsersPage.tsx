@@ -123,7 +123,7 @@ export default function UsersPage() {
       </form>
 
       {loading && users.length === 0 ? (
-        <TableSkeleton rows={6} cols={5} />
+        <TableSkeleton rows={6} cols={6} />
       ) : loadError && users.length === 0 ? (
         <LoadError message={`用户列表加载失败：${loadError}`} onRetry={load} />
       ) : (
@@ -135,6 +135,7 @@ export default function UsersPage() {
                 <th>用户名</th>
                 <th>角色</th>
                 <th>状态</th>
+                <th>最后登录</th>
                 <th>创建时间</th>
                 <th className="text-right">操作</th>
               </tr>
@@ -172,6 +173,8 @@ export default function UsersPage() {
                         <span className="text-[11px] text-[var(--text-2)]">{u.is_active ? '启用' : '已禁用'}</span>
                       </span>
                     </td>
+                    {/* W2 用户零登录追踪：未登录显示「—」（fmtTime 默认占位） */}
+                    <td className="tnum text-[var(--text-2)]">{fmtTime(u.last_login_at)}</td>
                     <td className="text-[var(--text-2)]">{fmtTime(u.created_at, '-')}</td>
                     <td className="text-right">
                       <div className="flex justify-end opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
@@ -191,7 +194,7 @@ export default function UsersPage() {
               })}
               {users.length === 0 && (
                 <tr>
-                  <td colSpan={6}>
+                  <td colSpan={7}>
                     <EmptyState
                       bare
                       compact
