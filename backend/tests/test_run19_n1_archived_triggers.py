@@ -224,7 +224,7 @@ def test_archived_flow_webhook_trigger_403(client):
     r = client.get("/api/runs?source=webhook", headers=headers)
     assert r.json()["total"] == 1  # 仅归档前那一次
     r = client.get(f"/api/flows/{flow_id}/webhook/deliveries", headers=headers)
-    assert len(r.json()) == 1
+    assert len(r.json()["items"]) == 1
 
 
 # ---------- ③ scheduler 防御性跳过遗留 enabled 调度 ----------

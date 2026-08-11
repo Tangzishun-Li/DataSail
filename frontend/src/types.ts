@@ -287,6 +287,15 @@ export interface WebhookDelivery {
   created_at: string | null
 }
 
+/** O2：Webhook 投递日志（GET /api/flows/{id}/webhook/deliveries，分页新→旧，Run26-B 起）。 */
+export interface DeliveryList {
+  items: WebhookDelivery[]
+  /** 该 webhook 的投递总条数（分页判断用） */
+  total: number
+  offset: number
+  limit: number
+}
+
 // ---------- 版本对比（C4：DSL diff） ----------
 export interface DslDiffChange {
   field: string

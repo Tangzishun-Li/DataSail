@@ -140,7 +140,7 @@ def test_webhook_413_when_body_over_limit(client):
     # 413 不落投递日志（拒绝发生在任何投递尝试之前）
     r = client.get(f"/api/flows/{flow_id}/webhook/deliveries", headers=_auth(token))
     assert r.status_code == 200
-    assert r.json() == []
+    assert r.json()["items"] == []
 
 
 def test_webhook_within_limit_runs_normally(client):

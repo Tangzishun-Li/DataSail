@@ -33,7 +33,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -544,18 +544,21 @@ def _delivery_row(d: WebhookDelivery) -> dict:
 @router.get("/api/flows/{flow_id}/webhook/deliveries")
 def list_webhook_deliveries(
     flow_id: int,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """投递日志（I3）：最近 20 条（新 → 旧），归属校验同 webhook 管理端点。"""
+    """投递日志（I3）：新 → 旧分页（Run26-B，同 runs.py list_runs 风格），归属校验同 webhook 管理端点。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
     if flow.webhook is None:
         raise HTTPException(status_code=404, detail="尚未生成 Webhook")
-    rows = (
-        db.query(WebhookDelivery)
-        .filter(WebhookDelivery.webhook_id == flow.webhook.id)
-        .order_by(WebhookDelivery.id.desc())
-        .limit(20)
-        .all()
-    )
-    return [_delivery_row(d) for d in rows]
+    q = db.query(WebhookDelivery).filter(WebhookDelivery.webhook_id == flow.webhook.id)
+    total = q.count()
+    rows = q.order_by(WebhookDelivery.id.desc()).offset(offset).limit(limit).all()
+    return {
+        "items": [_delivery_row(d) for d in rows],
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+    }
