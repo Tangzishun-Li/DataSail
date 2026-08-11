@@ -815,6 +815,7 @@ export const auditApi = {
     user?: string
     action?: string
     resource?: string
+    keyword?: string
     start_at?: string
     end_at?: string
     page?: number
@@ -824,6 +825,7 @@ export const auditApi = {
     if (params.user) qs.set('user', params.user)
     if (params.action) qs.set('action', params.action)
     if (params.resource) qs.set('resource', params.resource)
+    if (params.keyword) qs.set('keyword', params.keyword)
     if (params.start_at) qs.set('start_at', params.start_at)
     if (params.end_at) qs.set('end_at', params.end_at)
     if (params.page) qs.set('page', String(params.page))
@@ -835,12 +837,13 @@ export const auditApi = {
   },
   /** O3：审计日志全量导出（CSV，沿用当前 user/action/resource 过滤，服务端 max_rows 截断）。
    * 返回原始 Response 供 blob 下载；文件名为 audit_logs_YYYYMMDD_HHMMSS.csv */
-  export: async (params: { user?: string; action?: string; resource?: string }) => {
+  export: async (params: { user?: string; action?: string; resource?: string; keyword?: string }) => {
     await apiReady
     const qs = new URLSearchParams()
     if (params.user) qs.set('user', params.user)
     if (params.action) qs.set('action', params.action)
     if (params.resource) qs.set('resource', params.resource)
+    if (params.keyword) qs.set('keyword', params.keyword)
     const q = qs.toString()
     const headers: Record<string, string> = {}
     const token = getToken()
