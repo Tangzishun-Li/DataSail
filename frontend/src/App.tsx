@@ -1,19 +1,6 @@
-import { useEffect, useId, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useId, useMemo, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { HashRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
-import LoginPage from './pages/LoginPage'
-import SharePage from './pages/SharePage'
-import DashboardPage from './pages/DashboardPage'
-import FlowsPage from './pages/FlowsPage'
-import FlowEditorPage from './pages/flow/FlowEditorPage'
-import DataSourcesPage from './pages/DataSourcesPage'
-import ApiKeysPage from './pages/ApiKeysPage'
-import SchedulesPage from './pages/SchedulesPage'
-import MonitorPage from './pages/MonitorPage'
-import UsersPage from './pages/UsersPage'
-import AuditLogsPage from './pages/AuditLogsPage'
-import DocsPage from './pages/DocsPage'
-import SettingsPage from './pages/SettingsPage'
 import { ME_UPDATED_EVENT, authApi, clearMe, clearToken, getMe, getToken, setMe } from './api/client'
 import { ToastHost } from './components/Toast'
 import ErrorBoundary from './components/ErrorBoundary'
@@ -25,10 +12,47 @@ import { applyTheme, getThemePref } from './lib/theme'
 import CommandPalette from './components/CommandPalette'
 import type { PaletteNavItem } from './components/CommandPalette'
 import { nodeSearchActive } from './components/FlowCanvas'
+import { CardListSkeleton, CanvasSkeleton, TableSkeleton } from './components/Skeleton'
+
+/* R2 路由级懒加载：每页独立 chunk（vite 按 import() 自动分包），首屏只下载当前页所需代码。
+   各页面组件均为 default export；懒加载组件必须包在 <Suspense> 内（见下方 LazyRoute），否则白屏。 */
+const LoginPage = lazy(() => import('./pages/LoginPage'))
+const SharePage = lazy(() => import('./pages/SharePage'))
+const DashboardPage = lazy(() => import('./pages/DashboardPage'))
+const FlowsPage = lazy(() => import('./pages/FlowsPage'))
+const FlowEditorPage = lazy(() => import('./pages/flow/FlowEditorPage'))
+const DataSourcesPage = lazy(() => import('./pages/DataSourcesPage'))
+const ApiKeysPage = lazy(() => import('./pages/ApiKeysPage'))
+const SchedulesPage = lazy(() => import('./pages/SchedulesPage'))
+const MonitorPage = lazy(() => import('./pages/MonitorPage'))
+const UsersPage = lazy(() => import('./pages/UsersPage'))
+const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage'))
+const DocsPage = lazy(() => import('./pages/DocsPage'))
+const SettingsPage = lazy(() => import('./pages/SettingsPage'))
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
   return children
+}
+
+/** R2 懒加载页面统一 Suspense 包裹：chunk 加载期显示既有骨架屏，避免白屏 */
+function LazyRoute({ fallback, children }: { fallback: ReactNode; children: ReactElement }) {
+  return <Suspense fallback={fallback}>{children}</Suspense>
+}
+
+/** 整页场景（登录/分享）的居中加载 spinner */
+function CenteredSpinner() {
+  return (
+    <div
+      className="flex h-full min-h-[240px] items-center justify-center"
+      data-testid="skeleton"
+      role="status"
+      aria-busy="true"
+      aria-label="加载中"
+    >
+      <span className="inline-block h-5 w-5 animate-spin rounded-full border-2 border-[#3a3a41] border-t-[#3b82f6]" />
+    </div>
+  )
 }
 
 /* ---------------- 品牌 Logo：渐变色块 + 双帆 + 波浪（唯一渐变 id，多实例安全） ---------------- */
@@ -345,25 +369,25 @@ function Layout() {
           <ErrorBoundary resetKey={location.pathname} className="min-h-full justify-center">
             <Routes>
               <Route path="/" element={<Navigate to="/dashboard" replace />} />
-              <Route path="/dashboard" element={<DashboardPage />} />
-              <Route path="/flows" element={<FlowsPage />} />
+              <Route path="/dashboard" element={<LazyRoute fallback={<CardListSkeleton />}><DashboardPage /></LazyRoute>} />
+              <Route path="/flows" element={<LazyRoute fallback={<CardListSkeleton />}><FlowsPage /></LazyRoute>} />
               <Route
                 path="/flows/:id"
                 element={
                   /* 画布编辑器单独一层：编辑器崩溃不影响导航栏 */
                   <ErrorBoundary resetKey={location.pathname} className="min-h-full justify-center">
-                    <FlowEditorPage />
+                    <LazyRoute fallback={<CanvasSkeleton />}><FlowEditorPage /></LazyRoute>
                   </ErrorBoundary>
                 }
               />
-            <Route path="/datasources" element={<DataSourcesPage />} />
-            <Route path="/apikeys" element={<ApiKeysPage />} />
-            <Route path="/schedules" element={<SchedulesPage />} />
-            <Route path="/monitor" element={<MonitorPage />} />
-            <Route path="/users" element={<UsersPage />} />
-            <Route path="/audit-logs" element={<AuditLogsPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
-            <Route path="/docs" element={<DocsPage />} />
+            <Route path="/datasources" element={<LazyRoute fallback={<CardListSkeleton />}><DataSourcesPage /></LazyRoute>} />
+            <Route path="/apikeys" element={<LazyRoute fallback={<TableSkeleton />}><ApiKeysPage /></LazyRoute>} />
+            <Route path="/schedules" element={<LazyRoute fallback={<TableSkeleton />}><SchedulesPage /></LazyRoute>} />
+            <Route path="/monitor" element={<LazyRoute fallback={<CardListSkeleton />}><MonitorPage /></LazyRoute>} />
+            <Route path="/users" element={<LazyRoute fallback={<TableSkeleton />}><UsersPage /></LazyRoute>} />
+            <Route path="/audit-logs" element={<LazyRoute fallback={<TableSkeleton />}><AuditLogsPage /></LazyRoute>} />
+            <Route path="/settings" element={<LazyRoute fallback={<TableSkeleton />}><SettingsPage /></LazyRoute>} />
+            <Route path="/docs" element={<LazyRoute fallback={<CardListSkeleton />}><DocsPage /></LazyRoute>} />
             {/* 未知路径兜底：404 页（只匹配 Layout 内未命中路由，不影响现有路由） */}
             <Route path="*" element={<NotFoundPage />} />
             </Routes>
@@ -383,9 +407,9 @@ function AppRoutes() {
       {/* 页面级错误边界：任何页面崩溃都给出可恢复的兜底 UI，不再整页白屏 */}
       <ErrorBoundary resetKey={location.pathname} className="h-full justify-center">
         <Routes>
-          <Route path="/login" element={<LoginPage />} />
+          <Route path="/login" element={<LazyRoute fallback={<CenteredSpinner />}><LoginPage /></LazyRoute>} />
           {/* 只读分享视图：公开路由（不要求登录），token 鉴权在后端 */}
-          <Route path="/share/:token" element={<SharePage />} />
+          <Route path="/share/:token" element={<LazyRoute fallback={<CenteredSpinner />}><SharePage /></LazyRoute>} />
           <Route
             path="/*"
             element={
