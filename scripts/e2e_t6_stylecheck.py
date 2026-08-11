@@ -104,8 +104,8 @@ with sync_playwright() as p:
         t = zbtn.get_attribute("title")
         check("缩放按钮保留 title(放大前缀)", t and "放大" in t, t)
 
-    # vignette 覆盖层存在
-    check("vignette 层存在", page.locator("div[style*='radial-gradient']").count() >= 1)
+    # 画布纯色（用户偏好：不要渐变色；原 vignette 已移除，画布无 radial-gradient 层）
+    check("画布无渐变层", page.locator("div[style*='radial-gradient']").count() == 0)
 
     # 右键菜单 T2 风格（毛玻璃 + 圆角）
     page.click(".react-flow__pane", button="right", position={"x": 700, "y": 400})

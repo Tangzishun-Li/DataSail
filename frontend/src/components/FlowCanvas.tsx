@@ -2250,11 +2250,7 @@ export default function FlowCanvas({
           )}
         </ReactFlow>
 
-        {/* UI-T6：画布边缘淡渐变 vignette（纯装饰，不拦截交互；位于节点层之下） */}
-        <div
-          className="pointer-events-none absolute inset-0"
-          style={{ zIndex: 2, background: 'radial-gradient(ellipse at center, transparent 55%, rgba(8, 8, 10, 0.28) 100%)' }}
-        />
+        {/* 画布纯色（用户偏好：不要渐变色；原 vignette 已移除） */}
 
         {/* Run 13：节点悬浮数据预览（hover 显示前 5 行） */}
         {hoverNode && runResult?.node_outputs?.[hoverNode.id] && (
@@ -2549,22 +2545,20 @@ export default function FlowCanvas({
             )
           })()}
 
-        {/* 空画布引导（问题7：0 节点时中央提示 + 模板入口；P1-4：淡入淡出 + 渐变卡片 + 模板预览） */}
+        {/* 空画布引导（问题7：0 节点时中央提示 + 模板入口；P1-4：淡入淡出 + 纯色卡片 + 模板预览） */}
         {dsl && guideVisible && (
           <div
             className={`pointer-events-none absolute inset-0 z-10 flex items-center justify-center transition-opacity duration-300 ${
               nodeCount === 0 ? 'opacity-100' : 'pointer-events-none opacity-0'
             }`}
           >
-            {/* 径向微光背景（纯装饰，不拦截交互） */}
-            <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(59,130,246,0.07),transparent_65%)]" />
             <div
-              className={`pointer-events-auto relative mx-6 w-[340px] rounded-2xl bg-gradient-to-b from-[#3b82f6]/30 via-[#2e2e35] to-[#232327] p-px shadow-2xl ${
+              className={`pointer-events-auto relative mx-6 w-[340px] rounded-2xl border border-[#3b82f6]/30 bg-[var(--bg1)] p-px shadow-2xl ${
                 nodeCount === 0 ? 'ds-pop' : ''
               }`}
             >
-              <div className="rounded-[15px] bg-[var(--bg1)]/95 p-6 text-center backdrop-blur">
-                <div className="ds-guide-glow mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#3b82f6]/30 to-[#8b5cf6]/20 ring-1 ring-[#3b82f6]/30">
+              <div className="rounded-[15px] bg-[var(--bg1)]/95 p-6 text-center">
+                <div className="ds-guide-glow mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#3b82f6]/25 ring-1 ring-[#3b82f6]/30">
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
                     <path d="M4 17 L10 7 L15 13 L20 5" stroke="#93c5fd" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
@@ -2576,7 +2570,7 @@ export default function FlowCanvas({
                 <div className="mt-4 space-y-2.5">
                   <button
                     onClick={() => window.dispatchEvent(new CustomEvent('datasail:apply-template', { detail: 'query-filter-output' }))}
-                    className="w-full rounded-lg bg-gradient-to-r from-[#2563eb] to-[#3b82f6] px-3 py-2 text-xs font-semibold text-white shadow-lg shadow-[#3b82f6]/20 transition-all hover:brightness-110 hover:shadow-[#3b82f6]/35 active:scale-[0.98]"
+                    className="w-full rounded-lg bg-[#2563eb] px-3 py-2 text-xs font-semibold text-white shadow-lg shadow-[#3b82f6]/20 transition-all hover:brightness-110 hover:shadow-[#3b82f6]/35 active:scale-[0.98]"
                   >
                     使用示例模板（查询 → 过滤 → 输出）
                   </button>
