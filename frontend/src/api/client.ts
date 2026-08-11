@@ -20,6 +20,7 @@ import type {
   SecuritySettings,
   SessionSettings,
   ScheduleRun,
+  StatsErrorItem,
   StatsOverview,
   StatsTrendItem,
   ApiKeyUsageItem,
@@ -767,6 +768,8 @@ export const scheduleApi = {
 export const statsApi = {
   overview: (days = 7) => api<StatsOverview>(`/api/stats/overview?days=${days}`),
   trend: (days = 7) => api<StatsTrendItem[]>(`/api/stats/trend?days=${days}`),
+  // Run29-B：失败原因聚合（error 文本分组 Top；days 7|30，limit 默认 10）
+  errors: (days = 7, limit = 10) => api<StatsErrorItem[]>(`/api/stats/errors?days=${days}&limit=${limit}`),
 }
 
 // ---------- Q1 告警推送配置（仅管理员；URL 脱敏回显，query token 不落地前端） ----------
