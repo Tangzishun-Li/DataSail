@@ -10,9 +10,16 @@
  *   空值（null/undefined）恒排最后；useMemo 派生 sortedRows 不改原始 rows；
  *   与列宽拖拽共存——按钮占表头主体、拖拽手柄独立 4px 右缘（z-index 4 优先），互不抢事件；
  * - 默认单元格：null/undefined→「—」、数值千分位、对象 JSON 化、字符串 >200 字符截断 + title 全文；
- * - emptyText：空数据行（表头保留，空态下仍可识别列含义）。 */
-import { useEffect, useMemo, useRef, useState } from 'react'
+ * - emptyText：空数据行（表头保留，空态下仍可识别列含义）。
+ * Run23-C：单元格右键菜单（复制单元格 / 复制整行·制表符 / 复制整行·JSON）——
+ * 自绘轻量菜单 createPortal 到 body（z-[120]，高于抽屉/Toast，不受 overflow 裁剪），
+ * 复制走 lib/clipboard.copyText 降级链（Clipboard API → execCommand）；空单元格（null/undefined）
+ * 菜单项显示「（空）」并复制空串；表格外左键点击 / 任意右键自动关闭菜单。 */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
+import { copyText } from '../lib/clipboard'
+import { toast } from '../lib/toast'
 
 export interface ResultColumn {
   key: string
@@ -68,6 +75,32 @@ export function formatCell(v: unknown): string {
   return String(v)
 }
 
+/** Run23-C 单元格复制文本：null/undefined→空串；对象→JSON；其余 String()。
+ * 数值不带千分位（与显示 formatCell 不同），保证 Excel 粘贴得到数字而非文本。 */
+export function cellCopyText(v: unknown): string {
+  if (v === null || v === undefined) return ''
+  if (typeof v === 'object') {
+    try {
+      return JSON.stringify(v)
+    } catch {
+      return String(v)
+    }
+  }
+  return String(v)
+}
+
+/** Run23-C 整行复制·制表符分隔：仅表格可见列（列序与表格一致），末尾 \n 便于 Excel 多行粘贴。 */
+export function rowCopyText(row: Record<string, unknown>, columns: ResultColumn[]): string {
+  return columns.map((c) => cellCopyText(row?.[c.key])).join('\t') + '\n'
+}
+
+/** Run23-C 整行复制·JSON：仅表格可见列，列序与表格一致。 */
+export function rowCopyJson(row: Record<string, unknown>, columns: ResultColumn[]): string {
+  const obj: Record<string, unknown> = {}
+  for (const c of columns) obj[c.key] = row?.[c.key]
+  return JSON.stringify(obj)
+}
+
 export default function ResultTable({
   columns,
   rows,
@@ -87,6 +120,60 @@ export default function ResultTable({
     return resizable ? init : {}
   })
   const dragRef = useRef<{ key: string; startX: number; startW: number } | null>(null)
+
+  /* Run23-C 单元格右键菜单状态：右键时记录光标位置 + 行对象引用 + 列 key。
+   * 行对象直接引用 sortedRows 中的原对象（排序不改引用），菜单动作时无需再查行。 */
+  const [ctx, setCtx] = useState<{ x: number; y: number; row: Record<string, unknown>; colKey: string } | null>(null)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+
+  const openCtxMenu = useCallback(
+    (e: ReactMouseEvent<HTMLTableCellElement>, row: Record<string, unknown>, colKey: string) => {
+      e.preventDefault() // 屏蔽浏览器默认右键菜单
+      e.stopPropagation()
+      setCtx({ x: e.clientX, y: e.clientY, row, colKey })
+    },
+    []
+  )
+
+  /* 菜单打开期间挂 window 级监听（capture 阶段：先于页面任何 handler 执行，画布/面板
+   * stopPropagation 也拦不住）：表格外左键点击 / 任意右键 → 关闭（菜单内点击由容器 stopPropagation 拦截）。 */
+  useEffect(() => {
+    if (!ctx) return
+    const onDocClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setCtx(null)
+    }
+    const onDocCtx = () => setCtx(null)
+    window.addEventListener('click', onDocClick, true)
+    window.addEventListener('contextmenu', onDocCtx, true)
+    return () => {
+      window.removeEventListener('click', onDocClick, true)
+      window.removeEventListener('contextmenu', onDocCtx, true)
+    }
+  }, [ctx])
+
+  const doCopy = useCallback(async (text: string, okText: string) => {
+    const ok = await copyText(text)
+    if (ok) toast.success(okText)
+    else toast.error('复制失败：剪贴板不可用')
+    setCtx(null)
+  }, [])
+
+  const copyCell = useCallback(
+    (row: Record<string, unknown>, colKey: string) => {
+      const v = row?.[colKey]
+      const empty = v === null || v === undefined
+      return doCopy(cellCopyText(v), empty ? '已复制单元格（空）' : '已复制单元格')
+    },
+    [doCopy]
+  )
+  const copyRow = useCallback(
+    (row: Record<string, unknown>) => doCopy(rowCopyText(row, columns), `已复制整行（${columns.length} 列）`),
+    [doCopy, columns]
+  )
+  const copyRowAsJson = useCallback(
+    (row: Record<string, unknown>) => doCopy(rowCopyJson(row, columns), '已复制整行 JSON'),
+    [doCopy, columns]
+  )
 
   /* Run21-A 列排序：表头点击 升序→降序→取消 循环（null=未排序） */
   const [sort, setSort] = useState<{ key: string; dir: 'asc' | 'desc' } | null>(null)
@@ -243,6 +330,7 @@ export default function ResultTable({
                       className={`truncate ${c.mono ? 'font-mono' : ''}`.trim()}
                       style={{ textAlign: c.align ?? 'left' }}
                       title={text}
+                      onContextMenu={(e) => openCtxMenu(e, r, c.key)}
                     >
                       {c.render
                         ? c.render(r, v)
@@ -257,6 +345,57 @@ export default function ResultTable({
           )}
         </tbody>
       </table>
+      {/* Run23-C 单元格右键菜单：自绘轻量（参照 FlowCanvas T2 Menu 风格），createPortal 到 body
+       * 避免被表格 overflow-auto 容器 / 抽屉 transform 裁剪；z-[120] 高于抽屉(z-100)与 Toast(z-100)。 */}
+      {ctx &&
+        createPortal(
+          <div
+            ref={menuRef}
+            data-testid="ds-result-ctx-menu"
+            className="ds-pop fixed z-[120] w-48 overflow-hidden rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_92%,transparent)] py-1 shadow-[0_16px_48px_rgba(0,0,0,0.6),0_2px_8px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.05)] backdrop-blur-xl"
+            style={{
+              left: Math.min(ctx.x, (window.innerWidth || 1200) - 184 - 8),
+              top: Math.min(ctx.y, (window.innerHeight || 800) - 128),
+            }}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.stopPropagation()}
+          >
+            <button
+              data-testid="menu-copy-cell"
+              onClick={() => copyCell(ctx.row, ctx.colKey)}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
+                <path d="M5 5h9v9H5z M2 11V2h9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
+              复制单元格
+              {(ctx.row?.[ctx.colKey] === null || ctx.row?.[ctx.colKey] === undefined) && (
+                <span className="ml-auto text-[var(--text-3)]">（空）</span>
+              )}
+            </button>
+            <button
+              data-testid="menu-copy-row"
+              onClick={() => copyRow(ctx.row)}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
+                <path d="M2 3h12v10H2z M2 6.5h12 M2 10h12 M6 3v10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
+              复制整行（制表符）
+            </button>
+            <button
+              data-testid="menu-copy-row-json"
+              onClick={() => copyRowAsJson(ctx.row)}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
+                <path d="M5.5 2C4 2 3.5 3 3.5 4.5V6c0 1.2-.6 2-2 2 .6 0 2 .8 2 2v1.5c0 1.5.5 2.5 2 2.5M10.5 2c1.5 0 2 1 2 2.5V6c0 1.2.6 2 2 2-.6 0-2 .8-2 2v1.5c0 1.5-.5 2.5-2 2.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
+              复制整行（JSON）
+            </button>
+          </div>,
+          document.body
+        )}
     </div>
   )
 }
