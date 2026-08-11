@@ -21,7 +21,7 @@ import type {
   StatsOverview,
   StatsTrendItem,
   ApiKeyUsageItem,
-  WebhookDelivery,
+  DeliveryList,
 } from '../types'
 
 const TOKEN_KEY = 'datasail_token'
@@ -579,8 +579,14 @@ export const webhookApi = {
       body: JSON.stringify(params),
       timeoutMs: 60000,
     }),
-  /** O2：投递日志（I3 后端已就绪）——最近 20 条（新 → 旧） */
-  deliveries: (flowId: number) => api<WebhookDelivery[]>(`/api/flows/${flowId}/webhook/deliveries`),
+  /** O2：投递日志（Run26-B 分页：offset/limit，默认 20 条新 → 旧） */
+  deliveries: (flowId: number, opts: { offset?: number; limit?: number } = {}) => {
+    const p = new URLSearchParams()
+    if (opts.limit) p.set('limit', String(opts.limit))
+    if (opts.offset) p.set('offset', String(opts.offset))
+    const qs = p.toString()
+    return api<DeliveryList>(`/api/flows/${flowId}/webhook/deliveries${qs ? `?${qs}` : ''}`)
+  },
 }
 
 export const apiKeyApi = {

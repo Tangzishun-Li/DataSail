@@ -116,7 +116,7 @@ def test_webhook_rate_limit_429_no_run_no_delivery(client, monkeypatch):
     # 投递日志也只有 3 条（成功各 1 次尝试）
     r = client.get(f"/api/flows/{flow_id}/webhook/deliveries", headers=_auth(token))
     assert r.status_code == 200
-    assert len(r.json()) == 3
+    assert len(r.json()["items"]) == 3
 
     # 无 run_failed 站内通知
     r = client.get("/api/notifications", headers=_auth(token))

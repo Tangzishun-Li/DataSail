@@ -294,15 +294,15 @@ def test_webhook_busy_429_then_ok(client):
     assert r.status_code == 429, r.text
     assert "正在运行" in r.json()["detail"]
     deliveries = client.get(f"/api/flows/{flow_id}/webhook/deliveries", headers=headers).json()
-    assert len(deliveries) == 0
+    assert len(deliveries["items"]) == 0
 
     # 释放后正常投递
     release_flow_run(flow_id)
     r = client.post(url, json={})
     assert r.status_code == 200, r.text
     deliveries = client.get(f"/api/flows/{flow_id}/webhook/deliveries", headers=headers).json()
-    assert len(deliveries) == 1
-    assert deliveries[0]["status"] == "success"
+    assert len(deliveries["items"]) == 1
+    assert deliveries["items"][0]["status"] == "success"
 
     runs = client.get(f"/api/runs?flow_id={flow_id}&source=webhook", headers=headers).json()
     assert runs["total"] == 1
