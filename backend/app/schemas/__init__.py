@@ -66,6 +66,12 @@ class UserPatch(BaseModel):
     is_active: bool | None = None
 
 
+class BatchUserIdsRequest(BaseModel):
+    """Run23-D 批量启停用户：ids 去重后逐条校验，不存在/防自锁跳过不报错。"""
+
+    ids: list[int]
+
+
 class DataSourceCreate(BaseModel):
     name: str
     db_type: str = Field(pattern="^(mysql|postgresql|sqlite)$")
