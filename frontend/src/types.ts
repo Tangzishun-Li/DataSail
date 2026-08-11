@@ -708,3 +708,9 @@ export interface RetentionCleanupResult {
   notifications: { deleted: number; retention_days: number; skipped?: boolean }
   audit: { deleted: number; retention_days: number; skipped?: boolean }
 }
+
+/** Run28-D：登录会话时长（GET/PUT /api/settings/session，仅管理员）。
+ *  值域白名单 [15,60,480,1440,10080] = 15min/1h/8h/24h/7d；非法值后端回退不落库 */
+export interface SessionSettings {
+  session_ttl_minutes: number
+}

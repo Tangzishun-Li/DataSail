@@ -17,6 +17,7 @@ import type {
   RetentionSettings,
   RunDiff,
   ScheduleItem,
+  SessionSettings,
   ScheduleRun,
   StatsOverview,
   StatsTrendItem,
@@ -309,6 +310,14 @@ export const settingsApi = {
   /** 立即按当前策略清理三类历史数据，返回各项删除数量 */
   cleanup: () =>
     api<RetentionCleanupResult>('/api/settings/retention/cleanup', { method: 'POST' }),
+  /** Run28-D：当前生效的登录会话时长（分钟；仅管理员，含回落默认 1440） */
+  getSession: () => api<SessionSettings>('/api/settings/session'),
+  /** 更新登录会话时长（值域白名单 [15,60,480,1440,10080]；非法值后端回退不落库） */
+  updateSession: (minutes: number) =>
+    api<SessionSettings>('/api/settings/session', {
+      method: 'PUT',
+      body: JSON.stringify({ session_ttl_minutes: minutes }),
+    }),
 }
 
 export const usersApi = {

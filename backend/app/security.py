@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 from cryptography.fernet import Fernet
+from sqlalchemy.orm import Session
 
 from .config import get_fernet_key
 
@@ -33,14 +34,27 @@ def verify_password(password: str, stored: str) -> bool:
 
 # ---------- JWT ----------
 
-def create_access_token(user_id: int, username: str, is_admin: bool = False) -> str:
-    from .config import settings
+def create_access_token(
+    user_id: int, username: str, is_admin: bool = False, db: Session | None = None
+) -> str:
+    """签发 JWT。有效时长读取顺序（Run28-D）：
 
+    - 传入 db 时：settings_store.get_session_ttl_minutes —— AppSetting 覆盖值优先，
+      config.jwt_expire_minutes 兜底（登录等带请求会话的调用点必须传 db，保证
+      设置页「登录会话时长」对全部签发点生效）；
+    - db 为 None：静态读 config.jwt_expire_minutes（无 DB 场景保持原行为）。
+    """
+    from .config import settings
+    from .settings_store import get_session_ttl_minutes
+
+    ttl_minutes = (
+        get_session_ttl_minutes(db) if db is not None else settings.jwt_expire_minutes
+    )
     payload = {
         "sub": str(user_id),
         "username": username,
         "admin": is_admin,
-        "exp": datetime.now(timezone.utc) + timedelta(minutes=settings.jwt_expire_minutes),
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes),
     }
     return jwt.encode(payload, get_jwt_secret(), algorithm="HS256")
 

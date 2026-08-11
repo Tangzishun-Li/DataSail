@@ -5,7 +5,7 @@ import type { AlertConfigState } from '../api/client'
 import { ConfirmDialog, Segmented, Toggle } from '../components/ui'
 import { SkeletonBlock } from '../components/Skeleton'
 import { toast } from '../lib/toast'
-import type { RetentionCleanupResult, RetentionSettings } from '../types'
+import type { RetentionCleanupResult, RetentionSettings, SessionSettings } from '../types'
 import {
   CANVAS_BG_OPTIONS,
   CANVAS_ZOOM_OPTIONS,
@@ -35,7 +35,7 @@ const TABS: { value: Tab; label: string; hint: string }[] = [
   { value: 'account', label: '账号', hint: '用户名、昵称与邮箱' },
   { value: 'appearance', label: '外观', hint: '亮 / 暗主题三档切换' },
   { value: 'prefs', label: '默认配置', hint: '列表分页与画布缩放' },
-  { value: 'security', label: '安全', hint: '登录密码修改' },
+  { value: 'security', label: '安全', hint: '登录密码修改与会话时长' },
   { value: 'backup', label: '数据备份', hint: '全量导出 / 恢复导入' },
   { value: 'retention', label: '数据保留', hint: '运行记录 / 通知 / 审计保留天数' },
   { value: 'alerts', label: '告警推送', hint: '失败事件外部 Webhook 通道' },
@@ -49,6 +49,20 @@ const ALERT_CHANNEL_LABELS: Record<keyof AlertConfigState, string> = {
 }
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
+
+/** Run28-D：登录会话时长下拉选项（与后端白名单 [15,60,480,1440,10080] 对齐） */
+const SESSION_TTL_OPTIONS: { value: number; label: string }[] = [
+  { value: 15, label: '15 分钟' },
+  { value: 60, label: '1 小时' },
+  { value: 480, label: '8 小时' },
+  { value: 1440, label: '24 小时' },
+  { value: 10080, label: '7 天' },
+]
+
+/** Run28-D：分钟数 → 展示文案（toast 回显用；未知值兜底「N 分钟」） */
+function sessionTtlLabel(minutes: number): string {
+  return SESSION_TTL_OPTIONS.find((o) => o.value === minutes)?.label ?? `${minutes} 分钟`
+}
 
 /** 后端 422/409 的 detail 可能是逐条错误数组：统一转成可读的字符串列表 */
 function fmtErr(err: any): string[] {
@@ -290,6 +304,41 @@ export default function SettingsPage() {
       toast.error(`清理失败：${err.message}`)
     } finally {
       setCleaning(false)
+    }
+  }
+
+  /* ---------- Run28-D 登录会话时长（仅管理员；DB 持久化，新登录生效） ---------- */
+  const [sessionTtl, setSessionTtl] = useState<SessionSettings['session_ttl_minutes'] | null>(null)
+  const [savingSession, setSavingSession] = useState(false)
+
+  useEffect(() => {
+    if (!isAdmin) return
+    let cancelled = false
+    settingsApi
+      .getSession()
+      .then((r) => {
+        if (!cancelled) setSessionTtl(r.session_ttl_minutes)
+      })
+      .catch((err: any) => {
+        if (!cancelled) toast.error(`加载登录会话时长失败：${err.message}`)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isAdmin])
+
+  const onSessionTtl = async (minutes: number) => {
+    if (sessionTtl === minutes || savingSession) return
+    setSavingSession(true)
+    try {
+      // 后端白名单校验：非法值回退当前生效值，回显后端实际值
+      const r = await settingsApi.updateSession(minutes)
+      setSessionTtl(r.session_ttl_minutes)
+      toast.success(`登录会话时长已设为「${sessionTtlLabel(r.session_ttl_minutes)}」，新登录生效`)
+    } catch (err: any) {
+      toast.error(`保存失败：${err.message}`)
+    } finally {
+      setSavingSession(false)
     }
   }
 
@@ -623,49 +672,79 @@ export default function SettingsPage() {
           )}
 
           {tab === 'security' && (
-            <form onSubmit={changePassword} className="card grid gap-4 p-5">
-              <div>
-                <span className="label mb-1.5 block">当前密码</span>
-                <input
-                  className="input"
-                  type="password"
-                  value={oldPwd}
-                  onChange={(e) => setOldPwd(e.target.value)}
-                  placeholder="请输入当前密码"
-                  autoComplete="current-password"
-                />
-              </div>
-              <div>
-                <span className="label mb-1.5 block">新密码（至少 6 位）</span>
-                <input
-                  className="input"
-                  type="password"
-                  value={newPwd}
-                  onChange={(e) => setNewPwd(e.target.value)}
-                  placeholder="设置新密码"
-                  minLength={6}
-                  autoComplete="new-password"
-                />
-              </div>
-              <div>
-                <span className="label mb-1.5 block">确认新密码</span>
-                <input
-                  className="input"
-                  type="password"
-                  value={confirmPwd}
-                  onChange={(e) => setConfirmPwd(e.target.value)}
-                  placeholder="再次输入新密码"
-                  minLength={6}
-                  autoComplete="new-password"
-                />
-              </div>
-              <div className="flex items-center gap-3">
-                <button type="submit" className="btn btn-primary" disabled={changing}>
-                  {changing ? '修改中…' : '修改密码'}
-                </button>
-                <span className="text-xs text-[var(--text-3)]">修改成功后当前登录不失效</span>
-              </div>
-            </form>
+            <div className="grid gap-4">
+              {/* Run28-D：登录会话时长（系统级安全策略，仅管理员；改动只影响之后签发的 token） */}
+              {isAdmin && (
+                <div className="card grid gap-3 p-5" data-testid="run28d-session-ttl-card">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[13px] font-medium text-[var(--text)]">登录会话时长</div>
+                      <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                        登录凭证（JWT）的有效时长，超时需重新登录。修改后新登录生效，现有会话不受影响
+                        （按各自签发时长自然过期，不强制下线）
+                      </div>
+                    </div>
+                    <select
+                      className="input w-40"
+                      value={sessionTtl ?? ''}
+                      onChange={(e) => onSessionTtl(Number(e.target.value))}
+                      disabled={sessionTtl === null || savingSession}
+                      data-testid="run28d-session-ttl"
+                    >
+                      {SESSION_TTL_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {savingSession && <span className="text-xs text-[var(--text-3)]">保存中…</span>}
+                </div>
+              )}
+              <form onSubmit={changePassword} className="card grid gap-4 p-5">
+                <div>
+                  <span className="label mb-1.5 block">当前密码</span>
+                  <input
+                    className="input"
+                    type="password"
+                    value={oldPwd}
+                    onChange={(e) => setOldPwd(e.target.value)}
+                    placeholder="请输入当前密码"
+                    autoComplete="current-password"
+                  />
+                </div>
+                <div>
+                  <span className="label mb-1.5 block">新密码（至少 6 位）</span>
+                  <input
+                    className="input"
+                    type="password"
+                    value={newPwd}
+                    onChange={(e) => setNewPwd(e.target.value)}
+                    placeholder="设置新密码"
+                    minLength={6}
+                    autoComplete="new-password"
+                  />
+                </div>
+                <div>
+                  <span className="label mb-1.5 block">确认新密码</span>
+                  <input
+                    className="input"
+                    type="password"
+                    value={confirmPwd}
+                    onChange={(e) => setConfirmPwd(e.target.value)}
+                    placeholder="再次输入新密码"
+                    minLength={6}
+                    autoComplete="new-password"
+                  />
+                </div>
+                <div className="flex items-center gap-3">
+                  <button type="submit" className="btn btn-primary" disabled={changing}>
+                    {changing ? '修改中…' : '修改密码'}
+                  </button>
+                  <span className="text-xs text-[var(--text-3)]">修改成功后当前登录不失效</span>
+                </div>
+              </form>
+            </div>
           )}
         </div>
       {tab === 'backup' && (
