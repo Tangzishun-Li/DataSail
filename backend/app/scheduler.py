@@ -66,6 +66,19 @@ def next_run_utc(cron_expr: str, after_utc: datetime) -> datetime:
     return nxt.astimezone(UTC).replace(tzinfo=None)
 
 
+def next_runs_preview(cron_expr: str, count: int = 3) -> list[str]:
+    """未来 count 次触发时间预览（Asia/Shanghai，ISO 字符串）。
+
+    Run20-D：供 GET /api/schedules/next_runs 使用——编辑弹窗输入合法 cron 后
+    展示「下次运行」预告。调用方需先过 validate_cron 保证表达式合法。
+    """
+    it = croniter(cron_expr, _sh_now())
+    out: list[str] = []
+    for _ in range(count):
+        out.append(it.get_next(datetime).isoformat())
+    return out
+
+
 def render_params(params: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
     """深遍历渲染字符串值中的日期占位符：
 

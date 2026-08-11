@@ -482,3 +482,69 @@ def test_schedule_last_run_rate_limited_passthrough(client, external_db):
     s = _list_schedule(client, token, sid)
     assert s["last_status"] == "rate_limited"
     assert s["last_run_id"] is not None
+
+
+# ---------- Run20-D：cron 下次运行预览（GET /api/schedules/next_runs） ----------
+
+def _next_runs(client, token, cron: str, count: int | None = None):
+    params: dict[str, str | int] = {"cron": cron}
+    if count is not None:
+        params["count"] = count
+    return client.get("/api/schedules/next_runs", params=params, headers=_auth(token))
+
+
+def test_next_runs_valid_returns_3_increasing(client):
+    """合法 cron：返回 3 次严格递增的触发时间，均为 Asia/Shanghai（+08:00）09:00。"""
+    token = _login(client)
+    r = _next_runs(client, token, "0 9 * * *")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["cron"] == "0 9 * * *"
+    times = [datetime.fromisoformat(t) for t in body["next_runs"]]
+    assert len(times) == 3
+    assert times[0] < times[1] < times[2]
+    for dt in times:
+        assert dt.utcoffset() == timedelta(hours=8)  # Asia/Shanghai
+        assert (dt.hour, dt.minute) == (9, 0)
+    assert (times[1] - times[0]) == timedelta(days=1)  # 每天 09:00 → 间隔 24h
+
+
+def test_next_runs_invalid_cron_400(client):
+    """非法 cron（越界值 / 段数不对 / 乱写）→ 400；未登录 → 401。"""
+    token = _login(client)
+    for bad in ["99 * * * *", "0 9 * *", "bad-cron", "* * * * * * *", "0 99 * * *"]:
+        r = _next_runs(client, token, bad)
+        assert r.status_code == 400, (bad, r.status_code, r.text)
+    assert client.get("/api/schedules/next_runs", params={"cron": "0 9 * * *"}).status_code == 401
+
+
+def test_next_runs_boundary_expressions(client):
+    """边界：*/15 步长 + 工作日 1-5 组合 + count 参数均正确。"""
+    token = _login(client)
+    # */15：分钟必须是 15 的倍数
+    r = _next_runs(client, token, "*/15 * * * *")
+    assert r.status_code == 200
+    times = [datetime.fromisoformat(t) for t in r.json()["next_runs"]]
+    assert len(times) == 3 and times[0] < times[1] < times[2]
+    for dt in times:
+        assert dt.utcoffset() == timedelta(hours=8)
+        assert dt.minute % 15 == 0 and dt.second == 0
+
+    # 0 9 * * 1-5：周一至周五 09:00（croniter 周 0=周日，1-5 即周一~周五）
+    r = _next_runs(client, token, "0 9 * * 1-5")
+    assert r.status_code == 200
+    weekdays = [datetime.fromisoformat(t) for t in r.json()["next_runs"]]
+    assert len(weekdays) == 3
+    for dt in weekdays:
+        assert dt.weekday() < 5
+        assert (dt.hour, dt.minute) == (9, 0)
+    # 周五 09:00 之后的下一次是周一 09:00（跳过周末）
+    friday = next(dt for dt in weekdays if dt.weekday() == 4)
+    nxt = friday + timedelta(days=1)
+    assert nxt.weekday() == 5 and any(dt == nxt for dt in weekdays) is False  # 周六不会出现
+
+    # count 参数：5 次；count 越界 → 422
+    r = _next_runs(client, token, "0 9 * * *", count=5)
+    assert r.status_code == 200 and len(r.json()["next_runs"]) == 5
+    assert _next_runs(client, token, "0 9 * * *", count=0).status_code == 422
+    assert _next_runs(client, token, "0 9 * * *", count=99).status_code == 422
