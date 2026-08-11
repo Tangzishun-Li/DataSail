@@ -163,6 +163,23 @@ export interface ApiKeyItem {
   created_at: string | null
 }
 
+/** Run24-C：某 Key 某自然日（Asia/Shanghai）调用次数（后端聚合返回） */
+export interface ApiKeyUsageDaily {
+  date: string
+  total: number
+}
+
+/** Run24-C：某 Key 的调用量统计（GET /api/apikeys/usage 聚合返回） */
+export interface ApiKeyUsageItem {
+  api_key_id: number
+  total: number
+  success: number
+  failed: number
+  rate_limited: number
+  first_used_at: string | null
+  daily: ApiKeyUsageDaily[] // 近 7 天，旧→新
+}
+
 /** 单节点输出帧：schema + records；W1 起含截断标记（_truncated + warning 文案），W8 起含 mock 标记，E3 起含缓存命中标记 */
 export interface NodeOutputFrame {
   schema: { name: string; type: string }[]

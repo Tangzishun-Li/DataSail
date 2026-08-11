@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { apiKeyApi, flowApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
@@ -8,7 +8,7 @@ import { copyText } from '../lib/clipboard'
 import { fmtTime, parseServerTime } from '../lib/time'
 import { toast } from '../lib/toast'
 import DebugDrawer from '../components/DebugDrawer'
-import type { ApiKeyItem } from '../types'
+import type { ApiKeyItem, ApiKeyUsageItem } from '../types'
 
 const EMPTY_FORM = { name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '' }
 
@@ -66,6 +66,52 @@ const IconCheck = ({ className = '' }: { className?: string }) => (
   </svg>
 )
 
+/* Run24-C 调用量统计：成功率徽章（≤80% 黄、≤50% 红，其余绿；无调用不显示） */
+function rateBadge(u?: ApiKeyUsageItem): { cls: string; text: string } | null {
+  if (!u || u.total === 0) return null
+  const rate = Math.round((u.success / u.total) * 100)
+  const cls = rate <= 50 ? 'badge-red' : rate <= 80 ? 'badge-amber' : 'badge-green'
+  return { cls, text: `成功率 ${rate}%` }
+}
+
+/* Run24-C：近 7 天迷你柱状图（SVG 自绘，复用 MonitorPage 趋势图思路；零调用日画占位轨道） */
+function UsageSpark({ u, id }: { u: ApiKeyUsageItem; id: number }) {
+  const W = 168
+  const H = 54
+  const padTop = 4
+  const padBottom = 16
+  const plotH = H - padTop - padBottom
+  const max = Math.max(1, ...u.daily.map((d) => d.total))
+  const slot = W / u.daily.length
+  const barW = Math.min(18, slot * 0.6)
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      className="h-[54px] w-[168px] shrink-0"
+      role="img"
+      aria-label="近 7 天调用趋势"
+      data-testid={`apikey-trend-${id}`}
+    >
+      {u.daily.map((d, i) => {
+        const x = i * slot + (slot - barW) / 2
+        const h = d.total === 0 ? 0 : Math.max(3, (d.total / max) * plotH)
+        return (
+          <g key={d.date}>
+            <title>{`${d.date}\n调用 ${d.total} 次`}</title>
+            {d.total === 0 && <rect x={x} y={padTop} width={barW} height={plotH} rx={1.5} fill="var(--bg2)" opacity={0.55} />}
+            {h > 0 && <rect x={x} y={padTop + plotH - h} width={barW} height={h} rx={1.5} fill="var(--accent)" />}
+            {(d.total > 0 || i === 0 || i === u.daily.length - 1) && (
+              <text x={x + barW / 2} y={H - 4} textAnchor="middle" fontSize={7} className="fill-[var(--text-3)]">
+                {d.date.slice(5)}
+              </text>
+            )}
+          </g>
+        )
+      })}
+    </svg>
+  )
+}
+
 /* Run23-E 多选：行首复选框（同 SchedulesPage K3——全站「无原生 checkbox」约定，设计令牌自绘） */
 function RowCheck({ checked, onChange, title, testId }: { checked: boolean; onChange: () => void; title?: string; testId?: string }) {
   return (
@@ -121,6 +167,10 @@ export default function ApiKeysPage() {
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [batchBusy, setBatchBusy] = useState(false)
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
+  /** Run24-C：调用量统计（api_key_id → 聚合），加载失败不阻塞页面（统计为辅助信息） */
+  const [usageMap, setUsageMap] = useState<Record<number, ApiKeyUsageItem>>({})
+  /** Run24-C：当前展开近 7 天趋势图的 Key id（null = 全部收起） */
+  const [expandedId, setExpandedId] = useState<number | null>(null)
 
   /** S3：按 expires_at 升序（即将到期/已过期排前），无过期时间排最后（后端列表接口不支持排序，前端排） */
   const sortedKeys = [...keys].sort((a, b) => {
@@ -169,6 +219,13 @@ export default function ApiKeysPage() {
       setLoadError(err.message)
     } finally {
       setLoading(false)
+    }
+    // Run24-C：调用量统计独立拉取（失败只降级为不显示统计，不阻塞 Key 列表）
+    try {
+      const usage = await apiKeyApi.usage()
+      setUsageMap(Object.fromEntries(usage.map((u) => [u.api_key_id, u])))
+    } catch {
+      setUsageMap({})
     }
   }
   useEffect(() => {
@@ -520,6 +577,11 @@ export default function ApiKeysPage() {
                   </button>
                 </div>
               </th>
+              <th>
+                <div className="flex items-center gap-1" title="近 30 天调用次数与成功率（点击行内数字展开近 7 天趋势）">
+                  调用量
+                </div>
+              </th>
               <th>状态</th>
               <th className="text-right">操作</th>
             </tr>
@@ -527,9 +589,12 @@ export default function ApiKeysPage() {
           <tbody>
             {filteredKeys.map((k) => {
               const exp = expiryState(k)
+              const u = usageMap[k.id]
+              const rb = rateBadge(u)
+              const expanded = expandedId === k.id
               return (
+                <Fragment key={k.id}>
                 <tr
-                  key={k.id}
                   className={`group odd:bg-white/[0.02]${exp.kind === 'soon' ? ' row-warn' : exp.kind === 'expired' ? ' row-expired' : ''}`}
                 >
                   <td>
@@ -586,6 +651,38 @@ export default function ApiKeysPage() {
                     )}
                   </td>
                   <td>
+                    {/* Run24-C：调用量 = 近 30 天总次数 + 成功率徽章；点击展开近 7 天趋势 */}
+                    {u && u.total > 0 ? (
+                      <button
+                        type="button"
+                        data-testid={`apikey-usage-${k.id}`}
+                        aria-expanded={expanded}
+                        title={expanded ? '收起近 7 天调用趋势' : `近 30 天调用 ${u.total} 次（成功 ${u.success}）· 点击展开近 7 天趋势`}
+                        onClick={() => setExpandedId(expanded ? null : k.id)}
+                        className="flex items-center gap-1.5 whitespace-nowrap rounded px-1 py-0.5 transition-colors hover:bg-[var(--bg-hover)]"
+                      >
+                        <span className="tnum text-[var(--text-2)]">{u.total} 次</span>
+                        {rb && (
+                          <span className={`badge ${rb.cls}`} data-testid={`apikey-rate-${k.id}`} title={`成功 ${u.success} · 失败 ${u.failed} · 限流 ${u.rate_limited}`}>
+                            {rb.text}
+                          </span>
+                        )}
+                        <svg
+                          width="8"
+                          height="8"
+                          viewBox="0 0 8 8"
+                          className={`text-[var(--text-3)] transition-transform duration-150 ${expanded ? 'rotate-180' : ''}`}
+                        >
+                          <path d="M1 2.5L4 5.5L7 2.5" stroke="currentColor" strokeWidth="1.4" fill="none" strokeLinecap="round" />
+                        </svg>
+                      </button>
+                    ) : (
+                      <span className="whitespace-nowrap text-[var(--text-3)]" title="近 30 天无调用记录">
+                        0 次
+                      </span>
+                    )}
+                  </td>
+                  <td>
                     <button onClick={() => toggle(k)} className={`badge cursor-pointer ${k.enabled ? 'badge-green' : ''}`}>
                       {k.enabled ? '启用' : '禁用'}
                     </button>
@@ -604,11 +701,41 @@ export default function ApiKeysPage() {
                     </div>
                   </td>
                 </tr>
+                {/* Run24-C：展开的近 7 天调用趋势（SVG 迷你柱状图 + 分状态计数 + 首次调用） */}
+                {expanded && u && (
+                  <tr className="odd:bg-white/[0.02]" data-testid={`apikey-usage-row-${k.id}`}>
+                    <td colSpan={10} className="px-6 pb-3 pt-1">
+                      <div className="flex flex-wrap items-center gap-5 rounded-[10px] border border-[var(--border)] bg-[var(--bg-inset)]/50 px-4 py-3">
+                        <UsageSpark u={u} id={k.id} />
+                        <div className="flex min-w-0 flex-col gap-1.5 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[var(--text-2)]">
+                            <span>
+                              成功 <b className="tnum text-[var(--text-ok)]">{u.success}</b>
+                            </span>
+                            <span>
+                              失败 <b className="tnum text-[var(--text-danger)]">{u.failed}</b>
+                            </span>
+                            <span>
+                              限流 <b className="tnum text-[var(--text-warn)]">{u.rate_limited}</b>
+                            </span>
+                            <span>
+                              近 30 天共 <b className="tnum">{u.total}</b> 次
+                            </span>
+                          </div>
+                          <div className="text-[var(--text-3)]">
+                            {u.first_used_at ? `首次调用 ${fmtTime(u.first_used_at, '')}` : '尚未调用过开放端口'}
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               )
             })}
             {keys.length === 0 && (
               <tr>
-                <td colSpan={9}>
+                <td colSpan={10}>
                   <EmptyState
                     bare
                     compact
@@ -625,7 +752,7 @@ export default function ApiKeysPage() {
             )}
             {filteredKeys.length === 0 && keys.length > 0 && (
               <tr>
-                <td colSpan={9}>
+                <td colSpan={10}>
                   <EmptyState
                     bare
                     compact
