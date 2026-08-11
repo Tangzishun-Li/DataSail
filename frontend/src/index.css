@@ -378,6 +378,10 @@ kbd {
   .input:hover {
     border-color: var(--border-strong);
   }
+  .input-danger {
+    /* Run20-D：cron 非法输入标红（设计系统组件类，避开 tailwind 任意值类在 dev 下的生成问题） */
+    border-color: var(--danger) !important;
+  }
   .input::placeholder {
     color: var(--text-3);
   }

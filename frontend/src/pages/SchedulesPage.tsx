@@ -17,6 +17,68 @@ const CRON_PRESETS: { label: string; expr: string }[] = [
   { label: '每月 1 号 09:00', expr: '0 9 1 * *' },
 ]
 
+/* Run20-D：cron 5 段即时粗校验（分 0-59 / 时 0-23 / 日 1-31 / 月 1-12 / 周 0-6）。
+   每段允许 *、步长、a,b、a-b、a/b 组合；只做即时反馈，后端 croniter 仍是保存时的最终裁决。 */
+const CRON_FIELDS: { name: string; lo: number; hi: number }[] = [
+  { name: '分', lo: 0, hi: 59 },
+  { name: '时', lo: 0, hi: 23 },
+  { name: '日', lo: 1, hi: 31 },
+  { name: '月', lo: 1, hi: 12 },
+  { name: '周', lo: 0, hi: 6 },
+]
+
+function checkCronField(field: string, lo: number, hi: number): string | null {
+  for (const item of field.split(',')) {
+    if (item === '*') continue
+    let m = /^\*\/(\d{1,2})$/.exec(item)
+    if (m) {
+      const step = Number(m[1])
+      if (step < 1 || step > hi) return `步长 ${step} 超出范围 1-${hi}`
+      continue
+    }
+    // a / a-b / a/b / a-b/b（b 缺省时取段上限，与 croniter 语义一致）
+    m = /^(\d{1,2})(?:-(\d{1,2}))?(?:\/(\d{1,2}))?$/.exec(item)
+    if (m) {
+      const a = Number(m[1])
+      const b = m[2] ? Number(m[2]) : a
+      const step = m[3] ? Number(m[3]) : 1
+      if (a < lo || a > hi || b < lo || b > hi || a > b) return `取值 ${a}-${b} 超出范围 ${lo}-${hi}`
+      if (step < 1 || step > hi) return `步长 ${step} 超出范围 1-${hi}`
+      continue
+    }
+    return `含非法字符「${item}」（仅支持 *、*/n、a,b、a-b、a/b）`
+  }
+  return null
+}
+
+function validateCron(expr: string): { ok: true } | { ok: false; msg: string } {
+  const parts = expr.trim().split(/\s+/)
+  if (parts.length !== 5) {
+    return { ok: false, msg: `cron 表达式必须为 5 段（分 时 日 月 周），当前 ${parts.length} 段` }
+  }
+  for (let i = 0; i < 5; i++) {
+    const err = checkCronField(parts[i], CRON_FIELDS[i].lo, CRON_FIELDS[i].hi)
+    if (err) return { ok: false, msg: `第 ${i + 1} 段（${CRON_FIELDS[i].name}）${err}` }
+  }
+  return { ok: true }
+}
+
+/* Run20-D：后端按 Asia/Shanghai 返回触发时间，固定时区格式化 MM-DD HH:mm（不受浏览器时区影响） */
+function fmtSh(iso: string): string {
+  const d = new Date(iso)
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(d)
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? ''
+  return `${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`
+}
+
 // 与服务端一致的占位符渲染（Asia/Shanghai 口径由后端保证，这里仅预览）
 function renderParamsClient(params: Record<string, any>): Record<string, any> {
   const pad = (n: number) => String(n).padStart(2, '0')
@@ -341,6 +403,10 @@ export default function SchedulesPage() {
       toast.error('请选择版本（流程需先发布）')
       return
     }
+    if (cronInvalid) {
+      toast.error(cronCheck.msg)
+      return
+    }
     setSaving(true)
     try {
       const body = {
@@ -497,6 +563,32 @@ export default function SchedulesPage() {
     const s = JSON.stringify(paramsPreview, null, 2)
     return s.length > 240 ? s.slice(0, 240) + '…' : s
   }, [paramsPreview])
+
+  // Run20-D：cron 即时校验（非法标红 + 禁用保存；合法显示 ✓ + 下次运行预览）
+  const cronCheck = useMemo(() => validateCron(form.cron), [form.cron])
+  const cronInvalid = !cronCheck.ok
+  const [nextRuns, setNextRuns] = useState<string[] | null>(null)
+  const cronTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cronReqRef = useRef(0)
+
+  // 防抖 400ms 拉取未来 3 次触发时间；非法表达式不发请求；弹窗关闭时清空
+  useEffect(() => {
+    if (cronTimerRef.current) clearTimeout(cronTimerRef.current)
+    setNextRuns(null)
+    if (!formOpen || cronInvalid) return
+    const reqId = ++cronReqRef.current
+    cronTimerRef.current = setTimeout(async () => {
+      try {
+        const r = await scheduleApi.nextRuns(form.cron.trim())
+        if (cronReqRef.current === reqId) setNextRuns(r.next_runs)
+      } catch {
+        /* 预览失败静默（保存时后端仍会兜底校验） */
+      }
+    }, 400)
+    return () => {
+      if (cronTimerRef.current) clearTimeout(cronTimerRef.current)
+    }
+  }, [form.cron, cronInvalid, formOpen])
 
   const modal = editing === null ? '创建定时任务' : `编辑定时任务「${editing.name}」`
 
@@ -689,7 +781,7 @@ export default function SchedulesPage() {
               <button onClick={closeForm} className="btn-dialog">
                 取消
               </button>
-              <button onClick={submit} disabled={saving} className="btn-dialog btn-dialog-primary">
+              <button onClick={submit} disabled={saving || cronInvalid} className="btn-dialog btn-dialog-primary">
                 {saving ? '保存中…' : editing ? '保存修改' : '创建'}
               </button>
             </>
@@ -746,13 +838,24 @@ export default function SchedulesPage() {
               <label className="label">cron 表达式（5 段：分 时 日 月 周）</label>
               <div className="flex items-center gap-2">
                 <input
-                  className="input font-mono"
+                  className={`input font-mono ${cronInvalid ? 'input-danger' : ''}`}
                   placeholder="0 9 * * *"
                   value={form.cron}
                   onChange={(e) => setForm({ ...form, cron: e.target.value })}
                   required
                 />
               </div>
+              {/* Run20-D：即时校验反馈 —— 非法标红 + 指出第几段；合法显示 ✓ + 下次运行预览 */}
+              {cronInvalid ? (
+                <div className="mt-1 text-[11px] text-[var(--text-danger)]">✕ {cronCheck.msg}</div>
+              ) : (
+                <div className="mt-1 text-[11px] text-[var(--text-ok)]">✓ 表达式有效</div>
+              )}
+              {nextRuns && (
+                <div className="mt-0.5 text-[11px] text-[var(--text-2)]">
+                  下次运行：{nextRuns.map(fmtSh).join(' / ')}
+                </div>
+              )}
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {CRON_PRESETS.map((p) => (
                   <button

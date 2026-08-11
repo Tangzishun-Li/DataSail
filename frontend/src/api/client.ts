@@ -612,6 +612,9 @@ export const scheduleApi = {
   runNow: (id: number) => api(`/api/schedules/${id}/run`, { method: 'POST' }),
   duplicate: (id: number) => api<ScheduleItem>(`/api/schedules/${id}/duplicate`, { method: 'POST' }),
   runs: (id: number, limit = 20) => api<ScheduleRun[]>(`/api/schedules/${id}/runs?limit=${limit}`),
+  // Run20-D：cron 下次运行预览（未来 3 次触发时间，Asia/Shanghai）
+  nextRuns: (cron: string) =>
+    api<{ cron: string; next_runs: string[] }>(`/api/schedules/next_runs?cron=${encodeURIComponent(cron)}`),
 }
 
 export const statsApi = {
