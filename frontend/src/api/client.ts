@@ -342,6 +342,8 @@ export const usersApi = {
         created_at: string | null
         /** W2 用户零登录追踪：null = 从未登录 */
         last_login_at: string | null
+        /** Run30-D 最后登录来源 IP：null = 从未登录 */
+        last_login_ip: string | null
       }[]
     >('/api/users'),
   create: (body: { username: string; password: string; is_admin?: boolean }) =>
