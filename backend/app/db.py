@@ -93,6 +93,8 @@ _MIGRATE_COLUMNS = {
         "email": "VARCHAR(128)",
         # W2 用户零登录追踪：存量库补列（NULL = 从未登录，不回填）
         "last_login_at": "DATETIME",
+        # Run30-D 最后登录来源 IP：存量库补列（NULL = 从未登录，不回填）
+        "last_login_ip": "VARCHAR(64)",
         # O4：强制改密标志。存量库默认 0（不强制老部署改密），仅新建默认管理员置位
         "must_change_password": "BOOLEAN NOT NULL DEFAULT 0",
         # Run29-A 登录失败锁定：连续失败计数 / 锁定截止时间（存量库补列；

@@ -162,6 +162,8 @@ export interface User {
   created_at: string | null
   /** W2 用户零登录追踪：最近一次登录成功时间（null = 从未登录，僵尸账号排查） */
   last_login_at?: string | null
+  /** Run30-D 最后登录来源 IP（null = 从未登录；管理员识别异地/异常登录） */
+  last_login_ip?: string | null
 }
 
 export interface ApiKeyItem {
