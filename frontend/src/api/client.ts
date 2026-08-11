@@ -717,6 +717,25 @@ export const statsApi = {
   trend: (days = 7) => api<StatsTrendItem[]>(`/api/stats/trend?days=${days}`),
 }
 
+// ---------- Q1 告警推送配置（仅管理员；URL 脱敏回显，query token 不落地前端） ----------
+export interface AlertChannelState {
+  configured: boolean
+  masked: string
+}
+
+export type AlertConfigState = Record<
+  'alert_webhook_url' | 'alert_wecom_webhook_url' | 'alert_dingtalk_webhook_url',
+  AlertChannelState
+>
+
+export const adminApi = {
+  alertConfig: () => api<AlertConfigState>('/api/admin/alert-config'),
+  /** PATCH：字段缺省 = 不改；空串 = 清除（恢复 env 值 / 关闭） */
+  patchAlertConfig: (
+    body: Partial<Record<'alert_webhook_url' | 'alert_wecom_webhook_url' | 'alert_dingtalk_webhook_url', string>>
+  ) => api<AlertConfigState>('/api/admin/alert-config', { method: 'PATCH', body: JSON.stringify(body) }),
+}
+
 // ---------- D4 审计日志（仅管理员） ----------
 export const auditApi = {
   list: (params: { user?: string; action?: string; resource?: string; page?: number; page_size?: number }) => {

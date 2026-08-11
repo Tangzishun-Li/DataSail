@@ -1,4 +1,4 @@
-"""站内通知（F7）：通知写入 / 去重 / API Key 预警扫描。
+"""站内通知（F7）+ 外部告警推送（Q1）：通知写入 / 去重 / API Key 预警扫描。
 
 写通知的三个事件源：
 - schedule_failed：定时任务执行失败且重试耗尽（scheduler.execute_schedule）
@@ -9,15 +9,23 @@
 去重策略：失败类通知按 (user, kind, schedule_id|flow_id) 1 小时内去重，
 避免重试风暴/短时间重复失败刷屏；Key 预警为状态类，按 (user, kind, title)
 7 天去重（title 含 key 前缀，天然按 Key 隔离），避免每 30s 扫描重复写入。
+
+Q1 外部告警推送：三类失败/预警事件在「站内通知新写入」时同步推送到配置的
+外部通道（通用 Webhook / 企业微信机器人 / 钉钉机器人）。去重在写入前完成，
+推送频率自然跟随站内去重窗口；推送失败仅 warning 不影响主流程。
+通道配置见 config.py（env）+ AppSetting（管理端运行时覆盖），管理端入口
+GET/PATCH /api/admin/alert-config（routers/admin.py）。
 """
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
 
+import httpx
 from sqlalchemy.orm import Session
 
-from .models import ApiKey, Flow, FlowRun, FlowSchedule, Notification
+from .config import settings
+from .models import ApiKey, AppSetting, Flow, FlowRun, FlowSchedule, Notification
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +43,96 @@ _KEY_DEDUPE_DAYS = 7
 _EXPIRY_WINDOW_DAYS = 7
 _USAGE_WINDOW_HOURS = 24
 _USAGE_RATIO = 0.8
+
+# Q1 外部告警推送：通道 key（app_settings 行 key / config 字段名）→ 中文名。
+# 任一通道配置了 URL 即启用；全部未配置 = 仅站内通知。
+ALERT_CHANNELS: dict[str, str] = {
+    "alert_webhook_url": "通用 Webhook",
+    "alert_wecom_webhook_url": "企业微信机器人",
+    "alert_dingtalk_webhook_url": "钉钉机器人",
+}
+# 外部推送只跟三类失败/预警事件（与站内通知 kind 对齐）
+_EXTERNAL_ALERT_KINDS = {KIND_SCHEDULE_FAILED, KIND_RUN_FAILED, KIND_KEY_EXPIRING}
+# 单通道推送超时：告警是尽力而为，5s 内发不出就放弃，绝不影响主流程
+_WEBHOOK_TIMEOUT_SECONDS = 5.0
+
+
+def effective_alert_urls(db: Session | None = None) -> dict[str, str]:
+    """解析各通道当前生效的 Webhook URL（key → url，未配置为 ""）。
+
+    优先级：app_settings 行（管理端「设置 → 告警推送」运行时写入）> config env
+    （DATASAIL_ALERT_*）。DB 行不存在时回落 env，清空保存 = 删行 = 恢复 env 值。
+    """
+    effective = {key: (getattr(settings, key) or "") for key in ALERT_CHANNELS}
+    if db is not None:
+        rows = (
+            db.query(AppSetting)
+            .filter(AppSetting.key.in_(list(ALERT_CHANNELS)))
+            .all()
+        )
+        for row in rows:
+            effective[row.key] = row.value or ""
+    return effective
+
+
+def _post_webhook(url: str, payload: dict) -> None:
+    """单通道 HTTP 推送（同步，超时 5s）。异常由调用方捕获降级为 warning。"""
+    httpx.post(url, json=payload, timeout=_WEBHOOK_TIMEOUT_SECONDS)
+
+
+def push_external_alert(
+    kind: str,
+    title: str,
+    body: str,
+    detail: dict | None = None,
+    *,
+    db: Session | None = None,
+) -> int:
+    """失败/预警事件的外部告警推送（企微 / 钉钉 / 通用 Webhook，按配置依次发送）。
+
+    - 未配置任何通道：零调用直接返回（不影响站内通知）；
+    - 通用 Webhook：POST 结构化 JSON {app, kind, title, body, detail, time}；
+    - 企微 / 钉钉：按官方 webhook 格式 {msgtype:"text", text:{content}}，content 为
+      「标题 + 正文」多行文本（群机器人 text 消息不支持 Markdown 富文本）；
+    - 任一通道失败（网络 / 超时 / 非 2xx）仅 logger.warning，不抛异常——
+      通知失败绝不能影响主流程（定时任务 / 开放端口 / 预警扫描）；
+    - 调用时机由调用方保证「仅新写入时推送」，频率自然跟随站内去重窗口（1h/7d）。
+    返回成功推送的通道数（测试断言用）。
+    """
+    channels = effective_alert_urls(db)
+    configured = {key: url for key, url in channels.items() if url.strip()}
+    if not configured:
+        return 0
+    detail = dict(detail or {})
+    detail.setdefault("kind", kind)
+    sent = 0
+    for key, url in configured.items():
+        if key == "alert_webhook_url":
+            payload = {
+                "app": "DataSail",
+                "kind": kind,
+                "title": title,
+                "body": body,
+                "detail": detail,
+                "time": _now_utc().isoformat(),
+            }
+        else:
+            content = f"【DataSail 告警】{title}\n{body}"
+            if detail:
+                extra = " ".join(f"{k}={v}" for k, v in detail.items() if v is not None)
+                if extra:
+                    content += f"\n{extra}"
+            # 企微 / 钉钉群机器人 text 消息官方格式（两者一致）
+            payload = {"msgtype": "text", "text": {"content": content}}
+        try:
+            _post_webhook(url, payload)
+            sent += 1
+        except Exception as exc:  # noqa: BLE001 —— 通知失败不阻断主流程
+            logger.warning(
+                "external alert push failed channel=%s kind=%s url=%s error=%s",
+                key, kind, url.split("?")[0], str(exc)[:200],
+            )
+    return sent
 
 
 def _now_utc() -> datetime:
@@ -67,6 +165,17 @@ def create_notification(
     from .events import publish_notification
 
     publish_notification(n)
+    # Q1 外部告警推送：三类失败/预警事件在「新写入」时同步推送企微/钉钉/通用
+    # Webhook。去重由调用方在写入前完成（_has_recent），此处仅新通知触发推送，
+    # 频率自然跟随站内去重窗口（失败类 1h / Key 预警 7d），不会风暴。
+    if kind in _EXTERNAL_ALERT_KINDS:
+        push_external_alert(
+            kind,
+            title,
+            body,
+            {"user_id": user_id, "flow_id": flow_id, "schedule_id": schedule_id},
+            db=db,
+        )
     return n
 
 
