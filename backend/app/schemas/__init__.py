@@ -33,6 +33,8 @@ class UserOut(BaseModel):
     is_admin: bool = False
     is_active: bool = True
     created_at: datetime | None = None
+    # W2 用户零登录追踪：最近一次登录成功时间（None = 从未登录）
+    last_login_at: datetime | None = None
 
     class Config:
         from_attributes = True

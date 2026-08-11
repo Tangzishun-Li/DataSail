@@ -28,6 +28,10 @@ class User(Base):
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)  # 禁用后不能登录
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    # W2 最后登录时间：登录成功时更新；NULL = 从未登录（管理员可在用户列表识别僵尸账号）
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # W2 用户零登录追踪：最近一次登录成功时间（NULL = 从未登录，僵尸账号排查）
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 def _owner_fk() -> Mapped[int | None]:
