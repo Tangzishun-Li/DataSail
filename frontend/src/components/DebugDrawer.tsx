@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { flowApi, getApiBase, getToken, openApiApi, openApiUrl, runsApi } from '../api/client'
 import { fmtTime } from '../lib/time'
 import { Segmented, Select } from './ui'
+import ResultTable from './ResultTable'
 import type { FlowRun } from '../types'
 
 interface OpenApiParam {
@@ -493,47 +494,74 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
             {history.length === 0 ? (
               <div className="py-6 text-center text-[12px] text-[var(--text-3)]">该流程还没有开放端口调用记录</div>
             ) : (
-              <table className="tbl">
-                <thead>
-                  <tr>
-                    <th>时间</th>
-                    <th>状态</th>
-                    <th>版本</th>
-                    <th>耗时</th>
-                    <th>行数</th>
-                    <th>参数</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {history.map((r) => (
-                    <tr key={r.id}>
-                      <td className="whitespace-nowrap text-[12px] text-[var(--text-2)]">
-                        {fmtTime(r.created_at)}
-
-                      </td>
-                      <td>
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
-                            r.status === 'ok'
-                              ? 'border-[var(--ok)]/40 bg-[var(--ok)]/10 text-[var(--text-ok)]'
-                              : r.status === 'rate_limited'
-                                ? 'border-[var(--warn)]/40 bg-[var(--warn)]/10 text-[var(--text-warn)]'
-                                : 'border-[var(--danger)]/40 bg-[var(--danger)]/10 text-[var(--text-danger)]'
-                          }`}
-                        >
-                          {r.status === 'ok' ? '成功' : r.status === 'rate_limited' ? '限流' : '失败'}
+              <ResultTable
+                columns={[
+                  {
+                    key: 'created_at',
+                    label: '时间',
+                    width: 150,
+                    render: (r) => (
+                      <span className="whitespace-nowrap text-[12px] text-[var(--text-2)]">
+                        {fmtTime(r.created_at as string | null)}
+                      </span>
+                    ),
+                  },
+                  {
+                    key: 'status',
+                    label: '状态',
+                    width: 90,
+                    render: (r) => {
+                      const s = r.status
+                      const cls =
+                        s === 'ok'
+                          ? 'border-[var(--ok)]/40 bg-[var(--ok)]/10 text-[var(--text-ok)]'
+                          : s === 'rate_limited'
+                            ? 'border-[var(--warn)]/40 bg-[var(--warn)]/10 text-[var(--text-warn)]'
+                            : 'border-[var(--danger)]/40 bg-[var(--danger)]/10 text-[var(--text-danger)]'
+                      const label = s === 'ok' ? '成功' : s === 'rate_limited' ? '限流' : '失败'
+                      return <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${cls}`}>{label}</span>
+                    },
+                  },
+                  {
+                    key: 'version',
+                    label: '版本',
+                    width: 90,
+                    mono: true,
+                    render: (_r, v) => <span className="text-[12px] text-[var(--text)]">{String(v ?? '')}</span>,
+                  },
+                  {
+                    key: 'duration_ms',
+                    label: '耗时',
+                    width: 100,
+                    mono: true,
+                    render: (_r, v) => <span className="text-[12px] text-[var(--text)]">{String(v ?? '')} ms</span>,
+                  },
+                  {
+                    key: 'row_count',
+                    label: '行数',
+                    width: 80,
+                    mono: true,
+                    render: (_r, v) => <span className="text-[12px] text-[var(--text)]">{String(v ?? '')}</span>,
+                  },
+                  {
+                    key: 'params_keys',
+                    label: '参数',
+                    width: 220,
+                    render: (r) => {
+                      const joined = (Array.isArray(r.params_keys) ? (r.params_keys as string[]) : []).join(', ') || '—'
+                      return (
+                        <span className="block max-w-[220px] truncate font-mono text-[11px] text-[var(--text-3)]" title={joined}>
+                          {joined}
                         </span>
-                      </td>
-                      <td className="font-mono text-[12px] text-[var(--text)]">{r.version}</td>
-                      <td className="font-mono text-[12px] text-[var(--text)]">{r.duration_ms} ms</td>
-                      <td className="font-mono text-[12px] text-[var(--text)]">{r.row_count}</td>
-                      <td className="max-w-[220px] truncate font-mono text-[11px] text-[var(--text-3)]" title={(r.params_keys ?? []).join(', ')}>
-                        {(r.params_keys ?? []).join(', ') || '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                      )
+                    },
+                  },
+                ]}
+                rows={history as unknown as Record<string, unknown>[]}
+                rowKey={(r) => String(r.id ?? '')}
+                resizable
+                maxHeight={360}
+              />
             )}
           </div>
         </div>
