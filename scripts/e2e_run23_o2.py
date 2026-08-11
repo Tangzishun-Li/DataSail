@@ -134,11 +134,14 @@ def main():
                     check("必失败 Webhook 触发返回非 4xx/5xx", False, f"意外 200 status={resp.status}")
             except urllib.error.HTTPError as e:
                 check("必失败 Webhook 触发返回 4xx/5xx", e.code >= 400, f"code={e.code}")
-                detail = json.loads(e.read() or b"{}").get("detail", "")
+                raw = e.read()
+                detail = json.loads(raw or b"{}").get("detail", "")
                 check("触发响应 detail 非空（最后失败原因）", bool(detail), detail[:80])
 
             # API 侧验证 4 条失败投递日志（数据驱动：记录实际状态码/错误文案供 UI 断言复用）
+            # Run26-B 起响应为 {items, total, offset, limit}，解包 items
             st, rows = api(f"/api/flows/{fail_flow}/webhook/deliveries", token=token)
+            rows = rows.get("items", rows)
             check("deliveries 端点返回 4 条（1 初始 + 3 重试）", st == 200 and len(rows) == 4, f"n={len(rows)}")
             check("4 条全部 failed", all(d["status"] == "failed" for d in rows), str([d["status"] for d in rows]))
             check("attempts 为 1..4 且新→旧倒序", [d["attempts"] for d in rows] == [4, 3, 2, 1], str([d["attempts"] for d in rows]))
@@ -156,8 +159,10 @@ def main():
             modal = page.locator(".ds-modal-in")
             check("WebhookDialog 打开", True)
 
-            section = modal.locator("text=投递记录（最近 20 条）")
-            check("投递记录块出现（标题+刷新按钮）", section.count() == 1 and modal.locator("button:has-text('刷新')").count() == 1)
+            # 等投递列表渲染完成（delivTotal 已 set，标题才带总数）再断言标题
+            page.wait_for_selector(".ds-modal-in ul li", timeout=10000)
+            section = modal.locator("text=/投递记录（共 \\d+ 条）/")
+            check("投递记录块出现（标题带总数+刷新按钮）", section.count() == 1 and modal.locator("button:has-text('刷新')").count() == 1)
 
             # 4 条失败条目：红徽标 + 状态码 + 错误摘要 + 第 N 次尝试 + 时间
             page.wait_for_selector(".ds-modal-in .badge-red", timeout=10000)
