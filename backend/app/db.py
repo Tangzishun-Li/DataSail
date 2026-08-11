@@ -157,8 +157,10 @@ _MIGRATE_COLUMNS = {
         "last_run_at": "DATETIME",
     },
     # Run29-D 分享访问统计：存量库补列（默认 0 = 未被访问；与 Run29-E apikeys 加列不同表）
+    # Run30-E 分享访问码保护：存量库补列（NULL = 未设访问码，行为不变）
     "flow_shares": {
         "view_count": "INTEGER NOT NULL DEFAULT 0",
+        "access_code_hash": "VARCHAR(128)",
     },
 }
 

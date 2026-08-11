@@ -17,6 +17,8 @@ interface ShareOverviewItem {
   remaining_days: number
   /** Run29-D 访问统计：分享链接被成功查看的次数（0 = 尚未被访问） */
   view_count: number
+  /** Run30-E 访问码保护：是否已设置访问码（不回传 hash/明文） */
+  has_access_code: boolean
 }
 
 const LinkIcon = ({ className = '' }: { className?: string }) => (
@@ -166,6 +168,12 @@ export default function SharesDialog({
                         </b>
                       </span>
                       <span className="font-mono">{it.token_prefix}…</span>
+                      {/* Run30-E 访问码保护：已设码的分享显示徽标（仅布尔，不泄露码） */}
+                      {it.has_access_code && (
+                        <span className="badge badge-blue shrink-0 rounded-md text-[10px]" data-testid="run30e-has-code-badge">
+                          已设访问码
+                        </span>
+                      )}
                       <span className="flex items-center gap-1">
                         <EyeIcon className="shrink-0" />
                         {/* Run29-D 访问统计：灰字小标签，未访问显示「未访问」 */}
