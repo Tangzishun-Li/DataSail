@@ -14,10 +14,16 @@
  * Run23-C：单元格右键菜单（复制单元格 / 复制整行·制表符 / 复制整行·JSON）——
  * 自绘轻量菜单 createPortal 到 body（z-[120]，高于抽屉/Toast，不受 overflow 裁剪），
  * 复制走 lib/clipboard.copyText 降级链（Clipboard API → execCommand）；空单元格（null/undefined）
- * 菜单项显示「（空）」并复制空串；表格外左键点击 / 任意右键自动关闭菜单。 */
+ * 菜单项显示「（空）」并复制空串；表格外左键点击 / 任意右键自动关闭菜单。
+ * Run24-A：行内搜索过滤（大结果集定位）——
+ * - searchable（默认 true）工具条：搜索输入框（≥1 字符即过滤）+ 行数统计「共 N 行 · 匹配 M 行」，
+ *   Esc / × / 空态「清除」一键清空；
+ * - 任意可见列值子串匹配（大小写不敏感，数值/日期转字符串后匹配），命中单元格关键字高亮（<mark> 分段）；
+ * - 先过滤后排序（filteredRows 派生自 rows → sortedRows 派生自 filteredRows，均不改原始 rows 引用）；
+ * - 过滤无命中显示「无匹配行」（rows 本身为空仍显示 emptyText）。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { copyText } from '../lib/clipboard'
 import { toast } from '../lib/toast'
 
@@ -42,13 +48,15 @@ export interface ResultTableProps {
   resizable?: boolean
   /** 列排序（默认 true）：表头点击 升序→降序→取消 循环，▲/▼ 指示 */
   sortable?: boolean
+  /** 行内搜索工具栏（默认 true）：输入 ≥1 字符即按任意列值子串过滤（大小写不敏感），命中行高亮关键字 */
+  searchable?: boolean
   /** 容器最大高度（px），超出后纵向滚动 */
   maxHeight?: number
   /** 空数据文案（默认「无数据」） */
   emptyText?: string
   /** 行 key（默认行下标） */
   rowKey?: (row: Record<string, unknown>, index: number) => string | number
-  /** 追加到滚动容器的 class（如边框、内边距） */
+  /** 追加到外层容器的 class（如边框、内边距） */
   wrapperClassName?: string
   /** 追加到 <table> 的 class（如字号 !text-xs） */
   tableClassName?: string
@@ -101,12 +109,37 @@ export function rowCopyJson(row: Record<string, unknown>, columns: ResultColumn[
   return JSON.stringify(obj)
 }
 
+/** Run24-A 命中关键字高亮：<mark> 分段包裹（大小写不敏感，最多 50 段防病态输入）。 */
+function HighlightText({ text, keyword }: { text: string; keyword: string }) {
+  if (!keyword) return <>{text}</>
+  const kw = keyword.toLowerCase()
+  const lower = text.toLowerCase()
+  const parts: ReactNode[] = []
+  let i = 0
+  let idx = lower.indexOf(kw)
+  let n = 0
+  while (idx >= 0 && n < 50) {
+    if (idx > i) parts.push(text.slice(i, idx))
+    parts.push(
+      <mark key={n} className="rounded-[2px] bg-[var(--accent)]/30 px-px text-inherit">
+        {text.slice(idx, idx + kw.length)}
+      </mark>
+    )
+    i = idx + kw.length
+    idx = lower.indexOf(kw, i)
+    n += 1
+  }
+  if (i < text.length) parts.push(text.slice(i))
+  return <>{parts}</>
+}
+
 export default function ResultTable({
   columns,
   rows,
   stickyHeader = true,
   resizable = false,
   sortable = true,
+  searchable = true,
   maxHeight,
   emptyText = '无数据',
   rowKey,
@@ -185,14 +218,50 @@ export default function ResultTable({
     })
   }
 
-  /* 排序派生行：不改原始 rows（副本排序，Array.sort 稳定 → 等值保持原序）；
+  /* Run24-A 行内搜索状态：输入即过滤（不防抖——纯前端内存过滤，无网络开销） */
+  const [query, setQuery] = useState('')
+  const onSearchKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      setQuery('')
+      e.stopPropagation() // 不冒泡给外层（如画布快捷键），但文档级 capture 监听（抽屉 Esc 关闭）不受影响
+    }
+  }
+
+  /* Run24-A 行内过滤：query trim 后 ≥1 字符即过滤——任意可见列值子串匹配（大小写不敏感，
+   * 数值/日期转字符串后匹配，跨列拼接用 \0 分隔防「深圳」被 深+圳 两列拼出）；
+   * 空查询直接返回原 rows 引用（不复制，与 sortedRows 同模式）。 */
+  const kw = query.trim().toLowerCase()
+  const filteredRows = useMemo(() => {
+    if (!kw) return rows
+    return rows.filter((r) =>
+      columns.some((c) => {
+        const v = r?.[c.key]
+        const s =
+          v === null || v === undefined
+            ? ''
+            : typeof v === 'object'
+              ? (() => {
+                  try {
+                    return JSON.stringify(v)
+                  } catch {
+                    return String(v)
+                  }
+                })()
+              : String(v)
+        return s.toLowerCase().includes(kw)
+      })
+    )
+  }, [rows, columns, kw])
+
+  /* 排序派生行：先过滤后排序（Run24-A 语义：排序作用于过滤后的行）；不改原始 rows
+   * （副本排序，Array.sort 稳定 → 等值保持原序）；
    * 数值按数值比（避免「10」<「9」字符串序）、字符串 localeCompare('zh-CN')（ISO 日期串按字符串比即可）、
    * 空值（null/undefined）恒排最后（升/降序都最后）。 */
   const sortedRows = useMemo(() => {
-    if (!sortable || !sort) return rows
+    if (!sortable || !sort) return filteredRows
     const { key, dir } = sort
     const sign = dir === 'asc' ? 1 : -1
-    return [...rows].sort((a, b) => {
+    return [...filteredRows].sort((a, b) => {
       const va = a?.[key]
       const vb = b?.[key]
       const aEmpty = va === null || va === undefined
@@ -206,7 +275,7 @@ export default function ResultTable({
           : String(va).localeCompare(String(vb), 'zh-CN')
       return cmp * sign
     })
-  }, [rows, sort, sortable])
+  }, [filteredRows, sort, sortable])
 
   /* 拖动期间挂 window 级 mousemove/mouseup：表内表外都能跟手；
    * body 加 .ds-col-resizing（user-select none + cursor col-resize），拖出表外不选中文本、光标不变。 */
@@ -270,81 +339,145 @@ export default function ResultTable({
   }
 
   return (
-    <div className={`overflow-auto ${wrapperClassName}`.trim()} style={containerStyle}>
-      <table className={`tbl ${tableClassName}`.trim()} style={tableStyle}>
-        <thead>
-          <tr>
-            {columns.map((c) => (
-              <th key={c.key} style={headStyle(c)}>
-                {sortable ? (
-                  <button
-                    type="button"
-                    onClick={() => onSortToggle(c.key)}
-                    aria-label={`按${c.label}排序${sortLabel(c)}`}
-                    title={sortTitle(c)}
-                    className={`flex w-full cursor-pointer select-none items-center gap-1 transition-colors ${alignClass(c)} ${
-                      active === c.key ? 'text-[var(--text-2)]' : 'hover:text-[var(--text-2)]'
-                    }`}
-                  >
-                    {c.label}
-                    {active === c.key && (
-                      <span
-                        aria-label={`排序指示：按${c.label}${sort!.dir === 'asc' ? '升序' : '降序'}`}
-                        className="text-[9px] leading-none text-[var(--accent)]"
-                      >
-                        {sort!.dir === 'asc' ? '▲' : '▼'}
-                      </span>
-                    )}
-                  </button>
-                ) : (
-                  <span className={`flex items-center ${alignClass(c)}`}>{c.label}</span>
-                )}
-                {resizable && (
-                  <span
-                    className="ds-col-resizer"
-                    onMouseDown={(e) => onHandleMouseDown(e, c.key)}
-                    title="拖拽调整列宽"
-                    aria-hidden="true"
-                  />
-                )}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {sortedRows.length === 0 ? (
+    <div className={wrapperClassName}>
+      {/* Run24-A 行内搜索工具栏：搜索框（≥1 字符即过滤）+ 行数统计随过滤联动 */}
+      {searchable && (
+        <div
+          data-testid="result-toolbar"
+          className="flex items-center gap-2 border-b border-[var(--border)] bg-[var(--bg2)]/60 px-2 py-1.5"
+        >
+          <div className="relative min-w-0 flex-1">
+            <svg
+              className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+              width="12"
+              height="12"
+              viewBox="0 0 16 16"
+              fill="none"
+              aria-hidden="true"
+            >
+              <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+              <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+            <input
+              data-testid="result-search"
+              className="input !h-6 !rounded-md !py-0 pl-7 pr-6 text-[11px]"
+              placeholder="搜索任意列…"
+              aria-label="搜索表格内容"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={onSearchKeyDown}
+            />
+            {query !== '' && (
+              <button
+                type="button"
+                data-testid="result-search-clear"
+                onClick={() => setQuery('')}
+                className="absolute right-1 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-3)] transition-colors hover:text-[var(--text)]"
+                title="清除搜索"
+                aria-label="清除搜索"
+              >
+                <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+              </button>
+            )}
+          </div>
+          <span
+            data-testid="result-stats"
+            className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-3)]"
+          >
+            共 {rows.length} 行 · 匹配 {filteredRows.length} 行
+          </span>
+        </div>
+      )}
+      <div className="overflow-auto" style={containerStyle}>
+        <table className={`tbl ${tableClassName}`.trim()} style={tableStyle}>
+          <thead>
             <tr>
-              <td colSpan={columns.length} className="py-6 text-center text-[12px] text-[var(--text-3)]">
-                {emptyText}
-              </td>
-            </tr>
-          ) : (
-            sortedRows.map((r, i) => (
-              <tr key={rowKey ? rowKey(r, i) : i}>
-                {columns.map((c) => {
-                  const v = r?.[c.key]
-                  const text = formatCell(v)
-                  return (
-                    <td
-                      key={c.key}
-                      className={`truncate ${c.mono ? 'font-mono' : ''}`.trim()}
-                      style={{ textAlign: c.align ?? 'left' }}
-                      title={text}
-                      onContextMenu={(e) => openCtxMenu(e, r, c.key)}
+              {columns.map((c) => (
+                <th key={c.key} style={headStyle(c)}>
+                  {sortable ? (
+                    <button
+                      type="button"
+                      onClick={() => onSortToggle(c.key)}
+                      aria-label={`按${c.label}排序${sortLabel(c)}`}
+                      title={sortTitle(c)}
+                      className={`flex w-full cursor-pointer select-none items-center gap-1 transition-colors ${alignClass(c)} ${
+                        active === c.key ? 'text-[var(--text-2)]' : 'hover:text-[var(--text-2)]'
+                      }`}
                     >
-                      {c.render
-                        ? c.render(r, v)
-                        : text.length > MAX_TEXT_LEN
-                          ? `${text.slice(0, MAX_TEXT_LEN)}…`
-                          : text}
-                    </td>
-                  )
-                })}
+                      {c.label}
+                      {active === c.key && (
+                        <span
+                          aria-label={`排序指示：按${c.label}${sort!.dir === 'asc' ? '升序' : '降序'}`}
+                          className="text-[9px] leading-none text-[var(--accent)]"
+                        >
+                          {sort!.dir === 'asc' ? '▲' : '▼'}
+                        </span>
+                      )}
+                    </button>
+                  ) : (
+                    <span className={`flex items-center ${alignClass(c)}`}>{c.label}</span>
+                  )}
+                  {resizable && (
+                    <span
+                      className="ds-col-resizer"
+                      onMouseDown={(e) => onHandleMouseDown(e, c.key)}
+                      title="拖拽调整列宽"
+                      aria-hidden="true"
+                    />
+                  )}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {sortedRows.length === 0 ? (
+              <tr>
+                <td colSpan={columns.length} className="py-6 text-center text-[12px] text-[var(--text-3)]">
+                  {rows.length === 0 ? (
+                    emptyText
+                  ) : (
+                    // Run24-A：过滤无命中——区别于「无数据」，提供一键清除
+                    <span className="flex items-center justify-center gap-2">
+                      无匹配行
+                      <button
+                        type="button"
+                        data-testid="result-empty-clear"
+                        onClick={() => setQuery('')}
+                        className="rounded-md border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                      >
+                        清除
+                      </button>
+                    </span>
+                  )}
+                </td>
               </tr>
-            ))
-          )}
-        </tbody>
-      </table>
+            ) : (
+              sortedRows.map((r, i) => (
+                <tr key={rowKey ? rowKey(r, i) : i}>
+                  {columns.map((c) => {
+                    const v = r?.[c.key]
+                    const text = formatCell(v)
+                    const display = text.length > MAX_TEXT_LEN ? `${text.slice(0, MAX_TEXT_LEN)}…` : text
+                    return (
+                      <td
+                        key={c.key}
+                        className={`truncate ${c.mono ? 'font-mono' : ''}`.trim()}
+                        style={{ textAlign: c.align ?? 'left' }}
+                        title={text}
+                        onContextMenu={(e) => openCtxMenu(e, r, c.key)}
+                      >
+                        {c.render ? c.render(r, v) : <HighlightText text={display} keyword={kw} />}
+                      </td>
+                    )
+                  })}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
       {/* Run23-C 单元格右键菜单：自绘轻量（参照 FlowCanvas T2 Menu 风格），createPortal 到 body
        * 避免被表格 overflow-auto 容器 / 抽屉 transform 裁剪；z-[120] 高于抽屉(z-100)与 Toast(z-100)。 */}
       {ctx &&
