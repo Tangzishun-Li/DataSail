@@ -923,6 +923,17 @@ export const auditApi = {
     }
     return res
   },
+  /** Run36-D：手动批量清理（时间范围 before/after + 可选用户/操作，AND 叠加）。
+   * 至少一个条件（服务端同样强制，无条件下 422）；返回删除条数。 */
+  purge: (params: { before?: string; after?: string; user?: string; action?: string }) => {
+    const qs = new URLSearchParams()
+    if (params.before) qs.set('before', params.before)
+    if (params.after) qs.set('after', params.after)
+    if (params.user) qs.set('user', params.user)
+    if (params.action) qs.set('action', params.action)
+    const q = qs.toString()
+    return api<{ deleted: number }>(`/api/admin/audit-logs${q ? `?${q}` : ''}`, { method: 'DELETE' })
+  },
 }
 
 // ---------- O1 元信息 / 更新检查（公开接口） ----------
