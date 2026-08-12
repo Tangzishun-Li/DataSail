@@ -961,6 +961,66 @@ def _extract_import_package(data: dict) -> tuple[str, str, dict, list[str]]:
     return name or "导入的流程", description, dsl, tags
 
 
+def _parse_import_payload(raw: bytes) -> dict:
+    """导入文件字节 → JSON 对象（两处导入端点共用，422 语义与旧版一致）。"""
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=f"导入文件不是有效的 JSON: {exc}") from exc
+
+
+def _prepare_import(
+    data: dict, db: Session, user: User
+) -> tuple[str, str, dict, list[str], list[dict], dict]:
+    """导入管线 1-4 步（Run38-D 提取，preview/import 共用，杜绝两处漂移）：
+    解析 → 敏感键擦除 → 数据源引用重映射 → DSL 完整性校验 → 重名后缀预测。
+    零副作用（仅只读查询），返回 (最终名, description, dsl, tags, warnings, 原始dsl)。"""
+    name, description, dsl, tags = _extract_import_package(data)
+    orig_dsl = dsl
+    # 1) 敏感键擦除（防凭据随导入文件进入系统）
+    dsl, warnings = sanitize_for_import(dsl)
+    # 2) 数据源引用重映射：仅保留导入者可见的数据源
+    visible = {ds.id for ds in _visible_datasources(db, user)}
+    dsl, ds_warnings = remap_datasource_refs(dsl, visible)
+    warnings.extend(ds_warnings)
+    # 3) DSL 完整性校验（拓扑/环/join 引用 + SQL 只读）
+    _dsl_to_flow(Flow(id=0, name=name), dsl)
+    # 4) 名称冲突自动加后缀（只读查询，预览即预测最终名）
+    name = _unique_import_name(db, user, name)
+    return name, description, dsl, tags, warnings, orig_dsl
+
+
+def _ds_label(db: Session, ds_id: int) -> str:
+    """数据源展示名：查库回退 #id（预览重映射明细用，找不到也给出可读引用）。"""
+    ds = db.get(DataSource, ds_id)
+    return f"数据源「{ds.name}」(#{ds_id})" if ds else f"数据源 #{ds_id}"
+
+
+def _datasource_remap_details(orig_dsl: dict, new_dsl: dict, db: Session) -> list[dict]:
+    """对比重映射前后的 sql_source 引用，输出 [{from, to}] 明细。
+
+    from = 原引用展示名；to = 保留目标名或「（已跳过）」（引用被重置为空）。
+    节点初始即无引用（datasource_id 为空）不列入——没有变化就没有噪音。
+    """
+    orig_by_id = {n["id"]: n for n in orig_dsl.get("nodes", []) if isinstance(n, dict)}
+    new_by_id = {n["id"]: n for n in new_dsl.get("nodes", []) if isinstance(n, dict)}
+    remaps: list[dict] = []
+    for node_id, node in orig_by_id.items():
+        if node.get("type") != "sql_source":
+            continue
+        cfg = node.get("config") or {}
+        ds_id = cfg.get("datasource_id")
+        if ds_id is None:
+            continue
+        new_cfg = (new_by_id.get(node_id) or {}).get("config") or {}
+        target = new_cfg.get("datasource_id")
+        remaps.append({
+            "from": _ds_label(db, ds_id),
+            "to": _ds_label(db, target) if target is not None else "（已跳过）",
+        })
+    return remaps
+
+
 @router.post("/import", status_code=201)
 async def import_flow(
     request: Request,
@@ -970,24 +1030,9 @@ async def import_flow(
 ):
     """导入流程包：校验 DSL 完整性 → 脱敏（敏感键 + 不可见数据源引用）
     → 创建新流程（名称冲突自动加后缀，owner 为导入者）。"""
-    raw = await file.read()
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=422, detail=f"导入文件不是有效的 JSON: {exc}") from exc
+    data = _parse_import_payload(await file.read())
 
-    name, description, dsl, tags = _extract_import_package(data)
-
-    # 1) 敏感键擦除（防凭据随导入文件进入系统）
-    dsl, warnings = sanitize_for_import(dsl)
-    # 2) 数据源引用重映射：仅保留导入者可见的数据源
-    visible = {ds.id for ds in _visible_datasources(db, user)}
-    dsl, ds_warnings = remap_datasource_refs(dsl, visible)
-    warnings.extend(ds_warnings)
-    # 3) DSL 完整性校验（拓扑/环/join 引用 + SQL 只读）
-    _dsl_to_flow(Flow(id=0, name=name), dsl)
-    # 4) 名称冲突自动加后缀
-    name = _unique_import_name(db, user, name)
+    name, description, dsl, tags, warnings, _ = _prepare_import(data, db, user)
 
     flow = Flow(name=name, description=description, dsl=dsl, tags=tags, owner_id=user.id)
     db.add(flow)
@@ -999,6 +1044,29 @@ async def import_flow(
     db.commit()
     db.refresh(flow)
     return {"flow": FlowOut.model_validate(flow), "warnings": warnings}
+
+
+@router.post("/import/preview")
+async def preview_import(
+    request: Request,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """导入预览（dry-run，Run38-D）：与 import 共用同一解析/脱敏/重映射/校验管线，
+    但不落库、不写审计、零副作用。返回最终名（含重名后缀预测）、描述、节点数、
+    标签、完整警告列表与数据源重映射明细，供前端「确认导入」前展示。"""
+    data = _parse_import_payload(await file.read())
+
+    name, description, dsl, tags, warnings, orig_dsl = _prepare_import(data, db, user)
+    return {
+        "name": name,
+        "description": description,
+        "node_count": len(dsl.get("nodes", [])),
+        "tags": tags,
+        "warnings": warnings,
+        "datasource_remaps": _datasource_remap_details(orig_dsl, dsl, db),
+    }
 
 
 @router.post("/{flow_id}/share")

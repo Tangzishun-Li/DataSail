@@ -16,7 +16,7 @@ import { toast } from '../lib/toast'
 import { FLOW_TEMPLATES, bindTemplateDatasource, getTemplate } from '../lib/templates'
 import TemplatePickerModal from '../components/TemplatePickerModal'
 import type { TemplatePick } from '../components/TemplatePickerModal'
-import type { Flow, FlowDSL } from '../types'
+import type { Flow, FlowDSL, ImportPreview } from '../types'
 
 /** 新建流程模板：空白（带开始节点）/ 查询→过滤→输出骨架 / 常量→输出演示 */
 const CREATE_TEMPLATES = [
@@ -303,6 +303,9 @@ export default function FlowsPage() {
   const [rollbackTarget, setRollbackTarget] = useState<{ flow: FlowItem; version: string } | null>(null)
   const [importing, setImporting] = useState(false)
   const importRef = useRef<HTMLInputElement>(null)
+  /** Run38-D：导入两阶段——preview 结果（确认导入前展示）与待确认的源文件 */
+  const [importPreview, setImportPreview] = useState<ImportPreview | null>(null)
+  const [pendingImportFile, setPendingImportFile] = useState<File | null>(null)
   const [copiedId, setCopiedId] = useState<number | null>(null)
   const navigate = useNavigate()
   /* S1 设置页偏好：列表每页条数（localStorage，翻页浏览） */
@@ -413,18 +416,41 @@ export default function FlowsPage() {
     }
   }
 
+  /** Run38-D：导入改两阶段——先 preview（dry-run 展示最终名/节点数/警告/重映射明细），
+   *  用户点「确认导入」才调 flowApi.import 落库；预览失败沿用 toast.error 不弹确认框 */
   const onImportFile = async (file: File) => {
     setImporting(true)
     try {
-      const r = await flowApi.import(file)
-      const warns = r.warnings?.length ? `（${r.warnings.length} 项需注意：${r.warnings[0].message}）` : ''
-      toast.success(`导入成功：${r.flow.name}${warns}`)
-      load()
+      const preview = await flowApi.importPreview(file)
+      setImportPreview(preview)
+      setPendingImportFile(file)
     } catch (err: any) {
       toast.error(`导入失败：${err.message}`)
     } finally {
       setImporting(false)
       if (importRef.current) importRef.current.value = ''
+    }
+  }
+
+  const closeImportPreview = () => {
+    setImportPreview(null)
+    setPendingImportFile(null)
+  }
+
+  const confirmImport = async () => {
+    const file = pendingImportFile
+    if (!file) return
+    setImporting(true)
+    try {
+      const r = await flowApi.import(file)
+      const warns = r.warnings?.length ? `（${r.warnings.length} 项需注意：${r.warnings[0].message}）` : ''
+      toast.success(`导入成功：${r.flow.name}${warns}`)
+      closeImportPreview()
+      load()
+    } catch (err: any) {
+      toast.error(`导入失败：${err.message}`)
+    } finally {
+      setImporting(false)
     }
   }
 
@@ -1606,6 +1632,103 @@ export default function FlowsPage() {
             }}
             placeholder="新的流程名称"
           />
+        </Modal>
+      )}
+
+      {/* Run38-D：导入预览确认（dry-run 展示最终名/节点数/警告/重映射 → 确认才落库） */}
+      {importPreview && (
+        <Modal
+          title="确认导入流程"
+          width={560}
+          onClose={closeImportPreview}
+          footer={
+            <>
+              <button className="btn" onClick={closeImportPreview} disabled={importing} data-testid="import-preview-cancel">
+                取消
+              </button>
+              <button className="btn btn-primary" onClick={confirmImport} disabled={importing} data-testid="import-preview-confirm">
+                {importing ? '导入中…' : '确认导入'}
+              </button>
+            </>
+          }
+        >
+          <div className="space-y-3" data-testid="import-preview-modal">
+            {/* 概要：名称 / 节点数 / 描述 / 标签 */}
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] p-3">
+              <div className="flex items-baseline justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[11px] text-[var(--text-3)]">名称（重名自动加后缀）</div>
+                  <div className="truncate text-[14px] font-semibold text-[var(--text)]" data-testid="import-preview-name">
+                    {importPreview.name}
+                  </div>
+                </div>
+                <div className="shrink-0 text-right">
+                  <div className="text-[11px] text-[var(--text-3)]">节点数</div>
+                  <div className="tnum text-[14px] font-semibold text-[var(--text)]" data-testid="import-preview-node-count">
+                    {importPreview.node_count}
+                  </div>
+                </div>
+              </div>
+              <div className="mt-2 text-[12px] leading-5 text-[var(--text-2)]">
+                <span className="text-[var(--text-3)]">描述：</span>
+                <span data-testid="import-preview-desc">{importPreview.description || '—'}</span>
+              </div>
+              {importPreview.tags.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-1" data-testid="import-preview-tags">
+                  {importPreview.tags.map((t) => (
+                    <span
+                      key={t}
+                      className="max-w-28 truncate rounded-full border border-[var(--border)] bg-[var(--bg-panel)] px-1.5 py-px text-[10px] leading-4 text-[var(--text-2)]"
+                      title={t}
+                    >
+                      {t}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 数据源引用重映射明细 */}
+            {importPreview.datasource_remaps.length > 0 && (
+              <div>
+                <div className="mb-1 text-[12px] font-medium text-[var(--text-2)]">数据源引用</div>
+                <ul className="max-h-28 space-y-1 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--bg2)] p-2 text-[12px]" data-testid="import-preview-remaps">
+                  {importPreview.datasource_remaps.map((r, i) => (
+                    <li key={i} className="flex items-baseline justify-between gap-3">
+                      <span className="truncate text-[var(--text-2)]">{r.from}</span>
+                      <span
+                        className={`shrink-0 ${r.to === '（已跳过）' ? 'font-medium text-[var(--text-danger)]' : 'text-[var(--text-ok)]'}`}
+                        data-testid="import-preview-remap-to"
+                      >
+                        → {r.to}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* 警告完整列表（脱敏擦除/数据源重置/名称冲突等逐条） */}
+            <div>
+              <div className="mb-1 text-[12px] font-medium text-[var(--text-2)]">
+                导入前提示{importPreview.warnings.length > 0 ? `（${importPreview.warnings.length}）` : ''}
+              </div>
+              {importPreview.warnings.length === 0 ? (
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] p-2 text-[12px] text-[var(--text-3)]" data-testid="import-preview-no-warnings">
+                  无警告：数据源引用将原样保留，导入后可直接运行。
+                </div>
+              ) : (
+                <ul className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--bg2)] p-2 text-[12px]" data-testid="import-preview-warnings">
+                  {importPreview.warnings.map((w, i) => (
+                    <li key={i} className="flex items-start gap-2 text-[var(--text-2)]">
+                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--warn)]" />
+                      <span>{w.message}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
         </Modal>
       )}
 

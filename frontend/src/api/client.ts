@@ -11,6 +11,7 @@ import type {
   Flow,
   FlowDSL,
   FlowRun,
+  ImportPreview,
   NotificationCleanupResult,
   NotificationList,
   RetentionCleanupResult,
@@ -527,6 +528,16 @@ export const flowApi = {
     const fd = new FormData()
     fd.append('file', file)
     return api<{ flow: any; warnings: { node_id: string; message: string }[] }>('/api/flows/import', {
+      method: 'POST',
+      body: fd,
+    })
+  },
+  /** Run38-D 导入预览（dry-run）：与 import 同一解析/脱敏/重映射/校验管线但不落库，
+   *  返回最终名（含重名后缀预测）/节点数/完整警告列表/数据源重映射明细，供确认导入前展示 */
+  importPreview: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return api<ImportPreview>('/api/flows/import/preview', {
       method: 'POST',
       body: fd,
     })
