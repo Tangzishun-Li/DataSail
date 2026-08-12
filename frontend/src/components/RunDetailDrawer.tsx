@@ -123,6 +123,16 @@ function NodeResultsSection({ run }: { run: FlowRun }) {
       toast.error('复制失败：浏览器未授予剪贴板权限')
     }
   }
+  /** Run34-E：节点错误全文复制反馈（独立于 SQL 复制的 copiedNode，互不干扰） */
+  const [copiedErrorNode, setCopiedErrorNode] = useState<string | null>(null)
+  const copyNodeError = async (nid: string, err: string) => {
+    if (await copyText(err)) {
+      setCopiedErrorNode(nid)
+      setTimeout(() => setCopiedErrorNode(null), 1500)
+    } else {
+      toast.error('复制失败：浏览器未授予剪贴板权限')
+    }
+  }
   // 节点显示名来自流程 DSL（抽屉不在画布上下文，按需拉取一次）；流程已删/失败 → 降级为节点 id
   const [nodeLabels, setNodeLabels] = useState<Record<string, string> | null>(null)
   useEffect(() => {
@@ -178,6 +188,8 @@ function NodeResultsSection({ run }: { run: FlowRun }) {
             const rowCount = df.row_count ?? df.records.length
             // Run32-B：该节点实际执行的最终 SQL（无记录节点为 undefined → 不展示）
             const nodeSql = nodeSqls?.[nid]
+            // Run34-E：节点错误全文（const 提取保闭包内类型收窄；空错误不渲染错误块）
+            const nodeError = df.error
             return (
               <details key={nid} className="group rounded-md border border-[var(--border)] bg-[var(--bg2)]" data-testid={`node-output-${nid}`}>
                 <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 text-xs text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]">
@@ -220,9 +232,21 @@ function NodeResultsSection({ run }: { run: FlowRun }) {
                     ⚠ {df.warning || '结果行数超限已被截断'}
                   </div>
                 )}
-                {failed && df.error && (
-                  <div className="border-t border-[#ef4444]/30 bg-[#ef4444]/10 px-2 py-1 text-[10px] leading-relaxed text-[#fca5a5]" data-testid={`node-error-${nid}`}>
-                    节点错误：{df.error}
+                {failed && nodeError && (
+                  <div className="border-t border-[#ef4444]/30 bg-[#ef4444]/10 px-2 py-1" data-testid={`node-error-${nid}`}>
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="min-w-0 flex-1 break-words text-[10px] leading-relaxed text-[#fca5a5]">
+                        节点错误：{nodeError}
+                      </span>
+                      <button
+                        data-testid={`node-error-copy-${nid}`}
+                        onClick={() => copyNodeError(nid, nodeError)}
+                        className="shrink-0 rounded px-1.5 py-0.5 text-[10px] text-[#fca5a5] transition-colors hover:bg-[#ef4444]/20 hover:text-[#fecaca]"
+                        title="复制错误全文"
+                      >
+                        {copiedErrorNode === nid ? '已复制 ✓' : '复制'}
+                      </button>
+                    </div>
                   </div>
                 )}
                 {/* Run32-B：该节点实际执行的最终 SQL（参数渲染后，含真实值；代码块可复制） */}
@@ -311,6 +335,17 @@ export default function RunDetailDrawer({
   /** 正在拉取 DSL（编辑器未传 flowDsl 时按 flow_id 取当前草稿） */
   const [explaining, setExplaining] = useState(false)
   const [explain, setExplain] = useState<{ error: string; dsl: FlowDSL | null } | null>(null)
+  /** Run34-E：运行级错误全文复制反馈（1.5s 复位，与 AI 分析互不干扰） */
+  const [errorCopied, setErrorCopied] = useState(false)
+  const copyRunError = async () => {
+    if (!run?.error) return
+    if (await copyText(run.error)) {
+      setErrorCopied(true)
+      setTimeout(() => setErrorCopied(false), 1500)
+    } else {
+      toast.error('复制失败：浏览器未授予剪贴板权限')
+    }
+  }
 
   useEffect(() => {
     let alive = true
@@ -556,6 +591,14 @@ export default function RunDetailDrawer({
                     >
                       <div className="flex items-start justify-between gap-3">
                         <span className="min-w-0 flex-1 break-words">错误：{run.error}</span>
+                        <button
+                          data-testid="run-error-copy"
+                          onClick={copyRunError}
+                          className="shrink-0 rounded-md bg-[#ef4444]/15 px-2 py-1 text-[10px] font-medium text-[#fca5a5] transition-colors hover:bg-[#ef4444]/25"
+                          title="复制错误信息全文"
+                        >
+                          {errorCopied ? '已复制 ✓' : '复制错误'}
+                        </button>
                         {aiEnabled !== false && (
                           <button
                             data-testid="run-error-ai-explain"
