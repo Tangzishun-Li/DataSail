@@ -610,6 +610,12 @@ export const dataSourceApi = {
   referencingFlows: (id: number) => api<{ id: number; name: string }[]>(`/api/datasources/${id}/flows`),
   tables: (id: number) =>
     api<{ tables: import('../types').TableSchema[]; mask_fields?: string[] }>(`/api/datasources/${id}/tables`),
+  /** Run52-A：SQL 执行计划 EXPLAIN——sqlite QUERY PLAN / pg / mysql 原生计划；mssql 与非法 SQL 422；不落运行历史 */
+  explain: (id: number, body: { sql: string; limit?: number }) =>
+    api<{ columns: string[]; rows: unknown[][] }>(`/api/datasources/${id}/explain`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 }
 
 /** Run 13：Excel/CSV 文件资产（excel_source 节点数据来源） */
