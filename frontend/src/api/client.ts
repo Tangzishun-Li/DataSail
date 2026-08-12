@@ -16,6 +16,7 @@ import type {
   NotificationList,
   RetentionCleanupResult,
   RetentionSettings,
+  RowChangeThresholdSettings,
   RunDiff,
   ScheduleItem,
   SecuritySettings,
@@ -396,6 +397,14 @@ export const settingsApi = {
     api<SecuritySettings>('/api/settings/security', {
       method: 'PUT',
       body: JSON.stringify(values),
+    }),
+  /** Run41-E：当前生效的行数差异告警阈值（%；仅管理员；默认 50，0 = 关闭） */
+  getRowChangeThreshold: () => api<RowChangeThresholdSettings>('/api/settings/row-change-threshold'),
+  /** 更新行数差异告警阈值（0 = 关闭差异告警；负数后端 422） */
+  updateRowChangeThreshold: (percent: number) =>
+    api<RowChangeThresholdSettings>('/api/settings/row-change-threshold', {
+      method: 'PUT',
+      body: JSON.stringify({ row_change_threshold_percent: percent }),
     }),
 }
 
