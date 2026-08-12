@@ -1,4 +1,4 @@
-"""审计日志查询（仅管理员，D4/E2）+ 全量导出（O3）。
+"""审计日志查询（仅管理员，D4/E2）+ 全量导出（O3）+ 手动清理（Run36-D）。
 
 GET /api/admin/audit-logs?user=&action=&resource=&keyword=&start_at=&end_at=&page=&page_size=
 - user：按用户名过滤（精确匹配；同时匹配 detail 中冗余的 username，用户被删除后仍可查）
@@ -18,6 +18,15 @@ GET /api/admin/audit-logs/export?user=&action=&resource=&keyword=&max_rows=
   detail 经 _export_cell 处理（None→空串、对象→JSON 文本），单元格逗号/引号由 csv 模块转义
 - 超大导出保护：max_rows（默认 50000，上限 100 万）截断，截断时响应头
   X-DataSail-Export-Truncated=true，实际行数见 X-DataSail-Export-Rows
+
+DELETE /api/admin/audit-logs?before=&after=&user=&action=
+- Run36-D（t_3b6f240c）：手动批量清理（如清空某段时间的敏感操作记录、腾空间）。
+  条件语义与列表接口一致（user 精确匹配含匿名 detail 兜底、action 精确匹配、
+  before/after 宽松解析含边界），可组合（AND）。
+- 必须至少指定一个条件（before/after/user/action），禁止无条件下清理——防止误清空全表；
+  时间窗口为空（before 早于 after）也拒绝。
+- 返回 {"deleted": N}；删除后落一条 action=audit_purge 自审（resource_type=audit_log，
+  detail 含 deleted 与生效条件），自审在删除之后写入、不被本轮删除。
 """
 
 from __future__ import annotations
@@ -28,12 +37,13 @@ import json
 from datetime import date, datetime, timezone
 from typing import Iterator
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import String, and_, cast, or_
+from sqlalchemy import String, and_, cast, or_, select
 from sqlalchemy.orm import Query as SAQuery
 from sqlalchemy.orm import Session
 
+from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..models import AuditLog, User
 from .deps import require_admin
@@ -264,3 +274,78 @@ def export_audit_logs(
         media_type="text/csv; charset=utf-8",
         headers=headers,
     )
+
+
+# ---------- Run36-D 手动批量清理（t_3b6f240c） ----------
+
+@router.delete("/audit-logs")
+def purge_audit_logs(
+    request: Request,
+    before: str = Query(default="", description="删除该时间点及之前的记录（YYYY-MM-DD 日期串按当天 23:59:59 含边界；naive UTC）"),
+    after: str = Query(default="", description="删除该时间点及之后的记录（YYYY-MM-DD 日期串按当天 00:00:00 含边界；naive UTC）"),
+    user: str = Query(default="", description="按用户名精确匹配删除（语义与列表 user 参数一致，含匿名 detail 兜底）"),
+    action: str = Query(default="", description="按操作类型精确匹配删除"),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """手动批量清理审计日志（仅管理员）。
+
+    运维场景：清空某段时间的敏感操作记录、腾空间。条件语义与列表接口一致
+    （user 精确匹配含 detail 兜底、action 精确匹配、before/after 宽松解析含边界），
+    多个条件 AND 叠加。
+
+    安全护栏：
+    - 必须至少指定一个条件（before/after/user/action），否则 422——防止误清空全表
+      （前端弹窗同样强制至少一个条件 + 二次确认）；
+    - 时间窗口为空（before 早于 after）422；
+    - 删除后落一条 audit_purge 自审（deleted + 生效条件 + 操作者/IP）；自审在删除
+      之后写入同一事务，不会被本轮删除；即便 deleted=0 也记录（手动操作留痕，
+      区别于 scheduler 的 30s 空转——手动 purge 是低频显式行为）。
+    """
+    if not any([before, after, user, action]):
+        raise HTTPException(
+            status_code=422,
+            detail="必须至少指定一个清理条件（before/after/user/action），禁止无条件下清理",
+        )
+    try:
+        upper = _parse_bound(before, upper=True) if before else None
+        lower = _parse_bound(after) if after else None
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    if upper is not None and lower is not None and upper < lower:
+        raise HTTPException(status_code=422, detail="时间范围为空：before 早于 after")
+
+    q = _apply_filters(db, user, action, resource="")
+    if upper is not None:
+        q = q.filter(AuditLog.created_at <= upper)
+    if lower is not None:
+        q = q.filter(AuditLog.created_at >= lower)
+
+    # _apply_filters 可能带 outerjoin（user/keyword 过滤），Query.delete() 不允许 join
+    # 查询——先取匹配 id 子查询，再对纯 AuditLog 表删除（SQLite 兼容，语义等价）。
+    match_ids = q.with_entities(AuditLog.id).subquery()
+    deleted = (
+        db.query(AuditLog)
+        .filter(AuditLog.id.in_(select(match_ids.c.id)))
+        .delete(synchronize_session=False)
+    )
+
+    conditions: dict = {}
+    if before:
+        conditions["before"] = before
+    if after:
+        conditions["after"] = after
+    if user:
+        conditions["user"] = user
+    if action:
+        conditions["action"] = action
+    write_audit(
+        db,
+        admin,
+        action="audit_purge",
+        resource_type="audit_log",
+        detail={"deleted": deleted, **conditions},
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"deleted": deleted}

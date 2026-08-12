@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { auditApi } from '../api/client'
 import { StaggerRows } from '../lib/motion'
 import { fmtTime } from '../lib/time'
+import { toast } from '../lib/toast'
+import { Modal } from '../components/ui'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
 import {
   AUDIT_ACTION_LABEL,
@@ -95,6 +97,74 @@ export default function AuditLogsPage() {
     }, 300)
     return () => clearTimeout(t)
   }, [kw])
+
+  // ---------- Run36-D 手动清理 ----------
+  const [purgeOpen, setPurgeOpen] = useState(false)
+  const [purgeForm, setPurgeForm] = useState({ before: '', after: '', user: '', action: '' })
+  const [purgeChecked, setPurgeChecked] = useState(false)
+  const [purgeBusy, setPurgeBusy] = useState(false)
+  /** 删除条数预估（可选展示）：与清理条件同语义调列表接口（start_at=after/end_at=before）读 total */
+  const [purgeEstimate, setPurgeEstimate] = useState<number | null>(null)
+  const [purgeEstimating, setPurgeEstimating] = useState(false)
+
+  const purgeConditionCount =
+    (purgeForm.before ? 1 : 0) +
+    (purgeForm.after ? 1 : 0) +
+    (purgeForm.user ? 1 : 0) +
+    (purgeForm.action ? 1 : 0)
+
+  // 弹窗内条件变化 → 300ms 防抖刷新预估条数（无条件时不请求）
+  useEffect(() => {
+    if (!purgeOpen) return
+    if (purgeConditionCount === 0) {
+      setPurgeEstimate(null)
+      return
+    }
+    setPurgeEstimating(true)
+    const t = setTimeout(() => {
+      auditApi
+        .list({
+          user: purgeForm.user || undefined,
+          action: purgeForm.action || undefined,
+          start_at: purgeForm.after || undefined,
+          end_at: purgeForm.before || undefined,
+          page: 1,
+          page_size: 1,
+        })
+        .then((r) => setPurgeEstimate(r.total))
+        .catch(() => setPurgeEstimate(null))
+        .finally(() => setPurgeEstimating(false))
+    }, 300)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [purgeOpen, purgeForm, purgeConditionCount])
+
+  const openPurge = () => {
+    setPurgeForm({ before: '', after: '', user: '', action: '' })
+    setPurgeChecked(false)
+    setPurgeEstimate(null)
+    setPurgeOpen(true)
+  }
+
+  const confirmPurge = async () => {
+    if (purgeConditionCount === 0 || !purgeChecked || purgeBusy) return
+    setPurgeBusy(true)
+    try {
+      const r = await auditApi.purge({
+        before: purgeForm.before || undefined,
+        after: purgeForm.after || undefined,
+        user: purgeForm.user || undefined,
+        action: purgeForm.action || undefined,
+      })
+      toast.success(`已清理 ${r.deleted} 条审计记录`)
+      setPurgeOpen(false)
+      load()
+    } catch (err: any) {
+      toast.error(err.message || '清理失败')
+    } finally {
+      setPurgeBusy(false)
+    }
+  }
 
   const applyFilter = () => {
     setPage(1)
@@ -230,6 +300,9 @@ export default function AuditLogsPage() {
         <button onClick={exportCsv} disabled={exporting} className="btn btn-ghost" data-testid="audit-export-csv">
           {exporting ? '导出中…' : '导出 CSV'}
         </button>
+        <button onClick={openPurge} className="btn btn-danger" data-testid="audit-purge-open">
+          清理
+        </button>
         </div>
       </div>
 
@@ -330,6 +403,119 @@ export default function AuditLogsPage() {
           </button>
         </div>
       </div>
+
+      {/* Run36-D 手动清理弹窗：条件（至少一个）+ 预估条数 + 二次确认勾选 */}
+      {purgeOpen && (
+        <Modal
+          title="清理审计日志"
+          width={520}
+          onClose={() => !purgeBusy && setPurgeOpen(false)}
+          footer={
+            <>
+              <button onClick={() => setPurgeOpen(false)} disabled={purgeBusy} className="btn btn-ghost">
+                取消
+              </button>
+              <button
+                onClick={confirmPurge}
+                disabled={purgeConditionCount === 0 || !purgeChecked || purgeBusy}
+                className="btn btn-danger"
+                data-testid="audit-purge-confirm"
+              >
+                {purgeBusy ? '清理中…' : '确认清理'}
+              </button>
+            </>
+          }
+        >
+          <p className="mb-3 text-xs leading-relaxed text-[var(--text-3)]">
+            按条件批量删除审计记录（条件之间为「且」关系，删除后不可恢复）。为防误清空，
+            必须至少指定一个条件，且需勾选下方确认项；本次清理会写入一条审计留痕。
+          </p>
+          <div className="mb-3 grid gap-3 sm:grid-cols-2">
+            <label className="flex flex-col gap-1 text-xs text-[var(--text-2)]">
+              清理自（可选，含当天 00:00:00 起）
+              <input
+                type="date"
+                className="input"
+                value={purgeForm.after}
+                max={purgeForm.before || undefined}
+                onChange={(e) => setPurgeForm({ ...purgeForm, after: e.target.value })}
+                data-testid="audit-purge-after"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-[var(--text-2)]">
+              清理至（可选，含当天 23:59:59 止）
+              <input
+                type="date"
+                className="input"
+                value={purgeForm.before}
+                min={purgeForm.after || undefined}
+                onChange={(e) => setPurgeForm({ ...purgeForm, before: e.target.value })}
+                data-testid="audit-purge-before"
+              />
+            </label>
+          </div>
+          <div className="mb-3 grid gap-3 sm:grid-cols-2">
+            <label className="flex flex-col gap-1 text-xs text-[var(--text-2)]">
+              用户名（可选，精确匹配）
+              <input
+                className="input"
+                placeholder="如 admin"
+                value={purgeForm.user}
+                onChange={(e) => setPurgeForm({ ...purgeForm, user: e.target.value })}
+                data-testid="audit-purge-user"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-[var(--text-2)]">
+              操作类型（可选）
+              <select
+                className="input"
+                value={purgeForm.action}
+                onChange={(e) => setPurgeForm({ ...purgeForm, action: e.target.value })}
+                data-testid="audit-purge-action"
+              >
+                <option value="">全部操作</option>
+                {ACTION_OPTIONS.map((a) => (
+                  <option key={a} value={a}>
+                    {AUDIT_ACTION_LABEL[a]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div
+            className={`mb-3 rounded-md border px-3 py-2 text-xs ${
+              purgeConditionCount === 0
+                ? 'border-[var(--danger)]/40 text-[var(--text-danger)]'
+                : 'border-[var(--border)] text-[var(--text-2)]'
+            }`}
+            data-testid="audit-purge-estimate"
+          >
+            {purgeConditionCount === 0 ? (
+              <>请至少指定一个条件（时间范围 / 用户 / 操作），才能执行清理</>
+            ) : purgeEstimating ? (
+              '正在估算删除条数…'
+            ) : purgeEstimate === null ? (
+              '无法估算删除条数'
+            ) : (
+              <>
+                将删除约 <span className="font-semibold text-[var(--text-danger)]">{purgeEstimate}</span> 条审计记录
+              </>
+            )}
+          </div>
+          <label className="flex cursor-pointer items-start gap-2 text-xs text-[var(--text-2)]">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={purgeChecked}
+              onChange={(e) => setPurgeChecked(e.target.checked)}
+              data-testid="audit-purge-confirm-check"
+            />
+            <span>
+              我确认按上述条件永久删除匹配的审计记录，且该操作本身会写入审计留痕
+            </span>
+          </label>
+        </Modal>
+      )}
     </div>
   )
 }
