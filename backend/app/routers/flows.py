@@ -40,6 +40,7 @@ from ..schemas import (
     StarPatch,
     _norm_tags,
 )
+from ..settings_store import get_flow_version_keep_count
 from ..share import (
     SHARE_DEFAULT_DAYS,
     default_expiry,
@@ -113,6 +114,35 @@ def _require_nodes(dsl: dict, action: str) -> None:
         raise HTTPException(status_code=422, detail=f"流程至少需要一个节点才能{action}")
 
 
+def _trim_versions(db: Session, flow_id: int, keep_count: int) -> int:
+    """版本表有界（Run47-D）：删除该流程超出 keep_count 的最旧版本行，返回删除数。
+
+    按 id 降序保留最新 keep_count 行——id 自增单调即发布先后顺序；version 是
+    字符串（字典序会错排 v10 < v2），故不按 version 排序。发布与回滚发布共用本
+    函数（都在 _publish_version 内调用）；存量库超限流程在下次发布时自动收敛到
+    上限内（懒性治理，无迁移脚本）；当前版本永不删除（最新行必在保留集内）。
+    """
+    if keep_count < 1:
+        return 0
+    keep_ids = [
+        row[0]
+        for row in db.query(FlowVersion.id)
+        .filter(FlowVersion.flow_id == flow_id)
+        .order_by(FlowVersion.id.desc())
+        .limit(keep_count)
+    ]
+    if not keep_ids:
+        return 0
+    deleted = (
+        db.query(FlowVersion)
+        .filter(FlowVersion.flow_id == flow_id, ~FlowVersion.id.in_(keep_ids))
+        .delete(synchronize_session=False)
+    )
+    if deleted:
+        logger.info("flow_versions trimmed flow_id=%s keep_count=%s deleted=%s", flow_id, keep_count, deleted)
+    return deleted
+
+
 def _publish_version(
     db: Session,
     flow: Flow,
@@ -127,11 +157,15 @@ def _publish_version(
     publish 与 rollback（X2「回滚并发布 vN+1」）共用同一实现，避免两处重复。
     返回新版本号；审计 detail 默认 {name, version}，extra 会合并进去（如 from_version）。
     Run42-C：note 为发布版本备注（可空），落 FlowVersion.note 并合并进审计 detail。
+    Run47-D：发布后按 flow_version_keep_count（默认 50，最小 10）同步裁剪最旧版本，
+    版本表有界；存量超限流程随本次发布自动收敛。
     """
     _require_nodes(flow.dsl, "发布")
     version = _next_version(flow.current_version)
     db.add(FlowVersion(flow_id=flow.id, version=version, dsl=flow.dsl, note=note or None))
+    db.flush()  # autoflush=False：先落新版本行，裁剪统计才包含它（Run47-D）
     flow.current_version = version
+    _trim_versions(db, flow.id, get_flow_version_keep_count(db))
     detail = {"name": flow.name, "version": version}
     if note:
         detail["note"] = note

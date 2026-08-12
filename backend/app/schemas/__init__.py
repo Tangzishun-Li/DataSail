@@ -923,3 +923,14 @@ class RowChangeThresholdUpdate(BaseModel):
     """
 
     row_change_threshold_percent: int | None = Field(default=None, ge=0)
+
+
+class FlowVersionKeepUpdate(BaseModel):
+    """Run47-D：流程版本保留数（条）更新。
+
+    flow_version_keep_count 默认 50，最小 10：低于 10（含 0/负数）由 ge=10
+    拦截（422，不落库）；DB 脏值（非数字/低于下限）读取时回落默认 50
+    （见 PUT /api/settings/flow-version-keep）。
+    """
+
+    flow_version_keep_count: int | None = Field(default=None, ge=10)
