@@ -31,6 +31,8 @@ from ..schemas import (
     FlowOut,
     FlowPatch,
     FlowSave,
+    PublishRequest,
+    RollbackRequest,
     ShareCreate,
     SharePatch,
     StarPatch,
@@ -116,17 +118,21 @@ def _publish_version(
     request: Request,
     action: str = "publish",
     extra: dict | None = None,
+    note: str | None = None,
 ) -> str:
     """发布当前 flow.dsl 为新版本：写 FlowVersion 行 + 递增 current_version + 审计。
 
     publish 与 rollback（X2「回滚并发布 vN+1」）共用同一实现，避免两处重复。
     返回新版本号；审计 detail 默认 {name, version}，extra 会合并进去（如 from_version）。
+    Run42-C：note 为发布版本备注（可空），落 FlowVersion.note 并合并进审计 detail。
     """
     _require_nodes(flow.dsl, "发布")
     version = _next_version(flow.current_version)
-    db.add(FlowVersion(flow_id=flow.id, version=version, dsl=flow.dsl))
+    db.add(FlowVersion(flow_id=flow.id, version=version, dsl=flow.dsl, note=note or None))
     flow.current_version = version
     detail = {"name": flow.name, "version": version}
+    if note:
+        detail["note"] = note
     if extra:
         detail.update(extra)
     write_audit(db, user, action, "flow", flow.id, detail, ip=client_ip(request))
@@ -537,9 +543,16 @@ def _regen_ids(dsl: dict) -> dict:
 
 
 @router.post("/{flow_id}/publish")
-def publish_flow(flow_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def publish_flow(
+    flow_id: int,
+    request: Request,
+    body: PublishRequest | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run42-C：发布可带可选版本备注 note（缺省 null = 无说明）。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
-    version = _publish_version(db, flow, user, request)
+    version = _publish_version(db, flow, user, request, note=body.note if body else None)
     db.commit()
     logger.info("flow published flow_id=%s version=%s user=%s", flow.id, version, user.username)
     return {"flow_id": flow.id, "version": version, "url": f"/api/open/{flow.id}/{version}"}
@@ -587,9 +600,14 @@ def open_enable(flow_id: int, request: Request, db: Session = Depends(get_db), u
 
 @router.get("/{flow_id}/versions")
 def list_versions(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """版本列表：Run42-C 起每条含 note（发布备注，NULL = 无说明）。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
     return [
-        {"version": v.version, "created_at": v.created_at.isoformat() if v.created_at else None}
+        {
+            "version": v.version,
+            "created_at": v.created_at.isoformat() if v.created_at else None,
+            "note": v.note,
+        }
         for v in sorted(flow.versions, key=lambda x: x.version)
     ]
 
@@ -647,6 +665,7 @@ def rollback_flow(
     flow_id: int,
     version: str,
     request: Request,
+    body: RollbackRequest | None = None,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -656,6 +675,7 @@ def rollback_flow(
     current_version 变 v3），与手动 publish 同一条审计路径（action=rollback 写审计）。
     历史版本本身不被覆盖/删除，旧版本 URL 不受影响。
 
+    Run42-C：可带可选版本备注 note；缺省自动生成「回滚至 vX」文案（版本历史可读）。
     失败场景均带中文错误：流程不存在/非归属/已删除 → 404「资源不存在」；
     版本不存在 → 404「版本 {version} 不存在」。
     """
@@ -665,9 +685,12 @@ def rollback_flow(
     # B5 兼容：带 db/user 让子流程引用在回滚校验中可解析。
     _dsl_to_flow(flow, dsl, db=db, user=user)  # 校验：发布过的版本必然合法，防手改库的脏数据
     flow.dsl = dsl
+    note = body.note if body else None
+    if not note:
+        note = f"回滚至 {version}"
     new_version = _publish_version(
         db, flow, user, request,
-        action="rollback", extra={"from_version": version},
+        action="rollback", extra={"from_version": version}, note=note,
     )
     db.commit()
     db.refresh(flow)

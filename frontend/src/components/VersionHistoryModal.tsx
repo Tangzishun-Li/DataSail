@@ -8,7 +8,7 @@ import { NODE_META } from '../types'
 import { fmtTime } from '../lib/time'
 import { Modal, Segmented, Select } from './ui'
 
-type VersionItem = { version: string; created_at: string | null }
+type VersionItem = { version: string; created_at: string | null; note?: string | null }
 
 const C = {
   green: '#22c55e',
@@ -260,6 +260,14 @@ export default function VersionHistoryModal({
 
                   </span>
                 </div>
+                {/* Run42-C：发布版本备注——有说明显示说明（超长截断+悬浮全文），无说明显示「—」 */}
+                {v.note ? (
+                  <div className="mt-1 truncate text-[10px] text-[var(--text-2)]" title={v.note}>
+                    {v.note}
+                  </div>
+                ) : (
+                  <div className="mt-1 text-[10px] text-[var(--text-3)]">—</div>
+                )}
                 <div className="mt-1.5 flex items-center gap-1">
                   <button
                     onClick={(e) => {

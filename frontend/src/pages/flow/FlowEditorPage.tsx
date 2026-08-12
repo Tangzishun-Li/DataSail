@@ -173,6 +173,10 @@ export default function FlowEditorPage() {
   /* ---------- C4：版本历史弹窗（对比 diff / 预览旧 DSL / 一键回滚为新草稿） ---------- */
   const [versionsOpen, setVersionsOpen] = useState(false)
   const [rollbackConfirm, setRollbackConfirm] = useState<string | null>(null)
+  /* ---------- Run42-C：发布/回滚确认弹窗（版本说明可选，落 FlowVersion.note） ---------- */
+  const [publishConfirm, setPublishConfirm] = useState(false)
+  const [publishNote, setPublishNote] = useState('')
+  const [rollbackNote, setRollbackNote] = useState('')
   const fieldNotesRef = useRef(fieldNotes)
   fieldNotesRef.current = fieldNotes
   /* ---------- Run 13：测试用例集 / Webhook / 运行详情 ---------- */
@@ -617,7 +621,7 @@ export default function FlowEditorPage() {
     try {
       // 运行前自动保存（用户要求：运行前提前保存）
       await ensureSaved()
-      const r = await flowApi.publish(flowId)
+      const r = await flowApi.publish(flowId, publishNote.trim() || undefined)
       setVersion(r.version)
       setPublishInfo(r)
       const vs = await flowApi.versions(flowId)
@@ -688,7 +692,8 @@ export default function FlowEditorPage() {
     setHealthAction(null)
   }
 
-  const publish = () => checkOrProceed('publish', doPublish)
+  /** Run42-C：发布前先弹确认框（版本说明可选）；体检有错误仍先拦截 */
+  const publish = () => checkOrProceed('publish', () => setPublishConfirm(true))
 
   /** 体检面板「忽略并继续」：按用户意图强制放行 */
   const continueHealthCheck = () => {
@@ -696,7 +701,7 @@ export default function FlowEditorPage() {
     setHealthIssues(null)
     setHealthAction(null)
     if (action === 'run') doRunDebug()
-    else if (action === 'publish') doPublish()
+    else if (action === 'publish') setPublishConfirm(true)
   }
 
   /* ---------- C4：版本历史（对比 diff / 预览旧 DSL + 一键回滚为新草稿） ---------- */
@@ -711,7 +716,7 @@ export default function FlowEditorPage() {
     setRollbackConfirm(null)
     if (!v) return
     try {
-      const r = await flowApi.rollback(flowId, v)
+      const r = await flowApi.rollback(flowId, v, rollbackNote.trim() || undefined)
       let d: FlowDSL = r.dsl
       // 与 load() 一致：恢复字段字典；缺位置/叠放的旧 DSL 自动整理布局
       const notes = d.field_notes ?? fieldNotesRef.current
@@ -1591,7 +1596,7 @@ export default function FlowEditorPage() {
             <>
               <RibbonGroup>
                 <RibbonTool icon={RIBBON_ICONS.play} label={running ? '运行中…' : '试运行'} hint="Ctrl/⌘+Enter" primary onClick={() => runDebug()} testid="run-debug" />
-                <RibbonTool icon={RIBBON_ICONS.publish} label={publishing ? '发布中…' : '发布'} hint="Ctrl/⌘+Shift+S" disabled={publishing} onClick={publish} />
+                <RibbonTool icon={RIBBON_ICONS.publish} label={publishing ? '发布中…' : '发布'} hint="Ctrl/⌘+Shift+S" disabled={publishing} onClick={publish} testid="publish" />
                 {/* F1：手动体检入口（试运行/发布前也会自动体检） */}
                 <RibbonTool icon={RIBBON_ICONS.health} label="体检" hint="发布前检查：孤立节点/缺配置/未连线/引用失效" onClick={openHealthPanel} />
               </RibbonGroup>
@@ -2066,14 +2071,72 @@ export default function FlowEditorPage() {
         />
       )}
 
-      {/* C4：回滚确认（一键回滚为新草稿） */}
+      {/* Run42-C：发布确认（版本说明可选，落 FlowVersion.note → 版本历史可读） */}
+      {publishConfirm && (
+        <ConfirmDialog
+          title="发布新版本？"
+          message={
+            <div className="space-y-2">
+              <p>
+                将当前画布内容发布为新版本，不影响旧版本 URL；历史版本仍可在「版本历史」中查看/对比/回滚。
+              </p>
+              <input
+                autoFocus
+                data-testid="run42c-publish-note"
+                className="input w-full"
+                placeholder="版本说明（可选），如：新增城市筛选规则"
+                maxLength={500}
+                value={publishNote}
+                onChange={(e) => setPublishNote(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    setPublishConfirm(false)
+                    doPublish()
+                  }
+                }}
+              />
+            </div>
+          }
+          confirmText="发布"
+          onConfirm={() => {
+            setPublishConfirm(false)
+            doPublish()
+          }}
+          onClose={() => {
+            setPublishConfirm(false)
+            setPublishNote('')
+          }}
+        />
+      )}
+
+      {/* C4：回滚确认（一键回滚为新草稿；Run42-C 起版本说明可选，缺省服务端自动「回滚至 vX」） */}
       {rollbackConfirm && (
         <ConfirmDialog
           title="回滚为新版本？"
-          message={`将 ${rollbackConfirm} 的 DSL 替换为当前草稿（替换现有画布内容，未保存的修改会丢失）。历史版本 ${rollbackConfirm} 不会被覆盖；保存后重新发布将生成新版本。`}
+          message={
+            <div className="space-y-2">
+              <p>
+                将 {rollbackConfirm} 的 DSL 替换为当前草稿（替换现有画布内容，未保存的修改会丢失）。历史版本 {rollbackConfirm} 不会被覆盖；保存后重新发布将生成新版本。
+              </p>
+              <input
+                data-testid="run42c-rollback-note"
+                className="input w-full"
+                placeholder="版本说明（可选），不填默认「回滚至 vX」"
+                maxLength={500}
+                value={rollbackNote}
+                onChange={(e) => setRollbackNote(e.target.value)}
+              />
+            </div>
+          }
           confirmText="回滚为新版本"
-          onConfirm={doRollback}
-          onClose={() => setRollbackConfirm(null)}
+          onConfirm={() => {
+            setRollbackConfirm(null)
+            doRollback()
+          }}
+          onClose={() => {
+            setRollbackConfirm(null)
+            setRollbackNote('')
+          }}
         />
       )}
 
