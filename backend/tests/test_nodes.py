@@ -1092,9 +1092,11 @@ def test_nodetype_literal_contract():
 
 
 
-# ---------- Run21-D：节点禁用/启用（enabled=False 跳过执行 + 透传） ----------
+# ---------- Run32-C：节点禁用/跳过（disabled=True 跳过执行 + 输出空帧 + skipped 标记） ----------
+# Run21-D 曾以 enabled=False 实现「跳过 + 透传」；Run32-C 改为 disabled 字段 + 空帧语义，
+# 旧 enabled 字段作为别名兼容（enabled=False ≡ disabled=True）。
 
-def _qfa_flow(*, transform_enabled: bool = True):
+def _qfa_flow(*, transform_disabled: bool = False):
     """查询 → 转换(filter) → 输出 的标准流（转换节点按需禁用）。"""
     return _flow(
         "q-f-a",
@@ -1104,7 +1106,7 @@ def _qfa_flow(*, transform_enabled: bool = True):
                 "sql": "SELECT user_id, amount FROM orders",
                 "params": {},
             }),
-            Node(id="n2", type="transform", enabled=transform_enabled, config={
+            Node(id="n2", type="transform", disabled=transform_disabled, config={
                 "operation": "filter", "rules": [{"expr": "amount > 100"}],
             }),
             Node(id="n3", type="output", config={
@@ -1118,30 +1120,30 @@ def _qfa_flow(*, transform_enabled: bool = True):
     )
 
 
-def test_disabled_transform_skipped_output_passthrough(engine):
-    """禁用 transform（enabled=False）：不执行过滤逻辑，输出透传上游原始帧。"""
-    flow = _qfa_flow(transform_enabled=False)
+def test_disabled_transform_skipped_empty_frame_downstream_ok(engine):
+    """禁用 transform（disabled=True）：不执行过滤，输出空帧 {schema: [], records: []}，
+    标记 skipped；下游输出节点正常执行（空输入 → 空输出），不崩溃。"""
+    flow = _qfa_flow(transform_disabled=True)
     result = engine.run(flow)
     assert result.error is None, result.error
-    # 过滤被跳过 → 全量 5 行原样透传（若执行了过滤只剩 4 行）
-    assert result.output["count"] == 5
-    amounts = sorted(r["amount"] for r in result.output["records"])
-    assert amounts == [50.0, 120.5, 199.0, 300.0, 999.0]
-    # 禁用节点不进 node_status（不参与失败计数/着色），但 node_outputs 有透传帧
-    assert "n2" not in result.node_status
-    assert result.node_outputs["n2"].records == result.node_outputs["n1"].records
-    # 上游/下游正常执行
-    assert result.node_status["n1"] == "ok"
+    # 禁用节点：跳过执行器 → 空数据帧（不是透传上游数据）
+    assert result.node_status["n2"] == "skipped"
+    assert result.node_outputs["n2"].schema == []
+    assert result.node_outputs["n2"].records == []
+    # 下游输出节点照常执行：空输入 → 空输出（不崩溃）
     assert result.node_status["n3"] == "ok"
+    assert result.output == {"records": [], "count": 0}
+    # 上游正常执行
+    assert result.node_status["n1"] == "ok"
 
 
 def test_disabled_sql_source_not_executed(engine):
-    """禁用 sql_source（enabled=False）：不执行查询（数据源不存在也不报错），输出空帧。"""
+    """禁用 sql_source（disabled=True）：不执行查询（数据源不存在也不报错），输出空帧。"""
     flow = _flow(
         "disabled-src",
         [
             # datasource_id=999 不存在——一旦执行必然 RuntimeError；禁用则必须跳过
-            Node(id="n1", type="sql_source", enabled=False, config={
+            Node(id="n1", type="sql_source", disabled=True, config={
                 "datasource_id": 999,
                 "sql": "SELECT * FROM nonexistent",
                 "params": {},
@@ -1153,7 +1155,10 @@ def test_disabled_sql_source_not_executed(engine):
     result = engine.run(flow)
     assert result.error is None, result.error
     assert result.output == {"records": [], "count": 0}
-    assert "n1" not in result.node_status
+    # 禁用节点标记 skipped（Run32-C：runs 详情可见「已跳过」）
+    assert result.node_status["n1"] == "skipped"
+    assert result.node_outputs["n1"].schema == []
+    assert result.node_outputs["n1"].records == []
 
 
 def test_disabled_node_skips_required_validation():
@@ -1162,10 +1167,10 @@ def test_disabled_node_skips_required_validation():
     from app.runner import build_flow_model
 
     nodes = [
-        Node(id="n1", type="sql_source", enabled=False, config={
+        Node(id="n1", type="sql_source", disabled=True, config={
             "datasource_id": None, "sql": "", "params": {},
         }),
-        Node(id="n2", type="output", enabled=False, config={"fields": []}),
+        Node(id="n2", type="output", disabled=True, config={"fields": []}),
     ]
     flow = _flow("bad-disabled", nodes, [Edge(id="e1", source="n1", target="n2")])
     # validate（发布/试运行路径）与 build_flow_model（保存路径）都不再抛错
@@ -1200,48 +1205,81 @@ def test_disabled_node_skips_required_validation():
         validate(flow3)
 
 
-def test_old_dsl_without_enabled_defaults_enabled(engine):
-    """旧 DSL 无 enabled 字段 → 默认启用：节点照常执行。"""
-    # 直接以 dict 形状构造（模拟旧 DSL 原始 JSON，不含 enabled 键）
+def test_old_dsl_without_disabled_defaults_enabled(engine):
+    """旧 DSL 无 disabled 字段 → 默认启用：节点照常执行（回归：行为与改动前一致）。"""
+    # 直接以 dict 形状构造（模拟旧 DSL 原始 JSON，不含 disabled 键）
     node_dict = {
         "id": "n2", "type": "transform",
         "config": {"operation": "filter", "rules": [{"expr": "amount > 100"}]},
     }
     n = Node(**node_dict)
-    assert n.enabled is True
-    flow = _qfa_flow(transform_enabled=True)
-    # 等价性：显式 enabled=True 与缺省行为一致
+    assert n.disabled is False
+    flow = _qfa_flow(transform_disabled=False)
+    # 等价性：显式 disabled=False 与缺省行为一致
     result = engine.run(flow)
     assert result.error is None, result.error
     assert result.output["count"] == 4  # 过滤生效
     assert result.node_status["n2"] == "ok"
 
 
-def test_validator_accepts_enabled_field():
-    """校验器接受 enabled 字段：False 节点仍参与拓扑，字段随模型往返。"""
+def test_legacy_enabled_alias_maps_to_disabled(engine):
+    """Run21-D 遗留 enabled 字段别名：enabled=False ≡ disabled=True（旧流程不丢禁用态）。"""
+    # 只有 enabled 键 → 映射为 disabled
+    n = Node.model_validate({"id": "x", "type": "output", "config": {}, "enabled": False})
+    assert n.disabled is True
+    n2 = Node.model_validate({"id": "x", "type": "output", "config": {}, "enabled": True})
+    assert n2.disabled is False
+    # 显式 disabled 优先于遗留 enabled（两者冲突时以 disabled 为准）
+    n3 = Node.model_validate({"id": "x", "type": "output", "config": {}, "disabled": False, "enabled": False})
+    assert n3.disabled is False
+    # 序列化只写新字段（enabled 不落盘，避免双字段噪音）
+    dumped = n.model_dump()
+    assert dumped["disabled"] is True and "enabled" not in dumped
+    # 引擎侧：旧 enabled=False 的 DSL 照常跳过（别名生效）
+    flow = _flow(
+        "legacy-enabled",
+        [
+            Node(id="n1", type="sql_source", config={
+                "datasource_id": 1, "sql": "SELECT user_id, amount FROM orders", "params": {},
+            }),
+            Node(id="n2", type="transform", enabled=False, config={
+                "operation": "filter", "rules": [{"expr": "amount > 100"}],
+            }),
+            Node(id="n3", type="output", config={"fields": []}),
+        ],
+        [Edge(id="e1", source="n1", target="n2"), Edge(id="e2", source="n2", target="n3")],
+    )
+    result = engine.run(flow)
+    assert result.error is None, result.error
+    assert result.node_status["n2"] == "skipped"
+    assert result.output == {"records": [], "count": 0}
+
+
+def test_validator_accepts_disabled_field():
+    """校验器接受 disabled 字段：True 节点仍参与拓扑，字段随模型往返。"""
     from app.engine.validator import validate
 
-    flow = _qfa_flow(transform_enabled=False)
+    flow = _qfa_flow(transform_disabled=True)
     order = validate(flow)  # 不抛错 = 字段被接受
     assert [n.id for n in order] == ["n1", "n2", "n3"]
     dumped = {n.id: n.model_dump() for n in flow.nodes}
-    assert dumped["n2"]["enabled"] is False
-    assert dumped["n1"]["enabled"] is True  # 缺省补 True
+    assert dumped["n2"]["disabled"] is True
+    assert dumped["n1"]["disabled"] is False  # 缺省补 False
 
-    # 反向：DSL 字典形状（含 enabled 键）→ Node 解析
-    n = Node.model_validate({"id": "x", "type": "output", "config": {}, "enabled": False})
-    assert n.enabled is False
+    # 反向：DSL 字典形状（含 disabled 键）→ Node 解析
+    n = Node.model_validate({"id": "x", "type": "output", "config": {}, "disabled": True})
+    assert n.disabled is True
 
 
-def test_disabled_branch_routes_passthrough(engine):
-    """禁用 branch：不判断条件，两条出边都无条件收到上游帧（下游不空）。"""
+def test_disabled_branch_outputs_empty(engine):
+    """禁用 branch：不判断条件，两条出边下游都收到空帧（下游不崩溃）。"""
     flow = _flow(
         "disabled-branch",
         [
             Node(id="n1", type="sql_source", config={
                 "datasource_id": 1, "sql": "SELECT user_id, amount FROM orders", "params": {},
             }),
-            Node(id="n2", type="branch", enabled=False, config={"condition": "amount > 100"}),
+            Node(id="n2", type="branch", disabled=True, config={"condition": "amount > 100"}),
             Node(id="n3", type="output", config={"fields": []}),
             Node(id="n4", type="output", config={"fields": []}),
         ],
@@ -1253,7 +1291,9 @@ def test_disabled_branch_routes_passthrough(engine):
     )
     result = engine.run(flow)
     assert result.error is None, result.error
-    # 两条出边都收到全量 5 行（条件未求值）
-    assert result.outputs["n3"]["count"] == 5
-    assert result.outputs["n4"]["count"] == 5
-    assert "n2" not in result.node_status
+    # 禁用 branch：不路由数据 → 两条出边下游都拿到空帧（条件未求值、不崩溃）
+    assert result.outputs["n3"]["count"] == 0
+    assert result.outputs["n4"]["count"] == 0
+    assert result.node_status["n2"] == "skipped"
+    assert result.node_outputs["n2"].schema == []
+    assert result.node_outputs["n2"].records == []

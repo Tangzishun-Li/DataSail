@@ -2911,6 +2911,15 @@ function DebugPanel({
                         示例数据
                       </span>
                     )}
+                    {/* Run32-C：禁用节点跳过执行（空帧）→ 灰色「已跳过」徽标 */}
+                    {df.skipped && (
+                      <span
+                        className="shrink-0 rounded bg-[#71717a]/20 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--text-3)]"
+                        title="该节点被禁用，本次试运行跳过执行，输出空帧"
+                      >
+                        已跳过
+                      </span>
+                    )}
                     <span className="ml-auto shrink-0 whitespace-nowrap text-[var(--text-3)]">
                       {df.records.length} 行 · {df.schema.length} 字段
                     </span>

@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Run21-D 画布节点禁用/启用冒烟（引擎跳过执行 + 输出透传 + 视觉标记 + 右键菜单）。
+"""Run21-D 画布节点禁用/启用冒烟（引擎跳过执行 + 输出空帧 + skipped 标记 + 视觉标记 + 右键菜单）。
+
+注意：本脚本随 Run32-C 语义升级——禁用节点由「透传上游输入」改为「输出空帧 + node_status=skipped」，
+DSL 字段由 enabled 改为 disabled（旧 enabled 仍作别名兼容）。脚本断言与当前语义对齐。
 
 验收覆盖：
 1) API 建 查询(mock)→转换(filter)→输出 流程 → 基线试运行：过滤生效（0 < 行数 < mock_rows）；
 2) 右键转换节点 → 菜单出现「禁用」→ 点击 → toast「已禁用 1 个节点」+ 节点半透明
    （[data-node-disabled=true]）+ 表头「已禁用」角标（[data-testid=node-disabled-badge]）；
-3) Ctrl+S 保存 → 后端 DSL 转换节点 enabled === false（禁用不阻塞保存）；
-4) 试运行 → 输出 = 查询原始数据（转换被跳过）：count == mock_rows、
-   output.records == sql 节点 node_outputs.records、node_status 无转换节点
-   （试运行面板转换节点不着色、无脉冲点）；
+3) Ctrl+S 保存 → 后端 DSL 转换节点 disabled === true（禁用不阻塞保存）；
+4) 试运行 → 转换被跳过：node_status.n2 == skipped、node_outputs.n2 空帧
+   {schema: [], records: []}、输出 count == 0（下游输出节点照常执行不崩溃）；
 5) 刷新 → 禁用状态持久化（角标仍在）；
 6) 右键已禁用节点 → 菜单变「启用」→ 点击 → toast「已启用 1 个节点」+ 角标消失；
 7) 再试运行 → 输出行数回到基线（过滤重新生效）；
@@ -197,47 +199,43 @@ def main():
         texts = toast_texts(page)
         check("禁用 toast「已禁用 1 个节点」", any("已禁用 1 个节点" in t for t in texts), str(texts)[:80])
 
-        # ============ 3. 保存 → 后端 DSL enabled=false（禁用不阻塞保存） ============
+        # ============ 3. 保存 → 后端 DSL disabled=true（禁用不阻塞保存） ============
         page.keyboard.press("Control+s")
         page.wait_for_selector('[role="status"]:has-text("已保存")', timeout=20000)
         _, dsl = api(f"/api/flows/{flow_id}/dsl", token=token)
         dsl_nodes = {n["id"]: n for n in dsl.get("nodes", [])}
-        check("后端 DSL n2.enabled === false", dsl_nodes.get("n2", {}).get("enabled") is False,
+        check("后端 DSL n2.disabled === true", dsl_nodes.get("n2", {}).get("disabled") is True,
               str(dsl_nodes.get("n2", {}))[:120])
-        check("启用节点不写 enabled 键（无噪音字段）",
-              "enabled" not in dsl_nodes.get("n1", {}) and "enabled" not in dsl_nodes.get("n3", {}),
-              str({k: v.get("enabled") for k, v in dsl_nodes.items()})[:80])
+        check("启用节点不写 disabled 键（无噪音字段）",
+              "disabled" not in dsl_nodes.get("n1", {}) and "disabled" not in dsl_nodes.get("n3", {}),
+              str({k: v.get("disabled") for k, v in dsl_nodes.items()})[:80])
 
-        # ============ 4. 试运行：输出 = 查询原始数据（转换被跳过 + 透传） ============
+        # ============ 4. 试运行：转换被跳过 → 空帧 + skipped 标记（下游照常执行） ============
         st, disabled_run = debug_run(token, flow_id)
         check("禁用后试运行 200", st == 200, f"status={st} error={disabled_run.get('error')}")
         out = disabled_run.get("output") or {}
-        check("禁用后输出 = 全量 mock 行（转换被跳过）", out.get("count") == MOCK_ROWS,
+        check("禁用后输出 count == 0（空帧语义，不是透传 mock 行）", out.get("count") == 0,
               f"count={out.get('count')}")
-        src_records = (disabled_run.get("node_outputs") or {}).get("n1", {}).get("records")
-        check("禁用后输出透传 = 查询原始帧（records 全等）",
-              out.get("records") == src_records and src_records is not None,
-              f"out={len(out.get('records') or [])} src={len(src_records or [])}")
-        check("禁用转换节点不进 node_status（不参与着色/失败计数）",
-              "n2" not in (disabled_run.get("node_status") or {}),
+        n2_out = (disabled_run.get("node_outputs") or {}).get("n2", {})
+        check("禁用节点 node_outputs 为空帧 {schema: [], records: []}",
+              n2_out.get("schema") == [] and n2_out.get("records") == [], str(n2_out)[:120])
+        check("禁用节点标记 skipped（node_status.n2 == skipped）",
+              disabled_run.get("node_status", {}).get("n2") == "skipped",
+              str(disabled_run.get("node_status"))[:100])
+        check("下游输出节点照常执行（node_status.n3 == ok）",
+              disabled_run.get("node_status", {}).get("n3") == "ok",
               str(disabled_run.get("node_status"))[:100])
 
-        # ============ 5. UI 试运行：转换节点无状态点（灰），输出节点绿点 + 预览 8 行 ============
+        # ============ 5. UI 试运行：转换节点灰色 skipped 点，输出节点绿点 + 0 行预览 ============
         page.get_by_text("试运行", exact=True).first.click()
         page.wait_for_timeout(4000)  # 运行完成 + 结果渲染
-        check("UI 试运行后禁用节点无状态脉冲点",
-              node_wrapper(page, "n2").locator(".ds-pulse-dot").count() == 0)
+        check("UI 试运行后禁用节点有灰色 skipped 状态点",
+              node_wrapper(page, "n2").locator(".ds-pulse-dot").count() == 1)
         check("UI 试运行后查询/输出节点成功着色",
               node_wrapper(page, "n1").locator(".ds-pulse-dot").count() == 1
               and node_wrapper(page, "n3").locator(".ds-pulse-dot").count() == 1)
-        out_node = page.locator(".react-flow__node", has_text="输出").first
-        out_node.hover()
-        page.wait_for_timeout(700)
-        try:
-            preview_rows = page.locator("text=行 · 前").first.inner_text()
-            check("输出节点悬浮预览显示全量行数", f"{MOCK_ROWS} 行" in preview_rows, preview_rows)
-        except Exception as e:  # noqa: BLE001
-            check("输出节点悬浮预览显示全量行数", False, str(e)[:80])
+        check("UI 试运行后禁用节点出现「已跳过」角标",
+              node_wrapper(page, "n2").locator("text=已跳过").count() >= 1)
 
         # ============ 6. 刷新 → 禁用持久化 ============
         page.reload()
@@ -266,8 +264,8 @@ def main():
         page.wait_for_selector('[role="status"]:has-text("已保存")', timeout=20000)
         _, dsl2 = api(f"/api/flows/{flow_id}/dsl", token=token)
         n2_saved = {n["id"]: n for n in dsl2.get("nodes", [])}.get("n2", {})
-        check("重新启用保存后 n2.enabled 不再为 false",
-              n2_saved.get("enabled") is not False, str(n2_saved)[:80])
+        check("重新启用保存后 n2.disabled 不再为 true",
+              n2_saved.get("disabled") is not True, str(n2_saved)[:80])
 
         # ============ 8. 再试运行：过滤重新生效（回到基线行数） ============
         st, re_run = debug_run(token, flow_id)

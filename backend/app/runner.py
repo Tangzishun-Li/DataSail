@@ -244,9 +244,9 @@ def build_flow_model(
         validate_groups(f)
     # 早拦截：所有 sql_source 节点的 SQL 必须是只读 SELECT，timeout/max_rows 配置合法（≥0）；window 节点配置形状必须合法
     # W8：mock 模式（mock_rows > 0）SQL 不参与执行——留空/占位也合法，跳过只读校验
-    # Run21-D：禁用节点（enabled=False）跳过——不阻塞保存/发布，重新启用时再校验
+    # Run32-C：禁用节点（disabled=True）跳过——不阻塞保存/发布，重新启用时再校验
     for n in f.nodes:
-        if not n.enabled:
+        if n.disabled:
             continue
         if n.type == "sql_source":
             if not (n.config.get("mock_rows") or 0) > 0:

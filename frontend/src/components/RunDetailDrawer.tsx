@@ -173,6 +173,8 @@ function NodeResultsSection({ run }: { run: FlowRun }) {
         <div className="space-y-2">
           {entries.map(([nid, df]) => {
             const failed = df.status === 'error'
+            // Run32-C：禁用节点跳过执行（node_status=skipped 或 skipped 标记），空帧
+            const skipped = df.status === 'skipped' || df.skipped === true
             const rowCount = df.row_count ?? df.records.length
             // Run32-B：该节点实际执行的最终 SQL（无记录节点为 undefined → 不展示）
             const nodeSql = nodeSqls?.[nid]
@@ -180,10 +182,19 @@ function NodeResultsSection({ run }: { run: FlowRun }) {
               <details key={nid} className="group rounded-md border border-[var(--border)] bg-[var(--bg2)]" data-testid={`node-output-${nid}`}>
                 <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 text-xs text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]">
                   <span
-                    className={`inline-block h-2 w-2 shrink-0 rounded-full ${failed ? 'bg-[#ef4444]' : 'bg-[#22c55e]'}`}
+                    className={`inline-block h-2 w-2 shrink-0 rounded-full ${failed ? 'bg-[#ef4444]' : skipped ? 'bg-[#9ca3af]' : 'bg-[#22c55e]'}`}
                   />
                   <span className="truncate font-mono text-[11px]">{nodeLabels?.[nid] ? `${nodeLabels[nid]}（${nid}）` : nid}</span>
                   {failed && <span className="badge badge-red !px-1.5 !py-0.5 text-[10px]">失败</span>}
+                  {skipped && (
+                    <span
+                      data-testid={`node-skipped-${nid}`}
+                      className="shrink-0 rounded bg-[#71717a]/20 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--text-3)]"
+                      title="该节点被禁用，本次运行跳过执行，输出空帧"
+                    >
+                      已跳过
+                    </span>
+                  )}
                   {df.cached && (
                     <span
                       className="shrink-0 rounded bg-[#16a34a]/20 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#86efac]"

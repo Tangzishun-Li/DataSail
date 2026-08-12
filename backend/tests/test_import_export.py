@@ -241,6 +241,49 @@ def test_export_import_roundtrip_runnable(client, external_db):
     assert r.json()["output"]["records"] == [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}]
 
 
+def test_export_import_disabled_node_roundtrip(client, external_db):
+    """Run32-C：导出 JSON 含 disabled 字段 → 导入 → 可再运行（禁用节点仍跳过、下游照常）。"""
+    token = _admin_token(client)
+    ds_id = _make_ds(client, token, "示例库", str(external_db))
+    dsl = _make_flow_dsl(ds_id)
+    # 中间插入禁用 transform（disabled=true，字段随 DSL 持久化）
+    dsl["nodes"].append({
+        "id": "n2", "type": "transform", "label": "转换（禁用）",
+        "config": {"operation": "filter", "rules": [{"expr": "id > 1"}]},
+        "disabled": True,
+    })
+    dsl["edges"].append({"id": "e2", "source": "n2", "target": "n1"})
+    # 重排：n1 查询 → n2 禁用转换 → n3 输出
+    dsl["edges"] = [
+        {"id": "e1", "source": "n1", "target": "n2"},
+        {"id": "e2", "source": "n2", "target": "n3"},
+    ]
+    dsl["nodes"][1]["id"] = "n3"
+    r = client.post("/api/flows", json={"name": "禁用导出", "description": "", "dsl": dsl}, headers=_auth(token))
+    assert r.status_code == 201, r.text
+    flow_id = r.json()["id"]
+
+    # 导出 JSON 含 disabled 字段
+    pkg = _export(client, token, flow_id)
+    exported = pkg["flow"]["dsl"]
+    nodes = {n["id"]: n for n in exported["nodes"]}
+    assert nodes["n2"].get("disabled") is True
+    assert "disabled" not in nodes["n1"]  # 启用节点不写键（无噪音字段）
+
+    # 导入后可再运行：禁用节点 skipped、下游正常
+    new_id, warnings = _import_file(client, token, pkg)
+    assert warnings == []
+    r = client.post(f"/api/flows/{new_id}/debug-run", json={"params": {}}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["node_status"]["n2"] == "skipped"
+    assert body["node_outputs"]["n2"] == {"schema": [], "records": [], "cached": False,
+                                         "_truncated": False, "warning": "", "mocked": False,
+                                         "skipped": True}
+    assert body["node_status"]["n3"] == "ok"
+    assert body["output"]["records"] == []
+
+
 def test_import_resets_invisible_datasource(client):
     """导入者看不见引用里的数据源 → 置空并提示（不把别人的库带进自己的流程）。"""
     admin_t = _admin_token(client)
