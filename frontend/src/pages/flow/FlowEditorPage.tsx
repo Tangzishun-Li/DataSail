@@ -13,7 +13,7 @@ import type { TemplatePick } from '../../components/TemplatePickerModal'
 import VersionHistoryModal from '../../components/VersionHistoryModal'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../../components/ui'
 import { aiApi, ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, scheduleApi, testcaseApi, webhookApi } from '../../api/client'
-import type { WebhookInfo } from '../../api/client'
+import type { WebhookInfo, TestCaseRun } from '../../api/client'
 import RunDetailDrawer from '../../components/RunDetailDrawer'
 import AiExplainDialog from '../../components/AiExplainDialog'
 import ResultFullscreen, { resultFullscreenActive } from '../../components/ResultFullscreen'
@@ -3416,6 +3416,15 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
 
 /* ============ Run 13：测试用例集弹窗（保存参数集 + 期望输出，一键回归） ============ */
 
+/** Run49-D：运行历史入口图标（时钟回卷，同 lucide history；DataSourcesPage 同款） */
+const IconHistory = ({ className = '' }: { className?: string }) => (
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+    <path d="M3 3v5h5" />
+    <path d="M12 7v5l4 2" />
+  </svg>
+)
+
 type TestCaseItem = {
   id: number
   name: string
@@ -3455,6 +3464,13 @@ function TestCasesDialog({
   const [confirmClear, setConfirmClear] = useState(false)
   const [bulking, setBulking] = useState(false)
   const selectAllRef = useRef<HTMLInputElement>(null)
+  /* ---------- Run49-D：运行历史（单用例「历史」按钮 / 回归汇总条点开聚合历史） ---------- */
+  const [historyCase, setHistoryCase] = useState<TestCaseItem | null>(null) // 单用例历史弹窗目标（null = 未打开）
+  const [historyRuns, setHistoryRuns] = useState<TestCaseRun[] | null>(null) // null = 加载中
+  const [historyErr, setHistoryErr] = useState('')
+  const [flowHistoryOpen, setFlowHistoryOpen] = useState(false) // 回归汇总条 → 按流程聚合历史
+  const [flowHistoryRuns, setFlowHistoryRuns] = useState<(TestCaseRun & { case_name: string })[] | null>(null)
+  const [flowHistoryErr, setFlowHistoryErr] = useState('')
 
   const load = async () => {
     setErr('')
@@ -3586,6 +3602,65 @@ function TestCasesDialog({
     }
   }
 
+  /* ---------- Run49-D：运行历史（单用例 / 按流程聚合） ---------- */
+  const openCaseHistory = async (c: TestCaseItem) => {
+    setHistoryCase(c)
+    setHistoryRuns(null)
+    setHistoryErr('')
+    try {
+      setHistoryRuns(await testcaseApi.runs(c.id))
+    } catch (e: any) {
+      setHistoryErr(e.message || '历史加载失败')
+    }
+  }
+
+  const openFlowHistory = async () => {
+    setFlowHistoryOpen(true)
+    setFlowHistoryRuns(null)
+    setFlowHistoryErr('')
+    try {
+      const r = await testcaseApi.flowRuns(flowId)
+      setFlowHistoryRuns(r.runs)
+    } catch (e: any) {
+      setFlowHistoryErr(e.message || '历史加载失败')
+    }
+  }
+
+  /** 历史行渲染（单用例弹窗 / 聚合弹窗共用）：成败色点 + 行数/耗时 + 错误摘要 */
+  const renderRunRow = (h: TestCaseRun & { case_name?: string }) => (
+    <div
+      key={h.id}
+      data-testid={`tc-run-${h.id}`}
+      data-state={h.pass ? 'ok' : 'fail'}
+      className={`rounded-md border px-2.5 py-2 ${
+        h.pass
+          ? 'border-[var(--border)] bg-[var(--bg-card)]'
+          : 'border-[rgba(239,68,68,0.35)] bg-[rgba(239,68,68,0.06)]'
+      }`}
+    >
+      <div className="flex items-center gap-2">
+        <span className={`h-2 w-2 shrink-0 rounded-full ${h.pass ? 'bg-[var(--ok)]' : 'bg-[var(--danger)]'}`} />
+        <span className={`text-[11px] font-medium ${h.pass ? 'text-[var(--text-ok)]' : 'text-[var(--text-danger)]'}`}>
+          {h.pass ? '通过' : '失败'}
+        </span>
+        {h.case_name && <span className="min-w-0 truncate text-[11px] text-[var(--text-2)]">{h.case_name}</span>}
+        <span className="ml-auto shrink-0 text-[11px] text-[var(--text-2)]">{h.created_at ? fmtTime(h.created_at) : '—'}</span>
+      </div>
+      <div className="mt-1 flex items-center gap-2 text-[10px] text-[var(--text-3)]">
+        <span>{h.row_count} 行</span>
+        <span>·</span>
+        <span>{h.duration_ms} ms</span>
+        <span>·</span>
+        <span className="truncate" title={`参数：${JSON.stringify(h.params || {})}`}>
+          参数：{Object.keys(h.params || {}).join(', ') || '（无）'}
+        </span>
+      </div>
+      {h.error && (
+        <div className="mt-1 break-all font-mono text-[11px] leading-relaxed text-[var(--text-danger)]">{h.error}</div>
+      )}
+    </div>
+  )
+
   /* ---------- Run45-C：导出 JSON（blob 下载，文件名 {flow}_{ts}_testcases.json） ---------- */
   const exportJson = async () => {
     setErr('')
@@ -3698,13 +3773,19 @@ function TestCasesDialog({
             {importing ? '导入中…' : '导入 JSON'}
           </button>
           <input ref={importFileRef} type="file" accept=".json,application/json" className="hidden" data-testid="testcases-import-input" onChange={onImportFile} />
+          {/* Run49-D：回归汇总条——可点开该流程聚合运行历史（最近 N 次，含各用例） */}
           {result && (
-            <span className="text-[11px]">
+            <button
+              onClick={openFlowHistory}
+              className="shrink-0 rounded px-1.5 py-0.5 text-[11px] transition-colors hover:bg-[var(--bg-hover)]"
+              data-testid="testcases-runall-summary"
+              title="点击查看该流程最近运行历史"
+            >
               <span className="text-[var(--text-ok)]">{result.passed} 通过</span>
               <span className="mx-1 text-[var(--text-3)]">/</span>
               <span className="text-[var(--text-danger)]">{result.failed} 失败</span>
               <span className="ml-1 text-[var(--text-3)]">共 {result.total} 个</span>
-            </span>
+            </button>
           )}
         </div>
 
@@ -3780,6 +3861,16 @@ function TestCasesDialog({
                       <button onClick={() => runOne(c.id)} className="btn px-2 py-1 text-[10px]">
                         运行
                       </button>
+                      {/* Run49-D：运行历史（最近 20 次，倒序；成败/行数/耗时/错误摘要） */}
+                      <button
+                        onClick={() => openCaseHistory(c)}
+                        className="btn btn-ghost px-1.5 py-1 text-[10px]"
+                        data-testid={`testcases-history-${c.id}`}
+                        title="查看该用例最近运行历史"
+                        aria-label={`查看用例「${c.name}」运行历史`}
+                      >
+                        <IconHistory className="!h-3 !w-3" />
+                      </button>
                       <button onClick={() => removeCase(c.id)} className="btn btn-ghost px-2 py-1 text-[10px] text-[var(--text-danger)]">
                         删除
                       </button>
@@ -3841,6 +3932,72 @@ function TestCasesDialog({
             onConfirm={clearAll}
             onClose={() => setConfirmClear(false)}
           />
+        )}
+
+        {/* Run49-D：单用例运行历史弹窗（同 DataSourcesPage 测试历史弹窗交互） */}
+        {historyCase && (
+          <Modal title={`运行历史：${historyCase.name}`} width={560} onClose={() => setHistoryCase(null)}>
+            {historyErr ? (
+              <div
+                data-testid="tc-history-error"
+                className="flex items-start gap-2 rounded-md border border-[rgba(239,68,68,0.35)] bg-[rgba(239,68,68,0.08)] px-3 py-2.5"
+              >
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-[var(--text-danger)]">运行历史加载失败</div>
+                  <div className="mt-0.5 break-all font-mono text-[11px] leading-relaxed text-[var(--text-danger)]">{historyErr}</div>
+                </div>
+              </div>
+            ) : historyRuns === null ? (
+              <TableSkeleton rows={4} cols={3} />
+            ) : historyRuns.length === 0 ? (
+              <div
+                data-testid="tc-history-empty"
+                className="rounded-md border border-dashed border-[var(--border)] p-6 text-center text-xs text-[var(--text-3)]"
+              >
+                还没有运行记录。点击「运行」或「一键回归」后，每次成功 / 失败都会记录在这里。
+              </div>
+            ) : (
+              <div data-testid="tc-history-list" className="space-y-1.5">
+                {historyRuns.map(renderRunRow)}
+                <div className="pt-1 text-center text-[10px] text-[var(--text-3)]">
+                  最近 {historyRuns.length} 次 · 历史只增不删，随用例删除一并清理
+                </div>
+              </div>
+            )}
+          </Modal>
+        )}
+
+        {/* Run49-D：按流程聚合的运行历史弹窗（回归汇总条点开；各用例最近运行混排倒序） */}
+        {flowHistoryOpen && (
+          <Modal title="运行历史（全部用例）" width={640} onClose={() => setFlowHistoryOpen(false)}>
+            {flowHistoryErr ? (
+              <div
+                data-testid="tc-flow-history-error"
+                className="flex items-start gap-2 rounded-md border border-[rgba(239,68,68,0.35)] bg-[rgba(239,68,68,0.08)] px-3 py-2.5"
+              >
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-[var(--text-danger)]">运行历史加载失败</div>
+                  <div className="mt-0.5 break-all font-mono text-[11px] leading-relaxed text-[var(--text-danger)]">{flowHistoryErr}</div>
+                </div>
+              </div>
+            ) : flowHistoryRuns === null ? (
+              <TableSkeleton rows={4} cols={3} />
+            ) : flowHistoryRuns.length === 0 ? (
+              <div
+                data-testid="tc-flow-history-empty"
+                className="rounded-md border border-dashed border-[var(--border)] p-6 text-center text-xs text-[var(--text-3)]"
+              >
+                还没有运行记录。点击「一键回归」后，每次各用例结果都会记录在这里。
+              </div>
+            ) : (
+              <div data-testid="tc-flow-history-list" className="space-y-1.5">
+                {flowHistoryRuns.map(renderRunRow)}
+                <div className="pt-1 text-center text-[10px] text-[var(--text-3)]">
+                  最近 {flowHistoryRuns.length} 次 · 历史只增不删，随用例删除一并清理
+                </div>
+              </div>
+            )}
+          </Modal>
         )}
       </div>
     </Modal>
