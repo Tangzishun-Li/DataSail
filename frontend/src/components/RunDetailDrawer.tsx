@@ -98,6 +98,8 @@ function PreviewBlock({ preview }: { preview: any }) {
       storageKey="run-detail-preview"
       maxHeight={320}
       emptyText="无输出记录"
+      // Run40-E：脱敏列清单透传（output_preview 保留 _masked_columns）——列头 🔒 提示
+      maskedColumns={Array.isArray(preview?._masked_columns) ? preview._masked_columns : undefined}
     />
   )
 }

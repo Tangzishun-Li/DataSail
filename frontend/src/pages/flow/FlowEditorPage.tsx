@@ -2815,6 +2815,8 @@ function DebugPanel({
     for (const r of output) for (const k of Object.keys(r)) names.add(k)
     return [...names]
   }, [output])
+  // Run40-E：输出层脱敏列（后端 output._masked_columns 透传），列头 🔒 提示
+  const maskedCols = useMemo(() => new Set(debug.output?._masked_columns ?? []), [debug])
   // A3：默认仅展示 8 列 × 20 行；「查看全部」展开为全列 + 分段加载（200 行/段）
   const [expanded, setExpanded] = useState(false)
   const [rowLimit, setRowLimit] = useState(20)
@@ -2997,6 +2999,12 @@ function DebugPanel({
                             <span className="block leading-tight">{fieldNotes[c]}</span>
                           ) : null}
                           <span className={`${fieldNotes?.[c] ? 'block font-mono text-[9px] font-normal text-[var(--text-3)]' : 'font-mono'}`}>
+                            {/* Run40-E：脱敏列 🔒 图标 + tooltip「已脱敏」（输出层打码结果） */}
+                            {maskedCols.has(c) && (
+                              <span className="mr-0.5 text-[var(--text-warn)]" title="已脱敏（数据源 mask_fields 配置，输出层打码）">
+                                🔒
+                              </span>
+                            )}
                             {c}
                           </span>
                         </th>
