@@ -467,6 +467,10 @@ class ScheduleOut(BaseModel):
     # 当前生效的自动暂停阈值（默认 5，settings_store 可配）——前端徽标 tooltip 用
     consecutive_failures: int = 0
     auto_pause_threshold: int = 5
+    # Run32-F：累计运行统计（该调度触发产生的运行数 / 成功数；成功 = status=ok，
+    # 与 L3 last_status 徽标同口径；从未运行 → 双双 0，前端显示「—」）
+    run_count: int = 0
+    success_count: int = 0
     next_run_at: datetime | None = None
     # L3：上次运行反馈（数据治理闭环最后一环）。last_status 取值
     # None（从未运行）/ running / ok / error / rate_limited / cancelled；
