@@ -566,10 +566,13 @@ class ScheduleCreate(BaseModel):
     # Run 13：失败重试（0 = 不重试）
     max_retries: int = Field(default=0, ge=0, le=10)
     retry_delay_minutes: int = Field(default=5, ge=1, le=1440)
+    # Run41-B：调度链——运行成功后自动触发下游流程一次（NULL = 不触发）。
+    # 指向自身 / 成环（A→B→A）由服务端 DFS 校验拒绝（400）。
+    downstream_flow_id: int | None = Field(default=None)
 
 
 class SchedulePatch(BaseModel):
-    """局部更新：改名 / 换版本 / 改 cron / 改时区 / 改参数 / 启停 / 失败推送开关 / 重试配置。"""
+    """局部更新：改名 / 换版本 / 改 cron / 改时区 / 改参数 / 启停 / 失败推送开关 / 重试配置 / 下游链。"""
 
     name: str | None = None
     version: str | None = None
@@ -582,6 +585,8 @@ class SchedulePatch(BaseModel):
     notify_on_failure: bool | None = None
     max_retries: int | None = Field(default=None, ge=0, le=10)
     retry_delay_minutes: int | None = Field(default=None, ge=1, le=1440)
+    # Run41-B：下游流程（显式传 null = 清除链；不传 = 不改）。环/自指由服务端 DFS 校验拒绝。
+    downstream_flow_id: int | None = Field(default=None)
 
 
 class ScheduleOut(BaseModel):
@@ -599,6 +604,9 @@ class ScheduleOut(BaseModel):
     max_retries: int = 0
     retry_delay_minutes: int = 5
     retries_used: int = 0
+    # Run41-B：调度链下游流程（NULL = 不触发；downstream_flow_name 为列表展示用）
+    downstream_flow_id: int | None = None
+    downstream_flow_name: str = ""
     # Run30-F：连续失败计数（0 = 无失败；enabled=false 且 ≥1 = 自动暂停）与
     # 当前生效的自动暂停阈值（默认 5，settings_store 可配）——前端徽标 tooltip 用
     consecutive_failures: int = 0

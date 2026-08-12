@@ -141,6 +141,8 @@ _MIGRATE_COLUMNS = {
         "notify_on_failure": "BOOLEAN NOT NULL DEFAULT 1",
         # Run40-C：调度时区（存量库补列；默认 'Asia/Shanghai' = 升级后行为不变）
         "tz": "VARCHAR(64) NOT NULL DEFAULT 'Asia/Shanghai'",
+        # Run41-B：调度链下游流程（存量库补列；NULL = 不触发下游，升级零行为变化）
+        "downstream_flow_id": "INTEGER",
     },
     # L1（Run 19）：Webhook 投递签名密钥（Fernet 加密存储 + 展示前缀）
     # Run39-B：连续失败熔断计数（存量库补列；默认 0 = 无失败，升级不误伤存量 Webhook）
