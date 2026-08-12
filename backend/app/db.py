@@ -139,10 +139,12 @@ _MIGRATE_COLUMNS = {
         "notify_on_failure": "BOOLEAN NOT NULL DEFAULT 1",
     },
     # L1（Run 19）：Webhook 投递签名密钥（Fernet 加密存储 + 展示前缀）
+    # Run39-B：连续失败熔断计数（存量库补列；默认 0 = 无失败，升级不误伤存量 Webhook）
     "flow_webhooks": {
         "secret_enc": "VARCHAR(512)",
         "secret_prefix": "VARCHAR(16)",
         "secret_created_at": "DATETIME",
+        "consecutive_failures": "INTEGER NOT NULL DEFAULT 0",
     },
     # Run36-B：Webhook 投递手动重试——关联运行 + 重试标记（存量库补列；
     # 老记录 run_id/retried_at 为 NULL：不可重试，前端不显示「重试」按钮）

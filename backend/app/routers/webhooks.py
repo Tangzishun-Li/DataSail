@@ -18,6 +18,10 @@
   I3 投递保障：运行失败按 1s/5s/30s 指数退避重试（共 1+3 次尝试，同步串行），
   每次尝试落一条 webhook_deliveries 日志；全部失败后写站内通知（run_failed
   事件源，同流程 1 小时内去重），响应返回最后一次失败原因。
+  Run39-B 熔断：一次触发全部尝试失败计 1 次连续失败（consecutive_failures），
+  达 WEBHOOK_AUTO_DISABLE_THRESHOLD（10）自动 enabled=False + 审计
+  （webhook_auto_disable）+ 站内通知（webhook_auto_disabled，注明次数/阈值
+  与手动恢复方式）；任一次投递成功归零，重新生成 Webhook 即恢复。
   L1 投递签名：配置签名密钥后，成功投递的响应带
   X-DataSail-Signature: sha256=<hex> 与 X-DataSail-Timestamp（Unix 秒）两个头；
   签名输入 = str(timestamp) + "." + 响应体原始字节（UTF-8），HMAC-SHA256(key=secret)。
@@ -47,7 +51,7 @@ from ..db import get_db
 from ..engine.sqlguard import SqlGuardError
 from ..engine.validator import DslValidationError
 from ..models import Flow, FlowRun, FlowVersion, FlowWebhook, User, WebhookDelivery, _now
-from ..notify import notify_run_failed
+from ..notify import notify_run_failed, notify_webhook_auto_disabled
 from ..ratelimit import check_rate_limit
 from ..run_snapshot import node_outputs_snapshot
 from ..run_snapshot import output_preview as build_output_preview
@@ -64,6 +68,10 @@ logger = logging.getLogger(__name__)
 # 再试，共 1 + len(RETRY_BACKOFFS) 次尝试（默认 1s/5s/30s → 最多 4 次，
 # 总退避 36s，单次调用总延迟 ~40s 内）。测试可 monkeypatch 缩短。
 RETRY_BACKOFFS = (1, 5, 30)
+# Run39-B：连续失败自动停用阈值（熔断）。一次触发内多次重试尝试只算 1 次
+# 最终失败；计数 ≥ 本阈值 → enabled=False + 审计（webhook_auto_disable）+
+# 站内通知（注明次数/阈值与手动恢复方式）。任一次投递成功 / 重新生成即归零。
+WEBHOOK_AUTO_DISABLE_THRESHOLD = 10
 # 投递日志 response_snippet 截断长度（与 notify 失败通知 body 截断一致）
 _SNIPPET_MAX = 200
 # Run37-C：投递请求体快照截断长度（payload 原样 JSON 序列化后截断；够对接方
@@ -111,6 +119,8 @@ def _row(w: FlowWebhook, base_url: str = "") -> dict:
     return {
         "token_prefix": w.token_prefix,
         "enabled": w.enabled,
+        # Run39-B：连续失败计数（前端「已停用」tooltip 展示熔断原因）
+        "consecutive_failures": w.consecutive_failures or 0,
         "url": f"{base_url}/api/webhook/{w.token_prefix}…",
         "created_at": w.created_at.isoformat() if w.created_at else None,
         # L1：签名密钥状态（仅前缀/算法说明，绝不含明文）
@@ -342,6 +352,46 @@ def _log_delivery(
     return row.id
 
 
+def _count_failure_and_maybe_disable(db: Session, w: FlowWebhook) -> None:
+    """Run39-B：连续失败计数 + 达到阈值自动停用（熔断），对标调度 Run30-F。
+
+    每次「最终失败」（一次触发内全部投递尝试失败 / 手动重试失败）计数 +1——
+    单次触发内的多次重试尝试只算 1 次最终失败（计数点在重试循环之外）。
+    计数 ≥ WEBHOOK_AUTO_DISABLE_THRESHOLD → 自动 enabled=False + 站内通知
+    （文案注明次数与阈值 + 手动恢复方式）+ 审计（system 行为，action=
+    webhook_auto_disable，resource=webhook）+ 日志。与调用方同一事务，不
+    自行 commit。任一次投递成功由调用方清零；重新生成（替换行）自然归零。
+    """
+    w.consecutive_failures = (w.consecutive_failures or 0) + 1
+    if w.consecutive_failures < WEBHOOK_AUTO_DISABLE_THRESHOLD:
+        return
+    # 熔断：停用后触发 404（「不存在或已停用」语义复用），杜绝上游持续报错
+    # 时每次触发都白跑重试 + 刷站内通知
+    w.enabled = False
+    notify_webhook_auto_disabled(db, w, w.consecutive_failures, WEBHOOK_AUTO_DISABLE_THRESHOLD)
+    write_audit(
+        db,
+        None,
+        action="webhook_auto_disable",
+        resource_type="webhook",
+        resource_id=w.id,
+        detail={
+            "username": "system",
+            "reason": "auto_disable",
+            "consecutive_failures": w.consecutive_failures,
+            "threshold": WEBHOOK_AUTO_DISABLE_THRESHOLD,
+            "flow_id": w.flow_id,
+        },
+    )
+    logger.warning(
+        "webhook auto-disabled webhook_id=%s flow_id=%s consecutive_failures=%s threshold=%s",
+        w.id,
+        w.flow_id,
+        w.consecutive_failures,
+        WEBHOOK_AUTO_DISABLE_THRESHOLD,
+    )
+
+
 @router.post("/api/webhook/{token}")
 async def trigger_webhook(
     token: str,
@@ -356,6 +406,7 @@ async def trigger_webhook(
     I3：运行失败按 1s/5s/30s 指数退避重试（最多 1+3 次尝试，同步请求内串行，
     总延迟 ~40s 内，不引入后台任务框架）；每次尝试落一条投递日志；全部失败后
     写站内通知（run_failed 事件源，同流程 1 小时内去重）并返回最后失败原因。
+    Run39-B：全部失败计 1 次连续失败，达阈值自动停用熔断（见模块 docstring）。
 
     L1：配置签名密钥时，成功响应带 X-DataSail-Signature / X-DataSail-Timestamp
     两个头（签名输入 = str(timestamp) + "." + 响应体原始字节，HMAC-SHA256）；
@@ -494,6 +545,8 @@ async def trigger_webhook(
         )
         return {"cancelled": True, "run_id": run.id, "duration_ms": attempt.latency_ms}
     if attempt.status_code < 400:
+        # Run39-B：任一次投递成功 → 连续失败计数归零（熔断解除前提）
+        w.consecutive_failures = 0
         run = record_run(
             db,
             run=run,
@@ -554,6 +607,9 @@ async def trigger_webhook(
         request_params_masked=request_params_snapshot(params),
     )
     notify_run_failed(db, flow, version=flow.current_version, error=error)
+    # Run39-B：一次触发的全部投递尝试失败 → 计 1 次连续失败；达阈值自动停用
+    # （enabled=False + 审计 + 站内通知，与本次失败通知同事务提交）
+    _count_failure_and_maybe_disable(db, w)
     db.commit()
     # N4：失败路径也回显 run_id（响应头，保持 {"detail": ...} 体形状不变）
     raise HTTPException(
@@ -795,6 +851,14 @@ def retry_webhook_delivery(
                 node_sqls=attempt.node_sqls,
                 request_params_masked=request_params_snapshot(params),
             )
+        # Run39-B：手动重试与触发同口径——成功清零，最终失败计入连续失败
+        # （可与自动停用熔断联动）；取消不动计数
+        if attempt.cancelled:
+            pass
+        elif ok:
+            flow.webhook.consecutive_failures = 0
+        else:
+            _count_failure_and_maybe_disable(db, flow.webhook)
         # T1：重试是用户主动操作，必须留痕（不含入参/输出等敏感值）
         write_audit(
             db,

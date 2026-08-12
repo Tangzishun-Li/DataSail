@@ -53,10 +53,12 @@ const TABS: { value: Tab; label: string; hint: string }[] = [
   { value: 'alerts', label: '告警推送', hint: '失败事件外部 Webhook 通道' },
 ]
 
-/** Run31-E：通知类型说明（设置页展示）；Run36-A：system = 强制下线等系统事件 */
+/** Run31-E：通知类型说明（设置页展示）；Run36-A：system = 强制下线等系统事件；
+ *  Run39-B：webhook_auto_disabled = Webhook 连续失败自动停用熔断 */
 const NOTIFY_KIND_DESC: Record<NotificationKind, string> = {
   schedule_failed: '定时任务执行失败且重试耗尽',
   schedule_auto_paused: '连续失败达阈值自动暂停（熔断）',
+  webhook_auto_disabled: 'Webhook 连续失败达阈值自动停用（熔断）',
   run_failed: '开放端口调用运行失败',
   key_expiring: 'API Key 即将过期或用量预警',
   system: '管理员强制下线等系统级事件',

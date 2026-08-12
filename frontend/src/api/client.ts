@@ -640,10 +640,12 @@ export const testcaseApi = {
     ),
 }
 
-/** Run 13：Webhook 触发运行；L1（Run 19）：投递签名密钥（轮换/撤销） */
+/** Run 13：Webhook 触发运行；L1（Run 19）：投递签名密钥（轮换/撤销）；Run39-B：熔断计数 */
 export interface WebhookInfo {
   token_prefix: string
   enabled: boolean
+  /** Run39-B：连续失败计数（达阈值自动停用熔断；前端「已停用」tooltip 展示） */
+  consecutive_failures: number
   url: string
   created_at: string | null
   secret_configured: boolean
