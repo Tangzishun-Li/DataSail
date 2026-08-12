@@ -64,6 +64,7 @@ ALERT_CHANNELS: dict[str, str] = {
     "alert_webhook_url": "通用 Webhook",
     "alert_wecom_webhook_url": "企业微信机器人",
     "alert_dingtalk_webhook_url": "钉钉机器人",
+    "alert_feishu_webhook_url": "飞书机器人",
 }
 # 外部推送只跟三类失败/预警事件（与站内通知 kind 对齐）
 _EXTERNAL_ALERT_KINDS = {KIND_SCHEDULE_FAILED, KIND_RUN_FAILED, KIND_KEY_EXPIRING}
@@ -99,7 +100,10 @@ def _channel_payload(key: str, kind: str, title: str, body: str, detail: dict) -
 
     - 通用 Webhook：结构化 JSON {app, kind, title, body, detail, time}；
     - 企微 / 钉钉：官方群机器人 text 格式 {msgtype:"text", text:{content}}，
-      content 为「标题 + 正文」多行文本（text 消息不支持 Markdown 富文本）。
+      content 为「标题 + 正文」多行文本（text 消息不支持 Markdown 富文本）；
+    - 飞书：自定义机器人官方 text 格式 {msg_type:"text", content:{text}}——
+      键名与企微/钉钉不同（msg_type 下划线 / content.text，见 open.feishu.cn
+      「自定义机器人 → 发送文本消息」），已按飞书官方文档核对实现。
     """
     if key == "alert_webhook_url":
         return {
@@ -115,6 +119,8 @@ def _channel_payload(key: str, kind: str, title: str, body: str, detail: dict) -
         extra = " ".join(f"{k}={v}" for k, v in detail.items() if v is not None)
         if extra:
             content += f"\n{extra}"
+    if key == "alert_feishu_webhook_url":
+        return {"msg_type": "text", "content": {"text": content}}
     return {"msgtype": "text", "text": {"content": content}}
 
 
@@ -154,7 +160,7 @@ def push_external_alert(
     *,
     db: Session | None = None,
 ) -> int:
-    """失败/预警事件的外部告警推送（企微 / 钉钉 / 通用 Webhook，按配置依次发送）。
+    """失败/预警事件的外部告警推送（通用 Webhook / 企微 / 钉钉 / 飞书，按配置依次发送）。
 
     - 未配置任何通道：零调用直接返回（不影响站内通知）；
     - 逐通道投递复用 _post_channel（与「发送测试通知」同一路径）；

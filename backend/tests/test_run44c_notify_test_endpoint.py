@@ -87,11 +87,12 @@ def test_configured_channel_ok_skips_missing(client, webhook_capture):
     body = r.json()
     assert "note" not in body
     by = _by_channel(body)
-    assert len(by) == 3
+    assert len(by) == 4
     assert by["alert_webhook_url"]["status"] == "ok"
     assert by["alert_webhook_url"]["error"] is None
     assert by["alert_wecom_webhook_url"]["status"] == "skipped"
     assert by["alert_dingtalk_webhook_url"]["status"] == "skipped"
+    assert by["alert_feishu_webhook_url"]["status"] == "skipped"
     # 名称回显（前端 toast 用中文名）
     assert by["alert_webhook_url"]["name"] == "通用 Webhook"
 
@@ -122,6 +123,7 @@ def test_partial_config_wecom_text_format(client, webhook_capture):
     assert by["alert_wecom_webhook_url"]["status"] == "ok"
     assert by["alert_webhook_url"]["status"] == "skipped"
     assert by["alert_dingtalk_webhook_url"]["status"] == "skipped"
+    assert by["alert_feishu_webhook_url"]["status"] == "skipped"
 
     # 企微走官方 text 格式（与真实失败通知一致）
     assert len(webhook_capture) == 1
@@ -130,6 +132,29 @@ def test_partial_config_wecom_text_format(client, webhook_capture):
     assert payload["msgtype"] == "text"
     assert "测试通知" in payload["text"]["content"]
     assert "配置验证" in payload["text"]["content"]
+
+
+def test_feishu_channel_official_payload(client, webhook_capture):
+    """Run47-A：仅配飞书 → 测试通知走飞书官方 text 格式（msg_type/content 键名与企微/钉钉不同）。"""
+    token = _login(client)
+    _enable(client, token, alert_feishu_webhook_url="https://open.feishu.cn/open-apis/bot/v2/hook/fs-test")
+
+    r = client.post("/api/notifications/test", headers=_auth(token))
+    assert r.status_code == 200
+    by = _by_channel(r.json())
+    assert by["alert_feishu_webhook_url"]["status"] == "ok"
+    assert by["alert_feishu_webhook_url"]["error"] is None
+    assert by["alert_feishu_webhook_url"]["name"] == "飞书机器人"
+    assert by["alert_webhook_url"]["status"] == "skipped"
+
+    # 飞书官方 text 消息结构：{msg_type:"text", content:{text:...}}（下划线键名）
+    assert len(webhook_capture) == 1
+    url, payload = webhook_capture[0]
+    assert url == "https://open.feishu.cn/open-apis/bot/v2/hook/fs-test"
+    assert set(payload.keys()) == {"msg_type", "content"}
+    assert payload["msg_type"] == "text"
+    assert "测试通知" in payload["content"]["text"]
+    assert "配置验证" in payload["content"]["text"]
 
 
 # ---------------- 2) 未配置任何渠道：200 + note，零调用 ----------------

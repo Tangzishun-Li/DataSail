@@ -1155,7 +1155,7 @@ export interface AlertChannelState {
 }
 
 export type AlertConfigState = Record<
-  'alert_webhook_url' | 'alert_wecom_webhook_url' | 'alert_dingtalk_webhook_url',
+  'alert_webhook_url' | 'alert_wecom_webhook_url' | 'alert_dingtalk_webhook_url' | 'alert_feishu_webhook_url',
   AlertChannelState
 >
 
@@ -1163,7 +1163,7 @@ export const adminApi = {
   alertConfig: () => api<AlertConfigState>('/api/admin/alert-config'),
   /** PATCH：字段缺省 = 不改；空串 = 清除（恢复 env 值 / 关闭） */
   patchAlertConfig: (
-    body: Partial<Record<'alert_webhook_url' | 'alert_wecom_webhook_url' | 'alert_dingtalk_webhook_url', string>>
+    body: Partial<Record<'alert_webhook_url' | 'alert_wecom_webhook_url' | 'alert_dingtalk_webhook_url' | 'alert_feishu_webhook_url', string>>
   ) => api<AlertConfigState>('/api/admin/alert-config', { method: 'PATCH', body: JSON.stringify(body) }),
 }
 
