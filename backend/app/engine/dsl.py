@@ -267,15 +267,37 @@ class ConstantConfig(BaseModel):
     rows: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class ScriptConfig(BaseModel):
-    """脚本节点（专业模式）：逐条表达式顺序求值，每条可用前一条的结果。
+# Run40-A：脚本节点代码长度上限（20KB，超限 422）
+SCRIPT_CODE_MAX_LEN = 20 * 1024
 
-    表达式可引用：记录字段、开始节点参数、内置函数（int/round/lower/now 等）。
-    安全约束与 filter/compute 一致：走 AST 白名单沙箱，禁止属性访问与方法调用。
-    例: [{"as": "gross", "expr": "price * qty"}, {"as": "tax", "expr": "gross * 0.06"}]
+
+class ScriptConfig(BaseModel):
+    """脚本节点（Run40-A：自定义 Python 代码，受限沙箱执行）。
+
+    两种模式，code 非空时优先：
+    - code 模式（新）：多行 Python 代码。输入帧绑定变量 data（list[dict]，无上游
+      时 data=[]），「开始」节点参数绑定 params（dict）；把最终结果赋给 data
+      （必须是 list[dict]）。沙箱约束：仅白名单内置函数（len/str/int/float/
+      sorted/zip/round 等），禁 import/open/exec/eval/compile 与文件/网络/OS
+      访问；执行超时 2 秒硬中断；输出上限 10000 行截断；异常报
+      「CodeError line N: msg」（用户可见行号）。
+      例: result = []
+          for r in data:
+              result.append({**r, "gross": r["price"] * r["qty"]})
+          data = result
+    - expressions 模式（旧，兼容存量 DSL/模板）：逐条表达式顺序求值，每条可用前
+      一条的结果（与 transform.compute 同一实现）。安全约束与 filter/compute
+      一致：AST 白名单沙箱，禁止属性访问与方法调用。
     """
 
+    code: str = ""
     expressions: list[ComputeExpr] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check(self):
+        if len(self.code) > SCRIPT_CODE_MAX_LEN:
+            raise ValueError(f"脚本代码超过长度上限 {SCRIPT_CODE_MAX_LEN} 字符")
+        return self
 
 
 class WindowOrderField(BaseModel):

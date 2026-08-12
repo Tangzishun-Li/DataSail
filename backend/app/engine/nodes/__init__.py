@@ -5,7 +5,8 @@
 - sources.py    : 数据源节点（start/sql/http/csv/excel/constant）
 - transforms.py : transform 节点（map/filter/aggregate/dedup/compute/sort/limit）
 - joins.py      : join 节点（hash join + 重名规避）
-- outputs.py    : branch/output/union/script 节点
+- outputs.py    : branch/output/union 节点
+- scripts.py    : script 节点（Run40-A 受限 Python 代码沙箱 + 旧版表达式兼容）
 '''
 from .common import (
     ConnectionProvider, FileProvider, render_sql_final, render_sql_template,
@@ -14,7 +15,8 @@ from .common import (
 from .charts import execute_chart
 from .joins import execute_join
 from .notify_node import CHANNEL_LABELS, execute_notify
-from .outputs import execute_branch, execute_output, execute_script, execute_union
+from .outputs import execute_branch, execute_output, execute_union
+from .scripts import execute_script
 from .sources import (
     EXCEL_EXTENSIONS, execute_constant, execute_csv_source, execute_excel_source,
     execute_http_source, execute_sql_source, execute_sql_source_mock, execute_start,
