@@ -72,12 +72,15 @@ class Settings(BaseSettings):
     # - alert_webhook_url：通用 Webhook（POST 结构化 JSON）
     # - alert_wecom_webhook_url：企业微信群机器人（官方 {msgtype:text,text:{content}} 格式）
     # - alert_dingtalk_webhook_url：钉钉群机器人（官方 {msgtype:text,text:{content}} 格式）
+    # - alert_feishu_webhook_url：飞书自定义机器人（官方 {msg_type:text,content:{text}} 格式，
+    #   键名与企微/钉钉不同，见 open.feishu.cn「自定义机器人 → 发送文本消息」）
     # 任一配置即启用对应通道；全部留空 = 仅站内通知、无外部推送。
     # 管理端「设置 → 告警推送」可运行时覆盖（写入 app_settings，DB 值优先于此处 env），
     # 见 docs/build-docker.md「告警推送配置」。
     alert_webhook_url: str = ""
     alert_wecom_webhook_url: str = ""
     alert_dingtalk_webhook_url: str = ""
+    alert_feishu_webhook_url: str = ""
 
     # Run27-A：多实例运行互斥（roadmap #12）。默认关 = 保持既有进程内互斥行为
     # （默认 uvicorn 单 worker + 调度线程场景）；开启后 acquire_flow_run/release

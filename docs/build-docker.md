@@ -272,6 +272,8 @@ docker run --rm datasail/frontend:test-amd64 nginx -v
       - DATASAIL_ALERT_WECOM_WEBHOOK_URL=https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxxxxxx
       # 钉钉群机器人：官方 {msgtype:"text", text:{content}} 格式
       - DATASAIL_ALERT_DINGTALK_WEBHOOK_URL=https://oapi.dingtalk.com/robot/send?access_token=xxxxxxxx
+      # 飞书自定义机器人：官方 {msg_type:"text", content:{text}} 格式（键名与企微/钉钉不同）
+      - DATASAIL_ALERT_FEISHU_WEBHOOK_URL=https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxx
 ```
 
 - **任一配置即启用对应通道**，多通道同时推送；推送超时 5s，失败仅记 warning，
@@ -281,4 +283,5 @@ docker run --rm datasail/frontend:test-amd64 nginx -v
   改动留审计）；清空 = 删除覆盖、恢复环境变量值。
 - 群机器人申请指引（一句话版）：企业微信 → 群设置 → 群机器人 → 添加机器人 → 复制
   Webhook 地址；钉钉 → 群设置 → 智能群助手 → 添加机器人 → 自定义（加签模式需把
-  Secret 拼进 URL，见钉钉文档）→ 复制 Webhook 地址。
+  Secret 拼进 URL，见钉钉文档）→ 复制 Webhook 地址；飞书 → 群设置 → 群机器人 →
+  添加机器人 → 自定义机器人（安全设置可选自定义关键词，如「告警」）→ 复制 Webhook 地址。
