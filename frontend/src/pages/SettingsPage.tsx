@@ -7,6 +7,17 @@ import { SkeletonBlock } from '../components/Skeleton'
 import { toast } from '../lib/toast'
 import type { RetentionCleanupResult, RetentionSettings, SecuritySettings, SessionSettings } from '../types'
 import {
+  NOTIFICATION_KINDS,
+  getNotifyKindPrefs,
+  getSystemNotify,
+  kindLabel,
+  requestSystemNotifyPermission,
+  setNotifyKindPrefs,
+  setSystemNotify,
+  systemNotifyPermission,
+} from '../lib/notifyPrefs'
+import type { KindPrefs, NotificationKind, SystemNotifyPermission } from '../lib/notifyPrefs'
+import {
   CANVAS_BG_OPTIONS,
   CANVAS_ZOOM_OPTIONS,
   PAGE_SIZE_OPTIONS,
@@ -26,20 +37,29 @@ import { THEME_OPTIONS, applyThemeAndNotify, getThemePref, setThemePref } from '
 import type { ThemePref } from '../lib/theme'
 import type { BackupExportPayload, BackupImportPreview } from '../types'
 
-/* 左分组导航（AFFiNE 借鉴 H5）：账号 / 外观 / 默认配置 / 安全 / 数据备份 / 数据保留；
+/* 左分组导航（AFFiNE 借鉴 H5）：账号 / 外观 / 默认配置 / 通知 / 安全 / 数据备份 / 数据保留 / 告警推送；
    md 断点以下折叠为顶部横向 Segmented（复用 components/ui.tsx Segmented）。
-   数据保留为系统级策略，仅管理员展示（TABS 按 isAdmin 过滤渲染）。 */
-type Tab = 'account' | 'appearance' | 'prefs' | 'security' | 'backup' | 'retention' | 'alerts'
+   数据保留与告警推送为系统级配置，仅管理员展示（TABS 按 isAdmin 过滤渲染）。 */
+type Tab = 'account' | 'appearance' | 'prefs' | 'notify' | 'security' | 'backup' | 'retention' | 'alerts'
 
 const TABS: { value: Tab; label: string; hint: string }[] = [
   { value: 'account', label: '账号', hint: '用户名、昵称与邮箱' },
   { value: 'appearance', label: '外观', hint: '亮 / 暗主题三档切换' },
   { value: 'prefs', label: '默认配置', hint: '列表分页与画布缩放' },
+  { value: 'notify', label: '通知', hint: '站内通知类型与系统提醒' },
   { value: 'security', label: '安全', hint: '登录密码修改与会话时长' },
   { value: 'backup', label: '数据备份', hint: '全量导出 / 恢复导入' },
   { value: 'retention', label: '数据保留', hint: '运行记录 / 通知 / 审计保留天数' },
   { value: 'alerts', label: '告警推送', hint: '失败事件外部 Webhook 通道' },
 ]
+
+/** Run31-E：通知类型说明（设置页展示） */
+const NOTIFY_KIND_DESC: Record<NotificationKind, string> = {
+  schedule_failed: '定时任务执行失败且重试耗尽',
+  schedule_auto_paused: '连续失败达阈值自动暂停（熔断）',
+  run_failed: '开放端口调用运行失败',
+  key_expiring: 'API Key 即将过期或用量预警',
+}
 
 /** Q1 告警推送：通道 key → 展示名（与后端 ALERT_CHANNELS 对齐） */
 const ALERT_CHANNEL_LABELS: Record<keyof AlertConfigState, string> = {
@@ -559,6 +579,59 @@ export default function SettingsPage() {
     }
   }
 
+  /* ---------- Run31-E 通知：站内类型开关 + 浏览器系统通知（localStorage 持久化） ---------- */
+  const [notifyKinds, setNotifyKindsState] = useState<KindPrefs>(getNotifyKindPrefs)
+  const [systemNotify, setSystemNotifyState] = useState<boolean>(getSystemNotify)
+  const [sysPerm, setSysPerm] = useState<SystemNotifyPermission>('default')
+
+  // 挂载时解析权限态（Permissions API 异步；'default' 占位期间开关可点，解析后按实际态禁用/提示）
+  useEffect(() => {
+    let cancelled = false
+    systemNotifyPermission().then((p) => {
+      if (!cancelled) setSysPerm(p)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const onToggleNotifyKind = (k: NotificationKind) => {
+    const next = { ...notifyKinds, [k]: !notifyKinds[k] }
+    setNotifyKindsState(next)
+    setNotifyKindPrefs(next) // 写入即派发 NOTIFY_PREFS_CHANGED，通知中心即时过滤
+    toast.success(`站内「${kindLabel(k)}」通知已${next[k] ? '开启' : '关闭'}`)
+  }
+
+  const onToggleSystemNotify = async (v: boolean) => {
+    if (!v) {
+      setSystemNotifyState(false)
+      setSystemNotify(false)
+      toast.success('系统通知提醒已关闭')
+      return
+    }
+    // 首次开启请求浏览器权限；已授权/已拒绝直接返回当前态（浏览器不允许二次弹请求）
+    const perm = await requestSystemNotifyPermission()
+    setSysPerm(perm)
+    if (perm === 'granted') {
+      setSystemNotifyState(true)
+      setSystemNotify(true)
+      toast.success('系统通知已开启，新通知将弹出系统提醒')
+    } else {
+      // 静默降级：开关回弹，提示不可用原因（见下方 hint 文案）
+      setSystemNotifyState(false)
+      setSystemNotify(false)
+    }
+  }
+
+  const sysNotifyHint =
+    sysPerm === 'unsupported'
+      ? '当前浏览器不支持系统通知（Notification API 不可用）'
+      : sysPerm === 'denied'
+        ? '浏览器已拒绝通知权限，请在浏览器站点设置中允许通知后重试'
+        : systemNotify
+          ? '已授权：新通知到达时将弹出系统提醒，点击提醒可跳转通知中心'
+          : '开启后将请求浏览器通知权限，新通知到达时弹出系统提醒（关闭后不再弹）'
+
   return (
     <div className="mx-auto max-w-4xl p-6">
       <h1 className="text-lg font-bold text-[var(--text)]">设置</h1>
@@ -575,6 +648,7 @@ export default function SettingsPage() {
               type="button"
               onClick={() => setTab(t.value)}
               aria-pressed={tab === t.value}
+              data-testid={`settings-tab-${t.value}`}
               className={`group flex flex-col items-start gap-0.5 rounded-lg px-3 py-2 text-left transition-colors duration-150 ${
                 tab === t.value
                   ? 'bg-(--accent-soft) text-(--text)'
@@ -720,6 +794,59 @@ export default function SettingsPage() {
                     </div>
                   </div>
                   <Toggle checked={magneticGuide} onChange={onMagneticGuide} title="拖动对齐辅助线" />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'notify' && (
+            <div className="grid gap-4">
+              {/* Run31-E：站内通知类型开关（localStorage 持久化；关闭 = 前端过滤不显示） */}
+              <div className="card grid gap-3 p-5" data-testid="run31e-notify-card">
+                <div>
+                  <div className="text-[13px] font-medium text-[var(--text)]">站内通知类型</div>
+                  <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                    按类型开关铃铛角标与通知列表；关闭后该类型的新通知不再显示（历史数据保留），
+                    同时也不再弹系统提醒。切换立即生效并自动记住（本浏览器）。
+                  </div>
+                </div>
+                <div className="h-px bg-[var(--border)]" />
+                {NOTIFICATION_KINDS.map((k) => (
+                  <div
+                    key={k}
+                    className="flex flex-wrap items-center justify-between gap-3"
+                    data-testid={`run31e-notify-kind-${k}`}
+                  >
+                    <div>
+                      <div className="text-[13px] font-medium text-[var(--text)]">{kindLabel(k)}</div>
+                      <div className="mt-0.5 text-xs text-[var(--text-3)]">{NOTIFY_KIND_DESC[k]}</div>
+                    </div>
+                    <Toggle
+                      checked={notifyKinds[k] !== false}
+                      onChange={() => onToggleNotifyKind(k)}
+                      title={`站内「${kindLabel(k)}」通知`}
+                    />
+                  </div>
+                ))}
+              </div>
+              {/* Run31-E：浏览器系统通知（Notification API；权限被拒/不支持时静默降级） */}
+              <div className="card grid gap-3 p-5" data-testid="run31e-notify-system-card">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[13px] font-medium text-[var(--text)]">系统通知提醒</div>
+                    <div
+                      className="mt-0.5 text-xs text-[var(--text-3)]"
+                      data-testid="run31e-notify-system-hint"
+                    >
+                      {sysNotifyHint}
+                    </div>
+                  </div>
+                  <Toggle
+                    checked={systemNotify}
+                    onChange={onToggleSystemNotify}
+                    disabled={sysPerm === 'denied' || sysPerm === 'unsupported'}
+                    title="系统通知提醒"
+                  />
                 </div>
               </div>
             </div>

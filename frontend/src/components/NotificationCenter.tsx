@@ -3,12 +3,77 @@ import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { notificationsApi } from '../api/client'
+import {
+  KIND_LABELS,
+  NOTIFICATION_KINDS,
+  NOTIFY_PREFS_CHANGED,
+  fireBrowserNotification,
+  fireDesktopNotification,
+  getLastFiredNotificationId,
+  getNotifyKindPrefs,
+  getSystemNotify,
+  setLastFiredNotificationId,
+} from '../lib/notifyPrefs'
+import type { KindPrefs, NotificationKind } from '../lib/notifyPrefs'
 import { connectSse } from '../lib/sse'
 import { fmtRelativeShort } from '../lib/time'
 import { toast } from '../lib/toast'
 import type { NotificationItem } from '../types'
 import EmptyState from './EmptyState'
 import { ConfirmDialog } from './ui'
+
+/** 类型元信息（标签/配色/图标）：label 与 lib/notifyPrefs 的 KIND_LABELS 同源 */
+const NOTIFICATION_KIND_META: Record<
+  NotificationItem['kind'],
+  { label: string; color: string; bg: string; icon: ReactNode }
+> = {
+  schedule_failed: {
+    label: KIND_LABELS.schedule_failed,
+    color: '#fbbf24',
+    bg: 'rgba(251,191,36,0.12)',
+    icon: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v5l3 3" />
+      </svg>
+    ),
+  },
+  // Run30-F：连续失败达阈值自动暂停（熔断）
+  schedule_auto_paused: {
+    label: KIND_LABELS.schedule_auto_paused,
+    color: '#f87171',
+    bg: 'rgba(248,113,113,0.12)',
+    icon: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <circle cx="12" cy="12" r="9" />
+        <line x1="8" y1="9" x2="8" y2="15" />
+        <line x1="12" y1="9" x2="12" y2="15" />
+      </svg>
+    ),
+  },
+  key_expiring: {
+    label: KIND_LABELS.key_expiring,
+    color: '#f59e0b',
+    bg: 'rgba(245,158,11,0.12)',
+    icon: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777Zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4" />
+      </svg>
+    ),
+  },
+  run_failed: {
+    label: KIND_LABELS.run_failed,
+    color: '#f87171',
+    bg: 'rgba(248,113,113,0.12)',
+    icon: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <circle cx="12" cy="12" r="9" />
+        <line x1="15" y1="9" x2="9" y2="15" />
+        <line x1="9" y1="9" x2="15" y2="15" />
+      </svg>
+    ),
+  },
+}
 
 /**
  * F7 站内通知中心：顶栏铃铛 + 未读红点 + 右侧抽屉列表。
@@ -27,63 +92,16 @@ import { ConfirmDialog } from './ui'
  *   请求带 kind 参数（KIND_META key 复用），切换同样重置分页；类型 tab 下 SSE
  *   新通知按 kind 匹配才顶部插入、不匹配不插入；各类型 tab 显示该类型未读角标
  *   （后端 unread-count?kind= 计数），类型筛选与未读语义可叠加（未读且该类型）。
+ * - Run31-E 通知偏好：设置页按类型开关站内通知（localStorage），关闭的类型
+ *   在列表/未读计数/类型 tab 中全部过滤不显示（后端不落库，通知写入链路零改动）；
+ *   类型开关同时门控浏览器系统通知（System Notification：title=类型文案、
+ *   body=内容摘要，点击聚焦窗口并打开通知中心），SSE 实时事件 + SSE 断开时
+ *   30s 轮询兜底都会补发，已见游标（localStorage）去重避免重复弹。
  *
  * 注意：抽屉用 createPortal 挂到 document.body —— 铃铛在顶栏内，而顶栏
  * ds-glass 带 backdrop-filter，会成为 position:fixed 的包含块，直接把
  * 抽屉 overlay 压缩成顶栏高度；portal 到 body 才能全屏。
  */
-
-const KIND_META: Record<
-  NotificationItem['kind'],
-  { label: string; color: string; bg: string; icon: ReactNode }
-> = {
-  schedule_failed: {
-    label: '定时任务失败',
-    color: '#fbbf24',
-    bg: 'rgba(251,191,36,0.12)',
-    icon: (
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-        <circle cx="12" cy="12" r="9" />
-        <path d="M12 7v5l3 3" />
-      </svg>
-    ),
-  },
-  // Run30-F：连续失败达阈值自动暂停（熔断）
-  schedule_auto_paused: {
-    label: '定时任务自动暂停',
-    color: '#f87171',
-    bg: 'rgba(248,113,113,0.12)',
-    icon: (
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-        <circle cx="12" cy="12" r="9" />
-        <line x1="8" y1="9" x2="8" y2="15" />
-        <line x1="12" y1="9" x2="12" y2="15" />
-      </svg>
-    ),
-  },
-  key_expiring: {
-    label: 'API Key 预警',
-    color: '#f59e0b',
-    bg: 'rgba(245,158,11,0.12)',
-    icon: (
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-        <path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777Zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4" />
-      </svg>
-    ),
-  },
-  run_failed: {
-    label: '运行失败',
-    color: '#f87171',
-    bg: 'rgba(248,113,113,0.12)',
-    icon: (
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-        <circle cx="12" cy="12" r="9" />
-        <line x1="15" y1="9" x2="9" y2="15" />
-        <line x1="9" y1="9" x2="15" y2="15" />
-      </svg>
-    ),
-  },
-}
 
 export default function NotificationCenter() {
   const navigate = useNavigate()
@@ -104,37 +122,55 @@ export default function NotificationCenter() {
     key_expiring: 0,
   })
 
-  // Run24-B：tab 顺序「全部 / 未读 / 定时任务失败 / 运行失败 / API Key 预警」，label 复用 KIND_META
-  const KIND_ORDER: NotificationItem['kind'][] = ['schedule_failed', 'schedule_auto_paused', 'run_failed', 'key_expiring']
-  const TABS: { id: TabId; label: string }[] = [
-    { id: 'all', label: '全部' },
-    { id: 'unread', label: '未读' },
-    ...KIND_ORDER.map((k) => ({ id: k, label: KIND_META[k].label })),
-  ]
+  // Run31-E：类型开关（localStorage；设置页写入后经 NOTIFY_PREFS_CHANGED / storage 事件同步）。
+  const [kindPrefs, setKindPrefs] = useState<KindPrefs>(getNotifyKindPrefs)
 
-  const refreshCount = useCallback(async () => {
+  // Run31-E：未读计数按「已启用类型」求和——一次并行拉取四种类型，
+  // 同时驱动铃铛总数与类型 tab 角标；关闭的类型不计数、不展示。
+  const refreshCounts = useCallback(async () => {
     try {
-      const r = await notificationsApi.unreadCount()
-      setCount(r.count)
+      const counts = await Promise.all(NOTIFICATION_KINDS.map((k) => notificationsApi.unreadCount(k)))
+      const map: Record<NotificationKind, number> = {
+        schedule_failed: 0,
+        schedule_auto_paused: 0,
+        run_failed: 0,
+        key_expiring: 0,
+      }
+      NOTIFICATION_KINDS.forEach((k, i) => {
+        map[k] = counts[i].count
+      })
+      setKindCounts(map)
+      const prefs = getNotifyKindPrefs()
+      setCount(NOTIFICATION_KINDS.reduce((sum, k) => sum + (prefs[k] === false ? 0 : map[k]), 0))
     } catch {
       /* 401 已由 api() 统一处理（清 token 回登录页） */
     }
   }, [])
 
-  // Run24-B：各类型未读角标一次并行拉取（顺序与 KIND_ORDER 对齐）
-  const refreshKindCounts = useCallback(async () => {
-    try {
-      const counts = await Promise.all(KIND_ORDER.map((k) => notificationsApi.unreadCount(k)))
-      setKindCounts({
-        schedule_failed: counts[0].count,
-        schedule_auto_paused: counts[1].count,
-        run_failed: counts[2].count,
-        key_expiring: counts[3].count,
-      })
-    } catch {
-      /* 401 已由 api() 统一处理 */
+  // 同步后立即重算未读计数：设置页开关变化即时反映到铃铛角标/类型角标。
+  useEffect(() => {
+    const sync = () => {
+      setKindPrefs(getNotifyKindPrefs())
+      refreshCounts()
     }
-  }, [])
+    window.addEventListener(NOTIFY_PREFS_CHANGED, sync)
+    window.addEventListener('storage', sync)
+    return () => {
+      window.removeEventListener(NOTIFY_PREFS_CHANGED, sync)
+      window.removeEventListener('storage', sync)
+    }
+  }, [refreshCounts])
+
+  // Run24-B：tab 顺序「全部 / 未读 / 定时任务失败 / 定时任务自动暂停 / 运行失败 / API Key 预警」；
+  // Run31-E：关闭的类型 tab 隐藏（该类型站内通知已整体过滤，留空 tab 无意义）
+  const TABS: { id: TabId; label: string }[] = [
+    { id: 'all', label: '全部' },
+    { id: 'unread', label: '未读' },
+    ...NOTIFICATION_KINDS.filter((k) => kindPrefs[k] !== false).map((k) => ({
+      id: k,
+      label: NOTIFICATION_KIND_META[k].label,
+    })),
+  ]
 
   // I1 SSE：收到通知事件即时刷红点+列表；SSE 断开时降级 30s 轮询兜底（不双刷）
   const [sseLive, setSseLive] = useState(false)
@@ -142,13 +178,42 @@ export default function NotificationCenter() {
   const openRef = useRef(open)
   openRef.current = open
 
-  // 进入页面拉取一次；SSE 断开/重连中时每 30s 轮询未读数兜底（连接正常时不启动）
+  // Run31-E：浏览器系统通知（SSE 实时事件与轮询兜底统一入口）。
+  // 已见游标（localStorage 持久化）去重：重连补发 / 轮询重复看到同一批不重复弹；
+  // 游标在每次收到事件时推进（即使未弹），重新开启开关后只弹新产生的通知。
+  // 类型开关同时门控系统弹窗：关闭某类型 = 站内不显示、也不弹系统通知。
+  const maybeFireSystemNotification = useCallback((n: NotificationItem) => {
+    const id = Number(n.id)
+    if (id <= getLastFiredNotificationId()) return
+    setLastFiredNotificationId(id)
+    if (!getSystemNotify()) return
+    if (getNotifyKindPrefs()[n.kind] === false) return
+    void fireBrowserNotification(n, () => {
+      window.focus()
+      window.dispatchEvent(new Event('datasail:open-notification-center'))
+    })
+    fireDesktopNotification(n)
+  }, [])
+
+  // 进入页面拉取一次；SSE 断开/重连中时每 30s 轮询兜底（连接正常时不启动）。
+  // Run31-E：兜底轮询同时拉取最新一条未读补发系统通知（已见游标去重，不重复弹）。
   useEffect(() => {
-    refreshCount()
+    refreshCounts()
     if (sseLive) return
-    const t = setInterval(refreshCount, 30000)
+    const t = setInterval(() => {
+      refreshCounts()
+      notificationsApi
+        .list({ limit: 1, unread_only: true })
+        .then((r) => {
+          const top = r.items[0]
+          if (top) maybeFireSystemNotification(top)
+        })
+        .catch(() => {
+          /* 忽略：下一次轮询纠正 */
+        })
+    }, 30000)
     return () => clearInterval(t)
-  }, [sseLive, refreshCount])
+  }, [sseLive, refreshCounts, maybeFireSystemNotification])
 
   // Esc 关闭抽屉（capture 阶段监听，与 RunDetailDrawer 同款防吞策略）
   useEffect(() => {
@@ -161,7 +226,8 @@ export default function NotificationCenter() {
   }, [open])
 
   // 首屏 / 刷新：回到最新一页（新通知 SSE 推送后同样重置分页状态）。
-  // t 显式传参：切换 tab 后立刻调用时避免 setState 闭包读到旧 tab（默认取当前 tab）
+  // t 显式传参：切换 tab 后立刻调用时避免 setState 闭包读到旧 tab（默认取当前 tab）。
+  // Run31-E：按类型开关前端过滤（关闭的类型不显示；后端不落库，行数据完整保留）。
   const loadList = useCallback(
     async (t: TabId = tab) => {
       setLoading(true)
@@ -171,7 +237,7 @@ export default function NotificationCenter() {
           unread_only: t === 'unread',
           kind: t === 'all' || t === 'unread' ? undefined : t,
         })
-        setItems(r.items)
+        setItems(r.items.filter((n) => kindPrefs[n.kind] !== false))
         setHasMore(r.has_more)
       } catch {
         /* 忽略：轮询会在下一次纠正 */
@@ -179,7 +245,7 @@ export default function NotificationCenter() {
         setLoading(false)
       }
     },
-    [tab],
+    [tab, kindPrefs],
   )
 
   // 加载更早：游标 = 当前最后一条 id；追加期间按钮 loading；追加后保持滚动位置
@@ -194,14 +260,14 @@ export default function NotificationCenter() {
         kind: tab === 'all' || tab === 'unread' ? undefined : tab,
         before_id: last.id,
       })
-      setItems((prev) => [...prev, ...r.items])
+      setItems((prev) => [...prev, ...r.items.filter((n) => kindPrefs[n.kind] !== false)])
       setHasMore(r.has_more)
     } catch {
       /* 忽略：可再次点击重试 */
     } finally {
       setLoadingMore(false)
     }
-  }, [items, loadingMore, tab])
+  }, [items, loadingMore, tab, kindPrefs])
 
   // 切换筛选 tab（全部/未读/类型）：清空旧列表防闪现，从第一页重新加载（游标分页重置）
   const switchTab = (t: TabId) => {
@@ -212,19 +278,21 @@ export default function NotificationCenter() {
     loadList(t)
   }
 
-  // I1 SSE：收到通知事件即时刷红点+列表（抽屉开着时）；卸载时断开连接
+  // I1 SSE：收到通知事件即时刷红点+列表（抽屉开着时）；卸载时断开连接。
+  // Run31-E：新通知同时补发浏览器系统通知（类型开关门控），未读 tab 插入前过滤
+  // 关闭的类型（全部 tab 走 loadList 已含过滤）。
   useEffect(() => {
     const dispose = connectSse(
       (e) => {
         if (e.type !== 'notification.created') return
-        refreshCount()
-        refreshKindCounts()
-        if (!openRef.current) return
         const n = e.data as NotificationItem
+        maybeFireSystemNotification(n)
+        refreshCounts()
+        if (!openRef.current) return
         if (tab === 'unread') {
           // 未读 tab：新通知未读 → 顶部即时插入（SSE payload 与列表行同构）；
           // 防御去重（重连补发场景），已读通知（创建即未读，理论不发生）不插入
-          if (!n.read) {
+          if (!n.read && kindPrefs[n.kind] !== false) {
             setItems((prev) => (prev.some((x) => x.id === n.id) ? prev : [n, ...prev]))
           }
         } else if (tab === 'all') {
@@ -237,14 +305,13 @@ export default function NotificationCenter() {
       { onStatusChange: (s) => setSseLive(s === 'open') },
     )
     return dispose
-  }, [refreshCount, refreshKindCounts, loadList, tab])
+  }, [refreshCounts, loadList, tab, kindPrefs, maybeFireSystemNotification])
 
   const openDrawer = () => {
     setOpen(true)
     setItems([]) // 清空上次会话的旧列表：新请求返回前显示骨架，避免闪现旧数据
     loadList()
-    refreshCount()
-    refreshKindCounts()
+    refreshCounts()
   }
 
   // Run28-A：工作台「待办与风险」未读通知卡片 → 全局事件打开抽屉
@@ -275,7 +342,7 @@ export default function NotificationCenter() {
     try {
       await notificationsApi.markRead(id)
     } catch {
-      refreshCount()
+      refreshCounts()
     }
   }
 
@@ -290,7 +357,7 @@ export default function NotificationCenter() {
     try {
       await notificationsApi.markAllRead()
     } catch {
-      refreshCount()
+      refreshCounts()
     }
   }
 
@@ -312,7 +379,7 @@ export default function NotificationCenter() {
           : '没有需要清理的通知',
       )
       loadList()
-      refreshCount()
+      refreshCounts()
     } catch (e: any) {
       toast.error(`清理失败：${e.message}`)
     } finally {
@@ -339,7 +406,7 @@ export default function NotificationCenter() {
       toast.success('通知已删除')
     } catch (e: any) {
       toast.error(`删除失败：${e.message}`)
-      refreshCount() // 失败后由下一次拉取纠正
+      refreshCounts() // 失败后由下一次拉取纠正
     } finally {
       setDeleting(false)
     }
@@ -475,19 +542,19 @@ export default function NotificationCenter() {
                       ? '没有未读通知'
                       : tab === 'all'
                         ? '暂无通知'
-                        : `暂无${KIND_META[tab].label}通知`
+                        : `暂无${NOTIFICATION_KIND_META[tab].label}通知`
                   }
                   description={
                     tab === 'unread'
                       ? '所有通知都已阅读，可切到「全部」查看历史。'
                       : tab === 'all'
                         ? '定时任务失败、API Key 预警、开放端口运行失败都会在这里留痕。'
-                        : `这里只会出现「${KIND_META[tab].label}」类型的通知。`
+                        : `这里只会出现「${NOTIFICATION_KIND_META[tab].label}」类型的通知。`
                   }
                 />
               ) : (
                 items.map((n) => {
-                  const meta = KIND_META[n.kind] ?? KIND_META.run_failed
+                  const meta = NOTIFICATION_KIND_META[n.kind] ?? NOTIFICATION_KIND_META.run_failed
                   return (
                     <div
                       key={n.id}
