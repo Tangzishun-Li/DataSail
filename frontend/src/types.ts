@@ -651,6 +651,27 @@ export interface StatsTrendItem {
   avg_ms: number
 }
 
+// ---------- Run44-D：流程级运行统计（/api/flows/{id}/stats） ----------
+export interface FlowRunStatusItem {
+  id: number
+  status: string // ok / error / rate_limited / cancelled / running
+  duration_ms: number
+  source: string // open / debug / schedule / webhook / share
+  created_at: string | null
+}
+
+export interface FlowStats {
+  flow_id: number
+  total: number
+  success: number
+  failed: number
+  rate_limited: number
+  cancelled: number
+  success_rate: number // 0~1，保留 4 位小数；无运行 = 0
+  avg_duration_ms: number
+  recent: FlowRunStatusItem[] // 最近 N 次状态序列（最新在前）
+}
+
 // Run29-B：失败原因聚合（/api/stats/errors）单条分组（error 文本 Top）
 export interface StatsErrorItem {
   error: string
