@@ -1,5 +1,5 @@
 // 开放端口在线调试台：参数表单（openapi.json schema 驱动）→ 真实调用 → 响应/耗时/行数
-// 支持 API Key 或当前登录态两种鉴权；一键复制 curl；复用运行历史接口展示调用记录。
+// 支持 API Key 或当前登录态两种鉴权；调用示例三语言 tab（curl/Python/JavaScript）同源生成一键复制；复用运行历史接口展示调用记录。
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { flowApi, getApiBase, getToken, openApiApi, openApiUrl, runsApi } from '../api/client'
 import { fmtTime } from '../lib/time'
@@ -86,6 +86,19 @@ function parseParamValue(p: OpenApiParam, raw: string): any {
   }
 }
 
+/** Run45-B：JSON 值 → Python 字面量（true/false/null → True/False/None，字符串/数字沿用 JSON 引号语法，Python 3 同样合法） */
+function pyLiteral(v: any): string {
+  if (v === null) return 'None'
+  if (v === true) return 'True'
+  if (v === false) return 'False'
+  if (Array.isArray(v)) return `[${v.map(pyLiteral).join(', ')}]`
+  if (typeof v === 'object') {
+    const parts = Object.entries<any>(v).map(([k, val]) => `${JSON.stringify(k)}: ${pyLiteral(val)}`)
+    return `{${parts.join(', ')}}`
+  }
+  return JSON.stringify(v)
+}
+
 export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId: number | null; onClose: () => void }) {
   const [flows, setFlows] = useState<any[]>([])
   const [flowId, setFlowId] = useState<number | null>(presetFlowId)
@@ -104,6 +117,9 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
   const [copied, setCopied] = useState(false)
   /** Run34-E：复制响应反馈（独立于 curl/文档链接共用的 copied，互不干扰） */
   const [copiedResp, setCopiedResp] = useState(false)
+  /** Run45-B：调用示例三语言 tab（默认 curl，行为零变化）；每 tab 独立复制反馈，切换互不干扰 */
+  const [lang, setLang] = useState<'curl' | 'python' | 'js'>('curl')
+  const [copiedLang, setCopiedLang] = useState<Record<'curl' | 'python' | 'js', boolean>>({ curl: false, python: false, js: false })
 
   const path = flowId && version ? `/api/open/${flowId}/${version}` : ''
 
@@ -244,11 +260,83 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
     return `curl '${openApiUrl(flowId!, version)}${qs ? `?${qs}` : ''}' \\\n  ${authLine}`
   }, [apiKey, method, parsed, buildQueryString, flowId, version])
 
-  const copyCurl = async () => {
+  /** Run45-B：Python（requests）示例——鉴权头与 curl 同源（同一 API Key/登录态），仅换代码模板 */
+  const buildPython = useCallback((): string => {
+    const auth = apiKey.trim() || getToken() || ''
+    const url = openApiUrl(flowId!, version)
+    const keyLine = `        'X-API-Key': '${auth}',`
+    if (method === 'POST') {
+      return `import requests
+
+resp = requests.post(
+    '${url}',
+    headers={
+        'Content-Type': 'application/json',
+${keyLine}
+    },
+    json=${pyLiteral(parsed)},
+    timeout=30,
+)
+print(resp.status_code, resp.text)`
+    }
+    return `import requests
+
+resp = requests.get(
+    '${url}',
+    params=${pyLiteral(parsed)},
+    headers={
+${keyLine}
+    },
+    timeout=30,
+)
+print(resp.status_code, resp.text)`
+  }, [apiKey, method, parsed, flowId, version])
+
+  /** Run45-B：JavaScript（fetch）示例——await 读响应 + .then/.catch 错误处理 */
+  const buildJs = useCallback((): string => {
+    const auth = apiKey.trim() || getToken() || ''
+    const url = openApiUrl(flowId!, version)
+    const keyLine = `    'X-API-Key': '${auth}',`
+    if (method === 'POST') {
+      return `fetch('${url}', {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+${keyLine}
+  },
+  body: JSON.stringify(${JSON.stringify(parsed)}),
+})
+  .then(async (resp) => {
+    const data = await resp.json()
+    console.log(resp.status, data)
+  })
+  .catch((err) => console.error('调用失败：', err))`
+    }
+    const qs = buildQueryString()
+    return `fetch('${url}${qs ? `?${qs}` : ''}', {
+  method: 'GET',
+  headers: {
+${keyLine}
+  },
+})
+  .then(async (resp) => {
+    const data = await resp.json()
+    console.log(resp.status, data)
+  })
+  .catch((err) => console.error('调用失败：', err))`
+  }, [apiKey, method, parsed, buildQueryString, flowId, version])
+
+  const exampleCode = useMemo(() => {
+    if (lang === 'python') return buildPython()
+    if (lang === 'js') return buildJs()
+    return buildCurl()
+  }, [lang, buildPython, buildJs, buildCurl])
+
+  const copyExample = async () => {
     try {
-      await navigator.clipboard.writeText(buildCurl())
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
+      await navigator.clipboard.writeText(exampleCode)
+      setCopiedLang((s) => ({ ...s, [lang]: true }))
+      setTimeout(() => setCopiedLang((s) => ({ ...s, [lang]: false })), 1500)
     } catch {
       setNotice('复制失败：浏览器未授予剪贴板权限')
     }
@@ -335,6 +423,7 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
             <div className="flex items-end">
               <Segmented
                 value={method}
+                testIdPrefix="debug-method"
                 options={[
                   { value: 'POST', label: 'POST' },
                   { value: 'GET', label: 'GET' },
@@ -426,9 +515,6 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
             <button onClick={call} disabled={calling || !flowId || !version} className="btn btn-primary px-5">
               {calling ? '调用中…' : '▶ 调用'}
             </button>
-            <button onClick={copyCurl} disabled={!flowId || !version} className="btn btn-ghost px-4">
-              {copied ? '✓ 已复制' : '复制 curl'}
-            </button>
             <button
               onClick={() => setShowDoc((v) => !v)}
               disabled={!doc}
@@ -448,6 +534,41 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
           </div>
           <div className="text-[11px] leading-relaxed text-[var(--text-3)]">
             大结果集用 <code className="font-mono text-[var(--text-2)]">stream=1</code>（响应流式输出，超 1 万行截断并在 meta 提示），配合 CSV 导出全量
+          </div>
+
+          {/* 调用示例：三语言 tab（Run45-B）——同源生成，仅换代码模板 */}
+          <div className="card overflow-hidden">
+            <div className="flex flex-wrap items-center gap-3 border-b border-[var(--border)] px-4 py-2.5">
+              <Segmented
+                value={lang}
+                testIdPrefix="lang-tab"
+                options={[
+                  { value: 'curl', label: 'curl' },
+                  { value: 'python', label: 'Python' },
+                  { value: 'js', label: 'JavaScript' },
+                ]}
+                onChange={setLang}
+              />
+              <span className="text-[11px] text-[var(--text-3)]">同一鉴权与参数，复制即用</span>
+              <button
+                data-testid={`debug-copy-example-${lang}`}
+                onClick={copyExample}
+                disabled={!flowId || !version}
+                className="ml-auto rounded px-2 py-1 text-[11px] text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] disabled:opacity-50"
+                title="复制当前语言调用示例"
+              >
+                {copiedLang[lang] ? '✓ 已复制' : '复制'}
+              </button>
+            </div>
+            {flowId && version ? (
+              <pre data-testid="debug-example-code" className="max-h-[300px] overflow-auto bg-[var(--bg0)] p-4 font-mono text-[12px] leading-relaxed text-[var(--text)]">
+                {exampleCode}
+              </pre>
+            ) : (
+              <div className="bg-[var(--bg0)] px-4 py-6 text-center text-[12px] text-[var(--text-3)]">
+                选择流程与已发布版本后生成调用示例
+              </div>
+            )}
           </div>
 
           {/* 响应区 */}
