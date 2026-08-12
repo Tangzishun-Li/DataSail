@@ -3499,6 +3499,9 @@ function WebhookDialog({
   const [expandedDelivId, setExpandedDelivId] = useState<number | null>(null)
   /** Run32-E：投递状态筛选 tab（all / success / failed），切换时重载第一页 */
   const [delivFilter, setDelivFilter] = useState<'all' | 'success' | 'failed'>('all')
+  /** Run36-B：失败投递手动重试——确认弹窗目标 + 重试中按钮 loading 态（单条） */
+  const [confirmRetryDelivId, setConfirmRetryDelivId] = useState<number | null>(null)
+  const [retryingDelivId, setRetryingDelivId] = useState<number | null>(null)
 
   const load = async () => {
     setErr('')
@@ -3543,6 +3546,22 @@ function WebhookDialog({
     setDelivFilter(f)
     setExpandedDelivId(null)
     void loadDeliveries(0, f)
+  }
+
+  /** Run36-B：失败投递手动重试——确认后调端点，成功刷新第一页 + toast；
+   * 失败（含 409 已重试/404）同样刷新列表，让「已重试」标记与按钮回到真实状态。 */
+  const retryDelivery = async (deliveryId: number) => {
+    setConfirmRetryDelivId(null)
+    setRetryingDelivId(deliveryId)
+    try {
+      await webhookApi.retryDelivery(flowId, deliveryId)
+      toast.success('重试成功，投递已重新执行')
+    } catch (e: any) {
+      toast.error(e.message || '重试失败，请稍后再试')
+    } finally {
+      setRetryingDelivId(null)
+      await loadDeliveries(0)
+    }
   }
 
   const create = async () => {
@@ -3877,6 +3896,22 @@ function WebhookDialog({
                       </span>
                       <span className="text-[#6f6f78]">第 {d.attempts} 次尝试</span>
                       {d.latency_ms > 0 && <span className="text-[#6f6f78]">{d.latency_ms} ms</span>}
+                      {/* Run36-B：失败未重试行 →「重试」按钮（确认弹窗）；已重试 → 标记 + 隐藏按钮 */}
+                      {d.status === 'failed' &&
+                        (d.retried_at ? (
+                          <span className="badge badge-amber" data-testid={`delivery-retried-${d.id}`}>
+                            已重试
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => setConfirmRetryDelivId(d.id)}
+                            disabled={retryingDelivId !== null}
+                            className="rounded-full border border-[var(--accent)] px-2 py-0.5 text-[10px] text-[var(--accent)] transition-colors hover:bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] disabled:cursor-wait disabled:opacity-60"
+                            data-testid={`delivery-retry-${d.id}`}
+                          >
+                            {retryingDelivId === d.id ? '重试中…' : '重试'}
+                          </button>
+                        ))}
                       <span className="ml-auto shrink-0 text-[10px] text-[#6f6f78]">{fmtTime(d.created_at)}</span>
                     </div>
                     {/* Run32-E：失败项可展开——响应状态码 + 失败原因片段（代码块样式）；成功项仅行内状态码 */}
@@ -3960,6 +3995,30 @@ function WebhookDialog({
                 className="rounded-lg bg-[var(--accent)] px-4 py-1.5 text-[13px] font-medium text-white hover:bg-[var(--accent-active)]"
               >
                 确认
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {/* Run36-B：失败投递手动重试 二次确认 */}
+      {confirmRetryDelivId !== null && (
+        <Modal title="重试投递" onClose={() => setConfirmRetryDelivId(null)}>
+          <div className="p-4" data-testid="delivery-retry-confirm">
+            <p className="text-[13px] leading-relaxed text-[var(--text)]">
+              将使用原入参与版本重新执行该次投递（仅重发，不重新触发流程），
+              成功后生成一条新的投递记录，原失败记录保留可追溯。确定重试吗？
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button onClick={() => setConfirmRetryDelivId(null)} className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-[13px] text-[var(--text)] hover:bg-[var(--bg3)]">
+                取消
+              </button>
+              <button
+                onClick={() => void retryDelivery(confirmRetryDelivId)}
+                disabled={retryingDelivId !== null}
+                className="rounded-lg bg-[var(--accent)] px-4 py-1.5 text-[13px] font-medium text-white hover:bg-[var(--accent-active)] disabled:cursor-wait disabled:opacity-60"
+                data-testid="delivery-retry-confirm-ok"
+              >
+                {retryingDelivId !== null ? '重试中…' : '确认重试'}
               </button>
             </div>
           </div>
