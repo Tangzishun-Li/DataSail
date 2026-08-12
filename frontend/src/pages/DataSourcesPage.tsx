@@ -11,7 +11,7 @@ import type { DataSource, TableSchema } from '../types'
 
 const EMPTY = { name: '', db_type: 'mysql', host: '', port: 3306, database: '', username: '', password: '', options: {}, tags: [] }
 
-const DB_LABELS: Record<string, string> = { mysql: 'MySQL', postgresql: 'PostgreSQL', sqlite: 'SQLite' }
+const DB_LABELS: Record<string, string> = { mysql: 'MySQL', postgresql: 'PostgreSQL', sqlite: 'SQLite', mssql: 'SQL Server' }
 
 /** F4 标签输入：回车 / 逗号（中英文）生成 chip，可点 × 删除，退格删最后一个 */
 function TagInput({ value, onChange }: { value: string[]; onChange: (tags: string[]) => void }) {
@@ -66,12 +66,13 @@ function TagInput({ value, onChange }: { value: string[]; onChange: (tags: strin
   )
 }
 
-/** 类型徽章：色点 + 弱底色（MySQL 蓝 / PostgreSQL 紫 / SQLite 青） */
-const DB_DOT: Record<string, string> = { mysql: '#3b82f6', postgresql: '#8b5cf6', sqlite: '#14b8a6' }
+/** 类型徽章：色点 + 弱底色（MySQL 蓝 / PostgreSQL 紫 / SQLite 青 / SQL Server 红） */
+const DB_DOT: Record<string, string> = { mysql: '#3b82f6', postgresql: '#8b5cf6', sqlite: '#14b8a6', mssql: '#cc2927' }
 const DB_BADGE: Record<string, string> = {
   mysql: 'border-[rgba(59,130,246,0.4)] bg-[rgba(59,130,246,0.12)] text-[var(--text-info)]',
   postgresql: 'border-[rgba(139,92,246,0.4)] bg-[rgba(139,92,246,0.12)] text-[var(--text-violet)]',
   sqlite: 'border-[rgba(20,184,166,0.4)] bg-[rgba(20,184,166,0.12)] text-[var(--text-teal)]',
+  mssql: 'border-[rgba(204,41,39,0.4)] bg-[rgba(204,41,39,0.12)] text-[var(--text-danger)]',
 }
 
 /** W1：表名/列名一键复制图标（样式对齐 ApiKeysPage 复制先例） */
@@ -941,9 +942,14 @@ export default function DataSourcesPage() {
             <input autoFocus className="input sm:col-span-2" placeholder="名称（必填）" value={form.name} onChange={(e) => set('name', e.target.value)} required />
             <Select
               value={form.db_type}
-              options={['mysql', 'postgresql', 'sqlite']}
+              options={['mysql', 'postgresql', 'sqlite', 'mssql']}
               optionLabels={DB_LABELS}
-              onChange={(v) => set('db_type', v)}
+              onChange={(v) => {
+                // Run40-D：切到 SQL Server 时若端口还是其它方言默认值，自动换成 1433（用户手填值不动）。
+                // 注意必须单次 setForm：两次 set 会用同一份旧 form 闭包互相覆盖（db_type 被重置回旧值）。
+                const nextPort = v === 'mssql' && (form.port === 3306 || form.port === 5432 || form.port === 0) ? 1433 : form.port
+                setForm({ ...form, db_type: v, port: nextPort })
+              }}
               searchable={false}
             />
             <TagInput value={form.tags || []} onChange={(tags) => set('tags', tags)} />
@@ -1031,7 +1037,7 @@ export default function DataSourcesPage() {
                       }
                     }}
                   />
-                  <p className="mt-1 text-[11px] text-[var(--text-3)]">仅网络型数据源（MySQL / PostgreSQL）生效；超时后连接直接失败，不再无限等待。</p>
+                  <p className="mt-1 text-[11px] text-[var(--text-3)]">仅网络型数据源（MySQL / PostgreSQL / SQL Server）生效；超时后连接直接失败，不再无限等待。</p>
                 </div>
               )}
             </div>

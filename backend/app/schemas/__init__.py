@@ -95,7 +95,7 @@ def _validate_ds_options(options: dict[str, Any] | None) -> dict[str, Any] | Non
 
 class DataSourceCreate(BaseModel):
     name: str
-    db_type: str = Field(pattern="^(mysql|postgresql|sqlite)$")
+    db_type: str = Field(pattern="^(mysql|postgresql|sqlite|mssql)$")
     host: str = ""
     port: int = 0
     database: str = ""
@@ -114,7 +114,7 @@ class DataSourcePatch(BaseModel):
     """局部更新：字段均可选；password 留空/None = 保持原密码不变（避免回显密文）。"""
 
     name: str | None = None
-    db_type: str | None = Field(default=None, pattern="^(mysql|postgresql|sqlite)$")
+    db_type: str | None = Field(default=None, pattern="^(mysql|postgresql|sqlite|mssql)$")
     host: str | None = None
     port: int | None = None
     database: str | None = None

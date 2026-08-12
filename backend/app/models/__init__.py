@@ -57,7 +57,7 @@ class DataSource(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(128))
-    db_type: Mapped[str] = mapped_column(String(16))  # mysql / postgresql / sqlite
+    db_type: Mapped[str] = mapped_column(String(16))  # mysql / postgresql / sqlite / mssql
     host: Mapped[str] = mapped_column(String(128), default="")
     port: Mapped[int] = mapped_column(Integer, default=0)
     database: Mapped[str] = mapped_column(String(128), default="")

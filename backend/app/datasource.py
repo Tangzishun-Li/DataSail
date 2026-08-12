@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import quote_plus
 
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import Engine, create_engine, inspect, text
 
 from .security import decrypt_secret
 
@@ -24,8 +24,8 @@ def _effective_connect_timeout(ds) -> int:
     return raw
 
 
-def build_engine_from_record(ds) -> object:
-    """根据 DataSource ORM 记录构建 engine。db_type: mysql / postgresql / sqlite
+def build_engine_from_record(ds) -> Engine:
+    """根据 DataSource ORM 记录构建 engine。db_type: mysql / postgresql / sqlite / mssql
 
     用户名/密码/库名一律 URL 编码：密码含 @ : / % 等特殊字符时，
     不编码会让 SQLAlchemy 解析错位（报 ValueError 并把密码片段带进错误信息），
@@ -41,6 +41,11 @@ def build_engine_from_record(ds) -> object:
         url = f"mysql+pymysql://{user}:{passwd}@{ds.host}:{ds.port or 3306}/{quote_plus(ds.database)}?charset=utf8mb4&connect_timeout={connect_timeout}"
     elif ds.db_type == "postgresql":
         url = f"postgresql+psycopg://{user}:{passwd}@{ds.host}:{ds.port or 5432}/{quote_plus(ds.database)}?connect_timeout={connect_timeout}"
+    elif ds.db_type == "mssql":
+        # Run40-D SQL Server：pymssql 无 connect_timeout 参数名，等价语义是 login_timeout
+        # （覆盖 TCP 握手/登录阶段，秒）；charset=utf8 让 FreeTDS 走 UTF-8 收发中文。
+        # SQLAlchemy mssql+pymssql 方言会把 URL query 原样并入 pymssql.connect() 参数。
+        url = f"mssql+pymssql://{user}:{passwd}@{ds.host}:{ds.port or 1433}/{quote_plus(ds.database)}?charset=utf8&login_timeout={connect_timeout}"
     elif ds.db_type == "sqlite":
         url = f"sqlite:///{ds.options.get('path', ds.database)}"
     else:
@@ -59,7 +64,7 @@ def test_connection(ds) -> tuple[bool, str]:
         return False, f"{type(exc).__name__}: {exc}"
 
 
-def build_engine_map(datasource_records: list) -> dict[int, object]:
+def build_engine_map(datasource_records: list) -> dict[int, Engine]:
     """批量构建 {ds_id: engine}，供引擎使用。"""
     return {ds.id: build_engine_from_record(ds) for ds in datasource_records}
 
@@ -86,8 +91,9 @@ def safe_connection_provider(engine_map: dict[int, object]):
 def list_table_structure(ds) -> list[dict[str, Any]]:
     """列出数据源的表结构：表名 + 每表字段（名称/类型/可空/主键/默认值）+ 行数。
 
-    用 SQLAlchemy Inspector 统一三种方言（mysql/pg 走 information_schema，
-    sqlite 走 sqlite_master + PRAGMA table_info），单条代码路径无需分叉。
+    用 SQLAlchemy Inspector 统一四种方言（mysql/pg 走 information_schema，
+    sqlite 走 sqlite_master + PRAGMA table_info，mssql 走 sys 目录视图），
+    单条代码路径无需分叉。
     行数用 COUNT(*) 统计，单表失败时置 null 不阻断整体返回。
     """
     engine = build_engine_from_record(ds)
