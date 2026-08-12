@@ -28,11 +28,12 @@ router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 
 class AlertConfigIn(BaseModel):
-    """PATCH 入参：三个通道 URL 全可选。缺省不改；空串 = 清除（恢复 env 值）。"""
+    """PATCH 入参：各通道 URL 全可选。缺省不改；空串 = 清除（恢复 env 值）。"""
 
     alert_webhook_url: str | None = Field(default=None, max_length=1024)
     alert_wecom_webhook_url: str | None = Field(default=None, max_length=1024)
     alert_dingtalk_webhook_url: str | None = Field(default=None, max_length=1024)
+    alert_feishu_webhook_url: str | None = Field(default=None, max_length=1024)
 
 
 def _mask_url(url: str) -> str:
