@@ -45,6 +45,55 @@ import type { NodeType } from '../types'
  * 但页面级 Ctrl+S 无目标守卫，需显式检查本标志。 */
 export const nodeSearchActive = { current: false }
 
+/* ---------- Run33-D：画布左右面板开合动画 ----------
+ * 三态机 open → closing → closed：
+ *  - open：面板挂载，宽度 ds-side-open（240/300px），内容 ds-fade-in 淡入；
+ *  - closing：点击折叠后面板保持挂载 SIDE_PANEL_DUR_MS，宽度过渡到 28px +
+ *    内容 ds-fade-out 淡出，结束后切 closed 卸载面板、换 w-7 纵向页签；
+ *  - closed：仅纵向页签（w-7=28px），点击展开回到 open。
+ * prefers-reduced-motion：close() 直切 closed（跳过 closing，无动画 class）。
+ * 时长与 index.css .ds-side 的 width transition 保持一致。 */
+const SIDE_PANEL_DUR_MS = 180
+
+type SidePhase = 'open' | 'closing' | 'closed'
+
+function useSidePanel(initial: boolean) {
+  const [phase, setPhase] = useState<SidePhase>(initial ? 'open' : 'closed')
+  const phaseRef = useRef(phase)
+  phaseRef.current = phase
+  const timerRef = useRef<number | null>(null)
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    },
+    [],
+  )
+  const open = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+    setPhase('open')
+  }, [])
+  const close = useCallback(() => {
+    if (phaseRef.current !== 'open') return
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setPhase('closed')
+      return
+    }
+    setPhase('closing')
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null
+      setPhase('closed')
+    }, SIDE_PANEL_DUR_MS)
+  }, [])
+  const toggle = useCallback(() => {
+    if (phaseRef.current === 'open') close()
+    else open()
+  }, [close, open])
+  return { phase, open, close, toggle, isOpen: phase === 'open' }
+}
+
 /* ---------- UI-T6：画布级样式（本组件自注入一次：框选虚线框 / 节点位移平滑过渡 / 缩放控件圆角 / 小地图圆角） ---------- */
 let canvasStylesInjected = false
 function ensureCanvasStyles() {
@@ -571,8 +620,15 @@ export default function FlowCanvas({
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [selected, setSelected] = useState<{ kind: 'node' | 'edge' | 'group'; id: string } | null>(null)
-  const [paletteOpen, setPaletteOpen] = useState(true)
-  const [panelOpen, setPanelOpen] = useState(true)
+  /* Run33-D：左右面板开合三态机（open/closing/closed，含宽度过渡与内容渐隐；isOpen 供功能区开关态） */
+  const palette = useSidePanel(true)
+  const panel = useSidePanel(true)
+  const paletteOpen = palette.isOpen
+  const panelOpen = panel.isOpen
+  /* 稳定引用（useCallback 恒等），供事件监听 effect 的依赖数组使用 */
+  const openPanel = panel.open
+  const togglePalette = palette.toggle
+  const togglePanel = panel.toggle
   const [minimapOn, setMinimapOn] = useState(true)
   /* Run33-A：小地图拖拽后的位置（画布容器内 left/top；null = 未拖拽过，用默认右下角锚点）。
    * 初始值读 localStorage（getMinimapPosPref），刷新/重开不丢；minimapOn 开关不影响记忆位置。 */
@@ -2187,13 +2243,13 @@ export default function FlowCanvas({
       // 同步 React Flow 选中态（节点卡片出现高亮边框，属性面板联动）
       setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === id })))
       // B2：focus-node 定位时展开属性面板（试运行参数栏「去开始节点添加参数」入口）
-      setPanelOpen(true)
+      openPanel()
       const n = nodesRef.current.find((x) => x.id === id)
       if (n) setCenter(n.position.x + 95, n.position.y + 40, { zoom: Math.max(getZoom() || 1, 0.9), duration: 400 })
     }
     window.addEventListener('datasail:focus-node', onFocusNode)
     return () => window.removeEventListener('datasail:focus-node', onFocusNode)
-  }, [setCenter, getZoom, setNodes])
+  }, [setCenter, getZoom, setNodes, openPanel])
 
   /* ---------- C1：左下角缩放百分比显示（onMove 节流更新，避免高频 setState 重渲染） ---------- */
   const [zoomPct, setZoomPct] = useState(() => Math.round((getZoom() || 1) * 100))
@@ -2267,8 +2323,8 @@ export default function FlowCanvas({
     const onAlign = (e: Event) => alignSelection((e as CustomEvent).detail as AlignKind)
     const onDistribute = (e: Event) => distributeSelection((e as CustomEvent).detail as DistributeKind)
     const onLayoutSelection = () => layoutSelection()
-    const onTogglePalette = () => setPaletteOpen((v) => !v)
-    const onTogglePanel = () => setPanelOpen((v) => !v)
+    const onTogglePalette = () => togglePalette()
+    const onTogglePanel = () => togglePanel()
     const onToggleMinimap = () => setMinimapOn((v) => !v)
     const onToggleRunResult = () => setRunResultOn((v) => !v)
     const onToggleBranchLabels = () => setBranchLabelsOn((v) => !v)
@@ -2304,7 +2360,7 @@ export default function FlowCanvas({
       window.removeEventListener('datasail:toggle-run-result', onToggleRunResult)
       window.removeEventListener('datasail:toggle-branch-labels', onToggleBranchLabels)
     }
-  }, [undo, redo, onChange, onValidationError, deleteSelected, copySelection, pasteNodes, alignSelection, distributeSelection, layoutSelection, runAutoLayout])
+  }, [undo, redo, onChange, onValidationError, deleteSelected, copySelection, pasteNodes, alignSelection, distributeSelection, layoutSelection, runAutoLayout, togglePalette, togglePanel])
 
   // 面板开关状态变化 → 通知功能区按钮显示开关状态
   useEffect(() => {
@@ -2585,34 +2641,46 @@ export default function FlowCanvas({
   return (
     <FlowNodeActionsContext.Provider value={flowNodeActions}>
       <div className="flex h-full">
-        {/* 左侧节点库（可折叠；自身滚动，不撑高页面）——Run25-B：沉浸式全屏时整块隐藏（开关状态保留） */}
-      {!immersive && (paletteOpen ? (
-        <div className="relative h-full">
-          <NodePalette />
-          <button
-            onClick={() => setPaletteOpen(false)}
-            className="absolute -right-[9px] top-2 z-20 flex h-5 w-[18px] items-center justify-center rounded-r border border-l-0 border-[var(--border)] bg-[var(--bg2)] text-[var(--text-3)] hover:bg-[var(--bg3)] hover:text-[var(--text)]"
-            title="收起节点库"
-            aria-label="收起节点库"
+        {/* 左侧节点库（可折叠；自身滚动，不撑高页面）——Run25-B：沉浸式全屏时整块隐藏（开关状态保留）
+          Run33-D：开合动画——ds-side 宽度过渡 180ms + 内容 ds-fade-in/out；折叠后换 w-7 纵向页签 */}
+      {!immersive && (
+        <div className="relative flex h-full">
+          <div
+            data-testid="ds-side-left"
+            className={`ds-side ds-side-left${palette.phase === 'open' ? ' ds-side-open' : palette.phase === 'closing' ? ' ds-side-closing' : ' ds-side-closed'}`}
           >
-            <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
-              <path d="M5 1L2 4l3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
+            {palette.phase === 'closed' ? (
+              <button
+                onClick={palette.open}
+                className="group flex h-full w-7 flex-col items-center gap-2 border-r border-[var(--border)] bg-[var(--bg1)] py-2 text-[var(--text-3)] transition-colors hover:text-[var(--text)]"
+                title="展开节点库"
+                aria-label="展开节点库"
+              >
+                <svg width="10" height="10" viewBox="0 0 8 8" fill="none" className="transition-transform duration-150 group-hover:scale-110 group-active:scale-90">
+                  <path d="M3 1l3 3-3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                <span className="text-[9px] [writing-mode:vertical-lr] tracking-widest">节点库</span>
+              </button>
+            ) : (
+              <div className={`h-full${palette.phase === 'open' ? ' ds-fade-in' : ' ds-fade-out'}`}>
+                <NodePalette />
+              </div>
+            )}
+          </div>
+          {palette.phase === 'open' && (
+            <button
+              onClick={palette.close}
+              className="group absolute -right-[9px] top-2 z-20 flex h-5 w-[18px] items-center justify-center rounded-r border border-l-0 border-[var(--border)] bg-[var(--bg2)] text-[var(--text-3)] transition-colors hover:bg-[var(--bg3)] hover:text-[var(--text)]"
+              title="收起节点库"
+              aria-label="收起节点库"
+            >
+              <svg width="8" height="8" viewBox="0 0 8 8" fill="none" className="transition-transform duration-150 group-hover:scale-110 group-active:scale-90">
+                <path d="M5 1L2 4l3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          )}
         </div>
-      ) : (
-        <button
-          onClick={() => setPaletteOpen(true)}
-          className="flex w-7 shrink-0 flex-col items-center gap-2 border-r border-[var(--border)] bg-[var(--bg1)] py-2 text-[var(--text-3)] hover:text-[var(--text)]"
-          title="展开节点库"
-          aria-label="展开节点库"
-        >
-          <svg width="10" height="10" viewBox="0 0 8 8" fill="none">
-            <path d="M3 1l3 3-3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          <span className="text-[9px] [writing-mode:vertical-lr] tracking-widest">节点库</span>
-        </button>
-      ))}
+      )}
 
       {/* 画布 */}
       <div
@@ -3348,49 +3416,61 @@ export default function FlowCanvas({
         </div>
       </div>
 
-      {/* 右侧属性面板（可折叠，拉通到底）——Run25-B：沉浸式全屏时整块隐藏（开关状态保留） */}
-      {!immersive && (panelOpen ? (
-        <div className="relative h-full">
-          <PropertyPanel
-            nodes={nodes}
-            edges={edges}
-            node={selectedNode}
-            edge={selectedEdge}
-            onUpdateNode={updateNode}
-            onUpdateEdgeCondition={updateEdgeCondition}
-            onDelete={deleteSelected}
-            fieldNotes={fieldNotes}
-            onOpenFieldNotes={onOpenFieldNotes}
-            upstreamFields={upstreamFields}
-
-            schemasByNode={schemasByNode}
-            flowId={flowId}
-            flows={flows}
-          />
-          <button
-            onClick={() => setPanelOpen(false)}
-            className="absolute -left-[9px] top-2 z-20 flex h-5 w-[18px] items-center justify-center rounded-l border border-r-0 border-[var(--border)] bg-[var(--bg2)] text-[var(--text-3)] hover:bg-[var(--bg3)] hover:text-[var(--text)]"
-            title="收起属性面板"
-            aria-label="收起属性面板"
+      {/* 右侧属性面板（可折叠，拉通到底）——Run25-B：沉浸式全屏时整块隐藏（开关状态保留）
+          Run33-D：开合动画同左节点库（ds-side 宽度过渡 180ms + 内容 ds-fade-in/out） */}
+      {!immersive && (
+        <div className="relative flex h-full">
+          {panel.phase === 'open' && (
+            <button
+              onClick={panel.close}
+              className="group absolute -left-[9px] top-2 z-20 flex h-5 w-[18px] items-center justify-center rounded-l border border-r-0 border-[var(--border)] bg-[var(--bg2)] text-[var(--text-3)] transition-colors hover:bg-[var(--bg3)] hover:text-[var(--text)]"
+              title="收起属性面板"
+              aria-label="收起属性面板"
+            >
+              <svg width="8" height="8" viewBox="0 0 8 8" fill="none" className="transition-transform duration-150 group-hover:scale-110 group-active:scale-90">
+                <path d="M3 1l3 3-3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          )}
+          <div
+            data-testid="ds-side-right"
+            className={`ds-side ds-side-right${panel.phase === 'open' ? ' ds-side-open' : panel.phase === 'closing' ? ' ds-side-closing' : ' ds-side-closed'}`}
           >
-            <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
-              <path d="M3 1l3 3-3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
+            {panel.phase === 'closed' ? (
+              <button
+                onClick={panel.open}
+                className="group flex h-full w-7 flex-col items-center gap-2 border-l border-[var(--border)] bg-[var(--bg1)] py-2 text-[var(--text-3)] transition-colors hover:text-[var(--text)]"
+                title="展开属性面板"
+                aria-label="展开属性面板"
+              >
+                <svg width="10" height="10" viewBox="0 0 8 8" fill="none" className="transition-transform duration-150 group-hover:scale-110 group-active:scale-90">
+                  <path d="M5 1L2 4l3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                <span className="text-[9px] [writing-mode:vertical-lr] tracking-widest">属性</span>
+              </button>
+            ) : (
+              <div className={`h-full${panel.phase === 'open' ? ' ds-fade-in' : ' ds-fade-out'}`}>
+                <PropertyPanel
+                  nodes={nodes}
+                  edges={edges}
+                  node={selectedNode}
+                  edge={selectedEdge}
+                  onUpdateNode={updateNode}
+                  onUpdateEdgeCondition={updateEdgeCondition}
+                  onDelete={deleteSelected}
+                  fieldNotes={fieldNotes}
+                  onOpenFieldNotes={onOpenFieldNotes}
+                  upstreamFields={upstreamFields}
+
+                  schemasByNode={schemasByNode}
+                  flowId={flowId}
+                  flows={flows}
+                />
+              </div>
+            )}
+          </div>
         </div>
-      ) : (
-        <button
-          onClick={() => setPanelOpen(true)}
-          className="flex w-7 shrink-0 flex-col items-center gap-2 border-l border-[var(--border)] bg-[var(--bg1)] py-2 text-[var(--text-3)] hover:text-[var(--text)]"
-          title="展开属性面板"
-          aria-label="展开属性面板"
-        >
-          <svg width="10" height="10" viewBox="0 0 8 8" fill="none">
-            <path d="M5 1L2 4l3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          <span className="text-[9px] [writing-mode:vertical-lr] tracking-widest">属性</span>
-        </button>
-      ))}
+      )}
 
       {/* C5 创建/编辑分组弹窗（命名 + 选色） */}
       {groupModal && (
