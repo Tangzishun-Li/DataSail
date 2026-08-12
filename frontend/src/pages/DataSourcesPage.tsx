@@ -313,6 +313,11 @@ export default function DataSourcesPage() {
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [batchBusy, setBatchBusy] = useState(false)
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
+  /** Run31-F 复制数据源：dupSource=待复制的源（弹窗打开），dupDone=复制成功后的新数据源（成功面板 + 一键跳转编辑） */
+  const [dupSource, setDupSource] = useState<DataSource | null>(null)
+  const [dupName, setDupName] = useState('')
+  const [dupBusy, setDupBusy] = useState(false)
+  const [dupDone, setDupDone] = useState<DataSource | null>(null)
 
   const load = async () => {
     setLoading(true)
@@ -576,6 +581,50 @@ export default function DataSourcesPage() {
     } finally {
       setBatchBusy(false)
     }
+  }
+
+  /** Run31-F：打开复制弹窗（名称预填「原名（副本）」，可改） */
+  const openDuplicate = (ds: DataSource) => {
+    setDupSource(ds)
+    setDupName(`${ds.name}（副本）`)
+    setDupDone(null)
+    setDupBusy(false)
+  }
+
+  const closeDuplicate = () => {
+    if (dupBusy) return
+    setDupSource(null)
+    setDupDone(null)
+  }
+
+  /** Run31-F：调用复制端点 → 列表刷新 + toast（提示密码需重新填写）+ 成功面板提供「一键跳转编辑」 */
+  const doDuplicate = async () => {
+    if (!dupSource || dupBusy) return
+    const name = dupName.trim()
+    if (!name) {
+      toast.error('名称不能为空')
+      return
+    }
+    setDupBusy(true)
+    try {
+      const copy = await dataSourceApi.duplicate(dupSource.id, { name })
+      setDupDone(copy)
+      load()
+      toast.success(`已复制为「${copy.name}」：密码未复制，需重新填写`)
+    } catch (err: any) {
+      toast.error(`复制失败：${err.message}`)
+    } finally {
+      setDupBusy(false)
+    }
+  }
+
+  /** Run31-F：复制成功后一键跳转编辑（表单密码留空 → 直接补填） */
+  const dupJumpToEdit = () => {
+    if (!dupDone) return
+    const copy = dupDone
+    setDupSource(null)
+    setDupDone(null)
+    openEdit(copy)
   }
 
   return (
@@ -860,6 +909,9 @@ export default function DataSourcesPage() {
                 <button onClick={() => openEdit(ds)} className="btn text-[11px]">
                   编辑
                 </button>
+                <button onClick={() => openDuplicate(ds)} className="btn text-[11px]" data-testid={`ds-dup-${ds.id}`} title="复制为副本（密码需重新填写）">
+                  复制
+                </button>
                 <button onClick={() => confirmDelete(ds)} className="btn btn-danger text-[11px]">
                   删除
                 </button>
@@ -986,6 +1038,64 @@ export default function DataSourcesPage() {
           onConfirm={batchRemove}
           onClose={() => setBatchDeleteOpen(false)}
         />
+      )}
+
+      {/* Run31-F 复制数据源：确认弹窗（可改名）→ 调用端点 → 列表刷新 + toast + 成功面板「一键跳转编辑」 */}
+      {dupSource && (
+        <Modal title={`复制数据源「${dupSource.name}」`} width={440} onClose={closeDuplicate}>
+          {dupDone ? (
+            <div data-testid="ds-dup-done" className="flex flex-col items-center gap-3 py-4 text-center">
+              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--ok)_15%,transparent)]">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="20 6 9 17 4 12" />
+                </svg>
+              </span>
+              <div className="text-[14px] font-semibold text-[var(--text)]">已复制为「{dupDone.name}」</div>
+              <div className="text-[12px] leading-relaxed text-[var(--text-2)]">
+                连接配置已完整复制，但<strong className="text-[var(--text-danger)]">密码未复制</strong>——如需连接，请重新填写密码（密钥/凭据类字段同理）。
+              </div>
+              <div className="mt-2 flex gap-2">
+                <button onClick={closeDuplicate} className="btn">
+                  留在列表
+                </button>
+                <button onClick={dupJumpToEdit} data-testid="ds-dup-edit" className="btn btn-primary">
+                  去编辑新数据源（填写密码）
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="text-[12px] leading-relaxed text-[var(--text-2)]">
+                将复制「{dupSource.name}」的全部连接配置（类型 / 主机 / 端口 / 库名 / 用户名 / 标签）。
+                密码与密钥<strong className="text-[var(--text-danger)]">不会复制</strong>，复制后需重新填写。
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-[var(--text-3)]">新名称</label>
+                <input
+                  autoFocus
+                  data-testid="ds-dup-name"
+                  className="input"
+                  value={dupName}
+                  onChange={(e) => setDupName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      doDuplicate()
+                    }
+                  }}
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button onClick={closeDuplicate} className="btn" disabled={dupBusy}>
+                  取消
+                </button>
+                <button onClick={doDuplicate} data-testid="ds-dup-confirm" className="btn btn-primary" disabled={dupBusy}>
+                  {dupBusy ? '复制中…' : '复制'}
+                </button>
+              </div>
+            </div>
+          )}
+        </Modal>
       )}
 
       {/* W1：浏览表结构：表列表（表名 + 行数）→ 展开列结构（列名/类型/可空）；表名/列名一键复制；失败态展示后端 detail */}

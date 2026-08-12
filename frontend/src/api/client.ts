@@ -370,6 +370,9 @@ export const dataSourceApi = {
   create: (body: any) => api('/api/datasources', { method: 'POST', body: JSON.stringify(body) }),
   patch: (id: number, body: any) => api(`/api/datasources/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   remove: (id: number) => api(`/api/datasources/${id}`, { method: 'DELETE' }),
+  /** Run31-F：复制数据源（快速克隆）——全量非敏感配置复制、密码留空待重填；name 可选覆盖（缺省自动加「（副本）」后缀） */
+  duplicate: (id: number, body?: { name?: string }) =>
+    api<DataSource>(`/api/datasources/${id}/duplicate`, { method: 'POST', body: JSON.stringify(body ?? {}) }),
   /** Run24-D：批量删除——后端逐条校验归属（越权/不存在跳过），{deleted, skipped} 精确反馈 */
   batchDelete: (ids: number[]) => api<{ deleted: number; skipped: { id: number; reason: string }[] }>('/api/datasources/batch-delete', { method: 'POST', body: JSON.stringify({ ids }) }),
   test: (id: number) => api(`/api/datasources/${id}/test`, { method: 'POST' }),
