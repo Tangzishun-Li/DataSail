@@ -335,6 +335,17 @@ class HttpSourceConfig(BaseModel):
     响应解析规则：
       - data_path 为空时：JSON 数组 → 多行；JSON 对象 → 单行
       - data_path 非空（如 "data.items"）：先按点路径提取再按上述规则解析
+
+    Run38-A 分页抓取（默认关闭，老 DSL 零感知）：
+      pagination = "none" 走单次请求（与旧行为逐字节一致）；
+      "offset"  循环翻页：每轮 URL 写 offset_param（偏移 = 页序号×page_size）
+                或 page_param（页码 1/2/3…），page_size > 0 时同时写
+                page_size_param=page_size；直到返回行数 < page_size（页大小
+                为 0 时按空页判定）或达到 max_pages；
+      "cursor"  循环翻页：每轮把上一轮响应里探测到的游标写入 cursor_param，
+                无游标/游标为空停止；
+      "next_url" 循环翻页：按 next_url_path 取响应中的下一页完整 URL 直接请求，
+                无值停止；下一页 URL 与当前 URL 字节相同立即停止（防死循环）。
     """
 
     method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "GET"
@@ -346,6 +357,23 @@ class HttpSourceConfig(BaseModel):
     # 响应提取路径（点分路径，如 "data.items"；空 = 响应整体）
     data_path: str = ""
     timeout: float = 10.0
+    # ---------- Run38-A：分页抓取（默认 none = 关闭，老 DSL 零感知） ----------
+    pagination: Literal["none", "offset", "cursor", "next_url"] = "none"
+    # 每页条数；0 = 用接口默认页大小（offset 模式按空页判定结束）
+    page_size: int = 0
+    # offset 模式的每页条数参数名（limit / page_size 二选一；page_size>0 时写入 URL）
+    page_size_param: str = "limit"
+    # offset 模式偏移参数名（值 = 页序号 × page_size）
+    offset_param: str = "offset"
+    # offset 模式页码参数名（非空时按页码 1/2/3… 翻页，替代偏移量）
+    page_param: str = ""
+    # cursor 模式游标参数名（游标值自动从响应探测 next_cursor/next/cursor 等键）
+    cursor_param: str = "cursor"
+    # next_url 模式响应中下一页 URL 的点分路径（如 "data.next"；空 = 自动探测
+    # "next" / "next_url" / "links.next" 键）
+    next_url_path: str = ""
+    # 循环页数上限（防死循环；达到时置 warning「已达最大页数 N」）
+    max_pages: int = Field(default=10, ge=1, le=100)
 
 
 class CsvSourceConfig(BaseModel):

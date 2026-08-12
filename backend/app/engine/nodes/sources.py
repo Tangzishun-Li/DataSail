@@ -264,7 +264,61 @@ def _with_timeout(fn, timeout_s: float) -> Any:
 
 # ---------- http_source ----------
 
-def execute_http_source(cfg: HttpSourceConfig, params: dict[str, Any]) -> DataFrame:
+# Run38-A：分页抓取累计行数硬上限（复用 SQL 护栏 max_rows 的截断语义）
+_MAX_HTTP_ROWS = 50_000
+
+
+def _http_fetch(
+    url: str, headers: dict[str, str], data: bytes | None, method: str, timeout: float
+) -> tuple[int, bytes]:
+    """单次 HTTP 请求 → (status, raw)。错误统一转可读 RuntimeError（与旧行为一致）。"""
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        detail = exc.read()[:300].decode("utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {exc.code}: {exc.reason}（{detail}）") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"请求失败: {exc.reason}") from exc
+    except TimeoutError as exc:
+        raise RuntimeError(f"请求超时（{timeout}s）") from exc
+
+
+def _parse_http_response(raw: bytes, status: int, cfg: HttpSourceConfig) -> tuple[Any, list[dict]]:
+    """解析单页响应 → (完整 payload, records)。
+
+    records 按 data_path + 数组/对象规则提取（Run38-A 把原有单页解析逻辑
+    提为内部函数，分页循环内每页复用）；payload 为原始解析结果，
+    供分页游标 / 下一页 URL 探测使用。
+    """
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        snippet = raw[:200].decode("utf-8", errors="replace")
+        raise RuntimeError(f"响应不是合法 JSON（HTTP {status}）: {snippet}") from exc
+
+    if cfg.data_path.strip():
+        try:
+            view = _get_path(payload, cfg.data_path.strip())
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+    else:
+        view = payload
+
+    if isinstance(view, list):
+        records = [r for r in view if isinstance(r, dict)]
+        if len(records) != len(view):
+            raise RuntimeError("HTTP 响应数组含非对象元素，无法转为数据帧")
+    elif isinstance(view, dict):
+        records = [view]
+    else:
+        raise RuntimeError("HTTP 响应既不是对象也不是数组，无法转为数据帧")
+    return payload, records
+
+
+def _execute_http_single(cfg: HttpSourceConfig, params: dict[str, Any]) -> DataFrame:
+    """分页关闭（pagination=none）时的单次请求路径：保持 Run38-A 之前行为。"""
     url = render_text_template(cfg.url, cfg.params, params)
     # URL 中的非 ASCII 字符（如中文参数值）百分号编码，避免请求行编码失败
     url = quote(url, safe="/:?&=#%+,-.@~'")
@@ -275,41 +329,180 @@ def execute_http_source(cfg: HttpSourceConfig, params: dict[str, Any]) -> DataFr
         data = body_text.encode("utf-8")
         headers.setdefault("Content-Type", "application/json")
 
-    req = urllib.request.Request(url, data=data, headers=headers, method=cfg.method)
-    try:
-        with urllib.request.urlopen(req, timeout=cfg.timeout) as resp:
-            raw = resp.read()
-            status = resp.status
-    except urllib.error.HTTPError as exc:
-        detail = exc.read()[:300].decode("utf-8", errors="replace")
-        raise RuntimeError(f"HTTP {exc.code}: {exc.reason}（{detail}）") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"请求失败: {exc.reason}") from exc
-    except TimeoutError as exc:
-        raise RuntimeError(f"请求超时（{cfg.timeout}s）") from exc
-
-    try:
-        payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        snippet = raw[:200].decode("utf-8", errors="replace")
-        raise RuntimeError(f"响应不是合法 JSON（HTTP {status}）: {snippet}") from exc
-
-    if cfg.data_path.strip():
-        try:
-            payload = _get_path(payload, cfg.data_path.strip())
-        except ValueError as exc:
-            raise RuntimeError(str(exc)) from exc
-
-    if isinstance(payload, list):
-        records = [r for r in payload if isinstance(r, dict)]
-        if len(records) != len(payload):
-            raise RuntimeError("HTTP 响应数组含非对象元素，无法转为数据帧")
-    elif isinstance(payload, dict):
-        records = [payload]
-    else:
-        raise RuntimeError("HTTP 响应既不是对象也不是数组，无法转为数据帧")
-
+    status, raw = _http_fetch(url, headers, data, cfg.method, cfg.timeout)
+    _, records = _parse_http_response(raw, status, cfg)
     return DataFrame.from_records(records)
+
+
+def _set_query_param(url: str, name: str, value: str) -> str:
+    """在 URL 查询串中追加或替换 name=value，其它参数原样保留（不重编码）。"""
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit(url)
+    query = parts.query
+    encoded = quote(str(value), safe="")
+    prefix = name + "="
+    if not query:
+        new_query = prefix + encoded
+    else:
+        segs = query.split("&")
+        replaced = False
+        for i, seg in enumerate(segs):
+            if seg.startswith(prefix):
+                segs[i] = prefix + encoded
+                replaced = True
+        if not replaced:
+            segs.append(prefix + encoded)
+        new_query = "&".join(segs)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, new_query, parts.fragment))
+
+
+def _as_str(v: Any) -> str:
+    """标量（str/int/float）转字符串；空值/容器返回空串（视为无游标/无 URL）。"""
+    if v is None or not isinstance(v, (str, int, float)):
+        return ""
+    s = str(v)
+    return s if s else ""
+
+
+# cursor 模式游标探测键（根对象与 data 子对象逐键探测）
+_CURSOR_KEYS = ("next_cursor", "nextCursor", "next_page_token", "nextPageToken", "next", "cursor")
+
+
+def _find_cursor(payload: Any) -> str:
+    """从响应探测下一页游标：根对象与常见的 data 包装子对象。"""
+    if not isinstance(payload, dict):
+        return ""
+    scopes = [payload]
+    data = payload.get("data")
+    if isinstance(data, dict):
+        scopes.append(data)
+    for scope in scopes:
+        for key in _CURSOR_KEYS:
+            v = _as_str(scope.get(key))
+            if v:
+                return v
+    return ""
+
+
+def _find_next_url(payload: Any, path: str) -> str:
+    """按点分路径取下一页完整 URL；路径为空时自动探测 next / next_url / links.next。"""
+    if path.strip():
+        try:
+            return _as_str(_get_path(payload, path.strip()))
+        except ValueError:
+            return ""
+    if not isinstance(payload, dict):
+        return ""
+    for key in ("next_url", "next"):
+        v = _as_str(payload.get(key))
+        if v:
+            return v
+    links = payload.get("links")
+    if isinstance(links, dict):
+        v = _as_str(links.get("next"))
+        if v:
+            return v
+    return ""
+
+
+def execute_http_source(cfg: HttpSourceConfig, params: dict[str, Any]) -> DataFrame:
+    """HTTP 数据源执行：单次请求（none）或分页循环抓取（offset/cursor/next_url）。
+
+    Run38-A 分页语义：
+      - offset：每轮 URL 写 offset_param（偏移 = 页序号×page_size）或 page_param
+        （页码 1/2/3…）；page_size > 0 时同时写 page_size_param=page_size。
+        返回行数 < page_size（页大小 0 时按空页）或达到 max_pages 停止。
+      - cursor：每轮把上一轮响应探测到的游标写入 cursor_param；无游标停止。
+      - next_url：按 next_url_path 取响应中下一页完整 URL 直接请求；无值停止；
+        下一页 URL 与当前 URL 字节相同立即停止并 warning（防死循环）。
+    每轮 records 全部拼进同一 DataFrame；累计超 5 万行截断并置 warning；
+    达到 max_pages 置 warning「已达最大页数 N」。
+    """
+    if cfg.pagination == "none":
+        return _execute_http_single(cfg, params)
+
+    max_pages = cfg.max_pages or 1
+    page_size = cfg.page_size or 0
+    mode = cfg.pagination
+    page_idx = 0
+    done = False
+    truncated = False
+    warnings: list[str] = []
+    all_records: list[dict] = []
+    next_url: str | None = None  # next_url 模式：服务端给出的下一页完整 URL
+    cursor: str = ""  # cursor 模式：上一轮响应探测出的游标
+
+    while page_idx < max_pages:
+        # 每轮渲染 url/headers/body（模板沿用 render_text_template）
+        url = render_text_template(cfg.url, cfg.params, params)
+        url = quote(url, safe="/:?&=#%+,-.@~'")
+        if mode == "offset":
+            if cfg.page_param.strip():
+                url = _set_query_param(url, cfg.page_param.strip(), str(page_idx + 1))
+            elif page_size > 0:
+                url = _set_query_param(url, cfg.offset_param, str(page_idx * page_size))
+            else:
+                # 页大小未知（用接口默认）：按页码递增写入 offset_param，避免重复请求
+                url = _set_query_param(url, cfg.offset_param, str(page_idx + 1))
+            if page_size > 0:
+                url = _set_query_param(url, cfg.page_size_param or "limit", str(page_size))
+        elif mode == "cursor":
+            if cursor:
+                url = _set_query_param(url, cfg.cursor_param, cursor)
+        elif mode == "next_url" and next_url is not None:
+            url = next_url  # 服务端给出的完整 URL，直接请求（不再套模板/编码）
+        headers = {k: render_text_template(v, cfg.params, params) for k, v in cfg.headers.items()}
+        data: bytes | None = None
+        if cfg.method in ("POST", "PUT", "PATCH") and cfg.body.strip():
+            body_text = render_text_template(cfg.body, cfg.params, params)
+            data = body_text.encode("utf-8")
+            headers.setdefault("Content-Type", "application/json")
+
+        status, raw = _http_fetch(url, headers, data, cfg.method, cfg.timeout)
+        payload, records = _parse_http_response(raw, status, cfg)
+
+        all_records.extend(records)
+        if len(all_records) > _MAX_HTTP_ROWS:
+            all_records = all_records[:_MAX_HTTP_ROWS]
+            truncated = True
+            warnings.append(f"结果超过 {_MAX_HTTP_ROWS} 行已截断")
+            done = True
+            break
+
+        if mode == "offset":
+            if page_size > 0:
+                if len(records) < page_size:
+                    done = True
+                    break
+            elif not records:
+                done = True
+                break
+        elif mode == "cursor":
+            cursor = _find_cursor(payload)
+            if not cursor:
+                done = True
+                break
+        elif mode == "next_url":
+            next_url = _find_next_url(payload, cfg.next_url_path)
+            if not next_url:
+                done = True
+                break
+            if next_url == url:
+                warnings.append("下一页 URL 与当前 URL 相同，已停止分页（防死循环）")
+                done = True
+                break
+        page_idx += 1
+
+    if not done:
+        warnings.append(f"已达最大页数 {max_pages}")
+
+    df = DataFrame.from_records(all_records)
+    if truncated:
+        df.truncated = True
+    if warnings:
+        df.warning = "；".join(warnings)
+    return df
 
 
 # ---------- csv_source ----------
