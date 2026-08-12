@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import ast
+import calendar
+import math
 import operator as _op
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Protocol
 
 from ..dsl import ComputeExpr, DataFrame
@@ -103,6 +105,255 @@ def render_sql_final(sql: str, param_map: dict[str, str], params: dict[str, Any]
 
 # ---------- 安全表达式求值 ----------
 
+# Run38-C：表达式内置函数库（全部纯函数、无副作用，供 _SAFE_BUILTINS 白名单注册）。
+# 命名/行为约定：非法输入一律「宽容优先」——能返回合理值就返回，否则原样返回（不抛错），
+# 让数据清洗表达式在脏数据上也能跑完；substr 为 1 基（对齐 SQL SUBSTRING）。
+
+
+def _contains(s: Any, sub: Any) -> bool:
+    """s 是否包含子串 sub（sub 须为字符串；None/非字符串输入返回 False）。"""
+    return isinstance(s, str) and isinstance(sub, str) and sub in s
+
+
+def _startswith(s: Any, prefix: Any) -> bool:
+    return isinstance(s, str) and isinstance(prefix, str) and s.startswith(prefix)
+
+
+def _endswith(s: Any, suffix: Any) -> bool:
+    return isinstance(s, str) and isinstance(suffix, str) and s.endswith(suffix)
+
+
+def _replace(s: Any, old: Any, new: Any) -> Any:
+    """替换全部子串；非字符串输入原样返回。"""
+    if not isinstance(s, str):
+        return s
+    return s.replace("" if old is None else str(old), "" if new is None else str(new))
+
+
+def _split(s: Any, sep: str = ",") -> list:
+    """按分隔符拆为列表（可配合 len/下标使用）；None/非字符串返回空列表。"""
+    if not isinstance(s, str):
+        return []
+    return s.split(sep)
+
+
+def _join(seq: Any, sep: str = "") -> str:
+    """列表/元组拼接为字符串（元素转字符串，None 视为空串）；非序列返回空串。"""
+    if not isinstance(seq, (list, tuple)):
+        return ""
+    return sep.join("" if x is None else str(x) for x in seq)
+
+
+def _substr(s: Any, start: int, length: int | None = None) -> str:
+    """1 基截取（对齐 SQL SUBSTRING）：start=1 取第一个字符；start<1 收敛到 1；
+    length 省略取到末尾，length<=0 返回空串。"""
+    if not isinstance(s, str):
+        return ""
+    try:
+        start_i = max(int(start), 1)
+    except (TypeError, ValueError):
+        return ""
+    if length is None:
+        return s[start_i - 1:]
+    try:
+        n = int(length)
+    except (TypeError, ValueError):
+        return s[start_i - 1:]
+    if n <= 0:
+        return ""
+    return s[start_i - 1 : start_i - 1 + n]
+
+
+def _trim(s: Any) -> Any:
+    """strip 别名：去首尾空白；非字符串原样返回。"""
+    return s.strip() if isinstance(s, str) else s
+
+
+def _pad_left(s: Any, width: int, fill: str = "0") -> str:
+    """左侧补字符到指定宽度（默认补 0，编号补零场景）；None 视为空串，超长不截断。"""
+    if s is None:
+        s = ""
+    if not isinstance(s, str):
+        s = str(s)
+    try:
+        w = int(width)
+    except (TypeError, ValueError):
+        return s
+    if not (isinstance(fill, str) and len(fill) == 1):
+        fill = "0"
+    if len(s) >= w:
+        return s
+    return fill * (w - len(s)) + s
+
+
+def _pad_right(s: Any, width: int, fill: str = " ") -> str:
+    """右侧补字符到指定宽度（默认补空格）；None 视为空串，超长不截断。"""
+    if s is None:
+        s = ""
+    if not isinstance(s, str):
+        s = str(s)
+    try:
+        w = int(width)
+    except (TypeError, ValueError):
+        return s
+    if not (isinstance(fill, str) and len(fill) == 1):
+        fill = " "
+    if len(s) >= w:
+        return s
+    return s + fill * (w - len(s))
+
+
+def _coalesce(*args: Any) -> Any:
+    """返回第一个非 None 参数；全为 None 返回 None。"""
+    for a in args:
+        if a is not None:
+            return a
+    return None
+
+
+def _ifnull(v: Any, default: Any) -> Any:
+    """coalesce 别名：v 为 None 时返回 default。"""
+    return default if v is None else v
+
+
+def _parse_date(v: Any) -> date | datetime | None:
+    """把 ISO 字符串 / datetime / date / 数值时间戳归一为日期对象；失败返回 None。
+
+    数值时间戳：秒级（<1e12）直接转，毫秒级（>=1e12）自动除以 1000。
+    """
+    if isinstance(v, datetime):
+        return v
+    if isinstance(v, date):
+        return v
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        try:
+            ts = float(v)
+            if abs(ts) >= 1e12:
+                ts /= 1000.0
+            return datetime.fromtimestamp(ts)
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(v, str):
+        s = v.strip()
+        if not s:
+            return None
+        for parser in (
+            lambda t: datetime.fromisoformat(t.replace("Z", "+00:00")),
+            lambda t: date.fromisoformat(t),
+        ):
+            try:
+                return parser(s)
+            except ValueError:
+                continue
+    return None
+
+
+def _format_date(v: Any, fmt: str = "%Y-%m-%d") -> Any:
+    """按 fmt 格式化日期；接受 ISO 字符串/datetime/date/数值时间戳，非法输入原样返回。"""
+    d = _parse_date(v)
+    if d is None:
+        return v
+    try:
+        return d.strftime(fmt)
+    except (ValueError, TypeError):
+        return v
+
+
+def _date_add(v: Any, days: int = 0, months: int = 0, years: int = 0) -> Any:
+    """日期加减，返回 ISO 日期字符串；非法输入原样返回。
+
+    月份按日历月进位（1 月 31 日 +1 月 → 2 月末自动收敛，如 2026-02-28）。
+    """
+    d = _parse_date(v)
+    if d is None:
+        return v
+    base = d.date() if isinstance(d, datetime) else d
+    try:
+        days_i, months_i, years_i = int(days), int(months), int(years)
+    except (TypeError, ValueError):
+        return v
+    total_months = months_i + years_i * 12
+    if total_months:
+        m0 = base.year * 12 + (base.month - 1) + total_months
+        y, m = divmod(m0, 12)
+        m += 1
+        day = min(base.day, calendar.monthrange(y, m)[1])
+        base = base.replace(year=y, month=m, day=day)
+    return (base + timedelta(days=days_i)).isoformat()
+
+
+def _floor(x: Any) -> Any:
+    try:
+        return math.floor(x)
+    except (TypeError, ValueError):
+        return x
+
+
+def _ceil(x: Any) -> Any:
+    try:
+        return math.ceil(x)
+    except (TypeError, ValueError):
+        return x
+
+
+def _round_digits(x: Any, n: int = 0) -> Any:
+    """round 显式别名：保留 n 位小数（含 round 原生银行家舍入语义）；无法取整原样返回。"""
+    try:
+        return round(x, int(n))
+    except (TypeError, ValueError):
+        return x
+
+
+def _to_int(v: Any, default: int = 0) -> int:
+    """安全转整数：支持数字与数字字符串（'3.7'→3，' 8 '→8）；失败返回 default。"""
+    if v is None:
+        return default
+    if isinstance(v, bool):
+        return int(v)
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float):
+        return int(v)
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        try:
+            return int(float(str(v).strip()))
+        except (TypeError, ValueError):
+            return default
+
+
+def _to_float(v: Any, default: float = 0.0) -> float:
+    """安全转浮点：支持数字与数字字符串；失败返回 default。"""
+    if v is None:
+        return default
+    if isinstance(v, bool):
+        return float(v)
+    if isinstance(v, (int, float)):
+        return float(v)
+    try:
+        return float(str(v).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def _to_str(v: Any) -> str:
+    """转字符串；None → 空串。"""
+    return "" if v is None else str(v)
+
+
+def _not_empty(v: Any) -> bool:
+    """非 None 且非空串（0/False/空列表不算空）。"""
+    return v is not None and v != ""
+
+
+def _is_empty(v: Any) -> bool:
+    """None 或空串。"""
+    return v is None or v == ""
+
+
 _SAFE_BUILTINS: dict[str, Any] = {
     "int": int, "float": float, "str": str, "bool": bool, "len": len,
     "abs": abs, "round": round, "min": min, "max": max, "sum": sum,
@@ -110,6 +361,15 @@ _SAFE_BUILTINS: dict[str, Any] = {
     "upper": lambda s: s.upper() if isinstance(s, str) else s,
     "strip": lambda s: s.strip() if isinstance(s, str) else s,
     "now": lambda: __import__("datetime").datetime.now().isoformat(),
+    # Run38-C：数据清洗常用函数（键序即前端 EXPR_FUNCTIONS 提示顺序，勿乱调）
+    "contains": _contains, "startswith": _startswith, "endswith": _endswith,
+    "replace": _replace, "split": _split, "join": _join, "substr": _substr,
+    "trim": _trim, "pad_left": _pad_left, "pad_right": _pad_right,
+    "coalesce": _coalesce, "ifnull": _ifnull,
+    "format_date": _format_date, "date_add": _date_add,
+    "floor": _floor, "ceil": _ceil, "round_digits": _round_digits,
+    "to_int": _to_int, "to_float": _to_float, "to_str": _to_str,
+    "not_empty": _not_empty, "is_empty": _is_empty,
 }
 
 _OPS: dict[type[ast.operator] | type[ast.cmpop] | type[ast.boolop] | type[ast.unaryop], Any] = {
@@ -195,7 +455,13 @@ def _eval_node(node: ast.AST, ctx: dict[str, Any]) -> Any:
         if fn not in _SAFE_BUILTINS.values():
             raise ValueError(f"禁止调用: {ast.dump(node.func)}")
         args = [_eval_node(a, ctx) for a in node.args]
-        return fn(*args)
+        # Run38-C：支持关键字参数（split(s, sep=',') 等），但拒绝 ** 字典展开
+        kwargs: dict[str, Any] = {}
+        for kw in node.keywords:
+            if kw.arg is None:
+                raise ValueError("禁止 ** 字典展开调用")
+            kwargs[kw.arg] = _eval_node(kw.value, ctx)
+        return fn(*args, **kwargs)
     if isinstance(node, ast.IfExp):
         return _eval_node(node.body, ctx) if _eval_node(node.test, ctx) else _eval_node(node.orelse, ctx)
     raise ValueError(f"不支持的表达式语法: {type(node).__name__}")

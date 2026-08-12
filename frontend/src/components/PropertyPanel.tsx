@@ -204,7 +204,7 @@ function TextArea({
 
 /* ---------- C6：表达式辅助 ---------- */
 
-/** 内置函数清单：与 backend/app/engine/nodes.py _SAFE_BUILTINS 一一对应（以代码为准） */
+/** 内置函数清单：与 backend/app/engine/nodes/common.py _SAFE_BUILTINS 一一对应（以代码为准），顺序保持一致 */
 const EXPR_FUNCTIONS: { name: string; desc: string }[] = [
   { name: 'int', desc: '转整数' },
   { name: 'float', desc: '转浮点数' },
@@ -220,6 +220,29 @@ const EXPR_FUNCTIONS: { name: string; desc: string }[] = [
   { name: 'upper', desc: '转大写' },
   { name: 'strip', desc: '去首尾空白' },
   { name: 'now', desc: '当前时间 ISO' },
+  /* Run38-C：数据清洗常用函数（顺序与 backend _SAFE_BUILTINS 一致） */
+  { name: 'contains', desc: '是否包含子串' },
+  { name: 'startswith', desc: '是否以…开头' },
+  { name: 'endswith', desc: '是否以…结尾' },
+  { name: 'replace', desc: '替换全部子串' },
+  { name: 'split', desc: '按分隔符拆成列表（默认逗号）' },
+  { name: 'join', desc: '列表拼接为字符串' },
+  { name: 'substr', desc: '截取子串（1 基，对齐 SQL）' },
+  { name: 'trim', desc: '去首尾空白（strip 别名）' },
+  { name: 'pad_left', desc: '左侧补字符到指定宽度（默认补 0）' },
+  { name: 'pad_right', desc: '右侧补字符到指定宽度（默认补空格）' },
+  { name: 'coalesce', desc: '取第一个非空值' },
+  { name: 'ifnull', desc: '空值兜底（coalesce 别名）' },
+  { name: 'format_date', desc: '按格式格式化日期' },
+  { name: 'date_add', desc: '日期加减（天/月/年）' },
+  { name: 'floor', desc: '向下取整' },
+  { name: 'ceil', desc: '向上取整' },
+  { name: 'round_digits', desc: '保留 n 位小数' },
+  { name: 'to_int', desc: '安全转整数（失败返回默认值）' },
+  { name: 'to_float', desc: '安全转浮点（失败返回默认值）' },
+  { name: 'to_str', desc: '转字符串（None 转空串）' },
+  { name: 'not_empty', desc: '非空判断（非 None 且非空串）' },
+  { name: 'is_empty', desc: '是否为空（None 或空串）' },
 ]
 
 /** 未取得上游 schema 时的静态常见字段兜底字典 */
@@ -264,15 +287,24 @@ function JsonArea({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [JSON.stringify(value)])
 
-  // 候选字段：上游 schema 优先，无 schema 时静态字典兜底
+  // 候选：上游字段优先（无 schema 时静态字典兜底），再追加内置函数名（Run38-C：
+  // {{ 弹出的候选里也能直接搜到函数，选中函数插入 name() 光标落在括号内）
   const candidates = useMemo(() => {
-    const all = expr && expr.fields.length ? expr.fields : COMMON_EXPR_FIELDS
     if (!trigger) return []
+    const fields = expr && expr.fields.length ? expr.fields : COMMON_EXPR_FIELDS
+    const fns = expr ? expr.functions.map((f) => f.name) : []
     const q = trigger.query.toLowerCase()
-    if (!q) return all.slice(0, 50)
-    const starts = all.filter((f) => f.toLowerCase().startsWith(q))
-    const contains = all.filter((f) => !starts.includes(f) && f.toLowerCase().includes(q))
-    return [...starts, ...contains].slice(0, 50)
+    const filter = (items: string[]) => {
+      if (!q) return items
+      const starts = items.filter((f) => f.toLowerCase().startsWith(q))
+      const contains = items.filter((f) => !starts.includes(f) && f.toLowerCase().includes(q))
+      return [...starts, ...contains]
+    }
+    const out: { name: string; kind: 'field' | 'fn' }[] = [
+      ...filter(fields).slice(0, 24).map((name) => ({ name, kind: 'field' as const })),
+      ...filter(fns).map((name) => ({ name, kind: 'fn' as const })),
+    ]
+    return out.slice(0, 60)
   }, [trigger, expr])
 
   // 弹窗打开期间任意滚动即关闭（fixed 定位避免被面板滚动容器裁剪，滚动后位置会漂移）
@@ -341,13 +373,20 @@ function JsonArea({
     restoreCursor(snippet, cursorOffset ?? snippet.length)
   }
 
-  const pickCandidate = (name: string) => {
+  const pickCandidate = (c: { name: string; kind: 'field' | 'fn' }) => {
     const ta = taRef.current
     if (!ta || !trigger) return
-    const snippet = `{{${name}}}`
     setTrigger(null)
-    commit(text.slice(0, trigger.start) + snippet + text.slice(ta.selectionStart))
-    restoreCursor(snippet, snippet.length)
+    if (c.kind === 'fn') {
+      // 函数候选：插入 name()，光标落在括号内（与函数芯片点击一致）
+      const snippet = `${c.name}()`
+      commit(text.slice(0, trigger.start) + snippet + text.slice(ta.selectionStart))
+      restoreCursor(snippet, c.name.length + 1)
+    } else {
+      const snippet = `{{${c.name}}}`
+      commit(text.slice(0, trigger.start) + snippet + text.slice(ta.selectionStart))
+      restoreCursor(snippet, snippet.length)
+    }
   }
 
   return (
@@ -437,17 +476,17 @@ function JsonArea({
           style={{ position: 'fixed', top: anchor.top, left: anchor.left, width: anchor.width, maxHeight: 208 }}
           onMouseDown={(e) => e.preventDefault()}
         >
-          {candidates.map((f, i) => (
+          {candidates.map((c, i) => (
             <button
-              key={f}
+              key={c.kind + ':' + c.name}
               type="button"
               className={`block w-full truncate rounded px-2 py-1 text-left font-mono text-[11px] ${
                 i === sel ? 'bg-[var(--accent)]/20 text-[var(--text-info)]' : 'text-[var(--text-2)] hover:bg-[var(--bg-hover)]'
               }`}
               onMouseEnter={() => setSel(i)}
-              onClick={() => pickCandidate(f)}
+              onClick={() => pickCandidate(c)}
             >
-              {f}
+              {c.kind === 'fn' ? `${c.name}()` : c.name}
             </button>
           ))}
         </div>
@@ -2158,7 +2197,7 @@ function TransformEditor({
           onChange={(v) => patchCfg({ expressions: v })}
           rows={7}
           placeholder='[{"as": "stock_value", "expr": "stock * cost_price"}]'
-          hint="expr 可引用记录字段、开始节点参数与内置函数（int/round/now 等）"
+          hint="expr 可引用记录字段、开始节点参数与内置函数（int/round/now/contains/coalesce/format_date 等，见上方函数芯片）"
           expr={exprHelper}
         />
       )}
