@@ -5,10 +5,10 @@
 // 桌面端（Tauri）点「前往下载」用 shell open 打开系统浏览器，Web 端降级 window.open / 复制链接；
 // 无新版本 / 未配置更新源时行为与原先一致（Toast）。
 import { useCallback, useEffect, useState } from 'react'
-import { ApiError, getApiBase, isTauri, metaApi, setApiBase } from '../api/client'
+import { ApiError, getApiBase, getAutostart, isTauri, metaApi, setApiBase, setAutostart } from '../api/client'
 import type { AppMeta, UpdateInfo } from '../api/client'
 import { toast } from '../lib/toast'
-import { Modal } from './ui'
+import { Modal, Toggle } from './ui'
 
 // vite.config.ts 的 define 注入：编译期从 package.json 读取
 declare const __APP_VERSION__: string
@@ -124,6 +124,44 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
   const [testedBase, setTestedBase] = useState('')
   /** 保存成功后的提示（重启生效），与测试状态区分 */
   const [savedHint, setSavedHint] = useState(false)
+
+  /* ---------- Run39-D 开机自启开关（桌面端专属，Web 端隐藏） ---------- */
+  /** 开机自启状态：null = 加载中/未知（开关禁用）；true/false = 当前生效状态 */
+  const [autoEnabled, setAutoEnabled] = useState<boolean | null>(null)
+  /** 状态读取失败（开关禁用，重新打开弹窗可重试） */
+  const [autoLoadFailed, setAutoLoadFailed] = useState(false)
+
+  const loadAutostart = useCallback(async () => {
+    if (!isDesktop) return
+    try {
+      const v = await getAutostart()
+      setAutoEnabled(v)
+      setAutoLoadFailed(false)
+    } catch (err) {
+      setAutoEnabled(null)
+      setAutoLoadFailed(true)
+      toast.error(err instanceof ApiError ? err.message : '读取开机自启状态失败')
+    }
+  }, [isDesktop])
+
+  useEffect(() => {
+    loadAutostart()
+  }, [loadAutostart])
+
+  /** 切换开机自启：乐观更新 → invoke 写盘 → 以回读的真实状态对齐开关；失败回滚 + toast */
+  const toggleAutostart = async (target: boolean) => {
+    const prev = autoEnabled
+    setAutoEnabled(target)
+    try {
+      const v = await setAutostart(target)
+      if (v === null) throw new Error('当前为 Web 环境，无法设置开机自启')
+      setAutoEnabled(v)
+      toast.success(v ? '已开启开机自启' : '已关闭开机自启')
+    } catch (err) {
+      setAutoEnabled(prev)
+      toast.error(err instanceof ApiError ? err.message : '切换开机自启失败')
+    }
+  }
 
   /** 与 Rust 侧 normalize_api_base 对齐的前端校验（即时反馈，不依赖 invoke） */
   const normalizeBase = (raw: string): { ok: true; value: string } | { ok: false; msg: string } => {
@@ -291,6 +329,36 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
                 {testResult.msg}
               </div>
             )}
+          </div>
+        )}
+        {/* Run39-D 开机自启开关（桌面端专属，Web 端隐藏；状态读取中禁用开关，切换失败 toast + 回滚） */}
+        {isDesktop && (
+          <div
+            data-testid="run39d-autostart-card"
+            className="rounded-lg border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg2)_60%,transparent)] p-3"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="mb-1 text-[12px] font-medium text-[var(--text)]">开机自启</div>
+                <div className="text-[11px] leading-relaxed text-[var(--text-3)]">
+                  {autoLoadFailed
+                    ? '读取状态失败，开关已禁用（重新打开弹窗可重试）'
+                    : autoEnabled === null
+                      ? '正在读取当前状态…'
+                      : autoEnabled
+                        ? '登录系统后自动启动 DataSail（macOS 登录项 / Windows 注册表）'
+                        : '当前未启用开机自启'}
+                </div>
+              </div>
+              <div data-testid="run39d-autostart-toggle">
+                <Toggle
+                  checked={autoEnabled === true}
+                  disabled={autoEnabled === null}
+                  onChange={toggleAutostart}
+                  title="开机自启"
+                />
+              </div>
+            </div>
           </div>
         )}
         <p className="text-[11px] leading-relaxed text-[var(--text-3)]">

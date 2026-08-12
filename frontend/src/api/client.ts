@@ -84,6 +84,45 @@ export async function setApiBase(base: string): Promise<boolean> {
   }
 }
 
+/** Tauri invoke 失败信息提取：err 为 Rust 侧 Err 字符串或包装对象，统一成可展示文案。 */
+function invokeErrMsg(err: unknown, fallback: string): string {
+  return typeof err === 'string'
+    ? err
+    : (err as { message?: string } | undefined)?.message || fallback
+}
+
+/** Run39-D：读取桌面端开机自启状态（Rust get_autostart 命令，tauri-plugin-autostart 的 is_enabled）。
+ *  Web 端无 Tauri 优雅降级返回 null；桌面端读取失败抛 ApiError（供 UI toast）。 */
+export async function getAutostart(): Promise<boolean | null> {
+  const tauri = (
+    window as unknown as {
+      __TAURI__?: { core?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }
+    }
+  ).__TAURI__
+  if (!tauri?.core?.invoke) return null
+  try {
+    return (await tauri.core.invoke('get_autostart')) as boolean
+  } catch (err) {
+    throw new ApiError(0, invokeErrMsg(err, '读取开机自启状态失败'), 'network')
+  }
+}
+
+/** Run39-D：设置桌面端开机自启（Rust set_autostart 命令，enable/disable 写盘后回读真实状态）。
+ *  Web 端无 Tauri 优雅降级返回 null；桌面端失败抛 ApiError（供 UI toast）。 */
+export async function setAutostart(enabled: boolean): Promise<boolean | null> {
+  const tauri = (
+    window as unknown as {
+      __TAURI__?: { core?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }
+    }
+  ).__TAURI__
+  if (!tauri?.core?.invoke) return null
+  try {
+    return (await tauri.core.invoke('set_autostart', { enabled })) as boolean
+  } catch (err) {
+    throw new ApiError(0, invokeErrMsg(err, '切换开机自启失败'), 'network')
+  }
+}
+
 /** 开放端口调用地址（跨 Web/桌面端一致）：{base}/api/open/{flowId}/{version} */
 export function openApiUrl(flowId: number, version: string): string {
   return `${apiBase || window.location.origin}/api/open/${flowId}/${version}`
