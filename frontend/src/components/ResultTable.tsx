@@ -31,7 +31,11 @@
  * Run36-E：大结果集渲染保护——经搜索/排序后的行数超过 RENDER_LIMIT(2000) 时仅渲染前 N 行 +
  *   底部提示条「结果共 N 行，仅显示前 2000 行（可在搜索/导出中查看完整数据）」（搜索命中超限时
  *   文案为「匹配 M 行」）；搜索/排序/数值汇总仍基于全量数据，不受渲染截断影响（纯 UI 层保护，
- *   后端 max_rows 上限 5 万行，全量 DOM 渲染会卡死浏览器；流式输出/分块 API 见 roadmap #8）。 */
+ *   后端 max_rows 上限 5 万行，全量 DOM 渲染会卡死浏览器；流式输出/分块 API 见 roadmap #8）。
+ * Run43-C：首列冻结（横向滚动锁首列对照行身份）——默认 'auto'：可见列 ≥6 且表宽超容器
+ * （真实存在横向滚动）时自动冻结 columns[0]；首列 th/td sticky left-0 + var(--bg1) 不透明防穿透，
+ * 表头角部 th top+left 双 sticky（z=4 高于普通表头 3），冻结 td z=1、汇总行首列 z=3；
+ * 冻结列不参与列宽拖拽（宽度固定取初始宽）；列显隐隐藏首列 / 空表 / 单列自动解除。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
@@ -87,6 +91,13 @@ export interface ResultTableProps {
   renderLimit?: number
   /** Run40-E 脱敏列名清单：命中列列头显示 🔒 图标 + tooltip「已脱敏」（输出层打码结果展示） */
   maskedColumns?: string[]
+  /** Run43-C 首列冻结（横向滚动锁首列对照行身份，默认 'auto'）：
+   * - 'auto'（默认）：可见列数 ≥ 6 且表宽超容器（真实存在横向滚动）时自动冻结首列——宽结果表
+   *   自动锁首列，字段字典等小表 / 宽容器不冻结，调用方零改动；
+   * - true：无条件冻结（仍受 空表/单列/首列被隐藏 限制）；
+   * - false：关闭。
+   * 冻结列 = columns[0]；列显隐隐藏首列即自动解除冻结（不迁移到新首列）。 */
+  freezeFirstColumn?: boolean | 'auto'
 }
 
 const MIN_COL_W = 60
@@ -213,9 +224,29 @@ export default function ResultTable({
   wrapperClassName = '',
   tableClassName = '',
   maskedColumns,
+  freezeFirstColumn = 'auto',
 }: ResultTableProps) {
   /* Run40-E：脱敏列名集合（列头 🔒 提示「已脱敏」） */
   const maskedSet = useMemo(() => new Set(maskedColumns ?? []), [maskedColumns])
+
+  /* Run43-C 首列冻结：横向滚动锁首列对照行身份（th/td sticky left-0 + 不透明底防穿透）。
+   * 触发决策（卡内写明）：'auto' 按列数触发式——可见列 ≥6 且表宽超容器（scrollWidth>clientWidth，
+   * 真实存在横向滚动）才冻结；显式 true 无条件；false 关闭。冻结列 = columns[0]（首列），
+   * 列显隐隐藏首列即解除冻结（不迁移到新首列）；空表 / 单列不冻结。 */
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const [hOverflow, setHOverflow] = useState(false)
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const measure = () => setHOverflow(el.scrollWidth > el.clientWidth + 1)
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    /* 列宽拖拽 / 数据变化会改变表宽 → 溢出状态随之更新（防冻结残留或漏触发） */
+    const tbl = el.querySelector('table')
+    if (tbl) ro.observe(tbl)
+    return () => ro.disconnect()
+  }, [])
   /* 列宽状态：初始取 columns[].width（resizable 时兜底 140，保证 table-layout fixed 每列有显式宽） */
   const [widths, setWidths] = useState<Record<string, number>>(() => {
     const init: Record<string, number> = {}
@@ -253,6 +284,15 @@ export default function ResultTable({
     () => (columnToggle ? columns.filter((c) => !hiddenKeys.has(c.key)) : columns),
     [columns, hiddenKeys, columnToggle]
   )
+
+  /* Run43-C 首列冻结生效判定：'auto' = 可见列 ≥6 且表宽超容器（真实横向滚动）；显式 true 无条件。
+   * 冻结列 = columns[0]（首列）；空表 / 单列 / 首列被列显隐隐藏时自动解除（不迁移到新首列）。 */
+  const firstColKey = columns[0]?.key ?? ''
+  const freezeOn =
+    freezeFirstColumn === true ||
+    (freezeFirstColumn !== false && visibleColumns.length >= 6 && hOverflow)
+  const frozen = freezeOn && rows.length > 0 && visibleColumns.length >= 2 && !hiddenKeys.has(firstColKey)
+  const isFrozenCol = (key: string) => frozen && key === firstColKey
   const toggleColumn = useCallback((key: string) => {
     setHiddenKeys((prev) => {
       const next = new Set(prev)
@@ -518,14 +558,19 @@ export default function ResultTable({
     ? { tableLayout: 'fixed', width: 'max-content', minWidth: '100%' }
     : undefined
 
-  const headStyle = (c: ResultColumn): CSSProperties => ({
-    width: widths[c.key] ?? c.width,
-    textAlign: c.align ?? 'left',
-    position: stickyHeader ? 'sticky' : 'relative',
-    top: stickyHeader ? 0 : undefined,
-    zIndex: stickyHeader ? 3 : undefined,
-    background: stickyHeader ? 'var(--bg1)' : undefined,
-  })
+  const headStyle = (c: ResultColumn): CSSProperties => {
+    const fc = isFrozenCol(c.key)
+    return {
+      width: widths[c.key] ?? c.width,
+      textAlign: c.align ?? 'left',
+      position: stickyHeader || fc ? 'sticky' : 'relative',
+      top: stickyHeader ? 0 : undefined,
+      /* Run43-C：冻结首列表头 = 角部单元格，top+left 双 sticky，z 高于普通表头(3)、低于弹层 */
+      left: fc ? 0 : undefined,
+      zIndex: fc ? 4 : stickyHeader ? 3 : undefined,
+      background: stickyHeader || fc ? 'var(--bg1)' : undefined,
+    }
+  }
 
   const alignClass = (c: ResultColumn) =>
     c.align === 'right' ? 'justify-end' : c.align === 'center' ? 'justify-center' : ''
@@ -619,7 +664,7 @@ export default function ResultTable({
           )}
         </div>
       )}
-      <div className="overflow-auto" style={containerStyle}>
+      <div ref={scrollRef} className="overflow-auto" style={containerStyle}>
         <table className={`tbl ${tableClassName}`.trim()} style={tableStyle}>
           <thead>
             <tr>
@@ -674,7 +719,8 @@ export default function ResultTable({
                       )}
                     </span>
                   )}
-                  {resizable && (
+                  {/* Run43-C：冻结列不参与列宽拖拽——首列宽度固定（取初始宽），拖拽仅作用于其余列 */}
+                  {resizable && !isFrozenCol(c.key) && (
                     <span
                       className="ds-col-resizer"
                       onMouseDown={(e) => onHandleMouseDown(e, c.key)}
@@ -719,7 +765,14 @@ export default function ResultTable({
                       <td
                         key={c.key}
                         className={`truncate ${c.mono ? 'font-mono' : ''}`.trim()}
-                        style={{ textAlign: c.align ?? 'left' }}
+                        /* Run43-C：冻结首列单元格 sticky left-0 + 不透明底（防横向滚动穿透），
+                         * z 高于普通单元格、低于表头 sticky 行(3)与汇总行(3) */
+                        style={{
+                          textAlign: c.align ?? 'left',
+                          ...(isFrozenCol(c.key)
+                            ? { position: 'sticky' as const, left: 0, zIndex: 1, background: 'var(--bg1)' }
+                            : {}),
+                        }}
                         title={text}
                         onContextMenu={(e) => openCtxMenu(e, r, c.key)}
                       >
@@ -755,7 +808,14 @@ export default function ResultTable({
                           }
                         : {})}
                       className="ds-summary-cell"
-                      style={{ textAlign: c.align ?? 'left' }}
+                      /* Run43-C：汇总行首列同样冻结（吸底+吸左双 sticky），z=3 高于其余汇总格(2)与
+                       * 冻结主体格(1)，低于表头角部(4)——横向滚动时「合计/计数」不脱离首列身份 */
+                      style={{
+                        textAlign: c.align ?? 'left',
+                        ...(isFrozenCol(c.key)
+                          ? { left: 0, zIndex: 3, background: 'var(--bg1)' }
+                          : {}),
+                      }}
                     >
                       {numeric ? (
                         <span className="flex flex-col gap-0.5 leading-tight">
