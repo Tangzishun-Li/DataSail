@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { flowApi, getApiBase, getToken } from '../api/client'
 import ResultTable from '../components/ResultTable'
+import { Menu } from '../components/ui'
+import { toast } from '../lib/toast'
 import { fmtTime } from '../lib/time'
 import type { FlowDSL, NodeType } from '../types'
 import { NODE_META } from '../types'
@@ -173,11 +175,13 @@ export default function SharePage() {
   const [code, setCode] = useState('')
   const [codeError, setCodeError] = useState('')
   const [checking, setChecking] = useState(false)
-  /** Run35-B 参数化运行：表单值（字符串态，提交时按类型解析）/ 运行中 / 错误 / 结果 */
+  /** Run35-B：参数化运行：表单值（字符串态，提交时按类型解析）/ 运行中 / 错误 / 结果 */
   const [runParams, setRunParams] = useState<Record<string, string>>({})
   const [running, setRunning] = useState(false)
   const [runError, setRunError] = useState('')
   const [runResult, setRunResult] = useState<RunResult | null>(null)
+  /** Run37-E：分享页结果导出（公开端点，免登录）——format=csv|xlsx，带访问码时随 query 传 code */
+  const [exporting, setExporting] = useState<'csv' | 'xlsx' | null>(null)
 
   const load = useCallback(
     async (withCode?: string) => {
@@ -201,15 +205,22 @@ export default function SharePage() {
         }
         const body = await res.json()
         if (body?.need_code) {
-          // Run30-E：该分享设置了访问码，渲染输码框（token 不变）
+          // Run30-E：该分享设置了访问码，渲染输码框（token 不变）。
+          // Run37-E 修复：从其他分享页切过来时旧 data 仍在，闸门被 !data 条件挡住
+          // → 带码分享内容经状态残留泄漏给无码访问者；必须清空旧内容与残留码。
           setNeedCode(true)
+          setData(null)
+          setCode('')
           setCodeError('')
           return
         }
         setData(body)
         setNeedCode(false)
         setError('')
-        setCode('')
+        // Run37-E 修复：仅显式提交访问码（withCode）时保留 code——供带码分享的
+        // 运行（body.code）与导出（?code=）携带；无码加载清空，避免切换分享串码。
+        // 原 setCode('') 把已解锁的访问码清掉，导致带码分享运行/导出必 401（Run35-B 遗留）。
+        setCode(withCode ?? '')
         setCodeError('')
         // Run35-B：加载成功后重置运行区（清空上次结果/错误，表单按默认值初始化）
         setRunResult(null)
@@ -243,7 +254,7 @@ export default function SharePage() {
       .finally(() => setChecking(false))
   }
 
-  /** Run35-B：调 run 端点执行已发布版本 → 结果表（结果仅当前页面展示，无导出/下载入口） */
+  /** Run35-B：调 run 端点执行已发布版本 → 结果表（Run37-E 起有结果数据时可导出 CSV/Excel，走公开导出端点） */
   const runFlow = async () => {
     if (!data || running) return
     setRunning(true)
@@ -278,6 +289,39 @@ export default function SharePage() {
       setRunError(err.message || '网络错误，请稍后重试')
     } finally {
       setRunning(false)
+    }
+  }
+
+  /** Run37-E：分享结果导出——GET /api/share/{token}/run?format=csv|xlsx（Run37-A 契约；公开免登录，
+   *  访问码沿用 view 的 ?code= 参数语义）。blob 下载 share_{token前8位}.{ext}，成功/失败 toast 反馈。 */
+  const doShareExport = async (fmt: 'csv' | 'xlsx') => {
+    if (!token || exporting) return
+    setExporting(fmt)
+    try {
+      const qs = new URLSearchParams({ format: fmt })
+      if (code) qs.set('code', code)
+      const res = await fetch(`${getApiBase()}/share/${token}/run?${qs.toString()}`)
+      if (!res.ok) {
+        let detail = res.statusText
+        try {
+          detail = (await res.json()).detail || detail
+        } catch {
+          /* ignore */
+        }
+        throw new Error(detail)
+      }
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `share_${token.slice(0, 8)}.${fmt}`
+      a.click()
+      URL.revokeObjectURL(url)
+      toast.success(`已导出 ${runResult?.count ?? 0} 行${fmt === 'csv' ? ' CSV' : ' Excel'}`)
+    } catch (err: any) {
+      toast.error(`导出失败：${err.message || '网络错误'}`)
+    } finally {
+      setExporting(null)
     }
   }
 
@@ -480,7 +524,7 @@ export default function SharePage() {
                   <div className="text-[13px] font-medium text-[var(--text)]">
                     参数化运行
                     <span className="ml-2 text-[11px] font-normal text-[var(--text-3)]">
-                      执行已发布版本{data.current_version ? `（${data.current_version}）` : ''}，结果仅此页面展示
+                      执行已发布版本{data.current_version ? `（${data.current_version}）` : ''}，结果可导出
                     </span>
                   </div>
                   {(data.params ?? []).length > 0 && (
@@ -579,7 +623,7 @@ export default function SharePage() {
                   </div>
                 )}
 
-                {runResult && (
+                {runResult && runResult.count > 0 && (
                   <div className="mt-3 ds-fade-in" data-testid="share-run-result">
                     <div className="mb-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-3)]">
                       <span>
@@ -594,6 +638,18 @@ export default function SharePage() {
                             ⚠ {w}
                           </span>
                         ))}
+                      {/* Run37-E：分享结果导出（公开端点）——有结果数据时显示，格式 CSV/Excel */}
+                      <Menu
+                        testId="share-export-btn"
+                        label={exporting ? '导出中…' : '导出结果'}
+                        disabled={exporting !== null}
+                        align="left"
+                        width={128}
+                        items={[
+                          { key: 'csv', label: '导出 CSV', testId: 'share-export-csv', onClick: () => doShareExport('csv') },
+                          { key: 'xlsx', label: '导出 Excel', testId: 'share-export-xlsx', onClick: () => doShareExport('xlsx') },
+                        ]}
+                      />
                     </div>
                     <div className="overflow-hidden rounded-lg border border-[var(--border)]">
                       <ResultTable

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""I4 E2E 冒烟：运行详情抽屉一键导出 CSV / JSON（复用结果快照）
+"""I4 E2E 冒烟：运行详情抽屉导出（Run37-E 起为「导出结果」格式下拉 CSV/Excel/JSON）
 
 覆盖：
-1) 预置流程 + 试运行（2 行结果，含中文）→ 监控页打开运行详情抽屉 → 出现「导出 CSV / 导出 JSON」按钮；
+1) 预置流程 + 试运行（2 行结果，含中文）→ 监控页打开运行详情抽屉 → 「导出结果」下拉出现三项；
 2) 导出 CSV → 下载 run_{id}.csv：utf-8-sig BOM + 表头 + 数据行（中文原样）；成功 toast；
 3) 导出 JSON → 下载 run_{id}.json：{records, meta} 结构，truncated=false；
-4) 直插一条超 1 万行快照的运行 → 导出 CSV 下载 + toast 提示「结果过大…仅导出前 100 行预览」；
-5) 全程 0 JS error；结束清理（删临时流程 + 运行记录）。
+4) 导出 Excel（xlsx）→ 若后端已支持 format=xlsx（Run37-A 合入）：下载 run_{id}.xlsx + PK 文件签名；
+   若未支持（A 卡并行中）：断言前端正确报错 toast「导出失败」，标记 SKIP_A_DEP 由 INTEG 补测；
+5) 直插一条超 1 万行快照的运行 → 导出 CSV 下载 + toast 提示「结果过大…仅导出前 100 行预览」；
+6) 全程 0 JS error；结束清理（删临时流程 + 运行记录）。
 
 用法:
   python3 scripts/e2e_runI4_export.py [base_url] [api_url] [meta_db]
@@ -29,6 +31,7 @@ META_DB = sys.argv[3] if len(sys.argv) > 3 else "/tmp/datasail_i4_export.db"
 
 passed: list[str] = []
 failed: list[str] = []
+skipped: list[str] = []
 
 
 def check(name: str, ok: bool, extra: str = ""):
@@ -88,6 +91,18 @@ def count_runs(flow_id: int) -> int:
         conn.close()
 
 
+def backend_supports_xlsx() -> bool:
+    """Run37-A 双路径探测：GET /api/runs/{id}/export?format=xlsx 是否可用（A 卡并行未合入时降级）。"""
+    req = urllib.request.Request(API + "/api/runs/1/export?format=xlsx", method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status == 200
+    except urllib.error.HTTPError:
+        return False
+    except Exception:
+        return False
+
+
 def insert_big_run(flow_id: int):
     """直插一条超 1 万行快照的运行（complete=False，仅 100 行预览）。"""
     n = 10005
@@ -143,13 +158,29 @@ def main():
         small_row.wait_for(timeout=10000)
         small_row.click()
         page.wait_for_selector("[data-testid=run-detail-drawer]", timeout=10000)
-        page.wait_for_selector("[data-testid=run-export-csv]", timeout=10000)
-        check("详情抽屉出现导出按钮", page.locator("[data-testid=run-export-json]").is_visible())
+        page.wait_for_selector("[data-testid=run-export-btn]", timeout=10000)
+
+        def open_export_menu():
+            page.click("[data-testid=run-export-btn]")
+            page.wait_for_selector("[data-testid=run-export-csv]", timeout=5000)
+
+        def click_export_item(item: str):
+            open_export_menu()
+            with page.expect_download(timeout=15000) as dl_info:
+                page.click(f"[data-testid={item}]")
+            return dl_info.value
+
+        open_export_menu()
+        check(
+            "导出下拉三项齐全（CSV/Excel/JSON）",
+            page.locator("[data-testid=run-export-csv]").is_visible()
+            and page.locator("[data-testid=run-export-xlsx]").is_visible()
+            and page.locator("[data-testid=run-export-json]").is_visible(),
+        )
+        page.keyboard.press("Escape")
 
         # 1. 导出 CSV
-        with page.expect_download(timeout=15000) as dl_info:
-            page.click("[data-testid=run-export-csv]")
-        dl = dl_info.value
+        dl = click_export_item("run-export-csv")
         check("CSV 文件名 run_{id}.csv", dl.suggested_filename == f"run_{run_id}.csv", dl.suggested_filename)
         raw = open(dl.path(), "rb").read()
         check("CSV 带 utf-8-sig BOM", raw.startswith(b"\xef\xbb\xbf"))
@@ -161,25 +192,43 @@ def main():
         check("导出成功 toast", True)
 
         # 2. 导出 JSON
-        with page.expect_download(timeout=15000) as dl_info:
-            page.click("[data-testid=run-export-json]")
-        dl = dl_info.value
+        dl = click_export_item("run-export-json")
         check("JSON 文件名 run_{id}.json", dl.suggested_filename == f"run_{run_id}.json", dl.suggested_filename)
         body = json.load(open(dl.path(), encoding="utf-8"))
         check("JSON 结构 {records, meta}", set(body.keys()) == {"records", "meta"})
         check("JSON records 2 行", len(body["records"]) == 2 and body["records"][0]["name"] == "张三")
         check("JSON meta truncated=false", body["meta"]["truncated"] is False and body["meta"]["row_count"] == 2)
 
-        # 3. 截断场景：超 1 万行 → 关闭当前抽屉，打开大运行 → 导出 CSV + toast「仅导出预览」
+        # 3. 导出 Excel（xlsx）：Run37-A 合入后断言真实下载；未合入降级断言错误 toast，INTEG 补测
+        if backend_supports_xlsx():
+            dl = click_export_item("run-export-xlsx")
+            check("xlsx 文件名 run_{id}.xlsx", dl.suggested_filename == f"run_{run_id}.xlsx", dl.suggested_filename)
+            xraw = open(dl.path(), "rb").read(4)
+            check("xlsx 文件签名 PK\x03\x04（zip/xlsx）", xraw == b"PK\x03\x04", xraw.hex())
+            page.wait_for_selector("text=已导出 2 行 Excel", timeout=5000)
+            check("xlsx 导出成功 toast", True)
+        else:
+            # A 卡并行未合入：前端应给出「导出失败」错误 toast（fetch 非 2xx 抛错），不白屏
+            page.click("[data-testid=run-export-btn]")
+            page.wait_for_selector("[data-testid=run-export-xlsx]", timeout=5000)
+            page.click("[data-testid=run-export-xlsx]")
+            page.wait_for_selector("text=导出失败", timeout=5000)
+            check("xlsx 后端未合入：前端报错 toast「导出失败」", True)
+            skipped.append("xlsx 真实下载（Run37-A 合入后 INTEG 补测）")
+        # 菜单若仍展开，关掉避免遮挡后续点击
+        try:
+            page.keyboard.press("Escape")
+        except Exception:
+            pass
+
+        # 4. 截断场景：超 1 万行 → 关闭当前抽屉，打开大运行 → 导出 CSV + toast「仅导出预览」
         page.keyboard.press("Escape")
         page.wait_for_selector("[data-testid=run-detail-drawer]", state="detached", timeout=5000)
         big_row = page.locator("tr", has_text=flow_name).filter(has_text="10005").first
         big_row.wait_for(timeout=10000)
         big_row.click()
-        page.wait_for_selector("[data-testid=run-export-csv]", timeout=10000)
-        with page.expect_download(timeout=15000) as dl_info:
-            page.click("[data-testid=run-export-csv]")
-        dl = dl_info.value
+        page.wait_for_selector("[data-testid=run-export-btn]", timeout=10000)
+        dl = click_export_item("run-export-csv")
         big_text = open(dl.path(), "rb").read().decode("utf-8-sig")
         big_lines = [ln for ln in big_text.split("\r\n") if ln]
         check("截断 CSV 仅 101 行（表头+100 预览）", len(big_lines) == 101, f"rows={len(big_lines)}")
@@ -195,6 +244,8 @@ def main():
     check("清理：流程删除后无残留运行记录", left == 0, f"left={left}")
 
     print(f"\n结果: {len(passed)}/{len(passed) + len(failed)} 通过")
+    if skipped:
+        print("跳过的项（依赖 Run37-A 后端合入，INTEG 补测）:", skipped)
     if failed:
         print("失败项:", failed)
         raise SystemExit(1)
