@@ -167,6 +167,19 @@ class BatchDataSourceDeleteRequest(BaseModel):
     ids: list[int]
 
 
+class DataSourceDuplicateRequest(BaseModel):
+    """Run31-F 复制数据源：name 可选覆盖（缺省/null = 自动加「（副本）」后缀；空串/纯空白 422）。"""
+
+    name: str | None = Field(default=None, min_length=1)
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, v):
+        if v is not None and not v.strip():
+            raise ValueError("name 不能为空白")
+        return v
+
+
 class ShareCreate(BaseModel):
     """Run 19-B：生成分享链接的可选有效期参数。
 

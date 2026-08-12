@@ -10,7 +10,7 @@ from ..audit import client_ip, write_audit
 from ..datasource import list_table_structure, test_connection
 from ..db import get_db
 from ..models import DataSource, Flow, User
-from ..schemas import BatchDataSourceDeleteRequest, DataSourceCreate, DataSourceOut, DataSourcePatch, FlowRef
+from ..schemas import BatchDataSourceDeleteRequest, DataSourceCreate, DataSourceDuplicateRequest, DataSourceOut, DataSourcePatch, FlowRef
 from ..security import encrypt_secret
 from .deps import can_access, get_current_user, get_owned_or_404
 
@@ -71,6 +71,46 @@ def create_datasource(
     db.commit()
     db.refresh(ds)
     return ds
+
+
+@router.post("/{ds_id}/duplicate", response_model=DataSourceOut, status_code=201)
+def duplicate_datasource(
+    ds_id: int,
+    request: Request,
+    body: DataSourceDuplicateRequest | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run31-F 复制数据源（快速克隆）：全量非敏感配置复制，密码不复制（留空待重新填写）。
+
+    与 flows/schedules duplicate 同款鉴权（get_owned_or_404：越权/不存在统一 404）；
+    name 缺省自动加「（副本）」后缀，可由请求体 name 覆盖（空串 422）；
+    last_tested_at / last_test_ok 不复制（副本默认「未测试」，需重新测试连接）；
+    owner_id 为执行复制的当前用户（与创建语义一致）。
+    """
+    ds = get_owned_or_404(db, DataSource, ds_id, user)
+    name = body.name if body and body.name else f"{ds.name}（副本）"
+    copy = DataSource(
+        name=name,
+        db_type=ds.db_type,
+        host=ds.host,
+        port=ds.port,
+        database=ds.database,
+        username=ds.username,
+        password_encrypted="",  # 敏感字段不复制：新记录留空，前端提示重新输入
+        options=dict(ds.options or {}),
+        tags=list(ds.tags or []),
+        owner_id=user.id,
+    )
+    db.add(copy)
+    db.flush()
+    write_audit(
+        db, user, "duplicate", "datasource", copy.id,
+        {"name": copy.name, "source_id": ds.id}, ip=client_ip(request),
+    )
+    db.commit()
+    db.refresh(copy)
+    return copy
 
 
 @router.get("/{ds_id}/refs")
