@@ -338,6 +338,16 @@ export interface DeliveryList {
   limit: number
 }
 
+/** Run37-C：投递详情（GET /api/flows/{id}/webhook/deliveries/{delivery_id}）——
+ * 在列表字段基础上追加请求体快照与调用方 IP；列表端点保持轻量不含这两项，
+ * 详情弹窗按需拉取。 */
+export interface WebhookDeliveryDetail extends WebhookDelivery {
+  /** 投递时快照的请求体（payload 原样 JSON 序列化，截断 ~2000 字符；老记录为 null） */
+  request_body: string | null
+  /** 调用方 IP（X-Forwarded-For 优先，直连地址兜底；老记录为 null） */
+  ip: string | null
+}
+
 // ---------- 版本对比（C4：DSL diff） ----------
 export interface DslDiffChange {
   field: string
