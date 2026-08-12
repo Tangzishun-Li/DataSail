@@ -346,6 +346,7 @@ class HttpSourceConfig(BaseModel):
                 无游标/游标为空停止；
       "next_url" 循环翻页：按 next_url_path 取响应中的下一页完整 URL 直接请求，
                 无值停止；下一页 URL 与当前 URL 字节相同立即停止（防死循环）。
+    ssl_verify=False 时跳过证书校验（仅限内网自签证书的可信环境，默认开启校验）。
     """
 
     method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "GET"
@@ -374,6 +375,8 @@ class HttpSourceConfig(BaseModel):
     next_url_path: str = ""
     # 循环页数上限（防死循环；达到时置 warning「已达最大页数 N」）
     max_pages: int = Field(default=10, ge=1, le=100)
+    # HTTPS 证书校验开关（默认开；内网自签证书 API 可关闭，仅限可信环境）
+    ssl_verify: bool = True
 
 
 class CsvSourceConfig(BaseModel):
