@@ -10,7 +10,7 @@ import { toast } from '../lib/toast'
 import { copyText } from '../lib/clipboard'
 import type { FlowDSL, FlowRun, NodeOutputFrame } from '../types'
 import AiExplainDialog from './AiExplainDialog'
-import { ConfirmDialog } from './ui'
+import { ConfirmDialog, Menu } from './ui'
 
 /**
  * S2 运行详情抽屉：单次调用「发了什么参数（脱敏）、返回什么、多久」。
@@ -395,9 +395,11 @@ export default function RunDetailDrawer({
   const output = run?.output
   const hasFullOutput = output !== undefined && output !== null
 
-  // I4 导出：blob 下载 run_{id}.{ext}；快照截断时按响应头提示「结果过大仅导出预览」
-  const [exporting, setExporting] = useState<'csv' | 'json' | null>(null)
-  const doExport = async (fmt: 'csv' | 'json') => {
+  // I4 导出：blob 下载 run_{id}.{ext}；快照截断时按响应头提示「结果过大仅导出预览」。
+  // Run37-E：两按钮收敛为「导出结果」格式下拉（CSV/Excel/JSON），xlsx 文件名/类型跟随格式。
+  const [exporting, setExporting] = useState<'csv' | 'json' | 'xlsx' | null>(null)
+  const exportLabel: Record<'csv' | 'json' | 'xlsx', string> = { csv: 'CSV', xlsx: 'Excel', json: 'JSON' }
+  const doExport = async (fmt: 'csv' | 'json' | 'xlsx') => {
     if (!run) return
     setExporting(fmt)
     try {
@@ -413,7 +415,7 @@ export default function RunDetailDrawer({
       if (meta?.truncated) {
         toast.info(`结果过大（共 ${meta.row_count} 行），仅导出前 ${meta.exported_rows} 行预览`)
       } else {
-        toast.success(`已导出 ${meta?.exported_rows ?? run.row_count} 行${fmt === 'csv' ? ' CSV' : ' JSON'}`)
+        toast.success(`已导出 ${meta?.exported_rows ?? run.row_count} 行${exportLabel[fmt] ? ` ${exportLabel[fmt]}` : ''}`)
       }
     } catch (e) {
       toast.error(`导出失败：${e instanceof ApiError ? e.message : '网络错误'}`)
@@ -561,24 +563,17 @@ export default function RunDetailDrawer({
                         </button>
                       )}
                       {run.has_snapshot && (
-                        <button
-                          data-testid="run-export-csv"
-                          onClick={() => doExport('csv')}
+                        <Menu
+                          testId="run-export-btn"
+                          label={exporting ? '导出中…' : '导出结果'}
                           disabled={exporting !== null}
-                          className="btn btn-ghost px-2.5 py-1 text-[11px]"
-                        >
-                          {exporting === 'csv' ? '导出中…' : '导出 CSV'}
-                        </button>
-                      )}
-                      {run.has_snapshot && (
-                        <button
-                          data-testid="run-export-json"
-                          onClick={() => doExport('json')}
-                          disabled={exporting !== null}
-                          className="btn btn-ghost px-2.5 py-1 text-[11px]"
-                        >
-                          {exporting === 'json' ? '导出中…' : '导出 JSON'}
-                        </button>
+                          width={128}
+                          items={[
+                            { key: 'csv', label: '导出 CSV', testId: 'run-export-csv', onClick: () => doExport('csv') },
+                            { key: 'xlsx', label: '导出 Excel', testId: 'run-export-xlsx', onClick: () => doExport('xlsx') },
+                            { key: 'json', label: '导出 JSON', testId: 'run-export-json', onClick: () => doExport('json') },
+                          ]}
+                        />
                       )}
                     </div>
                   )}
