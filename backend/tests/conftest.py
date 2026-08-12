@@ -63,3 +63,18 @@ def _clean_login_guard():
     from app import login_guard
 
     login_guard.reset()
+
+
+@pytest.fixture(autouse=True)
+def _clean_rate_limits():
+    """每个测试后清空内存限流/节流计数（Run32-D：开放端口调用审计节流同款通道）。
+
+    审计节流（write_audit_throttled）复用 ratelimit 内存滑动窗口：同一
+    key+flow 每分钟 1 条的上限语义会跨测试累积（各测试独立临时库，key/flow
+    id 都从 1 起），不清理则后跑的测试首条调用就会被节流吞掉。Redis 计数器
+    带 TTL 自过期，无需处理。
+    """
+    yield
+    from app import ratelimit
+
+    ratelimit.reset_rate_limits()
