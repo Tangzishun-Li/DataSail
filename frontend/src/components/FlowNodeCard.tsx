@@ -345,7 +345,8 @@ export default function FlowNodeCard({
       <NoteCard data={data} selected={selected} id={id} onToggleCollapse={onToggleCollapse} />
     )
   }
-  const status = data.runStatus as RunStatus
+  // Run33-E：运行中实时状态优先于结果回填（liveStatus 由 SSE 事件驱动，着色规则同款）
+  const status = ((data.liveStatus as RunStatus) ?? (data.runStatus as RunStatus)) as RunStatus
   // Run32-C：禁用节点——半透明 + 「已禁用」角标（disabled=true 时引擎跳过执行、输出空帧）
   const disabled = data.disabled === true
   // P1-2：定位反馈——data.flash 为时间戳时以 key 重挂载，触发描边闪烁动画（清除后回到静态 key，不反复重挂）
@@ -381,7 +382,9 @@ export default function FlowNodeCard({
       data-node-disabled={disabled ? 'true' : undefined}
       className={`ds-node-card group relative rounded-[12px] border bg-[var(--bg2)] ${data.flash ? 'node-flash' : ''} ${
         selected ? 'ds-node-select' : 'ds-node-enter'
-      } ${data.leaving ? 'ds-node-leave' : ''} ${selected ? 'ring-2 ring-[#3b82f6]/25' : ''}`}
+      } ${data.leaving ? 'ds-node-leave' : ''} ${selected ? 'ring-2 ring-[#3b82f6]/25' : ''} ${
+        data.liveRunning ? 'ds-node-running' : ''
+      }`}
       style={cardStyle}
     >
       <Handle type="target" position={Position.Left} />

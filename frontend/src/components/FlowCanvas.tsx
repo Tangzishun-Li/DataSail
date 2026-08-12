@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
 import {
   ReactFlow,
   Background,
@@ -362,6 +363,12 @@ interface Props {
   onExplainError?: (nodeId: string, error: string) => void
   /** Run25-B：沉浸式全屏编辑——隐藏左侧节点库与右侧属性面板（仅画布最大化；开关状态保留，退出后原样恢复） */
   immersive?: boolean
+  /** Run33-E：试运行执行中（true=显示运行遮罩/进度条；false=清空运行态动画回归结果着色） */
+  runActive?: boolean
+  /** Run33-E：执行中已产出状态的节点（SSE 事件驱动即时上色，着色规则与结果回填一致） */
+  liveNodeStatus?: Record<string, 'ok' | 'error' | 'skipped'>
+  /** Run33-E：当前正在执行的节点 id（呼吸高亮，柔和 1.6s 循环） */
+  liveCurrentNode?: string | null
 }
 
 type Snapshot = { nodes: Node[]; edges: Edge[]; groups: FlowGroup[] }
@@ -473,6 +480,9 @@ export default function FlowCanvas({
   focusEpoch = 0,
   onExplainError,
   immersive = false,
+  runActive = false,
+  liveNodeStatus,
+  liveCurrentNode = null,
 }: Props) {
   // K2：失败节点「AI 分析」回调（父组件 useCallback 稳定引用，注入节点 data 供卡片调用）
   const onExplainErrorProp = onExplainError ?? null
@@ -748,6 +758,42 @@ export default function FlowCanvas({
       })
     )
   }, [runResult, runResultOn, onExplainErrorProp, setNodes, setEdges])
+
+  /* ---------- Run33-E：试运行执行中画布反馈 ----------
+   * 1) 运行开始（false→true）：清掉旧结果着色与连线动画，让位给实时进度；
+   * 2) 运行中：liveNodeStatus 以 liveStatus 注入节点（着色规则与 :731 结果回填一致：
+   *    ok 绿边 / error 红边 / skipped 灰；runResultOn=false 时同样关闭——叠加开关语义一致）；
+   *    liveCurrentNode 命中节点标记 liveRunning → FlowNodeCard 呼吸高亮（ds-node-running）。
+   * 3) 运行结束（true→false）：只清 live 字段，不碰 runStatus——结果回填 effect（上方）在同一
+   *    提交中先行应用 node_status 着色，本 effect 后执行也不会覆盖它（声明顺序保证）。
+   */
+  const runActiveRef = useRef(false)
+  useEffect(() => {
+    if (runActive && !runActiveRef.current) {
+      // 新一轮运行开始：旧结果着色/连线动画让位（实时进度接管）
+      setNodes((ns) =>
+        ns.map((n) => {
+          const d = n.data as any
+          if (d.runStatus === undefined && d.runError === undefined) return n
+          const { runStatus: _rs, runError: _re, onExplainError: _oe, ...rest } = d
+          return { ...n, data: rest }
+        })
+      )
+      setEdges((es) => es.map((e) => ({ ...e, animated: false })))
+    }
+    runActiveRef.current = runActive
+    // 实时状态合并：runActive=false 时清空 live 字段（结果回填接管）；runResultOn=false 时同步关闭
+    const liveOn = runActive && !!runResultOn
+    setNodes((ns) =>
+      ns.map((n) => {
+        const d = n.data as any
+        const liveSt = liveOn ? liveNodeStatus?.[n.id] : undefined
+        const liveRun = liveOn ? liveCurrentNode === n.id : false
+        if (d.liveStatus === liveSt && !!d.liveRunning === liveRun) return n
+        return { ...n, data: { ...d, liveStatus: liveSt, liveRunning: liveRun || undefined } }
+      })
+    )
+  }, [runActive, runResultOn, liveNodeStatus, liveCurrentNode, setNodes, setEdges])
 
   /* ---------- 撤销 / 重做（问题11：Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y + 功能区按钮） ----------
    * 快照只存数组引用：所有修改都走不可变更新（spread 出新对象），旧快照不会被就地改动。
@@ -3012,6 +3058,31 @@ export default function FlowCanvas({
         <div className="pointer-events-none absolute right-3 top-3 z-10 rounded-md border border-[var(--border)] bg-[var(--bg1)]/90 px-2.5 py-1.5 text-[10px] text-[var(--text-2)] shadow-lg backdrop-blur">
           {nodeCount} 节点 · {edgeCount} 连线 · 左键框选多选 · Ctrl+C/V/D 复制粘贴 · 右键空白菜单
         </div>
+
+        {/* Run33-E：运行中画布反馈——顶部进度条 + 全画布淡色遮罩（pointer-events-none 不拦截交互；
+            动画走 CSS，prefers-reduced-motion 下自动禁用；运行结束随 runActive 一起卸载） */}
+        {runActive && (
+          <>
+            <div
+              data-testid="run-progress-bar"
+              className="pointer-events-none absolute inset-x-0 top-0 z-30 h-[3px] overflow-hidden"
+            >
+              <div className="ds-run-progress-indicator h-full w-1/3" />
+            </div>
+            <div
+              data-testid="run-overlay"
+              className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black/20"
+            >
+              <div className="flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--bg1)]/90 px-4 py-1.5 text-xs text-[var(--text-2)] shadow-xl">
+                <i
+                  className="ds-pulse-dot inline-block"
+                  style={{ background: '#3b82f6', '--accent-glow': 'rgba(59,130,246,0.5)' } as CSSProperties}
+                />
+                试运行中…
+              </div>
+            </div>
+          </>
+        )}
       </div>
 
       {/* 右侧属性面板（可折叠，拉通到底）——Run25-B：沉浸式全屏时整块隐藏（开关状态保留） */}
