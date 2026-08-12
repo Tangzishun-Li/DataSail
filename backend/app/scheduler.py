@@ -1,7 +1,7 @@
 """定时任务核心：cron 校验 / 下次触发计算 / 参数占位符渲染 / 到期扫描执行。
 
 时间口径：
-- cron 表达式按 Asia/Shanghai 时区解释（与 Celery beat 一致，业务库多为国内时区）
+- cron 表达式按任务自身时区（FlowSchedule.tz，IANA 名，默认 Asia/Shanghai）解释
 - next_run_at 落库为 UTC（与其它模型一致，SQLite 存 naive 视作 UTC）
 """
 from __future__ import annotations
@@ -21,6 +21,22 @@ logger = logging.getLogger(__name__)
 
 TZ = ZoneInfo("Asia/Shanghai")
 UTC = timezone.utc
+
+# Run40-C：调度默认时区（存量数据 / 未指定时统一回落此值）
+DEFAULT_TZ = "Asia/Shanghai"
+
+
+def validate_tz(tz: str | None) -> str:
+    """校验 IANA 时区名（zoneinfo 可加载），返回规范化后的值。
+
+    空 / None 回落默认 Asia/Shanghai；非法抛 ValueError（带中文信息）。
+    """
+    tz = (tz or "").strip() or DEFAULT_TZ
+    try:
+        ZoneInfo(tz)
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"时区无效: {tz}（{exc}）") from exc
+    return tz
 
 
 def _sh_now() -> datetime:
@@ -55,27 +71,35 @@ def validate_cron(expr: str) -> None:
         raise ValueError(f"cron 表达式无效: {expr}（{exc}）") from exc
 
 
-def next_run(cron_expr: str, after: datetime) -> datetime:
-    """after 之后的下一个触发点（返回带 Asia/Shanghai tz 的 datetime）。"""
-    it = croniter(cron_expr, after)
+def next_run(cron_expr: str, after: datetime, tz: str = DEFAULT_TZ) -> datetime:
+    """after 之后的下一个触发点（返回带指定时区 tz 的 datetime）。
+
+    croniter 6.x 不支持 tzinfo 构造参数，但 aware base datetime 会按
+    其自身时区解释 cron（naive 则按 UTC）——因此这里先把 after 转换到
+    目标时区再计算，返回值即为该时区的 aware datetime。
+    """
+    zone = ZoneInfo(tz)
+    if after.tzinfo is None:
+        after = after.replace(tzinfo=UTC)
+    it = croniter(cron_expr, after.astimezone(zone))
     return it.get_next(datetime)
 
 
-def next_run_utc(cron_expr: str, after_utc: datetime) -> datetime:
-    """UTC 版：after_utc（naive 视为 UTC）之后的下一个触发点，返回 naive UTC。"""
+def next_run_utc(cron_expr: str, after_utc: datetime, tz: str = DEFAULT_TZ) -> datetime:
+    """UTC 版：after_utc（naive 视为 UTC）之后的下一个触发点，按 tz 解释 cron，返回 naive UTC。"""
     if after_utc.tzinfo is None:
         after_utc = after_utc.replace(tzinfo=UTC)
-    nxt = next_run(cron_expr, after_utc.astimezone(TZ))
+    nxt = next_run(cron_expr, after_utc, tz=tz)
     return nxt.astimezone(UTC).replace(tzinfo=None)
 
 
-def next_runs_preview(cron_expr: str, count: int = 3) -> list[str]:
-    """未来 count 次触发时间预览（Asia/Shanghai，ISO 字符串）。
+def next_runs_preview(cron_expr: str, count: int = 3, tz: str = DEFAULT_TZ) -> list[str]:
+    """未来 count 次触发时间预览（按 tz 时区，ISO 字符串）。
 
     Run20-D：供 GET /api/schedules/next_runs 使用——编辑弹窗输入合法 cron 后
     展示「下次运行」预告。调用方需先过 validate_cron 保证表达式合法。
     """
-    it = croniter(cron_expr, _sh_now())
+    it = croniter(cron_expr, datetime.now(ZoneInfo(tz)))
     out: list[str] = []
     for _ in range(count):
         out.append(it.get_next(datetime).isoformat())
@@ -113,6 +137,11 @@ def render_params(params: dict[str, Any], now: datetime | None = None) -> dict[s
     return walk(params)
 
 
+def _schedule_tz(schedule) -> str:
+    """调度生效时区：tz 字段为空（存量数据 / 旧库）回落默认 Asia/Shanghai。"""
+    return (getattr(schedule, "tz", None) or "").strip() or DEFAULT_TZ
+
+
 def execute_schedule(db, schedule) -> dict:
     """执行一次定时任务：加载版本 → 校验 → 引擎执行 → 写运行历史 → 推进 next_run_at。
 
@@ -137,7 +166,9 @@ def execute_schedule(db, schedule) -> dict:
             schedule.flow_id,
             schedule.version,
         )
-        schedule.next_run_at = next_run_utc(schedule.cron, datetime.now(UTC).replace(tzinfo=None))
+        schedule.next_run_at = next_run_utc(
+            schedule.cron, datetime.now(UTC).replace(tzinfo=None), tz=_schedule_tz(schedule)
+        )
         db.commit()
         return {"status": "skipped", "reason": "archived"}
     version_row = (
@@ -155,7 +186,8 @@ def execute_schedule(db, schedule) -> dict:
         schedule.version,
     )
     f = build_flow_model(flow.id, flow.name, version_row.dsl)
-    params = render_params(schedule.params or {})
+    # Run40-C：占位符渲染与 cron 同口径——按任务时区取当天日期
+    params = render_params(schedule.params or {}, now=datetime.now(ZoneInfo(_schedule_tz(schedule))))
     # U2：同流程并发互斥——占用中跳过本次调度并记日志（不阻断 tick 循环、不重试）。
     # 跳过时照常推进到下一周期并清零重试计数（与成功路径一致），避免下个 tick
     # 立即重扫同一到期任务造成空转；「手动立即运行」同样返回 skipped 状态。
@@ -170,7 +202,7 @@ def execute_schedule(db, schedule) -> dict:
         )
         now_utc = datetime.now(UTC).replace(tzinfo=None)
         schedule.retries_used = 0
-        schedule.next_run_at = next_run_utc(schedule.cron, now_utc)
+        schedule.next_run_at = next_run_utc(schedule.cron, now_utc, tz=_schedule_tz(schedule))
         db.commit()
         return {
             "status": "skipped",
@@ -213,11 +245,11 @@ def execute_schedule(db, schedule) -> dict:
         else:
             # 重试额度耗尽：推进下一周期，清零计数
             schedule.retries_used = 0
-            schedule.next_run_at = next_run_utc(schedule.cron, now_utc)
+            schedule.next_run_at = next_run_utc(schedule.cron, now_utc, tz=_schedule_tz(schedule))
     else:
         # 成功 / 未配置重试：推进下一周期，清零计数
         schedule.retries_used = 0
-        schedule.next_run_at = next_run_utc(schedule.cron, now_utc)
+        schedule.next_run_at = next_run_utc(schedule.cron, now_utc, tz=_schedule_tz(schedule))
 
     # S2：定时任务同样打详情快照（脱敏入参 / 输出预览）；M4：节点级输出摘要一并落库
     _masked_params, _preview, _node_outputs, _node_sqls = _snapshots(params, result)
@@ -461,7 +493,7 @@ def tick_due_schedules() -> dict:
                     str(exc)[:300],
                 )
                 now_utc2 = datetime.now(UTC).replace(tzinfo=None)
-                s.next_run_at = next_run_utc(s.cron, now_utc2)
+                s.next_run_at = next_run_utc(s.cron, now_utc2, tz=_schedule_tz(s))
                 record_run(
                     db,
                     flow_id=s.flow_id,

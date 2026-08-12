@@ -212,6 +212,10 @@ class FlowSchedule(Base):
     flow_id: Mapped[int] = mapped_column(ForeignKey("flows.id"), index=True)
     version: Mapped[str] = mapped_column(String(16))  # 已发布版本号
     cron: Mapped[str] = mapped_column(String(64))  # 5 段 cron 表达式
+    # Run40-C：调度时区（IANA 名，如 Asia/Shanghai）。cron 按此时区解释，
+    # next_run_at 仍落库为 UTC。存量库由 db._migrate_columns 补列，
+    # NOT NULL DEFAULT 'Asia/Shanghai' 保证升级后行为不变。
+    tz: Mapped[str] = mapped_column(String(64), default="Asia/Shanghai")
     params: Mapped[dict] = mapped_column(JSON, default=dict)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

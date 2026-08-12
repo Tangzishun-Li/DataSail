@@ -525,6 +525,8 @@ class ScheduleCreate(BaseModel):
     flow_id: int
     version: str = Field(min_length=1, max_length=16)  # 已发布版本号
     cron: str = Field(min_length=1, max_length=64)  # 5 段 cron，服务端校验
+    # Run40-C：调度时区（IANA 名，默认 Asia/Shanghai，服务端 zoneinfo 校验）
+    tz: str = Field(default="Asia/Shanghai", max_length=64)
     params: dict[str, Any] = Field(default_factory=dict)  # 支持 {{today}} 等占位符
     enabled: bool = True
     # Run35-F：失败外部通知开关（默认 true = 沿用全局通道现状；false = 不推外部渠道）
@@ -535,11 +537,13 @@ class ScheduleCreate(BaseModel):
 
 
 class SchedulePatch(BaseModel):
-    """局部更新：改名 / 换版本 / 改 cron / 改参数 / 启停 / 失败推送开关 / 重试配置。"""
+    """局部更新：改名 / 换版本 / 改 cron / 改时区 / 改参数 / 启停 / 失败推送开关 / 重试配置。"""
 
     name: str | None = None
     version: str | None = None
     cron: str | None = None
+    # Run40-C：时区（None = 不改；修改后 next_run_at 按新时区重算）
+    tz: str | None = Field(default=None, max_length=64)
     params: dict[str, Any] | None = None
     enabled: bool | None = None
     # Run35-F：per-schedule 失败外部通知开关（None = 不改）
@@ -554,6 +558,8 @@ class ScheduleOut(BaseModel):
     flow_id: int
     version: str
     cron: str
+    # Run40-C：调度时区（存量数据无该字段时回落默认 Asia/Shanghai）
+    tz: str = "Asia/Shanghai"
     params: dict[str, Any] = Field(default_factory=dict)
     enabled: bool
     # Run35-F：失败外部通知开关（默认 true；false = 该任务失败不推外部渠道，站内通知保留）
