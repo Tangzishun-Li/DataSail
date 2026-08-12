@@ -23,7 +23,14 @@ import { resultFullscreenActive } from './ResultFullscreen'
 import { conditionEdgeProps, convertNodeConfig, convertNodeLabel, dslToRf, newId, nodeDefaults, rfToDsl } from '../lib/dsl'
 import type { RFNodeData } from '../lib/dsl'
 import { NODE_SIZE, applyLayout, layoutSubgraph, needsLayout } from '../lib/layout'
-import { getCanvasBackground, getCanvasZoom, getControlsAutoCollapse, getMagneticGuide } from '../lib/prefs'
+import {
+  getCanvasBackground,
+  getCanvasZoom,
+  getControlsAutoCollapse,
+  getMagneticGuide,
+  getMinimapPos as getMinimapPosPref,
+  setMinimapPos as setMinimapPosPref,
+} from '../lib/prefs'
 import type { CanvasBackgroundPref } from '../lib/prefs'
 import type { DebugResult, FlowDSL, FlowGroup } from '../types'
 import { NODE_META, NOTE_COLORS } from '../types'
@@ -109,10 +116,57 @@ function ensureCanvasStyles() {
 .ds-flow-canvas.ds-hide-branch-labels .react-flow__edge-textwrapper {
   display: none;
 }
+/* ---- Run33-A 小地图可拖拽重定位：容器内拖拽移动（边缘 clamp）+ 重置入口。
+   拖拽中 .dragging 即时跟随指针（transition:none 不跟手）；非拖拽位移动画仅作程序化
+   复位平滑（重置按钮滑回右下角）；prefers-reduced-motion 全部直跳终态。 ---- */
+.ds-flow-canvas .ds-minimap-wrap {
+  position: absolute;
+  z-index: 5;
+  width: 200px;
+  height: 132px;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+.ds-flow-canvas .ds-minimap-wrap.dragging {
+  cursor: grabbing;
+  transition: none;
+}
+.ds-flow-canvas .ds-minimap-wrap:not(.dragging) {
+  transition: left 140ms cubic-bezier(0.2, 0.8, 0.2, 1), top 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+/* 重置按钮：小地图右上角悬浮小圆钮（hover 小地图显现） */
+.ds-flow-canvas .ds-minimap-reset {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(21, 21, 23, 0.72);
+  color: var(--text-3);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+}
+.ds-flow-canvas .ds-minimap-wrap:hover .ds-minimap-reset,
+.ds-flow-canvas .ds-minimap-reset:focus-visible {
+  opacity: 1;
+}
+.ds-flow-canvas .ds-minimap-reset:hover {
+  background: rgba(59, 130, 246, 0.35);
+  color: #fff;
+}
 @media (prefers-reduced-motion: reduce) {
   .ds-flow-canvas .react-flow__node { transition: none !important; }
   .ds-zoom-controls button { transition: none; }
   .ds-zoom-controls > div { animation: none !important; }
+  .ds-flow-canvas .ds-minimap-wrap { transition: none !important; }
 }
 `
   document.head.appendChild(style)
@@ -184,6 +238,16 @@ function inferNodeFields(id: string, nodes: Node[], edges: Edge[], seen: Set<str
 
 // 画布吸附网格（ComfyUI 风格：16px 对齐）
 const SNAP_GRID: [number, number] = [16, 16]
+
+/* ---------- Run33-A：小地图可拖拽重定位 ----------
+ * 小地图在画布容器（.react-flow）内拖拽移动，位置持久化（localStorage 走 prefs.ts）。
+ * MINIMAP_W/H 与内联尺寸一致（拖拽 clamp 与持久化坐标的基准）；无记忆位置时
+ * 回到默认右下角锚点 MINIMAP_DEFAULT（bottom:84/right:12，与改动前硬编码一致）。 */
+const MINIMAP_W = 200
+const MINIMAP_H = 132
+const MINIMAP_DEFAULT = { bottom: 84, right: 12 } as const
+/** 拖拽位移阈值（px）：超过视为拖拽重定位，未超过视为点击（画布跳转仍可用） */
+const MINIMAP_DRAG_THRESHOLD = 4
 
 /* ---------- Run20-A：拖动对齐辅助线（magnetic guideline） ----------
  * 拖动节点时把四边（左/右/顶/底）与水平/垂直中心线同其它「未选中且未锁定」节点的对应线做
@@ -482,6 +546,20 @@ export default function FlowCanvas({
   const [paletteOpen, setPaletteOpen] = useState(true)
   const [panelOpen, setPanelOpen] = useState(true)
   const [minimapOn, setMinimapOn] = useState(true)
+  /* Run33-A：小地图拖拽后的位置（画布容器内 left/top；null = 未拖拽过，用默认右下角锚点）。
+   * 初始值读 localStorage（getMinimapPosPref），刷新/重开不丢；minimapOn 开关不影响记忆位置。 */
+  const [minimapPos, setMinimapPos] = useState<{ left: number; top: number } | null>(() => getMinimapPosPref())
+  const minimapWrapRef = useRef<HTMLDivElement>(null)
+  const minimapDragRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    origLeft: number
+    origTop: number
+    moved: boolean
+  } | null>(null)
+  /** 拖拽结束后紧随的 click 应被吞掉（防止误触发「点击小地图跳转画布」） */
+  const minimapClickSuppressRef = useRef(false)
   /* 用户反馈：试运行结果画布叠加（节点着色/连线动画/悬浮预览/节点图表）可开关——关掉后画布回到纯编辑态，右侧结果面板不受影响 */
   const [runResultOn, setRunResultOn] = useState(true)
   /* Run25-A：分支「是/否」连线标签全局开关——只做视图层隐藏（CSS 类），不动 edge.label，
@@ -2289,6 +2367,111 @@ export default function FlowCanvas({
     [screenToFlowPosition]
   )
 
+  /* ---------- Run33-A：小地图可拖拽重定位 ----------
+   * 拖拽在画布容器（.react-flow，minimapWrapRef 的父元素）内移动小地图：
+   * 边缘 clamp 不越界；pointerdown stopPropagation 兜底不触发画布平移/节点事件。
+   * 拖拽期间 window 级 pointermove 跟随（指针移出小地图不中断），松手持久化到
+   * localStorage（datasail:pref:minimap_pos）。位移 < 阈值视为点击，仍走 MiniMap
+   * onClick 画布跳转；拖拽结束后吞掉紧随的 click。prefers-reduced-motion 由 CSS
+   * 关闭全部过渡（拖拽本身即时跟随，reduced-motion 直跳终态）。 */
+  const clampMinimapPos = useCallback((left: number, top: number): { left: number; top: number } => {
+    const container = minimapWrapRef.current?.parentElement
+    if (!container) return { left: Math.max(0, Math.round(left)), top: Math.max(0, Math.round(top)) }
+    const crect = container.getBoundingClientRect()
+    return {
+      left: Math.min(Math.max(0, Math.round(left)), Math.max(0, Math.round(crect.width - MINIMAP_W))),
+      top: Math.min(Math.max(0, Math.round(top)), Math.max(0, Math.round(crect.height - MINIMAP_H))),
+    }
+  }, [])
+
+  const onMinimapWindowMove = useCallback(
+    (e: PointerEvent) => {
+      const drag = minimapDragRef.current
+      if (!drag || e.pointerId !== drag.pointerId) return
+      e.preventDefault()
+      const dx = e.clientX - drag.startX
+      const dy = e.clientY - drag.startY
+      if (!drag.moved && Math.hypot(dx, dy) < MINIMAP_DRAG_THRESHOLD) return
+      drag.moved = true
+      setMinimapPos(clampMinimapPos(drag.origLeft + dx, drag.origTop + dy))
+    },
+    [clampMinimapPos]
+  )
+
+  const endMinimapDrag = useCallback(
+    (e: PointerEvent) => {
+      const drag = minimapDragRef.current
+      if (!drag || e.pointerId !== drag.pointerId) return
+      minimapDragRef.current = null
+      window.removeEventListener('pointermove', onMinimapWindowMove)
+      window.removeEventListener('pointerup', endMinimapDrag)
+      window.removeEventListener('pointercancel', endMinimapDrag)
+      minimapWrapRef.current?.classList.remove('dragging')
+      if (drag.moved) {
+        // 吞掉拖拽松手后紧随的 click（防止误触发「点击小地图跳转画布」）
+        minimapClickSuppressRef.current = true
+        // 以指针终态重算并持久化（与 move 同一 clamp 公式，避免 state 异步时序）
+        const container = minimapWrapRef.current?.parentElement
+        if (container) {
+          const pos = clampMinimapPos(
+            drag.origLeft + (e.clientX - drag.startX),
+            drag.origTop + (e.clientY - drag.startY)
+          )
+          setMinimapPos(pos)
+          setMinimapPosPref(pos)
+        }
+      }
+    },
+    [onMinimapWindowMove, clampMinimapPos]
+  )
+
+  // 组件卸载时清理拖拽监听（拖拽中途离开编辑器）
+  useEffect(() => {
+    return () => {
+      window.removeEventListener('pointermove', onMinimapWindowMove)
+      window.removeEventListener('pointerup', endMinimapDrag)
+      window.removeEventListener('pointercancel', endMinimapDrag)
+    }
+  }, [onMinimapWindowMove, endMinimapDrag])
+
+  const onMinimapPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return // 仅左键拖拽（中/右键留给画布平移等既有手势）
+    // 防呆：小地图与画布 pane 同级本不会触发画布平移，stopPropagation 兜底结构变化
+    e.stopPropagation()
+    const el = minimapWrapRef.current
+    const container = el?.parentElement
+    if (!el || !container) return
+    const wrap = el.getBoundingClientRect()
+    const crect = container.getBoundingClientRect()
+    minimapDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origLeft: wrap.left - crect.left,
+      origTop: wrap.top - crect.top,
+      moved: false,
+    }
+    el.classList.add('dragging')
+    window.addEventListener('pointermove', onMinimapWindowMove)
+    window.addEventListener('pointerup', endMinimapDrag)
+    window.addEventListener('pointercancel', endMinimapDrag)
+  }
+
+  /** 重置位置：回到默认右下角（bottom:84/right:12）并清除记忆；正常滑回、reduced-motion 直跳 */
+  const resetMinimapPos = () => {
+    minimapClickSuppressRef.current = false
+    setMinimapPos(null)
+    setMinimapPosPref(null)
+  }
+
+  const onMinimapClick = (_e: React.MouseEvent, pos: { x: number; y: number }) => {
+    if (minimapClickSuppressRef.current) {
+      minimapClickSuppressRef.current = false
+      return
+    }
+    setCenter(pos.x, pos.y, { zoom: getZoom() || 1, duration: 300 })
+  }
+
   return (
     <FlowNodeActionsContext.Provider value={flowNodeActions}>
       <div className="flex h-full">
@@ -2427,21 +2610,56 @@ export default function FlowCanvas({
             </ViewportPortal>
           )}
           {minimapOn && (
-            <MiniMap
-              pannable
-              zoomable
-              /* 问题3：点击缩略图 → 画布跳转到对应位置 */
-              onClick={(_e, pos) => setCenter(pos.x, pos.y, { zoom: getZoom() || 1, duration: 300 })}
-              /* UI-T6：按节点类型强调色着色（与卡片一致）+ 圆角遮罩 + 深色主题边框 */
-              className="ds-minimap"
-              style={{ bottom: 84, right: 12, height: 132 }}
-              nodeColor={(n) => nodeAccent((n.data as RFNodeData)?.nodeType)}
-              nodeStrokeColor="rgba(255,255,255,0.14)"
-              nodeStrokeWidth={1}
-              nodeBorderRadius={6}
-              maskColor="rgba(21, 21, 23, 0.72)"
-              maskStrokeColor="rgba(59, 130, 246, 0.35)"
-            />
+            /* Run33-A：小地图可拖拽重定位——外层 ds-minimap-wrap 承载拖拽/重置（position 由
+             * 记忆位置 left/top 或默认 bottom:84/right:12 决定）；内层 MiniMap 仅渲染内容
+             * （position:static + margin:0 平铺进包裹层，尺寸固定 MINIMAP_W/H 供 clamp 计算）。
+             * pannable 移除：拖拽手势改为移动小地图自身，防误触发画布平移；点击仍跳转画布。 */
+            <div
+              ref={minimapWrapRef}
+              data-testid="ds-minimap-wrap"
+              className="ds-minimap-wrap"
+              style={minimapPos ? { left: minimapPos.left, top: minimapPos.top } : MINIMAP_DEFAULT}
+              onPointerDown={onMinimapPointerDown}
+            >
+              <MiniMap
+                position="top-left"
+                pannable={false}
+                zoomable
+                /* 问题3：点击缩略图 → 画布跳转到对应位置（拖拽位移 < 阈值才视为点击） */
+                onClick={onMinimapClick}
+                /* UI-T6：按节点类型强调色着色（与卡片一致）+ 圆角遮罩 + 深色主题边框 */
+                className="ds-minimap"
+                style={{ position: 'static', margin: 0, width: MINIMAP_W, height: MINIMAP_H }}
+                nodeColor={(n) => nodeAccent((n.data as RFNodeData)?.nodeType)}
+                nodeStrokeColor="rgba(255,255,255,0.14)"
+                nodeStrokeWidth={1}
+                nodeBorderRadius={6}
+                maskColor="rgba(21, 21, 23, 0.72)"
+                maskStrokeColor="rgba(59, 130, 246, 0.35)"
+              />
+              {/* Run33-A：重置位置小入口（回到默认右下角 bottom:84/right:12，清除记忆；hover 小地图显现） */}
+              <button
+                data-testid="ds-minimap-reset"
+                title="重置小地图位置"
+                aria-label="重置小地图位置"
+                className="ds-minimap-reset"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  resetMinimapPos()
+                }}
+              >
+                <svg width="10" height="10" viewBox="0 0 16 16" fill="none">
+                  <path
+                    d="M2 8a6 6 0 0 1 10.2-4.2M14 8a6 6 0 0 1-10.2 4.2M12.2 1v3h-3M3.8 15v-3h3"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+            </div>
           )}
         </ReactFlow>
 
