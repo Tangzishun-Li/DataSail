@@ -3449,11 +3449,18 @@ function TestCasesDialog({
   /* ---------- Run45-C：用例集导出 / 导入（跨实例迁移 JSON） ---------- */
   const [importing, setImporting] = useState(false)
   const importFileRef = useRef<HTMLInputElement>(null)
+  /* ---------- Run47-E：批量管理（多选/全选/批量删除/清空，二次确认） ---------- */
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [confirmBatch, setConfirmBatch] = useState(false)
+  const [confirmClear, setConfirmClear] = useState(false)
+  const [bulking, setBulking] = useState(false)
+  const selectAllRef = useRef<HTMLInputElement>(null)
 
   const load = async () => {
     setErr('')
     try {
       setCases(await testcaseApi.list(flowId))
+      setSelected(new Set()) // 列表刷新后清空选中（被删行不再存在）
     } catch (e: any) {
       setErr(e.message || '加载失败')
     }
@@ -3515,6 +3522,67 @@ function TestCasesDialog({
       await load()
     } catch (e: any) {
       setErr(e.message || '删除失败')
+    }
+  }
+
+  /* ---------- Run47-E：批量管理（多选/全选/批量删除/清空） ---------- */
+  const toggleCase = (id: number) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const toggleAll = () => {
+    setSelected((prev) => {
+      if (prev.size === (cases?.length ?? 0) && prev.size > 0) return new Set()
+      return new Set((cases ?? []).map((c) => c.id))
+    })
+  }
+
+  // 全选 checkbox 的 indeterminate 态（部分选中时显示横杠）
+  useEffect(() => {
+    const el = selectAllRef.current
+    if (!el || !cases) return
+    el.indeterminate = selected.size > 0 && selected.size < cases.length
+  }, [selected, cases])
+
+  const batchDelete = async () => {
+    setBulking(true)
+    setErr('')
+    try {
+      const ids = [...selected]
+      const r = await testcaseApi.batchDelete(flowId, ids)
+      const skipped = r.skipped.length
+      if (skipped > 0) {
+        const reasons = [...new Set(r.skipped.map((s) => (s.reason === 'not_found' ? '不存在' : '越权')))]
+        flash(true, `批量删除：已删除 ${r.deleted} 个，跳过 ${skipped} 个（${reasons.join('、')}）`)
+      } else {
+        flash(true, `已批量删除 ${r.deleted} 个用例`)
+      }
+      await load() // 删除后刷新列表 + 清空选中
+    } catch (e: any) {
+      setErr(e.message || '批量删除失败')
+    } finally {
+      setBulking(false)
+      setConfirmBatch(false)
+    }
+  }
+
+  const clearAll = async () => {
+    setBulking(true)
+    setErr('')
+    try {
+      const r = await testcaseApi.clearAll(flowId)
+      flash(true, `已清空全部测试用例（${r.deleted} 个），可重新导入/重建`)
+      await load()
+    } catch (e: any) {
+      setErr(e.message || '清空失败')
+    } finally {
+      setBulking(false)
+      setConfirmClear(false)
     }
   }
 
@@ -3603,6 +3671,25 @@ function TestCasesDialog({
           <button onClick={runAll} disabled={regressing || !cases?.length} className="btn btn-primary text-[11px]">
             {regressing ? '回归中…' : `一键回归（${cases?.length ?? 0} 个用例）`}
           </button>
+          {/* Run47-E：批量管理——选中后批量删除（二次确认）；清空全部（二次确认） */}
+          <button
+            onClick={() => setConfirmBatch(true)}
+            disabled={bulking || selected.size === 0}
+            className="btn px-2 py-1 text-[11px] text-[var(--text-danger)]"
+            data-testid="testcases-batch-delete-btn"
+            title={selected.size === 0 ? '先在列表勾选用例' : `删除选中的 ${selected.size} 个用例`}
+          >
+            批量删除{selected.size > 0 ? `（${selected.size}）` : ''}
+          </button>
+          <button
+            onClick={() => setConfirmClear(true)}
+            disabled={bulking || !cases?.length}
+            className="btn btn-ghost px-2 py-1 text-[11px] text-[var(--text-danger)]"
+            data-testid="testcases-clear-all-btn"
+            title="清空当前流程全部用例（导入重建前清理，二次确认）"
+          >
+            清空全部
+          </button>
           {/* Run45-C：用例集导出/导入（跨实例迁移 JSON，回归资产可携带） */}
           <button onClick={exportJson} className="btn text-[11px]" data-testid="testcases-export-btn" title="导出全部用例为 JSON，可在其他实例导入恢复">
             导出 JSON
@@ -3634,6 +3721,18 @@ function TestCasesDialog({
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-[var(--border)] bg-[var(--bg2)] text-[10px] uppercase tracking-wider text-[var(--text-3)]">
+                  <th className="w-8 px-2 py-2">
+                    {/* Run47-E：全选（部分选中显示 indeterminate 横杠） */}
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      checked={cases.length > 0 && selected.size === cases.length}
+                      onChange={toggleAll}
+                      data-testid="testcases-select-all"
+                      className="accent-[var(--primary)]"
+                      title="全选/取消全选"
+                    />
+                  </th>
                   <th className="px-3 py-2 font-medium">用例</th>
                   <th className="px-3 py-2 font-medium">参数</th>
                   <th className="px-3 py-2 font-medium">期望行数</th>
@@ -3643,7 +3742,16 @@ function TestCasesDialog({
               </thead>
               <tbody>
                 {cases.map((c) => (
-                  <tr key={c.id} className="border-b border-[var(--border)] last:border-0">
+                  <tr key={c.id} className={`border-b border-[var(--border)] last:border-0 ${selected.has(c.id) ? 'bg-[var(--primary)]/5' : ''}`}>
+                    <td className="px-2 py-2">
+                      <input
+                        type="checkbox"
+                        checked={selected.has(c.id)}
+                        onChange={() => toggleCase(c.id)}
+                        data-testid={`testcases-check-${c.id}`}
+                        className="accent-[var(--primary)]"
+                      />
+                    </td>
                     <td className="max-w-[160px] truncate px-3 py-2" title={c.name}>
                       {c.name}
                     </td>
@@ -3701,6 +3809,38 @@ function TestCasesDialog({
               ))}
             </div>
           </div>
+        )}
+
+        {/* Run47-E：批量删除 / 清空全部 二次确认弹窗 */}
+        {confirmBatch && (
+          <ConfirmDialog
+            title="批量删除测试用例"
+            message={
+              <>
+                确定删除选中的 <b>{selected.size}</b> 个测试用例？删除后不可恢复。
+                越权 / 不存在的用例会被自动跳过。
+              </>
+            }
+            confirmText="删除"
+            danger
+            onConfirm={batchDelete}
+            onClose={() => setConfirmBatch(false)}
+          />
+        )}
+        {confirmClear && (
+          <ConfirmDialog
+            title="清空全部测试用例"
+            message={
+              <>
+                确定清空该流程全部 <b>{cases?.length ?? 0}</b> 个测试用例？此操作不可恢复，
+                建议先「导出 JSON」备份（Run45-C 导入可恢复重建）。
+              </>
+            }
+            confirmText="清空"
+            danger
+            onConfirm={clearAll}
+            onClose={() => setConfirmClear(false)}
+          />
         )}
       </div>
     </Modal>
