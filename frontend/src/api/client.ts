@@ -868,6 +868,15 @@ export const testcaseApi = {
       `/api/flows/${flowId}/testcases/import`,
       { method: 'POST', body: JSON.stringify(body) }
     ),
+  /** Run47-E：批量删除用例（ids 数组，越权/不存在静默跳过）→ {deleted, skipped} */
+  batchDelete: (flowId: number, ids: number[]) =>
+    api<{ deleted: number; skipped: { id: number; reason: string }[] }>(
+      `/api/flows/${flowId}/testcases/batch-delete`,
+      { method: 'POST', body: JSON.stringify({ ids }) }
+    ),
+  /** Run47-E：清空当前流程全部用例（二次确认由前端做）→ {deleted} */
+  clearAll: (flowId: number) =>
+    api<{ deleted: number }>(`/api/flows/${flowId}/testcases`, { method: 'DELETE' }),
 }
 
 /** Run 13：Webhook 触发运行；L1（Run 19）：投递签名密钥（轮换/撤销）；Run39-B：熔断计数 */

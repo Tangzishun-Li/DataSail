@@ -11,6 +11,10 @@
   跨实例迁移/备份）
 - POST /api/flows/{flow_id}/testcases/import：用例集导入（Run45-C，按名 upsert，
   非法单条跳过不阻断整批）
+- POST /api/flows/{flow_id}/testcases/batch-delete：批量删除（Run47-E，ids 数组，
+  逐条校验归属，越权/不存在跳过并报告，审计 batch=True）
+- DELETE /api/flows/{flow_id}/testcases：清空当前流程全部用例（Run47-E，
+  二次确认由前端做，审计汇总一行）
 
 Run46-E：回归失败站内通知——run-all 有失败/错误用例、或单用例运行失败时，
 通知当前用户（kind=testcase_failed，title 含流程名，body 汇总失败 N/总 M +
@@ -25,6 +29,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
@@ -191,6 +196,87 @@ def delete_testcase(
     c = get_owned_or_404(db, FlowTestCase, case_id, user)
     db.delete(c)
     db.commit()
+
+
+class BatchTestcaseDeleteBody(BaseModel):
+    """Run47-E 批量删除用例请求体：ids 数组（同请求内重复 id 只处理一次）。"""
+
+    ids: list[int]
+
+
+@router.post("/api/flows/{flow_id}/testcases/batch-delete")
+def batch_delete_testcases(
+    flow_id: int,
+    body: BatchTestcaseDeleteBody,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run47-E 批量删除用例：ids 数组，逐条校验归属，返回 {deleted, skipped}。
+
+    - 流程本身须归属当前用户（get_owned_or_404，他人流程统一 404 不泄露存在性）；
+    - 逐条校验：不存在 → skipped(not_found)；属于其他流程 / 他人创建的用例
+      → skipped(forbidden)；同请求内重复 id 只处理一次；越权/不存在静默跳过并报告；
+    - 审计：每条删除落一行（action=testcase_delete / resource=testcase，
+      detail 含 flow_id + batch=True，与 runs.py batch-delete 同款模式）；
+    - 与 Run45-C 导入兼容：导入产生的大量用例可直接批量清理（资产治理闭环）。
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    if not body.ids:
+        raise HTTPException(status_code=422, detail="ids 不能为空")
+    seen: set[int] = set()
+    deleted = 0
+    skipped: list[dict[str, Any]] = []
+    for case_id in body.ids:
+        if case_id in seen:  # 同一请求内重复 id 只处理一次
+            continue
+        seen.add(case_id)
+        c = db.get(FlowTestCase, case_id)
+        if c is None:
+            skipped.append({"id": case_id, "reason": "not_found"})
+            continue
+        if c.flow_id != flow.id:
+            skipped.append({"id": case_id, "reason": "forbidden"})
+            continue
+        if not user.is_admin and c.owner_id != user.id:
+            skipped.append({"id": case_id, "reason": "forbidden"})
+            continue
+        write_audit(
+            db, user, "testcase_delete", "testcase", c.id,
+            {"flow_id": flow.id, "batch": True},
+            ip=client_ip(request),
+        )
+        db.delete(c)
+        deleted += 1
+    db.commit()
+    return {"deleted": deleted, "skipped": skipped}
+
+
+@router.delete("/api/flows/{flow_id}/testcases")
+def clear_testcases(
+    flow_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run47-E 清空当前流程全部用例（二次确认由前端做，避免误清空）。
+
+    - 流程归属校验同上（他人流程统一 404）；
+    - 返回 {deleted: N}；无用例返回 {deleted: 0} 不报错（幂等）；
+    - 审计汇总一行（action=testcase_delete / resource=flow，detail 含
+      count + batch=True + clear_all=True）。
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    cases = list(flow.testcases)
+    for c in cases:
+        db.delete(c)
+    write_audit(
+        db, user, "testcase_delete", "flow", flow.id,
+        {"count": len(cases), "batch": True, "clear_all": True},
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"deleted": len(cases)}
 
 
 # ---------- Run45-C：用例集导出 / 导入（跨实例迁移，回归资产可携带） ----------
