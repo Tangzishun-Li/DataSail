@@ -226,8 +226,14 @@ def _node_wrapper(page, nid: str):
 
 
 def _edge_anchor(page, eid: str, end: str):
-    """连线端点的隐形拖点（xyflow EdgeUpdateAnchors）：end = source|target"""
-    return page.locator(f'.react-flow__edge[data-id="{eid}"] .react-flow__edge-updater-{end}')
+    """连线端点的隐形拖点（xyflow EdgeUpdateAnchors，v12 类名 react-flow__edgeupdater）：end = source|target"""
+    return page.locator(f'.react-flow__edge[data-id="{eid}"] .react-flow__edgeupdater-{end}')
+
+
+def _edge_aria(page, eid: str) -> str:
+    """连线前端实时状态：xyflow 给 edge <g> 渲染 aria-label="Edge from X to Y"（即时反映未保存改动）"""
+    g = page.locator(f'.react-flow__edge[data-id="{eid}"]')
+    return (g.get_attribute("aria-label") or "").replace("Edge from ", "").replace(" to ", "→")
 
 
 def _handle(page, nid: str, kind: str):
@@ -243,6 +249,7 @@ def _center(loc) -> tuple[float, float]:
 
 def _drag(page, from_loc, to_loc, steps: int = 25):
     """真实鼠标拖拽（xyflow 连线/重连基于 pointer 事件，不能用 HTML5 drag_to）"""
+    page.wait_for_timeout(400)  # 等视口动画/上一步交互落定，锚点与端口位置稳定
     x1, y1 = _center(from_loc)
     x2, y2 = _center(to_loc)
     page.mouse.move(x1, y1)
@@ -294,6 +301,16 @@ def main():
             _db_cleanup()
             print("  FAIL 前后端 150s 内未就绪")
             sys.exit(2)
+    try:
+        _run_smoke(procs)
+    finally:
+        # 任何异常路径都收尾：停服 + 删隔离库（不残留端口/进程）
+        if SELF_MANAGED:
+            _stop_servers(procs)
+            _db_cleanup()
+
+
+def _run_smoke(procs) -> None:
     stamp = str(int(time.time()))
     flow_name = f"{FLOW_PREFIX}-{stamp}"
 
@@ -383,7 +400,7 @@ def main():
         )
         goto(editor_url)
         page.wait_for_selector('.react-flow__node[data-id="n1"]', timeout=90000)
-        page.wait_for_selector('.react-flow__edge[data-id="e1"] .react-flow__edge-updater-source', timeout=15000)
+        page.wait_for_selector('.react-flow__edge[data-id="e1"] .react-flow__edgeupdater-source', timeout=15000)
         page.wait_for_timeout(800)
         check("画布渲染 5 个节点 + e1 重连拖点存在",
               _node_wrapper(page, "n4").count() == 1 and _node_wrapper(page, "n6").count() == 1)
@@ -392,9 +409,8 @@ def main():
 
         # ============ 3. ① 有效重连：拖 e1 源端锚点 n1 → n4 ============
         _drag(page, _edge_anchor(page, "e1", "source"), _handle(page, "n4", "source"))
-        st_e1 = _edge_state(token, flow_id, "e1")
-        check("重连即时生效（前端 emit，DSL 内存态 source=n4）",
-              st_e1.get("source") == "n4" and st_e1.get("target") == "n2", str(st_e1))
+        aria_e1 = _edge_aria(page, "e1")
+        check("重连即时生效（前端画布 e1 变为 n4→n2）", aria_e1 == "n4→n2", aria_e1)
         ok_autosave = _wait_autosave(token, flow_id, "e1", {"source": "n4", "target": "n2"}, timeout=16.0)
         check("③ 重连后自动保存触发（未按 Ctrl+S，9s 防抖内落库）", ok_autosave)
 
@@ -402,9 +418,11 @@ def main():
         page.reload()
         page.wait_for_selector('.react-flow__node[data-id="n1"]', timeout=90000)
         page.wait_for_timeout(800)
+        aria_e1 = _edge_aria(page, "e1")
         st_e1 = _edge_state(token, flow_id, "e1")
-        check("刷新后 DSL e1 仍为 n4→n2（重连持久化）",
-              st_e1.get("source") == "n4" and st_e1.get("target") == "n2", str(st_e1))
+        check("刷新后 e1 仍为 n4→n2（画布 + DSL 双重确认）",
+              aria_e1 == "n4→n2" and st_e1.get("source") == "n4" and st_e1.get("target") == "n2",
+              f"{aria_e1} / {st_e1}")
 
         # ============ 5. ④ 重连后试运行仍正常（node_sqls 链路不破） ============
         st, rerun = _debug_run(token, flow_id)
@@ -417,62 +435,65 @@ def main():
               and rerun.get("node_status", {}).get("n4") == "ok",
               str(rerun.get("node_status"))[:120])
 
-        # ============ 6. ② 非法目标拒绝并恢复原状（每次拒绝后 DSL 均保持 n4→n2） ============
-        before_toasts = _toast_texts(page)
+        # ============ 6. ② 非法目标拒绝并恢复原状（每次拒绝后画布 e1 均保持 n4→n2） ============
+        def _new_toasts(page, before: list[str]) -> list[str]:
+            now = _toast_texts(page)
+            return [t for t in now if t not in before]
 
-        # a. 自环：拖 e1 目标端 → n4（自身源）
-        _drag(page, _edge_anchor(page, "e1", "target"), _handle(page, "n4", "source"))
-        toasts = _toast_texts(page)
+        # a. 自环：拖 e1 目标端 → n4 的 target 端口（conn n4→n4）
+        before = _toast_texts(page)
+        _drag(page, _edge_anchor(page, "e1", "target"), _handle(page, "n4", "target"))
+        toasts = _new_toasts(page, before)
         check("拒绝自环重连 toast「不能连接节点自身」", any("不能连接节点自身" in t for t in toasts), str(toasts)[:100])
-        check("自环拒绝后 e1 保持 n4→n2", _edge_state(token, flow_id, "e1").get("source") == "n4"
-              and _edge_state(token, flow_id, "e1").get("target") == "n2")
+        check("自环拒绝后 e1 保持 n4→n2", _edge_aria(page, "e1") == "n4→n2", _edge_aria(page, "e1"))
 
-        # b. 入边上限：拖 e1 目标端 → n3（已有入边 e2）
-        _drag(page, _edge_anchor(page, "e1", "target"), _handle(page, "n3", "source"))
-        toasts = _toast_texts(page)
+        # b. 入边上限：拖 e1 目标端 → n3 的 target 端口（n3 已有入边 e2）
+        before = _toast_texts(page)
+        _drag(page, _edge_anchor(page, "e1", "target"), _handle(page, "n3", "target"))
+        toasts = _new_toasts(page, before)
         check("拒绝第二入边 toast「每个节点只接受一条入边」",
               any("每个节点只接受一条入边" in t for t in toasts), str(toasts)[:100])
-        check("入边拒绝后 e1 保持 n4→n2", _edge_state(token, flow_id, "e1").get("target") == "n2")
+        check("入边拒绝后 e1 保持 n4→n2", _edge_aria(page, "e1") == "n4→n2", _edge_aria(page, "e1"))
 
         # c. 方向不匹配：拖 e1 源端 → n4 的 target 端口（同型端口，xyflow 判定无效 → 无 toast）
+        before = _toast_texts(page)
         _drag(page, _edge_anchor(page, "e1", "source"), _handle(page, "n4", "target"))
-        toasts = _toast_texts(page)
-        new_toasts = [t for t in toasts if t not in before_toasts]
-        check("方向不匹配拖放无回调（无新增 toast，连线恢复）", len(new_toasts) == 0, str(new_toasts)[:100])
-        check("方向不匹配后 e1 保持 n4→n2", _edge_state(token, flow_id, "e1").get("source") == "n4"
-              and _edge_state(token, flow_id, "e1").get("target") == "n2")
+        toasts = _new_toasts(page, before)
+        check("方向不匹配拖放无回调（无新增 toast，连线恢复）", len(toasts) == 0, str(toasts)[:100])
+        check("方向不匹配后 e1 保持 n4→n2", _edge_aria(page, "e1") == "n4→n2", _edge_aria(page, "e1"))
 
-        # d. 禁用节点：右键禁用 n1 → 拖 e1 目标端 → n1
+        # d. 禁用节点：右键禁用 n1 → 拖 e1 源端 → n1 的 source 端口
+        #    （拖目标端会被 e4 入边占位规则先拦，改走源端：改连后 n1 将成为新源）
         _node_wrapper(page, "n1").click(button="right", force=True)
         page.wait_for_timeout(700)
         disable_btn = page.locator('[data-testid="menu-toggle-enabled"]').last
         disable_btn.wait_for(state="visible", timeout=10000)
         disable_btn.click()
         page.wait_for_selector('[data-id="n1"] [data-testid="node-disabled-badge"]', timeout=10000)
-        _drag(page, _edge_anchor(page, "e1", "target"), _handle(page, "n1", "source"))
-        toasts = _toast_texts(page)
+        before = _toast_texts(page)
+        _drag(page, _edge_anchor(page, "e1", "source"), _handle(page, "n1", "source"))
+        toasts = _new_toasts(page, before)
         check("禁用节点拒绝 toast「已禁用节点不能作为连线目标」",
               any("已禁用节点不能作为连线目标" in t for t in toasts), str(toasts)[:100])
-        check("禁用拒绝后 e1 保持 n4→n2", _edge_state(token, flow_id, "e1").get("source") == "n4"
-              and _edge_state(token, flow_id, "e1").get("target") == "n2")
+        check("禁用拒绝后 e1 保持 n4→n2", _edge_aria(page, "e1") == "n4→n2", _edge_aria(page, "e1"))
 
         # ============ 7. 条件分支出边：目标端重连 + 源端锁定 ============
-        # 是边 e4（n6→n1）目标端改连 → n4（合法：条件随边保留）
-        _drag(page, _edge_anchor(page, "e4", "target"), _handle(page, "n4", "source"))
-        st_e4 = _edge_state(token, flow_id, "e4")
-        check("「是」边目标端重连生效（e4: n6→n4）",
-              st_e4.get("source") == "n6" and st_e4.get("target") == "n4", str(st_e4))
-        check("「是」边重连后 condition 随边保留", st_e4.get("condition") is True, str(st_e4))
+        # 是边 e4（n6→n1）目标端改连 → n4 的 target 端口（合法：条件随边保留）
+        _drag(page, _edge_anchor(page, "e4", "target"), _handle(page, "n4", "target"))
+        aria_e4 = _edge_aria(page, "e4")
+        check("「是」边目标端重连即时生效（e4: n6→n4）", aria_e4 == "n6→n4", aria_e4)
         ok_autosave4 = _wait_autosave(token, flow_id, "e4", {"source": "n6", "target": "n4"}, timeout=16.0)
         check("是边重连后自动保存触发", ok_autosave4)
+        st_e4 = _edge_state(token, flow_id, "e4")
+        check("「是」边重连后 condition 随边保留", st_e4.get("condition") is True, str(st_e4))
 
-        # 源端锁定：拖 e4 源端 → n2（分支「是/否」起点固定）
+        # 源端锁定：拖 e4 源端 → n2 的 source 端口（分支「是/否」起点固定）
+        before = _toast_texts(page)
         _drag(page, _edge_anchor(page, "e4", "source"), _handle(page, "n2", "source"))
-        toasts = _toast_texts(page)
+        toasts = _new_toasts(page, before)
         check("分支源锁定 toast「分支「是/否」连线的起点固定」",
               any("起点固定" in t for t in toasts), str(toasts)[:100])
-        st_e4 = _edge_state(token, flow_id, "e4")
-        check("源锁定拒绝后 e4 保持 n6→n4", st_e4.get("source") == "n6" and st_e4.get("target") == "n4", str(st_e4))
+        check("源锁定拒绝后 e4 保持 n6→n4", _edge_aria(page, "e4") == "n6→n4", _edge_aria(page, "e4"))
         check("e4「是」标签仍在画布",
               page.locator('.react-flow__edge[data-id="e4"] text.react-flow__edge-text').count() >= 1)
 
@@ -487,10 +508,6 @@ def main():
               f"js={js_errors[:2]} page={page_errors[:2]}")
         cleanup_flows()
         browser.close()
-
-    if SELF_MANAGED:
-        _stop_servers(procs)
-        _db_cleanup()
 
     print(f"\nRun33-B 连线重连冒烟: {len(passed) - len(failed)}/{len(passed)} 通过")
     if failed:
