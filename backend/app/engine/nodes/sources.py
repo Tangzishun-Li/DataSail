@@ -2,6 +2,7 @@
 从 nodes.py 拆分（A6 结构优化）。'''
 from __future__ import annotations
 
+import codecs
 import csv
 import io
 import json
@@ -314,7 +315,53 @@ def execute_http_source(cfg: HttpSourceConfig, params: dict[str, Any]) -> DataFr
 
 # ---------- csv_source ----------
 
+# Run 38-B：CSV 字节流编码（Windows Excel 另存 CSV 常见 GBK/GB18030）。
+# 显式编码解码失败时，错误文案里的可读名（latin-1 永不失败，兜底出口）。
+_CSV_ENCODING_LABELS = {
+    "utf-8": "UTF-8",
+    "gbk": "GBK",
+    "gb18030": "GB18030",
+    "latin-1": "latin-1",
+}
+
+
+def _decode_csv_text(raw: bytes, encoding: str = "auto") -> tuple[str, str | None]:
+    """把 CSV 字节流解码成文本，返回 (text, warning)。
+
+    auto 模式探测链：BOM（utf-8-sig）→ UTF-8 严格 → GB18030（GBK 超集，
+    覆盖 GB2312/GBK）→ 回退 utf-8-sig 宽松解码并返回 warning
+    （「编码自动检测失败，已按 UTF-8 宽松解码」，挂 DataFrame.warning 用户可见）。
+    显式编码（utf-8/gbk/gb18030/latin-1）严格解码，失败抛可读错误
+    （如「文件不是有效的 GBK 编码」），不再静默吞掉乱码。
+    """
+    enc = (encoding or "auto").strip().lower()
+    if enc == "auto":
+        if raw.startswith(codecs.BOM_UTF8):
+            return raw.decode("utf-8-sig"), None
+        for candidate in ("utf-8", "gb18030"):
+            try:
+                return raw.decode(candidate), None
+            except UnicodeDecodeError:
+                continue
+        return (
+            raw.decode("utf-8-sig", errors="replace"),
+            "编码自动检测失败，已按 UTF-8 宽松解码",
+        )
+    if enc not in _CSV_ENCODING_LABELS:
+        raise RuntimeError(f"未知编码: {enc}（可选 auto/utf-8/gbk/gb18030/latin-1）")
+    try:
+        return raw.decode(enc), None
+    except UnicodeDecodeError as exc:
+        raise RuntimeError(f"文件不是有效的 {_CSV_ENCODING_LABELS[enc]} 编码") from exc
+
+
 def execute_csv_source(cfg: CsvSourceConfig) -> DataFrame:
+    """粘贴 CSV（cfg.csv_text 已是 str）→ 数据帧。
+
+    cfg.encoding 仅对「字节流形式的 CSV」有意义（excel_source 文件节点在
+    parse_excel_bytes 里解码成文本后才走到这里）；字符串输入无编码问题，
+    显式/auto 编码均不影响结果，保持既有行为。
+    """
     if not cfg.csv_text.strip():
         return DataFrame.empty()
     reader = csv.reader(io.StringIO(cfg.csv_text), delimiter=cfg.delimiter or ",")
@@ -346,19 +393,29 @@ EXCEL_EXTENSIONS = (".xlsx", ".xlsm", ".csv")
 
 
 def parse_excel_bytes(
-    content: bytes, filename: str, sheet: str = "", has_header: bool = True
+    content: bytes,
+    filename: str,
+    sheet: str = "",
+    has_header: bool = True,
+    encoding: str = "auto",
 ) -> DataFrame:
     """把上传文件字节解析成数据帧。xlsx 用 openpyxl；csv 用内置 csv 模块。
 
     解析规则与 csv_source 一致：首行可作列名、单元格自动识别 int/float/字符串。
     sheet 为空取第一个 sheet（仅 xlsx）；超过 5 万行截断并保留提示字段。
+    encoding 仅 .csv 分支生效（auto=自动检测，显式编码失败报可读错误）；
+    xlsx 忽略 encoding，行为不变。编码探测失败/宽松解码的 warning 挂
+    DataFrame.warning（与截断 warning 同机制，运行详情可见）。
     """
     lower = filename.lower()
     if lower.endswith(".csv"):
-        text = content.decode("utf-8-sig", errors="replace")
-        return execute_csv_source(
-            CsvSourceConfig(csv_text=text, delimiter=",", has_header=has_header)
+        text, warning = _decode_csv_text(content, encoding)
+        df = execute_csv_source(
+            CsvSourceConfig(csv_text=text, delimiter=",", has_header=has_header, encoding=encoding)
         )
+        if warning:
+            df.warning = warning
+        return df
     if not lower.endswith(EXCEL_EXTENSIONS):
         raise RuntimeError(f"不支持的文件类型: {filename}（仅支持 .xlsx / .csv）")
 
@@ -406,7 +463,9 @@ def execute_excel_source(cfg: ExcelSourceConfig, file_provider: FileProvider) ->
     if not cfg.file_id:
         raise RuntimeError("未选择文件：请先在属性面板上传 Excel/CSV 文件")
     content = file_provider(cfg.file_id)
-    return parse_excel_bytes(content, cfg.filename or "data.xlsx", cfg.sheet, cfg.has_header)
+    return parse_excel_bytes(
+        content, cfg.filename or "data.xlsx", cfg.sheet, cfg.has_header, cfg.encoding
+    )
 
 
 def execute_constant(cfg: ConstantConfig) -> DataFrame:
