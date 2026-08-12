@@ -5,7 +5,7 @@
 // 桌面端（Tauri）点「前往下载」用 shell open 打开系统浏览器，Web 端降级 window.open / 复制链接；
 // 无新版本 / 未配置更新源时行为与原先一致（Toast）。
 import { useCallback, useEffect, useState } from 'react'
-import { ApiError, getApiBase, metaApi } from '../api/client'
+import { ApiError, getApiBase, isTauri, metaApi, setApiBase } from '../api/client'
 import type { AppMeta, UpdateInfo } from '../api/client'
 import { toast } from '../lib/toast'
 import { Modal } from './ui'
@@ -113,6 +113,87 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
     { label: '后端地址', value: getApiBase() || '同源（当前页面）', mono: true },
   ]
 
+  /* ---------- Run34-B 后端地址设置（桌面端专属，Web 端隐藏） ---------- */
+  const isDesktop = isTauri()
+  const [baseInput, setBaseInput] = useState(() => getApiBase() || '')
+  const [savingBase, setSavingBase] = useState(false)
+  const [testing, setTesting] = useState(false)
+  /** 连接测试结果：null=未测试；ok=true 绿色成功；ok=false 红色失败+详情 */
+  const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null)
+  /** 最近一次「测试连接」用的地址（保存时若测试失败且地址未变，再确认一次） */
+  const [testedBase, setTestedBase] = useState('')
+  /** 保存成功后的提示（重启生效），与测试状态区分 */
+  const [savedHint, setSavedHint] = useState(false)
+
+  /** 与 Rust 侧 normalize_api_base 对齐的前端校验（即时反馈，不依赖 invoke） */
+  const normalizeBase = (raw: string): { ok: true; value: string } | { ok: false; msg: string } => {
+    const trimmed = raw.trim().replace(/\/+$/, '')
+    if (!trimmed) return { ok: false, msg: '请输入后端地址' }
+    if (!/^https?:\/\//i.test(trimmed)) return { ok: false, msg: '地址必须以 http:// 或 https:// 开头' }
+    return { ok: true, value: trimmed }
+  }
+
+  /** 测试连接：fetch {新地址}/api/health，3s 超时，成功/失败均给出清晰状态 */
+  const testConnection = async () => {
+    const n = normalizeBase(baseInput)
+    if (!n.ok) {
+      setTestResult({ ok: false, msg: n.msg })
+      return
+    }
+    setTesting(true)
+    setTestResult(null)
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 3000)
+    try {
+      const res = await fetch(`${n.value}/api/health`, { signal: controller.signal })
+      if (res.ok) {
+        setTestResult({ ok: true, msg: '连接成功：后端服务正常响应' })
+      } else {
+        setTestResult({ ok: false, msg: `连接失败：服务返回 HTTP ${res.status}${res.statusText ? `（${res.statusText}）` : ''}` })
+      }
+    } catch {
+      // abort = 3s 超时；其余为 DNS/拒绝连接/CORS 等网络层失败
+      setTestResult({
+        ok: false,
+        msg: controller.signal.aborted
+          ? '连接超时（3 秒无响应）：请检查地址、端口与网络可达性'
+          : '连接失败：无法访问该地址（网络错误或被浏览器跨域拦截）',
+      })
+    } finally {
+      clearTimeout(timer)
+      setTesting(false)
+    }
+    setTestedBase(n.value)
+  }
+
+  const saveBase = async () => {
+    const n = normalizeBase(baseInput)
+    if (!n.ok) {
+      setTestResult({ ok: false, msg: n.msg })
+      return
+    }
+    // 已测得连不上且输入未变：二次确认，避免误存死地址
+    if (testResult && !testResult.ok && testedBase === n.value && !window.confirm('当前地址连接测试未通过，仍要保存吗？')) {
+      return
+    }
+    setSavingBase(true)
+    try {
+      const ok = await setApiBase(n.value)
+      if (!ok) {
+        toast.error('当前为 Web 环境，无法保存后端地址')
+        return
+      }
+      setBaseInput(n.value)
+      setSavedHint(true)
+      setTestResult(null)
+      toast.success('后端地址已保存，重启应用后生效')
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '保存后端地址失败')
+    } finally {
+      setSavingBase(false)
+    }
+  }
+
   const updateNotes = updateInfo?.release_notes || updateInfo?.notes
 
   return (
@@ -149,6 +230,69 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
             </div>
           ))}
         </div>
+        {/* Run34-B 后端地址设置（桌面端专属，Web 端隐藏；连通测试失败给红色状态+详情） */}
+        {isDesktop && (
+          <div
+            data-testid="run34b-backend-addr-card"
+            className="rounded-lg border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg2)_60%,transparent)] p-3"
+          >
+            <div className="mb-1 text-[12px] font-medium text-[var(--text)]">后端地址设置</div>
+            <div className="mb-2 text-[11px] leading-relaxed text-[var(--text-3)]">
+              当前生效：<span className="font-mono text-[var(--text-2)]">{getApiBase() || '同源（当前页面）'}</span>
+              <br />
+              保存后写入本机配置文件，<b className="text-[var(--text-2)]">重启应用后生效</b>（当前会话仍使用原地址）
+            </div>
+            <input
+              data-testid="run34b-backend-addr-input"
+              className="input w-full font-mono text-[12px]"
+              value={baseInput}
+              onChange={(e) => {
+                setBaseInput(e.target.value)
+                setTestResult(null)
+              }}
+              placeholder="http://127.0.0.1:8000"
+              spellCheck={false}
+              autoComplete="off"
+            />
+            <div className="mt-2 flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="run34b-test-btn"
+                className="btn"
+                onClick={testConnection}
+                disabled={testing}
+              >
+                {testing ? '测试中…' : '测试连接'}
+              </button>
+              <button
+                type="button"
+                data-testid="run34b-save-btn"
+                className="btn btn-primary"
+                onClick={saveBase}
+                disabled={savingBase}
+              >
+                {savingBase ? '保存中…' : '保存'}
+              </button>
+              {savedHint && (
+                <span className="text-[11px] text-[var(--text-3)]">已保存，重启应用后生效</span>
+              )}
+            </div>
+            {testResult && (
+              <div
+                data-testid="run34b-test-status"
+                role="status"
+                className={`mt-2 rounded border px-2.5 py-1.5 text-[11px] leading-relaxed ${
+                  testResult.ok
+                    ? 'border-[var(--ok-soft)] bg-[color-mix(in_srgb,var(--ok-soft)_35%,transparent)] text-[var(--text-ok)]'
+                    : 'border-red-500/30 bg-red-500/10 text-red-500'
+                }`}
+              >
+                {testResult.ok ? '✓ ' : '✗ '}
+                {testResult.msg}
+              </div>
+            )}
+          </div>
+        )}
         <p className="text-[11px] leading-relaxed text-[var(--text-3)]">
           版本号由后端 /api/meta 统一提供；点击「检查更新」从配置的更新源（UPDATE_URL）查询最新版本，发现新版本时弹窗展示更新说明并可一键前往下载。
         </p>
