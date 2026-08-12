@@ -3,9 +3,19 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { flowApi, getApiBase, getToken } from '../api/client'
+import ResultTable from '../components/ResultTable'
 import { fmtTime } from '../lib/time'
 import type { FlowDSL, NodeType } from '../types'
 import { NODE_META } from '../types'
+
+/** Run35-B：start 节点参数声明（与后端 _start_params / PropertyPanel StartParam 同构） */
+interface ShareParam {
+  name: string
+  type: 'string' | 'integer' | 'float' | 'boolean' | 'json'
+  required?: boolean
+  default?: string | number | boolean | null
+  description?: string
+}
 
 interface ShareData {
   name: string
@@ -13,10 +23,21 @@ interface ShareData {
   dsl: FlowDSL
   current_version: string
   warnings: { node_id: string; message: string }[]
+  /** Run35-B：start 参数声明列表；空 = 无参数流程（直接显示运行按钮） */
+  params: ShareParam[]
   expires_at: string | null
   created_at: string | null
   /** Run29-D 访问统计：本链接已被成功查看的次数（含本次） */
   view_count: number
+}
+
+/** Run35-B：run 端点响应（后端保证仅这 5 个键，无 DSL/节点中间输出/数据源信息） */
+interface RunResult {
+  output: Record<string, unknown>[]
+  count: number
+  duration_ms: number
+  warnings: string[]
+  error: string | null
 }
 
 /* 品牌 Logo：渐变底 + 数据帆 */
@@ -88,6 +109,32 @@ function nodeSummary(node: { id: string; type: NodeType; label: string; config: 
   }
 }
 
+/** 表单字符串 → 参数值（照 DebugDrawer.parseParamValue 口径：空串=不传） */
+function parseParamValue(p: ShareParam, raw: string): unknown {
+  if (raw === '') return undefined
+  switch (p.type) {
+    case 'integer': {
+      const n = Number(raw)
+      return Number.isNaN(n) ? raw : n
+    }
+    case 'float': {
+      const n = Number(raw)
+      return Number.isNaN(n) ? raw : n
+    }
+    case 'boolean':
+      return raw === 'true'
+    case 'json': {
+      try {
+        return JSON.parse(raw)
+      } catch {
+        return raw
+      }
+    }
+    default:
+      return raw
+  }
+}
+
 /** 按拓扑深度分列：同列节点并列，列间为数据流向 */
 function useColumns(dsl: FlowDSL | null): { id: string; depth: number }[] {
   return useMemo(() => {
@@ -126,6 +173,11 @@ export default function SharePage() {
   const [code, setCode] = useState('')
   const [codeError, setCodeError] = useState('')
   const [checking, setChecking] = useState(false)
+  /** Run35-B 参数化运行：表单值（字符串态，提交时按类型解析）/ 运行中 / 错误 / 结果 */
+  const [runParams, setRunParams] = useState<Record<string, string>>({})
+  const [running, setRunning] = useState(false)
+  const [runError, setRunError] = useState('')
+  const [runResult, setRunResult] = useState<RunResult | null>(null)
 
   const load = useCallback(
     async (withCode?: string) => {
@@ -159,6 +211,17 @@ export default function SharePage() {
         setError('')
         setCode('')
         setCodeError('')
+        // Run35-B：加载成功后重置运行区（清空上次结果/错误，表单按默认值初始化）
+        setRunResult(null)
+        setRunError('')
+        setRunParams(
+          Object.fromEntries(
+            ((body.params ?? []) as ShareParam[]).map((p) => [
+              p.name,
+              p.default !== undefined && p.default !== null ? String(p.default) : '',
+            ]),
+          ),
+        )
       } catch (err: any) {
         setError(err.message || '链接无效')
         setData(null)
@@ -179,6 +242,55 @@ export default function SharePage() {
       .catch(() => {})
       .finally(() => setChecking(false))
   }
+
+  /** Run35-B：调 run 端点执行已发布版本 → 结果表（结果仅当前页面展示，无导出/下载入口） */
+  const runFlow = async () => {
+    if (!data || running) return
+    setRunning(true)
+    setRunError('')
+    setRunResult(null)
+    try {
+      const params: Record<string, unknown> = {}
+      for (const p of data.params ?? []) {
+        const v = parseParamValue(p, runParams[p.name] ?? '')
+        if (v !== undefined) params[p.name] = v
+      }
+      const body: Record<string, unknown> = { params }
+      // 设了访问码的分享：run 端点独立校验 code，随请求体带上（语义同 GET ?code=）
+      if (code) body.code = code
+      const res = await fetch(`${getApiBase()}/share/${token}/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      let json: any = {}
+      try {
+        json = await res.json()
+      } catch {
+        /* 非 JSON 响应（代理错误页等）按空处理 */
+      }
+      if (!res.ok) {
+        setRunError(json?.detail || `运行失败（HTTP ${res.status}）`)
+        return
+      }
+      setRunResult(json as RunResult)
+    } catch (err: any) {
+      setRunError(err.message || '网络错误，请稍后重试')
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  /** Run35-B：结果表列 = 各行字段并集（保持首见顺序） */
+  const resultColumns = useMemo(() => {
+    const keys: string[] = []
+    for (const row of runResult?.output ?? []) {
+      for (const k of Object.keys(row)) {
+        if (!keys.includes(k)) keys.push(k)
+      }
+    }
+    return keys.map((k) => ({ key: k, label: k, mono: true, width: 140 }))
+  }, [runResult])
 
   const columns = useColumns(data?.dsl ?? null)
   const depths = useMemo(() => [...new Set(columns.map((c) => c.depth))].sort((a, b) => a - b), [columns])
@@ -360,6 +472,140 @@ export default function SharePage() {
               <div className="alert alert-info mb-4 rounded-lg">
                 <LockIcon />
                 这是只读视图：可查看流程结构并复制为自己的流程。涉及数据源的节点在复制后需重新选择数据源。
+              </div>
+
+              {/* Run35-B 参数化运行：填参数 → 出结果表（分享即「数据产品」） */}
+              <div className="card mb-4 rounded-xl p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[13px] font-medium text-[var(--text)]">
+                    参数化运行
+                    <span className="ml-2 text-[11px] font-normal text-[var(--text-3)]">
+                      执行已发布版本{data.current_version ? `（${data.current_version}）` : ''}，结果仅此页面展示
+                    </span>
+                  </div>
+                  {(data.params ?? []).length > 0 && (
+                    <button
+                      className="text-[11px] text-[var(--text-3)] transition-colors hover:text-[var(--text)]"
+                      onClick={() =>
+                        setRunParams(
+                          Object.fromEntries(
+                            (data.params ?? []).map((p) => [
+                              p.name,
+                              p.default !== undefined && p.default !== null ? String(p.default) : '',
+                            ]),
+                          ),
+                        )
+                      }
+                    >
+                      重置默认值
+                    </button>
+                  )}
+                </div>
+
+                {(data.params ?? []).length > 0 ? (
+                  <div className="mb-3 grid gap-3 sm:grid-cols-2">
+                    {(data.params ?? []).map((p) => (
+                      <div key={p.name}>
+                        <div className="mb-1 text-[12px] text-[var(--text)]">
+                          <span className="font-mono text-[var(--text-info)]">{p.name}</span>
+                          {p.required && <span className="ml-1 text-[var(--text-danger)]">*必填</span>}
+                          <span className="ml-1.5 text-[10px] text-[var(--text-3)]">{p.type}</span>
+                          {p.description && <span className="ml-1.5 text-[10px] text-[var(--text-3)]">· {p.description}</span>}
+                        </div>
+                        {p.type === 'boolean' ? (
+                          <select
+                            className="input font-mono text-[12px]"
+                            value={runParams[p.name] ?? ''}
+                            onChange={(e) => setRunParams((s) => ({ ...s, [p.name]: e.target.value }))}
+                            data-testid={`share-param-${p.name}`}
+                          >
+                            <option value="">— 不传 —</option>
+                            <option value="true">true</option>
+                            <option value="false">false</option>
+                          </select>
+                        ) : p.type === 'json' ? (
+                          <textarea
+                            className="input h-[64px] resize-y font-mono text-[12px]"
+                            placeholder='JSON，如 {"a": 1}'
+                            value={runParams[p.name] ?? ''}
+                            onChange={(e) => setRunParams((s) => ({ ...s, [p.name]: e.target.value }))}
+                            data-testid={`share-param-${p.name}`}
+                          />
+                        ) : (
+                          <input
+                            className="input font-mono text-[12px]"
+                            type={p.type === 'integer' || p.type === 'float' ? 'number' : 'text'}
+                            placeholder={p.description || p.name}
+                            value={runParams[p.name] ?? ''}
+                            onChange={(e) => setRunParams((s) => ({ ...s, [p.name]: e.target.value }))}
+                            data-testid={`share-param-${p.name}`}
+                          />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="mb-3 rounded-lg border border-dashed border-[var(--border)] py-3 text-center text-[12px] text-[var(--text-3)]">
+                    本流程未声明开始节点参数，直接运行即可。
+                  </div>
+                )}
+
+                <button
+                  onClick={runFlow}
+                  disabled={running}
+                  className="btn btn-primary px-5"
+                  data-testid="share-run-btn"
+                >
+                  {running ? (
+                    <>
+                      <Spinner />
+                      运行中…
+                    </>
+                  ) : (
+                    '▶ 运行'
+                  )}
+                </button>
+
+                {runError && (
+                  <div
+                    className="alert alert-danger ds-fade-in mt-3 rounded-lg"
+                    data-testid="share-run-error"
+                  >
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden className="mt-px shrink-0">
+                      <path d="M8 2 14 13H2L8 2Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+                      <path d="M8 6.5v3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                    </svg>
+                    运行失败：{runError}
+                  </div>
+                )}
+
+                {runResult && (
+                  <div className="mt-3 ds-fade-in" data-testid="share-run-result">
+                    <div className="mb-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-3)]">
+                      <span>
+                        共 <span className="font-mono text-[var(--text)]">{runResult.count}</span> 行
+                      </span>
+                      <span>
+                        耗时 <span className="font-mono text-[var(--text)]">{runResult.duration_ms}</span> ms
+                      </span>
+                      {runResult.warnings?.length > 0 &&
+                        runResult.warnings.map((w) => (
+                          <span key={w} className="text-[var(--text-warn)]">
+                            ⚠ {w}
+                          </span>
+                        ))}
+                    </div>
+                    <div className="overflow-hidden rounded-lg border border-[var(--border)]">
+                      <ResultTable
+                        columns={resultColumns}
+                        rows={(runResult.output ?? []) as Record<string, unknown>[]}
+                        maxHeight={360}
+                        emptyText="无数据"
+                        storageKey="share-run"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* 拓扑分列图 */}
