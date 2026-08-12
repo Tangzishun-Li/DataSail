@@ -1,13 +1,13 @@
-'''输出类节点执行器：branch / output / union / script。
-从 nodes.py 拆分（A6 结构优化）。'''
+'''输出类节点执行器：branch / output / union。
+从 nodes.py 拆分（A6 结构优化）；script 节点执行器见 scripts.py（Run40-A）。'''
 from __future__ import annotations
 
 from typing import Any
 
 from ..dsl import (
-    BranchConfig, DataFrame, OutputConfig, ScriptConfig, UnionConfig,
+    BranchConfig, DataFrame, OutputConfig, UnionConfig,
 )
-from .common import _apply_expressions, resolve_value, safe_eval
+from .common import resolve_value, safe_eval
 
 def execute_branch(cfg: BranchConfig, df: DataFrame, overlay: dict[str, Any] | None = None) -> tuple[DataFrame, DataFrame]:
     """返回 (true_frame, false_frame)。overlay 为请求参数上下文。"""
@@ -83,6 +83,5 @@ def execute_union(cfg: UnionConfig, frames: list[DataFrame]) -> DataFrame:
     return DataFrame.from_records(out)
 
 
-def execute_script(cfg: ScriptConfig, df: DataFrame, overlay: dict[str, Any] | None = None) -> DataFrame:
-    """脚本节点：逐条表达式顺序求值（与 transform.compute 同一实现）。"""
-    return _apply_expressions(cfg.expressions, df, overlay)
+# ---------- script 节点（Run40-A）----------
+# execute_script 已迁至 scripts.py（code 沙箱 + expressions 兼容双模式）

@@ -1590,7 +1590,7 @@ export default function FlowEditorPage() {
           {ribbonTab === 'run' && (
             <>
               <RibbonGroup>
-                <RibbonTool icon={RIBBON_ICONS.play} label={running ? '运行中…' : '试运行'} hint="Ctrl/⌘+Enter" primary onClick={() => runDebug()} />
+                <RibbonTool icon={RIBBON_ICONS.play} label={running ? '运行中…' : '试运行'} hint="Ctrl/⌘+Enter" primary onClick={() => runDebug()} testid="run-debug" />
                 <RibbonTool icon={RIBBON_ICONS.publish} label={publishing ? '发布中…' : '发布'} hint="Ctrl/⌘+Shift+S" disabled={publishing} onClick={publish} />
                 {/* F1：手动体检入口（试运行/发布前也会自动体检） */}
                 <RibbonTool icon={RIBBON_ICONS.health} label="体检" hint="发布前检查：孤立节点/缺配置/未连线/引用失效" onClick={openHealthPanel} />
@@ -1714,7 +1714,7 @@ export default function FlowEditorPage() {
                   {/* B2：裸 JSON 输入框实时校验——合法打绿勾 / 非法红框 + 错误信息 */}
                   <div className="relative">
                     <input
-                      className={`input w-72 pr-7 font-mono text-xs ${debugJsonError ? '!border-[var(--danger)] focus:!border-[var(--danger)]' : ''}`}
+                      className={`input w-72 pr-7 font-mono text-xs ${debugJsonError ? 'input-danger focus:input-danger' : ''}`}
                       placeholder='{"status": "PAID", "page": 1}'
                       value={debugJson}
                       onChange={(e) => {
@@ -2711,7 +2711,7 @@ function DebugParamInput({
   invalid?: boolean
   onChange: (v: any) => void
 }) {
-  const cls = `input !w-40 font-mono text-xs ${invalid ? '!border-[var(--danger)]' : ''}`
+  const cls = `input !w-40 font-mono text-xs ${invalid ? 'input-danger' : ''}`
   if (param.type === 'boolean') {
     return (
       <label className={`flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${invalid ? '!border-[var(--danger)]' : 'border-[var(--border)] bg-[var(--bg2)]'} ${value ? 'text-[var(--text-ok)]' : 'text-[var(--text-3)]'}`} title={param.description}>

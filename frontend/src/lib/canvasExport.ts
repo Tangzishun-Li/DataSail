@@ -49,7 +49,7 @@ const ICON_FRAGMENTS: Record<string, string> = {
   join: '<path d="M2.5 2.5V6a2.5 2.5 0 0 0 2.5 2.5H7"/><path d="M11.5 2.5V6a2.5 2.5 0 0 1-2.5 2.5H7"/><path d="M7 8.5V11"/><path d="M5 11l2 2 2-2"/>',
   union: '<circle cx="5.6" cy="7" r="3"/><circle cx="8.4" cy="7" r="3"/>',
   transform: '<path d="M2.5 2.5h9L7.5 7.2v3.3l-1 1.5V7.2z"/>',
-  script: '<path d="M5 3.5L2 7l3 3.5M9 3.5L12 7l-3 3.5"/>',
+  script: '<path d="M2.5 3h9v8h-9z"/><path d="M4.5 5.6l1.5 1.2-1.5 1.2"/><path d="M7.5 8h2.5"/>',
   branch:
     '<path d="M7 2v3.5"/><path d="M3.5 5.5h7"/><path d="M3.5 5.5V7a2 2 0 0 0 2 2H7"/><path d="M10.5 5.5V7a2 2 0 0 1-2 2H7"/>',
   chart: '<path d="M2.5 11.5v-3M6.5 11.5v-5.5M10.5 11.5v-4"/><path d="M2 13h10"/>',
@@ -172,8 +172,10 @@ function nodeSummary(n: FlowNode): string[] {
     }
     case 'transform':
       return [OP_LABEL[cfg.operation] || cfg.operation || '未设置操作']
-    case 'script':
-      return [`${(cfg.expressions || []).length} 条表达式`]
+    case 'script': {
+      const code = (cfg.code ?? '').trim()
+      return [code ? `${code.split('\n').length} 行 Python 代码` : `${(cfg.expressions || []).length} 条表达式`]
+    }
     case 'window': {
       const fnLabel = WINDOW_LABEL[cfg.function] || cfg.function || '未设置函数'
       const parts = cfg.partition_by?.length ? `按 ${(cfg.partition_by || []).join(', ')} 分区` : '全表'
