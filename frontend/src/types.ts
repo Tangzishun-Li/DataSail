@@ -906,6 +906,8 @@ export interface RetentionSettings {
   webhook_deliveries_retention_days: number
   /** Run48-A：登录会话行保留天数（user_sessions）。未设置默认 30（0 = 不清理） */
   sessions_retention_days: number
+  /** Run48-B：数据源测试日志保留天数（datasource_test_log）。未设置回落 config 默认 90（0 = 不清理） */
+  datasource_test_log_retention_days: number
 }
 
 /** POST /api/settings/retention/cleanup 响应：四类数据各自清理结果 */

@@ -14,6 +14,10 @@ config.py 是 pydantic-settings env 只读（进程启动即定格），因此�
 - sessions_retention_days   user_sessions 登录会话行保留天数，未设置默认 30（0 = 不清理；
                             Run48-A 引入——过期会话行（行龄超保留窗口且对应 JWT 已过
                             TTL）由调度器定时回收，登录/登出残留不再无界膨胀）
+- datasource_test_log_retention_days  datasource_test_log 数据源测试日志保留天数，未设置
+                            回落 config.datasource_test_log_retention_days（默认 90；
+                            Run48-B 对齐 audit 口径——测试连接历史只增不删，未设置即按
+                            部署默认 90 天清理，0 = 不清理）
 
 0 = 不清理（与 scheduler 各 *_cleanup 语义一致）。
 """
@@ -39,6 +43,8 @@ RETENTION_KEYS: tuple[str, ...] = (
     "webhook_deliveries_retention_days",
     # Run48-A：登录会话行保留（未设置默认 30，0 = 不清理）
     SESSIONS_RETENTION_KEY,
+    # Run48-B：数据源测试日志保留（未设置回落 config 默认 90，0 = 不清理；对齐 audit 口径）
+    "datasource_test_log_retention_days",
 )
 
 # runs/notifications 未设置时的默认（0 = 不清理，与引入本功能前的行为一致）
@@ -306,6 +312,8 @@ def get_retention_days(db: Session, key: str) -> int:
       （默认 30；Run47-C 对齐 audit 口径——未设置即按部署默认 30 天清理，0 = 不清理）
     - sessions_retention_days       回落默认 30（Run48-A：user_sessions 登录会话行，
       0 = 不清理）
+    - datasource_test_log_retention_days  回落 config.datasource_test_log_retention_days
+      （默认 90；Run48-B 对齐 audit 口径——未设置即按部署默认 90 天清理，0 = 不清理）
     - runs/notifications            未设置默认 0（不清理，保持既有行为）
     """
     row = db.get(AppSetting, key)
@@ -317,6 +325,8 @@ def get_retention_days(db: Session, key: str) -> int:
         return settings.webhook_delivery_retention_days
     if key == SESSIONS_RETENTION_KEY:
         return DEFAULT_SESSIONS_RETENTION_DAYS
+    if key == "datasource_test_log_retention_days":
+        return settings.datasource_test_log_retention_days
     return _DEFAULT_RETENTION_DAYS
 
 
