@@ -901,3 +901,29 @@ export interface BackupCodesStatus {
 export interface UserRateLimitSettings {
   user_rate_limit_per_minute: number
 }
+
+// ---------- Run43-E：调度日历（月历展示运行分布与下次运行） ----------
+export interface ScheduleCalendarDay {
+  /** YYYY-MM-DD（后端按 created_at UTC 日期截断） */
+  date: string
+  /** 当日运行次数（source=schedule 且归属可见调度的运行） */
+  runs: number
+  /** 当日成功次数（status=ok；成功率 = success/runs） */
+  success: number
+  /** 当日有运行的调度 id 列表（前端映射回列表行取名称/上次运行） */
+  schedule_ids: number[]
+}
+
+export interface ScheduleCalendarNextRun {
+  schedule_id: number
+  name: string
+  flow_name: string
+  /** 落点日期 YYYY-MM-DD（next_run_at 的 UTC 日期） */
+  date: string
+}
+
+export interface ScheduleCalendar {
+  month: string
+  days: ScheduleCalendarDay[]
+  next_runs: ScheduleCalendarNextRun[]
+}
