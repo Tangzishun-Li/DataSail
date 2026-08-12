@@ -207,6 +207,9 @@ class FlowVersion(Base):
     version: Mapped[str] = mapped_column(String(16))
     dsl: Mapped[dict] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    # Run42-C 发布版本备注：发布/回滚时填写的说明（NULL = 未填写，前端显示「—」）；
+    # 存量库经 db.py _MIGRATE_COLUMNS 补列，老版本升级后为 NULL，行为不变
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     flow: Mapped[Flow] = relationship(back_populates="versions")
 

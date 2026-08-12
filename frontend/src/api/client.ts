@@ -591,7 +591,8 @@ export const flowApi = {
   /** H6：彻底删除（仅回收站内，级联清理且不可恢复） */
   permanentRemove: (id: number) => api(`/api/flows/${id}/permanent`, { method: 'DELETE' }),
   duplicate: (id: number) => api<Flow>(`/api/flows/${id}/duplicate`, { method: 'POST' }),
-  publish: (id: number) => api(`/api/flows/${id}/publish`, { method: 'POST' }),
+  publish: (id: number, note?: string) =>
+    api(`/api/flows/${id}/publish`, { method: 'POST', body: JSON.stringify({ note: note ?? null }) }),
   /** Run27-E：下架开放端口（触发路径 409）／恢复开放（原 URL 立即可用），均返回 Flow */
   openDisable: (id: number) => api<Flow>(`/api/flows/${id}/open-disable`, { method: 'POST' }),
   openEnable: (id: number) => api<Flow>(`/api/flows/${id}/open-enable`, { method: 'POST' }),
@@ -602,8 +603,11 @@ export const flowApi = {
   diffVersion: (id: number, version: string, against = 'current') =>
     api(`/api/flows/${id}/versions/${encodeURIComponent(version)}/diff?against=${encodeURIComponent(against)}`),
   /** C4：一键回滚——用历史版本 DSL 替换当前草稿，返回新草稿内容（不覆盖历史版本） */
-  rollback: (id: number, version: string) =>
-    api(`/api/flows/${id}/rollback/${encodeURIComponent(version)}`, { method: 'POST' }),
+  rollback: (id: number, version: string, note?: string) =>
+    api(`/api/flows/${id}/rollback/${encodeURIComponent(version)}`, {
+      method: 'POST',
+      body: JSON.stringify({ note: note ?? null }),
+    }),
   debugRun: (id: number, params: any) =>
     api(`/api/flows/${id}/debug-run`, { method: 'POST', body: JSON.stringify({ params }) }),
   // ---------- C2 导入 / 导出 / 只读分享 ----------
