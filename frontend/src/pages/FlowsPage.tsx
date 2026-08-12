@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ApiError, clearToken, flowApi, meApi, openApiUrl } from '../api/client'
 import EmptyState from '../components/EmptyState'
+import FlowStatsDrawer from '../components/FlowStatsDrawer'
 import ShareDialog from '../components/ShareDialog'
 import SharesDialog from '../components/SharesDialog'
 import { LoadError } from '../components/Skeleton'
@@ -299,6 +300,8 @@ export default function FlowsPage() {
   const [sharesOpen, setSharesOpen] = useState(false)
   /** X2：版本历史弹窗（流程卡菜单入口）——版本列表 + 当前版本标记 + diff 对比 + 一键回滚 */
   const [versionsFlow, setVersionsFlow] = useState<FlowItem | null>(null)
+  /** Run44-D：流程统计抽屉（打开时才拉取 /stats，列表页无逐行请求） */
+  const [statsFlow, setStatsFlow] = useState<FlowItem | null>(null)
   const [flowVersions, setFlowVersions] = useState<{ version: string; created_at: string | null; note?: string | null }[]>([])
   /** X2：回滚二次确认（仿删除确认弹窗样式） */
   const [rollbackTarget, setRollbackTarget] = useState<{ flow: FlowItem; version: string } | null>(null)
@@ -1368,25 +1371,40 @@ export default function FlowsPage() {
                       )}
                     </td>
                     <td>
-                      {/* N3：最近运行——状态徽标 + 时间，点击跳转运行监控并按流程过滤 */}
-                      {f.last_run_at ? (
+                      <div className="flex items-center gap-1.5">
+                        {/* N3：最近运行——状态徽标 + 时间，点击跳转运行监控并按流程过滤 */}
+                        {f.last_run_at ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              navigate(`/monitor?flow_id=${f.id}`)
+                            }}
+                            title={`${runStatusLabel(f.last_run_status)} · ${formatTime(f.last_run_at)} — 点击查看运行历史`}
+                            className="flex items-center gap-1.5 rounded px-1 py-0.5 text-[12px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                          >
+                            <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${runDotClass(f.last_run_status)}`} />
+                            <span className="whitespace-nowrap">
+                              {runStatusLabel(f.last_run_status)} · {formatTime(f.last_run_at)}
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="text-[var(--text-3)]">—</span>
+                        )}
+                        {/* Run44-D：流程统计抽屉入口（仅打开时拉取，列表页无逐行请求） */}
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation()
-                            navigate(`/monitor?flow_id=${f.id}`)
+                            setStatsFlow(f)
                           }}
-                          title={`${runStatusLabel(f.last_run_status)} · ${formatTime(f.last_run_at)} — 点击查看运行历史`}
-                          className="flex items-center gap-1.5 rounded px-1 py-0.5 text-[12px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                          title="查看该流程的运行统计（次数/成功率/平均耗时/最近状态）"
+                          data-testid={`flow-stats-btn-${f.id}`}
+                          className="rounded px-1.5 py-0.5 text-[11px] text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
                         >
-                          <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${runDotClass(f.last_run_status)}`} />
-                          <span className="whitespace-nowrap">
-                            {runStatusLabel(f.last_run_status)} · {formatTime(f.last_run_at)}
-                          </span>
+                          统计
                         </button>
-                      ) : (
-                        <span className="text-[var(--text-3)]">—</span>
-                      )}
+                      </div>
                     </td>
                     <td>
                       <span className="tnum whitespace-nowrap text-[12px]">{formatTime(f.updated_at)}</span>
@@ -1619,6 +1637,19 @@ export default function FlowsPage() {
                         <span className="text-[var(--text-3)]">—</span>
                       </>
                     )}
+                    {/* Run44-D：流程统计抽屉入口（仅打开时拉取，列表页无逐行请求） */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setStatsFlow(f)
+                      }}
+                      title="查看该流程的运行统计（次数/成功率/平均耗时/最近状态）"
+                      data-testid={`flow-stats-btn-${f.id}`}
+                      className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
+                    >
+                      统计
+                    </button>
                   </div>
                   <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--text-3)]">
                     <span className="truncate" title={`创建 ${f.created_at ?? '—'} · 更新 ${f.updated_at ?? '—'}`}>
@@ -2123,6 +2154,9 @@ export default function FlowsPage() {
 
       {/* H5：分享管理一览（全部活跃分享 + 过期倒计时 + 一键撤销） */}
       {sharesOpen && <SharesDialog onClose={() => setSharesOpen(false)} onChanged={(m) => toast.success(m)} />}
+
+      {/* Run44-D：流程统计抽屉（打开时拉取该流程 /stats，列表页无逐行请求） */}
+      {statsFlow && <FlowStatsDrawer flow={statsFlow} onClose={() => setStatsFlow(null)} />}
     </div>
   )
 }
