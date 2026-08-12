@@ -22,6 +22,7 @@ import { copyText } from '../../lib/clipboard'
 import { fmtRelative, fmtTime } from '../../lib/time'
 import { EXPORT_NODE_WARN, exportFlowImage } from '../../lib/canvasExport'
 import { toast } from '../../lib/toast'
+import { connectSse } from '../../lib/sse'
 import { checkFlowHealth } from '../../lib/healthcheck'
 import type { HealthIssue } from '../../lib/healthcheck'
 import { bindTemplateDatasource, getTemplate } from '../../lib/templates'
@@ -79,6 +80,21 @@ export default function FlowEditorPage() {
   const [jsonError, setJsonError] = useState('')
   const [debug, setDebug] = useState<DebugResult | null>(null)
   const [running, setRunning] = useState(false)
+  /* ---------- Run33-E：试运行执行中画布反馈 ----------
+   * running 期间经 SSE（/api/events）接收引擎逐节点进度：
+   * liveNodeStatus = 已成功/失败/跳过的节点即时着色（沿用结果回填同款着色规则）；
+   * liveCurrentNode = 当前执行节点呼吸高亮（ds-node-running，柔和 1.6s 循环）。
+   * 无事件源/SSE 未连上时自动降级为「运行中」整体态（画布遮罩 + 顶部进度条）。 */
+  const [liveNodeStatus, setLiveNodeStatus] = useState<Record<string, 'ok' | 'error' | 'skipped'>>({})
+  const [liveCurrentNode, setLiveCurrentNode] = useState<string | null>(null)
+  /** running 的 ref 镜像（SSE 回调闭包读最新值，不重建订阅） */
+  const runningRef = useRef(false)
+  /** 本次运行的 SSE 断开函数（卸载/结束清理） */
+  const sseStopRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => {
+    sseStopRef.current?.()
+    sseStopRef.current = null
+  }, [])
   /** A4：发布中按钮禁用态（防止重复发布） */
   const [publishing, setPublishing] = useState(false)
   const [publishInfo, setPublishInfo] = useState<{ version: string; url: string } | null>(null)
@@ -770,6 +786,34 @@ export default function FlowEditorPage() {
       return
     }
     setRunning(true)
+    runningRef.current = true
+    /* Run33-E：运行前订阅 SSE 节点级进度——run.started 学习本次 run_id（时间戳门控
+     * 忽略旧 run 重放），之后 node 事件即时上色 + 当前节点呼吸高亮。
+     * SSE 未连上/无事件（快速流程）时自动降级为整体运行态（遮罩 + 进度条），不阻塞。 */
+    const sseOpenedAt = Date.now()
+    let myRunId: number | null = null
+    sseStopRef.current?.()
+    sseStopRef.current = connectSse((e) => {
+      if (!runningRef.current) return
+      const d = (e.data ?? {}) as { run_id?: number; flow_id?: number; node_id?: string; status?: string }
+      if (d.flow_id !== flowId) return
+      if (e.type === 'run.started') {
+        if (Number.isNaN(Date.parse(e.created_at)) || Date.parse(e.created_at) < sseOpenedAt - 2000) return
+        myRunId = d.run_id ?? null
+        setLiveNodeStatus({})
+        setLiveCurrentNode(null)
+        return
+      }
+      if (myRunId === null || d.run_id !== myRunId) return
+      if (e.type === 'run.node_started') {
+        setLiveCurrentNode(d.node_id ?? null)
+      } else if (e.type === 'run.node_done' && d.node_id) {
+        setLiveCurrentNode((cur) => (cur === d.node_id ? null : cur))
+        if (d.status === 'ok' || d.status === 'error' || d.status === 'skipped') {
+          setLiveNodeStatus((prev) => ({ ...prev, [d.node_id as string]: d.status as 'ok' | 'error' | 'skipped' }))
+        }
+      }
+    })
     try {
       // 运行前自动保存（用户要求：运行前提前保存）——试运行跑的是落库后的 DSL
       await ensureSaved()
@@ -781,7 +825,13 @@ export default function FlowEditorPage() {
     } catch (err: any) {
       flash(false, `试运行失败：${err.message}`)
     } finally {
+      runningRef.current = false
       setRunning(false)
+      sseStopRef.current?.()
+      sseStopRef.current = null
+      // 运行结束：清空实时进度，结果回填着色（node_status）接管
+      setLiveNodeStatus({})
+      setLiveCurrentNode(null)
     }
   }
 
@@ -1710,6 +1760,9 @@ export default function FlowEditorPage() {
                   debugOutputs={debug?.node_outputs}
                   onExplainError={aiEnabled !== false ? handleExplainNode : undefined}
                   immersive={fullscreen}
+                  runActive={running}
+                  liveNodeStatus={liveNodeStatus}
+                  liveCurrentNode={liveCurrentNode}
                 />
               </ReactFlowProvider>
             ) : (
