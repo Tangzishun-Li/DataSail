@@ -755,6 +755,8 @@ class ScheduleCreate(BaseModel):
     # Run41-B：调度链——运行成功后自动触发下游流程一次（NULL = 不触发）。
     # 指向自身 / 成环（A→B→A）由服务端 DFS 校验拒绝（400）。
     downstream_flow_id: int | None = Field(default=None)
+    # Run46-C：调度备注（可选，导出/导入随包往返）
+    description: str = Field(default="", max_length=512)
 
 
 class SchedulePatch(BaseModel):
@@ -773,6 +775,8 @@ class SchedulePatch(BaseModel):
     retry_delay_minutes: int | None = Field(default=None, ge=1, le=1440)
     # Run41-B：下游流程（显式传 null = 清除链；不传 = 不改）。环/自指由服务端 DFS 校验拒绝。
     downstream_flow_id: int | None = Field(default=None)
+    # Run46-C：调度备注（None = 不改；显式传空串 = 清空）
+    description: str | None = Field(default=None, max_length=512)
 
 
 class ScheduleSkipPatch(BaseModel):
@@ -803,6 +807,8 @@ class ScheduleOut(BaseModel):
     # Run41-B：调度链下游流程（NULL = 不触发；downstream_flow_name 为列表展示用）
     downstream_flow_id: int | None = None
     downstream_flow_name: str = ""
+    # Run46-C：调度备注（可选，导出/导入随包往返）
+    description: str = ""
     # Run30-F：连续失败计数（0 = 无失败；enabled=false 且 ≥1 = 自动暂停）与
     # 当前生效的自动暂停阈值（默认 5，settings_store 可配）——前端徽标 tooltip 用
     consecutive_failures: int = 0

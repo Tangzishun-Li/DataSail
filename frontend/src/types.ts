@@ -544,6 +544,34 @@ export interface ScheduleItem {
   /** Run41-B：调度链——运行成功后自动触发下游流程（NULL = 不触发；downstream_flow_name 列表展示用） */
   downstream_flow_id?: number | null
   downstream_flow_name?: string
+  /** Run46-C：调度备注（可选；导出/导入随包往返） */
+  description?: string
+}
+
+/** Run46-C：调度配置导出包单条（仅业务字段，跨实例迁移/备份用） */
+export interface ScheduleExportItem {
+  name: string
+  flow_id: number
+  cron: string
+  timezone: string
+  enabled: boolean
+  params: Record<string, any>
+  description: string
+}
+
+/** Run46-C：调度配置导入单条结果 */
+export interface ScheduleImportDetail {
+  name: string
+  status: 'imported' | 'skipped' | 'failed'
+  reason: string
+}
+
+/** Run46-C：调度配置导入响应（成功/跳过/失败三档计数 + 逐条明细） */
+export interface ScheduleImportResult {
+  imported: number
+  skipped: number
+  failed: number
+  details: ScheduleImportDetail[]
 }
 
 export interface ScheduleRun {

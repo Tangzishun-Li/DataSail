@@ -11,7 +11,7 @@ import { StaggerRows } from '../lib/motion'
 import { cronHumanOrNull } from '../lib/cronHuman'
 import { getSchedulesView, setSchedulesView } from '../lib/prefs'
 import { fmtTime } from '../lib/time'
-import type { FlowRun, ScheduleCalendar, ScheduleItem, ScheduleRun } from '../types'
+import type { FlowRun, ScheduleCalendar, ScheduleImportResult, ScheduleItem, ScheduleRun } from '../types'
 /* 常用 cron 快捷预设 */
 const CRON_PRESETS: { label: string; expr: string }[] = [
   { label: '每 5 分钟', expr: '*/5 * * * *' },
@@ -405,6 +405,8 @@ export default function SchedulesPage() {
     retry_delay_minutes: 5,
     // Run41-B：调度链——完成后触发下游流程（'' = 不触发）
     downstream_flow_id: '',
+    // Run46-C：调度备注（可选；导出/导入随包往返）
+    description: '',
   })
 
   // 弹窗
@@ -423,6 +425,63 @@ export default function SchedulesPage() {
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
   // Run22-A：批量「立即执行」进度（执行中 i/N，按钮文案用）
   const [batchRunProgress, setBatchRunProgress] = useState<{ done: number; total: number } | null>(null)
+
+  /* Run46-C：调度配置导出 / 导入（跨实例迁移与备份）。
+     导出 = fetch blob 下载（Content-Disposition 文件名 schedules_export.json）；
+     导入 = 选 JSON 文件 → POST /api/schedules/import → 报告弹窗（成功/跳过/失败明细）。 */
+  const [exporting, setExporting] = useState(false)
+  const [importBusy, setImportBusy] = useState(false)
+  const [importReport, setImportReport] = useState<ScheduleImportResult | null>(null)
+  const importInputRef = useRef<HTMLInputElement>(null)
+
+  const onExport = async () => {
+    if (exporting) return
+    setExporting(true)
+    try {
+      const res = await scheduleApi.exportJson()
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      // Content-Disposition 文件名（schedules_export.json）优先，缺失回落默认名
+      const cd = res.headers.get('Content-Disposition') ?? ''
+      const m = /filename="?([^";]+)"?/.exec(cd)
+      a.download = m?.[1] ?? 'schedules_export.json'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000)
+      toast.success('调度配置已导出')
+    } catch (err: any) {
+      toast.error(`导出失败：${err.message}`)
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const onImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = '' // 允许重复选择同一文件（change 事件靠 value 复位触发）
+    if (!file || importBusy) return
+    setImportBusy(true)
+    try {
+      const text = await file.text()
+      let payload: any
+      try {
+        payload = JSON.parse(text)
+      } catch (err: any) {
+        toast.error(`导入文件不是有效的 JSON：${err.message}`)
+        return
+      }
+      const result = await scheduleApi.importJson(payload)
+      setImportReport(result)
+      await load()
+    } catch (err: any) {
+      toast.error(`导入失败：${err.message}`)
+    } finally {
+      setImportBusy(false)
+    }
+  }
 
   // L3：点击「上次运行」徽标 → 运行详情抽屉（先用手头摘要撑头部，再拉完整快照）
   const [runDetail, setRunDetail] = useState<FlowRun | null>(null)
@@ -594,7 +653,7 @@ export default function SchedulesPage() {
 
   const openCreate = () => {
     setEditing(null)
-    setForm({ name: '', flow_id: '', version: '', cron: '0 9 * * *', tz: 'Asia/Shanghai', params: '{}', enabled: true, notify_on_failure: true, max_retries: 0, retry_delay_minutes: 5, downstream_flow_id: '' })
+    setForm({ name: '', flow_id: '', version: '', cron: '0 9 * * *', tz: 'Asia/Shanghai', params: '{}', enabled: true, notify_on_failure: true, max_retries: 0, retry_delay_minutes: 5, downstream_flow_id: '', description: '' })
     setVersions([])
     setFormOpen(true)
   }
@@ -613,6 +672,7 @@ export default function SchedulesPage() {
       max_retries: s.max_retries ?? 0,
       retry_delay_minutes: s.retry_delay_minutes ?? 5,
       downstream_flow_id: s.downstream_flow_id ? String(s.downstream_flow_id) : '',
+      description: s.description ?? '',
     })
     loadVersions(String(s.flow_id))
     setFormOpen(true)
@@ -668,6 +728,8 @@ export default function SchedulesPage() {
         retry_delay_minutes: Number(form.retry_delay_minutes) || 5,
         // Run41-B：调度链下游（'' = 不触发；服务端兜底环/自指校验）
         downstream_flow_id: form.downstream_flow_id ? Number(form.downstream_flow_id) : null,
+        // Run46-C：调度备注（可选；显式传空串 = 清空）
+        description: form.description.trim(),
       }
       if (editing) {
         await scheduleApi.patch(editing.id, body)
@@ -962,9 +1024,32 @@ export default function SchedulesPage() {
             占位符（每次运行前替换为当天日期等）。
           </p>
         </div>
-        <button onClick={openCreate} className="btn btn-primary">
-          + 新建定时任务
-        </button>
+        {/* Run46-C：工具栏「导出 / 导入」——导出直接下载 schedules_export.json；
+            导入选 .json 文件，完成后弹窗展示导入报告（成功/跳过/失败明细） */}
+        <div className="flex items-center gap-2">
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            data-testid="schedules-import-input"
+            onChange={onImportFile}
+          />
+          <button onClick={onExport} disabled={exporting} className="btn" data-testid="btn-schedules-export">
+            {exporting ? '导出中…' : '导出'}
+          </button>
+          <button
+            onClick={() => importInputRef.current?.click()}
+            disabled={importBusy}
+            className="btn"
+            data-testid="btn-schedules-import"
+          >
+            {importBusy ? '导入中…' : '导入'}
+          </button>
+          <button onClick={openCreate} className="btn btn-primary">
+            + 新建定时任务
+          </button>
+        </div>
       </div>
 
       {/* Run43-E：视图切换（列表 / 日历，localStorage 持久化）；Run23-A：状态筛选（Segmented）+ 名称/流程名搜索
@@ -1570,6 +1655,18 @@ export default function SchedulesPage() {
                 required
               />
             </div>
+            {/* Run46-C：调度备注（可选；导出/导入随包往返，跨实例迁移保留说明文字） */}
+            <div>
+              <label className="label">备注（可选）</label>
+              <input
+                data-testid="schedule-description-input"
+                className="input"
+                placeholder="如：每日 9 点同步订单汇总（上游依赖 X）"
+                maxLength={512}
+                value={form.description}
+                onChange={(e) => setForm({ ...form, description: e.target.value })}
+              />
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="label">流程（需已发布）</label>
@@ -1778,6 +1875,73 @@ export default function SchedulesPage() {
                 </div>
               </div>
             </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Run46-C：导入报告弹窗（成功/跳过/失败三档计数 + 逐条明细） */}
+      {importReport && (
+        <Modal
+          title="调度导入报告"
+          width={620}
+          onClose={() => setImportReport(null)}
+          footer={
+            <button onClick={() => setImportReport(null)} className="btn-dialog btn-dialog-primary" data-testid="import-report-close">
+              关闭
+            </button>
+          }
+        >
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2 text-[13px]">
+              <span data-testid="import-report-imported" className="badge badge-green">
+                成功 {importReport.imported}
+              </span>
+              <span data-testid="import-report-skipped" className="badge badge-amber">
+                跳过 {importReport.skipped}
+              </span>
+              <span data-testid="import-report-failed" className="badge badge-red">
+                失败 {importReport.failed}
+              </span>
+              <span className="text-[11px] text-[var(--text-3)]">同名同流程默认跳过；可在导入时覆盖更新</span>
+            </div>
+            {importReport.details.length > 0 ? (
+              <div className="max-h-80 overflow-y-auto rounded-lg border border-[var(--border)]">
+                <table className="w-full text-left text-[12px]">
+                  <thead className="sticky top-0 bg-[var(--bg2)] text-[var(--text-3)]">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">名称</th>
+                      <th className="w-20 px-3 py-2 font-medium">结果</th>
+                      <th className="px-3 py-2 font-medium">原因</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {importReport.details.map((d, i) => (
+                      <tr key={i} className="border-t border-[var(--border)]">
+                        <td className="max-w-[180px] truncate px-3 py-1.5" title={d.name}>
+                          {d.name || '—'}
+                        </td>
+                        <td className="px-3 py-1.5">
+                          <span
+                            className={`badge ${
+                              d.status === 'imported'
+                                ? 'badge-green'
+                                : d.status === 'skipped'
+                                  ? 'badge-amber'
+                                  : 'badge-red'
+                            }`}
+                          >
+                            {d.status === 'imported' ? '成功' : d.status === 'skipped' ? '跳过' : '失败'}
+                          </span>
+                        </td>
+                        <td className="break-all px-3 py-1.5 text-[var(--text-2)]">{d.reason || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="py-8 text-center text-[13px] text-[var(--text-3)]">文件里没有可导入的调度条目</div>
+            )}
           </div>
         </Modal>
       )}
