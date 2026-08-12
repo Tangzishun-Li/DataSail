@@ -151,13 +151,18 @@ def preview_file(
     rows: int = Query(default=5, ge=1, le=50),
     sheet: str = Query(default=""),
     has_header: bool = Query(default=True),
+    encoding: str = Query(default="auto"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """按节点配置解析文件并返回前 N 行（属性面板即时预览）。"""
+    """按节点配置解析文件并返回前 N 行（属性面板即时预览）。
+
+    encoding 仅 .csv 生效（auto=自动检测；显式编码失败报可读错误），
+    与运行期 excel_source 解析共用同一解码路径，预览与结果一致。
+    """
     asset = get_owned_or_404(db, FileAsset, file_id, user)
     try:
-        df = parse_excel_bytes(asset.content, asset.filename, sheet, has_header)
+        df = parse_excel_bytes(asset.content, asset.filename, sheet, has_header, encoding)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=f"解析失败: {exc}") from exc
     return {

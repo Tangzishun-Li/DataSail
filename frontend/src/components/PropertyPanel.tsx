@@ -2520,6 +2520,27 @@ const CSV_DELIMITERS = [
   { v: '|', label: '竖线 |' },
 ]
 
+// Run 38-B：CSV 文件编码（Excel 另存的 CSV 常见 GBK，乱码时显式选 GBK）
+const CSV_ENCODINGS = [
+  { v: 'auto', label: '自动检测' },
+  { v: 'utf-8', label: 'UTF-8' },
+  { v: 'gbk', label: 'GBK' },
+  { v: 'gb18030', label: 'GB18030' },
+]
+
+function EncodingSelect({ cfg, patchCfg, hint }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void; hint: string }) {
+  return (
+    <Field label="编码" hint={hint}>
+      <Select
+        value={cfg.encoding ?? 'auto'}
+        options={CSV_ENCODINGS.map((e) => e.v)}
+        optionLabels={Object.fromEntries(CSV_ENCODINGS.map((e) => [e.v, e.label]))}
+        onChange={(v) => patchCfg({ encoding: v })}
+      />
+    </Field>
+  )
+}
+
 function CsvSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void }) {
   const fillSample = () =>
     patchCfg({
@@ -2549,6 +2570,11 @@ function CsvSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg
           首行为列名
         </label>
       </div>
+      <EncodingSelect
+        cfg={cfg}
+        patchCfg={patchCfg}
+        hint="Excel 另存的 CSV 常见 GBK，乱码时选 GBK。（粘贴文本不受影响）"
+      />
       <button onClick={fillSample} className="btn w-full justify-center !text-[11px]">
         填入示例数据
       </button>
@@ -2579,7 +2605,7 @@ function ExcelSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchC
         sheet_names: r.sheet_names ?? [],
         sheet: r.sheet_names?.length ? r.sheet_names[0] : '',
       })
-      loadPreview(r.id, r.sheet_names?.length ? r.sheet_names[0] : '')
+      loadPreview(r.id, r.sheet_names?.length ? r.sheet_names[0] : '', cfg.encoding ?? 'auto')
     } catch (err: any) {
       setUploadErr(err.message || '上传失败')
     } finally {
@@ -2587,11 +2613,11 @@ function ExcelSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchC
     }
   }
 
-  const loadPreview = async (fid: number, sh: string) => {
+  const loadPreview = async (fid: number, sh: string, enc: string) => {
     setPreviewErr('')
     setPreview(null)
     try {
-      setPreview(await filesApi.preview(fid, sh, cfg.has_header ?? true))
+      setPreview(await filesApi.preview(fid, sh, cfg.has_header ?? true, enc))
     } catch (err: any) {
       setPreviewErr(err.message || '预览失败')
     }
@@ -2599,7 +2625,7 @@ function ExcelSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchC
 
   const switchSheet = (sh: string) => {
     patchCfg({ sheet: sh })
-    if (fileId) loadPreview(fileId, sh)
+    if (fileId) loadPreview(fileId, sh, cfg.encoding ?? 'auto')
   }
 
   return (
@@ -2641,6 +2667,16 @@ function ExcelSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchC
         )}
         <div className="mt-1 hint">支持 .xlsx / .xlsm / .csv，上限 10MB；上传后即校验可解析。</div>
       </Field>
+
+      <EncodingSelect
+        cfg={cfg}
+        patchCfg={(p) => {
+          patchCfg(p)
+          // 切换编码后刷新预览，与运行期解析保持一致
+          if (fileId) loadPreview(fileId, sheet, p.encoding ?? 'auto')
+        }}
+        hint="仅 .csv 生效；Excel 另存的 CSV 常见 GBK，乱码时选 GBK。"
+      />
 
       {fileId && (
         <>
