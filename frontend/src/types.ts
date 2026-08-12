@@ -185,6 +185,8 @@ export interface ApiKeyItem {
   last_used_source?: string | null
   /** Run29-E：来源 IP 白名单（IPv4/CIDR 条目，如 ['10.0.0.0/8','192.168.1.5']；空数组 = 不限来源） */
   allow_ips: string[]
+  /** Run35-D：多流程白名单（非空 = 只可调这 N 个流程；空 = 按 flow_id/全部兜底） */
+  flow_ids: number[]
   created_at: string | null
 }
 

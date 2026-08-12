@@ -248,7 +248,8 @@ def test_apikey_audited_key_not_stored(client):
 
     items = _actions(client, token, resource="api_key")
     assert [i["action"] for i in items] == ["delete", "disable", "create"]
-    assert items[2]["detail"] == {"username": "admin", "name": "生产Key", "flow_id": fid}
+    # Run35-D：创建审计含 flow_ids（多流程白名单；旧单流程 key 为 []）
+    assert items[2]["detail"] == {"username": "admin", "name": "生产Key", "flow_id": fid, "flow_ids": []}
     assert raw_key not in str(items)
 
 
