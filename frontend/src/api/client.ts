@@ -21,6 +21,7 @@ import type {
   SecuritySettings,
   SessionSettings,
   ScheduleRun,
+  UserRateLimitSettings,
   StatsErrorItem,
   StatsOverview,
   StatsTrendItem,
@@ -426,6 +427,14 @@ export const settingsApi = {
     api<SecuritySettings>('/api/settings/security', {
       method: 'PUT',
       body: JSON.stringify(values),
+    }),
+  /** Run41-C：当前生效的开放端口用户维度限流阈值（次/分钟；仅管理员，默认 60） */
+  getUserRateLimit: () => api<UserRateLimitSettings>('/api/settings/user-rate-limit'),
+  /** 更新开放端口用户限流（值域 [1,10000]；非法值 422 由后端拦截不落库） */
+  updateUserRateLimit: (value: number) =>
+    api<UserRateLimitSettings>('/api/settings/user-rate-limit', {
+      method: 'PUT',
+      body: JSON.stringify({ user_rate_limit_per_minute: value }),
     }),
 }
 

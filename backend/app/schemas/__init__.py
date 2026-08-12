@@ -726,3 +726,13 @@ class ScheduleAutoPauseUpdate(BaseModel):
     """
 
     schedule_auto_pause_threshold: int | None = Field(default=None, ge=1)
+
+
+class UserRateLimitUpdate(BaseModel):
+    """Run41-C：开放端口用户维度限流阈值（次/分钟）更新。
+
+    值域 [1, 10000]（正整数）：0/-1/10001/非数字 由 ge/le 校验拦截 → 422
+    （与 retention 的 ge=0 同语义：非法值直接拒绝，不落库）。
+    """
+
+    user_rate_limit_per_minute: int | None = Field(default=None, ge=1, le=10000)
