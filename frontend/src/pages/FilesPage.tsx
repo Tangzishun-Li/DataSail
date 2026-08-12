@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
-import { filesApi } from '../api/client'
+import { filesApi, getMe } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { CardListSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal } from '../components/ui'
 import { StaggerRows } from '../lib/motion'
 import { toast } from '../lib/toast'
 import { fmtTime } from '../lib/time'
-import type { FileAsset, FileRefs } from '../types'
+import type { FileAsset, FileRefs, FileStats } from '../types'
 
 /** 文件大小人性化：B / KB / MB（保留 1 位小数） */
 function fmtSize(bytes: number): string {
@@ -45,9 +45,10 @@ function RefBadge({ count }: { count: number }) {
   )
 }
 
-/** O5 文件资产管理页：列表（文件名/大小/sheet 数/上传时间/引用徽标）+ 预览 + 删除保护。 */
+/** Run48-E 文件资产治理页：统计条 + 批量清理无引用文件 + 列表（预览/删除保护）。 */
 export default function FilesPage() {
   const [items, setItems] = useState<FileAsset[]>([])
+  const [stats, setStats] = useState<FileStats | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   // 预览弹窗
@@ -58,12 +59,18 @@ export default function FilesPage() {
   const [deleting, setDeleting] = useState<FileAsset | null>(null)
   const [refs, setRefs] = useState<FileRefs | null>(null)
   const [refsLoading, setRefsLoading] = useState(false)
+  // Run48-E：批量清理无引用文件（管理员清全量，与统计条口径一致）
+  const [isAdmin] = useState(() => getMe()?.is_admin ?? false)
+  const [confirmCleanup, setConfirmCleanup] = useState(false)
+  const [cleaning, setCleaning] = useState(false)
 
   const load = async () => {
     setLoading(true)
     setLoadError('')
     try {
-      setItems(await filesApi.list())
+      const [list, st] = await Promise.all([filesApi.list(), filesApi.stats()])
+      setItems(list)
+      setStats(st)
     } catch (err: any) {
       setLoadError(err.message)
     } finally {
@@ -113,6 +120,23 @@ export default function FilesPage() {
     }
   }
 
+  /** Run48-E：批量清理无引用文件（管理员清全量——统计条口径也是全量） */
+  const cleanup = async () => {
+    setCleaning(true)
+    try {
+      const r = await filesApi.cleanupOrphans(isAdmin)
+      setConfirmCleanup(false)
+      toast.success(
+        r.deleted > 0 ? `已清理 ${r.deleted} 个无引用文件` : '没有需要清理的无引用文件'
+      )
+      load()
+    } catch (err: any) {
+      toast.error(`清理失败：${err.message}`)
+    } finally {
+      setCleaning(false)
+    }
+  }
+
   return (
     <div className="mx-auto max-w-6xl p-6">
       <div className="page-head">
@@ -122,6 +146,45 @@ export default function FilesPage() {
             Excel/CSV 文件统一管理：上传入口在流程编辑器的 excel_source 节点属性面板，本页可预览与删除。
             被流程引用的文件删除前需显式确认（引用它的流程运行时将报错）。
           </p>
+        </div>
+      </div>
+
+      {/* Run48-E 统计条：文件数 / 总占用 / 无引用数 + 批量清理按钮（有孤儿才可点） */}
+      <div className="card mb-4 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-[14px] px-4 py-3">
+        <div className="flex items-baseline gap-2">
+          <span data-testid="file-stats-count" className="tnum text-[20px] font-bold leading-none text-[var(--text)]">
+            {stats ? stats.count : '-'}
+          </span>
+          <span className="text-[11px] text-[var(--text-3)]">文件数</span>
+        </div>
+        <div className="flex items-baseline gap-2">
+          <span data-testid="file-stats-bytes" className="tnum text-[20px] font-bold leading-none text-[var(--text)]">
+            {stats ? fmtSize(stats.total_bytes) : '-'}
+          </span>
+          <span className="text-[11px] text-[var(--text-3)]">总占用</span>
+        </div>
+        <div className="flex items-baseline gap-2">
+          <span
+            data-testid="file-stats-orphans"
+            className={
+              'tnum text-[20px] font-bold leading-none ' +
+              (stats && stats.orphan_count > 0 ? 'text-[#fca5a5]' : 'text-[var(--text)]')
+            }
+          >
+            {stats ? stats.orphan_count : '-'}
+          </span>
+          <span className="text-[11px] text-[var(--text-3)]">无引用</span>
+        </div>
+        <div className="ml-auto">
+          <button
+            data-testid="file-cleanup-orphans-btn"
+            className="btn btn-danger px-3 py-1.5 text-[12px]"
+            disabled={!stats || stats.orphan_count === 0 || cleaning}
+            onClick={() => setConfirmCleanup(true)}
+            title={stats && stats.orphan_count === 0 ? '没有无引用文件' : '批量删除没有被任何流程引用的文件'}
+          >
+            清理无引用文件{stats && stats.orphan_count > 0 ? `（${stats.orphan_count}）` : ''}
+          </button>
         </div>
       </div>
 
@@ -271,6 +334,23 @@ export default function FilesPage() {
             setDeleting(null)
             setRefs(null)
           }}
+        />
+      )}
+
+      {/* Run48-E 批量清理二次确认：提示无引用文件数量，确认后清并刷新 */}
+      {confirmCleanup && stats && (
+        <ConfirmDialog
+          title="清理无引用文件"
+          message={
+            <span className="text-[12px] leading-relaxed text-[var(--text-2)]">
+              将批量删除 <b className="text-[#fca5a5]">{stats.orphan_count}</b> 个没有被任何流程引用的文件
+              {isAdmin ? '（全量：含所有用户的无引用文件）' : ''}，删除后不可恢复。
+            </span>
+          }
+          confirmText="确认清理"
+          danger
+          onConfirm={cleanup}
+          onClose={() => setConfirmCleanup(false)}
         />
       )}
     </div>
