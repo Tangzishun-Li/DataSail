@@ -150,6 +150,21 @@ export interface DataSource {
   created_at?: string | null
 }
 
+/** Run42-D 数据源测试历史行（GET /api/datasources/{id}/test-history；倒序，默认最近 20 次） */
+export interface DataSourceTestLog {
+  id: number
+  datasource_id: number
+  /** 测试发生时间（与数据源 last_tested_at 同刻） */
+  tested_at?: string | null
+  /** 测试结果：true=成功 / false=失败 */
+  ok: boolean
+  /** 失败错误摘要（成功为空串；后端截断到 500 字符） */
+  detail?: string
+  /** 调用来源 IP（X-Forwarded-For 优先） */
+  ip?: string
+  created_at?: string | null
+}
+
 // 表结构浏览器（GET /api/datasources/{id}/tables）
 export interface TableColumn {
   name: string
