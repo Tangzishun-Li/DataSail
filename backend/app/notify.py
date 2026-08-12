@@ -84,9 +84,61 @@ def effective_alert_urls(db: Session | None = None) -> dict[str, str]:
     return effective
 
 
-def _post_webhook(url: str, payload: dict) -> None:
-    """单通道 HTTP 推送（同步，超时 5s）。异常由调用方捕获降级为 warning。"""
-    httpx.post(url, json=payload, timeout=_WEBHOOK_TIMEOUT_SECONDS)
+def _post_webhook(url: str, payload: dict) -> httpx.Response:
+    """单通道 HTTP 推送（同步，超时 5s）。返回响应，状态码由调用方判定。"""
+    return httpx.post(url, json=payload, timeout=_WEBHOOK_TIMEOUT_SECONDS)
+
+
+def _channel_payload(key: str, kind: str, title: str, body: str, detail: dict) -> dict:
+    """单通道消息体：与真实失败通知完全同构（测试通知复用同一构造）。
+
+    - 通用 Webhook：结构化 JSON {app, kind, title, body, detail, time}；
+    - 企微 / 钉钉：官方群机器人 text 格式 {msgtype:"text", text:{content}}，
+      content 为「标题 + 正文」多行文本（text 消息不支持 Markdown 富文本）。
+    """
+    if key == "alert_webhook_url":
+        return {
+            "app": "DataSail",
+            "kind": kind,
+            "title": title,
+            "body": body,
+            "detail": detail,
+            "time": _now_utc().isoformat(),
+        }
+    content = f"【DataSail 告警】{title}\n{body}"
+    if detail:
+        extra = " ".join(f"{k}={v}" for k, v in detail.items() if v is not None)
+        if extra:
+            content += f"\n{extra}"
+    return {"msgtype": "text", "text": {"content": content}}
+
+
+def _post_channel(key: str, url: str, kind: str, title: str, body: str, detail: dict) -> str | None:
+    """单通道 HTTP 推送（同步，超时 5s），返回错误串（成功为 None）。
+
+    真实失败通知与「发送测试通知」共用此投递路径——同一消息体构造、
+    同一 _post_webhook 超时逻辑，测试结果即真实可达性。失败判定：
+    网络异常 / 超时 / 非 2xx 响应（如企微钉钉返回 4xx 错误码、网关 502）
+    一律视为失败（Run44-C 修正：此前非 2xx 被当作成功，坏地址/坏 token
+    测不出问题）；异常不抛出——通知失败绝不阻断主流程（调用方按返回
+    错误串降级，仅 logger.warning）。
+    """
+    try:
+        resp = _post_webhook(url, _channel_payload(key, kind, title, body, detail))
+        if not (200 <= resp.status_code < 300):
+            msg = f"HTTP {resp.status_code}"
+            logger.warning(
+                "external alert push failed channel=%s kind=%s url=%s status=%s",
+                key, kind, url.split("?")[0], resp.status_code,
+            )
+            return msg
+        return None
+    except Exception as exc:  # noqa: BLE001 —— 通知失败不阻断主流程
+        logger.warning(
+            "external alert push failed channel=%s kind=%s url=%s error=%s",
+            key, kind, url.split("?")[0], str(exc)[:200],
+        )
+        return str(exc)
 
 
 def push_external_alert(
@@ -100,9 +152,7 @@ def push_external_alert(
     """失败/预警事件的外部告警推送（企微 / 钉钉 / 通用 Webhook，按配置依次发送）。
 
     - 未配置任何通道：零调用直接返回（不影响站内通知）；
-    - 通用 Webhook：POST 结构化 JSON {app, kind, title, body, detail, time}；
-    - 企微 / 钉钉：按官方 webhook 格式 {msgtype:"text", text:{content}}，content 为
-      「标题 + 正文」多行文本（群机器人 text 消息不支持 Markdown 富文本）；
+    - 逐通道投递复用 _post_channel（与「发送测试通知」同一路径）；
     - 任一通道失败（网络 / 超时 / 非 2xx）仅 logger.warning，不抛异常——
       通知失败绝不能影响主流程（定时任务 / 开放端口 / 预警扫描）；
     - 调用时机由调用方保证「仅新写入时推送」，频率自然跟随站内去重窗口（1h/7d）。
@@ -116,32 +166,46 @@ def push_external_alert(
     detail.setdefault("kind", kind)
     sent = 0
     for key, url in configured.items():
-        if key == "alert_webhook_url":
-            payload = {
-                "app": "DataSail",
-                "kind": kind,
-                "title": title,
-                "body": body,
-                "detail": detail,
-                "time": _now_utc().isoformat(),
-            }
-        else:
-            content = f"【DataSail 告警】{title}\n{body}"
-            if detail:
-                extra = " ".join(f"{k}={v}" for k, v in detail.items() if v is not None)
-                if extra:
-                    content += f"\n{extra}"
-            # 企微 / 钉钉群机器人 text 消息官方格式（两者一致）
-            payload = {"msgtype": "text", "text": {"content": content}}
-        try:
-            _post_webhook(url, payload)
+        if _post_channel(key, url, kind, title, body, detail) is None:
             sent += 1
-        except Exception as exc:  # noqa: BLE001 —— 通知失败不阻断主流程
-            logger.warning(
-                "external alert push failed channel=%s kind=%s url=%s error=%s",
-                key, kind, url.split("?")[0], str(exc)[:200],
-            )
     return sent
+
+
+def push_test_alert(db: Session | None = None) -> list[dict]:
+    """Run44-C：配置后一键验证——按当前生效通道各发一条「测试通知」。
+
+    - 复用 _post_channel：与真实失败通知完全相同的投递路径 / 消息体结构 / 超时；
+    - 逐通道返回 {channel, name, status: ok|skipped|error, error?}——
+      skipped = 该通道未配置；全部未配置返回 []（调用方转 200 + note 提示）；
+    - 决策：不落站内通知——测试消息是配置验证动作，不污染通知列表 / 未读红点
+      （kind=test 亦不在站内通知 VALID_KINDS 白名单，落库需扩白名单，无意义）；
+    - 消息体带时间戳与来源标注（收到即代表配置生效）。
+    """
+    channels = effective_alert_urls(db)
+    configured = {key: url for key, url in channels.items() if url.strip()}
+    if not configured:
+        return []
+    detail = {"kind": "test", "source": "settings-page"}
+    title = "DataSail 测试通知"
+    body = f"配置验证：{_now_utc().isoformat()}（由设置页「发送测试通知」发出，收到即代表配置生效）"
+    results: list[dict] = []
+    for key in ALERT_CHANNELS:
+        url = configured.get(key, "")
+        if not url:
+            results.append(
+                {"channel": key, "name": ALERT_CHANNELS[key], "status": "skipped", "error": None}
+            )
+            continue
+        err = _post_channel(key, url, "test", title, body, dict(detail))
+        results.append(
+            {
+                "channel": key,
+                "name": ALERT_CHANNELS[key],
+                "status": "ok" if err is None else "error",
+                "error": err,
+            }
+        )
+    return results
 
 
 def _now_utc() -> datetime:
