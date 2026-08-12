@@ -125,6 +125,35 @@ export default function NotificationCenter() {
   // Run31-E：类型开关（localStorage；设置页写入后经 NOTIFY_PREFS_CHANGED / storage 事件同步）。
   const [kindPrefs, setKindPrefs] = useState<KindPrefs>(getNotifyKindPrefs)
 
+  // Run33-C：新消息入场动画 + 未读强调。
+  // - freshIds：应播放入场动画（滑入+淡入）的条目 id 集合 —— SSE prepend 或
+  //   抽屉首次加载的「新条目」；class 常驻元素，key=id 重挂载即重播；
+  // - flashIds：应短暂高亮（accent-soft 闪烁→淡回 1.2s）的条目 id 集合 ——
+  //   仅 SSE 实时到达且未读的条目；onAnimationEnd 摘除（短暂存在后消退）；
+  // - reduceMotion：prefers-reduced-motion 命中时直出终态，任何动画 class
+  //   都不进 DOM（全局 CSS 仅把动画压到 0.01ms，class 仍会存在，故需 JS 门控）。
+  const [freshIds, setFreshIds] = useState<Set<number>>(() => new Set())
+  const [flashIds, setFlashIds] = useState<Set<number>>(() => new Set())
+  const [reduceMotion, setReduceMotion] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  )
+  const reduceMotionRef = useRef(reduceMotion)
+  reduceMotionRef.current = reduceMotion
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const onChange = () => setReduceMotion(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+
+  // Run33-C：SSE 实时到达的条目 → 进 fresh（入场动画）与 flash（未读强调）集合。
+  // 集合去重后仍重建 Set 触发重渲染；reduced-motion 下不标记（class 不进 DOM）。
+  const markArrived = useCallback((n: NotificationItem) => {
+    if (reduceMotionRef.current) return
+    setFreshIds((prev) => (prev.has(n.id) ? prev : new Set(prev).add(n.id)))
+    if (!n.read) setFlashIds((prev) => (prev.has(n.id) ? prev : new Set(prev).add(n.id)))
+  }, [])
+
   // Run31-E：未读计数按「已启用类型」求和——一次并行拉取四种类型，
   // 同时驱动铃铛总数与类型 tab 角标；关闭的类型不计数、不展示。
   const refreshCounts = useCallback(async () => {
@@ -177,6 +206,13 @@ export default function NotificationCenter() {
   // 抽屉开合状态走 ref：SSE 回调里按需刷列表，避免在 setState updater 里做副作用
   const openRef = useRef(open)
   openRef.current = open
+  // Run33-C：tab / kindPrefs 同样走 ref —— SSE 连接必须跨 tab 切换存活
+  // （若依赖 tab 重建 EventSource，新连接不带 last_event_id，环形缓冲会整段
+  // 重放，把发布时快照（read=false）的旧事件重新 prepend 进未读 tab）。
+  const tabRef = useRef(tab)
+  tabRef.current = tab
+  const kindPrefsRef = useRef(kindPrefs)
+  kindPrefsRef.current = kindPrefs
 
   // Run31-E：浏览器系统通知（SSE 实时事件与轮询兜底统一入口）。
   // 已见游标（localStorage 持久化）去重：重连补发 / 轮询重复看到同一批不重复弹；
@@ -228,8 +264,13 @@ export default function NotificationCenter() {
   // 首屏 / 刷新：回到最新一页（新通知 SSE 推送后同样重置分页状态）。
   // t 显式传参：切换 tab 后立刻调用时避免 setState 闭包读到旧 tab（默认取当前 tab）。
   // Run31-E：按类型开关前端过滤（关闭的类型不显示；后端不落库，行数据完整保留）。
+  // Run33-C：markFresh=true（仅抽屉打开时）→ 本次加载的条目视为「新条目」，
+  // 全部进 freshIds 播放入场动画；切换 tab 不传（旧条目不重播）。
+  // tab/kindPrefs 经 ref 读取（deps 恒空 → 函数身份稳定 → SSE 连接不因
+  // 身份变化重建，避免环形缓冲整段重放）。
   const loadList = useCallback(
-    async (t: TabId = tab) => {
+    async (t: TabId = tabRef.current, markFresh = false) => {
+      const prefs = kindPrefsRef.current
       setLoading(true)
       try {
         const r = await notificationsApi.list({
@@ -237,7 +278,15 @@ export default function NotificationCenter() {
           unread_only: t === 'unread',
           kind: t === 'all' || t === 'unread' ? undefined : t,
         })
-        setItems(r.items.filter((n) => kindPrefs[n.kind] !== false))
+        const list = r.items.filter((n) => prefs[n.kind] !== false)
+        setItems(list)
+        if (markFresh && !reduceMotionRef.current) {
+          setFreshIds((prev) => {
+            const s = new Set(prev)
+            for (const n of list) s.add(n.id)
+            return s
+          })
+        }
         setHasMore(r.has_more)
       } catch {
         /* 忽略：轮询会在下一次纠正 */
@@ -245,29 +294,31 @@ export default function NotificationCenter() {
         setLoading(false)
       }
     },
-    [tab, kindPrefs],
+    [],
   )
 
   // 加载更早：游标 = 当前最后一条 id；追加期间按钮 loading；追加后保持滚动位置
   const loadMore = useCallback(async () => {
     const last = items[items.length - 1]
     if (!last || loadingMore) return
+    const curTab = tabRef.current
+    const prefs = kindPrefsRef.current
     setLoadingMore(true)
     try {
       const r = await notificationsApi.list({
         limit: 50,
-        unread_only: tab === 'unread',
-        kind: tab === 'all' || tab === 'unread' ? undefined : tab,
+        unread_only: curTab === 'unread',
+        kind: curTab === 'all' || curTab === 'unread' ? undefined : curTab,
         before_id: last.id,
       })
-      setItems((prev) => [...prev, ...r.items.filter((n) => kindPrefs[n.kind] !== false)])
+      setItems((prev) => [...prev, ...r.items.filter((n) => prefs[n.kind] !== false)])
       setHasMore(r.has_more)
     } catch {
       /* 忽略：可再次点击重试 */
     } finally {
       setLoadingMore(false)
     }
-  }, [items, loadingMore, tab, kindPrefs])
+  }, [items, loadingMore])
 
   // 切换筛选 tab（全部/未读/类型）：清空旧列表防闪现，从第一页重新加载（游标分页重置）
   const switchTab = (t: TabId) => {
@@ -281,36 +332,45 @@ export default function NotificationCenter() {
   // I1 SSE：收到通知事件即时刷红点+列表（抽屉开着时）；卸载时断开连接。
   // Run31-E：新通知同时补发浏览器系统通知（类型开关门控），未读 tab 插入前过滤
   // 关闭的类型（全部 tab 走 loadList 已含过滤）。
+  // Run33-C：SSE 实时到达 → markArrived 进 fresh/flash 集合，条目入场即带
+  // 动画与未读高亮；「全部」tab 走 loadList 回最新一页（新条目在顶部）。
+  // tab / kindPrefs / loadList 均经 ref/稳定身份读取：连接只在挂载时建立一次，
+  // 切换 tab 不重建 EventSource（重建会丢 last_event_id → 环形缓冲整段重放，
+  // 旧事件（read=false 快照）被重新 prepend 进未读 tab）。
   useEffect(() => {
     const dispose = connectSse(
       (e) => {
         if (e.type !== 'notification.created') return
         const n = e.data as NotificationItem
+        const curTab = tabRef.current
         maybeFireSystemNotification(n)
         refreshCounts()
         if (!openRef.current) return
-        if (tab === 'unread') {
+        if (curTab === 'unread') {
           // 未读 tab：新通知未读 → 顶部即时插入（SSE payload 与列表行同构）；
           // 防御去重（重连补发场景），已读通知（创建即未读，理论不发生）不插入
-          if (!n.read && kindPrefs[n.kind] !== false) {
+          if (!n.read && kindPrefsRef.current[n.kind] !== false) {
+            markArrived(n)
             setItems((prev) => (prev.some((x) => x.id === n.id) ? prev : [n, ...prev]))
           }
-        } else if (tab === 'all') {
+        } else if (curTab === 'all') {
+          markArrived(n)
           loadList() // 全部 tab：行为不变，回到最新一页
-        } else if (n.kind === tab && !n.read) {
+        } else if (n.kind === curTab && !n.read) {
           // Run24-B 类型 tab：按 kind 匹配才顶部插入，不匹配不插入
+          markArrived(n)
           setItems((prev) => (prev.some((x) => x.id === n.id) ? prev : [n, ...prev]))
         }
       },
       { onStatusChange: (s) => setSseLive(s === 'open') },
     )
     return dispose
-  }, [refreshCounts, loadList, tab, kindPrefs, maybeFireSystemNotification])
+  }, [refreshCounts, loadList, maybeFireSystemNotification, markArrived])
 
   const openDrawer = () => {
     setOpen(true)
     setItems([]) // 清空上次会话的旧列表：新请求返回前显示骨架，避免闪现旧数据
-    loadList()
+    loadList(tab, true) // Run33-C：首次加载的条目视为「新条目」，播放入场动画
     refreshCounts()
   }
 
@@ -325,6 +385,19 @@ export default function NotificationCenter() {
     const target = items.find((n) => n.id === id)
     const wasUnread = !!target && !target.read
     // 乐观更新：红点与列表立即降，失败由下一次轮询纠正
+    // Run33-C：已读即摘除入场/高亮 class（单条已读后高亮消退）
+    setFreshIds((prev) => {
+      if (!prev.has(id)) return prev
+      const s = new Set(prev)
+      s.delete(id)
+      return s
+    })
+    setFlashIds((prev) => {
+      if (!prev.has(id)) return prev
+      const s = new Set(prev)
+      s.delete(id)
+      return s
+    })
     if (tab === 'unread') {
       // 未读 tab：已读即从列表移除（与后端 unread_only 口径一致）
       setItems((prev) => prev.filter((n) => n.id !== id))
@@ -352,6 +425,9 @@ export default function NotificationCenter() {
     } else {
       setItems((prev) => prev.map((n) => ({ ...n, read: true })))
     }
+    // Run33-C：全部已读 → 高亮/入场 class 全量消退
+    setFreshIds(new Set())
+    setFlashIds(new Set())
     setCount(0)
     setKindCounts({ schedule_failed: 0, schedule_auto_paused: 0, run_failed: 0, key_expiring: 0 }) // 后端 read-all 全局生效
     try {
@@ -555,15 +631,31 @@ export default function NotificationCenter() {
               ) : (
                 items.map((n) => {
                   const meta = NOTIFICATION_KIND_META[n.kind] ?? NOTIFICATION_KIND_META.run_failed
+                  const isFresh = freshIds.has(n.id)
+                  const isFlash = flashIds.has(n.id)
                   return (
                     <div
                       key={n.id}
                       onClick={() => jump(n)}
+                      onAnimationEnd={(e) => {
+                        // Run33-C：flash 动画播完即摘除高亮 class（短暂存在后消退）；
+                        // 入场动画 class 保留（key=id 重挂载时重播）
+                        if (e.animationName === 'ds-notif-flash') {
+                          setFlashIds((prev) => {
+                            if (!prev.has(n.id)) return prev
+                            const s = new Set(prev)
+                            s.delete(n.id)
+                            return s
+                          })
+                        }
+                      }}
                       className={`group flex cursor-pointer gap-2.5 border-b border-[var(--border)] px-3.5 py-3 transition-colors hover:bg-[var(--bg-hover)] ${
                         n.read ? '' : 'bg-[color-mix(in_srgb,var(--accent-soft)_40%,transparent)]'
-                      }`}
+                      } ${isFresh ? 'ds-notif-in' : ''} ${isFlash ? 'ds-notif-flash' : ''}`}
                       data-testid="notification-item"
                       data-read={n.read}
+                      data-fresh={isFresh ? '1' : '0'}
+                      data-flash={isFlash ? '1' : '0'}
                     >
                       <span
                         className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
