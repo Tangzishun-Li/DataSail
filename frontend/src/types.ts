@@ -196,6 +196,8 @@ export interface User {
   last_login_at?: string | null
   /** Run30-D 最后登录来源 IP（null = 从未登录；管理员识别异地/异常登录） */
   last_login_ip?: string | null
+  /** Run41-A 两步验证：是否已启用（管理员列表据此显示 2FA 徽标与重置入口） */
+  totp_enabled?: boolean
 }
 
 export interface ApiKeyItem {

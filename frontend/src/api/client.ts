@@ -467,6 +467,8 @@ export const usersApi = {
         last_login_at: string | null
         /** Run30-D 最后登录来源 IP：null = 从未登录 */
         last_login_ip: string | null
+        /** Run41-A 两步验证：是否已启用（管理员列表据此显示 2FA 徽标与重置入口） */
+        totp_enabled: boolean
       }[]
     >('/api/users'),
   create: (body: { username: string; password: string; is_admin?: boolean }) =>
@@ -489,6 +491,11 @@ export const usersApi = {
   /** Run36-A 管理员强制下线：目标用户全部登录会话立即失效（token_version+1，旧 token 下次请求 401） */
   revokeSessions: (id: number) =>
     api<{ ok: boolean; token_version: number }>(`/api/users/${id}/revoke-sessions`, {
+      method: 'POST',
+    }),
+  /** Run42-A 管理员重置两步验证：清除目标用户 TOTP + 清空其全部会话（幂等，恢复单步登录） */
+  reset2fa: (id: number) =>
+    api<{ ok: boolean; was_enabled: boolean }>(`/api/users/${id}/reset-2fa`, {
       method: 'POST',
     }),
 }
