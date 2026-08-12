@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
@@ -29,6 +30,15 @@ VALID_KINDS = {"schedule_failed", "schedule_auto_paused", "key_expiring", "run_f
 def _check_kind(kind: str | None) -> None:
     if kind is not None and kind not in VALID_KINDS:
         raise HTTPException(status_code=400, detail=f"未知通知类型: {kind}")
+
+
+def _escape_like(s: str) -> str:
+    """LIKE 通配符转义：%/_/\\ 按字面匹配（配合 like(..., escape='\\\\')）。
+
+    Run36-C：与 audit.py 的 _escape_like 同款实现——关键词含 %/_/\\ 时
+    按字面匹配，防通配符注入（搜「100%」不会退化成匹配全部）。
+    """
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class CleanupBody(BaseModel):
@@ -65,11 +75,17 @@ def list_notifications(
     unread_only: int = Query(default=0, ge=0, le=1),
     before_id: int | None = Query(default=None, ge=1),
     kind: str | None = Query(default=None),
+    keyword: str = Query(
+        default="",
+        description="自由文本关键词：LIKE 子串匹配 title/body（%/_/\\\\ 按字面，防通配符注入）",
+    ),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     """通知列表（新 → 旧，游标分页）。unread_only=1 只返回未读；kind 只返回该类型
-    （Run24-B：通知中心类型 tab）。两者可叠加（未读且该类型）。仅本人可见。
+    （Run24-B：通知中心类型 tab）；keyword 对 title/body 做 LIKE 子串匹配
+    （Run36-C：通知中心关键词搜索）。三者可叠加（未读且该类型且命中关键词）。
+    仅本人可见。
 
     before_id：游标分页——非 None 时只返回 id < before_id 的更早通知；
     has_more：当前页之后是否还有更早记录（取 limit+1 判截断）。不传
@@ -81,6 +97,15 @@ def list_notifications(
         q = q.filter(Notification.read_at.is_(None))
     if kind is not None:
         q = q.filter(Notification.kind == kind)
+    if keyword and keyword.strip():
+        # Run36-C：LIKE 子串匹配标题/正文（参数化 + %/_ 转义，通配符按字面匹配）
+        pat = f"%{_escape_like(keyword.strip())}%"
+        q = q.filter(
+            or_(
+                Notification.title.like(pat, escape="\\"),
+                Notification.body.like(pat, escape="\\"),
+            )
+        )
     if before_id is not None:
         q = q.filter(Notification.id < before_id)
     rows = q.order_by(Notification.id.desc()).limit(limit + 1).all()

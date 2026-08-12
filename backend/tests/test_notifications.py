@@ -762,3 +762,123 @@ def test_notification_delete_ownership_and_missing_404(client):
 
     # 未登录 → 401
     assert client.delete(f"/api/notifications/{a_nid}").status_code == 401
+
+
+# ---------------- Run36-C：关键词搜索（keyword 参数） ----------------
+
+def test_notification_list_keyword_match(client):
+    """keyword 对 title/body 做 LIKE 子串匹配：命中标题、命中正文、中文/英文均可；空串等同不过滤。"""
+    token = _login(client)
+    headers = _auth(token)
+    from app import notify
+    from app.models import User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        notify.create_notification(db, user_id=admin.id, kind="run_failed", title="流程「数据同步」开放端口运行失败", body="错误信息：connection refused")
+        notify.create_notification(db, user_id=admin.id, kind="key_expiring", title="API Key「prod-key」即将过期", body="还有 3 天过期")
+        notify.create_notification(db, user_id=admin.id, kind="schedule_failed", title="定时任务「清洗」执行失败", body="SQL 执行超时")
+        db.commit()
+
+    # 命中标题（中文子串）
+    r = client.get("/api/notifications?keyword=失败", headers=headers).json()
+    assert [n["title"] for n in r["items"]] == ["定时任务「清洗」执行失败", "流程「数据同步」开放端口运行失败"]
+    # 命中正文（正文子串，标题不含）
+    r = client.get("/api/notifications?keyword=connection", headers=headers).json()
+    assert [n["title"] for n in r["items"]] == ["流程「数据同步」开放端口运行失败"]
+    # 命中英文子串（大小写不敏感：LIKE 对 ASCII 默认忽略大小写）
+    r = client.get("/api/notifications?keyword=api key", headers=headers).json()
+    assert [n["title"] for n in r["items"]] == ["API Key「prod-key」即将过期"]
+    # 空白关键词 = 不过滤（兼容不传行为）
+    full = client.get("/api/notifications", headers=headers).json()
+    assert client.get("/api/notifications?keyword=%20%20", headers=headers).json() == full
+    # 无命中 → 空列表 + has_more=false
+    r = client.get("/api/notifications?keyword=不存在的东西", headers=headers).json()
+    assert r == {"items": [], "has_more": False}
+
+
+def test_notification_list_keyword_escape(client):
+    """%/_/\\ 按字面匹配：搜「100%」只命中含字面 % 的条目，不退化成全表；_ 同理。"""
+    token = _login(client)
+    headers = _auth(token)
+    from app import notify
+    from app.models import User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        notify.create_notification(db, user_id=admin.id, kind="run_failed", title="完成率 100%", body="")
+        notify.create_notification(db, user_id=admin.id, kind="run_failed", title="完成率 100 分", body="")
+        notify.create_notification(db, user_id=admin.id, kind="run_failed", title="A_B", body="")
+        notify.create_notification(db, user_id=admin.id, kind="run_failed", title="AB", body="")
+        notify.create_notification(db, user_id=admin.id, kind="run_failed", title="路径 C:\\tmp", body="")
+        db.commit()
+
+    # % 按字面：只命中含 % 的一条（若未转义会命中全部 5 条）
+    r = client.get("/api/notifications?keyword=%25", headers=headers).json()
+    assert [n["title"] for n in r["items"]] == ["完成率 100%"]
+    # 搜索「100%」整体：转义后仍是子串匹配字面 %（%25 是 URL 编码的 %）
+    r = client.get("/api/notifications?keyword=100%25", headers=headers).json()
+    assert [n["title"] for n in r["items"]] == ["完成率 100%"]
+    # _ 按字面：只命中含下划线的一条（若未转义会命中 A_B/AB 两条）
+    r = client.get("/api/notifications?keyword=A_B", headers=headers).json()
+    assert [n["title"] for n in r["items"]] == ["A_B"]
+    # 反斜杠按字面：命中含 \ 的条目（%5C 是 URL 编码的单个反斜杠）
+    r = client.get("/api/notifications?keyword=C%3A%5Ctmp", headers=headers).json()
+    assert [n["title"] for n in r["items"]] == ["路径 C:\\tmp"]
+
+
+def test_notification_list_keyword_stack_with_unread_and_kind(client):
+    """keyword 与 unread_only + kind 可叠加：未读且该类型且命中关键词。"""
+    token = _login(client)
+    headers = _auth(token)
+    from app import notify
+    from app.models import User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        notify.create_notification(db, user_id=admin.id, kind="schedule_failed", title="定时任务「A」执行失败", body="")
+        notify.create_notification(db, user_id=admin.id, kind="schedule_failed", title="定时任务「A」执行成功", body="")
+        notify.create_notification(db, user_id=admin.id, kind="run_failed", title="流程「A」运行失败", body="")
+        db.commit()
+
+    # keyword + kind 叠加：schedule_failed 且含「失败」→ 1 条（run_failed 的「A」被 kind 挡掉）
+    r = client.get("/api/notifications?keyword=失败&kind=schedule_failed", headers=headers).json()
+    assert [n["title"] for n in r["items"]] == ["定时任务「A」执行失败"]
+    # keyword + unread_only 叠加
+    r = client.get("/api/notifications?keyword=执行成功&unread_only=1", headers=headers).json()
+    assert [n["title"] for n in r["items"]] == ["定时任务「A」执行成功"]
+    # 三参数叠加：标已读后「未读 + kind + keyword」为空，其余组合不受影响
+    sid = client.get("/api/notifications?keyword=执行成功", headers=headers).json()["items"][0]["id"]
+    assert client.post(f"/api/notifications/{sid}/read", headers=headers).status_code == 200
+    assert client.get("/api/notifications?keyword=执行成功&unread_only=1", headers=headers).json()["items"] == []
+    assert len(client.get("/api/notifications?keyword=执行成功", headers=headers).json()["items"]) == 1
+    assert len(client.get("/api/notifications?keyword=失败&kind=schedule_failed&unread_only=1", headers=headers).json()["items"]) == 1
+
+
+def test_notification_list_keyword_pagination(client):
+    """keyword + 游标分页：60 条命中 → 首屏 50 + has_more → before_id 翻页剩余 10 条全命中。"""
+    token = _login(client)
+    headers = _auth(token)
+    from app import notify
+    from app.models import User
+
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        for i in range(60):
+            notify.create_notification(db, user_id=admin.id, kind="run_failed", title=f"命中词 第{i:02d}条", body="")
+        notify.create_notification(db, user_id=admin.id, kind="run_failed", title="无关条目", body="")
+        db.commit()
+
+    first = client.get("/api/notifications?keyword=命中词&limit=50", headers=headers).json()
+    assert len(first["items"]) == 50
+    assert first["has_more"] is True
+    assert all("命中词" in n["title"] for n in first["items"])
+
+    last_id = first["items"][-1]["id"]
+    second = client.get(f"/api/notifications?keyword=命中词&limit=50&before_id={last_id}", headers=headers).json()
+    assert len(second["items"]) == 10
+    assert second["has_more"] is False
+    assert all("命中词" in n["title"] for n in second["items"])
+    assert all(n["id"] < last_id for n in second["items"])
+    # 翻页全程只含命中条目（无关条目从未出现）
+    assert all("命中词" in n["title"] for n in first["items"] + second["items"])
