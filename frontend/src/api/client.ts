@@ -864,9 +864,15 @@ export const flowApi = {
     ),
   /** 撤销分享 */
   revokeShare: (id: number) => api(`/api/flows/${id}/share`, { method: 'DELETE' }),
-  /** H5：全部活跃分享一览（仅本人创建，自动过滤已过期/已归档；含 Run29-D 访问次数 + Run37-D 最后访问时间 + Run30-E 是否设码） */
-  listShares: () =>
-    api<
+  /** H5：全部活跃分享一览（仅本人创建，自动过滤已过期/已归档；含 Run29-D 访问次数 + Run37-D 最后访问时间 + Run30-E 是否设码）
+   *  Run51-B：keyword 按流程名子串过滤（防抖后传）；sort/order 三键排序（到期/访问/创建，默认到期升序） */
+  listShares: (params?: { keyword?: string; sort?: 'expires_at' | 'view_count' | 'created_at'; order?: 'asc' | 'desc' }) => {
+    const qs = new URLSearchParams()
+    if (params?.keyword) qs.set('keyword', params.keyword)
+    if (params?.sort) qs.set('sort', params.sort)
+    if (params?.order) qs.set('order', params.order)
+    const q = qs.toString()
+    return api<
       {
         flow_id: number
         flow_name: string
@@ -878,7 +884,8 @@ export const flowApi = {
         last_viewed_at: string | null
         has_access_code: boolean
       }[]
-    >('/api/shares'),
+    >(`/api/shares${q ? `?${q}` : ''}`)
+  },
   /** H5：撤销指定流程的分享（复用现有撤销逻辑，幂等 204） */
   revokeShareByFlow: (flowId: number) => api(`/api/shares/${flowId}`, { method: 'DELETE' }),
   /** Run37-D：批量清理当前用户全部过期分享 → {deleted: N}（过期分享在列表本就隐藏，清理仅释放 DB 残留） */
