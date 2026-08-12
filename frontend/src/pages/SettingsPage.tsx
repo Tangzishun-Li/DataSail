@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { adminApi, authApi, backupApi, getMustChangePassword, meApi, notifyMeUpdated, setMe, setMustChangePassword, settingsApi } from '../api/client'
 import type { AlertConfigState } from '../api/client'
-import { ConfirmDialog, Segmented, Toggle } from '../components/ui'
+import { ConfirmDialog, Modal, Segmented, Toggle } from '../components/ui'
 import { SkeletonBlock } from '../components/Skeleton'
 import { toast } from '../lib/toast'
-import type { RetentionCleanupResult, RetentionSettings, RowChangeThresholdSettings, SecuritySettings, SessionSettings, UserRateLimitSettings } from '../types'
+import type { BackupCodesStatus, RetentionCleanupResult, RetentionSettings, RowChangeThresholdSettings, SecuritySettings, SessionSettings, UserRateLimitSettings } from '../types'
 import {
   NOTIFICATION_KINDS,
   getNotifyKindPrefs,
@@ -266,17 +266,23 @@ export default function SettingsPage() {
   const [binding, setBinding] = useState(false)
   const [unbindCode, setUnbindCode] = useState('')
   const [unbinding, setUnbinding] = useState(false)
+  /* Run42-B：一次性恢复码（丢失验证器设备的自助兜底） */
+  const [backupStatus, setBackupStatus] = useState<BackupCodesStatus | null>(null)
+  const [newBackupCodes, setNewBackupCodes] = useState<string[] | null>(null) // 本次生成的明文码（仅此一次展示）
+  const [backupConfirm, setBackupConfirm] = useState(false) // 二次确认弹窗（重生成作废旧码）
+  const [generatingBackup, setGeneratingBackup] = useState(false)
   const [sessions, setSessions] = useState<UserSessionItem[] | null>(null)
   const [revokingId, setRevokingId] = useState<number | null>(null)
 
-  /** 进入安全 tab 时加载：2FA 状态 + 活跃设备列表 */
+  /** 进入安全 tab 时加载：2FA 状态 + 恢复码状态 + 活跃设备列表 */
   useEffect(() => {
     if (tab !== 'security' || securityLoaded) return
     let cancelled = false
-    Promise.all([authApi.me(), authApi.sessions()])
-      .then(([me, list]) => {
+    Promise.all([authApi.me(), authApi.backupCodesStatus(), authApi.sessions()])
+      .then(([me, backup, list]) => {
         if (cancelled) return
         setTotpEnabled(me.totp_enabled)
+        setBackupStatus(backup)
         setSessions(list)
         setSecurityLoaded(true)
       })
@@ -331,11 +337,37 @@ export default function SettingsPage() {
       await authApi.disable2fa(unbindCode)
       setTotpEnabled(false)
       setUnbindCode('')
+      setBackupStatus(null) // 解绑同时作废恢复码（后端已清空）
       toast.success('两步验证已关闭')
     } catch (err: any) {
       toast.error(err.message || '解绑失败')
     } finally {
       setUnbinding(false)
+    }
+  }
+
+  /** Run42-B：生成恢复码（二次确认后调用；重新生成会作废旧码） */
+  const onGenerateBackup = async () => {
+    setGeneratingBackup(true)
+    try {
+      const out = await authApi.generateBackupCodes()
+      setNewBackupCodes(out.codes) // 明文仅此一次展示，关闭后不可再查
+      setBackupStatus({ generated: true, count: out.codes.length })
+      toast.success('已生成 8 个恢复码，请立即保存')
+    } catch (err: any) {
+      toast.error(err.message || '生成恢复码失败')
+    } finally {
+      setGeneratingBackup(false)
+    }
+  }
+
+  /** Run42-B：用户点击「我已保存」关闭明文弹窗 → 刷新剩余数量 */
+  const onBackupCodesSaved = async () => {
+    setNewBackupCodes(null)
+    try {
+      setBackupStatus(await authApi.backupCodesStatus())
+    } catch {
+      // 静默：下次进入安全 tab 会重新加载
     }
   }
 
@@ -1120,7 +1152,8 @@ export default function SettingsPage() {
           )}
 
           {tab === 'security' && (
-            <div className="grid gap-4">
+            <>
+              <div className="grid gap-4">
               {/* Run28-D：登录会话时长（系统级安全策略，仅管理员；改动只影响之后签发的 token） */}
               {isAdmin && (
                 <div className="card grid gap-3 p-5" data-testid="run28d-session-ttl-card">
@@ -1381,6 +1414,44 @@ export default function SettingsPage() {
                     </div>
                   </div>
                 )}
+                {/* Run42-B：一次性恢复码子区（仅 2FA 已开启时展示；丢失验证器设备的自助兜底） */}
+                {totpEnabled && (
+                  <div
+                    className="grid gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg-inset)]/40 p-3"
+                    data-testid="run42b-backup-zone"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[13px] font-medium text-[var(--text)]">恢复码</div>
+                        <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                          丢失验证器设备时，可用一次性恢复码代替动态验证码登录（每码仅可用一次）
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setBackupConfirm(true)}
+                        disabled={generatingBackup}
+                        data-testid="run42b-backup-generate"
+                      >
+                        {generatingBackup
+                          ? '生成中…'
+                          : backupStatus && backupStatus.count > 0
+                            ? '重新生成'
+                            : '生成恢复码'}
+                      </button>
+                    </div>
+                    <div className="text-xs text-[var(--text-2)]" data-testid="run42b-backup-status">
+                      {backupStatus === null ? (
+                        '加载中…'
+                      ) : backupStatus.count > 0 ? (
+                        <>已生成 {backupStatus.count} 个恢复码（用一次少一个，请妥善保存）</>
+                      ) : (
+                        <>未生成恢复码（或已全部用尽），建议立即生成以防丢失验证器设备</>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
               {/* Run41-A：我的活跃设备（登录会话列表 + 单设备下线） */}
               <div className="card grid gap-3 p-5" data-testid="run41a-sessions-card">
@@ -1440,6 +1511,57 @@ export default function SettingsPage() {
                 )}
               </div>
             </div>
+            {/* Run42-B：恢复码二次确认（重新生成会作废旧码且无法找回） */}
+            {backupConfirm && (
+              <ConfirmDialog
+                title="生成恢复码"
+                danger
+                confirmText="生成并作废旧码"
+                message={
+                  <>
+                    重新生成会作废当前全部恢复码且<b className="text-[var(--text)]">无法找回</b>；新码
+                    <b className="text-[var(--text)]">仅显示这一次</b>，关闭弹窗后不可再查。请立即保存到安全位置。
+                  </>
+                }
+                onConfirm={onGenerateBackup}
+                onClose={() => setBackupConfirm(false)}
+              />
+            )}
+            {/* Run42-B：明文恢复码展示（仅此一次，关闭即不可再查） */}
+            {newBackupCodes && (
+              <Modal
+                title="恢复码已生成 — 请立即保存"
+                width={480}
+                onClose={() => setNewBackupCodes(null)}
+              >
+                <div className="text-xs leading-relaxed text-[var(--text-2)]">
+                  以下 {newBackupCodes.length} 个恢复码<b className="text-amber-500">仅显示这一次</b>，
+                  关闭后无法再次查看。每个码只能使用一次，用于丢失验证器设备时代替动态验证码登录。
+                  请抄写或截图保存到安全位置。
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-2" data-testid="run42b-backup-codes">
+                  {newBackupCodes.map((c) => (
+                    <div
+                      key={c}
+                      className="rounded border border-dashed border-[var(--border)] bg-[var(--bg-inset)]/60 px-3 py-2 text-center font-mono text-sm tracking-wider text-[var(--text)]"
+                    >
+                      {c}
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-4 flex justify-end">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={onBackupCodesSaved}
+                    data-testid="run42b-backup-saved"
+                  >
+                    我已保存
+                  </button>
+                </div>
+              </Modal>
+            )}
+            </>
           )}
         </div>
       {tab === 'backup' && (

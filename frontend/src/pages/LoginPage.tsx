@@ -229,28 +229,31 @@ export default function LoginPage() {
             </>
           ) : (
             <>
-              {/* Run41-A：两步验证阶段——6 位验证码，满 6 位自动提交 */}
+              {/* Run41-A：两步验证阶段——6 位动态验证码 / Run42-B：一次性恢复码（xxxx-xxxx，9 字符），自动提交 */}
               <div className="flex items-center justify-center gap-2 pt-1 text-xs text-(--text-3)">
                 <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
                   <rect x="3" y="11" width="18" height="11" rx="2" />
                   <path d="M7 11V7a5 5 0 0 1 10 0v4" />
                 </svg>
-                <span>账号已开启两步验证，请输入 {username} 的 6 位动态验证码</span>
+                <span>账号已开启两步验证，请输入 {username} 的 6 位动态验证码或一次性恢复码</span>
               </div>
               <label className="block">
-                <span className="label mb-1.5">验证码</span>
+                <span className="label mb-1.5">验证码 / 恢复码</span>
                 <div className="relative">
                   <FieldIcon d="M9 11h6M9 15h4" />
                   <input
                     className="input h-10 rounded-lg pl-9 text-center text-lg tracking-[0.5em]"
                     value={otpCode}
                     onChange={(e) => {
-                      const v = e.target.value.replace(/\D/g, '').slice(0, 6)
+                      // Run42-B：恢复码含字母与连字符（如 ABCD-EFGH），放行字母/数字/连字符；
+                      // 6 位（TOTP）或 8 位字母数字（恢复码，含连字符 9 字符）时自动提交
+                      const v = e.target.value.replace(/[^0-9a-zA-Z-]/g, '').slice(0, 9)
                       setOtpCode(v)
-                      if (v.length === 6) void submit2fa(v)
+                      const alnum = v.replace(/[^0-9a-zA-Z]/g, '')
+                      if (alnum.length === 6 || alnum.length === 8) void submit2fa(v)
                     }}
-                    inputMode="numeric"
-                    pattern="[0-9]*"
+                    inputMode="text"
+                    pattern="[0-9A-Za-z-]*"
                     autoComplete="one-time-code"
                     autoFocus
                     disabled={phase !== '2fa'}
