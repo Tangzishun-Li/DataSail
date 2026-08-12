@@ -8,7 +8,7 @@ import { fmtRelative, fmtTime } from '../lib/time'
 import { StaggerRows } from '../lib/motion'
 import { passwordRuleText, validatePasswordPolicy } from '../lib/passwordPolicy'
 import { toast } from '../lib/toast'
-import type { BatchImportResult, PasswordPolicy, User } from '../types'
+import type { BatchImportResult, PasswordPolicy, User, UserAssetCounts } from '../types'
 
 /* ---------- Run22-D 表头排序（纯前端，仿 Run20-F MonitorPage SortKey/SortDir + Run21-A ResultTable 三态循环） ---------- */
 type UserSortKey = 'id' | 'username' | 'is_admin' | 'is_active' | 'last_login_at' | 'created_at'
@@ -131,6 +131,11 @@ export default function UsersPage() {
   /** Run42-A 行内重置两步验证：确认弹窗目标 + 二次确认输入（清除 TOTP + 清空会话） */
   const [reset2faTarget, setReset2faTarget] = useState<User | null>(null)
   const [reset2faConfirm, setReset2faConfirm] = useState('')
+  /** Run50-C 资产移交：弹窗目标（源用户）/ 目标用户 id / 资产计数预览 / 请求中 */
+  const [transferSource, setTransferSource] = useState<User | null>(null)
+  const [transferTargetId, setTransferTargetId] = useState<number | ''>('')
+  const [transferCounts, setTransferCounts] = useState<UserAssetCounts | null>(null)
+  const [transferBusy, setTransferBusy] = useState(false)
   /** Run23-D 批量启停：多选集合 / 批量请求中 / 批量禁用确认弹窗 */
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [batchBusy, setBatchBusy] = useState(false)
@@ -359,6 +364,53 @@ export default function UsersPage() {
       load()
     } catch (err: any) {
       toast.error(err.message || '重置两步验证失败')
+    }
+  }
+
+  /** Run50-C 资产移交：打开弹窗即拉取源用户可移交资产计数预览（与移交响应同口径） */
+  const openTransfer = async (u: User) => {
+    setTransferSource(u)
+    setTransferTargetId('')
+    setTransferCounts(null)
+    try {
+      const r = await usersApi.assets(u.id)
+      setTransferCounts(r.counts)
+    } catch (err: any) {
+      toast.error(err.message || '资产计数加载失败')
+    }
+  }
+
+  /** Run50-C 执行移交：目标用户下拉选择 + 计数预览二次确认后提交，成功 toast + 刷新列表 */
+  const doTransfer = async () => {
+    if (!transferSource || transferTargetId === '' || transferBusy) return
+    setTransferBusy(true)
+    try {
+      const r = await usersApi.transfer(transferSource.id, Number(transferTargetId))
+      const c = r.counts
+      const parts = [
+        c.flows > 0 ? `流程 ${c.flows}` : '',
+        c.datasources > 0 ? `数据源 ${c.datasources}` : '',
+        c.keys > 0 ? `Key ${c.keys}` : '',
+        c.schedules > 0 ? `调度 ${c.schedules}` : '',
+        c.webhooks > 0 ? `Webhook ${c.webhooks}` : '',
+        c.shares > 0 ? `分享 ${c.shares}` : '',
+        c.testcases > 0 ? `用例 ${c.testcases}` : '',
+        c.files > 0 ? `文件 ${c.files}` : '',
+      ].filter(Boolean)
+      const targetName = users.find((x) => x.id === Number(transferTargetId))?.username ?? String(transferTargetId)
+      if (parts.length === 0) {
+        toast.success(`「${transferSource.username}」无可移交资产，已确认（0 项）`)
+      } else {
+        toast.success(`已将「${transferSource.username}」的 ${parts.join('、')} 移交给「${targetName}」`, 6000)
+      }
+      setTransferSource(null)
+      setTransferTargetId('')
+      setTransferCounts(null)
+      load()
+    } catch (err: any) {
+      toast.error(err.message || '移交失败')
+    } finally {
+      setTransferBusy(false)
     }
   }
 
@@ -776,6 +828,15 @@ export default function UsersPage() {
                         >
                           重置密码
                         </button>
+                        {/* Run50-C 移交资产：把该用户全部资产转给目标用户（离职/换人交接，仅管理员页面） */}
+                        <button
+                          onClick={() => openTransfer(u)}
+                          className="btn btn-ghost px-2 py-1 text-[11px]"
+                          data-testid={`btn-transfer-${u.id}`}
+                          title={`把「${u.username}」的流程/数据源/API Key/调度/分享等全部资产移交给另一用户（离职/换人交接）`}
+                        >
+                          移交资产
+                        </button>
                         {/* Run42-A 重置两步验证：清除 TOTP + 清空会话（仅已开启 2FA 的用户渲染） */}
                         {u.totp_enabled && (
                           <button
@@ -1004,6 +1065,102 @@ export default function UsersPage() {
               placeholder={reset2faTarget.username}
             />
           </label>
+        </Modal>
+      )}
+
+      {/* Run50-C 资产移交弹窗：目标用户下拉 + 资产计数预览 + 二次确认文案（离职/换人交接） */}
+      {transferSource && (
+        <Modal
+          title={`移交资产 — ${transferSource.username}`}
+          onClose={() => {
+            if (transferBusy) return
+            setTransferSource(null)
+            setTransferTargetId('')
+            setTransferCounts(null)
+          }}
+          width={520}
+          footer={
+            <>
+              <button
+                onClick={() => {
+                  setTransferSource(null)
+                  setTransferTargetId('')
+                  setTransferCounts(null)
+                }}
+                className="btn"
+                disabled={transferBusy}
+              >
+                取消
+              </button>
+              <button
+                onClick={doTransfer}
+                disabled={transferBusy || transferTargetId === ''}
+                className="btn btn-danger"
+                data-testid="btn-transfer-confirm"
+              >
+                {transferBusy ? '移交中…' : '确认移交'}
+              </button>
+            </>
+          }
+        >
+          <p className="mb-2 text-[12px] leading-relaxed text-[var(--text-2)]">
+            将把「{transferSource.username}」的全部资产移交给目标用户（离职/换人交接）：
+            流程（含测试用例 / Webhook / 调度）、数据源、API Key、文件与分享。仅变更归属，
+            调度触发计划与 Key 绑定保持不变；移交后源用户将无法再访问这些资源。
+          </p>
+          <label className="block">
+            <span className="label mb-1.5">目标用户（启用中）</span>
+            <select
+              className="input w-full"
+              value={transferTargetId}
+              onChange={(e) => setTransferTargetId(e.target.value === '' ? '' : Number(e.target.value))}
+              disabled={transferBusy}
+              data-testid="transfer-target-select"
+            >
+              <option value="">请选择接收资产的用户…</option>
+              {users
+                .filter((x) => x.id !== transferSource.id)
+                .map((x) => (
+                  <option key={x.id} value={x.id} disabled={!x.is_active}>
+                    {x.username}
+                    {x.is_active ? '' : '（已停用，不可接收）'}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <div className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--bg-inset)]/50 p-2.5">
+            <div className="mb-1 text-[11px] text-[var(--text-3)]" data-testid="transfer-preview-title">
+              将移交的资产计数（共{' '}
+              {transferCounts
+                ? Object.values(transferCounts).reduce((a, b) => a + b, 0)
+                : '—'}{' '}
+              项）
+            </div>
+            {transferCounts ? (
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-[12px] text-[var(--text-2)]" data-testid="transfer-preview-counts">
+                <span>流程 {transferCounts.flows}</span>
+                <span>数据源 {transferCounts.datasources}</span>
+                <span>Key {transferCounts.keys}</span>
+                <span>调度 {transferCounts.schedules}</span>
+                <span>Webhook {transferCounts.webhooks}</span>
+                <span>分享 {transferCounts.shares}</span>
+                <span>用例 {transferCounts.testcases}</span>
+                <span>文件 {transferCounts.files}</span>
+              </div>
+            ) : (
+              <div className="text-[12px] text-[var(--text-3)]">资产计数加载中…</div>
+            )}
+            {transferCounts &&
+              Object.values(transferCounts).every((v) => v === 0) && (
+                <div className="mt-1 text-[12px] text-[var(--text-3)]">
+                  该用户当前无可移交资产，确认后返回 0 项（非错误）。
+                </div>
+              )}
+          </div>
+          <p className="mt-3 rounded-md border border-[rgba(245,158,11,0.4)] bg-[rgba(245,158,11,0.08)] p-2 text-[12px] leading-relaxed text-[var(--text-warn)]">
+            此操作立即生效且不可撤销：移交后「{transferSource.username}」将无法访问上述资源，
+            目标用户获得完整使用权。请确认接收人无误后再移交。
+          </p>
         </Modal>
       )}
 
