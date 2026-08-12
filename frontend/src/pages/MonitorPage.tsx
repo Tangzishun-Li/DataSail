@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { aiApi, flowApi, runsApi, statsApi } from '../api/client'
+import { aiApi, apiKeyApi, flowApi, runsApi, statsApi } from '../api/client'
 import AiOptimizeDialog from '../components/AiOptimizeDialog'
 import EmptyState from '../components/EmptyState'
 import RunDetailDrawer from '../components/RunDetailDrawer'
@@ -1033,6 +1033,9 @@ export default function MonitorPage() {
     flow_name?: string
   } | null>(null)
   const [flows, setFlows] = useState<{ id: number; name: string }[]>([])
+  // Run51-C：API Key 筛选——选项来自本人 Key 列表（name + id），空列表时隐藏控件
+  const [keys, setKeys] = useState<{ id: number; name: string }[]>([])
+  const [keyFilter, setKeyFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [sourceFilter, setSourceFilter] = useState('')
   const [flowFilter, setFlowFilter] = useState('')
@@ -1199,6 +1202,11 @@ export default function MonitorPage() {
     }
   }
 
+  /** Run51-C：手动改 Key 筛选——纯本地状态（无 URL 参数），与 status/source/flow 叠加 AND */
+  const changeKeyFilter = (v: string) => {
+    setKeyFilter(v)
+  }
+
   const loadRuns = useCallback(async () => {
     setRunsLoading(true)
     setRunsError('')
@@ -1359,6 +1367,14 @@ export default function MonitorPage() {
       .catch(() => {})
   }, [])
 
+  // Run51-C：Key 列表（运行历史按 Key 筛选下拉选项；空列表 = 无 Key，控件隐藏）
+  useEffect(() => {
+    apiKeyApi
+      .list()
+      .then((ks) => setKeys(ks.map((k) => ({ id: k.id, name: k.name }))))
+      .catch(() => {})
+  }, [])
+
   /** S2：打开单次运行详情抽屉（先用列表摘要渲染，再拉完整快照） */
   const openRunDetail = useCallback(async (r: FlowRun) => {
     const reqId = ++runDetailReqRef.current
@@ -1402,6 +1418,8 @@ export default function MonitorPage() {
       if (statusFilter && r.status !== statusFilter) return false
       if (sourceFilter && r.source !== sourceFilter) return false
       if (flowFilter && String(r.flow_id) !== flowFilter) return false
+      // Run51-C：api_key_id 非空即 Key 鉴权的 open 运行——选中某 Key 后仅保留该 Key 触发的调用
+      if (keyFilter && r.api_key_id !== Number(keyFilter)) return false
       // r.created_at 为服务端 naive UTC 时刻串，须按 UTC 解析后再与本地零点比较
       if (windowStartMs && r.created_at) {
         const t = parseServerTime(r.created_at)
@@ -1409,7 +1427,7 @@ export default function MonitorPage() {
       }
       return true
     })
-  }, [runs, debouncedKeyword, statusFilter, sourceFilter, flowFilter, windowStartMs])
+  }, [runs, debouncedKeyword, statusFilter, sourceFilter, flowFilter, keyFilter, windowStartMs])
 
   // Run20-F：排序作用于筛选后的全量数据，再分页（时间按 created_at、流程按名称、耗时/行数按数值）
   const sortedRuns = useMemo(() => {
@@ -1480,11 +1498,11 @@ export default function MonitorPage() {
 
   useEffect(() => {
     setSelectedIds(new Set())
-  }, [page, statusFilter, sourceFilter, flowFilter, debouncedKeyword, windowDays, sortKey, sortDir])
+  }, [page, statusFilter, sourceFilter, flowFilter, keyFilter, debouncedKeyword, windowDays, sortKey, sortDir])
 
   useEffect(() => {
     setPage(1)
-  }, [statusFilter, sourceFilter, flowFilter, debouncedKeyword, windowDays, sortKey, sortDir])
+  }, [statusFilter, sourceFilter, flowFilter, keyFilter, debouncedKeyword, windowDays, sortKey, sortDir])
 
   const flowNameMap = useMemo(() => new Map(flows.map((f) => [f.id, f.name])), [flows])
 
@@ -1831,6 +1849,7 @@ export default function MonitorPage() {
               setSearchParams({})
               setFlowFilter('')
               setSourceFilter('')
+              setKeyFilter('')
             }}
             className="ml-auto rounded-md border border-[var(--border)] bg-[var(--bg2)] px-2.5 py-1 text-[11px] text-[var(--text)] transition-colors hover:bg-[var(--bg3)]"
           >
@@ -2095,6 +2114,19 @@ export default function MonitorPage() {
                 onChange={(v) => changeSourceFilter(String(v))}
               />
             </div>
+            {/* Run51-C：API Key 筛选——选项来自本人 Key 列表（name + id），含「全部」默认；
+                选中后仅展示该 Key 触发的 open 运行（api_key_id 非空即 Key 鉴权调用），
+                与 status/source/flow 叠加 AND；无 Key 时隐藏控件 */}
+            {keys.length > 0 && (
+              <div className="w-40" data-testid="run51c-key-filter">
+                <Select
+                  value={keyFilter}
+                  options={['', ...keys.map((k) => String(k.id))]}
+                  optionLabels={{ '': '全部 Key', ...Object.fromEntries(keys.map((k) => [String(k.id), k.name])) }}
+                  onChange={(v) => changeKeyFilter(String(v))}
+                />
+              </div>
+            )}
             <div className="w-44">
               <Select
                 value={flowFilter}

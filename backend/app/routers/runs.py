@@ -40,12 +40,12 @@ from sqlalchemy.orm import Session
 from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..export import XLSX_MEDIA_TYPE, snapshot_to_xlsx
-from ..models import Flow, FlowRun, FlowVersion, User
+from ..models import ApiKey, Flow, FlowRun, FlowVersion, User
 from ..runlog import compare_snapshots
 from ..runner import build_engine, build_flow_model, record_run, row_count
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
-from .deps import get_current_user
+from .deps import get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
 
@@ -193,6 +193,11 @@ def _to_utc_naive(dt: datetime) -> datetime:
 def list_runs(
     flow_id: int | None = Query(default=None, description="只看某个流程"),
     schedule_id: int | None = Query(default=None, description="只看某个定时任务（Run22-E：source=schedule 且 schedule_id 精确匹配）"),
+    api_key_id: int | None = Query(
+        default=None,
+        description="Run51-C：只看某 API Key 的开放端口调用（api_key_id 非空即 Key 鉴权的 open 运行；"
+        "归属校验——非本人 Key 404 防越权枚举，沿用 get_owned_or_404；传此参数不强制 source）",
+    ),
     source: str | None = Query(default=None, description="open / debug / schedule / webhook"),
     status: str | None = Query(default=None, description="ok / error / rate_limited"),
     days: int | None = Query(
@@ -227,6 +232,15 @@ def list_runs(
     # 也强制 source=schedule（FlowRun.schedule_id 仅该来源非空，防御性双条件）
     if schedule_id is not None:
         query = query.filter(FlowRun.source == "schedule", FlowRun.schedule_id == schedule_id)
+    # Run51-C：按 API Key 过滤——归属校验复用 get_owned_or_404（管理员全量、普通用户
+    # 仅本人 Key，不存在/越权统一 404 不泄露存在性）；api_key_id 非空即 Key 鉴权的
+    # open 运行（debug/schedule/webhook 恒为 NULL），故传 api_key_id 时无需强制
+    # source，直接过滤 FlowRun.api_key_id 即可。Key 被删除后其旧运行仍保留在历史
+    # 中（无级联清理，全量列表可见），但无法再按该 id 过滤（Key 行已不存在 → 404），
+    # 与 /api/apikeys/{key_id}/runs 语义一致。
+    if api_key_id is not None:
+        get_owned_or_404(db, ApiKey, api_key_id, user)
+        query = query.filter(FlowRun.api_key_id == api_key_id)
     if source:
         query = query.filter(FlowRun.source == source)
     if status:
