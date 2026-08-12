@@ -311,6 +311,11 @@ class FlowSchedule(Base):
     # 参数同名透传，链深度上限 5）。NULL = 不触发。指向自身/成环（A→B→A）由
     # 创建/更新接口 DFS 校验拒绝；存量库由 db._migrate_columns 补列（NULL = 不触发）。
     downstream_flow_id: Mapped[int | None] = mapped_column(ForeignKey("flows.id"), nullable=True)
+    # Run44-B：跳过下一次运行（维护窗口/节假日单次跳过）。默认 False；标记由
+    # 调度 tick 的「下次 cron 触发」消费——跳过本次执行并自动清除标记，后续周期
+    # 恢复正常排程；手动「立即运行」不消费。存量库由 db._migrate_columns 补列
+    # （NOT NULL DEFAULT 0，升级零行为变化）。
+    skip_next_run: Mapped[bool] = mapped_column(Boolean, default=False)
     owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
