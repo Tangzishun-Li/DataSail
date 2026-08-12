@@ -614,7 +614,14 @@ export const filesApi = {
     api<{ schema: { name: string; type: string }[]; records: any[]; total: number }>(
       `/api/files/${id}/preview?rows=5&sheet=${encodeURIComponent(sheet)}&has_header=${hasHeader}&encoding=${encodeURIComponent(encoding)}`
     ),
-  list: () => api<FileAsset[]>('/api/files'),
+  list: (params?: { keyword?: string; sort?: 'filename' | 'created_at' | 'size'; order?: 'asc' | 'desc' }) => {
+    const qs = new URLSearchParams()
+    if (params?.keyword) qs.set('keyword', params.keyword)
+    if (params?.sort) qs.set('sort', params.sort)
+    if (params?.order) qs.set('order', params.order)
+    const q = qs.toString()
+    return api<FileAsset[]>(`/api/files${q ? `?${q}` : ''}`)
+  },
   /** O5：删除前引用查询（扫描可见流程 DSL 的 excel_source config.file_id） */
   refs: (id: number) => api<FileRefs>(`/api/files/${id}/refs`),
   /** O5：force=true 为弹窗显式确认后的强制删除（有引用时默认 409 拦截） */
