@@ -35,7 +35,7 @@ from ..db import get_db
 from ..engine.dsl import Flow as FlowModel
 from ..export import XLSX_MEDIA_TYPE, records_to_xlsx
 from ..models import Flow, FlowRun, FlowVersion, User
-from ..ratelimit import check_rate_limit
+from ..ratelimit import check_rate_limit_full, peek_rate_limit
 from ..run_snapshot import node_outputs_snapshot
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
@@ -58,6 +58,21 @@ _MAX_STREAM_ROWS = settings.max_stream_rows
 
 # 登录态（JWT）调开放端口的默认限流：60 次/分钟/用户
 _USER_RATE_LIMIT = 60
+
+
+def _rl_headers(limit: int, remaining: int | None = None) -> dict[str, str]:
+    """组装 X-RateLimit-Limit/Remaining 响应头（Run39-A 规范化）。
+
+    limit<=0（不限流 Key）时不带额度头——无配额可报，避免 -1 等无意义值。
+    remaining 缺省时按「未消耗」报满额（供拒绝路径使用：白名单拒绝发生在
+    限流计数前，不消耗额度，回显当前剩余用 peek_rate_limit）。
+    """
+    if limit <= 0:
+        return {}
+    return {
+        "X-RateLimit-Limit": str(limit),
+        "X-RateLimit-Remaining": str(remaining if remaining is not None else limit),
+    }
 
 
 def _record(
@@ -250,13 +265,19 @@ def _check_key(api_key, flow_id: int, db: Session, request: Request, version: st
             error="来源 IP 不在白名单",
             params_keys=[],
         )
-        # N4 同款：响应头回显 run_id，调用方可与运行历史关联核对
+        # N4 同款：响应头回显 run_id，调用方可与运行历史关联核对；
+        # Run39-A：白名单拒绝不占限流额度，回显当前剩余（peek 不消耗）+ 配置额度
         raise HTTPException(
             status_code=403,
             detail="来源 IP 不在白名单",
-            headers={"X-DataSail-Run-Id": str(run.id)},
+            headers={
+                "X-DataSail-Run-Id": str(run.id),
+                **_rl_headers(api_key.rate_limit_per_minute, peek_rate_limit(
+                    f"key:{api_key.key_hash[:16]}", api_key.rate_limit_per_minute
+                )),
+            },
         )
-    allowed, remaining = check_rate_limit(
+    allowed, remaining, retry_after = check_rate_limit_full(
         f"key:{api_key.key_hash[:16]}", api_key.rate_limit_per_minute
     )
     if not allowed:
@@ -275,32 +296,41 @@ def _check_key(api_key, flow_id: int, db: Session, request: Request, version: st
             status="rate_limited",
             params_keys=[],
         )
-        # N4：限流记录同样落库（status=rate_limited），响应头回显 run_id 便于调用方核对
+        # N4：限流记录同样落库（status=rate_limited），响应头回显 run_id 便于调用方核对；
+        # Run39-A：429 补齐 Retry-After（当前窗口剩余秒数）+ X-RateLimit-Limit/Remaining=0，
+        # 调用方可按 Retry-After 退避重试
         raise HTTPException(
             status_code=429,
             detail="请求过于频繁，触发限流",
-            headers={"X-DataSail-Run-Id": str(run.id)},
+            headers={
+                "X-DataSail-Run-Id": str(run.id),
+                "Retry-After": str(retry_after),
+                **_rl_headers(api_key.rate_limit_per_minute, 0),
+            },
         )
     return remaining
 
 
 def _authorize(
     caller: tuple[str, Any], flow_id: int, db: Session, request: Request, version: str = ""
-) -> int:
+) -> tuple[int, int]:
     """开放端口调用授权：API Key（有效性+作用域+来源 IP+限流）或登录态（归属校验+限流）。
 
-    返回剩余额度。登录态调用者只能调自己（或管理员）拥有的流程，与 debug-run 同级权限。
+    返回 (剩余额度, 配置额度)——后者用于成功/拒绝响应头 X-RateLimit-Limit 组装
+    （Run39-A）。登录态调用者只能调自己（或管理员）拥有的流程，与 debug-run 同级权限。
     Run29-E：来源 IP 白名单仅对 API Key 调用方生效（登录态站内调用不受限）。
     """
     kind, ident = caller
     flow = db.get(Flow, flow_id)
     if kind == "key":
         remaining = _check_key(ident, flow_id, db, request, version)
+        limit = ident.rate_limit_per_minute
     else:
         # H6：软删除流程按 404 处理（开放端口引用语义）
         if not flow or flow.deleted_at is not None or not can_access(ident, flow):
             raise HTTPException(status_code=404, detail="流程不存在")
-        allowed, remaining = check_rate_limit(f"user:{ident.id}", _USER_RATE_LIMIT)
+        allowed, remaining, retry_after = check_rate_limit_full(f"user:{ident.id}", _USER_RATE_LIMIT)
+        limit = _USER_RATE_LIMIT
         if not allowed:
             run = _record(
                 db,
@@ -310,11 +340,16 @@ def _authorize(
                 status="rate_limited",
                 params_keys=[],
             )
-            # N4：限流记录同样落库，响应头回显 run_id
+            # N4：限流记录同样落库，响应头回显 run_id；
+            # Run39-A：与 Key 路径同款 Retry-After + X-RateLimit-* 头
             raise HTTPException(
                 status_code=429,
                 detail="请求过于频繁，触发限流",
-                headers={"X-DataSail-Run-Id": str(run.id)},
+                headers={
+                    "X-DataSail-Run-Id": str(run.id),
+                    "Retry-After": str(retry_after),
+                    **_rl_headers(_USER_RATE_LIMIT, 0),
+                },
             )
     # N1：归档流程禁止开放端口触发（403 明确拒绝——归档是明确状态，不是不存在；
     # key 未绑定流程且流程不存在时保持原有 404 语义，由 _load_version 兜底）
@@ -326,7 +361,7 @@ def _authorize(
     # 仅开放端口触发路径检查：定时任务/Webhook/试运行/版本历史预览均不受影响。
     if flow is not None and flow.open_disabled:
         raise HTTPException(status_code=409, detail="开放端口已下架（已停用），无法触发运行")
-    return remaining
+    return remaining, limit
 
 
 def _authorize_doc(caller: tuple[str, Any], flow_id: int, db: Session, request: Request) -> None:
@@ -537,6 +572,8 @@ def _csv_response(
     total: int | None = None,
     truncated: bool = False,
     run_id: int | None = None,
+    limit: int | None = None,
+    remaining: int | None = None,
 ) -> Response:
     """列表输出 → CSV 下载响应。
 
@@ -544,6 +581,7 @@ def _csv_response(
     X-DataSail-Total（全量行数）、X-DataSail-Truncated（是否截断）、
     X-DataSail-Truncated-At（截断位置行数）。
     N4：CSV 体无法带 JSON meta，run_id 走响应头（X-DataSail-Run-Id / X-DataSail-Recorded）。
+    Run39-A：limit/remaining 非空时附加 X-RateLimit-Limit/Remaining（与 JSON 路径一致）。
     """
     body = "\ufeff" + _to_csv(records)
     headers = {
@@ -556,6 +594,8 @@ def _csv_response(
     if run_id is not None:
         headers["X-DataSail-Run-Id"] = str(run_id)
         headers["X-DataSail-Recorded"] = "true"
+    if limit is not None:
+        headers.update(_rl_headers(limit, remaining))
     return Response(
         content=body,
         media_type="text/csv; charset=utf-8",
@@ -571,6 +611,8 @@ def _xlsx_response(
     total: int | None = None,
     truncated: bool = False,
     run_id: int | None = None,
+    limit: int | None = None,
+    remaining: int | None = None,
 ) -> Response:
     """列表输出 → xlsx 下载响应（Run37-A，与 _csv_response 同一套截断/响应头语义）。"""
     headers = {
@@ -583,6 +625,8 @@ def _xlsx_response(
     if run_id is not None:
         headers["X-DataSail-Run-Id"] = str(run_id)
         headers["X-DataSail-Recorded"] = "true"
+    if limit is not None:
+        headers.update(_rl_headers(limit, remaining))
     return Response(
         content=records_to_xlsx(records),
         media_type=XLSX_MEDIA_TYPE,
@@ -617,14 +661,16 @@ def _stream_response(
     version: str,
     duration_ms: int,
     remaining: int,
+    limit: int,
     meta_extra: dict[str, Any],
 ) -> StreamingResponse:
     """stream=1：Transfer-Encoding: chunked，行级边序列化边 flush。
 
     列表输出：超 _MAX_STREAM_ROWS 截断，meta 返回 total/truncated/truncated_at；
     非列表输出：退化为单块 JSON（响应体形状与默认路径一致）。
+    Run39-A：X-RateLimit-Limit 与 Remaining 同处组装（调用方随时感知配额）。
     """
-    headers = {"X-RateLimit-Remaining": str(remaining)}
+    headers = _rl_headers(limit, remaining)
     if records is None:
         body = json.dumps(
             {
@@ -660,6 +706,7 @@ def _handle_open(
     params: dict[str, Any],
     caller: tuple[str, Any],
     remaining: int,
+    limit: int,
     accept: str,
     fmt: str | None,
     page: int | None,
@@ -821,7 +868,7 @@ def _handle_open(
         return Response(
             content=json.dumps({"result": chart, "meta": meta}, ensure_ascii=False),
             media_type="application/json",
-            headers={"X-RateLimit-Remaining": str(remaining)},
+            headers=_rl_headers(limit, remaining),
         )
 
     # W1 提示 + Run 13 多输出端点的 meta 附加字段（流式/默认两条路径共用）
@@ -841,10 +888,12 @@ def _handle_open(
         rows, truncated = _stream_rows(records)
         if fmt == "xlsx":
             # Run37-A：xlsx 与 csv 同受 _MAX_STREAM_ROWS 截断保护，超限提示走同一组响应头
-            return _xlsx_response(rows, flow_id, version, total=total, truncated=truncated, run_id=run_id)
+            return _xlsx_response(rows, flow_id, version, total=total, truncated=truncated, run_id=run_id,
+                                  limit=limit, remaining=remaining)
         if truncated:
-            return _csv_response(rows, flow_id, version, total=total, truncated=True, run_id=run_id)
-        return _csv_response(records, flow_id, version, run_id=run_id)
+            return _csv_response(rows, flow_id, version, total=total, truncated=True, run_id=run_id,
+                                 limit=limit, remaining=remaining)
+        return _csv_response(records, flow_id, version, run_id=run_id, limit=limit, remaining=remaining)
 
     # Run35-C：fields 投影——仅作用于 JSON 响应（默认路径 + stream 路径）的记录列。
     # CSV 导出已有自己的列收集逻辑（_to_csv 按 records 收集）、chart 配置非记录形状，
@@ -863,6 +912,7 @@ def _handle_open(
             version=version,
             duration_ms=executed["duration_ms"],
             remaining=remaining,
+            limit=limit,
             meta_extra=meta_extra,
         )
 
@@ -877,7 +927,7 @@ def _handle_open(
     return Response(
         content=json.dumps({"result": output, "meta": meta}, ensure_ascii=False),
         media_type="application/json",
-        headers={"X-RateLimit-Remaining": str(remaining)},
+        headers=_rl_headers(limit, remaining),
     )
 
 
@@ -902,9 +952,9 @@ def open_api_post(
     t0 = time.perf_counter()
     try:
         check_trigger_body(request, body)
-        remaining = _authorize(caller, flow_id, db, request, version)
+        remaining, limit = _authorize(caller, flow_id, db, request, version)
         resp = _handle_open(
-            db, flow_id, version, body, caller, remaining, accept, fmt, page, page_size, output, stream,
+            db, flow_id, version, body, caller, remaining, limit, accept, fmt, page, page_size, output, stream,
             fields=_parse_fields(fields),
         )
     except HTTPException as exc:
@@ -967,9 +1017,9 @@ def open_api_get(
             params[k] = _parse_query_value(v)
     t0 = time.perf_counter()
     try:
-        remaining = _authorize(caller, flow_id, db, request, version)
+        remaining, limit = _authorize(caller, flow_id, db, request, version)
         resp = _handle_open(
-            db, flow_id, version, params, caller, remaining, accept, fmt, page, page_size, output, stream,
+            db, flow_id, version, params, caller, remaining, limit, accept, fmt, page, page_size, output, stream,
             fields=fields,
         )
     except HTTPException as exc:

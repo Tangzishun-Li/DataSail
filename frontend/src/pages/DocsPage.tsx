@@ -943,6 +943,42 @@ curl "http://127.0.0.1:8000/api/open/1/v1?format=chart" \\
               </tr>
             </tbody>
           </table>
+          <div className="px-4 pb-3.5 pt-2">
+            <p className="mb-2">
+              每次调用（含 429 拒绝）响应都带 <b className="text-[#93c5fd]">X-RateLimit-*</b> 响应头，
+              调用方无需猜测即可感知配额与重试时机：
+            </p>
+            <ul className="mb-2 list-disc space-y-1 pl-4">
+              <li><code>X-RateLimit-Limit</code>：每分钟配额（调用方 API Key 的限流值；不限流 Key 不带）</li>
+              <li><code>X-RateLimit-Remaining</code>：本分钟剩余额度（429 时为 0）</li>
+              <li>
+                <code>Retry-After</code>：仅 429 返回，值为<b className="text-[#93c5fd]">当前限流窗口剩余秒数</b>，
+                按此值退避后重试即可，无需猜窗口
+              </li>
+            </ul>
+            <p className="mb-2">退避重试示例（python · requests）：</p>
+            <CodeBlock
+              label="python · requests"
+              code={`import time
+import requests
+
+URL = "https://你的域名/api/open/<flow_id>/v1"
+H = {"Authorization": "Bearer <API Key>"}
+payload = {...}
+
+r = requests.post(URL, json=payload, headers=H, timeout=60)
+
+if r.status_code == 429:
+    # Retry-After = 当前限流窗口剩余秒数，按此退避后重试
+    time.sleep(int(r.headers["Retry-After"]))
+    r = requests.post(URL, json=payload, headers=H, timeout=60)
+
+assert r.status_code == 200
+# 成功响应同样带配额信息（随时可感知剩余额度）：
+#   X-RateLimit-Limit: 60
+#   X-RateLimit-Remaining: 59`}
+            />
+          </div>
         </section>
 
         {/* Webhook 触发与验签 */}
