@@ -105,7 +105,7 @@ def _audit_actions() -> list[tuple[str, str]]:
 
 def test_get_retention_falls_back_to_defaults(client):
     """未设置时：audit=90（config/env 默认），webhook=30（config/env 默认），
-    runs/notifications=0（不清理）。"""
+    sessions=30（Run48-A 默认），runs/notifications=0（不清理）。"""
     token = _admin_token(client)
     r = client.get("/api/settings/retention", headers=_auth(token))
     assert r.status_code == 200, r.text
@@ -115,6 +115,8 @@ def test_get_retention_falls_back_to_defaults(client):
         "audit_retention_days": 90,
         # Run40-F：webhook 投递记录保留（Run47-C：未设置回落 config 默认 30，0 = 不清理）
         "webhook_deliveries_retention_days": 30,
+        # Run48-A：登录会话行保留（未设置默认 30，0 = 不清理）
+        "sessions_retention_days": 30,
     }
 
 
