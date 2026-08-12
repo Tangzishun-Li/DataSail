@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
@@ -35,16 +35,19 @@ def _row(
     last_run: FlowRun | None = None,
     flow_latest_version: str = "",
     auto_pause_threshold: int | None = None,
+    run_stats: tuple[int, int] | None = None,
 ) -> dict:
     """序列化单条调度。last_run 为该任务最近一次运行（source=schedule 且 schedule_id 匹配），
     None 表示从未运行——last_run_at/last_status/last_duration_s/last_run_id 全为 None。
     flow_latest_version 为流程当前已发布版本（N5：调度绑定版本落后提示用）。
     auto_pause_threshold 为当前生效的连续失败自动暂停阈值（Run30-F，前端 tooltip 用；
-    未传时按调用点现读 settings_store，保证单条响应口径一致）。"""
+    未传时按调用点现读 settings_store，保证单条响应口径一致）。
+    run_stats 为累计运行统计 (run_count, success_count)（Run32-F，None 表示从未运行→(0, 0)）。"""
     if auto_pause_threshold is None:
         from ..settings_store import get_schedule_auto_pause_threshold
 
         auto_pause_threshold = get_schedule_auto_pause_threshold(db)
+    run_count, success_count = run_stats if run_stats else (0, 0)
     return {
         "id": s.id,
         "name": s.name,
@@ -59,6 +62,10 @@ def _row(
         # Run30-F：连续失败计数（0 = 无失败；前端 enabled=false 且 ≥1 显示「自动暂停」）
         "consecutive_failures": s.consecutive_failures or 0,
         "auto_pause_threshold": auto_pause_threshold,
+        # Run32-F：累计运行统计（该调度触发产生的运行数 / 其中成功数，成功 = status=ok，
+        # 与 L3 last_status 徽标同口径；0 运行 → 双双为 0，前端显示「—」）
+        "run_count": run_count,
+        "success_count": success_count,
         "next_run_at": s.next_run_at.isoformat() if s.next_run_at else None,
         # L3：上次运行反馈。duration_ms → 秒（保留 1 位小数）
         "last_run_at": last_run.created_at.isoformat() if last_run and last_run.created_at else None,
@@ -92,6 +99,31 @@ def _latest_run_map(db: Session, schedule_ids: list[int]) -> dict[int, FlowRun]:
     )
     rows = db.scalars(select(FlowRun).where(FlowRun.id.in_(latest_ids))).all()
     return {r.schedule_id: r for r in rows if r.schedule_id is not None}
+
+
+def _run_stats_map(db: Session, schedule_ids: list[int]) -> dict[int, tuple[int, int]]:
+    """每个调度任务的累计运行统计（run_count, success_count）。
+
+    Run32-F：一条「按 schedule_id 分组」聚合 SQL 拿全部任务的运行数/成功数，
+    避免对每个调度各查一次（N+1，分页列表同样适用）。口径与 L3 上次运行一致：
+    仅统计 source=schedule 且 schedule_id 精确匹配的运行；成功 = status=='ok'
+    （限流/失败/取消/进行中均不计成功）。从未运行的任务不在结果集中（调用方按 0 处理）。
+    """
+    if not schedule_ids:
+        return {}
+    rows = db.execute(
+        select(
+            FlowRun.schedule_id,
+            func.count(FlowRun.id),
+            func.sum(case((FlowRun.status == "ok", 1), else_=0)),
+        )
+        .where(
+            FlowRun.source == "schedule",
+            FlowRun.schedule_id.in_(schedule_ids),
+        )
+        .group_by(FlowRun.schedule_id)
+    ).all()
+    return {r[0]: (r[1], r[2] or 0) for r in rows if r[0] is not None}
 
 
 def _check_flow_version(db: Session, flow_id: int, version: str, user: User) -> Flow:
@@ -175,9 +207,13 @@ def list_schedules(
     flow_names = {f.id: f.name for f in flows}
     flow_latest = {f.id: f.current_version for f in flows}
     last_runs = _latest_run_map(db, [s.id for s in items])
+    stats = _run_stats_map(db, [s.id for s in items])
     threshold = get_schedule_auto_pause_threshold(db)
     return [
-        _row(db, s, flow_names.get(s.flow_id, ""), last_runs.get(s.id), flow_latest.get(s.flow_id, ""), threshold)
+        _row(
+            db, s, flow_names.get(s.flow_id, ""), last_runs.get(s.id),
+            flow_latest.get(s.flow_id, ""), threshold, stats.get(s.id),
+        )
         for s in items
     ]
 
@@ -232,7 +268,10 @@ def create_schedule(
     )
     db.commit()
     db.refresh(s)
-    return _row(db, s, flow.name, _latest_run_map(db, [s.id]).get(s.id), flow.current_version)
+    return _row(
+        db, s, flow.name, _latest_run_map(db, [s.id]).get(s.id),
+        flow.current_version, run_stats=_run_stats_map(db, [s.id]).get(s.id),
+    )
 
 
 @router.patch("/{schedule_id}", response_model=ScheduleOut)
@@ -257,7 +296,10 @@ def patch_schedule(
     db.commit()
     db.refresh(s)
     flow = db.get(Flow, s.flow_id)
-    return _row(db, s, flow.name if flow else "", _latest_run_map(db, [s.id]).get(s.id), flow.current_version if flow else "")
+    return _row(
+        db, s, flow.name if flow else "", _latest_run_map(db, [s.id]).get(s.id),
+        flow.current_version if flow else "", run_stats=_run_stats_map(db, [s.id]).get(s.id),
+    )
 
 
 @router.post("/{schedule_id}/duplicate", response_model=ScheduleOut, status_code=201)

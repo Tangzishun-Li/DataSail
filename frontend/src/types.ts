@@ -431,6 +431,9 @@ export interface ScheduleItem {
   consecutive_failures: number
   /** Run30-F：当前生效的连续失败自动暂停阈值（默认 5；tooltip 展示用） */
   auto_pause_threshold?: number
+  /** Run32-F：累计运行统计（该调度触发产生的运行数 / 成功数，成功 = status=ok；0 运行 → 双双 0） */
+  run_count: number
+  success_count: number
   next_run_at: string | null
   /** L3：上次运行反馈（数据治理闭环）。last_status 取值 None（从未运行）/ running / ok / error / rate_limited / cancelled */
   last_run_at: string | null
