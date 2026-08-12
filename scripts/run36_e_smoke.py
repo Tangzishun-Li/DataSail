@@ -11,13 +11,13 @@
    （模拟大结果集快照，API 回读校验，行数据 = debug-run 真实返回记录 → 断言可精确预期）；
 2) 运行详情抽屉（ResultTable 消费者之一）：仅渲染前 2000 行（tbody=2000 非 2500）、
    首行 = 全量第 1 条记录（头部截断语义：保留前 N 行）、底部提示条出现
-   （「结果共 2500 行，仅显示前 2000 行（可在搜索/导出中查看完整数据）」）、
+   （「第 1 / 2 页（共 2500 行，仅渲染前 2000 行）可在搜索/导出中查看完整数据」）、
    工具条统计「共 2500 行 · 匹配 2500 行」；
 3) 汇总基于全量：amount 合计 = 全量 2500 行之和（≠ 前 2000 行之和，证明非截断样本），
    计数 2500；
 4) 行内搜索仍匹配全量：搜「city_1」→ 1111 行命中（全量子串匹配，渲染截断不影响搜索）、
-   提示条消失；搜「city」→ 2500 命中 → 同样截断渲染 2000 行 + 提示条「匹配 2500 行，
-   仅显示前 2000 行」；清除搜索 → 恢复 2000 行 + 全量提示条；
+   提示条消失；搜「city」→ 2500 命中 → 同样截断渲染 2000 行 + 分页条「第 1 / 2 页
+   （共 2500 行，仅渲染前 2000 行）」；清除搜索 → 恢复 2000 行 + 全量分页条；
 5) 试运行全屏（ResultFullscreen 复用 ResultTable）：mock 2500 行 debug-run → 全屏 →
    「加载更多」×10（200→2200 行）→ ResultTable 渲染保护生效：仅渲染 2000 行 + 提示条；
 6) 全程 0 JS error；结束清理（进程/预览配置/隔离库/流程，无孤儿运行记录）。
@@ -332,9 +332,9 @@ def main():
                   f"first={dtable.locator('tbody tr').first.locator('td').first.inner_text().strip()}")
             check("抽屉：统计 共 2500 行 · 匹配 2500 行", stats.inner_text() == f"共 {MOCK_ROWS} 行 · 匹配 {MOCK_ROWS} 行", stats.inner_text())
             hint_text = hint.inner_text() if hint.count() else ""
-            check("抽屉：提示条出现（结果共 2500 行，仅显示前 2000 行）",
+            check("抽屉：分页条出现（第 1 / 2 页，共 2500 行，仅渲染前 2000 行）",
                   hint.count() == 1 and hint.is_visible()
-                  and f"结果共 {MOCK_ROWS} 行，仅显示前 {RENDER_LIMIT} 行" in hint_text
+                  and f"第 1 / 2 页（共 {MOCK_ROWS} 行，仅渲染前 {RENDER_LIMIT} 行）" in hint_text
                   and "可在搜索/导出中查看完整数据" in hint_text, hint_text)
 
             # ---- 汇总基于全量：合计 = 2500 行之和（≠ 前 2000 行之和） ----
@@ -362,16 +362,16 @@ def main():
             n_m2 = dtable.locator("tbody tr").count()
             hint_text2 = hint.inner_text() if hint.count() else ""
             check(f"抽屉：搜索「city」命中 {c_city} 行 → 同样仅渲染 2000 行", n_m2 == RENDER_LIMIT and c_city == MOCK_ROWS, f"rows={n_m2} expect={c_city}")
-            check("抽屉：超限提示条「匹配 2500 行，仅显示前 2000 行」",
+            check("抽屉：超限分页条「第 1 / 2 页（共 2500 行，仅渲染前 2000 行）」",
                   hint.count() == 1 and hint.is_visible()
-                  and f"匹配 {MOCK_ROWS} 行，仅显示前 {RENDER_LIMIT} 行" in hint_text2, hint_text2)
+                  and f"第 1 / 2 页（共 {MOCK_ROWS} 行，仅渲染前 {RENDER_LIMIT} 行）" in hint_text2, hint_text2)
 
             # ---- 清除搜索 → 恢复 2000 行 + 全量提示条 ----
             drawer.locator("[data-testid='result-search-clear']").click()
             page.wait_for_timeout(500)
             hint_text3 = hint.inner_text() if hint.count() else ""
             check("抽屉：清除后恢复 2000 行渲染", dtable.locator("tbody tr").count() == RENDER_LIMIT, "")
-            check("抽屉：清除后提示条回到「结果共 2500 行」", hint.count() == 1 and f"结果共 {MOCK_ROWS} 行" in hint_text3, hint_text3)
+            check("抽屉：清除后分页条回到「第 1 / 2 页（共 2500 行」", hint.count() == 1 and f"第 1 / 2 页（共 {MOCK_ROWS} 行" in hint_text3, hint_text3)
 
             # ---- 试运行全屏：ResultFullscreen 复用 ResultTable，分段加载超过上限后同样截断 ----
             page.goto(BASE + f"/#/flows/{flow_id}")
@@ -405,9 +405,9 @@ def main():
             fs_hint_text = fs_hint.inner_text() if fs_hint.count() else ""
             check("全屏：分段加载至 2200 行后仅渲染 2000 行", fs_table.locator("tbody tr").count() == RENDER_LIMIT,
                   f"rows={fs_table.locator('tbody tr').count()}")
-            check("全屏：渲染保护提示条出现（结果共 2200 行 = 分段加载传入量）",
+            check("全屏：渲染保护分页条出现（第 1 / 2 页，共 2200 行 = 分段加载传入量）",
                   fs_hint.count() == 1 and fs_hint.is_visible()
-                  and f"结果共 2200 行，仅显示前 {RENDER_LIMIT} 行" in fs_hint_text, fs_hint_text)
+                  and f"第 1 / 2 页（共 2200 行，仅渲染前 {RENDER_LIMIT} 行）" in fs_hint_text, fs_hint_text)
             fs_search = fs.locator("[data-testid='result-search']")
             fs_search.fill("city_1")
             page.wait_for_timeout(500)

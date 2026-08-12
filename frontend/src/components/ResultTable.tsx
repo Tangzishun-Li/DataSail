@@ -32,6 +32,11 @@
  *   底部提示条「结果共 N 行，仅显示前 2000 行（可在搜索/导出中查看完整数据）」（搜索命中超限时
  *   文案为「匹配 M 行」）；搜索/排序/数值汇总仍基于全量数据，不受渲染截断影响（纯 UI 层保护，
  *   后端 max_rows 上限 5 万行，全量 DOM 渲染会卡死浏览器；流式输出/分块 API 见 roadmap #8）。
+ * Run51-E：大结果分页浏览——capped（行数超过 renderLimit）时页脚提示条升级为分页条：
+ *   上一页/下一页 + 「第 X / N 页（共 M 行，仅渲染前 R 行）」+ 页大小下拉（默认 2000，
+ *   可切 5000/10000 放大单页）；分页作用于 sortedRows 切片（先过滤后排序后分页派生链），
+ *   搜索/排序/页大小变化回第 1 页；未超限时不分页（行为与 Run36-E 一致）；全屏模式兼容
+ *   （ResultFullscreen 传 rows 每次渲染新建 slice，故不随 rows 引用重置页码，仅安全夹取）。
  * Run43-C：首列冻结（横向滚动锁首列对照行身份）——默认 'auto'：可见列 ≥6 且表宽超容器
  * （真实存在横向滚动）时自动冻结 columns[0]；首列 th/td sticky left-0 + var(--bg1) 不透明防穿透，
  * 表头角部 th top+left 双 sticky（z=4 高于普通表头 3），冻结 td z=1、汇总行首列 z=3；
@@ -489,11 +494,28 @@ export default function ResultTable({
     })
   }, [filteredRows, sort, sortable])
 
-  /* Run36-E 渲染保护：经搜索/排序后的行数超过 renderLimit 时仅渲染前 N 行——截断只影响 DOM，
-   * 搜索/排序/汇总仍基于全量 filteredRows/sortedRows（slice 保持原序，行 key 语义不变）；
-   * 底部提示条给出全量行数与查看路径（搜索/导出不受渲染截断影响）。 */
+  /* Run36-E 渲染保护 + Run51-E 分页：capped（行数超过 renderLimit）时按页切片渲染，
+   * 未超限时 renderRows = sortedRows 全量（与 Run36-E 行为一致）。分页作用于 sortedRows
+   * 切片（先过滤后排序后分页派生链，slice 保持原序，行 key 语义不变）；搜索/排序/汇总
+   * 仍基于全量 filteredRows/sortedRows（搜索/导出不受渲染截断影响）。 */
   const capped = sortedRows.length > renderLimit
-  const renderRows = capped ? sortedRows.slice(0, renderLimit) : sortedRows
+  /* Run51-E 分页状态：page 0 基页码；pageSize 默认 renderLimit（2000），可下拉放大单页。
+   * 页大小选项 = [renderLimit, 2000, 5000, 10000] 去重升序（renderLimit 兜底覆盖自定义值）。 */
+  const [page, setPage] = useState(0)
+  const [pageSize, setPageSize] = useState(renderLimit)
+  const pageSizeOptions = useMemo(
+    () => Array.from(new Set([renderLimit, 2000, 5000, 10000])).sort((a, b) => a - b),
+    [renderLimit]
+  )
+  const totalPages = Math.max(1, Math.ceil(sortedRows.length / pageSize))
+  /* 安全夹取：数据变少（rows 更新/过滤命中减少）导致页码越界时夹到末页，不随 rows 引用
+   * 重置页码——ResultFullscreen 每次渲染都新建 rows slice，依赖 rows 会冲掉翻页状态。 */
+  const safePage = Math.min(page, totalPages - 1)
+  /* 搜索/排序/页大小变化 → 回第 1 页（覆盖输入/Esc/清除按钮/空态清除全部路径） */
+  useEffect(() => {
+    setPage(0)
+  }, [kw, sort, pageSize])
+  const renderRows = capped ? sortedRows.slice(safePage * pageSize, (safePage + 1) * pageSize) : sortedRows
 
   /* Run30-B 数值列汇总：与「共 N 行 · 匹配 M 行」同一数据源（filteredRows），随行内搜索过滤联动重算。
    * 列判型：至少 1 个可解析数值 → number 类列（合计/均值/最小/最大，计数=纳入数值个数）；
@@ -837,16 +859,56 @@ export default function ResultTable({
           )}
         </table>
       </div>
-      {/* Run36-E 大结果集渲染保护提示条：仅显示前 N 行（全量数据可在搜索/导出中查看）。
-       * 样式与 A3 截断提示一致（弱化小字 text-[10px] text-[var(--text-3)]），
-       * 并镜像搜索工具条的底部边框/底色——搜索命中超限时文案为「匹配 M 行」。 */}
+      {/* Run36-E 大结果集渲染保护 + Run51-E 分页条：capped 时提示条升级为分页条——
+       * 左侧「第 X / N 页（共 M 行，仅渲染前 R 行）」+ 原「可在搜索/导出中查看完整数据」
+       * 提示文案；右侧 页大小下拉（2000/5000/10000，默认 renderLimit）+ 上一页/下一页。
+       * 样式延续原提示条（弱化小字 text-[10px] text-[var(--text-3)]，镜像搜索工具条
+       * 底部边框/底色）；role=navigation + 原生 button/select 保证键盘与读屏可访问。 */}
       {capped && (
         <div
           data-testid="result-render-limit"
+          role="navigation"
+          aria-label="结果分页"
           className="flex items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--bg2)]/60 px-2 py-1.5 text-[10px] leading-tight text-[var(--text-3)]"
         >
-          <span>
-            {kw ? `匹配 ${sortedRows.length} 行` : `结果共 ${rows.length} 行`}，仅显示前 {renderLimit} 行（可在搜索/导出中查看完整数据）
+          <span data-testid="result-page-info" className="min-w-0 truncate">
+            第 {safePage + 1} / {totalPages} 页（共 {sortedRows.length} 行，仅渲染前 {pageSize} 行）
+            <span className="ml-1.5">可在搜索/导出中查看完整数据</span>
+          </span>
+          <span className="flex shrink-0 items-center gap-1.5">
+            <select
+              data-testid="result-page-size"
+              aria-label="每页行数"
+              value={pageSize}
+              onChange={(e) => setPageSize(Number(e.target.value))}
+              className="h-5 rounded-md border border-[var(--border)] bg-[var(--bg1)] px-1 text-[10px] text-[var(--text-2)] outline-none transition-colors hover:border-[var(--border-strong)]"
+            >
+              {pageSizeOptions.map((n) => (
+                <option key={n} value={n}>
+                  {n} 行/页
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              data-testid="result-page-prev"
+              aria-label="上一页"
+              disabled={safePage === 0}
+              onClick={() => setPage(Math.max(0, safePage - 1))}
+              className="rounded-md border border-[var(--border)] bg-[var(--bg1)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-[var(--bg1)] disabled:hover:text-[var(--text-2)]"
+            >
+              ‹ 上一页
+            </button>
+            <button
+              type="button"
+              data-testid="result-page-next"
+              aria-label="下一页"
+              disabled={safePage >= totalPages - 1}
+              onClick={() => setPage(Math.min(totalPages - 1, safePage + 1))}
+              className="rounded-md border border-[var(--border)] bg-[var(--bg1)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-[var(--bg1)] disabled:hover:text-[var(--text-2)]"
+            >
+              下一页 ›
+            </button>
           </span>
         </div>
       )}
