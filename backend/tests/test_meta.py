@@ -56,7 +56,7 @@ def test_meta_public_and_content(client):
     assert r.status_code == 200
     body = r.json()
     assert body["name"] == APP_NAME == "DataSail"
-    assert body["version"] == APP_VERSION == "1.2.0"
+    assert body["version"] == APP_VERSION == "1.3.0"
     assert body["environment"] == "test"
 
 
@@ -129,12 +129,12 @@ def test_meta_updates_github_releases_parse(client, monkeypatch):
         "httpx.get",
         lambda url, timeout: _FakeResp(
             {
-                "tag_name": "v1.2.0",
-                "name": "v1.2.0",
+                "tag_name": "v1.3.0",
+                "name": "v1.3.0",
                 "body": "新版本特性：\n- 发现新版本弹窗\n- 一键跳转下载",
                 "assets": [
-                    {"name": "source.zip", "browser_download_url": "https://github.com/example/datasail/archive/refs/tags/v1.2.0.zip"},
-                    {"name": "DataSail_1.2.0.dmg", "browser_download_url": "https://github.com/example/datasail/releases/download/v1.2.0/DataSail_1.2.0.dmg"},
+                    {"name": "source.zip", "browser_download_url": "https://github.com/example/datasail/archive/refs/tags/v1.3.0.zip"},
+                    {"name": "DataSail_1.3.0.dmg", "browser_download_url": "https://github.com/example/datasail/releases/download/v1.3.0/DataSail_1.3.0.dmg"},
                 ],
             }
         ),
@@ -142,9 +142,9 @@ def test_meta_updates_github_releases_parse(client, monkeypatch):
     r = client.get("/api/meta/updates")
     assert r.status_code == 200
     body = r.json()
-    assert body["latest_version"] == "v1.2.0"
+    assert body["latest_version"] == "v1.3.0"
     assert body["release_notes"] == "新版本特性：\n- 发现新版本弹窗\n- 一键跳转下载"
-    assert body["download_url"] == "https://github.com/example/datasail/releases/download/v1.2.0/DataSail_1.2.0.dmg"
+    assert body["download_url"] == "https://github.com/example/datasail/releases/download/v1.3.0/DataSail_1.3.0.dmg"
 
 
 def test_meta_updates_github_prefers_installer_asset(client, monkeypatch):
@@ -154,25 +154,25 @@ def test_meta_updates_github_prefers_installer_asset(client, monkeypatch):
         "httpx.get",
         lambda url, timeout: _FakeResp(
             {
-                "tag_name": "v1.2.0",
+                "tag_name": "v1.3.0",
                 "body": "fix",
                 "assets": [
                     {"name": "checksums.txt", "browser_download_url": "https://x/checksums.txt"},
-                    {"name": "DataSail-Setup-1.2.0.exe", "browser_download_url": "https://x/DataSail-Setup-1.2.0.exe"},
+                    {"name": "DataSail-Setup-1.3.0.exe", "browser_download_url": "https://x/DataSail-Setup-1.3.0.exe"},
                 ],
             }
         ),
     )
     body = client.get("/api/meta/updates").json()
-    assert body["download_url"] == "https://x/DataSail-Setup-1.2.0.exe"
+    assert body["download_url"] == "https://x/DataSail-Setup-1.3.0.exe"
 
 
 def test_meta_updates_github_without_assets(client, monkeypatch):
     """GitHub release 无 assets → 响应无 download_url 字段，release_notes 仍在。"""
     monkeypatch.setattr(meta_module.settings, "update_url", GITHUB_URL)
-    monkeypatch.setattr("httpx.get", lambda url, timeout: _FakeResp({"tag_name": "v1.2.0", "body": "fix"}))
+    monkeypatch.setattr("httpx.get", lambda url, timeout: _FakeResp({"tag_name": "v1.3.0", "body": "fix"}))
     body = client.get("/api/meta/updates").json()
-    assert body == {"latest_version": "v1.2.0", "release_notes": "fix"}
+    assert body == {"latest_version": "v1.3.0", "release_notes": "fix"}
 
 
 def test_meta_updates_github_missing_tag_name_502(client, monkeypatch):
