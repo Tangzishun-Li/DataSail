@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { adminApi, authApi, backupApi, getMustChangePassword, meApi, notifyMeUpdated, setMe, setMustChangePassword, settingsApi } from '../api/client'
+import { adminApi, authApi, backupApi, getMustChangePassword, meApi, notificationsApi, notifyMeUpdated, setMe, setMustChangePassword, settingsApi } from '../api/client'
 import type { AlertConfigState } from '../api/client'
 import { ConfirmDialog, Modal, Segmented, Toggle } from '../components/ui'
 import { SkeletonBlock } from '../components/Skeleton'
@@ -786,6 +786,38 @@ export default function SettingsPage() {
       toast.error(err.message || '清除失败')
     } finally {
       setAlertClearing(null)
+    }
+  }
+
+  /* ---------- Run44-C 发送测试通知：配置后一键验证通道可达性 ---------- */
+  const [testSending, setTestSending] = useState(false)
+  const anyAlertConfigured =
+    alertConfig != null &&
+    (Object.keys(alertConfig) as (keyof AlertConfigState)[]).some((k) => alertConfig[k].configured)
+
+  const sendTestNotification = async () => {
+    setTestSending(true)
+    try {
+      const res = await notificationsApi.sendTest()
+      if (res.note || res.channels.length === 0) {
+        toast.info('未配置渠道，请先配置至少一个通道')
+        return
+      }
+      const ok = res.channels.filter((c) => c.status === 'ok')
+      const failed = res.channels.filter((c) => c.status === 'error')
+      const skipped = res.channels.filter((c) => c.status === 'skipped')
+      if (failed.length === 0) {
+        toast.success(
+          `测试通知发送成功（${ok.length} 个渠道${skipped.length ? `，${skipped.length} 个未配置跳过` : ''}）`
+        )
+      } else {
+        const detail = failed.map((c) => `${c.name}：${c.error ?? '推送失败'}`).join('；')
+        toast.error(`测试通知：成功 ${ok.length} / 失败 ${failed.length}（${detail}）`)
+      }
+    } catch (err: any) {
+      toast.error(err.message || '发送测试通知失败')
+    } finally {
+      setTestSending(false)
     }
   }
 
@@ -1807,6 +1839,16 @@ export default function SettingsPage() {
           <div className="flex items-center gap-3">
             <button type="submit" className="btn btn-primary" disabled={alertSaving || alertConfig == null}>
               {alertSaving ? '保存中…' : '保存'}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={sendTestNotification}
+              disabled={testSending || !anyAlertConfigured}
+              title={!anyAlertConfigured ? '先配置至少一个渠道' : '按当前已配置通道各发一条测试通知，验证可达性'}
+              data-testid="run44c-send-test-notify"
+            >
+              {testSending ? '发送中…' : '发送测试通知'}
             </button>
             <span className="text-xs text-[var(--text-3)]">
               保存后立即生效；回显 URL 已脱敏（企微 key / 钉钉 token 在 query 参数中，不落地页面与审计）
