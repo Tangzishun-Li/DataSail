@@ -7,6 +7,10 @@
 - POST /api/testcases/{case_id}/run：跑单个用例并对比
 - POST /api/flows/{flow_id}/testcases/run-all：一键回归——全部用例跑一遍，
   逐字段对比期望输出，返回每个用例 pass/fail 与差异明细
+- GET  /api/flows/{flow_id}/testcases/export：用例集导出（Run45-C，可携带 JSON，
+  跨实例迁移/备份）
+- POST /api/flows/{flow_id}/testcases/import：用例集导入（Run45-C，按名 upsert，
+  非法单条跳过不阻断整批）
 
 对比口径：输出记录列表逐条逐字段比较（顺序敏感）；期望与实际的
 「记录数」和「首条差异」都会返回，方便定位回归。
@@ -16,9 +20,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
+from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..engine.dsl import Flow as FlowModel
 from ..models import Flow, FlowTestCase, User
@@ -181,6 +186,116 @@ def delete_testcase(
     c = get_owned_or_404(db, FlowTestCase, case_id, user)
     db.delete(c)
     db.commit()
+
+
+# ---------- Run45-C：用例集导出 / 导入（跨实例迁移，回归资产可携带） ----------
+
+@router.get("/api/flows/{flow_id}/testcases/export")
+def export_testcases(
+    flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+):
+    """导出用例集为可携带 JSON（开发→测试→生产迁移 / 备份恢复）。
+
+    返回 {flow_id, flow_name, exported_at, schema_version: 1, cases: [...]}；
+    cases 仅含业务字段（name/params/expected，expected 可空），去掉 id/flow_id/
+    owner_id/created_at/last_pass 等实例态字段——导入方不依赖任何内部编号。
+    无用例返回 cases: []（不 404，便于空流程备份与前端导出占位）。
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    cases = [
+        {
+            "name": c.name,
+            "params": c.params or {},
+            "expected": c.expected,
+        }
+        for c in flow.testcases
+    ]
+    return {
+        "flow_id": flow.id,
+        "flow_name": flow.name,
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "schema_version": 1,
+        "cases": cases,
+    }
+
+
+@router.post("/api/flows/{flow_id}/testcases/import")
+def import_testcases(
+    flow_id: int,
+    body: dict,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """批量导入用例集（Run45-C）：import 语义 = 迁移恢复（按名 upsert）。
+
+    - 请求体为 export 形状（含 cases 数组）或仅 {cases: [...]}，字段对齐导出；
+    - 逐条校验复用 create_testcase 同款规则：name 非空（strip 后）、params 为
+      JSON 对象（expected 与 create 一致接受任意 JSON 值，列表/对象均可）；
+      非法单条跳过并记入 errors 说明原因，不阻断整批（对齐 Run43-D 批量导入先例）；
+    - 已存在同名用例 → 覆盖更新 params/expected（参数一致则值不变，仍是恢复语义）；
+      同一请求内重复名：后到覆盖先到（顺序处理）；
+    - 返回 {imported, skipped, errors: [{name, reason}]}；
+    - 审计 action=testcases_import / resource=flow，detail 只记数量与失败原因
+      分布（安全约定：用例参数值不落审计）。
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=422, detail="请求体必须是 JSON 对象")
+    cases = body.get("cases")
+    if cases is None:
+        raise HTTPException(status_code=422, detail="缺少 cases 数组")
+    if not isinstance(cases, list):
+        raise HTTPException(status_code=422, detail="cases 必须是数组")
+
+    existing = {c.name: c for c in flow.testcases}
+    imported = 0
+    skipped = 0
+    errors: list[dict[str, Any]] = []
+
+    for item in cases:
+        if not isinstance(item, dict):
+            skipped += 1
+            errors.append({"name": "", "reason": "用例必须是 JSON 对象"})
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            skipped += 1
+            errors.append({"name": "", "reason": "用例名称不能为空"})
+            continue
+        params = item.get("params")
+        if params is not None and not isinstance(params, dict):
+            skipped += 1
+            errors.append({"name": name, "reason": "params 必须是 JSON 对象"})
+            continue
+        row = existing.get(name)
+        if row is None:
+            row = FlowTestCase(
+                flow_id=flow.id,
+                name=name,
+                params=params or {},
+                expected=item.get("expected"),
+                owner_id=user.id,
+            )
+            db.add(row)
+            existing[name] = row
+        else:
+            # upsert：同名覆盖更新（迁移恢复语义，参数一致则值不变）
+            row.params = params or {}
+            row.expected = item.get("expected")
+        imported += 1
+
+    write_audit(
+        db, user, "testcases_import", "flow", flow.id,
+        {
+            "imported": imported,
+            "skipped": skipped,
+            "error_reasons": [e["reason"] for e in errors],
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"imported": imported, "skipped": skipped, "errors": errors}
 
 
 # ---------- 运行与回归 ----------
