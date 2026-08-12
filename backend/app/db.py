@@ -106,6 +106,8 @@ _MIGRATE_COLUMNS = {
         # Run41-A 两步验证：存量库补列（默认未启用，升级不改变任何账号行为）
         "totp_secret": "VARCHAR(64)",
         "totp_enabled": "BOOLEAN NOT NULL DEFAULT 0",
+        # Run42-B 一次性恢复码：存量库补列（NULL → 读取为 [] = 未生成，升级零行为变化）
+        "totp_backup_codes": "JSON",
         # Run41-F 通知按流程订阅：存量库补列（NULL → 序列化/读取为 [] = 全收，行为不变）
         "notify_subscriptions": "JSON",
     },

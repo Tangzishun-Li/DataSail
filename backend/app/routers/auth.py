@@ -1,4 +1,4 @@
-"""认证：JWT 登录 + 两步验证（Run41-A TOTP）+ 我的活跃会话 + 当前用户 + 登出。
+"""认证：JWT 登录 + 两步验证（Run41-A TOTP / Run42-B 一次性恢复码）+ 我的活跃会话 + 当前用户 + 登出。
 
 安全设计（Run41-A）：
 - 登录密码正确且用户已启用 2FA → 只发 5 分钟临时票据（purpose=2fa），
@@ -10,6 +10,14 @@
 - 活跃会话：每个正式 token 对应 user_sessions 一行（JWT 带 sid claim），
   登出/自助下线删行即该设备立即失效；管理员强制下线（token_version+1）
   语义不变，顺带清空该用户全部会话行。
+
+Run42-B 一次性恢复码（用户丢失验证器设备的自助兜底）：
+- POST /2fa/backup-codes：已启用 2FA 时生成 8 个 xxxx-xxxx 明文码（仅本
+  响应返回一次，库中只存 sha256 哈希；重新生成整体作废旧码）；GET 同路径
+  只回数量与是否生成（哈希不可逆）；
+- 2fa/verify 时 TOTP 未命中则尝试恢复码：命中 → 校验通过 + 该码即删
+  （一次性）；未命中与验证码同语义计入登录失败锁定（防枚举）；
+- 解绑 2FA 时恢复码一并作废（无 2FA 则恢复码失去意义）。
 """
 from __future__ import annotations
 
@@ -27,6 +35,8 @@ from ..db import get_db
 from ..login_guard import check_locked, clear_username, record_failure
 from ..models import User, UserSession
 from ..schemas import (
+    BackupCodesOut,
+    BackupCodesStatusOut,
     FirstRunOut,
     LoginRequest,
     TotpCodeRequest,
@@ -42,7 +52,14 @@ from ..security import (
     verify_password,
 )
 from ..settings_store import get_login_fail_limit, get_login_lock_minutes
-from ..totp import generate_totp_secret, otpauth_url, verify_totp
+from ..totp import (
+    BACKUP_CODE_COUNT,
+    generate_backup_codes,
+    generate_totp_secret,
+    hash_backup_code,
+    otpauth_url,
+    verify_totp,
+)
 from .deps import get_current_user
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -90,6 +107,25 @@ def _current_session_id(request: Request) -> int | None:
     if not payload:
         return None
     return payload.get("sid")
+
+
+def _consume_backup_code(user: User, code: str) -> bool:
+    """恢复码校验（Run42-B）：命中哈希 → 从列表删除该码（一次性）→ 返回 True。
+
+    失败语义与验证码一致：未命中返回 False，由调用方计入登录失败锁定
+    （防枚举）；命中后由调用方统一 commit（删除随换发成功事务落库）。
+    """
+    hashes = list(user.totp_backup_codes or [])
+    if not hashes:
+        return False
+    digest = hash_backup_code(code)
+    if digest not in hashes:
+        return False
+    # 注意：必须复制列表后再删除并重新赋值——SQLAlchemy 对 JSON 列的变更
+    # 检测基于对象比较，原地改同一 list 对象再赋回会被视为「未变更」而不落库
+    hashes.remove(digest)
+    user.totp_backup_codes = hashes
+    return True
 
 
 @router.post("/login")
@@ -219,7 +255,7 @@ def verify_2fa(body: TwoFAVerifyRequest, request: Request, db: Session = Depends
                 "retry_after_seconds": retry_after,
             },
         )
-    if not verify_totp(user.totp_secret, body.code):
+    if not verify_totp(user.totp_secret, body.code) and not _consume_backup_code(user, body.code):
         locked_now = record_failure(db, user.username, ip)
         logger.warning("login failed user=%s reason=bad_2fa_code", user.username)
         write_audit(
@@ -301,12 +337,54 @@ def disable_2fa(body: TotpCodeRequest, request: Request, db: Session = Depends(g
         raise HTTPException(status_code=400, detail="验证码不正确，无法解绑")
     user.totp_secret = None
     user.totp_enabled = False
+    # Run42-B：解绑同时作废全部恢复码（无 2FA 则恢复码失去意义，不留死码）
+    user.totp_backup_codes = []
     write_audit(
         db, user, "2fa_disable", RESOURCE_AUTH,
         detail={"username": user.username}, ip=client_ip(request),
     )
     db.commit()
     return {"ok": True}
+
+
+@router.get("/2fa/backup-codes", response_model=BackupCodesStatusOut)
+def backup_codes_status(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """恢复码状态（Run42-B）：只给数量与是否生成过，明文不可再查（哈希不可逆）。
+
+    count=0 且 generated=false 表示「未生成或已全部用尽」（哈希列表为空即无
+    可用码，两种状态对用户等价）——前端统一提示重新生成。
+    """
+    hashes = user.totp_backup_codes or []
+    return BackupCodesStatusOut(generated=bool(hashes), count=len(hashes))
+
+
+@router.post("/2fa/backup-codes", response_model=BackupCodesOut)
+def generate_backup_codes_endpoint(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """生成一次性恢复码（Run42-B）：8 个明文码仅本响应返回一次，库中只存 sha256。
+
+    - 需已登录 + 已启用 2FA（未启用 409：恢复码依附于两步验证存在）；
+    - 重新生成整体替换旧码（旧码全部作废）——前端二次确认弹窗提示；
+    - 审计 action=2fa_backup_codes_generated（只记数量与用户名，不落明文）。
+    """
+    if not user.totp_enabled:
+        raise HTTPException(status_code=409, detail="两步验证未启用，请先开启")
+    codes = generate_backup_codes(BACKUP_CODE_COUNT)
+    user.totp_backup_codes = [hash_backup_code(c) for c in codes]
+    write_audit(
+        db, user, "2fa_backup_codes_generated", RESOURCE_AUTH,
+        detail={"username": user.username, "count": len(codes)},
+        ip=client_ip(request),
+    )
+    db.commit()
+    return BackupCodesOut(codes=codes)
 
 
 @router.get("/sessions", response_model=list[UserSessionOut])
