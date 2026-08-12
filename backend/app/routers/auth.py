@@ -26,7 +26,7 @@ import logging
 import math
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -46,12 +46,13 @@ from ..schemas import (
     UserSessionOut,
 )
 from ..security import (
+    create_2fa_setup_temp_token,
     create_2fa_temp_token,
     create_access_token,
     decode_token,
     verify_password,
 )
-from ..settings_store import get_login_fail_limit, get_login_lock_minutes
+from ..settings_store import get_login_fail_limit, get_login_lock_minutes, get_require_2fa
 from ..totp import (
     BACKUP_CODE_COUNT,
     generate_backup_codes,
@@ -195,6 +196,26 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
             "temp_token": create_2fa_temp_token(user.id, user.username),
             "username": user.username,
         }
+    # Run45-D：强制 2FA 策略——未绑定用户密码正确也拒绝签发正式 token。
+    # 403 专用语义（detail=2fa_required + code）供前端识别引导；响应携带
+    # 5 分钟绑定临时票据（purpose=2fa_setup，仅 2fa/setup + 2fa/enable 接受），
+    # 用户完成绑定后重新登录即恢复正常（已绑定用户不受影响，走上方 need_2fa）。
+    if get_require_2fa(db):
+        logger.info("login blocked user=%s reason=2fa_required", body.username)
+        write_audit(
+            db, user, "login_2fa_required", RESOURCE_AUTH,
+            detail={"username": body.username, "reason": "2fa_required"}, ip=ip,
+        )
+        db.commit()
+        return JSONResponse(
+            status_code=403,
+            content={
+                "detail": "2fa_required",
+                "code": "2fa_required",
+                "username": user.username,
+                "temp_token": create_2fa_setup_temp_token(user.id, user.username),
+            },
+        )
     # 登录成功：清零账号维度计数与锁定（IP 维度保留），并留痕
     clear_username(db, body.username)
     logger.info("login success user=%s", body.username)
@@ -290,13 +311,44 @@ def verify_2fa(body: TwoFAVerifyRequest, request: Request, db: Session = Depends
     }
 
 
+def get_current_user_or_2fa_setup(
+    authorization: str = Header(default=""),
+    db: Session = Depends(get_db),
+) -> User:
+    """当前用户解析：正式登录 token 或 2FA 绑定临时票据（Run45-D）。
+
+    - 正常登录态：完整走 get_current_user 全量校验（禁用/tv/sid 等）；
+    - purpose=2fa_setup 临时票据：仅密码已验证的未绑定用户在登录被强制
+      2FA 策略拦截时获得（5 分钟），只允许完成 /2fa/setup + /2fa/enable
+      绑定；已绑定（totp_enabled）或已禁用 → 401（绑定完成即不可再用）。
+    """
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="缺少 Bearer Token")
+    payload = decode_token(authorization[7:])
+    if not payload:
+        raise HTTPException(status_code=401, detail="Token 无效或已过期")
+    if payload.get("purpose") == "2fa_setup":
+        try:
+            user = db.get(User, int(payload["sub"]))
+        except (TypeError, ValueError):
+            user = None
+        if not user or not user.is_active:
+            raise HTTPException(status_code=401, detail="临时票据无效或已过期，请重新登录")
+        if user.totp_enabled:
+            raise HTTPException(status_code=401, detail="两步验证已启用，请直接登录")
+        return user
+    return get_current_user(authorization=authorization, db=db)
+
+
 @router.post("/2fa/setup", response_model=TotpSetupOut)
-def setup_2fa(request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def setup_2fa(request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user_or_2fa_setup)):
     """2FA 绑定第一步：生成新 secret 并展示 otpauth URI（设置页安全区）。
 
     - 已启用时拒绝（409）：防止持有登录态的会话悄悄替换在用密钥；
       更换密钥必须先解绑（解绑需验证当前验证码）再重新绑定；
-    - secret 先落库（未启用），enable 用验证码确认后才生效。
+    - secret 先落库（未启用），enable 用验证码确认后才生效；
+    - Run45-D：强制 2FA 策略拦截后，登录响应携带的绑定临时票据
+      （purpose=2fa_setup）同样可走本端点完成绑定（密码已验证）。
     """
     if user.totp_enabled:
         raise HTTPException(status_code=409, detail="两步验证已启用，如需更换请先解绑")
@@ -311,8 +363,12 @@ def setup_2fa(request: Request, db: Session = Depends(get_db), user: User = Depe
 
 
 @router.post("/2fa/enable")
-def enable_2fa(body: TotpCodeRequest, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """2FA 绑定第二步：验证码确认后置位生效（此后登录需两步验证）。"""
+def enable_2fa(body: TotpCodeRequest, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user_or_2fa_setup)):
+    """2FA 绑定第二步：验证码确认后置位生效（此后登录需两步验证）。
+
+    Run45-D：绑定临时票据（purpose=2fa_setup）同样可完成本步骤；启用后
+    该票据即失效（totp_enabled 校验），重新走正式登录。
+    """
     if user.totp_enabled:
         raise HTTPException(status_code=409, detail="两步验证已启用")
     if not user.totp_secret:
@@ -453,9 +509,15 @@ def logout(request: Request, db: Session = Depends(get_db), user: User = Depends
 
 
 @router.get("/me", response_model=UserOut)
-def me(user: User = Depends(get_current_user)):
-    """当前登录用户信息（前端登录态展示：用户名 / 角色 / 两步验证状态）。"""
-    return user
+def me(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """当前登录用户信息（前端登录态展示：用户名 / 角色 / 两步验证状态）。
+
+    Run45-D：附加强制 2FA 策略状态（require_2fa），普通用户设置页安全区
+    据此展示「系统要求开启两步验证」提示条（/settings/security 仅管理员可读）。
+    """
+    out = UserOut.model_validate(user)
+    out.require_2fa = get_require_2fa(db)
+    return out
 
 
 @router.get("/first-run", response_model=FirstRunOut)

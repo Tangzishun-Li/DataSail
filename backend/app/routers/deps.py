@@ -58,7 +58,8 @@ def get_current_user(
         raise HTTPException(status_code=401, detail="Token 无效或已过期")
     # Run41-A：2FA 临时票据（purpose=2fa）不是正式登录凭证，一律拒绝——
     # 杜绝「密码正确后拿临时票据当正式 token 调业务接口」
-    if payload.get("purpose") == "2fa":
+    # Run45-D：2FA 绑定临时票据（purpose=2fa_setup）同口径拒绝（仅绑定端点接受）
+    if payload.get("purpose") in ("2fa", "2fa_setup"):
         raise HTTPException(status_code=401, detail="Token 无效或已过期")
     user = db.get(User, int(payload["sub"]))
     if not user:
@@ -179,10 +180,11 @@ def resolve_open_caller(
         # 避免「禁用/踢人后仍可经开放端口用旧 token 调流程」的越权通道
         # Run41-A：2FA 临时票据（purpose=2fa）拒绝；携带 sid 的 token 需会话行
         # 存在（登出/自助下线后开放端口同步失效），无 sid 旧 token 保持兼容
+        # Run45-D：2FA 绑定临时票据（purpose=2fa_setup）同口径拒绝
         if (
             user
             and user.is_active
-            and payload.get("purpose") != "2fa"
+            and payload.get("purpose") not in ("2fa", "2fa_setup")
             and payload.get("tv", 0) == (user.token_version or 0)
         ):
             sid = payload.get("sid")

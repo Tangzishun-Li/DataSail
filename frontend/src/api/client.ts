@@ -162,6 +162,9 @@ const RETRY_BASE_MS = 500
  */
 export interface ApiOptions extends RequestInit {
   timeoutMs?: number
+  /** Run45-D：显式 Bearer token 覆盖（默认取 localStorage 登录态；绑定临时票据等
+   *  非登录态凭证经此传入，优先级高于 getToken()） */
+  tokenOverride?: string
 }
 
 /** 错误分类：timeout=超时 / network=网络断 / http=服务端返回非 2xx */
@@ -171,6 +174,9 @@ export type ApiErrorKind = 'timeout' | 'network' | 'http'
 export class ApiError extends Error {
   status: number
   kind: ApiErrorKind
+  /** Run45-D：原始响应体（detail 之外的前端识别字段，如 403 2fa_required 的
+   *  code/temp_token；无 body 时 undefined） */
+  body?: unknown
   constructor(status: number, message: string, kind: ApiErrorKind = 'http') {
     super(message)
     this.status = status
@@ -218,7 +224,9 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
   }
   // multipart（FormData）由浏览器自动带 boundary，不能手动设 Content-Type
   if (!(options.body instanceof FormData)) headers['Content-Type'] = 'application/json'
-  const token = getToken()
+  // Run45-D：tokenOverride 显式凭证优先（绑定临时票据等），否则取登录态
+  const tokenOverride = options.tokenOverride
+  const token = tokenOverride ?? getToken()
   if (token) headers['Authorization'] = `Bearer ${token}`
 
   const { timeoutMs = DEFAULT_TIMEOUT_MS, signal: callerSignal, ...fetchInit } = options
@@ -240,8 +248,10 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
       }
       if (!res.ok) {
         let detail = res.statusText
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 响应体形状未知，按原始风格取 detail
+        let data: any = null
         try {
-          const data = await res.json()
+          data = await res.json()
           detail = data.detail || JSON.stringify(data)
         } catch {
           /* ignore */
@@ -249,7 +259,10 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
         // 统一提示：无有效服务端 detail 时给友好中文（5xx「服务异常(500)」/ 4xx「请求失败(404)」），有 detail 优先展示
         const generic = !detail || detail === res.statusText
         const message = generic ? (res.status >= 500 ? `服务异常(${res.status})` : `请求失败(${res.status})`) : detail
-        throw new ApiError(res.status, message)
+        // Run45-D：错误携带原始响应体（登录页识别 403 2fa_required 的 code/temp_token）
+        const err = new ApiError(res.status, message)
+        err.body = data
+        throw err
       }
       if (res.status === 204) return undefined as T
       try {
@@ -341,13 +354,16 @@ export const authApi = {
       method: 'POST',
       body: JSON.stringify({ temp_token, code }),
     }),
-  /** Run41-A：2FA 绑定第一步——生成 secret + otpauth URI（secret 仅此一次返回） */
-  setup2fa: () => api<TotpSetup>('/api/auth/2fa/setup', { method: 'POST' }),
-  /** Run41-A：2FA 绑定第二步——验证码确认后生效 */
-  enable2fa: (code: string) =>
+  /** Run41-A：2FA 绑定第一步——生成 secret + otpauth URI（secret 仅此一次返回）。
+   *  Run45-D：token 可选——强制 2FA 拦截后的绑定临时票据（未登录态）经此传入 */
+  setup2fa: (token?: string) =>
+    api<TotpSetup>('/api/auth/2fa/setup', { method: 'POST', tokenOverride: token }),
+  /** Run41-A：2FA 绑定第二步——验证码确认后生效（token 可选，同 setup2fa） */
+  enable2fa: (code: string, token?: string) =>
     api<{ ok: boolean }>('/api/auth/2fa/enable', {
       method: 'POST',
       body: JSON.stringify({ code }),
+      tokenOverride: token,
     }),
   /** Run41-A：2FA 解绑——需验证当前验证码 */
   disable2fa: (code: string) =>
@@ -366,9 +382,17 @@ export const authApi = {
   revokeSession: (id: number) =>
     api<{ ok: boolean }>(`/api/auth/sessions/${id}/revoke`, { method: 'POST' }),
   me: () =>
-    api<{ id: number; username: string; nickname: string | null; email: string | null; is_admin: boolean; is_active: boolean; totp_enabled: boolean }>(
-      '/api/auth/me'
-    ),
+    api<{
+      id: number
+      username: string
+      nickname: string | null
+      email: string | null
+      is_admin: boolean
+      is_active: boolean
+      totp_enabled: boolean
+      /** Run45-D 强制 2FA 策略状态（设置页安全区提示条数据源） */
+      require_2fa: boolean
+    }>('/api/auth/me'),
   /** 首次启动判断：系统尚无任何用户（登录页据此仅在首启时提示默认账号） */
   firstRun: () => api<{ first_run: boolean }>('/api/auth/first-run'),
   /** 登出留痕（尽力而为：失败不影响前端清理本地登录态） */
