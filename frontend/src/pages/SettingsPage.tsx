@@ -50,7 +50,7 @@ const TABS: { value: Tab; label: string; hint: string }[] = [
   { value: 'notify', label: '通知', hint: '站内通知类型与系统提醒' },
   { value: 'security', label: '安全', hint: '登录密码修改与会话时长' },
   { value: 'backup', label: '数据备份', hint: '全量导出 / 恢复导入' },
-  { value: 'retention', label: '数据保留', hint: '运行记录 / 通知 / 审计 / 投递记录 / 登录会话保留天数与版本保留数' },
+  { value: 'retention', label: '数据保留', hint: '运行记录 / 通知 / 审计 / 投递记录 / 测试日志 / 登录会话保留天数与版本保留数' },
   { value: 'alerts', label: '告警推送', hint: '失败事件外部 Webhook 通道' },
 ]
 
@@ -1946,6 +1946,7 @@ export default function SettingsPage() {
                       ['audit_retention_days', '审计日志', '审计日志（audit_logs）'],
                       ['webhook_deliveries_retention_days', 'Webhook 投递记录', 'Webhook 投递日志（webhook_deliveries）'],
                       ['sessions_retention_days', '会话', '登录会话行（user_sessions）；只删行龄超期且对应令牌已过 TTL 的残留，活跃会话不受影响'],
+                      ['datasource_test_log_retention_days', '数据源测试日志', '数据源测试连接历史（datasource_test_log）'],
                     ] as [keyof RetentionSettings, string, string][]
                   ).map(([key, label, hint]) => (
                     <div key={key} className="flex flex-wrap items-center justify-between gap-3">

@@ -585,6 +585,28 @@ def sessions_cleanup(db, trigger: str = "scheduler") -> dict:
     )
 
 
+def datasource_test_log_cleanup(db, trigger: str = "scheduler") -> dict:
+    """Run48-B：数据源测试日志保留清理——删除 datasource_test_log_retention_days 天前的
+    记录（0 = 不清理）。
+
+    测试连接历史（Run42-D 起每次测试成功/失败都落行、只增不删）随活跃数据源长期
+    累积无界膨胀——本函数按 created_at 早于保留窗口即删（tested_at 与 created_at
+    同写入时刻，统一按 created_at 口径，与 _cleanup_by_days 骨架一致）。日志行无
+    在飞状态，直接删除；实际删除时由骨架写 action=cleanup 自审（空清理不刷审计）。
+    """
+    from .models import DataSourceTestLog
+    from .settings_store import get_retention_days
+
+    days = get_retention_days(db, "datasource_test_log_retention_days")
+    return _cleanup_by_days(
+        db,
+        model=DataSourceTestLog,
+        resource_type="datasource_test_log",
+        days=days,
+        trigger=trigger,
+    )
+
+
 def tick_due_schedules() -> dict:
     """扫描并执行所有到期任务。Celery beat 每 30s 调用一次；测试可直接调用。"""
     from .db import SessionLocal
@@ -685,6 +707,10 @@ def tick_due_schedules() -> dict:
         runs_cleanup(db)
         notifications_cleanup(db)
         sessions_cleanup(db)
+        # Run48-B：数据源测试日志保留清理（datasource_test_log_retention_days 天前的
+        # 记录；0 = 不清理）——与上述四类并列挂在主 tick 清理序列（30s 一次 tick，
+        # 幂等：空清理不刷审计；异常内部兜底不外抛）。
+        datasource_test_log_cleanup(db)
         db.commit()
     # Q2 数据保留：每日一次自动清理（运行历史 / 过期分享）。独立 try/except——
     # 清理异常只记日志，不阻断本 tick 的其它任务（与 per-schedule 模式一致）。
