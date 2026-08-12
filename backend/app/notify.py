@@ -5,6 +5,7 @@
 - schedule_auto_paused：连续失败达到阈值自动暂停（Run30-F 熔断，scheduler）
 - webhook_auto_disabled：Webhook 连续失败达到阈值自动停用（Run39-B 熔断，webhooks）
 - run_failed：开放端口调用失败（routers/open.py，仅已发布流程）
+- testcase_failed：测试用例回归失败（Run46-E，routers/testcases.py 一键回归 / 单用例运行）
 - key_expiring：API Key 7 天内过期 / 已过期未禁用 / 近 24h 用量 ≥80% 日限流容量
   （scan_key_warnings 扫描，挂在天tick 与启动时执行）
 
@@ -43,6 +44,10 @@ KIND_RUN_FAILED = "run_failed"
 KIND_SCHEDULE_SKIPPED = "schedule_skipped"
 # Run36-A：系统级事件（管理员强制下线等），不走外部告警推送
 KIND_SYSTEM = "system"
+# Run46-E：测试用例回归失败（一键回归 / 单用例运行，仅站内通知——Q1 外部告警
+# 推送范围外，避免回归频繁触发告警风暴；如后续纳入外部推送，需把本 kind
+# 加入 _EXTERNAL_ALERT_KINDS）
+KIND_TESTCASE_FAILED = "testcase_failed"
 
 # 失败类通知去重窗口：同 schedule/flow 1 小时内只留一条
 _FAIL_DEDUPE_HOURS = 1
@@ -451,6 +456,60 @@ def notify_run_failed(db: Session, flow: Flow, *, version: str = "", error: str 
         flow_id=flow.id,
     )
     logger.info("notification created kind=run_failed flow_id=%s user_id=%s", flow.id, user_id)
+
+
+def notify_testcase_failed(
+    db: Session,
+    flow: Flow,
+    *,
+    failed: int,
+    total: int,
+    failed_names: list[str],
+) -> None:
+    """Run46-E：测试用例回归失败 → 站内通知当前用户（一键回归 / 单用例共用入口）。
+
+    - 触发时机由调用方保证：批量回归（run-all）有失败用例、或单用例运行失败
+      （执行错误 / 与期望不符均算失败），全部跑完汇总后调用；
+    - 文案：title=「流程 X 回归失败」（含流程名），body=「失败 N/总 M：用例名列表」，
+      用例名最多列 5 个，超出追加「等 K 个」（K=剩余未列出数）；
+    - 去重：同 (user, kind, title) 1 小时内只写一条——title 含流程名，天然按
+      流程隔离；窗口内反复回归失败不刷屏（结果落库不受影响）；
+    - 仅站内：不推外部告警渠道（kind 不在 _EXTERNAL_ALERT_KINDS；Q1 外部推送
+      范围外，避免回归频繁触发告警风暴，后续如需纳入再扩白名单）；
+    - Run41-F 流程订阅过滤：与其他流程维度失败通知同口径（未订阅该流程跳过）。
+    """
+    user_id = flow.owner_id
+    if user_id is None or flow.archived:
+        return
+    # Run41-F：按流程订阅——未订阅该流程时跳过发送（站内 + 外部推送同路径）
+    if not _user_subscribed(db, user_id, flow.id):
+        return
+    title = f"流程「{flow.name}」回归失败"
+    if _has_recent(
+        db,
+        user_id=user_id,
+        kind=KIND_TESTCASE_FAILED,
+        title=title,
+        hours=_FAIL_DEDUPE_HOURS,
+    ):
+        return
+    listed = "、".join(failed_names[:5])
+    if len(failed_names) > 5:
+        listed += f" 等 {len(failed_names) - 5} 个"
+    create_notification(
+        db,
+        user_id=user_id,
+        kind=KIND_TESTCASE_FAILED,
+        title=title,
+        body=f"失败 {failed}/{total}：{listed}",
+        flow_id=flow.id,
+        # Run46-E：仅站内通知（kind 亦不在 _EXTERNAL_ALERT_KINDS，双保险）
+        push_external=False,
+    )
+    logger.info(
+        "notification created kind=testcase_failed flow_id=%s user_id=%s failed=%s/%s",
+        flow.id, user_id, failed, total,
+    )
 
 
 def scan_key_warnings(db: Session) -> list[dict]:
