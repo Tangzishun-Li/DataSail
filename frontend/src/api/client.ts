@@ -1088,6 +1088,7 @@ export const runsApi = {
   list: (opts: {
     flowId?: number
     scheduleId?: number
+    apiKeyId?: number
     limit?: number
     offset?: number
     days?: number
@@ -1099,6 +1100,7 @@ export const runsApi = {
     const p = new URLSearchParams()
     if (opts.flowId) p.set('flow_id', String(opts.flowId))
     if (opts.scheduleId) p.set('schedule_id', String(opts.scheduleId))
+    if (opts.apiKeyId) p.set('api_key_id', String(opts.apiKeyId))
     if (opts.limit) p.set('limit', String(opts.limit))
     if (opts.offset) p.set('offset', String(opts.offset))
     if (opts.days) p.set('days', String(opts.days))
