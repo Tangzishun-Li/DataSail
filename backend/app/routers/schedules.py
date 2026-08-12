@@ -315,6 +315,80 @@ def schedule_next_runs(
     return {"cron": cron.strip(), "tz": tz, "next_runs": next_runs_preview(cron, count, tz=tz)}
 
 
+@router.get("/calendar")
+def schedule_calendar(
+    month: str = Query(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run43-E 调度日历：按月聚合运行分布 + 该月 next_run 落点（月历视图数据源）。
+
+    - days：该月每天聚合 [{date, runs, success, schedule_ids}]——仅统计 source=schedule
+      且 schedule_id 归属当前用户可见（admin 全部 / 普通用户本人）的运行，按 created_at
+      的 UTC 日期截断（func.date，SQLite/Postgres 通用；口径与 _run_stats_map 一致）。
+      无运行的日期不出现在结果中（前端按缺省 0 处理）。
+    - next_runs：可见调度中 next_run_at 落在该月内的 [{schedule_id, name, flow_name,
+      date}]（按 date 升序），供「下次运行」徽标渲染；禁用任务（next_run_at=None）天然排除。
+    - 权限与列表一致（owner/admin）；仅做聚合查询，无新表、无写入。
+    """
+    q = db.query(FlowSchedule)
+    if not user.is_admin:
+        q = q.filter(FlowSchedule.owner_id == user.id)
+    scheds = q.all()
+    sched_ids = [s.id for s in scheds]
+
+    y, m = int(month[:4]), int(month[5:7])
+    start = datetime(y, m, 1)
+    end = datetime(y + 1, 1, 1) if m == 12 else datetime(y, m + 1, 1)
+
+    days: dict[str, dict] = {}
+    if sched_ids:
+        rows = db.execute(
+            select(
+                func.date(FlowRun.created_at).label("d"),
+                FlowRun.schedule_id,
+                func.count(FlowRun.id),
+                func.sum(case((FlowRun.status == "ok", 1), else_=0)),
+            )
+            .where(
+                FlowRun.source == "schedule",
+                FlowRun.schedule_id.in_(sched_ids),
+                FlowRun.created_at >= start,
+                FlowRun.created_at < end,
+            )
+            .group_by(func.date(FlowRun.created_at), FlowRun.schedule_id)
+        ).all()
+        for d, sid, runs, success in rows:
+            agg = days.setdefault(d, {"date": d, "runs": 0, "success": 0, "schedule_ids": []})
+            agg["runs"] += runs
+            agg["success"] += success or 0
+            if sid is not None:
+                agg["schedule_ids"].append(sid)
+
+    flow_ids = {s.flow_id for s in scheds}
+    flow_names = (
+        {f.id: f.name for f in db.query(Flow).filter(Flow.id.in_(flow_ids)).all()} if flow_ids else {}
+    )
+    next_runs = []
+    for s in scheds:
+        if s.next_run_at is not None and start <= s.next_run_at < end:
+            next_runs.append(
+                {
+                    "schedule_id": s.id,
+                    "name": s.name,
+                    "flow_name": flow_names.get(s.flow_id, ""),
+                    "date": s.next_run_at.date().isoformat(),
+                }
+            )
+    next_runs.sort(key=lambda r: (r["date"], r["schedule_id"]))
+
+    return {
+        "month": month,
+        "days": [days[k] for k in sorted(days)],
+        "next_runs": next_runs,
+    }
+
+
 @router.post("", response_model=ScheduleOut, status_code=201)
 def create_schedule(
     body: ScheduleCreate,
