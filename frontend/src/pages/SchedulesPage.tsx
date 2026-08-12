@@ -196,6 +196,36 @@ function LastRunCell({ s, onOpen }: { s: ScheduleItem; onOpen: (runId: number) =
   )
 }
 
+/* Run32-F：累计成功率微展示 —— 100% 绿 / 0% 红 / 中间态琥珀 / 无运行灰「—」。
+   title 悬浮显示累计明细（运行/成功/失败次数）；与 Run30-F「自动暂停」徽标并存不冲突。 */
+function SuccessRateBadge({ s }: { s: ScheduleItem }) {
+  const runCount = s.run_count ?? 0
+  const okCount = s.success_count ?? 0
+  const testId = `schedule-success-rate-${s.id}`
+  if (runCount === 0) {
+    return (
+      <span
+        className="text-[11px] text-[var(--text-3)]"
+        title="从未运行，暂无成功率统计"
+        data-testid={testId}
+      >
+        —
+      </span>
+    )
+  }
+  const rate = Math.round((okCount / runCount) * 100)
+  const cls = rate === 100 ? 'badge-green' : rate === 0 ? 'badge-red' : 'badge-amber'
+  return (
+    <span
+      className={`badge whitespace-nowrap ${cls}`}
+      title={`累计运行 ${runCount} 次 · 成功 ${okCount} 次 · 失败 ${runCount - okCount} 次（成功率 ${rate}%）`}
+      data-testid={testId}
+    >
+      {rate}%（{okCount}/{runCount}）
+    </span>
+  )
+}
+
 /* 最近运行弹窗内单条记录：状态徽章（成功绿/失败红/限流黄/已取消紫/运行中蓝）+ 版本 + 时间 + 耗时/行数 */
 
 /* N5：版本号 vN 转数字（v10 > v9 需数值比较，字符串比较会错） */
@@ -914,24 +944,28 @@ export default function SchedulesPage() {
                   </td>
                   <td>
                     {/* Run30-F：连续失败达阈值自动暂停 → 「自动暂停」徽标（tooltip 显示
-                        失败次数与阈值）；Toggle 与徽标按钮仍照旧可手动恢复启用 */}
+                        失败次数与阈值）；Toggle 与徽标按钮仍照旧可手动恢复启用。
+                        Run32-F：下方并排成功率徽标（累计运行/成功），与熔断徽标并存不冲突 */}
                     {(() => {
                       const autoPaused = !s.enabled && (s.consecutive_failures ?? 0) > 0
                       return (
-                        <div className="flex items-center gap-2">
-                          <Toggle checked={s.enabled} onChange={() => toggle(s)} title={s.enabled ? '暂停任务' : '启用任务'} />
-                          <button
-                            onClick={() => toggle(s)}
-                            data-testid={autoPaused ? 'schedule-auto-paused' : undefined}
-                            title={
-                              autoPaused
-                                ? `连续失败 ${s.consecutive_failures} 次（阈值 ${s.auto_pause_threshold ?? 5}）已自动暂停，请修复数据源/流程后手动启用`
-                                : undefined
-                            }
-                            className={`badge cursor-pointer transition-colors ${s.enabled ? 'badge-green' : autoPaused ? 'badge-red' : ''}`}
-                          >
-                            {s.enabled ? '启用' : autoPaused ? '自动暂停' : '暂停'}
-                          </button>
+                        <div className="flex flex-col items-start gap-1.5">
+                          <div className="flex items-center gap-2">
+                            <Toggle checked={s.enabled} onChange={() => toggle(s)} title={s.enabled ? '暂停任务' : '启用任务'} />
+                            <button
+                              onClick={() => toggle(s)}
+                              data-testid={autoPaused ? 'schedule-auto-paused' : undefined}
+                              title={
+                                autoPaused
+                                  ? `连续失败 ${s.consecutive_failures} 次（阈值 ${s.auto_pause_threshold ?? 5}）已自动暂停，请修复数据源/流程后手动启用`
+                                  : undefined
+                              }
+                              className={`badge cursor-pointer transition-colors ${s.enabled ? 'badge-green' : autoPaused ? 'badge-red' : ''}`}
+                            >
+                              {s.enabled ? '启用' : autoPaused ? '自动暂停' : '暂停'}
+                            </button>
+                          </div>
+                          <SuccessRateBadge s={s} />
                         </div>
                       )
                     })()}
