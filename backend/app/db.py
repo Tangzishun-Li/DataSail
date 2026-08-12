@@ -200,6 +200,8 @@ _MIGRATE_COLUMNS = {
         "access_code_hash": "VARCHAR(128)",
         "last_viewed_at": "DATETIME",
     },
+    # Run42-C 发布版本备注：存量库补列（NULL = 老版本无说明，前端显示「—」，行为不变）
+    "flow_versions": {"note": "VARCHAR(500)"},
 }
 
 
