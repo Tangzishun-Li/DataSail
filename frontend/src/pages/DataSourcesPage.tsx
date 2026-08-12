@@ -4,6 +4,7 @@ import EmptyState from '../components/EmptyState'
 import { CardListSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal, Select } from '../components/ui'
 import { copyText } from '../lib/clipboard'
+import { Stagger } from '../lib/motion'
 import { fmtTime, parseServerTime } from '../lib/time'
 import { toast } from '../lib/toast'
 import type { DataSource, TableSchema } from '../types'
@@ -851,11 +852,19 @@ export default function DataSourcesPage() {
           }
         />
       ) : (
-        <div className="ds-fade-in grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        /* Run33-F T3 卡片级联入场：key 随 id 集合变化，筛选/搜索后整组卡片重挂载重播（参照 FlowsPage）。
+           注意：此处是三元分支的表达式位置，必须用块注释（花括号包裹的 JSX 注释会被解析为空对象字面量）。 */
+        <Stagger
+          key={sortedItems.map((ds) => ds.id).join(',')}
+          delay={40}
+          duration={200}
+          variant="fade"
+          className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
+        >
           {sortedItems.map((ds) => (
             <div
               key={ds.id}
-              className={`card card-hover rounded-[14px] flex flex-col p-4 transition-shadow ${
+              className={`card card-hover rounded-[14px] flex h-full flex-col p-4 transition-shadow ${
                 selected.has(ds.id) ? 'ring-1 ring-[var(--accent)]' : ''
               }`}
             >
@@ -918,7 +927,7 @@ export default function DataSourcesPage() {
               </div>
             </div>
           ))}
-        </div>
+        </Stagger>
       )}
 
       {/* 新增 / 编辑表单弹窗 */}

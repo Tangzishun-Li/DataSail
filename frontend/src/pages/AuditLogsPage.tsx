@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { auditApi } from '../api/client'
+import { StaggerRows } from '../lib/motion'
 import { fmtTime } from '../lib/time'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
 import {
@@ -251,7 +252,9 @@ export default function AuditLogsPage() {
                 <th>IP</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody key={items.map((it) => it.id).join(',')}>
+              {/* Run33-F T3 行级联入场：key 随翻页/筛选结果变化，整组行重挂载重播 */}
+              <StaggerRows base={40}>
               {items.map((it) => (
                 <tr key={it.id}>
                   <td className="whitespace-nowrap text-[var(--text-2)]">
@@ -277,6 +280,7 @@ export default function AuditLogsPage() {
                   <td className="whitespace-nowrap font-mono text-[11px] text-[var(--text-3)]">{it.ip || '-'}</td>
                 </tr>
               ))}
+              </StaggerRows>
               {items.length === 0 && !loading && (
                 <tr>
                   <td colSpan={7} className="py-10 text-center text-[var(--text-3)]">

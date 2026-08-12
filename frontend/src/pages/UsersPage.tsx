@@ -4,6 +4,7 @@ import { ConfirmDialog, Modal, Segmented, Toggle } from '../components/ui'
 import EmptyState from '../components/EmptyState'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
 import { fmtRelative, fmtTime } from '../lib/time'
+import { StaggerRows } from '../lib/motion'
 import { toast } from '../lib/toast'
 import type { User } from '../types'
 
@@ -474,7 +475,9 @@ export default function UsersPage() {
                   <th className="text-right">操作</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody key={sortedRows.map((u) => u.id).join(',')}>
+                {/* Run33-F T3 行级联入场：key 随过滤结果变化，筛选/搜索后整组行重挂载重播 */}
+                <StaggerRows base={40}>
                 {sortedRows.map((u) => {
                 const isSelf = me?.id === u.id
                 return (
@@ -561,6 +564,7 @@ export default function UsersPage() {
                   </tr>
                 )
               })}
+              </StaggerRows>
               {users.length === 0 && (
                 <tr>
                   <td colSpan={8}>
