@@ -381,11 +381,16 @@ class CsvSourceConfig(BaseModel):
 
     has_header=True 时首行为列名；否则自动命名 col0/col1/...。
     单元格自动识别类型（int / float / 原样字符串）。
+    encoding 仅对「字节流形式的 CSV」（excel_source 文件节点）生效：
+    auto=自动检测（BOM→UTF-8→GB18030，检测失败回退 UTF-8 宽松解码并 warning）；
+    粘贴文本（csv_text 已是 str）无编码问题，保持行为。
     """
 
     csv_text: str = ""
     delimiter: str = ","
     has_header: bool = True
+    # 文件编码：auto / utf-8 / gbk / gb18030 / latin-1（仅字节流解析生效）
+    encoding: str = "auto"
 
 
 class ExcelSourceConfig(BaseModel):
@@ -395,12 +400,16 @@ class ExcelSourceConfig(BaseModel):
     filename 保存原始文件名（决定解析方式：.csv 走 csv 模块，其余走 openpyxl）；
     sheet 为空时取第一个 sheet（xlsx 专用，csv 忽略）；
     has_header=True 时首行为列名。
+    encoding 仅 .csv 分支生效（Windows Excel 另存 CSV 常见 GBK/GB18030）；
+    xlsx 为 zip 二进制，忽略 encoding，行为不变。
     """
 
     file_id: int | None = None
     filename: str = ""
     sheet: str = ""
     has_header: bool = True
+    # 文件编码：auto / utf-8 / gbk / gb18030 / latin-1（仅 .csv 生效，xlsx 忽略）
+    encoding: str = "auto"
 
 
 class NoteConfig(BaseModel):
