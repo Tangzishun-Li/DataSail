@@ -988,6 +988,23 @@ export const notificationsApi = {
       body: JSON.stringify(payload),
     })
   },
+  /** Run44-C：按当前已配置的外部告警通道各发一条「测试通知」，返回逐渠道结果（未配置返回 note） */
+  sendTest: () => api<NotifyTestResult>('/api/notifications/test', { method: 'POST' }),
+}
+
+// ---------- Run44-C 发送测试通知（设置页「告警推送」一键验证可达性） ----------
+export interface NotifyTestChannelResult {
+  channel: string
+  name: string
+  /** ok = 投递成功；skipped = 该通道未配置；error = 投递失败（error 字段含原因） */
+  status: 'ok' | 'skipped' | 'error'
+  error: string | null
+}
+
+export interface NotifyTestResult {
+  channels: NotifyTestChannelResult[]
+  /** 未配置任何渠道时返回 '未配置渠道' */
+  note?: string
 }
 
 export const scheduleApi = {
