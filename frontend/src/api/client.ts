@@ -7,6 +7,7 @@ import type {
   BackupImportResult,
   DataSource,
   FileAsset,
+  FileBatchDeleteResult,
   FileRefs,
   FileStats,
   Flow,
@@ -651,6 +652,12 @@ export const filesApi = {
   /** Run48-E：批量清理无引用文件（管理员传 allUsers=true 清全量；无孤儿幂等返回 deleted=0） */
   cleanupOrphans: (allUsers = false) =>
     api<{ deleted: number }>(`/api/files/cleanup-orphans${allUsers ? '?all_users=true' : ''}`, { method: 'POST' }),
+  /** Run51-D：批量删除（ids 数组非空 ≤100；逐条归属/引用检查，被引用或他人文件跳过并在 details 报告；force 同单删语义） */
+  batchDelete: (ids: number[], force = false) =>
+    api<FileBatchDeleteResult>('/api/files/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids, force }),
+    }),
 }
 
 /** E4：AI 辅助生成流程（自然语言 → DSL，OpenAI 兼容接口；未配置时后端 501） */

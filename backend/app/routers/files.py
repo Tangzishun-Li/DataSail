@@ -24,6 +24,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..audit import RESOURCE_FILE, client_ip, write_audit
@@ -31,7 +32,7 @@ from ..db import get_db
 from ..engine.nodes import EXCEL_EXTENSIONS, parse_excel_bytes
 from ..models import FileAsset, Flow, User
 from ..schemas import FileRename
-from .deps import get_current_user, get_owned_or_404
+from .deps import can_access, get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/files", tags=["files"])
 
@@ -216,6 +217,76 @@ def cleanup_orphans(
     )
     db.commit()
     return {"deleted": deleted}
+
+
+class BatchFileDeleteBody(BaseModel):
+    """Run51-D 批量删除文件请求体：ids 数组（非空 ≤100），force 语义同单删。"""
+
+    ids: list[int]
+    force: bool = False
+
+
+@router.post("/batch-delete")
+def batch_delete_files(
+    body: BatchFileDeleteBody,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """批量删除文件（Run51-D）：ids 数组，逐条归属校验 + 引用检查，返回 {deleted, skipped, details}。
+
+    - 非空 ≤100；同请求内重复 id 只处理一次（同 Run47-E testcases batch-delete 先例）；
+    - 逐条校验：不存在 → skipped(not_found)；他人文件 → skipped(forbidden)——批量
+      场景不抛 404（否则一条越权就毁掉整批），静默跳过并报告，口径与单删
+      get_owned_or_404 的 can_access 一致（管理员可删任意用户文件）；
+    - 每条删除前引用检查：被 excel_source 节点引用且未显式 force → skipped(referenced)，
+      force=true 语义同单删（DELETE /{id}?force=true，引用它的流程运行时才报错）；
+    - 审计：每个被删文件落一行 action=file_delete / resource=file / batch=True，
+      detail 带 deleted/skipped 计数（对齐 Run47-E testcases batch-delete 先例）；
+    - 与 Run48-E cleanup-orphans 的分工：cleanup 只清「无引用」文件（一键清孤儿），
+      本端点按显式勾选批量删（含带引用文件须 force），两个入口互不替代。
+    """
+    if not body.ids:
+        raise HTTPException(status_code=422, detail="ids 不能为空")
+    if len(body.ids) > 100:
+        raise HTTPException(status_code=422, detail="一次最多删除 100 个文件")
+    seen: set[int] = set()
+    doomed: list[FileAsset] = []
+    skipped: list[dict[str, Any]] = []
+    for file_id in body.ids:
+        if file_id in seen:  # 同一请求内重复 id 只处理一次
+            continue
+        seen.add(file_id)
+        asset = db.get(FileAsset, file_id)
+        if asset is None:
+            skipped.append({"id": file_id, "filename": None, "reason": "not_found"})
+            continue
+        if not can_access(user, asset):
+            skipped.append({"id": file_id, "filename": asset.filename, "reason": "forbidden"})
+            continue
+        refs = _find_file_refs(db, user, file_id)
+        if refs and not body.force:
+            skipped.append({"id": file_id, "filename": asset.filename, "reason": "referenced"})
+            continue
+        doomed.append(asset)
+    for asset in doomed:
+        write_audit(
+            db,
+            user,
+            "file_delete",
+            RESOURCE_FILE,
+            asset.id,
+            {
+                "batch": True,
+                "deleted": len(doomed),
+                "skipped": len(skipped),
+                "force": body.force,
+            },
+            ip=client_ip(request),
+        )
+        db.delete(asset)
+    db.commit()
+    return {"deleted": len(doomed), "skipped": len(skipped), "details": skipped}
 
 
 @router.post("", status_code=201)
