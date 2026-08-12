@@ -142,6 +142,12 @@ _MIGRATE_COLUMNS = {
         "secret_prefix": "VARCHAR(16)",
         "secret_created_at": "DATETIME",
     },
+    # Run36-B：Webhook 投递手动重试——关联运行 + 重试标记（存量库补列；
+    # 老记录 run_id/retried_at 为 NULL：不可重试，前端不显示「重试」按钮）
+    "webhook_deliveries": {
+        "run_id": "INTEGER",
+        "retried_at": "DATETIME",
+    },
     # Run 13：运行详情页（完整入参 / 节点耗时瀑布）+ S2 运行详情快照 + D2 数据对账快照
     # L2：运行取消标记（取消端点落库双保险）
     # L3：定时任务归属列（存量库补列；旧定时运行记录为 NULL，不回填）
