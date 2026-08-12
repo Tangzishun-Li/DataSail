@@ -8,6 +8,8 @@ import type { RFNodeData } from '../lib/dsl'
 import { analyzeSqlParams, undeclaredParams, wireUnmappedParams } from '../lib/sqlParams'
 import type { SqlParamInfo } from '../lib/sqlParams'
 import { formatSql } from '../lib/sqlFormat'
+import { clearRecentSqls, loadRecentSqls, pushRecentSql, RECENT_SQLS_MAX } from '../lib/recentSqls'
+import type { RecentSql } from '../lib/recentSqls'
 import { toast } from '../lib/toast'
 import { MultiSelect, Segmented, Select, Toggle } from './ui'
 import { Skeleton } from '../lib/motion'
@@ -557,6 +559,8 @@ function SqlEditor({
   known,
   insertRef,
   tables,
+  onCommit,
+  toolbarExtra,
 }: {
   value: string
   onChange: (v: string) => void
@@ -568,6 +572,10 @@ function SqlEditor({
   insertRef: { current: ((text: string) => void) | null }
   /** 补全数据：当前 SQL 节点所选数据源的表结构（表 → 字段/类型）；null/空 = 静默不弹 */
   tables?: TableSchema[] | null
+  /** Run37-B：失焦提交（记录最近 SQL 的钩子——只在用户离开编辑区时触发，不存中间输入） */
+  onCommit?: (v: string) => void
+  /** Run37-B：工具栏额外控件（「最近」下拉） */
+  toolbarExtra?: ReactNode
 }) {
   const taRef = useRef<HTMLTextAreaElement>(null)
   const preRef = useRef<HTMLPreElement>(null)
@@ -825,7 +833,9 @@ function SqlEditor({
   return (
     <>
       {/* Run34-C：编辑器工具栏——格式化（轻量排版，{{参数}}/字符串字面量/注释原样保留） */}
+      {/* Run37-B：「最近」下拉（toolbarExtra）位于格式化左侧 */}
       <div className="mb-1 flex items-center justify-end">
+        {toolbarExtra}
         <button
           type="button"
           data-testid="sql-format-btn"
@@ -886,7 +896,11 @@ function SqlEditor({
         }}
         onKeyUp={(e) => refreshCompletion(e.currentTarget.value, e.currentTarget.selectionStart)}
         onKeyDown={onKeyDown}
-        onBlur={() => setPopup(null)}
+        onBlur={(e) => {
+          setPopup(null)
+          // Run37-B：失焦提交——只在用户离开编辑区时记录最近 SQL（不存中间输入）
+          onCommit?.(e.currentTarget.value)
+        }}
       />
       {popup && popup.items.length > 0 && (
         <div
@@ -914,6 +928,109 @@ function SqlEditor({
       )}
       </div>
     </>
+  )
+}
+
+/* ---------- Run37-B：SQL「最近」下拉——localStorage 历史，失焦提交才记录，点击一键回填 ---------- */
+const RECENT_PANEL_W = 320
+const RECENT_PANEL_MAX_H = 288
+
+function RecentSqlDropdown({ onPick }: { onPick: (sql: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const [recents, setRecents] = useState<RecentSql[]>(() => loadRecentSqls())
+  /** 面板视口坐标（跟随按钮，固定定位逃出属性面板滚动容器，同补全浮层做法） */
+  const [anchor, setAnchor] = useState<{ top: number; left: number } | null>(null)
+  const btnRef = useRef<HTMLButtonElement>(null)
+
+  const toggle = () => {
+    if (!open) {
+      setRecents(loadRecentSqls()) // 每次打开重新读盘（跨面板/刷新后同步）
+      const r = btnRef.current?.getBoundingClientRect()
+      if (r) {
+        let top = r.bottom + 4
+        if (top + RECENT_PANEL_MAX_H > window.innerHeight) top = Math.max(4, r.top - RECENT_PANEL_MAX_H - 4)
+        setAnchor({ top, left: Math.max(8, r.right - RECENT_PANEL_W) })
+      }
+    }
+    setOpen(!open)
+  }
+
+  const pick = (sql: string) => {
+    setOpen(false)
+    onPick(sql)
+  }
+
+  const clear = () => {
+    clearRecentSqls()
+    setRecents([])
+  }
+
+  return (
+    <div
+      className="relative mr-1"
+      onBlur={(e) => {
+        // 焦点离开按钮+面板整体（relatedTarget 在外部）→ 收起
+        if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) setOpen(false)
+      }}
+    >
+      <button
+        ref={btnRef}
+        type="button"
+        data-testid="sql-recent-btn"
+        onClick={toggle}
+        title="最近使用的 SQL（仅保存在本浏览器，失焦提交时记录）"
+        className="flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)] transition-colors hover:text-[var(--text)]"
+      >
+        <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="6.2" />
+          <path d="M8 4.6V8l2.4 1.4" />
+        </svg>
+        最近
+        {recents.length > 0 && (
+          <span className="badge shrink-0 !px-1 !py-0 !text-[9px]">{recents.length}</span>
+        )}
+      </button>
+      {open && anchor && (
+        <div
+          data-testid="sql-recent-panel"
+          className="z-50 overflow-y-auto rounded-md border border-[var(--border)] bg-[var(--bg-panel)] p-1 shadow-xl"
+          style={{ position: 'fixed', top: anchor.top, left: anchor.left, width: RECENT_PANEL_W, maxHeight: RECENT_PANEL_MAX_H }}
+          onMouseDown={(e) => e.preventDefault()} /* 保持按钮焦点：面板内点击不触发编辑器失焦提交 */
+        >
+          {recents.length === 0 ? (
+            <div className="px-2 py-2 text-[11px] text-[var(--text-3)]">
+              暂无最近 SQL（编辑 SQL 后失焦自动记录，仅保存在本浏览器）
+            </div>
+          ) : (
+            <>
+              {recents.map((e, i) => (
+                <button
+                  key={`${e.ts}-${i}`}
+                  type="button"
+                  data-testid="sql-recent-item"
+                  title={e.sql} /* 完整内容 tooltip（截断行悬停可读全量） */
+                  onClick={() => pick(e.sql)}
+                  className="flex w-full items-center gap-2 rounded px-2 py-1 text-left font-mono text-[11px] text-[var(--text-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                >
+                  <span className="truncate">{e.sql.replace(/\s+/g, ' ').trim()}</span>
+                </button>
+              ))}
+              <div className="mt-1 flex items-center justify-between border-t border-[var(--border)] px-1 pt-1">
+                <span className="text-[9px] text-[var(--text-3)]">最多 {RECENT_SQLS_MAX} 条 · 仅本浏览器</span>
+                <button
+                  type="button"
+                  data-testid="sql-recent-clear"
+                  onClick={clear}
+                  className="rounded px-1.5 py-0.5 text-[10px] text-[var(--text-warn)] transition-colors hover:bg-[var(--warn)]/10"
+                >
+                  清空历史
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -1142,6 +1259,18 @@ function SqlSourceEditor({
             known={known}
             insertRef={insertRef}
             tables={tables}
+            /* Run37-B：失焦提交 → 记录最近 SQL（去重置顶/上限 10/容量防膨胀）；{{param}} 模板原样保存 */
+            onCommit={(v) => {
+              pushRecentSql(v)
+            }}
+            toolbarExtra={
+              <RecentSqlDropdown
+                onPick={(sql) => {
+                  /* 一键回填：与手动输入同路径（patchCfg 自动刷新参数提取/补全，Run32-A/Run31-A 共存） */
+                  patchCfg({ sql })
+                }}
+              />
+            }
           />
         </Field>
       </Section>
