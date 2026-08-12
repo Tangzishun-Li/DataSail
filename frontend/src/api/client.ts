@@ -538,6 +538,31 @@ export const usersApi = {
       method: 'POST',
       body: JSON.stringify({ rows }),
     }),
+  /** Run46-B 用户列表导出（CSV，仅管理员；账号盘点/审计）。沿用当前筛选态
+   * （keyword/role/status 与列表页前端筛选链同口径，不传=全量），返回原始
+   * Response 供 blob 下载；文件名为 users_YYYYMMDD_HHMMSS.csv（UTF-8 BOM，Excel 直接打开） */
+  exportCsv: async (params: { keyword?: string; role?: string; status?: string }) => {
+    await apiReady
+    const qs = new URLSearchParams()
+    if (params.keyword) qs.set('keyword', params.keyword)
+    if (params.role) qs.set('role', params.role)
+    if (params.status) qs.set('status', params.status)
+    const q = qs.toString()
+    const headers: Record<string, string> = {}
+    const token = getToken()
+    if (token) headers['Authorization'] = `Bearer ${token}`
+    const res = await fetch(`${apiBase}/api/users/export${q ? `?${q}` : ''}`, { headers })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        detail = (await res.json()).detail || detail
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(res.status, detail)
+    }
+    return res
+  },
 }
 
 export const dataSourceApi = {

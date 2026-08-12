@@ -125,6 +125,8 @@ export default function UsersPage() {
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [batchBusy, setBatchBusy] = useState(false)
   const [batchDisableOpen, setBatchDisableOpen] = useState(false)
+  /** Run46-B 导出 CSV：请求中禁用「导出 CSV」按钮防重复点击 */
+  const [exporting, setExporting] = useState(false)
   const me = getMe()
   /** D2：列表加载态 / 加载失败态 */
   const [loading, setLoading] = useState(true)
@@ -410,6 +412,35 @@ export default function UsersPage() {
     else toast.error('复制失败，请手动选择复制')
   }
 
+  /** Run46-B 导出 CSV：沿用当前筛选态（搜索词/角色/状态），blob + a[download] 触发下载；
+   *  导出中禁用按钮防重复点击；失败 toast。 */
+  const exportCsv = async () => {
+    if (exporting) return
+    setExporting(true)
+    try {
+      const res = await usersApi.exportCsv({
+        keyword: query.trim() || undefined,
+        role: roleFilter === 'all' ? undefined : roleFilter,
+        status: statusFilter === 'all' ? undefined : statusFilter,
+      })
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      const now = new Date()
+      const pad = (n: number) => String(n).padStart(2, '0')
+      a.download = `users_${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}.csv`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch (err: any) {
+      toast.error(err.message || '导出失败')
+    } finally {
+      setExporting(false)
+    }
+  }
+
   return (
     <div className="mx-auto max-w-6xl p-6">
       {/* 页面标题区：标题 + 说明 */}
@@ -420,6 +451,18 @@ export default function UsersPage() {
             管理员可创建用户、重置密码、调整角色与启停账号。普通用户登录后仅能看到自己创建的资源（数据源 / 流程 / API Key / 定时任务）。
           </p>
         </div>
+        {/* Run46-B 导出 CSV 入口：沿用当前筛选态导出，导出中禁用防重复点击（页面本就仅管理员可访问） */}
+        {me?.is_admin && (
+          <button
+            onClick={exportCsv}
+            disabled={exporting}
+            className="btn px-4"
+            title="导出当前筛选条件下的用户列表为 CSV（UTF-8 BOM，Excel 可直接打开）"
+            data-testid="btn-export-csv"
+          >
+            {exporting ? '导出中…' : '导出 CSV'}
+          </button>
+        )}
         {/* Run43-D 批量导入入口（页面本就仅管理员可访问；此处按角色再兜一道） */}
         {me?.is_admin && (
           <button
