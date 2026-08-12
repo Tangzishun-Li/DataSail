@@ -109,6 +109,34 @@ function ensureCanvasStyles() {
 .ds-flow-canvas.ds-hide-branch-labels .react-flow__edge-textwrapper {
   display: none;
 }
+/* ---- Run33-B 连线重连：端点拖点 hover 显现（跟随边两端），拖动期间弱化其余连线聚焦操作 ---- */
+.ds-flow-canvas .react-flow__edge-updater {
+  cursor: move;
+}
+.ds-flow-canvas .react-flow__edge:hover .react-flow__edge-updater,
+.ds-flow-canvas .react-flow__edge-updater:hover {
+  fill: var(--accent);
+  fill-opacity: 0.35;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+.ds-flow-canvas.ds-reconnecting .react-flow__edge {
+  opacity: 0.3;
+}
+.ds-flow-canvas.ds-reconnecting .react-flow__edge:hover {
+  opacity: 1;
+}
+/* 拖动连线/重连期间悬停端口有效性着色（xyflow 原生 valid/invalid 类，未连接时无副作用） */
+.ds-flow-canvas .react-flow__handle.valid {
+  background: #10b981;
+  border-color: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.35);
+}
+.ds-flow-canvas .react-flow__handle.invalid {
+  background: #ef4444;
+  border-color: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.35);
+}
 @media (prefers-reduced-motion: reduce) {
   .ds-flow-canvas .react-flow__node { transition: none !important; }
   .ds-zoom-controls button { transition: none; }
@@ -526,6 +554,15 @@ export default function FlowCanvas({
   const dslRef = useRef(dsl)
   dslRef.current = dsl
 
+  /* ---------- Run33-B：连线重连（拖连线端点改连其他节点） ----------
+   * reconnectingEdgeRef：重连中的边（onReconnectStart 记入 / onReconnectEnd 清空）。
+   * isValidConnection 在拖动期间实时校验每个悬停端口，需要知道「当前被重连的边」：
+   * - 排除该边自身（拖回原端点不算重复连线 / 不算第二入边，否则悬停原端点就报错刷 toast）；
+   * - 「是/否」条件分支出边重连目标端时放行分支源校验（条件随边保留，起点固定）。
+   * reconnecting state：画布 .ds-reconnecting 类（弱化其他连线，聚焦被重连边）。 */
+  const reconnectingEdgeRef = useRef<Edge | null>(null)
+  const [reconnecting, setReconnecting] = useState(false)
+
   /* ---------- C5 分组状态 ---------- */
   const [groups, setGroups] = useState<FlowGroup[]>([])
   const groupsRef = useRef<FlowGroup[]>([])
@@ -854,21 +891,30 @@ export default function FlowCanvas({
 
   const isValidConnection = useCallback(
     (conn: Connection | Edge) => {
+      /* Run33-B：重连中排除「被重连的边自身」——拖回原端点（无变化）不算重复连线/第二入边；
+       * 「是/否」条件分支出边重连目标端时放行分支源校验（条件随边保留）。 */
+      const reconnectingEdge = reconnectingEdgeRef.current
+      const skipId = reconnectingEdge?.id ?? null
+      const conditionedReconnect =
+        reconnectingEdge !== null &&
+        (reconnectingEdge.label === '是' || reconnectingEdge.label === '否') &&
+        conn.source === reconnectingEdge.source
       // 1) 禁止自环
       if (conn.source === conn.target) {
         if (onValidationError) onValidationError('不能连接节点自身')
         return false
       }
-      // 2) 禁止重复连线（同源同目标）
-      const dup = edges.some((e) => e.source === conn.source && e.target === conn.target)
+      // 2) 禁止重复连线（同源同目标；重连中不计被重连的边自身）
+      const dup = edges.some((e) => e.id !== skipId && e.source === conn.source && e.target === conn.target)
       if (dup) {
         if (onValidationError) onValidationError('这两个节点之间已有连线')
         return false
       }
-      // 3) 分支节点作为源时，必须走「是/否」出边（在连线属性里设置）
+      // 3) 分支节点作为源时，必须走「是/否」出边（在连线属性里设置）。
+      //    重连既有「是/否」边到其原源节点（= 拖另一端改目标）时放行：条件随边保留。
       const srcNode = nodes.find((n) => n.id === conn.source)
       const srcData = srcNode?.data as RFNodeData | undefined
-      if (srcData?.nodeType === 'branch') {
+      if (srcData?.nodeType === 'branch' && !conditionedReconnect) {
         if (onValidationError) onValidationError('分支节点的连线请使用「是/否」出边，在面板中切换')
         return false
       }
@@ -876,7 +922,7 @@ export default function FlowCanvas({
       const tgtNode = nodes.find((n) => n.id === conn.target)
       const tgtData = tgtNode?.data as RFNodeData | undefined
       if (tgtData?.nodeType === 'branch') {
-        const hasIncoming = edges.some((e) => e.target === conn.target)
+        const hasIncoming = edges.some((e) => e.id !== skipId && e.target === conn.target)
         if (hasIncoming) {
           if (onValidationError) onValidationError('条件分支节点只能有一条入边')
           return false
@@ -886,7 +932,7 @@ export default function FlowCanvas({
       const tgtNode2 = nodes.find((n) => n.id === conn.target)
       const tgtData2 = tgtNode2?.data as RFNodeData | undefined
       if (tgtData2?.nodeType !== 'union') {
-        const hasIncoming = edges.some((e) => e.target === conn.target)
+        const hasIncoming = edges.some((e) => e.id !== skipId && e.target === conn.target)
         if (hasIncoming) {
           if (onValidationError) onValidationError('每个节点只接受一条入边（集合运算节点除外）')
           return false
@@ -909,6 +955,70 @@ export default function FlowCanvas({
     },
     [nodes, edges, setEdges, emit, isValidConnection, pushHistory]
   )
+
+  /* ---------- Run33-B：连线重连（拖连线端点改连其他节点/端口） ----------
+   * xyflow 在拖动期间用 isValidConnection 实时校验悬停端口（无效端口直接不可落点）；
+   * 松手落在有效端口 → onReconnect(edge, connection)。校验沿用 onConnect 同款规则，
+   * 另加两条重连专属规则：
+   * - 「是/否」条件分支出边只允许改目标端（起点固定为分支节点，条件随边保留）；
+   * - 禁用节点（Run32-C disabled）不可作为重连目标。
+   * 落点无效 / 校验拒绝时 xyflow 或本处不写 edges，连线自动恢复原状（reject 并恢复）。 */
+  const onReconnect = useCallback(
+    (edge: Edge, conn: Connection) => {
+      // 无变化（拖回原端点）：不产生历史、不触发保存，仅选中该连线作反馈
+      if (
+        conn.source === edge.source &&
+        conn.target === edge.target &&
+        (conn.sourceHandle ?? null) === (edge.sourceHandle ?? null) &&
+        (conn.targetHandle ?? null) === (edge.targetHandle ?? null)
+      ) {
+        setSelected({ kind: 'edge', id: edge.id })
+        return
+      }
+      // 条件分支出边（label 是/否）：起点固定为分支节点，只允许拖目标端
+      if ((edge.label === '是' || edge.label === '否') && conn.source !== edge.source) {
+        if (onValidationError) onValidationError('分支「是/否」连线的起点固定，请拖另一端改连目标')
+        return
+      }
+      // 禁用节点不可作为重连目标（Run32-C disabled；只拦被改动的那一端）
+      const changedNodeId = conn.source !== edge.source ? conn.source : conn.target
+      const changedNode = nodes.find((n) => n.id === changedNodeId)
+      if (changedNode && (changedNode.data as RFNodeData)?.disabled === true) {
+        if (onValidationError) onValidationError('已禁用节点不能作为连线目标')
+        return
+      }
+      // 其余沿用 onConnect 同款规则（重复连线/入边上限/分支源与目标等，失败 toast）
+      if (!isValidConnection({ ...conn })) return
+      pushHistory()
+      const next = edges.map((e) =>
+        e.id === edge.id
+          ? {
+              ...e,
+              source: conn.source,
+              target: conn.target,
+              sourceHandle: conn.sourceHandle ?? undefined,
+              targetHandle: conn.targetHandle ?? undefined,
+            }
+          : e
+      )
+      setEdges(next)
+      emit(nodes, next)
+      setSelected({ kind: 'edge', id: edge.id })
+    },
+    [nodes, edges, setEdges, emit, isValidConnection, pushHistory, onValidationError]
+  )
+
+  /* 重连开始/结束：记录被重连边（isValidConnection 放行「是/否」源端校验、排除自身），
+   * 画布加 .ds-reconnecting 类弱化其他连线聚焦当前操作。 */
+  const onReconnectStart = useCallback((_e: React.MouseEvent, edge: Edge) => {
+    reconnectingEdgeRef.current = edge
+    setReconnecting(true)
+  }, [])
+
+  const onReconnectEnd = useCallback(() => {
+    reconnectingEdgeRef.current = null
+    setReconnecting(false)
+  }, [])
 
   const onNodeClick = useCallback((e: React.MouseEvent, node: Node) => {
     // 阻止冒泡到画布 onClick（否则选中会被立即清除）
@@ -2323,7 +2433,7 @@ export default function FlowCanvas({
 
       {/* 画布 */}
       <div
-        className={`ds-flow-canvas relative min-w-0 flex-1${branchLabelsOn ? '' : ' ds-hide-branch-labels'}`}
+        className={`ds-flow-canvas relative min-w-0 flex-1${branchLabelsOn ? '' : ' ds-hide-branch-labels'}${reconnecting ? ' ds-reconnecting' : ''}`}
         onClick={onPaneClick}
         onDoubleClick={onPaneDoubleClick}
       >
@@ -2334,6 +2444,12 @@ export default function FlowCanvas({
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}
           isValidConnection={isValidConnection}
+          /* Run33-B：连线重连——连线两端出现隐形拖点，拖到其他节点的同名/异名端口改连；
+             onReconnectStart/End 提供视觉反馈（画布 .ds-reconnecting 类） */
+          edgesReconnectable
+          onReconnect={onReconnect}
+          onReconnectStart={onReconnectStart}
+          onReconnectEnd={onReconnectEnd}
           onNodeClick={onNodeClick}
           onEdgeClick={onEdgeClick}
           onNodeContextMenu={onNodeContextMenu}
