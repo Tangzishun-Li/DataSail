@@ -125,11 +125,15 @@ def resolve_open_caller(
     authorization: str = Header(default=""),
     x_api_key: str = Header(default=""),
     db: Session = Depends(get_db),
+    request: Request = None,  # noqa: ANN001 — FastAPI 注入；旧版不支持 Request | None 依赖
+    flow_id: int | None = None,
 ) -> tuple[str, ApiKey | User]:
     """开放端口调用方：API Key 或登录态（JWT）均可，返回 ("key", ApiKey) 或 ("user", User)。
 
     外部调用方用 API Key（与账号完全隔离）；站内「调试台」用登录态直接调，
     流程归属校验由调用方负责（与 debug-run 同级权限，不越权）。
+    Run32-D：鉴权失败（缺凭证/无效 Key/JWT）在此落审计（action=open_auth_fail，
+    IP 必记），失败发生在依赖解析期、路由体不会执行，审计行独立 commit。
     """
     token = ""
     if authorization.startswith("Bearer "):
@@ -137,6 +141,7 @@ def resolve_open_caller(
     elif x_api_key:
         token = x_api_key
     if not token:
+        _audit_open_auth_fail(db, request, flow_id, "缺少 API Key 或登录凭证")
         raise HTTPException(status_code=401, detail="缺少 API Key 或登录凭证")
     # 1) API Key 优先（哈希查找）
     key_hash = hashlib.sha256(token.encode()).hexdigest()
@@ -149,4 +154,32 @@ def resolve_open_caller(
         user = db.get(User, int(payload["sub"]))
         if user and user.is_active:
             return ("user", user)
+    _audit_open_auth_fail(db, request, flow_id, "API Key 无效或登录已过期")
     raise HTTPException(status_code=401, detail="API Key 无效或登录已过期")
+
+
+def _audit_open_auth_fail(
+    db: Session, request: Request | None, flow_id: int | None, reason: str
+) -> None:
+    """开放端口鉴权失败审计：action=open_auth_fail，resource_id=flow_id，IP 必记。
+
+    Run32-D 节流设计：失败时 Key 未知（哈希未命中），无法按 Key 归类，
+    按 IP 节流（同 IP 每分钟最多 1 条）——恶意探测（错 Key 轮换）不会撑爆
+    audit_logs，而每次探测的 IP/时间/原因故事首条即被记录，配合登录限速兜底。
+    独立 commit：依赖解析失败的请求路由体不会执行，不 commit 审计行会随
+    session 关闭丢失。
+    """
+    from ..audit import RESOURCE_OPEN, client_ip, write_audit_throttled
+
+    ip = client_ip(request)
+    write_audit_throttled(
+        db,
+        bucket=f"open:authfail:{ip}",
+        user=None,
+        action="open_auth_fail",
+        resource_type=RESOURCE_OPEN,
+        resource_id=flow_id,
+        detail={"ip": ip, "reason": reason},
+        ip=ip,
+    )
+    db.commit()

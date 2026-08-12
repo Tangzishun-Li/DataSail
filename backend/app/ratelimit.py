@@ -54,3 +54,14 @@ def check_rate_limit(key: str, limit_per_minute: int) -> tuple[bool, int]:
         return False, 0
     dq.append(now)
     return True, limit_per_minute - len(dq)
+
+
+def reset_rate_limits() -> None:
+    """清空内存限流/节流计数（测试隔离用；生产不调用）。
+
+    内存通道的滑动窗口跨测试累积会污染断言（如审计节流同 key+flow 每分钟
+    1 条的上限语义），各测试间清理一次。Redis 计数器带 120s TTL 自过期，
+    无需（也不应）在生产清理。
+    """
+    _mem.clear()
+    _mem_lock_holder.clear()

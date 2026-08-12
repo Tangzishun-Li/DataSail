@@ -483,6 +483,9 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   enable: '启用',
   disable: '禁用',
   rotate: '轮换',
+  open_execute: '开放端口调用',
+  open_auth_fail: '开放端口鉴权失败',
+  open_doc: '开放端口文档',
 }
 
 /** 资源类型 → 中文标签（与后端 resource_type 取值对齐） */
@@ -494,6 +497,7 @@ export const AUDIT_RESOURCE_LABEL: Record<string, string> = {
   api_key: 'API Key',
   user: '用户',
   schedule: '定时任务',
+  open: '开放端口',
 }
 
 // ---------- 运行监控统计 ----------
