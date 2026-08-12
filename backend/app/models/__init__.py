@@ -151,7 +151,10 @@ class Flow(Base):
         back_populates="flow", cascade="all, delete-orphan"
     )
     schedules: Mapped[list["FlowSchedule"]] = relationship(
-        back_populates="flow", cascade="all, delete-orphan"
+        # Run41-B：调度链新增 downstream_flow_id 外键 → 必须显式指定 flow_id 才能
+        # 消除「多条外键路径」歧义（flow_schedules 现在有 flow_id 与 downstream_flow_id 两条到 flows 的 FK）
+        back_populates="flow", cascade="all, delete-orphan",
+        foreign_keys="FlowSchedule.flow_id",
     )
     testcases: Mapped[list["FlowTestCase"]] = relationship(
         back_populates="flow", cascade="all, delete-orphan"
@@ -266,11 +269,15 @@ class FlowSchedule(Base):
     # 企微/钉钉/通用 Webhook）；false = 该任务失败不推外部渠道（站内通知保留）。
     # 存量库由 db._migrate_columns 补列，NOT NULL DEFAULT 1 保证升级后行为不变。
     notify_on_failure: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Run41-B：调度链——本调度运行成功后自动触发下游流程一次（source='schedule'，
+    # 参数同名透传，链深度上限 5）。NULL = 不触发。指向自身/成环（A→B→A）由
+    # 创建/更新接口 DFS 校验拒绝；存量库由 db._migrate_columns 补列（NULL = 不触发）。
+    downstream_flow_id: Mapped[int | None] = mapped_column(ForeignKey("flows.id"), nullable=True)
     owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
 
-    flow: Mapped[Flow] = relationship(back_populates="schedules")
+    flow: Mapped[Flow] = relationship(back_populates="schedules", foreign_keys="FlowSchedule.flow_id")
     owner: Mapped[User | None] = relationship()
 
 

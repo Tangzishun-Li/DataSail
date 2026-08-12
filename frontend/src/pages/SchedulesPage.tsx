@@ -389,6 +389,8 @@ export default function SchedulesPage() {
     notify_on_failure: true,
     max_retries: 0,
     retry_delay_minutes: 5,
+    // Run41-B：调度链——完成后触发下游流程（'' = 不触发）
+    downstream_flow_id: '',
   })
 
   // 弹窗
@@ -446,6 +448,38 @@ export default function SchedulesPage() {
   }
 
   const publishedFlows = useMemo(() => flows.filter((f) => f.current_version), [flows])
+
+  /* Run41-B：调度链下游候选——排除自身与环目标（A→B→A）。
+     环判定：沿「流程 → 其调度声明的 downstream」边做 DFS，从候选出发能回到
+     本调度所在流程即成环；正在编辑的调度自身不参与（其旧下游将被新值替换）。
+     仅按当前可见调度列表做最佳努力排除，保存时服务端 DFS 仍是最终裁决。 */
+  const downstreamOptions = useMemo(() => {
+    const ownFlow = Number(form.flow_id) || 0
+    const adj = new Map<number, number[]>()
+    for (const s of items) {
+      if (editing && s.id === editing.id) continue
+      if (!s.downstream_flow_id) continue
+      const arr = adj.get(s.flow_id) ?? []
+      arr.push(s.downstream_flow_id)
+      adj.set(s.flow_id, arr)
+    }
+    const isCycleTarget = (candidate: number): boolean => {
+      if (!ownFlow) return false
+      const seen = new Set<number>()
+      const stack = [candidate]
+      while (stack.length) {
+        const f = stack.pop()!
+        if (f === ownFlow) return true
+        if (seen.has(f)) continue
+        seen.add(f)
+        stack.push(...(adj.get(f) ?? []))
+      }
+      return false
+    }
+    return publishedFlows
+      .filter((f) => f.id !== ownFlow && !isCycleTarget(f.id))
+      .map((f) => ({ id: f.id, name: f.name }))
+  }, [publishedFlows, items, form.flow_id, editing])
 
   /** Run23-A：请求序号防竞态——搜索/筛选快速连发时只采纳最后一次响应的结果 */
   const listReqRef = useRef(0)
@@ -507,7 +541,7 @@ export default function SchedulesPage() {
 
   const openCreate = () => {
     setEditing(null)
-    setForm({ name: '', flow_id: '', version: '', cron: '0 9 * * *', tz: 'Asia/Shanghai', params: '{}', enabled: true, notify_on_failure: true, max_retries: 0, retry_delay_minutes: 5 })
+    setForm({ name: '', flow_id: '', version: '', cron: '0 9 * * *', tz: 'Asia/Shanghai', params: '{}', enabled: true, notify_on_failure: true, max_retries: 0, retry_delay_minutes: 5, downstream_flow_id: '' })
     setVersions([])
     setFormOpen(true)
   }
@@ -525,6 +559,7 @@ export default function SchedulesPage() {
       notify_on_failure: s.notify_on_failure ?? true,
       max_retries: s.max_retries ?? 0,
       retry_delay_minutes: s.retry_delay_minutes ?? 5,
+      downstream_flow_id: s.downstream_flow_id ? String(s.downstream_flow_id) : '',
     })
     loadVersions(String(s.flow_id))
     setFormOpen(true)
@@ -578,6 +613,8 @@ export default function SchedulesPage() {
         notify_on_failure: form.notify_on_failure,
         max_retries: Number(form.max_retries) || 0,
         retry_delay_minutes: Number(form.retry_delay_minutes) || 5,
+        // Run41-B：调度链下游（'' = 不触发；服务端兜底环/自指校验）
+        downstream_flow_id: form.downstream_flow_id ? Number(form.downstream_flow_id) : null,
       }
       if (editing) {
         await scheduleApi.patch(editing.id, body)
@@ -958,6 +995,19 @@ export default function SchedulesPage() {
                       <span className="font-medium text-[var(--text)]">{s.flow_name}</span>
                       <span className="font-mono text-[11px] text-[var(--text-3)]">#{s.flow_id} · {s.version}</span>
                     </div>
+                    {/* Run41-B：调度链下游箭头徽标（完成成功后自动触发该流程） */}
+                    {s.downstream_flow_id && (
+                      <div className="mt-1 flex items-center gap-1 text-[11px] text-[var(--text-2)]">
+                        <span className="text-[var(--text-3)]">完成后触发</span>
+                        <span
+                          data-testid={`schedule-downstream-${s.id}`}
+                          title={`运行成功后自动触发 #${s.downstream_flow_id} ${s.downstream_flow_name || ''}`}
+                          className="badge whitespace-nowrap text-[10px]"
+                        >
+                          → {s.downstream_flow_name || `#${s.downstream_flow_id}`}
+                        </span>
+                      </div>
+                    )}
                     {/* N5：流程已有更新的已发布版本 → 提示一键更新 */}
                     {s.flow_latest_version && versionNum(s.flow_latest_version) > versionNum(s.version) && (
                       <div className="mt-1 flex items-center gap-1.5">
@@ -1177,7 +1227,8 @@ export default function SchedulesPage() {
                   optionLabels={Object.fromEntries(publishedFlows.map((f) => [String(f.id), `#${f.id} ${f.name}`]))}
                   placeholder={publishedFlows.length === 0 ? '（没有已发布流程）' : '选择流程…'}
                   onChange={(v) => {
-                    setForm({ ...form, flow_id: v, version: '' })
+                    // Run41-B：换流程时清空下游选择（下游语义相对当前流程，防旧选择不再合法）
+                    setForm({ ...form, flow_id: v, version: '', downstream_flow_id: '' })
                     loadVersions(v)
                   }}
                 />
@@ -1194,6 +1245,23 @@ export default function SchedulesPage() {
                   onChange={(v) => setForm({ ...form, version: v })}
                   mono
                 />
+              </div>
+            </div>
+            {/* Run41-B：调度链——完成后触发下游流程（数据链 A 产出 → B 消费）。
+                排除自身与环目标（环判定按可见调度列表 DFS 最佳努力，服务端兜底）；
+                选择流程变化时若旧下游不再合法则自动清空（防提交被服务端 400 拒绝） */}
+            <div data-testid="form-downstream">
+              <label className="label">完成后触发流程（调度链，可选）</label>
+              <Select
+                value={form.downstream_flow_id}
+                options={downstreamOptions.map((f) => String(f.id))}
+                optionLabels={Object.fromEntries(downstreamOptions.map((f) => [String(f.id), `#${f.id} ${f.name}`]))}
+                placeholder="不触发下游"
+                onChange={(v) => setForm({ ...form, downstream_flow_id: v })}
+              />
+              <div className="mt-1 text-[11px] text-[var(--text-3)]">
+                本调度运行<strong className="text-[var(--text-2)]">成功</strong>后自动触发该流程一次（失败不触发），
+                参数按同名透传、缺省用默认值；链深度上限 5，指向自身或成环会被拒绝
               </div>
             </div>
             <div>
