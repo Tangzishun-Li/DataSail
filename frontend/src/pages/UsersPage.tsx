@@ -117,6 +117,9 @@ export default function UsersPage() {
   const [deleteTarget, setDeleteTarget] = useState<User | null>(null)
   /** Run36-A 行内强制下线：确认弹窗目标（踢掉目标用户全部登录会话） */
   const [revokeTarget, setRevokeTarget] = useState<User | null>(null)
+  /** Run42-A 行内重置两步验证：确认弹窗目标 + 二次确认输入（清除 TOTP + 清空会话） */
+  const [reset2faTarget, setReset2faTarget] = useState<User | null>(null)
+  const [reset2faConfirm, setReset2faConfirm] = useState('')
   /** Run23-D 批量启停：多选集合 / 批量请求中 / 批量禁用确认弹窗 */
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [batchBusy, setBatchBusy] = useState(false)
@@ -293,6 +296,24 @@ export default function UsersPage() {
       load()
     } catch (err: any) {
       toast.error(err.message || '强制下线失败')
+    }
+  }
+
+  /** Run42-A 重置两步验证：清除 TOTP + 清空全部会话（幂等，恢复单步登录），输入用户名二次确认 */
+  const reset2fa = async () => {
+    if (!reset2faTarget || reset2faConfirm !== reset2faTarget.username) return
+    try {
+      const r = await usersApi.reset2fa(reset2faTarget.id)
+      toast.success(
+        r.was_enabled
+          ? `已重置「${reset2faTarget.username}」的两步验证，其全部登录会话已下线`
+          : `「${reset2faTarget.username}」原本未开启两步验证，已确认无 2FA 残留`
+      )
+      setReset2faTarget(null)
+      setReset2faConfirm('')
+      load()
+    } catch (err: any) {
+      toast.error(err.message || '重置两步验证失败')
     }
   }
 
@@ -531,6 +552,12 @@ export default function UsersPage() {
                           <Toggle checked={u.is_active} onChange={() => (u.is_active ? setDisableTarget(u) : toggleActive(u))} />
                         </span>
                         <span className="text-[11px] text-[var(--text-2)]">{u.is_active ? '启用' : '已禁用'}</span>
+                        {/* Run42-A 两步验证徽标：已开启的用户行可见（管理员据此识别可重置对象） */}
+                        {u.totp_enabled && (
+                          <span className="badge badge-blue" title="已开启两步验证">
+                            2FA
+                          </span>
+                        )}
                       </span>
                     </td>
                     {/* Run29-C 最近登录：相对时间（title 悬浮完整绝对时间）；从未登录灰色「从未登录」（空值排序列恒垫底，Run22-D 既有语义）
@@ -572,6 +599,20 @@ export default function UsersPage() {
                         >
                           重置密码
                         </button>
+                        {/* Run42-A 重置两步验证：清除 TOTP + 清空会话（仅已开启 2FA 的用户渲染） */}
+                        {u.totp_enabled && (
+                          <button
+                            onClick={() => {
+                              setReset2faTarget(u)
+                              setReset2faConfirm('')
+                            }}
+                            className="btn btn-ghost px-2 py-1 text-[11px]"
+                            data-testid={`btn-reset-2fa-${u.id}`}
+                            title="清除该用户的两步验证并下线其全部登录会话（用户丢失验证器设备时恢复登录）"
+                          >
+                            重置两步验证
+                          </button>
+                        )}
                         {/* Run30-A 删除：自己与最后管理员行不渲染（后端 400 兜底）；danger 色 + 级联确认弹窗 */}
                         {canDeleteUser(u) && (
                           <button
@@ -727,6 +768,53 @@ export default function UsersPage() {
           onConfirm={revokeSessions}
           onClose={() => setRevokeTarget(null)}
         />
+      )}
+
+      {/* Run42-A 重置两步验证确认：输入目标用户名二次确认（安全敏感操作，防误触/防越权他人账号） */}
+      {reset2faTarget && (
+        <Modal
+          title={`重置两步验证 — ${reset2faTarget.username}`}
+          onClose={() => {
+            setReset2faTarget(null)
+            setReset2faConfirm('')
+          }}
+          footer={
+            <>
+              <button
+                onClick={() => {
+                  setReset2faTarget(null)
+                  setReset2faConfirm('')
+                }}
+                className="btn"
+              >
+                取消
+              </button>
+              <button
+                onClick={reset2fa}
+                disabled={reset2faConfirm !== reset2faTarget.username}
+                className="btn btn-danger"
+                data-testid="btn-reset-2fa-confirm"
+              >
+                重置两步验证
+              </button>
+            </>
+          }
+        >
+          <p className="mb-2 text-[12px] leading-relaxed text-[var(--text-2)]">
+            将清除「{reset2faTarget.username}」的两步验证并下线其全部登录会话：该用户下次登录不再要求验证码（建议尽快重新绑定），已签发的登录态立即失效。此操作立即生效。
+          </p>
+          <label className="block">
+            <span className="label mb-1.5">输入目标用户名以确认</span>
+            <input
+              className="input"
+              value={reset2faConfirm}
+              onChange={(e) => setReset2faConfirm(e.target.value)}
+              data-testid="reset-2fa-confirm-input"
+              autoFocus
+              placeholder={reset2faTarget.username}
+            />
+          </label>
+        </Modal>
       )}
     </div>
   )

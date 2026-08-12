@@ -7,7 +7,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from ..audit import client_ip, write_audit
+from ..audit import RESOURCE_USER, client_ip, write_audit
 from ..db import get_db
 from ..models import (
     ApiKey,
@@ -143,6 +143,56 @@ def revoke_user_sessions(
         user_id, user.username, admin.username, new_version,
     )
     return {"ok": True, "token_version": new_version}
+
+
+@router.post("/{user_id}/reset-2fa")
+def reset_user_2fa(
+    user_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Run42-A 管理员清除两步验证：用户丢失验证器设备时的安全兜底通道。
+
+    - 场景：用户手机丢失 / 验证器 App 重置 → 无法登录（自助解绑需当前验证码）
+      → 管理员重置后恢复单步登录，用户重新登录后可自行重绑；
+    - 与 Run36-A revoke-sessions 语义区分：revoke-sessions 只踢会话不动 2FA；
+      reset-2fa 清 2FA + 清会话双动作——totp_secret 置空、totp_enabled=false，
+      并删除该用户全部 user_sessions 行（防残留会话，已签发 token 立即 401）；
+    - 幂等：目标未启用 2FA 同样返回成功（was_enabled=false，detail 说明），
+      不做 404 区分——「确保该用户无 2FA」是收敛目标；
+    - 审计 action=reset_2fa，detail 带目标 username 与 was_enabled；
+    - 站内通知被重置用户（kind=system）：下次登录可见「两步验证已重置」。
+    """
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    was_enabled = bool(user.totp_enabled)
+    user.totp_secret = None
+    user.totp_enabled = False
+    db.query(UserSession).filter(UserSession.user_id == user.id).delete(
+        synchronize_session=False
+    )
+    write_audit(
+        db, admin, "reset_2fa", RESOURCE_USER, user.id,
+        {"username": user.username, "was_enabled": was_enabled},
+        ip=client_ip(request),
+    )
+    from ..notify import create_notification  # 惰性导入：notify 依赖 models/config，无环
+
+    create_notification(
+        db,
+        user_id=user.id,
+        kind="system",
+        title="两步验证已重置",
+        body="管理员已清除你的两步验证并下线全部登录会话，请重新登录，并尽快在「设置-安全」中重新绑定两步验证。",
+    )
+    db.commit()
+    logger.info(
+        "user 2fa reset user_id=%s username=%r by=%s was_enabled=%s",
+        user_id, user.username, admin.username, was_enabled,
+    )
+    return {"ok": True, "was_enabled": was_enabled}
 
 
 def _batch_set_active(
