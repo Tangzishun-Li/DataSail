@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import copy as _copy
+import hashlib
 import json
 import logging
 import re
+import secrets
 import time as _time
 import urllib.parse
 from collections import defaultdict
@@ -20,14 +22,27 @@ from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..engine.diff import diff_dsl
 from ..engine.dsl import Flow as FlowModel
-from ..models import DataSource, Flow, FlowRun, FlowSchedule, FlowShare, FlowVersion, User
+from ..models import (
+    DataSource,
+    Flow,
+    FlowRun,
+    FlowSchedule,
+    FlowShare,
+    FlowTestCase,
+    FlowVersion,
+    FlowWebhook,
+    User,
+    _now,
+)
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run, row_count
+from ..scheduler import DEFAULT_TZ
 from ..schemas import (
     BatchFlowDeleteRequest,
     BatchFlowTagsRequest,
     DebugRunRequest,
+    DuplicateFlowRequest,
     FlowOut,
     FlowPatch,
     FlowSave,
@@ -40,6 +55,7 @@ from ..schemas import (
     StarPatch,
     _norm_tags,
 )
+from ..security import encrypt_secret
 from ..settings_store import get_flow_version_keep_count
 from ..share import (
     SHARE_DEFAULT_DAYS,
@@ -707,8 +723,27 @@ def set_flow_star(
 
 
 @router.post("/{flow_id}/duplicate", response_model=FlowOut, status_code=201)
-def duplicate_flow(flow_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """复制流程：新 id、新 dsl（节点 id 全部重生成，避免与源流程冲突）、草稿态。"""
+def duplicate_flow(
+    flow_id: int,
+    request: Request,
+    body: DuplicateFlowRequest | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """复制流程：新 id、新 dsl（节点 id 全部重生成，避免与源流程冲突）、草稿态。
+
+    Run49-C：可选携带配套资产（默认全 false = 旧版行为，仅 DSL+描述+标签）：
+    - include_testcases：FlowTestCase 行整体复制——params/expected 深拷贝，owner 归
+      当前用户，last_pass/last_run_at 重置为未运行态（副本从未跑过）；
+    - include_webhook：FlowWebhook 复制但 token / 签名 secret 全部重新生成（旧 URL
+      继续有效、新 URL 独立；避免旧签名密钥随复制泄露），consecutive_failures 归零，
+      校验请求头配置原样继承（值已 Fernet 加密，调用方持明文，PATCH 可随时轮换）；
+    - include_schedules：FlowSchedule 配置整体继承（cron/tz/params/重试/下游链/备注），
+      enabled 保持原值，但 next_run_at=None——副本流程为草稿无已发布版本，调度休眠
+      不触发（tick 仅扫 next_run_at<=now），发布副本后编辑/重新启用即按 cron 重算
+      （沿用调度 PATCH 既有语义）。
+    审计 detail 记录携带项与数量（params/secret 明文绝不落审计）。
+    """
     flow = get_owned_or_404(db, Flow, flow_id, user)
     dsl = _regen_ids(flow.dsl)
     copy = Flow(
@@ -721,9 +756,79 @@ def duplicate_flow(flow_id: int, request: Request, db: Session = Depends(get_db)
     )
     db.add(copy)
     db.flush()
+    include = body or DuplicateFlowRequest()
+    carried: dict[str, Any] = {}
+    if include.include_testcases:
+        cases = (
+            db.query(FlowTestCase)
+            .filter(FlowTestCase.flow_id == flow.id)
+            .order_by(FlowTestCase.id.asc())
+            .all()
+        )
+        for c in cases:
+            db.add(FlowTestCase(
+                flow_id=copy.id,
+                name=c.name,
+                params=_copy.deepcopy(c.params or {}),
+                expected=_copy.deepcopy(c.expected) if c.expected is not None else None,
+                last_pass=None,
+                last_run_at=None,
+                owner_id=user.id,
+            ))
+        carried["testcases"] = len(cases)
+    if include.include_webhook:
+        src = flow.webhook
+        if src is not None:
+            # token/secret 全部重新生成：token 只存哈希（同 webhooks.py create 口径），
+            # secret Fernet 加密存储；旧 token 对应 URL 不受影响
+            token = secrets.token_urlsafe(24)
+            secret = secrets.token_urlsafe(32) if src.secret_enc else None
+            db.add(FlowWebhook(
+                flow_id=copy.id,
+                token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                token_prefix=token[:8],
+                enabled=src.enabled,
+                consecutive_failures=0,
+                created_by=user.id,
+                secret_enc=encrypt_secret(secret) if secret else None,
+                secret_prefix=secret[:6] if secret else None,
+                secret_created_at=_now() if secret else None,
+                require_header_name=src.require_header_name,
+                require_header_value_enc=src.require_header_value_enc,
+            ))
+            carried["webhook"] = True
+    if include.include_schedules:
+        scheds = (
+            db.query(FlowSchedule)
+            .filter(FlowSchedule.flow_id == flow.id)
+            .order_by(FlowSchedule.id.asc())
+            .all()
+        )
+        for s in scheds:
+            db.add(FlowSchedule(
+                name=s.name,
+                flow_id=copy.id,
+                version=s.version,
+                cron=s.cron,
+                tz=(s.tz or "").strip() or DEFAULT_TZ,
+                params=_copy.deepcopy(s.params or {}),
+                enabled=s.enabled,
+                next_run_at=None,  # 副本流程为草稿无已发布版本：休眠不触发，发布后启用重算
+                max_retries=s.max_retries,
+                retry_delay_minutes=s.retry_delay_minutes,
+                retries_used=0,
+                consecutive_failures=0,
+                notify_on_failure=s.notify_on_failure,
+                downstream_flow_id=s.downstream_flow_id,
+                skip_next_run=False,
+                description=s.description or "",
+                owner_id=user.id,
+            ))
+        carried["schedules"] = len(scheds)
+    detail: dict[str, Any] = {"name": copy.name, "source_id": flow.id, **carried}
     write_audit(
         db, user, "duplicate", "flow", copy.id,
-        {"name": copy.name, "source_id": flow.id}, ip=client_ip(request),
+        detail, ip=client_ip(request),
     )
     db.commit()
     db.refresh(copy)

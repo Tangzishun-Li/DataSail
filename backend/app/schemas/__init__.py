@@ -546,6 +546,14 @@ class RollbackRequest(BaseModel):
     note: str | None = Field(default=None, max_length=500)
 
 
+# Run49-C：流程复制携带项——测试用例 / Webhook / 定时任务，默认全 false 保持旧行为
+# （旧版复制仅 DSL+描述+标签；携带项由调用方显式勾选）
+class DuplicateFlowRequest(BaseModel):
+    include_testcases: bool = False
+    include_webhook: bool = False
+    include_schedules: bool = False
+
+
 def _validate_allow_ips(v: list[str] | None) -> list[str] | None:
     """Run29-E 来源 IP 白名单条目校验：每条须为合法 IPv4 地址或 IPv4 CIDR，非法 → 422。
 

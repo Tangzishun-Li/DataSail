@@ -689,7 +689,9 @@ export const flowApi = {
   restore: (id: number) => api<Flow>(`/api/flows/${id}/restore`, { method: 'POST' }),
   /** H6：彻底删除（仅回收站内，级联清理且不可恢复） */
   permanentRemove: (id: number) => api(`/api/flows/${id}/permanent`, { method: 'DELETE' }),
-  duplicate: (id: number) => api<Flow>(`/api/flows/${id}/duplicate`, { method: 'POST' }),
+  /** Run49-C：复制流程可携带配套资产（测试用例/Webhook/定时任务，默认全 false 保持旧行为） */
+  duplicate: (id: number, body?: { include_testcases?: boolean; include_webhook?: boolean; include_schedules?: boolean }) =>
+    api<Flow>(`/api/flows/${id}/duplicate`, { method: 'POST', body: JSON.stringify(body ?? {}) }),
   publish: (id: number, note?: string) =>
     api(`/api/flows/${id}/publish`, { method: 'POST', body: JSON.stringify({ note: note ?? null }) }),
   /** Run27-E：下架开放端口（触发路径 409）／恢复开放（原 URL 立即可用），均返回 Flow */
