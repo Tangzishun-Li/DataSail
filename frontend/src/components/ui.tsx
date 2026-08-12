@@ -289,33 +289,61 @@ export function Menu({
   items,
   align = 'right',
   width = 160,
+  label,
+  disabled = false,
+  testId,
 }: {
-  items: { key: string; label: string; danger?: boolean; disabled?: boolean; onClick: () => void }[]
+  items: { key: string; label: string; danger?: boolean; disabled?: boolean; testId?: string; onClick: () => void }[]
   align?: 'left' | 'right'
   width?: number
+  /** 提供 label 时渲染为文字触发按钮（如「导出结果 ▾」）；缺省为三点图标按钮 */
+  label?: string
+  disabled?: boolean
+  testId?: string
 }) {
   const [open, setOpen] = useState(false)
   const ref = useClickOutside(() => setOpen(false))
   return (
     <div ref={ref} className="relative">
-      <button
-        type="button"
-        aria-label="更多操作"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={(e) => {
-          e.stopPropagation()
-          setOpen((v) => !v)
-        }}
-        className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-3)] transition-colors duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text)] active:scale-95 motion-reduce:transition-none"
-        title="更多操作"
-      >
-        <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor">
-          <circle cx="7" cy="2.8" r="1.3" />
-          <circle cx="7" cy="7" r="1.3" />
-          <circle cx="7" cy="11.2" r="1.3" />
-        </svg>
-      </button>
+      {label ? (
+        <button
+          type="button"
+          data-testid={testId}
+          aria-label={label}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          disabled={disabled}
+          onClick={(e) => {
+            e.stopPropagation()
+            setOpen((v) => !v)
+          }}
+          className="btn btn-ghost flex items-center gap-1 px-2.5 py-1 text-[11px] disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {label}
+          <svg width="9" height="9" viewBox="0 0 16 16" fill="none" aria-hidden className="opacity-70">
+            <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      ) : (
+        <button
+          type="button"
+          aria-label="更多操作"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={(e) => {
+            e.stopPropagation()
+            setOpen((v) => !v)
+          }}
+          className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-3)] transition-colors duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text)] active:scale-95 motion-reduce:transition-none"
+          title="更多操作"
+        >
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor">
+            <circle cx="7" cy="2.8" r="1.3" />
+            <circle cx="7" cy="7" r="1.3" />
+            <circle cx="7" cy="11.2" r="1.3" />
+          </svg>
+        </button>
+      )}
       {open && (
         <div
           className={`absolute top-full z-50 mt-1.5 overflow-hidden rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_92%,transparent)] py-1 shadow-[0_16px_48px_rgba(0,0,0,.6),0_2px_8px_rgba(0,0,0,.4),inset_0_1px_0_rgba(255,255,255,.05)] backdrop-blur-xl ds-pop motion-reduce:animate-none ${
@@ -327,6 +355,7 @@ export function Menu({
             <button
               key={it.key}
               type="button"
+              data-testid={it.testId}
               disabled={it.disabled}
               onClick={(e) => {
                 e.stopPropagation()

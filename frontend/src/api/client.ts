@@ -790,8 +790,8 @@ export const runsApi = {
     if (body.keepRecent != null) payload.keep_recent = body.keepRecent
     return api<{ deleted: number }>('/api/runs/cleanup', { method: 'POST', body: JSON.stringify(payload) })
   },
-  /** I4：运行结果导出（csv/json）。返回原始 Response：blob 下载 + X-DataSail-Export-Meta 头（截断提示） */
-  exportRun: async (id: number, format: 'csv' | 'json') => {
+  /** I4：运行结果导出（csv/json/xlsx，Run37-A 新增 xlsx=Excel 工作簿）。返回原始 Response：blob 下载 + X-DataSail-Export-Meta 头（截断提示） */
+  exportRun: async (id: number, format: 'csv' | 'json' | 'xlsx') => {
     await apiReady
     const headers: Record<string, string> = {}
     const token = getToken()
