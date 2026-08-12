@@ -3,6 +3,7 @@
 写通知的事件源：
 - schedule_failed：定时任务执行失败且重试耗尽（scheduler.execute_schedule）
 - schedule_auto_paused：连续失败达到阈值自动暂停（Run30-F 熔断，scheduler）
+- webhook_auto_disabled：Webhook 连续失败达到阈值自动停用（Run39-B 熔断，webhooks）
 - run_failed：开放端口调用失败（routers/open.py，仅已发布流程）
 - key_expiring：API Key 7 天内过期 / 已过期未禁用 / 近 24h 用量 ≥80% 日限流容量
   （scan_key_warnings 扫描，挂在天tick 与启动时执行）
@@ -26,7 +27,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .models import ApiKey, AppSetting, Flow, FlowRun, FlowSchedule, Notification
+from .models import ApiKey, AppSetting, Flow, FlowRun, FlowSchedule, FlowWebhook, Notification
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,8 @@ UTC = timezone.utc
 
 KIND_SCHEDULE_FAILED = "schedule_failed"
 KIND_SCHEDULE_AUTO_PAUSED = "schedule_auto_paused"
+# Run39-B：Webhook 连续失败达阈值自动停用（熔断）
+KIND_WEBHOOK_AUTO_DISABLED = "webhook_auto_disabled"
 KIND_KEY_EXPIRING = "key_expiring"
 KIND_RUN_FAILED = "run_failed"
 # Run36-A：系统级事件（管理员强制下线等），不走外部告警推送
@@ -284,6 +287,48 @@ def notify_schedule_auto_paused(
     logger.warning(
         "notification created kind=schedule_auto_paused schedule_id=%s user_id=%s failures=%s threshold=%s",
         schedule.id,
+        user_id,
+        failures,
+        threshold,
+    )
+
+
+def notify_webhook_auto_disabled(
+    db: Session, webhook: FlowWebhook, failures: int, threshold: int
+) -> None:
+    """Run39-B：Webhook 连续失败达到阈值自动停用（熔断）→ 站内通知。
+
+    文案注明连续失败次数、阈值与手动恢复方式（重新生成 Webhook）。
+    与 notify_run_failed 使用不同 kind（webhook_auto_disabled），避免被
+    同一窗口内的失败通知去重吞掉；停用后触发返回 404，1 小时去重窗口足够。
+    owner 缺失（存量数据未回填/创建者已删）则跳过。
+    """
+    user_id = webhook.created_by
+    if user_id is None:
+        return
+    if _has_recent(
+        db,
+        user_id=user_id,
+        kind=KIND_WEBHOOK_AUTO_DISABLED,
+        flow_id=webhook.flow_id,
+        hours=_FAIL_DEDUPE_HOURS,
+    ):
+        return
+    flow = db.get(Flow, webhook.flow_id)
+    flow_name = flow.name if flow else f"流程 #{webhook.flow_id}"
+    create_notification(
+        db,
+        user_id=user_id,
+        kind=KIND_WEBHOOK_AUTO_DISABLED,
+        title=f"流程「{flow_name}」的 Webhook 已自动停用",
+        body=f"{flow_name}：连续失败 {failures} 次已达阈值 {threshold}，已自动停用"
+        "（触发链接不再生效）。请检查流程或上游调用方后，在流程编辑页重新生成 Webhook 恢复。",
+        flow_id=webhook.flow_id,
+    )
+    logger.warning(
+        "notification created kind=webhook_auto_disabled webhook_id=%s flow_id=%s user_id=%s failures=%s threshold=%s",
+        webhook.id,
+        webhook.flow_id,
         user_id,
         failures,
         threshold,
