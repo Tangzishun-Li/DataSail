@@ -832,6 +832,16 @@ kbd {
     opacity: 1;
   }
 }
+/* Run33-D：面板收起内容淡出（ds-fade-in 同族补全；forward 残留态仅存于 closing 阶段——
+   元素在过渡结束后立即卸载，不会像抽屉/遮罩那样长期滞留 stacking context） */
+@keyframes ds-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
 @keyframes ds-slide-up {
   from {
     opacity: 0;
@@ -965,6 +975,38 @@ kbd {
 .ds-fade-in {
   animation: ds-fade-in var(--dur) var(--ease);
 }
+.ds-fade-out {
+  animation: ds-fade-out var(--dur) var(--ease) forwards;
+}
+
+/* ---- Run33-D：画布左右面板开合动画（宽度过渡 + 内容渐隐） ----
+ * 宽度过渡 180ms（160-220ms 区间），与 FlowCanvas 的 SIDE_PANEL_DUR_MS 对齐：
+ * open=面板宽（--side-w）/ closing=28px 过渡中 / closed=28px 折叠页签。
+ * 折叠页签 w-7=28px；内容渐隐时长单独对齐宽度过渡，不随全局 --dur 漂移。 */
+.ds-side {
+  position: relative;
+  flex-shrink: 0;
+  height: 100%;
+  overflow: hidden;
+  transition: width 180ms cubic-bezier(0.2, 0.8, 0.3, 1);
+  will-change: width;
+}
+.ds-side-left {
+  --side-w: 240px; /* 与 NodePalette 根 w-60 一致 */
+}
+.ds-side-right {
+  --side-w: 300px; /* 与 PropertyPanel 根 w-[300px] 一致 */
+}
+.ds-side-open {
+  width: var(--side-w);
+}
+.ds-side-closing,
+.ds-side-closed {
+  width: 28px;
+}
+.ds-side .ds-fade-out {
+  animation-duration: 180ms;
+}
 .ds-slide-up {
   animation: ds-slide-up var(--dur-slow) var(--ease-out) both;
 }
@@ -1071,6 +1113,10 @@ kbd {
   .ds-shimmer,
   .ds-gradient-shift {
     animation: none !important;
+  }
+  /* Run33-D：画布左右面板开合直切（宽度过渡全停；JS 侧同时跳过 closing 阶段，无动画 class） */
+  .ds-side {
+    transition: none !important;
   }
 }
 
