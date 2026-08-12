@@ -35,7 +35,7 @@ import {
 import type { CanvasBackgroundPref, CanvasZoomPref, PageSizePref } from '../lib/prefs'
 import { THEME_OPTIONS, applyThemeAndNotify, getThemePref, setThemePref } from '../lib/theme'
 import type { ThemePref } from '../lib/theme'
-import type { BackupExportPayload, BackupImportPreview } from '../types'
+import type { BackupExportPayload, BackupImportPreview, TotpSetup, UserSessionItem } from '../types'
 
 /* 左分组导航（AFFiNE 借鉴 H5）：账号 / 外观 / 默认配置 / 通知 / 安全 / 数据备份 / 数据保留 / 告警推送；
    md 断点以下折叠为顶部横向 Segmented（复用 components/ui.tsx Segmented）。
@@ -236,6 +236,115 @@ export default function SettingsPage() {
       toast.error(err.message || '修改失败')
     } finally {
       setChanging(false)
+    }
+  }
+
+  /* ---------- 安全：两步验证 + 活跃设备（Run41-A） ---------- */
+  const [totpEnabled, setTotpEnabled] = useState(false)
+  const [securityLoaded, setSecurityLoaded] = useState(false)
+  const [totpSetup, setTotpSetup] = useState<TotpSetup | null>(null) // 待绑定的密钥（secret 仅此一次展示）
+  const [bindCode, setBindCode] = useState('')
+  const [binding, setBinding] = useState(false)
+  const [unbindCode, setUnbindCode] = useState('')
+  const [unbinding, setUnbinding] = useState(false)
+  const [sessions, setSessions] = useState<UserSessionItem[] | null>(null)
+  const [revokingId, setRevokingId] = useState<number | null>(null)
+
+  /** 进入安全 tab 时加载：2FA 状态 + 活跃设备列表 */
+  useEffect(() => {
+    if (tab !== 'security' || securityLoaded) return
+    let cancelled = false
+    Promise.all([authApi.me(), authApi.sessions()])
+      .then(([me, list]) => {
+        if (cancelled) return
+        setTotpEnabled(me.totp_enabled)
+        setSessions(list)
+        setSecurityLoaded(true)
+      })
+      .catch((err: any) => {
+        if (!cancelled) toast.error(`加载安全设置失败：${err.message}`)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [tab, securityLoaded])
+
+  /** 绑定第一步：生成密钥并展示 otpauth URI（secret 仅本次返回） */
+  const onSetup2fa = async () => {
+    try {
+      const setup = await authApi.setup2fa()
+      setTotpSetup(setup)
+      setBindCode('')
+      toast.success('已生成绑定密钥，请在验证器 App 中添加')
+    } catch (err: any) {
+      toast.error(err.message || '生成密钥失败')
+    }
+  }
+
+  /** 绑定第二步：验证码确认后生效（此后登录需两步验证） */
+  const onBind2fa = async () => {
+    if (bindCode.length !== 6) {
+      toast.error('请输入 6 位验证码')
+      return
+    }
+    setBinding(true)
+    try {
+      await authApi.enable2fa(bindCode)
+      setTotpEnabled(true)
+      setTotpSetup(null)
+      setBindCode('')
+      toast.success('两步验证已开启，下次登录需输入动态验证码')
+    } catch (err: any) {
+      toast.error(err.message || '绑定失败')
+    } finally {
+      setBinding(false)
+    }
+  }
+
+  /** 解绑：需验证当前验证码（防止会话静默关闭安全措施） */
+  const onUnbind2fa = async () => {
+    if (unbindCode.length !== 6) {
+      toast.error('请输入 6 位验证码')
+      return
+    }
+    setUnbinding(true)
+    try {
+      await authApi.disable2fa(unbindCode)
+      setTotpEnabled(false)
+      setUnbindCode('')
+      toast.success('两步验证已关闭')
+    } catch (err: any) {
+      toast.error(err.message || '解绑失败')
+    } finally {
+      setUnbinding(false)
+    }
+  }
+
+  /** 下线指定设备：删会话行即该设备 token 立即失效；当前设备下线后由全局 401 兜底跳登录 */
+  const onRevokeSession = async (s: UserSessionItem) => {
+    setRevokingId(s.id)
+    try {
+      await authApi.revokeSession(s.id)
+      if (s.current) {
+        toast.success('当前设备已下线，请重新登录')
+        return // 401 兜底会跳回登录页
+      }
+      setSessions((prev) => (prev ? prev.filter((x) => x.id !== s.id) : prev))
+      toast.success('该设备已下线')
+    } catch (err: any) {
+      toast.error(err.message || '下线失败')
+    } finally {
+      setRevokingId(null)
+    }
+  }
+
+  const copyOtpauth = async () => {
+    if (!totpSetup) return
+    try {
+      await navigator.clipboard.writeText(totpSetup.otpauth_url)
+      toast.success('绑定链接已复制')
+    } catch {
+      toast.error('复制失败，请手动选择复制')
     }
   }
 
@@ -977,6 +1086,168 @@ export default function SettingsPage() {
                   <span className="text-xs text-[var(--text-3)]">修改成功后当前登录不失效</span>
                 </div>
               </form>
+              {/* Run41-A：两步验证（TOTP，兼容 Google Authenticator 等标准验证器） */}
+              <div className="card grid gap-3 p-5" data-testid="run41a-2fa-card">
+                <div>
+                  <div className="text-[13px] font-medium text-[var(--text)]">两步验证（TOTP）</div>
+                  <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                    开启后登录除密码外还需输入验证器 App 的 6 位动态验证码；绑定密钥由
+                    Google Authenticator、Microsoft Authenticator 等标准 TOTP 验证器支持
+                  </div>
+                </div>
+
+                {!securityLoaded ? (
+                  <SkeletonBlock className="h-8 w-40" />
+                ) : !totpEnabled ? (
+                  totpSetup ? (
+                    <div className="grid gap-3 rounded-lg border border-[var(--border)] bg-[var(--bg-inset)]/60 p-3">
+                      <div className="text-xs text-[var(--text-2)]">
+                        请在验证器 App 中添加以下密钥（或复制绑定链接手动添加）：
+                      </div>
+                      <div className="rounded border border-dashed border-[var(--border)] px-3 py-2 font-mono text-xs tracking-wider text-[var(--text)]">
+                        {totpSetup.secret}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button type="button" className="btn" onClick={copyOtpauth}>
+                          复制绑定链接
+                        </button>
+                        <span className="text-[11px] text-[var(--text-3)]">
+                          添加后输入 App 当前显示的 6 位验证码完成绑定
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <input
+                          className="input w-36 text-center font-mono text-base tracking-[0.4em]"
+                          value={bindCode}
+                          onChange={(e) => setBindCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="6 位验证码"
+                          inputMode="numeric"
+                          maxLength={6}
+                          data-testid="run41a-2fa-bind-code"
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={onBind2fa}
+                          disabled={binding || bindCode.length !== 6}
+                          data-testid="run41a-2fa-bind"
+                        >
+                          {binding ? '绑定中…' : '确认绑定'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => setTotpSetup(null)}
+                          disabled={binding}
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={onSetup2fa}
+                        data-testid="run41a-2fa-setup"
+                      >
+                        开启两步验证
+                      </button>
+                      <span className="ml-3 text-xs text-[var(--text-3)]">
+                        需先输入验证码确认绑定后生效
+                      </span>
+                    </div>
+                  )
+                ) : (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-500">
+                      <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden>
+                        <path d="m5 13 4.5 4.5L19 7" />
+                      </svg>
+                      已开启
+                    </span>
+                    <span className="text-xs text-[var(--text-3)]">登录时将要求输入动态验证码</span>
+                    <div className="flex items-center gap-2">
+                      <input
+                        className="input w-36 text-center font-mono text-base tracking-[0.4em]"
+                        value={unbindCode}
+                        onChange={(e) => setUnbindCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="当前验证码"
+                        inputMode="numeric"
+                        maxLength={6}
+                        data-testid="run41a-2fa-unbind-code"
+                      />
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={onUnbind2fa}
+                        disabled={unbinding || unbindCode.length !== 6}
+                        data-testid="run41a-2fa-unbind"
+                      >
+                        {unbinding ? '解绑中…' : '关闭两步验证'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+              {/* Run41-A：我的活跃设备（登录会话列表 + 单设备下线） */}
+              <div className="card grid gap-3 p-5" data-testid="run41a-sessions-card">
+                <div>
+                  <div className="text-[13px] font-medium text-[var(--text)]">活跃设备</div>
+                  <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                    当前登录的会话列表；下线设备后其登录状态立即失效（需重新登录）。登出、修改密码不影响其它设备
+                  </div>
+                </div>
+                {sessions === null ? (
+                  <SkeletonBlock className="h-16 w-full" />
+                ) : sessions.length === 0 ? (
+                  <div className="text-xs text-[var(--text-3)]">暂无活跃会话</div>
+                ) : (
+                  <div className="grid gap-2">
+                    {sessions.map((s) => (
+                      <div
+                        key={s.id}
+                        className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--bg-inset)]/40 px-3 py-2"
+                        data-testid={`run41a-session-${s.id}`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 text-xs text-[var(--text)]">
+                            {s.current ? (
+                              <span className="rounded-full bg-blue-500/15 px-2 py-0.5 text-[11px] font-medium text-blue-400">
+                                当前设备
+                              </span>
+                            ) : (
+                              <svg className="h-3.5 w-3.5 shrink-0 text-[var(--text-3)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden>
+                                <rect x="2" y="4" width="20" height="13" rx="2" />
+                                <path d="M8 21h8M12 17v4" />
+                              </svg>
+                            )}
+                            <span className="truncate font-mono text-[11px] text-[var(--text-3)]">{s.ip || '未知 IP'}</span>
+                            <span className="truncate text-[11px] text-[var(--text-3)]">
+                              {s.user_agent ? s.user_agent.slice(0, 48) : '未知设备'}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[var(--text-3)]">
+                            登录于 {new Date(s.created_at).toLocaleString()}
+                          </div>
+                        </div>
+                        {!s.current && (
+                          <button
+                            type="button"
+                            className="btn shrink-0 px-3 py-1 text-xs"
+                            onClick={() => onRevokeSession(s)}
+                            disabled={revokingId === s.id}
+                            data-testid={`run41a-session-revoke-${s.id}`}
+                          >
+                            {revokingId === s.id ? '下线中…' : '下线'}
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>

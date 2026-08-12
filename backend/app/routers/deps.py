@@ -56,6 +56,10 @@ def get_current_user(
     payload = decode_token(authorization[7:])
     if not payload:
         raise HTTPException(status_code=401, detail="Token 无效或已过期")
+    # Run41-A：2FA 临时票据（purpose=2fa）不是正式登录凭证，一律拒绝——
+    # 杜绝「密码正确后拿临时票据当正式 token 调业务接口」
+    if payload.get("purpose") == "2fa":
+        raise HTTPException(status_code=401, detail="Token 无效或已过期")
     user = db.get(User, int(payload["sub"]))
     if not user:
         raise HTTPException(status_code=401, detail="用户不存在")
@@ -66,6 +70,20 @@ def get_current_user(
     # 未撤销过的用户（版本 0）正常放行。
     if payload.get("tv", 0) != (user.token_version or 0):
         raise HTTPException(status_code=401, detail="登录会话已被强制下线，请重新登录")
+    # Run41-A 会话行校验：token 携带 sid 时该行必须存在（登出/自助下线/管理员
+    # 清会话后行被删 = 该设备下线，立即 401）。无 sid 的旧格式 token 不查表，
+    # 保持升级兼容（仅能按 tv 整体撤销，无法单设备下线）。
+    sid = payload.get("sid")
+    if sid is not None:
+        from ..models import UserSession
+
+        row = (
+            db.query(UserSession)
+            .filter(UserSession.id == sid, UserSession.user_id == user.id)
+            .first()
+        )
+        if row is None:
+            raise HTTPException(status_code=401, detail="登录会话已失效，请重新登录")
     return user
 
 
@@ -159,12 +177,27 @@ def resolve_open_caller(
         user = db.get(User, int(payload["sub"]))
         # Run36-A：被强制下线的用户 JWT 同样失效（tv 与 DB 版本不一致即拒绝），
         # 避免「禁用/踢人后仍可经开放端口用旧 token 调流程」的越权通道
+        # Run41-A：2FA 临时票据（purpose=2fa）拒绝；携带 sid 的 token 需会话行
+        # 存在（登出/自助下线后开放端口同步失效），无 sid 旧 token 保持兼容
         if (
             user
             and user.is_active
+            and payload.get("purpose") != "2fa"
             and payload.get("tv", 0) == (user.token_version or 0)
         ):
-            return ("user", user)
+            sid = payload.get("sid")
+            session_ok = True
+            if sid is not None:
+                from ..models import UserSession
+
+                session_ok = (
+                    db.query(UserSession)
+                    .filter(UserSession.id == sid, UserSession.user_id == user.id)
+                    .first()
+                    is not None
+                )
+            if session_ok:
+                return ("user", user)
     _audit_open_auth_fail(db, request, flow_id, "API Key 无效或登录已过期")
     raise HTTPException(status_code=401, detail="API Key 无效或登录已过期")
 

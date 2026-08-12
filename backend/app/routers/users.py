@@ -22,6 +22,7 @@ from ..models import (
     FlowWebhook,
     Notification,
     User,
+    UserSession,
 )
 from ..schemas import BatchUserIdsRequest, UserCreate, UserOut, UserPatch
 from ..security import hash_password
@@ -117,6 +118,11 @@ def revoke_user_sessions(
         raise HTTPException(status_code=404, detail="用户不存在")
     user.token_version = (user.token_version or 0) + 1
     new_version = user.token_version
+    # Run41-A：token_version 全失效为兜底语义，会话行一并清空（本人「活跃会话」
+    # 列表随之清空；被踢设备的旧 token 经 tv 校验即 401，无需再逐行校验 sid）
+    db.query(UserSession).filter(UserSession.user_id == user.id).delete(
+        synchronize_session=False
+    )
     write_audit(
         db, admin, "user_revoke_sessions", "user", user.id,
         {"username": user.username, "token_version": new_version},

@@ -829,3 +829,29 @@ export interface SecuritySettings {
   login_fail_limit: number
   login_lock_minutes: number
 }
+
+/** Run41-A：登录响应（未启用 2FA = 直接发正式 token；已启用 = need_2fa + 临时票据） */
+export interface LoginResponse {
+  access_token?: string
+  token_type?: string
+  must_change_password?: boolean
+  need_2fa?: boolean
+  temp_token?: string
+  username?: string
+}
+
+/** Run41-A：2FA 绑定第一步响应（secret 仅此一次返回） */
+export interface TotpSetup {
+  secret: string
+  otpauth_url: string
+}
+
+/** Run41-A：我的活跃会话列表项（current = 当前设备，前端据此隐藏下线按钮） */
+export interface UserSessionItem {
+  id: number
+  ip: string
+  user_agent: string
+  created_at: string
+  last_seen_at: string
+  current: boolean
+}

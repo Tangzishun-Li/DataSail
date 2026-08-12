@@ -28,6 +28,9 @@ import type {
   ApiKeyRunList,
   DeliveryList,
   WebhookDeliveryDetail,
+  LoginResponse,
+  TotpSetup,
+  UserSessionItem,
 } from '../types'
 
 const TOKEN_KEY = 'datasail_token'
@@ -221,7 +224,9 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const res = await fetchOnce(apiBase + path, { ...fetchInit, headers }, timeoutMs, callerSignal ?? undefined)
-      if (res.status === 401 && !path.startsWith('/api/auth/login')) {
+      // Run41-A：2FA 换发/绑定接口的 401（验证码错误等）停留在登录/设置流程本身，
+      // 不走「登录态失效」全局兜底（不强制清 token 跳登录页）
+      if (res.status === 401 && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/2fa')) {
         // 登录态失效（token 过期 / 账号被禁用）：清除并回到登录页
         clearToken()
         clearMe()
@@ -320,12 +325,37 @@ export function notifyMeUpdated() {
 
 export const authApi = {
   login: (username: string, password: string) =>
-    api<TokenResponse>('/api/auth/login', {
+    api<LoginResponse>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     }),
+  /** Run41-A：2FA 换发——临时票据 + 验证码 → 正式 token（成功后与 login 响应同构） */
+  verify2fa: (temp_token: string, code: string) =>
+    api<LoginResponse>('/api/auth/2fa/verify', {
+      method: 'POST',
+      body: JSON.stringify({ temp_token, code }),
+    }),
+  /** Run41-A：2FA 绑定第一步——生成 secret + otpauth URI（secret 仅此一次返回） */
+  setup2fa: () => api<TotpSetup>('/api/auth/2fa/setup', { method: 'POST' }),
+  /** Run41-A：2FA 绑定第二步——验证码确认后生效 */
+  enable2fa: (code: string) =>
+    api<{ ok: boolean }>('/api/auth/2fa/enable', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
+  /** Run41-A：2FA 解绑——需验证当前验证码 */
+  disable2fa: (code: string) =>
+    api<{ ok: boolean }>('/api/auth/2fa/disable', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
+  /** Run41-A：我的活跃会话（含当前设备标记） */
+  sessions: () => api<UserSessionItem[]>('/api/auth/sessions'),
+  /** Run41-A：下线本人指定设备（删会话行，该设备 token 立即失效） */
+  revokeSession: (id: number) =>
+    api<{ ok: boolean }>(`/api/auth/sessions/${id}/revoke`, { method: 'POST' }),
   me: () =>
-    api<{ id: number; username: string; nickname: string | null; email: string | null; is_admin: boolean; is_active: boolean }>(
+    api<{ id: number; username: string; nickname: string | null; email: string | null; is_admin: boolean; is_active: boolean; totp_enabled: boolean }>(
       '/api/auth/me'
     ),
   /** 首次启动判断：系统尚无任何用户（登录页据此仅在首启时提示默认账号） */

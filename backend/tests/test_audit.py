@@ -96,16 +96,19 @@ def test_login_and_logout_audited(client):
     token = _admin_token(client)
     r = client.post("/api/auth/logout", headers=_auth(token))
     assert r.status_code == 204
+    # Run41-A：登出即删会话行，旧 token 立即失效——重新登录后再查审计
+    token = _admin_token(client)
 
     items = _actions(client, token)
     actions = [(i["action"], i["resource_type"]) for i in items]
     assert ("login", "auth") in actions
     assert ("logout", "auth") in actions
-    # 倒序：logout 最新
-    assert items[0]["action"] == "logout"
-    assert items[0]["username"] == "admin"
+    # 倒序：重新登录最新，其前一条即 logout（登出留痕仍在）
+    assert items[0]["action"] == "login"
+    assert items[1]["action"] == "logout"
+    assert items[1]["username"] == "admin"
     # TestClient 环境有 client.host
-    assert items[0]["ip"]
+    assert items[1]["ip"]
 
 
 def test_failed_login_audited_without_password(client):

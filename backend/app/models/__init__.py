@@ -45,6 +45,39 @@ class User(Base):
     # 自定义 claim tv，get_current_user 解码时比对不一致即 401——被踢用户的所有
     # 旧 token（含未过期）立即失效；重新登录签发新版本 token 恢复访问。
     token_version: Mapped[int] = mapped_column(Integer, default=0)
+    # Run41-A 两步验证（TOTP）：totp_secret 为 base32 无填充 secret（NULL = 未设置），
+    # totp_enabled 为是否已绑定生效。两者分开：setup 生成 secret 后先落库（未启用），
+    # enable 用验证码确认后才置位；disable 需验证当前验证码并清空两者。
+    totp_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    sessions: Mapped[list["UserSession"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+
+
+class UserSession(Base):
+    """登录会话行（Run41-A「我的活跃会话」）：每个已签发 JWT 对应一行。
+
+    - 登录 / 2FA 换发成功时插入（session_token_hash = JWT 的 sha256，仅哈希不落明文）；
+    - 登出删除本会话行；用户自助下线删除指定行；
+    - JWT 载荷带 sid claim（会话行 id），get_current_user 校验时查行存在——
+      行被删 = 该设备下线（无状态 JWT + 轻量查表，SQLite 本地开销可接受）；
+    - 无 sid 的旧格式 token（升级前签发）不查表，保持兼容；
+    - 管理员 revoke_user_sessions（token_version+1 全失效）顺带清空该用户全部会话行。
+    """
+
+    __tablename__ = "user_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    session_token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    ip: Mapped[str] = mapped_column(String(64), default="")
+    user_agent: Mapped[str] = mapped_column(String(256), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+    user: Mapped[User] = relationship(back_populates="sessions")
 
 
 def _owner_fk() -> Mapped[int | None]:
