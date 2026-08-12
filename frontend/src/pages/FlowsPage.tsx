@@ -13,7 +13,8 @@ import { parseServerTime } from '../lib/time'
 import { Skeleton, Stagger, useCountUp } from '../lib/motion'
 import { getFlowsView, getPageSize, setFlowsView, type FlowsViewPref } from '../lib/prefs'
 import { toast } from '../lib/toast'
-import { FLOW_TEMPLATES, bindTemplateDatasource, getTemplate } from '../lib/templates'
+import { bindTemplateDatasource, getTemplate } from '../lib/templates'
+import { getAllTemplates } from '../lib/myTemplates'
 import TemplatePickerModal from '../components/TemplatePickerModal'
 import type { TemplatePick } from '../components/TemplatePickerModal'
 import type { Flow, FlowDSL, ImportPreview } from '../types'
@@ -381,7 +382,7 @@ export default function FlowsPage() {
   }
 
   const createFromLegacyTemplate = (key: string) => {
-    const tpl = FLOW_TEMPLATES.find((t) => t.key === key)
+    const tpl = getAllTemplates().find((t) => t.key === key)
     if (!tpl) return
     // 深拷贝，避免多个流程共享同一对象引用
     createWithDsl(tpl.name, JSON.parse(JSON.stringify(tpl.dsl)), tpl.description)
@@ -1912,7 +1913,7 @@ export default function FlowsPage() {
           }
         >
           <div className="grid gap-3 sm:grid-cols-2">
-            {FLOW_TEMPLATES.map((tpl) => (
+            {getAllTemplates().map((tpl) => (
               <button
                 key={tpl.key}
                 onClick={() => createFromLegacyTemplate(tpl.key)}

@@ -26,6 +26,8 @@ import { connectSse } from '../../lib/sse'
 import { checkFlowHealth } from '../../lib/healthcheck'
 import type { HealthIssue } from '../../lib/healthcheck'
 import { bindTemplateDatasource, getTemplate } from '../../lib/templates'
+import type { FlowTemplate } from '../../lib/templates'
+import { MY_TEMPLATE_CATEGORY, MY_TEMPLATE_LIMIT, collectRequiresFromDsl, saveMyTemplate } from '../../lib/myTemplates'
 import { NODE_META } from '../../types'
 import type { DebugResult, FlowDSL, FlowNode, FlowRun, RunDiff, RunDiffRow, StartParam, WebhookDelivery, WebhookDeliveryDetail } from '../../types'
 
@@ -159,6 +161,10 @@ export default function FlowEditorPage() {
   /* ---------- C2：分享弹窗 / 导入文件选择 ---------- */
   const [shareOpen, setShareOpen] = useState(false)
   const importFileRef = useRef<HTMLInputElement>(null)
+  /* ---------- Run38-E：存为模板（当前画布 DSL 快照 → 我的模板库） ---------- */
+  const [saveTplOpen, setSaveTplOpen] = useState(false)
+  const [tplNameDraft, setTplNameDraft] = useState('')
+  const [tplDescDraft, setTplDescDraft] = useState('')
   /* ---------- B1：发布/试运行前「体检」面板 ---------- */
   const [healthIssues, setHealthIssues] = useState<HealthIssue[] | null>(null)
   const [healthAction, setHealthAction] = useState<'run' | 'publish' | null>(null)
@@ -388,6 +394,38 @@ export default function FlowEditorPage() {
     if (dirtyRef.current) setLeavePending({ target: 'back' })
     else navigate('/flows')
   }
+
+  /* ---------- Run38-E：存为模板（当前画布 DSL 快照 → 我的模板库） ----------
+   * 只读当前 state（name/description/dsl/fieldNotes），不触发自动保存/落库；
+   * 未保存草稿也可存；流程名空则默认「未命名流程模板」。 */
+  const openSaveTemplate = useCallback(() => {
+    setTplNameDraft(name)
+    setTplDescDraft(description)
+    setSaveTplOpen(true)
+  }, [name, description])
+
+  const confirmSaveTemplate = useCallback(() => {
+    if (!dsl) return
+    const tpl: FlowTemplate = {
+      key: '', // key 由 saveMyTemplate 内部生成（前缀 + 时间戳，保证唯一）
+      name: tplNameDraft.trim() || '未命名流程模板',
+      description: tplDescDraft.trim(),
+      category: MY_TEMPLATE_CATEGORY,
+      demo: false,
+      requires: collectRequiresFromDsl(dsl),
+      field_notes: { ...fieldNotes },
+      dsl: JSON.parse(JSON.stringify(dsl)), // 当前画布 DSL 深拷贝快照
+    }
+    const r = saveMyTemplate(tpl)
+    if (r.ok) {
+      toast.success('已保存到我的模板')
+      setSaveTplOpen(false)
+    } else if (r.reason === 'limit') {
+      toast.error(`我的模板已达上限（${MY_TEMPLATE_LIMIT} 个），请先删除不用的模板`)
+    } else {
+      toast.error('保存失败：浏览器本地存储不可用')
+    }
+  }, [dsl, tplNameDraft, tplDescDraft, fieldNotes])
 
   // 浏览器后退/前进（hash 变化）：有未保存内容时先还原并弹确认，不直接离开
   useEffect(() => {
@@ -1362,6 +1400,7 @@ export default function FlowEditorPage() {
             <button
               key={t.key}
               onClick={() => setRibbonTab(t.key)}
+              data-testid={`ribbon-tab-${t.key}`}
               className={`relative flex h-full items-center rounded-t-[10px] px-3 text-[12px] font-medium transition-all duration-150 motion-reduce:transition-none ${
                 ribbonTab === t.key
                   ? 'bg-[var(--accent-soft)] text-[var(--text-info)] after:absolute after:inset-x-1.5 after:bottom-0 after:h-[2px] after:rounded-full after:bg-[var(--accent)]'
@@ -1408,6 +1447,13 @@ export default function FlowEditorPage() {
                   disabled={!dsl || dsl.nodes.length === 0}
                 />
                 <RibbonTool icon={RIBBON_ICONS.import} label="导入" onClick={() => importFileRef.current?.click()} />
+                <RibbonTool
+                  icon={RIBBON_ICONS.template}
+                  label="存为模板"
+                  title="把当前流程保存为我的模板"
+                  testid="ribbon-save-template"
+                  onClick={openSaveTemplate}
+                />
               </RibbonGroup>
               <RibbonGroup>
                 <RibbonTool icon={RIBBON_ICONS.share} label="分享链接管理" onClick={() => setShareOpen(true)} />
@@ -2592,6 +2638,62 @@ export default function FlowEditorPage() {
       {shareOpen && (
         <ShareDialog flowId={flowId} flowName={name} onClose={() => setShareOpen(false)} onChanged={(m) => flash(true, m)} />
       )}
+
+      {/* Run38-E：存为模板（当前画布 DSL 快照 → 我的模板库；不触发自动保存） */}
+      {saveTplOpen && (
+        <Modal
+          title="存为模板"
+          width={460}
+          onClose={() => setSaveTplOpen(false)}
+          footer={
+            <>
+              <button
+                onClick={() => setSaveTplOpen(false)}
+                className="rounded-md border border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-[13px] text-[var(--text)] hover:bg-[var(--bg3)]"
+              >
+                取消
+              </button>
+              <button
+                onClick={confirmSaveTemplate}
+                data-testid="save-template-confirm"
+                className="rounded-md bg-[var(--accent)] px-3 py-1.5 text-[13px] font-medium text-white hover:bg-[var(--accent-active)]"
+              >
+                保存
+              </button>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <div>
+              <div className="mb-1.5 text-[11px] text-[var(--text-2)]">模板名称</div>
+              <input
+                data-testid="save-template-name"
+                className="input w-full"
+                value={tplNameDraft}
+                onChange={(e) => setTplNameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') confirmSaveTemplate()
+                }}
+                placeholder="未命名流程模板"
+                autoFocus
+              />
+            </div>
+            <div>
+              <div className="mb-1.5 text-[11px] text-[var(--text-2)]">描述</div>
+              <input
+                data-testid="save-template-desc"
+                className="input w-full"
+                value={tplDescDraft}
+                onChange={(e) => setTplDescDraft(e.target.value)}
+                placeholder="流程说明（可选）"
+              />
+            </div>
+            <div className="text-[11px] leading-relaxed text-[var(--text-3)]">
+              保存当前画布 DSL 快照到「我的模板」（浏览器本地，最多 {MY_TEMPLATE_LIMIT} 个），可在流程列表「从模板新建」中一键复用。未保存的草稿也可以保存。
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   )
 }
@@ -3145,6 +3247,7 @@ function RibbonTool({
   primary,
   active,
   testid,
+  title,
 }: {
   icon: ReactNode
   label: string
@@ -3157,13 +3260,15 @@ function RibbonTool({
   active?: boolean
   /** E2E 冒烟定位用 */
   testid?: string
+  /** 自定义 title 提示（默认：label（hint）或 label） */
+  title?: string
 }) {
   return (
     <button
       onClick={onClick}
       disabled={disabled}
       data-testid={testid}
-      title={hint ? `${label}（${hint}）` : label}
+      title={title ?? (hint ? `${label}（${hint}）` : label)}
       className={`flex min-w-[44px] flex-col items-center gap-0.5 rounded-[10px] border px-1.5 py-1 transition-all duration-150 motion-reduce:transition-none active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-35 disabled:active:scale-100 ${
         active
           ? 'border-[var(--border-accent)] bg-[var(--accent-soft)] text-[var(--text-info)] hover:bg-[color-mix(in_srgb,var(--accent)_18%,transparent)]'
@@ -3233,6 +3338,8 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
   health: <RI d="M1.5 12h3l1.5-6 3 9 1.5-5h3.5" />,
   // Run25-B：全屏编辑（四角向外扩张箭头）
   fullscreen: <RI d="M3 6V3h3 M13 3h3v3 M3 10v3h3 M13 13h3v-3" />,
+  // Run38-E：存为模板（文档 + 加号）
+  template: <RI d="M3 2h7l3 3v9H3z M10 2v3h3 M7 9v4 M5 11h4" />,
 }
 /* ============ 空画布模板（问题7：一键生成骨架） ============ */
 
