@@ -16,10 +16,13 @@ from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..models import Flow, FlowRun, FlowSchedule, FlowVersion, User
 from ..scheduler import (
+    DEFAULT_TZ,
+    _schedule_tz,
     execute_schedule,
     next_run_utc,
     next_runs_preview,
     validate_cron,
+    validate_tz,
 )
 from ..schemas import ScheduleCreate, ScheduleOut, SchedulePatch
 from ..settings_store import get_schedule_auto_pause_threshold
@@ -54,6 +57,8 @@ def _row(
         "flow_id": s.flow_id,
         "version": s.version,
         "cron": s.cron,
+        # Run40-C：调度时区（存量数据无该字段时回落默认 Asia/Shanghai）
+        "tz": (s.tz or "").strip() or DEFAULT_TZ,
         "params": s.params or {},
         "enabled": s.enabled,
         # Run35-F：失败外部通知开关（false = 该任务失败不推外部渠道，站内通知保留）
@@ -154,8 +159,16 @@ def _validate_cron_or_422(expr: str) -> None:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+def _validate_tz_or_422(tz: str | None) -> str:
+    """校验时区（zoneinfo 可加载），非法抛 HTTPException(422)。返回规范化后的值。"""
+    try:
+        return validate_tz(tz)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 def _apply_patch(s: FlowSchedule, body: SchedulePatch) -> None:
-    """字段级更新；cron / enabled 变化时重算 next_run_at。"""
+    """字段级更新；cron / tz / enabled 变化时重算 next_run_at。"""
     was_enabled = s.enabled
     if body.name is not None:
         s.name = body.name.strip() or s.name
@@ -164,6 +177,9 @@ def _apply_patch(s: FlowSchedule, body: SchedulePatch) -> None:
     if body.cron is not None:
         _validate_cron_or_422(body.cron)
         s.cron = body.cron.strip()
+    if body.tz is not None:
+        # Run40-C：时区变更（非法 422；存量无值/空串回落默认由 validate_tz 保证）
+        s.tz = _validate_tz_or_422(body.tz)
     if body.params is not None:
         s.params = body.params
     if body.enabled is not None:
@@ -178,10 +194,10 @@ def _apply_patch(s: FlowSchedule, body: SchedulePatch) -> None:
         s.retries_used = 0  # 改配置后重置重试计数
     if body.retry_delay_minutes is not None:
         s.retry_delay_minutes = body.retry_delay_minutes
-    # 时间推进：cron 变化 / 从禁用恢复启用 → 从现在起算；禁用 → 置空
-    if body.cron is not None or (body.enabled is True and not was_enabled):
+    # 时间推进：cron / tz 变化 / 从禁用恢复启用 → 从现在起算；禁用 → 置空
+    if body.cron is not None or body.tz is not None or (body.enabled is True and not was_enabled):
         now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
-        s.next_run_at = next_run_utc(s.cron, now_utc)
+        s.next_run_at = next_run_utc(s.cron, now_utc, tz=_schedule_tz(s))
     if body.enabled is False:
         s.next_run_at = None
 
@@ -226,18 +242,23 @@ def list_schedules(
 def schedule_next_runs(
     cron: str = Query(..., min_length=1, max_length=128),
     count: int = Query(default=3, ge=1, le=10),
+    tz: str = Query(default=DEFAULT_TZ, max_length=64),
     user: User = Depends(get_current_user),
 ):
-    """给定 cron 表达式的未来 N 次触发时间预览（Asia/Shanghai，默认 3 次）。
+    """给定 cron 表达式的未来 N 次触发时间预览（默认 Asia/Shanghai，可按 tz 指定，默认 3 次）。
 
-    Run20-D：编辑弹窗「下次运行」预告用；非法表达式返回 400（预览口径），
-    保存时的既有 422 校验保持不变。
+    Run20-D：编辑弹窗「下次运行」预告用；非法表达式/时区返回 400（预览口径），
+    保存时的既有 422 校验保持不变。返回时间为指定时区的 ISO 串（带偏移）。
     """
     try:
         validate_cron(cron)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"cron": cron.strip(), "next_runs": next_runs_preview(cron, count)}
+    try:
+        tz = validate_tz(tz)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"cron": cron.strip(), "tz": tz, "next_runs": next_runs_preview(cron, count, tz=tz)}
 
 
 @router.post("", response_model=ScheduleOut, status_code=201)
@@ -249,26 +270,28 @@ def create_schedule(
 ):
     flow = _check_flow_version(db, body.flow_id, body.version, user)
     _validate_cron_or_422(body.cron)
+    tz = _validate_tz_or_422(body.tz)  # Run40-C：时区（zoneinfo 校验，非法 422）
     now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
     s = FlowSchedule(
         name=body.name,
         flow_id=body.flow_id,
         version=body.version,
         cron=body.cron.strip(),
+        tz=tz,
         params=body.params,
         enabled=body.enabled,
         notify_on_failure=body.notify_on_failure,
         max_retries=body.max_retries,
         retry_delay_minutes=body.retry_delay_minutes,
-        next_run_at=next_run_utc(body.cron, now_utc) if body.enabled else None,
+        next_run_at=next_run_utc(body.cron, now_utc, tz=tz) if body.enabled else None,
         owner_id=user.id,
     )
     db.add(s)
     db.flush()
-    # 参数值不落审计（可能含 {{today}} 之外的敏感占位），只记名称/cron/启停
+    # 参数值不落审计（可能含 {{today}} 之外的敏感占位），只记名称/cron/时区/启停
     write_audit(
         db, user, "create", "schedule", s.id,
-        {"name": s.name, "flow_id": s.flow_id, "cron": s.cron, "enabled": s.enabled},
+        {"name": s.name, "flow_id": s.flow_id, "cron": s.cron, "tz": s.tz, "enabled": s.enabled},
         ip=client_ip(request),
     )
     db.commit()
@@ -293,9 +316,10 @@ def patch_schedule(
     _apply_patch(s, body)
     # 只记变更了哪些字段（params 只记字段名，不记值）
     # Run35-F：notify_on_failure 变化同样进 changed 列表（审计留痕）
+    # Run40-C：tz 变化同样进 changed 列表（时区语义变更留痕）
     changed = [
         k
-        for k in ("name", "version", "cron", "params", "enabled", "notify_on_failure")
+        for k in ("name", "version", "cron", "tz", "params", "enabled", "notify_on_failure")
         if getattr(body, k) is not None
     ]
     write_audit(
@@ -329,6 +353,8 @@ def duplicate_schedule(
         flow_id=s.flow_id,
         version=s.version,
         cron=s.cron,
+        # Run40-C：时区随副本继承（与流程/版本/cron 同口径整体继承）
+        tz=(s.tz or "").strip() or DEFAULT_TZ,
         params=dict(s.params or {}),  # 参数模板继承（值不落审计，与 create 一致）
         enabled=False,
         max_retries=s.max_retries,

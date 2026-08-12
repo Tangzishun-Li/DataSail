@@ -11,7 +11,7 @@ import { StaggerRows } from '../lib/motion'
 import { cronHumanOrNull } from '../lib/cronHuman'
 import { fmtTime } from '../lib/time'
 import type { FlowRun, ScheduleItem, ScheduleRun } from '../types'
-// 常用 cron 快捷预设
+/* 常用 cron 快捷预设 */
 const CRON_PRESETS: { label: string; expr: string }[] = [
   { label: '每 5 分钟', expr: '*/5 * * * *' },
   { label: '每小时', expr: '0 * * * *' },
@@ -19,6 +19,35 @@ const CRON_PRESETS: { label: string; expr: string }[] = [
   { label: '每周一 09:00', expr: '0 9 * * 1' },
   { label: '每月 1 号 09:00', expr: '0 9 1 * *' },
 ]
+
+/* Run40-C：常用时区预设（下拉建议；允许手动输入任意 IANA 名，服务端 zoneinfo 兜底校验） */
+const TZ_PRESETS = [
+  'Asia/Shanghai',
+  'UTC',
+  'Asia/Tokyo',
+  'Asia/Hong_Kong',
+  'Asia/Singapore',
+  'Asia/Seoul',
+  'Asia/Kolkata',
+  'America/New_York',
+  'America/Los_Angeles',
+  'Europe/London',
+  'Europe/Paris',
+  'Europe/Berlin',
+  'Australia/Sydney',
+]
+
+/* Run40-C：IANA 时区名即时校验（Intl 可识别即合法；服务端 zoneinfo 仍是保存时最终裁决） */
+function validateTzName(tz: string): string | null {
+  const t = tz.trim()
+  if (!t) return '时区不能为空'
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: t })
+    return null
+  } catch {
+    return `无效的 IANA 时区名「${t}」`
+  }
+}
 
 /* Run20-D：cron 5 段即时粗校验（分 0-59 / 时 0-23 / 日 1-31 / 月 1-12 / 周 0-6）。
    每段允许 *、步长、a,b、a-b、a/b 组合；只做即时反馈，后端 croniter 仍是保存时的最终裁决。 */
@@ -81,11 +110,12 @@ function validateParamsJson(v: string): string | null {
   }
 }
 
-/* Run20-D：后端按 Asia/Shanghai 返回触发时间，固定时区格式化 MM-DD HH:mm（不受浏览器时区影响） */
-function fmtSh(iso: string): string {
+/* Run20-D：后端按指定时区返回触发时间（ISO 带偏移），格式化 MM-DD HH:MM（不受浏览器时区影响）。
+   Run40-C：时区随表单 tz 走——默认 Asia/Shanghai 保持原口径，其他时区按各自墙钟显示。 */
+function fmtTz(iso: string, tz: string): string {
   const d = new Date(iso)
   const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai',
+    timeZone: tz,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -289,9 +319,11 @@ function RowCheck({ checked, onChange, title, testId }: { checked: boolean; onCh
   )
 }
 
-/* Run26-C：cron 列 = 原文 code-chip + 灰色小字中文描述（title 悬浮原文；无法描述时仅剩 chip） */
-function CronCell({ cron }: { cron: string }) {
+/* Run26-C：cron 列 = 原文 code-chip + 灰色小字中文描述（title 悬浮原文；无法描述时仅剩 chip）。
+   Run40-C：同格附时区标注（IANA 名徽标，title 说明 cron 按此时区解释） */
+function CronCell({ cron, tz }: { cron: string; tz?: string }) {
   const desc = cronHumanOrNull(cron)
+  const tzName = tz || 'Asia/Shanghai'
   return (
     <div className="flex items-baseline gap-1.5">
       <code className="code-chip text-[var(--text-info)]" title={cron}>
@@ -302,6 +334,13 @@ function CronCell({ cron }: { cron: string }) {
           {desc}
         </span>
       )}
+      <span
+        data-testid={`schedule-tz-${tzName}`}
+        title={`cron 按 ${tzName} 时区解释`}
+        className="badge whitespace-nowrap font-mono text-[10px]"
+      >
+        {tzName}
+      </span>
     </div>
   )
 }
@@ -342,6 +381,8 @@ export default function SchedulesPage() {
     flow_id: '',
     version: '',
     cron: '0 9 * * *',
+    // Run40-C：时区（IANA 名，默认 Asia/Shanghai；cron 按此时区解释）
+    tz: 'Asia/Shanghai',
     params: '{}',
     enabled: true,
     // Run35-F：失败推送开关（默认开 = 沿用全局通道现状，可在创建时预设关闭）
@@ -466,7 +507,7 @@ export default function SchedulesPage() {
 
   const openCreate = () => {
     setEditing(null)
-    setForm({ name: '', flow_id: '', version: '', cron: '0 9 * * *', params: '{}', enabled: true, notify_on_failure: true, max_retries: 0, retry_delay_minutes: 5 })
+    setForm({ name: '', flow_id: '', version: '', cron: '0 9 * * *', tz: 'Asia/Shanghai', params: '{}', enabled: true, notify_on_failure: true, max_retries: 0, retry_delay_minutes: 5 })
     setVersions([])
     setFormOpen(true)
   }
@@ -478,6 +519,7 @@ export default function SchedulesPage() {
       flow_id: String(s.flow_id),
       version: s.version,
       cron: s.cron,
+      tz: s.tz || 'Asia/Shanghai',
       params: JSON.stringify(s.params ?? {}, null, 2),
       enabled: s.enabled,
       notify_on_failure: s.notify_on_failure ?? true,
@@ -519,6 +561,10 @@ export default function SchedulesPage() {
       toast.error(cronCheck.msg)
       return
     }
+    if (tzInvalid) {
+      toast.error(tzCheck!)
+      return
+    }
     setSaving(true)
     try {
       const body = {
@@ -526,6 +572,7 @@ export default function SchedulesPage() {
         flow_id: Number(form.flow_id),
         version: form.version,
         cron: form.cron,
+        tz: form.tz.trim(),
         params,
         enabled: form.enabled,
         notify_on_failure: form.notify_on_failure,
@@ -722,6 +769,9 @@ export default function SchedulesPage() {
   // Run20-D：cron 即时校验（非法标红 + 禁用保存；合法显示 ✓ + 下次运行预览）
   const cronCheck = useMemo(() => validateCron(form.cron), [form.cron])
   const cronInvalid = !cronCheck.ok
+  // Run40-C：时区即时校验（Intl 可识别即合法；非法标红 + 禁用保存）
+  const tzCheck = useMemo(() => validateTzName(form.tz), [form.tz])
+  const tzInvalid = tzCheck !== null
   // Run26-C：cron 中文描述（仅合法且可描述时展示；非法/无法描述留空，不重复报错）
   const cronHuman = useMemo(() => (cronInvalid ? '' : (cronHumanOrNull(form.cron) ?? '')), [form.cron, cronInvalid])
   // Run26-E：参数 JSON 即时校验（非法标红 + 禁用保存；合法显示 ✓；编辑预填后随 form.params 自动重算）
@@ -731,15 +781,15 @@ export default function SchedulesPage() {
   const cronTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const cronReqRef = useRef(0)
 
-  // 防抖 400ms 拉取未来 3 次触发时间；非法表达式不发请求；弹窗关闭时清空
+  // 防抖 400ms 拉取未来 3 次触发时间（按表单时区）；非法表达式/时区不发请求；弹窗关闭时清空
   useEffect(() => {
     if (cronTimerRef.current) clearTimeout(cronTimerRef.current)
     setNextRuns(null)
-    if (!formOpen || cronInvalid) return
+    if (!formOpen || cronInvalid || tzInvalid) return
     const reqId = ++cronReqRef.current
     cronTimerRef.current = setTimeout(async () => {
       try {
-        const r = await scheduleApi.nextRuns(form.cron.trim())
+        const r = await scheduleApi.nextRuns(form.cron.trim(), form.tz.trim())
         if (cronReqRef.current === reqId) setNextRuns(r.next_runs)
       } catch {
         /* 预览失败静默（保存时后端仍会兜底校验） */
@@ -748,7 +798,7 @@ export default function SchedulesPage() {
     return () => {
       if (cronTimerRef.current) clearTimeout(cronTimerRef.current)
     }
-  }, [form.cron, cronInvalid, formOpen])
+  }, [form.cron, form.tz, cronInvalid, tzInvalid, formOpen])
 
   const modal = editing === null ? '创建定时任务' : `编辑定时任务「${editing.name}」`
 
@@ -758,7 +808,7 @@ export default function SchedulesPage() {
         <div>
           <h1 className="text-lg font-bold text-[var(--text)]">定时任务</h1>
           <p className="mb-0 mt-0.5 text-xs text-[var(--text-3)]">
-            按 cron 周期自动执行已发布的流程（Asia/Shanghai 时区），结果写入运行历史。
+            按 cron 周期自动执行已发布的流程（cron 按各任务时区解释，默认 Asia/Shanghai），结果写入运行历史。
             Docker 部署下由 Celery beat 每 30 秒扫描触发；参数支持
             <code className="mx-1 rounded bg-[var(--bg2)] px-1 font-mono text-[var(--text-2)]">{'{{today}}'}</code>
             <code className="mx-1 rounded bg-[var(--bg2)] px-1 font-mono text-[var(--text-2)]">{'{{yesterday}}'}</code>
@@ -923,7 +973,7 @@ export default function SchedulesPage() {
                     )}
                   </td>
                   <td>
-                    <CronCell cron={s.cron} />
+                    <CronCell cron={s.cron} tz={s.tz} />
                   </td>
                   <td>
                     {s.max_retries > 0 ? (
@@ -1093,7 +1143,7 @@ export default function SchedulesPage() {
               <button onClick={closeForm} className="btn-dialog">
                 取消
               </button>
-              <button onClick={submit} disabled={saving || cronInvalid || paramsInvalid} className="btn-dialog btn-dialog-primary">
+              <button onClick={submit} disabled={saving || cronInvalid || paramsInvalid || tzInvalid} className="btn-dialog btn-dialog-primary">
                 {saving ? '保存中…' : editing ? '保存修改' : '创建'}
               </button>
             </>
@@ -1174,7 +1224,8 @@ export default function SchedulesPage() {
               )}
               {nextRuns && (
                 <div className="mt-0.5 text-[11px] text-[var(--text-2)]">
-                  下次运行：{nextRuns.map(fmtSh).join(' / ')}
+                  下次运行：{nextRuns.map((iso) => fmtTz(iso, form.tz.trim() || 'Asia/Shanghai')).join(' / ')}
+                  <span className="text-[var(--text-3)]">（{form.tz.trim() || 'Asia/Shanghai'}）</span>
                 </div>
               )}
               <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -1193,6 +1244,38 @@ export default function SchedulesPage() {
                   </button>
                 ))}
               </div>
+            </div>
+            {/* Run40-C：时区选择——常用时区下拉建议（datalist）+ 允许手动输入任意 IANA 名；
+                非法时区即时标红（Intl 校验），保存时服务端 zoneinfo 兜底 422 */}
+            <div>
+              <label className="label" htmlFor="schedule-tz-input">
+                时区（cron 按此时区解释）
+              </label>
+              <input
+                id="schedule-tz-input"
+                data-testid="schedule-tz-input"
+                className={`input font-mono ${tzInvalid ? 'input-danger' : ''}`}
+                list="schedule-tz-options"
+                placeholder="Asia/Shanghai"
+                value={form.tz}
+                onChange={(e) => setForm({ ...form, tz: e.target.value })}
+                spellCheck={false}
+              />
+              <datalist id="schedule-tz-options">
+                {TZ_PRESETS.map((t) => (
+                  <option key={t} value={t} />
+                ))}
+              </datalist>
+              {tzInvalid ? (
+                <div data-testid="tz-error" className="mt-1 text-[11px] text-[var(--text-danger)]">
+                  ✕ {tzCheck}
+                </div>
+              ) : (
+                <div className="mt-1 text-[11px] text-[var(--text-2)]">
+                  <span className="text-[var(--text-ok)]">✓ 时区有效</span>
+                  <span className="ml-1.5">下次触发按此区墙钟计算，next_run 仍以 UTC 落库、前端本地化显示</span>
+                </div>
+              )}
             </div>
             <div>
               <label className="label">
@@ -1217,7 +1300,7 @@ export default function SchedulesPage() {
               ) : null}
               {paramsPreview !== null && (
                 <div className="mt-1 rounded-md border border-[var(--border)] bg-[var(--bg0)] p-2">
-                  <div className="mb-0.5 text-[10px] text-[var(--text-3)]">渲染预览（实际以服务端 Asia/Shanghai 时间为准）</div>
+                  <div className="mb-0.5 text-[10px] text-[var(--text-3)]">渲染预览（实际以服务端任务时区时间为准）</div>
                   <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-[var(--text-ok)]">{previewText}</pre>
                 </div>
               )}

@@ -471,6 +471,8 @@ export interface ScheduleItem {
   /** N5：流程当前已发布版本（调度绑定落后时提示「可更新 vN → vM」） */
   flow_latest_version?: string
   cron: string
+  /** Run40-C：调度时区（IANA 名，默认 Asia/Shanghai；cron 按此时区解释） */
+  tz?: string
   params: Record<string, any>
   enabled: boolean
   /** Run35-F：失败外部通知开关（false = 该任务失败不推外部渠道，仅站内通知） */
