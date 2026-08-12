@@ -180,6 +180,13 @@ export interface TableSchema {
   columns: TableColumn[]
 }
 
+/** Run52-B 表数据预览（GET /api/datasources/{id}/tables/{table}/preview） */
+export interface TablePreview {
+  columns: { name: string; type: string }[]
+  rows: any[][]
+  total: number | null
+}
+
 /** Excel/CSV 文件资产（Run 13：excel_source 节点数据来源，GET/POST /api/files） */
 export interface FileAsset {
   id: number
