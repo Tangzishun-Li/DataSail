@@ -87,6 +87,21 @@ const NOTIFICATION_KIND_META: Record<
       </svg>
     ),
   },
+  // Run46-E：测试用例回归失败（一键回归 / 单用例运行；玫红与 run_failed 区分）
+  testcase_failed: {
+    label: KIND_LABELS.testcase_failed,
+    color: '#fb7185',
+    bg: 'rgba(251,113,133,0.12)',
+    icon: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <path d="m3 17 2 2 4-4" />
+        <path d="m3 7 2 2 4-4" />
+        <path d="M13 6h8" />
+        <path d="M13 12h8" />
+        <path d="M13 18h8" />
+      </svg>
+    ),
+  },
   // Run41-E：调度运行行数差异告警（数据对账；橙色与失败红区分）
   row_change: {
     label: KIND_LABELS.row_change,
@@ -134,6 +149,7 @@ const NOTIFICATION_KIND_META: Record<
  *   SSE 断开时降级 30s 轮询兜底）；
  * - 抽屉 360px 右侧滑出（沿用 RunDetailDrawer 玻璃样式），列表可滚动；
  * - 条目点击跳转：schedule_id → /schedules，flow_id → /monitor?flow_id=N，
+ *   testcase_failed（Run46-E）→ /flows/:id（该流程编辑器），
  *   key_expiring（无关联资源）→ /apikeys；点击即标记已读；
  * - 条目内「已读」按钮 + 顶部「全部已读」；已读/未读样式区分（未读蓝底+红点）；
  * - 游标分页：首屏最新 50 条，底部「加载更早」按 before_id 追加下一页，
@@ -184,6 +200,7 @@ export default function NotificationCenter() {
     schedule_auto_paused: 0,
     webhook_auto_disabled: 0,
     run_failed: 0,
+    testcase_failed: 0,
     row_change: 0,
     schedule_skipped: 0,
     key_expiring: 0,
@@ -235,6 +252,7 @@ export default function NotificationCenter() {
         schedule_auto_paused: 0,
         webhook_auto_disabled: 0,
         run_failed: 0,
+        testcase_failed: 0,
         row_change: 0,
         schedule_skipped: 0,
         key_expiring: 0,
@@ -634,11 +652,13 @@ export default function NotificationCenter() {
     toast.success(v ? '声音提示已开启' : '声音提示已关闭')
   }
 
-  /** 条目点击：标记已读 + 跳转目标资源 */
+  /** 条目点击：标记已读 + 跳转目标资源（无关联资源 = 纯展示，仅关抽屉） */
   const jump = (n: NotificationItem) => {
     if (!n.read) markRead(n.id)
     setOpen(false)
     if (n.schedule_id != null) navigate('/schedules')
+    // Run46-E：用例回归失败 → 跳该流程编辑器（通知带 flow_id 才有跳转目标，无则纯展示）
+    else if (n.kind === 'testcase_failed' && n.flow_id != null) navigate(`/flows/${n.flow_id}`)
     else if (n.flow_id != null) navigate(`/monitor?flow_id=${n.flow_id}`)
     else if (n.kind === 'key_expiring') navigate('/apikeys')
   }
