@@ -23,6 +23,9 @@ interface ShareOverviewItem {
   has_access_code: boolean
 }
 
+/** Run51-B：分享列表排序键（到期时间 / 访问次数 / 创建时间，默认到期时间升序与后端一致） */
+type ShareSortKey = 'expires_at' | 'view_count' | 'created_at'
+
 const LinkIcon = ({ className = '' }: { className?: string }) => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden className={className}>
     <path
@@ -66,22 +69,54 @@ export default function SharesDialog({
   /** Run37-D 清理过期分享：确认弹窗开关 + 清理请求中 */
   const [confirmCleanup, setConfirmCleanup] = useState(false)
   const [cleaning, setCleaning] = useState(false)
+  /** Run51-B：搜索框原始值 + 已生效关键词（≥1 字符防抖 300ms 后走后端 keyword 参数） */
+  const [searchInput, setSearchInput] = useState('')
+  const [keyword, setKeyword] = useState('')
+  /** Run51-B：三键排序（到期/访问/创建），默认到期时间升序（与后端默认一致）；同键再点反转方向 */
+  const [sortKey, setSortKey] = useState<ShareSortKey>('expires_at')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
 
   const load = useCallback(async () => {
     setLoading(true)
     setError('')
     try {
-      setItems(await flowApi.listShares())
+      setItems(
+        await flowApi.listShares({
+          keyword: keyword || undefined,
+          sort: sortKey,
+          order: sortDir,
+        })
+      )
     } catch (err: any) {
       setError(err.message || '加载失败')
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [keyword, sortKey, sortDir])
 
   useEffect(() => {
     load()
   }, [load])
+
+  // Run51-B：关键词搜索防抖——输入 ≥1 字符（trim 后）300ms 才应用关键词并重拉列表；
+  // 与已生效 keyword 相同（清空到空串 / 输入未变化）跳过，避免无谓请求；
+  // Esc / 清空按钮 → searchInput 置空 → 防抖后 keyword 空 → 恢复全量列表。
+  useEffect(() => {
+    const k = searchInput.trim()
+    if (k === keyword) return
+    const t = setTimeout(() => setKeyword(k), 300)
+    return () => clearTimeout(t)
+  }, [searchInput, keyword])
+
+  /** Run51-B：三键排序——同键循环升/降，换键沿用当前方向（与后端默认 expires_at asc 对齐） */
+  const toggleSort = useCallback((key: ShareSortKey) => {
+    if (key === sortKey) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))
+    } else {
+      setSortKey(key)
+      setSortDir('asc')
+    }
+  }, [sortKey])
 
   const revoke = async () => {
     if (!confirmRevoke) return
@@ -155,6 +190,91 @@ export default function SharesDialog({
           </button>
         </div>
 
+        {/* Run51-B：关键词搜索（≥1 字符防抖 300ms 走后端 keyword）+ 三键排序条（到期/访问/创建循环升/降） */}
+        <div className="flex items-center gap-3">
+          <div className="relative flex-1">
+            <svg
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+              width="12"
+              height="12"
+              viewBox="0 0 16 16"
+              fill="none"
+              aria-hidden
+            >
+              <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+              <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+            <input
+              data-testid="run51b-share-search"
+              className="input w-full py-1.5 pl-8 pr-8 text-[12px]"
+              placeholder="按流程名搜索分享…"
+              aria-label="搜索分享"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && searchInput) {
+                  // Run51-B：搜索框有内容时 Esc 只清空搜索复原列表（stopPropagation 拦截
+                  // Modal 的 document 级 Esc 关闭），搜索框为空时 Esc 仍按惯例关闭弹窗
+                  e.stopPropagation()
+                  setSearchInput('')
+                }
+              }}
+            />
+            {searchInput && (
+              <button
+                type="button"
+                onClick={() => setSearchInput('')}
+                title="清空搜索"
+                aria-label="清空搜索"
+                data-testid="run51b-share-search-clear"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+              >
+                <svg width="9" height="9" viewBox="0 0 9 9" fill="none" aria-hidden>
+                  <path d="M1 1L8 8M8 1L1 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+              </button>
+            )}
+          </div>
+          {/* 排序条：到期/访问/创建三键，同键循环升/降（复用 SortHeader 交互先例：aria 文案 + ▲/▼ 指示） */}
+          <div className="flex shrink-0 items-center gap-1 text-[12px]" role="group" aria-label="排序">
+            {(
+              [
+                { key: 'expires_at', label: '到期' },
+                { key: 'view_count', label: '访问' },
+                { key: 'created_at', label: '创建' },
+              ] as const
+            ).map(({ key, label }) => {
+              const active = sortKey === key
+              const dirLabel = sortDir === 'asc' ? '升序' : '降序'
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => toggleSort(key)}
+                  aria-label={`按${label}排序${active ? `，当前${dirLabel}` : ''}`}
+                  title={`按${label}排序${active ? `（当前${dirLabel}，再次点击反转）` : ''}`}
+                  data-testid={`run51b-sort-${key}`}
+                  className={`cursor-pointer select-none rounded-md px-2 py-1 transition-colors ${
+                    active
+                      ? 'bg-[var(--accent)]/10 font-medium text-[var(--accent)]'
+                      : 'text-[var(--text-3)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-2)]'
+                  }`}
+                >
+                  {label}
+                  {active && (
+                    <span
+                      aria-label={`排序指示：按${label}${dirLabel}`}
+                      className="ml-1 text-[9px] leading-none text-[var(--accent)]"
+                    >
+                      {sortDir === 'asc' ? '▲' : '▼'}
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
         {error && <div className="alert alert-error rounded-lg">{error}</div>}
 
         {loading ? (
@@ -168,7 +288,15 @@ export default function SharesDialog({
         ) : items.length === 0 ? (
           <div className="flex items-start gap-2 rounded-lg border border-dashed border-[var(--border)] bg-[var(--bg2)]/50 px-3.5 py-3 text-xs text-[var(--text-3)]">
             <LinkIcon className="mt-0.5 shrink-0 text-[var(--text-3)]" />
-            <span>暂无活跃分享。在流程列表点击「管理分享链接…」即可生成。</span>
+            <span data-testid="run51b-share-empty">
+              {keyword ? (
+                <>
+                  没有找到包含「<strong className="text-[var(--text)]">{keyword}</strong>」的分享，换个关键词试试。
+                </>
+              ) : (
+                <>暂无活跃分享。在流程列表点击「管理分享链接…」即可生成。</>
+              )}
+            </span>
           </div>
         ) : (
           <div className="overflow-hidden rounded-xl border border-[var(--border)]">
