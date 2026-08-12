@@ -125,6 +125,41 @@ export function setMagneticGuide(v: boolean) {
   }
 }
 
+/** Run33-A：画布小地图可拖拽重定位——位置持久化（画布容器内 left/top 坐标；无值 = 默认右下角）。 */
+export interface MinimapPos {
+  left: number
+  top: number
+}
+const MINIMAP_POS_KEY = 'datasail:pref:minimap_pos'
+
+export function getMinimapPos(): MinimapPos | null {
+  try {
+    const raw = localStorage.getItem(MINIMAP_POS_KEY)
+    if (!raw) return null
+    const v = JSON.parse(raw) as Partial<MinimapPos>
+    if (
+      typeof v?.left === 'number' &&
+      typeof v?.top === 'number' &&
+      Number.isFinite(v.left) &&
+      Number.isFinite(v.top)
+    ) {
+      return { left: v.left, top: v.top }
+    }
+  } catch {
+    /* ignore */
+  }
+  return null
+}
+
+export function setMinimapPos(v: MinimapPos | null) {
+  try {
+    if (v === null) localStorage.removeItem(MINIMAP_POS_KEY)
+    else localStorage.setItem(MINIMAP_POS_KEY, JSON.stringify({ left: v.left, top: v.top }))
+  } catch {
+    /* ignore */
+  }
+}
+
 const FLOWS_VIEW_KEY = 'datasail:flows_view'
 
 /** 流程列表视图（卡片网格 / 表格列表，默认卡片；非法值回退默认） */
