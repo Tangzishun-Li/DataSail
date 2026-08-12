@@ -3,6 +3,8 @@
 - POST /api/flows/{flow_id}/webhook：生成/替换 webhook（每次生成使旧 URL 立即失效）
 - GET  /api/flows/{flow_id}/webhook：当前状态（仅前缀，不含 token/密钥明文）
 - GET  /api/flows/{flow_id}/webhook/deliveries：投递日志（最近 20 条，I3）
+- GET  /api/flows/{flow_id}/webhook/stats：投递统计（Run49-E 健康度总览——成功率/
+  总次数/平均耗时/最近 24h 小计/最近失败时间/连续失败计数熔断预警）
 - POST /api/flows/{flow_id}/webhook/deliveries/{delivery_id}/retry：失败投递
   手动重试（Run36-B，仅 failed 可重试；复用原入参与版本仅重发，不重新触发
   流程管线；幂等认领 + 审计 + 原始失败记录保留可追溯）
@@ -43,11 +45,12 @@ import logging
 import secrets
 import time
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import update
+from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -825,6 +828,67 @@ def list_webhook_deliveries(
         "total": total,
         "offset": offset,
         "limit": limit,
+    }
+
+
+# ---------- 投递统计（Run49-E） ----------
+
+@router.get("/api/flows/{flow_id}/webhook/stats")
+def webhook_delivery_stats(
+    flow_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run49-E 投递统计（健康度总览）：成功率/总次数/平均耗时/最近 24h 小计/
+    最近失败时间/连续失败计数——一次请求给出「这个 webhook 健不健康」。
+
+    聚合口径（与投递日志列表一致：全部投递尝试，含重试产生的记录）：
+    - total/success/failed：按 status 计；pending = 非 success/failed 行数
+      （当前版本投递只落 success/failed，恒为 0，预留语义）；
+    - success_rate：success/total（0..1，4 位小数），无投递为 0（同 flows.py/stats.py）；
+    - avg_latency_ms：全部投递 latency_ms 均值取整，无投递为 0；
+    - last_24h：created_at ≥ now-24h 窗口内的 total/success/failed；
+    - last_failure_at：最近一条失败投递的 created_at（ISO），无失败为 null；
+    - consecutive_failures：直接透传 FlowWebhook 熔断字段（Run39-B 口径，触发/重试
+      时累计，成功归零，达阈值自动停用）。
+    归属隔离与列表一致：get_owned_or_404；尚未生成 Webhook → 404。
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    if flow.webhook is None:
+        raise HTTPException(status_code=404, detail="尚未生成 Webhook")
+    w = flow.webhook
+    base = db.query(WebhookDelivery).filter(WebhookDelivery.webhook_id == w.id)
+    total = base.count()
+    success = base.filter(WebhookDelivery.status == "success").count()
+    failed = base.filter(WebhookDelivery.status == "failed").count()
+    avg_latency = (
+        db.query(func.avg(WebhookDelivery.latency_ms))
+        .filter(WebhookDelivery.webhook_id == w.id)
+        .scalar()
+    )
+    since_24h = _now() - timedelta(hours=24)
+    q24 = base.filter(WebhookDelivery.created_at >= since_24h)
+    total_24h = q24.count()
+    success_24h = q24.filter(WebhookDelivery.status == "success").count()
+    failed_24h = q24.filter(WebhookDelivery.status == "failed").count()
+    last_failure_at = (
+        db.query(func.max(WebhookDelivery.created_at))
+        .filter(
+            WebhookDelivery.webhook_id == w.id,
+            WebhookDelivery.status == "failed",
+        )
+        .scalar()
+    )
+    return {
+        "total": total,
+        "success": success,
+        "failed": failed,
+        "pending": total - success - failed,
+        "success_rate": round(success / total, 4) if total else 0,
+        "avg_latency_ms": round(avg_latency) if avg_latency is not None else 0,
+        "last_24h": {"total": total_24h, "success": success_24h, "failed": failed_24h},
+        "last_failure_at": last_failure_at.isoformat() if last_failure_at else None,
+        "consecutive_failures": w.consecutive_failures or 0,
     }
 
 
