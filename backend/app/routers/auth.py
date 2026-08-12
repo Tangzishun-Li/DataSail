@@ -52,7 +52,13 @@ from ..security import (
     decode_token,
     verify_password,
 )
-from ..settings_store import get_login_fail_limit, get_login_lock_minutes, get_require_2fa
+from ..settings_store import (
+    get_login_fail_limit,
+    get_login_lock_minutes,
+    get_password_min_length,
+    get_password_require_complex,
+    get_require_2fa,
+)
 from ..totp import (
     BACKUP_CODE_COUNT,
     generate_backup_codes,
@@ -514,9 +520,14 @@ def me(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
 
     Run45-D：附加强制 2FA 策略状态（require_2fa），普通用户设置页安全区
     据此展示「系统要求开启两步验证」提示条（/settings/security 仅管理员可读）。
+    Run46-D：附加密码复杂度策略当前生效值（password_min_length /
+    password_require_complex），改密页与建号表单按此动态展示规则提示——
+    普通用户无需可写权限即可读到「当前规则」。
     """
     out = UserOut.model_validate(user)
     out.require_2fa = get_require_2fa(db)
+    out.password_min_length = get_password_min_length(db)
+    out.password_require_complex = get_password_require_complex(db)
     return out
 
 

@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
-import { getMe, usersApi } from '../api/client'
+import { authApi, getMe, usersApi } from '../api/client'
 import { ConfirmDialog, Modal, Segmented, Toggle } from '../components/ui'
 import EmptyState from '../components/EmptyState'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
 import { copyText } from '../lib/clipboard'
 import { fmtRelative, fmtTime } from '../lib/time'
 import { StaggerRows } from '../lib/motion'
+import { passwordRuleText, validatePasswordPolicy } from '../lib/passwordPolicy'
 import { toast } from '../lib/toast'
-import type { BatchImportResult, User } from '../types'
+import type { BatchImportResult, PasswordPolicy, User } from '../types'
 
 /* ---------- Run22-D 表头排序（纯前端，仿 Run20-F MonitorPage SortKey/SortDir + Run21-A ResultTable 三态循环） ---------- */
 type UserSortKey = 'id' | 'username' | 'is_admin' | 'is_active' | 'last_login_at' | 'created_at'
@@ -110,9 +111,18 @@ function RowCheck({ checked, onChange, title, testId }: { checked: boolean; onCh
 export default function UsersPage() {
   const [users, setUsers] = useState<User[]>([])
   const [form, setForm] = useState({ username: '', password: '', is_admin: false })
+  /** Run46-D：密码复杂度策略（/auth/me 回显；建号/重置表单按当前生效策略动态提示与拦截） */
+  const [passwordPolicy, setPasswordPolicy] = useState<PasswordPolicy>({
+    password_min_length: 8,
+    password_require_complex: false,
+  })
+  /** Run46-D：建号密码即时校验（红字提示；不满足策略禁用提交） */
+  const createPwdError = form.password ? validatePasswordPolicy(passwordPolicy, form.password) : null
   // 行内操作：重置密码 / 确认禁用
   const [resetTarget, setResetTarget] = useState<User | null>(null)
   const [resetPwd, setResetPwd] = useState('')
+  /** Run46-D：重置密码即时校验（弹窗内红字提示；不满足策略禁用重置按钮） */
+  const resetPwdError = resetPwd ? validatePasswordPolicy(passwordPolicy, resetPwd) : null
   const [disableTarget, setDisableTarget] = useState<User | null>(null)
   /** Run30-A 行内删除：确认弹窗目标（级联后果说明后二次确认） */
   const [deleteTarget, setDeleteTarget] = useState<User | null>(null)
@@ -203,8 +213,34 @@ export default function UsersPage() {
     load()
   }, [])
 
+  /** Run46-D：加载当前生效密码策略（/auth/me 回显；管理员同样可读） */
+  useEffect(() => {
+    let cancelled = false
+    authApi
+      .me()
+      .then((u) => {
+        if (cancelled) return
+        setPasswordPolicy({
+          password_min_length: u.password_min_length,
+          password_require_complex: u.password_require_complex === true,
+        })
+      })
+      .catch(() => {
+        // 策略加载失败不阻断页面：表单仍可用（按默认 8 位提示），后端最终裁决
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   const create = async (e: React.FormEvent) => {
     e.preventDefault()
+    // Run46-D：前端先按当前生效策略拦截（与后端 422 detail 同口径，后端为最终裁决）
+    const policyErr = validatePasswordPolicy(passwordPolicy, form.password)
+    if (policyErr) {
+      toast.error(policyErr)
+      return
+    }
     try {
       await usersApi.create({
         username: form.username.trim(),
@@ -220,7 +256,13 @@ export default function UsersPage() {
   }
 
   const resetPassword = async () => {
-    if (!resetTarget || resetPwd.length < 6) return
+    if (!resetTarget) return
+    // Run46-D：重置密码同样受当前生效策略约束（与后端 422 同口径）
+    const policyErr = validatePasswordPolicy(passwordPolicy, resetPwd)
+    if (policyErr) {
+      toast.error(policyErr)
+      return
+    }
     try {
       await usersApi.patch(resetTarget.id, { password: resetPwd })
       toast.success(`已重置「${resetTarget.username}」的密码`)
@@ -442,20 +484,29 @@ export default function UsersPage() {
           onChange={(e) => setForm({ ...form, username: e.target.value })}
           required
         />
-        <input
-          className="input"
-          type="password"
-          placeholder="初始密码（至少 6 位）"
-          value={form.password}
-          onChange={(e) => setForm({ ...form, password: e.target.value })}
-          required
-          minLength={6}
-        />
+        {/* Run46-D：建号密码按当前生效策略动态提示 + 即时红字校验（不满足禁用提交） */}
+        <div>
+          <input
+            className="input"
+            type="password"
+            placeholder={`初始密码（${passwordRuleText(passwordPolicy)}）`}
+            value={form.password}
+            onChange={(e) => setForm({ ...form, password: e.target.value })}
+            required
+            minLength={6}
+            data-testid="run46d-create-password"
+          />
+          {createPwdError && (
+            <div className="mt-1 text-xs text-red-400" role="alert" data-testid="run46d-create-password-error">
+              {createPwdError}
+            </div>
+          )}
+        </div>
         <span className="flex items-center gap-2 whitespace-nowrap text-[13px] text-[var(--text-2)]">
           <Toggle checked={form.is_admin} onChange={(v) => setForm({ ...form, is_admin: v })} title="设为管理员" />
           管理员
         </span>
-        <button type="submit" className="btn btn-primary">
+        <button type="submit" className="btn btn-primary" disabled={!!createPwdError} data-testid="run46d-create-submit">
           创建用户
         </button>
       </form>
@@ -785,14 +836,21 @@ export default function UsersPage() {
               <button onClick={() => setResetTarget(null)} className="btn">
                 取消
               </button>
-              <button onClick={resetPassword} disabled={resetPwd.length < 6} className="btn btn-primary">
+              {/* Run46-D：重置密码同样按当前生效策略即时校验（不满足禁用重置） */}
+              <button
+                onClick={resetPassword}
+                disabled={!!resetPwdError}
+                className="btn btn-primary"
+                data-testid="run46d-reset-submit"
+              >
                 重置
               </button>
             </>
           }
         >
           <label className="block">
-            <span className="label mb-1.5">新密码（至少 6 位）</span>
+            {/* Run46-D：规则提示随当前生效策略动态渲染 */}
+            <span className="label mb-1.5">新密码（{passwordRuleText(passwordPolicy)}）</span>
             <input
               type="password"
               className="input"
@@ -800,8 +858,14 @@ export default function UsersPage() {
               onChange={(e) => setResetPwd(e.target.value)}
               autoFocus
               minLength={6}
+              data-testid="run46d-reset-password"
             />
           </label>
+          {resetPwdError && (
+            <div className="mt-1.5 text-xs text-red-400" role="alert" data-testid="run46d-reset-password-error">
+              {resetPwdError}
+            </div>
+          )}
         </Modal>
       )}
 

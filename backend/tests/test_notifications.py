@@ -147,9 +147,9 @@ def test_notification_ownership_isolation(client):
         db.commit()
 
     # 建普通用户 B
-    r = client.post("/api/users", json={"username": "bob", "password": "bob123"}, headers=headers)
+    r = client.post("/api/users", json={"username": "bob", "password": "bob12345"}, headers=headers)
     assert r.status_code == 201, r.text
-    b_token = client.post("/api/auth/login", json={"username": "bob", "password": "bob123"}).json()["access_token"]
+    b_token = client.post("/api/auth/login", json={"username": "bob", "password": "bob12345"}).json()["access_token"]
     b_headers = _auth(b_token)
 
     # B 看不到 A 的通知
@@ -488,8 +488,8 @@ def test_cleanup_ownership_isolation(client):
         _mk_notification(db, admin.id, "A未读")
 
     # 建普通用户 B，两条通知（一读一未读）
-    assert client.post("/api/users", json={"username": "bob", "password": "bob123"}, headers=headers).status_code == 201
-    b_token = client.post("/api/auth/login", json={"username": "bob", "password": "bob123"}).json()["access_token"]
+    assert client.post("/api/users", json={"username": "bob", "password": "bob12345"}, headers=headers).status_code == 201
+    b_token = client.post("/api/auth/login", json={"username": "bob", "password": "bob12345"}).json()["access_token"]
     b_headers = _auth(b_token)
     with _db() as db:
         bob = db.query(User).filter(User.username == "bob").one()
@@ -571,8 +571,8 @@ def test_cleanup_idempotent_and_all_admin_only(client):
     }
 
     # 普通用户 all=true → 403
-    assert client.post("/api/users", json={"username": "bob", "password": "bob123"}, headers=headers).status_code == 201
-    b_token = client.post("/api/auth/login", json={"username": "bob", "password": "bob123"}).json()["access_token"]
+    assert client.post("/api/users", json={"username": "bob", "password": "bob12345"}, headers=headers).status_code == 201
+    b_token = client.post("/api/auth/login", json={"username": "bob", "password": "bob12345"}).json()["access_token"]
     b_headers = _auth(b_token)
     with _db() as db:
         bob = db.query(User).filter(User.username == "bob").one()
@@ -735,8 +735,8 @@ def test_notification_delete_ownership_and_missing_404(client):
         db.commit()
 
     # 建普通用户 B，自己的通知
-    assert client.post("/api/users", json={"username": "bob", "password": "bob123"}, headers=headers).status_code == 201
-    b_token = client.post("/api/auth/login", json={"username": "bob", "password": "bob123"}).json()["access_token"]
+    assert client.post("/api/users", json={"username": "bob", "password": "bob12345"}, headers=headers).status_code == 201
+    b_token = client.post("/api/auth/login", json={"username": "bob", "password": "bob12345"}).json()["access_token"]
     b_headers = _auth(b_token)
     with _db() as db:
         bob = db.query(User).filter(User.username == "bob").one()
