@@ -7,6 +7,8 @@ import type { StartParam, TableSchema } from '../types'
 import type { RFNodeData } from '../lib/dsl'
 import { analyzeSqlParams, undeclaredParams, wireUnmappedParams } from '../lib/sqlParams'
 import type { SqlParamInfo } from '../lib/sqlParams'
+import { formatSql } from '../lib/sqlFormat'
+import { toast } from '../lib/toast'
 import { MultiSelect, Segmented, Select, Toggle } from './ui'
 import { Skeleton } from '../lib/motion'
 
@@ -767,6 +769,29 @@ function SqlEditor({
     })
   }
 
+  /** Run34-C：格式化按钮——formatSql 当前内容 → 替换编辑器值 → 光标保持在原偏移附近 → toast（无变化不提示） */
+  const handleFormat = () => {
+    const el = taRef.current
+    const cur = el?.value ?? value ?? ''
+    if (!cur.trim()) return
+    const formatted = formatSql(cur)
+    if (formatted === cur) return
+    // 焦点在编辑器内 → 光标保持原偏移（截断到新长度）；否则回到开头
+    const caret =
+      el && document.activeElement === el ? Math.min(el.selectionStart, formatted.length) : 0
+    posRef.current = { start: caret, end: caret }
+    touchedRef.current = true
+    setPopup(null)
+    onChange(formatted)
+    toast.success('已格式化')
+    requestAnimationFrame(() => {
+      if (el) {
+        el.focus()
+        el.setSelectionRange(caret, caret)
+      }
+    })
+  }
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Ctrl/Cmd+Space：手动触发补全（上下文判空时默认补表名）
     if (e.key === ' ' && (e.ctrlKey || e.metaKey)) {
@@ -798,7 +823,34 @@ function SqlEditor({
   const html = useMemo(() => highlightSql(value ?? '', known) || '\u00A0', [value, known])
 
   return (
-    <div ref={wrapRef} className="relative">
+    <>
+      {/* Run34-C：编辑器工具栏——格式化（轻量排版，{{参数}}/字符串字面量/注释原样保留） */}
+      <div className="mb-1 flex items-center justify-end">
+        <button
+          type="button"
+          data-testid="sql-format-btn"
+          onClick={handleFormat}
+          title="格式化 SQL（{{参数}} 与字符串字面量原样保留）"
+          className="flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)] transition-colors hover:text-[var(--text)]"
+        >
+          <svg
+            width="10"
+            height="10"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12.8 2.6 5.4 10" />
+            <path d="M8 3.2 9.3 5.5 11.6 6.8 9.3 8.1 8 10.4 6.7 8.1 4.4 6.8 6.7 5.5z" fill="currentColor" stroke="none" />
+          </svg>
+          格式化
+        </button>
+      </div>
+      <div ref={wrapRef} className="relative">
       <pre
         ref={preRef}
         aria-hidden
@@ -860,7 +912,8 @@ function SqlEditor({
           ))}
         </div>
       )}
-    </div>
+      </div>
+    </>
   )
 }
 
