@@ -427,11 +427,16 @@ export default function SchedulesPage() {
   const [runDetailItem, setRunDetailItem] = useState<ScheduleItem | null>(null)
   const [runDetailLoading, setRunDetailLoading] = useState(false)
   const [runDetailError, setRunDetailError] = useState('')
+  // Run44-A：openRunDetail 请求序号防竞态（与上方 listReqRef 同款模式）——
+  // 加载中 Esc/遮罩关闭或快速改开另一条运行后，旧响应落地时序号已变，
+  // 检查不通过则丢弃，杜绝「关闭后响应落地重开抽屉 / 旧响应覆盖新内容」。
+  const runDetailReqRef = useRef(0)
 
   // Run22-E：行内「历史」按钮 → 运行历史抽屉（全部运行记录下钻）
   const [historyFor, setHistoryFor] = useState<ScheduleItem | null>(null)
 
   const openRunDetail = async (s: ScheduleItem, runId: number) => {
+    const reqId = ++runDetailReqRef.current
     setRunDetailItem(s)
     setRunDetailError('')
     setRunDetail({
@@ -453,11 +458,13 @@ export default function SchedulesPage() {
     setRunDetailLoading(true)
     try {
       const full = await runsApi.get(runId)
+      if (runDetailReqRef.current !== reqId) return // 已关闭/已被新请求取代：丢弃过期响应
       setRunDetail(full)
     } catch (e: any) {
+      if (runDetailReqRef.current !== reqId) return
       setRunDetailError(e.message || '加载失败')
     } finally {
-      setRunDetailLoading(false)
+      if (runDetailReqRef.current === reqId) setRunDetailLoading(false)
     }
   }
 
@@ -1788,6 +1795,9 @@ export default function SchedulesPage() {
           error={runDetailError}
           onRetry={() => runDetailItem && runDetail.id && openRunDetail(runDetailItem, runDetail.id)}
           onClose={() => {
+            // Run44-A：先使在途 openRunDetail 请求失效（Esc/遮罩关闭时响应可能尚未落地，
+            // 序号不变则响应落地后 setRunDetail(full) 会把抽屉重新拉回来）
+            runDetailReqRef.current++
             setRunDetail(null)
             setRunDetailItem(null)
           }}
