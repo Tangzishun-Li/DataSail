@@ -420,6 +420,28 @@ export interface WebhookDeliveryDetail extends WebhookDelivery {
   ip: string | null
 }
 
+/** Run49-E：Webhook 投递统计（GET /api/flows/{id}/webhook/stats）——健康度总览。
+ * 字段与后端 webhooks.py `webhook_delivery_stats` 对齐：成功率 0..1（4 位小数）、
+ * 平均耗时取整 ms、最近 24h 小计、最近失败时间与熔断计数（Run39-B 口径透传）。 */
+export interface WebhookStats {
+  /** 全部投递尝试条数（含失败重试记录，与投递列表 total 口径一致） */
+  total: number
+  success: number
+  failed: number
+  /** 非 success/failed 行数（当前版本恒 0，预留语义） */
+  pending: number
+  /** 成功率 0..1（4 位小数）；无投递为 0 */
+  success_rate: number
+  /** 平均耗时（ms，全部投递均值取整）；无投递为 0 */
+  avg_latency_ms: number
+  /** 最近 24h 窗口小计（created_at ≥ now-24h） */
+  last_24h: { total: number; success: number; failed: number }
+  /** 最近一条失败投递时间（ISO）；无失败为 null */
+  last_failure_at: string | null
+  /** Run39-B：连续失败计数（达阈值自动停用熔断；>0 时前端提示「接近熔断阈值」） */
+  consecutive_failures: number
+}
+
 // ---------- 版本对比（C4：DSL diff） ----------
 export interface DslDiffChange {
   field: string

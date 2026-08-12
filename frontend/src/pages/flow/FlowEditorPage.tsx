@@ -29,7 +29,7 @@ import { bindTemplateDatasource, getTemplate } from '../../lib/templates'
 import type { FlowTemplate } from '../../lib/templates'
 import { MY_TEMPLATE_CATEGORY, MY_TEMPLATE_LIMIT, collectRequiresFromDsl, saveMyTemplate } from '../../lib/myTemplates'
 import { NODE_META } from '../../types'
-import type { DebugResult, FlowDSL, FlowNode, FlowRun, RunDiff, RunDiffRow, StartParam, WebhookDelivery, WebhookDeliveryDetail } from '../../types'
+import type { DebugResult, FlowDSL, FlowNode, FlowRun, RunDiff, RunDiffRow, StartParam, WebhookDelivery, WebhookDeliveryDetail, WebhookStats } from '../../types'
 
 // 按需加载 ECharts：只有试运行结果是图表节点时才拉取（避免全量打包爆体积）
 const ChartView = lazy(() => import('../../components/ChartView'))
@@ -1615,7 +1615,7 @@ export default function FlowEditorPage() {
                 {/* Run 13：测试用例集（一键回归）；Run45-C：导出/导入 JSON */}
                 <RibbonTool icon={RIBBON_ICONS.vial} label="测试用例" testid="ribbon-testcases" onClick={() => setTestcasesOpen(true)} />
                 {/* Run 13：Webhook 触发 */}
-                <RibbonTool icon={RIBBON_ICONS.webhook} label="Webhook" onClick={() => setWebhookOpen(true)} />
+                <RibbonTool icon={RIBBON_ICONS.webhook} label="Webhook" testid="ribbon-webhook" onClick={() => setWebhookOpen(true)} />
               </RibbonGroup>
             </>
           )}
@@ -4052,15 +4052,19 @@ function WebhookDialog({
   const [detailDelivId, setDetailDelivId] = useState<number | null>(null)
   const [detail, setDetail] = useState<WebhookDeliveryDetail | null>(null) // null = 加载中
   const [detailErr, setDetailErr] = useState('')
+  /* ---------- Run49-E：投递统计（健康度总览：成功率/耗时/24h 小计/熔断预警） ---------- */
+  const [stats, setStats] = useState<WebhookStats | null>(null) // null = 未生成/加载失败
 
   const load = async () => {
     setErr('')
     try {
       setInfo(await webhookApi.info(flowId))
       void loadDeliveries()
+      void loadStats()
     } catch {
       setInfo(null) // 404 = 尚未生成
       setDeliveries(null)
+      setStats(null)
     }
   }
   useEffect(() => {
@@ -4098,6 +4102,16 @@ function WebhookDialog({
     void loadDeliveries(0, f)
   }
 
+  /** Run49-E：投递统计（成功率/耗时/24h 小计/熔断计数）——静默刷新，失败置空
+   * （未生成 Webhook 时后端 404，统计条整体隐藏） */
+  const loadStats = async () => {
+    try {
+      setStats(await webhookApi.stats(flowId))
+    } catch {
+      setStats(null)
+    }
+  }
+
   /** Run36-B：失败投递手动重试——确认后调端点，成功刷新第一页 + toast；
    * 失败（含 409 已重试/404）同样刷新列表，让「已重试」标记与按钮回到真实状态。 */
   const retryDelivery = async (deliveryId: number) => {
@@ -4111,6 +4125,7 @@ function WebhookDialog({
     } finally {
       setRetryingDelivId(null)
       await loadDeliveries(0)
+      void loadStats() // Run49-E：重试成功会新增一条投递，统计同步刷新
     }
   }
 
@@ -4141,6 +4156,7 @@ function WebhookDialog({
       setSecret(r.secret)
       setInfo({ token_prefix: r.token.slice(0, 8), enabled: true, consecutive_failures: 0, url: r.url, created_at: null, secret_configured: !!r.secret, secret_prefix: r.secret_prefix, secret_created_at: null, signature_algorithm: r.secret ? 'HMAC-SHA256' : null, require_header_configured: !!r.require_header_configured, require_header_name: r.require_header_name ?? null, require_header_value_masked: r.require_header_configured ? '••••••' : null })
       void loadDeliveries() // O2：新 Webhook 无历史投递，刷新为空态
+      void loadStats() // Run49-E：新 Webhook 统计全零
       flash(true, 'Webhook 已生成（旧链接已失效）')
     } catch (e: any) {
       setErr(e.message || '生成失败')
@@ -4280,6 +4296,7 @@ function WebhookDialog({
       setTriggerResult({ ok: false, text: e.message || '触发失败，请检查后端服务' })
     } finally {
       setTriggering(false)
+      void loadStats() // Run49-E：触发产生新投递，统计条即时刷新
     }
   }
 
@@ -4593,6 +4610,70 @@ function WebhookDialog({
                 </button>
               </div>
             </div>
+            {/* Run49-E 统计条：成功率 / 总次数·成功·失败 / 平均耗时 / 最近 24h 小计 +
+                连续失败熔断预警（consecutive_failures>0 红色提示；阈值 10 与后端
+                WEBHOOK_AUTO_DISABLE_THRESHOLD 一致）。样式仿 FilesPage 统计条同款。 */}
+            {stats && (
+              <div
+                className="flex flex-wrap items-center gap-x-5 gap-y-1.5 border-b border-[#333338] px-3 py-2"
+                data-testid="webhook-stats-bar"
+              >
+                <div className="flex items-baseline gap-1.5">
+                  <span data-testid="webhook-stats-success-rate" className="tnum text-[16px] font-bold leading-none text-[var(--text)]">
+                    {(stats.success_rate * 100).toFixed(1)}%
+                  </span>
+                  <span className="text-[10px] text-[#6f6f78]">成功率</span>
+                </div>
+                <div className="flex items-baseline gap-1.5">
+                  <span data-testid="webhook-stats-total" className="tnum text-[16px] font-bold leading-none text-[var(--text)]">
+                    {stats.total}
+                  </span>
+                  <span className="text-[10px] text-[#6f6f78]">
+                    次投递 · 成功 <span data-testid="webhook-stats-success" className="tnum text-[#86efac]">{stats.success}</span>
+                    {' · 失败 '}
+                    <span
+                      data-testid="webhook-stats-failed"
+                      className={'tnum ' + (stats.failed > 0 ? 'text-[#fca5a5]' : 'text-[#6f6f78]')}
+                    >
+                      {stats.failed}
+                    </span>
+                  </span>
+                </div>
+                <div className="flex items-baseline gap-1.5">
+                  <span data-testid="webhook-stats-latency" className="tnum text-[16px] font-bold leading-none text-[var(--text)]">
+                    {stats.avg_latency_ms}
+                  </span>
+                  <span className="text-[10px] text-[#6f6f78]">ms 平均耗时</span>
+                </div>
+                <div className="flex items-baseline gap-1.5">
+                  <span data-testid="webhook-stats-24h" className="tnum text-[16px] font-bold leading-none text-[var(--text)]">
+                    {stats.last_24h.total}
+                  </span>
+                  <span className="text-[10px] text-[#6f6f78]">
+                    最近 24h · 成功 <span className="tnum text-[#86efac]">{stats.last_24h.success}</span>
+                    {' · 失败 '}
+                    <span className={'tnum ' + (stats.last_24h.failed > 0 ? 'text-[#fca5a5]' : 'text-[#6f6f78]')}>
+                      {stats.last_24h.failed}
+                    </span>
+                  </span>
+                </div>
+                {stats.consecutive_failures > 0 && (
+                  <span
+                    data-testid="webhook-stats-breaker-warn"
+                    className={
+                      'ml-auto rounded-full border px-2 py-0.5 text-[10px] font-medium ' +
+                      (stats.consecutive_failures >= 10
+                        ? 'border-[#ef4444]/60 bg-[#ef4444]/20 text-[#f87171]'
+                        : 'border-[#ef4444]/40 bg-[#ef4444]/10 text-[#fca5a5]')
+                    }
+                  >
+                    {stats.consecutive_failures >= 10
+                      ? `连续失败 ${stats.consecutive_failures} 次，已达熔断阈值，已自动停用`
+                      : `连续失败 ${stats.consecutive_failures} 次，接近熔断阈值（10）`}
+                  </span>
+                )}
+              </div>
+            )}
             {delivErr && <div className="border-b border-[#333338] px-3 py-1.5 text-[11px] text-[#fca5a5]">{delivErr}</div>}
             {deliveries === null ? (
               <div className="space-y-1.5 px-3 py-2.5" data-testid="skeleton" role="status" aria-busy="true" aria-label="加载中">

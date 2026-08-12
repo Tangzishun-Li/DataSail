@@ -32,6 +32,7 @@ import type {
   ApiKeyRunList,
   DeliveryList,
   WebhookDeliveryDetail,
+  WebhookStats,
   LoginResponse,
   TotpSetup,
   UserSessionItem,
@@ -989,6 +990,9 @@ export const webhookApi = {
    * 列表端点保持轻量不含这两项，详情弹窗按需拉取） */
   deliveryDetail: (flowId: number, deliveryId: number) =>
     api<WebhookDeliveryDetail>(`/api/flows/${flowId}/webhook/deliveries/${deliveryId}`),
+  /** Run49-E：投递统计（健康度总览）——成功率/总次数/平均耗时/最近 24h 小计/
+   * 最近失败时间/连续失败计数（熔断预警）。尚未生成 Webhook → 404。 */
+  stats: (flowId: number) => api<WebhookStats>(`/api/flows/${flowId}/webhook/stats`),
 }
 
 export const apiKeyApi = {
