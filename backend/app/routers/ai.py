@@ -19,13 +19,16 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from httpx import Client, RequestError
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy.orm import Session
 
 from ..config import settings
+from ..db import get_db
 from ..engine.dsl import Edge, Flow, Node
 from ..engine.sqlguard import SqlGuardError, validate_readonly_sql
 from ..engine.validator import DslValidationError, validate
-from ..models import User
-from .deps import get_current_user
+from ..models import Flow as FlowModel
+from ..models import FlowRun, FlowVersion, User
+from .deps import get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
 
@@ -166,6 +169,182 @@ def explain_error(body: ExplainErrorRequest, user: User = Depends(get_current_us
     if analysis is None:
         return {"analysis": EXPLAIN_FALLBACK_ANALYSIS, "suggestions": [], "node_id": body.node_id}
     return {"analysis": analysis, "suggestions": suggestions, "node_id": body.node_id}
+
+
+# ---------- Run40-B：运行调优建议（roadmap #11「调优」半：运行历史 → 优化建议） ----------
+
+class OptimizeSuggestRequest(BaseModel):
+    """AI 调优建议入参：流程 id + 可选版本（缺省 = 该流程全部版本的最近运行）。"""
+
+    flow_id: int = Field(description="流程 id（需有运行历史，否则返回可解释空结果）")
+    version: str | None = Field(
+        default=None, max_length=16, description="可选：只看该版本的运行记录（如 1.0 / draft）"
+    )
+
+
+OPTIMIZE_SYSTEM_PROMPT = """你是 DataSail 数帆低代码平台的数据工程师，负责基于运行历史给流程做性能调优建议（健康诊断）。
+
+用户会提供：
+- 流程名称与 DSL 摘要（节点 id/类型/名称 与关键配置：SQL/运算/条件/请求地址/连接键）；
+- 最近 N 次运行的记录（运行 id/来源/状态/耗时/输出行数/错误摘要/节点级耗时）。
+
+你的任务：
+1. 用通俗中文概括运行表现：成功率、平均耗时、耗时波动、瓶颈节点（对比节点级耗时）；有失败运行就结合错误摘要分析根因；
+2. 给出 2-5 条可操作的调优建议，类型包括：慢节点优化（标出 node_id）、可加缓存、SQL 索引/写法建议、输出裁剪/限量、减少多余节点等，具体到节点 id/字段名/配置项，不要空话。
+
+硬性约束：
+1. 只输出一个 JSON 对象，不要 markdown 代码块、不要任何解释文字；
+2. JSON 结构必须是 {"analysis": "运行表现概括（中文，80-300 字）", "suggestions": [{"text": "建议内容（不超过 120 字）", "node_id": "n2"}]}；
+3. suggestions 为 1-5 条，text 必填；node_id 可选，且必须来自 DSL 摘要中真实存在的节点 id（没有对应节点就省略该字段）；
+4. 不要臆造 DSL 中不存在的节点或字段。"""
+
+# LLM 调用失败 / 返回非法 JSON 时的回退文案（与 explain-error 的 FALLBACK 对齐：友好降级，不打断用户）
+OPTIMIZE_FALLBACK_ANALYSIS = "AI 调优建议暂不可用，请检查 LLM 配置"
+
+# 无运行历史时的可解释空结果（200，前端原样展示提示）
+OPTIMIZE_NO_RUNS_ANALYSIS = "该流程暂无运行历史，暂无法给出调优建议。请先试运行或发布后调用几次，再回来获取基于真实耗时的建议。"
+
+OPTIMIZE_MAX_RUNS = 10  # 喂给 LLM 的最近运行条数
+
+
+@router.post("/optimize-suggest")
+def optimize_suggest(
+    body: OptimizeSuggestRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """运行历史 → 优化建议：慢节点 / 可加缓存 / 索引建议（roadmap #11「调优」半）。
+
+    - 复用 _call_chat / _parse_optimize_result（同一 LLM 配置 / 30s 超时 / OpenAI 兼容接口）；
+    - 无 Key → 503（与 explain-error 同口径）；流程不存在/无权 → 404（不泄露存在性）；
+    - 取该流程最近 10 次运行（可选按版本过滤：状态/耗时/行数/错误/节点耗时）+
+      当前发布 DSL 摘要（指定版本优先）组装 prompt；
+    - LLM 失败/非法 JSON → 200 回退友好文案；无运行历史 → 200 可解释空结果；
+    - 返回 {analysis, suggestions: [{text, node_id?}], node_ids, runs_analyzed}。
+    """
+    if not settings.ai_api_key:
+        raise HTTPException(status_code=503, detail="AI 未配置：请在 .env 设置 AI_API_KEY 后重启")
+
+    flow = get_owned_or_404(db, FlowModel, body.flow_id, user)
+
+    q = db.query(FlowRun).filter(FlowRun.flow_id == flow.id)
+    if body.version:
+        q = q.filter(FlowRun.version == body.version)
+    runs = q.order_by(FlowRun.created_at.desc()).limit(OPTIMIZE_MAX_RUNS).all()
+
+    if not runs:
+        return {
+            "analysis": OPTIMIZE_NO_RUNS_ANALYSIS,
+            "suggestions": [],
+            "node_ids": [],
+            "runs_analyzed": 0,
+        }
+
+    dsl = _resolve_flow_dsl(db, flow, body.version)
+    user_msg = (
+        f"流程名称：{flow.name}\n\n"
+        f"流程 DSL 摘要：\n{json.dumps(_dsl_summary(dsl) if dsl else {}, ensure_ascii=False)}\n\n"
+        f"最近 {len(runs)} 次运行记录：\n"
+        f"{json.dumps([_run_optimize_summary(r) for r in runs], ensure_ascii=False)}"
+    )
+    try:
+        content = _call_chat(
+            [
+                {"role": "system", "content": OPTIMIZE_SYSTEM_PROMPT},
+                {"role": "user", "content": user_msg},
+            ]
+        )
+    except HTTPException:
+        # AI 服务 502（超时/上游错误/响应格式异常）：回退友好文案
+        return {
+            "analysis": OPTIMIZE_FALLBACK_ANALYSIS,
+            "suggestions": [],
+            "node_ids": [],
+            "runs_analyzed": len(runs),
+        }
+
+    analysis, suggestions, node_ids = _parse_optimize_result(content)
+    if analysis is None:
+        return {
+            "analysis": OPTIMIZE_FALLBACK_ANALYSIS,
+            "suggestions": [],
+            "node_ids": [],
+            "runs_analyzed": len(runs),
+        }
+    return {
+        "analysis": analysis,
+        "suggestions": suggestions,
+        "node_ids": node_ids,
+        "runs_analyzed": len(runs),
+    }
+
+
+def _resolve_flow_dsl(db: Session, flow: FlowModel, version: str | None) -> dict:
+    """调优建议的 DSL 摘要来源：指定版本 → 当前发布版本 → 当前草稿（防御性兜底）。
+
+    优先用「分析对象」的版本快照；未指定或该版本不存在时回退当前发布版本；
+    流程从未发布（无 FlowVersion）时用草稿 DSL 兜底，保证摘要总可给。
+    """
+    candidates: list[str | None] = [version] if version else []
+    if flow.current_version:
+        candidates.append(flow.current_version)
+    for v in candidates:
+        if not v:
+            continue
+        row = (
+            db.query(FlowVersion)
+            .filter(FlowVersion.flow_id == flow.id, FlowVersion.version == v)
+            .first()
+        )
+        if row is not None:
+            return row.dsl or {}
+    return flow.dsl or {}
+
+
+def _run_optimize_summary(r: FlowRun) -> dict:
+    """单次运行给 LLM 的摘要：状态/耗时/行数/错误（截断）/节点级耗时。"""
+    return {
+        "run_id": r.id,
+        "source": r.source,
+        "status": r.status,
+        "duration_ms": r.duration_ms,
+        "row_count": r.row_count,
+        "error": (r.error or "")[:300],
+        "node_durations": r.node_durations or {},
+    }
+
+
+def _parse_optimize_result(raw: str) -> tuple[str | None, list[dict], list[str]]:
+    """解析 AI 的调优建议 JSON；非法/结构不符返回 (None, [], [])，调用方回退友好文案。
+
+    兼容两种 suggestions 形状：字符串数组（旧式）与 [{text, node_id?}] 对象数组；
+    node_ids 为建议中引用到的节点 id 去重列表（保序）。
+    """
+    try:
+        data = json.loads(_strip_code_fence(raw))
+    except json.JSONDecodeError:
+        return None, [], []
+    if not isinstance(data, dict):
+        return None, [], []
+    analysis = data.get("analysis")
+    if not isinstance(analysis, str) or not analysis.strip():
+        return None, [], []
+    suggestions: list[dict] = []
+    node_ids: list[str] = []
+    raw_suggestions = data.get("suggestions")
+    if isinstance(raw_suggestions, list):
+        for s in raw_suggestions:
+            if isinstance(s, str) and s.strip():
+                suggestions.append({"text": s.strip(), "node_id": None})
+            elif isinstance(s, dict):
+                text = s.get("text")
+                if isinstance(text, str) and text.strip():
+                    nid = s.get("node_id")
+                    node_id = nid if isinstance(nid, str) and nid.strip() else None
+                    suggestions.append({"text": text.strip(), "node_id": node_id})
+                    if node_id and node_id not in node_ids:
+                        node_ids.append(node_id)
+    return analysis.strip(), suggestions, node_ids
 
 
 # ---------- 内部实现 ----------

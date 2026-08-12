@@ -496,6 +496,17 @@ export const aiApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  /** Run40-B：AI 运行调优建议——最近 N 次运行历史 → 慢节点/可加缓存/索引建议（无 Key 503；无历史返回可解释空结果） */
+  optimizeSuggest: (body: { flow_id: number; version?: string }) =>
+    api<{
+      analysis: string
+      suggestions: { text: string; node_id?: string | null }[]
+      node_ids: string[]
+      runs_analyzed: number
+    }>('/api/ai/optimize-suggest', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 }
 
 export const flowApi = {
