@@ -248,6 +248,10 @@ def get_run(run_id: int, db: Session = Depends(get_db), user: User = Depends(get
     r = _get_visible_run(db, user, run_id)
     row = _row(r)
     row["node_outputs"] = r.node_outputs
+    # Run32-B：节点最终 SQL 回显（参数渲染后，含参数真实值——敏感数据，仅
+    # owner/管理员可见：get_run 的 _get_visible_run 归属校验已保证；老数据
+    # 该列为 NULL 时前端不展示任何节点 SQL，不报错）
+    row["node_sqls"] = r.node_sqls
     # Run 13 运行详情页：完整入参 + 节点耗时瀑布 + 输出记录
     row["params"] = r.params
     row["node_durations"] = r.node_durations
@@ -539,6 +543,8 @@ def rerun_run(
         params=params,
         output=result.output,
         node_durations=result.node_durations or None,
+        # Run32-B：重跑同样落节点最终 SQL 回显（敏感，仅 owner/管理员可见）
+        node_sqls=result.node_sqls or None,
         # S2：重跑同样打详情快照（脱敏入参 / 输出预览）
         request_params_masked=request_params_snapshot(params),
         output_preview=build_output_preview(result.output),

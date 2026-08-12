@@ -149,6 +149,8 @@ _MIGRATE_COLUMNS = {
         # S2：运行详情快照（脱敏入参 / 输出预览），存量库补列
         "request_params_masked": "JSON",
         "output_preview": "JSON",
+        # Run32-B：节点最终 SQL 回显（参数渲染后，含真实值——敏感，仅 owner/管理员可见）
+        "node_sqls": "JSON",
         # D2：结果快照（≤100 行全量 / 超限摘要），存量库补列
         "result_snapshot": "JSON",
         # L2：取消请求标记（存量库补列；默认 0 = 未请求取消）

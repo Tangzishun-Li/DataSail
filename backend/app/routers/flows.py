@@ -705,6 +705,7 @@ def debug_run(
             params=body.params or None,
             output=result.output,
             node_outputs=node_outputs,
+            node_sqls=result.node_sqls or None,
             node_durations=result.node_durations or None,
         )
         logger.info(
@@ -735,6 +736,7 @@ def debug_run(
         params=body.params or None,
         output=result.output,
         node_outputs=node_outputs,
+        node_sqls=result.node_sqls or None,
         node_durations=result.node_durations or None,
         # S2：试运行同样打详情快照（脱敏入参 / 输出预览）
         request_params_masked=request_params_snapshot(body.params),

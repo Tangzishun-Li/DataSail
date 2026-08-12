@@ -24,7 +24,8 @@ from ..dsl import (
 from ..sqlguard import validate_readonly_sql
 from .common import (
     ConnectionProvider, FileProvider, _coerce_cell, _coerce_param,
-    _coerce_xlsx_cell, _get_path, render_sql_template, render_text_template,
+    _coerce_xlsx_cell, _get_path, render_sql_final, render_sql_template,
+    render_text_template,
 )
 
 def execute_start(cfg: StartConfig, params: dict[str, Any]) -> DataFrame:
@@ -59,6 +60,7 @@ def execute_sql_source(
     flow_id: int | None = None,
     node_id: str | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    sql_sink: Callable[[str], None] | None = None,
 ) -> DataFrame:
     """SQL 数据源执行。
 
@@ -68,11 +70,18 @@ def execute_sql_source(
 
     L2 协作式取消：cancel_check 非空时，分批读取循环内每 500 行检查一次，
     命中抛 RunCancelled（大结果集可在读取中途被取消，无需等查询跑完）。
+
+    Run32-B：sql_sink 非空时，在 validate + render 成功后回调「参数渲染后的
+    最终 SQL」（字面量内联版，供运行详情回显）。mock 模式不执行 SQL，不回调。
     """
     if cfg.mock_rows > 0:
         return execute_sql_source_mock(cfg, flow_id, node_id)
     validate_readonly_sql(cfg.sql)
     sql, binds = render_sql_template(cfg.sql, cfg.params, params)
+    # Run32-B：渲染后的最终 SQL 回显（含参数真实值——敏感数据，仅 owner/管理员
+    # 可见，见 routers/runs.py get_run；此处只回显模板渲染结果，不涉及 LIMIT 包装）
+    if sql_sink is not None:
+        sql_sink(render_sql_final(cfg.sql, cfg.params, params))
     engine = provider(cfg.datasource_id)
     # W1 引擎护栏：0 = 不限（对既有流程无感知变化）
     timeout_s = cfg.timeout or None

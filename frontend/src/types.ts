@@ -289,6 +289,8 @@ export interface FlowRun {
   params?: Record<string, any> | null
   output?: any
   node_outputs?: Record<string, NodeOutputFrame> | null
+  /** Run32-B：node_id -> 参数渲染后的最终 SQL（含参数真实值——敏感，仅 owner/管理员可见；老数据为 null） */
+  node_sqls?: Record<string, string> | null
   node_durations?: Record<string, number> | null
   /** S2 运行详情快照：脱敏入参 / 输出预览；历史数据无快照 → null + has_detail=false */
   started_at?: string | null

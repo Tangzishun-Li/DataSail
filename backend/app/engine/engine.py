@@ -18,6 +18,7 @@ from .nodes import (
     execute_csv_source, execute_excel_source, execute_http_source, execute_join,
     execute_chart, execute_output, execute_script, execute_sql_source, execute_start,
     execute_transform, execute_union, execute_validate, execute_window,
+    render_sql_final,
 )
 from .validator import incoming_edges, outgoing_edges, validate
 
@@ -273,6 +274,12 @@ class Engine:
         node_cached[node_id] = True（试运行「缓存命中」徽标数据源）。
         W8：mock 模式（mock_rows > 0）不连库，标记 node_mocked（试运行「示例数据」徽标）。
         """
+        # Run32-B：渲染回显 sink —— 只在 execute_sql_source 真正渲染成功后触发
+        # （mock 提前返回不会走到）；缓存命中时渲染早已成功过（键含 cfg+params），
+        # 此处直接重算一次字面量版 SQL 记录，保证回显不依赖「本次是否真执行」。
+        def _record_sql(rendered: str) -> None:
+            result.node_sqls[node_id] = rendered
+
         if cfg.mock_rows > 0:
             result.node_mocked[node_id] = True
         if cfg.cache_ttl > 0:
@@ -280,16 +287,18 @@ class Engine:
             hit = self.cache.get(key)
             if hit is not None:
                 result.node_cached[node_id] = True
+                if cfg.mock_rows == 0:
+                    _record_sql(render_sql_final(cfg.sql, cfg.params, params))
                 return hit
             out = execute_sql_source(
                 cfg, params, _as_provider(self.connection_provider), result.flow_id, node_id,
-                cancel_check=self.cancel_check,
+                cancel_check=self.cancel_check, sql_sink=_record_sql,
             )
             self.cache.set(key, out, cfg.cache_ttl)
             return out
         return execute_sql_source(
             cfg, params, _as_provider(self.connection_provider), result.flow_id, node_id,
-            cancel_check=self.cancel_check,
+            cancel_check=self.cancel_check, sql_sink=_record_sql,
         )
 
     def _run_subflow(

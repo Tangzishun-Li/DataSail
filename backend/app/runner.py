@@ -382,6 +382,7 @@ def record_run(
     params: dict | None = None,
     output: Any = None,
     node_outputs: dict | None = None,
+    node_sqls: dict | None = None,
     node_durations: dict | None = None,
     api_key_id: int | None = None,
     schedule_id: int | None = None,
@@ -415,6 +416,7 @@ def record_run(
     run.params = params
     run.output = output
     run.node_outputs = node_outputs
+    run.node_sqls = node_sqls
     run.node_durations = node_durations
     run.result_snapshot = result_snapshot
     run.request_params_masked = request_params_masked
