@@ -114,6 +114,35 @@ class DataSource(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
     owner: Mapped[User | None] = relationship()
+    # Run42-D 测试连接历史：每次测试落一条 log 行（只增不删，无 DELETE 端点），
+    # 数据源删除时 ORM 级联清理（与 Flow.webhook/deliveries 同级联模式；SQLite
+    # 默认不启用 FK 级联，必须靠 relationship cascade 保证）
+    test_logs: Mapped[list["DataSourceTestLog"]] = relationship(
+        back_populates="datasource", cascade="all, delete-orphan"
+    )
+
+
+class DataSourceTestLog(Base):
+    """数据源测试连接历史（Run42-D）：每次测试成功/失败落一条，运维可追溯。
+
+    解决「只有最近一次测试单值、失败原因/历史波动不可追」的排查断点：
+    - 成功/失败都插入（复用现有 test 端点写库处，同事务提交）；
+    - detail 为失败错误摘要（成功为空串），落库前截断到 500 字符防超长错误撑爆行；
+    - ip 为调用来源（X-Forwarded-For 优先，直连地址兜底，同审计日志约定）；
+    - 历史只增不删（不提供 DELETE 端点），随数据源删除由 ORM 级联清理。
+    """
+
+    __tablename__ = "datasource_test_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    datasource_id: Mapped[int] = mapped_column(ForeignKey("datasources.id"), index=True)
+    tested_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
+    ok: Mapped[bool] = mapped_column(Boolean)
+    detail: Mapped[str] = mapped_column(String(500), default="")  # 失败错误摘要（截断保护）
+    ip: Mapped[str] = mapped_column(String(64), default="")  # 调用来源
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+    datasource: Mapped[DataSource] = relationship(back_populates="test_logs")
 
 
 class Flow(Base):
