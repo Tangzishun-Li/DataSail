@@ -21,6 +21,8 @@ export type NodeType =
 
   | 'subflow'
 
+  | 'notify'
+
 export type NodeCategory = 'input' | 'process' | 'output'
 
 export interface FlowNode {
@@ -595,6 +597,7 @@ export const NODE_META: Record<NodeType, NodeMeta> = {
 
   window: { label: '窗口函数', color: '#f97316', category: 'process', description: 'row_number/rank/lag 分区排序（over 语义）：分组 TopN、环比对比' },
   subflow: { label: '子流程', color: '#8b5cf6', category: 'process', description: '引用另一个流程执行（活引用）：改动自动生效，输出其输出帧' },
+  notify: { label: '消息推送', color: '#eab308', category: 'process', description: '按消息模板把上游数据逐条推送到企微/钉钉/通用 Webhook' },
   output: { label: '输出', color: '#a78bfa', category: 'output', description: 'JSON 响应（字段裁剪/重命名）' },
   note: { label: '便签', color: '#facc15', category: 'process', description: '画布注释（纯备注，不参与数据流执行）' },
 }

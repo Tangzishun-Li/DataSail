@@ -1659,6 +1659,10 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
           {nodeType === 'chart' && (
             <ChartEditor cfg={cfg} patchCfg={patchCfg} nodes={nodes} edges={edges} nodeId={node!.id} />
           )}
+
+          {nodeType === 'notify' && (
+            <NotifyEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
+          )}
         </Section>
 
         {/* 字段字典：本节点用到的字段的中文备注（问题9c：编辑时也能看懂字段含义） */}
@@ -3102,4 +3106,89 @@ function RuleParams({
     )
   }
   return null // not_null 无参数
+}
+
+/* ---------- 消息推送节点（B4） ---------- */
+
+const NOTIFY_CHANNELS = ['wecom', 'dingtalk', 'webhook']
+const NOTIFY_CHANNEL_LABELS: Record<string, string> = {
+  wecom: '企业微信机器人',
+  dingtalk: '钉钉机器人',
+  webhook: '通用 Webhook',
+}
+
+function NotifyEditor({
+  cfg,
+  patchCfg,
+  upstreamFields,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  upstreamFields: string[]
+}) {
+  const channel = cfg.channel ?? 'wecom'
+  const isWebhook = channel === 'webhook'
+  // {{字段}} 提示条：点击把字段以 {{字段}} 语法追加进模板（复用 FieldHints 交互先例）
+  const appendField = (f: string) => {
+    const t = cfg.template ?? ''
+    patchCfg({ template: t ? `${t} {{${f}}}` : `{{${f}}}` })
+  }
+  return (
+    <>
+      <SelectField
+        label="推送通道"
+        value={channel}
+        options={NOTIFY_CHANNELS}
+        optionLabels={NOTIFY_CHANNEL_LABELS}
+        onChange={(v) => patchCfg({ channel: v })}
+      />
+      <Input
+        label="Webhook URL"
+        value={cfg.url}
+        onChange={(v) => patchCfg({ url: v })}
+        mono
+        placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…"
+        hint={
+          isWebhook
+            ? '任意可接收 JSON POST 的接口地址（节点级配置，直存流程）'
+            : channel === 'wecom'
+              ? '企业微信群机器人 Webhook（群设置 → 添加群机器人）'
+              : '钉钉群机器人 Webhook（含 access_token 参数）'
+        }
+      />
+      <TextArea
+        label={isWebhook ? 'JSON 消息模板' : '消息模板'}
+        value={cfg.template}
+        onChange={(v) => patchCfg({ template: v })}
+        rows={5}
+        placeholder={
+          isWebhook ? '{"sku": "{{sku}}", "qty": {{stock}}}' : '库存预警：{{name}}（{{sku}}）剩 {{stock}} 件'
+        }
+        hint={
+          isWebhook
+            ? '渲染后必须是合法 JSON 对象；{{字段}} 引用上游字段，点击下方字段名插入'
+            : '支持 {{字段}} 引用上游字段；每行记录推送一条消息，点击下方字段名插入'
+        }
+      />
+      <div className="mb-3">
+        <div className="label !mb-1.5">上游字段（点击插入 {'{{字段}}'}）</div>
+        <FieldHints
+          hints={upstreamFields}
+          onPick={appendField}
+          empty="暂无可推断的上游字段，可在模板中手动输入 {{字段名}}（缺失字段的行会跳过推送）。"
+        />
+      </div>
+      <Field label="单次推送上限（条）" hint="每行一条消息，超过上限只推送前 N 条（默认 20，防大帧刷爆）">
+        <Input
+          value={cfg.max_messages ?? 20}
+          onChange={(v) => patchCfg({ max_messages: Math.max(1, Number(v) || 20) })}
+          type="number"
+        />
+      </Field>
+      <div className="rounded-md border border-[#eab308]/30 bg-[#eab308]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-warn)]">
+        推送失败不阻断流程：节点输出会标注「已推送 N 条 / M 条失败」；企微与钉钉按官方 text 消息格式发送，
+        通用 Webhook 使用自定义 JSON 模板。
+      </div>
+    </>
+  )
 }

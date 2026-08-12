@@ -227,9 +227,9 @@ function NodeResultsSection({ run }: { run: FlowRun }) {
                     {rowCount} 行 · {df.schema?.length ?? 0} 字段
                   </span>
                 </summary>
-                {df._truncated && (
+                {df.warning && (
                   <div className="border-t border-[#f59e0b]/30 bg-[#f59e0b]/10 px-2 py-1 text-[10px] leading-relaxed text-[#fcd34d]">
-                    ⚠ {df.warning || '结果行数超限已被截断'}
+                    ⚠ {df.warning}
                   </div>
                 )}
                 {failed && nodeError && (
