@@ -39,7 +39,7 @@ from .engine.sqlguard import validate_readonly_sql
 from .engine.validator import (
     DslValidationError, FlowResolver, check_subflow_cycles, topological_order,
     validate, validate_groups, validate_sql_source_node, validate_subflow_node,
-    validate_window_node,
+    validate_window_node, validate_notify_node,
 )
 from .models import DataSource, FileAsset, Flow, FlowRun, FlowRunLock
 from .runlog import build_snapshot
@@ -254,6 +254,8 @@ def build_flow_model(
             validate_sql_source_node(n)
         elif n.type == "window":
             validate_window_node(n, [e for e in f.edges if e.target == n.id])
+        elif n.type == "notify":
+            validate_notify_node(n)
     # B5 子流程：配置形状必查（target_flow_id 必填/为整数）；提供 resolver 时
     # 追加目标存在性 + 引用链防环（自引用/多层环保存即 422）
     subflow_nodes = [n for n in f.nodes if n.type == "subflow"]

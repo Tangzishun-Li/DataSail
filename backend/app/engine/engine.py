@@ -7,18 +7,18 @@ from typing import Any, Callable, cast
 from .cache import ResultCache, cache_key, result_cache
 from .dsl import (
     BranchConfig, ConstantConfig, CsvSourceConfig, DataFrame, ExcelSourceConfig,
-    Flow, HttpSourceConfig, JoinConfig, Node, OutputConfig, RunCancelled, RunResult,
-    ScriptConfig, SqlSourceConfig, StartConfig, SubflowConfig, TransformConfig,
-    UnionConfig, ChartConfig, ValidateConfig,
+    Flow, HttpSourceConfig, JoinConfig, Node, NotifyConfig, OutputConfig,
+    RunCancelled, RunResult, ScriptConfig, SqlSourceConfig, StartConfig,
+    SubflowConfig, TransformConfig, UnionConfig, ChartConfig, ValidateConfig,
 
     WindowConfig,
 )
 from .nodes import (
     ConnectionProvider, FileProvider, execute_branch, execute_constant,
     execute_csv_source, execute_excel_source, execute_http_source, execute_join,
-    execute_chart, execute_output, execute_script, execute_sql_source, execute_start,
-    execute_transform, execute_union, execute_validate, execute_window,
-    render_sql_final,
+    execute_chart, execute_notify, execute_output, execute_script,
+    execute_sql_source, execute_start, execute_transform, execute_union,
+    execute_validate, execute_window, render_sql_final,
 )
 from .validator import incoming_edges, outgoing_edges, validate
 
@@ -203,6 +203,10 @@ class Engine:
 
                     elif node.type == "window":
                         out = execute_window(WindowConfig(**node.config), _merge_inputs(inputs))
+                    elif node.type == "notify":
+                        # B4 消息推送：逐条渲染模板推送外部通道，输出透传上游帧；
+                        # 推送失败只 warning 不阻断（execute_notify 内部容错）
+                        out = execute_notify(NotifyConfig(**node.config), _merge_inputs(inputs))
                     elif node.type == "subflow":
                         # B5 子流程：活引用目标流程执行，输出帧作为本节点输出透传；
                         # 参数上下文沿用父流程解析结果（无入边时子流程独立运行）

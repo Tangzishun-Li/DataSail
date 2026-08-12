@@ -81,6 +81,8 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
       return { text: '', color: 'yellow', font_size: 'md', width: 224, icon: '' }
     case 'subflow':
       return { target_flow_id: null }
+    case 'notify':
+      return { channel: 'wecom', url: '', template: '', max_messages: 20 }
   }
 }
 
