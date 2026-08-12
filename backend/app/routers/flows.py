@@ -220,6 +220,90 @@ def get_flow_dsl(flow_id: int, db: Session = Depends(get_db), user: User = Depen
     return flow.dsl
 
 
+@router.get("/{flow_id}/stats")
+def get_flow_stats(
+    flow_id: int,
+    source: str | None = Query(default=None, description="来源过滤（open/debug/schedule/webhook/share；缺省统计全部来源）"),
+    recent: int = Query(default=10, ge=1, le=50, description="最近 N 次运行状态序列长度（1~50，缺省 10）"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run44-D 流程级运行统计：总次数 / 成功 / 失败 / 限流 / 取消 / 成功率 / 平均耗时 / 最近 N 次状态。
+
+    端点选型决策：独立 GET /api/flows/{id}/stats（任务建议一），不做列表聚合——
+    列表页已有 N3 上次运行徽标，统计信息按需在「流程统计」抽屉拉取，避免所有用户
+    每次加载列表都付出聚合成本（列表页勿逐行请求，仅抽屉打开时一次请求）。
+
+    状态归类口径（与 stats.py /overview 一致）：
+      ok          → success
+      rate_limited→ 独立桶（不计 success/failed）
+      cancelled   → 独立字段 cancelled 且计入 failed（取消同样是「没跑成」，
+                    与 /overview 的 else→failures 分支一致）
+      error 等其余→ failed
+      running     → 计入 total 但不进任何桶/耗时（未终态不参与统计，同 L2 约定）
+
+    成功率 = success / total（与 /overview 同口径）；平均耗时 = 终态运行
+    duration_ms 均值（running 不计）。来源过滤缺省全部 source，?source= 单值
+    精确过滤；归属隔离沿用 get_owned_or_404（越权/不存在/已删除统一 404，
+    不泄露存在性）；无运行返回全零结构 + 空 recent。
+
+    实现：3 个索引查询（flow_id 有索引）——状态计数 GROUP BY / 平均耗时 AVG /
+    最近 N 次按 id 倒序，不做全表行级拉取。
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    conds: list = [FlowRun.source == source] if source else []
+    base = db.query(FlowRun).filter(FlowRun.flow_id == flow.id, *conds)
+
+    # 1) 状态计数（GROUP BY，单查询）
+    counts = dict(
+        db.query(FlowRun.status, func.count(FlowRun.id))
+        .filter(FlowRun.flow_id == flow.id, *conds)
+        .group_by(FlowRun.status)
+        .all()
+    )
+    # 2) 平均耗时（仅终态；running 不计入，同 /overview）
+    avg_duration = (
+        db.query(func.avg(FlowRun.duration_ms))
+        .filter(FlowRun.flow_id == flow.id, FlowRun.status != "running", *conds)
+        .scalar()
+    )
+    # 3) 最近 N 次状态序列（id 倒序 = 时间倒序，最新在前）
+    recent_rows = (
+        base.order_by(FlowRun.id.desc())
+        .with_entities(FlowRun.id, FlowRun.status, FlowRun.duration_ms, FlowRun.source, FlowRun.created_at)
+        .limit(recent)
+        .all()
+    )
+
+    total = sum(counts.values())
+    success = counts.get("ok", 0)
+    failed = counts.get("error", 0) + counts.get("cancelled", 0)
+    # 未知/异常状态（如有脏数据）同样归入 failed，与 /overview 的 else 分支一致
+    for status, n in counts.items():
+        if status not in ("ok", "error", "cancelled", "rate_limited", "running"):
+            failed += n
+    return {
+        "flow_id": flow.id,
+        "total": total,
+        "success": success,
+        "failed": failed,
+        "rate_limited": counts.get("rate_limited", 0),
+        "cancelled": counts.get("cancelled", 0),
+        "success_rate": round(success / total, 4) if total else 0,
+        "avg_duration_ms": round(avg_duration) if avg_duration is not None else 0,
+        "recent": [
+            {
+                "id": r.id,
+                "status": r.status,
+                "duration_ms": r.duration_ms or 0,
+                "source": r.source or "open",
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in recent_rows
+        ],
+    }
+
+
 @router.get("/{flow_id}/subflow-exclude")
 def get_subflow_exclude(
     flow_id: int,
