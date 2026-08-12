@@ -41,6 +41,7 @@ from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run
 from ..runlog import build_snapshot
+from ..settings_store import get_user_rate_limit_per_minute
 from .deps import can_access, check_trigger_body, resolve_open_caller
 
 router = APIRouter(prefix="/api/open", tags=["open"])
@@ -55,9 +56,6 @@ _RESERVED = {"page", "page_size", "format", "output", "stream", "fields"}
 # I5：流式输出/CSV 导出的行数上限（config.py 可配，默认 1 万行）。
 # stream=1 与 format=csv 均受此保护：超限只回前 N 行并提示（meta 或响应头）。
 _MAX_STREAM_ROWS = settings.max_stream_rows
-
-# 登录态（JWT）调开放端口的默认限流：60 次/分钟/用户
-_USER_RATE_LIMIT = 60
 
 
 def _rl_headers(limit: int, remaining: int | None = None) -> dict[str, str]:
@@ -329,8 +327,10 @@ def _authorize(
         # H6：软删除流程按 404 处理（开放端口引用语义）
         if not flow or flow.deleted_at is not None or not can_access(ident, flow):
             raise HTTPException(status_code=404, detail="流程不存在")
-        allowed, remaining, retry_after = check_rate_limit_full(f"user:{ident.id}", _USER_RATE_LIMIT)
-        limit = _USER_RATE_LIMIT
+        # Run41-C：用户维度限流阈值运行时可配（settings_store DB 键值表，默认 60，
+        # 保存即生效无需重启）——每次调用实时读取，429 头与配置值同步
+        limit = get_user_rate_limit_per_minute(db)
+        allowed, remaining, retry_after = check_rate_limit_full(f"user:{ident.id}", limit)
         if not allowed:
             run = _record(
                 db,
@@ -348,7 +348,7 @@ def _authorize(
                 headers={
                     "X-DataSail-Run-Id": str(run.id),
                     "Retry-After": str(retry_after),
-                    **_rl_headers(_USER_RATE_LIMIT, 0),
+                    **_rl_headers(limit, 0),
                 },
             )
     # N1：归档流程禁止开放端口触发（403 明确拒绝——归档是明确状态，不是不存在；
