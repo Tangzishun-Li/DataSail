@@ -185,7 +185,13 @@ def _check_key_valid(api_key, flow_id: int, db: Session) -> None:
             exp = exp.replace(tzinfo=timezone.utc)
         if exp < datetime.now(timezone.utc):
             raise HTTPException(status_code=403, detail="API Key 已过期")
-    if api_key.flow_id is not None and api_key.flow_id != flow_id:
+    # Run35-D：作用域双轨校验——flow_ids 非空 = 白名单（只可调这 N 个流程）；
+    # 否则回退 flow_id 旧单流程字段；两者皆空 = 全部流程（None 旧语义）
+    flow_ids = api_key.flow_ids or []
+    if flow_ids:
+        if flow_id not in flow_ids:
+            raise HTTPException(status_code=403, detail="API Key 无权访问该流程")
+    elif api_key.flow_id is not None and api_key.flow_id != flow_id:
         raise HTTPException(status_code=403, detail="API Key 无权访问该流程")
     # H2 使用审计：校验通过即视为「使用」，打点最近使用时间/来源（session 内 set，
     # 由后续 record_run 的 commit 一并落库；量小，每次调用都更新无碍）
@@ -260,7 +266,8 @@ def _check_key(api_key, flow_id: int, db: Session, request: Request, version: st
         )
         run = record_run(
             db,
-            flow_id=api_key.flow_id,  # 限流发生在取版本前，用作用域绑定的流程兜底
+            # 限流发生在取版本前，用作用域绑定的流程兜底（Run35-D：白名单 key 无 flow_id，取白名单首个）
+            flow_id=api_key.flow_id or (api_key.flow_ids or [None])[0],
             version="",
             api_key_id=api_key.id,
             source="open",
