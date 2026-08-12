@@ -919,6 +919,13 @@ export interface RowChangeThresholdSettings {
   row_change_threshold_percent: number
 }
 
+/** Run47-D：流程版本保留数（GET/PUT /api/settings/flow-version-keep，仅管理员）。
+ *  每流程最多保留的已发布版本行数（flow_versions）；默认 50，最小 10；超限在下次
+ *  发布/回滚发布时同步删除最旧版本（版本表有界治理，存量超限流程懒性收敛） */
+export interface FlowVersionKeepSettings {
+  flow_version_keep_count: number
+}
+
 /** Run28-D：登录会话时长（GET/PUT /api/settings/session，仅管理员）。
  *  值域白名单 [15,60,480,1440,10080] = 15min/1h/8h/24h/7d；非法值后端回退不落库 */
 export interface SessionSettings {

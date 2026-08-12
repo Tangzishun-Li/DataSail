@@ -482,3 +482,44 @@ def validate_password(db: Session, password: str, *, exempt_complexity: bool = F
         if classes < COMPLEXITY_CLASS_COUNT:
             return "密码需包含大写字母、小写字母、数字、符号中的至少 3 类"
     return None
+# ============ Run47-D：流程版本保留数（版本表无界膨胀治理，本卡新增区段）============
+# - flow_version_keep_count  每流程最多保留的已发布版本行数（flow_versions）。
+#   默认 50（发布历史弹窗实际用到的不过几十条），最小 10（防手滑把历史全删）。
+#   超限在下次发布/回滚发布（_publish_version）时同步删除最旧版本行；存量库超限
+#   流程在下次发布时自动收敛到上限内（懒性治理，无迁移脚本）；当前版本永不删除
+#   （最新行必在保留集内）。低于 10 视为非法不落库，读回退默认（与 retention 同语义）。
+FLOW_VERSION_KEEP_KEY = "flow_version_keep_count"
+FLOW_VERSION_KEEP_MIN = 10
+DEFAULT_FLOW_VERSION_KEEP = 50
+
+
+def get_flow_version_keep_count(db: Session) -> int:
+    """当前生效的流程版本保留数（条）：DB 覆盖 → 默认 50（最小 10，脏值回落默认）。
+
+    flows.py _publish_version 每次发布/回滚发布后读取并裁剪版本表。
+    """
+    row = db.get(AppSetting, FLOW_VERSION_KEEP_KEY)
+    if row is not None and row.value != "":
+        try:
+            value = int(row.value)
+        except (TypeError, ValueError):
+            value = 0
+        if value >= FLOW_VERSION_KEEP_MIN:
+            return value
+    return DEFAULT_FLOW_VERSION_KEEP
+
+
+def set_flow_version_keep_count(db: Session, value: int) -> int:
+    """写入流程版本保留数（低于 10 视为非法不落库，回退当前生效值）。
+
+    调用方负责事务提交与审计日志；返回值即持久化后的生效值（供路由回显）。
+    """
+    if value < FLOW_VERSION_KEEP_MIN:
+        return get_flow_version_keep_count(db)
+    row = db.get(AppSetting, FLOW_VERSION_KEEP_KEY)
+    if row is None:
+        db.add(AppSetting(key=FLOW_VERSION_KEEP_KEY, value=str(value)))
+    else:
+        row.value = str(value)
+    db.flush()
+    return value

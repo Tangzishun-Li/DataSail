@@ -11,6 +11,7 @@ import type {
   Flow,
   FlowDSL,
   FlowRun,
+  FlowVersionKeepSettings,
   ImportPreview,
   NotificationCleanupResult,
   NotificationList,
@@ -457,6 +458,14 @@ export const settingsApi = {
   /** 立即按当前策略清理三类历史数据，返回各项删除数量 */
   cleanup: () =>
     api<RetentionCleanupResult>('/api/settings/retention/cleanup', { method: 'POST' }),
+  /** Run47-D：当前生效的流程版本保留数（仅管理员；默认 50，最小 10） */
+  getFlowVersionKeep: () => api<FlowVersionKeepSettings>('/api/settings/flow-version-keep'),
+  /** 更新流程版本保留数（低于 10 后端 422 不落库；下次发布/回滚发布即生效） */
+  updateFlowVersionKeep: (count: number) =>
+    api<FlowVersionKeepSettings>('/api/settings/flow-version-keep', {
+      method: 'PUT',
+      body: JSON.stringify({ flow_version_keep_count: count }),
+    }),
   /** Run28-D：当前生效的登录会话时长（分钟；仅管理员，含回落默认 1440） */
   getSession: () => api<SessionSettings>('/api/settings/session'),
   /** 更新登录会话时长（值域白名单 [15,60,480,1440,10080]；非法值后端回退不落库） */
