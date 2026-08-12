@@ -13,6 +13,7 @@ from .common import (
 )
 from .charts import execute_chart
 from .joins import execute_join
+from .notify_node import CHANNEL_LABELS, execute_notify
 from .outputs import execute_branch, execute_output, execute_script, execute_union
 from .sources import (
     EXCEL_EXTENSIONS, execute_constant, execute_csv_source, execute_excel_source,
@@ -32,4 +33,5 @@ __all__ = [
     'execute_output', 'execute_script', 'execute_sql_source',
     'execute_sql_source_mock', 'execute_start', 'execute_transform',
     'execute_union', 'execute_validate', 'execute_window', 'parse_select_columns',
+    'execute_notify', 'CHANNEL_LABELS',
 ]

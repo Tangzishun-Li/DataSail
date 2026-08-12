@@ -123,6 +123,12 @@ export const NODE_ICONS: Record<string, ReactNode> = {
       <path d="M7.75 8.25v2.25" />
     </>
   ),
+  notify: (
+    <>
+      <path d="M7 2a3.6 3.6 0 0 1 3.6 3.6v1.8l1.1 1.65H2.3l1.1-1.65V5.6A3.6 3.6 0 0 1 7 2z" />
+      <path d="M5.6 11.3a1.4 1.4 0 0 0 2.8 0" />
+    </>
+  ),
   note: (
     <>
       <path d="M3 2.5h8v7L8 12.5H3z" />

@@ -22,6 +22,7 @@ NodeType = Literal[
     "start", "sql_source", "join", "transform", "branch", "output",
     "union", "constant", "script", "http_source", "csv_source",
     "excel_source", "note", "chart", "validate", "window", "subflow",
+    "notify",
 ]
 
 
@@ -469,6 +470,30 @@ class ValidateConfig(BaseModel):
 
     mode: Literal["report", "rows"] = "report"
     rules: list[ValidateRule] = Field(default_factory=list)
+
+
+class NotifyConfig(BaseModel):
+    """消息推送节点（B4）：把上游数据帧逐条渲染为消息并推送到外部通道。
+
+    channel:
+      - wecom:     企业微信机器人（官方 {msgtype:"text", text:{content}} 格式）
+      - dingtalk:  钉钉机器人（与企微一致的 text 消息格式）
+      - webhook:   通用 Webhook（template 为自定义 JSON 模板，渲染后作为请求体）
+    url:          节点级 Webhook URL（直存节点配置，不做凭据库——凭据管理见 B4 可选收窄）
+    template:     消息模板，支持 {{字段}} 引用上游记录字段：
+                  - wecom/dingtalk 为纯文本消息内容（多行）
+                  - webhook 为 JSON 模板（渲染后必须是合法 JSON 对象）
+    max_messages: 单次运行最多推送条数（默认 20，防大帧刷爆通道）
+
+    容错约定（参考 notify.py push_external_alert 风格）：空帧跳过不推送；
+    渲染/推送失败（含非 2xx / 超时 / 网络错误）逐条跳过并在节点输出 warning
+    汇总「成功/失败条数」，绝不阻断主流程；输出 = 上游数据帧原样透传。
+    """
+
+    channel: Literal["wecom", "dingtalk", "webhook"] = "wecom"
+    url: str = ""
+    template: str = ""
+    max_messages: int = Field(default=20, ge=1, le=100)
 
 
 class NodeConfig(BaseModel):
