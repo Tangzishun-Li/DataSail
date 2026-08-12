@@ -14,12 +14,14 @@ import type { NotificationItem } from '../types'
 
 export type NotificationKind = NotificationItem['kind']
 
-/** 现有 kind 集合（与后端 notify.py 写入的四种对齐，顺序即设置页 / 通知中心展示顺序） */
+/** 现有 kind 集合（与后端 notify.py 写入的种类对齐，顺序即设置页 / 通知中心展示顺序；
+ *  Run36-A：system = 管理员强制下线等系统事件） */
 export const NOTIFICATION_KINDS: NotificationKind[] = [
   'schedule_failed',
   'schedule_auto_paused',
   'run_failed',
   'key_expiring',
+  'system',
 ]
 
 /** 类型文案（设置页行标题 / 浏览器系统通知标题，与通知中心徽标 label 同源） */
@@ -28,6 +30,7 @@ export const KIND_LABELS: Record<NotificationKind, string> = {
   schedule_auto_paused: '定时任务自动暂停',
   run_failed: '运行失败',
   key_expiring: 'API Key 预警',
+  system: '系统通知',
 }
 
 /** 类型文案（浏览器系统通知标题用） */
@@ -47,7 +50,13 @@ export const NOTIFY_PREFS_CHANGED = 'datasail:notify-prefs-changed'
 export type KindPrefs = Record<NotificationKind, boolean>
 
 export function defaultKindPrefs(): KindPrefs {
-  return { schedule_failed: true, schedule_auto_paused: true, run_failed: true, key_expiring: true }
+  return {
+    schedule_failed: true,
+    schedule_auto_paused: true,
+    run_failed: true,
+    key_expiring: true,
+    system: true,
+  }
 }
 
 /** 各类型站内通知开关（默认全开；非法值/缺项回退默认） */

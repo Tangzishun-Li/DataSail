@@ -1,4 +1,5 @@
-"""用户管理（仅管理员）：创建用户 / 重置密码 / 改角色 / 禁用启用 / 批量启停 / 删除。审计不落密码。"""
+"""用户管理（仅管理员）：创建用户 / 重置密码 / 改角色 / 禁用启用 / 批量启停 /
+强制下线（Run36-A：token 撤销）/ 删除。审计不落密码。"""
 from __future__ import annotations
 
 import logging
@@ -94,6 +95,48 @@ def patch_user(
     db.commit()
     db.refresh(user)
     return user
+
+
+@router.post("/{user_id}/revoke-sessions")
+def revoke_user_sessions(
+    user_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Run36-A 管理员强制下线：token_version +1，该用户全部已签发 JWT 立即失效。
+
+    - 机制：users.token_version 递增；旧 token 的 tv claim 与 DB 版本不一致，
+      get_current_user 统一 401（未过期也失效）；重新登录签发新版本 token 恢复；
+    - 允许踢自己（管理员 token 泄露时自清全部会话后重新登录即可）；
+    - 审计留痕：action=user_revoke_sessions，detail 带目标用户名与递增后版本；
+    - 站内通知被踢用户（kind=system）：下次登录可见「账号会话已失效」。
+    """
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    user.token_version = (user.token_version or 0) + 1
+    new_version = user.token_version
+    write_audit(
+        db, admin, "user_revoke_sessions", "user", user.id,
+        {"username": user.username, "token_version": new_version},
+        ip=client_ip(request),
+    )
+    from ..notify import create_notification  # 惰性导入：notify 依赖 models/config，无环
+
+    create_notification(
+        db,
+        user_id=user.id,
+        kind="system",
+        title="账号会话已失效",
+        body="管理员已强制下线你的全部登录会话，请重新登录。如有疑问请联系管理员。",
+    )
+    db.commit()
+    logger.info(
+        "user sessions revoked user_id=%s username=%r by=%s token_version=%s",
+        user_id, user.username, admin.username, new_version,
+    )
+    return {"ok": True, "token_version": new_version}
 
 
 def _batch_set_active(

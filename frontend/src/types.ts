@@ -404,7 +404,7 @@ export interface RunDiff {
 // ---------- F7 站内通知（失败/预警事件，顶栏铃铛） ----------
 export interface NotificationItem {
   id: number
-  kind: 'schedule_failed' | 'schedule_auto_paused' | 'key_expiring' | 'run_failed'
+  kind: 'schedule_failed' | 'schedule_auto_paused' | 'key_expiring' | 'run_failed' | 'system'
   title: string
   body: string
   flow_id: number | null

@@ -61,6 +61,11 @@ def get_current_user(
         raise HTTPException(status_code=401, detail="用户不存在")
     if not user.is_active:
         raise HTTPException(status_code=401, detail="账号已被禁用")
+    # Run36-A token 撤销校验：JWT 携带的签发时版本（tv）与 DB 当前版本不一致
+    # → 该 token 已被强制下线（未过期也失效）。旧格式 token 无 tv claim → 0，
+    # 未撤销过的用户（版本 0）正常放行。
+    if payload.get("tv", 0) != (user.token_version or 0):
+        raise HTTPException(status_code=401, detail="登录会话已被强制下线，请重新登录")
     return user
 
 
@@ -152,7 +157,13 @@ def resolve_open_caller(
     payload = decode_token(token)
     if payload:
         user = db.get(User, int(payload["sub"]))
-        if user and user.is_active:
+        # Run36-A：被强制下线的用户 JWT 同样失效（tv 与 DB 版本不一致即拒绝），
+        # 避免「禁用/踢人后仍可经开放端口用旧 token 调流程」的越权通道
+        if (
+            user
+            and user.is_active
+            and payload.get("tv", 0) == (user.token_version or 0)
+        ):
             return ("user", user)
     _audit_open_auth_fail(db, request, flow_id, "API Key 无效或登录已过期")
     raise HTTPException(status_code=401, detail="API Key 无效或登录已过期")

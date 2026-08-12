@@ -101,7 +101,10 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     write_audit(db, user, "login", RESOURCE_AUTH, detail={"username": user.username}, ip=ip)
     db.commit()
     return TokenResponse(
-        access_token=create_access_token(user.id, user.username, user.is_admin, db=db),
+        access_token=create_access_token(
+            user.id, user.username, user.is_admin, db=db,
+            token_version=user.token_version,  # Run36-A：签发时版本，强制下线校验用
+        ),
         must_change_password=user.must_change_password,
     )
 

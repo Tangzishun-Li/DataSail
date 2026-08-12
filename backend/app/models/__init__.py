@@ -41,6 +41,10 @@ class User(Base):
     # （NULL = 未锁定；锁定期内即使密码正确也拒绝 423）。DB 持久化，重启不丢。
     failed_login_count: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Run36-A token 撤销版本号：管理员强制下线时 +1，JWT 签发把当时版本编码进
+    # 自定义 claim tv，get_current_user 解码时比对不一致即 401——被踢用户的所有
+    # 旧 token（含未过期）立即失效；重新登录签发新版本 token 恢复访问。
+    token_version: Mapped[int] = mapped_column(Integer, default=0)
 
 
 def _owner_fk() -> Mapped[int | None]:

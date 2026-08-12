@@ -35,7 +35,11 @@ def verify_password(password: str, stored: str) -> bool:
 # ---------- JWT ----------
 
 def create_access_token(
-    user_id: int, username: str, is_admin: bool = False, db: Session | None = None
+    user_id: int,
+    username: str,
+    is_admin: bool = False,
+    db: Session | None = None,
+    token_version: int = 0,
 ) -> str:
     """签发 JWT。有效时长读取顺序（Run28-D）：
 
@@ -43,6 +47,11 @@ def create_access_token(
       config.jwt_expire_minutes 兜底（登录等带请求会话的调用点必须传 db，保证
       设置页「登录会话时长」对全部签发点生效）；
     - db 为 None：静态读 config.jwt_expire_minutes（无 DB 场景保持原行为）。
+
+    Run36-A：token_version 编码进自定义 claim tv（默认 0 = 无版本概念，兼容
+    旧调用点/旧 token）。get_current_user 解码时与 users.token_version 比对，
+    不一致即 401 —— 管理员强制下线后旧 token 立即失效。登录等真实签发点
+    必须传 db 且带上 user.token_version；测试里直接调用的无 db 场景保持原行为。
     """
     from .config import settings
     from .settings_store import get_session_ttl_minutes
@@ -54,6 +63,7 @@ def create_access_token(
         "sub": str(user_id),
         "username": username,
         "admin": is_admin,
+        "tv": token_version,
         "exp": datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes),
     }
     return jwt.encode(payload, get_jwt_secret(), algorithm="HS256")
