@@ -6,10 +6,11 @@ from sqlalchemy.orm import Session
 
 from ..audit import RESOURCE_USER, client_ip, write_audit
 from ..db import get_db
-from ..models import Flow, User
+from ..models import Flow, User, UserSession
 from ..schemas import MePatch, NotifySubscriptionsIn, PasswordChange, UserOut
 from ..security import hash_password, verify_password
 from ..settings_store import validate_password
+from .auth import _current_session_id  # 当前请求 token 的 sid（auth.py:108，与活跃会话列表同口径）
 from .deps import get_current_user
 
 router = APIRouter(prefix="/api", tags=["me"])
@@ -49,10 +50,14 @@ def change_password(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """当前用户修改密码：需验证旧密码；成功后现有 token 继续有效（不强制登出）。
+    """当前用户修改密码：需验证旧密码；成功后当前会话 token 继续有效（不强制登出）。
 
     新密码长度由 PasswordChange 校验（≥6 位，不满足返回 422）；Run46-D：统一密码
     策略校验（最小长度 + 复杂度，schema 的 6 位是硬底，动态策略在此生效）。
+    Run48-C：改密成功即失效该用户其它全部会话——删除除当前请求 sid 外的全部
+    user_sessions 行（旧 JWT 含已泄露/已同步到其他设备的经 sid 查行即 401；
+    当前会话行保留，避免改密即掉线），审计 detail 带 revoked_sessions 计数；
+    无 sid 的旧格式 token（升级前签发）不查会话表，保持既有兼容语义。
     成功/失败均审计留痕（change_password / change_password_failed），
     与 login_failed 先例一致：只记用户名与失败原因，绝不记录密码原文。
     O4：改密成功即清强制改密标志（无论改的是不是默认密码——用户已自证掌握新密码）。
@@ -70,9 +75,18 @@ def change_password(
         raise HTTPException(status_code=422, detail=err)
     user.password_hash = hash_password(body.new_password)
     user.must_change_password = False
+    # Run48-C：删除该用户除当前请求 sid 外的全部会话行——已泄露/已同步到其他
+    # 设备的旧 JWT 经 sid 查行即 401，实现「改密 = 强制下线其他设备」；
+    # 当前会话行保留，改密不把自己踢下线。
+    current_sid = _current_session_id(request)
+    q = db.query(UserSession).filter(UserSession.user_id == user.id)
+    if current_sid is not None:
+        q = q.filter(UserSession.id != current_sid)
+    revoked_sessions = q.delete(synchronize_session=False)
     write_audit(
         db, user, "change_password", RESOURCE_USER, user.id,
-        detail={"username": user.username}, ip=client_ip(request),
+        detail={"username": user.username, "revoked_sessions": revoked_sessions},
+        ip=client_ip(request),
     )
     db.commit()
     return {"ok": True}
