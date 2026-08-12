@@ -485,7 +485,8 @@ export interface NotificationItem {
   id: number
   // Run41-E：row_change = 调度运行行数差异告警（数据对账）
   // Run44-B：schedule_skipped = 调度「跳过下一次运行」被 cron 触发消费
-  kind: 'schedule_failed' | 'schedule_auto_paused' | 'webhook_auto_disabled' | 'key_expiring' | 'run_failed' | 'system' | 'row_change' | 'schedule_skipped'
+  // Run46-E：testcase_failed = 测试用例回归失败（一键回归 / 单用例运行）
+  kind: 'schedule_failed' | 'schedule_auto_paused' | 'webhook_auto_disabled' | 'key_expiring' | 'run_failed' | 'system' | 'row_change' | 'schedule_skipped' | 'testcase_failed'
   title: string
   body: string
   flow_id: number | null
