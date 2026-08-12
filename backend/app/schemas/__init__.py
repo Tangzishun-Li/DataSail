@@ -69,6 +69,21 @@ class TwoFAVerifyRequest(BaseModel):
     code: str = Field(min_length=1, max_length=16)
 
 
+# ---------- Run42-B：一次性恢复码 ----------
+
+class BackupCodesOut(BaseModel):
+    """恢复码生成响应：8 个明文码（仅本响应返回一次，随后库中只剩哈希）。"""
+
+    codes: list[str]
+
+
+class BackupCodesStatusOut(BaseModel):
+    """恢复码状态：只给数量与是否生成过（哈希不可逆，明文不可再查）。"""
+
+    generated: bool
+    count: int
+
+
 class UserSessionOut(BaseModel):
     """「我的活跃会话」列表项：当前设备由 current 标记（前端据此隐藏下线按钮）。"""
 

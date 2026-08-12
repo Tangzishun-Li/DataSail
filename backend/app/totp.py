@@ -25,6 +25,31 @@ TOTP_STEP_SECONDS = 30
 # 验证码位数
 TOTP_DIGITS = 6
 
+# Run42-B 一次性恢复码：数量与字符集。字符集剔除易混淆字符（0/O、1/I），
+# 8 字符 = 32^8 ≈ 1.1e12 组合，配合登录失败锁定（5 次）暴力枚举不可行。
+BACKUP_CODE_COUNT = 8
+BACKUP_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def generate_backup_codes(count: int = BACKUP_CODE_COUNT) -> list[str]:
+    """生成 count 个一次性恢复码，格式 xxxx-xxxx（可读分组），secrets 随机。"""
+    return [
+        "".join(secrets.choice(BACKUP_CODE_ALPHABET) for _ in range(4))
+        + "-"
+        + "".join(secrets.choice(BACKUP_CODE_ALPHABET) for _ in range(4))
+        for _ in range(count)
+    ]
+
+
+def normalize_backup_code(code: str) -> str:
+    """恢复码归一化：去分组符/空白 + 大写（容忍用户输入小写与连字符）。"""
+    return "".join(ch for ch in str(code) if ch.isalnum()).upper()
+
+
+def hash_backup_code(code: str) -> str:
+    """恢复码 → sha256 十六进制（库中只存哈希，明文绝不落库）。"""
+    return hashlib.sha256(normalize_backup_code(code).encode()).hexdigest()
+
 
 def generate_totp_secret() -> str:
     """生成 20 字节随机 secret，返回无填充 base32 字符串（兼容 Authenticator 手动输入）。"""

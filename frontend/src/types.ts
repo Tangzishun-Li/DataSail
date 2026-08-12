@@ -868,6 +868,17 @@ export interface UserSessionItem {
   current: boolean
 }
 
+/** Run42-B：恢复码生成响应——8 个明文码仅本响应返回一次（库中只存哈希） */
+export interface BackupCodesOut {
+  codes: string[]
+}
+
+/** Run42-B：恢复码状态——只给数量与是否生成过（明文不可再查） */
+export interface BackupCodesStatus {
+  generated: boolean
+  count: number
+}
+
 /** Run41-C：开放端口用户维度限流阈值（GET/PUT /api/settings/user-rate-limit，仅管理员）。
  *  值域 [1,10000]（次/分钟，正整数）；非法值后端 422 拦截不落库 */
 export interface UserRateLimitSettings {
