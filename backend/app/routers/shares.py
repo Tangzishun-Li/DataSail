@@ -1,19 +1,29 @@
-"""公开只读分享视图：GET /share/{token}（不鉴权）+ 分享管理一览：GET/DELETE /api/shares（鉴权）。
+"""公开只读分享视图：GET /share/{token}（不鉴权）+ 分享运行 POST /share/{token}/run + 分享管理一览：GET/DELETE /api/shares（鉴权）。
 
+- GET    /share/{token}       公开只读视图（不鉴权）：脱敏流程结构 + start 参数声明
+- POST   /share/{token}/run   公开分享运行（Run35-B，不鉴权）：填参数 → 出结果表
 - GET    /api/shares          全部活跃分享一览（仅本人创建；自动过滤已过期/已归档流程）
 - DELETE /api/shares/{flow_id} 撤销指定流程的分享（复用 flows.py 同一套撤销逻辑，幂等 204）
 """
 from __future__ import annotations
 
 import math
+import time
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from ..audit import client_ip
+from ..audit import RESOURCE_FLOW_SHARE, client_ip, write_audit
 from ..db import get_db
-from ..models import Flow, FlowShare, User
+from ..models import Flow, FlowShare, FlowVersion, User
+from ..ratelimit import check_rate_limit
+from ..run_snapshot import node_outputs_snapshot
+from ..run_snapshot import output_preview as build_output_preview
+from ..run_snapshot import request_params_snapshot
+from ..runner import build_engine, build_flow_model, record_run
+from ..runlog import build_snapshot
 from ..share import (
     hash_access_code,
     hash_token,
@@ -22,10 +32,13 @@ from ..share import (
     revoke_flow_share,
     sanitize_for_share,
 )
-from .deps import get_current_user, get_owned_or_404
+from .deps import check_trigger_body, get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/share", tags=["share"])
 admin_router = APIRouter(prefix="/api/shares", tags=["shares"])
+
+# Run35-B：分享运行限流——每 token 每分钟最多 10 次（内存滑动窗口/Redis 双通道）
+_SHARE_RUN_RATE_LIMIT = 10
 
 
 @router.get("/{token}")
@@ -61,10 +74,21 @@ def view_shared_flow(token: str, code: str | None = None, db: Session = Depends(
         "dsl": dsl,
         "current_version": flow.current_version,
         "warnings": warnings,
+        # Run35-B：start 节点参数声明列表（{name,type,description,default,required}），
+        # 前端据此渲染参数表单；无参数流程为空列表（前端直接显示运行按钮）
+        "params": _start_params(dsl),
         "expires_at": share.expires_at.isoformat() if share.expires_at else None,
         "created_at": share.created_at.isoformat() if share.created_at else None,
         "view_count": share.view_count,
     }
+
+
+def _start_params(dsl: dict) -> list[dict]:
+    """start 节点参数声明列表（与开放端口 openapi 生成同一口径）。"""
+    for n in dsl.get("nodes", []):
+        if n.get("type") == "start":
+            return list(n.get("config", {}).get("params", []))
+    return []
 
 
 def _remaining_days(expires_at: datetime | None) -> int:
@@ -120,3 +144,224 @@ def revoke_share(
     """撤销指定流程的分享：token 立即失效（幂等，无分享也返回 204）。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
     revoke_flow_share(db, flow, user, client_ip(request))
+
+
+# ============ Run35-B：分享链接参数化运行 ============
+
+def _validate_share_token(db: Session, token: str) -> tuple[FlowShare, Flow]:
+    """token → (share, flow)。无效/过期/归档/软删除 → 404（与 GET /{token} 同一语义）。"""
+    share = db.query(FlowShare).filter(FlowShare.token_hash == hash_token(token)).first()
+    if share is None or is_expired(share.expires_at):
+        raise HTTPException(status_code=404, detail="分享链接不存在或已失效")
+    flow = db.get(Flow, share.flow_id)
+    # H6：软删除的流程分享按 404 处理（与「不存在/已归档」同一语义）
+    if flow is None or flow.archived or flow.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="分享链接不存在或已失效")
+    return share, flow
+
+
+def _check_share_access_code(share: FlowShare, code: Any) -> None:
+    """访问码闸门（复用 GET /{token} 语义）：设了码且未带/带错 → 401。"""
+    if share.access_code_hash and hash_access_code((code or "").strip()) != share.access_code_hash:
+        raise HTTPException(status_code=401, detail="访问码错误")
+
+
+def _extract_records(output: Any) -> tuple[list | None, bool]:
+    """从流程输出中提取记录列表，兼容两种形状：裸 list，或输出节点的 {records, count}。"""
+    if isinstance(output, list):
+        return output, False
+    if isinstance(output, dict) and isinstance(output.get("records"), list):
+        return output["records"], True
+    return None, False
+
+
+def _audit_share_run(
+    db: Session,
+    request: Request,
+    share: FlowShare,
+    flow: Flow,
+    version: str,
+    *,
+    status: str,
+    duration_ms: int,
+) -> None:
+    """分享运行审计（kind=share_run，resource=flow_share 记录）：IP/流程/版本/状态/耗时。
+
+    限流已把单 token 频率压在 10 次/分钟以内，逐条写审计不会撑表（与开放端口
+    高频轮询场景不同，无需节流）。detail 只记状态/耗时/版本，不落参数与输出。
+    独立 commit：record_run 已自行提交，路由层审计在返回/抛出后需自行落库。
+    """
+    write_audit(
+        db,
+        None,
+        "share_run",
+        RESOURCE_FLOW_SHARE,
+        share.id,
+        {
+            "flow_id": flow.id,
+            "version": version,
+            "status": status,
+            "duration_ms": duration_ms,
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
+
+
+@router.post("/{token}/run")
+def run_shared_flow(
+    token: str,
+    body: dict[str, Any],
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """公开分享运行（Run35-B，不鉴权）：凭分享链接执行已发布版本，填参数 → 出结果表。
+
+    请求体 {code?, params}：code 为访问码（设了码的分享必带，语义同 GET 的 ?code=）；
+    params 为流程参数（键=start 节点参数名，值为 JSON 类型值）。
+
+    校验与执行链（复用现有语义）：
+    - token 有效性/有效期/归档 → 404（与 GET /{token} 同一段校验逻辑）；
+    - 访问码 → 401（同 GET /{token}）；
+    - 限流：每 token 每分钟 10 次（内存滑动窗口/Redis 双通道）→ 429；
+    - 取「已发布版本」（flow.current_version 对应 FlowVersion 行）执行——不是
+      当前草稿，分享看到什么就运行什么；执行链复用开放端口口径：
+      build_flow_model（sqlguard 只读校验）→ acquire_flow_run 互斥（占用中 429）
+      → build_engine（user=None 全量数据源，同开放端口/定时任务）→ engine.run
+      （{{param}} 渲染为 :name 绑定占位符，SQL 注入免疫）；
+    - 执行记录落 flow_runs（source=share，监控页可查/可取消）。
+
+    响应仅返回 {output 记录列表, count, duration_ms, warnings, error}——不返回
+    DSL/节点中间输出/数据源信息，保持只读分享语义（无导出/下载/复制 DSL 入口）。
+    """
+    t0 = time.perf_counter()
+    # P3 DoS 防护：公开触发端点请求体上限（与开放端口同一语义）
+    check_trigger_body(request, body)
+    params = body.get("params") if isinstance(body, dict) else None
+    code = body.get("code") if isinstance(body, dict) else None
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        raise HTTPException(status_code=422, detail="params 必须是 JSON 对象")
+    if code is not None and not isinstance(code, str):
+        raise HTTPException(status_code=422, detail="code 必须是字符串")
+
+    share, flow = _validate_share_token(db, token)
+    _check_share_access_code(share, code)
+    # 限流：校验通过后扣额度（无效 token 不占额度，与开放端口 key 校验同序）
+    allowed, _ = check_rate_limit(f"share:{share.token_hash[:16]}", _SHARE_RUN_RATE_LIMIT)
+    if not allowed:
+        raise HTTPException(status_code=429, detail="请求过于频繁，触发限流")
+
+    # 取已发布版本执行（分享语义：分享看到什么就运行什么，不随草稿漂移）
+    version = flow.current_version
+    if not version:
+        raise HTTPException(status_code=409, detail="该流程尚未发布，无法运行")
+    version_row = (
+        db.query(FlowVersion)
+        .filter(FlowVersion.flow_id == flow.id, FlowVersion.version == version)
+        .first()
+    )
+    if version_row is None:
+        raise HTTPException(status_code=409, detail="已发布版本不存在，请重新发布")
+    try:
+        f = build_flow_model(flow.id, flow.name, version_row.dsl)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=f"DSL 校验失败: {exc}") from exc
+
+    # U2 同流程并发互斥 + L2 可取消运行生命周期（与开放端口/Webhook 同一套）
+    from .. import cancellation
+    from ..runner import acquire_flow_run, build_cancel_check, release_flow_run, start_run
+
+    if not acquire_flow_run(flow.id):
+        raise HTTPException(status_code=429, detail="该流程正在运行中，请稍后再试")
+    run = start_run(
+        db,
+        flow_id=flow.id,
+        version=version,
+        source="share",
+        params_keys=list(params.keys()),
+        params=params,
+    )
+    cancellation.register(run.id)
+    try:
+        try:
+            engine = build_engine(db, cancel_check=build_cancel_check(run.id))
+            result = engine.run(f, params)
+        finally:
+            release_flow_run(flow.id)
+    finally:
+        cancellation.finish(run.id)
+
+    duration_ms = result.duration_ms
+    error = result.error
+    if error:
+        if result.cancelled:
+            # L2：运行被监控页取消——落终态 cancelled，503 提示（调用方按限流节奏重试）
+            record_run(
+                db,
+                run=run,
+                flow_id=flow.id,
+                version=version,
+                source="share",
+                status="cancelled",
+                duration_ms=duration_ms,
+                error=error,
+                params_keys=list(params.keys()),
+                params=params,
+            )
+            _audit_share_run(db, request, share, flow, version, status="cancelled", duration_ms=duration_ms)
+            raise HTTPException(status_code=503, detail=error)
+        # 执行失败（SQL 报错/参数缺失等）：400 + detail（错误详情在 flow_runs 可查）
+        record_run(
+            db,
+            run=run,
+            flow_id=flow.id,
+            version=version,
+            source="share",
+            status="error",
+            duration_ms=duration_ms,
+            error=error,
+            params_keys=list(params.keys()),
+            params=params,
+            node_outputs=node_outputs_snapshot(result),
+            node_sqls=getattr(result, "node_sqls", None) or None,
+            request_params_masked=request_params_snapshot(params),
+        )
+        _audit_share_run(db, request, share, flow, version, status="error", duration_ms=duration_ms)
+        raise HTTPException(status_code=400, detail=error)
+
+    records, _wrapped = _extract_records(result.output)
+    count = len(records) if records is not None else 0
+    # W1：SQL 节点结果被 max_rows 截断 → 警告文案随响应透出（不入节点信息）
+    warnings = [
+        f"节点 {nid}: {df.warning}"
+        for nid, df in sorted(result.node_outputs.items())
+        if df.truncated
+    ]
+    record_run(
+        db,
+        run=run,
+        flow_id=flow.id,
+        version=version,
+        source="share",
+        status="ok",
+        duration_ms=duration_ms,
+        row_count=count,
+        params_keys=list(params.keys()),
+        params=params,
+        output=result.output,
+        node_outputs=node_outputs_snapshot(result),
+        node_sqls=getattr(result, "node_sqls", None) or None,
+        request_params_masked=request_params_snapshot(params),
+        output_preview=build_output_preview(result.output),
+        result_snapshot=build_snapshot(result.output),
+    )
+    _audit_share_run(db, request, share, flow, version, status="success", duration_ms=duration_ms)
+    return {
+        "output": records if records is not None else result.output,
+        "count": count,
+        "duration_ms": duration_ms,
+        "warnings": warnings,
+        "error": None,
+    }
