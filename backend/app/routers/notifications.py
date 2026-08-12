@@ -15,9 +15,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from ..audit import client_ip, write_audit
+from ..audit import RESOURCE_ALERT_CONFIG, client_ip, write_audit
 from ..db import get_db
 from ..models import Notification, User
+from ..notify import push_test_alert
 from .deps import get_current_user
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
@@ -183,6 +184,38 @@ def cleanup_notifications(
     )
     db.commit()
     return {"deleted": len(victims), "remaining": remaining}
+
+
+@router.post("/test")
+def send_test_notification(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run44-C：配置后一键验证外部告警通道可达性（登录即可）。
+
+    - 走 notify.push_test_alert：与真实失败通知完全相同的投递路径 / 消息体
+      结构 / 超时（同一 _post_channel），测试结果即真实可达性；
+    - 逐渠道返回 {channel, name, status: ok|skipped|error, error?}，
+      skipped = 该通道未配置；未配置任何通道 → 200 + {channels: [], note: '未配置渠道'}
+      （前端据此禁用「发送测试通知」按钮）；
+    - 决策：不落站内通知（测试消息是配置验证动作，不污染通知列表 / 未读红点）；
+    - 写审计（action=test, resource=alert_config，只记各通道结果状态，不含明文 URL）。
+    """
+    results = push_test_alert(db)
+    if not results:
+        return {"channels": [], "note": "未配置渠道"}
+    write_audit(
+        db,
+        user,
+        "test",
+        RESOURCE_ALERT_CONFIG,
+        None,
+        {"channels": {r["channel"]: r["status"] for r in results}},
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"channels": results}
 
 
 @router.post("/{notification_id}/read")
