@@ -198,6 +198,13 @@ export interface FileRefs {
   flows: { id: number; name: string }[]
 }
 
+/** Run48-E：文件存储统计（GET /api/files/stats 响应，归属隔离：普通用户仅自己的文件） */
+export interface FileStats {
+  count: number
+  total_bytes: number
+  orphan_count: number
+}
+
 // 当前登录用户（/api/auth/me）
 export interface User {
   id: number
@@ -620,6 +627,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   open_auth_fail: '开放端口鉴权失败',
   open_doc: '开放端口文档',
   audit_purge: '清理审计',
+  file_cleanup: '清理无引用文件',
 }
 
 /** 资源类型 → 中文标签（与后端 resource_type 取值对齐） */
@@ -633,6 +641,7 @@ export const AUDIT_RESOURCE_LABEL: Record<string, string> = {
   schedule: '定时任务',
   open: '开放端口',
   audit_log: '审计日志',
+  file: '文件',
 }
 
 // ---------- 运行监控统计 ----------
