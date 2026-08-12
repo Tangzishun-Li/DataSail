@@ -590,16 +590,16 @@ export const flowApi = {
   },
   /** 当前分享状态（仅前缀 + 有效期 + 访问次数 + 是否设码，无 token/码明文） */
   shareInfo: (id: number) =>
-    api<{ url: string; token_prefix: string; expires_at: string | null; created_at: string | null; view_count: number; has_access_code: boolean }>(`/api/flows/${id}/share`),
+    api<{ url: string; token_prefix: string; expires_at: string | null; created_at: string | null; view_count: number; last_viewed_at: string | null; has_access_code: boolean }>(`/api/flows/${id}/share`),
   /** Run30-E 编辑分享访问码：token 不变；accessCode 空串 = 清除，非空 ≤32 字符 = 设置 */
   patchShareCode: (id: number, accessCode: string) =>
-    api<{ token_prefix: string; expires_at: string | null; created_at: string | null; view_count: number; has_access_code: boolean }>(
+    api<{ token_prefix: string; expires_at: string | null; created_at: string | null; view_count: number; last_viewed_at: string | null; has_access_code: boolean }>(
       `/api/flows/${id}/share`,
       { method: 'PATCH', body: JSON.stringify({ access_code: accessCode.trim() }) },
     ),
   /** 撤销分享 */
   revokeShare: (id: number) => api(`/api/flows/${id}/share`, { method: 'DELETE' }),
-  /** H5：全部活跃分享一览（仅本人创建，自动过滤已过期/已归档；含 Run29-D 访问次数 + Run30-E 是否设码） */
+  /** H5：全部活跃分享一览（仅本人创建，自动过滤已过期/已归档；含 Run29-D 访问次数 + Run37-D 最后访问时间 + Run30-E 是否设码） */
   listShares: () =>
     api<
       {
@@ -610,11 +610,14 @@ export const flowApi = {
         created_at: string | null
         remaining_days: number
         view_count: number
+        last_viewed_at: string | null
         has_access_code: boolean
       }[]
     >('/api/shares'),
   /** H5：撤销指定流程的分享（复用现有撤销逻辑，幂等 204） */
   revokeShareByFlow: (flowId: number) => api(`/api/shares/${flowId}`, { method: 'DELETE' }),
+  /** Run37-D：批量清理当前用户全部过期分享 → {deleted: N}（过期分享在列表本就隐藏，清理仅释放 DB 残留） */
+  cleanupExpiredShares: () => api<{ deleted: number }>('/api/shares/cleanup-expired', { method: 'POST' }),
   /** Run 13：字段字典自动提取（SQL/表达式正则扫描） */
   extractFields: (id: number) =>
     api<{ fields: { name: string; source: string; node_label: string }[] }>(`/api/flows/${id}/extract-fields`, { method: 'POST' }),
