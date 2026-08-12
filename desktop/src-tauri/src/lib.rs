@@ -213,6 +213,9 @@ pub fn run() {
     tauri::Builder::default()
         // J2 更新体验：shell open 用系统浏览器打开下载链接（权限见 capabilities/default.json 的 shell:allow-open）
         .plugin(tauri_plugin_shell::init())
+        // Run34-A：桌面端系统通知（调度失败/Key 预警等经前端 notifyPrefs 的
+        // plugin:notification|notify 直调触发；权限见 capabilities/default.json 的 notification:default）
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![get_api_base, log_msg])
         .setup(|app| {
             // 唤醒线程：持有 listener 克隆，任一新连接（第二个实例的 connect）
