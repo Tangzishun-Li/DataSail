@@ -546,6 +546,17 @@ export const usersApi = {
     api<{ ok: boolean; was_enabled: boolean }>(`/api/users/${id}/reset-2fa`, {
       method: 'POST',
     }),
+  /** Run50-C 资产移交预览：源用户可移交资产计数（弹窗打开时展示；与 transfer 响应同口径） */
+  assets: (id: number) =>
+    api<{ user_id: number; username: string; counts: import('../types').UserAssetCounts }>(
+      `/api/users/${id}/assets`
+    ),
+  /** Run50-C 用户资产移交（仅管理员）：源用户全部资产（流程/数据源/Key/文件/分享/调度…）转给目标用户 */
+  transfer: (id: number, targetUserId: number) =>
+    api<import('../types').UserTransferResult>(`/api/users/${id}/transfer`, {
+      method: 'POST',
+      body: JSON.stringify({ target_user_id: targetUserId }),
+    }),
   /** Run43-D 批量导入（仅管理员）：rows JSON 数组（前端负责 CSV 解析），逐行独立校验、
    *  单行失败不阻断整批；password 缺省由服务端生成随机串，明文仅本响应返回一次 */
   batchImport: (rows: { username: string; password?: string; nickname?: string; is_admin?: boolean; is_active?: boolean }[]) =>
