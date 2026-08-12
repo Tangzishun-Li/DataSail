@@ -131,6 +131,8 @@ _MIGRATE_COLUMNS = {
         "retry_delay_minutes": "INTEGER NOT NULL DEFAULT 5",
         "retries_used": "INTEGER NOT NULL DEFAULT 0",
         "consecutive_failures": "INTEGER NOT NULL DEFAULT 0",
+        # Run35-F：调度级失败外部通知开关（存量库补列；默认 1 = 沿用全局推送现状）
+        "notify_on_failure": "BOOLEAN NOT NULL DEFAULT 1",
     },
     # L1（Run 19）：Webhook 投递签名密钥（Fernet 加密存储 + 展示前缀）
     "flow_webhooks": {

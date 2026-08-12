@@ -211,6 +211,10 @@ class FlowSchedule(Base):
     # Run30-F：连续失败熔断。每次「最终失败」（重试耗尽/未配置重试/执行异常）+1；
     # 成功清零；取消不计。≥ schedule_auto_pause_threshold（默认 5）→ 自动 enabled=False
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
+    # Run35-F：调度级失败外部通知开关。默认 true = 沿用全局通道现状（失败推送
+    # 企微/钉钉/通用 Webhook）；false = 该任务失败不推外部渠道（站内通知保留）。
+    # 存量库由 db._migrate_columns 补列，NOT NULL DEFAULT 1 保证升级后行为不变。
+    notify_on_failure: Mapped[bool] = mapped_column(Boolean, default=True)
     owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)

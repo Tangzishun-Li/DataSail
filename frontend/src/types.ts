@@ -432,6 +432,8 @@ export interface ScheduleItem {
   cron: string
   params: Record<string, any>
   enabled: boolean
+  /** Run35-F：失败外部通知开关（false = 该任务失败不推外部渠道，仅站内通知） */
+  notify_on_failure: boolean
   max_retries: number
   retry_delay_minutes: number
   retries_used: number
@@ -702,6 +704,8 @@ export interface BackupScheduleItem {
   cron: string
   params: Record<string, any>
   enabled: boolean
+  /** Run35-F：失败外部通知开关（旧备份无此字段，导入默认 true） */
+  notify_on_failure?: boolean
   max_retries: number
   retry_delay_minutes: number
 }

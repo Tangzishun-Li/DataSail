@@ -240,11 +240,16 @@ def execute_schedule(db, schedule) -> dict:
         request_params_masked=_masked_params,
         output_preview=_preview,
     )
-    # F7：失败且重试耗尽（或未配置重试）→ 站内通知（同任务 1 小时内去重）；取消不通知
+    # F7：失败且重试耗尽（或未配置重试）→ 站内通知（同任务 1 小时内去重）；取消不通知。
+    # Run35-F：按 schedule.notify_on_failure 短路——false 时跳过外部告警推送
+    # （企微/钉钉/Webhook），站内通知保留；true（默认）沿用全局通道现状。
     if failed and not retrying:
         from .notify import notify_schedule_failed
 
-        notify_schedule_failed(db, schedule, result.error or "执行失败")
+        notify_schedule_failed(
+            db, schedule, result.error or "执行失败",
+            push_external=bool(schedule.notify_on_failure),
+        )
         # Run30-F：最终失败计 1 次连续失败；达阈值自动暂停（熔断）
         _count_failure_and_maybe_pause(db, schedule)
     elif not result.error and not result.cancelled:
@@ -469,7 +474,10 @@ def tick_due_schedules() -> dict:
                 # F7：异常同样视为失败（无重试机会）→ 站内通知；
                 # Run30-F：同样计 1 次连续失败，达阈值自动暂停（流程被删/改坏等
                 # 场景正是反复失败刷屏的主要来源，熔断同样适用）
-                notify_schedule_failed(db, s, str(exc))
+                # Run35-F：按 s.notify_on_failure 短路外部推送（站内通知保留）
+                notify_schedule_failed(
+                    db, s, str(exc), push_external=bool(s.notify_on_failure)
+                )
                 _count_failure_and_maybe_pause(db, s)
                 db.commit()
                 executed.append({"schedule_id": s.id, "flow_id": s.flow_id, "status": "error", "error": str(exc)})

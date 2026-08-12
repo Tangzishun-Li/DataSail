@@ -344,6 +344,8 @@ export default function SchedulesPage() {
     cron: '0 9 * * *',
     params: '{}',
     enabled: true,
+    // Run35-F：失败推送开关（默认开 = 沿用全局通道现状，可在创建时预设关闭）
+    notify_on_failure: true,
     max_retries: 0,
     retry_delay_minutes: 5,
   })
@@ -464,7 +466,7 @@ export default function SchedulesPage() {
 
   const openCreate = () => {
     setEditing(null)
-    setForm({ name: '', flow_id: '', version: '', cron: '0 9 * * *', params: '{}', enabled: true, max_retries: 0, retry_delay_minutes: 5 })
+    setForm({ name: '', flow_id: '', version: '', cron: '0 9 * * *', params: '{}', enabled: true, notify_on_failure: true, max_retries: 0, retry_delay_minutes: 5 })
     setVersions([])
     setFormOpen(true)
   }
@@ -478,6 +480,7 @@ export default function SchedulesPage() {
       cron: s.cron,
       params: JSON.stringify(s.params ?? {}, null, 2),
       enabled: s.enabled,
+      notify_on_failure: s.notify_on_failure ?? true,
       max_retries: s.max_retries ?? 0,
       retry_delay_minutes: s.retry_delay_minutes ?? 5,
     })
@@ -525,6 +528,7 @@ export default function SchedulesPage() {
         cron: form.cron,
         params,
         enabled: form.enabled,
+        notify_on_failure: form.notify_on_failure,
         max_retries: Number(form.max_retries) || 0,
         retry_delay_minutes: Number(form.retry_delay_minutes) || 5,
       }
@@ -880,6 +884,8 @@ export default function SchedulesPage() {
                 <th>下次运行</th>
                 <th>上次运行</th>
                 <th>状态</th>
+                {/* Run35-F：失败推送开关状态展示（编辑弹窗可切换；默认推送） */}
+                <th>失败推送</th>
                 <th className="text-right">操作</th>
               </tr>
             </thead>
@@ -973,6 +979,20 @@ export default function SchedulesPage() {
                       )
                     })()}
                   </td>
+                  <td>
+                    {/* Run35-F：失败外部推送状态徽标（false = 仅站内通知；tooltip 说明） */}
+                    <span
+                      data-testid={`schedule-notify-${s.id}`}
+                      title={
+                        s.notify_on_failure
+                          ? '失败时推送到外部告警渠道（企业微信/钉钉/通用 Webhook），遵循全局配置'
+                          : '失败时仅站内通知，不推外部告警渠道（编辑弹窗可重新开启）'
+                      }
+                      className={`badge whitespace-nowrap ${s.notify_on_failure ? 'badge-green' : ''}`}
+                    >
+                      {s.notify_on_failure ? '推送' : '不推送'}
+                    </span>
+                  </td>
                   <td className="text-right">
                     <div className="flex items-center justify-end gap-1.5">
                       <button
@@ -1010,7 +1030,7 @@ export default function SchedulesPage() {
               </StaggerRows>
               {items.length === 0 && (
                 <tr>
-                  <td colSpan={8}>
+                  <td colSpan={9}>
                     {filtering ? (
                       /* Run23-A：搜索/筛选无结果——提示匹配范围 + 一键清除（区别于「还没有定时任务」全局空态） */
                       <EmptyState
@@ -1205,6 +1225,24 @@ export default function SchedulesPage() {
             <div className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2.5">
               <span className="text-[13px] text-[var(--text)]">启用（保存后立即生效）</span>
               <Toggle checked={form.enabled} onChange={(v) => setForm({ ...form, enabled: v })} />
+            </div>
+            {/* Run35-F：失败推送开关 —— 关闭后该任务失败只写站内通知，不推企微/钉钉/通用 Webhook
+                （应对每小时轮询等低价值任务失败刷群场景；默认开 = 沿用全局通道现状） */}
+            <div
+              data-testid="form-notify-on-failure"
+              className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2.5"
+            >
+              <div>
+                <div className="text-[13px] text-[var(--text)]">失败推送</div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-3)]">
+                  失败时推送到外部告警渠道（企业微信 / 钉钉 / 通用 Webhook）；关闭后仅站内通知
+                </div>
+              </div>
+              <Toggle
+                checked={form.notify_on_failure}
+                onChange={(v) => setForm({ ...form, notify_on_failure: v })}
+                title={form.notify_on_failure ? '关闭：失败不推外部渠道' : '开启：失败推送外部告警渠道'}
+              />
             </div>
             {/* Run 13：失败重试 */}
             <div className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] p-3">

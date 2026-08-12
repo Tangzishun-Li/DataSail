@@ -56,6 +56,8 @@ def _row(
         "cron": s.cron,
         "params": s.params or {},
         "enabled": s.enabled,
+        # Run35-F：失败外部通知开关（false = 该任务失败不推外部渠道，站内通知保留）
+        "notify_on_failure": s.notify_on_failure,
         "max_retries": s.max_retries,
         "retry_delay_minutes": s.retry_delay_minutes,
         "retries_used": s.retries_used,
@@ -169,6 +171,8 @@ def _apply_patch(s: FlowSchedule, body: SchedulePatch) -> None:
         # Run30-F：手动恢复启用（false→true 路径）→ 连续失败计数清零，熔断解除
         if body.enabled is True and not was_enabled:
             s.consecutive_failures = 0
+    if body.notify_on_failure is not None:
+        s.notify_on_failure = body.notify_on_failure
     if body.max_retries is not None:
         s.max_retries = body.max_retries
         s.retries_used = 0  # 改配置后重置重试计数
@@ -253,6 +257,7 @@ def create_schedule(
         cron=body.cron.strip(),
         params=body.params,
         enabled=body.enabled,
+        notify_on_failure=body.notify_on_failure,
         max_retries=body.max_retries,
         retry_delay_minutes=body.retry_delay_minutes,
         next_run_at=next_run_utc(body.cron, now_utc) if body.enabled else None,
@@ -287,7 +292,12 @@ def patch_schedule(
         _check_flow_version(db, s.flow_id, body.version, user)
     _apply_patch(s, body)
     # 只记变更了哪些字段（params 只记字段名，不记值）
-    changed = [k for k in ("name", "version", "cron", "params", "enabled") if getattr(body, k) is not None]
+    # Run35-F：notify_on_failure 变化同样进 changed 列表（审计留痕）
+    changed = [
+        k
+        for k in ("name", "version", "cron", "params", "enabled", "notify_on_failure")
+        if getattr(body, k) is not None
+    ]
     write_audit(
         db, user, "update", "schedule", s.id,
         {"name": s.name, "changed": changed, "cron": s.cron, "enabled": s.enabled},
@@ -323,6 +333,8 @@ def duplicate_schedule(
         enabled=False,
         max_retries=s.max_retries,
         retry_delay_minutes=s.retry_delay_minutes,
+        # Run35-F：副本继承失败推送开关（与重试配置同口径整体继承）
+        notify_on_failure=s.notify_on_failure,
         next_run_at=None,
         owner_id=user.id,
     )
