@@ -1134,6 +1134,10 @@ export default function MonitorPage() {
   const [runDetail, setRunDetail] = useState<FlowRun | null>(null)
   const [runDetailLoading, setRunDetailLoading] = useState(false)
   const [runDetailError, setRunDetailError] = useState('')
+  // Run44-A：openRunDetail 请求序号防竞态（与 SchedulesPage 同款模式）——
+  // 加载中 Esc/遮罩关闭或快速改开另一条运行后，旧响应落地时序号已变则丢弃，
+  // 杜绝「关闭后响应落地重开抽屉 / 旧响应覆盖新内容」。
+  const runDetailReqRef = useRef(0)
 
   // 从 /monitor?flow_id=N 进入时聚焦该流程（来自定时任务「最近运行」弹窗的「查看运行趋势」）
   const focusFlowId = useMemo(() => {
@@ -1357,16 +1361,19 @@ export default function MonitorPage() {
 
   /** S2：打开单次运行详情抽屉（先用列表摘要渲染，再拉完整快照） */
   const openRunDetail = useCallback(async (r: FlowRun) => {
+    const reqId = ++runDetailReqRef.current
     setRunDetailLoading(true)
     setRunDetailError('')
     setRunDetail(r)
     try {
       const full = await runsApi.get(r.id)
+      if (runDetailReqRef.current !== reqId) return // 已关闭/已被新请求取代：丢弃过期响应
       setRunDetail(full)
     } catch (e: any) {
+      if (runDetailReqRef.current !== reqId) return
       setRunDetailError(e.message || '加载失败')
     } finally {
-      setRunDetailLoading(false)
+      if (runDetailReqRef.current === reqId) setRunDetailLoading(false)
     }
   }, [])
 
@@ -2432,9 +2439,14 @@ export default function MonitorPage() {
           loading={runDetailLoading}
           error={runDetailError}
           onRetry={() => runDetail && openRunDetail(runDetail)}
-          onClose={() => setRunDetail(null)}
+          onClose={() => {
+            // Run44-A：先使在途 openRunDetail 请求失效（Esc/遮罩关闭时响应可能尚未落地）
+            runDetailReqRef.current++
+            setRunDetail(null)
+          }}
           onCancelled={() => {
             // L2：抽屉里取消成功后关闭抽屉并刷新（SSE/轮询双路径兜底）
+            runDetailReqRef.current++
             setRunDetail(null)
             refresh()
           }}
