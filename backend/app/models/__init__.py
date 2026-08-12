@@ -322,6 +322,11 @@ class WebhookDelivery(Base):
     存量库老记录为 NULL 不可重试）；retried_at 标记该行已被手动重试（NULL =
     未重试；重试结果另落一条新投递记录，原始失败记录保留可追溯，前端据此
     隐藏「重试」按钮）。
+
+    Run37-C 投递详情：request_body 为投递时快照的请求体（payload 原样 JSON
+    序列化，截断 ~2000 字符；成功与失败都落，失败场景更要看「发的对不对」），
+    ip 为调用方地址（X-Forwarded-For 优先，直连地址兜底）。两者仅详情端点
+    回显，列表端点保持轻量不返回。
     """
 
     __tablename__ = "webhook_deliveries"
@@ -333,6 +338,8 @@ class WebhookDelivery(Base):
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     response_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
     response_snippet: Mapped[str] = mapped_column(String(500), default="")
+    request_body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
     run_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     retried_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
