@@ -616,6 +616,10 @@ def maybe_run_retention(db) -> dict:
 # 与 Q2 的判重差异：本卡的「今天已跑」判定额外过滤 resource_type，避免被 Q2
 # 的 flow_run/flow_share 保留记录误判；反向干扰（Q2 判重只看 action）由
 # tick 内的叠加顺序保证（本块在 Q2 块之后执行）。
+#
+# Run40-F：保留天数改为读 DB 键值表 webhook_deliveries_retention_days（设置页
+# 可运行时调整，未设置默认 0 = 不清理），不再读 config 的 env 只读默认
+# （webhook_delivery_retention_days 字段保留作部署期默认值，不再被调度器读取）。
 WEBHOOK_DELIVERY_AUDIT_ACTION = "retention"
 WEBHOOK_DELIVERY_AUDIT_RESOURCE = "webhook_delivery"
 
@@ -648,10 +652,11 @@ def run_webhook_delivery_cleanup(db) -> dict:
     （由 maybe_run_webhook_delivery_cleanup 拦截，此处防御性兜底）。
     """
     from .audit import write_audit
-    from .config import settings
     from .models import WebhookDelivery
+    from .settings_store import get_retention_days
 
-    days = settings.webhook_delivery_retention_days
+    # Run40-F：读 DB 键值表（未设置默认 0 = 不清理），设置页可运行时调整
+    days = get_retention_days(db, "webhook_deliveries_retention_days")
     if days <= 0:
         return {"webhook_deliveries_deleted": 0}
     now_utc = datetime.now(UTC).replace(tzinfo=None)
@@ -678,9 +683,10 @@ def run_webhook_delivery_cleanup(db) -> dict:
 
 def maybe_run_webhook_delivery_cleanup(db) -> dict:
     """每日一次入口：未跑过今天则执行清理，否则跳过（幂等，供 tick 与测试调用）。"""
-    from .config import settings
+    from .settings_store import get_retention_days
 
-    if settings.webhook_delivery_retention_days <= 0:
+    # Run40-F：保留天数读 DB 键值表（未设置默认 0 = 不清理）
+    if get_retention_days(db, "webhook_deliveries_retention_days") <= 0:
         return {"skipped": "disabled"}
     if _webhook_delivery_retention_ran_today(db):
         return {"skipped": "already_ran_today"}
