@@ -859,6 +859,18 @@ export const flowApi = {
 }
 
 /** Run 13：测试用例集（保存参数集 + 期望输出，一键回归） */
+/** Run49-D：单次运行历史行（每次 run / run-all 落一条，只增不删；随用例删除级联清理） */
+export interface TestCaseRun {
+  id: number
+  case_id: number
+  flow_id: number
+  params: Record<string, any>
+  pass: boolean
+  error: string
+  row_count: number
+  duration_ms: number
+  created_at: string | null
+}
 export const testcaseApi = {
   list: (flowId: number) =>
     api<{ id: number; name: string; params: any; expected: any; created_at: string | null; updated_at?: string | null; last_pass: boolean | null; last_run_at: string | null }[]>(`/api/flows/${flowId}/testcases`),
@@ -871,6 +883,14 @@ export const testcaseApi = {
     api<{ total: number; passed: number; failed: number; results: { id: number; name: string; pass: boolean; detail?: string; error?: string; row_count?: number; duration_ms?: number }[] }>(
       `/api/flows/${flowId}/testcases/run-all`,
       { method: 'POST' }
+    ),
+  /** Run49-D：单用例运行历史（最近 N 次，默认 20，倒序） */
+  runs: (caseId: number, limit = 20) =>
+    api<TestCaseRun[]>(`/api/testcases/${caseId}/runs?limit=${limit}`),
+  /** Run49-D：按流程聚合的运行历史（一键回归汇总条点开用；runs 每行带 case_name） */
+  flowRuns: (flowId: number, limit = 20) =>
+    api<{ flow_id: number; total: number; runs: (TestCaseRun & { case_name: string })[] }>(
+      `/api/flows/${flowId}/testcases/runs?limit=${limit}`
     ),
   /** Run45-C：用例集导出（跨实例迁移 JSON）——GET 返回 export 形状，前端转 blob 下载 */
   exportJson: (flowId: number) =>
