@@ -142,11 +142,11 @@ def test_lock_independent_per_username(client):
 # ============ 管理员配置读写（GET/PUT /api/settings/security） ============
 
 def test_defaults_5_10(client):
-    """未配置时：GET 返回默认 {login_fail_limit: 5, login_lock_minutes: 10}，DB 无键。"""
+    """未配置时：GET 返回默认 {login_fail_limit: 5, login_lock_minutes: 10, require_2fa: False}，DB 无键。"""
     token = _admin_token(client)
     r = client.get("/api/settings/security", headers=_auth(token))
     assert r.status_code == 200, r.text
-    assert r.json() == {"login_fail_limit": 5, "login_lock_minutes": 10}
+    assert r.json() == {"login_fail_limit": 5, "login_lock_minutes": 10, "require_2fa": False}
     from app import db as db_module
     from app.models import AppSetting
 
@@ -164,9 +164,9 @@ def test_admin_put_get_roundtrip(client):
         headers=_auth(token),
     )
     assert r.status_code == 200, r.text
-    assert r.json() == {"login_fail_limit": 3, "login_lock_minutes": 1}
+    assert r.json() == {"login_fail_limit": 3, "login_lock_minutes": 1, "require_2fa": False}
     r = client.get("/api/settings/security", headers=_auth(token))
-    assert r.json() == {"login_fail_limit": 3, "login_lock_minutes": 1}
+    assert r.json() == {"login_fail_limit": 3, "login_lock_minutes": 1, "require_2fa": False}
     # 落库
     from app import db as db_module
     from app.models import AppSetting
@@ -197,7 +197,7 @@ def test_illegal_value_falls_back(client):
         headers=_auth(token),
     )
     assert r.status_code == 200, r.text
-    assert r.json() == {"login_fail_limit": 3, "login_lock_minutes": 1}
+    assert r.json() == {"login_fail_limit": 3, "login_lock_minutes": 1, "require_2fa": False}
     from app import db as db_module
     from app.models import AppSetting
 
@@ -218,7 +218,7 @@ def test_partial_update_keeps_other_key(client):
     token = _admin_token(client)
     client.put("/api/settings/security", json={"login_fail_limit": 8}, headers=_auth(token))
     r = client.put("/api/settings/security", json={"login_lock_minutes": 30}, headers=_auth(token))
-    assert r.json() == {"login_fail_limit": 8, "login_lock_minutes": 30}
+    assert r.json() == {"login_fail_limit": 8, "login_lock_minutes": 30, "require_2fa": False}
 
 
 def test_persists_across_sessions(client):
@@ -233,9 +233,11 @@ def test_persists_across_sessions(client):
     from app.settings_store import get_login_lock_settings
 
     with db_module.SessionLocal() as db:
-        assert get_login_lock_settings(db) == {"login_fail_limit": 10, "login_lock_minutes": 60}
+        assert get_login_lock_settings(db) == {
+            "login_fail_limit": 10, "login_lock_minutes": 60, "require_2fa": False,
+        }
     r = client.get("/api/settings/security", headers=_auth(token))
-    assert r.json() == {"login_fail_limit": 10, "login_lock_minutes": 60}
+    assert r.json() == {"login_fail_limit": 10, "login_lock_minutes": 60, "require_2fa": False}
 
 
 def test_config_put_audit_trail(client):
@@ -253,7 +255,9 @@ def test_config_put_audit_trail(client):
         rows = [r for r in db.query(AuditLog).all() if r.action == "update" and r.resource_type == "setting"]
     assert any(
         r.detail.get("key") == "security"
-        and r.detail.get("values") == {"login_fail_limit": 3, "login_lock_minutes": 5}
+        and r.detail.get("values") == {
+            "login_fail_limit": 3, "login_lock_minutes": 5, "require_2fa": False,
+        }
         for r in rows
     ), f"审计缺失：{rows}"
 

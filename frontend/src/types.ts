@@ -213,6 +213,8 @@ export interface User {
   last_login_ip?: string | null
   /** Run41-A 两步验证：是否已启用（管理员列表据此显示 2FA 徽标与重置入口） */
   totp_enabled?: boolean
+  /** Run45-D 强制 2FA 策略：全局开关状态（/auth/me 回显；设置页安全区提示条数据源） */
+  require_2fa?: boolean
 }
 
 /** Run43-D 批量导入：成功行——明文密码仅创建响应返回一次，关闭弹窗后不可再见 */
@@ -896,10 +898,11 @@ export interface SessionSettings {
 
 /** Run29-A：登录失败锁定阈值（GET/PUT /api/settings/security，仅管理员）。
  *  值域白名单 login_fail_limit [3,5,8,10]（次）/ login_lock_minutes [1,5,10,15,30,60]（分钟）；
- *  非法值后端回退不落库 */
+ *  非法值后端回退不落库。Run45-D：require_2fa = 强制全员 2FA 策略开关（布尔，默认 false） */
 export interface SecuritySettings {
   login_fail_limit: number
   login_lock_minutes: number
+  require_2fa?: boolean
 }
 
 /** Run41-A：登录响应（未启用 2FA = 直接发正式 token；已启用 = need_2fa + 临时票据） */

@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { authApi, setMe, setMustChangePassword, setToken } from '../api/client'
+import { ApiError, authApi, setMe, setMustChangePassword, setToken } from '../api/client'
+import type { TotpSetup } from '../types'
 
 /* ================= 登录页专属动效（文件内注入一次，不改全局样式） =================
    ds-shake：登录失败错误提示抖动；ds-orb-a/b：背景光晕缓慢漂浮。
@@ -90,10 +91,16 @@ export default function LoginPage() {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
-  const [phase, setPhase] = useState<'idle' | 'loading' | 'success' | '2fa'>('idle')
+  const [info, setInfo] = useState('')
+  const [phase, setPhase] = useState<'idle' | 'loading' | 'success' | '2fa' | 'bind2fa'>('idle')
   // Run41-A：密码正确但账号启用两步验证 → 进入 2FA 阶段（临时票据仅内存持有，刷新需重新登录）
   const [tempToken, setTempToken] = useState('')
   const [otpCode, setOtpCode] = useState('')
+  // Run45-D：强制 2FA 策略拦截（403 2fa_required）→ 登录页内完成绑定
+  const [bindTemp, setBindTemp] = useState('')
+  const [bindSetup, setBindSetup] = useState<TotpSetup | null>(null)
+  const [bindCode, setBindCode] = useState('')
+  const [binding, setBinding] = useState(false)
   const [firstRun, setFirstRun] = useState(false)
   const navigate = useNavigate()
 
@@ -125,6 +132,7 @@ export default function LoginPage() {
     if (phase !== 'idle') return
     setPhase('loading')
     setError('')
+    setInfo('')
     try {
       const r = await authApi.login(username, password)
       if (r.need_2fa) {
@@ -136,8 +144,63 @@ export default function LoginPage() {
       }
       finishLogin(r)
     } catch (err: any) {
+      // Run45-D：强制 2FA 策略拦截 → 进入登录页内绑定流程（403 detail=2fa_required）
+      if (err instanceof ApiError && err.status === 403 && err.message === '2fa_required') {
+        setBindTemp((err.body as { temp_token?: string } | undefined)?.temp_token ?? '')
+        setBindSetup(null)
+        setBindCode('')
+        setPhase('bind2fa')
+        setError('')
+        return
+      }
       setPhase('idle')
       setError(err.message || '登录失败')
+    }
+  }
+
+  /** Run45-D：绑定第一步——生成密钥并展示 otpauth URI（绑定临时票据完成，无需正式登录） */
+  const onStartBind = async () => {
+    setBinding(true)
+    setError('')
+    try {
+      const setup = await authApi.setup2fa(bindTemp)
+      setBindSetup(setup)
+    } catch (err: any) {
+      setError(err.message || '生成绑定密钥失败，请重新登录后再试')
+    } finally {
+      setBinding(false)
+    }
+  }
+
+  /** Run45-D：绑定第二步——验证码确认后生效，回到登录输入（此后需两步验证登录） */
+  const onConfirmBind = async () => {
+    if (bindCode.length !== 6) {
+      setError('请输入 6 位验证码')
+      return
+    }
+    setBinding(true)
+    setError('')
+    try {
+      await authApi.enable2fa(bindCode, bindTemp)
+      setPhase('idle')
+      setInfo('两步验证已开启，请使用密码重新登录')
+      setBindTemp('')
+      setBindSetup(null)
+      setBindCode('')
+    } catch (err: any) {
+      setError(err.message || '绑定失败')
+    } finally {
+      setBinding(false)
+    }
+  }
+
+  const copyOtpauthUrl = async () => {
+    if (!bindSetup) return
+    try {
+      await navigator.clipboard.writeText(bindSetup.otpauth_url)
+      setInfo('绑定链接已复制')
+    } catch {
+      setError('复制失败，请手动选择复制')
     }
   }
 
@@ -160,15 +223,19 @@ export default function LoginPage() {
   const backToPassword = () => {
     setPhase('idle')
     setError('')
+    setInfo('')
     setOtpCode('')
     setTempToken('')
+    setBindTemp('')
+    setBindSetup(null)
+    setBindCode('')
   }
 
-  /** 表单提交统一入口：2FA 阶段走验证码换发，其余走密码登录 */
+  /** 表单提交统一入口：2FA 阶段走验证码换发，其余走密码登录（bind2fa 绑定阶段不触发表单提交） */
   const onFormSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     if (phase === '2fa') void submit2fa()
-    else void submit(e)
+    else if (phase === 'idle') void submit(e)
   }
 
   return (
@@ -198,7 +265,7 @@ export default function LoginPage() {
         </div>
 
         <form onSubmit={onFormSubmit} className="space-y-4">
-          {phase !== '2fa' ? (
+          {phase !== '2fa' && phase !== 'bind2fa' ? (
             <>
               <label className="block">
                 <span className="label mb-1.5">用户名</span>
@@ -227,7 +294,7 @@ export default function LoginPage() {
                 </div>
               </label>
             </>
-          ) : (
+          ) : phase === '2fa' ? (
             <>
               {/* Run41-A：两步验证阶段——6 位动态验证码 / Run42-B：一次性恢复码（xxxx-xxxx，9 字符），自动提交 */}
               <div className="flex items-center justify-center gap-2 pt-1 text-xs text-(--text-3)">
@@ -272,6 +339,79 @@ export default function LoginPage() {
                 <span className="text-[11px] text-(--text-3)">验证码 30 秒刷新一次</span>
               </div>
             </>
+          ) : (
+            <>
+              {/* Run45-D：强制 2FA 策略拦截 → 登录页内完成绑定（绑定临时票据，无需正式登录） */}
+              <div
+                role="alert"
+                data-testid="login-2fa-required-banner"
+                className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs leading-relaxed text-amber-300"
+              >
+                <svg className="mt-0.5 h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+                  <path d="M12 3 2.5 20h19L12 3z" />
+                  <path d="M12 9.5v4.5M12 17.2v.2" />
+                </svg>
+                <span>
+                  管理员要求开启两步验证，<b className="text-amber-200">请完成绑定后重新登录</b>
+                  （密码已确认，仅需绑定验证器）。
+                </span>
+              </div>
+              {!bindSetup ? (
+                <button
+                  type="button"
+                  className="btn btn-primary h-10 w-full justify-center gap-2 text-[13px]"
+                  onClick={onStartBind}
+                  disabled={binding}
+                  data-testid="login-2fa-bind-start"
+                >
+                  {binding ? '生成密钥中…' : '开始绑定两步验证'}
+                </button>
+              ) : (
+                <div className="grid gap-3 rounded-lg border border-(--border) bg-(--bg-inset)/60 p-3" data-testid="login-2fa-bind-zone">
+                  <div className="text-xs text-(--text-2)">
+                    请在验证器 App 中添加以下密钥（或复制绑定链接手动添加）：
+                  </div>
+                  <div className="rounded border border-dashed border-(--border) px-3 py-2 font-mono text-xs tracking-wider text-(--text)">
+                    {bindSetup.secret}
+                  </div>
+                  <button type="button" className="btn" onClick={copyOtpauthUrl}>
+                    复制绑定链接
+                  </button>
+                  <div className="flex items-center gap-3">
+                    <input
+                      className="input h-10 w-full text-center font-mono text-base tracking-[0.4em]"
+                      value={bindCode}
+                      onChange={(e) => setBindCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="6 位验证码"
+                      inputMode="numeric"
+                      maxLength={6}
+                      autoFocus
+                      data-testid="login-2fa-bind-code"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary shrink-0"
+                      onClick={onConfirmBind}
+                      disabled={binding || bindCode.length !== 6}
+                      data-testid="login-2fa-bind-confirm"
+                    >
+                      {binding ? '绑定中…' : '确认绑定'}
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={backToPassword}
+                  disabled={binding}
+                  className="text-xs text-(--text-3) transition-colors hover:text-(--text)"
+                >
+                  ← 返回重新输入密码
+                </button>
+                <span className="text-[11px] text-(--text-3)">绑定完成后将要求两步验证登录</span>
+              </div>
+            </>
           )}
 
           {/* 错误提示：key=error 保证每次新错误重播 shake */}
@@ -285,18 +425,29 @@ export default function LoginPage() {
               <span>{error}</span>
             </div>
           )}
+          {/* Run45-D：成功/提示信息（绑定成功、复制链接等） */}
+          {info && (
+            <div role="status" aria-live="polite" className="alert alert-success">
+              <svg className="mt-px h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+                <path d="m5 13 4.5 4.5L19 7" />
+              </svg>
+              <span>{info}</span>
+            </div>
+          )}
 
-          <button
-            type="submit"
-            disabled={phase !== 'idle' && phase !== '2fa'}
-            className="btn btn-primary mt-1 h-10 w-full justify-center gap-2 text-[13px]"
-          >
-            {phase === 'loading' && <Spinner />}
-            {phase === 'loading' ? '登录中…' : phase === 'success' ? '登录成功' : phase === '2fa' ? '验证并登录' : '登录'}
-            {phase === 'success' && <CheckIcon />}
-          </button>
+          {phase !== 'bind2fa' && (
+            <button
+              type="submit"
+              disabled={phase !== 'idle' && phase !== '2fa'}
+              className="btn btn-primary mt-1 h-10 w-full justify-center gap-2 text-[13px]"
+            >
+              {phase === 'loading' && <Spinner />}
+              {phase === 'loading' ? '登录中…' : phase === 'success' ? '登录成功' : phase === '2fa' ? '验证并登录' : '登录'}
+              {phase === 'success' && <CheckIcon />}
+            </button>
+          )}
 
-          {firstRun && phase !== '2fa' && (
+          {firstRun && phase !== '2fa' && phase !== 'bind2fa' && (
             <div className="rounded-lg border border-dashed border-(--border) bg-(--bg-inset)/60 px-3 py-2 text-center text-[11px] text-(--text-3)">
               <span className="text-(--text-2)">默认账号</span> admin / admin123
             </div>

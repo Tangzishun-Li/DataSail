@@ -29,6 +29,7 @@ from ..settings_store import (
     SESSION_TTL_KEY,
     LOGIN_FAIL_LIMIT_KEY,
     LOGIN_LOCK_MINUTES_KEY,
+    REQUIRE_2FA_KEY,
     RETENTION_KEYS,
     SCHEDULE_AUTO_PAUSE_KEY,
     USER_RATE_LIMIT_KEY,
@@ -176,7 +177,11 @@ def get_security_settings(
     db: Session = Depends(get_db),
     _: User = Depends(_require_admin_hidden),
 ) -> dict:
-    """当前生效的登录失败锁定阈值：DB 覆盖值，未设置回落默认（5 次 / 10 分钟）。"""
+    """当前生效的登录安全策略：失败锁定阈值 + 强制 2FA 开关（仅管理员可见）。
+
+    Run45-D：GET 返回体含 require_2fa（DB 覆盖值，未设置回落默认 False——
+    默认行为与引入前逐字符一致）。
+    """
     return get_login_lock_settings(db)
 
 
@@ -187,10 +192,10 @@ def update_security_settings(
     db: Session = Depends(get_db),
     admin: User = Depends(_require_admin_hidden),
 ) -> dict:
-    """更新登录失败锁定阈值（部分更新 + 白名单校验：非法值回退当前生效值不落库）。
+    """更新登录安全策略（部分更新 + 白名单校验：非法值回退当前生效值不落库）。
 
-    立即生效（下一次登录校验即按新阈值判定）；已处于锁定期的不受改动影响
-    （按触发时的时长自然到期）。写审计日志后返回全量最新值。
+    Run45-D：require_2fa 为布尔策略开关（False = 不强制，行为与引入前一致）；
+    改后立即生效（下一次登录校验即按新策略判定）。写审计日志后返回全量最新值。
     """
     values = body.model_dump(exclude_none=True)
     if not values:
@@ -206,6 +211,7 @@ def update_security_settings(
             "values": {
                 LOGIN_FAIL_LIMIT_KEY: current[LOGIN_FAIL_LIMIT_KEY],
                 LOGIN_LOCK_MINUTES_KEY: current[LOGIN_LOCK_MINUTES_KEY],
+                REQUIRE_2FA_KEY: current[REQUIRE_2FA_KEY],
             },
             "requested": values,
         },
