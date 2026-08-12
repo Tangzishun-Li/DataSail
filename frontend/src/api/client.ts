@@ -938,7 +938,7 @@ export const testcaseApi = {
     api<{ deleted: number }>(`/api/flows/${flowId}/testcases`, { method: 'DELETE' }),
 }
 
-/** Run 13：Webhook 触发运行；L1（Run 19）：投递签名密钥（轮换/撤销）；Run39-B：熔断计数；Run48-D：自定义校验请求头 */
+/** Run 13：Webhook 触发运行；L1（Run 19）：投递签名密钥（轮换/撤销）；Run39-B：熔断计数；Run48-D：自定义校验请求头；Run50-A：出站自定义请求头 */
 export interface WebhookInfo {
   token_prefix: string
   enabled: boolean
@@ -954,12 +954,14 @@ export interface WebhookInfo {
   require_header_configured: boolean
   require_header_name: string | null
   require_header_value_masked: string | null
+  /** Run50-A：出站自定义请求头（目标系统鉴权）——投递运行期间 http_source 出站请求合并携带 */
+  custom_headers: Record<string, string>
 }
 export const webhookApi = {
-  /** 生成/替换 webhook（默认同时生成签名密钥，明文仅此一次返回；Run48-D：可携带 require_header_name/value 成对配置校验头） */
+  /** 生成/替换 webhook（默认同时生成签名密钥，明文仅此一次返回；Run48-D：可携带 require_header_name/value 成对配置校验头；Run50-A：可携带 custom_headers 出站请求头） */
   create: (
     flowId: number,
-    body?: { require_header_name?: string; require_header_value?: string }
+    body?: { require_header_name?: string; require_header_value?: string; custom_headers?: Record<string, string> }
   ) =>
     api<{
       token: string
@@ -968,9 +970,13 @@ export const webhookApi = {
       secret_prefix: string | null
       require_header_configured: boolean
       require_header_name?: string | null
+      custom_headers?: Record<string, string>
     }>(`/api/flows/${flowId}/webhook`, {
       method: 'POST',
-      body: body && (body.require_header_name || body.require_header_value) ? JSON.stringify(body) : undefined,
+      body:
+        body && (body.require_header_name || body.require_header_value || (body.custom_headers && Object.keys(body.custom_headers).length > 0))
+          ? JSON.stringify(body)
+          : undefined,
     }),
   info: (flowId: number) => api<WebhookInfo>(`/api/flows/${flowId}/webhook`),
   revoke: (flowId: number) => api(`/api/flows/${flowId}/webhook`, { method: 'DELETE' }),
@@ -982,6 +988,12 @@ export const webhookApi = {
   /** Run48-D：更新校验请求头（不重新生成 token；name=null 清除关闭校验；值留空 = 改名沿用原值） */
   updateRequireHeader: (flowId: number, body: { require_header_name?: string | null; require_header_value?: string }) =>
     api<WebhookInfo>(`/api/flows/${flowId}/webhook`, { method: 'PATCH', body: JSON.stringify(body) }),
+  /** Run50-A：更新出站自定义请求头（整体替换；传 null 清除；不重新生成 token/密钥） */
+  updateCustomHeaders: (flowId: number, customHeaders: Record<string, string> | null) =>
+    api<WebhookInfo>(`/api/flows/${flowId}/webhook`, {
+      method: 'PATCH',
+      body: JSON.stringify({ custom_headers: customHeaders }),
+    }),
   /**
    * M2：公开触发（无需鉴权）——urlPath 为后端返回的相对地址 /api/webhook/{token}，请求体即流程参数。
    * I3 失败重试最长 ~40s，超时放宽到 60s。Run48-D：headers 可选携带配置的校验头。

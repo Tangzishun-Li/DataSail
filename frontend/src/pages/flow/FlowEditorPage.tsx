@@ -4126,6 +4126,10 @@ function WebhookDialog({
   const [hdrValue, setHdrValue] = useState('') // 校验头值输入（留空 = 不修改，沿用原值）
   const [hdrEditing, setHdrEditing] = useState(false) // 已配置时展开编辑态
   const [hdrBusy, setHdrBusy] = useState(false)
+  /* ---------- Run50-A：出站自定义请求头（目标系统鉴权：Authorization/Bearer 等） ---------- */
+  const [chRows, setChRows] = useState<Array<[string, string]>>([]) // 编辑中的键值对行
+  const [chEditing, setChEditing] = useState(false)
+  const [chBusy, setChBusy] = useState(false)
   /* ---------- O2：投递记录（I3 后端 GET /webhook/deliveries 已就绪；Run26-B 分页加载更早） ---------- */
   const [deliveries, setDeliveries] = useState<WebhookDelivery[] | null>(null) // null = 未加载
   const [delivErr, setDelivErr] = useState('')
@@ -4239,13 +4243,20 @@ function WebhookDialog({
     try {
       // Run48-D：名称+值成对填写时随生成一并配置校验头（未填则不传，沿用旧配置）
       const name = hdrName.trim()
-      const r = await webhookApi.create(
-        flowId,
-        name && hdrValue ? { require_header_name: name, require_header_value: hdrValue } : undefined
-      )
+      // Run50-A：编辑区有非空键值对时随生成一并配置出站请求头（空值行剔除）
+      const ch: Record<string, string> = {}
+      for (const [k, v] of chRows) {
+        const key = k.trim()
+        const val = v.trim()
+        if (key && val) ch[key] = val
+      }
+      const r = await webhookApi.create(flowId, {
+        ...(name && hdrValue ? { require_header_name: name, require_header_value: hdrValue } : {}),
+        ...(Object.keys(ch).length > 0 ? { custom_headers: ch } : {}),
+      })
       setToken(r.token)
       setSecret(r.secret)
-      setInfo({ token_prefix: r.token.slice(0, 8), enabled: true, consecutive_failures: 0, url: r.url, created_at: null, secret_configured: !!r.secret, secret_prefix: r.secret_prefix, secret_created_at: null, signature_algorithm: r.secret ? 'HMAC-SHA256' : null, require_header_configured: !!r.require_header_configured, require_header_name: r.require_header_name ?? null, require_header_value_masked: r.require_header_configured ? '••••••' : null })
+      setInfo({ token_prefix: r.token.slice(0, 8), enabled: true, consecutive_failures: 0, url: r.url, created_at: null, secret_configured: !!r.secret, secret_prefix: r.secret_prefix, secret_created_at: null, signature_algorithm: r.secret ? 'HMAC-SHA256' : null, require_header_configured: !!r.require_header_configured, require_header_name: r.require_header_name ?? null, require_header_value_masked: r.require_header_configured ? '••••••' : null, custom_headers: r.custom_headers ?? {} })
       void loadDeliveries() // O2：新 Webhook 无历史投递，刷新为空态
       void loadStats() // Run49-E：新 Webhook 统计全零
       flash(true, 'Webhook 已生成（旧链接已失效）')
@@ -4350,6 +4361,35 @@ function WebhookDialog({
       setErr(e.message || '清除失败')
     } finally {
       setHdrBusy(false)
+    }
+  }
+
+  /** Run50-A：编辑行跟随服务端状态（打开/创建/保存/撤销后回填；编辑中 info 不变不打断） */
+  useEffect(() => {
+    setChRows(Object.entries(info?.custom_headers ?? {}))
+  }, [info])
+
+  /** Run50-A：保存出站自定义请求头——键 trim、空值行删除、整体替换（全空 = null 清除） */
+  const saveCustomHeaders = async () => {
+    const ch: Record<string, string> = {}
+    for (const [k, v] of chRows) {
+      const key = k.trim()
+      const val = v.trim()
+      if (!key) continue // 空键行忽略
+      if (!val) continue // 空值行删除
+      ch[key] = val
+    }
+    setChBusy(true)
+    setErr('')
+    try {
+      const r = await webhookApi.updateCustomHeaders(flowId, Object.keys(ch).length > 0 ? ch : null)
+      setInfo(r)
+      setChEditing(false)
+      flash(true, Object.keys(ch).length > 0 ? `自定义请求头已保存（${Object.keys(ch).length} 条）` : '自定义请求头已清除')
+    } catch (e: any) {
+      setErr(e.message || '保存失败')
+    } finally {
+      setChBusy(false)
     }
   }
 
@@ -4585,6 +4625,116 @@ function WebhookDialog({
               <div className="text-[10px] leading-relaxed text-[#6f6f78]">
                 配置后，触发请求必须携带该请求头且值匹配，否则 401 拒绝（不产生运行/投递记录）；
                 防止 Webhook URL 泄露（日志/浏览器历史/转发）后被任意触发。头值加密存储，明文仅保存时返回一次。
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Run50-A：出站自定义请求头（目标系统鉴权：Authorization/Bearer 等）——键值对
+            列表增删改；投递运行期间流程内 http_source 出站请求合并携带，供目标系统鉴权 */}
+        <div className="rounded-md border border-[#333338] bg-[#232327] p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] text-[#a1a1aa]">
+              自定义请求头（出站，可选）：
+              {info && Object.keys(info.custom_headers ?? {}).length > 0 ? (
+                <span className="text-[#86efac]">
+                  {Object.keys(info.custom_headers ?? {}).length} 条已配置
+                  <span className="ml-1 font-mono">{Object.keys(info.custom_headers ?? {}).slice(0, 2).join(', ')}{Object.keys(info.custom_headers ?? {}).length > 2 ? '…' : ''}</span>
+                </span>
+              ) : (
+                <span className="text-[#6f6f78]">未配置（投递出站请求不带额外头）</span>
+              )}
+            </span>
+            {!chEditing && (
+              <div className="flex gap-1.5">
+                {info && Object.keys(info.custom_headers ?? {}).length > 0 && (
+                  <button
+                    data-testid="webhook-ch-edit"
+                    onClick={() => {
+                      setChRows(Object.entries(info?.custom_headers ?? {}))
+                      setChEditing(true)
+                    }}
+                    disabled={busy || chBusy}
+                    className="btn px-2 py-1 text-[11px]"
+                  >
+                    修改
+                  </button>
+                )}
+                {!(info && Object.keys(info.custom_headers ?? {}).length > 0) && (
+                  <button
+                    data-testid="webhook-ch-add"
+                    onClick={() => {
+                      setChRows([['', '']])
+                      setChEditing(true)
+                    }}
+                    disabled={busy || chBusy}
+                    className="btn px-2 py-1 text-[11px]"
+                  >
+                    添加
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          {chEditing && (
+            <div className="mt-2 space-y-2">
+              {chRows.map(([k, v], i) => (
+                <div key={i} className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    data-testid={`webhook-ch-key-${i}`}
+                    value={k}
+                    onChange={(e) => setChRows((rows) => rows.map((r, j) => (j === i ? [e.target.value, r[1]] : r)))}
+                    placeholder="请求头名称，如 Authorization"
+                    className="min-w-0 flex-1 rounded border border-[#333338] bg-[#1c1c20] px-2 py-1.5 font-mono text-[11px] text-[var(--text)] outline-none focus:border-[var(--accent)]"
+                  />
+                  <input
+                    data-testid={`webhook-ch-value-${i}`}
+                    value={v}
+                    onChange={(e) => setChRows((rows) => rows.map((r, j) => (j === i ? [r[0], e.target.value] : r)))}
+                    placeholder="值，如 Bearer xxx（空值行保存时删除）"
+                    className="min-w-0 flex-1 rounded border border-[#333338] bg-[#1c1c20] px-2 py-1.5 font-mono text-[11px] text-[var(--text)] outline-none focus:border-[var(--accent)]"
+                  />
+                  <button
+                    data-testid={`webhook-ch-del-${i}`}
+                    onClick={() => setChRows((rows) => rows.filter((_, j) => j !== i))}
+                    disabled={chBusy}
+                    className="btn btn-danger shrink-0 px-2 py-1 text-[11px]"
+                  >
+                    删除
+                  </button>
+                </div>
+              ))}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  data-testid="webhook-ch-add-row"
+                  onClick={() => setChRows((rows) => [...rows, ['', '']])}
+                  disabled={chBusy}
+                  className="btn px-2 py-1 text-[11px]"
+                >
+                  + 添加一行
+                </button>
+                <button
+                  data-testid="webhook-ch-save"
+                  onClick={() => void saveCustomHeaders()}
+                  disabled={chBusy || busy}
+                  className="btn btn-primary px-2 py-1 text-[11px]"
+                >
+                  {chBusy ? '保存中…' : '保存'}
+                </button>
+                <button
+                  onClick={() => {
+                    setChEditing(false)
+                    setChRows(Object.entries(info?.custom_headers ?? {}))
+                  }}
+                  disabled={chBusy}
+                  className="btn px-2 py-1 text-[11px]"
+                >
+                  取消
+                </button>
+              </div>
+              <div className="text-[10px] leading-relaxed text-[#6f6f78]">
+                投递运行期间，流程内 HTTP 数据源节点的出站请求将合并携带这些头（同名时此处配置覆盖节点配置），
+                适用于目标系统要求 Authorization/Bearer 等鉴权头的场景；仅 Webhook 投递生效，调试/调度/开放端口运行不携带。
               </div>
             </div>
           )}

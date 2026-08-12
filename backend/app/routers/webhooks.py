@@ -34,6 +34,10 @@
   拦截（不产生运行记录、不写投递日志、不触发重试/通知，与 429 拦截同层级）。
   头值 Fernet 加密存储（同 secret_enc 口径），明文仅配置时返回一次，GET 只回
   名称与掩码；清空 = 关闭校验（未配置行为与旧版完全一致）。
+  Run50-A 出站自定义请求头：创建/更新时可配置 custom_headers（JSON dict，
+  键值均为字符串），投递运行期间流程内 http_source 节点的出站请求合并携带
+  （用户头覆盖节点同名配置头），供目标系统鉴权（Authorization/Bearer 等）；
+  仅 Webhook 投递（触发/手动重试）生效，调试/调度/开放端口运行不携带。
 """
 from __future__ import annotations
 
@@ -91,6 +95,10 @@ _RATE_WINDOW_SECONDS = 60
 # Fernet 密文 ≈ 1.37× 明文 + 固定开销，256 明文在 VARCHAR(512) 列内有充足余量。
 _HEADER_NAME_MAX = 64
 _HEADER_VALUE_MAX = 256
+# Run50-A：出站自定义请求头限制。条数上限防配置失控（每次投递逐请求合并）；
+# 值上限 1024（Bearer/JWT 常见 200~600 字符，比入站校验头 256 更宽裕）。
+_CUSTOM_HEADERS_MAX = 20
+_CUSTOM_HEADER_VALUE_MAX = 1024
 
 
 def _rate_retry_after() -> int:
@@ -188,6 +196,59 @@ def _parse_require_header(
     return name, encrypt_secret(value)
 
 
+def _parse_custom_headers(
+    payload: dict, *, inherit: dict | None = None
+) -> dict[str, str]:
+    """解析创建/更新请求中的出站自定义请求头（Run50-A），返回 dict（可为空）。
+
+    契约（与 require_header 同构）：
+    - payload 不含 custom_headers 键 → 沿用 inherit（create 重新生成时不静默
+      丢弃已配置的投递头）；
+    - 显式 null / 非 dict → 清除（{}）；
+    - dict → 逐项校验：键名须合法 HTTP 头名（复用 _header_name_valid，含
+      禁空白/冒号/控制字符），值须为字符串且禁止换行/控制字符（防头注入），
+      条数 ≤ _CUSTOM_HEADERS_MAX、值长 ≤ _CUSTOM_HEADER_VALUE_MAX；键值对
+      以 dict 构造时的后者覆盖前者（同名键保留最后值）。
+    """
+    payload = payload or {}
+    if "custom_headers" not in payload:
+        return dict(inherit) if inherit else {}
+    raw = payload.get("custom_headers")
+    if raw is None or not isinstance(raw, dict):
+        return {}
+    if len(raw) > _CUSTOM_HEADERS_MAX:
+        raise HTTPException(
+            status_code=422,
+            detail=f"自定义请求头过多：最多 {_CUSTOM_HEADERS_MAX} 条",
+        )
+    out: dict[str, str] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not _header_name_valid(key):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"自定义请求头名称不合法：需 1~{_HEADER_NAME_MAX} 个字符，"
+                    "且不含空白/冒号/控制字符"
+                ),
+            )
+        if not isinstance(value, str):
+            raise HTTPException(status_code=422, detail=f"自定义请求头 {key} 的值须为字符串")
+        if not value:
+            raise HTTPException(status_code=422, detail=f"自定义请求头 {key} 的值不能为空")
+        if any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+            raise HTTPException(
+                status_code=422,
+                detail=f"自定义请求头 {key} 的值含换行/控制字符，禁止（防头注入）",
+            )
+        if len(value) > _CUSTOM_HEADER_VALUE_MAX:
+            raise HTTPException(
+                status_code=422,
+                detail=f"自定义请求头 {key} 的值过长：最多 {_CUSTOM_HEADER_VALUE_MAX} 字符",
+            )
+        out[key] = value
+    return out
+
+
 def _row(w: FlowWebhook, base_url: str = "") -> dict:
     return {
         "token_prefix": w.token_prefix,
@@ -205,6 +266,9 @@ def _row(w: FlowWebhook, base_url: str = "") -> dict:
         "require_header_configured": w.require_header_name is not None,
         "require_header_name": w.require_header_name,
         "require_header_value_masked": _HEADER_VALUE_MASKED if w.require_header_value_enc else None,
+        # Run50-A：出站自定义请求头（键值原样回显供前端编辑；值可能含凭据，
+        # 仅拥有者可读——归属隔离由 get_owned_or_404 保证，不入审计/日志）
+        "custom_headers": w.custom_headers or {},
     }
 
 
@@ -225,6 +289,9 @@ def create_webhook(
     Run48-D：可选自定义校验请求头（请求体 require_header_name + 成对的
     require_header_value，值明文仅本次返回，库中 Fernet 加密存储）；未提供时
     沿用被替换 webhook 的既有配置（重新生成不静默关闭校验）。
+    Run50-A：可选出站自定义请求头（请求体 custom_headers：JSON dict，键值
+    均为字符串）；未提供时沿用被替换 webhook 的既有配置（重新生成不静默
+    丢弃投递头），显式 null/{} 清除。
     """
     flow = get_owned_or_404(db, Flow, flow_id, user)
     if not flow.current_version:
@@ -233,6 +300,7 @@ def create_webhook(
     replaced = flow.webhook is not None
     old_name = flow.webhook.require_header_name if flow.webhook else None
     old_value_enc = flow.webhook.require_header_value_enc if flow.webhook else None
+    old_headers = flow.webhook.custom_headers if flow.webhook else None
     token = secrets.token_urlsafe(24)
     prefix = token[:8]
     with_secret = bool((payload or {}).get("with_secret", True))
@@ -241,6 +309,8 @@ def create_webhook(
     hdr_name, hdr_value_enc = _parse_require_header(
         payload or {}, inherit_name=old_name, inherit_value_enc=old_value_enc
     )
+    # Run50-A：解析出站自定义请求头（未指定 → 继承旧配置）
+    custom_headers = _parse_custom_headers(payload or {}, inherit=old_headers)
     if flow.webhook:
         db.delete(flow.webhook)
         db.flush()
@@ -255,12 +325,17 @@ def create_webhook(
         secret_created_at=_now() if secret else None,
         require_header_name=hdr_name,
         require_header_value_enc=hdr_value_enc,
+        custom_headers=custom_headers,
     ))
     # T1：token 即密钥（公开端不鉴权），生成/替换必须留痕——replaced 标记
-    # 是否隐式撤销旧 token；token 明文绝不落审计（与 apikeys 约定一致）
+    # 是否隐式撤销旧 token；token 明文绝不落审计（与 apikeys 约定一致）。
+    # Run50-A：custom_headers 变更仅记头名列表（值可能含凭据，绝不落审计）。
     write_audit(
         db, user, "create", "webhook", flow.id,
-        {"flow_id": flow.id, "flow_name": flow.name, "replaced": replaced},
+        {
+            "flow_id": flow.id, "flow_name": flow.name, "replaced": replaced,
+            "custom_headers": sorted(custom_headers.keys()),
+        },
         ip=client_ip(request),
     )
     db.commit()
@@ -271,6 +346,7 @@ def create_webhook(
     resp["require_header_configured"] = hdr_name is not None
     if hdr_name is not None:
         resp["require_header_name"] = hdr_name
+    resp["custom_headers"] = custom_headers
     return resp
 
 
@@ -288,7 +364,9 @@ def update_webhook_require_header(
       配置则改名沿用原值，否则 422）
     - {"require_header_name": null}（或空串）→ 清除校验头，关闭校验
     - 空请求体 → 幂等 no-op，返回当前状态
-    返回与 GET 状态同构的完整行（值仅掩码）。
+    Run50-A：同时支持出站自定义请求头——{"custom_headers": {...}} 整体替换
+    （显式 null/{} 清除），未带该键不改动；两者互相独立可同次提交。
+    返回与 GET 状态同构的完整行（值仅掩码；custom_headers 原样回显）。
     """
     flow = get_owned_or_404(db, Flow, flow_id, user)
     if flow.webhook is None:
@@ -299,14 +377,18 @@ def update_webhook_require_header(
         inherit_name=w.require_header_name,
         inherit_value_enc=w.require_header_value_enc,
     )
+    custom_headers = _parse_custom_headers(payload or {}, inherit=w.custom_headers)
     w.require_header_name = hdr_name
     w.require_header_value_enc = hdr_value_enc
+    w.custom_headers = custom_headers
     write_audit(
         db, user, "update", "webhook", flow.id,
         {
             "flow_id": flow.id,
             "flow_name": flow.name,
             "require_header_configured": hdr_name is not None,
+            # Run50-A：仅记头名列表（值可能含凭据，绝不落审计）
+            "custom_headers": sorted(custom_headers.keys()),
         },
     )
     db.commit()
@@ -398,7 +480,12 @@ class _Attempt:
 
 
 def _attempt_delivery(
-    db: Session, flow: Flow, version_row: FlowVersion, params: dict, run_id: int
+    db: Session,
+    flow: Flow,
+    version_row: FlowVersion,
+    params: dict,
+    run_id: int,
+    delivery_headers: dict[str, str] | None = None,
 ) -> _Attempt:
     """执行一次投递尝试（同步串行）：构建模型 + 运行引擎。
 
@@ -408,13 +495,20 @@ def _attempt_delivery(
     - 422：DSL 校验失败（DslValidationError / SqlGuardError，与保存口径一致）
     - 500：其余意外异常
     - 499：运行被用户取消（cancelled=True，调用方停止重试）
+
+    Run50-A：delivery_headers 非空时注入引擎——本次投递运行期间流程内
+    http_source 节点的出站请求合并携带（用户头覆盖节点同名配置头）。
     """
     try:
         f = build_flow_model(flow.id, flow.name, version_row.dsl)
         # L2：协作式取消——引擎检查点查询该 run_id 的取消请求
         from ..runner import build_cancel_check
 
-        engine = build_engine(db, cancel_check=build_cancel_check(run_id))
+        engine = build_engine(
+            db,
+            cancel_check=build_cancel_check(run_id),
+            delivery_headers=delivery_headers,
+        )
         result = engine.run(f, params)
         latency = max(0, result.duration_ms or 0)
         if result.cancelled:
@@ -656,7 +750,10 @@ async def trigger_webhook(
         try:
             attempt: _Attempt | None = None
             for n in range(1, len(RETRY_BACKOFFS) + 2):  # 1 次初始 + len(RETRY_BACKOFFS) 次重试
-                attempt = _attempt_delivery(db, flow, version_row, params, run.id)
+                attempt = _attempt_delivery(
+                    db, flow, version_row, params, run.id,
+                    delivery_headers=w.custom_headers or None,
+                )
                 ok = attempt.status_code < 400
                 _log_delivery(
                     db,
@@ -1006,7 +1103,10 @@ def retry_webhook_delivery(
         )
         cancellation.register(new_run.id)
         try:
-            attempt = _attempt_delivery(db, flow, version_row, params, new_run.id)
+            attempt = _attempt_delivery(
+                db, flow, version_row, params, new_run.id,
+                delivery_headers=flow.webhook.custom_headers or None,
+            )
         finally:
             cancellation.finish(new_run.id)
 

@@ -795,6 +795,8 @@ def duplicate_flow(
                 secret_created_at=_now() if secret else None,
                 require_header_name=src.require_header_name,
                 require_header_value_enc=src.require_header_value_enc,
+                # Run50-A：出站自定义请求头原样继承（JSON dict，副本独立引用）
+                custom_headers=dict(src.custom_headers or {}),
             ))
             carried["webhook"] = True
     if include.include_schedules:
