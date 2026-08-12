@@ -586,7 +586,7 @@ export default function NotificationCenter() {
     setFreshIds(new Set())
     setFlashIds(new Set())
     setCount(0)
-    setKindCounts({ schedule_failed: 0, schedule_auto_paused: 0, webhook_auto_disabled: 0, run_failed: 0, row_change: 0, schedule_skipped: 0, key_expiring: 0, system: 0 }) // 后端 read-all 全局生效
+    setKindCounts({ schedule_failed: 0, schedule_auto_paused: 0, webhook_auto_disabled: 0, run_failed: 0, row_change: 0, schedule_skipped: 0, key_expiring: 0, system: 0, testcase_failed: 0 }) // 后端 read-all 全局生效；Run46-E 补 testcase_failed 键（INTEG 修复）
     try {
       await notificationsApi.markAllRead()
     } catch {
