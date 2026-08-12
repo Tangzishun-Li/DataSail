@@ -106,11 +106,13 @@ _MIGRATE_COLUMNS = {
     },
     # F4 数据源标签：存量库补列（JSON 列表，默认 []）
     # H3 数据源健康状态：存量库补列（NULL = 从未测试）
+    # Run40-E 数据源级脱敏配置：存量库补列（JSON 字符串数组，NULL → DataSourceOut 序列化为 []）
     "datasources": {
         "owner_id": "INTEGER",
         "tags": "JSON",
         "last_tested_at": "DATETIME",
         "last_test_ok": "BOOLEAN",
+        "mask_fields": "JSON",
     },
     # F9：流程星标收藏（列表置顶）
     # H6：软删除回收站（deleted_at 非空 = 已删除，存量库补列）

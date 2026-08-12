@@ -14,7 +14,7 @@ from .common import (
 from .charts import execute_chart
 from .joins import execute_join
 from .notify_node import CHANNEL_LABELS, execute_notify
-from .outputs import execute_branch, execute_output, execute_script, execute_union
+from .outputs import apply_mask, execute_branch, execute_output, execute_script, execute_union
 from .sources import (
     EXCEL_EXTENSIONS, execute_constant, execute_csv_source, execute_excel_source,
     execute_http_source, execute_sql_source, execute_sql_source_mock, execute_start,
@@ -28,6 +28,7 @@ __all__ = [
     'EXCEL_EXTENSIONS', 'parse_excel_bytes', 'render_sql_final',
     'render_sql_template',
     'render_text_template', 'resolve_value', 'safe_eval',
+    'apply_mask',
     'execute_branch', 'execute_chart', 'execute_constant', 'execute_csv_source',
     'execute_excel_source', 'execute_http_source', 'execute_join',
     'execute_output', 'execute_script', 'execute_sql_source',

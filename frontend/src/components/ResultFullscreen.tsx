@@ -81,6 +81,8 @@ export default function ResultFullscreen({
       })),
     [allCols, fieldNotes]
   )
+  // Run40-E：输出层脱敏列清单（列头 🔒 提示「已脱敏」）
+  const maskedColumns = useMemo(() => debug.output?._masked_columns ?? [], [debug])
 
   const truncated = debug.output?._truncated
 
@@ -169,6 +171,7 @@ export default function ResultFullscreen({
               storageKey="debug-fullscreen"
               maxHeight={tableMaxH}
               emptyText="无记录"
+              maskedColumns={maskedColumns}
             />
           )}
         </div>

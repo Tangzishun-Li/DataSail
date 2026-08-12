@@ -65,6 +65,9 @@ class DataSource(Base):
     password_encrypted: Mapped[str] = mapped_column(Text, default="")  # Fernet
     options: Mapped[dict] = mapped_column(JSON, default=dict)  # sqlite 路径等
     tags: Mapped[list] = mapped_column(JSON, default=list)  # F4 数据源标签：字符串列表，默认 []
+    # Run40-E 结果列脱敏：数据源级脱敏配置——敏感字段名（精确列名或 glob，如 "phone*"），
+    # 查询结果在输出层打码（手机号/身份证/邮箱模式），计算链保持原始值（防 join 键/transform 被破坏）
+    mask_fields: Mapped[list] = mapped_column(JSON, default=list)
     # H3 数据源健康状态：最近一次「测试连接」结果（None = 从未测试；失败也记录，便于发现持续故障）
     last_tested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_test_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
