@@ -482,9 +482,20 @@ class Node(BaseModel):
     type: NodeType
     label: str = ""
     config: dict[str, Any] = Field(default_factory=dict)
-    # Run21-D：节点禁用开关——enabled=False 时引擎跳过执行、输出透传上游输入，
-    # 仍保留在画布/拓扑中。默认 True（向后兼容：旧 DSL 无该字段按启用处理）。
-    enabled: bool = True
+    # Run32-C：节点禁用开关——disabled=True 时引擎跳过执行器、输出空数据帧
+    # {schema: [], records: []} 并标记 skipped（node_status="skipped"，runs 详情
+    # 可见「已跳过」）；不切断连线，下游节点照常执行（空输入语义由各节点既有行为决定）。
+    # 默认 False（向后兼容：旧 DSL 无该字段按启用处理，行为不变）。
+    # 兼容 Run21-D 遗留的 enabled 字段：enabled=False ≡ disabled=True（显式 disabled 优先）。
+    disabled: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_enabled_alias(cls, data):
+        if isinstance(data, dict) and "disabled" not in data and "enabled" in data:
+            data = dict(data)
+            data["disabled"] = not bool(data["enabled"])
+        return data
 
 
 class Edge(BaseModel):
@@ -525,9 +536,10 @@ class RunResult(BaseModel):
     output: Any = None
     # 多输出节点：node_id -> 该节点最终输出（Run 13：输出节点 CSV 下载 / 多输出端点）
     outputs: dict[str, Any] = Field(default_factory=dict)
-    # node_id -> 该节点的输出 DataFrame（debug run 用）
+    # node_id -> 该节点的输出 DataFrame（debug run 用；禁用节点 = 空帧）
     node_outputs: dict[str, DataFrame] = Field(default_factory=dict)
-    # node_id -> 执行状态：ok / error（Run 13：试运行节点着色；未出现在字典里 = 未执行）
+    # node_id -> 执行状态：ok / error / skipped（Run 13：试运行节点着色；
+    # Run32-C：skipped = 节点被禁用跳过执行，输出空帧；未出现在字典里 = 未执行）
     node_status: dict[str, str] = Field(default_factory=dict)
     # node_id -> 错误信息（失败节点）
     node_errors: dict[str, str] = Field(default_factory=dict)
