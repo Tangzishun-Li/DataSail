@@ -506,7 +506,45 @@ function highlightSql(sql: string, known: Set<string>): string {
   return out + escapeHtml(sql.slice(last))
 }
 
-/** SQL 输入框：透明文字 textarea 叠在着色层 pre 之上，原生编辑体验 + 高亮 */
+/** Run31-A：SQL 自动补全（表名/字段名）——输入上下文触发（FROM/JOIN/WHERE/`.` 之后）或 Ctrl+Space 手动 */
+/** 后面跟「表名」的关键词：FROM us| → 表 */
+const SQL_TABLE_CTX = new Set(['from', 'join', 'into', 'update', 'table', 'truncate'])
+/** 后面跟「字段名」的关键词：WHERE s| → 字段 */
+const SQL_FIELD_CTX = new Set(['where', 'and', 'or', 'on', 'having', 'group', 'order', 'by', 'set', 'select', 'distinct', 'case', 'when', 'then', 'else'])
+
+interface SqlCandidate {
+  name: string
+  type?: string
+}
+
+interface SqlPopup {
+  kind: 'table' | 'field'
+  /** 待替换词起点（字段补全时在限定符 . 之后） */
+  start: number
+  /** 光标位置（待替换词终点） */
+  end: number
+  /** 当前输入词（子串高亮 + 过滤基准，随输入实时刷新） */
+  word: string
+  /** 已过滤排序的候选 */
+  items: SqlCandidate[]
+  /** 浮层视口坐标（跟随光标，不遮挡输入） */
+  anchor: { top: number; left: number }
+}
+
+/** 候选子串高亮：匹配段用强调色（大小写不敏感） */
+function highlightMatch(name: string, q: string): ReactNode {
+  const idx = name.toLowerCase().indexOf(q.toLowerCase())
+  if (idx < 0) return name
+  return (
+    <>
+      {name.slice(0, idx)}
+      <span className="text-[var(--accent)]">{name.slice(idx, idx + q.length)}</span>
+      {name.slice(idx + q.length)}
+    </>
+  )
+}
+
+/** SQL 输入框：透明文字 textarea 叠在着色层 pre 之上，原生编辑体验 + 高亮 + 表/字段补全浮层 */
 function SqlEditor({
   value,
   onChange,
@@ -514,6 +552,7 @@ function SqlEditor({
   placeholder,
   known,
   insertRef,
+  tables,
 }: {
   value: string
   onChange: (v: string) => void
@@ -523,11 +562,20 @@ function SqlEditor({
   known: Set<string>
   /** 表结构树通过该 ref 调用 insertAtCursor */
   insertRef: { current: ((text: string) => void) | null }
+  /** 补全数据：当前 SQL 节点所选数据源的表结构（表 → 字段/类型）；null/空 = 静默不弹 */
+  tables?: TableSchema[] | null
 }) {
   const taRef = useRef<HTMLTextAreaElement>(null)
   const preRef = useRef<HTMLPreElement>(null)
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const mirrorRef = useRef<HTMLDivElement>(null)
   const posRef = useRef({ start: 0, end: 0 })
   const touchedRef = useRef(false)
+  /** Esc 关闭 / 补全插入后的一次性抑制签名（caret:光标前文本）——防止 keyup 立刻重弹 */
+  const suppressRef = useRef('')
+
+  const [popup, setPopup] = useState<SqlPopup | null>(null)
+  const [sel, setSel] = useState(0)
 
   const track = () => {
     touchedRef.current = true
@@ -542,6 +590,127 @@ function SqlEditor({
       pre.scrollTop = ta.scrollTop
       pre.scrollLeft = ta.scrollLeft
     }
+  }
+
+  /* ---------- 补全数据：表名列表 / 表→字段 / 全表字段并集（去重，保留首个类型） ---------- */
+  const completionData = useMemo(() => {
+    const tableNames: string[] = []
+    const fieldOf = new Map<string, SqlCandidate[]>()
+    const allFields: SqlCandidate[] = []
+    const seen = new Set<string>()
+    for (const t of tables ?? []) {
+      tableNames.push(t.name)
+      const cols = t.columns.map((c) => ({ name: c.name, type: c.type }))
+      fieldOf.set(t.name, cols)
+      for (const c of cols) {
+        if (!seen.has(c.name)) {
+          seen.add(c.name)
+          allFields.push(c)
+        }
+      }
+    }
+    return { tableNames, fieldOf, allFields }
+  }, [tables])
+
+  /** 光标处补全上下文（尽力而为：字符串内 / 无上下文 → null）。start = 待替换词起点 */
+  const detectContext = (text: string, caret: number): { kind: 'table' | 'field'; start: number } | null => {
+    const before = text.slice(0, caret)
+    // 光标在字符串字面量内（奇数个未转义单引号）→ 不弹，避免打扰
+    let inStr = false
+    for (let i = 0; i < before.length; i++) {
+      if (before[i] === "'" && (i === 0 || before[i - 1] !== '\\')) inStr = !inStr
+    }
+    if (inStr) return null
+    let start = caret
+    while (start > 0 && /[A-Za-z0-9_]/.test(text[start - 1])) start--
+    const word = text.slice(start, caret)
+    if (word && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(word)) return null
+    const rawPre = before.slice(0, start)
+    // 限定符：t. 或 users. → 字段（限定符解析交给 buildItems：别名 → 表 → 字段，未知则并集）
+    if (rawPre.endsWith('.')) return { kind: 'field', start }
+    // 向前找最近的上文关键词（逗号连表/连字段也回溯：FROM a, b| / SELECT a, b|）
+    const toks = rawPre.split(/[^A-Za-z0-9_]+/).filter(Boolean).map((t) => t.toLowerCase())
+    for (let i = toks.length - 1; i >= 0; i--) {
+      if (SQL_TABLE_CTX.has(toks[i])) return { kind: 'table', start }
+      if (SQL_FIELD_CTX.has(toks[i])) return { kind: 'field', start }
+    }
+    return null
+  }
+
+  /** 构建候选：子串过滤，前缀命中优先、组内字母序，上限 60 */
+  const buildItems = (kind: 'table' | 'field', text: string, start: number, caret: number): SqlCandidate[] => {
+    const q = text.slice(start, caret).toLowerCase()
+    let all: SqlCandidate[]
+    if (kind === 'table') {
+      all = completionData.tableNames.map((n) => ({ name: n }))
+    } else {
+      const pre = text.slice(0, start)
+      const q2 = pre.split(/[^A-Za-z0-9_]+/).filter(Boolean).pop()?.toLowerCase() ?? ''
+      // 别名解析直接用「当前事件的最新文本」而非 memo 值——连击输入时 value prop 尚未提交，
+      // 用旧文本会让刚输入的别名（FROM users u. → u）解析不到
+      const am = new Map<string, string>()
+      const re = /\b(?:from|join)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+|\s+)([A-Za-z_][A-Za-z0-9_]*)/gi
+      let mm: RegExpExecArray | null
+      while ((mm = re.exec(text))) {
+        const tbl = mm[1].toLowerCase()
+        const alias = mm[2].toLowerCase()
+        if (!SQL_KEYWORDS.has(alias)) am.set(alias, tbl)
+      }
+      const tbl = am.get(q2) ?? (completionData.fieldOf.has(q2) ? q2 : undefined)
+      all = tbl ? (completionData.fieldOf.get(tbl) ?? []) : completionData.allFields
+    }
+    const hit = all.filter((it) => it.name.toLowerCase().includes(q))
+    const pref = hit.filter((it) => it.name.toLowerCase().startsWith(q)).sort((a, b) => a.name.localeCompare(b.name))
+    const rest = hit.filter((it) => !it.name.toLowerCase().startsWith(q)).sort((a, b) => a.name.localeCompare(b.name))
+    return [...pref, ...rest].slice(0, 60)
+  }
+
+  /** 隐形镜像层测光标位置（与着色层同字体/同折行/同 padding → 视口坐标） */
+  const measureCaret = (text: string, caret: number): { top: number; left: number } | null => {
+    const ta = taRef.current
+    const mirror = mirrorRef.current
+    if (!ta || !mirror) return null
+    mirror.textContent = text.slice(0, caret)
+    const marker = document.createElement('span')
+    marker.textContent = '\u200B'
+    mirror.appendChild(marker)
+    mirror.scrollTop = ta.scrollTop
+    mirror.scrollLeft = ta.scrollLeft
+    const mr = marker.getBoundingClientRect()
+    let top = mr.bottom + 4
+    if (top + 224 > window.innerHeight) top = Math.max(4, mr.top - 224)
+    return { top, left: Math.max(8, mr.left) }
+  }
+
+  /** 刷新补全（输入 / 光标移动时调用）。force = Ctrl+Space 手动触发，上下文判空时默认补表名 */
+  const refreshCompletion = (text: string, caret: number, force = false, forceKind: 'table' | 'field' | null = null) => {
+    const sig = `${caret}:${text.slice(0, caret)}`
+    if (!force && suppressRef.current === sig) return
+    suppressRef.current = ''
+    const ctx = detectContext(text, caret)
+    if (!ctx && !force) {
+      setPopup(null)
+      return
+    }
+    // 无表结构数据（未选数据源 / 加载失败 / 无表）→ 静默不弹
+    if (completionData.tableNames.length === 0) {
+      setPopup(null)
+      return
+    }
+    const kind = force ? (forceKind ?? ctx?.kind ?? 'table') : ctx!.kind
+    const start = ctx ? ctx.start : caret
+    const items = buildItems(kind, text, start, caret)
+    if (items.length === 0) {
+      setPopup(null)
+      return
+    }
+    const anchor = measureCaret(text, caret)
+    if (!anchor) {
+      setPopup(null)
+      return
+    }
+    setPopup({ kind, start, end: caret, word: text.slice(start, caret), items, anchor })
+    setSel(0)
   }
 
   const insertAtCursor = useCallback(
@@ -559,6 +728,8 @@ function SqlEditor({
       const caret = pos.start + text.length
       posRef.current = { start: caret, end: caret }
       touchedRef.current = true
+      suppressRef.current = `${caret}:${next.slice(0, caret)}`
+      setPopup(null)
       onChange(next)
       requestAnimationFrame(() => {
         if (el) {
@@ -574,15 +745,69 @@ function SqlEditor({
     insertRef.current = insertAtCursor
   })
 
+  /** 补全落地：仅替换待补词（FROM us| → FROM users；u.| → u.email），光标落在候选后 */
+  const applyCompletion = (name: string) => {
+    if (!popup) return
+    const el = taRef.current
+    const cur = value ?? ''
+    const next = cur.slice(0, popup.start) + name + cur.slice(popup.end)
+    const caret = popup.start + name.length
+    posRef.current = { start: caret, end: caret }
+    touchedRef.current = true
+    suppressRef.current = `${caret}:${next.slice(0, caret)}`
+    setPopup(null)
+    onChange(next)
+    requestAnimationFrame(() => {
+      if (el) {
+        el.focus()
+        el.setSelectionRange(caret, caret)
+      }
+    })
+  }
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Ctrl/Cmd+Space：手动触发补全（上下文判空时默认补表名）
+    if (e.key === ' ' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault()
+      const el = e.currentTarget
+      const ctx = detectContext(el.value, el.selectionStart)
+      refreshCompletion(el.value, el.selectionStart, true, ctx?.kind ?? null)
+      return
+    }
+    if (!popup || popup.items.length === 0) return
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setSel((s) => (s + 1) % popup.items.length)
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setSel((s) => (s - 1 + popup.items.length) % popup.items.length)
+    } else if (e.key === 'Tab' || e.key === 'Enter') {
+      e.preventDefault()
+      const it = popup.items[Math.min(sel, popup.items.length - 1)]
+      if (it) applyCompletion(it.name)
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      const ta = e.currentTarget
+      suppressRef.current = `${ta.selectionStart}:${ta.value.slice(0, ta.selectionStart)}`
+      setPopup(null)
+    }
+  }
+
   const html = useMemo(() => highlightSql(value ?? '', known) || '\u00A0', [value, known])
 
   return (
-    <div className="relative">
+    <div ref={wrapRef} className="relative">
       <pre
         ref={preRef}
         aria-hidden
         className="sql-editor-overlay input pointer-events-none absolute inset-0 m-0 overflow-hidden"
         dangerouslySetInnerHTML={{ __html: html }}
+      />
+      {/* 隐形镜像层：与着色层同布局，仅用于测量光标视口坐标（补全浮层定位） */}
+      <div
+        ref={mirrorRef}
+        aria-hidden
+        className="sql-editor-overlay input pointer-events-none invisible absolute inset-0 m-0 overflow-hidden"
       />
       <textarea
         ref={taRef}
@@ -592,12 +817,47 @@ function SqlEditor({
         value={value ?? ''}
         placeholder={placeholder}
         spellCheck={false}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => {
+          onChange(e.target.value)
+          refreshCompletion(e.target.value, e.target.selectionStart)
+        }}
         onScroll={syncScroll}
-        onSelect={track}
-        onClick={track}
-        onKeyUp={track}
+        onSelect={(e) => {
+          track()
+          refreshCompletion(e.currentTarget.value, e.currentTarget.selectionStart)
+        }}
+        onClick={(e) => {
+          track()
+          refreshCompletion(e.currentTarget.value, e.currentTarget.selectionStart)
+        }}
+        onKeyUp={(e) => refreshCompletion(e.currentTarget.value, e.currentTarget.selectionStart)}
+        onKeyDown={onKeyDown}
+        onBlur={() => setPopup(null)}
       />
+      {popup && popup.items.length > 0 && (
+        <div
+          data-testid="sql-complete-popup"
+          className="z-50 max-h-56 overflow-y-auto rounded-md border border-[var(--border)] bg-[var(--bg-panel)] p-1 shadow-xl"
+          style={{ position: 'fixed', top: popup.anchor.top, left: popup.anchor.left, minWidth: 200, maxWidth: 300 }}
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          {popup.items.map((it, i) => (
+            <button
+              key={`${popup.kind}-${it.name}`}
+              type="button"
+              data-testid="sql-complete-item"
+              className={`flex w-full items-baseline gap-2 rounded px-2 py-1 text-left font-mono text-[11px] ${
+                i === sel ? 'bg-[var(--accent)]/20 text-[var(--text-info)]' : 'text-[var(--text-2)] hover:bg-[var(--bg-hover)]'
+              }`}
+              onMouseEnter={() => setSel(i)}
+              onClick={() => applyCompletion(it.name)}
+            >
+              <span className="truncate">{popup.word ? highlightMatch(it.name, popup.word) : it.name}</span>
+              {it.type && <span className="ml-auto shrink-0 truncate text-[9px] text-[var(--text-3)]">{it.type}</span>}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
@@ -781,6 +1041,7 @@ function SqlSourceEditor({
             placeholder={"SELECT * FROM orders WHERE status = '{{status}}'"}
             known={known}
             insertRef={insertRef}
+            tables={tables}
           />
         </Field>
       </Section>
