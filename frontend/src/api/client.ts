@@ -913,6 +913,9 @@ export const testcaseApi = {
       `/api/flows/${flowId}/testcases/import`,
       { method: 'POST', body: JSON.stringify(body) }
     ),
+  /** Run50-D：复制用例（复制为「{原名} 副本」，params/expected 深拷贝；重名允许）→ 新用例行 */
+  duplicate: (flowId: number, caseId: number) =>
+    api(`/api/flows/${flowId}/testcases/${caseId}/duplicate`, { method: 'POST' }),
   /** Run47-E：批量删除用例（ids 数组，越权/不存在静默跳过）→ {deleted, skipped} */
   batchDelete: (flowId: number, ids: number[]) =>
     api<{ deleted: number; skipped: { id: number; reason: string }[] }>(

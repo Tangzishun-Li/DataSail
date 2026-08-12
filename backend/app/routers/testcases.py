@@ -18,6 +18,8 @@
   逐条校验归属，越权/不存在跳过并报告，审计 batch=True）
 - DELETE /api/flows/{flow_id}/testcases：清空当前流程全部用例（Run47-E，
   二次确认由前端做，审计汇总一行）
+- POST /api/flows/{flow_id}/testcases/{case_id}/duplicate：复制用例（Run50-D，
+  复制为「{原名} 副本」，params/expected 深拷贝、created_at 刷新；重名允许）
 
 Run46-E：回归失败站内通知——run-all 有失败/错误用例、或单用例运行失败时，
 通知当前用户（kind=testcase_failed，title 含流程名，body 汇总失败 N/总 M +
@@ -28,6 +30,7 @@ Run46-E：回归失败站内通知——run-all 有失败/错误用例、或单�
 """
 from __future__ import annotations
 
+import copy as _copy
 from datetime import datetime, timezone
 from typing import Any
 
@@ -246,6 +249,50 @@ def delete_testcase(
     c = get_owned_or_404(db, FlowTestCase, case_id, user)
     db.delete(c)
     db.commit()
+
+
+# ---------- Run50-D：复制用例（相似断言快速派生，同流程不同参数/期望值） ----------
+
+@router.post("/api/flows/{flow_id}/testcases/{case_id}/duplicate", status_code=201)
+def duplicate_testcase(
+    flow_id: int,
+    case_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run50-D 复制用例：复制为「{原名} 副本」，params/expected 深拷贝，created_at 刷新。
+
+    - 归属隔离沿用 get_owned_or_404 路径：流程与用例均须归属当前用户，
+      越权/不存在统一 404（不泄露存在性）；用例不属于该流程同样 404；
+    - 副本为全新行：owner 归当前用户，last_pass/last_run_at 重置为未运行态
+      （副本从未跑过），created_at/updated_at 为复制时刻；
+    - 命名冲突：允许重名（与流程复制 duplicate 语义一致，不强制唯一）；
+    - 审计 action=duplicate / resource=testcase，detail 记录 {case_name, new_id}
+      （源 id 与 flow_id 一并记录便于追溯；params/expected 值不落审计）。
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    c = get_owned_or_404(db, FlowTestCase, case_id, user)
+    if c.flow_id != flow.id:
+        # 用例不属于该流程：统一 404（同 batch-delete 的越权语义，不泄露存在性）
+        raise HTTPException(status_code=404, detail="测试用例不存在")
+    copy = FlowTestCase(
+        flow_id=flow.id,
+        name=f"{c.name} 副本",
+        params=_copy.deepcopy(c.params or {}),
+        expected=_copy.deepcopy(c.expected) if c.expected is not None else None,
+        owner_id=user.id,
+    )
+    db.add(copy)
+    db.flush()
+    write_audit(
+        db, user, "duplicate", "testcase", copy.id,
+        {"case_name": copy.name, "new_id": copy.id, "source_id": c.id, "flow_id": flow.id},
+        ip=client_ip(request),
+    )
+    db.commit()
+    db.refresh(copy)
+    return _row(copy)
 
 
 class BatchTestcaseDeleteBody(BaseModel):
