@@ -33,6 +33,8 @@ import type {
   LoginResponse,
   TotpSetup,
   UserSessionItem,
+  BackupCodesOut,
+  BackupCodesStatus,
 } from '../types'
 
 const TOKEN_KEY = 'datasail_token'
@@ -351,6 +353,11 @@ export const authApi = {
       method: 'POST',
       body: JSON.stringify({ code }),
     }),
+  /** Run42-B：恢复码状态——只给数量与是否生成过（哈希不可逆，明文不可再查） */
+  backupCodesStatus: () => api<BackupCodesStatus>('/api/auth/2fa/backup-codes'),
+  /** Run42-B：生成一次性恢复码——8 个明文码仅此一次返回；重新生成会作废旧码 */
+  generateBackupCodes: () =>
+    api<BackupCodesOut>('/api/auth/2fa/backup-codes', { method: 'POST' }),
   /** Run41-A：我的活跃会话（含当前设备标记） */
   sessions: () => api<UserSessionItem[]>('/api/auth/sessions'),
   /** Run41-A：下线本人指定设备（删会话行，该设备 token 立即失效） */
