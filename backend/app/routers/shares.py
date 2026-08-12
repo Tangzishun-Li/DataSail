@@ -4,6 +4,7 @@
 - POST   /share/{token}/run   公开分享运行（Run35-B，不鉴权）：填参数 → 出结果表；
                               Run37-A 新增 ?format=csv|xlsx → 下载导出（token/访问码/限流校验不变）
 - GET    /api/shares          全部活跃分享一览（仅本人创建；自动过滤已过期/已归档流程）
+- POST   /api/shares/cleanup-expired 批量清理当前用户全部过期分享（Run37-D）→ {deleted: N}
 - DELETE /api/shares/{flow_id} 撤销指定流程的分享（复用 flows.py 同一套撤销逻辑，幂等 204）
 """
 from __future__ import annotations
@@ -82,6 +83,8 @@ def view_shared_flow(token: str, code: str | None = None, db: Session = Depends(
     dsl, warnings = sanitize_for_share(flow.dsl)
     # Run29-D 访问统计：校验全部通过后 +1（404/过期/归档/未输码/错码均不计数）
     share.view_count = (share.view_count or 0) + 1
+    # Run37-D 最后访问时间：与 view_count 同一时刻更新（同一「成功查看」口径）
+    share.last_viewed_at = now_utc()
     db.commit()
     return {
         "name": flow.name,
@@ -95,6 +98,7 @@ def view_shared_flow(token: str, code: str | None = None, db: Session = Depends(
         "expires_at": share.expires_at.isoformat() if share.expires_at else None,
         "created_at": share.created_at.isoformat() if share.created_at else None,
         "view_count": share.view_count,
+        "last_viewed_at": share.last_viewed_at.isoformat() if share.last_viewed_at else None,
     }
 
 
@@ -143,10 +147,50 @@ def list_my_shares(db: Session = Depends(get_db), user: User = Depends(get_curre
             "created_at": s.created_at.isoformat() if s.created_at else None,
             "remaining_days": _remaining_days(s.expires_at),
             "view_count": s.view_count or 0,
+            # Run37-D 最后访问时间：NULL = 从未被成功查看（前端显示「—」）
+            "last_viewed_at": s.last_viewed_at.isoformat() if s.last_viewed_at else None,
             # Run30-E 访问码保护：是否已设置访问码（不回传 hash/明文，仅布尔）
             "has_access_code": s.access_code_hash is not None,
         })
     return items
+
+
+@admin_router.post("/cleanup-expired")
+def cleanup_expired_shares(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """批量清理当前用户的全部过期分享（Run37-D）。
+
+    删除 created_by=当前用户 且 已过期的分享记录（与 list 的过滤口径一致：
+    is_expired 处理 SQLite naive datetime），并落一条 share_cleanup 审计
+    （deleted 条数 + 操作者/IP，deleted=0 也留痕）。已归档/软删除流程的
+    过期分享同样在删除范围（其公开链接本就 404，属待清理残留）。
+    长期有效（expires_at=None）与未过期分享不受影响。
+    """
+    from ..audit import RESOURCE_FLOW_SHARE, write_audit
+
+    candidates = (
+        db.query(FlowShare)
+        .filter(FlowShare.created_by == user.id)
+        .filter(FlowShare.expires_at.is_not(None))
+        .all()
+    )
+    expired = [s for s in candidates if is_expired(s.expires_at)]
+    for s in expired:
+        db.delete(s)
+    write_audit(
+        db,
+        user,
+        "share_cleanup",
+        RESOURCE_FLOW_SHARE,
+        None,
+        {"deleted": len(expired)},
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"deleted": len(expired)}
 
 
 @admin_router.delete("/{flow_id}", status_code=204)
