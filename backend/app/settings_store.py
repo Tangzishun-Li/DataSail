@@ -11,6 +11,10 @@ config.py 是 pydantic-settings env 只读（进程启动即定格），因此�
                             config.webhook_delivery_retention_days（默认 30；Run47-C 对齐
                             audit 口径——未设置即按部署默认 30 天清理，0 = 不清理；
                             Run40-F 引入键，调度器清理统一读本键值表，设置页可运行时调整）
+- datasource_test_log_retention_days  datasource_test_log 数据源测试日志保留天数，未设置
+                            回落 config.datasource_test_log_retention_days（默认 90；
+                            Run48-B 对齐 audit 口径——测试连接历史只增不删，未设置即按
+                            部署默认 90 天清理，0 = 不清理）
 
 0 = 不清理（与 scheduler 各 *_cleanup 语义一致）。
 """
@@ -30,6 +34,8 @@ RETENTION_KEYS: tuple[str, ...] = (
     "audit_retention_days",
     # Run40-F：webhook 投递记录保留（未设置回落 config 默认 30，0 = 不清理；Run47-C 对齐 audit 口径）
     "webhook_deliveries_retention_days",
+    # Run48-B：数据源测试日志保留（未设置回落 config 默认 90，0 = 不清理；对齐 audit 口径）
+    "datasource_test_log_retention_days",
 )
 
 # runs/notifications 未设置时的默认（0 = 不清理，与引入本功能前的行为一致）
@@ -295,6 +301,8 @@ def get_retention_days(db: Session, key: str) -> int:
     - audit_retention_days          回落 config.audit_retention_days（默认 90）
     - webhook_deliveries_retention_days  回落 config.webhook_delivery_retention_days
       （默认 30；Run47-C 对齐 audit 口径——未设置即按部署默认 30 天清理，0 = 不清理）
+    - datasource_test_log_retention_days  回落 config.datasource_test_log_retention_days
+      （默认 90；Run48-B 对齐 audit 口径——未设置即按部署默认 90 天清理，0 = 不清理）
     - runs/notifications            未设置默认 0（不清理，保持既有行为）
     """
     row = db.get(AppSetting, key)
@@ -304,6 +312,8 @@ def get_retention_days(db: Session, key: str) -> int:
         return settings.audit_retention_days
     if key == "webhook_deliveries_retention_days":
         return settings.webhook_delivery_retention_days
+    if key == "datasource_test_log_retention_days":
+        return settings.datasource_test_log_retention_days
     return _DEFAULT_RETENTION_DAYS
 
 
