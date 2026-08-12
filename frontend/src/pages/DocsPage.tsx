@@ -850,6 +850,11 @@ curl http://127.0.0.1:8000/api/open/1/v1/openapi.json \\
             全量数据可配合 <code>?format=csv</code> 导出（CSV 同受 1 万行上限保护，超限时响应头
             <code> X-DataSail-Truncated</code> 提示）。
           </p>
+          <p className="mb-2">
+            只需部分列时可用 <code>?fields=列1,列2</code>（逗号分隔，POST/GET 均可）裁剪
+            JSON 响应记录的字段——只保留指定列，未知列名自动忽略、不影响
+            <code> meta</code> 分页信息与 CSV/chart 导出；不传时返回全量字段。
+          </p>
           <CodeBlock
             label="curl · bash"
             code={`# 分页（POST/GET 均可）：
