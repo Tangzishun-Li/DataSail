@@ -195,6 +195,48 @@ def set_schedule_auto_pause_threshold(db: Session, value: int) -> int:
     return value
 
 
+# ============ Run41-E：调度运行行数差异告警阈值（本卡新增区段；与 Run41-C 的
+# 开放端口限流阈值键各自独立，纯插入不重叠）============
+# - row_change_threshold_percent  调度运行行数与同一流程上一次成功运行相比，
+#   相对差异 ≥ 该百分比（%）时站内通知「行数异常」（数据对账场景）。默认 50；
+#   0 = 关闭差异告警（不通知）；负数/非数字等脏值读回退默认（与其它键值同语义）。
+ROW_CHANGE_THRESHOLD_KEY = "row_change_threshold_percent"
+DEFAULT_ROW_CHANGE_THRESHOLD_PERCENT = 50
+
+
+def get_row_change_threshold_percent(db: Session) -> int:
+    """当前生效的行数差异告警阈值（%）：DB 覆盖 → 默认 50。
+
+    0 = 关闭差异告警；负数 / 非数字等脏值回落默认（与 session_ttl / login
+    锁定同一语义，防御绕过 API 直接写库的脏数据）。
+    """
+    row = db.get(AppSetting, ROW_CHANGE_THRESHOLD_KEY)
+    if row is not None and row.value != "":
+        try:
+            value = int(row.value)
+        except (TypeError, ValueError):
+            value = -1
+        if value >= 0:
+            return value
+    return DEFAULT_ROW_CHANGE_THRESHOLD_PERCENT
+
+
+def set_row_change_threshold_percent(db: Session, value: int) -> int:
+    """写入行数差异告警阈值（0 = 关闭；负数视为非法不落库，回退当前生效值）。
+
+    调用方负责事务提交与审计日志；返回值即持久化后的生效值（供路由回显）。
+    """
+    if value < 0:
+        return get_row_change_threshold_percent(db)
+    row = db.get(AppSetting, ROW_CHANGE_THRESHOLD_KEY)
+    if row is None:
+        db.add(AppSetting(key=ROW_CHANGE_THRESHOLD_KEY, value=str(value)))
+    else:
+        row.value = str(value)
+    db.flush()
+    return value
+
+
 def get_retention_days(db: Session, key: str) -> int:
     """单项保留天数：DB 覆盖 → 否则 audit 回落 config/env，其余（runs/notifications/
     webhook_deliveries）默认 0（不清理）。"""
