@@ -3480,6 +3480,14 @@ const IconHistory = ({ className = '' }: { className?: string }) => (
   </svg>
 )
 
+/** Run50-D：复制用例入口图标（双层方块，同 lucide copy；与「历史」图标同区域） */
+const IconCopy = ({ className = '' }: { className?: string }) => (
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+    <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+  </svg>
+)
+
 type TestCaseItem = {
   id: number
   name: string
@@ -3526,6 +3534,8 @@ function TestCasesDialog({
   const [flowHistoryOpen, setFlowHistoryOpen] = useState(false) // 回归汇总条 → 按流程聚合历史
   const [flowHistoryRuns, setFlowHistoryRuns] = useState<(TestCaseRun & { case_name: string })[] | null>(null)
   const [flowHistoryErr, setFlowHistoryErr] = useState('')
+  /* ---------- Run50-D：复制用例（单条足够；复制中禁用该行按钮防重复点击） ---------- */
+  const [duping, setDuping] = useState<number | null>(null)
 
   const load = async () => {
     setErr('')
@@ -3593,6 +3603,21 @@ function TestCasesDialog({
       await load()
     } catch (e: any) {
       setErr(e.message || '删除失败')
+    }
+  }
+
+  /* ---------- Run50-D：复制用例——复制为「{原名} 副本」，params/expected 深拷贝 ---------- */
+  const duplicateCase = async (c: TestCaseItem) => {
+    setDuping(c.id)
+    setErr('')
+    try {
+      const row = await testcaseApi.duplicate(flowId, c.id)
+      flash(true, `已复制用例「${row.name}」，可基于副本调整参数/期望派生新断言`)
+      await load() // 新副本行立即出现（独立行，可运行/删除/继续复制）
+    } catch (e: any) {
+      setErr(e.message || '复制失败')
+    } finally {
+      setDuping(null)
     }
   }
 
@@ -3925,6 +3950,17 @@ function TestCasesDialog({
                         aria-label={`查看用例「${c.name}」运行历史`}
                       >
                         <IconHistory className="!h-3 !w-3" />
+                      </button>
+                      {/* Run50-D：复制用例——「{原名} 副本」快速派生相似断言（重名允许） */}
+                      <button
+                        onClick={() => duplicateCase(c)}
+                        disabled={duping === c.id}
+                        className="btn btn-ghost px-1.5 py-1 text-[10px]"
+                        data-testid={`testcases-dup-${c.id}`}
+                        title="复制该用例为「{原名} 副本」（参数/期望深拷贝），快速派生相似断言"
+                        aria-label={`复制用例「${c.name}」`}
+                      >
+                        <IconCopy className="!h-3 !w-3" />
                       </button>
                       <button onClick={() => removeCase(c.id)} className="btn btn-ghost px-2 py-1 text-[10px] text-[var(--text-danger)]">
                         删除
