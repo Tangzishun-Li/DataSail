@@ -31,7 +31,7 @@ struct SingleInstanceLock(std::net::TcpListener);
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::webview::PageLoadEvent;
@@ -185,6 +185,133 @@ fn get_api_base(app: tauri::AppHandle) -> String {
     "http://127.0.0.1:8000".to_string()
 }
 
+/// 校验并规范化后端地址：trim 空白与尾部 `/`，必须 http/https 开头；
+/// 非法输入返回 Err(中文提示)，供前端直接展示。
+fn normalize_api_base(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("后端地址不能为空".to_string());
+    }
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("后端地址必须以 http:// 或 https:// 开头".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 写 <config_dir>/config.json 的 "api_base" 字段：
+/// - 保留文件中已有的其它字段（合并而非覆盖整个文件）；
+/// - 文件不存在/损坏视为空对象重建（不因坏配置阻塞写盘）；
+/// - 目录不存在时自动创建。
+/// 抽成独立函数以便单元测试（不依赖 Tauri AppHandle）。
+fn write_api_base_config(config_dir: &Path, base: &str) -> Result<(), String> {
+    let file = config_dir.join("config.json");
+    let mut json = fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    json["api_base"] = Value::String(base.to_string());
+    let text = serde_json::to_string_pretty(&json).map_err(|e| format!("序列化配置失败：{e}"))?;
+    fs::create_dir_all(config_dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
+    fs::write(&file, text).map_err(|e| format!("写入配置文件失败：{e}"))?;
+    Ok(())
+}
+
+/// 保存后端 API 地址（Run34-B）：前端设置弹窗 invoke 本命令。
+/// 校验 http/https 前缀并 trim 尾部 `/` 后写入 <app_config_dir>/config.json，
+/// 返回规范化后的地址；失败返回 Err(中文提示)。重启应用后生效（运行中内存
+/// 地址不变，由前端提示用户重启）。
+#[tauri::command]
+fn set_api_base(app: tauri::AppHandle, base: String) -> Result<String, String> {
+    let normalized = normalize_api_base(&base)?;
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("无法定位应用配置目录：{e}"))?;
+    write_api_base_config(&dir, &normalized)?;
+    Ok(normalized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "datasail_set_api_base_test_{}_{}",
+            name,
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn normalize_trims_trailing_slashes_and_space() {
+        assert_eq!(
+            normalize_api_base("  http://192.168.1.10:8000///  ").unwrap(),
+            "http://192.168.1.10:8000"
+        );
+        assert_eq!(
+            normalize_api_base("https://nas.example.com/").unwrap(),
+            "https://nas.example.com"
+        );
+        assert_eq!(
+            normalize_api_base("http://127.0.0.1:8000").unwrap(),
+            "http://127.0.0.1:8000"
+        );
+    }
+
+    #[test]
+    fn normalize_rejects_invalid_input() {
+        assert!(normalize_api_base("").is_err());
+        assert!(normalize_api_base("   ").is_err());
+        assert!(normalize_api_base("127.0.0.1:8000").is_err());
+        assert!(normalize_api_base("ftp://nas").is_err());
+        // "http://" trim 尾部 / 后为 "http:"，不再以 http:// 开头 → 拒绝（无主机段）
+        assert!(normalize_api_base("http://").is_err());
+        // 主机段不合法（如缺端口）时仍可通过前缀校验，最终由前端「测试连接」把关
+        assert!(normalize_api_base("http://127.0.0.1:8000").is_ok());
+    }
+
+    #[test]
+    fn write_creates_file_with_api_base_field() {
+        let dir = temp_dir("create");
+        write_api_base_config(&dir, "http://192.168.1.10:8000").unwrap();
+        let json: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(json["api_base"], "http://192.168.1.10:8000");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_preserves_existing_fields() {
+        let dir = temp_dir("merge");
+        fs::write(
+            dir.join("config.json"),
+            r#"{"theme":"dark","api_base":"http://old:9000"}"#,
+        )
+        .unwrap();
+        write_api_base_config(&dir, "https://new.example.com").unwrap();
+        let json: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(json["theme"], "dark");
+        assert_eq!(json["api_base"], "https://new.example.com");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_recovers_from_corrupt_existing_file() {
+        let dir = temp_dir("corrupt");
+        fs::write(dir.join("config.json"), "{not-json!!").unwrap();
+        write_api_base_config(&dir, "http://127.0.0.1:8000").unwrap();
+        let json: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(json["api_base"], "http://127.0.0.1:8000");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
 /// webview 侧日志（页面加载/JS 错误上报，输出到 stderr，便于排查）
 #[tauri::command]
 fn log_msg(msg: String) {
@@ -213,7 +340,11 @@ pub fn run() {
     tauri::Builder::default()
         // J2 更新体验：shell open 用系统浏览器打开下载链接（权限见 capabilities/default.json 的 shell:allow-open）
         .plugin(tauri_plugin_shell::init())
-        .invoke_handler(tauri::generate_handler![get_api_base, log_msg])
+        .invoke_handler(tauri::generate_handler![
+            get_api_base,
+            set_api_base,
+            log_msg
+        ])
         .setup(|app| {
             // 唤醒线程：持有 listener 克隆，任一新连接（第二个实例的 connect）
             // 即唤起主窗口。线程随进程退出终止，不阻塞应用退出。
