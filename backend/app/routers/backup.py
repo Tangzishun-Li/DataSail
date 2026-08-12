@@ -146,6 +146,8 @@ def export_backup(
                 "enabled": s.enabled,
                 "max_retries": s.max_retries,
                 "retry_delay_minutes": s.retry_delay_minutes,
+                # Run35-F：失败推送开关随备份往返（旧备份无此字段 → 导入默认 true）
+                "notify_on_failure": s.notify_on_failure,
             }
             for s in schedules
         ],
@@ -318,6 +320,8 @@ def _plan_schedules(sched_data: list, errors: list[dict], version_sets: dict[int
             "flow_old_id": old_flow_id, "version": version,
             "params": item.get("params") if isinstance(item.get("params"), dict) else {},
             "enabled": bool(item.get("enabled", True)),
+            # Run35-F：失败推送开关（旧备份无此字段 → 默认 true 沿用全局现状）
+            "notify_on_failure": bool(item.get("notify_on_failure", True)),
             "max_retries": max(0, min(_int_or(item.get("max_retries"), 0), 10)),
             "retry_delay_minutes": max(1, _int_or(item.get("retry_delay_minutes"), 5)),
             "old_id": old_id if isinstance(old_id, int) else None,
@@ -465,6 +469,7 @@ def _apply_schedules(
                 name=p["name"], flow_id=new_flow_id, version=p["version"],
                 cron=p["cron"], params=p["params"], enabled=p["enabled"],
                 max_retries=p["max_retries"], retry_delay_minutes=p["retry_delay_minutes"],
+                notify_on_failure=p["notify_on_failure"],
                 next_run_at=next_run_utc(p["cron"], now_utc) if p["enabled"] else None,
                 owner_id=user.id,
             )
@@ -482,6 +487,7 @@ def _apply_schedules(
             row.max_retries = p["max_retries"]
             row.retry_delay_minutes = p["retry_delay_minutes"]
             row.retries_used = 0  # 改配置后重置重试计数（与 PATCH 口径一致）
+            row.notify_on_failure = p["notify_on_failure"]
             row.next_run_at = next_run_utc(p["cron"], now_utc) if p["enabled"] else None
             overwritten += 1
     return created, overwritten

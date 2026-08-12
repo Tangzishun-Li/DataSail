@@ -151,8 +151,12 @@ def create_notification(
     body: str = "",
     flow_id: int | None = None,
     schedule_id: int | None = None,
+    push_external: bool = True,
 ) -> Notification:
-    """写入一条站内通知（不提交，由调用方统一 commit；flush 保证同会话去重查询可见）。"""
+    """写入一条站内通知（不提交，由调用方统一 commit；flush 保证同会话去重查询可见）。
+
+    push_external=False（Run35-F 调度级开关短路用）：仅写站内通知，不推外部告警渠道。
+    """
     n = Notification(
         user_id=user_id,
         kind=kind,
@@ -170,7 +174,9 @@ def create_notification(
     # Q1 外部告警推送：三类失败/预警事件在「新写入」时同步推送企微/钉钉/通用
     # Webhook。去重由调用方在写入前完成（_has_recent），此处仅新通知触发推送，
     # 频率自然跟随站内去重窗口（失败类 1h / Key 预警 7d），不会风暴。
-    if kind in _EXTERNAL_ALERT_KINDS:
+    # Run35-F：per-schedule notify_on_failure=false 时调用方传 push_external=False，
+    # 跳过外部推送（站内通知不受影响）。
+    if push_external and kind in _EXTERNAL_ALERT_KINDS:
         push_external_alert(
             kind,
             title,
@@ -206,11 +212,15 @@ def _has_recent(
     return db.query(q.exists()).scalar() is True
 
 
-def notify_schedule_failed(db: Session, schedule: FlowSchedule, error: str) -> None:
+def notify_schedule_failed(
+    db: Session, schedule: FlowSchedule, error: str, *, push_external: bool = True
+) -> None:
     """定时任务执行失败（重试耗尽 / 未配置重试）：写站内通知，同任务 1 小时内去重。
 
     资源已删（flow 不存在）时仍以 schedule 自身信息发通知；owner 缺失（存量数据
     未回填）则跳过。
+    Run35-F：push_external=False（调度 notify_on_failure 关闭时由 scheduler 传入）
+    → 只写站内通知，不推外部告警渠道。
     """
     user_id = schedule.owner_id
     if user_id is None:
@@ -233,6 +243,7 @@ def notify_schedule_failed(db: Session, schedule: FlowSchedule, error: str) -> N
         body=f"{flow_name}（{schedule.cron}）：{(error or '执行失败')[:200]}",
         flow_id=schedule.flow_id,
         schedule_id=schedule.id,
+        push_external=push_external,
     )
     logger.info("notification created kind=schedule_failed schedule_id=%s user_id=%s", schedule.id, user_id)
 
