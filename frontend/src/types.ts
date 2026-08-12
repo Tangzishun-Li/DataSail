@@ -31,9 +31,12 @@ export interface FlowNode {
   /** 画布坐标（前端持久化；后端 DSL 校验忽略该字段） */
   position?: { x: number; y: number }
   /**
-   * Run21-D：节点禁用开关（enabled=False 时引擎跳过执行、输出透传上游输入）。
+   * Run32-C：节点禁用开关（disabled=true 时引擎跳过执行、输出空帧并标记 skipped）。
    * 缺省 = 启用（旧 DSL 无该字段行为不变）；前端往返时禁用才落盘，启用即删除键。
+   * 兼容 Run21-D 遗留 enabled 字段（enabled=false ≡ disabled=true）。
    */
+  disabled?: boolean
+  /** Run21-D 遗留字段（只读兼容：旧流程 enabled=false 视作禁用） */
   enabled?: boolean
 }
 
@@ -227,10 +230,12 @@ export interface NodeOutputFrame {
   records: any[]
   /** M4：该节点实际总行数（全量运行落库的是摘要，records 仅预览前 N 行） */
   row_count?: number
-  /** M4：该节点执行状态（非试运行路径落库时携带，失败节点用红色标记） */
-  status?: 'ok' | 'error'
+  /** M4：该节点执行状态（非试运行路径落库时携带，失败节点用红色标记；Run32-C 增 skipped） */
+  status?: 'ok' | 'error' | 'skipped'
   /** M4：失败节点的错误信息（status=error 时展示） */
   error?: string
+  /** Run32-C：该节点本次被禁用跳过执行（node_status=skipped，输出空帧） */
+  skipped?: boolean
   /** W1：结果被 max_rows 截断时标记 + 提示文案 */
   _truncated?: boolean
   warning?: string
@@ -257,8 +262,8 @@ export interface DebugResult {
   } | null
   duration_ms: number
   node_outputs: Record<string, NodeOutputFrame>
-  /** Run 13：node_id -> ok/error（着色：绿/红/灰） */
-  node_status?: Record<string, 'ok' | 'error'>
+  /** Run 13：node_id -> ok/error/skipped（着色：绿/红/灰；Run32-C：skipped=禁用跳过） */
+  node_status?: Record<string, 'ok' | 'error' | 'skipped'>
   node_errors?: Record<string, string>
   /** Run 13：node_id -> 耗时 ms（运行详情瀑布） */
   node_durations?: Record<string, number>

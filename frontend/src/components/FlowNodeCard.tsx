@@ -11,7 +11,7 @@ import { useFlowNodeActions } from './flowNodeActions'
 const ChartView = lazy(() => import('./ChartView'))
 
 /** 试运行着色：ok 绿 / error 红 / 未执行灰（Run 13） */
-export type RunStatus = 'ok' | 'error' | undefined
+export type RunStatus = 'ok' | 'error' | 'skipped' | undefined
 
 /* ---------- UI-T6：节点类型强调色（画布专用，不改全局 NODE_META） ----------
  * 按任务规范重绘 6 类核心节点：sql_source 蓝 / transform 紫 / branch 橙 /
@@ -346,8 +346,8 @@ export default function FlowNodeCard({
     )
   }
   const status = data.runStatus as RunStatus
-  // Run21-D：禁用节点——半透明 + 「已禁用」角标（enabled=false 时引擎跳过执行）
-  const disabled = data.enabled === false
+  // Run32-C：禁用节点——半透明 + 「已禁用」角标（disabled=true 时引擎跳过执行、输出空帧）
+  const disabled = data.disabled === true
   // P1-2：定位反馈——data.flash 为时间戳时以 key 重挂载，触发描边闪烁动画（清除后回到静态 key，不反复重挂）
   const flashKey = data.flash ?? 'static'
   const chartSpec = nodeChartSpec(data)
@@ -387,15 +387,22 @@ export default function FlowNodeCard({
       <Handle type="target" position={Position.Left} />
       {/* H3：hover 快捷条（复制/断开连线/删除），浮在卡片右上角外缘 */}
       <NodeHoverBar nodeId={id ?? ''} />
-      {/* UI-T6：试运行状态点（左上角，成功绿/失败红 + 脉冲），保留右上角文字角标 */}
+      {/* UI-T6：试运行状态点（左上角，成功绿/失败红/跳过灰 + 脉冲），保留右上角文字角标 */}
       {status && (
         <span
           className="ds-pulse-dot absolute -left-1 -top-1 z-10 ring-2 ring-[#151517]"
-          title={status === 'ok' ? '本次试运行成功' : `本次试运行失败：${data.runError ?? ''}`}
+          title={
+            status === 'ok'
+              ? '本次试运行成功'
+              : status === 'skipped'
+                ? '本次试运行已跳过（节点被禁用）'
+                : `本次试运行失败：${data.runError ?? ''}`
+          }
           style={
             {
-              background: status === 'ok' ? '#22c55e' : '#ef4444',
-              '--accent-glow': status === 'ok' ? 'rgba(34,197,94,0.5)' : 'rgba(239,68,68,0.5)',
+              background: status === 'ok' ? '#22c55e' : status === 'skipped' ? '#9ca3af' : '#ef4444',
+              '--accent-glow':
+                status === 'ok' ? 'rgba(34,197,94,0.5)' : status === 'skipped' ? 'rgba(156,163,175,0.5)' : 'rgba(239,68,68,0.5)',
             } as CSSProperties
           }
         />
@@ -403,26 +410,30 @@ export default function FlowNodeCard({
       <div className="ds-node-header flex items-center gap-2 border-b px-3 py-2" style={{ borderColor: `${accent}26` }}>
         <NodeIcon type={data.nodeType} accent={accent} />
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--text)]">{data.label || meta.label}</span>
-        {/* Run21-D：已禁用角标（浅灰胶囊，排在锁定角标前） */}
+        {/* Run32-C：已禁用角标（浅灰胶囊，排在锁定角标前） */}
         {disabled && (
           <span
             data-testid="node-disabled-badge"
             className="shrink-0 rounded bg-[#71717a]/20 px-1 py-px text-[9px] font-medium text-[var(--text-3)]"
-            title="已禁用：引擎跳过执行，输出透传上游输入"
+            title="已禁用：引擎跳过执行，输出空帧（下游照常运行）"
           >
             已禁用
           </span>
         )}
         {/* W4：锁定角标（右上角小锁图标；锁定节点防误拖/误删/误复制） */}
         {data.locked && <LockBadge />}
-        {/* 试运行状态角标（Run 13：成功绿 / 失败红 / 无状态不显示） */}
+        {/* 试运行状态角标（Run 13：成功绿 / 失败红 / 无状态不显示；Run32-C：skipped 灰） */}
         {status && (
           <span
             className={`shrink-0 rounded px-1 py-px text-[9px] font-medium ${
-              status === 'ok' ? 'bg-[var(--ok)]/15 text-[var(--text-ok)]' : 'bg-[var(--danger)]/15 text-[var(--text-danger)]'
+              status === 'ok'
+                ? 'bg-[var(--ok)]/15 text-[var(--text-ok)]'
+                : status === 'skipped'
+                  ? 'bg-[#71717a]/20 text-[var(--text-3)]'
+                  : 'bg-[var(--danger)]/15 text-[var(--text-danger)]'
             }`}
           >
-            {status === 'ok' ? '成功' : '失败'}
+            {status === 'ok' ? '成功' : status === 'skipped' ? '已跳过' : '失败'}
           </span>
         )}
         <span className="shrink-0 text-[10px] text-[var(--text-3)]">{meta.label}</span>
@@ -485,8 +496,8 @@ function NoteCard({
   const c = NOTE_COLORS[data.config?.color] ?? NOTE_COLORS.yellow
   const accent = nodeAccent('note')
   const collapsed = !!data.config?.collapsed
-  // Run21-D：禁用便签同样半透明（引擎本就跳过便签，纯视觉提示）
-  const disabled = data.enabled === false
+  // Run32-C：禁用便签同样半透明（引擎本就跳过便签，纯视觉提示）
+  const disabled = data.disabled === true
   // M4：宽度可配（默认 224，范围 160-480），存 config.width 随 DSL 持久化
   const width = clampNoteWidth(data.config?.width ?? NOTE_WIDTH_DEFAULT)
   // M4：zoom < 0.7 → 内容字号升档（保证缩小时可读）；≥ 0.7 恢复配置字号
