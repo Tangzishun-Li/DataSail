@@ -632,12 +632,15 @@ export default function UsersPage() {
                           <Toggle checked={u.is_active} onChange={() => (u.is_active ? setDisableTarget(u) : toggleActive(u))} />
                         </span>
                         <span className="text-[11px] text-[var(--text-2)]">{u.is_active ? '启用' : '已禁用'}</span>
-                        {/* Run42-A 两步验证徽标：已开启的用户行可见（管理员据此识别可重置对象） */}
-                        {u.totp_enabled && (
-                          <span className="badge badge-blue" title="已开启两步验证">
-                            2FA
-                          </span>
-                        )}
+                        {/* Run42-A / Run45-D 两步验证徽标：双态展示（已开启=蓝 / 未开启=灰），
+                            管理员据此识别可重置对象与策略覆盖缺口 */}
+                        <span
+                          className={`badge ${u.totp_enabled ? 'badge-blue' : 'opacity-60'}`}
+                          data-testid={`user-2fa-${u.id}`}
+                          title={u.totp_enabled ? '已开启两步验证' : '未开启两步验证'}
+                        >
+                          {u.totp_enabled ? '2FA 已开启' : '2FA 未开启'}
+                        </span>
                       </span>
                     </td>
                     {/* Run29-C 最近登录：相对时间（title 悬浮完整绝对时间）；从未登录灰色「从未登录」（空值排序列恒垫底，Run22-D 既有语义）

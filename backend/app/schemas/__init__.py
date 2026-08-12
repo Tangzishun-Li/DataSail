@@ -45,6 +45,9 @@ class UserOut(BaseModel):
     last_login_ip: str | None = None
     # Run41-A 两步验证：是否已启用（设置页安全区据此渲染绑定/解绑流程）
     totp_enabled: bool = False
+    # Run45-D 强制 2FA 策略：全局开关状态（/auth/me 回显；普通用户据此在
+    # 设置页安全区展示「系统要求开启两步验证」提示条；用户列表行默认 False）
+    require_2fa: bool = False
 
     class Config:
         from_attributes = True
@@ -867,10 +870,14 @@ class SecuritySettingsUpdate(BaseModel):
     login_fail_limit 白名单 [3,5,8,10]（次）、login_lock_minutes 白名单
     [1,5,10,15,30,60]（分钟）由 settings_store 校验：非法值不落库、回退
     当前生效值（不报错，见 PUT /api/settings/security）。ge=1 仅拦截非正数。
+    Run45-D：require_2fa 为强制 2FA 策略开关（布尔，仅管理员可写；False 时
+    行为与引入前一致）。
     """
 
     login_fail_limit: int | None = Field(default=None, ge=1)
     login_lock_minutes: int | None = Field(default=None, ge=1)
+    # Run45-D：强制全员开启两步验证（True = 未绑定用户登录被拦截，绑定后恢复）
+    require_2fa: bool | None = None
 
 
 class ScheduleAutoPauseUpdate(BaseModel):
