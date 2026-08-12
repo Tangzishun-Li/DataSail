@@ -9,6 +9,7 @@ import VersionHistoryModal from '../components/VersionHistoryModal'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { copyText } from '../lib/clipboard'
 import { flowSummary, formatTime } from '../lib/format'
+import { parseServerTime } from '../lib/time'
 import { Skeleton, Stagger, useCountUp } from '../lib/motion'
 import { getFlowsView, getPageSize, setFlowsView, type FlowsViewPref } from '../lib/prefs'
 import { toast } from '../lib/toast'
@@ -59,6 +60,74 @@ function runStatusLabel(status: string | null | undefined): string {
 }
 
 type Filter = 'all' | 'published' | 'draft' | 'archived' | 'trash'
+
+/* ---------- Run35-E 流程列表排序（纯前端内存态，作用于搜索/筛选之后；三态循环 升序→降序→取消） ---------- */
+type FlowSortKey = 'updated_at' | 'created_at' | 'name'
+type FlowSortDir = 'asc' | 'desc'
+type FlowSortState = { key: FlowSortKey; dir: FlowSortDir } | null
+const FLOW_SORT_COLUMNS: { key: FlowSortKey; label: string }[] = [
+  { key: 'updated_at', label: '最近编辑' },
+  { key: 'created_at', label: '创建时间' },
+  { key: 'name', label: '名称' },
+]
+
+/** 排序列取值：时间按时间戳（空值恒排最后）、名称按显示文本（zh-CN 字典序） */
+const flowSortValue = (f: FlowItem, key: FlowSortKey): string | number | null => {
+  switch (key) {
+    case 'name':
+      return f.name
+    case 'updated_at':
+      return f.updated_at ? (parseServerTime(f.updated_at)?.getTime() ?? null) : null
+    case 'created_at':
+      return f.created_at ? (parseServerTime(f.created_at)?.getTime() ?? null) : null
+  }
+}
+
+/** 排序条按钮（Run25-D 数据源列表同款交互：点击 升序→降序→取消 循环；与星标置顶并存——两组内同维度排序） */
+function FlowSortBar({ sort, onToggle }: { sort: FlowSortState; onToggle: (k: FlowSortKey) => void }) {
+  return (
+    <div data-testid="flows-sort-bar" className="mb-4 flex flex-wrap items-center gap-1.5">
+      <span className="mr-1 text-[11px] text-[var(--text-3)]">排序</span>
+      {FLOW_SORT_COLUMNS.map((col) => {
+        const active = sort?.key === col.key
+        const dir = active ? sort!.dir : null
+        const sortLabel = active ? `，当前${dir === 'asc' ? '升序' : '降序'}` : ''
+        return (
+          <button
+            key={col.key}
+            type="button"
+            data-testid={`flows-sort-${col.key}`}
+            onClick={() => onToggle(col.key)}
+            aria-label={`按${col.label}排序${sortLabel}`}
+            aria-pressed={active}
+            title={
+              !active
+                ? `按${col.label}排序`
+                : dir === 'asc'
+                  ? `按${col.label}排序（当前升序，再次点击降序）`
+                  : `按${col.label}排序（当前降序，再次点击取消）`
+            }
+            className={`inline-flex cursor-pointer select-none items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+              active
+                ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--bg-card)] text-[var(--text-2)] hover:border-[var(--text-3)]'
+            }`}
+          >
+            {col.label}
+            {active && (
+              <span
+                aria-label={`排序指示：按${col.label}${dir === 'asc' ? '升序' : '降序'}`}
+                className="text-[9px] leading-none text-[var(--accent)]"
+              >
+                {dir === 'asc' ? '▲' : '▼'}
+              </span>
+            )}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
 
 
 /** 流程卡片图标：统一品牌渐变（accent → violet）小方片 + 流程线框 */
@@ -168,6 +237,15 @@ export default function FlowsPage() {
   const [busy, setBusy] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
+  /** Run35-E：流程列表排序（纯前端内存态；点击循环 升序→降序→取消，null=未排序恢复默认=星标置顶+原顺序） */
+  const [sort, setSort] = useState<FlowSortState>(null)
+  const onFlowSortToggle = (key: FlowSortKey) => {
+    setSort((s) => {
+      if (!s || s.key !== key) return { key, dir: 'asc' }
+      if (s.dir === 'asc') return { key, dir: 'desc' }
+      return null
+    })
+  }
   /** Run31-D：标签筛选（多选 AND）——流程须同时包含全部已选标签；「全部」清空 */
   const [tagFilter, setTagFilter] = useState<Set<string>>(new Set())
   const toggleTag = (t: string) =>
@@ -518,13 +596,30 @@ export default function FlowsPage() {
     })
     // H6：回收站保持服务端 deleted_at 倒序（星标/更新时间语义不适用）
     if (filter === 'trash') return list
-    // F9：星标置顶——星标内按 updated_at 倒序，未星标保持原顺序随后（sort 稳定）
+    // F9：星标置顶 + Run35-E 排序——星标组恒排前，组内按所选维度排序；未激活时保持默认
+    // （星标内 updated_at 倒序、未星标原顺序）；Array.sort 稳定 → 等值保持原顺序
     return [...list].sort((a, b) => {
       if (a.starred !== b.starred) return a.starred ? -1 : 1
+      if (sort) {
+        const { key, dir } = sort
+        const sign = dir === 'asc' ? 1 : -1
+        const va = flowSortValue(a, key)
+        const vb = flowSortValue(b, key)
+        const aEmpty = va === null || va === undefined
+        const bEmpty = vb === null || vb === undefined
+        if (aEmpty && bEmpty) return 0
+        if (aEmpty) return 1
+        if (bEmpty) return -1
+        const cmp =
+          typeof va === 'number' && typeof vb === 'number'
+            ? va - vb
+            : String(va).localeCompare(String(vb), 'zh-CN')
+        return cmp * sign
+      }
       if (a.starred) return (b.updated_at || '').localeCompare(a.updated_at || '')
       return 0
     })
-  }, [flows, debouncedQuery, filter])
+  }, [flows, debouncedQuery, filter, sort])
 
   /* Run31-D：标签筛选条聚合——从「当前可见流程」（状态筛选 + 搜索后）聚合标签（含计数），
    * 搜索收窄可见集时标签选项同步收窄；已选但已无可见流程的标签仍保留在条上可点掉 */
@@ -804,6 +899,9 @@ export default function FlowsPage() {
           </div>
         </div>
       </div>
+
+      {/* Run35-E：排序条——三态循环（升序→降序→取消）；回收站保持服务端删除时间序，不展示 */}
+      {filter !== 'trash' && <FlowSortBar sort={sort} onToggle={onFlowSortToggle} />}
 
       {/* Run31-D：标签筛选条——从当前可见流程聚合（含计数），「全部」清空；与搜索/视图切换/星标并存 */}
       {filter !== 'trash' && barTags.length > 0 && (
