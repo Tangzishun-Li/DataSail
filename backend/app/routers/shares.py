@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import time
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
@@ -122,19 +122,65 @@ def _remaining_days(expires_at: datetime | None) -> int:
     return math.ceil(seconds / 86400)
 
 
+def _like_pattern(s: str) -> str:
+    """LIKE 模糊模式：转义通配符 %/_ 与转义符本身（escape='\\\\'），按字面量匹配。
+
+    Run51-B：与 files.py / runs.py / notifications.py 同款实现——关键词含
+    %/_/\\\\ 时按字面匹配，防通配符注入（搜「100%」不会退化成匹配全部）。
+    """
+    escaped = s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+# Run51-B：分享列表排序白名单（sort 参数），非法值由 FastAPI Literal 校验返回 422
+_SHARE_SORT_COLUMNS: dict[str, Any] = {
+    "expires_at": FlowShare.expires_at,
+    "view_count": FlowShare.view_count,
+    "created_at": FlowShare.created_at,
+}
+
+
+def _shares_order_by(sort: str | None, order: str | None) -> tuple[Any, ...]:
+    """sort/order → ORDER BY 表达式。默认 expires_at asc（最紧迫在前，无参行为不变）。"""
+    col = _SHARE_SORT_COLUMNS[sort or "expires_at"]
+    return (col.desc() if order == "desc" else col.asc(),)
+
+
 @admin_router.get("")
-def list_my_shares(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """全部活跃分享一览：仅本人创建、未过期、流程未归档/未删除；按到期时间升序（最紧迫在前）。"""
-    shares = (
+def list_my_shares(
+    keyword: str | None = Query(
+        default=None,
+        max_length=128,
+        description="Run51-B 流程名 LIKE 子串匹配（%/_/\\\\ 转义按字面量；空串/纯空白等同不传）",
+    ),
+    sort: Literal["expires_at", "view_count", "created_at"] | None = Query(
+        default=None,
+        description="Run51-B 排序字段白名单：expires_at / view_count / created_at（默认 expires_at）",
+    ),
+    order: Literal["asc", "desc"] | None = Query(
+        default=None,
+        description="Run51-B 排序方向：asc / desc（默认 asc）",
+    ),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """全部活跃分享一览：仅本人创建、未过期、流程未归档/未删除；按到期时间升序（最紧迫在前）。
+
+    Run51-B：keyword 按流程名 ILIKE 子串过滤（%/_/\\\\ 转义按字面量，防通配符注入），
+    sort/order 三键排序（expires_at / view_count / created_at，默认 expires_at asc）——
+    无参请求行为与原固定 expires_at.asc() 完全一致。
+    """
+    q = (
         db.query(FlowShare)
         .join(Flow, Flow.id == FlowShare.flow_id)
         .filter(FlowShare.created_by == user.id)
         .filter(Flow.archived.is_(False))
         # H6：软删除流程的分享不出现在一览（分享视图已按 404 处理）
         .filter(Flow.deleted_at.is_(None))
-        .order_by(FlowShare.expires_at.asc())
-        .all()
     )
+    if keyword is not None and keyword.strip():
+        q = q.filter(Flow.name.ilike(_like_pattern(keyword.strip()), escape="\\"))
+    shares = q.order_by(*_shares_order_by(sort, order)).all()
     items = []
     for s in shares:
         if is_expired(s.expires_at):
