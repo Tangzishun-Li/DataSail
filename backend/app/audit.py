@@ -21,6 +21,8 @@ RESOURCE_USER = "user"
 RESOURCE_SCHEDULE = "schedule"
 # Q1 告警推送配置（全局设置，仅管理员可改）
 RESOURCE_ALERT_CONFIG = "alert_config"
+# Run32-D：开放端口调用（/api/open/...，外部系统直连的唯一入口）
+RESOURCE_OPEN = "open"
 
 
 def client_ip(request: Request | None) -> str:
@@ -60,3 +62,31 @@ def write_audit(
             ip=ip,
         )
     )
+
+
+def write_audit_throttled(
+    db: Session,
+    *,
+    bucket: str,
+    user: User | None,
+    action: str,
+    resource_type: str,
+    resource_id: int | None = None,
+    detail: dict | None = None,
+    ip: str = "",
+    per_minute: int = 1,
+) -> bool:
+    """带节流的审计写入（Run32-D 开放端口高频调用场景）：同 bucket 每分钟最多 1 条。
+
+    复用 ratelimit.check_rate_limit 的 Redis/内存双通道计数器（key 前缀 audit:，
+    与请求限流互不干扰；Redis 计数器 120s TTL 自清理，内存通道由
+    ratelimit.reset_rate_limits 在测试间清理）。返回是否实际写入；
+    被节流跳过时调用方无需任何处理（本分钟已有同故事审计行，可去 flow_runs 下钻明细）。
+    """
+    from .ratelimit import check_rate_limit
+
+    allowed, _ = check_rate_limit(f"audit:{bucket}", per_minute)
+    if not allowed:
+        return False
+    write_audit(db, user, action, resource_type, resource_id, detail, ip=ip)
+    return True

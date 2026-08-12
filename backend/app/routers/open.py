@@ -19,6 +19,7 @@ import io
 import ipaddress
 import json
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -26,7 +27,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from ..audit import client_ip
+from ..audit import RESOURCE_OPEN, client_ip, write_audit, write_audit_throttled
 from ..config import settings
 from ..db import get_db
 from ..engine.dsl import Flow as FlowModel
@@ -98,6 +99,71 @@ def _record(
         request_params_masked=request_params_snapshot(params),
         output_preview=build_output_preview(output),
     )
+
+
+def _audit_open(
+    db: Session,
+    request: Request,
+    caller: tuple[str, Any],
+    *,
+    flow_id: int,
+    version: str,
+    status: str,
+    duration_ms: int,
+    action: str = "open_execute",
+) -> None:
+    """开放端口调用审计（Run32-D）：action=open_execute/open_doc，附 IP/Key/状态/耗时。
+
+    设计取舍（防 audit_logs 暴涨）：
+    - 节流：同调用方（Key 或登录用户）+ 流程每分钟最多 1 条（write_audit_throttled
+      按 bucket=open:{action}:key|user:{id}:{flow_id} 限 1 条/分钟）。开放端口是
+      外部系统高频直连入口（轮询/批处理），每次调用都写审计会随调用量线性撑表；
+      而同一调用方同一流程的连续调用是同一故事——首条已含 IP/Key/状态/耗时，
+      完整调用明细在 flow_runs（status/duration/error 全量），审计按
+      resource_id=flow_id + detail.version 即可下钻，无需逐条冗余。
+    - detail 精简：只记 IP、Key 名称/id、status（success/error/rate_limited 简记）、
+      耗时 ms、版本；不落参数值/输出（敏感 + 体积），错误详情在 flow_runs。
+    - 提交时机：独立 commit——record_run 在 _handle_open 内部已自行提交，
+      路由层审计发生在返回/抛出之后，不 commit 会随 session 关闭丢失。
+    """
+    ip = client_ip(request)
+    kind, ident = caller
+    if kind == "key":
+        bucket = f"open:{action}:key:{ident.id}:{flow_id}"
+        user = None
+        detail: dict[str, Any] = {
+            "ip": ip,
+            "key_id": ident.id,
+            "key_name": ident.name,
+            "status": status,
+            "duration_ms": duration_ms,
+            "version": version,
+        }
+    else:
+        bucket = f"open:{action}:user:{ident.id}:{flow_id}"
+        user = ident
+        detail = {
+            "ip": ip,
+            "status": status,
+            "duration_ms": duration_ms,
+            "version": version,
+        }
+    write_audit_throttled(
+        db,
+        bucket=bucket,
+        user=user,
+        action=action,
+        resource_type=RESOURCE_OPEN,
+        resource_id=flow_id,
+        detail=detail,
+        ip=ip,
+    )
+    db.commit()
+
+
+def _elapsed_ms(t0: float) -> int:
+    """路由级耗时（毫秒）：与 flow_runs.duration_ms 同量纲的端到端墙钟时间。"""
+    return int((time.perf_counter() - t0) * 1000)
 
 
 def _check_key_valid(api_key, flow_id: int, db: Session) -> None:
@@ -756,11 +822,27 @@ def open_api_post(
 ):
     # P3：公开触发端点请求体上限（DoS 防护）。Content-Length 头或已解析 body
     # 大小超限 → 413 Payload Too Large（与限流 429 区分：413 体量、429 频率）。
-    check_trigger_body(request, body)
-    remaining = _authorize(caller, flow_id, db, request, version)
-    return _handle_open(
-        db, flow_id, version, body, caller, remaining, accept, fmt, page, page_size, output, stream
+    t0 = time.perf_counter()
+    try:
+        check_trigger_body(request, body)
+        remaining = _authorize(caller, flow_id, db, request, version)
+        resp = _handle_open(
+            db, flow_id, version, body, caller, remaining, accept, fmt, page, page_size, output, stream
+        )
+    except HTTPException as exc:
+        # Run32-D：失败路径同样落审计（限流 429 / 下架 409 / 校验与执行错误 4xx/5xx），
+        # 状态简记区分：429=rate_limited（含占用中），其余=error
+        _audit_open(
+            db, request, caller, flow_id=flow_id, version=version,
+            status="rate_limited" if exc.status_code == 429 else "error",
+            duration_ms=_elapsed_ms(t0),
+        )
+        raise
+    _audit_open(
+        db, request, caller, flow_id=flow_id, version=version,
+        status="success", duration_ms=_elapsed_ms(t0),
     )
+    return resp
 
 
 @router.api_route("/{flow_id}/{version}", methods=["GET", "HEAD"])
@@ -801,10 +883,25 @@ def open_api_get(
                 stream = v.strip().lower() in ("1", "true", "yes", "on")
         else:
             params[k] = _parse_query_value(v)
-    remaining = _authorize(caller, flow_id, db, request, version)
-    return _handle_open(
-        db, flow_id, version, params, caller, remaining, accept, fmt, page, page_size, output, stream
+    t0 = time.perf_counter()
+    try:
+        remaining = _authorize(caller, flow_id, db, request, version)
+        resp = _handle_open(
+            db, flow_id, version, params, caller, remaining, accept, fmt, page, page_size, output, stream
+        )
+    except HTTPException as exc:
+        # Run32-D：失败路径同样落审计（限流 429 / 下架 409 / 校验与执行错误 4xx/5xx）
+        _audit_open(
+            db, request, caller, flow_id=flow_id, version=version,
+            status="rate_limited" if exc.status_code == 429 else "error",
+            duration_ms=_elapsed_ms(t0),
+        )
+        raise
+    _audit_open(
+        db, request, caller, flow_id=flow_id, version=version,
+        status="success", duration_ms=_elapsed_ms(t0),
     )
+    return resp
 
 
 # ============ OpenAPI 3.0 文档 ============
@@ -1059,7 +1156,23 @@ def openapi_doc(
 
     持有有效 API Key 的调用者或登录态用户均可访问（Key 不占限流额度）。
     可直接导入 Postman / 生成 SDK。
+    Run32-D：文档访问同样落审计（action=open_doc，与执行共用节流语义：
+    同调用方+流程每分钟最多 1 条）。
     """
-    _authorize_doc(caller, flow_id, db, request)
-    flow, dsl = _load_version(db, flow_id, version)
-    return _generate_openapi(flow, dsl, version)
+    t0 = time.perf_counter()
+    try:
+        _authorize_doc(caller, flow_id, db, request)
+        flow, dsl = _load_version(db, flow_id, version)
+        doc = _generate_openapi(flow, dsl, version)
+    except HTTPException as exc:
+        _audit_open(
+            db, request, caller, flow_id=flow_id, version=version,
+            status="rate_limited" if exc.status_code == 429 else "error",
+            duration_ms=_elapsed_ms(t0), action="open_doc",
+        )
+        raise
+    _audit_open(
+        db, request, caller, flow_id=flow_id, version=version,
+        status="success", duration_ms=_elapsed_ms(t0), action="open_doc",
+    )
+    return doc
