@@ -1,11 +1,17 @@
 """用户管理（仅管理员）：创建用户 / 重置密码 / 改角色 / 禁用启用 / 批量启停 /
-强制下线（Run36-A：token 撤销）/ 删除。审计不落密码。"""
+强制下线（Run36-A：token 撤销）/ 删除 / CSV 导出（Run46-B）。审计不落密码。"""
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import secrets
+from datetime import datetime
+from typing import Iterator
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ..audit import RESOURCE_USER, client_ip, write_audit
@@ -46,6 +52,95 @@ router = APIRouter(prefix="/api/users", tags=["users"])
 @router.get("", response_model=list[UserOut])
 def list_users(db: Session = Depends(get_db), _=Depends(require_admin)):
     return db.query(User).order_by(User.id).all()
+
+
+# ---------- Run46-B 用户列表导出 CSV（管理员账号盘点/审计） ----------
+
+def _export_csv_stream(rows: list[User]) -> Iterator[str]:
+    """用户行 → CSV 文本流：UTF-8 BOM + 表头先行，随后按 ~64KB 分块 yield。
+
+    - BOM（\\ufeff）：Excel 打开中文不乱码（与 audit.py 审计导出同口径）；
+    - role/enabled 用中文可读值（管理员/普通用户、启用/停用），方便盘点直读；
+    - created_at/last_login_at 用 ISO 时间串（naive UTC），last_login_at 为空
+      输出空串（从未登录），语义与列表页「从未登录」一致。
+    """
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["username", "nickname", "role", "enabled", "created_at", "last_login_at"])
+    yield "\ufeff" + buf.getvalue()
+    buf.seek(0)
+    buf.truncate(0)
+    for u in rows:
+        w.writerow(
+            [
+                u.username,
+                u.nickname or "",
+                "管理员" if u.is_admin else "普通用户",
+                "启用" if u.is_active else "停用",
+                u.created_at.isoformat() if u.created_at else "",
+                u.last_login_at.isoformat() if u.last_login_at else "",
+            ]
+        )
+        if buf.tell() > 64 * 1024:
+            yield buf.getvalue()
+            buf.seek(0)
+            buf.truncate(0)
+    if buf.tell():
+        yield buf.getvalue()
+
+
+@router.get("/export")
+def export_users(
+    request: Request,
+    keyword: str = Query(default="", description="搜索词：用户名/昵称子串（大小写不敏感），与列表页搜索框同口径"),
+    role: str = Query(default="", description="角色筛选：admin=仅管理员 / user=仅普通用户 / 空=全部"),
+    status: str = Query(default="", description="状态筛选：active=仅启用 / disabled=仅停用 / 空=全部"),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """用户列表 CSV 导出（仅管理员；Run46-B 账号盘点/审计）。
+
+    - 列 username/nickname/role/enabled/created_at/last_login_at；
+      last_login_at 直接用 User.last_login_at（W2 已落库：登录成功时更新，
+      NULL=从未登录，无需回退 audit 表）；
+    - 筛选参数与列表页前端筛选链一致（搜索 → 角色 → 状态，AND 叠加），
+      不传即全量导出；排序与列表接口一致（id 升序）；
+    - UTF-8 with BOM（utf-8-sig 语义），Excel 打开中文不乱码；
+    - 审计留痕：action=user_export，detail 带导出条数 count；
+    - 权限：非管理员 403（require_admin）。
+    """
+    q = db.query(User)
+    kw = keyword.strip()
+    if kw:
+        like = f"%{kw}%"
+        q = q.filter(or_(User.username.ilike(like), User.nickname.ilike(like)))
+    if role == "admin":
+        q = q.filter(User.is_admin.is_(True))
+    elif role == "user":
+        q = q.filter(User.is_admin.is_(False))
+    if status == "active":
+        q = q.filter(User.is_active.is_(True))
+    elif status == "disabled":
+        q = q.filter(User.is_active.is_(False))
+    rows = q.order_by(User.id).all()
+
+    write_audit(
+        db, admin, "user_export", RESOURCE_USER, None,
+        {"count": len(rows)}, ip=client_ip(request),
+    )
+    db.commit()
+
+    headers = {
+        "Content-Disposition": (
+            f'attachment; filename="users_{datetime.now():%Y%m%d_%H%M%S}.csv"'
+        ),
+        "X-DataSail-Export-Rows": str(len(rows)),
+    }
+    return StreamingResponse(
+        _export_csv_stream(rows),
+        media_type="text/csv; charset=utf-8",
+        headers=headers,
+    )
 
 
 @router.post("", response_model=UserOut, status_code=201)
