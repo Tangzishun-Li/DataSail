@@ -35,6 +35,7 @@ import type {
   UserSessionItem,
   BackupCodesOut,
   BackupCodesStatus,
+  ScheduleCalendar,
 } from '../types'
 
 const TOKEN_KEY = 'datasail_token'
@@ -1003,6 +1004,8 @@ export const scheduleApi = {
     if (tz) p.set('tz', tz)
     return api<{ cron: string; tz: string; next_runs: string[] }>(`/api/schedules/next_runs?${p}`)
   },
+  // Run43-E：调度日历（按月聚合运行分布 + 该月 next_run 落点，月历视图数据源）
+  calendar: (month: string) => api<ScheduleCalendar>(`/api/schedules/calendar?month=${month}`),
 }
 
 export const statsApi = {

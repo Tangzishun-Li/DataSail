@@ -763,3 +763,174 @@ def test_schedule_patch_version_cross_user_denied(client, external_db):
     # alice 的列表里也没有这条调度
     r = client.get("/api/schedules", headers=_auth(alice))
     assert r.json() == []
+
+
+# ---------- Run43-E：调度日历（GET /api/schedules/calendar?month=YYYY-MM） ----------
+
+def _calendar(client, token, month: str):
+    return client.get("/api/schedules/calendar", params={"month": month}, headers=_auth(token))
+
+
+def _insert_run(flow_id, schedule_id, status="ok", created_at=None, source="schedule"):
+    """直接插一条 FlowRun（created_at 缺省 = 当前时刻 UTC naive；口径与既有插库冒烟一致）。"""
+    from app import db as db_module
+    from app.models import FlowRun
+
+    with db_module.SessionLocal() as db:
+        db.add(
+            FlowRun(
+                flow_id=flow_id, version="v1", source=source, schedule_id=schedule_id,
+                status=status, duration_ms=100, error="", row_count=1,
+                created_at=created_at or datetime.now(UTC).replace(tzinfo=None),
+            )
+        )
+        db.commit()
+
+
+def _month_ym(dt=None) -> str:
+    dt = dt or datetime.now(UTC)
+    return f"{dt.year:04d}-{dt.month:02d}"
+
+
+def _shift_month(ym: str, delta: int) -> str:
+    y, m = int(ym[:4]), int(ym[5:7])
+    d = datetime(y, m + delta, 1)
+    return f"{d.year:04d}-{d.month:02d}"
+
+
+def test_calendar_aggregates_month_only_and_success_count(client, external_db):
+    """同月/跨月边界：只聚合请求月内的运行；success 只计 status=ok；schedule_ids 按日收集。"""
+    token = _login(client)
+    flow_id, _ = _setup_published_flow(client, token, external_db)
+    sid = _make_schedule(client, token, flow_id).json()["id"]
+    cur = _month_ym()
+    prev = _shift_month(cur, -1)
+    nxt = _shift_month(cur, 1)
+
+    # 本月 2 次（1 ok + 1 error）；上月 1 次 ok；下月 1 次 ok
+    _insert_run(flow_id, sid, status="ok")
+    _insert_run(flow_id, sid, status="error")
+    _insert_run(flow_id, sid, status="ok", created_at=datetime(int(prev[:4]), int(prev[5:7]), 15, 10, 0, 0))
+    _insert_run(flow_id, sid, status="ok", created_at=datetime(int(nxt[:4]), int(nxt[5:7]), 5, 10, 0, 0))
+
+    # 本月：只聚合当天两条
+    r = _calendar(client, token, cur)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["month"] == cur
+    assert len(body["days"]) == 1
+    d = body["days"][0]
+    assert d["date"] == datetime.now(UTC).strftime("%Y-%m-%d")
+    assert d["runs"] == 2
+    assert d["success"] == 1  # error 不计成功
+    assert d["schedule_ids"] == [sid]
+
+    # 上月：只见上月那条
+    r = _calendar(client, token, prev)
+    assert r.status_code == 200
+    days = r.json()["days"]
+    assert len(days) == 1
+    assert days[0]["runs"] == 1 and days[0]["success"] == 1
+    assert days[0]["date"] == f"{prev}-15"
+
+    # 下月：只见下月那条
+    r = _calendar(client, token, nxt)
+    assert r.status_code == 200
+    days = r.json()["days"]
+    assert len(days) == 1
+    assert days[0]["runs"] == 1 and days[0]["success"] == 1
+    assert days[0]["date"] == f"{nxt}-05"
+
+
+def test_calendar_next_runs_landing_points(client, external_db):
+    """next_runs：启用且落点在该月的调度出现（带 name/flow_name/date）；停用（next_run_at=None）不出现。"""
+    token = _login(client)
+    flow_id, _ = _setup_published_flow(client, token, external_db)
+    cur = _month_ym()
+    sid = _make_schedule(client, token, flow_id, cron="0 9 * * *", name="日历任务甲").json()["id"]
+    disabled = _make_schedule(client, token, flow_id, cron="0 9 * * *", name="日历任务乙").json()["id"]
+    client.patch(f"/api/schedules/{disabled}", json={"enabled": False}, headers=_auth(token))
+
+    # 固定甲的 next_run_at → 本月 20 日 01:00 UTC（每天 09:00 JST = 01:00 UTC，避免依赖当天日期）
+    from app import db as db_module
+    from app.models import FlowSchedule
+
+    with db_module.SessionLocal() as db:
+        s = db.get(FlowSchedule, sid)
+        s.next_run_at = datetime(int(cur[:4]), int(cur[5:7]), 20, 1, 0, 0)
+        db.commit()
+
+    body = _calendar(client, token, cur).json()
+    assert len(body["next_runs"]) == 1
+    nr = body["next_runs"][0]
+    assert nr["schedule_id"] == sid
+    assert nr["name"] == "日历任务甲"
+    assert nr["flow_name"] == "城市客户查询"
+    assert nr["date"] == f"{cur}-20"
+
+    # 跨月：next_run_at 拨到下月 5 号 → 本月不再出现、下月出现
+    with db_module.SessionLocal() as db:
+        s = db.get(FlowSchedule, sid)
+        s.next_run_at = datetime(int(_shift_month(cur, 1)[:4]), int(_shift_month(cur, 1)[5:7]), 5, 1, 0, 0)
+        db.commit()
+    assert _calendar(client, token, cur).json()["next_runs"] == []
+    nxt = _shift_month(cur, 1)
+    assert [x["date"] for x in _calendar(client, token, nxt).json()["next_runs"]] == [f"{nxt}-05"]
+
+
+def test_calendar_owner_isolation(client, external_db):
+    """owner 隔离：普通用户只见本人调度及本人调度产生的运行；admin 全量可见。"""
+    admin = _login(client)
+    flow_id, _ = _setup_published_flow(client, admin, external_db)
+    admin_sid = _make_schedule(client, admin, flow_id, name="管理员任务").json()["id"]
+
+    r = client.post(
+        "/api/users", json={"username": "alice", "password": "pass123456", "is_admin": False},
+        headers=_auth(admin),
+    )
+    assert r.status_code == 201, r.text
+    alice = _login(client, "alice", "pass123456")
+    alice_flow_id, _ = _setup_published_flow(client, alice, external_db)
+    alice_sid = _make_schedule(client, alice, alice_flow_id, name="个人任务").json()["id"]
+
+    cur = _month_ym()
+    _insert_run(flow_id, admin_sid, status="ok")
+    _insert_run(alice_flow_id, alice_sid, status="ok")
+    # 固定 next_run 落点（管理员 10 号 / 个人 12 号），避免依赖当天日期
+    from app import db as db_module
+    from app.models import FlowSchedule
+
+    with db_module.SessionLocal() as db:
+        db.get(FlowSchedule, admin_sid).next_run_at = datetime(int(cur[:4]), int(cur[5:7]), 10, 1, 0, 0)
+        db.get(FlowSchedule, alice_sid).next_run_at = datetime(int(cur[:4]), int(cur[5:7]), 12, 1, 0, 0)
+        db.commit()
+
+    # alice：只见自己的运行与落点
+    body = _calendar(client, alice, cur).json()
+    assert len(body["days"]) == 1
+    assert body["days"][0]["schedule_ids"] == [alice_sid]
+    assert body["days"][0]["runs"] == 1
+    assert [x["schedule_id"] for x in body["next_runs"]] == [alice_sid]
+
+    # admin：全部可见（两条运行 / 两个落点）
+    body = _calendar(client, admin, cur).json()
+    assert len(body["days"]) == 1
+    assert sorted(body["days"][0]["schedule_ids"]) == sorted([admin_sid, alice_sid])
+    assert body["days"][0]["runs"] == 2
+    assert {x["schedule_id"] for x in body["next_runs"]} == {admin_sid, alice_sid}
+
+
+def test_calendar_empty_month_and_invalid_param(client, external_db):
+    """空月：无运行且无 next_run 落点 → days/next_runs 均为空数组；非法 month 参数 → 422。"""
+    token = _login(client)
+    flow_id, _ = _setup_published_flow(client, token, external_db)
+    sid = _make_schedule(client, token, flow_id).json()["id"]
+    # 停用 → next_run_at 清空：任何月份都不会有落点
+    client.patch(f"/api/schedules/{sid}", json={"enabled": False}, headers=_auth(token))
+
+    body = _calendar(client, token, "2099-01").json()
+    assert body["month"] == "2099-01"
+    assert body["days"] == [] and body["next_runs"] == []
+
+    for bad in ["2026-13", "2026-00", "2026", "2026-1", "abc", "", "2026-08-01"]:
+        assert _calendar(client, token, bad).status_code == 422, bad

@@ -9,8 +9,9 @@ import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/u
 import { toast } from '../lib/toast'
 import { StaggerRows } from '../lib/motion'
 import { cronHumanOrNull } from '../lib/cronHuman'
+import { getSchedulesView, setSchedulesView } from '../lib/prefs'
 import { fmtTime } from '../lib/time'
-import type { FlowRun, ScheduleItem, ScheduleRun } from '../types'
+import type { FlowRun, ScheduleCalendar, ScheduleItem, ScheduleRun } from '../types'
 /* 常用 cron 快捷预设 */
 const CRON_PRESETS: { label: string; expr: string }[] = [
   { label: '每 5 分钟', expr: '*/5 * * * *' },
@@ -257,6 +258,12 @@ function SuccessRateBadge({ s }: { s: ScheduleItem }) {
   )
 }
 
+/* Run43-E：调度日历常量——月历网格（周一~周日中文列头）+ 调度颜色点。
+   颜色点按调度 id 取确定性色（同任务跨月同色，视觉可追溯）；徽标本体复用列表 badge 样式。 */
+const CALENDAR_DOT_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#ef4444', '#84cc16']
+const calendarDotColor = (id: number) => CALENDAR_DOT_COLORS[id % CALENDAR_DOT_COLORS.length]
+const WEEKDAY_HEADERS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+
 /* 最近运行弹窗内单条记录：状态徽章（成功绿/失败红/限流黄/已取消紫/运行中蓝）+ 版本 + 时间 + 耗时/行数 */
 
 /* N5：版本号 vN 转数字（v10 > v9 需数值比较，字符串比较会错） */
@@ -371,6 +378,13 @@ export default function SchedulesPage() {
   const clearFilter = () => {
     setQuery('')
     setStatusFilter('all')
+  }
+
+  /* Run43-E：视图切换（列表 / 日历），localStorage datasail:schedules_view 持久化（刷新保持，与 flows_view 同风格） */
+  const [view, setView] = useState<'list' | 'calendar'>(getSchedulesView)
+  const changeView = (v: 'list' | 'calendar') => {
+    setView(v)
+    setSchedulesView(v)
   }
 
   // 表单（新建 / 编辑共用）
@@ -511,12 +525,42 @@ export default function SchedulesPage() {
     } finally {
       if (listReqRef.current === reqId) setLoading(false)
     }
+    // Run43-E：日历视图下，增删改后的刷新同时重拉月度聚合（新运行/next_run 落点同步）
+    if (view === 'calendar') void loadCalendar()
   }
   // 挂载 + 搜索/筛选变化（防抖后）重新拉取；增删改后的刷新仍直接调 load()
   useEffect(() => {
     load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [debouncedQuery, statusFilter])
+
+  /* ---------- Run43-E：调度日历（月历视图数据） ---------- */
+  const [calMonth, setCalMonth] = useState<string>(() => {
+    const n = new Date()
+    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`
+  })
+  const [calData, setCalData] = useState<ScheduleCalendar | null>(null)
+  const [calLoading, setCalLoading] = useState(false)
+  const [calError, setCalError] = useState('')
+  const calReqRef = useRef(0)
+  const loadCalendar = async () => {
+    const reqId = ++calReqRef.current
+    setCalLoading(true)
+    setCalError('')
+    try {
+      const d = await scheduleApi.calendar(calMonth)
+      if (calReqRef.current === reqId) setCalData(d)
+    } catch (e: any) {
+      if (calReqRef.current === reqId) setCalError(e.message || '加载失败')
+    } finally {
+      if (calReqRef.current === reqId) setCalLoading(false)
+    }
+  }
+  // 切到日历视图 / 跨月切换时重新拉取（请求序号防竞态，与列表 load 同款）
+  useEffect(() => {
+    if (view === 'calendar') void loadCalendar()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, calMonth])
 
   /* Run19-E：工作台空态「新建定时任务」→ /schedules?new=1 直达新建弹窗（处理完即清参数，避免刷新重复弹） */
   const handledNewRef = useRef(false)
@@ -837,6 +881,46 @@ export default function SchedulesPage() {
     }
   }, [form.cron, form.tz, cronInvalid, tzInvalid, formOpen])
 
+  /* ---------- Run43-E：月历网格计算与交互（周一~周日；今日高亮；跨月切换 + 回到本月） ---------- */
+  const calCells = useMemo(() => {
+    const [y, m] = calMonth.split('-').map(Number)
+    const offset = (new Date(y, m - 1, 1).getDay() + 6) % 7 // 周一=0
+    const daysInMonth = new Date(y, m, 0).getDate()
+    const cells: (string | null)[] = []
+    for (let i = 0; i < offset; i++) cells.push(null)
+    for (let d = 1; d <= daysInMonth; d++) cells.push(`${calMonth}-${String(d).padStart(2, '0')}`)
+    while (cells.length % 7 !== 0) cells.push(null)
+    return cells
+  }, [calMonth])
+  const calToday = useMemo(() => {
+    const n = new Date()
+    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`
+  }, [])
+  const calIsCurrentMonth = calMonth === calToday.slice(0, 7)
+  const calMonthLabel = (() => {
+    const [y, m] = calMonth.split('-').map(Number)
+    return `${y}年${m}月`
+  })()
+  const calDayData = (date: string) => calData?.days.find((d) => d.date === date)
+  // 徽标映射回列表行（取名称/颜色点/上次运行）；搜索/状态筛选下被过滤的调度不出现在徽标里
+  const calDayBadges = (date: string) =>
+    (calDayData(date)?.schedule_ids ?? [])
+      .map((id) => items.find((i) => i.id === id))
+      .filter((s): s is ScheduleItem => Boolean(s))
+  const calDayNextRuns = (date: string) => (calData?.next_runs ?? []).filter((n) => n.date === date)
+  const calShiftMonth = (delta: number) =>
+    setCalMonth((prev) => {
+      const [y, m] = prev.split('-').map(Number)
+      const d = new Date(y, m - 1 + delta, 1)
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    })
+  // Run43-E：点日历调度徽标 → 复用「上次运行」跳转逻辑（L3 last_run_id 打开运行详情抽屉）；
+  // 无运行记录（last_run_id 缺失）时回落「最近运行」弹窗
+  const openCalendarBadge = (s: ScheduleItem) => {
+    if (s.last_run_id) openRunDetail(s, s.last_run_id)
+    else openRuns(s)
+  }
+
   const modal = editing === null ? '创建定时任务' : `编辑定时任务「${editing.name}」`
 
   return (
@@ -858,8 +942,18 @@ export default function SchedulesPage() {
         </button>
       </div>
 
-      {/* Run23-A：状态筛选（Segmented）+ 名称/流程名搜索（300ms 防抖，服务端过滤）——搜索与筛选叠加生效，与批量工具条共存 */}
+      {/* Run43-E：视图切换（列表 / 日历，localStorage 持久化）；Run23-A：状态筛选（Segmented）+ 名称/流程名搜索
+          （300ms 防抖，服务端过滤）——搜索与筛选叠加生效，列表与日历共用，与批量工具条共存 */}
       <div className="mb-4 flex flex-wrap items-center gap-3">
+        <Segmented<'list' | 'calendar'>
+          value={view}
+          onChange={changeView}
+          testIdPrefix="schedule-view"
+          options={[
+            { value: 'list', label: '列表' },
+            { value: 'calendar', label: '日历' },
+          ]}
+        />
         <Segmented<StatusFilter>
           value={statusFilter}
           onChange={setStatusFilter}
@@ -922,6 +1016,209 @@ export default function SchedulesPage() {
         <TableSkeleton rows={7} cols={8} />
       ) : error && items.length === 0 ? (
         <LoadError message={`定时任务列表加载失败：${error}`} onRetry={load} />
+      ) : view === 'calendar' ? (
+        /* ---------- Run43-E：日历视图（月历网格） ---------- */
+        <>
+          {calError && <LoadError compact message={`日历数据加载失败：${calError}`} onRetry={loadCalendar} />}
+          {items.length === 0 ? (
+            filtering ? (
+              <EmptyState
+                bare
+                compact
+                dataTestId="schedule-empty-filtered"
+                title="没有匹配的定时任务"
+                description={`${
+                  debouncedQuery.trim()
+                    ? `没有名称或关联流程匹配「${debouncedQuery.trim()}」的定时任务`
+                    : '当前状态下没有定时任务'
+                }${
+                  statusFilter !== 'all'
+                    ? `（筛选：${statusFilter === 'enabled' ? '启用' : '暂停'}）`
+                    : ''
+                }，换个关键词或筛选条件试试。`}
+                action={
+                  <button onClick={clearFilter} className="btn btn-primary" data-testid="btn-clear-filter">
+                    清除搜索和筛选
+                  </button>
+                }
+              />
+            ) : (
+              <EmptyState
+                bare
+                compact
+                dataTestId="schedule-empty"
+                title="还没有定时任务"
+                description="先发布一个流程，再新建定时任务，让它按 cron 周期自动跑起来并记录运行历史。"
+                action={
+                  <button onClick={openCreate} className="btn btn-primary" data-testid="btn-create-schedule">
+                    新建定时任务
+                  </button>
+                }
+                secondaryAction={
+                  publishedFlows.length === 0 ? (
+                    <button onClick={() => navigate('/flows')} className="btn" data-testid="btn-go-publish">
+                      去发布流程
+                    </button>
+                  ) : undefined
+                }
+              />
+            )
+          ) : (
+            <div data-testid="schedule-calendar" className="card rounded-[14px] p-4">
+              {/* 月历头部：跨月箭头 + 月份 + 回到本月（非本月时出现） */}
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="calendar-prev"
+                  onClick={() => calShiftMonth(-1)}
+                  title="上一月"
+                  aria-label="上一月"
+                  className="btn btn-ghost px-2 py-1"
+                >
+                  ‹
+                </button>
+                <button
+                  type="button"
+                  data-testid="calendar-next"
+                  onClick={() => calShiftMonth(1)}
+                  title="下一月"
+                  aria-label="下一月"
+                  className="btn btn-ghost px-2 py-1"
+                >
+                  ›
+                </button>
+                <span data-testid="calendar-month" className="min-w-[104px] text-center text-[14px] font-semibold text-[var(--text)]">
+                  {calMonthLabel}
+                  {calIsCurrentMonth && <span className="ml-1 text-[10px] font-normal text-[var(--text-3)]">本月</span>}
+                </span>
+                {!calIsCurrentMonth && (
+                  <button
+                    type="button"
+                    data-testid="calendar-today"
+                    onClick={() => setCalMonth(calToday.slice(0, 7))}
+                    className="btn px-2 py-1 text-[11px]"
+                  >
+                    回到本月
+                  </button>
+                )}
+                {calLoading && <span className="text-[11px] text-[var(--text-3)]">加载中…</span>}
+              </div>
+              {/* 周列头（周一~周日，中文星期） */}
+              <div className="grid grid-cols-7 gap-1">
+                {WEEKDAY_HEADERS.map((w) => (
+                  <div key={w} className="pb-1 text-center text-[11px] font-medium text-[var(--text-3)]">
+                    {w}
+                  </div>
+                ))}
+              </div>
+              {/* 月历网格：每格 = 日号 + 当日运行调度徽标 + 运行次数/成功率小字 + 下次运行落点 */}
+              <div className="grid grid-cols-7 gap-1">
+                {calCells.map((date, idx) =>
+                  date === null ? (
+                    <div key={`pad-${idx}`} className="min-h-[92px] rounded-lg border border-transparent p-1.5" />
+                  ) : (
+                    <div
+                      key={date}
+                      data-testid={`calendar-day-${date}`}
+                      className={`min-h-[92px] rounded-lg border p-1.5 ${
+                        date === calToday
+                          ? 'border-[var(--accent)] bg-[var(--accent)]/[0.05] ring-1 ring-[var(--accent)]/30'
+                          : 'border-[var(--border)]'
+                      }`}
+                    >
+                      <div
+                        className={`text-[11px] tnum ${
+                          date === calToday ? 'font-semibold text-[var(--accent)]' : 'text-[var(--text-2)]'
+                        }`}
+                      >
+                        {Number(date.slice(8, 10))}
+                      </div>
+                      {(() => {
+                        const day = calDayData(date)
+                        const badges = calDayBadges(date)
+                        const nexts = calDayNextRuns(date)
+                        return (
+                          <>
+                            {/* 当日有运行的调度徽标（名称截断 + 颜色点复用 badge 样式；点击打开运行详情） */}
+                            {badges.length > 0 && (
+                              <div className="mt-1 flex flex-col gap-0.5">
+                                {badges.slice(0, 3).map((s) => (
+                                  <button
+                                    key={s.id}
+                                    type="button"
+                                    data-testid={`calendar-badge-${s.id}`}
+                                    onClick={() => openCalendarBadge(s)}
+                                    title={`${s.name} · ${s.flow_name}（点击查看运行详情）`}
+                                    className="badge flex items-center gap-1 overflow-hidden whitespace-nowrap text-[10px] transition-colors hover:brightness-125"
+                                  >
+                                    <span
+                                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                      style={{ background: calendarDotColor(s.id) }}
+                                    />
+                                    <span className="truncate">{s.name}</span>
+                                  </button>
+                                ))}
+                                {badges.length > 3 && (
+                                  <div className="text-[10px] text-[var(--text-3)]">+{badges.length - 3} 个任务</div>
+                                )}
+                              </div>
+                            )}
+                            {/* 当日运行次数 / 成功率小字（聚合数据来自 GET /api/schedules/calendar） */}
+                            {day && day.runs > 0 && (
+                              <div data-testid="calendar-day-stats" className="mt-1 text-[10px] tnum text-[var(--text-3)]">
+                                {day.runs} 次 · 成功率 {Math.round((day.success / day.runs) * 100)}%
+                              </div>
+                            )}
+                            {/* 该月 next_run 落点（下次运行徽标） */}
+                            {nexts.map((n) => (
+                              <div
+                                key={n.schedule_id}
+                                data-testid={`calendar-next-${n.schedule_id}`}
+                                title={`下次运行：${n.name}（${n.flow_name || `#${n.schedule_id}`}）`}
+                                className="mt-0.5 flex items-center gap-1 overflow-hidden whitespace-nowrap text-[10px] text-[var(--text-info)]"
+                              >
+                                <svg
+                                  width="8"
+                                  height="8"
+                                  viewBox="0 0 16 16"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="1.6"
+                                  strokeLinecap="round"
+                                  className="shrink-0"
+                                >
+                                  <circle cx="8" cy="8" r="6.2" />
+                                  <path d="M8 4.6V8l2.4 1.6" />
+                                </svg>
+                                <span className="truncate">{n.name}</span>
+                              </div>
+                            ))}
+                          </>
+                        )
+                      })()}
+                    </div>
+                  ),
+                )}
+              </div>
+              {/* 空月提示：该月既无运行也无 next_run 落点 */}
+              {!calLoading && calData && calData.days.length === 0 && calData.next_runs.length === 0 && (
+                <div data-testid="calendar-empty" className="mt-4 rounded-lg border border-dashed border-[var(--border)] py-8 text-center">
+                  <div className="text-[13px] text-[var(--text-2)]">{calMonth} 没有运行记录，也没有调度计划落在本月</div>
+                  <div className="mt-1 text-[11px] text-[var(--text-3)]">切换其他月份可查看历史运行分布</div>
+                  {!calIsCurrentMonth && (
+                    <button
+                      type="button"
+                      onClick={() => setCalMonth(calToday.slice(0, 7))}
+                      className="btn btn-primary mt-3 px-3 py-1.5 text-[12px]"
+                    >
+                      回到本月
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </>
       ) : (
         <div className="card overflow-x-auto rounded-[14px]">
           {/* K3 批量工具栏：选中后出现（Run22-A 新增「立即执行」，空选择时不渲染即天然禁用） */}
