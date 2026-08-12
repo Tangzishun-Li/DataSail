@@ -12,6 +12,18 @@ from .security import decrypt_secret
 DEFAULT_CONNECT_TIMEOUT = 10
 
 
+def _effective_connect_timeout(ds) -> int:
+    """Run39-E 连接超时（秒）：options.connect_timeout 优先，缺省/非法值回退默认。
+
+    API 层已校验 1-300 正整数；此处防御存量/直写库的脏值（与 API 同语义：仅 int
+    有效，bool 是 int 子类需排除，float/str 一律回退默认）。
+    """
+    raw = (ds.options or {}).get("connect_timeout")
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        return DEFAULT_CONNECT_TIMEOUT
+    return raw
+
+
 def build_engine_from_record(ds) -> object:
     """根据 DataSource ORM 记录构建 engine。db_type: mysql / postgresql / sqlite
 
@@ -24,10 +36,11 @@ def build_engine_from_record(ds) -> object:
     passwd = quote_plus(pwd)
     # W1 SQL 护栏：连接超时（秒）走 URL query 参数——pymysql/psycopg 都会把 query
     # 并入连接参数（connect_timeout 覆盖 TCP 握手/认证阶段）。SQLite 本地文件无连接超时。
+    connect_timeout = _effective_connect_timeout(ds)
     if ds.db_type == "mysql":
-        url = f"mysql+pymysql://{user}:{passwd}@{ds.host}:{ds.port or 3306}/{quote_plus(ds.database)}?charset=utf8mb4&connect_timeout={DEFAULT_CONNECT_TIMEOUT}"
+        url = f"mysql+pymysql://{user}:{passwd}@{ds.host}:{ds.port or 3306}/{quote_plus(ds.database)}?charset=utf8mb4&connect_timeout={connect_timeout}"
     elif ds.db_type == "postgresql":
-        url = f"postgresql+psycopg://{user}:{passwd}@{ds.host}:{ds.port or 5432}/{quote_plus(ds.database)}?connect_timeout={DEFAULT_CONNECT_TIMEOUT}"
+        url = f"postgresql+psycopg://{user}:{passwd}@{ds.host}:{ds.port or 5432}/{quote_plus(ds.database)}?connect_timeout={connect_timeout}"
     elif ds.db_type == "sqlite":
         url = f"sqlite:///{ds.options.get('path', ds.database)}"
     else:
