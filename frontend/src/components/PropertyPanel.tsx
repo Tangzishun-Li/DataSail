@@ -2507,6 +2507,108 @@ function HttpSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCf
         type="number"
         hint="响应解析：JSON 数组 → 多行；JSON 对象 → 单行。"
       />
+      <Section title="分页抓取" accent="#8b5cf6" defaultOpen={false}>
+        <SelectField
+          label="分页模式"
+          value={cfg.pagination ?? 'none'}
+          options={['none', 'offset', 'cursor', 'next_url']}
+          optionLabels={{
+            none: '关闭（单次请求）',
+            offset: '偏移 offset（offset + page_size）',
+            cursor: '游标 cursor',
+            next_url: '下一页 URL next_url',
+          }}
+          onChange={(v) => patchCfg({ pagination: v })}
+        />
+        {cfg.pagination && cfg.pagination !== 'none' && (
+          <>
+            {cfg.pagination === 'offset' && (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  <Input
+                    label="页大小 page_size"
+                    value={cfg.page_size ?? 0}
+                    onChange={(v) => patchCfg({ page_size: Math.max(0, Number(v) || 0) })}
+                    type="number"
+                    hint="0 = 用接口默认页大小"
+                  />
+                  <Input
+                    label="最大页数"
+                    value={cfg.max_pages ?? 10}
+                    onChange={(v) => patchCfg({ max_pages: Math.min(100, Math.max(1, Number(v) || 10)) })}
+                    type="number"
+                    hint="循环上限（1-100），防死循环"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <Input
+                    label="偏移参数名"
+                    value={cfg.offset_param ?? 'offset'}
+                    onChange={(v) => patchCfg({ offset_param: v })}
+                    mono
+                    hint="如 offset"
+                  />
+                  <Input
+                    label="每页条数参数名"
+                    value={cfg.page_size_param ?? 'limit'}
+                    onChange={(v) => patchCfg({ page_size_param: v })}
+                    mono
+                    hint="limit / page_size"
+                  />
+                </div>
+                <Input
+                  label="页码参数名（可选）"
+                  value={cfg.page_param ?? ''}
+                  onChange={(v) => patchCfg({ page_param: v })}
+                  mono
+                  placeholder="page"
+                  hint="填了按页码 1/2/3… 翻页（如 ?page=1）；留空按 offset 偏移翻页。"
+                />
+              </>
+            )}
+            {cfg.pagination === 'cursor' && (
+              <div className="grid grid-cols-2 gap-2">
+                <Input
+                  label="游标参数名"
+                  value={cfg.cursor_param ?? 'cursor'}
+                  onChange={(v) => patchCfg({ cursor_param: v })}
+                  mono
+                  hint="如 cursor"
+                />
+                <Input
+                  label="最大页数"
+                  value={cfg.max_pages ?? 10}
+                  onChange={(v) => patchCfg({ max_pages: Math.min(100, Math.max(1, Number(v) || 10)) })}
+                  type="number"
+                  hint="循环上限（1-100），防死循环"
+                />
+              </div>
+            )}
+            {cfg.pagination === 'next_url' && (
+              <>
+                <Input
+                  label="下一页 URL 路径（可选）"
+                  value={cfg.next_url_path ?? ''}
+                  onChange={(v) => patchCfg({ next_url_path: v })}
+                  mono
+                  placeholder="data.next"
+                  hint="点分路径；留空自动探测 next / next_url / links.next。"
+                />
+                <Input
+                  label="最大页数"
+                  value={cfg.max_pages ?? 10}
+                  onChange={(v) => patchCfg({ max_pages: Math.min(100, Math.max(1, Number(v) || 10)) })}
+                  type="number"
+                  hint="循环上限（1-100），防死循环"
+                />
+              </>
+            )}
+            <div className="rounded-md border border-[#8b5cf6]/30 bg-[#8b5cf6]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-2)]">
+              每页结果全部拼接；累计超 5 万行自动截断；游标/下一页 URL 为空即停止。
+            </div>
+          </>
+        )}
+      </Section>
     </>
   )
 }
