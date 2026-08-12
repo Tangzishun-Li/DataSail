@@ -502,30 +502,37 @@ export function Segmented<T extends string | number>({
   )
 }
 
-/* ---------- 开关 Toggle（替换所有原生 checkbox） ---------- */
+/* ---------- 开关 Toggle（替换所有原生 checkbox；disabled 用于权限被拒等不可用态） ---------- */
 export function Toggle({
   checked,
   onChange,
   title,
+  disabled,
 }: {
   checked: boolean
   onChange: (v: boolean) => void
   title?: string
+  disabled?: boolean
 }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
+      aria-disabled={disabled}
       title={title}
+      disabled={disabled}
       onClick={(e) => {
         e.stopPropagation()
+        if (disabled) return
         onChange(!checked)
       }}
       className={`relative h-[18px] w-[32px] shrink-0 rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent)_40%,transparent)] motion-reduce:transition-none ${
-        checked
-          ? 'bg-[var(--accent)] shadow-[0_0_10px_color-mix(in_srgb,var(--accent)_40%,transparent)]'
-          : 'bg-[color-mix(in_srgb,var(--border)_80%,white)]'
+        disabled
+          ? 'cursor-not-allowed opacity-40'
+          : checked
+            ? 'bg-[var(--accent)] shadow-[0_0_10px_color-mix(in_srgb,var(--accent)_40%,transparent)]'
+            : 'bg-[color-mix(in_srgb,var(--border)_80%,white)]'
       }`}
     >
       <span
