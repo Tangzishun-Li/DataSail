@@ -187,12 +187,20 @@ def patch_user(
     if user.id == admin.id and (body.is_admin is False or body.is_active is False):
         raise HTTPException(status_code=400, detail="不能对自己降权或禁用")
     changed: list[str] = []
+    revoked_sessions = 0
     if body.password is not None:
         # Run46-D：统一密码策略校验（管理员选定的新密码同样受策略约束）
         err = validate_password(db, body.password)
         if err:
             raise HTTPException(status_code=422, detail=err)
         user.password_hash = hash_password(body.password)
+        # Run48-C：管理员重置密码 = 强制失效该用户全部会话（token_version+1 +
+        # 删全部会话行，与 revoke-sessions 同语义）——旧 JWT（含无 sid 旧格式）
+        # 一律 401，被重置者必须用新密码重新登录；重置不清 must_change_password（O4）。
+        user.token_version = (user.token_version or 0) + 1
+        revoked_sessions = db.query(UserSession).filter(
+            UserSession.user_id == user.id
+        ).delete(synchronize_session=False)
         # O4：管理员重置密码【不】清强制改密标志——重置后的密码由管理员选定并传达，
         # 被重置者下次登录仍需自行改密，避免「管理员知晓的密码」长期有效。
         changed.append("password")
@@ -202,10 +210,14 @@ def patch_user(
     if body.is_active is not None:
         user.is_active = body.is_active
         changed.append("is_active")
-    # 密码只记「是否被重置」，值不落库
+    # 密码只记「是否被重置」，值不落库；Run48-C：重置导致会话全失效时 detail 带
+    # revoked_sessions 计数（与 me.py change_password 审计同口径）
+    detail = {"username": user.username, "changed": changed}
+    if "password" in changed:
+        detail["revoked_sessions"] = revoked_sessions
     write_audit(
         db, admin, "update", "user", user.id,
-        {"username": user.username, "changed": changed}, ip=client_ip(request),
+        detail, ip=client_ip(request),
     )
     db.commit()
     db.refresh(user)
