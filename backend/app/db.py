@@ -150,6 +150,8 @@ _MIGRATE_COLUMNS = {
         "tz": "VARCHAR(64) NOT NULL DEFAULT 'Asia/Shanghai'",
         # Run41-B：调度链下游流程（存量库补列；NULL = 不触发下游，升级零行为变化）
         "downstream_flow_id": "INTEGER",
+        # Run44-B：跳过下一次运行（存量库补列；默认 0 = 不跳过，升级零行为变化）
+        "skip_next_run": "BOOLEAN NOT NULL DEFAULT 0",
     },
     # L1（Run 19）：Webhook 投递签名密钥（Fernet 加密存储 + 展示前缀）
     # Run39-B：连续失败熔断计数（存量库补列；默认 0 = 无失败，升级不误伤存量 Webhook）

@@ -26,7 +26,8 @@ router = APIRouter(prefix="/api/notifications", tags=["notifications"])
 # Run36-A：system = 管理员强制下线等系统级事件（users.revoke_user_sessions 写入）
 # Run39-B：webhook_auto_disabled = Webhook 连续失败达阈值自动停用（熔断）
 # Run41-E：row_change = 调度运行行数差异告警（scheduler._maybe_notify_row_change 写入）
-VALID_KINDS = {"schedule_failed", "schedule_auto_paused", "webhook_auto_disabled", "key_expiring", "run_failed", "system", "row_change"}
+# Run44-B：schedule_skipped = 调度跳过下一次运行被 cron 触发消费（scheduler.tick_due_schedules 写入）
+VALID_KINDS = {"schedule_failed", "schedule_auto_paused", "webhook_auto_disabled", "key_expiring", "run_failed", "system", "row_change", "schedule_skipped"}
 
 
 def _check_kind(kind: str | None) -> None:

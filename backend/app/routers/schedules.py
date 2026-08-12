@@ -24,7 +24,7 @@ from ..scheduler import (
     validate_cron,
     validate_tz,
 )
-from ..schemas import ScheduleCreate, ScheduleOut, SchedulePatch
+from ..schemas import ScheduleCreate, ScheduleOut, SchedulePatch, ScheduleSkipPatch
 from ..settings_store import get_schedule_auto_pause_threshold
 from .deps import get_current_user, get_owned_or_404
 
@@ -75,6 +75,8 @@ def _row(
         # 与 L3 last_status 徽标同口径；0 运行 → 双双为 0，前端显示「—」）
         "run_count": run_count,
         "success_count": success_count,
+        # Run44-B：跳过下一次运行（True = 下一次 cron 触发将被跳过，触发后自动清除）
+        "skip_next_run": bool(s.skip_next_run),
         "next_run_at": s.next_run_at.isoformat() if s.next_run_at else None,
         # L3：上次运行反馈。duration_ms → 秒（保留 1 位小数）
         "last_run_at": last_run.created_at.isoformat() if last_run and last_run.created_at else None,
@@ -472,6 +474,38 @@ def patch_schedule(
         },
         ip=client_ip(request),
     )
+    db.commit()
+    db.refresh(s)
+    flow = db.get(Flow, s.flow_id)
+    return _row(
+        db, s, flow.name if flow else "", _latest_run_map(db, [s.id]).get(s.id),
+        flow.current_version if flow else "", run_stats=_run_stats_map(db, [s.id]).get(s.id),
+    )
+
+
+@router.patch("/{schedule_id}/skip-next", response_model=ScheduleOut)
+def patch_schedule_skip_next(
+    schedule_id: int,
+    body: ScheduleSkipPatch,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run44-B：设置/取消「跳过下一次运行」（维护窗口/节假日单次跳过）。
+
+    - 幂等：skip 与当前状态一致时直接返回当前状态（不重复落审计）；
+    - 权限沿用 owner/admin 隔离（get_owned_or_404，无权/不存在统一 404）；
+    - 标记由调度 tick 的下次 cron 触发消费（跳过本次执行并自动清除），
+      手动「立即运行」不消费——见 scheduler.tick_due_schedules 的 Run44-B 分支。
+    """
+    s = get_owned_or_404(db, FlowSchedule, schedule_id, user)
+    if bool(s.skip_next_run) != body.skip:
+        s.skip_next_run = body.skip
+        write_audit(
+            db, user, "schedule_skip_next", "schedule", s.id,
+            {"name": s.name, "skip": body.skip},
+            ip=client_ip(request),
+        )
     db.commit()
     db.refresh(s)
     flow = db.get(Flow, s.flow_id)

@@ -414,6 +414,8 @@ export default function SchedulesPage() {
   const [runsLoading, setRunsLoading] = useState(false)
   const [runsError, setRunsError] = useState('')
   const [runningId, setRunningId] = useState<number | null>(null)
+  // Run44-B：跳过下一次运行（行内按钮处理中状态；维护窗口/节假日单次跳过）
+  const [skipBusyId, setSkipBusyId] = useState<number | null>(null)
 
   // K3：多选批量启停 / 删除
   const [selected, setSelected] = useState<Set<number>>(new Set())
@@ -720,6 +722,22 @@ export default function SchedulesPage() {
       toast.error(`运行失败：${err.message}`)
     } finally {
       setRunningId(null)
+    }
+  }
+
+  // Run44-B：跳过下一次运行（幂等设置/取消；标记由下次 cron 触发消费并自动清除，
+  // 手动「立即运行」不消费——语义恒指向下一次 cron 触发）
+  const toggleSkipNext = async (s: ScheduleItem) => {
+    setSkipBusyId(s.id)
+    try {
+      const next = !s.skip_next_run
+      await scheduleApi.skipNext(s.id, next)
+      toast.success(next ? `已设置「${s.name}」跳过下一次运行` : `已取消「${s.name}」跳过`)
+      await load()
+    } catch (err: any) {
+      toast.error(err.message)
+    } finally {
+      setSkipBusyId(null)
     }
   }
 
@@ -1340,17 +1358,47 @@ export default function SchedulesPage() {
                     )}
                   </td>
                   <td>
-                    {s.next_run_at ? (
-                      <span className="badge badge-blue flex items-center gap-1.5 whitespace-nowrap">
-                        <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-                          <circle cx="8" cy="8" r="6.2" />
-                          <path d="M8 4.6V8l2.4 1.6" />
-                        </svg>
-                        {fmtTime(s.next_run_at)}
-                      </span>
-                    ) : (
-                      <span className="text-[12px] text-[var(--text-3)]">—</span>
-                    )}
+                    {/* Run44-B：下次运行列——已设置跳过时 next_run 后跟 ⏭ 已跳过徽标
+                        （触发消费后自动消失）；行内「跳过下次/取消跳过」按钮（仅启用时
+                        有意义——停用任务不会触发，按钮隐藏） */}
+                    <div className="flex flex-col items-start gap-1">
+                      {s.next_run_at ? (
+                        <span className="badge badge-blue flex items-center gap-1.5 whitespace-nowrap">
+                          <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+                            <circle cx="8" cy="8" r="6.2" />
+                            <path d="M8 4.6V8l2.4 1.6" />
+                          </svg>
+                          {fmtTime(s.next_run_at)}
+                          {s.skip_next_run && (
+                            <span
+                              data-testid={`schedule-skipped-${s.id}`}
+                              className="flex items-center gap-0.5 text-[var(--text-warn)]"
+                              title="已设置跳过下一次运行：本次 cron 触发将被跳过（触发后自动恢复）"
+                            >
+                              <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                                <path d="m4 5 8 7-8 7V5Z" />
+                                <path d="m13 5 8 7-8 7V5Z" />
+                              </svg>
+                              已跳过
+                            </span>
+                          )}
+                        </span>
+                      ) : (
+                        <span className="text-[12px] text-[var(--text-3)]">—</span>
+                      )}
+                      {s.enabled && (
+                        <button
+                          type="button"
+                          data-testid={`btn-skip-next-${s.id}`}
+                          onClick={() => toggleSkipNext(s)}
+                          disabled={skipBusyId === s.id}
+                          title={s.skip_next_run ? '取消跳过下一次运行' : '跳过下一次 cron 触发（维护窗口/节假日用，触发后自动恢复）'}
+                          className="btn btn-ghost px-1.5 py-0.5 text-[10px]"
+                        >
+                          {skipBusyId === s.id ? '处理中…' : s.skip_next_run ? '取消跳过' : '跳过下次'}
+                        </button>
+                      )}
+                    </div>
                   </td>
                   <td>
                     <LastRunCell s={s} onOpen={(runId) => openRunDetail(s, runId)} />

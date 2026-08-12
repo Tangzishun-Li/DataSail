@@ -113,6 +113,18 @@ const NOTIFICATION_KIND_META: Record<
       </svg>
     ),
   },
+  // Run44-B：调度「跳过下一次运行」被 cron 触发消费（信息蓝快进图标，与 system 区分）
+  schedule_skipped: {
+    label: KIND_LABELS.schedule_skipped,
+    color: '#60a5fa',
+    bg: 'rgba(96,165,250,0.12)',
+    icon: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <path d="m4 5 8 7-8 7V5Z" />
+        <path d="m13 5 8 7-8 7V5Z" />
+      </svg>
+    ),
+  },
 }
 
 /**
@@ -173,6 +185,7 @@ export default function NotificationCenter() {
     webhook_auto_disabled: 0,
     run_failed: 0,
     row_change: 0,
+    schedule_skipped: 0,
     key_expiring: 0,
     system: 0,
   })
@@ -223,6 +236,7 @@ export default function NotificationCenter() {
         webhook_auto_disabled: 0,
         run_failed: 0,
         row_change: 0,
+        schedule_skipped: 0,
         key_expiring: 0,
         system: 0,
       }
@@ -554,7 +568,7 @@ export default function NotificationCenter() {
     setFreshIds(new Set())
     setFlashIds(new Set())
     setCount(0)
-    setKindCounts({ schedule_failed: 0, schedule_auto_paused: 0, webhook_auto_disabled: 0, run_failed: 0, row_change: 0, key_expiring: 0, system: 0 }) // 后端 read-all 全局生效
+    setKindCounts({ schedule_failed: 0, schedule_auto_paused: 0, webhook_auto_disabled: 0, run_failed: 0, row_change: 0, schedule_skipped: 0, key_expiring: 0, system: 0 }) // 后端 read-all 全局生效
     try {
       await notificationsApi.markAllRead()
     } catch {

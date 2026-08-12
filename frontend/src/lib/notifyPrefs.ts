@@ -18,13 +18,14 @@ export type NotificationKind = NotificationItem['kind']
 
 /** 现有 kind 集合（与后端 notify.py 写入的种类对齐，顺序即设置页 / 通知中心展示顺序；
  *  Run36-A：system = 管理员强制下线等系统事件；Run39-B：webhook_auto_disabled；
- *  Run41-E：row_change = 调度运行行数差异告警） */
+ *  Run41-E：row_change = 调度运行行数差异告警；Run44-B：schedule_skipped） */
 export const NOTIFICATION_KINDS: NotificationKind[] = [
   'schedule_failed',
   'schedule_auto_paused',
   'webhook_auto_disabled',
   'run_failed',
   'row_change',
+  'schedule_skipped',
   'key_expiring',
   'system',
 ]
@@ -36,6 +37,7 @@ export const KIND_LABELS: Record<NotificationKind, string> = {
   webhook_auto_disabled: 'Webhook 自动停用',
   run_failed: '运行失败',
   row_change: '行数异常',
+  schedule_skipped: '跳过运行',
   key_expiring: 'API Key 预警',
   system: '系统通知',
 }
@@ -63,6 +65,7 @@ export function defaultKindPrefs(): KindPrefs {
     webhook_auto_disabled: true,
     run_failed: true,
     row_change: true,
+    schedule_skipped: true,
     key_expiring: true,
     system: true,
   }

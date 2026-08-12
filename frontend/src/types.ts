@@ -482,7 +482,8 @@ export interface RunDiff {
 export interface NotificationItem {
   id: number
   // Run41-E：row_change = 调度运行行数差异告警（数据对账）
-  kind: 'schedule_failed' | 'schedule_auto_paused' | 'webhook_auto_disabled' | 'key_expiring' | 'run_failed' | 'system' | 'row_change'
+  // Run44-B：schedule_skipped = 调度「跳过下一次运行」被 cron 触发消费
+  kind: 'schedule_failed' | 'schedule_auto_paused' | 'webhook_auto_disabled' | 'key_expiring' | 'run_failed' | 'system' | 'row_change' | 'schedule_skipped'
   title: string
   body: string
   flow_id: number | null
@@ -527,6 +528,8 @@ export interface ScheduleItem {
   /** Run32-F：累计运行统计（该调度触发产生的运行数 / 成功数，成功 = status=ok；0 运行 → 双双 0） */
   run_count: number
   success_count: number
+  /** Run44-B：跳过下一次运行（True = 下一次 cron 触发将被跳过，触发后自动清除） */
+  skip_next_run: boolean
   next_run_at: string | null
   /** L3：上次运行反馈（数据治理闭环）。last_status 取值 None（从未运行）/ running / ok / error / rate_limited / cancelled */
   last_run_at: string | null
