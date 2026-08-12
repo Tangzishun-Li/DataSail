@@ -12,6 +12,10 @@
 - POST /api/flows/{flow_id}/testcases/import：用例集导入（Run45-C，按名 upsert，
   非法单条跳过不阻断整批）
 
+Run46-E：回归失败站内通知——run-all 有失败/错误用例、或单用例运行失败时，
+通知当前用户（kind=testcase_failed，title 含流程名，body 汇总失败 N/总 M +
+失败用例名列表；1h 同 kind+title 去重；仅站内不推外部渠道，Q1 外部推送范围外）。
+
 对比口径：输出记录列表逐条逐字段比较（顺序敏感）；期望与实际的
 「记录数」和「首条差异」都会返回，方便定位回归。
 """
@@ -27,6 +31,7 @@ from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..engine.dsl import Flow as FlowModel
 from ..models import Flow, FlowTestCase, User
+from ..notify import notify_testcase_failed
 from ..runner import build_engine, build_flow_model
 from .deps import get_current_user, get_owned_or_404
 
@@ -306,7 +311,10 @@ def run_testcase(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """跑单个用例：用当前草稿 DSL 执行，与期望输出对比。结果落库（W3）。"""
+    """跑单个用例：用当前草稿 DSL 执行，与期望输出对比。结果落库（W3）。
+
+    失败（执行错误 / 与期望不符）→ 站内通知当前用户（Run46-E，kind=testcase_failed）。
+    """
     c = get_owned_or_404(db, FlowTestCase, case_id, user)
     flow = get_owned_or_404(db, Flow, c.flow_id, user)
     r = _run_case(db, flow, c.params or {})
@@ -315,10 +323,16 @@ def run_testcase(
     if r["error"]:
         c.last_pass = False
         db.commit()
+        # Run46-E：单用例运行失败 → 站内通知（1h 同 kind+title 去重由 notify 负责）
+        notify_testcase_failed(db, flow, failed=1, total=1, failed_names=[c.name])
+        db.commit()
         return {"id": c.id, "name": c.name, "pass": False, "error": r["error"], "duration_ms": r["duration_ms"]}
     cmp = _compare(r["records"] or [], c.expected)
     c.last_pass = cmp["pass"]
     db.commit()
+    if not cmp["pass"]:
+        notify_testcase_failed(db, flow, failed=1, total=1, failed_names=[c.name])
+        db.commit()
     return {
         "id": c.id,
         "name": c.name,
@@ -335,7 +349,11 @@ def run_all_testcases(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """一键回归：全部用例按顺序执行并对比，返回逐用例结果 + 汇总。结果落库（W3）。"""
+    """一键回归：全部用例按顺序执行并对比，返回逐用例结果 + 汇总。结果落库（W3）。
+
+    有失败/错误用例 → 站内通知当前用户（Run46-E，kind=testcase_failed，
+    body 汇总失败 N/总 M + 失败用例名列表，最多列 5 个）；全绿不通知。
+    """
     flow = get_owned_or_404(db, Flow, flow_id, user)
     if not flow.dsl.get("nodes"):
         raise HTTPException(status_code=400, detail="流程为空，无法回归：请先添加节点")
@@ -360,9 +378,21 @@ def run_all_testcases(
         c.last_pass = res["pass"]
         c.last_run_at = now
     db.commit()
+    failed_count = sum(1 for r in results if not r["pass"])
+    # Run46-E：有失败 → 站内通知当前用户（全绿 / 无用例不通知；1h 同 kind+title
+    # 去重由 notify 负责，窗口内反复回归失败不刷屏）
+    if failed_count > 0:
+        notify_testcase_failed(
+            db,
+            flow,
+            failed=failed_count,
+            total=len(results),
+            failed_names=[r["name"] for r in results if not r["pass"]],
+        )
+        db.commit()
     return {
         "total": len(results),
         "passed": sum(1 for r in results if r["pass"]),
-        "failed": sum(1 for r in results if not r["pass"]),
+        "failed": failed_count,
         "results": results,
     }

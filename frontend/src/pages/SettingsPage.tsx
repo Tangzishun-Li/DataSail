@@ -57,12 +57,14 @@ const TABS: { value: Tab; label: string; hint: string }[] = [
 /** Run31-E：通知类型说明（设置页展示）；Run36-A：system = 强制下线等系统事件；
  *  Run39-B：webhook_auto_disabled = Webhook 连续失败自动停用熔断；
  *  Run41-E：row_change = 调度运行行数差异告警（数据对账）；
- *  Run44-B：schedule_skipped = 调度跳过下一次运行（维护窗口/节假日） */
+ *  Run44-B：schedule_skipped = 调度跳过下一次运行（维护窗口/节假日）；
+ *  Run46-E：testcase_failed = 测试用例回归失败（一键回归 / 单用例运行） */
 const NOTIFY_KIND_DESC: Record<NotificationKind, string> = {
   schedule_failed: '定时任务执行失败且重试耗尽',
   schedule_auto_paused: '连续失败达阈值自动暂停（熔断）',
   webhook_auto_disabled: 'Webhook 连续失败达阈值自动停用（熔断）',
   run_failed: '开放端口调用运行失败',
+  testcase_failed: '测试用例一键回归 / 单用例运行有失败用例',
   row_change: '调度运行行数与上次成功运行差异超阈值（数据对账）',
   schedule_skipped: '定时任务跳过下一次运行（维护窗口/节假日单次跳过）',
   key_expiring: 'API Key 即将过期或用量预警',
