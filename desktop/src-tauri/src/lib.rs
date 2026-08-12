@@ -36,6 +36,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::webview::PageLoadEvent;
 use tauri::{Manager, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 
 /// 持久化的窗口几何状态（逻辑像素；maximized 单独标记，
 /// x/y/width/height 始终是普通（未最大化）窗口的边界）。
@@ -231,6 +232,34 @@ fn set_api_base(app: tauri::AppHandle, base: String) -> Result<String, String> {
     Ok(normalized)
 }
 
+/// 读取开机自启状态（Run39-D）：透传 tauri-plugin-autostart 的 is_enabled。
+/// macOS 走 LaunchAgent（~/Library/LaunchAgents）、Windows 走注册表 Run 键、
+/// Linux 走 ~/.config/autostart 目录；失败返回 Err(中文提示，供前端 toast)。
+#[tauri::command]
+fn get_autostart(app: tauri::AppHandle) -> Result<bool, String> {
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|e| format!("读取开机自启状态失败：{e}"))
+}
+
+/// 设置开机自启（Run39-D）：enable/disable 写盘后回读真实状态返回
+/// （前端据此同步开关，避免「显示已开实则未生效」的错觉）。
+#[tauri::command]
+fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
+    if enabled {
+        app.autolaunch()
+            .enable()
+            .map_err(|e| format!("开启开机自启失败：{e}"))?;
+    } else {
+        app.autolaunch()
+            .disable()
+            .map_err(|e| format!("关闭开机自启失败：{e}"))?;
+    }
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|e| format!("读取开机自启状态失败：{e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,10 +372,18 @@ pub fn run() {
         // Run34-A：桌面端系统通知（调度失败/Key 预警等经前端 notifyPrefs 的
         // plugin:notification|notify 直调触发；权限见 capabilities/default.json 的 notification:default）
         .plugin(tauri_plugin_notification::init())
+        // Run39-D：开机自启（macOS LaunchAgent / Windows 注册表 / Linux autostart 目录；
+        // 前端经 get_autostart / set_autostart 命令读写，权限见 capabilities/default.json 的 autostart:default）
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![]),
+        ))
         .invoke_handler(tauri::generate_handler![
             get_api_base,
             set_api_base,
-            log_msg
+            log_msg,
+            get_autostart,
+            set_autostart
         ])
         .setup(|app| {
             // 唤醒线程：持有 listener 克隆，任一新连接（第二个实例的 connect）
