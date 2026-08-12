@@ -281,7 +281,11 @@ def build_engine(db: Session, user: Any = None, cancel_check: Callable[[], bool]
     q = db.query(DataSource)
     if user is not None and not user.is_admin:
         q = q.filter(DataSource.owner_id == user.id)
-    engine_map = build_engine_map(q.all())
+    ds_rows = q.all()
+    engine_map = build_engine_map(ds_rows)
+    # Run40-E 数据源级脱敏：datasource_id -> mask_fields 模式列表（精确列名/glob），
+    # 引擎在输出层统一打码（计算链保持原始值）
+    mask_map: dict[int, list[str]] = {ds.id: ds.mask_fields or [] for ds in ds_rows}
 
     def provider(ds_id: int):
         # P1-4：模板骨架的「数据查询」节点数据源为空 → 给出可读提示，而不是 #None 报错
@@ -321,6 +325,7 @@ def build_engine(db: Session, user: Any = None, cancel_check: Callable[[], bool]
         flow_provider=flow_provider,
         cancel_check=cancel_check,
         on_node_event=on_node_event,
+        mask_provider=lambda ds_id: mask_map.get(ds_id) or [],
     )
 
 

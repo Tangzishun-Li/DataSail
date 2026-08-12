@@ -452,7 +452,8 @@ export const dataSourceApi = {
   /** B3：删除前查询引用该数据源的流程（后端扫描 flows.dsl 的 datasource_id） */
   refs: (id: number) => api<{ total: number; flows: { id: number; name: string }[] }>(`/api/datasources/${id}/refs`),
   referencingFlows: (id: number) => api<{ id: number; name: string }[]>(`/api/datasources/${id}/flows`),
-  tables: (id: number) => api<{ tables: import('../types').TableSchema[] }>(`/api/datasources/${id}/tables`),
+  tables: (id: number) =>
+    api<{ tables: import('../types').TableSchema[]; mask_fields?: string[] }>(`/api/datasources/${id}/tables`),
 }
 
 /** Run 13：Excel/CSV 文件资产（excel_source 节点数据来源） */

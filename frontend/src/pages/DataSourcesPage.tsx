@@ -9,12 +9,31 @@ import { fmtTime, parseServerTime } from '../lib/time'
 import { toast } from '../lib/toast'
 import type { DataSource, TableSchema } from '../types'
 
-const EMPTY = { name: '', db_type: 'mysql', host: '', port: 3306, database: '', username: '', password: '', options: {}, tags: [] }
+const EMPTY = { name: '', db_type: 'mysql', host: '', port: 3306, database: '', username: '', password: '', options: {}, tags: [], mask_fields: [] }
 
 const DB_LABELS: Record<string, string> = { mysql: 'MySQL', postgresql: 'PostgreSQL', sqlite: 'SQLite', mssql: 'SQL Server' }
 
-/** F4 标签输入：回车 / 逗号（中英文）生成 chip，可点 × 删除，退格删最后一个 */
-function TagInput({ value, onChange }: { value: string[]; onChange: (tags: string[]) => void }) {
+/** Run40-E：列名是否命中脱敏配置（精确列名或 glob，如 phone*）——与后端 fnmatch 同语义 */
+function maskHits(name: string, patterns: string[]): boolean {
+  if (!patterns.length) return false
+  return patterns.some((p) => {
+    if (!p.includes('*')) return p === name
+    const re = new RegExp('^' + p.split('*').map((s) => s.replace(/[.+^${}()|[\]\\]/g, '\\$&')).join('.*') + '$')
+    return re.test(name)
+  })
+}
+
+/** Run40-E：脱敏列 🔒 图标（列头提示「已脱敏」，表结构浏览 / 数据源卡片共用） */
+const LockIcon = ({ className = '' }: { className?: string }) => (
+  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <rect x="3" y="11" width="18" height="11" rx="2" />
+    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+  </svg>
+)
+
+/** F4 标签输入：回车 / 逗号（中英文）生成 chip，可点 × 删除，退格删最后一个。
+ * Run40-E：placeholder 可定制（脱敏字段输入复用同一组件，提示 glob 示例）。 */
+function TagInput({ value, onChange, placeholder }: { value: string[]; onChange: (tags: string[]) => void; placeholder?: string }) {
   const [text, setText] = useState('')
 
   const commit = (raw: string) => {
@@ -46,7 +65,7 @@ function TagInput({ value, onChange }: { value: string[]; onChange: (tags: strin
       ))}
       <input
         className="min-w-[120px] flex-1 bg-transparent text-[12px] outline-none placeholder:text-[var(--text-3)]"
-        placeholder={value.length === 0 ? '标签（回车或逗号分隔，如：测试 / 订单域）' : '继续添加标签…'}
+        placeholder={value.length === 0 ? placeholder || '标签（回车或逗号分隔，如：测试 / 订单域）' : '继续添加…'}
         value={text}
         onChange={(e) => {
           const v = e.target.value
@@ -297,6 +316,8 @@ export default function DataSourcesPage() {
   const [tables, setTables] = useState<TableSchema[] | null>(null)
   const [tablesLoading, setTablesLoading] = useState(false)
   const [tablesError, setTablesError] = useState('')
+  /** Run40-E：浏览时返回的数据源脱敏配置（mask_fields），命中列名显示 🔒 */
+  const [browseMaskFields, setBrowseMaskFields] = useState<string[]>([])
   const [expandedTables, setExpandedTables] = useState<Set<string>>(new Set())
   /** 最近复制的标识（`table:<名>` / `col:<表>.<列>`），用于按钮勾选反馈 */
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
@@ -355,6 +376,7 @@ export default function DataSourcesPage() {
       password: '', // 留空 = 保持原密码不变
       options: ds.options || {},
       tags: ds.tags || [],
+      mask_fields: ds.mask_fields || [],
     })
     setShowPwd(false)
     setShowForm(true)
@@ -452,6 +474,7 @@ export default function DataSourcesPage() {
     try {
       const r = await dataSourceApi.tables(ds.id)
       setTables(r.tables)
+      setBrowseMaskFields(r.mask_fields || [])
       // 加载完成后默认展开第一张表，减少一次点击（对齐 SQL 编辑器表结构侧栏行为）
       setExpandedTables(new Set(r.tables.slice(0, 1).map((t) => t.name)))
     } catch (err: any) {
@@ -913,6 +936,20 @@ export default function DataSourcesPage() {
                   ))}
                 </div>
               )}
+              {/* Run40-E：脱敏字段配置（空配置不渲染）——列头提示数据安全状态 */}
+              {ds.mask_fields && ds.mask_fields.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-1" title={`脱敏字段：${ds.mask_fields.join('、')}（输出层打码）`}>
+                  <span className="inline-flex items-center gap-1 rounded-md border border-[rgba(245,158,11,0.35)] bg-[rgba(245,158,11,0.08)] px-1.5 py-0.5 text-[10px] leading-4 text-[var(--text-warn)]">
+                    <LockIcon />
+                    已脱敏 {ds.mask_fields.length} 项
+                  </span>
+                  {ds.mask_fields.slice(0, 4).map((m) => (
+                    <span key={m} className="rounded bg-[var(--bg-hover)] px-1 py-0.5 font-mono text-[9px] text-[var(--text-3)]">
+                      {m}
+                    </span>
+                  ))}
+                </div>
+              )}
               <div className="mt-3 flex gap-2 border-t border-[var(--border)] pt-2.5">
                 <button onClick={() => openBrowse(ds)} className="btn text-[11px]">
                   浏览
@@ -953,6 +990,19 @@ export default function DataSourcesPage() {
               searchable={false}
             />
             <TagInput value={form.tags || []} onChange={(tags) => set('tags', tags)} />
+            {/* Run40-E 脱敏字段：敏感字段名（精确列名或 glob），输出层统一打码 */}
+            <div className="sm:col-span-2" data-testid="ds-mask-fields">
+              <label className="mb-1 block text-[12px] text-[var(--text-2)]">脱敏字段</label>
+              <TagInput
+                value={form.mask_fields || []}
+                onChange={(v) => set('mask_fields', v)}
+                placeholder="phone*/id_card/email（回车添加，支持 * 通配）"
+              />
+              <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-3)]">
+                查询结果中这些字段将在输出层打码（手机号 / 身份证 / 邮箱按模式脱敏，其余整值打码），
+                分享、开放端口与 CSV 导出同样生效；计算链（join 键 / 转换）仍使用原始值。
+              </p>
+            </div>
             {form.db_type === 'sqlite' ? (
               <input className="input sm:col-span-2" placeholder="SQLite 文件路径（容器内）" value={form.options?.path || ''} onChange={(e) => setOption('path', e.target.value)} />
             ) : (
@@ -1247,12 +1297,20 @@ export default function DataSourcesPage() {
                         </div>
                         {t.columns.map((c) => {
                           const cKey = `col:${t.name}.${c.name}`
+                          const masked = maskHits(c.name, browseMaskFields)
                           return (
                             <div
                               key={c.name}
                               className="grid grid-cols-[minmax(0,1fr)_110px_44px_28px] items-center gap-2 border-t border-[var(--border)] px-2.5 py-1.5"
                             >
-                              <span className="truncate font-mono text-[11px] text-[var(--text)]">{c.name}</span>
+                              <span className="flex min-w-0 items-center gap-1">
+                                <span className="truncate font-mono text-[11px] text-[var(--text)]">{c.name}</span>
+                                {masked && (
+                                  <span title={`已脱敏（命中 ${browseMaskFields.join('、')}）`} className="shrink-0 text-[var(--text-warn)]">
+                                    <LockIcon className="!h-2.5 !w-2.5" />
+                                  </span>
+                                )}
+                              </span>
                               <span className="truncate font-mono text-[10px] text-[var(--text-2)]">{c.type}</span>
                               <span className={`text-center text-[10px] ${c.nullable ? 'text-[var(--text-3)]' : 'text-[var(--text-2)]'}`}>
                                 {c.nullable ? '可空' : '非空'}

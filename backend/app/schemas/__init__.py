@@ -103,11 +103,18 @@ class DataSourceCreate(BaseModel):
     password: str = ""
     options: dict[str, Any] = Field(default_factory=dict)
     tags: list[str] = Field(default_factory=list)  # F4 数据源标签：非字符串数组 422
+    # Run40-E 结果列脱敏：敏感字段名（精确列名或 glob 如 "phone*"），非空字符串数组
+    mask_fields: list[str] = Field(default_factory=list)
 
     @field_validator("options")
     @classmethod
     def _options_valid(cls, v):
         return _validate_ds_options(v)
+
+    @field_validator("mask_fields")
+    @classmethod
+    def _mask_fields_valid(cls, v):
+        return _validate_mask_fields(v)
 
 
 class DataSourcePatch(BaseModel):
@@ -122,11 +129,28 @@ class DataSourcePatch(BaseModel):
     password: str | None = None
     options: dict[str, Any] | None = None
     tags: list[str] | None = None  # F4 数据源标签：局部更新，传 null/缺省 = 不变
+    # Run40-E 结果列脱敏：局部更新，传 null/缺省 = 不变（非空字符串数组，非法 422）
+    mask_fields: list[str] | None = None
 
     @field_validator("options")
     @classmethod
     def _options_valid(cls, v):
         return _validate_ds_options(v)
+
+    @field_validator("mask_fields")
+    @classmethod
+    def _mask_fields_valid(cls, v):
+        return _validate_mask_fields(v) if v is not None else None
+
+
+def _validate_mask_fields(v: list[str]) -> list[str]:
+    """Run40-E 数据源脱敏字段校验：数组元素必须为非空字符串（trim 后非空），非法 422。"""
+    out: list[str] = []
+    for item in v:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError("mask_fields 每个元素必须为非空字符串（支持精确列名与 glob，如 phone*）")
+        out.append(item.strip())
+    return out
 
 
 class FlowRef(BaseModel):
@@ -144,6 +168,8 @@ class DataSourceOut(BaseModel):
     username: str = ""
     options: dict[str, Any] = Field(default_factory=dict)
     tags: list[str] = Field(default_factory=list)  # F4 数据源标签
+    # Run40-E 数据源级脱敏配置：精确列名或 glob（存量库迁移行 NULL → 序列化为 []）
+    mask_fields: list[str] = Field(default_factory=list)
     owner_id: int | None = None
     # H3 数据源健康状态：最近一次测试连接结果（None = 从未测试；失败也记录）
     last_tested_at: datetime | None = None
@@ -155,6 +181,12 @@ class DataSourceOut(BaseModel):
     @classmethod
     def _tags_none_to_empty(cls, v):
         """存量库迁移行 tags 列为 NULL：对外统一序列化为 []，不 500。"""
+        return v if v is not None else []
+
+    @field_validator("mask_fields", mode="before")
+    @classmethod
+    def _mask_fields_none_to_empty(cls, v):
+        """存量库迁移行 mask_fields 列为 NULL：对外统一序列化为 []，不 500。"""
         return v if v is not None else []
 
     class Config:
