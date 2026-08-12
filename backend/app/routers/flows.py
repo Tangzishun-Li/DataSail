@@ -669,8 +669,30 @@ def debug_run(
             params=body.params or None,
         )
         cancellation.register(run.id)
+        # Run33-E：试运行逐节点进度 → SSE 事件总线（run.node_started / run.node_done，
+        # 编辑器订阅 /api/events 实时上色 + 当前节点呼吸高亮；事件归属=流程 owner）。
+        # 无订阅者时 publish 零开销（仅写环形缓冲），不影响执行主流程。
+        from ..events import publish as sse_publish
+
+        def _node_event(kind: str, payload: dict) -> None:
+            sse_publish(
+                "run.node_started" if kind == "started" else "run.node_done",
+                user_id=user.id,
+                data={
+                    "run_id": run.id,
+                    "flow_id": flow_id,
+                    "node_id": payload.get("node_id"),
+                    "status": payload.get("status"),
+                    "duration_ms": payload.get("duration_ms"),
+                },
+            )
+
         try:
-            engine = build_engine(db, user, cancel_check=build_cancel_check(run.id))
+            engine = build_engine(
+                db, user,
+                cancel_check=build_cancel_check(run.id),
+                on_node_event=_node_event,
+            )
             result = engine.run(f, body.params)
         finally:
             cancellation.finish(run.id)
@@ -715,6 +737,7 @@ def debug_run(
             flow_id, user.username, run.id, result.duration_ms,
         )
         return {
+            "run_id": run.id,
             "output": result.output,
             "outputs": {nid: out for nid, out in result.outputs.items()},
             "duration_ms": result.duration_ms,
@@ -763,6 +786,7 @@ def debug_run(
             row_count(result.output),
         )
     return {
+        "run_id": run.id,
         "output": result.output,
         "outputs": {nid: out for nid, out in result.outputs.items()},
         "duration_ms": result.duration_ms,

@@ -264,12 +264,14 @@ def build_flow_model(
     return f
 
 
-def build_engine(db: Session, user: Any = None, cancel_check: Callable[[], bool] | None = None) -> Engine:
+def build_engine(db: Session, user: Any = None, cancel_check: Callable[[], bool] | None = None,
+                 on_node_event: Callable[[str, dict], None] | None = None) -> Engine:
     """构造执行引擎：数据源按用户可见范围（user=None 时全量，开放端口/定时任务用）。
 
     惰性 provider：流程不含 sql_source / excel_source 时无需任何数据源即可运行；
     只有真正执行且数据源缺失/无权访问时才报错。
     cancel_check（L2）：非空时引擎在每节点前 / SQL 分批读取循环内检查取消请求。
+    on_node_event（Run33-E）：非空时引擎逐节点回调（试运行进度上报，其余调用方不传）。
     """
     q = db.query(DataSource)
     if user is not None and not user.is_admin:
@@ -313,6 +315,7 @@ def build_engine(db: Session, user: Any = None, cancel_check: Callable[[], bool]
         file_provider=file_provider,
         flow_provider=flow_provider,
         cancel_check=cancel_check,
+        on_node_event=on_node_event,
     )
 
 

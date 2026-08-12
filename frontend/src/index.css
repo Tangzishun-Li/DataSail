@@ -1119,6 +1119,41 @@ kbd {
   animation: ds-guide-glow 3.2s ease-in-out infinite;
 }
 
+/* Run33-E：运行中顶部进度条（不确定进度：1.6s 循环滑动；reduced-motion 下静态） */
+@keyframes ds-run-progress {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+.ds-run-progress-indicator {
+  background: linear-gradient(90deg, transparent, rgba(59, 130, 246, 0.85), transparent);
+  animation: ds-run-progress 1.6s ease-in-out infinite;
+}
+
+/* Run33-E：试运行当前执行节点呼吸高亮（柔和 1.6s 循环，蓝光晕；与 node-flash 同体系） */
+@keyframes ds-node-running {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.045),
+      0 0 8px rgba(59, 130, 246, 0.15),
+      0 2px 10px rgba(0, 0, 0, 0.45);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.045),
+      0 0 22px rgba(59, 130, 246, 0.4),
+      0 2px 10px rgba(0, 0, 0, 0.45);
+  }
+}
+.ds-node-running {
+  border-color: rgba(59, 130, 246, 0.65) !important;
+  animation: ds-node-running 1.6s ease-in-out infinite;
+}
+
 /* ============ 5. 无障碍：prefers-reduced-motion ============ */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -1135,7 +1170,9 @@ kbd {
   .ds-flow-dash,
   .ds-spin-slow,
   .ds-shimmer,
-  .ds-gradient-shift {
+  .ds-gradient-shift,
+  .ds-run-progress-indicator,
+  .ds-node-running {
     animation: none !important;
   }
   /* Run33-D：画布左右面板开合直切（宽度过渡全停；JS 侧同时跳过 closing 阶段，无动画 class） */
