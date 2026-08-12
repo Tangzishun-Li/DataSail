@@ -328,6 +328,8 @@ export default function DataSourcesPage() {
   /** Run40-E：浏览时返回的数据源脱敏配置（mask_fields），命中列名显示 🔒 */
   const [browseMaskFields, setBrowseMaskFields] = useState<string[]>([])
   const [expandedTables, setExpandedTables] = useState<Set<string>>(new Set())
+  /** Run51-A：浏览弹窗内搜索——表名/字段名子串过滤（大小写不敏感，≥1 字即时生效；Esc/清空复原；不改变展开语义） */
+  const [browseSearch, setBrowseSearch] = useState('')
   /** 最近复制的标识（`table:<名>` / `col:<表>.<列>`），用于按钮勾选反馈 */
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   /** Run24-D：健康状态筛选（all = 全部；与名称搜索、标签筛选 AND 叠加） */
@@ -498,6 +500,7 @@ export default function DataSourcesPage() {
     setTables(null)
     setTablesError('')
     setExpandedTables(new Set())
+    setBrowseSearch('') // Run51-A：每次打开弹窗重置搜索词
     setCopiedKey(null)
     setTablesLoading(true)
     try {
@@ -520,6 +523,23 @@ export default function DataSourcesPage() {
       else next.add(name)
       return next
     })
+
+  /* ---------- Run51-A：浏览弹窗表结构搜索过滤（前端本地，零后端改动） ---------- */
+  // 搜索词：trim + 小写，空串 = 不过滤
+  const browseTerm = browseSearch.trim().toLowerCase()
+  // 表名命中 → 整表展示全列；仅字段命中 → 表保留、只展示命中列（类型/可空/脱敏标识不丢）
+  const filteredBrowseTables = useMemo(() => {
+    if (!browseTerm) return tables ?? []
+    return (tables ?? []).filter(
+      (t) =>
+        t.name.toLowerCase().includes(browseTerm) ||
+        t.columns.some((c) => c.name.toLowerCase().includes(browseTerm)),
+    )
+  }, [tables, browseTerm])
+  const browseVisibleCols = (t: TableSchema) => {
+    if (!browseTerm || t.name.toLowerCase().includes(browseTerm)) return t.columns
+    return t.columns.filter((c) => c.name.toLowerCase().includes(browseTerm))
+  }
 
   /** W1：表名/列名一键复制（Clipboard API + execCommand 降级，成功 toast + 按钮勾选反馈） */
   const copyName = async (key: string, text: string) => {
@@ -1315,8 +1335,63 @@ export default function DataSourcesPage() {
           ) : tables && tables.length === 0 ? (
             <EmptyState bare title="该数据源没有表" description="建表后可在这里浏览表结构与列信息。" />
           ) : (
-            <div data-testid="browse-tables" className="space-y-1.5">
-              {(tables ?? []).map((t) => {
+            <>
+              {/* Run51-A：浏览弹窗搜索框（≥1 字即时过滤；Esc / 清空按钮复原） */}
+              <div className="relative mb-2">
+                <svg
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                >
+                  <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+                  <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+                <input
+                  data-testid="browse-search-input"
+                  className={`input w-full pl-7 ${browseSearch ? 'pr-7' : ''}`}
+                  placeholder="搜索表名 / 字段…"
+                  value={browseSearch}
+                  onChange={(e) => setBrowseSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.stopPropagation() // Run51-A：输入中 Esc 只清空搜索，不触发弹窗关闭
+                      setBrowseSearch('')
+                    }
+                  }}
+                />
+                {browseSearch && (
+                  <button
+                    type="button"
+                    data-testid="browse-search-clear"
+                    onClick={() => setBrowseSearch('')}
+                    title="清空搜索"
+                    aria-label="清空搜索"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                  >
+                    <svg width="9" height="9" viewBox="0 0 9 9" fill="none">
+                      <path d="M2 2L7 7M7 2L2 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+              {filteredBrowseTables.length === 0 ? (
+                <EmptyState
+                  bare
+                  dataTestId="browse-search-empty"
+                  title="没有找到匹配的表"
+                  description={`没有表名或字段包含「${browseSearch.trim()}」，换个关键词试试。`}
+                  action={
+                    <button type="button" className="btn" onClick={() => setBrowseSearch('')}>
+                      清空搜索
+                    </button>
+                  }
+                />
+              ) : (
+                <div data-testid="browse-tables" className="space-y-1.5">
+                  {filteredBrowseTables.map((t) => {
                 const open = expandedTables.has(t.name)
                 const tKey = `table:${t.name}`
                 return (
@@ -1360,7 +1435,7 @@ export default function DataSourcesPage() {
                           <span className="text-center">可空</span>
                           <span />
                         </div>
-                        {t.columns.map((c) => {
+                        {browseVisibleCols(t).map((c) => {
                           const cKey = `col:${t.name}.${c.name}`
                           const masked = maskHits(c.name, browseMaskFields)
                           return (
@@ -1394,9 +1469,11 @@ export default function DataSourcesPage() {
                       </div>
                     )}
                   </div>
-                )
-              })}
-            </div>
+                  )
+                })}
+                </div>
+              )}
+            </>
           )}
         </Modal>
       )}
