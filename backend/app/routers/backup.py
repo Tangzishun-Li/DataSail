@@ -22,7 +22,7 @@ from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..models import DataSource, Flow, FlowSchedule, FlowVersion, User
 from ..runner import build_flow_model
-from ..scheduler import next_run_utc, validate_cron
+from ..scheduler import next_run_utc, validate_cron, validate_tz
 from ..schemas import BackupImportRequest
 from ..security import decrypt_secret
 from ..share import now_utc, sanitize_for_import
@@ -142,6 +142,8 @@ def export_backup(
                 "flow_name": s.flow.name if s.flow else "",
                 "version": s.version,
                 "cron": s.cron,
+                # Run40-C：时区随备份往返（旧备份无此字段 → 导入默认 Asia/Shanghai）
+                "tz": (s.tz or "").strip() or "Asia/Shanghai",
                 "params": s.params or {},
                 "enabled": s.enabled,
                 "max_retries": s.max_retries,
@@ -315,9 +317,15 @@ def _plan_schedules(sched_data: list, errors: list[dict], version_sets: dict[int
             })
             continue
         old_id = item.get("id")
+        # Run40-C：时区（旧备份无此字段 → 默认 Asia/Shanghai；非法值 → 报错不导入）
+        try:
+            tz = validate_tz(item.get("tz"))
+        except ValueError as exc:
+            errors.append({"item": where, "error": f"定时任务「{name}」时区无效: {exc}"})
+            continue
         plans.append({
             "kind": "schedule", "where": where, "name": name, "cron": cron,
-            "flow_old_id": old_flow_id, "version": version,
+            "flow_old_id": old_flow_id, "version": version, "tz": tz,
             "params": item.get("params") if isinstance(item.get("params"), dict) else {},
             "enabled": bool(item.get("enabled", True)),
             # Run35-F：失败推送开关（旧备份无此字段 → 默认 true 沿用全局现状）
@@ -467,10 +475,10 @@ def _apply_schedules(
         if p["action"] == "create":
             row = FlowSchedule(
                 name=p["name"], flow_id=new_flow_id, version=p["version"],
-                cron=p["cron"], params=p["params"], enabled=p["enabled"],
+                cron=p["cron"], tz=p["tz"], params=p["params"], enabled=p["enabled"],
                 max_retries=p["max_retries"], retry_delay_minutes=p["retry_delay_minutes"],
                 notify_on_failure=p["notify_on_failure"],
-                next_run_at=next_run_utc(p["cron"], now_utc) if p["enabled"] else None,
+                next_run_at=next_run_utc(p["cron"], now_utc, tz=p["tz"]) if p["enabled"] else None,
                 owner_id=user.id,
             )
             db.add(row)
@@ -482,13 +490,14 @@ def _apply_schedules(
             row.flow_id = new_flow_id
             row.version = p["version"]
             row.cron = p["cron"]
+            row.tz = p["tz"]
             row.params = p["params"]
             row.enabled = p["enabled"]
             row.max_retries = p["max_retries"]
             row.retry_delay_minutes = p["retry_delay_minutes"]
             row.retries_used = 0  # 改配置后重置重试计数（与 PATCH 口径一致）
             row.notify_on_failure = p["notify_on_failure"]
-            row.next_run_at = next_run_utc(p["cron"], now_utc) if p["enabled"] else None
+            row.next_run_at = next_run_utc(p["cron"], now_utc, tz=p["tz"]) if p["enabled"] else None
             overwritten += 1
     return created, overwritten
 
