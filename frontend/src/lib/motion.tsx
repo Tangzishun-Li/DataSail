@@ -42,12 +42,14 @@
 
 import {
   Children,
+  cloneElement,
   isValidElement,
   useEffect,
   useRef,
   useState,
   type CSSProperties,
   type ElementType,
+  type ReactElement,
   type ReactNode,
   type RefObject,
 } from 'react'
@@ -411,5 +413,47 @@ export function Stagger({
         </Reveal>
       ))}
     </Tag>
+  )
+}
+
+/* ================= StaggerRows：表格行级联入场 ================= */
+
+export interface StaggerRowsProps {
+  /** 相邻两行的入场间隔 ms，默认 40（第 n 行延迟 n*base；规范区间 30-60） */
+  base?: number
+  children?: ReactNode
+}
+
+/**
+ * 表格行级联入场：`<tr>` 无法被 Stagger/Reveal 的 div 包装层包裹（tbody 内非法 HTML），
+ * 本组件直接给每个子 `<tr>` 注入 ds-fade-in 类 + inline animationDelay / fill-mode。
+ *
+ * fill-mode backwards：延迟期间保持起始帧（透明），轮到该行才淡入；动画结束回到自然态，
+ * 不残留层叠上下文（与 ds-fade-in 无 fill-mode 的约定一致，不困住 fixed 抽屉/遮罩）。
+ *
+ * 重放入场：数据版本变化（筛选/翻页/搜索）时给 <tbody> 加
+ *   key={items.map((i) => i.id).join(',')}
+ * 让整组行重挂载、级联重播（参照 FlowsPage <Stagger key=...> 写法）。
+ *
+ * prefers-reduced-motion：由本文件注入的 CSS media query 兜底（duration 压到 0.01ms）。
+ */
+export function StaggerRows({ base = 40, children }: StaggerRowsProps) {
+  ensureStyles()
+  const items = Children.toArray(children)
+  return (
+    <>
+      {items.map((child, i) => {
+        if (!isValidElement(child)) return child
+        const el = child as ReactElement<{ className?: string; style?: CSSProperties }>
+        return cloneElement(el, {
+          className: cx(el.props.className, motionClasses.fadeIn),
+          style: {
+            ...(el.props.style ?? ({} as CSSProperties)),
+            animationDelay: `${i * base}ms`,
+            animationFillMode: 'backwards',
+          },
+        })
+      })}
+    </>
   )
 }
