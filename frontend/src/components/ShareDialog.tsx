@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { flowApi, getApiBase } from '../api/client'
 import { fmtTime, parseServerTime } from '../lib/time'
+import QRCanvas from './QRCanvas'
 import { ConfirmDialog, Modal, Select } from './ui'
 
 /** 有效期选项：值 → 标签（0 = 长期有效，与后端 null/0 契约一致） */
@@ -105,7 +106,13 @@ export default function ShareDialog({
     load()
   }, [load])
 
-  const fullUrl = (path: string) => `${getApiBase() || window.location.origin}${path}`
+  /** Run45-A：完整分享页 URL。前端为 HashRouter，分享页路由在 /#/share/{token}——
+   *  无 hash 的 /share/{token} 会被反代到后端 API（浏览器打开是 JSON 而非页面），
+   *  故复制/二维码统一用带 hash 的页面地址，扫码/粘贴才能直达分享页（与 Run30-E
+   *  访问码闸门无耦合：码照旧在打开页输入，URL 不携带）。桌面端 getApiBase 指向本地
+   *  后端时退化为 localhost 地址——与既有复制按钮语义一致，Web 部署（getApiBase 为空）
+   *  下即真实域名。 */
+  const sharePageUrl = (token: string) => `${getApiBase() || window.location.origin}/#/share/${token}`
 
   const copy = async (text: string) => {
     try {
@@ -266,7 +273,7 @@ export default function ShareDialog({
           <div className="alert alert-error rounded-lg">{error}</div>
         )}
 
-        {/* 刚生成的链接（仅显示一次，可复制） */}
+        {/* 刚生成的链接（仅显示一次，可复制）+ Run45-A 二维码（扫码直达分享页） */}
         {fresh && (
           <div className="ds-pop rounded-xl border border-[var(--ok)]/30 bg-[var(--ok)]/[0.08] p-3.5">
             <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-[var(--text-ok)]">
@@ -276,42 +283,55 @@ export default function ShareDialog({
               </svg>
               链接已生成（仅显示一次，请立即复制）
             </div>
-            <div className="mb-2.5 flex items-center gap-2">
-              <input
-                readOnly
-                value={fullUrl(`/share/${fresh.token}`)}
-                onFocus={(e) => e.currentTarget.select()}
-                className="input w-full truncate font-mono text-[11px]"
+            <div className="flex items-start gap-4">
+              <div className="min-w-0 flex-1">
+                <div className="mb-2.5 flex items-center gap-2">
+                  <input
+                    readOnly
+                    value={sharePageUrl(fresh.token)}
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="input w-full truncate font-mono text-[11px]"
+                  />
+                  <button
+                    onClick={() => copy(sharePageUrl(fresh.token))}
+                    className={`flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1.5 text-[12px] font-medium transition-all duration-200 ${
+                      copied
+                        ? 'bg-[var(--ok)]/15 text-[var(--text-ok)] ring-1 ring-[#22c55e]/40'
+                        : 'bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)] active:scale-95'
+                    }`}
+                  >
+                    {copied ? (
+                      <>
+                        <CheckIcon />
+                        已复制
+                      </>
+                    ) : (
+                      <>
+                        <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden>
+                          <rect x="3.5" y="3.5" width="6" height="6" rx="1" stroke="currentColor" strokeWidth="1.2" />
+                          <path d="M8.5 3.5V2.8A1.3 1.3 0 0 0 7.2 1.5H2.8A1.3 1.3 0 0 0 1.5 2.8v4.4a1.3 1.3 0 0 0 1.3 1.3h.7" stroke="currentColor" strokeWidth="1.2" />
+                        </svg>
+                        复制链接
+                      </>
+                    )}
+                  </button>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 text-[11px] text-[var(--text-3)]">
+                    <ClockIcon />
+                    {fresh.expires_at ? <>有效期至 {fmt(fresh.expires_at)}</> : '长期有效'}
+                  </span>
+                </div>
+              </div>
+              {/* Run45-A 二维码区块：白底深色码；内容 = 完整分享页 URL（含访问码场景也只含
+                  URL，访问码照旧在打开页输入——与 Run30-E need_code 语义零耦合） */}
+              <QRCanvas
+                value={sharePageUrl(fresh.token)}
+                size={112}
+                ariaLabel="分享二维码"
+                testId="run45a-qr-canvas"
+                caption="手机扫码打开"
               />
-              <button
-                onClick={() => copy(fullUrl(`/share/${fresh.token}`))}
-                className={`flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1.5 text-[12px] font-medium transition-all duration-200 ${
-                  copied
-                    ? 'bg-[var(--ok)]/15 text-[var(--text-ok)] ring-1 ring-[#22c55e]/40'
-                    : 'bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)] active:scale-95'
-                }`}
-              >
-                {copied ? (
-                  <>
-                    <CheckIcon />
-                    已复制
-                  </>
-                ) : (
-                  <>
-                    <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden>
-                      <rect x="3.5" y="3.5" width="6" height="6" rx="1" stroke="currentColor" strokeWidth="1.2" />
-                      <path d="M8.5 3.5V2.8A1.3 1.3 0 0 0 7.2 1.5H2.8A1.3 1.3 0 0 0 1.5 2.8v4.4a1.3 1.3 0 0 0 1.3 1.3h.7" stroke="currentColor" strokeWidth="1.2" />
-                    </svg>
-                    复制链接
-                  </>
-                )}
-              </button>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-[11px] text-[var(--text-3)]">
-                <ClockIcon />
-                {fresh.expires_at ? <>有效期至 {fmt(fresh.expires_at)}</> : '长期有效'}
-              </span>
             </div>
           </div>
         )}

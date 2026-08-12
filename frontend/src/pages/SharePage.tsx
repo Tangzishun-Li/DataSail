@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { flowApi, getApiBase, getToken } from '../api/client'
 import ResultTable from '../components/ResultTable'
-import { Menu } from '../components/ui'
+import QRCanvas from '../components/QRCanvas'
+import { Menu, Modal } from '../components/ui'
 import { toast } from '../lib/toast'
 import { fmtTime } from '../lib/time'
 import type { FlowDSL, NodeType } from '../types'
@@ -182,6 +183,8 @@ export default function SharePage() {
   const [runResult, setRunResult] = useState<RunResult | null>(null)
   /** Run37-E：分享页结果导出（公开端点，免登录）——format=csv|xlsx，带访问码时随 query 传 code */
   const [exporting, setExporting] = useState<'csv' | 'xlsx' | null>(null)
+  /** Run45-A：标题栏「二维码」放大展示弹窗（现场演示：把当前分享页 URL 生成大码供扫） */
+  const [qrOpen, setQrOpen] = useState(false)
 
   const load = useCallback(
     async (withCode?: string) => {
@@ -410,6 +413,24 @@ export default function SharePage() {
           </span>
         )}
         <div className="ml-auto flex items-center gap-2">
+          {/* Run45-A：标题栏「二维码」按钮（分享有效时显示）——放大展示，供现场演示扫码 */}
+          {data && (
+            <button
+              onClick={() => setQrOpen(true)}
+              className="btn btn-ghost px-3"
+              title="二维码"
+              aria-label="二维码"
+              data-testid="run45a-sharepage-qr-btn"
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
+                <rect x="2" y="2" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.3" />
+                <rect x="9" y="2" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.3" />
+                <rect x="2" y="9" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.3" />
+                <path d="M9 9h2.5v2.5H9zM12.5 12.5H14V14h-1.5z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+              </svg>
+              二维码
+            </button>
+          )}
           <button onClick={() => (loggedIn ? navigate('/flows') : navigate('/login'))} className="btn btn-ghost px-3">
             {loggedIn ? '进入控制台' : '登录'}
           </button>
@@ -782,6 +803,33 @@ export default function SharePage() {
           )}
         </div>
       </main>
+
+      {/* Run45-A：二维码放大弹窗——当前分享页 URL 生成大码，现场演示扫码用 */}
+      {qrOpen && (
+        <Modal
+          title="扫码打开本分享"
+          width={380}
+          onClose={() => setQrOpen(false)}
+          footer={
+            <button onClick={() => setQrOpen(false)} className="btn-dialog">
+              关闭
+            </button>
+          }
+        >
+          <div className="flex flex-col items-center gap-2.5 py-1 text-center">
+            <QRCanvas
+              value={window.location.href}
+              size={240}
+              ariaLabel="分享二维码"
+              testId="run45a-sharepage-qr-large"
+              caption="手机扫码打开"
+            />
+            <div className="max-w-full break-all font-mono text-[10px] leading-relaxed text-[var(--text-3)]">
+              {window.location.href}
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   )
 }
