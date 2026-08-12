@@ -736,3 +736,14 @@ class UserRateLimitUpdate(BaseModel):
     """
 
     user_rate_limit_per_minute: int | None = Field(default=None, ge=1, le=10000)
+
+
+class RowChangeThresholdUpdate(BaseModel):
+    """Run41-E：调度运行行数差异告警阈值（%）更新。
+
+    row_change_threshold_percent 0 = 关闭差异告警（不通知），默认 50；
+    负数由 ge=0 拒绝（422，不落库）；DB 脏值（非数字）读取时回落默认 50
+    （见 PUT /api/settings/row-change-threshold）。
+    """
+
+    row_change_threshold_percent: int | None = Field(default=None, ge=0)

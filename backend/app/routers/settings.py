@@ -17,6 +17,7 @@ from ..db import get_db
 from ..models import User
 from ..schemas import (
     RetentionSettingsUpdate,
+    RowChangeThresholdUpdate,
     ScheduleAutoPauseUpdate,
     SecuritySettingsUpdate,
     SessionSettingsUpdate,
@@ -24,6 +25,7 @@ from ..schemas import (
 )
 from ..scheduler import audit_cleanup, notifications_cleanup, runs_cleanup
 from ..settings_store import (
+    ROW_CHANGE_THRESHOLD_KEY,
     SESSION_TTL_KEY,
     LOGIN_FAIL_LIMIT_KEY,
     LOGIN_LOCK_MINUTES_KEY,
@@ -32,11 +34,13 @@ from ..settings_store import (
     USER_RATE_LIMIT_KEY,
     get_login_lock_settings,
     get_retention_settings,
+    get_row_change_threshold_percent,
     get_schedule_auto_pause_threshold,
     get_session_ttl_minutes,
     get_user_rate_limit_per_minute,
     set_login_lock_settings,
     set_retention_settings,
+    set_row_change_threshold_percent,
     set_schedule_auto_pause_threshold,
     set_session_ttl_minutes,
     set_user_rate_limit_per_minute,
@@ -211,6 +215,8 @@ def update_security_settings(
     return current
 
 
+
+
 # ---------- Run41-C：开放端口用户维度限流阈值 ----------
 
 @router.get("/user-rate-limit")
@@ -250,6 +256,49 @@ def update_user_rate_limit(
     )
     db.commit()
     return {USER_RATE_LIMIT_KEY: current}
+
+
+# ---------- Run41-E：调度运行行数差异告警阈值（%）（通知/告警区；与 Run41-C 的
+# 开放端口限流区各自新增区块，互不重叠）----------
+
+@router.get("/row-change-threshold")
+def get_row_change_threshold(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> dict:
+    """当前生效的行数差异告警阈值（%）：DB 覆盖值，未设置回落默认 50（0 = 关闭）。"""
+    return {ROW_CHANGE_THRESHOLD_KEY: get_row_change_threshold_percent(db)}
+
+
+@router.put("/row-change-threshold")
+def update_row_change_threshold(
+    body: RowChangeThresholdUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """更新行数差异告警阈值（0 = 关闭差异告警；负数 422 不落库）。
+
+    立即生效（下一次调度运行完成即按新阈值判定差异）。写审计日志后返回最新生效值。
+    """
+    if body.row_change_threshold_percent is None:
+        return {ROW_CHANGE_THRESHOLD_KEY: get_row_change_threshold_percent(db)}
+    current = set_row_change_threshold_percent(db, body.row_change_threshold_percent)
+    write_audit(
+        db,
+        admin,
+        action="update",
+        resource_type="setting",
+        detail={
+            "key": ROW_CHANGE_THRESHOLD_KEY,
+            "value": current,
+            "requested": body.row_change_threshold_percent,
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {ROW_CHANGE_THRESHOLD_KEY: current}
+
 
 
 # ---------- Run30-F：调度连续失败自动暂停阈值 ----------

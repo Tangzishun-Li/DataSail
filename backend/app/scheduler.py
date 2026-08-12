@@ -288,6 +288,15 @@ def execute_schedule(db, schedule) -> dict:
         # 成功（status=ok）→ 连续失败计数清零；重试中（failed 但 retrying）与
         # 取消均不动计数（不增不清）
         schedule.consecutive_failures = 0
+        # Run41-E：行数差异告警（数据对账通知）——成功路径一行调用，独立函数见下。
+        # 与 Run41-B 的下游触发函数分区：B 管调度链触发，E 管差异告警，互不调用。
+        _maybe_notify_row_change(
+            db,
+            flow_id=schedule.flow_id,
+            run_id=run.id,
+            new_count=row_count(result.output),
+            user_id=schedule.owner_id,
+        )
     db.commit()
     # Run41-B：调度链——「调度记录推进后」触发下游（与 Run41-E 在「运行完成记录处」
     # 的差异检测分区，互不调用对方代码）。仅成功触发：失败/取消/重试中不触发下游，
@@ -368,6 +377,82 @@ def _count_failure_and_maybe_pause(db, schedule) -> None:
         schedule.flow_id,
         schedule.consecutive_failures,
         threshold,
+    )
+
+
+# ============ Run41-E：调度运行行数差异告警（本卡新增区段；与 Run41-B 的下游触发
+# 独立函数分区：B 管调度链，E 管差异告警，各自独立不互相调用）============
+# 数据对账场景：ETL 后行数骤变（如上游表被清空/全量重灌）目前只能人肉盯监控页。
+# 每次调度运行成功记录后，与同一流程上一次成功运行对比行数，相对差异超过
+# 全局阈值（settings_store row_change_threshold_percent，默认 50%，0 = 关闭）
+# → 站内通知（kind=row_change，title/body 带两次行数与 run_id 跳转语义），
+# 按既有 owner 归属（schedule.owner_id，缺失则跳过）。
+KIND_ROW_CHANGE = "row_change"
+
+
+def _maybe_notify_row_change(
+    db,
+    *,
+    flow_id: int,
+    run_id: int,
+    new_count: int,
+    user_id: int | None,
+) -> None:
+    """Run41-E：行数差异告警（数据对账通知）——独立函数，不修改 notify.py 既有函数。
+
+    - 阈值：settings_store `row_change_threshold_percent`（默认 50；0 = 关闭）；
+    - 对比基准：同一流程最近一次（非当前 run 的）成功运行（status=ok）的
+      row_count，按 id 倒序取最新一条——首次运行（无基准）不告警；
+    - 相对差异百分比 = |new - old| / max(old, 1) × 100，> 阈值才告警；
+    - 只写站内通知（复用 notify.create_notification 仅 import 不修改；row_change
+      不在外部告警 kind 集合，不走企微/钉钉/Webhook 推送）；
+    - 与调用方同一事务，不自行 commit（create_notification 只 flush）。
+    """
+    if user_id is None:
+        return
+    from .models import Flow, FlowRun
+    from .notify import create_notification
+    from .settings_store import get_row_change_threshold_percent
+
+    threshold = get_row_change_threshold_percent(db)
+    if threshold <= 0:
+        return  # 0 = 关闭差异告警
+    old = (
+        db.query(FlowRun.row_count)
+        .filter(
+            FlowRun.flow_id == flow_id,
+            FlowRun.id != run_id,
+            FlowRun.status == "ok",
+        )
+        .order_by(FlowRun.id.desc())
+        .first()
+    )
+    if old is None:
+        return  # 首次运行（无上一次成功运行基准）不告警
+    old_count = old[0] or 0
+    diff_pct = abs(new_count - old_count) / max(old_count, 1) * 100
+    if diff_pct <= threshold:
+        return  # 差异 ≤ 阈值不告警
+    flow = db.get(Flow, flow_id)
+    flow_name = flow.name if flow else f"流程 #{flow_id}"
+    create_notification(
+        db,
+        user_id=user_id,
+        kind=KIND_ROW_CHANGE,
+        title=f"行数异常：流程「{flow_name}」本次 {new_count} 行，上次 {old_count} 行",
+        body=f"行数变化 {diff_pct:.0f}%（阈值 {threshold}%），请检查数据源或流程逻辑。"
+        f"运行 #{run_id} 详情见运行监控。",
+        flow_id=flow_id,
+    )
+    logger.warning(
+        "row_change alert flow_id=%s run_id=%s new_count=%s old_count=%s diff_pct=%.1f%% threshold=%s%% user_id=%s",
+        flow_id,
+        run_id,
+        new_count,
+        old_count,
+        diff_pct,
+        threshold,
+        user_id,
     )
 
 
