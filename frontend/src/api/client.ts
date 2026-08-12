@@ -1013,6 +1013,9 @@ export const scheduleApi = {
   },
   // Run43-E：调度日历（按月聚合运行分布 + 该月 next_run 落点，月历视图数据源）
   calendar: (month: string) => api<ScheduleCalendar>(`/api/schedules/calendar?month=${month}`),
+  // Run44-B：设置/取消「跳过下一次运行」（幂等；标记由下次 cron 触发消费并自动清除）
+  skipNext: (id: number, skip: boolean) =>
+    api<ScheduleItem>(`/api/schedules/${id}/skip-next`, { method: 'PATCH', body: JSON.stringify({ skip }) }),
 }
 
 export const statsApi = {

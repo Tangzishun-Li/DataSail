@@ -566,6 +566,42 @@ def tick_due_schedules() -> dict:
             .all()
         )
         for s in due:
+            # Run44-B：跳过下一次运行——维护窗口/节假日单次跳过。
+            # 标记由「下次 cron 触发」消费（手动立即运行不消费）：跳过本次执行 +
+            # 自动清除标记 + 推进到下一周期（跳过后续正常排程）+ 审计 + 站内通知。
+            # 只清标记不动重试/熔断计数：跳过不是失败，也不消耗重试额度。
+            if getattr(s, "skip_next_run", False):
+                from .audit import write_audit
+                from .notify import KIND_SCHEDULE_SKIPPED, create_notification
+
+                s.skip_next_run = False
+                s.next_run_at = next_run_utc(
+                    s.cron, datetime.now(UTC).replace(tzinfo=None), tz=_schedule_tz(s)
+                )
+                write_audit(
+                    db, None, "schedule_skip_consumed", "schedule", s.id,
+                    {"name": s.name, "username": "system"},
+                )
+                if s.owner_id:
+                    create_notification(
+                        db,
+                        user_id=s.owner_id,
+                        kind=KIND_SCHEDULE_SKIPPED,
+                        title=f"已跳过：「{s.name}」本次运行",
+                        body=f"定时任务「{s.name}」本次触发已跳过（已恢复，下次运行按正常排程触发）。",
+                        flow_id=s.flow_id,
+                        schedule_id=s.id,
+                        push_external=False,
+                    )
+                db.commit()
+                executed.append(
+                    {"schedule_id": s.id, "flow_id": s.flow_id, "status": "skipped", "reason": "skip_next_run"}
+                )
+                logger.info(
+                    "schedule run skipped (skip_next_run) schedule_id=%s flow_id=%s version=%s",
+                    s.id, s.flow_id, s.version,
+                )
+                continue
             try:
                 r = execute_schedule(db, s)
                 r["schedule_id"] = s.id
