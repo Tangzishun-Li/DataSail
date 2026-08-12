@@ -55,6 +55,33 @@ export function getApiBase(): string {
   return apiBase
 }
 
+/** Run34-B：是否运行在 Tauri 桌面端（Web 构建无 __TAURI__ 全局，返回 false） */
+export function isTauri(): boolean {
+  return !!(window as unknown as { __TAURI__?: { core?: unknown } }).__TAURI__?.core
+}
+
+/** Run34-B：保存后端地址到桌面端 <app_config_dir>/config.json（Rust set_api_base 命令，重启应用生效）。
+ *  Web 端无 Tauri 优雅降级返回 false；桌面端校验/写盘失败抛 ApiError 携带具体原因（供 UI 红色反馈）。 */
+export async function setApiBase(base: string): Promise<boolean> {
+  const tauri = (
+    window as unknown as {
+      __TAURI__?: { core?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }
+    }
+  ).__TAURI__
+  if (!tauri?.core?.invoke) return false
+  try {
+    await tauri.core.invoke('set_api_base', { base })
+    return true
+  } catch (err) {
+    // Tauri v2 invoke 失败：err 为 Rust 侧 Err 字符串（或包装对象）
+    const msg =
+      typeof err === 'string'
+        ? err
+        : (err as { message?: string } | undefined)?.message || '保存后端地址失败'
+    throw new ApiError(0, msg, 'network')
+  }
+}
+
 /** 开放端口调用地址（跨 Web/桌面端一致）：{base}/api/open/{flowId}/{version} */
 export function openApiUrl(flowId: number, version: string): string {
   return `${apiBase || window.location.origin}/api/open/${flowId}/${version}`
