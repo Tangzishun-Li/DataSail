@@ -7,7 +7,7 @@ import { copyText } from '../lib/clipboard'
 import { Stagger } from '../lib/motion'
 import { fmtTime, parseServerTime } from '../lib/time'
 import { toast } from '../lib/toast'
-import type { DataSource, TableSchema } from '../types'
+import type { DataSource, DataSourceTestLog, TableSchema } from '../types'
 
 const EMPTY = { name: '', db_type: 'mysql', host: '', port: 3306, database: '', username: '', password: '', options: {}, tags: [], mask_fields: [] }
 
@@ -105,6 +105,15 @@ const IconCopy = ({ className = '' }: { className?: string }) => (
 const IconCheck = ({ className = '' }: { className?: string }) => (
   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className={className}>
     <polyline points="20 6 9 17 4 12" />
+  </svg>
+)
+
+/** Run42-D：测试历史入口图标（时钟回卷，同 lucide history） */
+const IconHistory = ({ className = '' }: { className?: string }) => (
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+    <path d="M3 3v5h5" />
+    <path d="M12 7v5l4 2" />
   </svg>
 )
 
@@ -341,6 +350,26 @@ export default function DataSourcesPage() {
   const [dupName, setDupName] = useState('')
   const [dupBusy, setDupBusy] = useState(false)
   const [dupDone, setDupDone] = useState<DataSource | null>(null)
+  /** Run42-D 测试历史：historyFor=查看对象（弹窗打开），historyLogs=最近 N 次（倒序，null=未加载） */
+  const [historyFor, setHistoryFor] = useState<DataSource | null>(null)
+  const [historyLogs, setHistoryLogs] = useState<DataSourceTestLog[] | null>(null)
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyError, setHistoryError] = useState('')
+
+  /** Run42-D：打开「测试历史」弹窗并拉取最近 20 次（失败 400 不影响——历史端点独立于测试结果） */
+  const openHistory = async (ds: DataSource) => {
+    setHistoryFor(ds)
+    setHistoryLogs(null)
+    setHistoryError('')
+    setHistoryLoading(true)
+    try {
+      setHistoryLogs(await dataSourceApi.testHistory(ds.id))
+    } catch (err: any) {
+      setHistoryError(err?.message || String(err))
+    } finally {
+      setHistoryLoading(false)
+    }
+  }
 
   const load = async () => {
     setLoading(true)
@@ -957,6 +986,16 @@ export default function DataSourcesPage() {
                 <button onClick={() => test(ds.id)} disabled={batchTesting || isTesting(ds.id)} className="btn flex-1 justify-center text-[11px]">
                   {isTesting(ds.id) ? '测试中…' : '测试连接'}
                 </button>
+                {/* Run42-D：测试历史入口（图标按钮，与测试连接并列）→ 弹窗列出最近 N 次时间/成败/错误摘要 */}
+                <button
+                  onClick={() => openHistory(ds)}
+                  data-testid={`ds-history-${ds.id}`}
+                  title={`查看「${ds.name}」的测试历史`}
+                  aria-label={`查看「${ds.name}」的测试历史`}
+                  className="btn shrink-0 px-2 text-[11px]"
+                >
+                  <IconHistory />
+                </button>
                 <button onClick={() => openEdit(ds)} className="btn text-[11px]">
                   编辑
                 </button>
@@ -1331,6 +1370,77 @@ export default function DataSourcesPage() {
                   </div>
                 )
               })}
+            </div>
+          )}
+        </Modal>
+      )}
+
+      {/* Run42-D：测试历史弹窗——每次测试的时间/成败色点/失败错误摘要；空态引导；历史只增不删随删除级联清理 */}
+      {historyFor && (
+        <Modal title={`测试历史：${historyFor.name}`} width={560} onClose={() => setHistoryFor(null)}>
+          {historyLoading ? (
+            <TableSkeleton rows={4} cols={3} />
+          ) : historyError ? (
+            <div
+              data-testid="ds-test-history-error"
+              className="flex items-start gap-2 rounded-md border border-[rgba(239,68,68,0.35)] bg-[rgba(239,68,68,0.08)] px-3 py-2.5"
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="mt-0.5 shrink-0 text-[var(--text-danger)]"
+              >
+                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                <line x1="12" y1="9" x2="12" y2="13" />
+                <line x1="12" y1="17" x2="12.01" y2="17" />
+              </svg>
+              <div className="min-w-0">
+                <div className="text-[12px] font-medium text-[var(--text-danger)]">测试历史加载失败</div>
+                <div className="mt-0.5 break-all font-mono text-[11px] leading-relaxed text-[var(--text-danger)]">{historyError}</div>
+              </div>
+            </div>
+          ) : historyLogs && historyLogs.length === 0 ? (
+            <EmptyState
+              bare
+              dataTestId="ds-test-history-empty"
+              title="还没有测试记录"
+              description="点击「测试连接」后，每次测试成功 / 失败都会记录在这里，运维可追溯最近 20 次。"
+            />
+          ) : (
+            <div data-testid="ds-test-history-list" className="space-y-1.5">
+              {(historyLogs ?? []).map((log) => (
+                <div
+                  key={log.id}
+                  data-testid={`ds-testlog-${log.id}`}
+                  data-state={log.ok ? 'ok' : 'fail'}
+                  className={`rounded-md border px-2.5 py-2 ${
+                    log.ok
+                      ? 'border-[var(--border)] bg-[var(--bg-card)]'
+                      : 'border-[rgba(239,68,68,0.35)] bg-[rgba(239,68,68,0.06)]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <span className={`h-2 w-2 shrink-0 rounded-full ${log.ok ? 'bg-[var(--ok)]' : 'bg-[var(--danger)]'}`} />
+                    <span className={`text-[11px] font-medium ${log.ok ? 'text-[var(--text-ok)]' : 'text-[var(--text-danger)]'}`}>
+                      {log.ok ? '成功' : '失败'}
+                    </span>
+                    <span className="ml-auto shrink-0 text-[11px] text-[var(--text-2)]">{log.tested_at ? fmtTime(log.tested_at) : '—'}</span>
+                  </div>
+                  {!log.ok && log.detail && (
+                    <div className="mt-1 break-all font-mono text-[11px] leading-relaxed text-[var(--text-danger)]">{log.detail}</div>
+                  )}
+                  {log.ip && <div className="mt-1 text-[10px] text-[var(--text-3)]">来源 IP：{log.ip}</div>}
+                </div>
+              ))}
+              <div className="pt-1 text-center text-[10px] text-[var(--text-3)]">
+                最近 {historyLogs?.length ?? 0} 次 · 历史只增不删，随数据源删除一并清理
+              </div>
             </div>
           )}
         </Modal>

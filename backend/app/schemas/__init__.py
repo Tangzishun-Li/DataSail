@@ -249,6 +249,25 @@ class DataSourceOut(BaseModel):
         from_attributes = True
 
 
+class DataSourceTestLogOut(BaseModel):
+    """Run42-D 数据源测试历史行：时间 / 结果 / 失败错误摘要 / 调用来源 IP。
+
+    历史只增不删（无 DELETE 端点），随数据源删除级联清理；detail 成功为空串，
+    失败为截断到 500 字符的错误摘要（同落库截断口径）。
+    """
+
+    id: int
+    datasource_id: int
+    tested_at: datetime | None = None
+    ok: bool
+    detail: str = ""
+    ip: str = ""
+    created_at: datetime | None = None
+
+    class Config:
+        from_attributes = True
+
+
 def _norm_tags(v: list[str]) -> list[str]:
     """Run31-D 流程标签规范化：trim → 空串过滤 → 去重（保序）。前后端 chips 输入同规则。"""
     seen: set[str] = set()
