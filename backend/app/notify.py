@@ -6,8 +6,8 @@
 - webhook_auto_disabled：Webhook 连续失败达到阈值自动停用（Run39-B 熔断，webhooks）
 - run_failed：开放端口调用失败（routers/open.py，仅已发布流程）
 - testcase_failed：测试用例回归失败（Run46-E，routers/testcases.py 一键回归 / 单用例运行）
-- key_expiring：API Key 7 天内过期 / 已过期未禁用 / 近 24h 用量 ≥80% 日限流容量
-  （scan_key_warnings 扫描，挂在天tick 与启动时执行）
+- key_expiring：API Key 7 天内过期 / 已过期（自动禁用并落审计）/ 近 24h 用量 ≥80% 日限流容量
+  （scan_key_warnings 扫描，挂在天tick 与启动时执行；Run47-B 起过期且启用中的 Key 扫描即自动停用）
 
 去重策略：失败类通知按 (user, kind, schedule_id|flow_id) 1 小时内去重，
 避免重试风暴/短时间重复失败刷屏；Key 预警为状态类，按 (user, kind, title)
@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 from sqlalchemy.orm import Session
 
+from .audit import write_audit
 from .config import settings
 from .models import ApiKey, AppSetting, Flow, FlowRun, FlowSchedule, FlowWebhook, Notification, User
 
@@ -516,7 +517,8 @@ def scan_key_warnings(db: Session) -> list[dict]:
     """扫描 API Key 写预警通知（状态类：同类通知 7 天内去重）。
 
     - 启用中且 7 天内过期 → key_expiring「即将过期」
-    - 启用中且已过期 → key_expiring「已过期」（开放调用将直接失败）
+    - 启用中且已过期 → 自动置 enabled=false + 审计（action=disable, reason=expired_auto_disable）
+      + key_expiring「已过期自动禁用」（开放调用将直接失败，续期需重新启用）
     - 近 24h 开放调用量 ≥ 日限流容量 80% → key_expiring「用量接近上限」
 
     用量口径：flow_runs 中 source=open 且 api_key_id 匹配的近 24h 成功+失败调用数
@@ -538,8 +540,19 @@ def scan_key_warnings(db: Session) -> list[dict]:
             if exp.tzinfo is None:
                 exp = exp.replace(tzinfo=UTC)
             if exp < now:
-                title = f"API Key「{k.name}」已过期（{prefix}…）"
-                body = "该 Key 已过期，开放端口调用将直接失败，请停用或重新生成。"
+                # Run47-B：过期即治理——自动禁用 + 审计 + 通知（一次性：禁用后不再
+                # 进本查询，二次扫描天然跳过，无重复审计/通知）。
+                k.enabled = False
+                write_audit(
+                    db, None, "disable", "api_key", k.id,
+                    {"name": k.name, "reason": "expired_auto_disable"},
+                )
+                logger.warning(
+                    "api key auto-disabled id=%s name=%s (expired, reason=expired_auto_disable)",
+                    k.id, k.name,
+                )
+                title = f"API Key「{k.name}」已过期自动禁用（{prefix}…）"
+                body = "该 Key 已过期，系统已自动停用，开放端口调用将直接失败。如需继续使用，请重新生成 Key 或延长有效期后重新启用。"
                 if not _has_recent(
                     db, user_id=k.owner_id, kind=KIND_KEY_EXPIRING, title=title, hours=_KEY_DEDUPE_DAYS * 24
                 ):
