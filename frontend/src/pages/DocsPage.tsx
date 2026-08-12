@@ -841,7 +841,14 @@ export default function DocsPage() {
             可配置参数映射 <code>{"{ \"status\": \"input.status\" }"}</code>。
             <br />
             <span className="text-[var(--text-2)]">表结构辅助：选中数据源后自动加载「表结构」树（表 → 字段/类型/主键/行数），
-            点击字段插入光标处，点 <code>SELECT</code> 一键生成 <code>SELECT * FROM 表</code> 模板。</span>
+            点击字段插入光标处，点 <code>SELECT</code> 一键生成 <code>SELECT * FROM 表</code> 模板；
+            点 <code>INSERT</code> 一键生成回写模板 <code>INSERT INTO 表 (列…) VALUES (&#123;&#123;p1&#125;&#125;, …)</code>
+            （勾选「排除主键」跳过主键/自增列）；
+            点 <code>UPDATE</code> 一键生成 <code>UPDATE 表 SET 列 = &#123;&#123;p1&#125;&#125;, … WHERE 主键 = &#123;&#123;pkey&#125;&#125;</code>
+            （无主键的表只出 SET 骨架并提示手动补 WHERE）。<br />
+            <b className="text-[var(--text-warn)]">注意：SQL 节点为只读查询（sqlguard 拦截 INSERT/UPDATE 等写语句，保存/试运行均会报 422）</b>——
+            INSERT/UPDATE 模板生成的是可编辑文本，把参数换成实际值后，请在目标库客户端
+            （Navicat / DBeaver / sqlite3 等）中执行完成回写。</span>
           </Card>
           <Card id="card-node-const" title="常量数据">
             手工录入一组数据（字段 + 行），常用于字典表、阈值档位、固定配置，可被连接/集合节点引用。
