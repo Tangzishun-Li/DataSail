@@ -77,6 +77,22 @@ class BatchUserIdsRequest(BaseModel):
     ids: list[int]
 
 
+def _validate_ds_options(options: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Run39-E 数据源高级选项：options.connect_timeout 必须为 1-300 的整数（秒）。
+
+    留空/缺省 = 用后端默认（DEFAULT_CONNECT_TIMEOUT=10）；bool 是 int 子类需排除；
+    非法值 422 由 pydantic 统一转出。
+    """
+    if not options:
+        return options
+    ct = options.get("connect_timeout")
+    if ct is None:
+        return options
+    if isinstance(ct, bool) or not isinstance(ct, int) or not 1 <= ct <= 300:
+        raise ValueError("connect_timeout 必须为 1-300 的整数（秒），留空则使用默认值")
+    return options
+
+
 class DataSourceCreate(BaseModel):
     name: str
     db_type: str = Field(pattern="^(mysql|postgresql|sqlite)$")
@@ -87,6 +103,11 @@ class DataSourceCreate(BaseModel):
     password: str = ""
     options: dict[str, Any] = Field(default_factory=dict)
     tags: list[str] = Field(default_factory=list)  # F4 数据源标签：非字符串数组 422
+
+    @field_validator("options")
+    @classmethod
+    def _options_valid(cls, v):
+        return _validate_ds_options(v)
 
 
 class DataSourcePatch(BaseModel):
@@ -101,6 +122,11 @@ class DataSourcePatch(BaseModel):
     password: str | None = None
     options: dict[str, Any] | None = None
     tags: list[str] | None = None  # F4 数据源标签：局部更新，传 null/缺省 = 不变
+
+    @field_validator("options")
+    @classmethod
+    def _options_valid(cls, v):
+        return _validate_ds_options(v)
 
 
 class FlowRef(BaseModel):
