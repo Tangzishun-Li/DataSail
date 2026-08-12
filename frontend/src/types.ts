@@ -829,3 +829,9 @@ export interface SecuritySettings {
   login_fail_limit: number
   login_lock_minutes: number
 }
+
+/** Run41-C：开放端口用户维度限流阈值（GET/PUT /api/settings/user-rate-limit，仅管理员）。
+ *  值域 [1,10000]（次/分钟，正整数）；非法值后端 422 拦截不落库 */
+export interface UserRateLimitSettings {
+  user_rate_limit_per_minute: number
+}

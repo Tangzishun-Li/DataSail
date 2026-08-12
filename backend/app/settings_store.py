@@ -228,3 +228,46 @@ def set_retention_settings(db: Session, values: dict) -> dict:
     # autoflush=False 的 session 下，pending 写入需 flush 后同事务内才能读到
     db.flush()
     return get_retention_settings(db)
+
+
+# Run41-C：开放端口用户维度限流阈值（DB 键值表运行时覆盖，未设置回落默认）。
+# - user_rate_limit_per_minute  登录态（JWT）调开放端口的限流阈值（次/分钟，默认 60）
+# 与 API Key 维度（ApiKey.rate_limit_per_minute）互不干扰：Key 走各自 Key 级配置，
+# 用户维度是本表全局键。范围 [1, 10000]（正整数）：0/-1/10001 等非法值由 schema
+# ge/le 校验拦截（422），写路径防御脏数据不落库、读回退默认（与 retention 同语义）。
+USER_RATE_LIMIT_KEY = "user_rate_limit_per_minute"
+USER_RATE_LIMIT_MIN = 1
+USER_RATE_LIMIT_MAX = 10000
+DEFAULT_USER_RATE_LIMIT = 60
+
+
+def get_user_rate_limit_per_minute(db: Session) -> int:
+    """当前生效的开放端口用户维度限流阈值（次/分钟）：DB 覆盖 → 默认 60。
+
+    open.py 每次调用授权时读取（本地查询可接受），改设置即时生效无需重启。
+    """
+    row = db.get(AppSetting, USER_RATE_LIMIT_KEY)
+    if row is not None and row.value != "":
+        try:
+            value = int(row.value)
+        except (TypeError, ValueError):
+            value = 0
+        if USER_RATE_LIMIT_MIN <= value <= USER_RATE_LIMIT_MAX:
+            return value
+    return DEFAULT_USER_RATE_LIMIT
+
+
+def set_user_rate_limit_per_minute(db: Session, value: int) -> int:
+    """写入开放端口用户维度限流阈值（范围 [1,10000] 校验：非法值不落库，回退当前生效值）。
+
+    调用方负责事务提交与审计日志；返回值即持久化后的生效值（供路由回显）。
+    """
+    if not (USER_RATE_LIMIT_MIN <= value <= USER_RATE_LIMIT_MAX):
+        return get_user_rate_limit_per_minute(db)
+    row = db.get(AppSetting, USER_RATE_LIMIT_KEY)
+    if row is None:
+        db.add(AppSetting(key=USER_RATE_LIMIT_KEY, value=str(value)))
+    else:
+        row.value = str(value)
+    db.flush()
+    return value

@@ -20,6 +20,7 @@ from ..schemas import (
     ScheduleAutoPauseUpdate,
     SecuritySettingsUpdate,
     SessionSettingsUpdate,
+    UserRateLimitUpdate,
 )
 from ..scheduler import audit_cleanup, notifications_cleanup, runs_cleanup
 from ..settings_store import (
@@ -28,14 +29,17 @@ from ..settings_store import (
     LOGIN_LOCK_MINUTES_KEY,
     RETENTION_KEYS,
     SCHEDULE_AUTO_PAUSE_KEY,
+    USER_RATE_LIMIT_KEY,
     get_login_lock_settings,
     get_retention_settings,
     get_schedule_auto_pause_threshold,
     get_session_ttl_minutes,
+    get_user_rate_limit_per_minute,
     set_login_lock_settings,
     set_retention_settings,
     set_schedule_auto_pause_threshold,
     set_session_ttl_minutes,
+    set_user_rate_limit_per_minute,
 )
 from .deps import get_current_user, require_admin
 
@@ -205,6 +209,47 @@ def update_security_settings(
     )
     db.commit()
     return current
+
+
+# ---------- Run41-C：开放端口用户维度限流阈值 ----------
+
+@router.get("/user-rate-limit")
+def get_user_rate_limit(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> dict:
+    """当前生效的开放端口用户限流阈值（次/分钟）：DB 覆盖值，未设置回落默认 60。"""
+    return {USER_RATE_LIMIT_KEY: get_user_rate_limit_per_minute(db)}
+
+
+@router.put("/user-rate-limit")
+def update_user_rate_limit(
+    body: UserRateLimitUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """更新开放端口用户限流阈值（值域 [1,10000]：非法值 422 由 schema 拦截不落库）。
+
+    立即生效（下一次用户维度调用授权即按新阈值判定，无需重启）。写审计日志后返回最新生效值。
+    """
+    if body.user_rate_limit_per_minute is None:
+        return {USER_RATE_LIMIT_KEY: get_user_rate_limit_per_minute(db)}
+    current = set_user_rate_limit_per_minute(db, body.user_rate_limit_per_minute)
+    write_audit(
+        db,
+        admin,
+        action="update",
+        resource_type="setting",
+        detail={
+            "key": USER_RATE_LIMIT_KEY,
+            "value": current,
+            "requested": body.user_rate_limit_per_minute,
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {USER_RATE_LIMIT_KEY: current}
 
 
 # ---------- Run30-F：调度连续失败自动暂停阈值 ----------
