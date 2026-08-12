@@ -1,7 +1,8 @@
 """公开只读分享视图：GET /share/{token}（不鉴权）+ 分享运行 POST /share/{token}/run + 分享管理一览：GET/DELETE /api/shares（鉴权）。
 
 - GET    /share/{token}       公开只读视图（不鉴权）：脱敏流程结构 + start 参数声明
-- POST   /share/{token}/run   公开分享运行（Run35-B，不鉴权）：填参数 → 出结果表
+- POST   /share/{token}/run   公开分享运行（Run35-B，不鉴权）：填参数 → 出结果表；
+                              Run37-A 新增 ?format=csv|xlsx → 下载导出（token/访问码/限流校验不变）
 - GET    /api/shares          全部活跃分享一览（仅本人创建；自动过滤已过期/已归档流程）
 - DELETE /api/shares/{flow_id} 撤销指定流程的分享（复用 flows.py 同一套撤销逻辑，幂等 204）
 """
@@ -12,11 +13,13 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from ..audit import RESOURCE_FLOW_SHARE, client_ip, write_audit
+from ..config import settings
 from ..db import get_db
+from ..export import XLSX_MEDIA_TYPE, records_to_csv, records_to_xlsx
 from ..models import Flow, FlowShare, FlowVersion, User
 from ..ratelimit import check_rate_limit
 from ..run_snapshot import node_outputs_snapshot
@@ -39,6 +42,18 @@ admin_router = APIRouter(prefix="/api/shares", tags=["shares"])
 
 # Run35-B：分享运行限流——每 token 每分钟最多 10 次（内存滑动窗口/Redis 双通道）
 _SHARE_RUN_RATE_LIMIT = 10
+
+# Run37-A：分享导出（csv/xlsx）与开放端口共用同一行数上限（config 可配，默认 1 万行），
+# 超限只导前 N 行并走同一组响应头提示（X-DataSail-Truncated 等）
+_MAX_EXPORT_ROWS = settings.max_stream_rows
+
+
+def _stream_rows(records: list) -> tuple[list, bool]:
+    """导出截断保护：超 _MAX_EXPORT_ROWS 只回前 N 行。0 = 不限。返回 (rows, truncated)。"""
+    limit = _MAX_EXPORT_ROWS
+    if limit <= 0 or len(records) <= limit:
+        return records, False
+    return records[:limit], True
 
 
 @router.get("/{token}")
@@ -214,11 +229,17 @@ def run_shared_flow(
     body: dict[str, Any],
     request: Request,
     db: Session = Depends(get_db),
+    fmt: str | None = Query(default=None, alias="format", description="Run37-A 导出格式：csv / xlsx（缺省返回 JSON 结果）"),
 ):
     """公开分享运行（Run35-B，不鉴权）：凭分享链接执行已发布版本，填参数 → 出结果表。
 
     请求体 {code?, params}：code 为访问码（设了码的分享必带，语义同 GET 的 ?code=）；
     params 为流程参数（键=start 节点参数名，值为 JSON 类型值）。
+
+    Run37-A 导出：?format=csv|xlsx 时成功路径返回下载文件（CSV utf-8-sig BOM / xlsx 单
+    sheet 表头加粗），文件名 flow_{flow_id}_{run_id}.{ext}，响应头带 X-DataSail-Run-Id；
+    超 max_stream_rows 截断 + X-DataSail-Truncated 提示；token/访问码/限流/发布校验
+    与 JSON 路径完全一致，分享页导出按钮直接复用本端点。
 
     校验与执行链（复用现有语义）：
     - token 有效性/有效期/归档 → 404（与 GET /{token} 同一段校验逻辑）；
@@ -245,6 +266,8 @@ def run_shared_flow(
         raise HTTPException(status_code=422, detail="params 必须是 JSON 对象")
     if code is not None and not isinstance(code, str):
         raise HTTPException(status_code=422, detail="code 必须是字符串")
+    if fmt not in (None, "csv", "xlsx"):
+        raise HTTPException(status_code=422, detail="format 仅支持 csv / xlsx")
 
     share, flow = _validate_share_token(db, token)
     _check_share_access_code(share, code)
@@ -358,6 +381,30 @@ def run_shared_flow(
         result_snapshot=build_snapshot(result.output),
     )
     _audit_share_run(db, request, share, flow, version, status="success", duration_ms=duration_ms)
+    # Run37-A 导出：format=csv|xlsx 且输出为记录列表 → 返回下载文件（校验/执行/审计与
+    # JSON 路径完全一致；非表格输出忽略 format，回退标准 JSON 响应，与开放端口同语义）
+    if fmt and records is not None:
+        total = len(records)
+        rows, truncated = _stream_rows(records)
+        headers = {
+            "Content-Disposition": f'attachment; filename="flow_{flow.id}_{run.id}.{fmt}"',
+            "X-DataSail-Run-Id": str(run.id),
+        }
+        if truncated:
+            headers["X-DataSail-Total"] = str(total)
+            headers["X-DataSail-Truncated"] = "true"
+            headers["X-DataSail-Truncated-At"] = str(_MAX_EXPORT_ROWS)
+        if fmt == "csv":
+            return Response(
+                content="\ufeff" + records_to_csv(rows),
+                media_type="text/csv; charset=utf-8",
+                headers=headers,
+            )
+        return Response(
+            content=records_to_xlsx(rows),
+            media_type=XLSX_MEDIA_TYPE,
+            headers=headers,
+        )
     return {
         "output": records if records is not None else result.output,
         "count": count,

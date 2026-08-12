@@ -7,7 +7,7 @@
 - 流式：?stream=1 大结果集响应 Transfer-Encoding: chunked，边序列化边 flush；
   超 MAX_STREAM_ROWS（默认 1 万）行截断，meta 返回 total/truncated/truncated_at；
   与 page/page_size 互斥（同时传 400）
-- CSV 导出：Accept: text/csv 或 ?format=csv，输出列表时返回 CSV 下载文件；
+- CSV/Excel 导出：Accept: text/csv 或 ?format=csv|xlsx，输出列表时返回 CSV/xlsx 下载文件；
   同受行数上限截断保护（截断时响应头 X-DataSail-Truncated 等提示）
 - 图表导出：?format=chart，流程最终输出为「图表」节点时返回 chart 配置 JSON（前端可直接渲染）
 - 运行历史：每次调用（含限流拒绝）写入 flow_runs 表，供「运行监控」查询
@@ -33,6 +33,7 @@ from ..audit import RESOURCE_OPEN, client_ip, write_audit, write_audit_throttled
 from ..config import settings
 from ..db import get_db
 from ..engine.dsl import Flow as FlowModel
+from ..export import XLSX_MEDIA_TYPE, records_to_xlsx
 from ..models import Flow, FlowRun, FlowVersion, User
 from ..ratelimit import check_rate_limit
 from ..run_snapshot import node_outputs_snapshot
@@ -562,6 +563,33 @@ def _csv_response(
     )
 
 
+def _xlsx_response(
+    records: list[dict],
+    flow_id: int,
+    version: str,
+    *,
+    total: int | None = None,
+    truncated: bool = False,
+    run_id: int | None = None,
+) -> Response:
+    """列表输出 → xlsx 下载响应（Run37-A，与 _csv_response 同一套截断/响应头语义）。"""
+    headers = {
+        "Content-Disposition": f'attachment; filename="flow_{flow_id}_{version}.xlsx"'
+    }
+    if truncated:
+        headers["X-DataSail-Total"] = str(total)
+        headers["X-DataSail-Truncated"] = "true"
+        headers["X-DataSail-Truncated-At"] = str(_MAX_STREAM_ROWS)
+    if run_id is not None:
+        headers["X-DataSail-Run-Id"] = str(run_id)
+        headers["X-DataSail-Recorded"] = "true"
+    return Response(
+        content=records_to_xlsx(records),
+        media_type=XLSX_MEDIA_TYPE,
+        headers=headers,
+    )
+
+
 def _iter_stream_rows(rows: list[dict], wrapped: bool, meta: dict[str, Any]):
     """行级流式序列化：`{"result": [...], "meta": {...}}`，每行一个 chunk。
 
@@ -807,10 +835,13 @@ def _handle_open(
     meta_extra["run_id"] = run_id
     meta_extra["recorded"] = True
 
-    # CSV 导出优先（输出含记录列表时；I5：超行数上限截断 + 响应头提示）
-    if records is not None and _wants_csv(accept, fmt):
+    # CSV/Excel 导出优先（输出含记录列表时；I5：超行数上限截断 + 响应头提示）
+    if records is not None and (fmt in ("csv", "xlsx") or "text/csv" in (accept or "").lower()):
         total = len(records)
         rows, truncated = _stream_rows(records)
+        if fmt == "xlsx":
+            # Run37-A：xlsx 与 csv 同受 _MAX_STREAM_ROWS 截断保护，超限提示走同一组响应头
+            return _xlsx_response(rows, flow_id, version, total=total, truncated=truncated, run_id=run_id)
         if truncated:
             return _csv_response(rows, flow_id, version, total=total, truncated=True, run_id=run_id)
         return _csv_response(records, flow_id, version, run_id=run_id)
@@ -848,10 +879,6 @@ def _handle_open(
         media_type="application/json",
         headers={"X-RateLimit-Remaining": str(remaining)},
     )
-
-
-def _wants_csv(accept: str, fmt: str | None) -> bool:
-    return fmt == "csv" or "text/csv" in (accept or "").lower()
 
 
 @router.post("/{flow_id}/{version}")

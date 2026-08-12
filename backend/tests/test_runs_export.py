@@ -203,6 +203,82 @@ def test_export_truncated_preview_only(client):
     assert jmeta["col_stats"]["v"]["max"] == (DIFF_LIMIT + 4) * 2
 
 
+# ---------- xlsx（Run37-A：openpyxl 单 sheet、表头加粗、单元格口径与 CSV 一致） ----------
+
+
+def _read_xlsx(content: bytes):
+    from openpyxl import load_workbook
+
+    return load_workbook(io.BytesIO(content))
+
+
+def test_export_xlsx_complete(client):
+    """完整快照：单 sheet「结果」、表头加粗、中文正常、None→空、dict/list→JSON 文本；meta 响应头保留。"""
+    token = _login(client)
+    rows = [
+        {"id": 1, "name": "张三", "tags": ["a", "b"], "extra": {"k": 1}, "note": None},
+        {"id": 2, "name": "李四", "tags": [], "extra": None, "note": "有备注"},
+    ]
+    flow_id = _create_flow(client, token, _constant_flow_dsl(rows))
+    _debug_run(client, token, flow_id, _constant_flow_dsl(rows))
+    run_id = _latest_run_id(client, token)
+
+    r = client.get(f"/api/runs/{run_id}/export?format=xlsx", headers=_auth(token))
+    assert r.status_code == 200, r.text
+    assert (
+        r.headers["content-type"]
+        == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    assert f'filename="flow_{flow_id}_{run_id}.xlsx"' in r.headers["content-disposition"]
+
+    wb = _read_xlsx(r.content)
+    assert wb.sheetnames == ["结果"]
+    ws = wb["结果"]
+    assert [c.value for c in ws[1]] == ["id", "name", "tags", "extra", "note"]
+    assert all(c.font.bold for c in ws[1])  # 表头行加粗
+    assert ws["A2"].value == 1
+    assert ws["B2"].value == "张三"
+    assert ws["C2"].value == json.dumps(["a", "b"], ensure_ascii=False)
+    assert ws["D2"].value == json.dumps({"k": 1}, ensure_ascii=False)
+    assert ws["E2"].value in (None, "")  # None → 空单元格（openpyxl 空串读回为 None）
+    assert ws["B3"].value == "李四"
+    assert ws["E3"].value == "有备注"
+
+    meta = json.loads(r.headers["x-datasail-export-meta"])
+    assert meta["truncated"] is False
+    assert meta["row_count"] == 2
+    assert meta["exported_rows"] == 2
+    assert meta["columns"] == ["id", "name", "tags", "extra", "note"]
+
+
+def test_export_xlsx_truncated_preview_only(client):
+    """超 1 万行：xlsx 只导预览行，meta 响应头 truncated=true（与 csv 同口径）。"""
+    token = _login(client)
+    flow_id = _create_flow(client, token, _constant_flow_dsl([{"id": 1}]))
+    run_id = _insert_big_snapshot_run(client, token, flow_id)
+
+    r = client.get(f"/api/runs/{run_id}/export?format=xlsx", headers=_auth(token))
+    assert r.status_code == 200, r.text
+    wb = _read_xlsx(r.content)
+    ws = wb["结果"]
+    assert ws.max_row == PREVIEW_ROWS + 1  # 表头 + 预览行数
+    meta = json.loads(r.headers["x-datasail-export-meta"])
+    assert meta["truncated"] is True
+    assert meta["row_count"] == DIFF_LIMIT + 5
+    assert meta["exported_rows"] == PREVIEW_ROWS
+
+
+def test_export_xlsx_invalid_format(client):
+    """format 白名单：pdf 仍 422；xlsx 不再被拒。"""
+    token = _login(client)
+    flow_id = _create_flow(client, token, _constant_flow_dsl([{"id": 1}]))
+    _debug_run(client, token, flow_id, _constant_flow_dsl([{"id": 1}]))
+    run_id = _latest_run_id(client, token)
+
+    r = client.get(f"/api/runs/{run_id}/export?format=pdf", headers=_auth(token))
+    assert r.status_code == 422
+
+
 # ---------- 鉴权 / 可见性 / 边界 ----------
 
 
@@ -233,7 +309,7 @@ def test_export_permission_isolated(client):
 
     admin_runs = client.get("/api/runs", headers=_auth(token)).json()["items"]
     run_id = admin_runs[0]["id"]
-    for fmt in ("csv", "json"):
+    for fmt in ("csv", "json", "xlsx"):
         r = client.get(f"/api/runs/{run_id}/export?format={fmt}", headers=_auth(at))
         assert r.status_code == 404
 

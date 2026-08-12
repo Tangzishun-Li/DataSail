@@ -10,8 +10,9 @@ Run31-C：列表接口新增 sort + order 参数——sort 白名单 id / durati
 row_count / status / created_at（默认 id），order ∈ {asc, desc}（默认 desc），
 非法值 422；duration_ms/row_count 为 NULL 时排最后（见 _runs_order_by）。
 
-I4：单次运行结果导出（GET /api/runs/{run_id}/export?format=csv|json）——
+I4：单次运行结果导出（GET /api/runs/{run_id}/export?format=csv|json|xlsx）——
 快照 complete 导全部行，否则导预览行 + meta 截断标记（供 UI 提示「结果过大仅导出预览」）。
+Run37-A：新增 xlsx（openpyxl 单 sheet、表头加粗，单元格口径与 CSV 一致）。
 
 L5/X1：运行历史一键重跑（POST /api/runs/{run_id}/rerun）——复用该运行存储的
 入参快照（FlowRun.params，历史数据回退脱敏快照），以「当时版本」重新执行：
@@ -38,6 +39,7 @@ from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
 from ..db import get_db
+from ..export import XLSX_MEDIA_TYPE, snapshot_to_xlsx
 from ..models import Flow, FlowRun, FlowVersion, User
 from ..runlog import compare_snapshots
 from ..runner import build_engine, build_flow_model, record_run, row_count
@@ -645,17 +647,19 @@ def _export_meta(r: FlowRun, snap: dict) -> dict:
 @router.get("/{run_id}/export")
 def export_run(
     run_id: int,
-    fmt: str = Query(default="csv", alias="format", description="导出格式：csv / json"),
+    fmt: str = Query(default="csv", alias="format", description="导出格式：csv / json / xlsx"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     """运行结果导出：快照完整（complete）导全部行；不完整导预览行并附截断标记。
 
     - CSV：utf-8-sig BOM（Excel 中文兼容），meta 放 X-DataSail-Export-Meta 响应头（文件本身保持纯数据）；
-    - JSON：{records, meta}，meta 含行数 / 列 / truncated / 每列统计。
+    - JSON：{records, meta}，meta 含行数 / 列 / truncated / 每列统计；
+    - xlsx（Run37-A）：openpyxl 单 sheet，表头加粗，None→空、dict/list→JSON 文本
+      （与 CSV 同单元格口径）；meta 同样走 X-DataSail-Export-Meta 响应头。
     """
-    if fmt not in ("csv", "json"):
-        raise HTTPException(status_code=422, detail="format 仅支持 csv / json")
+    if fmt not in ("csv", "json", "xlsx"):
+        raise HTTPException(status_code=422, detail="format 仅支持 csv / json / xlsx")
     r = _get_visible_run(db, user, run_id)
     snap = r.result_snapshot
     if not snap:
@@ -665,6 +669,15 @@ def export_run(
         return JSONResponse(
             content={"records": snap.get("rows") or [], "meta": meta},
             headers={"Content-Disposition": f'attachment; filename="run_{r.id}.json"'},
+        )
+    if fmt == "xlsx":
+        return Response(
+            content=snapshot_to_xlsx(snap),
+            media_type=XLSX_MEDIA_TYPE,
+            headers={
+                "Content-Disposition": f'attachment; filename="flow_{r.flow_id if r.flow_id is not None else 0}_{r.id}.xlsx"',
+                "X-DataSail-Export-Meta": json.dumps(meta, ensure_ascii=True),
+            },
         )
     body = "\ufeff" + _snapshot_to_csv(snap)
     return Response(
