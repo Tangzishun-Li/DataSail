@@ -9,8 +9,8 @@ from sqlalchemy.orm import Session
 from ..audit import client_ip, write_audit
 from ..datasource import list_table_structure, test_connection
 from ..db import get_db
-from ..models import DataSource, Flow, User
-from ..schemas import BatchDataSourceDeleteRequest, DataSourceCreate, DataSourceDuplicateRequest, DataSourceOut, DataSourcePatch, FlowRef
+from ..models import DataSource, DataSourceTestLog, Flow, User
+from ..schemas import BatchDataSourceDeleteRequest, DataSourceCreate, DataSourceDuplicateRequest, DataSourceOut, DataSourcePatch, DataSourceTestLogOut, FlowRef
 from ..security import encrypt_secret
 from .deps import can_access, get_current_user, get_owned_or_404
 
@@ -227,13 +227,36 @@ def referencing_flows(
     ]
 
 
+# 失败错误摘要落库截断上限：与模型列 String(500) 同口径，防超长错误撑爆行（Run42-D）
+_TEST_LOG_DETAIL_MAX = 500
+
+
 @router.post("/{ds_id}/test")
-def test_datasource(ds_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """测试连接并落库健康状态（H3）：成功/失败都记录 last_tested_at / last_test_ok。"""
+def test_datasource(
+    ds_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """测试连接并落库健康状态（H3）：成功/失败都记录 last_tested_at / last_test_ok。
+
+    Run42-D：每次测试另落一条 datasource_test_log（同一事务提交，成功/失败均插入），
+    detail 存失败错误摘要（截断到 500 字符），ip 存调用来源；历史只增不删，
+    随数据源删除由 ORM 级联清理。
+    """
     ds = get_owned_or_404(db, DataSource, ds_id, user)
     ok, msg = test_connection(ds)
     ds.last_tested_at = datetime.now(timezone.utc)
     ds.last_test_ok = ok
+    db.add(
+        DataSourceTestLog(
+            datasource_id=ds.id,
+            tested_at=ds.last_tested_at,
+            ok=ok,
+            detail=msg[:_TEST_LOG_DETAIL_MAX] if not ok else "",
+            ip=client_ip(request),
+        )
+    )
     db.commit()
     db.refresh(ds)
     tested_at = ds.last_tested_at.isoformat() if ds.last_tested_at else None
@@ -244,6 +267,29 @@ def test_datasource(ds_id: int, db: Session = Depends(get_db), user: User = Depe
             detail={"ok": False, "message": msg, "tested_at": tested_at},
         )
     return {"ok": True, "message": msg, "tested_at": tested_at}
+
+
+@router.get("/{ds_id}/test-history", response_model=list[DataSourceTestLogOut])
+def datasource_test_history(
+    ds_id: int,
+    limit: int = 20,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run42-D 最近 N 次测试历史（倒序）：时间 / 结果 / 失败错误摘要 / 调用来源 IP。
+
+    limit 默认 20、上限 100（超限截断不报错）；历史只增不删（不提供 DELETE 端点），
+    随数据源删除级联清理。鉴权与测试端点一致：越权 / 不存在统一 404。
+    """
+    get_owned_or_404(db, DataSource, ds_id, user)
+    limit = max(1, min(limit, 100))
+    return (
+        db.query(DataSourceTestLog)
+        .filter(DataSourceTestLog.datasource_id == ds_id)
+        .order_by(DataSourceTestLog.id.desc())
+        .limit(limit)
+        .all()
+    )
 
 
 @router.get("/{ds_id}/tables")

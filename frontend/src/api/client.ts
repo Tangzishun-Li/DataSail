@@ -504,6 +504,8 @@ export const dataSourceApi = {
   /** Run24-D：批量删除——后端逐条校验归属（越权/不存在跳过），{deleted, skipped} 精确反馈 */
   batchDelete: (ids: number[]) => api<{ deleted: number; skipped: { id: number; reason: string }[] }>('/api/datasources/batch-delete', { method: 'POST', body: JSON.stringify({ ids }) }),
   test: (id: number) => api(`/api/datasources/${id}/test`, { method: 'POST' }),
+  /** Run42-D：最近 N 次测试历史（倒序；默认 20，上限 100）——时间/结果/失败错误摘要/来源 IP */
+  testHistory: (id: number, limit = 20) => api<import('../types').DataSourceTestLog[]>(`/api/datasources/${id}/test-history?limit=${limit}`),
   /** B3：删除前查询引用该数据源的流程（后端扫描 flows.dsl 的 datasource_id） */
   refs: (id: number) => api<{ total: number; flows: { id: number; name: string }[] }>(`/api/datasources/${id}/refs`),
   referencingFlows: (id: number) => api<{ id: number; name: string }[]>(`/api/datasources/${id}/flows`),
