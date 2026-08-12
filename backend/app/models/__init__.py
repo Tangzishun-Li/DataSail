@@ -290,6 +290,10 @@ class FlowWebhook(Base):
     L1 投递签名（Run 19）：签名密钥 secret 为共享密钥，服务端需用它为
     响应体计算 HMAC-SHA256 签名，故以 Fernet 加密存储（secret_enc），
     明文仅创建/轮换时返回一次；secret_prefix 供展示，绝不回显明文。
+
+    Run39-B 熔断：consecutive_failures 为连续失败计数（一次触发内多次
+    重试尝试只算 1 次最终失败；任一次投递成功即清零），达阈值自动
+    enabled=False + 审计 + 站内通知（webhook_auto_disable）。
     """
 
     __tablename__ = "flow_webhooks"
@@ -299,6 +303,8 @@ class FlowWebhook(Base):
     token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True)
     token_prefix: Mapped[str] = mapped_column(String(16))  # 展示用前缀
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Run39-B：连续失败计数（0 = 无失败；任一次投递成功归零，达阈值自动停用熔断）
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
     created_by: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     # L1：签名密钥（Fernet 加密存储；NULL = 未配置，投递不带签名头，向后兼容）

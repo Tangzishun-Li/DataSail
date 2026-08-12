@@ -3695,7 +3695,7 @@ function WebhookDialog({
       const r = await webhookApi.create(flowId)
       setToken(r.token)
       setSecret(r.secret)
-      setInfo({ token_prefix: r.token.slice(0, 8), enabled: true, url: r.url, created_at: null, secret_configured: !!r.secret, secret_prefix: r.secret_prefix, secret_created_at: null, signature_algorithm: r.secret ? 'HMAC-SHA256' : null })
+      setInfo({ token_prefix: r.token.slice(0, 8), enabled: true, consecutive_failures: 0, url: r.url, created_at: null, secret_configured: !!r.secret, secret_prefix: r.secret_prefix, secret_created_at: null, signature_algorithm: r.secret ? 'HMAC-SHA256' : null })
       void loadDeliveries() // O2：新 Webhook 无历史投递，刷新为空态
       flash(true, 'Webhook 已生成（旧链接已失效）')
     } catch (e: any) {
@@ -3843,7 +3843,22 @@ function WebhookDialog({
 
         {!token && info && (
           <div className="rounded-md border border-[var(--border)] bg-[var(--bg2)] p-3 text-[11px] text-[var(--text-2)]">
-            已有一个 Webhook（前缀 {info.token_prefix}，{info.enabled ? '启用中' : '已停用'}）。重新生成会替换旧链接。
+            已有一个 Webhook（前缀 {info.token_prefix}，
+            {info.enabled ? (
+              <span>启用中</span>
+            ) : (info.consecutive_failures ?? 0) > 0 ? (
+              /* Run39-B：连续失败达阈值自动停用（熔断）——tooltip 说明原因与恢复方式 */
+              <span
+                data-testid="webhook-auto-disabled"
+                title={`连续失败 ${info.consecutive_failures} 次已达阈值，已自动停用（熔断）。请检查流程或上游调用方后「重新生成」恢复`}
+                className="badge badge-red cursor-help"
+              >
+                已停用 · 连续失败自动停用（达 {info.consecutive_failures} 次）
+              </span>
+            ) : (
+              <span>已停用</span>
+            )}
+            。重新生成会替换旧链接。
           </div>
         )}
 

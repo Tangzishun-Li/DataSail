@@ -51,6 +51,17 @@ const NOTIFICATION_KIND_META: Record<
       </svg>
     ),
   },
+  // Run39-B：Webhook 连续失败达阈值自动停用（熔断）
+  webhook_auto_disabled: {
+    label: KIND_LABELS.webhook_auto_disabled,
+    color: '#f87171',
+    bg: 'rgba(248,113,113,0.12)',
+    icon: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <path d="M12 2v6m0 4v10M4.9 5.6l4.2 4.2M14.9 14.2l4.2 4.2M2 12h6m8 0h6" />
+      </svg>
+    ),
+  },
   key_expiring: {
     label: KIND_LABELS.key_expiring,
     color: '#f59e0b',
@@ -139,6 +150,7 @@ export default function NotificationCenter() {
   const [kindCounts, setKindCounts] = useState<Record<NotificationItem['kind'], number>>({
     schedule_failed: 0,
     schedule_auto_paused: 0,
+    webhook_auto_disabled: 0,
     run_failed: 0,
     key_expiring: 0,
     system: 0,
@@ -184,6 +196,7 @@ export default function NotificationCenter() {
       const map: Record<NotificationKind, number> = {
         schedule_failed: 0,
         schedule_auto_paused: 0,
+        webhook_auto_disabled: 0,
         run_failed: 0,
         key_expiring: 0,
         system: 0,
@@ -486,7 +499,7 @@ export default function NotificationCenter() {
     setFreshIds(new Set())
     setFlashIds(new Set())
     setCount(0)
-    setKindCounts({ schedule_failed: 0, schedule_auto_paused: 0, run_failed: 0, key_expiring: 0, system: 0 }) // 后端 read-all 全局生效
+    setKindCounts({ schedule_failed: 0, schedule_auto_paused: 0, webhook_auto_disabled: 0, run_failed: 0, key_expiring: 0, system: 0 }) // 后端 read-all 全局生效
     try {
       await notificationsApi.markAllRead()
     } catch {
