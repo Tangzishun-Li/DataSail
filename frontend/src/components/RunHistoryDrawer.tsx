@@ -2,20 +2,26 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { runsApi } from '../api/client'
 import RunDetailDrawer from './RunDetailDrawer'
 import { LoadError, TableSkeleton } from './Skeleton'
+import { SortHeader, type SortDir } from './SortHeader'
 import { fmtTime } from '../lib/time'
 import type { FlowRun, ScheduleItem } from '../types'
 
 /**
  * Run22-E 调度运行历史抽屉：某调度（source=schedule）全部运行记录下钻。
  *
- * - 打开即拉第一页（limit=20，新 → 旧）；底部「加载更早」按 offset 追加，
+ * - 打开即拉第一页（limit=20，默认 id desc）；底部「加载更早」按 offset 追加，
  *   加载到底显示「已显示全部」（交互仿 Run20-E 通知游标分页）；
+ * - Run31-C：表头可点击排序（时间/状态/耗时/行数）——sort/order 走后端
+ *   /api/runs 参数，排序变更重拉第一页；默认 id desc 不变；
  * - 表格列：时间 / 状态 / 耗时 / 行数 / 版本；
  * - 点击行 → 复用 RunDetailDrawer 查看单次运行详情（先用手头摘要撑头部，
  *   再拉完整快照，与 SchedulesPage「上次运行」徽标同一模式）；
  * - 详情内重跑/取消成功后回调刷新本列表（新运行出现在顶部）。
  */
 const PAGE_SIZE = 20
+
+/** Run31-C：可排序列（对应后端 sort 白名单；版本列不在白名单内不可排序） */
+type HistorySortKey = 'id' | 'created_at' | 'status' | 'duration_ms' | 'row_count'
 
 const STATUS_META: Record<string, { label: string; cls: string }> = {
   ok: { label: '成功', cls: 'badge-green' },
@@ -43,6 +49,22 @@ export default function RunHistoryDrawer({
   const [error, setError] = useState('')
   const [loadingMore, setLoadingMore] = useState(false)
 
+  // Run31-C：表头排序（默认 id desc = 后端默认，无表头指示；换列默认降序，
+  // 与「默认 id desc」一致——点「耗时」即最慢在前）
+  const [sortKey, setSortKey] = useState<HistorySortKey>('id')
+  const [sortDir, setSortDir] = useState<SortDir>('desc')
+  const toggleSort = useCallback(
+    (col: HistorySortKey) => {
+      if (col === sortKey) {
+        setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))
+      } else {
+        setSortKey(col)
+        setSortDir('desc')
+      }
+    },
+    [sortKey],
+  )
+
   // 详情：复用 RunDetailDrawer（先摘要撑头部再拉完整快照，与 SchedulesPage 同款）
   const [detail, setDetail] = useState<FlowRun | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -69,7 +91,13 @@ export default function RunHistoryDrawer({
     setLoading(true)
     setError('')
     try {
-      const r = await runsApi.list({ scheduleId: schedule.id, limit: PAGE_SIZE, offset: 0 })
+      const r = await runsApi.list({
+        scheduleId: schedule.id,
+        limit: PAGE_SIZE,
+        offset: 0,
+        sort: sortKey,
+        order: sortDir,
+      })
       setItems(r.items)
       setTotal(r.total)
     } catch (e: any) {
@@ -77,18 +105,25 @@ export default function RunHistoryDrawer({
     } finally {
       setLoading(false)
     }
-  }, [schedule.id])
+  }, [schedule.id, sortKey, sortDir])
 
   useEffect(() => {
     loadFirstPage()
   }, [loadFirstPage])
 
-  // 加载更早：offset 翻页（hasMore = 已加载数 < total），交互仿 Run20-E 通知分页
+  // 加载更早：offset 翻页（hasMore = 已加载数 < total），交互仿 Run20-E 通知分页；
+  // 排序变更时 useEffect 已重拉第一页，此处沿用当前 sort/order 续拉
   const loadMore = async () => {
     if (loadingMore || loading) return
     setLoadingMore(true)
     try {
-      const r = await runsApi.list({ scheduleId: schedule.id, limit: PAGE_SIZE, offset: items.length })
+      const r = await runsApi.list({
+        scheduleId: schedule.id,
+        limit: PAGE_SIZE,
+        offset: items.length,
+        sort: sortKey,
+        order: sortDir,
+      })
       setItems((prev) => [...prev, ...r.items])
       setTotal(r.total)
     } catch (e: any) {
@@ -182,10 +217,11 @@ export default function RunHistoryDrawer({
               <table className="tbl">
                 <thead>
                   <tr>
-                    <th>时间</th>
-                    <th>状态</th>
-                    <th className="text-right">耗时</th>
-                    <th className="text-right">行数</th>
+                    {/* Run31-C：时间/状态/耗时/行数可点击排序（走后端 sort 参数），版本列不可排序 */}
+                    <SortHeader col="created_at" label="时间" sortKey={sortKey} sortDir={sortDir} onToggle={toggleSort} />
+                    <SortHeader col="status" label="状态" sortKey={sortKey} sortDir={sortDir} onToggle={toggleSort} />
+                    <SortHeader col="duration_ms" label="耗时" sortKey={sortKey} sortDir={sortDir} onToggle={toggleSort} alignRight testId="run31c-sort-duration" />
+                    <SortHeader col="row_count" label="行数" sortKey={sortKey} sortDir={sortDir} onToggle={toggleSort} alignRight />
                     <th>版本</th>
                   </tr>
                 </thead>
