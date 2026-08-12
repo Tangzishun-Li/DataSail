@@ -140,6 +140,8 @@ export interface DataSource {
   username: string
   options: Record<string, any>
   tags?: string[]
+  /** Run40-E 数据源级脱敏：敏感字段名（精确列名或 glob，如 phone*），输出层打码 */
+  mask_fields?: string[]
   owner_id?: number | null
   /** H3 健康状态：最近一次测试连接结果（null = 从未测试；失败也记录） */
   last_tested_at?: string | null
@@ -280,6 +282,8 @@ export interface DebugResult {
     /** W1：结果被 max_rows 截断时标记 + 提示文案 */
     _truncated?: boolean
     warning?: string
+    /** Run40-E：被脱敏的列名清单（输出层打码，前端列头 🔒 提示依据） */
+    _masked_columns?: string[]
     chart?: {
       type: 'bar' | 'line' | 'pie'
       x: string

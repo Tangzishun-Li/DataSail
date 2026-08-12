@@ -60,11 +60,18 @@ def request_params_snapshot(params: dict | None) -> dict | None:
 
 
 def output_preview(output: Any, limit: int = PREVIEW_ROWS) -> Any:
-    """响应预览：记录型输出（裸 list 或 {records, ...}）取前 limit 行 + total；其它形状原样返回。"""
+    """响应预览：记录型输出（裸 list 或 {records, ...}）取前 limit 行 + total；其它形状原样返回。
+
+    Run40-E：输出节点 dict 若带 _masked_columns（脱敏列清单），预览同样透传
+    （运行详情预览表据此显示列头 🔒 已脱敏提示）。
+    """
     if isinstance(output, list):
         return {"records": output[:limit], "total": len(output)}
     if isinstance(output, dict) and isinstance(output.get("records"), list):
-        return {"records": output["records"][:limit], "total": len(output["records"]), "wrapped": True}
+        preview: dict[str, Any] = {"records": output["records"][:limit], "total": len(output["records"]), "wrapped": True}
+        if output.get("_masked_columns"):
+            preview["_masked_columns"] = output["_masked_columns"]
+        return preview
     return output
 
 

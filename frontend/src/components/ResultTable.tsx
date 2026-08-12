@@ -85,6 +85,8 @@ export interface ResultTableProps {
   /** Run36-E 渲染行数上限（默认 RENDER_LIMIT=2000）：经搜索/排序后的行数超过该值时
    * 仅渲染前 N 行 + 底部提示条；搜索/排序/汇总仍基于全量数据，不受渲染截断影响。 */
   renderLimit?: number
+  /** Run40-E 脱敏列名清单：命中列列头显示 🔒 图标 + tooltip「已脱敏」（输出层打码结果展示） */
+  maskedColumns?: string[]
 }
 
 const MIN_COL_W = 60
@@ -210,7 +212,10 @@ export default function ResultTable({
   rowKey,
   wrapperClassName = '',
   tableClassName = '',
+  maskedColumns,
 }: ResultTableProps) {
+  /* Run40-E：脱敏列名集合（列头 🔒 提示「已脱敏」） */
+  const maskedSet = useMemo(() => new Set(maskedColumns ?? []), [maskedColumns])
   /* 列宽状态：初始取 columns[].width（resizable 时兜底 140，保证 table-layout fixed 每列有显式宽） */
   const [widths, setWidths] = useState<Record<string, number>>(() => {
     const init: Record<string, number> = {}
@@ -636,6 +641,16 @@ export default function ResultTable({
                       }`}
                     >
                       {c.label}
+                      {/* Run40-E：脱敏列 🔒 图标 + tooltip「已脱敏」（输出层打码结果） */}
+                      {maskedSet.has(c.key) && (
+                        <span
+                          title="已脱敏（数据源 mask_fields 配置，输出层打码）"
+                          aria-label={`${c.label}已脱敏`}
+                          className="shrink-0 text-[var(--text-warn)]"
+                        >
+                          🔒
+                        </span>
+                      )}
                       {active === c.key && (
                         <span
                           aria-label={`排序指示：按${c.label}${sort!.dir === 'asc' ? '升序' : '降序'}`}
@@ -646,7 +661,18 @@ export default function ResultTable({
                       )}
                     </button>
                   ) : (
-                    <span className={`flex items-center ${alignClass(c)}`}>{c.label}</span>
+                    <span className={`flex items-center ${alignClass(c)}`}>
+                      {c.label}
+                      {maskedSet.has(c.key) && (
+                        <span
+                          title="已脱敏（数据源 mask_fields 配置，输出层打码）"
+                          aria-label={`${c.label}已脱敏`}
+                          className="shrink-0 text-[var(--text-warn)]"
+                        >
+                          🔒
+                        </span>
+                      )}
+                    </span>
                   )}
                   {resizable && (
                     <span

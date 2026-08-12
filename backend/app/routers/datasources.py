@@ -60,6 +60,7 @@ def create_datasource(
         password_encrypted=encrypt_secret(body.password) if body.password else "",
         options=body.options,
         tags=body.tags,
+        mask_fields=body.mask_fields,
         owner_id=user.id,
     )
     db.add(ds)
@@ -100,6 +101,7 @@ def duplicate_datasource(
         password_encrypted="",  # 敏感字段不复制：新记录留空，前端提示重新输入
         options=dict(ds.options or {}),
         tags=list(ds.tags or []),
+        mask_fields=list(ds.mask_fields or []),  # 脱敏配置属合规配置，一并复制
         owner_id=user.id,
     )
     db.add(copy)
@@ -197,6 +199,8 @@ def patch_datasource(
         fields.pop("password")  # 空值 = 不变
     if "tags" in fields and fields["tags"] is None:
         fields.pop("tags")  # null = 不变（避免 JSON 列被置 NULL 破坏响应序列化）
+    if "mask_fields" in fields and fields["mask_fields"] is None:
+        fields.pop("mask_fields")  # null = 不变（避免 JSON 列被置 NULL 破坏响应序列化）
     for key, value in fields.items():
         setattr(ds, key, value)
     db.commit()
@@ -244,10 +248,14 @@ def test_datasource(ds_id: int, db: Session = Depends(get_db), user: User = Depe
 
 @router.get("/{ds_id}/tables")
 def list_tables(ds_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """列出数据源的表结构（表 → 字段/类型/主键/可空/行数），供 SQL 编辑器「表结构」侧栏使用。"""
+    """列出数据源的表结构（表 → 字段/类型/主键/可空/行数），供 SQL 编辑器「表结构」侧栏使用。
+
+    Run40-E：响应同时返回该数据源的 mask_fields（脱敏配置），前端表结构浏览可据此
+    标注哪些列命中脱敏规则（列名精确或 glob 匹配）。
+    """
     ds = get_owned_or_404(db, DataSource, ds_id, user)
     try:
         tables = list_table_structure(ds)
     except Exception as exc:  # noqa: BLE001 —— 连接失败等统一转 400
         raise HTTPException(status_code=400, detail=f"{type(exc).__name__}: {exc}") from exc
-    return {"tables": tables}
+    return {"tables": tables, "mask_fields": ds.mask_fields or []}

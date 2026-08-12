@@ -1,6 +1,7 @@
 """执行引擎主入口：按拓扑序逐节点执行，节点间传递 DataFrame。"""
 from __future__ import annotations
 
+import fnmatch
 import time
 from typing import Any, Callable, cast
 
@@ -14,7 +15,7 @@ from .dsl import (
     WindowConfig,
 )
 from .nodes import (
-    ConnectionProvider, FileProvider, execute_branch, execute_constant,
+    ConnectionProvider, FileProvider, apply_mask, execute_branch, execute_constant,
     execute_csv_source, execute_excel_source, execute_http_source, execute_join,
     execute_chart, execute_notify, execute_output, execute_script,
     execute_sql_source, execute_start, execute_transform, execute_union,
@@ -38,6 +39,9 @@ class Engine:
         cancel_check: Callable[[], bool] | None = None,
         flow_provider: Callable[[int], Flow | None] | None = None,
         on_node_event: Callable[[str, dict[str, Any]], None] | None = None,
+        # Run40-E 数据源级脱敏：datasource_id -> mask_fields 模式列表（精确列名/glob）。
+        # None = 未配置脱敏（不注入即零开销）。输出层打码在 engine.run 内解析。
+        mask_provider: Callable[[int], list[str]] | None = None,
     ):
         self.connection_provider = connection_provider
         self.file_provider = file_provider
@@ -55,6 +59,9 @@ class Engine:
         # duration_ms）。试运行 debug-run 用它向 SSE 事件总线发布节点级进度；
         # 其他调用方（调度/开放端口/Webhook）不注入即为 None，零开销。
         self.on_node_event = on_node_event
+        # Run40-E 数据源级脱敏：datasource_id -> mask_fields（精确列名/glob 模式列表）。
+        # engine.run 在 sql_source 节点执行后解析为帧上实际命中的列名，输出节点统一打码。
+        self.mask_provider = mask_provider
 
     def _emit_node(self, kind: str, node_id: str, status: str | None = None, duration_ms: int = 0) -> None:
         """触发逐节点进度回调（异常不外抛——进度上报故障不得影响执行主流程）。"""
@@ -104,6 +111,10 @@ class Engine:
             # 参数上下文：开始节点输出（含默认值/类型转换），供表达式求值引用
             param_ctx: dict[str, Any] = {}
             final_output: Any = None
+            # Run40-E 输出层脱敏：本流程运行期累计的脱敏列名（来自各 sql_source 节点
+            # 所属数据源的 mask_fields，按帧真实 schema 解析 glob）。输出节点据此打码，
+            # 计算链（join 键 / transform）保持原始值。
+            masked_columns: set[str] = set()
 
             for node in ordered:
                 # L2 协作式取消：每节点执行前检查一次（含便签节点前）
@@ -151,6 +162,12 @@ class Engine:
                         effective_params = param_ctx if param_ctx else params
                         out = self._run_sql_source(
                             node.id, SqlSourceConfig(**node.config), effective_params, result
+                        )
+                        # Run40-E：把数据源 mask_fields（精确列名/glob）解析为
+                        # 帧上实际命中的列名，累计到输出层脱敏集合（缓存命中帧
+                        # 同样按当前 schema 解析，mask 配置变更即时生效）
+                        masked_columns |= self._resolve_mask_columns(
+                            SqlSourceConfig(**node.config).datasource_id, out
                         )
                     elif node.type == "http_source":
                         effective_params = param_ctx if param_ctx else params
@@ -219,8 +236,20 @@ class Engine:
                         merged = _merge_inputs(inputs)
                         out = merged
                         # Run 13：多输出端点——每个输出节点都收集最终结果
-                        result.outputs[node.id] = execute_output(OutputConfig(**node.config), merged)
+                        # Run40-E：输出层统一打码（masked_columns 来自各 sql_source 数据源配置）
+                        result.outputs[node.id] = execute_output(
+                            OutputConfig(**node.config), merged, mask_columns=masked_columns
+                        )
                         final_output = result.outputs[node.id]
+                        # 输出节点帧同样打码（debug 面板节点输出不泄漏明文；计算链
+                        # 其余节点保持原始值——join 键 / transform 不受影响）
+                        if masked_columns:
+                            masked_frame = DataFrame.from_records(
+                                apply_mask([dict(r) for r in merged.records], masked_columns)
+                            )
+                            masked_frame.truncated = merged.truncated
+                            masked_frame.warning = merged.warning
+                            out = masked_frame
                     elif node.type == "chart":
                         # 图表节点（输出类）：引擎侧聚合，最终输出含 chart 配置 JSON；
                         # 节点自身输出帧 = 聚合后的数据帧（供 debug 面板/节点下方渲染）
@@ -291,6 +320,24 @@ class Engine:
         return result
 
     # ---------- 内部 ----------
+
+    def _resolve_mask_columns(self, ds_id: int | None, frame: DataFrame) -> set[str]:
+        """Run40-E：把数据源 mask_fields（精确列名 / glob）解析为帧上实际命中的列名。
+
+        按帧的真实 schema 匹配（SQL 列别名 / 通配返回列都能命中）；未配置或
+        数据源为空 → 空集。解析结果累计到本次运行的 masked_columns，输出节点
+        统一打码——计算链（join 键 / transform）始终使用原始值。
+        """
+        if self.mask_provider is None or ds_id is None:
+            return set()
+        patterns = self.mask_provider(ds_id) or []
+        if not patterns:
+            return set()
+        return {
+            col.name
+            for col in frame.schema
+            if any(fnmatch.fnmatchcase(col.name, p) for p in patterns)
+        }
 
     def _run_sql_source(
         self,
