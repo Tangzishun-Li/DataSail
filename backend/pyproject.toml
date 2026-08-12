@@ -17,6 +17,8 @@ dependencies = [
     "croniter>=2.0",
     "psycopg[binary]>=3.1",
     "PyMySQL>=1.1",
+    # Run40-D SQL Server 方言：pymssql 纯 pip 可装（自带 FreeTDS），无需系统 ODBC 驱动
+    "pymssql>=2.2",
     "python-multipart>=0.0.9",
     "openpyxl>=3.1",
     # httpx 为运行时依赖：app/routers/ai.py 模块级导入（E4 AI 辅助生成，调 OpenAI 兼容接口）
