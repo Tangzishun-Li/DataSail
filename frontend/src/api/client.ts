@@ -8,6 +8,7 @@ import type {
   DataSource,
   FileAsset,
   FileRefs,
+  FileStats,
   Flow,
   FlowDSL,
   FlowRun,
@@ -617,6 +618,11 @@ export const filesApi = {
   refs: (id: number) => api<FileRefs>(`/api/files/${id}/refs`),
   /** O5：force=true 为弹窗显式确认后的强制删除（有引用时默认 409 拦截） */
   remove: (id: number, force = false) => api(`/api/files/${id}${force ? '?force=true' : ''}`, { method: 'DELETE' }),
+  /** Run48-E：存储统计（文件数 / 总占用 / 无引用数；归属隔离：普通用户仅自己的文件） */
+  stats: () => api<FileStats>('/api/files/stats'),
+  /** Run48-E：批量清理无引用文件（管理员传 allUsers=true 清全量；无孤儿幂等返回 deleted=0） */
+  cleanupOrphans: (allUsers = false) =>
+    api<{ deleted: number }>(`/api/files/cleanup-orphans${allUsers ? '?all_users=true' : ''}`, { method: 'POST' }),
 }
 
 /** E4：AI 辅助生成流程（自然语言 → DSL，OpenAI 兼容接口；未配置时后端 501） */

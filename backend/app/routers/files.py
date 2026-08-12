@@ -6,13 +6,19 @@
   扫描可见流程 DSL，找 excel_source 节点 config.file_id 命中，返回 {total, flows:[{id,name}]}
 - DELETE /api/files/{id}：有引用时 409 拦截（detail 列出引用流程）；
   前端弹窗显式确认后带 ?force=true 强制删除（引用它的流程运行时才会报错）
+- GET  /api/files/stats：存储统计（Run48-E）——{count, total_bytes, orphan_count}，
+  orphan = 引用计数 0 的文件数；归属隔离与列表一致（普通用户仅自己，管理员全量）
+- POST /api/files/cleanup-orphans：批量删除引用计数 0 的文件（Run48-E 资产膨胀控制）——
+  owner 隔离（默认只清自己的）；管理员带 all_users=true 清全量；审计汇总一行
+  action=file_cleanup 带 deleted 计数；无孤儿幂等返回 {deleted: 0}
 文件内容以 BLOB 存库，归属隔离与其它资源一致（普通用户仅见自己的文件）。
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from sqlalchemy.orm import Session
 
+from ..audit import RESOURCE_FILE, client_ip, write_audit
 from ..db import get_db
 from ..engine.nodes import EXCEL_EXTENSIONS, parse_excel_bytes
 from ..models import FileAsset, Flow, User
@@ -79,17 +85,81 @@ def _file_ref_counts(db: Session, user: User) -> dict[int, int]:
     return counts
 
 
-@router.get("")
-def list_files(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def _visible(db: Session, user: User):
+    """可见文件查询（Run48-E）：管理员全量，普通用户仅自己的——列表/统计/清理统一口径。"""
     q = db.query(FileAsset)
     if not user.is_admin:
         q = q.filter(FileAsset.owner_id == user.id)
+    return q
+
+
+@router.get("")
+def list_files(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    q = _visible(db, user)
     assets = q.order_by(FileAsset.id.desc()).all()
     counts = _file_ref_counts(db, user)
     rows = [_row(a) for a in assets]
     for row in rows:
         row["ref_count"] = counts.get(row["id"], 0)
     return rows
+
+
+@router.get("/stats")
+def file_stats(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """存储统计（Run48-E）：可见文件数 / 总占用字节 / 无引用文件数。
+
+    orphan = 引用计数 0 的文件数（_file_ref_counts 同口径：按可见流程扫描
+    excel_source 节点）；归属隔离与列表一致——普通用户只看自己的文件，
+    管理员全量。查询只取 id/size 两列，不加载 BLOB 内容（膨胀控制场景下
+    统计本身不能成为新的内存开销）。
+    """
+    rows = _visible(db, user).with_entities(FileAsset.id, FileAsset.size).all()
+    counts = _file_ref_counts(db, user)
+    return {
+        "count": len(rows),
+        "total_bytes": sum(r.size for r in rows),
+        "orphan_count": sum(1 for r in rows if counts.get(r.id, 0) == 0),
+    }
+
+
+@router.post("/cleanup-orphans")
+def cleanup_orphans(
+    request: Request,
+    all_users: bool = Query(default=False, description="管理员传 true 清理所有用户的孤儿文件（默认仅清理自己的）"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """批量清理无引用文件（Run48-E 资产膨胀控制）。
+
+    - 孤儿判定与 stats/列表同口径：_file_ref_counts 扫描可见流程后计数为 0；
+    - owner 隔离：默认只清理自己的文件；管理员带 all_users=true 清全量
+      （引用扫描同步切到全量流程口径）；普通用户带 all_users=true → 403；
+    - 无孤儿幂等：{deleted: 0} 不报错（前端按钮仅在有孤儿时可点，双保险）；
+    - 审计汇总一行：action=file_cleanup / resource=file，detail 带 deleted
+      计数与 all_users（与 Run36-D audit_purge 先例一致：deleted=0 也留痕，
+      批量清理是显式管理操作）。
+    """
+    if all_users and not user.is_admin:
+        raise HTTPException(status_code=403, detail="需要管理员权限")
+    q = _visible(db, user)
+    if not all_users:
+        q = q.filter(FileAsset.owner_id == user.id)
+    rows = q.with_entities(FileAsset.id, FileAsset.size).all()
+    counts = _file_ref_counts(db, user)
+    orphan_ids = [r.id for r in rows if counts.get(r.id, 0) == 0]
+    deleted = 0
+    if orphan_ids:
+        deleted = db.query(FileAsset).filter(FileAsset.id.in_(orphan_ids)).delete(synchronize_session=False)
+    write_audit(
+        db,
+        user,
+        "file_cleanup",
+        RESOURCE_FILE,
+        detail={"deleted": deleted, "all_users": all_users},
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"deleted": deleted}
 
 
 @router.post("", status_code=201)
