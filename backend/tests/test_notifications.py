@@ -398,6 +398,78 @@ def test_scan_key_warnings(client):
         assert db.query(Notification).filter(Notification.kind == "key_expiring").count() == 3
 
 
+def test_scan_key_warnings_auto_disables_expired(client):
+    """Run47-B：过期且启用中的 Key 一次扫描即自动禁用 + 审计落行 + 通知文案含自动禁用。
+
+    二次扫描不重复（enabled 已 false 天然跳过）；手动重新启用后再次自动禁用（治理闭环）；
+    未过期 Key 不误杀；通知去重窗口内（7 天）重复禁用不重复发通知但仍落审计。
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from app import notify
+    from app.models import ApiKey, AuditLog, Notification, User
+
+    now = datetime.now(timezone.utc)
+    with _db() as db:
+        admin = db.query(User).filter(User.username == "admin").one()
+        k_expired = ApiKey(name="过期Key", key_hash="h1", key_prefix="ds_exp",
+                           expires_at=now - timedelta(days=1), owner_id=admin.id)
+        k_valid = ApiKey(name="有效Key", key_hash="h2", key_prefix="ds_val",
+                         expires_at=now + timedelta(days=30), owner_id=admin.id)
+        db.add_all([k_expired, k_valid])
+        db.commit()
+
+        created = notify.scan_key_warnings(db)
+        db.commit()
+
+        # 过期 Key：一次扫描即自动停用；未过期 Key 不受影响
+        db.refresh(k_expired)
+        assert k_expired.enabled is False
+        db.refresh(k_valid)
+        assert k_valid.enabled is True
+
+        # 审计：action=disable（与 apikeys.py 启停语义对齐）+ reason=expired_auto_disable，
+        # 系统行为（无用户）可追溯
+        audits = (
+            db.query(AuditLog)
+            .filter(AuditLog.resource_type == "api_key", AuditLog.resource_id == k_expired.id)
+            .all()
+        )
+        assert len(audits) == 1
+        assert audits[0].action == "disable"
+        assert audits[0].detail.get("reason") == "expired_auto_disable"
+        assert audits[0].user_id is None
+        assert db.query(AuditLog).filter(
+            AuditLog.resource_type == "api_key", AuditLog.resource_id == k_valid.id
+        ).count() == 0
+
+        # 通知：标题含「已过期自动禁用」，body 说明续期需重新启用
+        assert {c["reason"] for c in created} == {"expired"}
+        rows = db.query(Notification).filter(Notification.kind == "key_expiring").all()
+        assert len(rows) == 1
+        assert "已过期自动禁用" in rows[0].title
+        assert "重新启用" in rows[0].body
+
+        # 二次扫描：不重复写审计/通知（已禁用 Key 不再进查询）
+        assert notify.scan_key_warnings(db) == []
+        db.commit()
+        assert db.query(AuditLog).filter(
+            AuditLog.resource_type == "api_key", AuditLog.resource_id == k_expired.id
+        ).count() == 1
+        assert db.query(Notification).filter(Notification.kind == "key_expiring").count() == 1
+
+        # 治理闭环：手动重新启用 → 下次扫描再次自动禁用并再落一条审计（通知 7 天去重）
+        k_expired.enabled = True
+        db.commit()
+        assert notify.scan_key_warnings(db) == []
+        db.commit()
+        db.refresh(k_expired)
+        assert k_expired.enabled is False
+        assert db.query(AuditLog).filter(
+            AuditLog.resource_type == "api_key", AuditLog.resource_id == k_expired.id
+        ).count() == 2
+
+
 # ---------------- P2 清理（cleanup）：清空已读 / 清理 N 天前 ----------------
 
 def _mk_notification(db, user_id, title="N", *, age_days=0, read=False, kind="run_failed"):
