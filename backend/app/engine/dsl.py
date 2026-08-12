@@ -335,6 +335,7 @@ class HttpSourceConfig(BaseModel):
     响应解析规则：
       - data_path 为空时：JSON 数组 → 多行；JSON 对象 → 单行
       - data_path 非空（如 "data.items"）：先按点路径提取再按上述规则解析
+    ssl_verify=False 时跳过证书校验（仅限内网自签证书的可信环境，默认开启校验）。
     """
 
     method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "GET"
@@ -346,6 +347,8 @@ class HttpSourceConfig(BaseModel):
     # 响应提取路径（点分路径，如 "data.items"；空 = 响应整体）
     data_path: str = ""
     timeout: float = 10.0
+    # HTTPS 证书校验开关（默认开；内网自签证书 API 可关闭，仅限可信环境）
+    ssl_verify: bool = True
 
 
 class CsvSourceConfig(BaseModel):

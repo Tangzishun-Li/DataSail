@@ -2507,6 +2507,15 @@ function HttpSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCf
         type="number"
         hint="响应解析：JSON 数组 → 多行；JSON 对象 → 单行。"
       />
+      <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-2)]">
+        <Toggle checked={cfg.ssl_verify !== false} onChange={(v) => patchCfg({ ssl_verify: v })} />
+        SSL 证书验证
+      </label>
+      {cfg.ssl_verify === false && (
+        <div className="rounded-md border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-warn)]">
+          已关闭证书验证：仅限内网可信环境（自签证书 HTTPS API）；公网请求请保持开启。
+        </div>
+      )}
     </>
   )
 }
