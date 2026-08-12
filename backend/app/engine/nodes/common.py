@@ -61,6 +61,46 @@ def render_sql_template(sql: str, param_map: dict[str, str], params: dict[str, A
     return rendered, binds
 
 
+def _sql_literal(value: Any) -> str:
+    """值 → SQL 字面量（仅用于回显，不参与执行）。
+
+    - 字符串：单引号包裹、内嵌单引号双写转义（'O''Brien'）；
+    - None → NULL；bool → TRUE/FALSE；数值 → 原样；date/datetime → 引号包裹 ISO。
+    """
+    if value is None:
+        return "NULL"
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, (datetime, date)):
+        return f"'{value.isoformat()}'"
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def render_sql_final(sql: str, param_map: dict[str, str], params: dict[str, Any]) -> str:
+    """把 {{name}} 替换为字面量值，得到「参数渲染后的最终 SQL」（Run32-B 回显用）。
+
+    与 render_sql_template（绑定占位符 :name + 参数值分离）不同，这里把参数值
+    直接内联进 SQL，供运行详情展示「这条 SQL 到底执行了什么」。仅用于展示与
+    排查，绝不回填执行路径——执行永远走绑定参数（SQL 注入免疫）。
+
+    注意：替换后 SQL 含参数真实值（可能含敏感查询条件），属敏感数据，
+    仅 owner/管理员可见（见 routers/runs.py get_run 的归属校验）。
+    """
+    def _repl(m: re.Match) -> str:
+        name = m.group(2)
+        if name in param_map:
+            v = resolve_value(param_map[name], params)
+        elif name in params:
+            v = params[name]
+        else:
+            raise KeyError(f"SQL 参数 {name} 未提供（配置里没有，请求体里也没有）")
+        return _sql_literal(v)
+
+    return PARAM_RE.sub(_repl, sql)
+
+
 # ---------- 安全表达式求值 ----------
 
 _SAFE_BUILTINS: dict[str, Any] = {

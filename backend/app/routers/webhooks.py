@@ -246,6 +246,8 @@ class _Attempt:
     cancelled: bool = False  # L2：执行中被用户取消（不重试、不通知）
     # M4：本次尝试的节点级输出摘要（引擎跑过就有；供失败定位「哪个节点挂了」）
     node_outputs: dict | None = None
+    # Run32-B：本次尝试的参数渲染后最终 SQL 回显（敏感，仅 owner/管理员可见）
+    node_sqls: dict | None = None
 
 
 def _attempt_delivery(
@@ -277,6 +279,7 @@ def _attempt_delivery(
                 detail=result.error,
                 latency_ms=latency,
                 node_outputs=node_outputs_snapshot(result),
+                node_sqls=getattr(result, "node_sqls", None) or None,
             )
         return _Attempt(
             status_code=200,
@@ -285,6 +288,7 @@ def _attempt_delivery(
             output=result.output,
             node_durations=result.node_durations,
             node_outputs=node_outputs_snapshot(result),
+            node_sqls=getattr(result, "node_sqls", None) or None,
         )
     except (DslValidationError, SqlGuardError) as exc:
         return _Attempt(status_code=422, detail=f"DSL 校验失败: {exc}", latency_ms=0)
@@ -473,6 +477,7 @@ async def trigger_webhook(
             params=params,
             output=attempt.output,
             node_outputs=attempt.node_outputs,
+            node_sqls=attempt.node_sqls,
             node_durations=attempt.node_durations,
             # S2：Webhook 同样打详情快照（脱敏入参 / 输出预览）
             request_params_masked=request_params_snapshot(params),
@@ -513,6 +518,8 @@ async def trigger_webhook(
         params=params,
         # M4：失败运行也带节点级输出（最后一次尝试，含失败节点 status/error）
         node_outputs=attempt.node_outputs,
+        # Run32-B：失败运行同样带节点最终 SQL 回显（敏感，仅 owner/管理员可见）
+        node_sqls=attempt.node_sqls,
         # S2：失败也打入参快照（has_detail=true，运行详情抽屉可查看节点定位）
         request_params_masked=request_params_snapshot(params),
     )

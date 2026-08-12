@@ -356,6 +356,7 @@ class FlowRun(Base):
     params: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 完整入参（Run 13 运行详情页）
     output: Mapped[Any | None] = mapped_column(JSON, nullable=True)  # 最终输出（Run 13 运行详情页）
     node_outputs: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 节点级输出：试运行存全量，其余存摘要（M4）
+    node_sqls: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # Run32-B：node_id -> 参数渲染后的最终 SQL（含参数真实值，敏感，仅 owner/管理员可见；存量库由 db._migrate_columns 补列，老记录为 NULL）
     node_durations: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 节点耗时瀑布（Run 13）
     result_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 结果摘要（D2 对比用）
     request_params_masked: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # S2 脱敏后入参快照

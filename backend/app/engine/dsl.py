@@ -527,6 +527,9 @@ class RunResult(BaseModel):
     outputs: dict[str, Any] = Field(default_factory=dict)
     # node_id -> 该节点的输出 DataFrame（debug run 用）
     node_outputs: dict[str, DataFrame] = Field(default_factory=dict)
+    # Run32-B：node_id -> 参数渲染后的最终 SQL（含参数真实值，仅展示用，敏感——
+    # 落库后仅 owner/管理员可见，见 routers/runs.py get_run；不参与执行路径）
+    node_sqls: dict[str, str] = Field(default_factory=dict)
     # node_id -> 执行状态：ok / error（Run 13：试运行节点着色；未出现在字典里 = 未执行）
     node_status: dict[str, str] = Field(default_factory=dict)
     # node_id -> 错误信息（失败节点）

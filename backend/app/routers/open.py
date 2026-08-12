@@ -69,6 +69,7 @@ def _record(
     params: dict | None = None,
     output: Any = None,
     node_outputs: dict | None = None,
+    node_sqls: dict | None = None,
     node_durations: dict | None = None,
     result_snapshot: dict | None = None,
 ) -> FlowRun:
@@ -90,6 +91,7 @@ def _record(
         params=params,
         output=output,
         node_outputs=node_outputs,
+        node_sqls=node_sqls,
         node_durations=node_durations,
         result_snapshot=result_snapshot,
         # S2：执行路径统一在此打快照（脱敏入参 / 输出预览）
@@ -294,12 +296,14 @@ def _execute(
     output_node: str | None = None,
     cancel_check: Any = None,
 ) -> dict:
-    """加载版本 → 校验 → 执行。返回 {output, outputs, duration_ms, error, cancelled, node_outputs}。
+    """加载版本 → 校验 → 执行。返回 {output, outputs, duration_ms, error, cancelled, node_outputs, node_sqls}。
 
     output_node 非空时（Run 13 多输出端点 ?output=<node_id>），返回指定输出节点的结果；
     否则返回最后执行的输出节点（与旧行为一致）。
     cancel_check（L2）：引擎协作式取消检查闭包（非空时每节点前 / SQL 分批读取内检查）。
     node_outputs（M4）：节点级输出摘要（含失败节点 status/error），随运行历史落库供详情抽屉定位失败节点。
+    node_sqls（Run32-B）：参数渲染后的最终 SQL 回显（含参数真实值——敏感数据，
+    仅 owner/管理员可见，随运行历史落库；前端运行详情抽屉按节点展示）。
     """
     flow, dsl = _load_version(db, flow_id, version)
     f = _build_flow(flow, dsl)
@@ -342,6 +346,7 @@ def _execute(
         "warnings": warnings,
         "cancelled": result.cancelled,
         "node_outputs": node_outputs_snapshot(result),
+        "node_sqls": getattr(result, "node_sqls", None) or None,
     }
 
 
@@ -577,6 +582,8 @@ def _handle_open(
                 error=error,
                 params_keys=list(params.keys()),
                 params=params,
+                # Run32-B：取消前已执行节点的最终 SQL 同样回显（敏感，仅 owner/管理员可见）
+                node_sqls=executed["node_sqls"],
             )
             logger.warning(
                 "open api call cancelled flow_id=%s version=%s run_id=%s duration_ms=%s api_key_id=%s",
@@ -605,6 +612,8 @@ def _handle_open(
             params=params,
             # M4：失败运行也带节点级输出（含失败节点 status/error，详情抽屉可定位）
             node_outputs=executed["node_outputs"],
+            # Run32-B：失败运行同样带节点最终 SQL 回显（含参数真实值——敏感，仅 owner/管理员可见）
+            node_sqls=executed["node_sqls"],
             # S2：失败也打入参快照（has_detail=true）
             request_params_masked=request_params_snapshot(params),
         )
@@ -648,6 +657,8 @@ def _handle_open(
         output=output,
         # M4：开放端口调用同样落节点级输出摘要
         node_outputs=executed["node_outputs"],
+        # Run32-B：开放调用同样落节点最终 SQL 回显（含参数真实值——敏感，仅 owner/管理员可见）
+        node_sqls=executed["node_sqls"],
         # S2：开放调用同样打详情快照（脱敏入参 / 输出预览），与试运行/定时/Webhook 一致
         request_params_masked=request_params_snapshot(params),
         output_preview=build_output_preview(output),

@@ -7,6 +7,7 @@ import { aiApi, ApiError, flowApi, runsApi } from '../api/client'
 import { fmtTime } from '../lib/time'
 
 import { toast } from '../lib/toast'
+import { copyText } from '../lib/clipboard'
 import type { FlowDSL, FlowRun, NodeOutputFrame } from '../types'
 import AiExplainDialog from './AiExplainDialog'
 import { ConfirmDialog } from './ui'
@@ -109,6 +110,19 @@ function PreviewBlock({ preview }: { preview: any }) {
  */
 function NodeResultsSection({ run }: { run: FlowRun }) {
   const nodeOutputs = run?.node_outputs as (Record<string, NodeOutputFrame> & { __records_dropped__?: boolean }) | null | undefined
+  // Run32-B：node_id -> 参数渲染后的最终 SQL（含参数真实值——敏感，仅 owner/管理员可见；
+  // 老数据为 null；无记录节点不展示 SQL 块）
+  const nodeSqls = run?.node_sqls ?? null
+  /** 复制反馈：正在复制的节点 id（1.5s 后复位） */
+  const [copiedNode, setCopiedNode] = useState<string | null>(null)
+  const copySql = async (nid: string, sql: string) => {
+    if (await copyText(sql)) {
+      setCopiedNode(nid)
+      setTimeout(() => setCopiedNode(null), 1500)
+    } else {
+      toast.error('复制失败：浏览器未授予剪贴板权限')
+    }
+  }
   // 节点显示名来自流程 DSL（抽屉不在画布上下文，按需拉取一次）；流程已删/失败 → 降级为节点 id
   const [nodeLabels, setNodeLabels] = useState<Record<string, string> | null>(null)
   useEffect(() => {
@@ -160,6 +174,8 @@ function NodeResultsSection({ run }: { run: FlowRun }) {
           {entries.map(([nid, df]) => {
             const failed = df.status === 'error'
             const rowCount = df.row_count ?? df.records.length
+            // Run32-B：该节点实际执行的最终 SQL（无记录节点为 undefined → 不展示）
+            const nodeSql = nodeSqls?.[nid]
             return (
               <details key={nid} className="group rounded-md border border-[var(--border)] bg-[var(--bg2)]" data-testid={`node-output-${nid}`}>
                 <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 text-xs text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]">
@@ -196,6 +212,27 @@ function NodeResultsSection({ run }: { run: FlowRun }) {
                 {failed && df.error && (
                   <div className="border-t border-[#ef4444]/30 bg-[#ef4444]/10 px-2 py-1 text-[10px] leading-relaxed text-[#fca5a5]" data-testid={`node-error-${nid}`}>
                     节点错误：{df.error}
+                  </div>
+                )}
+                {/* Run32-B：该节点实际执行的最终 SQL（参数渲染后，含真实值；代码块可复制） */}
+                {nodeSql != null && (
+                  <div className="border-t border-[var(--border)] bg-[#0b1220]">
+                    <div className="flex items-center justify-between px-2 py-1">
+                      <span className="text-[9px] uppercase tracking-wide text-[var(--text-3)]">实际执行 SQL</span>
+                      <button
+                        data-testid={`node-sql-copy-${nid}`}
+                        onClick={() => copySql(nid, nodeSql)}
+                        className="rounded px-1.5 py-0.5 text-[10px] text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                      >
+                        {copiedNode === nid ? '已复制 ✓' : '复制'}
+                      </button>
+                    </div>
+                    <pre
+                      className="max-h-48 overflow-auto px-2 pb-2 font-mono text-[10px] leading-relaxed text-[#7dd3fc]"
+                      data-testid={`node-sql-${nid}`}
+                    >
+                      {nodeSql}
+                    </pre>
                   </div>
                 )}
                 <pre className="max-h-48 overflow-auto border-t border-[var(--border)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-2)]">

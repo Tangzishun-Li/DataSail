@@ -8,8 +8,8 @@
 - outputs.py    : branch/output/union/script 节点
 '''
 from .common import (
-    ConnectionProvider, FileProvider, render_sql_template, render_text_template,
-    resolve_value, safe_eval,
+    ConnectionProvider, FileProvider, render_sql_final, render_sql_template,
+    render_text_template, resolve_value, safe_eval,
 )
 from .charts import execute_chart
 from .joins import execute_join
@@ -24,7 +24,8 @@ from .validate_window import execute_validate, execute_window
 
 __all__ = [
     'ConnectionProvider', 'FileProvider',
-    'EXCEL_EXTENSIONS', 'parse_excel_bytes', 'render_sql_template',
+    'EXCEL_EXTENSIONS', 'parse_excel_bytes', 'render_sql_final',
+    'render_sql_template',
     'render_text_template', 'resolve_value', 'safe_eval',
     'execute_branch', 'execute_chart', 'execute_constant', 'execute_csv_source',
     'execute_excel_source', 'execute_http_source', 'execute_join',
