@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import random
+import ssl
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
@@ -276,15 +277,28 @@ def execute_http_source(cfg: HttpSourceConfig, params: dict[str, Any]) -> DataFr
         headers.setdefault("Content-Type", "application/json")
 
     req = urllib.request.Request(url, data=data, headers=headers, method=cfg.method)
+    # ssl_verify=False：跳过证书校验（内网自签证书 HTTPS API 场景；仅限可信环境）
+    if cfg.ssl_verify:
+        opener = urllib.request.build_opener()
+    else:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx))
     try:
-        with urllib.request.urlopen(req, timeout=cfg.timeout) as resp:
+        with opener.open(req, timeout=cfg.timeout) as resp:
             raw = resp.read()
             status = resp.status
     except urllib.error.HTTPError as exc:
         detail = exc.read()[:300].decode("utf-8", errors="replace")
         raise RuntimeError(f"HTTP {exc.code}: {exc.reason}（{detail}）") from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"请求失败: {exc.reason}") from exc
+        reason = exc.reason
+        if isinstance(reason, ssl.SSLError):
+            raise RuntimeError(
+                f"请求失败（证书验证失败，可在属性面板关闭 SSL 验证，仅限内网可信环境）: {reason}"
+            ) from exc
+        raise RuntimeError(f"请求失败: {reason}") from exc
     except TimeoutError as exc:
         raise RuntimeError(f"请求超时（{cfg.timeout}s）") from exc
 

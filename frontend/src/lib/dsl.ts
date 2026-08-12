@@ -42,7 +42,7 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
       // W1：默认护栏 timeout=30s / max_rows=5 万（0 = 不限）
       return { datasource_id: null, sql: 'SELECT 1', params: {}, timeout: 30, max_rows: 50000 }
     case 'http_source':
-      return { method: 'GET', url: '', headers: {}, body: '', params: {}, data_path: '', timeout: 10 }
+      return { method: 'GET', url: '', headers: {}, body: '', params: {}, data_path: '', timeout: 10, ssl_verify: true }
     case 'csv_source':
       return { csv_text: '', delimiter: ',', has_header: true }
     case 'excel_source':
