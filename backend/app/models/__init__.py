@@ -56,6 +56,11 @@ class User(Base):
     # Run41-F 通知按流程订阅：flow_id 数组（只收这些流程的失败通知）。
     # 空/None = 兼容语义「全收」（存量用户行为不变）；存量库由 db._migrate_columns 补列。
     notify_subscriptions: Mapped[list] = mapped_column(JSON, default=list)
+    # Run52-E 通知免打扰时段：一天内分钟数 [0,1439]，成对设置（都 NULL = 关闭）。
+    # start > end 表示跨午夜（如 22:00-07:00 = 夜间免打扰）；仅本人可读写。
+    # 存量库由 db._migrate_columns 补列（NULL = 未设置 = 现状不变）。
+    quiet_start_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    quiet_end_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     sessions: Mapped[list["UserSession"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"

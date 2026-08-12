@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from ..audit import RESOURCE_USER, client_ip, write_audit
 from ..db import get_db
 from ..models import Flow, User, UserSession
-from ..schemas import MePatch, NotifySubscriptionsIn, PasswordChange, UserOut
+from ..schemas import MePatch, NotifyPreferencesIn, NotifySubscriptionsIn, PasswordChange, UserOut
 from ..security import hash_password, verify_password
 from ..settings_store import validate_password
 from .auth import _current_session_id  # 当前请求 token 的 sid（auth.py:108，与活跃会话列表同口径）
@@ -131,3 +131,53 @@ def put_notify_subscriptions(
     db.commit()
     db.refresh(user)
     return {"flow_ids": user.notify_subscriptions or []}
+
+
+# ---------- Run52-E 通知免打扰时段 ----------
+
+@router.get("/me/notify-preferences")
+def get_notify_preferences(user: User = Depends(get_current_user)):
+    """当前用户的免打扰时段：{quiet_start_min, quiet_end_min}（一天内分钟数，null = 关闭）。
+
+    仅本人可读（端点不带路径参数，管理员也无法代查他人——与 /api/users 管理端点
+    隔离，管理员改他人偏好无入口）。
+    """
+    return {
+        "quiet_start_min": user.quiet_start_min,
+        "quiet_end_min": user.quiet_end_min,
+    }
+
+
+@router.put("/me/notify-preferences")
+def put_notify_preferences(
+    body: NotifyPreferencesIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """保存当前用户的免打扰时段（仅本人可写，管理员不可代改）。
+
+    - 起止为一天内分钟数 [0,1439]（schema ge/le 拦截越界 422）；
+    - 成对设置（两字段同有）或都 null = 关闭；只传一个 → 422「必须成对」；
+    - start == end → 422（全天免打扰无意义，等于关闭但语义歧义）；
+    - start > end 表示跨午夜（如 22:00-07:00），判断逻辑见 notify.in_quiet_hours；
+    - 审计只记动作与用户名，不记偏好值（免打扰时段属隐私性个人偏好）。
+    """
+    start, end = body.quiet_start_min, body.quiet_end_min
+    if (start is None) != (end is None):
+        raise HTTPException(status_code=422, detail="免打扰起止时间必须成对设置（都为空 = 关闭）")
+    if start is not None and start == end:
+        raise HTTPException(status_code=422, detail="免打扰起止时间不能相同")
+    user.quiet_start_min = start
+    user.quiet_end_min = end
+    # Run52-E：审计不记偏好值（detail 仅用户名，隐私性个人偏好不落审计）
+    write_audit(
+        db, user, "update_notify_preferences", RESOURCE_USER, user.id,
+        detail={"username": user.username}, ip=client_ip(request),
+    )
+    db.commit()
+    db.refresh(user)
+    return {
+        "quiet_start_min": user.quiet_start_min,
+        "quiet_end_min": user.quiet_end_min,
+    }

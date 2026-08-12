@@ -110,6 +110,9 @@ _MIGRATE_COLUMNS = {
         "totp_backup_codes": "JSON",
         # Run41-F 通知按流程订阅：存量库补列（NULL → 序列化/读取为 [] = 全收，行为不变）
         "notify_subscriptions": "JSON",
+        # Run52-E 通知免打扰时段：存量库补列（NULL = 未设置 = 免打扰关闭，行为不变）
+        "quiet_start_min": "INTEGER",
+        "quiet_end_min": "INTEGER",
     },
     # F4 数据源标签：存量库补列（JSON 列表，默认 []）
     # H3 数据源健康状态：存量库补列（NULL = 从未测试）
