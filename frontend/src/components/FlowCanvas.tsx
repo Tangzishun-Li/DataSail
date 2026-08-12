@@ -110,11 +110,11 @@ function ensureCanvasStyles() {
   display: none;
 }
 /* ---- Run33-B 连线重连：端点拖点 hover 显现（跟随边两端），拖动期间弱化其余连线聚焦操作 ---- */
-.ds-flow-canvas .react-flow__edge-updater {
+.ds-flow-canvas .react-flow__edgeupdater {
   cursor: move;
 }
-.ds-flow-canvas .react-flow__edge:hover .react-flow__edge-updater,
-.ds-flow-canvas .react-flow__edge-updater:hover {
+.ds-flow-canvas .react-flow__edge:hover .react-flow__edgeupdater,
+.ds-flow-canvas .react-flow__edgeupdater:hover {
   fill: var(--accent);
   fill-opacity: 0.35;
   stroke: var(--accent);
