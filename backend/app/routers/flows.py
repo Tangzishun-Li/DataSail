@@ -26,6 +26,7 @@ from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run, row_count
 from ..schemas import (
     BatchFlowDeleteRequest,
+    BatchFlowTagsRequest,
     DebugRunRequest,
     FlowOut,
     FlowPatch,
@@ -345,6 +346,58 @@ def batch_delete_flows(
     db.commit()
     logger.info("flows batch-deleted count=%s skipped=%s user=%s", deleted, len(skipped), user.username)
     return {"deleted": deleted, "skipped": skipped}
+
+
+@router.post("/batch-tags")
+def batch_tag_flows(
+    body: BatchFlowTagsRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run34-D 批量打标签/移除标签：逐条校验归属（越权/不存在/已删除跳过），
+    同请求重复 id 只处理一次；mode=add 合并去重 / remove 移除指定 / set 整体覆盖
+    （空数组即清空）；无变化（add 全部已存在 / remove 全部不在）不计数不审计。
+    每条更新写审计（operation="update"，batch: true，含 mode 与变更后 tags），
+    返回 {updated, skipped} 供前端精确反馈。"""
+    seen: set[int] = set()
+    updated = 0
+    skipped: list[dict[str, Any]] = []
+    for flow_id in body.ids:
+        if flow_id in seen:  # 同一请求内重复 id 只处理一次
+            continue
+        seen.add(flow_id)
+        flow = db.get(Flow, flow_id)
+        # 不存在 / 已软删除（回收站外引用语义，同 get_owned_or_404 默认口径）→ 跳过
+        if flow is None or flow.deleted_at is not None:
+            skipped.append({"id": flow_id, "reason": "not_found"})
+            continue
+        if not can_access(user, flow):
+            skipped.append({"id": flow_id, "reason": "forbidden"})
+            continue
+        before = flow.tags or []
+        if body.mode == "add":
+            merged = _norm_tags(before + body.tags)
+        elif body.mode == "remove":
+            removed = set(body.tags)
+            merged = [t for t in before if t not in removed]
+        else:  # set：整体覆盖（空数组即清空）
+            merged = list(body.tags)
+        if merged == before:
+            continue  # 无实际变化：不计数、不写审计
+        flow.tags = merged
+        write_audit(
+            db, user, "update", "flow", flow.id,
+            {"name": flow.name, "changed": ["tags"], "tags": merged, "batch": True, "mode": body.mode},
+            ip=client_ip(request),
+        )
+        updated += 1
+    db.commit()
+    logger.info(
+        "flows batch-tags mode=%s count=%s skipped=%s user=%s",
+        body.mode, updated, len(skipped), user.username,
+    )
+    return {"updated": updated, "skipped": skipped}
 
 
 @router.patch("/{flow_id}", response_model=FlowOut)

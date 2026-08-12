@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -185,6 +185,23 @@ class BatchFlowDeleteRequest(BaseModel):
     """K1 批量删除流程：ids 去重后逐条校验归属，越权/不存在跳过不报错。"""
 
     ids: list[int]
+
+
+class BatchFlowTagsRequest(BaseModel):
+    """Run34-D 批量打标签/移除标签：ids 去重后逐条校验归属，越权/不存在跳过不报错。
+
+    mode 语义：add=合并去重 / remove=移除指定 / set=整体覆盖（空数组即清空）。
+    tags 复用 _norm_tags 规范化（trim/空过滤/去重保序，非字符串 422）。
+    """
+
+    ids: list[int]
+    tags: list[str] = []
+    mode: Literal["add", "remove", "set"] = "add"
+
+    @field_validator("tags")
+    @classmethod
+    def _norm_batch_tags(cls, v: list[str]) -> list[str]:
+        return _norm_tags(v)
 
 
 class BatchDataSourceDeleteRequest(BaseModel):

@@ -504,6 +504,13 @@ export const flowApi = {
       method: 'POST',
       body: JSON.stringify({ ids }),
     }),
+  /** Run34-D 批量打标签/移除标签：逐条校验归属，越权/不存在跳过；
+   * mode add=合并去重 / remove=移除指定 / set=整体覆盖（空数组即清空）；返回 {updated, skipped} */
+  batchTags: (ids: number[], tags: string[], mode: 'add' | 'remove' | 'set') =>
+    api<{ updated: number; skipped: { id: number; reason: string }[] }>('/api/flows/batch-tags', {
+      method: 'POST',
+      body: JSON.stringify({ ids, tags, mode }),
+    }),
   /** K1 批量导出：逐条拉取单流程导出包（复用 /export 逻辑），打包为单个 JSON 下载
    * （flows 数组内每项即标准 .flow.json 包，可单独再导入） */
   batchExport: async (items: { id: number; name: string }[]) => {
