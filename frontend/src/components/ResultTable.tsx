@@ -27,7 +27,11 @@
  * - 隐藏列不参与渲染（thead/tbody 均跳过）但数据保留：搜索仍匹配隐藏列值、排序仍生效、
  *   CSV 导出（后端快照）不受影响；整行复制只含当前可见列（所见即所拷）；
  * - 选择持久化 localStorage（ds.resulttable.hidden.<storageKey>，按表格场景区分 key 避免串扰），
- *   读取容错 + 清空即移除；面板/表头菜单均 portal 到 body（z-[130]），Esc / 外部点击关闭。 */
+ *   读取容错 + 清空即移除；面板/表头菜单均 portal 到 body（z-[130]），Esc / 外部点击关闭。
+ * Run36-E：大结果集渲染保护——经搜索/排序后的行数超过 RENDER_LIMIT(2000) 时仅渲染前 N 行 +
+ *   底部提示条「结果共 N 行，仅显示前 2000 行（可在搜索/导出中查看完整数据）」（搜索命中超限时
+ *   文案为「匹配 M 行」）；搜索/排序/数值汇总仍基于全量数据，不受渲染截断影响（纯 UI 层保护，
+ *   后端 max_rows 上限 5 万行，全量 DOM 渲染会卡死浏览器；流式输出/分块 API 见 roadmap #8）。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
@@ -78,11 +82,18 @@ export interface ResultTableProps {
    * number 类列，显示 合计/均值/最小/最大/计数；非数值列仅计数（null/undefined/空串视为空）。
    * 与行内搜索同一数据源（匹配行），过滤联动重算；无匹配行 / 全非数值列时隐藏。 */
   summary?: boolean
+  /** Run36-E 渲染行数上限（默认 RENDER_LIMIT=2000）：经搜索/排序后的行数超过该值时
+   * 仅渲染前 N 行 + 底部提示条；搜索/排序/汇总仍基于全量数据，不受渲染截断影响。 */
+  renderLimit?: number
 }
 
 const MIN_COL_W = 60
 const MAX_COL_W = 600
 const MAX_TEXT_LEN = 200
+
+/** Run36-E 结果表渲染行数上限：超过仅渲染前 N 行（防 5 万行全量 DOM 卡死浏览器；
+ * 流式输出/分块 API 属 roadmap #8 大项暂不做，本值为纯 UI 层保护）。 */
+export const RENDER_LIMIT = 2000
 
 /** 默认单元格文本：null/undefined→「—」、数值千分位、对象 JSON 化、其余 String() */
 export function formatCell(v: unknown): string {
@@ -193,6 +204,7 @@ export default function ResultTable({
   columnToggle = false,
   storageKey,
   summary = true,
+  renderLimit = RENDER_LIMIT,
   maxHeight,
   emptyText = '无数据',
   rowKey,
@@ -432,6 +444,12 @@ export default function ResultTable({
     })
   }, [filteredRows, sort, sortable])
 
+  /* Run36-E 渲染保护：经搜索/排序后的行数超过 renderLimit 时仅渲染前 N 行——截断只影响 DOM，
+   * 搜索/排序/汇总仍基于全量 filteredRows/sortedRows（slice 保持原序，行 key 语义不变）；
+   * 底部提示条给出全量行数与查看路径（搜索/导出不受渲染截断影响）。 */
+  const capped = sortedRows.length > renderLimit
+  const renderRows = capped ? sortedRows.slice(0, renderLimit) : sortedRows
+
   /* Run30-B 数值列汇总：与「共 N 行 · 匹配 M 行」同一数据源（filteredRows），随行内搜索过滤联动重算。
    * 列判型：至少 1 个可解析数值 → number 类列（合计/均值/最小/最大，计数=纳入数值个数）；
    * 否则非数值列仅计数（null/undefined/空串视为空）。无匹配行 / 全非数值列时整体隐藏。 */
@@ -665,7 +683,7 @@ export default function ResultTable({
                 </td>
               </tr>
             ) : (
-              sortedRows.map((r, i) => (
+              renderRows.map((r, i) => (
                 <tr key={rowKey ? rowKey(r, i) : i}>
                   {visibleColumns.map((c) => {
                     const v = r?.[c.key]
@@ -733,6 +751,19 @@ export default function ResultTable({
           )}
         </table>
       </div>
+      {/* Run36-E 大结果集渲染保护提示条：仅显示前 N 行（全量数据可在搜索/导出中查看）。
+       * 样式与 A3 截断提示一致（弱化小字 text-[10px] text-[var(--text-3)]），
+       * 并镜像搜索工具条的底部边框/底色——搜索命中超限时文案为「匹配 M 行」。 */}
+      {capped && (
+        <div
+          data-testid="result-render-limit"
+          className="flex items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--bg2)]/60 px-2 py-1.5 text-[10px] leading-tight text-[var(--text-3)]"
+        >
+          <span>
+            {kw ? `匹配 ${sortedRows.length} 行` : `结果共 ${rows.length} 行`}，仅显示前 {renderLimit} 行（可在搜索/导出中查看完整数据）
+          </span>
+        </div>
+      )}
       {/* Run23-C 单元格右键菜单：自绘轻量（参照 FlowCanvas T2 Menu 风格），createPortal 到 body
        * 避免被表格 overflow-auto 容器 / 抽屉 transform 裁剪；z-[120] 高于抽屉(z-100)与 Toast(z-100)。 */}
       {ctx &&
