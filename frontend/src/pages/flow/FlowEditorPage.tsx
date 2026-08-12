@@ -27,7 +27,7 @@ import { checkFlowHealth } from '../../lib/healthcheck'
 import type { HealthIssue } from '../../lib/healthcheck'
 import { bindTemplateDatasource, getTemplate } from '../../lib/templates'
 import { NODE_META } from '../../types'
-import type { DebugResult, FlowDSL, FlowNode, FlowRun, RunDiff, RunDiffRow, StartParam, WebhookDelivery } from '../../types'
+import type { DebugResult, FlowDSL, FlowNode, FlowRun, RunDiff, RunDiffRow, StartParam, WebhookDelivery, WebhookDeliveryDetail } from '../../types'
 
 // 按需加载 ECharts：只有试运行结果是图表节点时才拉取（避免全量打包爆体积）
 const ChartView = lazy(() => import('../../components/ChartView'))
@@ -3502,6 +3502,10 @@ function WebhookDialog({
   /** Run36-B：失败投递手动重试——确认弹窗目标 + 重试中按钮 loading 态（单条） */
   const [confirmRetryDelivId, setConfirmRetryDelivId] = useState<number | null>(null)
   const [retryingDelivId, setRetryingDelivId] = useState<number | null>(null)
+  /* ---------- Run37-C：投递详情弹窗（条目可点击 → 请求体快照 + 响应片段原文） ---------- */
+  const [detailDelivId, setDetailDelivId] = useState<number | null>(null)
+  const [detail, setDetail] = useState<WebhookDeliveryDetail | null>(null) // null = 加载中
+  const [detailErr, setDetailErr] = useState('')
 
   const load = async () => {
     setErr('')
@@ -3561,6 +3565,19 @@ function WebhookDialog({
     } finally {
       setRetryingDelivId(null)
       await loadDeliveries(0)
+    }
+  }
+
+  /** Run37-C：打开投递详情——拉取单条完整记录（请求体快照 + 响应片段原文）；
+   * 失败展示错误并可重试（详情弹窗按需拉取，列表端点保持轻量）。 */
+  const openDeliveryDetail = async (deliveryId: number) => {
+    setDetailDelivId(deliveryId)
+    setDetail(null)
+    setDetailErr('')
+    try {
+      setDetail(await webhookApi.deliveryDetail(flowId, deliveryId))
+    } catch (e: any) {
+      setDetailErr(e.message || '投递详情加载失败')
     }
   }
 
@@ -3913,6 +3930,14 @@ function WebhookDialog({
                           </button>
                         ))}
                       <span className="ml-auto shrink-0 text-[10px] text-[#6f6f78]">{fmtTime(d.created_at)}</span>
+                      {/* Run37-C：条目「详情」→ 详情弹窗（请求体快照 + 响应片段原文，成功/失败都可看） */}
+                      <button
+                        onClick={() => void openDeliveryDetail(d.id)}
+                        className="shrink-0 rounded-full border border-[#3f3f46] px-2 py-0.5 text-[10px] text-[#a1a1aa] transition-colors hover:border-[var(--text-3)] hover:text-[var(--text)]"
+                        data-testid={`delivery-detail-${d.id}`}
+                      >
+                        详情
+                      </button>
                     </div>
                     {/* Run32-E：失败项可展开——响应状态码 + 失败原因片段（代码块样式）；成功项仅行内状态码 */}
                     {d.status === 'failed' && (
@@ -4024,12 +4049,118 @@ function WebhookDialog({
           </div>
         </Modal>
       )}
+      {/* Run37-C：投递详情弹窗——时间/IP/状态码/响应片段原文/请求体（JSON 格式化 + 一键复制） */}
+      {detailDelivId !== null && (
+        <Modal title={`投递详情 #${detailDelivId}`} width={720} onClose={() => setDetailDelivId(null)}>
+          <div className="p-4" data-testid="delivery-detail-modal">
+            {detailErr ? (
+              <div className="rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--text-danger)]">
+                {detailErr}
+                <button onClick={() => void openDeliveryDetail(detailDelivId)} className="ml-2 underline">
+                  重试
+                </button>
+              </div>
+            ) : !detail ? (
+              <div className="space-y-1.5" data-testid="skeleton" role="status" aria-busy="true" aria-label="加载中">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <SkeletonBlock key={i} className="h-3 w-full" />
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {/* 元信息：时间 / IP / 状态 / 状态码 / 尝试 / 延迟 / 运行 / 重试标记 */}
+                <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px]">
+                  <div className="flex gap-2">
+                    <span className="shrink-0 text-[var(--text-3)]">投递时间</span>
+                    <span className="text-[var(--text)]" data-testid="delivery-detail-time">{fmtTime(detail.created_at)}</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <span className="shrink-0 text-[var(--text-3)]">调用方 IP</span>
+                    <span className="font-mono text-[var(--text)]" data-testid="delivery-detail-ip">{detail.ip || '—'}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="shrink-0 text-[var(--text-3)]">状态</span>
+                    {detail.status === 'success' ? (
+                      <span className="badge badge-green">成功</span>
+                    ) : (
+                      <span className="badge badge-red">失败</span>
+                    )}
+                    <span className="font-mono text-[var(--text-2)]">
+                      {detail.response_status != null ? `HTTP ${detail.response_status}` : '—'}
+                    </span>
+                  </div>
+                  <div className="flex gap-2">
+                    <span className="shrink-0 text-[var(--text-3)]">尝试</span>
+                    <span className="text-[var(--text)]">第 {detail.attempts} 次</span>
+                    {detail.latency_ms > 0 && <span className="text-[var(--text-2)]">{detail.latency_ms} ms</span>}
+                  </div>
+                  {detail.run_id != null && (
+                    <div className="flex gap-2">
+                      <span className="shrink-0 text-[var(--text-3)]">运行</span>
+                      <span className="font-mono text-[var(--text)]">#{detail.run_id}</span>
+                    </div>
+                  )}
+                  {detail.retried_at && (
+                    <div className="flex gap-2">
+                      <span className="shrink-0 text-[var(--text-3)]">重试</span>
+                      <span className="text-[var(--text-amber)]">已于 {fmtTime(detail.retried_at)} 手动重试</span>
+                    </div>
+                  )}
+                </div>
+                {/* 响应片段（原文展示，不截断渲染） */}
+                <div>
+                  <div className="label !mb-1">响应片段（原文）</div>
+                  <pre
+                    className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md border border-[#3f3f46] bg-[#16161a] p-2 font-mono text-[11px] leading-relaxed text-[#a1a1aa]"
+                    data-testid="delivery-detail-snippet"
+                  >
+                    {detail.response_snippet || '（成功投递无响应片段）'}
+                  </pre>
+                </div>
+                {/* 请求体：JSON 格式化 + 一键复制（复用 lib/clipboard.copyText） */}
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="label !mb-0">请求体（JSON 格式化）</span>
+                    <button
+                      onClick={() => {
+                        void copyText(fmtJson(detail.request_body))
+                        flash(true, '已复制请求体')
+                      }}
+                      className="btn px-2 py-0.5 text-[10px]"
+                      data-testid="delivery-detail-copy-body"
+                    >
+                      复制请求体
+                    </button>
+                  </div>
+                  <pre
+                    className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md border border-[#3f3f46] bg-[#16161a] p-2 font-mono text-[11px] leading-relaxed text-[var(--text)]"
+                    data-testid="delivery-detail-body"
+                  >
+                    {fmtJson(detail.request_body)}
+                  </pre>
+                </div>
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
     </Modal>
   )
 }
 
 const fmtCell = (v: any): string =>
   v === null || v === undefined ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v)
+
+/** Run37-C：投递请求体展示——合法 JSON 格式化（2 空格缩进，方便对接方核对），
+ * 否则原样（老记录为 null / 非 JSON 快照）。 */
+const fmtJson = (s: string | null): string => {
+  if (!s) return '（无请求体快照）'
+  try {
+    return JSON.stringify(JSON.parse(s), null, 2)
+  } catch {
+    return s
+  }
+}
 
 const cellTitle = (row: RunDiffRow, col: string): string => {
   const oldV = fmtCell(row.old?.[col])

@@ -66,6 +66,9 @@ logger = logging.getLogger(__name__)
 RETRY_BACKOFFS = (1, 5, 30)
 # 投递日志 response_snippet 截断长度（与 notify 失败通知 body 截断一致）
 _SNIPPET_MAX = 200
+# Run37-C：投递请求体快照截断长度（payload 原样 JSON 序列化后截断；够对接方
+# 定位「发的对不对」，又不至于让详情接口/列表库撑爆）
+_BODY_MAX = 2000
 # L4：限流窗口长度（秒），与 ratelimit.py 的 60s 窗口保持一致
 _RATE_WINDOW_SECONDS = 60
 
@@ -311,10 +314,15 @@ def _log_delivery(
     latency_ms: int,
     response_status: int,
     response_snippet: str,
+    request_body: str | None = None,
+    ip: str | None = None,
 ) -> None:
     """落一条投递日志并提交（每次尝试独立提交，中途崩溃也不丢已尝试记录）。
 
     Run36-B：run_id 关联该次投递所属运行（手动重试时据此复用原入参/版本）。
+    Run37-C：request_body 为投递时快照的请求体（payload 原样 JSON 序列化，
+    截断 ~2000 字符；成功与失败都落——失败场景更要看「发的对不对」）；ip 为
+    调用方地址，仅详情端点回显。两者为 NULL 表示老记录/无快照，向后兼容。
     返回新记录 id（手动重试响应回显用；触发端点忽略返回值）。
     """
     row = WebhookDelivery(
@@ -325,6 +333,8 @@ def _log_delivery(
         latency_ms=latency_ms,
         response_status=response_status,
         response_snippet=(response_snippet or "")[:_SNIPPET_MAX],
+        request_body=(request_body or "")[:_BODY_MAX] if request_body else None,
+        ip=ip or None,
     )
     db.add(row)
     db.flush()
@@ -392,6 +402,9 @@ async def trigger_webhook(
     check_trigger_body(request)
     # 先取请求体原文（L1 签名按原文字节计算，JSON 重排会破坏一致性）
     raw_body = await request.body()
+    # Run37-C：投递请求体快照——payload 原样文本（非 JSON/非对象也原样保留，
+    # 对接方排查「发的对不对」以收到的字节为准）；空体则回退参数序列化
+    body_text = raw_body.decode("utf-8", errors="replace") if raw_body else ""
     try:
         body = json.loads(raw_body) if raw_body else {}
         params = body if isinstance(body, dict) else {}
@@ -442,6 +455,9 @@ async def trigger_webhook(
                     latency_ms=attempt.latency_ms,
                     response_status=attempt.status_code,
                     response_snippet=attempt.detail if not ok else "",
+                    # Run37-C：成功/失败都落请求体快照（失败场景更要看「发的对不对」）
+                    request_body=body_text or json.dumps(params, ensure_ascii=False),
+                    ip=client_ip(request),
                 )
                 if ok or attempt.cancelled:
                     # 成功 / 被用户取消：都不再重试（取消不是失败，重试只会浪费资源）
@@ -549,8 +565,8 @@ async def trigger_webhook(
 
 # ---------- 投递日志（I3） ----------
 
-def _delivery_row(d: WebhookDelivery) -> dict:
-    return {
+def _delivery_row(d: WebhookDelivery, *, full: bool = False) -> dict:
+    row = {
         "id": d.id,
         "webhook_id": d.webhook_id,
         "status": d.status,
@@ -563,6 +579,12 @@ def _delivery_row(d: WebhookDelivery) -> dict:
         "run_id": d.run_id,
         "retried_at": d.retried_at.isoformat() if d.retried_at else None,
     }
+    if full:
+        # Run37-C：仅详情端点回显请求体快照与调用方 IP——列表保持轻量，
+        # 避免分页列表把大段请求体拖进每个条目
+        row["request_body"] = d.request_body
+        row["ip"] = d.ip
+    return row
 
 
 @router.get("/api/flows/{flow_id}/webhook/deliveries")
@@ -590,6 +612,30 @@ def list_webhook_deliveries(
         "offset": offset,
         "limit": limit,
     }
+
+
+# ---------- 投递详情（Run37-C） ----------
+
+@router.get("/api/flows/{flow_id}/webhook/deliveries/{delivery_id}")
+def get_webhook_delivery(
+    flow_id: int,
+    delivery_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """投递详情（Run37-C）：单条完整记录——请求体快照（request_body，截断
+    ~2000 字符）、失败原因片段、响应状态码、调用方 IP、投递时间。
+
+    归属校验与列表一致；跨流程投递 id 一律 404（不泄露其它流程投递的存在性）。
+    列表端点保持轻量不含 request_body/ip，本端点供前端详情弹窗按需拉取。
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    if flow.webhook is None:
+        raise HTTPException(status_code=404, detail="尚未生成 Webhook")
+    delivery = db.get(WebhookDelivery, delivery_id)
+    if delivery is None or delivery.webhook_id != flow.webhook.id:
+        raise HTTPException(status_code=404, detail="投递记录不存在")
+    return _delivery_row(delivery, full=True)
 
 
 # ---------- 手动重试（Run36-B） ----------
@@ -696,6 +742,9 @@ def retry_webhook_delivery(
             latency_ms=attempt.latency_ms,
             response_status=attempt.status_code,
             response_snippet=attempt.detail if not ok else "",
+            # Run37-C：重试无原始字节（入参来自运行记录），序列化 params 快照
+            request_body=json.dumps(params, ensure_ascii=False),
+            ip=client_ip(request),
         )
         # 终态 + 审计（失败路径也要留痕：重试尝试已发生）
         if attempt.cancelled:

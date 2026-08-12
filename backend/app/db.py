@@ -146,9 +146,13 @@ _MIGRATE_COLUMNS = {
     },
     # Run36-B：Webhook 投递手动重试——关联运行 + 重试标记（存量库补列；
     # 老记录 run_id/retried_at 为 NULL：不可重试，前端不显示「重试」按钮）
+    # Run37-C：投递请求体快照 + 调用方 IP（存量库补列，老记录为 NULL：
+    # 无快照，详情弹窗显示「无请求体快照」）
     "webhook_deliveries": {
         "run_id": "INTEGER",
         "retried_at": "DATETIME",
+        "request_body": "TEXT",
+        "ip": "VARCHAR(64)",
     },
     # Run 13：运行详情页（完整入参 / 节点耗时瀑布）+ S2 运行详情快照 + D2 数据对账快照
     # L2：运行取消标记（取消端点落库双保险）
