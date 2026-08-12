@@ -92,6 +92,12 @@ class PasswordChange(BaseModel):
     new_password: str = Field(min_length=6, max_length=128)
 
 
+class NotifySubscriptionsIn(BaseModel):
+    """Run41-F 通知按流程订阅：flow_id 数组（空数组 = 兼容语义全收）。"""
+
+    flow_ids: list[int]
+
+
 class UserCreate(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=6, max_length=128)

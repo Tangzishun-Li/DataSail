@@ -27,7 +27,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .models import ApiKey, AppSetting, Flow, FlowRun, FlowSchedule, FlowWebhook, Notification
+from .models import ApiKey, AppSetting, Flow, FlowRun, FlowSchedule, FlowWebhook, Notification, User
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +147,21 @@ def _now_utc() -> datetime:
     return datetime.now(UTC)
 
 
+def _user_subscribed(db: Session, user_id: int, flow_id: int | None) -> bool:
+    """Run41-F 按流程订阅过滤：用户 notify_subscriptions 非空且 flow_id 不在其中 → False（跳过发送）。
+
+    空列表 / None = 兼容语义「全收」（存量用户行为不变）；flow_id 为 None 的
+    通知（无流程维度）不受订阅影响。
+    """
+    if flow_id is None:
+        return True
+    user = db.get(User, user_id)
+    subs = user.notify_subscriptions if user else None
+    if not subs:
+        return True
+    return flow_id in subs
+
+
 def create_notification(
     db: Session,
     *,
@@ -230,6 +245,9 @@ def notify_schedule_failed(
     user_id = schedule.owner_id
     if user_id is None:
         return
+    # Run41-F：按流程订阅——未订阅该流程时跳过发送（站内 + 外部推送同路径）
+    if not _user_subscribed(db, user_id, schedule.flow_id):
+        return
     if _has_recent(
         db,
         user_id=user_id,
@@ -263,6 +281,9 @@ def notify_schedule_auto_paused(
     """
     user_id = schedule.owner_id
     if user_id is None:
+        return
+    # Run41-F：按流程订阅——未订阅该流程时跳过发送（站内 + 外部推送同路径）
+    if not _user_subscribed(db, user_id, schedule.flow_id):
         return
     if _has_recent(
         db,
@@ -306,6 +327,9 @@ def notify_webhook_auto_disabled(
     user_id = webhook.created_by
     if user_id is None:
         return
+    # Run41-F：按流程订阅——未订阅该流程时跳过发送（站内 + 外部推送同路径）
+    if not _user_subscribed(db, user_id, webhook.flow_id):
+        return
     if _has_recent(
         db,
         user_id=user_id,
@@ -339,6 +363,9 @@ def notify_run_failed(db: Session, flow: Flow, *, version: str = "", error: str 
     """开放端口调用失败（仅已发布流程，由调用方保证）：写站内通知，同流程 1 小时内去重。"""
     user_id = flow.owner_id
     if user_id is None or flow.archived:
+        return
+    # Run41-F：按流程订阅——未订阅该流程时跳过发送（站内 + 外部推送同路径）
+    if not _user_subscribed(db, user_id, flow.id):
         return
     if _has_recent(
         db,
