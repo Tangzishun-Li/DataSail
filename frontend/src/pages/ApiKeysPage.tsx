@@ -3,14 +3,23 @@ import { useNavigate } from 'react-router-dom'
 import { apiKeyApi, flowApi, openApiUrl } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
-import { ConfirmDialog, Modal, Select } from '../components/ui'
+import { ConfirmDialog, Modal, MultiSelect, Select } from '../components/ui'
 import { copyText } from '../lib/clipboard'
 import { fmtTime, parseServerTime } from '../lib/time'
 import { toast } from '../lib/toast'
 import DebugDrawer from '../components/DebugDrawer'
 import type { ApiKeyItem, ApiKeyRunItem, ApiKeyUsageItem } from '../types'
 
-const EMPTY_FORM = { name: '', flow_id: '', rate_limit_per_minute: 60, expires_at: '', allow_ips: '' }
+const EMPTY_FORM = {
+  name: '',
+  flow_id: '',
+  flow_ids: [] as number[],
+  // Run35-D：作用域模式——single = 旧单流程（flow_id），multi = 多流程白名单（flow_ids）
+  scope_mode: 'single' as 'single' | 'multi',
+  rate_limit_per_minute: 60,
+  expires_at: '',
+  allow_ips: '',
+}
 
 /** 服务端时间串 → datetime-local 输入框值（本地时区） */
 const toLocalInput = (iso: string) => {
@@ -51,6 +60,30 @@ function expiryState(k: ApiKeyItem): { kind: 'none' | 'ok' | 'soon' | 'expired';
   if (ms < 0) return { kind: 'expired' }
   if (ms <= EXPIRY_WINDOW_MS) return { kind: 'soon', days: Math.max(1, Math.ceil(ms / DAY_MS)) }
   return { kind: 'ok' }
+}
+
+/** Run35-D：Key 可调用的首个流程 id（测试调用/调试台定位用）：白名单优先，其次旧 flow_id */
+const scopeFlowId = (k: ApiKeyItem | null | undefined): number | null => {
+  if (!k) return null
+  const ids = k.flow_ids || []
+  if (ids.length > 0) return ids[0]
+  return k.flow_id
+}
+
+/** Run35-D：作用域展示——白名单（flow_ids）解析为流程名（最多 2 个 +N，title 全量），否则旧单流程 / 全部 */
+function scopeChip(k: ApiKeyItem, flows: any[]) {
+  const ids = k.flow_ids || []
+  if (ids.length > 0) {
+    const names = ids.map((id) => flows.find((f) => f.id === id)?.name || `#${id}`)
+    const shown = names.slice(0, 2)
+    return (
+      <span className="code-chip" data-testid="run35d-scope-whitelist" title={names.join('，')}>
+        白名单 {shown.join('、')}
+        {names.length > shown.length ? ` +${names.length - shown.length}` : ''}
+      </span>
+    )
+  }
+  return k.flow_id ? <span className="code-chip">流程 #{k.flow_id}</span> : '全部'
 }
 
 const IconCopy = ({ className = '' }: { className?: string }) => (
@@ -248,9 +281,13 @@ export default function ApiKeysPage() {
     e.preventDefault()
     // Run29-E：来源 IP 白名单——逗号拆分去空白；编辑时恒提交（空数组 = 清除限制）
     const allowIps = form.allow_ips.split(',').map((s) => s.trim()).filter(Boolean)
+    // Run35-D：作用域二态——single 提交 flow_id（flow_ids 恒 [] 清除白名单）；
+    // multi 提交 flow_ids（flow_id 恒 null 解除单流程绑定），后端互斥校验兜底
+    const isMulti = form.scope_mode === 'multi'
     const body: any = {
       name: form.name,
-      flow_id: form.flow_id ? Number(form.flow_id) : null,
+      flow_id: isMulti ? null : form.flow_id ? Number(form.flow_id) : null,
+      flow_ids: isMulti ? form.flow_ids : [],
       rate_limit_per_minute: Number(form.rate_limit_per_minute),
       allow_ips: allowIps,
     }
@@ -282,9 +319,13 @@ export default function ApiKeysPage() {
     setNewKey('')
     setCreatedItem(null)
     setEditing(k)
+    // Run35-D：有白名单（flow_ids 非空）→ multi 态回填；否则 single 态回填旧字段
+    const whitelist = (k.flow_ids || []).length > 0
     setForm({
       name: k.name,
-      flow_id: k.flow_id ? String(k.flow_id) : '',
+      flow_id: whitelist ? '' : k.flow_id ? String(k.flow_id) : '',
+      flow_ids: whitelist ? k.flow_ids : [],
+      scope_mode: whitelist ? 'multi' : 'single',
       rate_limit_per_minute: k.rate_limit_per_minute,
       expires_at: k.expires_at ? toLocalInput(k.expires_at) : '',
       allow_ips: (k.allow_ips || []).join(', '),
@@ -458,8 +499,8 @@ export default function ApiKeysPage() {
             {/* R3 测试调用（独立按钮区）：新建即验证——用明文 Key 真实调一次绑定流程的开放端口 */}
             <button
               onClick={() => createdItem && setTesting({ item: createdItem, plaintext: newKey })}
-              disabled={!createdItem?.flow_id}
-              title={createdItem?.flow_id ? '用该 Key 真实调用绑定流程的开放端口（计入限流与使用记录）' : '先绑定流程'}
+              disabled={!scopeFlowId(createdItem)}
+              title={scopeFlowId(createdItem) ? '用该 Key 真实调用绑定流程的开放端口（计入限流与使用记录）' : '先绑定流程'}
               className="btn shrink-0 text-[11px]"
             >
               测试调用
@@ -476,13 +517,43 @@ export default function ApiKeysPage() {
 
       <form onSubmit={submit} className="card mb-5 grid gap-3 rounded-[14px] p-4 sm:grid-cols-5">
         <input className="input" placeholder="Key 名称（必填）" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
-        <Select
-          value={form.flow_id}
-          options={['', ...flows.map((f) => String(f.id))]}
-          onChange={(v) => setForm({ ...form, flow_id: v })}
-          placeholder="不限流程"
-          optionLabels={{ ...Object.fromEntries(flows.map((f) => [String(f.id), `#${f.id} ${f.name}`])) }}
-        />
+        {/* Run35-D：作用域两态——单选（旧 flow_id）/ 多选（flow_ids 白名单） */}
+        <div className="flex flex-col gap-1.5" data-testid="run35d-scope-cell">
+          <div className="flex gap-1" data-testid="run35d-scope-mode">
+            {(['single', 'multi'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setForm({ ...form, scope_mode: m })}
+                title={m === 'single' ? '绑定单个流程（旧行为）' : '绑定多个流程（白名单，只可调这些流程）'}
+                className={`rounded-md px-2 py-1 text-[11px] transition-colors ${
+                  form.scope_mode === m
+                    ? 'bg-[color-mix(in_srgb,var(--accent)_20%,transparent)] font-medium text-[var(--accent)]'
+                    : 'text-[var(--text-3)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                {m === 'single' ? '单选（旧）' : '多选（白名单）'}
+              </button>
+            ))}
+          </div>
+          {form.scope_mode === 'single' ? (
+            <Select
+              value={form.flow_id}
+              options={['', ...flows.map((f) => String(f.id))]}
+              onChange={(v) => setForm({ ...form, flow_id: v })}
+              placeholder="不限流程（全部）"
+              optionLabels={{ ...Object.fromEntries(flows.map((f) => [String(f.id), `#${f.id} ${f.name}`])) }}
+            />
+          ) : (
+            <MultiSelect
+              value={form.flow_ids.map(String)}
+              options={flows.map((f) => String(f.id))}
+              onChange={(v) => setForm({ ...form, flow_ids: v.map(Number) })}
+              placeholder="不限流程（全部）"
+              optionLabels={{ ...Object.fromEntries(flows.map((f) => [String(f.id), `#${f.id} ${f.name}`])) }}
+            />
+          )}
+        </div>
         <input className="input" type="number" min={1} placeholder="每分钟限流" value={form.rate_limit_per_minute} onChange={(e) => setForm({ ...form, rate_limit_per_minute: Number(e.target.value) })} />
         <input className="input" type="datetime-local" value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} />
         {/* Run29-E：来源 IP 白名单（逗号分隔 IPv4/CIDR；留空 = 不限来源） */}
@@ -676,7 +747,7 @@ export default function ApiKeysPage() {
                       </button>
                     </div>
                   </td>
-                  <td>{k.flow_id ? <span className="code-chip">流程 #{k.flow_id}</span> : '全部'}</td>
+                  <td data-testid={`apikey-scope-${k.id}`}>{scopeChip(k, flows)}</td>
                   <td>
                     <span className="code-chip tnum" title={`每分钟最多 ${k.rate_limit_per_minute} 次请求`}>
                       {k.rate_limit_per_minute}/min
@@ -765,8 +836,8 @@ export default function ApiKeysPage() {
                       {/* R3 测试调用（独立按钮区）：绑定流程才可测；未绑定禁用 + tooltip */}
                       <button
                         onClick={() => setTesting({ item: k, plaintext: '' })}
-                        disabled={!k.flow_id}
-                        title={k.flow_id ? '用该 Key 真实调用绑定流程的开放端口（计入限流与使用记录）' : '先绑定流程'}
+                        disabled={!scopeFlowId(k)}
+                        title={scopeFlowId(k) ? '用该 Key 真实调用绑定流程的开放端口（计入限流与使用记录）' : '先绑定流程'}
                         className="btn px-2 py-1 text-[11px]"
                       >
                         测试调用
@@ -774,7 +845,7 @@ export default function ApiKeysPage() {
                       <button onClick={() => startEdit(k)} className="btn px-2 py-1 text-[11px]">
                         编辑
                       </button>
-                      <button onClick={() => setDebug({ open: true, flowId: k.flow_id })} className="btn btn-ghost px-2 py-1 text-[11px]">
+                      <button onClick={() => setDebug({ open: true, flowId: scopeFlowId(k) })} className="btn btn-ghost px-2 py-1 text-[11px]">
                         调试
                       </button>
                       {/* Run28-B：单次调用记录分页下钻（数据源 = flow_runs 按 Key 归属，与调用量聚合同口径） */}
@@ -963,7 +1034,8 @@ function TestCallDialog({
   const [keyText, setKeyText] = useState(plaintext)
   const [calling, setCalling] = useState(false)
   const [result, setResult] = useState<{ ok: boolean; status: number; durationMs?: number; rows?: number; text: string } | null>(null)
-  const flow = flows.find((f) => f.id === item.flow_id)
+  // Run35-D：白名单 Key 无 flow_id——取白名单首个流程定位测试目标
+  const flow = flows.find((f) => f.id === scopeFlowId(item))
   const published = Boolean(flow?.current_version)
 
   const run = async () => {

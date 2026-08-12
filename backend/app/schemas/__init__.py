@@ -5,7 +5,7 @@ import ipaddress
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class LoginRequest(BaseModel):
@@ -327,7 +327,9 @@ def _validate_allow_ips(v: list[str] | None) -> list[str] | None:
 
 class ApiKeyCreate(BaseModel):
     name: str
-    flow_id: int | None = None  # 作用域：绑定流程
+    flow_id: int | None = None  # 作用域：绑定流程（旧单流程档）
+    # Run35-D 多流程白名单：非空 = 只可调这 N 个流程；空 = 全部流程。与 flow_id 二选一（互斥 422）
+    flow_ids: list[int] = Field(default_factory=list)
     expires_at: datetime | None = None
     rate_limit_per_minute: int = 60
     # Run29-E：来源 IP 白名单（IPv4 或 CIDR，如 ["10.0.0.0/8","192.168.1.5"]；空数组 = 不限）
@@ -337,6 +339,24 @@ class ApiKeyCreate(BaseModel):
     @classmethod
     def _check_allow_ips(cls, v: list[str] | None) -> list[str] | None:
         return _validate_allow_ips(v)
+
+    @field_validator("flow_ids")
+    @classmethod
+    def _check_flow_ids(cls, v: list[int] | None) -> list[int]:
+        """NULL → []（存量兼容）；元素须为正整数（流程 id 无 0/负数）。"""
+        if v is None:
+            return []
+        for fid in v:
+            if not isinstance(fid, int) or isinstance(fid, bool) or fid <= 0:
+                raise ValueError(f"非法流程 id：{fid}")
+        return list(dict.fromkeys(v))  # 去重保序
+
+    @model_validator(mode="after")
+    def _mutex_flow_scope(self) -> "ApiKeyCreate":
+        """flow_id 与 flow_ids 二选一：同传（flow_id 非空且 flow_ids 非空）→ 422。"""
+        if self.flow_id is not None and self.flow_ids:
+            raise ValueError("flow_id 与 flow_ids 只能二选一（单流程用 flow_id，多流程用 flow_ids）")
+        return self
 
 
 class ApiKeyOut(BaseModel):
@@ -354,9 +374,17 @@ class ApiKeyOut(BaseModel):
     last_used_source: str | None = None
     # Run29-E：来源 IP 白名单（空数组/None = 不限来源）
     allow_ips: list[str] = Field(default_factory=list)
+    # Run35-D 多流程白名单（空数组 = 未启用白名单，按 flow_id/全部兜底）
+    flow_ids: list[int] = Field(default_factory=list)
 
     class Config:
         from_attributes = True
+
+    @field_validator("flow_ids", mode="before")
+    @classmethod
+    def _flow_ids_none_to_empty(cls, v):
+        """存量库迁移行 flow_ids 列为 NULL：对外统一序列化为 []，不 500（与 DataSourceOut tags 同约定）。"""
+        return v or []
 
 
 class ApiKeyUpdate(BaseModel):
@@ -368,11 +396,32 @@ class ApiKeyUpdate(BaseModel):
     rate_limit_per_minute: int | None = None
     # Run29-E：来源 IP 白名单（显式传 [] = 清除限制；条目非法 → 422）
     allow_ips: list[str] | None = None
+    # Run35-D 多流程白名单（显式传 [] / null = 清除白名单；与 flow_id 同传非空互斥 422）
+    flow_ids: list[int] | None = None
 
     @field_validator("allow_ips")
     @classmethod
     def _check_allow_ips(cls, v: list[str] | None) -> list[str] | None:
         return _validate_allow_ips(v)
+
+    @field_validator("flow_ids")
+    @classmethod
+    def _check_flow_ids(cls, v: list[int] | None) -> list[int] | None:
+        """NULL → []（显式传 null 语义 = 清除白名单）；元素须为正整数，去重保序。"""
+        if v is None:
+            return []
+        for fid in v:
+            if not isinstance(fid, int) or isinstance(fid, bool) or fid <= 0:
+                raise ValueError(f"非法流程 id：{fid}")
+        return list(dict.fromkeys(v))
+
+    @model_validator(mode="after")
+    def _mutex_flow_scope(self) -> "ApiKeyUpdate":
+        """flow_id 与 flow_ids 显式同传且均非空 → 422（只传其一或传空不受限）。"""
+        if "flow_id" in self.model_fields_set and "flow_ids" in self.model_fields_set:
+            if self.flow_id is not None and self.flow_ids:
+                raise ValueError("flow_id 与 flow_ids 只能二选一（单流程用 flow_id，多流程用 flow_ids）")
+        return self
 
 
 class ApiKeyCreated(ApiKeyOut):
