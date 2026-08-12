@@ -902,7 +902,7 @@ export interface RetentionSettings {
   runs_retention_days: number
   notifications_retention_days: number
   audit_retention_days: number
-  /** Run40-F：Webhook 投递记录保留天数（webhook_deliveries）。默认 0 = 不清理 */
+  /** Run40-F：Webhook 投递记录保留天数（webhook_deliveries）。未设置回落 config 默认 30（0 = 不清理） */
   webhook_deliveries_retention_days: number
 }
 

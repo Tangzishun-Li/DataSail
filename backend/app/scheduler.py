@@ -776,8 +776,9 @@ def maybe_run_retention(db) -> dict:
 # tick 内的叠加顺序保证（本块在 Q2 块之后执行）。
 #
 # Run40-F：保留天数改为读 DB 键值表 webhook_deliveries_retention_days（设置页
-# 可运行时调整，未设置默认 0 = 不清理），不再读 config 的 env 只读默认
-# （webhook_delivery_retention_days 字段保留作部署期默认值，不再被调度器读取）。
+# 可运行时调整，未设置回落 config.webhook_delivery_retention_days 默认 30，
+# 0 = 不清理——Run47-C 对齐 audit 口径；env DATASAIL_WEBHOOK_DELIVERY_RETENTION_DAYS
+# 可覆盖部署默认）。
 WEBHOOK_DELIVERY_AUDIT_ACTION = "retention"
 WEBHOOK_DELIVERY_AUDIT_RESOURCE = "webhook_delivery"
 
@@ -813,7 +814,7 @@ def run_webhook_delivery_cleanup(db) -> dict:
     from .models import WebhookDelivery
     from .settings_store import get_retention_days
 
-    # Run40-F：读 DB 键值表（未设置默认 0 = 不清理），设置页可运行时调整
+    # Run40-F：读 DB 键值表（未设置回落 config 默认 30，0 = 不清理），设置页可运行时调整
     days = get_retention_days(db, "webhook_deliveries_retention_days")
     if days <= 0:
         return {"webhook_deliveries_deleted": 0}
@@ -843,7 +844,7 @@ def maybe_run_webhook_delivery_cleanup(db) -> dict:
     """每日一次入口：未跑过今天则执行清理，否则跳过（幂等，供 tick 与测试调用）。"""
     from .settings_store import get_retention_days
 
-    # Run40-F：保留天数读 DB 键值表（未设置默认 0 = 不清理）
+    # Run40-F：保留天数读 DB 键值表（未设置回落 config 默认 30，0 = 不清理）
     if get_retention_days(db, "webhook_deliveries_retention_days") <= 0:
         return {"skipped": "disabled"}
     if _webhook_delivery_retention_ran_today(db):

@@ -2,7 +2,8 @@
 
 Run40-F 升级：保留天数由 env 只读配置（DATASAIL_WEBHOOK_DELIVERY_RETENTION_DAYS）
 改为 DB 键值表 webhook_deliveries_retention_days（settings_store，设置页可调，
-未设置默认 0 = 不清理）。本文件全部用例走 DB 覆盖值。
+未设置回落 config 默认 30，0 = 不清理——Run47-C 对齐 audit 口径）。本文件用例
+既有走 DB 覆盖值，也有走「未设置回落默认」路径。
 
 覆盖（方案 A，与 Q2 flow_run/flow_share 保留逻辑同构、分区）：
 - 设置保存/读取：PUT /api/settings/retention 写 webhook_deliveries_retention_days →
@@ -65,7 +66,7 @@ def client(meta_db, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _reset_retention_days(meta_db):
-    """每个测试结束清掉 DB 覆盖值（恢复默认 0 = 不清理）。"""
+    """每个测试结束清掉 DB 覆盖值（恢复回落 config 默认 30 = 部署默认清理窗口）。"""
     yield
     from app import db as db_module
     from app.models import AppSetting
@@ -153,10 +154,10 @@ def test_retention_api_save_read_webhook_key(client, meta_db):
     新 session 仍生效（模拟重启持久化）；未设置的键保持回落默认。"""
     token = _login(client)
 
-    # 未设置：回落默认 0（不清理）
+    # 未设置：回落 config 默认 30（Run47-C 对齐 audit 口径；0 需显式写库才生效）
     r = client.get("/api/settings/retention", headers=_auth(token))
     assert r.status_code == 200, r.text
-    assert r.json()["webhook_deliveries_retention_days"] == 0
+    assert r.json()["webhook_deliveries_retention_days"] == 30
 
     # PUT 部分更新（与既有三项共存，不影响其它键）
     r = client.put(
@@ -320,6 +321,62 @@ def test_webhook_delivery_retention_disabled_when_zero(meta_db):
         assert db.get(WebhookDelivery, old_id) is not None
         assert _delivery_audits(db) == []
         assert _webhook_delivery_retention_ran_today(db) is False
+
+
+def test_webhook_delivery_retention_default_30_when_unset(meta_db):
+    """未设置 DB 键时回落 config 默认 30：100 天前投递被清、10 天前保留（Run47-C 对齐 audit 口径）。"""
+    from app import db as db_module
+    from app.models import WebhookDelivery
+
+    with db_module.SessionLocal() as db:
+        # 不写 webhook_deliveries_retention_days（保持未设置 → config 默认 30）
+        fid = _add_flow(db)
+        wid = _add_webhook(db, fid)
+        old_id = _add_delivery(db, wid, _now_naive() - timedelta(days=100))
+        recent_id = _add_delivery(db, wid, _now_naive() - timedelta(days=10))
+        db.commit()
+
+    with db_module.SessionLocal() as db:
+        result = maybe_run_webhook_delivery_cleanup(db)
+
+    assert result == {"webhook_deliveries_deleted": 1}
+    with db_module.SessionLocal() as db:
+        assert db.get(WebhookDelivery, old_id) is None
+        assert db.get(WebhookDelivery, recent_id) is not None
+        assert {"resource_type": "webhook_delivery", "count": 1} in _delivery_audits(db)
+
+
+def test_webhook_delivery_retention_config_change_takes_effect(meta_db):
+    """配置变更生效：DB 保留天数从 30 改为 7 后，下次清理按新值执行（窗口内数据转超期被清）。
+
+    直接调 run_webhook_delivery_cleanup（绕过每日判重），模拟两个自然日的清理。
+    """
+    from app import db as db_module
+    from app.models import WebhookDelivery
+
+    with db_module.SessionLocal() as db:
+        _set_days(db, 30)
+        fid = _add_flow(db)
+        wid = _add_webhook(db, fid)
+        old_id = _add_delivery(db, wid, _now_naive() - timedelta(days=100))
+        mid_id = _add_delivery(db, wid, _now_naive() - timedelta(days=15))
+        db.commit()
+
+    # 第一天：保留 30 天 → 只清 100 天前的
+    with db_module.SessionLocal() as db:
+        first = run_webhook_delivery_cleanup(db)
+    assert first == {"webhook_deliveries_deleted": 1}
+    with db_module.SessionLocal() as db:
+        assert db.get(WebhookDelivery, mid_id) is not None
+
+    # 管理员把保留天数改成 7 → 第二天清理按新值：15 天前的记录转超期被清
+    with db_module.SessionLocal() as db:
+        _set_days(db, 7)
+    with db_module.SessionLocal() as db:
+        second = run_webhook_delivery_cleanup(db)
+    assert second == {"webhook_deliveries_deleted": 1}
+    with db_module.SessionLocal() as db:
+        assert db.get(WebhookDelivery, mid_id) is None
 
 
 def test_webhook_delivery_retention_exception_does_not_block_tick(client, monkeypatch):
