@@ -407,6 +407,182 @@ def test_explain_error_missing_error_422(client):
     assert r.status_code == 422, r.text
 
 
+# ---------- Run40-B：运行调优建议（optimize-suggest） ----------
+
+OPTIMIZE_OK = {
+    "analysis": "近 10 次运行成功率 80%，平均耗时 1.2s；瓶颈在 n2 聚合节点（占 75% 耗时）。",
+    "suggestions": [
+        {"text": "给 n2 的 SQL 加 (product, amount) 复合索引，可显著降低扫描耗时。", "node_id": "n2"},
+        {"text": "输出节点只保留 product/total 两列，减少传输与序列化开销。", "node_id": "n4"},
+        {"text": "流程较稳定，可考虑开启结果缓存（相同参数 TTL 内复用）。", "node_id": None},
+    ],
+}
+
+
+def _seed_optimize_flow(db_module, runs=None):
+    """直插 DB 造「调优流程」：已发布 v1.0（VALID_DSL）+ 若干运行记录，返回 flow_id。"""
+    from datetime import datetime, timedelta, timezone
+
+    from app.models import Flow, FlowRun, FlowVersion
+
+    with db_module.SessionLocal() as db:
+        flow = Flow(name="调优流程", dsl=VALID_DSL, current_version="1.0")
+        db.add(flow)
+        db.flush()
+        db.add(FlowVersion(flow_id=flow.id, version="1.0", dsl=VALID_DSL))
+        db.flush()
+        runs = [
+            FlowRun(flow_id=flow.id, version="1.0", source="open", status="ok", duration_ms=1200, row_count=500),
+            FlowRun(
+                flow_id=flow.id, version="1.0", source="open", status="error", duration_ms=300,
+                row_count=0, error="no such column: amount",
+                node_durations={"n1": 10, "n2": 900, "n3": 250},
+            ),
+        ] if runs is None else runs
+        now = datetime.now(timezone.utc)
+        for i, r in enumerate(runs):
+            r.created_at = now - timedelta(minutes=i + 1)
+        db.add_all(runs)
+        db.commit()
+        return flow.id
+
+
+def test_optimize_suggest_valid(client):
+    """正常路径：200，返回 analysis / suggestions[{text,node_id}] / node_ids 去重 / runs_analyzed；
+    prompt 带流程名 + DSL 摘要 + 最近运行记录（含状态/耗时/行数/节点耗时）。"""
+    import app.db as db_module
+
+    flow_id = _seed_optimize_flow(db_module)
+    _FakeClient.responses = [_FakeResponse(200, _completion(_json_dumps(OPTIMIZE_OK)))]
+    token = _login(client)
+    r = client.post("/api/ai/optimize-suggest", json={"flow_id": flow_id}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["analysis"] == OPTIMIZE_OK["analysis"]
+    assert data["suggestions"] == OPTIMIZE_OK["suggestions"]
+    assert data["node_ids"] == ["n2", "n4"]  # 引用去重保序，无 node_id 的建议不产生 id
+    assert data["runs_analyzed"] == 2
+    # prompt 组装：system 带 JSON 输出约束；user 带流程名 + DSL 摘要 + 运行记录
+    call = _FakeClient.calls[-1]
+    assert call["url"] == "http://fake-ai/v1/chat/completions"
+    sys_msg = call["json"]["messages"][0]["content"]
+    user_msg = call["json"]["messages"][1]["content"]
+    assert '"suggestions"' in sys_msg and '"node_id"' in sys_msg
+    assert "流程名称：调优流程" in user_msg
+    assert '"sql": "SELECT product, amount FROM orders"' in user_msg  # DSL 摘要
+    assert '"status": "error"' in user_msg and '"duration_ms"' in user_msg
+    assert "no such column: amount" in user_msg  # 错误摘要进 prompt
+    assert '"node_durations"' in user_msg
+
+
+def test_optimize_suggest_version_filter(client):
+    """version 过滤：只取该版本的运行进 prompt；无该版本运行 → 可解释空结果。"""
+    import app.db as db_module
+
+    flow_id = _seed_optimize_flow(db_module)  # 2 条 v1.0 运行
+    _FakeClient.responses = [_FakeResponse(200, _completion(_json_dumps(OPTIMIZE_OK)))]
+    token = _login(client)
+    # 存在的版本：runs_analyzed=2
+    r = client.post("/api/ai/optimize-suggest", json={"flow_id": flow_id, "version": "1.0"}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    assert r.json()["runs_analyzed"] == 2
+    # 不存在的版本：无运行 → 200 空结果，不调 LLM
+    calls_before = len(_FakeClient.calls)
+    r2 = client.post("/api/ai/optimize-suggest", json={"flow_id": flow_id, "version": "9.9"}, headers=_auth(token))
+    assert r2.status_code == 200, r2.text
+    data2 = r2.json()
+    assert "暂无运行历史" in data2["analysis"]
+    assert data2["suggestions"] == [] and data2["node_ids"] == [] and data2["runs_analyzed"] == 0
+    assert len(_FakeClient.calls) == calls_before  # 未调用 LLM
+
+
+def test_optimize_suggest_no_runs_empty_result(client):
+    """流程无运行历史 → 200 可解释空结果（不调 LLM、不报错）。"""
+    import app.db as db_module
+
+    flow_id = _seed_optimize_flow(db_module, runs=[])
+    token = _login(client)
+    r = client.post("/api/ai/optimize-suggest", json={"flow_id": flow_id}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert "暂无运行历史" in data["analysis"]
+    assert data["suggestions"] == [] and data["node_ids"] == [] and data["runs_analyzed"] == 0
+    assert _FakeClient.calls == []  # 短路，未调 LLM
+
+
+def test_optimize_suggest_flow_not_found_404(client):
+    """流程不存在 → 404（不泄露存在性）。"""
+    token = _login(client)
+    r = client.post("/api/ai/optimize-suggest", json={"flow_id": 99999}, headers=_auth(token))
+    assert r.status_code == 404, r.text
+
+
+def test_optimize_suggest_unconfigured_503(client, monkeypatch):
+    """未配置 AI_API_KEY → 503（同 explain-error 口径）。"""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "ai_api_key", "")
+    token = _login(client)
+    r = client.post("/api/ai/optimize-suggest", json={"flow_id": 1}, headers=_auth(token))
+    assert r.status_code == 503, r.text
+    assert "AI 未配置" in r.json()["detail"]
+    assert "AI_API_KEY" in r.json()["detail"]
+
+
+def test_optimize_suggest_invalid_json_fallback(client):
+    """LLM 返回非 JSON → 200 回退友好文案「AI 调优建议暂不可用」。"""
+    import app.db as db_module
+
+    flow_id = _seed_optimize_flow(db_module)
+    _FakeClient.responses = [_FakeResponse(200, _completion("抱歉，我无法分析"))]
+    token = _login(client)
+    r = client.post("/api/ai/optimize-suggest", json={"flow_id": flow_id}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert "AI 调优建议暂不可用" in data["analysis"]
+    assert data["suggestions"] == [] and data["node_ids"] == [] and data["runs_analyzed"] == 2
+
+
+def test_optimize_suggest_bad_shape_fallback(client):
+    """合法 JSON 但结构不符：analysis 非字符串 → 回退；字符串数组建议兼容为 {text, node_id: null}。"""
+    import app.db as db_module
+
+    flow_id = _seed_optimize_flow(db_module)
+    _FakeClient.responses = [
+        _FakeResponse(200, _completion(_json_dumps({"analysis": 42, "suggestions": [{"text": "x"}]}))),
+        _FakeResponse(200, _completion(_json_dumps({"analysis": "仅字符串建议", "suggestions": ["建议一", "建议二"]}))),
+    ]
+    token = _login(client)
+    r1 = client.post("/api/ai/optimize-suggest", json={"flow_id": flow_id}, headers=_auth(token))
+    assert r1.status_code == 200
+    assert "AI 调优建议暂不可用" in r1.json()["analysis"]
+    # 旧式字符串数组 → 转换为对象数组，node_id 为 null
+    r2 = client.post("/api/ai/optimize-suggest", json={"flow_id": flow_id}, headers=_auth(token))
+    assert r2.status_code == 200
+    data2 = r2.json()
+    assert data2["analysis"] == "仅字符串建议"
+    assert data2["suggestions"] == [{"text": "建议一", "node_id": None}, {"text": "建议二", "node_id": None}]
+    assert data2["node_ids"] == []
+
+
+def test_optimize_suggest_upstream_error_fallback(client):
+    """AI 服务 500 → 502 被拦截 → 200 回退友好文案（不把 502 抛给用户）。"""
+    import app.db as db_module
+
+    flow_id = _seed_optimize_flow(db_module)
+    _FakeClient.responses = [_FakeResponse(500, "boom")]
+    token = _login(client)
+    r = client.post("/api/ai/optimize-suggest", json={"flow_id": flow_id}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    assert "AI 调优建议暂不可用" in r.json()["analysis"]
+
+
+def test_optimize_suggest_unauthorized_401(client):
+    """未登录 → 401。"""
+    r = client.post("/api/ai/optimize-suggest", json={"flow_id": 1})
+    assert r.status_code == 401, r.text
+
+
 # ---------- 辅助 ----------
 
 def _json_dumps(obj) -> str:
