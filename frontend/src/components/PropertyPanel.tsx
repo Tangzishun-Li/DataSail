@@ -11,7 +11,7 @@ import { formatSql } from '../lib/sqlFormat'
 import { clearRecentSqls, loadRecentSqls, pushRecentSql, RECENT_SQLS_MAX } from '../lib/recentSqls'
 import type { RecentSql } from '../lib/recentSqls'
 import { toast } from '../lib/toast'
-import { MultiSelect, Segmented, Select, Toggle } from './ui'
+import { Modal, MultiSelect, Segmented, Select, Toggle } from './ui'
 import { Skeleton } from '../lib/motion'
 
 interface Props {
@@ -1182,6 +1182,11 @@ function SqlSourceEditor({
   /** Run32-A：一键提取/同步后的就地反馈文案 */
   const [extractNote, setExtractNote] = useState<string | null>(null)
 
+  /* ---------- Run52-A：SQL 执行计划（EXPLAIN）弹窗 ---------- */
+  const [explainLoading, setExplainLoading] = useState(false)
+  const [explainOpen, setExplainOpen] = useState(false)
+  const [explainPlan, setExplainPlan] = useState<{ columns: string[]; rows: unknown[][] } | null>(null)
+
   const load = useCallback(() => {
     if (!dsId) return
     setLoading(true)
@@ -1329,6 +1334,32 @@ function SqlSourceEditor({
     onSyncStartParams(syncable)
     setExtractNote(`已同步 ${syncable.length} 个参数声明到「开始」节点：${syncable.join('、')}`)
   }
+
+  /* ---------- Run52-A：执行计划（EXPLAIN，只走优化器不执行查询） ---------- */
+  const sqlText = (cfg.sql ?? '').trim()
+  const explainEnabled = sqlText.length > 0
+
+  const runExplain = async () => {
+    if (explainLoading) return
+    if (!sqlText) return
+    if (!dsId) {
+      toast.error('请先选择数据源，再查看执行计划')
+      return
+    }
+    setExplainLoading(true)
+    try {
+      const r = await dataSourceApi.explain(dsId, { sql: sqlText })
+      setExplainPlan(r)
+      setExplainOpen(true)
+    } catch (e: any) {
+      // 错误原文 toast：sqlguard 422（写语句/空 SQL）、mssql 422、连接失败 400 等
+      toast.error(e?.message || String(e))
+    } finally {
+      setExplainLoading(false)
+    }
+  }
+
+  const fmtCell = (v: unknown) => (v === null || v === undefined ? '' : String(v))
 
   return (
     <>
@@ -1541,12 +1572,29 @@ function SqlSourceEditor({
               pushRecentSql(v)
             }}
             toolbarExtra={
-              <RecentSqlDropdown
-                onPick={(sql) => {
-                  /* 一键回填：与手动输入同路径（patchCfg 自动刷新参数提取/补全，Run32-A/Run31-A 共存） */
-                  patchCfg({ sql })
-                }}
-              />
+              <>
+                <RecentSqlDropdown
+                  onPick={(sql) => {
+                    /* 一键回填：与手动输入同路径（patchCfg 自动刷新参数提取/补全，Run32-A/Run31-A 共存） */
+                    patchCfg({ sql })
+                  }}
+                />
+                {/* Run52-A：执行计划——EXPLAIN 只走优化器不执行查询；无内容/加载中禁用 */}
+                <button
+                  type="button"
+                  data-testid="sql-explain-btn"
+                  onClick={runExplain}
+                  disabled={!explainEnabled || explainLoading}
+                  title={
+                    !explainEnabled
+                      ? '先填写 SQL 再查看执行计划'
+                      : '查看执行计划（EXPLAIN）：不执行查询，展示优化器计划'
+                  }
+                  className="flex items-center gap-1 rounded border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-1.5 py-0.5 text-[10px] text-[var(--text-info)] transition-colors hover:bg-[var(--accent)]/20 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {explainLoading ? '执行计划中…' : '执行计划'}
+                </button>
+              </>
             }
           />
         </Field>
@@ -1658,6 +1706,62 @@ function SqlSourceEditor({
         {/* W8：示例数据（mock）模式——无库环境跑通流程 */}
         <MockEditor cfg={cfg} patchCfg={patchCfg} />
       </Section>
+
+      {/* Run52-A：执行计划弹窗——表格展示计划行（列宽自适应、detail 可换行、空结果空态） */}
+      {explainOpen && explainPlan && (
+        <Modal
+          title={`执行计划 · #${dsId ?? ''}${datasources.find((d) => d.id === dsId)?.name ? ` ${datasources.find((d) => d.id === dsId)!.name}` : ''}`}
+          width={720}
+          onClose={() => setExplainOpen(false)}
+        >
+          {explainPlan.rows.length === 0 ? (
+            <div data-testid="explain-empty" className="hint">
+              该查询的执行计划为空（0 行）
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-md border border-[var(--border)]">
+              <table
+                data-testid="explain-dialog"
+                className="w-full min-w-max border-collapse text-left font-mono text-[11px] leading-relaxed"
+              >
+                <thead>
+                  <tr className="border-b border-[var(--border)] bg-[var(--bg-hover)]">
+                    {explainPlan.columns.map((c) => (
+                      <th
+                        key={c}
+                        className="whitespace-nowrap px-2.5 py-1.5 font-semibold text-[var(--text-2)]"
+                      >
+                        {c}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {explainPlan.rows.map((row, i) => (
+                    <tr
+                      key={i}
+                      data-testid="explain-row"
+                      className="border-b border-[var(--border)]/50 last:border-0 hover:bg-[var(--bg-hover)]/60"
+                    >
+                      {row.map((v, j) => (
+                        <td
+                          key={j}
+                          className="whitespace-pre-wrap break-all px-2.5 py-1 align-top text-[var(--text)]"
+                        >
+                          {fmtCell(v)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <div className="mt-2 hint">
+            {`${explainPlan.rows.length} 行 · 仅展示优化器计划，未执行查询（sqlite: EXPLAIN QUERY PLAN）`}
+          </div>
+        </Modal>
+      )}
     </>
   )
 }
