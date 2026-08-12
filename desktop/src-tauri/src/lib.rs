@@ -347,6 +347,27 @@ fn log_msg(msg: String) {
     eprintln!("[webview] {msg}");
 }
 
+/// 是否注册 tauri-plugin-updater（Run42-E 自动更新）：
+/// 仅当 tauri.conf.json 的 plugins.updater 同时配置了非空 pubkey 与非空 endpoints 才注册。
+/// 当前仓库为无签名本地构建（pubkey 占位空串），插件不注册 → 前端 invoke plugin:updater|*
+/// 失败并自动降级为「检查更新 → 前往下载」手动路径，保证无签名构建不炸；
+/// 正式签名发布时（tauri.conf.json 填 pubkey + 发布 latest.json/签名资产）无需改代码即自动启用。
+/// 配置经 include_str! 编译期嵌入，与 generate_context! 同源，无运行时文件系统依赖。
+fn updater_configured() -> bool {
+    let cfg: Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+        .expect("tauri.conf.json 解析失败（编译期嵌入，见 updater_configured）");
+    let Some(updater) = cfg.pointer("/plugins/updater") else {
+        return false;
+    };
+    let pubkey = updater.get("pubkey").and_then(Value::as_str).unwrap_or("");
+    let endpoints = updater
+        .get("endpoints")
+        .and_then(Value::as_array)
+        .map(|a| a.len())
+        .unwrap_or(0);
+    !pubkey.trim().is_empty() && endpoints > 0
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // 单实例保护：先抢端口锁再初始化 Tauri。绑定失败 = 已有实例在运行，
@@ -366,7 +387,7 @@ pub fn run() {
         }
     };
 
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         // J2 更新体验：shell open 用系统浏览器打开下载链接（权限见 capabilities/default.json 的 shell:allow-open）
         .plugin(tauri_plugin_shell::init())
         // Run34-A：桌面端系统通知（调度失败/Key 预警等经前端 notifyPrefs 的
@@ -377,7 +398,14 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![]),
-        ))
+        ));
+    // Run42-E：应用内自动更新（仅正式签名发布注册；无 pubkey 的本地构建不注册，见 updater_configured。
+    // 注册后前端经 plugin:updater|check/download/install 命令走应用内下载安装，
+    // 权限见 capabilities/default.json 的 updater:default）
+    if updater_configured() {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    builder
         .invoke_handler(tauri::generate_handler![
             get_api_base,
             set_api_base,
