@@ -15,6 +15,12 @@ function fmtSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
+/** 小写扩展名（含点）；无扩展名返回空串（Run50-B 重命名/替换校验用） */
+function extOf(name: string): string {
+  const i = name.lastIndexOf('.')
+  return i >= 0 ? name.slice(i).toLowerCase() : ''
+}
+
 /** 预览数据（GET /api/files/{id}/preview 响应） */
 interface PreviewData {
   schema: { name: string; type: string }[]
@@ -115,6 +121,11 @@ export default function FilesPage() {
   const [deleting, setDeleting] = useState<FileAsset | null>(null)
   const [refs, setRefs] = useState<FileRefs | null>(null)
   const [refsLoading, setRefsLoading] = useState(false)
+  // Run50-B：重命名（弹窗内联编辑；允许重名，弹窗内提示）与替换上传（文件选择器，仅同扩展名）
+  const [renaming, setRenaming] = useState<FileAsset | null>(null)
+  const [renameValue, setRenameValue] = useState('')
+  const [renameBusy, setRenameBusy] = useState(false)
+  const [replacingId, setReplacingId] = useState<number | null>(null)
   // Run48-E：批量清理无引用文件（管理员清全量，与统计条口径一致）
   const [isAdmin] = useState(() => getMe()?.is_admin ?? false)
   const [confirmCleanup, setConfirmCleanup] = useState(false)
@@ -202,6 +213,50 @@ export default function FilesPage() {
     }
   }
 
+  /** Run50-B：重命名弹窗提交——扩展名由后端校验（改后缀 422），重名允许（弹窗已提示） */
+  const submitRename = async () => {
+    if (!renaming) return
+    const name = renameValue.trim()
+    if (!name) {
+      toast.error('文件名不能为空')
+      return
+    }
+    setRenameBusy(true)
+    try {
+      await filesApi.rename(renaming.id, name)
+      toast.success(`已重命名为「${name}」`)
+      setRenaming(null)
+      load()
+    } catch (err: any) {
+      toast.error(`重命名失败：${err.message}`)
+    } finally {
+      setRenameBusy(false)
+    }
+  }
+
+  /** Run50-B：替换上传——仅同扩展名（选择器 accept 已限定，这里双保险）；
+   * 成功 toast + 列表刷新；若预览弹窗正开着该文件则刷新预览显示新内容 */
+  const onPickReplace = async (f: FileAsset, e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = '' // 清空以便重复选择同一文件
+    if (!file) return
+    if (extOf(file.name) !== extOf(f.filename)) {
+      toast.error(`替换文件扩展名须与原名一致（${extOf(f.filename) || '(原扩展名)'}）`)
+      return
+    }
+    setReplacingId(f.id)
+    try {
+      const updated = await filesApi.replace(f.id, file)
+      toast.success(`已替换文件「${updated.filename}」（${fmtSize(updated.size)}）`)
+      load()
+      if (previewFile?.id === f.id) openPreview(updated) // 预览弹窗展示新内容
+    } catch (err: any) {
+      toast.error(`替换失败：${err.message}`)
+    } finally {
+      setReplacingId(null)
+    }
+  }
+
   /** Run48-E：批量清理无引用文件（管理员清全量——统计条口径也是全量） */
   const cleanup = async () => {
     setCleaning(true)
@@ -225,7 +280,8 @@ export default function FilesPage() {
         <div>
           <h1 className="text-[20px] font-bold tracking-tight text-[var(--text)]">文件资产</h1>
           <p className="mt-1 max-w-2xl text-[12px] leading-relaxed text-[var(--text-3)]">
-            Excel/CSV 文件统一管理：上传入口在流程编辑器的 excel_source 节点属性面板，本页可预览与删除。
+            Excel/CSV 文件统一管理：上传入口在流程编辑器的 excel_source 节点属性面板，本页可预览、重命名、替换与删除。
+            数据内容更新（如每日新增订单）直接「替换」上传即可——文件 id 不变，引用它的流程无需改动、下次运行自动用新数据。
             被流程引用的文件删除前需显式确认（引用它的流程运行时将报错）。
           </p>
         </div>
@@ -375,6 +431,31 @@ export default function FilesPage() {
                       <button onClick={() => openPreview(f)} data-testid="file-preview-btn" className="btn px-2.5 py-1 text-[11px]">
                         预览
                       </button>
+                      {/* Run50-B：重命名弹窗 + 替换上传（仅同扩展名；替换后 id 不变，引用流程无需改动） */}
+                      <button
+                        onClick={() => {
+                          setRenaming(f)
+                          setRenameValue(f.filename)
+                        }}
+                        data-testid="file-rename-btn"
+                        className="btn px-2.5 py-1 text-[11px]"
+                      >
+                        重命名
+                      </button>
+                      <label
+                        className={`btn cursor-pointer px-2.5 py-1 text-[11px] ${replacingId === f.id ? 'opacity-50' : ''}`}
+                        title={`替换上传（仅 ${extOf(f.filename) || '同扩展名'} 文件；文件 id 不变，引用它的流程无需改动）`}
+                      >
+                        {replacingId === f.id ? '替换中…' : '替换'}
+                        <input
+                          type="file"
+                          className="hidden"
+                          data-testid={`file-replace-input-${f.id}`}
+                          accept={extOf(f.filename)}
+                          disabled={replacingId !== null}
+                          onChange={(e) => onPickReplace(f, e)}
+                        />
+                      </label>
                       <button
                         onClick={() => confirmDelete(f)}
                         data-testid="file-delete-btn"
@@ -429,6 +510,50 @@ export default function FilesPage() {
           ) : (
             <TableSkeleton rows={4} cols={4} />
           )}
+        </Modal>
+      )}
+
+      {/* Run50-B 重命名弹窗：内联编辑 + 重名提示（允许保存）；扩展名改动由后端 422 拦截 */}
+      {renaming && (
+        <Modal title={`重命名文件：${renaming.filename}`} width={440} onClose={() => setRenaming(null)}>
+          <div className="mb-2 text-[12px] text-[var(--text-3)]">
+            只改展示名，文件内容与引用它的流程均不受影响。扩展名须与原文件一致
+            （{extOf(renaming.filename) || '(原扩展名)'}）。
+          </div>
+          {(() => {
+            const dup = renameValue.trim() !== renaming.filename && items.some((x) => x.id !== renaming.id && x.filename === renameValue.trim())
+            return dup ? (
+              <div className="mb-2 rounded-md border border-[#fbbf24]/40 bg-[color-mix(in_srgb,#fbbf24_8%,transparent)] px-2.5 py-1.5 text-[11px] text-[#fbbf24]">
+                已有同名文件（重名允许，但列表上会难以区分，建议换个名字）
+              </div>
+            ) : null
+          })()}
+          <input
+            data-testid="file-rename-input"
+            className="input w-full"
+            value={renameValue}
+            autoFocus
+            onChange={(e) => setRenameValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') submitRename()
+              if (e.key === 'Escape') setRenaming(null)
+            }}
+            placeholder="输入新文件名"
+          />
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" className="btn px-3 py-1.5 text-[12px]" onClick={() => setRenaming(null)}>
+              取消
+            </button>
+            <button
+              type="button"
+              data-testid="file-rename-confirm"
+              className="btn btn-primary px-3 py-1.5 text-[12px]"
+              disabled={renameBusy || !renameValue.trim()}
+              onClick={submitRename}
+            >
+              {renameBusy ? '保存中…' : '保存'}
+            </button>
+          </div>
         </Modal>
       )}
 

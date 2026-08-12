@@ -11,6 +11,12 @@
 - POST /api/files/cleanup-orphans：批量删除引用计数 0 的文件（Run48-E 资产膨胀控制）——
   owner 隔离（默认只清自己的）；管理员带 all_users=true 清全量；审计汇总一行
   action=file_cleanup 带 deleted 计数；无孤儿幂等返回 {deleted: 0}
+- PATCH /api/files/{id}：重命名（Run50-B）——filename 改名，扩展名须与原文件一致
+  （.csv/.xlsx 解析路径不同）；允许重名（前端提示）；审计 action=rename
+- POST /api/files/{id}/replace：替换上传（Run50-B）——multipart 覆盖：扩展名一致校验、
+  同上传的大小/解析校验，更新 content/size/content_type/sheet_names/updated_at，
+  文件 id 不变 → 引用它的 excel_source 节点无需改动，下次运行自动用新数据；
+  审计 action=replace
 文件内容以 BLOB 存库，归属隔离与其它资源一致（普通用户仅见自己的文件）。
 """
 from __future__ import annotations
@@ -24,6 +30,7 @@ from ..audit import RESOURCE_FILE, client_ip, write_audit
 from ..db import get_db
 from ..engine.nodes import EXCEL_EXTENSIONS, parse_excel_bytes
 from ..models import FileAsset, Flow, User
+from ..schemas import FileRename
 from .deps import get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/files", tags=["files"])
@@ -39,6 +46,8 @@ def _row(a: FileAsset) -> dict:
         "size": a.size,
         "sheet_names": a.sheet_names or [],
         "created_at": a.created_at.isoformat() if a.created_at else None,
+        # Run50-B：重命名/替换时间（存量库 NULL = 从未替换过；替换后刷新）
+        "updated_at": a.updated_at.isoformat() if a.updated_at else None,
     }
 
 
@@ -228,11 +237,31 @@ async def upload_file(
         raise HTTPException(status_code=422, detail="文件超过 10MB 上限")
     if not content:
         raise HTTPException(status_code=422, detail="文件内容为空")
+    sheet_names = _validate_and_parse(filename, content)
 
+    asset = FileAsset(
+        filename=filename,
+        content=content,
+        content_type=file.content_type or "",
+        size=len(content),
+        sheet_names=sheet_names,
+        owner_id=user.id,
+    )
+    db.add(asset)
+    db.commit()
+    db.refresh(asset)
+    return _row(asset)
+
+
+def _validate_and_parse(filename: str, content: bytes) -> list[str]:
+    """上传/替换共用校验：解析前先做一次校验，文件损坏/空表尽早报错。
+
+    返回 xlsx 的 sheet 名列表（csv 返回空——csv 无 sheet 概念，列表页显示 1）。
+    与运行期 excel_source 解析共用同一代码路径，预览与结果一致。
+    """
     sheet_names: list[str] = []
-    # 上传时先做一次解析校验：文件损坏/空表尽早报错；xlsx 顺便拿到 sheet 名
     try:
-        if lower.endswith(".csv"):
+        if filename.lower().endswith(".csv"):
             parse_excel_bytes(content, filename)
         else:
             import io as _io
@@ -247,16 +276,103 @@ async def upload_file(
         raise
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=f"文件解析失败: {exc}") from exc
+    return sheet_names
 
-    asset = FileAsset(
-        filename=filename,
-        content=content,
-        content_type=file.content_type or "",
-        size=len(content),
-        sheet_names=sheet_names,
-        owner_id=user.id,
+
+def _ext_of(name: str) -> str:
+    """取小写扩展名（含点）；无扩展名返回空串。"""
+    return f".{name.rsplit('.', 1)[-1].lower()}" if "." in name else ""
+
+
+@router.patch("/{file_id}")
+def rename_file(
+    file_id: int,
+    body: FileRename,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """重命名文件（Run50-B）：只改展示名，内容/id 不变。
+
+    - 扩展名须与原文件一致：.csv 与 .xlsx 解析路径不同（引擎按文件名后缀选
+      csv/openpyxl 分支），改名换后缀会改变运行期解析行为，直接 422 拦截；
+    - 允许重名（同目录下出现同名文件由前端弹窗提示，不阻断）；
+    - 审计 action=rename，detail 带 old_name/new_name（不涉及敏感内容）。
+    """
+    asset = get_owned_or_404(db, FileAsset, file_id, user)
+    new_name = body.filename.strip()
+    if not new_name:
+        raise HTTPException(status_code=422, detail="文件名不能为空")
+    old_ext = _ext_of(asset.filename)
+    new_ext = _ext_of(new_name)
+    if old_ext not in EXCEL_EXTENSIONS or new_ext != old_ext:
+        raise HTTPException(
+            status_code=422,
+            detail=f"重命名不能修改扩展名（须保持 {old_ext or '(原扩展名)'}）",
+        )
+    old_name = asset.filename
+    asset.filename = new_name
+    write_audit(
+        db,
+        user,
+        "rename",
+        RESOURCE_FILE,
+        asset.id,
+        {"old_name": old_name, "new_name": new_name},
+        ip=client_ip(request),
     )
-    db.add(asset)
+    db.commit()
+    db.refresh(asset)
+    return _row(asset)
+
+
+@router.post("/{file_id}/replace")
+async def replace_file(
+    file_id: int,
+    request: Request,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """替换上传（Run50-B）：用新内容覆盖旧文件，文件 id 不变。
+
+    - 扩展名须与原文件一致（同 rename 口径：换后缀改变解析行为，422 拦截）；
+    - 大小上限与解析校验复用上传逻辑（_validate_and_parse）；
+    - 更新 content/size/content_type/sheet_names/updated_at，created_at/owner 不变；
+    - id 不变 → 引用它的 excel_source 节点无需改动，下次运行自动用新数据
+      （每日新增订单的 CSV 更新场景：不再需要删了重传、流程节点重选文件）；
+    - 审计 action=replace，detail 带 filename/old_size/new_size。
+    """
+    asset = get_owned_or_404(db, FileAsset, file_id, user)
+    filename = (file.filename or "").strip()
+    old_ext = _ext_of(asset.filename)
+    new_ext = _ext_of(filename)
+    if old_ext not in EXCEL_EXTENSIONS or new_ext != old_ext:
+        raise HTTPException(
+            status_code=422,
+            detail=f"替换文件扩展名须与原名一致（{old_ext}），收到: {filename or '(无名文件)'}",
+        )
+    content = await file.read()
+    if len(content) > MAX_FILE_SIZE:
+        raise HTTPException(status_code=422, detail="文件超过 10MB 上限")
+    if not content:
+        raise HTTPException(status_code=422, detail="文件内容为空")
+    sheet_names = _validate_and_parse(filename, content)
+
+    old_size = asset.size
+    asset.content = content
+    asset.content_type = file.content_type or ""
+    asset.size = len(content)
+    asset.sheet_names = sheet_names
+    write_audit(
+        db,
+        user,
+        "replace",
+        RESOURCE_FILE,
+        asset.id,
+        {"filename": asset.filename, "old_size": old_size, "new_size": len(content)},
+        ip=client_ip(request),
+    )
     db.commit()
     db.refresh(asset)
     return _row(asset)

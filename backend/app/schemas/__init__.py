@@ -389,6 +389,16 @@ class StarPatch(BaseModel):
     starred: bool
 
 
+class FileRename(BaseModel):
+    """Run50-B 文件重命名（PATCH /api/files/{id}）：仅 filename。
+
+    允许重名（列表页可能出现同名文件，前端弹窗提示但不拦截）；
+    扩展名须与原文件一致（.csv 与 .xlsx 解析路径不同，改名换后缀会改变解析行为）。
+    """
+
+    filename: str = Field(min_length=1, max_length=256)
+
+
 class BatchFlowDeleteRequest(BaseModel):
     """K1 批量删除流程：ids 去重后逐条校验归属，越权/不存在跳过不报错。"""
 
