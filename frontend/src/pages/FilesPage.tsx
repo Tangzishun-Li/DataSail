@@ -3,6 +3,7 @@ import { filesApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { CardListSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal } from '../components/ui'
+import { StaggerRows } from '../lib/motion'
 import { toast } from '../lib/toast'
 import { fmtTime } from '../lib/time'
 import type { FileAsset, FileRefs } from '../types'
@@ -146,7 +147,9 @@ export default function FilesPage() {
                 <th className="text-right">操作</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody key={items.map((f) => f.id).join(',')}>
+              {/* Run33-F T3 行级联入场：key 随 id 集合变化，列表重载后整组行重挂载重播 */}
+              <StaggerRows base={40}>
               {items.map((f) => (
                 <tr key={f.id} data-testid={`file-row-${f.id}`}>
                   <td>
@@ -181,6 +184,7 @@ export default function FilesPage() {
                   </td>
                 </tr>
               ))}
+              </StaggerRows>
             </tbody>
           </table>
         </div>

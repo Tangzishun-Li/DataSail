@@ -7,6 +7,7 @@ import RunHistoryDrawer from '../components/RunHistoryDrawer'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/ui'
 import { toast } from '../lib/toast'
+import { StaggerRows } from '../lib/motion'
 import { cronHumanOrNull } from '../lib/cronHuman'
 import { fmtTime } from '../lib/time'
 import type { FlowRun, ScheduleItem, ScheduleRun } from '../types'
@@ -882,8 +883,10 @@ export default function SchedulesPage() {
                 <th className="text-right">操作</th>
               </tr>
             </thead>
-            <tbody>
-              {items.map((s) => (
+            <tbody key={items.map((s) => s.id).join(',')}>
+              {/* Run33-F T3 行级联入场：key 随 id 集合变化，搜索/筛选后整组行重挂载重播 */}
+              <StaggerRows base={40}>
+                {items.map((s) => (
                 <tr key={s.id} className="odd:bg-white/[0.02]">
                   <td>
                     <RowCheck
@@ -1004,6 +1007,7 @@ export default function SchedulesPage() {
                   </td>
                 </tr>
               ))}
+              </StaggerRows>
               {items.length === 0 && (
                 <tr>
                   <td colSpan={8}>
