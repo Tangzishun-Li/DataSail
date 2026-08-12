@@ -1176,6 +1176,8 @@ function SqlSourceEditor({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  /** Run51-A：表结构树搜索——表名/字段名子串过滤（大小写不敏感，≥1 字即时生效；Esc/清空复原；不改变展开语义） */
+  const [tableSearch, setTableSearch] = useState('')
   const insertRef = useRef<((text: string) => void) | null>(null)
   /** Run32-A：一键提取/同步后的就地反馈文案 */
   const [extractNote, setExtractNote] = useState<string | null>(null)
@@ -1203,6 +1205,7 @@ function SqlSourceEditor({
     setTables(null)
     setError(null)
     setExpanded(new Set())
+    setTableSearch('') // Run51-A：换数据源清空搜索词，避免旧库关键词误导新树
     load()
   }, [load])
 
@@ -1214,6 +1217,23 @@ function SqlSourceEditor({
     }
     return s
   }, [tables])
+
+  /* ---------- Run51-A：表结构树搜索过滤（前端本地，零后端改动） ---------- */
+  // 搜索词：trim + 小写，空串 = 不过滤
+  const searchTerm = tableSearch.trim().toLowerCase()
+  // 表名命中 → 整表展示全列；仅字段命中 → 表保留、只展示命中列（类型/主键标识不丢）
+  const filteredTables = useMemo(() => {
+    if (!searchTerm) return tables ?? []
+    return (tables ?? []).filter(
+      (t) =>
+        t.name.toLowerCase().includes(searchTerm) ||
+        t.columns.some((c) => c.name.toLowerCase().includes(searchTerm)),
+    )
+  }, [tables, searchTerm])
+  const visibleCols = (t: TableSchema) => {
+    if (!searchTerm || t.name.toLowerCase().includes(searchTerm)) return t.columns
+    return t.columns.filter((c) => c.name.toLowerCase().includes(searchTerm))
+  }
 
   const toggle = (name: string) =>
     setExpanded((prev) => {
@@ -1371,9 +1391,63 @@ function SqlSourceEditor({
           ) : tables && tables.length === 0 ? (
             <div className="hint">该数据源没有表</div>
           ) : (
-            <div className="max-h-52 space-y-0.5 overflow-y-auto pr-1">
-              {(tables ?? []).map((t) => (
-                <div key={t.name}>
+            <>
+              {/* Run51-A：表结构树搜索框（≥1 字即时过滤；Esc / 清空按钮复原） */}
+              <div className="relative mb-1.5">
+                <svg
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                >
+                  <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+                  <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+                <input
+                  data-testid="sql-table-search"
+                  className={`input h-7 w-full py-0 pl-7 text-[11px] ${tableSearch ? 'pr-7' : ''}`}
+                  placeholder="搜索表名 / 字段…"
+                  value={tableSearch}
+                  onChange={(e) => setTableSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setTableSearch('')
+                  }}
+                />
+                {tableSearch && (
+                  <button
+                    type="button"
+                    data-testid="sql-table-search-clear"
+                    onClick={() => setTableSearch('')}
+                    title="清空搜索"
+                    aria-label="清空搜索"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                  >
+                    <svg width="9" height="9" viewBox="0 0 9 9" fill="none">
+                      <path d="M2 2L7 7M7 2L2 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+              {filteredTables.length === 0 ? (
+                <div
+                  data-testid="sql-table-search-empty"
+                  className="flex items-center justify-between gap-2 rounded-md border border-dashed border-[var(--border-strong)] px-2 py-1.5"
+                >
+                  <span className="text-[11px] text-[var(--text-3)]">无匹配表：表名 / 字段不含「{tableSearch.trim()}」</span>
+                  <button
+                    type="button"
+                    onClick={() => setTableSearch('')}
+                    className="shrink-0 rounded border border-[var(--border)] bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)] hover:text-[var(--text)]"
+                  >
+                    清空
+                  </button>
+                </div>
+              ) : (
+                <div className="max-h-52 space-y-0.5 overflow-y-auto pr-1">
+                  {filteredTables.map((t) => (
+                    <div key={t.name}>
                   <div className="flex items-center gap-1 rounded px-1 py-0.5 hover:bg-[var(--bg-hover)]">
                     <button
                       onClick={() => toggle(t.name)}
@@ -1412,7 +1486,7 @@ function SqlSourceEditor({
                   </div>
                   {expanded.has(t.name) && (
                     <div className="ml-3.5 space-y-0.5 border-l border-[var(--border)] pl-2">
-                      {t.columns.map((c) => (
+                      {visibleCols(t).map((c) => (
                         <button
                           key={c.name}
                           onClick={() => insert(c.name)}
@@ -1437,9 +1511,11 @@ function SqlSourceEditor({
                       ))}
                     </div>
                   )}
+                  </div>
+                ))}
                 </div>
-              ))}
-            </div>
+              )}
+            </>
           )}
           <div className="mt-1.5 hint">点击字段 / SELECT / INSERT / UPDATE 按钮插入光标处；切换数据源自动刷新。</div>
           {tplNote && (
