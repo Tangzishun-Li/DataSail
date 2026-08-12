@@ -215,6 +215,25 @@ export interface User {
   totp_enabled?: boolean
 }
 
+/** Run43-D 批量导入：成功行——明文密码仅创建响应返回一次，关闭弹窗后不可再见 */
+export interface BatchImportCreatedUser {
+  id: number
+  username: string
+  password: string
+}
+
+/** Run43-D 批量导入：失败行（row 为 1-based 行号，与前端预览行号一致） */
+export interface BatchImportError {
+  row: number
+  reason: string
+}
+
+/** Run43-D 批量导入结果：逐行独立校验，单行失败不阻断整批 */
+export interface BatchImportResult {
+  created: BatchImportCreatedUser[]
+  errors: BatchImportError[]
+}
+
 export interface ApiKeyItem {
   id: number
   name: string

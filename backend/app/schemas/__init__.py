@@ -136,6 +136,48 @@ class BatchUserIdsRequest(BaseModel):
     ids: list[int]
 
 
+class BatchImportRow(BaseModel):
+    """Run43-D 批量导入单行（rows JSON 数组，前端负责 CSV → JSON 解析）。
+
+    字段故意不设 pydantic 长度约束：单行违规（如弱密码/超长用户名）应作为
+    「该行失败」逐行回报（errors），而不是 422 拒绝整批——语义校验全部在
+    batch-import 处理器内逐行执行（与 create_user 同款规则）。
+    """
+
+    username: str
+    password: str | None = None
+    nickname: str | None = None
+    is_admin: bool = False
+    is_active: bool = True
+
+
+class BatchImportRequest(BaseModel):
+    """Run43-D 批量导入请求体：rows 数组，逐行独立校验、单行失败不阻断整批。"""
+
+    rows: list[BatchImportRow]
+
+
+class BatchImportCreatedUser(BaseModel):
+    """批量导入成功行：明文密码仅本响应返回一次（对齐 apikeys.py Key 明文先例），
+    落库只存哈希，后续任何接口都查不回明文。"""
+
+    id: int
+    username: str
+    password: str
+
+
+class BatchImportError(BaseModel):
+    """批量导入失败行：row 为 1-based 行号（与前端预览行号一致）。"""
+
+    row: int
+    reason: str
+
+
+class BatchImportResponse(BaseModel):
+    created: list[BatchImportCreatedUser]
+    errors: list[BatchImportError]
+
+
 def _validate_ds_options(options: dict[str, Any] | None) -> dict[str, Any] | None:
     """数据源高级选项校验（Run39-E 连接超时 + Run43-A SSL/TLS）。
 
