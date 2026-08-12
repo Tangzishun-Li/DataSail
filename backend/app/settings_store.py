@@ -117,10 +117,14 @@ def get_login_lock_minutes(db: Session) -> int:
 
 
 def get_login_lock_settings(db: Session) -> dict:
-    """全量登录失败锁定配置（GET /api/settings/security 与登录校验共用）。"""
+    """全量登录安全配置（GET /api/settings/security 与登录校验共用）。
+
+    Run45-D：除失败锁定阈值外，含强制 2FA 策略开关（require_2fa，默认 False）。
+    """
     return {
         LOGIN_FAIL_LIMIT_KEY: get_login_fail_limit(db),
         LOGIN_LOCK_MINUTES_KEY: get_login_lock_minutes(db),
+        REQUIRE_2FA_KEY: get_require_2fa(db),
     }
 
 
@@ -144,9 +148,48 @@ def set_login_lock_settings(db: Session, values: dict) -> dict:
             db.add(AppSetting(key=key, value=str(value)))
         else:
             row.value = str(value)
+    # Run45-D：强制 2FA 策略开关（布尔值无白名单——只接受 bool，其余类型忽略不落库）
+    if REQUIRE_2FA_KEY in values and isinstance(values[REQUIRE_2FA_KEY], bool):
+        _set_require_2fa_row(db, values[REQUIRE_2FA_KEY])
     # autoflush=False 的 session 下，pending 写入需 flush 后同事务内才能读到
     db.flush()
     return get_login_lock_settings(db)
+
+
+# Run45-D：强制 2FA 安全策略开关（DB 键值表运行时覆盖，未设置默认 False）。
+# - require_2fa  True = 全员必须开启两步验证：未绑定用户登录被拦截（403
+#   detail=2fa_required + 5 分钟绑定临时票据，仅可完成 2fa/setup + 2fa/enable
+#   绑定），绑定后登录恢复正常；管理员可在设置页安全 tab 开关（仅管理员可写）。
+REQUIRE_2FA_KEY = "require_2fa"
+
+
+def get_require_2fa(db: Session) -> bool:
+    """当前生效的强制 2FA 策略开关：DB 覆盖 → 默认 False（行为与未引入一致）。"""
+    row = db.get(AppSetting, REQUIRE_2FA_KEY)
+    if row is not None and row.value:
+        return row.value.strip().lower() in ("true", "1", "yes")
+    return False
+
+
+def _set_require_2fa_row(db: Session, value: bool) -> None:
+    """落库强制 2FA 开关（统一 "true"/"false"，不落布尔对象）。"""
+    row = db.get(AppSetting, REQUIRE_2FA_KEY)
+    if row is None:
+        db.add(AppSetting(key=REQUIRE_2FA_KEY, value="true" if value else "false"))
+    else:
+        row.value = "true" if value else "false"
+
+
+def set_require_2fa(db: Session, value: bool) -> bool:
+    """写入强制 2FA 策略开关（只接受 bool；非法类型不落库，返回当前生效值）。
+
+    调用方负责事务提交与审计日志；返回值即持久化后的生效值（供路由回显）。
+    """
+    if not isinstance(value, bool):
+        return get_require_2fa(db)
+    _set_require_2fa_row(db, value)
+    db.flush()
+    return value
 
 
 def _parse(value: str, fallback: int) -> int:

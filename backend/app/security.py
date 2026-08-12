@@ -96,6 +96,23 @@ def create_2fa_temp_token(user_id: int, username: str) -> str:
     return jwt.encode(payload, get_jwt_secret(), algorithm="HS256")
 
 
+def create_2fa_setup_temp_token(user_id: int, username: str) -> str:
+    """签发 2FA 绑定临时票据（Run45-D）：短时效、仅可完成绑定。
+
+    强制 2FA 策略开启时，未绑定用户密码验证通过后被登录拦截（403
+    2fa_required），响应携带本票据：仅 /api/auth/2fa/setup 与 /2fa/enable
+    接受（绑定完成后即失效）；任何其它依赖解析一律 401（同 purpose=2fa
+    拦截口径），不能当正式 token 使用。
+    """
+    payload = {
+        "sub": str(user_id),
+        "username": username,
+        "purpose": "2fa_setup",
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=TOTP_TEMP_TTL_MINUTES),
+    }
+    return jwt.encode(payload, get_jwt_secret(), algorithm="HS256")
+
+
 def get_jwt_secret() -> str:
     from .config import settings
 

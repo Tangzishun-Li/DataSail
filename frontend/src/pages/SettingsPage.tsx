@@ -172,6 +172,8 @@ export default function SettingsPage() {
         setNickname(u.nickname ?? '')
         setEmail(u.email ?? '')
         setIsAdmin(u.is_admin)
+        // Run45-D：强制 2FA 策略状态（普通用户设置页安全区提示条数据源）
+        setRequire2faPolicy(u.require_2fa === true)
         setLoaded(true)
       })
       .catch((err: any) => {
@@ -263,6 +265,8 @@ export default function SettingsPage() {
   /* ---------- 安全：两步验证 + 活跃设备（Run41-A） ---------- */
   const [totpEnabled, setTotpEnabled] = useState(false)
   const [securityLoaded, setSecurityLoaded] = useState(false)
+  /** Run45-D：强制 2FA 策略状态（/auth/me 回显；True 且本人未绑定时展示系统要求提示条） */
+  const [require2faPolicy, setRequire2faPolicy] = useState(false)
   const [totpSetup, setTotpSetup] = useState<TotpSetup | null>(null) // 待绑定的密钥（secret 仅此一次展示）
   const [bindCode, setBindCode] = useState('')
   const [binding, setBinding] = useState(false)
@@ -574,6 +578,26 @@ export default function SettingsPage() {
       const limitLabel = FAIL_LIMIT_OPTIONS.find((o) => o.value === r.login_fail_limit)?.label ?? `${r.login_fail_limit} 次`
       const minutesLabel = LOCK_MINUTES_OPTIONS.find((o) => o.value === r.login_lock_minutes)?.label ?? `${r.login_lock_minutes} 分钟`
       toast.success(`登录失败锁定已更新：连续失败 ${limitLabel} 锁定 ${minutesLabel}，立即生效`)
+    } catch (err: any) {
+      toast.error(`保存失败：${err.message}`)
+    } finally {
+      setSavingLoginLock(false)
+    }
+  }
+
+  /** Run45-D：强制全员 2FA 策略开关（仅管理员；DB 持久化，保存即生效，下一次登录校验即按新策略判定） */
+  const onRequire2faToggle = async (v: boolean) => {
+    if (savingLoginLock) return
+    setSavingLoginLock(true)
+    try {
+      const r = await settingsApi.updateSecurity({ require_2fa: v })
+      setLoginLock(r)
+      setRequire2faPolicy(r.require_2fa === true)
+      toast.success(
+        v
+          ? '已开启强制 2FA：未开启两步验证的用户登录时将先完成绑定'
+          : '已关闭强制 2FA：未开启两步验证的用户可正常登录'
+      )
     } catch (err: any) {
       toast.error(`保存失败：${err.message}`)
     } finally {
@@ -1344,6 +1368,45 @@ export default function SettingsPage() {
                   <span className="text-xs text-[var(--text-3)]">修改成功后当前登录不失效</span>
                 </div>
               </form>
+              {/* Run45-D：强制全员 2FA 策略（系统级安全策略，仅管理员；保存即生效） */}
+              {isAdmin && (
+                <div className="card grid gap-3 p-5" data-testid="run45d-require-2fa-card">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[13px] font-medium text-[var(--text)]">要求所有用户开启 2FA</div>
+                      <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                        开启后未绑定两步验证的用户登录将被拦截，并在登录页引导完成绑定后才能继续使用；
+                        已开启两步验证的用户不受影响。保存即生效，下一次登录校验即按新策略判定
+                      </div>
+                    </div>
+                    <div data-testid="run45d-require-2fa-toggle">
+                      <Toggle
+                        checked={loginLock?.require_2fa === true}
+                        onChange={onRequire2faToggle}
+                        disabled={loginLock === null || savingLoginLock}
+                        title="要求所有用户开启 2FA"
+                      />
+                    </div>
+                  </div>
+                  {savingLoginLock && <span className="text-xs text-[var(--text-3)]">保存中…</span>}
+                </div>
+              )}
+              {/* Run45-D：系统要求提示条（策略开启且本人未绑定；登录被拦截的用户会在登录页完成绑定） */}
+              {require2faPolicy && securityLoaded && !totpEnabled && (
+                <div
+                  role="alert"
+                  data-testid="run45d-2fa-required-banner"
+                  className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-[12px] leading-relaxed text-amber-300"
+                >
+                  <svg className="mt-0.5 h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+                    <path d="M12 3 2.5 20h19L12 3z" />
+                    <path d="M12 9.5v4.5M12 17.2v.2" />
+                  </svg>
+                  <span>
+                    系统要求开启两步验证：请完成下方绑定后继续使用（未开启前登录会被策略拦截）
+                  </span>
+                </div>
+              )}
               {/* Run41-A：两步验证（TOTP，兼容 Google Authenticator 等标准验证器） */}
               <div className="card grid gap-3 p-5" data-testid="run41a-2fa-card">
                 <div>
