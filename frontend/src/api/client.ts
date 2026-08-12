@@ -425,9 +425,9 @@ export const filesApi = {
       body: fd,
     })
   },
-  preview: (id: number, sheet = '', hasHeader = true) =>
+  preview: (id: number, sheet = '', hasHeader = true, encoding = 'auto') =>
     api<{ schema: { name: string; type: string }[]; records: any[]; total: number }>(
-      `/api/files/${id}/preview?rows=5&sheet=${encodeURIComponent(sheet)}&has_header=${hasHeader}`
+      `/api/files/${id}/preview?rows=5&sheet=${encodeURIComponent(sheet)}&has_header=${hasHeader}&encoding=${encodeURIComponent(encoding)}`
     ),
   list: () => api<FileAsset[]>('/api/files'),
   /** O5：删除前引用查询（扫描可见流程 DSL 的 excel_source config.file_id） */
