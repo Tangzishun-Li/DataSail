@@ -3444,6 +3444,8 @@ function WebhookDialog({
   const [delivTotal, setDelivTotal] = useState(0)
   const [delivLoadingMore, setDelivLoadingMore] = useState(false)
   const [expandedDelivId, setExpandedDelivId] = useState<number | null>(null)
+  /** Run32-E：投递状态筛选 tab（all / success / failed），切换时重载第一页 */
+  const [delivFilter, setDelivFilter] = useState<'all' | 'success' | 'failed'>('all')
 
   const load = async () => {
     setErr('')
@@ -3459,13 +3461,18 @@ function WebhookDialog({
     load()
   }, [flowId])
 
-  /** O2：投递日志分页（Run26-B）——offset=0 拉最新一页替换列表；offset>0 追加更早一页 */
-  const loadDeliveries = async (offset = 0) => {
+  /** O2：投递日志分页（Run26-B）——offset=0 拉最新一页替换列表；offset>0 追加更早一页。
+   *  Run32-E：filter 传入 status 筛选（'all' 不带参），切换 tab 时重载第一页。 */
+  const loadDeliveries = async (offset = 0, filter: 'all' | 'success' | 'failed' = delivFilter) => {
     setDelivErr('')
     if (offset === 0) setDelivBusy(true)
     else setDelivLoadingMore(true)
     try {
-      const r = await webhookApi.deliveries(flowId, { offset, limit: 20 })
+      const r = await webhookApi.deliveries(flowId, {
+        offset,
+        limit: 20,
+        status: filter === 'all' ? undefined : filter,
+      })
       setDeliveries((prev) => (offset === 0 ? r.items : [...(prev ?? []), ...r.items]))
       setDelivTotal(r.total)
     } catch (e: any) {
@@ -3475,6 +3482,14 @@ function WebhookDialog({
       setDelivBusy(false)
       setDelivLoadingMore(false)
     }
+  }
+
+  /** Run32-E：切换状态筛选 tab——重置展开项并重载第一页 */
+  const switchDelivFilter = (f: 'all' | 'success' | 'failed') => {
+    if (f === delivFilter) return
+    setDelivFilter(f)
+    setExpandedDelivId(null)
+    void loadDeliveries(0, f)
   }
 
   const create = async () => {
@@ -3736,20 +3751,45 @@ function WebhookDialog({
         </div>
 
 
-        {/* O2：投递记录（I3 后端 GET /webhook/deliveries 已就绪；Run26-B 分页加载更早） */}
+        {/* O2：投递记录（I3 后端 GET /webhook/deliveries 已就绪；Run26-B 分页加载更早；Run32-E 状态筛选 tab + 失败详情展开） */}
         {(info || token) && (
           <div className="rounded-md border border-[#333338] bg-[#1c1c20]">
-            <div className="flex items-center justify-between border-b border-[#333338] px-3 py-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#333338] px-3 py-1.5">
               <span className="text-[11px] font-medium text-[#a1a1aa]">
                 投递记录{deliveries !== null ? `（共 ${delivTotal} 条）` : ''}
               </span>
-              <button
-                onClick={() => void loadDeliveries()}
-                disabled={delivBusy || delivLoadingMore}
-                className="btn px-2 py-0.5 text-[10px]"
-              >
-                {delivBusy ? '加载中…' : '刷新'}
-              </button>
+              <div className="flex items-center gap-2">
+                {/* Run32-E：状态筛选 tab——全部 / 成功 / 失败 */}
+                <div className="flex items-center gap-1" data-testid="delivery-filter-tabs">
+                  {([
+                    { value: 'all' as const, label: '全部' },
+                    { value: 'success' as const, label: '成功' },
+                    { value: 'failed' as const, label: '失败' },
+                  ]).map((t) => (
+                    <button
+                      key={t.value}
+                      type="button"
+                      data-testid={`delivery-tab-${t.value}`}
+                      onClick={() => switchDelivFilter(t.value)}
+                      aria-pressed={delivFilter === t.value}
+                      className={`rounded-full border px-2 py-0.5 text-[10px] transition-colors ${
+                        delivFilter === t.value
+                          ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)]'
+                          : 'border-[#333338] bg-transparent text-[#6f6f78] hover:border-[var(--text-3)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  onClick={() => void loadDeliveries()}
+                  disabled={delivBusy || delivLoadingMore}
+                  className="btn px-2 py-0.5 text-[10px]"
+                >
+                  {delivBusy ? '加载中…' : '刷新'}
+                </button>
+              </div>
             </div>
             {delivErr && <div className="border-b border-[#333338] px-3 py-1.5 text-[11px] text-[#fca5a5]">{delivErr}</div>}
             {deliveries === null ? (
@@ -3759,7 +3799,16 @@ function WebhookDialog({
                 ))}
               </div>
             ) : deliveries.length === 0 ? (
-              <div className="px-3 py-2.5 text-[11px] text-[#6f6f78]">暂无投递记录，触发一次 Webhook 后可见</div>
+              delivFilter === 'failed' ? (
+                /* Run32-E：筛选「失败」无结果 → 全部成功提示 */
+                <div className="px-3 py-2.5 text-[11px] text-[#6f6f78]" data-testid="delivery-empty-all-success">
+                  全部成功，没有失败投递 🎉
+                </div>
+              ) : delivFilter === 'success' ? (
+                <div className="px-3 py-2.5 text-[11px] text-[#6f6f78]">暂无成功投递</div>
+              ) : (
+                <div className="px-3 py-2.5 text-[11px] text-[#6f6f78]">暂无投递记录，触发一次 Webhook 后可见</div>
+              )
             ) : (
               <ul className="max-h-56 divide-y divide-[#2a2a2e] overflow-y-auto">
                 {deliveries.map((d) => (
@@ -3777,14 +3826,30 @@ function WebhookDialog({
                       {d.latency_ms > 0 && <span className="text-[#6f6f78]">{d.latency_ms} ms</span>}
                       <span className="ml-auto shrink-0 text-[10px] text-[#6f6f78]">{fmtTime(d.created_at)}</span>
                     </div>
-                    {d.response_snippet && (
-                      <button
-                        onClick={() => setExpandedDelivId(expandedDelivId === d.id ? null : d.id)}
-                        className="mt-1 block max-w-full truncate text-left text-[11px] text-[#fca5a5] hover:text-[#f87171]"
-                        title={expandedDelivId === d.id ? '' : d.response_snippet}
-                      >
-                        {expandedDelivId === d.id ? d.response_snippet : `${d.response_snippet} ▾`}
-                      </button>
+                    {/* Run32-E：失败项可展开——响应状态码 + 失败原因片段（代码块样式）；成功项仅行内状态码 */}
+                    {d.status === 'failed' && (
+                      <>
+                        <button
+                          onClick={() => setExpandedDelivId(expandedDelivId === d.id ? null : d.id)}
+                          className="mt-1 text-[11px] text-[#fca5a5] hover:text-[#f87171]"
+                          data-testid={`delivery-expand-${d.id}`}
+                        >
+                          {expandedDelivId === d.id ? '收起失败详情 ▴' : '查看失败详情 ▾'}
+                        </button>
+                        {expandedDelivId === d.id && (
+                          <div
+                            className="mt-1.5 rounded-md border border-[#3f3f46] bg-[#16161a] p-2 font-mono text-[11px] leading-relaxed"
+                            data-testid={`delivery-detail-${d.id}`}
+                          >
+                            <div className="text-[#a1a1aa]">
+                              响应状态：<span className="text-[#fca5a5]">{d.response_status != null ? `HTTP ${d.response_status}` : '—'}</span>
+                            </div>
+                            {d.response_snippet && (
+                              <div className="mt-1 whitespace-pre-wrap break-all text-[#f87171]">{d.response_snippet}</div>
+                            )}
+                          </div>
+                        )}
+                      </>
                     )}
                   </li>
                 ))}
