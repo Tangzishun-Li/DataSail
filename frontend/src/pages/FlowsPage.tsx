@@ -195,6 +195,11 @@ export default function FlowsPage() {
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [batchDeleting, setBatchDeleting] = useState(false)
   const [batchBusy, setBatchBusy] = useState(false)
+  /** Run34-D：批量打标签弹窗——pending chips（逗号/回车提交）+ 模式（添加/移除/覆盖） */
+  const [batchTagOpen, setBatchTagOpen] = useState(false)
+  const [batchTagInput, setBatchTagInput] = useState('')
+  const [batchTagList, setBatchTagList] = useState<string[]>([])
+  const [batchTagMode, setBatchTagMode] = useState<'add' | 'remove' | 'set'>('add')
   const toggleSelect = (id: number) =>
     setSelected((prev) => {
       const next = new Set(prev)
@@ -606,6 +611,58 @@ export default function FlowsPage() {
     }
   }
 
+  /* Run34-D：批量打标签——chips 输入（回车/逗号提交、× 删除、去重/trim/空过滤），
+   * 与编辑器 Run31-D 同款交互；点击既有标签快捷加入/移除 */
+  const commitBatchTagInput = () => {
+    const raw = batchTagInput
+    setBatchTagInput('')
+    const parts = raw
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (!parts.length) return
+    setBatchTagList((prev) => {
+      const seen = new Set(prev)
+      const next = [...prev]
+      for (const p of parts) {
+        if (!seen.has(p)) {
+          seen.add(p)
+          next.push(p)
+        }
+      }
+      return next
+    })
+  }
+  const toggleBatchTag = (t: string) =>
+    setBatchTagList((prev) => (prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t]))
+  const removeBatchTag = (t: string) => setBatchTagList((prev) => prev.filter((x) => x !== t))
+
+  /* Run34-D：批量打标签/移除标签——后端逐条校验归属，{updated, skipped} 精确反馈；
+   * 成功后清空选中与弹窗、刷新列表（标签筛选条计数同步） */
+  const applyBatchTags = async () => {
+    const ids = [...selected]
+    if (!ids.length) return
+    setBatchBusy(true)
+    try {
+      const r = await flowApi.batchTags(ids, batchTagList, batchTagMode)
+      const skippedNames = r.skipped.map((s) => flows.find((f) => f.id === s.id)?.name ?? `#${s.id}`)
+      const suffix = skippedNames.length ? `，${skippedNames.length} 项跳过（${skippedNames.join('、')}）` : ''
+      const label = batchTagList.length ? batchTagList.join('、') : '全部标签'
+      const verb =
+        batchTagMode === 'add' ? '已添加' : batchTagMode === 'remove' ? '已移除' : '已覆盖为'
+      toast.success(`${verb}标签「${label}」：${r.updated} 个流程${suffix}`)
+      setBatchTagOpen(false)
+      setBatchTagInput('')
+      setBatchTagList([])
+      clearSelection()
+      load()
+    } catch (err: any) {
+      toast.error(`批量打标签失败：${err.message}`)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
   /* K1：批量导出 DSL——逐条复用单流程导出逻辑，打包为单个 JSON 下载（每项仍可单独导入） */
   const exportSelected = async () => {
     const items = [...selected].map((id) => ({
@@ -807,6 +864,21 @@ export default function FlowsPage() {
             清空
           </button>
           <div className="ml-auto flex items-center gap-2">
+            {/* Run34-D：批量打标签/移除标签——弹窗选模式（添加/移除/覆盖）+ chips 输入 */}
+            <button
+              onClick={() => {
+                setBatchTagInput('')
+                setBatchTagList([])
+                setBatchTagMode('add')
+                setBatchTagOpen(true)
+              }}
+              disabled={batchBusy}
+              data-testid="batch-tag-btn"
+              className="btn px-2.5 py-1 text-[11px]"
+              title="给选中的流程批量添加/移除/覆盖标签"
+            >
+              打标签
+            </button>
             <button
               onClick={exportSelected}
               disabled={batchBusy}
@@ -1487,6 +1559,123 @@ export default function FlowsPage() {
           onConfirm={batchRemove}
           onClose={() => setBatchDeleting(false)}
         />
+      )}
+
+      {/* Run34-D：批量打标签/移除标签——chips 输入（回车/逗号提交、× 删除、去重）+ 模式选择（添加/移除/覆盖） */}
+      {batchTagOpen && (
+        <Modal
+          title={`批量打标签 · ${selected.size} 个流程`}
+          width={480}
+          onClose={() => !batchBusy && setBatchTagOpen(false)}
+          footer={
+            <>
+              <button onClick={() => setBatchTagOpen(false)} disabled={batchBusy} className="btn">
+                取消
+              </button>
+              <button
+                onClick={applyBatchTags}
+                disabled={batchBusy || (batchTagMode !== 'set' && batchTagList.length === 0)}
+                data-testid="batch-tag-confirm"
+                className="btn btn-primary"
+              >
+                {batchBusy
+                  ? '处理中…'
+                  : batchTagMode === 'add'
+                    ? `添加标签（${batchTagList.length}）`
+                    : batchTagMode === 'remove'
+                      ? `移除标签（${batchTagList.length}）`
+                      : batchTagList.length
+                        ? `覆盖为（${batchTagList.length}）`
+                        : '清空全部标签'}
+              </button>
+            </>
+          }
+        >
+          <div className="flex flex-col gap-3" data-testid="batch-tag-modal">
+            <div>
+              <span className="label">模式</span>
+              <Segmented<'add' | 'remove' | 'set'>
+                value={batchTagMode}
+                onChange={setBatchTagMode}
+                testIdPrefix="batch-tag-mode"
+                options={[
+                  { value: 'add', label: '添加' },
+                  { value: 'remove', label: '移除' },
+                  { value: 'set', label: '覆盖' },
+                ]}
+              />
+              <p className="mt-1 text-[11px] text-[var(--text-3)]">
+                {batchTagMode === 'add' && '给选中流程合并追加这些标签（已有则跳过）。'}
+                {batchTagMode === 'remove' && '从选中流程移除这些标签（没有则跳过）。'}
+                {batchTagMode === 'set' && '把选中流程的标签整体替换为下列标签（留空 = 清空全部标签）。'}
+              </p>
+            </div>
+            <div>
+              <span className="label">标签（回车/逗号添加，可多选）</span>
+              <div className="flex min-h-8 flex-wrap items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg2)] p-1.5">
+                {batchTagList.map((t) => (
+                  <span
+                    key={t}
+                    data-testid={`batch-tag-chip-${t}`}
+                    className="flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border)] bg-[var(--bg3)] py-px pl-2 pr-0.5 text-[11px] text-[var(--text-2)]"
+                  >
+                    {t}
+                    <button
+                      type="button"
+                      onClick={() => removeBatchTag(t)}
+                      aria-label={`删除标签 ${t}`}
+                      title="删除标签"
+                      className="rounded-full p-0.5 leading-none text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--danger)]"
+                    >
+                      <svg width="8" height="8" viewBox="0 0 9 9" fill="none">
+                        <path d="M2 2L7 7M7 2L2 7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                      </svg>
+                    </button>
+                  </span>
+                ))}
+                <input
+                  value={batchTagInput}
+                  onChange={(e) => setBatchTagInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ',') {
+                      e.preventDefault()
+                      commitBatchTagInput()
+                    } else if (e.key === 'Backspace' && !batchTagInput && batchTagList.length) {
+                      removeBatchTag(batchTagList[batchTagList.length - 1])
+                    }
+                  }}
+                  onBlur={commitBatchTagInput}
+                  placeholder={batchTagList.length ? '' : '输入标签后回车或逗号添加'}
+                  title="输入标签后回车或逗号添加；× 删除；重复/空白自动忽略"
+                  data-testid="batch-tag-input"
+                  className="min-w-28 flex-1 rounded-full border border-dashed border-[var(--border)] bg-transparent px-2 py-0.5 text-[11px] text-[var(--text)] placeholder:text-[var(--text-3)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+              {/* 快捷选择：从当前可见流程的既有标签中点选（点已选中的取消） */}
+              {barTags.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                  <span className="text-[10px] text-[var(--text-3)]">既有标签</span>
+                  {barTags.map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => toggleBatchTag(t)}
+                      aria-pressed={batchTagList.includes(t)}
+                      data-testid={`batch-tag-suggest-${t}`}
+                      className={`rounded-full border px-2 py-px text-[10px] transition-colors ${
+                        batchTagList.includes(t)
+                          ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_15%,transparent)] text-[var(--text-info)]'
+                          : 'border-[var(--border)] bg-[var(--bg2)] text-[var(--text-2)] hover:border-[var(--border-strong)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </Modal>
       )}
 
       {/* 模板库（Run 12） */}
