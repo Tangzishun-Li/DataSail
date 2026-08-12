@@ -40,9 +40,44 @@ class UserOut(BaseModel):
     last_login_at: datetime | None = None
     # Run30-D 最后登录来源 IP（None = 从未登录；管理员列表识别异地/异常登录）
     last_login_ip: str | None = None
+    # Run41-A 两步验证：是否已启用（设置页安全区据此渲染绑定/解绑流程）
+    totp_enabled: bool = False
 
     class Config:
         from_attributes = True
+
+
+# ---------- Run41-A：两步验证（TOTP）与活跃会话 ----------
+
+class TotpSetupOut(BaseModel):
+    """2FA 绑定第一步：新生成的 secret 与 otpauth URI（仅本响应返回一次）。"""
+
+    secret: str
+    otpauth_url: str
+
+
+class TotpCodeRequest(BaseModel):
+    """2FA 绑定 / 解绑的确认验证码。"""
+
+    code: str = Field(min_length=1, max_length=16)
+
+
+class TwoFAVerifyRequest(BaseModel):
+    """2FA 换发：临时票据 + 验证码 → 正式 token。"""
+
+    temp_token: str
+    code: str = Field(min_length=1, max_length=16)
+
+
+class UserSessionOut(BaseModel):
+    """「我的活跃会话」列表项：当前设备由 current 标记（前端据此隐藏下线按钮）。"""
+
+    id: int
+    ip: str
+    user_agent: str
+    created_at: datetime
+    last_seen_at: datetime
+    current: bool = False
 
 
 class MePatch(BaseModel):

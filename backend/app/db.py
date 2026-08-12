@@ -103,6 +103,9 @@ _MIGRATE_COLUMNS = {
         "locked_until": "DATETIME",
         # Run36-A token 撤销版本号：存量库补列（默认 0 = 未撤销过，升级不踢人）
         "token_version": "INTEGER NOT NULL DEFAULT 0",
+        # Run41-A 两步验证：存量库补列（默认未启用，升级不改变任何账号行为）
+        "totp_secret": "VARCHAR(64)",
+        "totp_enabled": "BOOLEAN NOT NULL DEFAULT 0",
     },
     # F4 数据源标签：存量库补列（JSON 列表，默认 []）
     # H3 数据源健康状态：存量库补列（NULL = 从未测试）

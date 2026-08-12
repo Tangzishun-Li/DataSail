@@ -90,7 +90,10 @@ export default function LoginPage() {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
-  const [phase, setPhase] = useState<'idle' | 'loading' | 'success'>('idle')
+  const [phase, setPhase] = useState<'idle' | 'loading' | 'success' | '2fa'>('idle')
+  // Run41-A：密码正确但账号启用两步验证 → 进入 2FA 阶段（临时票据仅内存持有，刷新需重新登录）
+  const [tempToken, setTempToken] = useState('')
+  const [otpCode, setOtpCode] = useState('')
   const [firstRun, setFirstRun] = useState(false)
   const navigate = useNavigate()
 
@@ -102,25 +105,70 @@ export default function LoginPage() {
       .catch(() => setFirstRun(false))
   }, [])
 
+  /** 登录态落地：存 token → 缓存用户信息 → 强制改密引导跳设置页安全 tab */
+  const finishLogin = (r: { access_token?: string; must_change_password?: boolean }) => {
+    if (!r.access_token) return false
+    setToken(r.access_token)
+    authApi.me().then((me) => {
+      setMe({ id: me.id, username: me.username, is_admin: me.is_admin, is_active: me.is_active })
+    })
+    // O4：登录响应带强制改密标志 → 本地缓存（设置页横幅刷新后仍显示），并跳转设置页安全 tab
+    setMustChangePassword(!!r.must_change_password)
+    setPhase('success')
+    // 成功过渡：短暂展示成功态再进入工作台；首登默认密码 → 强制引导到设置页安全 tab
+    window.setTimeout(() => navigate(r.must_change_password ? '/settings?tab=security' : '/dashboard'), 450)
+    return true
+  }
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (phase !== 'idle') return
     setPhase('loading')
     setError('')
     try {
-      const { access_token, must_change_password } = await authApi.login(username, password)
-      setToken(access_token)
-      const me = await authApi.me() // 缓存登录态（用户名/角色），供顶栏展示
-      setMe({ id: me.id, username: me.username, is_admin: me.is_admin, is_active: me.is_active })
-      // O4：登录响应带强制改密标志 → 本地缓存（设置页横幅刷新后仍显示），并跳转设置页安全 tab
-      setMustChangePassword(must_change_password)
-      setPhase('success')
-      // 成功过渡：短暂展示成功态再进入工作台；首登默认密码 → 强制引导到设置页安全 tab
-      window.setTimeout(() => navigate(must_change_password ? '/settings?tab=security' : '/dashboard'), 450)
+      const r = await authApi.login(username, password)
+      if (r.need_2fa) {
+        // Run41-A：进入两步验证阶段（不发正式 token，等待验证码换发）
+        setTempToken(r.temp_token ?? '')
+        setOtpCode('')
+        setPhase('2fa')
+        return
+      }
+      finishLogin(r)
     } catch (err: any) {
       setPhase('idle')
       setError(err.message || '登录失败')
     }
+  }
+
+  /** 2FA 验证码自动提交：满 6 位即发（无需按回车），错误时清空重输 */
+  const submit2fa = async (code?: string) => {
+    const value = code ?? otpCode
+    if (phase !== '2fa' || value.length < 6) return
+    setPhase('loading')
+    setError('')
+    try {
+      const r = await authApi.verify2fa(tempToken, value)
+      if (finishLogin(r)) setTempToken('')
+    } catch (err: any) {
+      setPhase('2fa')
+      setOtpCode('')
+      setError(err.message || '验证码错误')
+    }
+  }
+
+  const backToPassword = () => {
+    setPhase('idle')
+    setError('')
+    setOtpCode('')
+    setTempToken('')
+  }
+
+  /** 表单提交统一入口：2FA 阶段走验证码换发，其余走密码登录 */
+  const onFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (phase === '2fa') void submit2fa()
+    else void submit(e)
   }
 
   return (
@@ -149,33 +197,79 @@ export default function LoginPage() {
           <div className="mt-1.5 text-xs text-(--text-3)">面向数据库处理的低代码平台</div>
         </div>
 
-        <form onSubmit={submit} className="space-y-4">
-          <label className="block">
-            <span className="label mb-1.5">用户名</span>
-            <div className="relative">
-              <FieldIcon d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-6.5 9.5a7.5 7.5 0 0 1 13 0" />
-              <input
-                className="input h-10 rounded-lg pl-9"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                autoFocus
-                autoComplete="username"
-              />
-            </div>
-          </label>
-          <label className="block">
-            <span className="label mb-1.5">密码</span>
-            <div className="relative">
-              <FieldIcon d="M7 11V7a5 5 0 0 1 10 0v4M5 13a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6Z" />
-              <input
-                type="password"
-                className="input h-10 rounded-lg pl-9"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="current-password"
-              />
-            </div>
-          </label>
+        <form onSubmit={onFormSubmit} className="space-y-4">
+          {phase !== '2fa' ? (
+            <>
+              <label className="block">
+                <span className="label mb-1.5">用户名</span>
+                <div className="relative">
+                  <FieldIcon d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-6.5 9.5a7.5 7.5 0 0 1 13 0" />
+                  <input
+                    className="input h-10 rounded-lg pl-9"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    autoFocus
+                    autoComplete="username"
+                  />
+                </div>
+              </label>
+              <label className="block">
+                <span className="label mb-1.5">密码</span>
+                <div className="relative">
+                  <FieldIcon d="M7 11V7a5 5 0 0 1 10 0v4M5 13a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6Z" />
+                  <input
+                    type="password"
+                    className="input h-10 rounded-lg pl-9"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete="current-password"
+                  />
+                </div>
+              </label>
+            </>
+          ) : (
+            <>
+              {/* Run41-A：两步验证阶段——6 位验证码，满 6 位自动提交 */}
+              <div className="flex items-center justify-center gap-2 pt-1 text-xs text-(--text-3)">
+                <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+                  <rect x="3" y="11" width="18" height="11" rx="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+                <span>账号已开启两步验证，请输入 {username} 的 6 位动态验证码</span>
+              </div>
+              <label className="block">
+                <span className="label mb-1.5">验证码</span>
+                <div className="relative">
+                  <FieldIcon d="M9 11h6M9 15h4" />
+                  <input
+                    className="input h-10 rounded-lg pl-9 text-center text-lg tracking-[0.5em]"
+                    value={otpCode}
+                    onChange={(e) => {
+                      const v = e.target.value.replace(/\D/g, '').slice(0, 6)
+                      setOtpCode(v)
+                      if (v.length === 6) void submit2fa(v)
+                    }}
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    autoComplete="one-time-code"
+                    autoFocus
+                    disabled={phase !== '2fa'}
+                  />
+                </div>
+              </label>
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={backToPassword}
+                  disabled={phase !== '2fa'}
+                  className="text-xs text-(--text-3) transition-colors hover:text-(--text)"
+                >
+                  ← 返回重新输入密码
+                </button>
+                <span className="text-[11px] text-(--text-3)">验证码 30 秒刷新一次</span>
+              </div>
+            </>
+          )}
 
           {/* 错误提示：key=error 保证每次新错误重播 shake */}
           {error && (
@@ -191,15 +285,15 @@ export default function LoginPage() {
 
           <button
             type="submit"
-            disabled={phase !== 'idle'}
+            disabled={phase !== 'idle' && phase !== '2fa'}
             className="btn btn-primary mt-1 h-10 w-full justify-center gap-2 text-[13px]"
           >
             {phase === 'loading' && <Spinner />}
-            {phase === 'loading' ? '登录中…' : phase === 'success' ? '登录成功' : '登录'}
+            {phase === 'loading' ? '登录中…' : phase === 'success' ? '登录成功' : phase === '2fa' ? '验证并登录' : '登录'}
             {phase === 'success' && <CheckIcon />}
           </button>
 
-          {firstRun && (
+          {firstRun && phase !== '2fa' && (
             <div className="rounded-lg border border-dashed border-(--border) bg-(--bg-inset)/60 px-3 py-2 text-center text-[11px] text-(--text-3)">
               <span className="text-(--text-2)">默认账号</span> admin / admin123
             </div>

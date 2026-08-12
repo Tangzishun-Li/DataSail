@@ -34,12 +34,18 @@ def verify_password(password: str, stored: str) -> bool:
 
 # ---------- JWT ----------
 
+# Run41-A：2FA 临时票据有效期（分钟）。密码正确但未过验证码时的短时
+# JWT，仅能用于 POST /api/auth/2fa/verify 换发正式 token。
+TOTP_TEMP_TTL_MINUTES = 5
+
+
 def create_access_token(
     user_id: int,
     username: str,
     is_admin: bool = False,
     db: Session | None = None,
     token_version: int = 0,
+    session_id: int | None = None,
 ) -> str:
     """签发 JWT。有效时长读取顺序（Run28-D）：
 
@@ -52,6 +58,10 @@ def create_access_token(
     旧调用点/旧 token）。get_current_user 解码时与 users.token_version 比对，
     不一致即 401 —— 管理员强制下线后旧 token 立即失效。登录等真实签发点
     必须传 db 且带上 user.token_version；测试里直接调用的无 db 场景保持原行为。
+
+    Run41-A：session_id 编码进自定义 claim sid（None = 不携带，兼容旧调用点/
+    旧 token）。get_current_user 校验时查 user_sessions 行存在——行被删（登出/
+    自助下线/管理员清会话）即该设备下线，未携带 sid 的旧 token 保持兼容放行。
     """
     from .config import settings
     from .settings_store import get_session_ttl_minutes
@@ -65,6 +75,23 @@ def create_access_token(
         "admin": is_admin,
         "tv": token_version,
         "exp": datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes),
+    }
+    if session_id is not None:
+        payload["sid"] = session_id
+    return jwt.encode(payload, get_jwt_secret(), algorithm="HS256")
+
+
+def create_2fa_temp_token(user_id: int, username: str) -> str:
+    """签发 2FA 临时票据：短时效（TOTP_TEMP_TTL_MINUTES 分钟）、仅可换发。
+
+    purpose=2fa 标记：任何依赖解析（get_current_user / resolve_open_caller）
+    遇到该标记一律 401，杜绝「密码正确后的临时票据被当正式 token 使用」。
+    """
+    payload = {
+        "sub": str(user_id),
+        "username": username,
+        "purpose": "2fa",
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=TOTP_TEMP_TTL_MINUTES),
     }
     return jwt.encode(payload, get_jwt_secret(), algorithm="HS256")
 
