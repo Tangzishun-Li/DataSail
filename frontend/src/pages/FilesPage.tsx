@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { filesApi, getMe } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { CardListSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
@@ -6,7 +6,7 @@ import { ConfirmDialog, Modal } from '../components/ui'
 import { StaggerRows } from '../lib/motion'
 import { toast } from '../lib/toast'
 import { fmtTime } from '../lib/time'
-import type { FileAsset, FileRefs, FileStats } from '../types'
+import type { FileAsset, FileBatchDeleteResult, FileRefs, FileStats } from '../types'
 
 /** 文件大小人性化：B / KB / MB（保留 1 位小数） */
 function fmtSize(bytes: number): string {
@@ -130,6 +130,11 @@ export default function FilesPage() {
   const [isAdmin] = useState(() => getMe()?.is_admin ?? false)
   const [confirmCleanup, setConfirmCleanup] = useState(false)
   const [cleaning, setCleaning] = useState(false)
+  // Run51-D：多选批量删除——行 checkbox 勾选 + 表头全选（indeterminate）+ 顶部「批量删除（N）」
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [confirmBatch, setConfirmBatch] = useState(false)
+  const [batchDeleting, setBatchDeleting] = useState(false)
+  const selectAllRef = useRef<HTMLInputElement>(null)
   // Run49-A：文件名搜索（≥1 字 300ms 防抖，服务端 keyword 过滤）+ 排序（服务端 sort/order，三态循环）
   const [query, setQuery] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
@@ -164,6 +169,8 @@ export default function FilesPage() {
       ])
       setItems(list)
       setStats(st)
+      // Run51-D：列表重载后清空勾选（删除/清理/搜索/排序都会让旧选中失效）
+      setSelected(new Set())
     } catch (err: any) {
       setLoadError(err.message)
     } finally {
@@ -274,6 +281,58 @@ export default function FilesPage() {
     }
   }
 
+  /* ---------- Run51-D 多选批量删除 ---------- */
+  /** 表头全选态：全部可见项都已勾选 → checked；部分勾选 → indeterminate（横杠） */
+  const visibleSelected = items.filter((f) => selected.has(f.id))
+  const allVisibleSelected = items.length > 0 && visibleSelected.length === items.length
+  const someVisibleSelected = visibleSelected.length > 0 && !allVisibleSelected
+  useEffect(() => {
+    if (selectAllRef.current) selectAllRef.current.indeterminate = someVisibleSelected
+  }, [someVisibleSelected])
+
+  const toggleSelect = (id: number) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  /** 弹窗预测：按当前列表 ref_count 估算「将被删」与「因引用被跳过」数量（后端为准，结果见 toast） */
+  const selectedItems = items.filter((f) => selected.has(f.id))
+  const batchDeletable = selectedItems.filter((f) => (f.ref_count ?? 0) === 0)
+  const batchSkippedRef = selectedItems.length - batchDeletable.length
+  const batchNames = batchDeletable.slice(0, 5).map((f) => f.filename)
+
+  /** 确认后批量删除：后端逐条做归属/引用检查，被引用文件跳过并在 details 里报告 */
+  const batchDelete = async () => {
+    if (selected.size === 0) return
+    setBatchDeleting(true)
+    try {
+      const r: FileBatchDeleteResult = await filesApi.batchDelete([...selected])
+      setConfirmBatch(false)
+      if (r.skipped === 0) {
+        toast.success(`已批量删除 ${r.deleted} 个文件`)
+      } else {
+        // 结果 toast 提示 skipped 明细：列出被引用跳过的文件名（最多 3 个 + 等 N 个）
+        const refNames = r.details
+          .filter((d) => d.reason === 'referenced' && d.filename)
+          .map((d) => d.filename as string)
+        const shown = refNames.slice(0, 3).join('、')
+        const more = refNames.length > 3 ? `等 ${refNames.length} 个` : ''
+        toast.success(
+          `已删除 ${r.deleted} 个文件，跳过 ${r.skipped} 个（${shown}${more} 被流程引用，可在列表中单独确认删除）`
+        )
+      }
+      load()
+    } catch (err: any) {
+      toast.error(`批量删除失败：${err.message}`)
+    } finally {
+      setBatchDeleting(false)
+    }
+  }
+
   return (
     <div className="mx-auto max-w-6xl p-6">
       <div className="page-head">
@@ -313,7 +372,17 @@ export default function FilesPage() {
           </span>
           <span className="text-[11px] text-[var(--text-3)]">无引用</span>
         </div>
-        <div className="ml-auto">
+        <div className="ml-auto flex items-center gap-2">
+          {/* Run51-D：多选批量删除——勾选后出现计数；ConfirmDialog 二次确认（列出将删文件名 + 因引用跳过提示） */}
+          <button
+            data-testid="file-batch-delete-btn"
+            className="btn btn-danger px-3 py-1.5 text-[12px]"
+            disabled={selected.size === 0 || batchDeleting}
+            onClick={() => setConfirmBatch(true)}
+            title={selected.size === 0 ? '先在列表中勾选要删除的文件' : '批量删除勾选的文件（被流程引用的将跳过并提示）'}
+          >
+            {batchDeleting ? '删除中…' : `批量删除${selected.size > 0 ? `（${selected.size}）` : ''}`}
+          </button>
           <button
             data-testid="file-cleanup-orphans-btn"
             className="btn btn-danger px-3 py-1.5 text-[12px]"
@@ -397,6 +466,18 @@ export default function FilesPage() {
           <table className="tbl">
             <thead>
               <tr>
+                {/* Run51-D：表头全选（当前可见列表；部分勾选时 indeterminate 横杠） */}
+                <th className="w-8">
+                  <input
+                    ref={selectAllRef}
+                    type="checkbox"
+                    data-testid="files-select-all"
+                    checked={allVisibleSelected}
+                    disabled={items.length === 0}
+                    onChange={(e) => setSelected(e.target.checked ? new Set(items.map((f) => f.id)) : new Set())}
+                    aria-label={allVisibleSelected ? '取消全选' : '全选当前列表文件'}
+                  />
+                </th>
                 <th>文件名</th>
                 <th>大小</th>
                 <th>Sheet 数</th>
@@ -410,6 +491,15 @@ export default function FilesPage() {
               <StaggerRows base={40}>
               {items.map((f) => (
                 <tr key={f.id} data-testid={`file-row-${f.id}`}>
+                  <td className="w-8">
+                    <input
+                      type="checkbox"
+                      data-testid={`file-check-${f.id}`}
+                      checked={selected.has(f.id)}
+                      onChange={() => toggleSelect(f.id)}
+                      aria-label={`选择文件 ${f.filename}`}
+                    />
+                  </td>
                   <td>
                     <div className="flex items-center gap-2">
                       <span className="max-w-[260px] truncate font-mono text-[12px] text-[var(--text)]" title={f.filename}>
@@ -615,6 +705,35 @@ export default function FilesPage() {
           danger
           onConfirm={cleanup}
           onClose={() => setConfirmCleanup(false)}
+        />
+      )}
+
+      {/* Run51-D 批量删除二次确认：列出将删文件名（前 5 个）+ 因引用被跳过的数量提示；
+       * 被引用文件默认跳过（不做 force），由用户对其单独走单删确认——结果明细见 toast */}
+      {confirmBatch && selectedItems.length > 0 && (
+        <ConfirmDialog
+          title={`批量删除文件（${selectedItems.length}）`}
+          message={
+            <span className="text-[12px] leading-relaxed text-[var(--text-2)]">
+              将删除 <b className="text-[#fca5a5]">{batchDeletable.length}</b> 个未被引用的文件：
+              {batchNames.map((n) => (
+                <span key={n} className="code-chip mx-0.5 inline-block truncate rounded-md border border-[var(--border)] px-1.5 py-0.5 font-mono text-[11px]">
+                  {n}
+                </span>
+              ))}
+              {batchDeletable.length > 5 && <span className="ml-1 text-[var(--text-3)]">等 {batchDeletable.length} 个</span>}
+              {batchSkippedRef > 0 && (
+                <span className="mt-1 block text-[#fbbf24]">
+                  另有 {batchSkippedRef} 个被流程引用的文件将被跳过（可在列表中对其单独确认删除）。
+                </span>
+              )}
+              ，删除后不可恢复。
+            </span>
+          }
+          confirmText="确认删除"
+          danger
+          onConfirm={batchDelete}
+          onClose={() => setConfirmBatch(false)}
         />
       )}
     </div>

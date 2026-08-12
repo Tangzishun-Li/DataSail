@@ -207,6 +207,14 @@ export interface FileStats {
   orphan_count: number
 }
 
+/** Run51-D：批量删除文件结果（POST /api/files/batch-delete 响应）——
+ * skipped 为计数，details 逐条说明跳过原因（not_found / forbidden / referenced） */
+export interface FileBatchDeleteResult {
+  deleted: number
+  skipped: number
+  details: { id: number; filename: string | null; reason: string }[]
+}
+
 // 当前登录用户（/api/auth/me）
 export interface User {
   id: number
