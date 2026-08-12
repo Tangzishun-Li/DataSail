@@ -392,6 +392,9 @@ export const authApi = {
       totp_enabled: boolean
       /** Run45-D 强制 2FA 策略状态（设置页安全区提示条数据源） */
       require_2fa: boolean
+      /** Run46-D 密码复杂度策略（改密页/建号表单动态提示数据源） */
+      password_min_length: number
+      password_require_complex: boolean
     }>('/api/auth/me'),
   /** 首次启动判断：系统尚无任何用户（登录页据此仅在首启时提示默认账号） */
   firstRun: () => api<{ first_run: boolean }>('/api/auth/first-run'),

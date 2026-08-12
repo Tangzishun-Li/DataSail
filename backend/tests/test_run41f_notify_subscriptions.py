@@ -275,22 +275,22 @@ def test_put_other_users_flow_403(client):
     admin_token = _login(client)
     r = client.post(
         "/api/users",
-        json={"username": "u2", "password": "u2pass6", "is_admin": False},
+        json={"username": "u2", "password": "u2pass12", "is_admin": False},
         headers=_auth(admin_token),
     )
     assert r.status_code == 201, r.text
     r = client.post(
         "/api/users",
-        json={"username": "u3", "password": "u3pass6", "is_admin": False},
+        json={"username": "u3", "password": "u3pass12", "is_admin": False},
         headers=_auth(admin_token),
     )
     assert r.status_code == 201, r.text
 
-    token2 = _login(client, "u2", "u2pass6")
+    token2 = _login(client, "u2", "u2pass12")
     flow_id, _ = _failing_flow(client, token2, name="u2的流程")
 
     # 非管理员 u3 订阅别人的流程 → 403
-    token3 = _login(client, "u3", "u3pass6")
+    token3 = _login(client, "u3", "u3pass12")
     r = _put_subs(client, token3, [flow_id])
     assert r.status_code == 403, r.text
     assert r.json()["detail"]

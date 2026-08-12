@@ -36,6 +36,7 @@ from ..schemas import (
     UserPatch,
 )
 from ..security import hash_password
+from ..settings_store import validate_password
 from .deps import require_admin
 
 logger = logging.getLogger(__name__)
@@ -55,6 +56,10 @@ def create_user(body: UserCreate, request: Request, db: Session = Depends(get_db
         raise HTTPException(status_code=422, detail="用户名不能为空")
     if db.query(User).filter(User.username == username).first():
         raise HTTPException(status_code=409, detail="用户名已存在")
+    # Run46-D：统一密码策略校验（最小长度 + 复杂度；schema 的 6 位是硬底，动态策略在此生效）
+    err = validate_password(db, body.password)
+    if err:
+        raise HTTPException(status_code=422, detail=err)
     user = User(
         username=username,
         password_hash=hash_password(body.password),
@@ -88,6 +93,10 @@ def patch_user(
         raise HTTPException(status_code=400, detail="不能对自己降权或禁用")
     changed: list[str] = []
     if body.password is not None:
+        # Run46-D：统一密码策略校验（管理员选定的新密码同样受策略约束）
+        err = validate_password(db, body.password)
+        if err:
+            raise HTTPException(status_code=422, detail=err)
         user.password_hash = hash_password(body.password)
         # O4：管理员重置密码【不】清强制改密标志——重置后的密码由管理员选定并传达，
         # 被重置者下次登录仍需自行改密，避免「管理员知晓的密码」长期有效。
@@ -283,8 +292,10 @@ def batch_import_users(
     - 空密码（服务端生成）用户沿用 O4 语义：must_change_password=true，首登强制改密
       （初始口令经管理员中转，防「管理员知晓的密码」长期有效）；显式提供密码的行
       与单建 create_user 行为一致不置位该标志；
-    - 逐行校验复用 create_user 同款规则（用户名非空/唯一/长度、密码强度），单行失败
+    - 逐行校验复用 create_user 同款规则（用户名非空/唯一/长度、密码统一策略），单行失败
       记入 errors 不阻断整批；同一请求内重复用户名：先到先建，后到行报「用户名已存在」；
+    - Run46-D：显式密码与单建 create_user 一样受密码策略约束（最小长度 + 复杂度）；
+      服务端生成的一次性密码豁免复杂度（仅满足最小长度，对齐 O4 首登强制改密语义）；
     - 至少 1 行成功即落审计 action=batch_import（detail 带 created/errors 计数与失败
       原因分布，不落任何密码）；整批 0 成功同样落审计（管理员批量操作必须留痕）。
     """
@@ -308,9 +319,12 @@ def batch_import_users(
         if username in seen or db.query(User).filter(User.username == username).first():
             _fail(idx, "用户名已存在")
             continue
-        if row.password is not None and not 6 <= len(row.password) <= 128:
-            _fail(idx, "密码需 6-128 位")
-            continue
+        if row.password is not None:
+            # Run46-D：显式密码与单建 create_user 同款策略（最小长度 + 复杂度）
+            err = validate_password(db, row.password)
+            if err:
+                _fail(idx, err)
+                continue
         if row.nickname is not None and len(row.nickname) > 64:
             _fail(idx, "昵称过长（最多 64 字符）")
             continue
@@ -318,6 +332,12 @@ def batch_import_users(
         if row.password is None:
             password = secrets.token_urlsafe(12)
             must_change = True
+            # Run46-D：服务端生成的一次性密码可豁免复杂度（仅满足最小长度即可——
+            # token_urlsafe(12) 为 16 位天然达标；显式校验仅为兜底防未来改动生成规则）
+            err = validate_password(db, password, exempt_complexity=True)
+            if err:
+                _fail(idx, err)
+                continue
         else:
             password = row.password
             must_change = False
