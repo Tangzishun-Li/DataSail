@@ -1072,6 +1072,8 @@ def get_share_info(flow_id: int, db: Session = Depends(get_db), user: User = Dep
         "created_at": share.created_at.isoformat() if share.created_at else None,
         # Run29-D 访问统计：该分享链接被成功查看的次数（创建/重发后归 0）
         "view_count": share.view_count or 0,
+        # Run37-D 最后访问时间：NULL = 从未被成功查看
+        "last_viewed_at": share.last_viewed_at.isoformat() if share.last_viewed_at else None,
         # Run30-E 访问码保护：是否已设置访问码（不回传 hash/明文，仅布尔）
         "has_access_code": share.access_code_hash is not None,
     }
@@ -1108,6 +1110,8 @@ def edit_share(
         "expires_at": share.expires_at.isoformat() if share.expires_at else None,
         "created_at": share.created_at.isoformat() if share.created_at else None,
         "view_count": share.view_count or 0,
+        # Run37-D 最后访问时间：NULL = 从未被成功查看
+        "last_viewed_at": share.last_viewed_at.isoformat() if share.last_viewed_at else None,
         "has_access_code": share.access_code_hash is not None,
     }
 
