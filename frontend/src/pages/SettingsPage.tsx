@@ -36,7 +36,7 @@ import {
 import type { CanvasBackgroundPref, CanvasZoomPref, PageSizePref } from '../lib/prefs'
 import { THEME_OPTIONS, applyThemeAndNotify, getThemePref, setThemePref } from '../lib/theme'
 import type { ThemePref } from '../lib/theme'
-import type { BackupExportPayload, BackupImportPreview, TotpSetup, UserSessionItem } from '../types'
+import type { BackupExportPayload, BackupImportPreview, FlowVersionKeepSettings, TotpSetup, UserSessionItem } from '../types'
 
 /* 左分组导航（AFFiNE 借鉴 H5）：账号 / 外观 / 默认配置 / 通知 / 安全 / 数据备份 / 数据保留 / 告警推送；
    md 断点以下折叠为顶部横向 Segmented（复用 components/ui.tsx Segmented）。
@@ -50,7 +50,7 @@ const TABS: { value: Tab; label: string; hint: string }[] = [
   { value: 'notify', label: '通知', hint: '站内通知类型与系统提醒' },
   { value: 'security', label: '安全', hint: '登录密码修改与会话时长' },
   { value: 'backup', label: '数据备份', hint: '全量导出 / 恢复导入' },
-  { value: 'retention', label: '数据保留', hint: '运行记录 / 通知 / 审计 / 投递记录保留天数' },
+  { value: 'retention', label: '数据保留', hint: '运行记录 / 通知 / 审计 / 投递记录保留天数与版本保留数' },
   { value: 'alerts', label: '告警推送', hint: '失败事件外部 Webhook 通道' },
 ]
 
@@ -469,15 +469,17 @@ export default function SettingsPage() {
   const [savingRetention, setSavingRetention] = useState(false)
   const [cleaning, setCleaning] = useState(false)
   const [cleanupConfirm, setCleanupConfirm] = useState(false)
+  // Run47-D：流程版本保留数（与保留天数并列；默认 50，最小 10）
+  const [flowVersionKeep, setFlowVersionKeep] = useState<FlowVersionKeepSettings['flow_version_keep_count']>(50)
 
   useEffect(() => {
     if (!isAdmin) return
     let cancelled = false
-    settingsApi
-      .getRetention()
-      .then((r) => {
+    Promise.all([settingsApi.getRetention(), settingsApi.getFlowVersionKeep()])
+      .then(([r, k]) => {
         if (!cancelled) {
           setRetention(r)
+          setFlowVersionKeep(k.flow_version_keep_count)
           setRetentionLoaded(true)
         }
       })
@@ -501,8 +503,12 @@ export default function SettingsPage() {
     if (!retention) return
     setSavingRetention(true)
     try {
-      const updated = await settingsApi.updateRetention(retention)
+      const [updated, keep] = await Promise.all([
+        settingsApi.updateRetention(retention),
+        settingsApi.updateFlowVersionKeep(flowVersionKeep),
+      ])
       setRetention(updated)
+      setFlowVersionKeep(keep.flow_version_keep_count)
       toast.success('数据保留策略已保存')
     } catch (err: any) {
       toast.error(`保存失败：${err.message}`)
@@ -1957,6 +1963,29 @@ export default function SettingsPage() {
                       </div>
                     </div>
                   ))}
+                  <div className="h-px bg-[var(--border)]" />
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[13px] font-medium text-[var(--text)]">流程版本保留数</div>
+                      <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                        每流程最多保留的已发布版本行数（flow_versions）；超限在下次发布 / 回滚发布时自动删除最旧版本
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        className="input w-24"
+                        type="number"
+                        min={10}
+                        step={1}
+                        value={flowVersionKeep}
+                        onChange={(e) =>
+                          setFlowVersionKeep(Math.max(10, Math.floor(Number(e.target.value) || 0)))
+                        }
+                        data-testid="retention-flow-version-keep"
+                      />
+                      <span className="text-xs text-[var(--text-3)]">个（默认 50，最小 10）</span>
+                    </div>
+                  </div>
                   <div className="h-px bg-[var(--border)]" />
                   <div className="flex flex-wrap items-center gap-3">
                     <button className="btn btn-primary" onClick={saveRetention} disabled={savingRetention}>
