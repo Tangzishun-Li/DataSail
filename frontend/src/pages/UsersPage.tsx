@@ -3,10 +3,11 @@ import { getMe, usersApi } from '../api/client'
 import { ConfirmDialog, Modal, Segmented, Toggle } from '../components/ui'
 import EmptyState from '../components/EmptyState'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
+import { copyText } from '../lib/clipboard'
 import { fmtRelative, fmtTime } from '../lib/time'
 import { StaggerRows } from '../lib/motion'
 import { toast } from '../lib/toast'
-import type { User } from '../types'
+import type { BatchImportResult, User } from '../types'
 
 /* ---------- Run22-D 表头排序（纯前端，仿 Run20-F MonitorPage SortKey/SortDir + Run21-A ResultTable 三态循环） ---------- */
 type UserSortKey = 'id' | 'username' | 'is_admin' | 'is_active' | 'last_login_at' | 'created_at'
@@ -341,6 +342,74 @@ export default function UsersPage() {
     }
   }
 
+  /* ---------- Run43-D 批量导入（CSV 建号 + 一次性密码回显） ---------- */
+  const [importOpen, setImportOpen] = useState(false)
+  const [importText, setImportText] = useState('')
+  const [importBusy, setImportBusy] = useState(false)
+  /** 最近一次导入结果：明文密码仅保存在本 state（组件内存），关闭弹窗即丢弃，不再显示 */
+  const [importResult, setImportResult] = useState<BatchImportResult | null>(null)
+
+  /** CSV 行（每行一条：用户名,昵称,是否管理员；容忍空行与中文逗号） */
+  interface ImportRow {
+    username: string
+    nickname: string
+    is_admin: boolean
+  }
+
+  const parseCsv = (text: string): ImportRow[] =>
+    text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l !== '')
+      .map((line) => {
+        const [u, n, a] = line.split(/[,，]/).map((s) => s.trim())
+        return {
+          username: u ?? '',
+          nickname: n ?? '',
+          is_admin: ['1', 'true', 'yes', '是'].includes((a ?? '').toLowerCase()),
+        }
+      })
+
+  /** 前端预览校验（与后端 batch-import 同款规则的子集；后端为准，此处仅用于逐行高亮） */
+  const rowError = (r: ImportRow): string => {
+    if (!r.username) return '用户名不能为空'
+    if (r.username.length > 64) return '用户名过长（最多 64 字符）'
+    if (r.nickname.length > 64) return '昵称过长（最多 64 字符）'
+    return ''
+  }
+
+  const importRows = useMemo(() => parseCsv(importText), [importText])
+  const importValidCount = importRows.filter((r) => !rowError(r)).length
+
+  const doBatchImport = async () => {
+    if (importBusy || importValidCount === 0) return
+    setImportBusy(true)
+    try {
+      const res = await usersApi.batchImport(
+        importRows.map((r) => ({ username: r.username, nickname: r.nickname, is_admin: r.is_admin }))
+      )
+      setImportResult(res)
+      setImportOpen(false)
+      setImportText('')
+      const failNote =
+        res.errors.length > 0
+          ? `，失败 ${res.errors.length} 行：${res.errors.map((e) => `第${e.row}行 ${e.reason}`).join('；')}`
+          : ''
+      if (res.created.length > 0) toast.success(`批量导入成功 ${res.created.length} 个用户${failNote}`, 6000)
+      else toast.error(`批量导入未创建任何用户${failNote}`, 6000)
+      load()
+    } catch (err: any) {
+      toast.error(err.message || '批量导入失败')
+    } finally {
+      setImportBusy(false)
+    }
+  }
+
+  const copyImportPwd = async (u: { username: string; password: string }) => {
+    if (await copyText(u.password)) toast.success(`已复制「${u.username}」的初始密码`)
+    else toast.error('复制失败，请手动选择复制')
+  }
+
   return (
     <div className="mx-auto max-w-6xl p-6">
       {/* 页面标题区：标题 + 说明 */}
@@ -351,6 +420,17 @@ export default function UsersPage() {
             管理员可创建用户、重置密码、调整角色与启停账号。普通用户登录后仅能看到自己创建的资源（数据源 / 流程 / API Key / 定时任务）。
           </p>
         </div>
+        {/* Run43-D 批量导入入口（页面本就仅管理员可访问；此处按角色再兜一道） */}
+        {me?.is_admin && (
+          <button
+            onClick={() => setImportOpen(true)}
+            className="btn px-4"
+            title="粘贴 CSV 批量创建用户（密码由系统生成，导入后一次性展示）"
+            data-testid="btn-batch-import"
+          >
+            批量导入
+          </button>
+        )}
       </div>
 
       {/* 新建用户：T2 控件（Toggle 管理员开关） */}
@@ -814,6 +894,130 @@ export default function UsersPage() {
               placeholder={reset2faTarget.username}
             />
           </label>
+        </Modal>
+      )}
+
+      {/* Run43-D 批量导入弹窗：多行文本域粘贴 CSV → 逐行预览（错误高亮）→ 确认导入 */}
+      {importOpen && (
+        <Modal
+          title="批量导入用户"
+          onClose={() => setImportOpen(false)}
+          width={620}
+          footer={
+            <>
+              <button onClick={() => setImportOpen(false)} className="btn">
+                取消
+              </button>
+              <button
+                onClick={doBatchImport}
+                disabled={importBusy || importValidCount === 0}
+                className="btn btn-primary"
+                data-testid="btn-import-confirm"
+              >
+                {importBusy ? '导入中…' : `确认导入 ${importValidCount} 个`}
+              </button>
+            </>
+          }
+        >
+          <p className="mb-2 text-[12px] leading-relaxed text-[var(--text-2)]">
+            每行一条，格式：<code className="font-mono">用户名,昵称,是否管理员</code>
+            （是否管理员填 1/0 或留空）。密码由系统为每个账号生成随机初始密码，导入成功后在弹窗中一次性展示；空密码账号首次登录需强制改密。
+          </p>
+          <textarea
+            className="input h-40 w-full resize-y font-mono text-[12px]"
+            placeholder={'zhangsan,张三,\nlisi,李四,1\nwangwu,王五,'}
+            value={importText}
+            onChange={(e) => setImportText(e.target.value)}
+            data-testid="import-csv-input"
+          />
+          {importRows.length > 0 && (
+            <div className="mt-3 max-h-52 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--bg-inset)]/50 p-2">
+              <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--text-3)]">
+                <span>解析预览（共 {importRows.length} 行）</span>
+                <span data-testid="import-preview-count">
+                  可导入 <span className="font-medium text-[var(--text-ok)]">{importValidCount}</span>
+                  {importValidCount < importRows.length && (
+                    <span className="text-[var(--text-danger)]"> / 错误 {importRows.length - importValidCount}</span>
+                  )}
+                </span>
+              </div>
+              {importRows.map((r, i) => {
+                const err = rowError(r)
+                return (
+                  <div
+                    key={i}
+                    data-testid={`import-preview-row-${i + 1}`}
+                    data-state={err ? 'error' : 'ok'}
+                    className={`flex items-center gap-2 rounded px-2 py-1 text-[12px] ${
+                      err ? 'bg-[rgba(239,68,68,0.08)] text-[var(--text-danger)]' : 'text-[var(--text-2)]'
+                    }`}
+                  >
+                    <span className="tnum shrink-0 text-[var(--text-3)]">#{i + 1}</span>
+                    <span className="shrink-0 font-medium text-[var(--text)]">{r.username || '（空用户名）'}</span>
+                    {r.nickname && <span className="truncate text-[var(--text-3)]">{r.nickname}</span>}
+                    {r.is_admin && <span className="badge badge-green shrink-0">管理员</span>}
+                    <span className="ml-auto shrink-0">{err || '✓'}</span>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </Modal>
+      )}
+
+      {/* Run43-D 一次性明文密码展示：仅创建成功那一刻的响应持有明文，关闭即丢弃不再显示 */}
+      {importResult && importResult.created.length > 0 && (
+        <Modal
+          title="批量导入成功 — 请记录初始密码"
+          onClose={() => setImportResult(null)}
+          width={560}
+          footer={
+            <button
+              onClick={() => setImportResult(null)}
+              className="btn btn-primary"
+              data-testid="btn-import-passwords-done"
+            >
+              我已保存，关闭
+            </button>
+          }
+        >
+          <p className="mb-2 rounded-md border border-[rgba(245,158,11,0.4)] bg-[rgba(245,158,11,0.08)] p-2 text-[12px] leading-relaxed text-[var(--text-warn)]">
+            以下为新建 {importResult.created.length} 个账号的初始密码，仅本次展示，关闭后无法再次查看（服务端只存哈希）。请立即复制并安全转交。
+          </p>
+          <div className="max-h-56 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--bg-inset)]/50 p-2">
+            {importResult.created.map((u) => (
+              <div
+                key={u.id}
+                data-testid={`import-pwd-${u.username}`}
+                className="flex items-center gap-2 rounded px-2 py-1.5 text-[12px] hover:bg-[var(--bg-hover)]"
+              >
+                <span className="w-32 shrink-0 truncate font-medium text-[var(--text)]">{u.username}</span>
+                <code className="flex-1 break-all rounded bg-[var(--bg-panel)] px-2 py-0.5 font-mono text-[var(--text)]">
+                  {u.password}
+                </code>
+                <button
+                  onClick={() => copyImportPwd(u)}
+                  className="btn btn-ghost shrink-0 px-2 py-0.5 text-[11px]"
+                  data-testid={`btn-import-copy-${u.username}`}
+                  title="复制初始密码"
+                >
+                  复制
+                </button>
+              </div>
+            ))}
+          </div>
+          {importResult.errors.length > 0 && (
+            <div className="mt-3 rounded-md border border-[var(--border)] p-2">
+              <div className="mb-1 text-[11px] font-medium text-[var(--text-danger)]">
+                失败 {importResult.errors.length} 行（未创建）：
+              </div>
+              {importResult.errors.map((e) => (
+                <div key={e.row} className="text-[11px] leading-relaxed text-[var(--text-2)]" data-testid="import-error-row">
+                  第{e.row}行：{e.reason}
+                </div>
+              ))}
+            </div>
+          )}
         </Modal>
       )}
     </div>

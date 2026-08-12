@@ -505,6 +505,13 @@ export const usersApi = {
     api<{ ok: boolean; was_enabled: boolean }>(`/api/users/${id}/reset-2fa`, {
       method: 'POST',
     }),
+  /** Run43-D 批量导入（仅管理员）：rows JSON 数组（前端负责 CSV 解析），逐行独立校验、
+   *  单行失败不阻断整批；password 缺省由服务端生成随机串，明文仅本响应返回一次 */
+  batchImport: (rows: { username: string; password?: string; nickname?: string; is_admin?: boolean; is_active?: boolean }[]) =>
+    api<import('../types').BatchImportResult>('/api/users/batch-import', {
+      method: 'POST',
+      body: JSON.stringify({ rows }),
+    }),
 }
 
 export const dataSourceApi = {

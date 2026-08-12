@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
@@ -24,7 +25,16 @@ from ..models import (
     User,
     UserSession,
 )
-from ..schemas import BatchUserIdsRequest, UserCreate, UserOut, UserPatch
+from ..schemas import (
+    BatchImportCreatedUser,
+    BatchImportError,
+    BatchImportRequest,
+    BatchImportResponse,
+    BatchUserIdsRequest,
+    UserCreate,
+    UserOut,
+    UserPatch,
+)
 from ..security import hash_password
 from .deps import require_admin
 
@@ -256,6 +266,89 @@ def batch_enable_users(
 ):
     """Run23-D 批量启用用户：逐条校验，不存在跳过不报错。"""
     return _batch_set_active(body, request, db, admin, active=True)
+
+
+@router.post("/batch-import", response_model=BatchImportResponse, status_code=201)
+def batch_import_users(
+    body: BatchImportRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Run43-D 批量导入用户（仅管理员）：逐行独立校验，单行失败不阻断整批。
+
+    - 请求体为 rows JSON 数组（前端负责 CSV → JSON 解析，后端做语义校验）；
+    - password 缺省由服务端生成随机串（secrets.token_urlsafe(12)），明文仅
+      本响应返回一次（对齐 apikeys.py「Key 明文仅创建时返回」先例），落库只存哈希；
+    - 空密码（服务端生成）用户沿用 O4 语义：must_change_password=true，首登强制改密
+      （初始口令经管理员中转，防「管理员知晓的密码」长期有效）；显式提供密码的行
+      与单建 create_user 行为一致不置位该标志；
+    - 逐行校验复用 create_user 同款规则（用户名非空/唯一/长度、密码强度），单行失败
+      记入 errors 不阻断整批；同一请求内重复用户名：先到先建，后到行报「用户名已存在」；
+    - 至少 1 行成功即落审计 action=batch_import（detail 带 created/errors 计数与失败
+      原因分布，不落任何密码）；整批 0 成功同样落审计（管理员批量操作必须留痕）。
+    """
+    if not body.rows:
+        raise HTTPException(status_code=422, detail="rows 不能为空")
+    created: list[BatchImportCreatedUser] = []
+    errors: list[BatchImportError] = []
+    seen: set[str] = set()
+
+    def _fail(row_no: int, reason: str) -> None:
+        errors.append(BatchImportError(row=row_no, reason=reason))
+
+    for idx, row in enumerate(body.rows, start=1):
+        username = row.username.strip()
+        if not username:
+            _fail(idx, "用户名不能为空")
+            continue
+        if len(username) > 64:
+            _fail(idx, "用户名过长（最多 64 字符）")
+            continue
+        if username in seen or db.query(User).filter(User.username == username).first():
+            _fail(idx, "用户名已存在")
+            continue
+        if row.password is not None and not 6 <= len(row.password) <= 128:
+            _fail(idx, "密码需 6-128 位")
+            continue
+        if row.nickname is not None and len(row.nickname) > 64:
+            _fail(idx, "昵称过长（最多 64 字符）")
+            continue
+        seen.add(username)
+        if row.password is None:
+            password = secrets.token_urlsafe(12)
+            must_change = True
+        else:
+            password = row.password
+            must_change = False
+        user = User(
+            username=username,
+            password_hash=hash_password(password),
+            nickname=row.nickname,
+            is_admin=row.is_admin,
+            is_active=row.is_active,
+            must_change_password=must_change,
+        )
+        db.add(user)
+        db.flush()
+        created.append(BatchImportCreatedUser(id=user.id, username=username, password=password))
+
+    # 审计：只记数量与失败原因分布，密码值/明文绝不落审计
+    write_audit(
+        db, admin, "batch_import", "user", None,
+        {
+            "created": len(created),
+            "errors": len(errors),
+            "error_reasons": [e.reason for e in errors],
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
+    logger.info(
+        "users batch-import created=%s errors=%s by=%s",
+        len(created), len(errors), admin.username,
+    )
+    return BatchImportResponse(created=created, errors=errors)
 
 
 @router.delete("/{user_id}", status_code=204)
