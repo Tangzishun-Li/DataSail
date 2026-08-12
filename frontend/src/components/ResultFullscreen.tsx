@@ -177,7 +177,7 @@ export default function ResultFullscreen({
           <button
             data-testid="debug-fullscreen-loadmore"
             onClick={() => setRowLimit((l) => l + 200)}
-            className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--bg2)] px-2 py-1.5 text-[11px] text-[var(--text-2)] hover:text-[var(--text)]"
+            className="relative z-10 shrink-0 rounded-md border border-[var(--border)] bg-[var(--bg2)] px-2 py-1.5 text-[11px] text-[var(--text-2)] hover:text-[var(--text)]"
           >
             加载更多（已显示 {rows.length} / {output.length} 行）
           </button>
