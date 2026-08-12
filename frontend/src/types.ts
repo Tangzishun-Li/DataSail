@@ -188,6 +188,8 @@ export interface FileAsset {
   size: number
   sheet_names: string[]
   created_at: string | null
+  /** Run50-B：重命名/替换时间（存量库 NULL = 从未替换过；替换上传后刷新） */
+  updated_at?: string | null
   /** O5：引用该文件的流程数（excel_source 节点 config.file_id 命中；列表接口返回，上传响应为 0） */
   ref_count?: number
 }
