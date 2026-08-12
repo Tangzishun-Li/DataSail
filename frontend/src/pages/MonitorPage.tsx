@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { flowApi, runsApi, statsApi } from '../api/client'
+import { aiApi, flowApi, runsApi, statsApi } from '../api/client'
+import AiOptimizeDialog from '../components/AiOptimizeDialog'
 import EmptyState from '../components/EmptyState'
 import RunDetailDrawer from '../components/RunDetailDrawer'
 import { LoadError, SkeletonBlock, TableSkeleton } from '../components/Skeleton'
@@ -644,6 +645,8 @@ function RunDetailDialog({
   error,
   onRetry,
   onClose,
+  aiEnabled,
+  onOptimize,
 }: {
   run: FlowRun
   flowName?: string
@@ -651,6 +654,10 @@ function RunDetailDialog({
   error: string
   onRetry: () => void
   onClose: () => void
+  /** Run40-B：AI 可用性探测结果（false=未配置隐藏入口；null=探测中照常显示） */
+  aiEnabled?: boolean | null
+  /** Run40-B：点击「AI 优化建议」→ 父组件打开调优弹窗 */
+  onOptimize?: (run: FlowRun) => void
 }) {
   const params = run.params ?? {}
   const durations = run.node_durations ?? {}
@@ -678,6 +685,17 @@ function RunDetailDialog({
             <span>耗时：{fmtMs(run.duration_ms)}</span>
             <span>输出行数：{run.row_count}</span>
             <span>时间：{fmtTime(run.created_at)}</span>
+            {/* Run40-B：AI 调优建议入口（需关联流程；无 Key 隐藏，对齐 generate-flow 501 处理） */}
+            {aiEnabled !== false && run.flow_id != null && onOptimize && (
+              <button
+                data-testid={`run-ai-optimize-${run.id}`}
+                onClick={() => onOptimize(run)}
+                title="AI 基于该流程最近运行历史给出调优建议（慢节点/可加缓存/索引建议）"
+                className="btn btn-ghost ml-auto px-2.5 py-1 text-[11px]"
+              >
+                AI 优化建议
+              </button>
+            )}
           </div>
           {run.error && (
             <div className="rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--text-danger)]">
@@ -996,6 +1014,24 @@ export default function MonitorPage() {
   const [runsTotal, setRunsTotal] = useState(0)
   const [runsLoading, setRunsLoading] = useState(false)
   const [runsError, setRunsError] = useState('')
+  // Run40-B：AI 可用性探测（false=未配置隐藏「AI 优化建议」入口，对齐 generate-flow 501 处理）
+  const [aiEnabled, setAiEnabled] = useState<boolean | null>(null)
+  useEffect(() => {
+    let alive = true
+    aiApi
+      .status()
+      .then((s) => alive && setAiEnabled(s.enabled))
+      .catch(() => alive && setAiEnabled(null))
+    return () => {
+      alive = false
+    }
+  }, [])
+  // Run40-B：AI 调优弹窗目标（flow_id + 可选版本过滤 + 流程名展示）
+  const [optimizeTarget, setOptimizeTarget] = useState<{
+    flow_id: number
+    version?: string
+    flow_name?: string
+  } | null>(null)
   const [flows, setFlows] = useState<{ id: number; name: string }[]>([])
   const [statusFilter, setStatusFilter] = useState('')
   const [sourceFilter, setSourceFilter] = useState('')
@@ -2290,6 +2326,24 @@ export default function MonitorPage() {
                         >
                           详情
                         </button>
+                        {/* Run40-B：AI 调优建议（需关联流程；无 Key 隐藏，对齐 generate-flow 501 处理） */}
+                        {aiEnabled !== false && r.flow_id != null && (
+                          <button
+                            data-testid={`run-ai-optimize-${r.id}`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setOptimizeTarget({
+                                flow_id: r.flow_id!,
+                                version: r.version || undefined,
+                                flow_name: flowNameMap.get(r.flow_id!) ?? `#${r.flow_id}`,
+                              })
+                            }}
+                            title="AI 基于该流程最近运行历史给出调优建议（慢节点/可加缓存/索引建议）"
+                            className="btn btn-ghost px-2 py-1 text-[11px]"
+                          >
+                            AI 优化
+                          </button>
+                        )}
                         <button
                           onClick={(e) => {
                             e.stopPropagation()
@@ -2336,6 +2390,25 @@ export default function MonitorPage() {
           error={detailError}
           onRetry={() => openDetail(detail)}
           onClose={() => setDetail(null)}
+          aiEnabled={aiEnabled}
+          onOptimize={(r) =>
+            r.flow_id != null &&
+            setOptimizeTarget({
+              flow_id: r.flow_id,
+              version: r.version || undefined,
+              flow_name: flowNameMap.get(r.flow_id) ?? `#${r.flow_id}`,
+            })
+          }
+        />
+      )}
+
+      {/* Run40-B：AI 优化建议弹窗（监控页行内 / 详情弹窗共用入口） */}
+      {optimizeTarget && (
+        <AiOptimizeDialog
+          flowId={optimizeTarget.flow_id}
+          version={optimizeTarget.version}
+          flowName={optimizeTarget.flow_name}
+          onClose={() => setOptimizeTarget(null)}
         />
       )}
 

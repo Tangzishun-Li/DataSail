@@ -10,6 +10,7 @@ import { toast } from '../lib/toast'
 import { copyText } from '../lib/clipboard'
 import type { FlowDSL, FlowRun, NodeOutputFrame } from '../types'
 import AiExplainDialog from './AiExplainDialog'
+import AiOptimizeDialog from './AiOptimizeDialog'
 import { ConfirmDialog, Menu } from './ui'
 
 /**
@@ -339,6 +340,8 @@ export default function RunDetailDrawer({
   const [explain, setExplain] = useState<{ error: string; dsl: FlowDSL | null } | null>(null)
   /** Run34-E：运行级错误全文复制反馈（1.5s 复位，与 AI 分析互不干扰） */
   const [errorCopied, setErrorCopied] = useState(false)
+  /** Run40-B：AI 优化建议弹窗目标（flow_id + 可选版本过滤）；null = 未打开 */
+  const [optimizeTarget, setOptimizeTarget] = useState<{ flow_id: number; version?: string } | null>(null)
   const copyRunError = async () => {
     if (!run?.error) return
     if (await copyText(run.error)) {
@@ -494,6 +497,20 @@ export default function RunDetailDrawer({
                 title="打开该运行所属流程的编辑器"
               >
                 打开流程
+              </button>
+            )}
+            {/* Run40-B：AI 优化建议（需关联流程；无 Key 隐藏，对齐 generate-flow 501 处理） */}
+            {aiEnabled !== false && run?.flow_id != null && (
+              <button
+                data-testid="run-ai-optimize"
+                onClick={() =>
+                  run.flow_id != null &&
+                  setOptimizeTarget({ flow_id: run.flow_id, version: run.version || undefined })
+                }
+                className="btn btn-ghost px-2.5 py-1 text-[11px]"
+                title="AI 基于该流程最近运行历史给出调优建议（慢节点/可加缓存/索引建议）"
+              >
+                AI 优化建议
               </button>
             )}
             <button
@@ -713,6 +730,16 @@ export default function RunDetailDrawer({
       {/* K2：AI 运行错误分析弹窗（失败行入口） */}
       {explain && (
         <AiExplainDialog error={explain.error} flowDsl={explain.dsl} onClose={() => setExplain(null)} />
+      )}
+
+      {/* Run40-B：AI 优化建议弹窗（运行详情抽屉入口） */}
+      {optimizeTarget && (
+        <AiOptimizeDialog
+          flowId={optimizeTarget.flow_id}
+          version={optimizeTarget.version}
+          flowName={run?.flow_name}
+          onClose={() => setOptimizeTarget(null)}
+        />
       )}
 
       {/* L2：取消运行确认弹窗 */}
