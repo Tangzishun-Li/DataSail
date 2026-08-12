@@ -30,19 +30,22 @@ const SECTIONS: TocSection[] = [
     id: 'sec-templates',
     no: '02',
     title: '流程模板库',
-    sub: '8 个场景模板 · 一键新建',
+    sub: '8 个场景模板 · 一键新建 · 模板资产迁移',
     subs: [
       { id: 'card-tpl-list', label: '模板一览' },
       { id: 'card-tpl-ds', label: '数据源绑定与字段匹配' },
+      { id: 'card-tpl-my-export', label: '我的模板导出 / 导入' },
     ],
   },
   {
     id: 'sec-datasource',
     no: '03',
     title: '数据源',
-    sub: 'MySQL / PostgreSQL / SQLite',
+    sub: 'MySQL / PostgreSQL / SQLite · SSL · 测试历史',
     subs: [
       { id: 'card-ds-types', label: '支持的数据库' },
+      { id: 'card-ds-ssl', label: 'SSL/TLS 选项' },
+      { id: 'card-ds-test-history', label: '测试历史' },
       { id: 'card-ds-readonly', label: '只读安全' },
     ],
   },
@@ -69,11 +72,12 @@ const SECTIONS: TocSection[] = [
     id: 'sec-api',
     no: '05',
     title: '发布与开放 API',
-    sub: '版本迭代 · curl 调用 · 错误码',
+    sub: '版本迭代 · curl/Python/JS 调用 · 错误码',
     subs: [
       { id: 'card-api-versions', label: '版本自然迭代' },
       { id: 'card-api-curl', label: '调用示例（curl）' },
       { id: 'card-api-openapi', label: 'OpenAPI 文档与调试台' },
+      { id: 'card-api-langs', label: '调试台多语言示例' },
       { id: 'card-api-paging', label: '分页 / 流式 / CSV 导出' },
       { id: 'card-api-chart', label: '图表导出' },
       { id: 'card-api-history', label: '运行历史（监控）' },
@@ -112,28 +116,74 @@ const SECTIONS: TocSection[] = [
     id: 'sec-interact',
     no: '09',
     title: '编辑体验',
-    sub: '功能区 · 撤销重做 · 手势 · 字段字典',
+    sub: '功能区 · 撤销重做 · 手势 · 字段字典 · 冻结首列',
     subs: [
       { id: 'card-ix-ribbon', label: '功能区' },
       { id: 'card-ix-undo', label: '撤销 / 重做' },
       { id: 'card-ix-gesture', label: '画布手势' },
       { id: 'card-ix-dict', label: '字段字典' },
       { id: 'card-ix-notes', label: '备注与多行文本' },
+      { id: 'card-ix-freeze', label: '结果表首列冻结' },
     ],
   },
   {
     id: 'sec-share',
     no: '10',
     title: '导入导出与分享',
-    sub: '跨环境迁移 · 只读链接',
+    sub: '跨环境迁移 · 二维码 · 移动端 · 只读链接',
     subs: [
       { id: 'card-share-export', label: '导出 / 导入' },
+      { id: 'card-share-qr', label: '分享二维码' },
+      { id: 'card-share-mobile', label: '分享页移动端' },
       { id: 'card-share-link', label: '只读分享链接' },
+      { id: 'card-share-testcases', label: '测试用例集导出 / 导入' },
+    ],
+  },
+  {
+    id: 'sec-account',
+    no: '11',
+    title: '账号与安全',
+    sub: '强制 2FA · 恢复码 · 管理员重置 · 批量建号',
+    subs: [
+      { id: 'card-acct-force2fa', label: '强制 2FA 策略' },
+      { id: 'card-acct-recovery', label: '2FA 恢复码' },
+      { id: 'card-acct-admin-reset', label: '管理员清 2FA' },
+      { id: 'card-acct-batch-import', label: '用户批量导入' },
+    ],
+  },
+  {
+    id: 'sec-schedule',
+    no: '12',
+    title: '调度与日历',
+    sub: '跳过下一次运行 · 月历视图',
+    subs: [
+      { id: 'card-sched-skip', label: '跳过下一次运行' },
+      { id: 'card-sched-calendar', label: '调度日历视图' },
+    ],
+  },
+  {
+    id: 'sec-notify',
+    no: '13',
+    title: '通知中心',
+    sub: '声音提示 · 类型开关 · 发送测试通知',
+    subs: [
+      { id: 'card-notify-sound', label: '声音与类型开关' },
+      { id: 'card-notify-test', label: '发送测试通知' },
+    ],
+  },
+  {
+    id: 'sec-flowmgmt',
+    no: '14',
+    title: '流程管理与统计',
+    sub: '运行统计 · 标签治理',
+    subs: [
+      { id: 'card-flow-stats', label: '流程运行统计' },
+      { id: 'card-flow-tags', label: '流程标签管理' },
     ],
   },
   {
     id: 'sec-faq',
-    no: '11',
+    no: '15',
     title: '常见问题',
     sub: '布局 / 保存 / 管理',
     subs: [
@@ -144,14 +194,15 @@ const SECTIONS: TocSection[] = [
   },
   {
     id: 'sec-deploy',
-    no: '11',
+    no: '16',
     title: '部署与运维',
-    sub: 'Docker 部署 · 环境变量 · 备份 · 日志',
+    sub: 'Docker 部署 · 环境变量 · 备份 · 日志 · 自动更新',
     subs: [
       { id: 'card-deploy-quickstart', label: '快速部署' },
       { id: 'card-deploy-config', label: '关键环境变量' },
       { id: 'card-deploy-backup', label: '备份 / 恢复' },
       { id: 'card-deploy-ops', label: '运维基本盘' },
+      { id: 'card-deploy-update', label: '桌面端自动更新' },
     ],
   },
 ]
@@ -725,6 +776,19 @@ export default function DocsPage() {
             创建后直接在 SQL 节点中修改即可；每个模板自带字段字典（字段名 → 中文名/业务说明），试运行结果表头与属性面板都会显示。
           </p>
         </Card>
+        <Card id="card-tpl-my-export" title="我的模板导出 / 导入（资产备份与迁移）">
+          <p className="mb-2">
+            「从模板新建」里的<b className="text-[var(--text)]">我的模板</b>保存在当前浏览器
+            （localStorage）中——换浏览器、换电脑或想分享给同事时，模板选择弹窗底部提供
+            <b className="text-[var(--text)]">导出模板</b>（下载 <code>datasail_templates_&#123;时间戳&#125;.json</code>）
+            与<b className="text-[var(--text)]">导入模板</b>（选择 JSON 文件）两个入口：
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>导出文件为 <code>schema_version: 1</code> 包裹结构；导入兼容「包裹结构」与「裸数组」两种形态，逐条校验。</li>
+            <li>导入的同名模板<b className="text-[var(--text)]">并存不覆盖</b>（重新分配 key），上限 20 个，超出部分跳过并给出原因。</li>
+            <li>导入后立即刷新列表；解析失败会明确提示错误，不会影响已有模板。</li>
+          </ul>
+        </Card>
 
         {/* 数据源 */}
         <SectionHeading id="sec-datasource" no="03" title="数据源" />
@@ -739,6 +803,31 @@ export default function DocsPage() {
           所有 SQL 节点强制只读：保存与执行时解析 SQL，拦截 DDL/DML（INSERT/UPDATE/DELETE/DROP/ALTER 等），
           参数一律用 <code>&#123;&#123;参数名&#125;&#125;</code> 绑定占位符（防注入），参数值来自请求体或「开始」节点。
         </Callout>
+
+        <Card id="card-ds-ssl" title="SSL/TLS 选项（企业库强制加密）">
+          <p className="mb-2">
+            企业内网库（MySQL / PostgreSQL / SQL Server）普遍强制 TLS。新建/编辑数据源的高级区提供
+            <b className="text-[var(--text)]">SSL 模式</b>下拉（不加密 <code>none</code> /
+            必须加密 <code>require</code> / 校验 CA <code>verify-ca</code>，缺省 <code>none</code> 与旧版行为完全一致），
+            选「校验 CA」时出现<b className="text-[var(--text)]">CA 证书路径</b>输入框：
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li><b>MySQL</b>：<code>require</code> = 加密但不校验证书；<code>verify-ca</code> = 校验证书链但<b>不校验主机名</b>（适配自签 CA 与连接地址不一致的场景）。</li>
+            <li><b>PostgreSQL</b>：<code>require</code> → <code>sslmode=require</code>；<code>verify-ca</code> → <code>sslmode=verify-ca</code> + <code>sslrootcert</code>。</li>
+            <li><b>SQL Server</b>：<code>require</code> → <code>encrypt=yes</code>（走系统 CA 存储，无自定义 CA 参数）；SQLite 忽略该选项。</li>
+          </ul>
+          <Callout kind="warn" title="CA 路径是服务端路径" id="callout-ssl-ca">
+            <code>verify-ca</code> 的证书路径必须是<b>后端容器/服务可读的路径</b>（Docker 部署需挂载证书文件，见
+            <code>docs/build-docker.md</code>），不是浏览器本地路径；表单填写时会校验「校验 CA 必须携带非空 CA 路径」，空值直接拒绝保存。
+          </Callout>
+        </Card>
+        <Card id="card-ds-test-history" title="测试历史（最近 N 次可追溯）">
+          <p>
+            每次点「测试连接」——无论成功还是失败——都会记录一条历史（时间 / 成败 / 错误摘要，失败明细截断 500 字并记录来源 IP）。
+            数据源列表行内点击<b className="text-[var(--text)]">历史图标</b>即可查看最近 20 次测试，
+            排查「上次测试什么时候、报什么错」不再靠记忆；历史随数据源删除自动清理。
+          </p>
+        </Card>
 
         {/* 节点参考 */}
         <SectionHeading id="sec-nodes" no="04" title="节点参考（11 种）" />
@@ -835,6 +924,18 @@ curl http://127.0.0.1:8000/api/open/1/v1/openapi.json \\
             参数表单由 openapi.json 自动生成并预填默认值，一键真实调用开放端口，展示
             状态 / 耗时 / 行数 / 响应 JSON，可复制 curl；留空 Key 则用当前登录态调用，下方附调用历史。
           </p>
+        </Card>
+        <Card id="card-api-langs" title="调试台多语言调用示例（curl / Python / JavaScript）">
+          <p className="mb-2">
+            调试台示例区按<b className="text-[var(--text)]">三种语言 tab</b> 展示同一调用的完整写法，
+            接入方照着复制即可，无需自行翻译鉴权头与异步语法：
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li><b>curl</b>：默认 tab，与旧版输出逐字符一致。</li>
+            <li><b>Python（requests）</b>：带 <code>timeout</code> 与 <code>params=</code>，鉴权头用 <code>X-API-Key</code>。</li>
+            <li><b>JavaScript（fetch）</b>：带 <code>await</code> + <code>.then/.catch</code> 完整异步写法，鉴权头同样用 <code>X-API-Key</code>。</li>
+          </ul>
+          <p>每个 tab 有独立复制按钮，互不干扰。</p>
         </Card>
         <Card id="card-api-paging" title="分页 / 流式 / CSV 导出">
           <p className="mb-2">
@@ -1186,6 +1287,13 @@ EXPECTED="sha256=$(printf '%s.' "$TS" | cat - body.json | openssl dgst -sha256 -
             流程备注栏：鼠标<b className="text-[var(--text)]">悬停</b>查看全文，<b className="text-[var(--text)]">点击</b>弹出多行编辑框，不占用画布空间。
           </p>
         </Card>
+        <Card id="card-ix-freeze" title="结果表首列冻结（横向滚动锁定行身份）">
+          <p>
+            结果列多、需要横向滚动时，首列（行身份列）默认<b className="text-[var(--text)]">自动冻结</b>在左侧
+            （可见列 ≥ 6 且表格宽度超过容器时才冻结），滚动查看后几列也能对照首列确定行身份；
+            汇总行首列同步吸左，冻结列不参与列拖拽调整。隐藏首列、列数不足或表未溢出时自动解除冻结。
+          </p>
+        </Card>
 
         {/* 导入导出与分享 */}
         <SectionHeading id="sec-share" no="10" title="导入导出与分享" />
@@ -1204,9 +1312,150 @@ EXPECTED="sha256=$(printf '%s.' "$TS" | cat - body.json | openssl dgst -sha256 -
             可随时撤销或重新生成（旧链接立即失效）。对方登录后可在分享页点「复制为我的流程」一键导入。
           </p>
         </Card>
+        <Card id="card-share-qr" title="分享二维码（扫码即看，分享移动化）">
+          <p className="mb-2">
+            生成分享链接后，分享弹窗内展示<b className="text-[var(--text)]">二维码</b>区块——手机扫码直达分享页，
+            无需手动复制粘贴长链接；撤销或重新生成后二维码自动随最新链接刷新：
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>分享弹窗内 112px 小码 + 分享页标题栏「二维码」按钮可弹出 240px 放大码（现场演示/大屏展示用）。</li>
+            <li>二维码内容为分享页地址（<code>/#/share/&#123;token&#125;</code>），扫码即开；设了访问码的分享，二维码仍只含页面地址，访问码闸门不变。</li>
+          </ul>
+        </Card>
+        <Card id="card-share-mobile" title="分享页移动端适配">
+          <p>
+            分享页针对手机屏幕（375px 起）做了适配渲染，手机上打开分享链接即可正常查看流程结构并操作，
+            配合分享二维码形成「电脑生成 → 手机扫码查看」的完整移动化闭环。
+          </p>
+        </Card>
+        <Card id="card-share-testcases" title="测试用例集导出 / 导入（回归资产迁移）">
+          <p className="mb-2">
+            测试用例（参数集 + 期望输出）是重要的回归资产。编辑器功能区「测试用例」弹窗提供
+            <b className="text-[var(--text)]">导出 JSON</b> 与<b className="text-[var(--text)]">导入 JSON</b>：
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>导出下载 <code>&#123;流程名&#125;_&#123;时间戳&#125;_testcases.json</code>（<code>schema_version: 1</code>，剥离实例态字段），可用于备份或跨实例迁移。</li>
+            <li>导入按<b className="text-[var(--text)]">用例名 upsert 覆盖更新</b>（参数一致则值不变）；非法单条跳过并记录原因，不阻断整批。</li>
+            <li>导入完成后提示成功 N / 跳过 M / 失败 K 并刷新用例列表。</li>
+          </ul>
+        </Card>
+
+        {/* 账号与安全 */}
+        <SectionHeading id="sec-account" no="11" title="账号与安全" />
+        <Card id="card-acct-force2fa" title="强制 2FA 策略（管理员开关）">
+          <p className="mb-2">
+            企业安全场景可要求全员绑定两步验证。设置页 → 安全由<b className="text-[var(--text)]">管理员开启「强制两步验证」</b>
+            （默认关闭；该设置仅管理员可读写）：
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>开启后，未绑定两步验证的用户登录时不再直接放行——返回 <code>403 2fa_required</code>，
+            登录页自动切换为<b className="text-[var(--text)]">绑定引导流程</b>（发放 5 分钟有效的绑定专用临时票据，仅绑定接口接受，绑定完成立即失效）。</li>
+            <li>绑定完成后重新登录走正常 TOTP 验证；普通用户在设置页可见「系统要求开启两步验证」提示条，用户管理页显示每位用户的 2FA 状态徽标。</li>
+          </ul>
+        </Card>
+        <Card id="card-acct-recovery" title="2FA 恢复码（丢失验证器的自助兜底）">
+          <p className="mb-2">
+            启用两步验证后，设置页「两步验证」卡片内可生成 <b className="text-[var(--text)]">8 个一次性恢复码</b>
+            （<code>xxxx-xxxx</code> 格式，剔除 0/O/1/I 易混淆字符）：
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>验证器 App 不可用时，登录页可用恢复码代替验证码；<b>一个恢复码只能用一次</b>，用后即作废。</li>
+            <li>明文<b>仅生成时展示一次</b>，库中只存哈希；重新生成会整体作废旧码，解绑两步验证时恢复码一并作废。</li>
+            <li>建议生成后立即保存到密码管理器——这是手机丢失/验证器重置后不依赖管理员的唯一自助通道。</li>
+          </ul>
+        </Card>
+        <Card id="card-acct-admin-reset" title="管理员清 2FA（安全兜底）">
+          <p className="mb-2">
+            用户丢失验证器且恢复码也用尽时，管理员在用户管理页对应行点<b className="text-[var(--text)]">重置两步验证</b>
+            （仅 2FA 已启用的用户显示；二次确认需输入目标用户名）：
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>效果：清除该用户的两步验证绑定 + 注销其全部登录会话（已签发 token 立即失效），下次登录只需密码，之后可重新绑定。</li>
+            <li>与强制 2FA 的交互：若系统已开启「强制两步验证」，重置后该用户下次登录会<b>再次被引导绑定</b>——管理员重置只是恢复通道，不是免绑通道。</li>
+          </ul>
+        </Card>
+        <Card id="card-acct-batch-import" title="用户批量导入（CSV 建号 + 一次性密码）">
+          <p className="mb-2">
+            团队规模化建号不用逐条填表单：用户管理页页头<b className="text-[var(--text)]">批量导入</b>按钮（仅管理员可见）→
+            弹窗粘贴 CSV（<code>用户名,昵称,是否管理员</code> 每行一条，容忍空行与中文逗号）→ 逐行预览（错误行红色高亮）→ 确认导入：
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>未填密码的行自动生成<b>随机一次性密码</b>，明文仅导入结果弹窗展示一次（可逐账号复制），落库只存哈希；此类账号首次登录强制改密。</li>
+            <li>单行失败不阻断整批：结果提示成功 N / 失败 M 及逐行原因；批内重名先到先建、后到行报「用户名已存在」。</li>
+          </ul>
+        </Card>
+
+        {/* 调度与日历 */}
+        <SectionHeading id="sec-schedule" no="12" title="调度与日历" />
+        <Card id="card-sched-skip" title="跳过下一次运行（维护窗口 / 节假日）">
+          <p className="mb-2">
+            临时想跳过最近一次定时触发而不改动排程（维护窗口、节假日）？调度列表「下次运行」列提供行内
+            <b className="text-[var(--text)]">跳过下次 / 取消跳过</b>按钮，跳过状态以 <code>⏭</code> 徽标标识：
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>到期自动消费：跳过本次触发、自动清除标记并按原排程推进，同时发站内通知（不推外部渠道）。</li>
+            <li>手动「立即运行」<b>不消费</b>标记；修改 cron 或停用再启用也<b>不清除</b>标记——语义恒指向下一次 cron 触发。</li>
+          </ul>
+        </Card>
+        <Card id="card-sched-calendar" title="调度日历视图（月历纵览）">
+          <p className="mb-2">
+            调度页顶部「列表 / 日历」切换（选择记忆在本地，刷新保持）。日历视图按月展示
+            <b>哪天跑了哪些调度、成败如何、下次运行落在哪天</b>：
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>周一~周日中文列头、今日高亮；格子内调度徽标色点 + 名称，点击直接打开对应运行详情。</li>
+            <li>格子小字显示当日运行次数与成功率，下次运行日期有落点标识；支持跨月翻页与「回到本月」。</li>
+          </ul>
+        </Card>
+
+        {/* 通知中心 */}
+        <SectionHeading id="sec-notify" no="13" title="通知中心" />
+        <Card id="card-notify-sound" title="声音与类型开关">
+          <p className="mb-2">
+            关键事件（调度失败等）到达时，通知中心抽屉底部提供<b className="text-[var(--text)]">声音提示</b>开关
+            （默认开启，即时生效并持久化）：
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>新通知到达会响一声双音提示（Web Audio 本地合成，无外部资源）；关掉后静默。</li>
+            <li>首次登录/刷新页面时<b>重放的历史通知不响</b>，已读与清理也不触发——只对真正「新到达」的事件发声。</li>
+            <li>通知中心还可按<b>类型开关</b>（如调度失败、订阅流程等）：关闭的类型既不弹窗也不响铃。</li>
+          </ul>
+        </Card>
+        <Card id="card-notify-test" title="发送测试通知（验证渠道可达性）">
+          <p>
+            配置了 Webhook / 企微 / 钉钉等告警渠道后，设置页「告警推送」卡片点
+            <b className="text-[var(--text)]">发送测试通知</b>即可验证「真的能收到」：按当前生效渠道逐条推送
+            「DataSail 测试通知」并返回逐渠道 ok / skipped / error 结果——坏地址、4xx/5xx 都会如实判失败，
+            未配置任何渠道时按钮禁用并提示。
+          </p>
+        </Card>
+
+        {/* 流程管理与统计 */}
+        <SectionHeading id="sec-flowmgmt" no="14" title="流程管理与统计" />
+        <Card id="card-flow-stats" title="流程运行统计（健康度洞察）">
+          <p className="mb-2">
+            流程卡片/列表行「统计」入口打开右侧抽屉，按流程维度查看运行健康度（仅打开时拉取，列表页零额外请求）：
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>摘要：总运行次数 / 成功率 / 平均耗时；状态分布：成功、失败、限流、取消各占多少。</li>
+            <li>最近 N 次状态点阵（默认 10 次，最多 50）：绿=成功、红=失败、黄=限流、灰=其他，走势一目了然。</li>
+            <li>可按来源过滤（开放 API / 调试 / 定时 / Webhook / 分享），并可一键跳转监控页查看明细。</li>
+          </ul>
+        </Card>
+        <Card id="card-flow-tags" title="流程标签管理（全量治理）">
+          <p className="mb-2">
+            标签散落在各流程上？标签筛选条旁<b className="text-[var(--text)]">齿轮入口</b>打开管理弹窗
+            （管理员看全量标签，普通用户看自己的）：
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>全量标签清单：标签名 + 关联流程数，一眼看到哪些标签在用、哪些已废弃。</li>
+            <li>行内<b>重命名</b>：同名异写一键合并去重（受影响流程数即时反馈）；<b>删除</b>：danger 二次确认后全局清理。</li>
+            <li>操作完成后清单、流程列表与筛选条同步刷新。</li>
+          </ul>
+        </Card>
 
         {/* 常见问题 */}
-        <SectionHeading id="sec-faq" no="11" title="常见问题" />
+        <SectionHeading id="sec-faq" no="15" title="常见问题" />
         <Card id="card-faq-layout" title="Q：节点位置乱/重叠怎么办？">
           <p>
             打开流程时自动检测重叠并整理；也可点画布右上角「自动整理」按拓扑分层排布（同级节点纵向排布、
@@ -1221,7 +1470,7 @@ EXPECTED="sha256=$(printf '%s.' "$TS" | cat - body.json | openssl dgst -sha256 -
         </Card>
 
         {/* 部署与运维 */}
-        <SectionHeading id="sec-deploy" no="11" title="部署与运维" />
+        <SectionHeading id="sec-deploy" no="16" title="部署与运维" />
         <Card id="card-deploy-quickstart" title="快速部署（Docker Compose）">
           <ol className="list-decimal space-y-1 pl-4">
             <li>仓库根目录执行 <code>docker compose up -d</code>：自动拉起 5 个服务（postgres / redis / backend / worker / frontend），镜像支持 linux/amd64 + arm64 双架构（飞牛OS 等 NAS 通用）。</li>
@@ -1302,6 +1551,14 @@ EXPECTED="sha256=$(printf '%s.' "$TS" | cat - body.json | openssl dgst -sha256 -
           <p className="mt-2 text-xs text-[var(--text-3)]">
             桌面端（Tauri）构建指南见仓库 <code>docs/build-linux.md</code>（deb / AppImage / rpm）与
             <code>docs/build-windows.md</code>（Win10/11）；版本号规范见 <code>docs/versioning.md</code>。
+          </p>
+        </Card>
+        <Card id="card-deploy-update" title="桌面端自动更新">
+          <p>
+            桌面应用（Tauri）内置自动更新：发布新版本后，顶部「关于 → 检查更新」可直接
+            <b className="text-[var(--text)]">下载并安装</b>新版（带进度显示，完成后提示重启应用），
+            不必再手动去 Releases 下载安装包。正式签名构建走 tauri-plugin-updater 从 GitHub Releases 拉取；
+            无签名构建（本地调试等）自动降级为「前往下载」手动路径，不会报错。
           </p>
         </Card>
       </div>
