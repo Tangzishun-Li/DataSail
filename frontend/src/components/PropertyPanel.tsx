@@ -5,6 +5,8 @@ import { dataSourceApi, filesApi, flowApi } from '../api/client'
 import { NODE_META, NOTE_COLORS, NOTE_FONT_SIZES, NOTE_ICONS, NOTE_WIDTH_DEFAULT, clampNoteWidth } from '../types'
 import type { StartParam, TableSchema } from '../types'
 import type { RFNodeData } from '../lib/dsl'
+import { analyzeSqlParams, undeclaredParams, wireUnmappedParams } from '../lib/sqlParams'
+import type { SqlParamInfo } from '../lib/sqlParams'
 import { MultiSelect, Segmented, Select, Toggle } from './ui'
 import { Skeleton } from '../lib/motion'
 
@@ -869,12 +871,18 @@ function SqlSourceEditor({
   patchCfg,
   datasources,
   datasourcesLoading = false,
+  startParams = [],
+  onSyncStartParams,
 }: {
   cfg: Record<string, any>
   patchCfg: (p: Record<string, any>) => void
   datasources: { id: number; name: string; db_type: string; tags?: string[] }[]
   /** 数据源列表异步加载中：数据源下拉显示骨架屏 */
   datasourcesLoading?: boolean
+  /** 流程级「开始」节点已声明的参数（用于判断「已声明 / 未映射」） */
+  startParams?: StartParam[]
+  /** 一键同步：把 SQL 用到但流程级未声明的参数名补进「开始」节点声明 */
+  onSyncStartParams?: (names: string[]) => void
 }) {
   const dsId: number | null = cfg.datasource_id ?? null
   const [tables, setTables] = useState<TableSchema[] | null>(null)
@@ -882,6 +890,8 @@ function SqlSourceEditor({
   const [error, setError] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const insertRef = useRef<((text: string) => void) | null>(null)
+  /** Run32-A：一键提取/同步后的就地反馈文案 */
+  const [extractNote, setExtractNote] = useState<string | null>(null)
 
   const load = useCallback(() => {
     if (!dsId) return
@@ -927,6 +937,43 @@ function SqlSourceEditor({
     })
 
   const insert = (text: string) => insertRef.current?.(text)
+
+  /* ---------- Run32-A：SQL 参数自动提取（{{name}} → 映射/声明一键接线） ---------- */
+
+  // 节点级映射（防脏 JSON 数组/非对象）
+  const nodeParams: Record<string, any> | null =
+    cfg.params && typeof cfg.params === 'object' && !Array.isArray(cfg.params) ? cfg.params : null
+  const flowDeclared = useMemo(() => new Set(startParams.map((p) => p.name)), [startParams])
+  // 占位符 × 映射 × 声明的对照状态（SQL 首次出现顺序，随输入实时更新）
+  const found: SqlParamInfo[] = useMemo(
+    () => analyzeSqlParams(cfg.sql ?? '', nodeParams, flowDeclared),
+    [cfg.sql, nodeParams, flowDeclared],
+  )
+  // 需要补进「开始」节点声明的参数（SQL 用到、流程级未声明——接线后仍可同步声明）
+  const syncable = useMemo(
+    () => undeclaredParams(found, flowDeclared),
+    [found, flowDeclared],
+  )
+  const syncEnabled = !!onSyncStartParams && syncable.length > 0
+
+  /** 一键接线：仅补未映射键 params[name] = "input.name"，绝不覆盖/删除已有映射（幂等） */
+  const extractParams = () => {
+    const next = wireUnmappedParams(nodeParams, found)
+    const added = found.filter((p) => p.status !== 'mapped').map((p) => p.name)
+    if (added.length) {
+      patchCfg({ params: next })
+      setExtractNote(`已接线 ${added.length} 个参数：${added.map((n) => `input.${n}`).join('、')}`)
+    } else {
+      setExtractNote('所有参数均已接线，无需变更')
+    }
+  }
+
+  /** 一键同步：把 SQL 用到但流程级未声明的参数补进「开始」节点（已有声明不动） */
+  const syncStart = () => {
+    if (!syncable.length || !onSyncStartParams) return
+    onSyncStartParams(syncable)
+    setExtractNote(`已同步 ${syncable.length} 个参数声明到「开始」节点：${syncable.join('、')}`)
+  }
 
   return (
     <>
@@ -1044,6 +1091,68 @@ function SqlSourceEditor({
             tables={tables}
           />
         </Field>
+      </Section>
+
+      {/* Run32-A：SQL 参数自动提取——{{name}} → 一键生成节点映射 / 流程级声明 */}
+      <Section title="参数提取" accent="#eab308">
+        <div className="mb-2 flex flex-wrap items-center gap-1.5">
+          <button type="button" data-testid="extract-params-btn" onClick={extractParams} className="btn px-2 py-1 text-[11px]">
+            提取参数
+          </button>
+          <button
+            type="button"
+            data-testid="sync-start-params-btn"
+            onClick={syncStart}
+            disabled={!syncEnabled}
+            className="btn px-2 py-1 text-[11px]"
+            title={
+              !onSyncStartParams
+                ? '画布中还没有「开始」节点，请先添加后再同步参数声明'
+                : syncable.length === 0
+                  ? 'SQL 用到的参数均已在「开始」节点声明'
+                  : '把 SQL 用到但流程级未声明的参数补进「开始」节点'
+            }
+          >
+            同步到流程参数
+          </button>
+          {extractNote && <span className="text-[11px] text-[var(--text-info)]">{extractNote}</span>}
+        </div>
+        {found.length === 0 ? (
+          <div className="hint">{'SQL 中未发现 {{name}} 占位符。在 SQL 中用 {{参数名}} 引用请求参数，点「提取参数」自动生成映射。'}</div>
+        ) : (
+          <div className="space-y-1" data-testid="sql-param-list">
+            {found.map((p) => (
+              <div
+                key={p.name}
+                data-testid="sql-param-item"
+                data-status={p.status}
+                className="flex items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--bg-card)] px-2 py-1"
+              >
+                <span className="shrink-0 font-mono text-[11px] text-[var(--text-info)]">{`{{${p.name}}}`}</span>
+                {p.status === 'mapped' ? (
+                  <span
+                    data-testid={`sql-param-${p.name}-mapped`}
+                    className="ml-auto shrink-0 rounded-full border border-[#22c55e]/40 bg-[#22c55e]/10 px-1.5 py-px text-[10px] text-[#4ade80]"
+                  >
+                    已接线
+                  </span>
+                ) : p.status === 'declared' ? (
+                  <span className="ml-auto shrink-0 rounded-full border border-[#3b82f6]/40 bg-[#3b82f6]/10 px-1.5 py-px text-[10px] text-[#60a5fa]">
+                    流程已声明
+                  </span>
+                ) : (
+                  <span
+                    data-testid={`sql-param-${p.name}-unmapped`}
+                    className="ml-auto flex shrink-0 items-center gap-1 rounded-full border border-[var(--warn)]/40 bg-[var(--warn)]/10 px-1.5 py-px text-[10px] text-[var(--text-warn)]"
+                  >
+                    <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--text-warn)]" aria-hidden />
+                    未映射
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </Section>
 
       <Section title="参数映射" accent="#f59e0b">
@@ -1165,6 +1274,36 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
   const patchCfg = (patch: Record<string, any>) => {
     if (node) onUpdateNode(node.id, { config: { ...cfg, ...patch } })
   }
+
+  // Run32-A：流程级「开始」节点声明的参数（SQL 参数提取：判断已声明/一键同步）
+  const startNode = useMemo(
+    () => nodes.find((n) => (n.data as RFNodeData | undefined)?.nodeType === 'start'),
+    [nodes],
+  )
+  const startParams = useMemo<StartParam[]>(
+    () => (startNode?.data as RFNodeData | undefined)?.config?.params ?? [],
+    [startNode],
+  )
+  const syncStartParams = useCallback(
+    (names: string[]) => {
+      if (!startNode) return
+      const data = startNode.data as RFNodeData | undefined
+      const existing: StartParam[] = Array.isArray(data?.config?.params) ? data.config.params : []
+      const have = new Set(existing.map((p) => p.name))
+      const add = names.filter((n) => !have.has(n))
+      if (!add.length) return
+      onUpdateNode(startNode.id, {
+        config: {
+          ...(data?.config ?? {}),
+          params: [
+            ...existing,
+            ...add.map((n) => ({ name: n, type: 'string', required: false, default: null, description: '由 SQL 参数一键提取' })),
+          ],
+        },
+      })
+    },
+    [startNode, onUpdateNode],
+  )
 
   // 字段字典相关：本节点配置里出现过的字段（问题9c：节点编辑时可见字段中文备注）
   // 注意：必须放在所有条件 return 之前（Hooks 顺序规则）
@@ -1301,7 +1440,15 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
           {nodeType === 'start' && <StartEditor cfg={cfg} patchCfg={patchCfg} />}
 
           {nodeType === 'sql_source' && (
-            <SqlSourceEditor cfg={cfg} patchCfg={patchCfg} datasources={datasources} datasourcesLoading={datasourcesLoading} />
+            <SqlSourceEditor
+              cfg={cfg}
+              patchCfg={patchCfg}
+              datasources={datasources}
+              datasourcesLoading={datasourcesLoading}
+              startParams={startParams}
+              // 无「开始」节点时不下发同步回调 → 按钮禁用（避免点了没效果）
+              onSyncStartParams={startNode ? syncStartParams : undefined}
+            />
           )}
 
           {nodeType === 'http_source' && <HttpSourceEditor cfg={cfg} patchCfg={patchCfg} />}
