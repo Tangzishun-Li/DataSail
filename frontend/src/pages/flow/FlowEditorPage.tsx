@@ -100,6 +100,13 @@ export default function FlowEditorPage() {
   /** A4：发布中按钮禁用态（防止重复发布） */
   const [publishing, setPublishing] = useState(false)
   const [publishInfo, setPublishInfo] = useState<{ version: string; url: string } | null>(null)
+  /** Run49-C：另存为副本——携带项弹窗（默认全不勾选 = 旧版行为） */
+  const [dupOpen, setDupOpen] = useState(false)
+  const [dupOpts, setDupOpts] = useState<{ include_testcases: boolean; include_webhook: boolean; include_schedules: boolean }>({
+    include_testcases: false,
+    include_webhook: false,
+    include_schedules: false,
+  })
   // Run27-E：开放端口下架开关（flow 级）——下架后开放端口触发 409，调度/Webhook 不受影响
   const [openDisabled, setOpenDisabled] = useState(false)
   const [openDisableConfirm, setOpenDisableConfirm] = useState(false)
@@ -1050,10 +1057,18 @@ export default function FlowEditorPage() {
   const canvasCmd = useCallback((name: string) => () => window.dispatchEvent(new Event(`datasail:${name}`)), [])
 
   /* 文件类操作：另存为副本 / 导出（后端打包）/ 导入 / 分享 / 归档 / 删除 */
+  /** Run49-C：另存为副本先弹携带项选择框（测试用例/Webhook/定时任务，默认不勾选） */
   const duplicateFlow = async () => {
+    setDupOpts({ include_testcases: false, include_webhook: false, include_schedules: false })
+    setDupOpen(true)
+  }
+
+  const doDuplicate = async () => {
+    setDupOpen(false)
     try {
-      const copy = await flowApi.duplicate(flowId)
-      flash(true, '已创建副本，正在打开…')
+      const copy = await flowApi.duplicate(flowId, dupOpts)
+      const carried = [dupOpts.include_testcases && '测试用例', dupOpts.include_webhook && 'Webhook', dupOpts.include_schedules && '定时任务'].filter(Boolean)
+      flash(true, `已创建副本（${carried.length ? `携带 ${carried.join('、')}` : '未携带配套资产'}），正在打开…`)
       navigate(`/flows/${copy.id}`)
     } catch (err: any) {
       flash(false, `复制失败：${err.message}`)
@@ -1942,6 +1957,46 @@ export default function FlowEditorPage() {
           onConfirm={() => setOpenPort(true)}
           onClose={() => setOpenDisableConfirm(false)}
         />
+      )}
+
+      {/* Run49-C：另存为副本——携带项选择（测试用例 / Webhook / 定时任务，默认不勾选） */}
+      {dupOpen && (
+        <Modal title="另存为副本" width={460} onClose={() => setDupOpen(false)}>
+          <div className="space-y-2 px-4 py-4">
+            <p className="pb-1 text-[12.5px] text-[var(--text-3)]">
+              将复制「{name}」为独立草稿（节点 id 全部重生成）。可勾选携带以下配套资产，默认不携带：
+            </p>
+            {([
+              { key: 'include_testcases', label: '复制测试用例', desc: '用例参数与期望输出一并复制（副本未运行过，结果记录重置）' },
+              { key: 'include_webhook', label: '复制 Webhook', desc: '触发链接与签名密钥重新生成，旧链接不受影响' },
+              { key: 'include_schedules', label: '复制定时任务', desc: '副本为草稿无已发布版本，调度暂不触发；发布后编辑/启用即生效' },
+            ] as const).map((opt) => (
+              <label
+                key={opt.key}
+                className="flex cursor-pointer items-start gap-3 rounded-md border border-[var(--border)] bg-[var(--bg2)]/40 p-3 transition-colors hover:border-[var(--primary)]/40 hover:bg-[var(--bg-hover)]"
+              >
+                <input
+                  type="checkbox"
+                  checked={dupOpts[opt.key]}
+                  onChange={(e) => setDupOpts((p) => ({ ...p, [opt.key]: e.target.checked }))}
+                  className="accent-[var(--primary)] mt-0.5"
+                />
+                <span className="min-w-0">
+                  <span className="block text-[13px] font-medium text-[var(--text)]">{opt.label}</span>
+                  <span className="block text-[12px] text-[var(--text-3)]">{opt.desc}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+          <div className="flex justify-end gap-2 border-t border-[var(--border)] px-4 py-3">
+            <button className="btn btn-ghost px-3 py-1.5 text-[13px]" onClick={() => setDupOpen(false)}>
+              取消
+            </button>
+            <button className="btn px-3 py-1.5 text-[13px]" onClick={doDuplicate}>
+              创建副本
+            </button>
+          </div>
+        </Modal>
       )}
 
       {/* B1/F1 体检结果面板：发布/试运行前发现问题时弹出，点击「定位」直达画布节点；手动「体检」也可查看 */}
