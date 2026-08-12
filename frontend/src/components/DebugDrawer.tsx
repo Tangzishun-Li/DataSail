@@ -102,6 +102,8 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
   const [calling, setCalling] = useState(false)
   const [notice, setNotice] = useState('')
   const [copied, setCopied] = useState(false)
+  /** Run34-E：复制响应反馈（独立于 curl/文档链接共用的 copied，互不干扰） */
+  const [copiedResp, setCopiedResp] = useState(false)
 
   const path = flowId && version ? `/api/open/${flowId}/${version}` : ''
 
@@ -247,6 +249,18 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
       await navigator.clipboard.writeText(buildCurl())
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
+    } catch {
+      setNotice('复制失败：浏览器未授予剪贴板权限')
+    }
+  }
+
+  /** Run34-E：复制原始响应文本（JSON，错误/成功通用） */
+  const copyResponse = async () => {
+    if (!result) return
+    try {
+      await navigator.clipboard.writeText(result.rawText)
+      setCopiedResp(true)
+      setTimeout(() => setCopiedResp(false), 1500)
     } catch {
       setNotice('复制失败：浏览器未授予剪贴板权限')
     }
@@ -458,8 +472,18 @@ export default function DebugDrawer({ flowId: presetFlowId, onClose }: { flowId:
                     已截断：仅返回前 {result.data.meta.truncated_at} 行（共 {result.data.meta.total} 行）
                   </span>
                 )}
-                <span className="ml-auto text-[11px] text-[var(--text-3)]">
-                  {method} {path}
+                <span className="ml-auto flex items-center gap-3">
+                  <button
+                    data-testid="debug-copy-response"
+                    onClick={copyResponse}
+                    className="rounded px-1.5 py-0.5 text-[10px] text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                    title="复制原始响应文本（JSON）"
+                  >
+                    {copiedResp ? '已复制 ✓' : '复制响应'}
+                  </button>
+                  <span className="text-[11px] text-[var(--text-3)]">
+                    {method} {path}
+                  </span>
                 </span>
               </div>
               <pre className="max-h-[320px] overflow-auto bg-[var(--bg0)] p-4 font-mono text-[12px] leading-relaxed text-[var(--text)]">
