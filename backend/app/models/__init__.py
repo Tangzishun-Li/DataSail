@@ -317,6 +317,11 @@ class WebhookDelivery(Base):
     1s/5s/30s 指数退避重试，一次调用最多 1 + 3 = 4 条记录（成功只记 1 条）。
     response_snippet 为失败原因片段（成功为空）；response_status 为该次尝试
     若直接返回给调用方的 HTTP 状态（<400 视为成功）。
+
+    Run36-B 手动重试：run_id 关联本次投递所属的运行（重试时复用原入参与版本，
+    存量库老记录为 NULL 不可重试）；retried_at 标记该行已被手动重试（NULL =
+    未重试；重试结果另落一条新投递记录，原始失败记录保留可追溯，前端据此
+    隐藏「重试」按钮）。
     """
 
     __tablename__ = "webhook_deliveries"
@@ -328,6 +333,8 @@ class WebhookDelivery(Base):
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     response_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
     response_snippet: Mapped[str] = mapped_column(String(500), default="")
+    run_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    retried_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
     webhook: Mapped[FlowWebhook] = relationship(back_populates="deliveries")

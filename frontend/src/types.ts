@@ -323,6 +323,10 @@ export interface WebhookDelivery {
   /** 失败原因片段（成功为空串） */
   response_snippet: string
   created_at: string | null
+  /** Run36-B：该投递所属运行 id（手动重试复用其入参/版本；老记录为 null 不可重试） */
+  run_id: number | null
+  /** Run36-B：手动重试标记（非空 = 已被重试，前端隐藏「重试」按钮并显示「已重试」） */
+  retried_at: string | null
 }
 
 /** O2：Webhook 投递日志（GET /api/flows/{id}/webhook/deliveries，分页新→旧，Run26-B 起）。 */
