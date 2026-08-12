@@ -40,6 +40,7 @@ from ..schemas import (
     UserCreate,
     UserOut,
     UserPatch,
+    UserTransferRequest,
 )
 from ..security import hash_password
 from ..settings_store import validate_password
@@ -382,6 +383,136 @@ def batch_enable_users(
 ):
     """Run23-D 批量启用用户：逐条校验，不存在跳过不报错。"""
     return _batch_set_active(body, request, db, admin, active=True)
+
+
+# ---------- Run50-C 用户资产移交（离职/换人：一键交接全部资产） ----------
+
+def _user_asset_counts(db: Session, user_id: int) -> dict:
+    """源用户全部可移交资产的计数（GET 预览与 POST 移交共用同一口径）。
+
+    覆盖需求 1 的资产清单：flows（含级联子表——versions/testcases/webhooks/
+    schedules 的归属列）、datasources、apikeys、files、shares。
+    - flows 按 Flow.owner_id 计数（含回收站软删除行：交接语义下新 owner 也应
+      能恢复/彻底删除前任的回收站内容；restore/permanent 按 owner 隔离）；
+    - testcases 有独立 owner_id（FlowTestCase.owner_id），webhooks/shares
+      用 created_by 承载归属（与 shares.py / webhooks.py 列表过滤口径一致）；
+    - api_keys/files/schedules 均按 owner_id。
+    """
+    return {
+        "flows": db.query(Flow).filter(Flow.owner_id == user_id).count(),
+        "datasources": db.query(DataSource).filter(DataSource.owner_id == user_id).count(),
+        "keys": db.query(ApiKey).filter(ApiKey.owner_id == user_id).count(),
+        "files": db.query(FileAsset).filter(FileAsset.owner_id == user_id).count(),
+        "shares": db.query(FlowShare).filter(FlowShare.created_by == user_id).count(),
+        "testcases": db.query(FlowTestCase).filter(FlowTestCase.owner_id == user_id).count(),
+        "schedules": db.query(FlowSchedule).filter(FlowSchedule.owner_id == user_id).count(),
+        "webhooks": db.query(FlowWebhook).filter(FlowWebhook.created_by == user_id).count(),
+    }
+
+
+@router.get("/{user_id}/assets")
+def user_asset_counts(
+    user_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Run50-C 资产计数预览（仅管理员）：移交弹窗打开时展示将移交的资产数量。
+
+    与 POST transfer 共用 _user_asset_counts 同一口径，保证预览=实际移交量。
+    目标用户不存在 → 404（与 transfer 同语义）。
+    """
+    source = db.get(User, user_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return {"user_id": user_id, "username": source.username, "counts": _user_asset_counts(db, user_id)}
+
+
+@router.post("/{user_id}/transfer")
+def transfer_user_assets(
+    user_id: int,
+    body: UserTransferRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Run50-C 用户资产移交（离职/换人场景，仅管理员）。
+
+    语义：把源用户全部资产转给目标用户，仅改归属列（owner_id / created_by），
+    不动任何业务状态——
+    - flows：owner_id 更新（含回收站软删除行；versions 无归属列随流程走，
+      testcases 的 owner_id / webhook 与 shares 的 created_by 一并更新）；
+    - datasources / api_keys / files / schedules：owner_id 更新；
+    - 调度 next_run_at 原样保留（移交后照常触发）；API Key 的 flow_id/flow_ids
+      绑定不变（只换 owner）；文件字节/引用计数不变；
+    - 资产自身 is_active/enabled 等状态不随移交改动——源用户被禁用的资产在
+      新用户名下立即恢复可用（如 Key 鉴权只看 owner 是否启用）。
+
+    校验：目标用户存在且启用；不能移交给自己；非管理员 403。幂等：源用户
+    无任何资产同样返回 200 + 计数全 0（不是错误）。审计 action=transfer，
+    detail 记录 {from, to, flows: N, datasources: N, keys: N, ...}。
+    """
+    source = db.get(User, user_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    if body.target_user_id == user_id:
+        raise HTTPException(status_code=422, detail="不能将资产移交给用户自己")
+    target = db.get(User, body.target_user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="目标用户不存在")
+    if not target.is_active:
+        raise HTTPException(status_code=422, detail="目标用户已被禁用，请先启用后再移交")
+
+    counts = _user_asset_counts(db, user_id)
+
+    # ---- 批量改归属（synchronize_session=False：本次会话不依赖这些行的 ORM 态） ----
+    if counts["flows"]:
+        db.query(Flow).filter(Flow.owner_id == user_id).update(
+            {Flow.owner_id: target.id}, synchronize_session=False
+        )
+    if counts["testcases"]:
+        db.query(FlowTestCase).filter(FlowTestCase.owner_id == user_id).update(
+            {FlowTestCase.owner_id: target.id}, synchronize_session=False
+        )
+    if counts["webhooks"]:
+        db.query(FlowWebhook).filter(FlowWebhook.created_by == user_id).update(
+            {FlowWebhook.created_by: target.id}, synchronize_session=False
+        )
+    if counts["schedules"]:
+        db.query(FlowSchedule).filter(FlowSchedule.owner_id == user_id).update(
+            {FlowSchedule.owner_id: target.id}, synchronize_session=False
+        )
+    if counts["datasources"]:
+        db.query(DataSource).filter(DataSource.owner_id == user_id).update(
+            {DataSource.owner_id: target.id}, synchronize_session=False
+        )
+    if counts["keys"]:
+        db.query(ApiKey).filter(ApiKey.owner_id == user_id).update(
+            {ApiKey.owner_id: target.id}, synchronize_session=False
+        )
+    if counts["files"]:
+        db.query(FileAsset).filter(FileAsset.owner_id == user_id).update(
+            {FileAsset.owner_id: target.id}, synchronize_session=False
+        )
+    if counts["shares"]:
+        db.query(FlowShare).filter(FlowShare.created_by == user_id).update(
+            {FlowShare.created_by: target.id}, synchronize_session=False
+        )
+
+    write_audit(
+        db, admin, "transfer", RESOURCE_USER, user_id,
+        {
+            "from": source.username,
+            "to": target.username,
+            **counts,
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
+    logger.info(
+        "user assets transferred from=%s(%s) to=%s(%s) by=%s counts=%s",
+        source.username, user_id, target.username, target.id, admin.username, counts,
+    )
+    return {"ok": True, "from_user_id": user_id, "to_user_id": target.id, "counts": counts}
 
 
 @router.post("/batch-import", response_model=BatchImportResponse, status_code=201)

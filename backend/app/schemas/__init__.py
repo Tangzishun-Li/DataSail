@@ -143,6 +143,16 @@ class BatchUserIdsRequest(BaseModel):
     ids: list[int]
 
 
+class UserTransferRequest(BaseModel):
+    """Run50-C 用户资产移交（离职/换人）：把源用户全部资产转给目标用户。
+
+    target_user_id 为目标用户（启用中）；源用户在 URL 路径。校验在
+    users.py transfer 处理器内完成：存在/启用/非自己/非管理员 403。
+    """
+
+    target_user_id: int = Field(gt=0)
+
+
 class BatchImportRow(BaseModel):
     """Run43-D 批量导入单行（rows JSON 数组，前端负责 CSV → JSON 解析）。
 

@@ -243,6 +243,26 @@ export interface BatchImportResult {
   errors: BatchImportError[]
 }
 
+/** Run50-C 用户资产移交：可移交资产计数（GET /api/users/{id}/assets 预览与移交响应同口径） */
+export interface UserAssetCounts {
+  flows: number
+  datasources: number
+  keys: number
+  files: number
+  shares: number
+  testcases: number
+  schedules: number
+  webhooks: number
+}
+
+/** Run50-C 用户资产移交结果 */
+export interface UserTransferResult {
+  ok: boolean
+  from_user_id: number
+  to_user_id: number
+  counts: UserAssetCounts
+}
+
 export interface ApiKeyItem {
   id: number
   name: string
