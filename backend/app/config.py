@@ -60,6 +60,12 @@ class Settings(BaseSettings):
     # 环境变量 DATASAIL_WEBHOOK_DELIVERY_RETENTION_DAYS
     webhook_delivery_retention_days: int = Field(default=30, ge=0)
 
+    # Run48-B：数据源测试日志保留窗口（天）：调度器每日自动清理早于该窗口的
+    # datasource_test_log 记录（测试连接历史只增不删的兜底；Run42-D 起每次测试
+    # 成功/失败都落行，活跃数据源长期运行库无界膨胀）。0 = 关闭自动清理。
+    # 环境变量 DATASAIL_DATASOURCE_TEST_LOG_RETENTION_DAYS 可覆盖部署默认
+    datasource_test_log_retention_days: int = Field(default=90, ge=0)
+
     # Q2 数据保留窗口（天）：调度器每日自动清理早于该窗口的运行历史与过期分享。
     # 0 = 关闭自动清理（仅保留手动 cleanup 接口）。环境变量 DATASAIL_DATA_RETENTION_DAYS
     data_retention_days: int = Field(default=90, ge=0)
