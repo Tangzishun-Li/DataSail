@@ -370,8 +370,48 @@ class FlowTestCase(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
 
+    # Run49-D：运行历史（每次 run / run-all 落一条，只增不删；随用例删除
+    # ORM 级联清理——SQLite 默认不启用 FK 级联，必须靠 relationship cascade 保证，
+    # 与 DataSource.test_logs / Flow.webhook.deliveries 同级联模式）
+    runs: Mapped[list["FlowTestCaseRun"]] = relationship(
+        back_populates="case", cascade="all, delete-orphan"
+    )
+
     flow: Mapped[Flow] = relationship(back_populates="testcases")
     owner: Mapped[User | None] = relationship()
+
+
+class FlowTestCaseRun(Base):
+    """测试用例运行历史（Run49-D）：每次 run / run-all 落一条，回归结果可追溯。
+
+    解决「只有最近一次结果（last_pass/last_run_at，W3）、何时开始失败/失败几次/
+    每次差异多少无从追」的断点，与数据源侧 datasource_test_log（Run42-D）对称：
+
+    - 单用例 run 与 run-all 回归每次执行落一条（与写 last_pass 同一事务提交，
+      成功/失败/执行异常均插入）；
+    - pass 为本次结果（列名 pass 是 SQL 关键字，Python 侧属性名用 pass_ 规避）；
+    - error 存失败原因：执行错误原文，或对比失败的首条差异摘要（成功为空串；
+      落库前截断到 2000 字符，防超长错误撑爆行，同 Run42-D 截断保护思路）；
+    - params 为执行时参数快照（JSON，回看「当时用什么参数跑的」）；
+    - row_count 为输出记录数（执行异常为 0），duration_ms 为执行耗时；
+    - 历史只增不删（无 DELETE 端点）。保留策略 TODO：与 settings_store retention
+      体系对齐后按 created_at 清理（参考 Run48-B datasource_test_log_cleanup），
+      不在 Run49-D 范围。
+    """
+
+    __tablename__ = "flow_testcase_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    case_id: Mapped[int] = mapped_column(ForeignKey("flow_testcases.id"), index=True)
+    flow_id: Mapped[int] = mapped_column(ForeignKey("flows.id"), index=True)
+    params: Mapped[dict] = mapped_column(JSON, default=dict)  # 执行时参数快照
+    pass_: Mapped[bool] = mapped_column("pass", Boolean)  # 本次结果（列名 pass）
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)  # 失败原因（成功为 NULL/空）
+    row_count: Mapped[int] = mapped_column(Integer, default=0)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
+
+    case: Mapped[FlowTestCase] = relationship(back_populates="runs")
 
 
 class FlowWebhook(Base):
