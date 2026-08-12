@@ -7,7 +7,7 @@ from typing import Callable
 
 from pydantic import ValidationError
 
-from .dsl import Edge, Flow, Node, SqlSourceConfig, SubflowConfig, WindowConfig
+from .dsl import Edge, Flow, Node, NotifyConfig, SqlSourceConfig, SubflowConfig, WindowConfig
 
 VALIDATE_RULE_TYPES = ("not_null", "type", "range", "enum", "regex")
 VALIDATE_EXPECT_TYPES = ("integer", "float", "string", "boolean")
@@ -122,6 +122,8 @@ def _node_checks(flow: Flow) -> None:
             _check_validate_node(n)
         elif n.type == "window":
             validate_window_node(n, incoming_edges(flow, n.id))
+        elif n.type == "notify":
+            validate_notify_node(n)
 
 
 MOCK_TYPES = {"string", "number", "date", "bool"}
@@ -231,6 +233,21 @@ def validate_window_node(n: Node, edges: list[Edge]) -> None:
         raise DslValidationError(f"窗口函数节点「{n.label or n.id}」配置非法: {exc}") from exc
     except ValueError as exc:
         raise DslValidationError(f"窗口函数节点「{n.label or n.id}」配置非法: {exc}") from exc
+
+
+def validate_notify_node(n: Node) -> None:
+    """消息推送节点（B4）：channel 合法 + max_messages 范围。
+
+    url / template 允许为空保存（与 http_source 的 url 行为一致，运行期空配置
+    由 execute_notify 跳过推送并 warning 说明）；这里只拦截结构性非法配置，
+    由上层转 422 友好信息。
+    """
+    try:
+        NotifyConfig(**n.config)
+    except ValidationError as exc:
+        raise DslValidationError(f"消息推送节点「{n.label or n.id}」配置非法: {exc}") from exc
+    except ValueError as exc:
+        raise DslValidationError(f"消息推送节点「{n.label or n.id}」配置非法: {exc}") from exc
 
 
 # ---------- B5 子流程节点 ----------

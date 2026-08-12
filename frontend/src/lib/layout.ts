@@ -18,6 +18,7 @@ export const NODE_SIZE: Record<string, { w: number; h: number }> = {
   excel_source: { w: 200, h: 96 },
   validate: { w: 200, h: 96 },
   subflow: { w: 200, h: 96 },
+  notify: { w: 200, h: 96 },
   note: { w: 224, h: 90 },
 }
 
