@@ -299,9 +299,11 @@ export default function FlowsPage() {
   const [sharesOpen, setSharesOpen] = useState(false)
   /** X2：版本历史弹窗（流程卡菜单入口）——版本列表 + 当前版本标记 + diff 对比 + 一键回滚 */
   const [versionsFlow, setVersionsFlow] = useState<FlowItem | null>(null)
-  const [flowVersions, setFlowVersions] = useState<{ version: string; created_at: string | null }[]>([])
+  const [flowVersions, setFlowVersions] = useState<{ version: string; created_at: string | null; note?: string | null }[]>([])
   /** X2：回滚二次确认（仿删除确认弹窗样式） */
   const [rollbackTarget, setRollbackTarget] = useState<{ flow: FlowItem; version: string } | null>(null)
+  /* Run42-C：回滚确认弹窗的可选版本说明（缺省服务端自动「回滚至 vX」） */
+  const [rollbackNote, setRollbackNote] = useState('')
   const [importing, setImporting] = useState(false)
   const importRef = useRef<HTMLInputElement>(null)
   /** Run41-F 通知按流程订阅：弹窗（流程列表多选 + 保存）；按钮角标显示当前订阅数 */
@@ -535,7 +537,7 @@ export default function FlowsPage() {
     setRollbackTarget(null)
     if (!t) return
     try {
-      const r = await flowApi.rollback(t.flow.id, t.version)
+      const r = await flowApi.rollback(t.flow.id, t.version, rollbackNote.trim() || undefined)
       toast.success(`已回滚到 ${t.version} 并发布为新版本 ${r.version}`)
       // 刷新弹窗内版本列表（current_version 标记随新版本移动）+ 列表卡片徽标
       const vs = await flowApi.versions(t.flow.id)
@@ -2077,14 +2079,35 @@ export default function FlowsPage() {
         />
       )}
 
-      {/* X2：回滚二次确认（仿删除确认样式）——回滚 = 覆盖当前 DSL 并发布 vN+1，历史版本保留 */}
+      {/* X2：回滚二次确认（仿删除确认样式）——回滚 = 覆盖当前 DSL 并发布 vN+1，历史版本保留；
+          Run42-C：版本说明可选，缺省服务端自动「回滚至 vX」 */}
       {rollbackTarget && (
         <ConfirmDialog
           title="回滚到此版本？"
-          message={`将流程「${rollbackTarget.flow.name}」回滚到 ${rollbackTarget.version}？回滚会用该版本的流程定义覆盖当前内容，并立即发布为新版本（历史版本原样保留，可随时再回滚）。`}
+          message={
+            <div className="space-y-2">
+              <p>
+                将流程「{rollbackTarget.flow.name}」回滚到 {rollbackTarget.version}？回滚会用该版本的流程定义覆盖当前内容，并立即发布为新版本（历史版本原样保留，可随时再回滚）。
+              </p>
+              <input
+                data-testid="run42c-rollback-note"
+                className="input w-full"
+                placeholder="版本说明（可选），不填默认「回滚至 vX」"
+                maxLength={500}
+                value={rollbackNote}
+                onChange={(e) => setRollbackNote(e.target.value)}
+              />
+            </div>
+          }
           confirmText="回滚并发布"
-          onConfirm={doRollback}
-          onClose={() => setRollbackTarget(null)}
+          onConfirm={() => {
+            setRollbackTarget(null)
+            doRollback()
+          }}
+          onClose={() => {
+            setRollbackTarget(null)
+            setRollbackNote('')
+          }}
         />
       )}
 

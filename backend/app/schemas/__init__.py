@@ -416,6 +416,15 @@ class DebugRunRequest(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+# Run42-C 发布版本备注：发布/回滚请求体可选 note（500 字符内；超长 → 422）
+class PublishRequest(BaseModel):
+    note: str | None = Field(default=None, max_length=500)
+
+
+class RollbackRequest(BaseModel):
+    note: str | None = Field(default=None, max_length=500)
+
+
 def _validate_allow_ips(v: list[str] | None) -> list[str] | None:
     """Run29-E 来源 IP 白名单条目校验：每条须为合法 IPv4 地址或 IPv4 CIDR，非法 → 422。
 
