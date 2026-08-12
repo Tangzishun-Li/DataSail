@@ -15,6 +15,8 @@
 """
 from __future__ import annotations
 
+from typing import Any, Literal
+
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from sqlalchemy.orm import Session
 
@@ -93,10 +95,55 @@ def _visible(db: Session, user: User):
     return q
 
 
+def _like_pattern(s: str) -> str:
+    """LIKE 模糊模式：转义通配符 %/_ 与转义符本身（escape='\\'），按字面量匹配。
+
+    Run49-A：与 runs.py / notifications.py 的 _escape_like 同款实现——关键词含
+    %/_/\\ 时按字面匹配，防通配符注入（搜「100%」不会退化成匹配全部）。
+    """
+    escaped = s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+# Run49-A：文件列表排序白名单（sort 参数），非法值由 FastAPI Literal 校验返回 422
+_FILE_SORT_COLUMNS: dict[str, Any] = {
+    "filename": FileAsset.filename,
+    "created_at": FileAsset.created_at,
+    "size": FileAsset.size,
+}
+
+
+def _files_order_by(sort: str | None, order: str | None) -> tuple[Any, ...]:
+    """sort/order → ORDER BY 表达式。默认 created_at desc——上传即创建、时间单调
+    递增，与原来的 id desc 序等价，无参请求行为不变（Run49-A 验收口径）。"""
+    col = _FILE_SORT_COLUMNS[sort or "created_at"]
+    return (col.desc() if order != "asc" else col.asc(),)
+
+
 @router.get("")
-def list_files(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def list_files(
+    keyword: str | None = Query(
+        default=None,
+        max_length=128,
+        description="Run49-A 文件名 LIKE 子串匹配（%/_/\\\\ 转义按字面量；空串/纯空白等同不传）",
+    ),
+    sort: Literal["filename", "created_at", "size"] | None = Query(
+        default=None,
+        description="Run49-A 排序字段白名单：filename / created_at / size（默认 created_at）",
+    ),
+    order: Literal["asc", "desc"] | None = Query(
+        default=None,
+        description="Run49-A 排序方向：asc / desc（默认 desc）",
+    ),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """文件列表（Run49-A 搜索 + 排序）。归属隔离沿 _visible 口径不变：
+    keyword 只过滤当前用户可见的文件，sort 只在可见集内生效。"""
     q = _visible(db, user)
-    assets = q.order_by(FileAsset.id.desc()).all()
+    if keyword is not None and keyword.strip():
+        q = q.filter(FileAsset.filename.ilike(_like_pattern(keyword.strip()), escape="\\"))
+    assets = q.order_by(*_files_order_by(sort, order)).all()
     counts = _file_ref_counts(db, user)
     rows = [_row(a) for a in assets]
     for row in rows:

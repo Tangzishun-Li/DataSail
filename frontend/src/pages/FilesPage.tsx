@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { filesApi, getMe } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { CardListSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
@@ -45,6 +45,62 @@ function RefBadge({ count }: { count: number }) {
   )
 }
 
+/* ---------- Run49-A 文件列表排序（服务端 sort/order 参数；三态循环 升序→降序→取消） ---------- */
+type FileSortKey = 'filename' | 'created_at' | 'size'
+type FileSortDir = 'asc' | 'desc'
+type FileSortState = { key: FileSortKey; dir: FileSortDir } | null
+const FILE_SORT_COLUMNS: { key: FileSortKey; label: string }[] = [
+  { key: 'filename', label: '文件名' },
+  { key: 'created_at', label: '上传时间' },
+  { key: 'size', label: '大小' },
+]
+
+/** 排序条按钮（Run35-E 流程列表 / Run25-D 数据源列表同款交互：点击 升序→降序→取消 循环） */
+function FileSortBar({ sort, onToggle }: { sort: FileSortState; onToggle: (k: FileSortKey) => void }) {
+  return (
+    <div data-testid="files-sort-bar" className="flex flex-wrap items-center gap-1.5">
+      <span className="mr-1 text-[11px] text-[var(--text-3)]">排序</span>
+      {FILE_SORT_COLUMNS.map((col) => {
+        const active = sort?.key === col.key
+        const dir = active ? sort!.dir : null
+        const sortLabel = active ? `，当前${dir === 'asc' ? '升序' : '降序'}` : ''
+        return (
+          <button
+            key={col.key}
+            type="button"
+            data-testid={`files-sort-${col.key}`}
+            onClick={() => onToggle(col.key)}
+            aria-label={`按${col.label}排序${sortLabel}`}
+            aria-pressed={active}
+            title={
+              !active
+                ? `按${col.label}排序`
+                : dir === 'asc'
+                  ? `按${col.label}排序（当前升序，再次点击降序）`
+                  : `按${col.label}排序（当前降序，再次点击取消）`
+            }
+            className={`inline-flex cursor-pointer select-none items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+              active
+                ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--bg-card)] text-[var(--text-2)] hover:border-[var(--text-3)]'
+            }`}
+          >
+            {col.label}
+            {active && (
+              <span
+                aria-label={`排序指示：按${col.label}${dir === 'asc' ? '升序' : '降序'}`}
+                className="text-[9px] leading-none text-[var(--accent)]"
+              >
+                {dir === 'asc' ? '▲' : '▼'}
+              </span>
+            )}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 /** Run48-E 文件资产治理页：统计条 + 批量清理无引用文件 + 列表（预览/删除保护）。 */
 export default function FilesPage() {
   const [items, setItems] = useState<FileAsset[]>([])
@@ -63,12 +119,38 @@ export default function FilesPage() {
   const [isAdmin] = useState(() => getMe()?.is_admin ?? false)
   const [confirmCleanup, setConfirmCleanup] = useState(false)
   const [cleaning, setCleaning] = useState(false)
+  // Run49-A：文件名搜索（≥1 字 300ms 防抖，服务端 keyword 过滤）+ 排序（服务端 sort/order，三态循环）
+  const [query, setQuery] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState('')
+  const [sort, setSort] = useState<FileSortState>(null)
+  const onSortToggle = (key: FileSortKey) => {
+    setSort((s) => {
+      if (!s || s.key !== key) return { key, dir: 'asc' }
+      if (s.dir === 'asc') return { key, dir: 'desc' }
+      return null
+    })
+  }
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQuery(query), 300)
+    return () => clearTimeout(t)
+  }, [query])
+  /** Esc / 清空按钮即时复原（不等防抖） */
+  const clearSearch = () => {
+    setQuery('')
+    setDebouncedQuery('')
+  }
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true)
     setLoadError('')
     try {
-      const [list, st] = await Promise.all([filesApi.list(), filesApi.stats()])
+      const [list, st] = await Promise.all([
+        filesApi.list({
+          ...(debouncedQuery.trim() ? { keyword: debouncedQuery.trim() } : {}),
+          ...(sort ? { sort: sort.key, order: sort.dir } : {}),
+        }),
+        filesApi.stats(),
+      ])
       setItems(list)
       setStats(st)
     } catch (err: any) {
@@ -76,10 +158,10 @@ export default function FilesPage() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [debouncedQuery, sort])
   useEffect(() => {
     load()
-  }, [])
+  }, [load])
 
   const openPreview = async (f: FileAsset) => {
     setPreviewFile(f)
@@ -188,15 +270,72 @@ export default function FilesPage() {
         </div>
       </div>
 
+      {/* Run49-A：搜索框（≥1 字 300ms 防抖，Esc/清空即时复原）+ 排序条（三键三态循环，与搜索叠加） */}
+      {(items.length > 0 || debouncedQuery.trim()) && (
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <div className="relative">
+            <svg
+              aria-hidden="true"
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+              width="12"
+              height="12"
+              viewBox="0 0 16 16"
+              fill="none"
+            >
+              <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+              <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+            <input
+              data-testid="files-search-input"
+              className={`input w-56 pl-7 ${query ? 'pr-7' : ''}`}
+              placeholder="搜索文件名…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') clearSearch()
+              }}
+            />
+            {query && (
+              <button
+                type="button"
+                data-testid="files-search-clear"
+                onClick={clearSearch}
+                title="清空搜索"
+                aria-label="清空搜索"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+              >
+                <svg width="9" height="9" viewBox="0 0 9 9" fill="none">
+                  <path d="M2 2L7 7M7 2L2 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+              </button>
+            )}
+          </div>
+          <FileSortBar sort={sort} onToggle={onSortToggle} />
+        </div>
+      )}
+
       {loading && items.length === 0 ? (
         <CardListSkeleton count={4} />
       ) : loadError && items.length === 0 ? (
         <LoadError message={`文件列表加载失败：${loadError}`} onRetry={load} />
       ) : items.length === 0 ? (
-        <EmptyState
-          title="还没有文件资产"
-          description="在流程编辑器的 Excel/CSV 节点属性面板上传 .xlsx / .xlsm / .csv 文件后，会出现在这里。"
-        />
+        debouncedQuery.trim() ? (
+          <EmptyState
+            dataTestId="file-search-empty"
+            title="没有找到匹配的文件"
+            description={`没有文件名包含「${debouncedQuery.trim()}」的文件，换个关键词试试。`}
+            action={
+              <button type="button" className="btn" onClick={clearSearch}>
+                清空搜索
+              </button>
+            }
+          />
+        ) : (
+          <EmptyState
+            title="还没有文件资产"
+            description="在流程编辑器的 Excel/CSV 节点属性面板上传 .xlsx / .xlsm / .csv 文件后，会出现在这里。"
+          />
+        )
       ) : (
         <div className="card ds-fade-in overflow-x-auto rounded-[14px]">
           <table className="tbl">
