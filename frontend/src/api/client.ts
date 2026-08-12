@@ -26,6 +26,7 @@ import type {
   ApiKeyUsageItem,
   ApiKeyRunList,
   DeliveryList,
+  WebhookDeliveryDetail,
 } from '../types'
 
 const TOKEN_KEY = 'datasail_token'
@@ -684,6 +685,10 @@ export const webhookApi = {
       `/api/flows/${flowId}/webhook/deliveries/${deliveryId}/retry`,
       { method: 'POST', timeoutMs: 60000 }
     ),
+  /** Run37-C：投递详情——单条完整记录（含请求体快照 request_body 与调用方 IP，
+   * 列表端点保持轻量不含这两项，详情弹窗按需拉取） */
+  deliveryDetail: (flowId: number, deliveryId: number) =>
+    api<WebhookDeliveryDetail>(`/api/flows/${flowId}/webhook/deliveries/${deliveryId}`),
 }
 
 export const apiKeyApi = {
