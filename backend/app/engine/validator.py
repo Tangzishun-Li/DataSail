@@ -7,7 +7,10 @@ from typing import Callable
 
 from pydantic import ValidationError
 
-from .dsl import Edge, Flow, Node, NotifyConfig, SqlSourceConfig, SubflowConfig, WindowConfig
+from .dsl import (
+    Edge, Flow, Node, NotifyConfig, SCRIPT_CODE_MAX_LEN, SqlSourceConfig,
+    SubflowConfig, WindowConfig,
+)
 
 VALIDATE_RULE_TYPES = ("not_null", "type", "range", "enum", "regex")
 VALIDATE_EXPECT_TYPES = ("integer", "float", "string", "boolean")
@@ -124,6 +127,8 @@ def _node_checks(flow: Flow) -> None:
             validate_window_node(n, incoming_edges(flow, n.id))
         elif n.type == "notify":
             validate_notify_node(n)
+        elif n.type == "script":
+            _check_script_node(n)
 
 
 MOCK_TYPES = {"string", "number", "date", "bool"}
@@ -248,6 +253,26 @@ def validate_notify_node(n: Node) -> None:
         raise DslValidationError(f"消息推送节点「{n.label or n.id}」配置非法: {exc}") from exc
     except ValueError as exc:
         raise DslValidationError(f"消息推送节点「{n.label or n.id}」配置非法: {exc}") from exc
+
+
+def _check_script_node(n: Node) -> None:
+    """脚本节点（Run40-A）：code 必填（非空字符串）且长度 ≤ 20KB。
+
+    兼容存量：expressions 非空（旧版逐条表达式）视为合法，不强制 code。
+    code 与 expressions 同时存在时运行期以 code 优先。
+    """
+    label = n.label or n.id
+    cfg = n.config or {}
+    code = cfg.get("code")
+    expressions = cfg.get("expressions")
+    if code is not None and not isinstance(code, str):
+        raise DslValidationError(f"脚本节点「{label}」的 code 必须是字符串")
+    if isinstance(code, str) and len(code) > SCRIPT_CODE_MAX_LEN:
+        raise DslValidationError(
+            f"脚本节点「{label}」的代码超过长度上限（{SCRIPT_CODE_MAX_LEN} 字符）"
+        )
+    if not expressions and not (isinstance(code, str) and code.strip()):
+        raise DslValidationError(f"脚本节点「{label}」需要填写 Python 代码（code）")
 
 
 # ---------- B5 子流程节点 ----------

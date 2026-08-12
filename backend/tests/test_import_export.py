@@ -316,7 +316,7 @@ def test_import_scrubs_sensitive_config(client):
     # 在 script 节点 config 里塞一个敏感键（恶意/误导出文件）
     dsl["nodes"].append({
         "id": "n3", "type": "script", "label": "脚本",
-        "config": {"expressions": [], "api_secret": "sk-123456", "password": "hunter2"},
+        "config": {"expressions": [{"as": "x", "expr": "1"}], "api_secret": "sk-123456", "password": "hunter2"},
     })
     dsl["edges"].append({"id": "e2", "source": "n2", "target": "n3"})
 
@@ -438,7 +438,7 @@ def test_import_preview_reports_sensitive_scrub(client):
     dsl = _make_flow_dsl(None)
     dsl["nodes"].append({
         "id": "n3", "type": "script", "label": "脚本",
-        "config": {"expressions": [], "api_secret": "sk-123456", "password": "hunter2"},
+        "config": {"expressions": [{"as": "x", "expr": "1"}], "api_secret": "sk-123456", "password": "hunter2"},
     })
     dsl["edges"].append({"id": "e2", "source": "n2", "target": "n3"})
     pkg = {"format": "datasail-flow", "flow": {"name": "带敏感", "dsl": dsl}}
@@ -599,7 +599,7 @@ def test_share_view_does_not_leak_credentials(client):
     dsl = _make_flow_dsl(1)
     dsl["nodes"].append({
         "id": "n3", "type": "script", "label": "脚本",
-        "config": {"expressions": [], "access_token": "sk-live-abc", "db_password": "p@ss"},
+        "config": {"expressions": [{"as": "x", "expr": "1"}], "access_token": "sk-live-abc", "db_password": "p@ss"},
     })
     dsl["edges"].append({"id": "e2", "source": "n2", "target": "n3"})
     r = client.post("/api/flows", json={"name": "敏感流程", "dsl": dsl}, headers=_auth(token))

@@ -34,6 +34,8 @@ interface Props {
   flowId?: number
   /** B5：流程列表（子流程属性面板下拉候选） */
   flows?: { id: number; name: string }[]
+  /** Run40-A：当前节点最近一次试运行的失败信息（node_status=error 的 node_errors 原文；脚本节点据此红框 + 行号提示） */
+  nodeError?: string
 }
 
 /* ---------- 基础控件 ---------- */
@@ -129,7 +131,7 @@ function Input({
   return (
     <Field label={label || ''} hint={hint}>
       <input
-        className={`input ${mono ? 'font-mono text-xs' : ''} ${error ? '!border-[var(--danger)]' : ''}`}
+        className={`input ${mono ? 'font-mono text-xs' : ''} ${error ? 'input-danger' : ''}`}
         type={type}
         value={value ?? ''}
         placeholder={placeholder}
@@ -492,6 +494,82 @@ function JsonArea({
         </div>
       )}
     </Field>
+  )
+}
+
+/* ---------- Run40-A：脚本节点代码编辑器 ---------- */
+
+/** 旧版 expressions → Python 代码迁移：逐条翻译为顺序赋值（保持「后一条可用前一条」语义）。 */
+function migrateExpressionsToCode(exprs: any[]): string {
+  const lines: string[] = ['out = []', 'for r in data:', '    r2 = dict(r)']
+  for (const e of exprs || []) {
+    if (e && typeof e.as_ === 'string' && typeof e.expr === 'string') {
+      lines.push(`    r2[${JSON.stringify(e.as_)}] = ${e.expr}`)
+    }
+  }
+  lines.push('    out.append(r2)', 'data = out')
+  return lines.join('\n')
+}
+
+function ScriptEditor({
+  cfg,
+  patchCfg,
+  nodeError,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  nodeError?: string
+}) {
+  const code = typeof cfg.code === 'string' ? cfg.code : ''
+  const exprs: any[] = cfg.expressions ?? []
+  const legacyOnly = !code.trim() && exprs.length > 0
+  // 试运行失败行号：CodeError line N: msg / CodeError: line N: msg → 提取 N 展示「第 N 行」
+  const lineMatch = nodeError ? /CodeError[:\s]+line\s+(\d+)/i.exec(nodeError) : null
+  const errLine = lineMatch ? parseInt(lineMatch[1], 10) : null
+
+  return (
+    <div className="space-y-2">
+      {legacyOnly && (
+        <div className="rounded-md border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-warn)]">
+          该节点是旧版表达式脚本（{exprs.length} 条，只读展示）。
+          <button
+            type="button"
+            className="ml-1.5 underline underline-offset-2 hover:text-[var(--text)]"
+            onClick={() => patchCfg({ code: migrateExpressionsToCode(exprs) })}
+          >
+            转为 Python 代码
+          </button>
+          （转换后 code 优先执行，清空代码可回退表达式模式）
+        </div>
+      )}
+      <Field
+        label="Python 代码（输入 data / 输出 data）"
+        hint="data 为上游数据帧（list[dict]，无上游时为空数组）；params 为「开始」节点参数。最终把结果赋给 data。白名单内置函数：len/str/int/float/bool/abs/min/max/sum/sorted/list/dict/set/zip/enumerate/round/range/any/all/type/repr/map/filter/pow/print 等；禁止 import/open/exec/eval/compile 与文件/网络访问。执行超时 2 秒，输出上限 1 万行；出错显示「CodeError line N: 原因」。"
+      >
+        <textarea
+          data-testid="script-code-editor"
+          spellCheck={false}
+          className={`input w-full resize-y font-mono !text-[12px] leading-relaxed ${nodeError ? 'input-danger' : ''}`}
+          rows={14}
+          value={code}
+          placeholder={'result = []\nfor r in data:\n    result.append({**r, "gross": r["price"] * r["qty"]})\ndata = result'}
+          onChange={(e) => patchCfg({ code: e.target.value })}
+        />
+      </Field>
+      {nodeError && (
+        <div
+          data-testid="script-error-hint"
+          className="rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-danger)]"
+        >
+          {errLine != null && (
+            <span className="mr-1.5 inline-flex items-center rounded bg-[var(--danger)]/20 px-1.5 py-px font-mono text-[10px]">
+              第 {errLine} 行
+            </span>
+          )}
+          {nodeError}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -1426,7 +1504,7 @@ function SqlSourceEditor({
 
 /* ---------- 主面板 ---------- */
 
-export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes, upstreamFields = [], schemasByNode, flowId, flows: flowsProp }: Props) {
+export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes, upstreamFields = [], schemasByNode, flowId, flows: flowsProp, nodeError }: Props) {
   const data = node?.data as RFNodeData | undefined
   const cfg = useMemo(() => data?.config || {}, [data?.config])
   const [datasources, setDatasources] = useState<{ id: number; name: string; db_type: string; tags?: string[] }[]>([])
@@ -1798,16 +1876,7 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
 
           {nodeType === 'constant' && <ConstantEditor cfg={cfg} patchCfg={patchCfg} />}
 
-          {nodeType === 'script' && (
-            <JsonArea
-              label="计算表达式（顺序执行，可用前一条结果）"
-              value={cfg.expressions ?? []}
-              onChange={(v) => patchCfg({ expressions: v })}
-              rows={8}
-              placeholder='[{"as": "gross", "expr": "price * qty"}, {"as": "tax", "expr": "gross * 0.06"}]'
-              hint="expr 可引用记录字段、开始节点参数与内置函数；每条按顺序求值，后一条可引用前一条产出的字段。"
-            />
-          )}
+          {nodeType === 'script' && <ScriptEditor cfg={cfg} patchCfg={patchCfg} nodeError={nodeError} />}
 
           {nodeType === 'validate' && (
             <ValidateEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
@@ -1892,7 +1961,7 @@ function StartEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p
         <div key={i} className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2.5">
           <div className="mb-2 flex items-center gap-1.5">
             <input
-              className={`input flex-1 font-mono text-xs ${!p.name.trim() ? '!border-[var(--danger)]' : ''}`}
+              className={`input flex-1 font-mono text-xs ${!p.name.trim() ? 'input-danger' : ''}`}
               placeholder="参数名"
               value={p.name}
               onChange={(e) => update(i, { name: e.target.value })}

@@ -632,7 +632,7 @@ export const NODE_META: Record<NodeType, NodeMeta> = {
   join: { label: '表连接', color: '#06b6d4', category: 'process', description: '按 key 合并两个上游结果（inner/left）' },
   union: { label: '集合运算', color: '#14b8a6', category: 'process', description: '多路输入合并/交集/差集' },
   transform: { label: '数据转换', color: '#22c55e', category: 'process', description: '过滤/映射/聚合/去重/计算/排序/分页' },
-  script: { label: '脚本计算', color: '#84cc16', category: 'process', description: '逐条表达式顺序求值，后一条可用前一条结果（专业模式）' },
+  script: { label: '脚本', color: '#84cc16', category: 'process', description: '自定义 Python 代码处理上游数据（受限沙箱：白名单函数、2 秒超时、1 万行上限）' },
   branch: { label: '条件分支', color: '#f59e0b', category: 'process', description: 'if/else 路由（是/否出边）' },
   chart: { label: '图表', color: '#f472b6', category: 'output', description: '数据聚合后直接出图（柱状/折线/饼图）' },
 
