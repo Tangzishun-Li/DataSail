@@ -1612,8 +1612,8 @@ export default function FlowEditorPage() {
                 <RibbonTool icon={RIBBON_ICONS.clock} label="定时任务" onClick={() => navigate('/schedules')} />
               </RibbonGroup>
               <RibbonGroup>
-                {/* Run 13：测试用例集（一键回归） */}
-                <RibbonTool icon={RIBBON_ICONS.vial} label="测试用例" onClick={() => setTestcasesOpen(true)} />
+                {/* Run 13：测试用例集（一键回归）；Run45-C：导出/导入 JSON */}
+                <RibbonTool icon={RIBBON_ICONS.vial} label="测试用例" testid="ribbon-testcases" onClick={() => setTestcasesOpen(true)} />
                 {/* Run 13：Webhook 触发 */}
                 <RibbonTool icon={RIBBON_ICONS.webhook} label="Webhook" onClick={() => setWebhookOpen(true)} />
               </RibbonGroup>
@@ -3446,6 +3446,9 @@ function TestCasesDialog({
   const [regressing, setRegressing] = useState(false)
   const [result, setResult] = useState<{ total: number; passed: number; failed: number; results: any[] } | null>(null)
   const [err, setErr] = useState('')
+  /* ---------- Run45-C：用例集导出 / 导入（跨实例迁移 JSON） ---------- */
+  const [importing, setImporting] = useState(false)
+  const importFileRef = useRef<HTMLInputElement>(null)
 
   const load = async () => {
     setErr('')
@@ -3515,6 +3518,61 @@ function TestCasesDialog({
     }
   }
 
+  /* ---------- Run45-C：导出 JSON（blob 下载，文件名 {flow}_{ts}_testcases.json） ---------- */
+  const exportJson = async () => {
+    setErr('')
+    try {
+      const data = await testcaseApi.exportJson(flowId)
+      const safeName = (data.flow_name || `flow${flowId}`).replace(/[\\/:*?"<>|]/g, '_')
+      const ts = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${safeName}_${ts}_testcases.json`
+      a.click()
+      URL.revokeObjectURL(url)
+      flash(true, `已导出 ${data.cases.length} 个用例（${a.download}），可在其他实例导入恢复`)
+    } catch (e: any) {
+      setErr(e.message || '导出失败')
+    }
+  }
+
+  /* ---------- Run45-C：导入 JSON（文件选择 → 解析校验 → 结果提示 → 刷新列表） ---------- */
+  const onImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = '' // 允许重复选择同一文件
+    if (!file) return
+    setErr('')
+    setImporting(true)
+    try {
+      const text = await file.text()
+      let payload: any
+      try {
+        payload = JSON.parse(text)
+      } catch (parseErr: any) {
+        setErr(`导入失败：JSON 解析错误（${parseErr.message}）`)
+        return
+      }
+      if (!payload || typeof payload !== 'object' || !Array.isArray(payload.cases)) {
+        setErr('导入失败：文件格式不正确，缺少 cases 数组（请使用「导出 JSON」生成的文件）')
+        return
+      }
+      const r = await testcaseApi.importCases(flowId, { cases: payload.cases })
+      await load() // 先刷新列表（load 会清 err，结果提示放最后渲染）
+      const summary = `导入完成：成功 ${r.imported} / 跳过 ${r.skipped} / 失败 ${r.errors.length}`
+      if (r.errors.length > 0) {
+        setErr(`${summary}（${r.errors.map((x) => `${x.name || '(未命名)'}：${x.reason}`).join('；')}）`)
+      } else {
+        flash(true, summary)
+      }
+    } catch (e: any) {
+      setErr(e.message || '导入失败')
+    } finally {
+      setImporting(false)
+    }
+  }
+
   return (
     <Modal title="测试用例集（保存参数 + 期望输出，一键回归）" width={760} onClose={onClose}>
       <div className="space-y-3">
@@ -3545,6 +3603,14 @@ function TestCasesDialog({
           <button onClick={runAll} disabled={regressing || !cases?.length} className="btn btn-primary text-[11px]">
             {regressing ? '回归中…' : `一键回归（${cases?.length ?? 0} 个用例）`}
           </button>
+          {/* Run45-C：用例集导出/导入（跨实例迁移 JSON，回归资产可携带） */}
+          <button onClick={exportJson} className="btn text-[11px]" data-testid="testcases-export-btn" title="导出全部用例为 JSON，可在其他实例导入恢复">
+            导出 JSON
+          </button>
+          <button onClick={() => importFileRef.current?.click()} disabled={importing} className="btn text-[11px]" data-testid="testcases-import-btn" title="从导出的 JSON 文件批量导入（同名覆盖更新）">
+            {importing ? '导入中…' : '导入 JSON'}
+          </button>
+          <input ref={importFileRef} type="file" accept=".json,application/json" className="hidden" data-testid="testcases-import-input" onChange={onImportFile} />
           {result && (
             <span className="text-[11px]">
               <span className="text-[var(--text-ok)]">{result.passed} 通过</span>

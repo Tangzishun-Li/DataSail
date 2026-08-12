@@ -804,6 +804,17 @@ export const testcaseApi = {
       `/api/flows/${flowId}/testcases/run-all`,
       { method: 'POST' }
     ),
+  /** Run45-C：用例集导出（跨实例迁移 JSON）——GET 返回 export 形状，前端转 blob 下载 */
+  exportJson: (flowId: number) =>
+    api<{ flow_id: number; flow_name: string; exported_at: string; schema_version: number; cases: { name: string; params: any; expected: any }[] }>(
+      `/api/flows/${flowId}/testcases/export`
+    ),
+  /** Run45-C：用例集导入（按名 upsert 覆盖更新）→ {imported, skipped, errors} */
+  importCases: (flowId: number, body: { cases: { name: string; params: any; expected?: any }[] }) =>
+    api<{ imported: number; skipped: number; errors: { name: string; reason: string }[] }>(
+      `/api/flows/${flowId}/testcases/import`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
 }
 
 /** Run 13：Webhook 触发运行；L1（Run 19）：投递签名密钥（轮换/撤销）；Run39-B：熔断计数 */
