@@ -11,6 +11,8 @@
   同受行数上限截断保护（截断时响应头 X-DataSail-Truncated 等提示）
 - 图表导出：?format=chart，流程最终输出为「图表」节点时返回 chart 配置 JSON（前端可直接渲染）
 - 运行历史：每次调用（含限流拒绝）写入 flow_runs 表，供「运行监控」查询
+- 字段投影：?fields=列1,列2（逗号分隔）仅保留 JSON 响应记录的指定列，未知列名忽略；
+  不传时行为与旧版完全一致（分页/CSV/chart/流式互不干扰）
 """
 from __future__ import annotations
 
@@ -45,7 +47,9 @@ router = APIRouter(prefix="/api/open", tags=["open"])
 logger = logging.getLogger(__name__)
 
 # 保留参数：不进入流程参数，用于控制端口行为本身
-_RESERVED = {"page", "page_size", "format", "output", "stream"}
+# Run35-C：fields 加入保留名单——GET 的 query string 即流程参数（design.md 契约），
+# fields 必须先剥离再走参数解析，否则会作为流程参数透传给引擎
+_RESERVED = {"page", "page_size", "format", "output", "stream", "fields"}
 
 # I5：流式输出/CSV 导出的行数上限（config.py 可配，默认 1 万行）。
 # stream=1 与 format=csv 均受此保护：超限只回前 N 行并提示（meta 或响应头）。
@@ -431,6 +435,36 @@ def _rebuild_output(records: list, wrapped: bool) -> Any:
     return records
 
 
+def _parse_fields(raw: str | None) -> list[str] | None:
+    """fields 参数 → 列名列表（逗号分隔，去空白，忽略空段）。None/空 → None（不投影）。"""
+    if raw is None or not raw.strip():
+        return None
+    fields = [f.strip() for f in raw.split(",") if f.strip()]
+    return fields or None
+
+
+def _project_row(row: Any, fields: list[str]) -> Any:
+    """单行记录投影：dict 仅保留 fields 中存在的键（未知列名忽略，不报错）；非 dict 行原样。"""
+    if not isinstance(row, dict):
+        return row
+    return {k: row[k] for k in fields if k in row}
+
+
+def _project_fields(value: Any, fields: list[str] | None) -> Any:
+    """按 fields 投影记录列（Run35-C）：裸 list 逐行投影；{records, count} 包装形状
+    投影 records 并重算 count（行数不变）；其它形状（chart 配置、标量）原样返回。
+    fields 为 None 时完全原样返回（向后兼容）。
+    """
+    if fields is None:
+        return value
+    if isinstance(value, list):
+        return [_project_row(r, fields) for r in value]
+    if isinstance(value, dict) and isinstance(value.get("records"), list):
+        records = [_project_row(r, fields) for r in value["records"]]
+        return {**value, "records": records, "count": len(records)}
+    return value
+
+
 def _paginate(output: Any, page: int | None, page_size: int | None) -> tuple[Any, dict]:
     """输出含记录列表时按 page/page_size 切片，返回 (新输出, meta 附加字段)。"""
     records, wrapped = _extract_records(output)
@@ -597,6 +631,7 @@ def _handle_open(
     page_size: int | None,
     output_node: str | None = None,
     stream: bool = False,
+    fields: list[str] | None = None,
 ) -> Response:
     api_key_id = caller[1].id if caller[0] == "key" else None
     # I5：stream 与分页互斥——在执行前快速失败，避免大结果集白跑一趟
@@ -773,6 +808,13 @@ def _handle_open(
             return _csv_response(rows, flow_id, version, total=total, truncated=True, run_id=run_id)
         return _csv_response(records, flow_id, version, run_id=run_id)
 
+    # Run35-C：fields 投影——仅作用于 JSON 响应（默认路径 + stream 路径）的记录列。
+    # CSV 导出已有自己的列收集逻辑（_to_csv 按 records 收集）、chart 配置非记录形状，
+    # 均不受影响；运行历史（上方 record_run）保持全量列，便于调试核对。
+    if fields is not None:
+        output = _project_fields(output, fields)
+        records, wrapped = _extract_records(output)
+
     # stream=1：Transfer-Encoding: chunked，行级边序列化边 flush（超限截断，meta 提示）
     if stream:
         return _stream_response(
@@ -819,6 +861,7 @@ def open_api_post(
     fmt: str | None = Query(default=None, alias="format"),
     output: str | None = Query(default=None, description="多输出端点：选取输出节点 id（Run 13）"),
     stream: bool = Query(default=False, description="流式输出：大结果集用 stream=1（超 1 万行截断，meta 提示；与 page/page_size 互斥）"),
+    fields: str | None = Query(default=None, description="JSON 响应字段投影：逗号分隔列名，仅保留记录中的指定列（未知列名忽略）"),
 ):
     # P3：公开触发端点请求体上限（DoS 防护）。Content-Length 头或已解析 body
     # 大小超限 → 413 Payload Too Large（与限流 429 区分：413 体量、429 频率）。
@@ -827,7 +870,8 @@ def open_api_post(
         check_trigger_body(request, body)
         remaining = _authorize(caller, flow_id, db, request, version)
         resp = _handle_open(
-            db, flow_id, version, body, caller, remaining, accept, fmt, page, page_size, output, stream
+            db, flow_id, version, body, caller, remaining, accept, fmt, page, page_size, output, stream,
+            fields=_parse_fields(fields),
         )
     except HTTPException as exc:
         # Run32-D：失败路径同样落审计（限流 429 / 下架 409 / 校验与执行错误 4xx/5xx），
@@ -863,9 +907,13 @@ def open_api_get(
     page = page_size = fmt = None
     output = None
     stream = False
+    fields = None
     for k, v in query.items():
         if k in _RESERVED:
-            if k == "page":
+            if k == "fields":
+                # Run35-C：保留参数，不进入流程参数；逗号分隔列名 → 投影列表
+                fields = _parse_fields(v)
+            elif k == "page":
                 try:
                     page = max(1, int(v))
                 except ValueError:
@@ -887,7 +935,8 @@ def open_api_get(
     try:
         remaining = _authorize(caller, flow_id, db, request, version)
         resp = _handle_open(
-            db, flow_id, version, params, caller, remaining, accept, fmt, page, page_size, output, stream
+            db, flow_id, version, params, caller, remaining, accept, fmt, page, page_size, output, stream,
+            fields=fields,
         )
     except HTTPException as exc:
         # Run32-D：失败路径同样落审计（限流 429 / 下架 409 / 校验与执行错误 4xx/5xx）
@@ -963,7 +1012,9 @@ def _generate_openapi(flow: Flow, dsl: dict, version: str) -> dict:
         "- 输出：`result` 为 `{records: [...], count: N}`，`meta` 含耗时与分页信息\n"
         "- 导出：`?format=csv` 或 `Accept: text/csv` 可将列表输出导出为 CSV\n"
         "- 大结果：`?stream=1` 流式输出（Transfer-Encoding: chunked），超 1 万行截断，"
-        "`meta` 返回 total/truncated/truncated_at；与分页互斥，CSV 导出同受行数上限保护"
+        "`meta` 返回 total/truncated/truncated_at；与分页互斥，CSV 导出同受行数上限保护\n"
+        "- 字段投影：`?fields=列1,列2`（逗号分隔）仅保留 JSON 响应记录的指定列，未知列名忽略，"
+        "不影响 CSV/chart/分页"
     )
     if not params:
         desc += "\n\n本流程未声明开始节点参数，直接调用即可。"
@@ -1024,6 +1075,13 @@ def _generate_openapi(flow: Flow, dsl: dict, version: str) -> dict:
             "description": "流式输出：大结果集用 stream=1（响应 Transfer-Encoding: chunked，超 1 万行截断，"
             "meta 返回 total/truncated/truncated_at；与 page/page_size 互斥）",
             "schema": {"type": "boolean"},
+        },
+        {
+            "name": "fields",
+            "in": "query",
+            "required": False,
+            "description": "JSON 响应字段投影：逗号分隔列名，仅保留记录中的指定列（未知列名忽略，不影响 CSV/chart/分页）",
+            "schema": {"type": "string"},
         },
     ]
 
