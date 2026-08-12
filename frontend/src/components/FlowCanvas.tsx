@@ -701,7 +701,8 @@ export default function FlowCanvas({
   )
 
   /* ---------- Run 13：试运行结果着色 + 连线动画 ----------
-   * node_status: ok → 绿边；error → 红边；未执行 → 灰（不覆盖 selected 高亮）。
+   * node_status: ok → 绿边；error → 红边；skipped（Run32-C：禁用跳过）→ 灰；未执行 → 灰
+   * （不覆盖 selected 高亮）。
    * 连边：全部执行成功时加流动动画（animated）；有失败节点时失败节点的下游边保持静态灰。
    * runResultOn=false（用户关闭「试运行结果」叠加）时等同于无结果：清掉着色与动画。
    */
@@ -727,7 +728,7 @@ export default function FlowCanvas({
           ...n,
           data: {
             ...d,
-            runStatus: st === 'ok' ? 'ok' : st === 'error' ? 'error' : undefined,
+            runStatus: st === 'ok' ? 'ok' : st === 'error' ? 'error' : st === 'skipped' ? 'skipped' : undefined,
             runError: errors[n.id],
             // K2：失败节点「AI 分析」入口回调（FlowNodeCard 只在 error 态渲染按钮）
             onExplainError: onExplainErrorProp,
@@ -1111,7 +1112,7 @@ export default function FlowCanvas({
 
   // 面板修改 → 同步画布 + DSL（用闭包取最新值，避免在 setState updater 内触发父组件更新）
   const updateNode = useCallback(
-    (id: string, patch: Partial<{ label: string; config: Record<string, any>; enabled: boolean }>) => {
+    (id: string, patch: Partial<{ label: string; config: Record<string, any>; disabled: boolean }>) => {
       pushHistory()
       const next = nodes.map((n) => (n.id === id ? { ...n, data: { ...(n.data as any), ...patch } } : n))
       setNodes(next)
@@ -1657,28 +1658,28 @@ export default function FlowCanvas({
     [setNodes, emit, onValidationError]
   )
 
-  /* ---------- Run21-D：节点禁用 / 启用（右键菜单项，作用于当前节点或整个选区） ----------
-   * 全禁 → 启用；全未禁 / 混合 → 全部禁用。语义变更（引擎跳过执行、输出透传），
-   * 进 undo 历史；状态存 data.enabled，随 DSL 顶层 enabled 字段持久化。
+  /* ---------- Run32-C：节点禁用 / 启用（右键菜单项，作用于当前节点或整个选区） ----------
+   * 全禁 → 启用；全未禁 / 混合 → 全部禁用。语义：禁用 = 引擎跳过执行 + 输出空帧 +
+   * 标记 skipped（不切断连线）。进 undo 历史；状态存 data.disabled，随 DSL 顶层 disabled 持久化。
    */
-  const toggleNodeEnabled = useCallback(
+  const toggleNodeDisabled = useCallback(
     (nodeIds: Set<string>) => {
       const ns = nodesRef.current
       const targets = ns.filter((n) => nodeIds.has(n.id))
       if (!targets.length) return
-      const allDisabled = targets.every((n) => (n.data as RFNodeData).enabled === false)
-      const enabled = allDisabled
+      const allDisabled = targets.every((n) => (n.data as RFNodeData).disabled === true)
+      const disabled = !allDisabled
       pushHistory()
       const next = ns.map((n) => {
         if (!nodeIds.has(n.id)) return n
         const d = n.data as RFNodeData
-        return { ...n, data: { ...d, enabled } }
+        return { ...n, data: { ...d, disabled } }
       })
       setNodes(next)
       emit(next, edgesRef.current)
       setCtxMenu(null)
       setConvertMenu(null)
-      if (onValidationError) onValidationError(enabled ? `已启用 ${targets.length} 个节点` : `已禁用 ${targets.length} 个节点`)
+      if (onValidationError) onValidationError(disabled ? `已禁用 ${targets.length} 个节点` : `已启用 ${targets.length} 个节点`)
     },
     [setNodes, emit, pushHistory, onValidationError]
   )
@@ -1802,10 +1803,10 @@ export default function FlowCanvas({
     return targets
   }, [selected])
 
-  /** W4 / Run21-D：锁定与禁用节点不参与位移（movers 排除），但参与几何参考（bbox 含其边界） */
+  /** W4 / Run32-C：锁定与禁用节点不参与位移（movers 排除），但参与几何参考（bbox 含其边界） */
   const isMovable = useCallback((n: Node) => {
     if (lockedRef.current[n.id]) return false
-    if ((n.data as RFNodeData).enabled === false) return false
+    if ((n.data as RFNodeData).disabled === true) return false
     return true
   }, [])
 
@@ -2685,8 +2686,8 @@ export default function FlowCanvas({
               ? selNodes
               : [...selNodes, nodes.find((n) => n.id === ctxMenu.nodeId)].filter((n): n is Node => Boolean(n))
             const allLocked = targets.length > 0 && targets.every((n) => lockedRef.current[n.id])
-            // Run21-D：菜单「禁用/启用」作用于整个选区（全禁 → 启用；其余 → 禁用）
-            const allDisabled = targets.length > 0 && targets.every((n) => (n.data as RFNodeData).enabled === false)
+            // Run32-C：菜单「禁用/启用」作用于整个选区（全禁 → 启用；其余 → 禁用）
+            const allDisabled = targets.length > 0 && targets.every((n) => (n.data as RFNodeData).disabled === true)
             return (
           <div
             className="ds-pop fixed z-50 w-44 overflow-hidden rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_92%,transparent)] py-1 shadow-[0_16px_48px_rgba(0,0,0,0.6),0_2px_8px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.05)] backdrop-blur-xl"
@@ -2707,10 +2708,10 @@ export default function FlowCanvas({
               </svg>
               {allLocked ? '解锁' : '锁定'}
             </button>
-            {/* Run21-D：禁用/启用（跳过执行 + 输出透传；语义变更进 undo 历史） */}
+            {/* Run32-C：禁用/启用（跳过执行 + 输出空帧 + skipped 标记；语义变更进 undo 历史） */}
             <button
               data-testid="menu-toggle-enabled"
-              onClick={() => toggleNodeEnabled(new Set(targets.map((n) => n.id)))}
+              onClick={() => toggleNodeDisabled(new Set(targets.map((n) => n.id)))}
               className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
             >
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">

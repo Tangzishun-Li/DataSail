@@ -687,6 +687,8 @@ def debug_run(
             "warning": df.warning,
             # W8：该节点本次是否使用示例数据（mock）模式（试运行「示例数据」徽标）
             "mocked": result.node_mocked.get(nid, False),
+            # Run32-C：禁用节点跳过执行（node_status=skipped，空帧）——「已跳过」徽标
+            "skipped": result.node_status.get(nid) == "skipped",
         }
         for nid, df in result.node_outputs.items()
     }
