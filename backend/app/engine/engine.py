@@ -37,6 +37,7 @@ class Engine:
         cache: ResultCache | None = None,
         cancel_check: Callable[[], bool] | None = None,
         flow_provider: Callable[[int], Flow | None] | None = None,
+        on_node_event: Callable[[str, dict[str, Any]], None] | None = None,
     ):
         self.connection_provider = connection_provider
         self.file_provider = file_provider
@@ -50,6 +51,23 @@ class Engine:
         self.flow_provider = flow_provider
         # B5 子流程防环：当前执行链上的 flow id 栈（run() 进入时压栈、退出时弹栈）。
         self._subflow_stack: list[int] = []
+        # Run33-E：逐节点进度回调（kind='started' / 'done'，payload 含 node_id/status/
+        # duration_ms）。试运行 debug-run 用它向 SSE 事件总线发布节点级进度；
+        # 其他调用方（调度/开放端口/Webhook）不注入即为 None，零开销。
+        self.on_node_event = on_node_event
+
+    def _emit_node(self, kind: str, node_id: str, status: str | None = None, duration_ms: int = 0) -> None:
+        """触发逐节点进度回调（异常不外抛——进度上报故障不得影响执行主流程）。"""
+        if self.on_node_event is None:
+            return
+        payload: dict[str, Any] = {"node_id": node_id}
+        if kind == "done":
+            payload["status"] = status
+            payload["duration_ms"] = duration_ms
+        try:
+            self.on_node_event(kind, payload)
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---------- 主入口 ----------
 
@@ -93,15 +111,19 @@ class Engine:
                     raise RunCancelled("运行已取消")
                 # 便签节点（Run 13）：纯注释，跳过执行（不产生数据帧）
                 if node.type == "note":
+                    self._emit_node("started", node.id)
                     result.node_status[node.id] = "ok"
                     result.node_durations[node.id] = 0
+                    self._emit_node("done", node.id, status="ok", duration_ms=0)
                     continue
                 # B5 子流程入参注入：预置帧节点视为已执行；start 仍解析参数上下文
                 # （子流程内部 SQL/表达式照常引用父流程参数）
                 if node.id in frames:
+                    self._emit_node("started", node.id)
                     if node.type == "start":
                         out = execute_start(StartConfig(**node.config), params)
                         param_ctx = out.records[0] if out.records else {}
+                    self._emit_node("done", node.id, status="ok", duration_ms=0)
                     continue
                 # Run32-C：禁用节点（disabled=True）——跳过执行器，输出空数据帧
                 # {schema: [], records: []} 并标记 skipped（node_status="skipped"，
@@ -109,13 +131,16 @@ class Engine:
                 # 语义由各节点既有行为决定（如 transform 空输入 → 空输出，join 空表 → 空）。
                 # 禁用 branch 不再做条件路由：出边下游按无路由槽回退空帧，同样不崩溃。
                 if node.disabled:
+                    self._emit_node("started", node.id)
                     out = DataFrame.empty()
                     frames[node.id] = out
                     result.node_outputs[node.id] = out
                     result.node_status[node.id] = "skipped"
                     result.node_durations[node.id] = 0
+                    self._emit_node("done", node.id, status="skipped", duration_ms=0)
                     continue
                 node_t0 = time.perf_counter()
+                self._emit_node("started", node.id)
                 try:
                     inputs = self._collect_inputs(flow, node, frames, routes)
                     if node.type == "start":
@@ -214,14 +239,26 @@ class Engine:
                     frames[node.id] = out
                     result.node_outputs[node.id] = out
                     result.node_status[node.id] = "ok"
+                    self._emit_node(
+                        "done", node.id, status="ok",
+                        duration_ms=int((time.perf_counter() - node_t0) * 1000),
+                    )
                 except Exception as exc:  # noqa: BLE001
                     if isinstance(exc, RunCancelled):
                         # L2：节点执行中被取消（SQL 分批读取检查点命中）——节点标记 cancelled
                         result.node_status[node.id] = "cancelled"
                         result.node_errors[node.id] = str(exc)
+                        self._emit_node(
+                            "done", node.id, status="cancelled",
+                            duration_ms=int((time.perf_counter() - node_t0) * 1000),
+                        )
                         raise
                     result.node_status[node.id] = "error"
                     result.node_errors[node.id] = f"{type(exc).__name__}: {exc}"
+                    self._emit_node(
+                        "done", node.id, status="error",
+                        duration_ms=int((time.perf_counter() - node_t0) * 1000),
+                    )
                     raise
                 finally:
                     result.node_durations[node.id] = int((time.perf_counter() - node_t0) * 1000)
