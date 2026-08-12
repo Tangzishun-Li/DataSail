@@ -3,11 +3,17 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
-from ..datasource import list_table_structure, test_connection
+from ..datasource import (
+    TableMissingError,
+    TableNotListedError,
+    list_table_structure,
+    preview_table_rows,
+    test_connection,
+)
 from ..db import get_db
 from ..models import DataSource, DataSourceTestLog, Flow, User
 from ..schemas import BatchDataSourceDeleteRequest, DataSourceCreate, DataSourceDuplicateRequest, DataSourceOut, DataSourcePatch, DataSourceTestLogOut, FlowRef
@@ -305,3 +311,29 @@ def list_tables(ds_id: int, db: Session = Depends(get_db), user: User = Depends(
     except Exception as exc:  # noqa: BLE001 —— 连接失败等统一转 400
         raise HTTPException(status_code=400, detail=f"{type(exc).__name__}: {exc}") from exc
     return {"tables": tables, "mask_fields": ds.mask_fields or []}
+
+
+@router.get("/{ds_id}/tables/{table}/preview")
+def preview_table(
+    ds_id: int,
+    table: str,
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run52-B 表数据预览：前 limit 行 + 总行数（纯 SELECT，不落运行历史）。
+
+    白名单 = list_table_structure 返回的表名（防注入）；limit 默认 50 上限 200
+    （FastAPI Query ge/le 超限自动 422）；表名不在白名单 422；白名单命中但
+    查询时表已不存在（并发删除竞态）404；其余单表失败 500 兜底且不泄露
+    底层 SQL/连接细节（detail 只带异常类型名）。
+    """
+    ds = get_owned_or_404(db, DataSource, ds_id, user)
+    try:
+        return preview_table_rows(ds, table, limit)
+    except TableNotListedError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except TableMissingError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 —— 单表失败 500 兜底，错误信息不外泄
+        raise HTTPException(status_code=500, detail=f"预览失败：{type(exc).__name__}") from exc
