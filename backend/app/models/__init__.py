@@ -316,6 +316,9 @@ class FlowSchedule(Base):
     # 恢复正常排程；手动「立即运行」不消费。存量库由 db._migrate_columns 补列
     # （NOT NULL DEFAULT 0，升级零行为变化）。
     skip_next_run: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Run46-C：调度备注（可选，导出/导入随包往返，跨实例迁移保留说明文字）。
+    # 存量库由 db._migrate_columns 补列（NOT NULL DEFAULT ''，升级零行为变化）。
+    description: Mapped[str] = mapped_column(String(512), default="")
     owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
