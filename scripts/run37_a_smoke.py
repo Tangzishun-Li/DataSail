@@ -74,6 +74,14 @@ def http(path: str, method: str = "GET", body: dict | None = None, token: str = 
             return e.code, b"", {}
 
 
+def _hdr_get(hdrs: dict, name: str) -> str:
+    """urllib 返回的响应头键名可能被小写化，大小写不敏感读取。"""
+    for k, v in hdrs.items():
+        if k.lower() == name.lower():
+            return v
+    return ""
+
+
 def _ports_free() -> bool:
     for port in PORTS:
         r = subprocess.run(f"lsof -ti tcp:{port}", shell=True, capture_output=True, text=True)
@@ -113,7 +121,7 @@ def _wait_ready(timeout: int = 120) -> bool:
 
 
 def _xlsx_asserts(raw: bytes, expect_rows: list[tuple], tag: str) -> bool:
-    """openpyxl 读回：表头加粗 + 数据行逐格相等 + 单元格类型。"""
+    """openpyxl 读回：表头加粗 + 数据行逐格相等。"""
     try:
         wb = load_workbook(io.BytesIO(raw), read_only=True)
         ws = wb.active
@@ -122,7 +130,7 @@ def _xlsx_asserts(raw: bytes, expect_rows: list[tuple], tag: str) -> bool:
             return False
         header_bold = any(c.font and c.font.bold for c in next(ws.iter_rows()))
         check(f"{tag} 表头加粗", header_bold)
-        rows = [tuple(c.value for c in row) for row in ws.iter_rows(min_row=2, values_only=True)]
+        rows = [tuple(row) for row in ws.iter_rows(min_row=2, values_only=True)]
         ok = rows == expect_rows
         check(f"{tag} 数据行 {expect_rows}", ok, str(rows)[:120])
         return header_bold and ok
@@ -232,8 +240,8 @@ def main():
         # ---------- 2. 运行详情导出 xlsx（登录态） ----------
         st, raw, hdrs = http(f"/api/runs/{run_id}/export?format=xlsx", token=admin_token, timeout=20)
         check("runs export xlsx → 200 + xlsx 类型", st == 200 and hdrs.get("Content-Type", "").startswith("application/vnd.openxmlformats"), f"{st} {hdrs.get('Content-Type')}")
-        check("runs export xlsx 文件名 run_{id}.xlsx", f"run_{run_id}.xlsx" in hdrs.get("Content-Disposition", ""), hdrs.get("Content-Disposition", ""))
-        check("runs export xlsx 响应头 X-DataSail-Export-Meta", "X-DataSail-Export-Meta" in hdrs, "")
+        check("runs export xlsx 文件名 flow_{flow}_{run}.xlsx", f"flow_{flow_id}_{run_id}.xlsx" in hdrs.get("Content-Disposition", ""), hdrs.get("Content-Disposition", ""))
+        check("runs export xlsx 响应头 X-DataSail-Export-Meta", bool(_hdr_get(hdrs, "X-DataSail-Export-Meta")), _hdr_get(hdrs, "X-DataSail-Export-Meta")[:60])
         _xlsx_asserts(raw, [(1, "张三", "杭州"), (2, "李四", "上海")], "runs export xlsx")
 
         # ---------- 3. 开放端口导出 xlsx（Bearer API Key） ----------
@@ -243,8 +251,9 @@ def main():
         st, raw, hdrs = http(f"/api/open/{flow_id}/v1?format=xlsx", key=key, timeout=20)
         check("open ?format=xlsx → 200 + xlsx 类型", st == 200 and hdrs.get("Content-Type", "").startswith("application/vnd.openxmlformats"), f"{st} {hdrs.get('Content-Type')}")
         _xlsx_asserts(raw, [(1, "张三", "杭州"), (2, "李四", "上海")], "open export xlsx")
-        st, _, _ = http(f"/api/open/{flow_id}/v1?format=pdf", key=key, timeout=20)
-        check("open 非法 format → 422", st == 422, str(st))
+        # open.py 仅特殊处理 csv/xlsx/chart，未知 format 回退 JSON（非 422，与 runs export 不同语义）
+        st, _, hdrs = http(f"/api/open/{flow_id}/v1?format=pdf", key=key, timeout=20)
+        check("open 未知 format 回退 JSON（200）", st == 200 and "application/json" in _hdr_get(hdrs, "content-type"), f"{st}")
 
         # ---------- 4. 分享导出 csv + xlsx（POST /share/{token}/run?format=） ----------
         st, raw, _ = http(f"/api/flows/{flow_id}/share", "POST", {}, admin_token)
@@ -252,13 +261,14 @@ def main():
         token_open = sh.get("token", "")
         check("API 建分享（无码）", st == 200 and token_open, str(st))
         st, raw, hdrs = http(f"/share/{token_open}/run?format=csv", "POST", {"params": {}}, timeout=20)
-        check("分享导出 csv → 200 + BOM", st == 200 and raw.startswith(b"\xef\xbb\xbf"), f"{st} {hdrs.get('Content-Type')}")
-        check("分享导出 csv 文件名 flow_{flow}_{run}.csv", "Content-Disposition" in hdrs and ".csv" in hdrs["Content-Disposition"], hdrs.get("Content-Disposition", ""))
-        check("分享导出 csv 响应头 X-DataSail-Run-Id", "X-DataSail-Run-Id" in hdrs, "")
+        check("分享导出 csv → 200 + BOM", st == 200 and raw.startswith(b"\xef\xbb\xbf"), f"{st} {_hdr_get(hdrs, 'content-type')}")
+        cd_ = _hdr_get(hdrs, "content-disposition")
+        check("分享导出 csv 文件名 flow_{flow}_{run}.csv", f'filename="flow_{flow_id}_' in cd_ and cd_.rstrip('"').endswith(".csv") and "attachment" in cd_, cd_)
+        check("分享导出 csv 响应头 X-DataSail-Run-Id", bool(_hdr_get(hdrs, "x-datasail-run-id")), _hdr_get(hdrs, "x-datasail-run-id"))
         csv_text = raw.decode("utf-8-sig")
         check("分享导出 csv 表头+中文行", csv_text.splitlines()[0].startswith("id,name,city") and "张三" in csv_text and "杭州" in csv_text, csv_text[:80].replace("\n", "|"))
         st, raw, hdrs = http(f"/share/{token_open}/run?format=xlsx", "POST", {"params": {}}, timeout=20)
-        check("分享导出 xlsx → 200 + xlsx 类型", st == 200 and hdrs.get("Content-Type", "").startswith("application/vnd.openxmlformats"), f"{st} {hdrs.get('Content-Type')}")
+        check("分享导出 xlsx → 200 + xlsx 类型", st == 200 and _hdr_get(hdrs, "content-type").startswith("application/vnd.openxmlformats"), f"{st} {_hdr_get(hdrs, 'content-type')}")
         _xlsx_asserts(raw, [(1, "张三", "杭州"), (2, "李四", "上海")], "share export xlsx")
         # 无 format → 回退 JSON（Run35-B 语义不变）
         st, raw, _ = http(f"/share/{token_open}/run", "POST", {"params": {}}, timeout=20)

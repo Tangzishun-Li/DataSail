@@ -63,13 +63,13 @@ def http(path: str, method: str = "GET", body: dict | None = None, token: str = 
             raw = r.read()
             try:
                 return r.status, json.loads(raw)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 return r.status, {"_raw_bytes": len(raw)}
     except urllib.error.HTTPError as e:
         raw = e.read() or b"null"
         try:
             return e.code, json.loads(raw)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             return e.code, {"_raw": raw[:200].decode("utf-8", "replace")}
 
 
@@ -248,6 +248,14 @@ def main() -> int:
         st_s, _ = http(f"/share/{token_open}/run?format=csv", method="POST",
                        body={"params": {}}, timeout=20)
         share_export_ok = st_s == 200
+        # 探测会新增一条 share 运行（id 更大 → 列表首行），删除它保持 3a/3b 行序假设
+        # （首行=无快照直插记录、次行=debug-run 2 行）
+        _, runs_after = http("/api/runs?limit=5", token=token)
+        for r in runs_after.get("items", []):
+            if r.get("source") == "share" and r.get("flow_id") == flow_id:
+                http(f"/api/runs/{r['id']}", "DELETE", token=token)
+                print(f"  [清理] 删除探测 share 运行 run_id={r['id']}，恢复 3a/3b 行序")
+                break
         print(f"  [探测] runs export xlsx: {'支持' if xlsx_ok else f'未支持（HTTP {st_x}，A 卡未合入）'}"
               f" | share run POST export: {'支持' if share_export_ok else f'未支持（HTTP {st_s}）'}")
         if not xlsx_ok:
