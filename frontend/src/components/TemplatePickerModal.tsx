@@ -2,7 +2,8 @@
 // mode='create'：流程列表页「从模板新建」，需填流程名。
 // mode='apply'：空画布引导浮层联动，应用到当前画布。
 // Run38-E：内置分类后追加「我的模板」（localStorage 用户沉淀模板，卡片带删除按钮 + 空态提示）。
-import { useEffect, useMemo, useState } from 'react'
+// Run45-E：底部加「导出模板/导入模板」——JSON 备份、跨浏览器迁移、发给同事导入。
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { dataSourceApi } from '../api/client'
 import type { DataSource } from '../types'
@@ -10,10 +11,14 @@ import { FLOW_TEMPLATES, TEMPLATE_CATEGORIES } from '../lib/templates'
 import type { FlowTemplate } from '../lib/templates'
 import {
   MY_TEMPLATE_CATEGORY,
+  MY_TEMPLATE_LIMIT,
   deleteMyTemplate,
+  exportMyTemplates,
   getAllTemplates,
+  importMyTemplates,
   listMyTemplates,
 } from '../lib/myTemplates'
+import { toast } from '../lib/toast'
 import { Modal, Select } from './ui'
 
 export interface TemplatePick {
@@ -51,6 +56,8 @@ export default function TemplatePickerModal({
   const [myEpoch, setMyEpoch] = useState(0)
   /** 删除二次确认（点击 × → 变「确认删除」→ 再点执行；2.5s 未点自动复位） */
   const [confirmDel, setConfirmDel] = useState<string | null>(null)
+  /** Run45-E：导入模板的隐藏 file input（按钮触发，避免样式约束） */
+  const importFileRef = useRef<HTMLInputElement>(null)
 
   // 打开时刷新数据源列表（创建/应用前总能看到最新数据源）
   useEffect(() => {
@@ -100,6 +107,69 @@ export default function TemplatePickerModal({
 
   const visible = all.filter((t) => t.category === cat)
 
+  /** Run45-E：导出我的模板（全量 → JSON 文件下载，文件名 datasail_templates_{ts}.json） */
+  const onExport = () => {
+    const payload = exportMyTemplates()
+    if (payload.templates.length === 0) {
+      toast.info('暂无我的模板可导出')
+      return
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `datasail_templates_${Date.now()}.json`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 2000)
+  }
+
+  /**
+   * Run45-E：导入模板（选 JSON → 解析 → 逐条入库 → toast 成功 N/跳过 M + 原因 → 刷新列表）。
+   * 解析失败（非 JSON / 结构不符）toast 明确错误，绝不抛出。
+   */
+  const onImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = '' // 允许连续导入同一文件
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(String(reader.result ?? ''))
+      } catch {
+        toast.error('导入失败：文件不是有效的 JSON', 4000)
+        return
+      }
+      // 兼容两种结构：exportMyTemplates 的 schema_version:1 包裹，或裸模板数组
+      let list: unknown
+      if (Array.isArray(parsed)) {
+        list = parsed
+      } else if (parsed && typeof parsed === 'object' && Array.isArray((parsed as { templates?: unknown }).templates)) {
+        list = (parsed as { templates: unknown[] }).templates
+      } else {
+        toast.error('导入失败：文件结构不符（缺少 templates 数组）', 4000)
+        return
+      }
+      const result = importMyTemplates(list as FlowTemplate[])
+      if (result.imported === 0 && result.skipped === 0) {
+        toast.info('文件中没有可导入的模板')
+      } else if (result.imported === 0) {
+        toast.error(`导入失败：${result.skipped} 个模板被跳过`, 4000)
+      } else if (result.skipped === 0) {
+        toast.success(`导入成功：${result.imported} 个模板`, 4000)
+      } else {
+        toast.success(`导入成功 ${result.imported} 个，跳过 ${result.skipped} 个（上限 ${MY_TEMPLATE_LIMIT}）`, 4000)
+      }
+      if (result.reasons.length > 0) {
+        toast.error(result.reasons.map((r) => `${r.name}：${r.reason}`).join('；'), 6000)
+      }
+      setMyEpoch((x) => x + 1) // 导入后强制刷新列表
+    }
+    reader.readAsText(file)
+  }
+
   if (!open) return null
 
   return (
@@ -109,6 +179,33 @@ export default function TemplatePickerModal({
       onClose={onClose}
       footer={
         <>
+          {/* Run45-E：模板资产导出/导入（备份 + 跨浏览器迁移 + 分享给同事） */}
+          <div className="mr-auto flex items-center gap-2">
+            <button
+              onClick={onExport}
+              data-testid="tpl-export-btn"
+              title="导出我的模板为 JSON 文件"
+              className="rounded-md border border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-[13px] text-[var(--text)] hover:bg-[var(--bg3)]"
+            >
+              导出模板
+            </button>
+            <button
+              onClick={() => importFileRef.current?.click()}
+              data-testid="tpl-import-btn"
+              title="从 JSON 文件导入我的模板"
+              className="rounded-md border border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-[13px] text-[var(--text)] hover:bg-[var(--bg3)]"
+            >
+              导入模板
+            </button>
+            <input
+              ref={importFileRef}
+              type="file"
+              accept=".json,application/json"
+              data-testid="tpl-import-file"
+              className="hidden"
+              onChange={onImportFile}
+            />
+          </div>
           <button onClick={onClose} className="rounded-md border border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-[13px] text-[var(--text)] hover:bg-[var(--bg3)]">
             取消
           </button>
