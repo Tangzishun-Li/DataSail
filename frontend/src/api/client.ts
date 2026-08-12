@@ -346,6 +346,13 @@ export const meApi = {
       method: 'POST',
       body: JSON.stringify({ old_password, new_password }),
     }),
+  /** Run41-F 通知按流程订阅：当前用户的 flow_id 数组（空数组 = 兼容语义全收） */
+  getNotifySubscriptions: () => api<{ flow_ids: number[] }>('/api/me/notify-subscriptions'),
+  setNotifySubscriptions: (flow_ids: number[]) =>
+    api<{ flow_ids: number[] }>('/api/me/notify-subscriptions', {
+      method: 'PUT',
+      body: JSON.stringify({ flow_ids }),
+    }),
 }
 
 /** J1 全量备份/恢复：设置页数据导出导入（导出仅含密码密文，无 API Key/用户密码明文） */

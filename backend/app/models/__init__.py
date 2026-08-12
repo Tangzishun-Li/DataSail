@@ -45,6 +45,9 @@ class User(Base):
     # 自定义 claim tv，get_current_user 解码时比对不一致即 401——被踢用户的所有
     # 旧 token（含未过期）立即失效；重新登录签发新版本 token 恢复访问。
     token_version: Mapped[int] = mapped_column(Integer, default=0)
+    # Run41-F 通知按流程订阅：flow_id 数组（只收这些流程的失败通知）。
+    # 空/None = 兼容语义「全收」（存量用户行为不变）；存量库由 db._migrate_columns 补列。
+    notify_subscriptions: Mapped[list] = mapped_column(JSON, default=list)
 
 
 def _owner_fk() -> Mapped[int | None]:
