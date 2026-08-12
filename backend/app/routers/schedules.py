@@ -6,9 +6,11 @@
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -61,6 +63,8 @@ def _row(
         "cron": s.cron,
         # Run40-C：调度时区（存量数据无该字段时回落默认 Asia/Shanghai）
         "tz": (s.tz or "").strip() or DEFAULT_TZ,
+        # Run46-C：调度备注（可选；导出/导入随包往返）
+        "description": s.description or "",
         "params": s.params or {},
         "enabled": s.enabled,
         # Run35-F：失败外部通知开关（false = 该任务失败不推外部渠道，站内通知保留）
@@ -219,6 +223,9 @@ def _apply_patch(s: FlowSchedule, body: SchedulePatch) -> None:
         s.name = body.name.strip() or s.name
     if body.version is not None:
         s.version = body.version
+    # Run46-C：备注（显式传空串 = 清空）
+    if body.description is not None:
+        s.description = body.description.strip()
     if body.cron is not None:
         _validate_cron_or_422(body.cron)
         s.cron = body.cron.strip()
@@ -391,6 +398,218 @@ def schedule_calendar(
     }
 
 
+# ---------- Run46-C：调度配置导出 / 导入（跨实例迁移与备份） ----------
+
+EXPORT_FILENAME = "schedules_export.json"
+
+
+@router.get("/export")
+def export_schedules(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run46-C：当前用户全部调度 → 可携带 JSON 包（跨实例迁移 / 备份恢复）。
+
+    - 返回 {schema_version: 1, exported_at, schedules: [...]}；schedules 仅含业务
+      字段 {name, flow_id, cron, timezone, enabled, params, description}，剥离
+      id/version/owner_id/next_run_at/统计等实例态字段——导入方不依赖任何内部编号；
+    - timezone 为 IANA 名（存量无该字段回落默认 Asia/Shanghai，与列表口径一致）；
+    - 可见范围与列表一致（管理员全部 / 普通用户本人）；Content-Disposition 提示
+      下载文件名 schedules_export.json（前端直接下载）；
+    - 导出无副作用（不写审计，与 Run45-C testcases 导出同口径）。
+    """
+    q = db.query(FlowSchedule)
+    if not user.is_admin:
+        q = q.filter(FlowSchedule.owner_id == user.id)
+    scheds = q.order_by(FlowSchedule.id.asc()).all()
+    payload = {
+        "schema_version": 1,
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "schedules": [
+            {
+                "name": s.name,
+                "flow_id": s.flow_id,
+                "cron": s.cron,
+                "timezone": (s.tz or "").strip() or DEFAULT_TZ,
+                "enabled": s.enabled,
+                "params": s.params or {},
+                "description": s.description or "",
+            }
+            for s in scheds
+        ],
+    }
+    return Response(
+        content=json.dumps(payload, ensure_ascii=False),
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{EXPORT_FILENAME}"'},
+    )
+
+
+@router.post("/import")
+def import_schedules(
+    request: Request,
+    body: Any = Body(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run46-C：批量导入调度配置（export 产物恢复 / 跨实例迁移）。
+
+    - 请求体为 export 形状 {schedules: [...]} 或裸数组；逐条导入，单条失败不
+      阻断整批（对齐 Run45-C testcases 导入先例）；
+    - 每条校验：name 非空（strip 后）、cron 合法、timezone/tz 合法、params 为
+      JSON 对象、description ≤512 字；按 flow_id 查流程——不存在/无权访问/
+      已归档/无已发布版本 → 该条 failed 并报告原因（版本由导入方绑定流程
+      当前已发布版本，跨实例版本号不可移植）；
+    - 判重：同 flow_id+name（owner 范围）已存在 → 默认 skipped；传
+      overwrite=true 则覆盖更新导出包携带的业务字段（cron/timezone/params/
+      enabled/description），其余字段（版本/重试/通知/下游链）保持原样；
+    - 成功插入/覆盖的新行 next_run_at 按 cron+tz 从现在起算（enabled 时）；
+    - 响应 {imported, skipped, failed, details: [{name, status, reason}]}；
+    - 审计 action=schedule_import / resource=schedule，detail 只记三档计数
+      （安全约定：params 值不落审计，与 create 同口径）。
+    """
+    if isinstance(body, list):
+        rows = body
+    elif isinstance(body, dict):
+        rows = body.get("schedules")
+        if rows is None:
+            raise HTTPException(status_code=422, detail="缺少 schedules 数组")
+        if not isinstance(rows, list):
+            raise HTTPException(status_code=422, detail="schedules 必须是数组")
+    else:
+        raise HTTPException(status_code=422, detail="请求体必须是 JSON 对象或数组")
+
+    imported = skipped = failed = 0
+    details: list[dict] = []
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    for i, item in enumerate(rows):
+        name = ""
+        if not isinstance(item, dict):
+            failed += 1
+            details.append({"name": name, "status": "failed", "reason": "条目必须是 JSON 对象"})
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            failed += 1
+            details.append({"name": name, "status": "failed", "reason": "名称不能为空"})
+            continue
+        # cron：非法 → failed（不阻断整批，与导入整体语义一致）
+        cron = str(item.get("cron") or "").strip()
+        try:
+            validate_cron(cron)
+        except ValueError as exc:
+            failed += 1
+            details.append({"name": name, "status": "failed", "reason": f"cron 无效: {exc}"})
+            continue
+        # timezone：导出字段名（需求规格）；兼容旧形态 tz；缺省回落默认
+        tz_raw = item.get("timezone", item.get("tz"))
+        try:
+            tz = validate_tz(tz_raw)
+        except ValueError as exc:
+            failed += 1
+            details.append({"name": name, "status": "failed", "reason": str(exc)})
+            continue
+        # flow_id：必须为整数且流程存在、可见、未归档（管理员任意 / 普通用户本人）
+        flow_id = item.get("flow_id")
+        if not isinstance(flow_id, int):
+            failed += 1
+            details.append({"name": name, "status": "failed", "reason": "flow_id 必须是整数"})
+            continue
+        flow = db.get(Flow, flow_id)
+        if (
+            flow is None
+            or flow.deleted_at is not None
+            or flow.archived
+            or (not user.is_admin and flow.owner_id != user.id)
+        ):
+            failed += 1
+            details.append({"name": name, "status": "failed", "reason": f"流程不存在或无权访问（flow_id={flow_id}）"})
+            continue
+        if not flow.current_version:
+            failed += 1
+            details.append({"name": name, "status": "failed", "reason": f"流程「{flow.name}」未发布版本，无法绑定"})
+            continue
+        params = item.get("params")
+        if params is not None and not isinstance(params, dict):
+            failed += 1
+            details.append({"name": name, "status": "failed", "reason": "params 必须是 JSON 对象"})
+            continue
+        description = str(item.get("description") or "").strip()
+        if len(description) > 512:
+            failed += 1
+            details.append({"name": name, "status": "failed", "reason": "描述过长（最多 512 字）"})
+            continue
+
+        existing = (
+            db.query(FlowSchedule)
+            .filter(
+                FlowSchedule.flow_id == flow.id,
+                FlowSchedule.name == name,
+                FlowSchedule.owner_id == user.id,
+            )
+            .first()
+        )
+        if existing is not None and not _overwrite(body):
+            skipped += 1
+            details.append(
+                {"name": name, "status": "skipped", "reason": f"同名同流程已存在（flow_id={flow.id}，跳过）"}
+            )
+            continue
+        if existing is None:
+            row = FlowSchedule(
+                name=name,
+                flow_id=flow.id,
+                # 版本由导入方绑定流程当前已发布版本（跨实例版本号不可移植）
+                version=flow.current_version,
+                cron=cron,
+                tz=tz,
+                params=params or {},
+                enabled=bool(item.get("enabled", True)),
+                description=description,
+                max_retries=0,
+                retry_delay_minutes=5,
+                notify_on_failure=True,
+                downstream_flow_id=None,
+                next_run_at=next_run_utc(cron, now_utc, tz=tz) if item.get("enabled", True) else None,
+                owner_id=user.id,
+            )
+            db.add(row)
+            db.flush()
+        else:
+            # overwrite：仅覆盖导出包携带的业务字段，其余字段（版本/重试/通知/下游链）保持原样
+            was_enabled = existing.enabled
+            existing.cron = cron
+            existing.tz = tz
+            existing.params = params or {}
+            existing.enabled = bool(item.get("enabled", True))
+            existing.description = description
+            # 手动恢复启用（false→true）→ 连续失败计数清零，熔断解除（与 _apply_patch 同口径）
+            if existing.enabled and not was_enabled:
+                existing.consecutive_failures = 0
+            existing.next_run_at = next_run_utc(cron, now_utc, tz=tz) if existing.enabled else None
+        imported += 1
+        details.append({"name": name, "status": "imported", "reason": ""})
+
+    write_audit(
+        db, user, "schedule_import", "schedule", None,
+        {"imported": imported, "skipped": skipped, "failed": failed},
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {
+        "imported": imported,
+        "skipped": skipped,
+        "failed": failed,
+        "details": details,
+    }
+
+
+def _overwrite(body: dict | list) -> bool:
+    """导入请求是否携带 overwrite=true（仅对象形状可携带；裸数组按默认跳过）。"""
+    return isinstance(body, dict) and body.get("overwrite") is True
+
+
 @router.post("", response_model=ScheduleOut, status_code=201)
 def create_schedule(
     body: ScheduleCreate,
@@ -410,6 +629,8 @@ def create_schedule(
         version=body.version,
         cron=body.cron.strip(),
         tz=tz,
+        # Run46-C：调度备注（可选；随导出/导入包往返）
+        description=(body.description or "").strip(),
         params=body.params,
         enabled=body.enabled,
         notify_on_failure=body.notify_on_failure,
@@ -461,7 +682,7 @@ def patch_schedule(
     # Run41-B：downstream_flow_id 显式变更（含清除 null）进 changed + detail 留痕
     changed = [
         k
-        for k in ("name", "version", "cron", "tz", "params", "enabled", "notify_on_failure")
+        for k in ("name", "version", "cron", "tz", "params", "enabled", "notify_on_failure", "description")
         if getattr(body, k) is not None
     ]
     if "downstream_flow_id" in body.model_fields_set:
@@ -543,6 +764,8 @@ def duplicate_schedule(
         # Run41-B：副本继承调度链下游声明（与流程/版本/cron 同口径整体继承；
         # 与源同 flow_id+downstream 的边不产生新环，无需重新校验）
         downstream_flow_id=s.downstream_flow_id,
+        # Run46-C：副本继承调度备注（与 cron/时区同口径整体继承）
+        description=s.description or "",
         next_run_at=None,
         owner_id=user.id,
     )
