@@ -31,6 +31,8 @@ BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5177"
 API = sys.argv[2] if len(sys.argv) > 2 else "http://127.0.0.1:8011"
 
 MOCK_ROWS = 8
+# O4 首登改密：新密码必须与旧密码不同（changePassword 校验拦截同密码）
+NEW_PWD = "Run21v2Pass2026"
 
 passed: list[str] = []
 failed: list[str] = []
@@ -131,13 +133,22 @@ def main():
                     page.wait_for_timeout(5000)
             raise RuntimeError(f"goto {url} failed twice")
 
-        # ============ 0. 登录 + 建冒烟流程 ============
+        # ============ 0. 登录（O4 首登改密适配）+ 建冒烟流程 ============
         goto(BASE + "/#/login")
         page.wait_for_selector("input[type=password]", timeout=90000)
         page.locator("input:not([type=password])").fill("admin")
         page.locator("input[type=password]").fill("admin123")
         page.click("button[type=submit], button:has-text('登录')")
-        page.wait_for_url("**/#/dashboard", timeout=60000)
+        # O4 全新库首登：强制跳转改密页（settings?tab=security），改密后进入 dashboard
+        page.wait_for_url("**/#/settings**", timeout=60000)
+        page.wait_for_selector("[data-testid=banner-must-change-password]", timeout=30000)
+        page.fill("input[placeholder='请输入当前密码']", "admin123")
+        page.fill("input[placeholder='设置新密码']", NEW_PWD)
+        page.fill("input[placeholder='再次输入新密码']", NEW_PWD)
+        page.click("button:has-text('修改密码')")
+        page.wait_for_selector("text=密码已修改", timeout=20000)
+        page.wait_for_selector("[data-testid=banner-must-change-password]", state="detached", timeout=20000)
+        check("O4 首登改密成功、横幅消失", True)
         token = page.evaluate("localStorage.getItem('datasail_token') || ''")
         check("admin 登录成功并拿到 token", bool(token))
 
