@@ -76,8 +76,8 @@ def _insert_flow(conn, name: str, owner_id: int | None = None) -> int:
     """直插一条流程（不发布，仅作 flow_name join 目标）。"""
     cur = conn.execute(
         "INSERT INTO flows (name, description, dsl, current_version, archived, starred,"
-        " deleted_at, open_disabled, owner_id, created_at, updated_at)"
-        " VALUES (?, '', '{}', '', 0, 0, NULL, 0, ?, datetime('now'), datetime('now'))",
+        " deleted_at, open_disabled, tags, owner_id, created_at, updated_at)"
+        " VALUES (?, '', '{}', '', 0, 0, NULL, 0, '[]', ?, datetime('now'), datetime('now'))",
         (name, owner_id),
     )
     conn.commit()

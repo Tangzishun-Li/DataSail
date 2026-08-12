@@ -135,18 +135,44 @@ class DataSourceOut(BaseModel):
         from_attributes = True
 
 
+def _norm_tags(v: list[str]) -> list[str]:
+    """Run31-D 流程标签规范化：trim → 空串过滤 → 去重（保序）。前后端 chips 输入同规则。"""
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in v:
+        t = raw.strip()
+        if t and t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
+
+
 class FlowSave(BaseModel):
     name: str
     description: str = ""
     dsl: dict[str, Any]  # {nodes, edges}
+    # Run31-D 流程标签：字符串数组（非字符串元素 422）；规范化 trim/空过滤/去重
+    tags: list[str] = Field(default_factory=list)
+
+    @field_validator("tags")
+    @classmethod
+    def _norm_flow_tags(cls, v: list[str]) -> list[str]:
+        return _norm_tags(v)
 
 
 class FlowPatch(BaseModel):
-    """局部更新：重命名 / 改描述 / 归档（不校验 DSL，用于列表页操作）。"""
+    """局部更新：重命名 / 改描述 / 归档 / 改标签（不校验 DSL，用于列表页操作）。"""
 
     name: str | None = None
     description: str | None = None
     archived: bool | None = None
+    # Run31-D 流程标签：局部更新，传 null/缺省 = 不变；空数组 = 清空
+    tags: list[str] | None = None
+
+    @field_validator("tags")
+    @classmethod
+    def _norm_flow_tags(cls, v: list[str] | None) -> list[str] | None:
+        return _norm_tags(v) if v is not None else None
 
 
 class StarPatch(BaseModel):
@@ -231,6 +257,8 @@ class FlowOut(BaseModel):
     starred: bool = False
     # Run27-E：开放端口下架开关（True = 已下架，触发返回 409；调度/Webhook 不受影响）
     open_disabled: bool = False
+    # Run31-D 流程标签（列表 chips / 筛选条聚合；存量库迁移行 NULL 序列化为 []）
+    tags: list[str] = Field(default_factory=list)
     # H6：软删除回收站（null = 正常；非空 = 已删除，前端回收站视图展示）
     deleted_at: datetime | None = None
     owner_id: int | None = None
@@ -242,6 +270,12 @@ class FlowOut(BaseModel):
     last_run_id: int | None = None
     last_run_status: str | None = None
     last_run_at: datetime | None = None
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _tags_none_to_empty(cls, v):
+        """存量库迁移行 tags 列为 NULL：对外统一序列化为 []，不 500（与 DataSourceOut 同约定）。"""
+        return v if v is not None else []
 
     class Config:
         from_attributes = True

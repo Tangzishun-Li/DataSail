@@ -426,9 +426,15 @@ export const aiApi = {
 }
 
 export const flowApi = {
-  /** H6：trash=1 拉回收站（软删除，deleted_at 倒序） */
-  list: (archived = false, trash = false) =>
-    api<Flow[]>(`/api/flows${trash ? '?trash=1' : archived ? '?archived=true' : ''}`),
+  /** H6：trash=1 拉回收站（软删除，deleted_at 倒序）；Run31-D：tag 可传单个或多个（后端多值 AND） */
+  list: (archived = false, trash = false, tag?: string | string[]) => {
+    const p = new URLSearchParams()
+    if (trash) p.set('trash', '1')
+    else if (archived) p.set('archived', 'true')
+    if (tag) (Array.isArray(tag) ? tag : [tag]).forEach((t) => p.append('tag', t))
+    const qs = p.toString()
+    return api<Flow[]>(`/api/flows${qs ? `?${qs}` : ''}`)
+  },
   create: (body: any) => api<Flow>('/api/flows', { method: 'POST', body: JSON.stringify(body) }),
   get: (id: number) => api<Flow>(`/api/flows/${id}`),
   getDsl: (id: number) => api<FlowDSL>(`/api/flows/${id}/dsl`),

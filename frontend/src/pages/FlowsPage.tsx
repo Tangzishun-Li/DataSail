@@ -168,6 +168,15 @@ export default function FlowsPage() {
   const [busy, setBusy] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
+  /** Run31-D：标签筛选（多选 AND）——流程须同时包含全部已选标签；「全部」清空 */
+  const [tagFilter, setTagFilter] = useState<Set<string>>(new Set())
+  const toggleTag = (t: string) =>
+    setTagFilter((prev) => {
+      const next = new Set(prev)
+      if (next.has(t)) next.delete(t)
+      else next.add(t)
+      return next
+    })
   /** Run27-C：流程列表视图（卡片网格 / 表格列表），localStorage datasail:flows_view 持久化（刷新保持） */
   const [view, setView] = useState<FlowsViewPref>(getFlowsView)
   const changeView = (v: FlowsViewPref) => {
@@ -512,15 +521,39 @@ export default function FlowsPage() {
     })
   }, [flows, debouncedQuery, filter])
 
+  /* Run31-D：标签筛选条聚合——从「当前可见流程」（状态筛选 + 搜索后）聚合标签（含计数），
+   * 搜索收窄可见集时标签选项同步收窄；已选但已无可见流程的标签仍保留在条上可点掉 */
+  const tagChips = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const f of filtered) {
+      for (const t of f.tags ?? []) counts.set(t, (counts.get(t) ?? 0) + 1)
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN'))
+  }, [filtered])
+  const barTags = useMemo(() => {
+    const names = new Set(tagChips.map(([t]) => t))
+    for (const t of tagFilter) names.add(t) // 已选标签恒在条上（可取消）
+    return [...names]
+  }, [tagChips, tagFilter])
+
+  /** Run31-D：标签过滤后的最终列表——多选 AND；回收站视图忽略标签筛选（筛选条不展示） */
+  const visible = useMemo(() => {
+    if (filter === 'trash' || tagFilter.size === 0) return filtered
+    return filtered.filter((f) => {
+      const tags = f.tags ?? []
+      return [...tagFilter].every((t) => tags.includes(t))
+    })
+  }, [filtered, tagFilter, filter])
+
   /* S1 分页：搜索/筛选变化回第一页；页码越界自动收敛 */
-  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize))
+  const totalPages = Math.max(1, Math.ceil(visible.length / pageSize))
   useEffect(() => {
     setPage(1)
-  }, [query, filter])
+  }, [query, filter, tagFilter])
   useEffect(() => {
     if (page > totalPages) setPage(totalPages)
   }, [page, totalPages])
-  const paged = filtered.slice((page - 1) * pageSize, page * pageSize)
+  const paged = visible.slice((page - 1) * pageSize, page * pageSize)
 
   /* K1：列表刷新后修剪选中集（已删除/已不在列表的 id 自动剔除） */
   useEffect(() => {
@@ -715,6 +748,43 @@ export default function FlowsPage() {
         </div>
       </div>
 
+      {/* Run31-D：标签筛选条——从当前可见流程聚合（含计数），「全部」清空；与搜索/视图切换/星标并存 */}
+      {filter !== 'trash' && barTags.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-1.5" data-testid="flow-tag-filter-bar">
+          <span className="mr-0.5 text-[11px] text-[var(--text-3)]">标签</span>
+          <button
+            type="button"
+            onClick={() => setTagFilter(new Set())}
+            data-testid="flow-tag-filter-all"
+            className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+              tagFilter.size === 0
+                ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                : 'border-[var(--border)] bg-[var(--bg2)] text-[var(--text-2)] hover:border-[var(--border-strong)] hover:text-[var(--text)]'
+            }`}
+          >
+            全部
+          </button>
+          {barTags.map((t) => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => toggleTag(t)}
+              data-testid={`flow-tag-filter-${t}`}
+              aria-pressed={tagFilter.has(t)}
+              title={tagFilter.has(t) ? `取消标签「${t}」筛选` : `只看标签「${t}」的流程`}
+              className={`flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+                tagFilter.has(t)
+                  ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_15%,transparent)] text-[var(--text-info)]'
+                  : 'border-[var(--border)] bg-[var(--bg2)] text-[var(--text-2)] hover:border-[var(--border-strong)] hover:text-[var(--text)]'
+              }`}
+            >
+              {t}
+              <span className="tnum text-[10px] opacity-60">{tagChips.find(([n]) => n === t)?.[1] ?? ''}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* K1：批量工具栏——有选中时出现：全选本页 / 已选计数 / 清空 / 批量删除 / 批量导出 DSL */}
       {selected.size > 0 && (
         <div
@@ -854,13 +924,19 @@ export default function FlowsPage() {
             }
           />
         )
-      ) : filtered.length === 0 ? (
+      ) : visible.length === 0 ? (
         <EmptyState
           title="没有匹配的流程"
-          description="换个关键词，或切换筛选条件试试"
+          description={tagFilter.size > 0 ? '当前标签筛选下没有流程：换一批标签，或清除标签筛选试试' : '换个关键词，或切换筛选条件试试'}
           action={
-            <button onClick={() => setQuery('')} className="btn">
-              清空搜索
+            <button
+              onClick={() => {
+                setQuery('')
+                setTagFilter(new Set())
+              }}
+              className="btn"
+            >
+              清除搜索与标签筛选
             </button>
           }
         />
@@ -956,40 +1032,60 @@ export default function FlowsPage() {
                       />
                     </td>
                     <td>
-                      <div className="flex min-w-0 items-center gap-2">
-                        {/* F9：星标收藏——常显，点击乐观切换 + 置顶重排 */}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            toggleStar(f)
-                          }}
-                          disabled={starring.has(f.id)}
-                          title={f.starred ? '取消星标' : '星标收藏（列表置顶）'}
-                          aria-label={f.starred ? `取消星标 ${f.name}` : `星标 ${f.name}`}
-                          aria-pressed={f.starred}
-                          className={`shrink-0 text-sm leading-none transition-all duration-150 motion-reduce:transition-none disabled:opacity-40 ${
-                            f.starred
-                              ? 'text-[var(--warn)] hover:scale-110 hover:text-[var(--warn-dim)]'
-                              : 'text-[var(--text-3)] opacity-50 hover:scale-110 hover:text-[var(--warn)] hover:opacity-100'
-                          }`}
-                        >
-                          {f.starred ? '★' : '☆'}
-                        </button>
-                        <Link
-                          to={`/flows/${f.id}`}
-                          onClick={(e) => e.stopPropagation()}
-                          className="truncate font-medium text-[var(--text)] transition-colors hover:text-[var(--accent-hover)]"
-                        >
-                          {f.name}
-                        </Link>
-                        {/* 归档 / 草稿-已发布徽标（版本号在独立列，不重复） */}
-                        {f.archived ? (
-                          <span className="badge shrink-0">已归档</span>
-                        ) : f.current_version ? (
-                          <span className="badge badge-green shrink-0">已发布</span>
-                        ) : (
-                          <span className="badge shrink-0">草稿</span>
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <div className="flex min-w-0 items-center gap-2">
+                          {/* F9：星标收藏——常显，点击乐观切换 + 置顶重排 */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              toggleStar(f)
+                            }}
+                            disabled={starring.has(f.id)}
+                            title={f.starred ? '取消星标' : '星标收藏（列表置顶）'}
+                            aria-label={f.starred ? `取消星标 ${f.name}` : `星标 ${f.name}`}
+                            aria-pressed={f.starred}
+                            className={`shrink-0 text-sm leading-none transition-all duration-150 motion-reduce:transition-none disabled:opacity-40 ${
+                              f.starred
+                                ? 'text-[var(--warn)] hover:scale-110 hover:text-[var(--warn-dim)]'
+                                : 'text-[var(--text-3)] opacity-50 hover:scale-110 hover:text-[var(--warn)] hover:opacity-100'
+                            }`}
+                          >
+                            {f.starred ? '★' : '☆'}
+                          </button>
+                          <Link
+                            to={`/flows/${f.id}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className="truncate font-medium text-[var(--text)] transition-colors hover:text-[var(--accent-hover)]"
+                          >
+                            {f.name}
+                          </Link>
+                          {/* 归档 / 草稿-已发布徽标（版本号在独立列，不重复） */}
+                          {f.archived ? (
+                            <span className="badge shrink-0">已归档</span>
+                          ) : f.current_version ? (
+                            <span className="badge badge-green shrink-0">已发布</span>
+                          ) : (
+                            <span className="badge shrink-0">草稿</span>
+                          )}
+                        </div>
+                        {/* Run31-D：标签 chips（最多展示 3 个） */}
+                        {(f.tags ?? []).length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 pl-5" data-testid={`flow-tags-${f.id}`}>
+                            {f.tags!.slice(0, 3).map((t) => (
+                              <span
+                                key={t}
+                                data-tag={t}
+                                className="max-w-24 truncate rounded-full border border-[var(--border)] bg-[var(--bg2)] px-1.5 py-px text-[10px] leading-4 text-[var(--text-2)]"
+                                title={t}
+                              >
+                                {t}
+                              </span>
+                            ))}
+                            {(f.tags ?? []).length > 3 && (
+                              <span className="text-[10px] text-[var(--text-3)]">+{(f.tags ?? []).length - 3}</span>
+                            )}
+                          </div>
                         )}
                       </div>
                     </td>
@@ -1126,6 +1222,7 @@ export default function FlowsPage() {
               }}
               role="link"
               tabIndex={0}
+              data-testid={`flow-card-${f.id}`}
               className={`group card card-hover flex h-full cursor-pointer flex-col rounded-[14px]! p-4 ${
                 f.archived ? 'opacity-70' : ''
               } ${selected.has(f.id) ? 'border-[var(--accent)]! shadow-[0_0_0_1px_var(--accent)]' : ''}`}
@@ -1209,6 +1306,24 @@ export default function FlowsPage() {
                   <p className="mt-1.5 line-clamp-2 min-h-[2em] text-xs leading-snug text-[var(--text-3)]">
                     {flowSummary(f.description, f.node_count)}
                   </p>
+                  {/* Run31-D：标签 chips（最多展示 4 个，超出折叠计数） */}
+                  {(f.tags ?? []).length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1" data-testid={`flow-tags-${f.id}`}>
+                      {f.tags!.slice(0, 4).map((t) => (
+                        <span
+                          key={t}
+                          data-tag={t}
+                          className="max-w-28 truncate rounded-full border border-[var(--border)] bg-[var(--bg2)] px-1.5 py-px text-[10px] leading-4 text-[var(--text-2)]"
+                          title={t}
+                        >
+                          {t}
+                        </span>
+                      ))}
+                      {(f.tags ?? []).length > 4 && (
+                        <span className="text-[10px] text-[var(--text-3)]">+{(f.tags ?? []).length - 4}</span>
+                      )}
+                    </div>
+                  )}
                   {/* N3：最近运行——整行可点击（状态徽标 ok 绿 / error 红 / cancelled 灰 + 相对时间），点击跳转运行监控并按流程过滤 */}
                   <div className="mt-2 flex items-center gap-1.5 text-[11px]">
                     {f.last_run_at ? (
@@ -1274,10 +1389,10 @@ export default function FlowsPage() {
       />
 
       {/* S1 分页：仅当超过每页条数时显示（条数来自设置页偏好） */}
-      {filtered.length > pageSize && (
+      {visible.length > pageSize && (
         <div className="mt-4 flex items-center justify-between text-xs text-[var(--text-3)]">
           <span>
-            共 {filtered.length} 条 · 第 {page} / {totalPages} 页（每页 {pageSize} 条，可在「设置 → 偏好」调整）
+            共 {visible.length} 条 · 第 {page} / {totalPages} 页（每页 {pageSize} 条，可在「设置 → 偏好」调整）
           </span>
           <div className="flex items-center gap-2">
             <button className="btn px-2.5 py-1 text-[11px]" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>

@@ -33,6 +33,7 @@ from ..schemas import (
     ShareCreate,
     SharePatch,
     StarPatch,
+    _norm_tags,
 )
 from ..share import (
     SHARE_DEFAULT_DAYS,
@@ -135,12 +136,15 @@ def _publish_version(
 def list_flows(
     archived: bool = False,
     trash: bool = False,
+    tag: list[str] | None = Query(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     """流程列表。trash=1 时列出回收站（软删除，deleted_at 倒序）；否则过滤已删除。
 
     归档与删除语义互不干扰：归档是正常列表内的状态标记，删除进回收站（可恢复）。
+    Run31-D：tag 可传多值（?tag=a&tag=b），AND 语义——流程须同时包含全部指定标签；
+    单值即单选。过滤在应用层做（JSON 列无法跨 SQLite/PostgreSQL 可移植过滤）。
     """
     q = db.query(Flow)
     if not user.is_admin:
@@ -155,6 +159,10 @@ def list_flows(
     else:
         q = q.filter(Flow.archived.is_(False))
     flows = q.order_by(Flow.id.desc()).all()
+    if tag:
+        wanted = [t for t in tag if t.strip()]
+        if wanted:
+            flows = [f for f in flows if all(t in (f.tags or []) for t in wanted)]
     if flows:
         # N3：最近一次运行聚合——group by flow_id 取 max(id) 再回查该行（共 2 次查询，避免 N+1）。
         # 以 max(id) 而非 max(created_at) 判定「最近」：id 自增单调，同秒多运行也稳定。
@@ -184,7 +192,7 @@ def create_flow(body: FlowSave, request: Request, db: Session = Depends(get_db),
     _dsl_to_flow(Flow(id=0, name=body.name), body.dsl, allow_empty=True, db=db, user=user)  # 先校验（允许空画布起步）
     # 边界：空/纯空白名称回退默认名，避免产生无名流程
     name = body.name.strip() or "未命名流程"
-    flow = Flow(name=name, description=body.description, dsl=body.dsl, owner_id=user.id)
+    flow = Flow(name=name, description=body.description, dsl=body.dsl, tags=body.tags, owner_id=user.id)
     db.add(flow)
     db.flush()
     write_audit(db, user, "create", "flow", flow.id, {"name": flow.name}, ip=client_ip(request))
@@ -251,6 +259,7 @@ def update_flow(flow_id: int, body: FlowSave, request: Request, db: Session = De
     flow.name = body.name
     flow.description = body.description
     flow.dsl = body.dsl
+    flow.tags = body.tags
     write_audit(db, user, "update", "flow", flow.id, {"name": flow.name}, ip=client_ip(request))
     db.commit()
     db.refresh(flow)
@@ -358,10 +367,15 @@ def patch_flow(
     if body.archived is not None:
         flow.archived = body.archived
         changed.append("archived")
+    if body.tags is not None:
+        # Run31-D：局部更新标签（null/缺省 = 不变；[] = 清空）
+        flow.tags = body.tags
+        changed.append("tags")
     audit_detail: dict[str, Any] = {
         "name": flow.name,
         "changed": changed,
         "archived": flow.archived,
+        "tags": flow.tags,
     }
     if body.archived:
         # N1：归档联动停调度——归档时将该流程所有 FlowSchedule.enabled 置 false；
@@ -422,6 +436,7 @@ def duplicate_flow(flow_id: int, request: Request, db: Session = Depends(get_db)
         description=flow.description,
         dsl=dsl,
         archived=False,
+        tags=flow.tags,  # Run31-D：标签随副本携带（元数据复制，与描述一致）
         owner_id=user.id,
     )
     db.add(copy)
@@ -779,6 +794,7 @@ def export_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depend
             "name": flow.name,
             "description": flow.description,
             "dsl": flow.dsl,  # 含 field_notes（字段字典）
+            "tags": flow.tags,  # Run31-D：标签随导出包携带（导入时容错缺失/非法）
             "current_version": flow.current_version,
             "versions": [
                 {"version": v.version, "created_at": v.created_at.isoformat() if v.created_at else None}
@@ -826,17 +842,20 @@ def _unique_import_name(db: Session, user: User, base: str) -> str:
     return f"{base}（导入{int(now_utc().timestamp())}）"
 
 
-def _extract_import_package(data: dict) -> tuple[str, str, dict]:
-    """从导入文件解析 (name, description, dsl)。
+def _extract_import_package(data: dict) -> tuple[str, str, dict, list[str]]:
+    """从导入文件解析 (name, description, dsl, tags)。
 
     兼容三种形态：完整导出包（format=datasail-flow）/ 分享视图载荷
     （{name, description, dsl}）/ 裸 DSL（{nodes, edges}）。
+    Run31-D：tags 容错提取——缺失 / 非列表 / 含非字符串元素一律回落 []（旧包兼容）；
+    字符串列表按 _norm_tags 规范化（trim/空过滤/去重，与创建接口同规则）。
     """
     if not isinstance(data, dict):
         raise HTTPException(status_code=422, detail="导入文件不是有效的 JSON 对象")
     dsl: Any = None
     name = ""
     description = ""
+    tags: list[str] = []
     if data.get("format") == EXPORT_FORMAT:
         flow_data = data.get("flow")
         if not isinstance(flow_data, dict):
@@ -844,15 +863,21 @@ def _extract_import_package(data: dict) -> tuple[str, str, dict]:
         dsl = flow_data.get("dsl")
         name = str(flow_data.get("name") or "").strip()
         description = str(flow_data.get("description") or "")
+        raw_tags = flow_data.get("tags")
+        if isinstance(raw_tags, list) and all(isinstance(t, str) for t in raw_tags):
+            tags = _norm_tags(raw_tags)
     elif isinstance(data.get("dsl"), dict):
         dsl = data["dsl"]
         name = str(data.get("name") or "").strip()
         description = str(data.get("description") or "")
+        raw_tags = data.get("tags")
+        if isinstance(raw_tags, list) and all(isinstance(t, str) for t in raw_tags):
+            tags = _norm_tags(raw_tags)
     elif isinstance(data.get("nodes"), list):
         dsl = data
     if not isinstance(dsl, dict) or not isinstance(dsl.get("nodes"), list):
         raise HTTPException(status_code=422, detail="导入文件缺少 DSL（nodes/edges）")
-    return name or "导入的流程", description, dsl
+    return name or "导入的流程", description, dsl, tags
 
 
 @router.post("/import", status_code=201)
@@ -870,7 +895,7 @@ async def import_flow(
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=f"导入文件不是有效的 JSON: {exc}") from exc
 
-    name, description, dsl = _extract_import_package(data)
+    name, description, dsl, tags = _extract_import_package(data)
 
     # 1) 敏感键擦除（防凭据随导入文件进入系统）
     dsl, warnings = sanitize_for_import(dsl)
@@ -883,7 +908,7 @@ async def import_flow(
     # 4) 名称冲突自动加后缀
     name = _unique_import_name(db, user, name)
 
-    flow = Flow(name=name, description=description, dsl=dsl, owner_id=user.id)
+    flow = Flow(name=name, description=description, dsl=dsl, tags=tags, owner_id=user.id)
     db.add(flow)
     db.flush()
     write_audit(
