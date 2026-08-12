@@ -292,15 +292,29 @@ export default function SharePage() {
     }
   }
 
-  /** Run37-E：分享结果导出——GET /api/share/{token}/run?format=csv|xlsx（Run37-A 契约；公开免登录，
-   *  访问码沿用 view 的 ?code= 参数语义）。blob 下载 share_{token前8位}.{ext}，成功/失败 toast 反馈。 */
+  /** Run37-E：分享结果导出——POST /share/{token}/run?format=csv|xlsx（Run37-A 契约：公开免登录，
+   *  请求体 {code?, params} 与运行端点同形，导出即按当前表单参数重跑并下载）。blob 下载
+   *  share_{token前8位}.{ext}，成功/失败 toast 反馈。 */
   const doShareExport = async (fmt: 'csv' | 'xlsx') => {
     if (!token || exporting) return
     setExporting(fmt)
     try {
-      const qs = new URLSearchParams({ format: fmt })
-      if (code) qs.set('code', code)
-      const res = await fetch(`${getApiBase()}/share/${token}/run?${qs.toString()}`)
+      const params: Record<string, unknown> = {}
+      for (const p of data?.params ?? []) {
+        const v = parseParamValue(p, runParams[p.name] ?? '')
+        if (v !== undefined) params[p.name] = v
+      }
+      const body: Record<string, unknown> = { params }
+      // 设了访问码的分享：随请求体带上（语义同运行端点）
+      if (code) body.code = code
+      const res = await fetch(
+        `${getApiBase()}/share/${token}/run?format=${fmt}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        },
+      )
       if (!res.ok) {
         let detail = res.statusText
         try {

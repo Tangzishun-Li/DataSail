@@ -244,10 +244,12 @@ def main() -> int:
         # ---------- 2) Run37-A 后端支持探测（双路径降级依据；runs export 需登录态） ----------
         st_x, _ = http(f"/api/runs/{run_id}/export?format=xlsx", token=token, timeout=20)
         xlsx_ok = st_x == 200
-        st_s, _ = http(f"/share/{token_open}/run?format=csv", timeout=20)
+        # Run37-A 契约：分享导出 = POST /share/{token}/run?format= （body {code?, params} 同运行端点）
+        st_s, _ = http(f"/share/{token_open}/run?format=csv", method="POST",
+                       body={"params": {}}, timeout=20)
         share_export_ok = st_s == 200
         print(f"  [探测] runs export xlsx: {'支持' if xlsx_ok else f'未支持（HTTP {st_x}，A 卡未合入）'}"
-              f" | share run GET export: {'支持' if share_export_ok else f'未支持（HTTP {st_s}）'}")
+              f" | share run POST export: {'支持' if share_export_ok else f'未支持（HTTP {st_s}）'}")
         if not xlsx_ok:
             skipped.append("运行详情 xlsx 真实下载（Run37-A 合入后 INTEG 补测）")
         if not share_export_ok:
