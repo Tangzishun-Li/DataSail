@@ -37,6 +37,7 @@ import type {
   BackupCodesStatus,
   ScheduleCalendar,
   FlowStats,
+  ScheduleImportResult,
 } from '../types'
 
 const TOKEN_KEY = 'datasail_token'
@@ -1089,6 +1090,27 @@ export const scheduleApi = {
   // Run44-B：设置/取消「跳过下一次运行」（幂等；标记由下次 cron 触发消费并自动清除）
   skipNext: (id: number, skip: boolean) =>
     api<ScheduleItem>(`/api/schedules/${id}/skip-next`, { method: 'PATCH', body: JSON.stringify({ skip }) }),
+  // Run46-C：调度配置导出（fetch 原始 Response：blob 下载 + Content-Disposition 文件名 schedules_export.json）
+  exportJson: async () => {
+    await apiReady
+    const headers: Record<string, string> = {}
+    const token = getToken()
+    if (token) headers['Authorization'] = `Bearer ${token}`
+    const res = await fetch(`${apiBase}/api/schedules/export`, { headers })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        detail = (await res.json()).detail || detail
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(res.status, detail)
+    }
+    return res
+  },
+  // Run46-C：调度配置导入（export 产物 / 裸数组；overwrite=true 覆盖同名同流程）
+  importJson: (payload: any) =>
+    api<ScheduleImportResult>('/api/schedules/import', { method: 'POST', body: JSON.stringify(payload) }),
 }
 
 export const statsApi = {
