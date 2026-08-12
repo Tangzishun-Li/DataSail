@@ -272,7 +272,7 @@ def main():
             # 建 bob（走 UI 表单）
             bob_name = f"run30a_bob_{stamp2}"
             page.locator('input[placeholder="用户名（必填）"]').fill(bob_name)
-            page.locator('input[placeholder="初始密码（至少 6 位）"]').fill("pass123456")
+            page.locator('[data-testid="run46d-create-password"]').fill("pass123456")  # Run46-D：placeholder 已动态化，用 testid 定位
             page.click("button:has-text('创建用户')")
             page.wait_for_timeout(800)
             st, users = api("/api/users", token=token)
