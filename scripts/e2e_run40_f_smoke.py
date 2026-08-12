@@ -7,8 +7,8 @@
 
 覆盖（Run40-F 验收）：
 1) API 前置：GET /api/settings/retention 含 webhook_deliveries_retention_days
-   且初始回落默认 0（不清理）；PUT 写 30 → GET 回显 30（其它键不受影响）；
-2) UI 设置页「数据保留」区块出现「Webhook 投递记录保留天数」输入框（默认 0），
+   且初始回落默认 30（config 默认，0 = 不清理）；PUT 写 30 → GET 回显 30（其它键不受影响）；
+2) UI 设置页「数据保留」区块出现「Webhook 投递记录保留天数」输入框（默认 30），
    与既有三项同布局（数字输入 + 「天（0 = 不清理）」后缀）；
 3) UI 填 30 保存 → toast「数据保留策略已保存」→ API 复核落库；
 4) 刷新页面（URL 保持 ?tab=retention）→ 输入框回显 30（刷新保留）；
@@ -179,10 +179,10 @@ def main():
             admin_token = login2.get("access_token", "")
         assert admin_token, "登录失败"
 
-        # API 前置：GET 含新键且默认 0；PUT 30 → 回显 30，其它键不受影响
+        # API 前置：GET 含新键且回落 config 默认 30（Run47-C 对齐 audit 口径）；PUT 30 → 回显 30
         st, body = http("/api/settings/retention", token=admin_token)
         check("GET retention 含 webhook_deliveries_retention_days", st == 200 and RETENTION_KEY in body, str(body))
-        check("初始回落默认 0（不清理）", st == 200 and body.get(RETENTION_KEY) == 0, str(body.get(RETENTION_KEY)))
+        check("初始回落默认 30（config 默认）", st == 200 and body.get(RETENTION_KEY) == 30, str(body.get(RETENTION_KEY)))
         st, body2 = http(
             "/api/settings/retention", "PUT",
             {RETENTION_KEY: 30, "runs_retention_days": 15},

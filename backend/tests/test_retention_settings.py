@@ -104,7 +104,8 @@ def _audit_actions() -> list[tuple[str, str]]:
 # ============ 设置读写与回落 ============
 
 def test_get_retention_falls_back_to_defaults(client):
-    """未设置时：audit=90（config/env 默认），runs/notifications/webhook_deliveries=0（不清理）。"""
+    """未设置时：audit=90（config/env 默认），webhook=30（config/env 默认），
+    runs/notifications=0（不清理）。"""
     token = _admin_token(client)
     r = client.get("/api/settings/retention", headers=_auth(token))
     assert r.status_code == 200, r.text
@@ -112,8 +113,8 @@ def test_get_retention_falls_back_to_defaults(client):
         "runs_retention_days": 0,
         "notifications_retention_days": 0,
         "audit_retention_days": 90,
-        # Run40-F：webhook 投递记录保留（默认 0 = 不清理）
-        "webhook_deliveries_retention_days": 0,
+        # Run40-F：webhook 投递记录保留（Run47-C：未设置回落 config 默认 30，0 = 不清理）
+        "webhook_deliveries_retention_days": 30,
     }
 
 
