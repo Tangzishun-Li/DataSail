@@ -279,6 +279,15 @@ export default function FlowsPage() {
   const [batchTagInput, setBatchTagInput] = useState('')
   const [batchTagList, setBatchTagList] = useState<string[]>([])
   const [batchTagMode, setBatchTagMode] = useState<'add' | 'remove' | 'set'>('add')
+  /** Run44-E：标签管理弹窗——全量标签清单（服务端聚合：管理员全量 / 普通用户自己的） */
+  const [tagManageOpen, setTagManageOpen] = useState(false)
+  const [allTags, setAllTags] = useState<{ tag: string; count: number }[]>([])
+  const [tagManageBusy, setTagManageBusy] = useState(false)
+  /** Run44-E：行内重命名态——正在重命名的标签名 + 输入值（预填原名，保存按钮同名禁用） */
+  const [renamingTag, setRenamingTag] = useState<string | null>(null)
+  const [renameTagInput, setRenameTagInput] = useState('')
+  /** Run44-E：删除标签二次确认（danger 弹窗，仿批量删除先例） */
+  const [deletingTag, setDeletingTag] = useState<{ tag: string; count: number } | null>(null)
   const toggleSelect = (id: number) =>
     setSelected((prev) => {
       const next = new Set(prev)
@@ -793,6 +802,72 @@ export default function FlowsPage() {
     }
   }
 
+  /* ---------- Run44-E 标签管理：全量清单 / 重命名合并 / 全局删除 ---------- */
+
+  /** 打开管理弹窗：拉全量标签聚合（服务端口径：管理员全量 / 普通用户自己的） */
+  const openTagManage = async () => {
+    setTagManageOpen(true)
+    setTagManageBusy(true)
+    try {
+      setAllTags(await flowApi.tags())
+    } catch (err: any) {
+      toast.error(`加载标签清单失败：${err.message}`)
+    } finally {
+      setTagManageBusy(false)
+    }
+  }
+  const refreshTagList = async () => {
+    try {
+      setAllTags(await flowApi.tags())
+    } catch (err: any) {
+      toast.error(`刷新标签清单失败：${err.message}`)
+    }
+  }
+  /** 重命名提交：成功后刷新清单 + 列表；筛选条里已选的旧名跟随改名（保筛选不丢） */
+  const submitTagRename = async (oldTag: string) => {
+    const newTag = renameTagInput.trim()
+    if (!newTag || newTag === oldTag) return
+    setTagManageBusy(true)
+    try {
+      const r = await flowApi.renameTag(oldTag, newTag)
+      toast.success(`已重命名「${oldTag}」→「${newTag}」：${r.updated} 个流程`)
+      setRenamingTag(null)
+      setRenameTagInput('')
+      setTagFilter((prev) => {
+        if (!prev.has(oldTag)) return prev
+        const next = new Set(prev)
+        next.delete(oldTag)
+        next.add(newTag)
+        return next
+      })
+      await Promise.all([refreshTagList(), load()])
+    } catch (err: any) {
+      toast.error(`重命名失败：${err.message}`)
+    } finally {
+      setTagManageBusy(false)
+    }
+  }
+  /** 删除提交（二次确认后）：成功后刷新清单 + 列表；筛选条移除该标签 */
+  const confirmDeleteTag = async (tag: string) => {
+    setTagManageBusy(true)
+    try {
+      const r = await flowApi.deleteTag(tag)
+      toast.success(`已删除标签「${tag}」：${r.removed} 个流程受影响`)
+      setDeletingTag(null)
+      setTagFilter((prev) => {
+        if (!prev.has(tag)) return prev
+        const next = new Set(prev)
+        next.delete(tag)
+        return next
+      })
+      await Promise.all([refreshTagList(), load()])
+    } catch (err: any) {
+      toast.error(`删除标签失败：${err.message}`)
+    } finally {
+      setTagManageBusy(false)
+    }
+  }
+
   /* K1：批量导出 DSL——逐条复用单流程导出逻辑，打包为单个 JSON 下载（每项仍可单独导入） */
   const exportSelected = async () => {
     const items = [...selected].map((id) => ({
@@ -1038,6 +1113,20 @@ export default function FlowsPage() {
               <span className="tnum text-[10px] opacity-60">{tagChips.find(([n]) => n === t)?.[1] ?? ''}</span>
             </button>
           ))}
+          {/* Run44-E：管理标签入口（齿轮）——全量清单 / 重命名合并 / 全局删除 */}
+          <button
+            type="button"
+            onClick={openTagManage}
+            data-testid="tag-manage-btn"
+            title="管理标签（全量清单 / 重命名 / 删除）"
+            aria-label="管理标签"
+            className="ml-auto flex h-6 w-6 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--bg2)] text-[var(--text-3)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3.2" />
+              <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.08a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.08a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.56 1.03z" />
+            </svg>
+          </button>
         </div>
       )}
 
@@ -1972,6 +2061,131 @@ export default function FlowsPage() {
             </div>
           </div>
         </Modal>
+      )}
+
+      {/* Run44-E：标签管理弹窗——全量标签清单（标签名 + 流程数 + 行内重命名 + 删除二次确认） */}
+      {tagManageOpen && (
+        <Modal
+          title={`管理标签（${allTags.length}）`}
+          width={540}
+          onClose={() => !tagManageBusy && setTagManageOpen(false)}
+          footer={
+            <>
+              <button onClick={() => setTagManageOpen(false)} disabled={tagManageBusy} className="btn">
+                关闭
+              </button>
+              <button
+                onClick={() => {
+                  setRenamingTag(null)
+                  setRenameTagInput('')
+                  refreshTagList()
+                }}
+                disabled={tagManageBusy}
+                className="btn"
+              >
+                刷新
+              </button>
+            </>
+          }
+        >
+          <div className="flex max-h-[46vh] flex-col gap-1.5 overflow-y-auto" data-testid="tag-manage-modal">
+            {allTags.length === 0 && (
+              <p className="py-8 text-center text-[12px] text-[var(--text-3)]">
+                暂无标签——流程上打的标签会在这里汇总，可统一重命名或删除。
+              </p>
+            )}
+            {allTags.map(({ tag, count }) => (
+              <div
+                key={tag}
+                data-testid={`tag-manage-row-${tag}`}
+                className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-2.5 py-1.5"
+              >
+                {renamingTag === tag ? (
+                  <>
+                    <input
+                      autoFocus
+                      value={renameTagInput}
+                      onChange={(e) => setRenameTagInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') submitTagRename(tag)
+                        else if (e.key === 'Escape') {
+                          setRenamingTag(null)
+                          setRenameTagInput('')
+                        }
+                      }}
+                      data-testid="tag-manage-rename-input"
+                      placeholder="新标签名"
+                      className="input min-w-0 flex-1 py-1 text-[12px]"
+                    />
+                    <span className="tnum shrink-0 text-[11px] text-[var(--text-3)]">{count} 个流程</span>
+                    <button
+                      onClick={() => submitTagRename(tag)}
+                      disabled={tagManageBusy || !renameTagInput.trim() || renameTagInput.trim() === tag}
+                      data-testid="tag-manage-rename-confirm"
+                      className="btn btn-primary px-2.5 py-1 text-[11px]"
+                    >
+                      {tagManageBusy ? '处理中…' : '保存'}
+                    </button>
+                    <button
+                      onClick={() => {
+                        setRenamingTag(null)
+                        setRenameTagInput('')
+                      }}
+                      disabled={tagManageBusy}
+                      className="btn px-2.5 py-1 text-[11px]"
+                    >
+                      取消
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--text)]" title={tag}>
+                      {tag}
+                    </span>
+                    <span className="tnum shrink-0 text-[11px] text-[var(--text-3)]">{count} 个流程</span>
+                    <button
+                      onClick={() => {
+                        setRenamingTag(tag)
+                        setRenameTagInput(tag)
+                      }}
+                      disabled={tagManageBusy}
+                      data-testid={`tag-manage-rename-${tag}`}
+                      className="btn px-2 py-0.5 text-[11px]"
+                      title={`把「${tag}」重命名为其他标签（已有同名标签则合并计数）`}
+                    >
+                      重命名
+                    </button>
+                    <button
+                      onClick={() => setDeletingTag({ tag, count })}
+                      disabled={tagManageBusy}
+                      data-testid={`tag-manage-delete-${tag}`}
+                      className="btn px-2 py-0.5 text-[11px] text-[var(--danger)] hover:bg-[color-mix(in_srgb,var(--danger)_10%,transparent)]"
+                      title={`从所有流程移除「${tag}」`}
+                    >
+                      删除
+                    </button>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        </Modal>
+      )}
+      {/* Run44-E：删除标签二次确认（danger 按钮，仿批量删除/导入确认先例） */}
+      {deletingTag && (
+        <ConfirmDialog
+          title="删除标签"
+          message={
+            <>
+              确定从<strong className="mx-1 text-[var(--text)]">全部 {deletingTag.count} 个流程</strong>
+              移除标签「{deletingTag.tag}」？流程本身不受影响，但该操作不可撤销。
+            </>
+          }
+          confirmText="删除"
+          danger
+          onConfirm={() => confirmDeleteTag(deletingTag.tag)}
+          onClose={() => setDeletingTag(null)}
+        />
       )}
 
       {/* Run41-F：通知按流程订阅——流程列表多选 + 保存（空 = 全收） */}
