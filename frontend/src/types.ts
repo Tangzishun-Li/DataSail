@@ -107,6 +107,29 @@ export interface Flow {
   last_run_at?: string | null
 }
 
+/** Run38-D：导入预览（dry-run）响应——确认导入前展示最终名/节点数/警告/数据源重映射明细 */
+export interface ImportWarning {
+  node_id: string
+  message: string
+}
+
+export interface DatasourceRemap {
+  /** 原引用展示名（数据源「名」(#id) 或 数据源 #id） */
+  from: string
+  /** 保留目标名，或「（已跳过）」= 引用被重置为空，导入后需重新选择 */
+  to: string
+}
+
+export interface ImportPreview {
+  /** 最终名（含重名冲突后缀预测） */
+  name: string
+  description: string
+  node_count: number
+  tags: string[]
+  warnings: ImportWarning[]
+  datasource_remaps: DatasourceRemap[]
+}
+
 export interface DataSource {
   id: number
   name: string

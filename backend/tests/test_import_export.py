@@ -124,6 +124,16 @@ def _import_file(client, token: str, payload: dict, filename: str = "flow.json")
     return data["flow"]["id"], data.get("warnings", [])
 
 
+def _preview_file(client, token: str, payload: dict, filename: str = "flow.json") -> dict:
+    r = client.post(
+        "/api/flows/import/preview",
+        files={"file": (filename, io.BytesIO(json.dumps(payload, ensure_ascii=False).encode()), "application/json")},
+        headers=_auth(token),
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
 # ---------- 导出 ----------
 
 def test_export_returns_full_package(client):
@@ -336,6 +346,150 @@ def test_import_accepts_bare_dsl_and_share_payload(client):
     id2, _ = _import_file(client, token, share_like)
     f = client.get(f"/api/flows/{id2}", headers=_auth(token)).json()
     assert f["name"] == "分享来的" and f["description"] == "来自链接"
+
+
+# ---------- Run38-D 导入预览（dry-run） ----------
+
+def test_import_preview_returns_full_structure(client, external_db):
+    """预览 200：最终名/描述/节点数/标签/警告/数据源重映射明细字段齐全。"""
+    token = _admin_token(client)
+    ds_id = _make_ds(client, token, "示例库", str(external_db))
+    flow_id = _make_flow(client, token, "预览来源", datasource_id=ds_id)
+    pkg = _export(client, token, flow_id)
+    # 包内名称与源流程不同（避免冲突后缀干扰字段断言；冲突预测另测）
+    pkg["flow"]["name"] = "预览流程"
+    pkg["flow"]["tags"] = ["共享", "迁移"]
+
+    data = _preview_file(client, token, pkg)
+    assert data["name"] == "预览流程"
+    assert data["description"] == "流程备注"
+    assert data["node_count"] == 2
+    assert data["tags"] == ["共享", "迁移"]
+    assert data["warnings"] == []
+    # 引用可见 → 原样保留：from/to 指向同一数据源
+    assert len(data["datasource_remaps"]) == 1
+    r = data["datasource_remaps"][0]
+    assert "示例库" in r["from"] and r["to"] == r["from"]
+
+
+def test_import_preview_name_conflict_prediction(client):
+    """预览预测重名后缀（同名流程已存在 → 名称（导入）），且不落库。"""
+    token = _admin_token(client)
+    flow_id = _make_flow(client, token, "同名流程")
+    pkg = _export(client, token, flow_id)
+
+    data = _preview_file(client, token, pkg)
+    assert data["name"] == "同名流程（导入）"
+    # 零副作用：预览后列表仍只有源流程
+    assert len(client.get("/api/flows", headers=_auth(token)).json()) == 1
+    # 确认导入后实际落库名与预览预测一致
+    new_id, _ = _import_file(client, token, pkg)
+    assert client.get(f"/api/flows/{new_id}", headers=_auth(token)).json()["name"] == "同名流程（导入）"
+
+
+def test_import_preview_zero_side_effects(client, external_db):
+    """预览多次调用零副作用：flows 表计数不变。"""
+    token = _admin_token(client)
+    ds_id = _make_ds(client, token, "示例库", str(external_db))
+    flow_id = _make_flow(client, token, "零副作用", datasource_id=ds_id)
+    pkg = _export(client, token, flow_id)
+
+    before = len(client.get("/api/flows", headers=_auth(token)).json())
+    _preview_file(client, token, pkg)
+    _preview_file(client, token, pkg)
+    after = len(client.get("/api/flows", headers=_auth(token)).json())
+    assert after == before
+
+
+def test_import_preview_then_import_works(client, external_db):
+    """预览后照常导入：同环境数据源引用保留，可运行。"""
+    token = _admin_token(client)
+    ds_id = _make_ds(client, token, "示例库", str(external_db))
+    flow_id = _make_flow(client, token, "预览再导入", datasource_id=ds_id)
+    pkg = _export(client, token, flow_id)
+
+    data = _preview_file(client, token, pkg)
+    assert data["node_count"] == 2
+    new_id, warnings = _import_file(client, token, pkg)
+    assert warnings == []
+    dsl = client.get(f"/api/flows/{new_id}/dsl", headers=_auth(token)).json()
+    assert dsl["nodes"][0]["config"]["datasource_id"] == ds_id
+
+
+def test_import_preview_reports_invisible_datasource_skipped(client):
+    """导入者不可见的数据源引用 → 预览标注「（已跳过）」+ 警告明细（不落库）。"""
+    admin_t = _admin_token(client)
+    admin_flow = _make_flow(client, admin_t, "管理员的流程", datasource_id=1)
+    alice = _create_user(client, admin_t, "alice")
+    t2 = _login(client, "alice", "pass123456")
+
+    pkg = _export(client, admin_t, admin_flow)
+    data = _preview_file(client, t2, pkg)
+    assert any("数据源" in w["message"] for w in data["warnings"])
+    remaps = data["datasource_remaps"]
+    assert len(remaps) == 1 and remaps[0]["to"] == "（已跳过）"
+    # 预览不落库
+    assert len(client.get("/api/flows", headers=_auth(t2)).json()) == 0
+
+
+def test_import_preview_reports_sensitive_scrub(client):
+    """预览对敏感键擦除逐条提示，且不落库（脱敏信息在确认前可见）。"""
+    token = _admin_token(client)
+    dsl = _make_flow_dsl(None)
+    dsl["nodes"].append({
+        "id": "n3", "type": "script", "label": "脚本",
+        "config": {"expressions": [], "api_secret": "sk-123456", "password": "hunter2"},
+    })
+    dsl["edges"].append({"id": "e2", "source": "n2", "target": "n3"})
+    pkg = {"format": "datasail-flow", "flow": {"name": "带敏感", "dsl": dsl}}
+
+    data = _preview_file(client, token, pkg)
+    msgs = [w["message"] for w in data["warnings"]]
+    assert any("api_secret" in m for m in msgs)
+    assert any("password" in m for m in msgs)
+    assert len(client.get("/api/flows", headers=_auth(token)).json()) == 0
+
+
+def test_import_preview_validates_package(client):
+    """预览对非法包与 import 同一 422 语义（非 JSON / 缺 DSL / 边引用幽灵节点 / 写 SQL）。"""
+    token = _admin_token(client)
+    r = client.post(
+        "/api/flows/import/preview",
+        files={"file": ("bad.json", io.BytesIO(b"not json {"), "application/json")},
+        headers=_auth(token),
+    )
+    assert r.status_code == 422
+    r = client.post(
+        "/api/flows/import/preview",
+        files={"file": ("bad.json", io.BytesIO(b'{"format": "datasail-flow", "flow": {"dsl": {}}}'), "application/json")},
+        headers=_auth(token),
+    )
+    assert r.status_code == 422
+    bad = {"nodes": [{"id": "n1", "type": "start", "config": {}}],
+           "edges": [{"id": "e1", "source": "n1", "target": "ghost"}]}
+    r = client.post(
+        "/api/flows/import/preview",
+        files={"file": ("bad.json", io.BytesIO(json.dumps(bad).encode()), "application/json")},
+        headers=_auth(token),
+    )
+    assert r.status_code == 422
+    evil = _make_flow_dsl(1)
+    evil["nodes"][0]["config"]["sql"] = "DELETE FROM t"
+    r = client.post(
+        "/api/flows/import/preview",
+        files={"file": ("bad.json", io.BytesIO(json.dumps(evil).encode()), "application/json")},
+        headers=_auth(token),
+    )
+    assert r.status_code == 422
+
+
+def test_import_preview_requires_auth(client):
+    """预览鉴权与 import 相同：未登录 401。"""
+    r = client.post(
+        "/api/flows/import/preview",
+        files={"file": ("f.json", io.BytesIO(json.dumps(_make_flow_dsl(None)).encode()), "application/json")},
+    )
+    assert r.status_code == 401
 
 
 # ---------- 只读分享 ----------
