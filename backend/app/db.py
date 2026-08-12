@@ -122,6 +122,8 @@ _MIGRATE_COLUMNS = {
         "last_used_source": "VARCHAR(16)",
         # Run29-E 来源 IP 白名单：存量库补列（NULL = 不限来源，与空数组同语义）
         "allow_ips": "JSON",
+        # Run35-D 多流程白名单：存量库补列（NULL = 未设置，按 flow_id 旧字段语义兜底）
+        "flow_ids": "JSON",
     },
     # Run 13：定时任务失败重试
     # Run30-F：连续失败熔断计数（存量库补列；默认 0 = 无失败，升级不误伤在跑任务）

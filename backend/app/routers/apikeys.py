@@ -51,6 +51,7 @@ def _issue_key_record(
     *,
     name: str,
     flow_id: int | None,
+    flow_ids: list[int] | None,
     expires_at,
     rate_limit_per_minute: int,
     owner_id: int,
@@ -64,6 +65,7 @@ def _issue_key_record(
         key_hash=key_hash,
         key_prefix=key_prefix,
         flow_id=flow_id,
+        flow_ids=flow_ids or [],
         expires_at=expires_at,
         rate_limit_per_minute=rate_limit_per_minute,
         owner_id=owner_id,
@@ -72,6 +74,12 @@ def _issue_key_record(
     db.add(api_key)
     db.flush()
     return api_key, raw
+
+
+def _check_flow_ids_owned(db: Session, flow_ids: list[int], user: User) -> None:
+    """Run35-D：白名单内的每个流程必须在自己可见范围内（管理员全量），否则 404 不泄露存在性。"""
+    for fid in flow_ids:
+        get_owned_or_404(db, Flow, fid, user)
 
 
 @router.get("", response_model=list[ApiKeyOut])
@@ -214,10 +222,14 @@ def create_api_key(body: ApiKeyCreate, request: Request, db: Session = Depends(g
     if body.flow_id is not None:
         # 绑定的流程必须在自己的可见范围内（管理员全量）
         get_owned_or_404(db, Flow, body.flow_id, user)
+    if body.flow_ids:
+        # Run35-D：白名单内的每个流程同样必须在可见范围内
+        _check_flow_ids_owned(db, body.flow_ids, user)
     api_key, raw = _issue_key_record(
         db,
         name=body.name,
         flow_id=body.flow_id,
+        flow_ids=body.flow_ids,
         expires_at=body.expires_at,
         rate_limit_per_minute=body.rate_limit_per_minute,
         owner_id=user.id,
@@ -226,7 +238,7 @@ def create_api_key(body: ApiKeyCreate, request: Request, db: Session = Depends(g
     # 只记名称/作用域，Key 明文绝不落审计
     write_audit(
         db, user, "create", "api_key", api_key.id,
-        {"name": api_key.name, "flow_id": api_key.flow_id}, ip=client_ip(request),
+        {"name": api_key.name, "flow_id": api_key.flow_id, "flow_ids": api_key.flow_ids}, ip=client_ip(request),
     )
     db.commit()
     db.refresh(api_key)
@@ -252,7 +264,7 @@ def rotate_api_key(
     # 只记名称/作用域，Key 明文绝不落审计
     write_audit(
         db, user, "rotate", "api_key", api_key.id,
-        {"name": api_key.name, "flow_id": api_key.flow_id}, ip=client_ip(request),
+        {"name": api_key.name, "flow_id": api_key.flow_id, "flow_ids": api_key.flow_ids}, ip=client_ip(request),
     )
     db.commit()
     db.refresh(api_key)
@@ -284,8 +296,18 @@ def patch_api_key(
         if updates.get("flow_id") is not None:
             # 绑定的流程必须在自己的可见范围内（管理员全量）
             get_owned_or_404(db, Flow, updates["flow_id"], user)
+        if updates.get("flow_ids"):
+            # Run35-D：白名单内的每个流程同样必须在可见范围内
+            _check_flow_ids_owned(db, updates["flow_ids"], user)
         for field, value in updates.items():
             setattr(api_key, field, value)
+        # Run35-D：作用域变更（flow_id / flow_ids 任一显式提交）落审计，含白名单明细
+        if "flow_id" in updates or "flow_ids" in updates:
+            write_audit(
+                db, user, "update_scope", "api_key", api_key.id,
+                {"name": api_key.name, "flow_id": api_key.flow_id, "flow_ids": api_key.flow_ids},
+                ip=client_ip(request),
+            )
     db.commit()
     db.refresh(api_key)
     return api_key

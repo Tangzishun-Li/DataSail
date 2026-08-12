@@ -181,6 +181,10 @@ class ApiKey(Base):
     # Run29-E：来源 IP 白名单（IPv4 或 CIDR 条目，如 ["10.0.0.0/8","192.168.1.5"]）。
     # 空 / None = 不限来源（兼容存量 Key）；调用时来源 IP 不匹配 → 403 并落调用记录。
     allow_ips: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    # Run35-D：多流程白名单（JSON 列表，默认 []）。语义三档：
+    #   非空 = 白名单（key 只能调这 N 个流程）；空且 flow_id 非空 = 兼容旧单流程；
+    #   两者皆空 = 全部流程（None 旧语义）。flow_id 保留不迁移，存量数据不动。
+    flow_ids: Mapped[list[int] | None] = mapped_column(JSON, nullable=True, default=list)
 
     flow: Mapped[Flow | None] = relationship(back_populates="api_keys")
     owner: Mapped[User | None] = relationship()
