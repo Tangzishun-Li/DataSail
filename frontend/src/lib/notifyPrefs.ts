@@ -183,19 +183,28 @@ export async function fireBrowserNotification(n: NotificationItem, onClick: () =
 }
 
 /**
- * 桌面 Tauri 通知（可选，不做硬依赖）：仅当 tauri notification 插件已注册
- * （window.__TAURI__.notification，需桌面端显式挂载）时顺带触发；
- * 未配置 / 调用失败静默跳过，与 client.ts 探测 __TAURI__.core 同一模式。
+ * 桌面 Tauri 通知（可选，不做硬依赖）：直调 notification 插件命令，Rust 侧已注册
+ * tauri-plugin-notification 且 capabilities 授予 notification:default（Run34-A）。
+ * Tauri v2 的 __TAURI__.notification 命名空间需前端引入 @tauri-apps/plugin-notification
+ * 才存在；本仓库仅依赖 withGlobalTauri 注入的 core，故沿用 shell 同款模式
+ * （AboutDialog.openDownload：core.invoke 直调 plugin:shell|open）直调
+ * plugin:notification|notify；未配置 / 调用失败静默跳过。
  */
 export function fireDesktopNotification(n: NotificationItem): boolean {
   try {
     const tauri = (
       window as unknown as {
-        __TAURI__?: { notification?: { sendNotification?: (opts: { title: string; body: string }) => void } }
+        __TAURI__?: { core?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }
       }
     ).__TAURI__
-    if (!tauri?.notification?.sendNotification) return false
-    tauri.notification.sendNotification({ title: kindLabel(n.kind), body: n.body || n.title })
+    if (!tauri?.core?.invoke) return false
+    void tauri.core
+      .invoke('plugin:notification|notify', {
+        options: { title: kindLabel(n.kind), body: n.body || n.title },
+      })
+      .catch(() => {
+        /* 桌面端通知失败（权限未授予等）：静默降级 */
+      })
     return true
   } catch {
     return false
