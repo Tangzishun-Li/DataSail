@@ -904,13 +904,17 @@ export interface RetentionSettings {
   audit_retention_days: number
   /** Run40-F：Webhook 投递记录保留天数（webhook_deliveries）。未设置回落 config 默认 30（0 = 不清理） */
   webhook_deliveries_retention_days: number
+  /** Run48-A：登录会话行保留天数（user_sessions）。未设置默认 30（0 = 不清理） */
+  sessions_retention_days: number
 }
 
-/** POST /api/settings/retention/cleanup 响应：三类数据各自清理结果 */
+/** POST /api/settings/retention/cleanup 响应：四类数据各自清理结果 */
 export interface RetentionCleanupResult {
   runs: { deleted: number; retention_days: number; skipped?: boolean }
   notifications: { deleted: number; retention_days: number; skipped?: boolean }
   audit: { deleted: number; retention_days: number; skipped?: boolean }
+  /** Run48-A：登录会话行清理结果（user_sessions） */
+  sessions: { deleted: number; retention_days: number; skipped?: boolean }
 }
 
 /** Run41-E：调度运行行数差异告警阈值（GET/PUT /api/settings/row-change-threshold，仅管理员）。
