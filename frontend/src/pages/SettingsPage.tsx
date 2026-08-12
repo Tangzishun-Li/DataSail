@@ -5,7 +5,7 @@ import type { AlertConfigState } from '../api/client'
 import { ConfirmDialog, Segmented, Toggle } from '../components/ui'
 import { SkeletonBlock } from '../components/Skeleton'
 import { toast } from '../lib/toast'
-import type { RetentionCleanupResult, RetentionSettings, SecuritySettings, SessionSettings } from '../types'
+import type { RetentionCleanupResult, RetentionSettings, SecuritySettings, SessionSettings, UserRateLimitSettings } from '../types'
 import {
   NOTIFICATION_KINDS,
   getNotifyKindPrefs,
@@ -528,6 +528,51 @@ export default function SettingsPage() {
     }
   }
 
+  /* ---------- Run41-C 开放端口用户限流（仅管理员；DB 持久化，保存即生效） ---------- */
+  const [userRateLimit, setUserRateLimit] = useState<UserRateLimitSettings['user_rate_limit_per_minute'] | null>(null)
+  const [userRateLimitRaw, setUserRateLimitRaw] = useState('')
+  const [savingUserRateLimit, setSavingUserRateLimit] = useState(false)
+
+  useEffect(() => {
+    if (!isAdmin) return
+    let cancelled = false
+    settingsApi
+      .getUserRateLimit()
+      .then((r) => {
+        if (!cancelled) {
+          setUserRateLimit(r.user_rate_limit_per_minute)
+          setUserRateLimitRaw(String(r.user_rate_limit_per_minute))
+        }
+      })
+      .catch((err: any) => {
+        if (!cancelled) toast.error(`加载开放端口用户限流失败：${err.message}`)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isAdmin])
+
+  const saveUserRateLimit = async () => {
+    if (userRateLimit === null || savingUserRateLimit) return
+    const n = Number(userRateLimitRaw)
+    // 前端先拦明显非法值（与后端 [1,10000] 校验一致）；非法值不发起请求
+    if (!Number.isInteger(n) || n < 1 || n > 10000) {
+      toast.error('请输入 1-10000 的整数（次/分钟）')
+      return
+    }
+    setSavingUserRateLimit(true)
+    try {
+      const r = await settingsApi.updateUserRateLimit(n)
+      setUserRateLimit(r.user_rate_limit_per_minute)
+      setUserRateLimitRaw(String(r.user_rate_limit_per_minute))
+      toast.success(`开放端口用户限流已设为 ${r.user_rate_limit_per_minute} 次/分钟，立即生效`)
+    } catch (err: any) {
+      toast.error(`保存失败：${err.message}`)
+    } finally {
+      setSavingUserRateLimit(false)
+    }
+  }
+
   /* ---------- Tab5 数据备份/恢复（J1 全量导出导入） ---------- */
   const [exporting, setExporting] = useState(false)
   const importRef = useRef<HTMLInputElement>(null)
@@ -1041,6 +1086,42 @@ export default function SettingsPage() {
                     </div>
                   </div>
                   {savingLoginLock && <span className="text-xs text-[var(--text-3)]">保存中…</span>}
+                </div>
+              )}
+              {/* Run41-C：开放端口用户限流（系统级安全策略，仅管理员；保存即生效） */}
+              {isAdmin && (
+                <div className="card grid gap-3 p-5" data-testid="run41c-user-rate-limit-card">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[13px] font-medium text-[var(--text)]">开放端口用户限流</div>
+                      <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                        登录态（JWT）调用开放端口的限流阈值（次/分钟，1-10000）。保存后立即生效，
+                        无需重启；与 API Key 各自限流互不影响
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        className="input w-24"
+                        type="number"
+                        min={1}
+                        max={10000}
+                        step={1}
+                        value={userRateLimitRaw}
+                        onChange={(e) => setUserRateLimitRaw(e.target.value)}
+                        disabled={userRateLimit === null || savingUserRateLimit}
+                        data-testid="run41c-user-rate-limit"
+                      />
+                      <span className="text-xs text-[var(--text-3)]">次/分钟</span>
+                      <button
+                        className="btn btn-primary"
+                        onClick={saveUserRateLimit}
+                        disabled={userRateLimit === null || savingUserRateLimit}
+                      >
+                        {savingUserRateLimit ? '保存中…' : '保存'}
+                      </button>
+                    </div>
+                  </div>
+                  {savingUserRateLimit && <span className="text-xs text-[var(--text-3)]">保存中…</span>}
                 </div>
               )}
               <form onSubmit={changePassword} className="card grid gap-4 p-5">
