@@ -1,12 +1,19 @@
 // 模板选择弹窗（C3）：分类 + 卡片 + 预览描述 + 数据源绑定。
 // mode='create'：流程列表页「从模板新建」，需填流程名。
 // mode='apply'：空画布引导浮层联动，应用到当前画布。
+// Run38-E：内置分类后追加「我的模板」（localStorage 用户沉淀模板，卡片带删除按钮 + 空态提示）。
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { dataSourceApi } from '../api/client'
 import type { DataSource } from '../types'
 import { FLOW_TEMPLATES, TEMPLATE_CATEGORIES } from '../lib/templates'
 import type { FlowTemplate } from '../lib/templates'
+import {
+  MY_TEMPLATE_CATEGORY,
+  deleteMyTemplate,
+  getAllTemplates,
+  listMyTemplates,
+} from '../lib/myTemplates'
 import { Modal, Select } from './ui'
 
 export interface TemplatePick {
@@ -32,13 +39,18 @@ export default function TemplatePickerModal({
   onClose: () => void
   onPick: (pick: TemplatePick) => void
 }) {
+  const CATS = [...TEMPLATE_CATEGORIES, MY_TEMPLATE_CATEGORY]
   const [cat, setCat] = useState<string>(TEMPLATE_CATEGORIES[0])
-  const [selected, setSelected] = useState<string>(FLOW_TEMPLATES[0].key)
+  const [selected, setSelected] = useState<string>(() => getAllTemplates()[0]?.key ?? '')
   const [name, setName] = useState(defaultName)
   const [dsId, setDsId] = useState<number | ''>('')
   const [skipDs, setSkipDs] = useState(false)
   const [datasources, setDatasources] = useState<DataSource[]>([])
   const [dsError, setDsError] = useState('')
+  /** Run38-E：我的模板删除后 +1 强制刷新列表（localStorage 读取无响应式） */
+  const [myEpoch, setMyEpoch] = useState(0)
+  /** 删除二次确认（点击 × → 变「确认删除」→ 再点执行；2.5s 未点自动复位） */
+  const [confirmDel, setConfirmDel] = useState<string | null>(null)
 
   // 打开时刷新数据源列表（创建/应用前总能看到最新数据源）
   useEffect(() => {
@@ -56,8 +68,11 @@ export default function TemplatePickerModal({
     setSkipDs(false)
   }, [selected])
 
-  const tpl = useMemo(() => FLOW_TEMPLATES.find((t) => t.key === selected) ?? FLOW_TEMPLATES[0], [selected])
-  const needsDs = !tpl.demo && tpl.requires.length > 0
+  // myEpoch（删除后强制刷新）/ open（重开时刷新）均为有意依赖：getAllTemplates 读 localStorage 无响应式
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const all = useMemo(() => getAllTemplates(), [myEpoch, open])
+  const tpl = useMemo(() => all.find((t) => t.key === selected) ?? all[0], [all, selected])
+  const needsDs = !tpl?.demo && (tpl?.requires.length ?? 0) > 0
   const dsBound = dsId !== ''
   const nameOk = mode === 'apply' || name.trim().length > 0
   const canCreate = nameOk && (!needsDs || dsBound || skipDs)
@@ -67,7 +82,23 @@ export default function TemplatePickerModal({
     onPick({ tpl, dsId: needsDs && !skipDs ? (dsId === '' ? null : Number(dsId)) : null, name: name.trim() })
   }
 
-  const visible = FLOW_TEMPLATES.filter((t) => t.category === cat)
+  /** Run38-E：删除我的模板（二次确认；若删的是当前选中项则回退到首个模板） */
+  const onDeleteClick = (key: string) => {
+    if (confirmDel !== key) {
+      setConfirmDel(key)
+      window.setTimeout(() => setConfirmDel((k) => (k === key ? null : k)), 2500)
+      return
+    }
+    deleteMyTemplate(key)
+    setConfirmDel(null)
+    setMyEpoch((e) => e + 1)
+    if (selected === key) {
+      const rest = listMyTemplates().filter((t) => t.key !== key)
+      setSelected(rest.length ? rest[0].key : FLOW_TEMPLATES[0].key)
+    }
+  }
+
+  const visible = all.filter((t) => t.category === cat)
 
   if (!open) return null
 
@@ -84,6 +115,7 @@ export default function TemplatePickerModal({
           <button
             onClick={submit}
             disabled={!canCreate || busy}
+            data-testid="tpl-create-btn"
             className="rounded-md bg-[var(--accent)] px-3 py-1.5 text-[13px] font-medium text-white hover:bg-[var(--accent-active)] disabled:opacity-50"
           >
             {busy ? '创建中…' : mode === 'create' ? '创建并打开' : '应用到画布'}
@@ -94,12 +126,13 @@ export default function TemplatePickerModal({
       <div className="flex gap-4">
         {/* 左：分类 */}
         <div className="w-28 shrink-0 space-y-1">
-          {TEMPLATE_CATEGORIES.map((c) => {
-            const count = FLOW_TEMPLATES.filter((t) => t.category === c).length
+          {CATS.map((c) => {
+            const count = all.filter((t) => t.category === c).length
             return (
               <button
                 key={c}
                 onClick={() => setCat(c)}
+                data-testid={`tpl-cat-${c}`}
                 className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
                   cat === c ? 'bg-[var(--accent)]/15 font-medium text-[var(--text-info)]' : 'text-[var(--text-2)] hover:bg-[var(--bg3)] hover:text-[var(--text)]'
                 }`}
@@ -114,106 +147,154 @@ export default function TemplatePickerModal({
         {/* 右：模板卡片 */}
         <div className="min-w-0 flex-1">
           <div className="grid grid-cols-2 gap-2">
-            {visible.map((t) => (
-              <button
-                key={t.key}
-                onClick={() => setSelected(t.key)}
-                className={`rounded-lg border p-3 text-left transition-all ${
-                  selected === t.key
-                    ? 'border-[var(--accent)]/70 bg-[var(--accent)]/10 shadow-[0_0_0_1px_rgba(59,130,246,.4)]'
-                    : 'border-[var(--border)] bg-[var(--bg2)] hover:border-[var(--border-strong)] hover:bg-[var(--bg3)]'
-                }`}
-              >
+            {visible.map((t) => {
+              const card = (
                 <div className="flex items-center justify-between gap-2">
                   <div className="truncate text-[13px] font-medium text-[var(--text)]">{t.name}</div>
                   {t.demo ? (
                     <span className="shrink-0 rounded bg-[#0ea5e9]/15 px-1.5 py-0.5 text-[10px] text-[var(--text-info)]">演示</span>
-                  ) : (
+                  ) : t.requires.length > 0 ? (
                     <span className="shrink-0 rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] text-[var(--accent-hover)]">需数据源</span>
+                  ) : (
+                    <span className="shrink-0 rounded bg-[var(--bg3)] px-1.5 py-0.5 text-[10px] text-[var(--text-3)]">我的模板</span>
                   )}
                 </div>
-                <div className="mt-1 line-clamp-2 min-h-[2.2em] text-[11px] leading-snug text-[var(--text-3)]">{t.description}</div>
-                <div className="mt-1.5 text-[10px] text-[var(--text-2)]">
-                  {t.requires.length > 0 ? `依赖表：${t.requires.join('、')}` : t.demo ? '无需数据源，可立即试运行' : '无固定表依赖'}
+              )
+              const isMy = t.category === MY_TEMPLATE_CATEGORY
+              const body = (
+                <>
+                  {card}
+                  <div className="mt-1 line-clamp-2 min-h-[2.2em] text-[11px] leading-snug text-[var(--text-3)]">{t.description}</div>
+                  <div className="mt-1.5 text-[10px] text-[var(--text-2)]">
+                    {t.requires.length > 0 ? `依赖表：${t.requires.join('、')}` : t.demo ? '无需数据源，可立即试运行' : '无固定表依赖'}
+                  </div>
+                </>
+              )
+              const cardCls = `w-full rounded-lg border p-3 text-left transition-all ${
+                selected === t.key
+                  ? 'border-[var(--accent)]/70 bg-[var(--accent)]/10 shadow-[0_0_0_1px_rgba(59,130,246,.4)]'
+                  : 'border-[var(--border)] bg-[var(--bg2)] hover:border-[var(--border-strong)] hover:bg-[var(--bg3)]'
+              }`
+              return isMy ? (
+                <div key={t.key} className="relative" data-testid={`my-template-card-${t.key}`}>
+                  <button onClick={() => setSelected(t.key)} className={cardCls}>
+                    {body}
+                  </button>
+                  {/* 删除按钮：与卡片按钮平级（避免 button 嵌套），右上角悬浮 */}
+                  <button
+                    data-testid={`my-template-del-${t.key}`}
+                    onClick={() => onDeleteClick(t.key)}
+                    title={confirmDel === t.key ? '再次点击确认删除' : '删除此模板'}
+                    className={
+                      confirmDel === t.key
+                        ? 'absolute right-1.5 top-1.5 rounded bg-[var(--danger)] px-1.5 py-0.5 text-[10px] font-medium text-white'
+                        : 'absolute right-1.5 top-1.5 rounded p-1 text-[var(--text-3)] opacity-70 transition-colors hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] hover:opacity-100'
+                    }
+                  >
+                    {confirmDel === t.key ? (
+                      '确认删除'
+                    ) : (
+                      <svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden>
+                        <path d="M2 4h12 M6 4V2h4v2 M4 4l1 10h6l1-10 M6.5 7v4 M9.5 7v4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                      </svg>
+                    )}
+                  </button>
                 </div>
-              </button>
-            ))}
+              ) : (
+                <button key={t.key} onClick={() => setSelected(t.key)} className={cardCls}>
+                  {body}
+                </button>
+              )
+            })}
           </div>
+
+          {/* Run38-E：我的模板空态 */}
+          {cat === MY_TEMPLATE_CATEGORY && visible.length === 0 && (
+            <div
+              data-testid="my-template-empty"
+              className="rounded-lg border border-dashed border-[var(--border)] px-6 py-10 text-center text-[12px] leading-relaxed text-[var(--text-3)]"
+            >
+              还没有我的模板——在流程编辑器中点「存为模板」沉淀常用流程
+            </div>
+          )}
 
           {/* 底部：选中模板详情 + 数据源绑定 + 流程名 */}
-          <div className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--bg1)] p-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-[13px] font-medium text-[var(--text)]">{tpl.name}</div>
-              <div className="text-[11px] text-[var(--text-3)]">{tpl.description}</div>
-            </div>
-
-            {/* 字段字典/备注 */}
-            {Object.keys(tpl.field_notes).length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-1">
-                {Object.entries(tpl.field_notes).map(([k, v]) => (
-                  <span key={k} className="rounded border border-[var(--border)] bg-[var(--bg2)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)]" title={v}>
-                    <span className="font-mono text-[var(--text-info)]">{k}</span> = {v}
-                  </span>
-                ))}
+          {tpl && (
+            <div className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--bg1)] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[13px] font-medium text-[var(--text)]">{tpl.name}</div>
+                <div className="text-[11px] text-[var(--text-3)]">{tpl.description}</div>
               </div>
-            )}
 
-            {/* 数据源绑定（SQL 模板） */}
-            {needsDs && (
-              <div className="mt-2.5">
-                <div className="mb-1.5 text-[11px] text-[var(--text-2)]">
-                  选择数据源：模板 SQL 依赖 <span className="font-mono text-[var(--text-info)]">{tpl.requires.join('、')}</span>
-                  表；若你的表名/字段不同，创建后请在 SQL 节点中修改。
+              {/* 字段字典/备注 */}
+              {Object.keys(tpl.field_notes).length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {Object.entries(tpl.field_notes).map(([k, v]) => (
+                    <span key={k} className="rounded border border-[var(--border)] bg-[var(--bg2)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)]" title={v}>
+                      <span className="font-mono text-[var(--text-info)]">{k}</span> = {v}
+                    </span>
+                  ))}
                 </div>
-                {datasources.length === 0 ? (
-                  <div className="rounded-md border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-3 py-2 text-[11.5px] leading-relaxed text-[var(--text-warn)]">
-                    还没有数据源。请先到
-                    <Link to="/datasources" onClick={onClose} className="mx-1 text-[var(--text-info)] underline underline-offset-2 hover:text-[var(--text-info)]">
-                      数据源管理
-                    </Link>
-                    创建（支持 SQLite / MySQL / PostgreSQL），再回来使用该模板；或先勾选「暂不绑定」创建后手动配置。
-                  </div>
-                ) : (
-                  <Select
-                    value={dsId}
-                    options={datasources.map((d) => d.id)}
-                    optionLabels={Object.fromEntries(datasources.map((d) => [d.id, `${d.name}（${d.db_type}）`]))}
-                    placeholder="选择数据源…"
-                    onChange={(v) => setDsId(v as number)}
-                  />
-                )}
-                {dsError && <div className="mt-1.5 text-[11px] text-[var(--text-danger)]">{dsError}</div>}
-                {datasources.length > 0 && (
-                  <label className="mt-2 flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-2)] hover:text-[var(--text)]">
-                    <input
-                      type="checkbox"
-                      checked={skipDs}
-                      onChange={(e) => setSkipDs(e.target.checked)}
-                      className="h-3 w-3 accent-[#3b82f6]"
-                    />
-                    暂不绑定数据源，创建后手动配置
-                  </label>
-                )}
-              </div>
-            )}
+              )}
 
-            {/* 流程名（create 模式） */}
-            {mode === 'create' && (
-              <div className="mt-2.5">
-                <div className="mb-1.5 text-[11px] text-[var(--text-2)]">流程名称</div>
-                <input
-                  className="input w-full"
-                  placeholder={`如：${tpl.name}`}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') submit()
-                  }}
-                  autoFocus
-                />
-              </div>
-            )}
-          </div>
+              {/* 数据源绑定（SQL 模板） */}
+              {needsDs && (
+                <div className="mt-2.5">
+                  <div className="mb-1.5 text-[11px] text-[var(--text-2)]">
+                    选择数据源：模板 SQL 依赖 <span className="font-mono text-[var(--text-info)]">{tpl.requires.join('、')}</span>
+                    表；若你的表名/字段不同，创建后请在 SQL 节点中修改。
+                  </div>
+                  {datasources.length === 0 ? (
+                    <div className="rounded-md border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-3 py-2 text-[11.5px] leading-relaxed text-[var(--text-warn)]">
+                      还没有数据源。请先到
+                      <Link to="/datasources" onClick={onClose} className="mx-1 text-[var(--text-info)] underline underline-offset-2 hover:text-[var(--text-info)]">
+                        数据源管理
+                      </Link>
+                      创建（支持 SQLite / MySQL / PostgreSQL），再回来使用该模板；或先勾选「暂不绑定」创建后手动配置。
+                    </div>
+                  ) : (
+                    <Select
+                      value={dsId}
+                      options={datasources.map((d) => d.id)}
+                      optionLabels={Object.fromEntries(datasources.map((d) => [d.id, `${d.name}（${d.db_type}）`]))}
+                      placeholder="选择数据源…"
+                      onChange={(v) => setDsId(v as number)}
+                    />
+                  )}
+                </div>
+              )}
+              {dsError && <div className="mt-1.5 text-[11px] text-[var(--text-danger)]">{dsError}</div>}
+              {datasources.length > 0 && needsDs && (
+                <label className="mt-2 flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-2)] hover:text-[var(--text)]">
+                  <input
+                    type="checkbox"
+                    checked={skipDs}
+                    onChange={(e) => setSkipDs(e.target.checked)}
+                    className="h-3 w-3 accent-[#3b82f6]"
+                  />
+                  暂不绑定数据源，创建后手动配置
+                </label>
+              )}
+
+              {/* 流程名（create 模式） */}
+              {mode === 'create' && (
+                <div className="mt-2.5">
+                  <div className="mb-1.5 text-[11px] text-[var(--text-2)]">流程名称</div>
+                  <input
+                    className="input w-full"
+                    placeholder={`如：${tpl.name}`}
+                    value={name}
+                    data-testid="tpl-flow-name"
+                    onChange={(e) => setName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') submit()
+                    }}
+                    autoFocus
+                  />
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </Modal>
