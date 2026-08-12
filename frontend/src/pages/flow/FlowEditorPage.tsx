@@ -3871,8 +3871,13 @@ function WebhookDialog({
   /** M2：测试触发（轻量操作，无二次确认；busy 防连点） */
   const [triggering, setTriggering] = useState(false)
   const [triggerResult, setTriggerResult] = useState<{ ok: boolean; text: string } | null>(null)
-  /** A4：破坏性操作（重新生成/撤销/轮换/撤销密钥）需二次确认 */
-  const [confirm, setConfirm] = useState<'regenerate' | 'revoke' | 'rotate-secret' | 'revoke-secret' | null>(null)
+  /** A4：破坏性操作（重新生成/撤销/轮换/撤销密钥/清除校验头）需二次确认 */
+  const [confirm, setConfirm] = useState<'regenerate' | 'revoke' | 'rotate-secret' | 'revoke-secret' | 'clear-header' | null>(null)
+  /* ---------- Run48-D：可选自定义校验请求头（URL token 防滥用加固） ---------- */
+  const [hdrName, setHdrName] = useState('') // 校验头名称输入
+  const [hdrValue, setHdrValue] = useState('') // 校验头值输入（留空 = 不修改，沿用原值）
+  const [hdrEditing, setHdrEditing] = useState(false) // 已配置时展开编辑态
+  const [hdrBusy, setHdrBusy] = useState(false)
   /* ---------- O2：投递记录（I3 后端 GET /webhook/deliveries 已就绪；Run26-B 分页加载更早） ---------- */
   const [deliveries, setDeliveries] = useState<WebhookDelivery[] | null>(null) // null = 未加载
   const [delivErr, setDelivErr] = useState('')
@@ -3969,10 +3974,15 @@ function WebhookDialog({
     setBusy(true)
     setErr('')
     try {
-      const r = await webhookApi.create(flowId)
+      // Run48-D：名称+值成对填写时随生成一并配置校验头（未填则不传，沿用旧配置）
+      const name = hdrName.trim()
+      const r = await webhookApi.create(
+        flowId,
+        name && hdrValue ? { require_header_name: name, require_header_value: hdrValue } : undefined
+      )
       setToken(r.token)
       setSecret(r.secret)
-      setInfo({ token_prefix: r.token.slice(0, 8), enabled: true, consecutive_failures: 0, url: r.url, created_at: null, secret_configured: !!r.secret, secret_prefix: r.secret_prefix, secret_created_at: null, signature_algorithm: r.secret ? 'HMAC-SHA256' : null })
+      setInfo({ token_prefix: r.token.slice(0, 8), enabled: true, consecutive_failures: 0, url: r.url, created_at: null, secret_configured: !!r.secret, secret_prefix: r.secret_prefix, secret_created_at: null, signature_algorithm: r.secret ? 'HMAC-SHA256' : null, require_header_configured: !!r.require_header_configured, require_header_name: r.require_header_name ?? null, require_header_value_masked: r.require_header_configured ? '••••••' : null })
       void loadDeliveries() // O2：新 Webhook 无历史投递，刷新为空态
       flash(true, 'Webhook 已生成（旧链接已失效）')
     } catch (e: any) {
@@ -4029,6 +4039,56 @@ function WebhookDialog({
     }
   }
 
+  /** Run48-D：保存/更新自定义校验头（值留空 = 不修改，改名沿用原值；未配置时值必填） */
+  const saveRequireHeader = async () => {
+    const name = hdrName.trim()
+    if (!name) {
+      flash(false, '请填写校验头名称')
+      return
+    }
+    setHdrBusy(true)
+    setErr('')
+    try {
+      let r: WebhookInfo
+      if (hdrValue) {
+        r = await webhookApi.updateRequireHeader(flowId, { require_header_name: name, require_header_value: hdrValue })
+      } else if (info?.require_header_configured) {
+        r = await webhookApi.updateRequireHeader(flowId, { require_header_name: name }) // 值留空 = 不修改
+      } else {
+        flash(false, '校验头需名称与值成对提供')
+        return
+      }
+      setInfo(r)
+      setHdrName('')
+      setHdrValue('')
+      setHdrEditing(false)
+      flash(true, r.require_header_configured ? '校验头已保存：触发请求需携带该头且值匹配' : '校验头已清除')
+    } catch (e: any) {
+      setErr(e.message || '保存失败')
+    } finally {
+      setHdrBusy(false)
+    }
+  }
+
+  /** Run48-D：清除校验头（关闭校验，恢复仅凭 URL 触发） */
+  const clearRequireHeader = async () => {
+    setConfirm(null)
+    setHdrBusy(true)
+    setErr('')
+    try {
+      const r = await webhookApi.updateRequireHeader(flowId, { require_header_name: null })
+      setInfo(r)
+      setHdrName('')
+      setHdrValue('')
+      setHdrEditing(false)
+      flash(true, '已清除校验头，触发恢复为仅凭 URL')
+    } catch (e: any) {
+      setErr(e.message || '清除失败')
+    } finally {
+      setHdrBusy(false)
+    }
+  }
+
   /**
    * 完整触发地址。仅生成后可用：token 只回显这一次，info.url 即后端返回的相对路径
    * /api/webhook/{token}（重新打开弹窗时后端只回前缀，此时无 token，不展示地址）。
@@ -4040,8 +4100,16 @@ function WebhookDialog({
     if (!token || !info || triggering || busy) return
     setTriggering(true)
     setTriggerResult(null)
+    // Run48-D：已配置校验头时测试触发需携带——明文仅配置时返回一次，需在输入框重新填入值
+    const name = hdrName.trim()
+    const hdr = name && hdrValue ? { [name]: hdrValue } : undefined
+    if (info.require_header_configured && !hdr) {
+      setTriggerResult({ ok: false, text: '已配置自定义校验头：请先在下方输入框填写校验头值再测试（值明文仅配置时返回一次）' })
+      setTriggering(false)
+      return
+    }
     try {
-      const r = await webhookApi.trigger(info.url, currentParams)
+      const r = await webhookApi.trigger(info.url, currentParams, hdr)
       const out = r.output as { count?: number } | unknown[] | null | undefined
       const outRows = Array.isArray(out)
         ? out.length
@@ -4088,7 +4156,9 @@ function WebhookDialog({
               </button>
             </div>
             <div className="mt-2 text-[11px] text-[var(--text-3)]">
-              调用示例：curl -X POST {fullUrl} -H "Content-Type: application/json" -d {'{"city": "Beijing"}'}
+              调用示例：curl -X POST {fullUrl} -H "Content-Type: application/json"
+              {info?.require_header_configured && ` -H "${info.require_header_name}: ${hdrValue || '<值>'}"`}
+              {' '}-d {'{"city": "Beijing"}'}
             </div>
           </div>
         )}
@@ -4167,6 +4237,93 @@ function WebhookDialog({
             )}
           </div>
         )}
+
+        {/* Run48-D：可选自定义校验请求头（URL token 防滥用加固）——名称+值成对配置，
+            已配置显示掩码 + 修改/清除；值明文仅配置时返回一次，库中加密存储 */}
+        <div className="rounded-md border border-[#333338] bg-[#232327] p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] text-[#a1a1aa]">
+              自定义校验请求头（可选）：
+              {info?.require_header_configured ? (
+                <span className="text-[#86efac]">
+                  已配置 <code className="font-mono">{info.require_header_name}</code>
+                  （值已加密，掩码 {info.require_header_value_masked ?? '••••••'}）
+                </span>
+              ) : (
+                <span className="text-[#6f6f78]">未配置（任何持有 URL 者均可触发）</span>
+              )}
+            </span>
+            {info?.require_header_configured && !hdrEditing && (
+              <div className="flex gap-1.5">
+                <button
+                  data-testid="webhook-hdr-edit"
+                  onClick={() => {
+                    setHdrName(info.require_header_name ?? '')
+                    setHdrValue('')
+                    setHdrEditing(true)
+                  }}
+                  disabled={busy || hdrBusy}
+                  className="btn px-2 py-1 text-[11px]"
+                >
+                  修改
+                </button>
+                <button
+                  data-testid="webhook-hdr-clear"
+                  onClick={() => setConfirm('clear-header')}
+                  disabled={busy || hdrBusy}
+                  className="btn btn-danger px-2 py-1 text-[11px]"
+                >
+                  清除
+                </button>
+              </div>
+            )}
+          </div>
+          {(!info?.require_header_configured || hdrEditing) && (
+            <div className="mt-2 space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  data-testid="webhook-hdr-name"
+                  value={hdrName}
+                  onChange={(e) => setHdrName(e.target.value)}
+                  placeholder="请求头名称，如 X-Hook-Token"
+                  className="min-w-0 flex-1 rounded border border-[#333338] bg-[#1c1c20] px-2 py-1.5 font-mono text-[11px] text-[var(--text)] outline-none focus:border-[var(--accent)]"
+                />
+                <input
+                  data-testid="webhook-hdr-value"
+                  value={hdrValue}
+                  onChange={(e) => setHdrValue(e.target.value)}
+                  placeholder={info?.require_header_configured ? '值（留空 = 不修改，沿用原值）' : '值'}
+                  className="min-w-0 flex-1 rounded border border-[#333338] bg-[#1c1c20] px-2 py-1.5 font-mono text-[11px] text-[var(--text)] outline-none focus:border-[var(--accent)]"
+                />
+                <button
+                  data-testid="webhook-hdr-save"
+                  onClick={() => void saveRequireHeader()}
+                  disabled={hdrBusy || busy}
+                  className="btn btn-primary shrink-0 px-2 py-1 text-[11px]"
+                >
+                  {hdrBusy ? '保存中…' : '保存'}
+                </button>
+                {info?.require_header_configured && (
+                  <button
+                    onClick={() => {
+                      setHdrEditing(false)
+                      setHdrName('')
+                      setHdrValue('')
+                    }}
+                    disabled={hdrBusy}
+                    className="btn shrink-0 px-2 py-1 text-[11px]"
+                  >
+                    取消
+                  </button>
+                )}
+              </div>
+              <div className="text-[10px] leading-relaxed text-[#6f6f78]">
+                配置后，触发请求必须携带该请求头且值匹配，否则 401 拒绝（不产生运行/投递记录）；
+                防止 Webhook URL 泄露（日志/浏览器历史/转发）后被任意触发。头值加密存储，明文仅保存时返回一次。
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* M2：已生成状态下提供测试触发 + 调用记录直达（未生成时整组不可见） */}
         {(token || info) && (
@@ -4391,10 +4548,16 @@ function WebhookDialog({
         <div className="hint">Webhook 只运行「已发布」的最新版本；未发布流程请先发布。运行记录可在「调用记录」中查看（来源：Webhook）。</div>
       </div>
 
-      {/* A4：重新生成 / 撤销 / 轮换密钥 / 撤销密钥 二次确认 */}
+      {/* A4：重新生成 / 撤销 / 轮换密钥 / 撤销密钥 / 清除校验头 二次确认 */}
       {confirm && (
         <Modal
-          title={confirm === 'regenerate' ? '重新生成 Webhook' : confirm === 'revoke' ? '撤销 Webhook' : confirm === 'rotate-secret' ? '轮换签名密钥' : '撤销签名密钥'}
+          title={
+            confirm === 'regenerate' ? '重新生成 Webhook'
+              : confirm === 'revoke' ? '撤销 Webhook'
+              : confirm === 'rotate-secret' ? '轮换签名密钥'
+              : confirm === 'clear-header' ? '清除校验请求头'
+              : '撤销签名密钥'
+          }
           onClose={() => setConfirm(null)}
         >
           <div className="p-4">
@@ -4403,6 +4566,7 @@ function WebhookDialog({
               {confirm === 'revoke' && '撤销后，当前 Webhook 链接将立即失效。确定要撤销吗？'}
               {confirm === 'rotate-secret' && '轮换后旧密钥立即失效，调用方必须改用新密钥验签。确定要轮换吗？'}
               {confirm === 'revoke-secret' && '撤销后投递响应将不再携带签名头，调用方无法再校验来源。确定要撤销吗？'}
+              {confirm === 'clear-header' && '清除后触发请求不再要求校验头，恢复为仅凭 URL 即可触发（防滥用保护降级）。确定要清除吗？'}
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button onClick={() => setConfirm(null)} className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-[13px] text-[var(--text)] hover:bg-[var(--bg3)]">
@@ -4414,6 +4578,7 @@ function WebhookDialog({
                   if (confirm === 'regenerate') void create()
                   else if (confirm === 'revoke') void revoke()
                   else if (confirm === 'rotate-secret') void rotateSecret()
+                  else if (confirm === 'clear-header') void clearRequireHeader()
                   else void revokeSecret()
                 }}
                 className="rounded-lg bg-[var(--accent)] px-4 py-1.5 text-[13px] font-medium text-white hover:bg-[var(--accent-active)]"

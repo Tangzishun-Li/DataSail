@@ -27,6 +27,11 @@
   签名输入 = str(timestamp) + "." + 响应体原始字节（UTF-8），HMAC-SHA256(key=secret)。
   消费方校验：|now - timestamp| ≤ 300s（防重放）后按同式重算比对（防篡改/来源伪造）。
   未配置密钥时行为与旧版完全一致（不带头，向后兼容）。
+  Run48-D 可选自定义校验请求头：创建/更新时可配置 require_header（name + value
+  成对），配置后触发请求必须携带该头且值匹配，否则 401——在限流/执行/投递之前
+  拦截（不产生运行记录、不写投递日志、不触发重试/通知，与 429 拦截同层级）。
+  头值 Fernet 加密存储（同 secret_enc 口径），明文仅配置时返回一次，GET 只回
+  名称与掩码；清空 = 关闭校验（未配置行为与旧版完全一致）。
 """
 from __future__ import annotations
 
@@ -79,6 +84,10 @@ _SNIPPET_MAX = 200
 _BODY_MAX = 2000
 # L4：限流窗口长度（秒），与 ratelimit.py 的 60s 窗口保持一致
 _RATE_WINDOW_SECONDS = 60
+# Run48-D：可选自定义校验请求头的限制。名称 ≤ 64（与列宽一致）；值明文 ≤ 256——
+# Fernet 密文 ≈ 1.37× 明文 + 固定开销，256 明文在 VARCHAR(512) 列内有充足余量。
+_HEADER_NAME_MAX = 64
+_HEADER_VALUE_MAX = 256
 
 
 def _rate_retry_after() -> int:
@@ -115,6 +124,67 @@ def _new_secret() -> str:
     return secrets.token_urlsafe(32)
 
 
+# Run48-D：校验头值掩码（展示用，绝不回显明文；头值可能含敏感字符）
+_HEADER_VALUE_MASKED = "••••••"
+
+
+def _header_name_valid(name: str) -> bool:
+    """HTTP 请求头名合法性：非空、无空白/冒号/控制字符（冒号无法由客户端携带）。"""
+    return (
+        1 <= len(name) <= _HEADER_NAME_MAX
+        and not any(c.isspace() or c == ":" or ord(c) < 0x20 for c in name)
+    )
+
+
+def _parse_require_header(
+    payload: dict,
+    *,
+    inherit_name: str | None = None,
+    inherit_value_enc: str | None = None,
+) -> tuple[str | None, str | None]:
+    """解析创建/更新请求中的可选校验头配置，返回 (name, value_enc)（None = 未配置）。
+
+    契约（与前端「值留空 = 不修改」配合）：
+    - payload 不含 require_header_name 键 → 沿用 inherit（create 重新生成时继承
+      旧配置，避免「重新生成」静默关闭校验造成安全降级）；
+    - name 显式 null / 空串 → 清除（关闭校验）；
+    - name 与 value 均非空 → 配置（value 加密存储，明文不落库）；
+    - 只填 name 无 value：若已有配置 → 仅改名称、沿用原值（PATCH 改名场景）；
+      否则 422（无原值可沿用）；
+    - 只填 value 无 name → 422（缺名称无法构成校验头）。
+    """
+    payload = payload or {}
+    has_name = "require_header_name" in payload
+    has_value = "require_header_value" in payload
+    name_raw = payload.get("require_header_name")
+    value_raw = payload.get("require_header_value")
+    if not has_name and not has_value:
+        return inherit_name, inherit_value_enc
+    # 显式清除：name 为 null / 空串（value 一并忽略）
+    if has_name and (name_raw is None or str(name_raw).strip() == ""):
+        return None, None
+    # 只填 value 无 name → 422（缺名称无法构成校验头）
+    if not has_name:
+        raise HTTPException(status_code=422, detail="校验头需 name 与 value 成对提供")
+    name = str(name_raw).strip()
+    if not _header_name_valid(name):
+        raise HTTPException(
+            status_code=422,
+            detail=f"校验头名称不合法：需 1~{_HEADER_NAME_MAX} 个字符，且不含空白/冒号/控制字符",
+        )
+    if not has_value or value_raw is None or str(value_raw) == "":
+        # 只填 name 无 value：已有配置 → 改名沿用原值；否则 422
+        if inherit_name is not None and inherit_value_enc is not None:
+            return name, inherit_value_enc
+        raise HTTPException(status_code=422, detail="校验头需 name 与 value 成对提供")
+    value = str(value_raw)
+    if len(value) > _HEADER_VALUE_MAX:
+        raise HTTPException(
+            status_code=422, detail=f"校验头值过长：最多 {_HEADER_VALUE_MAX} 字符"
+        )
+    return name, encrypt_secret(value)
+
+
 def _row(w: FlowWebhook, base_url: str = "") -> dict:
     return {
         "token_prefix": w.token_prefix,
@@ -128,6 +198,10 @@ def _row(w: FlowWebhook, base_url: str = "") -> dict:
         "secret_prefix": w.secret_prefix,
         "secret_created_at": w.secret_created_at.isoformat() if w.secret_created_at else None,
         "signature_algorithm": SIGNATURE_ALGORITHM if w.secret_enc else None,
+        # Run48-D：校验请求头状态（名称明文回显供调用方配置；值仅掩码，绝不明文）
+        "require_header_configured": w.require_header_name is not None,
+        "require_header_name": w.require_header_name,
+        "require_header_value_masked": _HEADER_VALUE_MASKED if w.require_header_value_enc else None,
     }
 
 
@@ -145,16 +219,25 @@ def create_webhook(
 
     L1：默认同时生成签名密钥（请求体 {"with_secret": false} 可关闭，恢复
     旧版无签名行为）；密钥明文仅本次返回，库中 Fernet 加密存储。
+    Run48-D：可选自定义校验请求头（请求体 require_header_name + 成对的
+    require_header_value，值明文仅本次返回，库中 Fernet 加密存储）；未提供时
+    沿用被替换 webhook 的既有配置（重新生成不静默关闭校验）。
     """
     flow = get_owned_or_404(db, Flow, flow_id, user)
     if not flow.current_version:
         raise HTTPException(status_code=400, detail="请先发布流程，再生成 Webhook 触发链接")
     # 替换语义：原 webhook 存在即为隐式撤销旧 token（旧 URL 立即失效）
     replaced = flow.webhook is not None
+    old_name = flow.webhook.require_header_name if flow.webhook else None
+    old_value_enc = flow.webhook.require_header_value_enc if flow.webhook else None
     token = secrets.token_urlsafe(24)
     prefix = token[:8]
     with_secret = bool((payload or {}).get("with_secret", True))
     secret = _new_secret() if with_secret else None
+    # Run48-D：解析校验头配置（未指定 → 继承旧配置）
+    hdr_name, hdr_value_enc = _parse_require_header(
+        payload or {}, inherit_name=old_name, inherit_value_enc=old_value_enc
+    )
     if flow.webhook:
         db.delete(flow.webhook)
         db.flush()
@@ -167,6 +250,8 @@ def create_webhook(
         secret_enc=encrypt_secret(secret) if secret else None,
         secret_prefix=secret[:6] if secret else None,
         secret_created_at=_now() if secret else None,
+        require_header_name=hdr_name,
+        require_header_value_enc=hdr_value_enc,
     ))
     # T1：token 即密钥（公开端不鉴权），生成/替换必须留痕——replaced 标记
     # 是否隐式撤销旧 token；token 明文绝不落审计（与 apikeys 约定一致）
@@ -180,7 +265,49 @@ def create_webhook(
     if secret:
         resp["secret"] = secret
         resp["secret_prefix"] = secret[:6]
+    resp["require_header_configured"] = hdr_name is not None
+    if hdr_name is not None:
+        resp["require_header_name"] = hdr_name
     return resp
+
+
+@router.patch("/api/flows/{flow_id}/webhook")
+def update_webhook_require_header(
+    flow_id: int,
+    payload: dict | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run48-D：更新 Webhook 的可选自定义校验请求头（不重新生成 token/密钥）。
+
+    - {"require_header_name": name, "require_header_value": value} → 配置/替换
+      （值明文仅本次返回，库中 Fernet 加密存储；只填 name 无 value 时若已有
+      配置则改名沿用原值，否则 422）
+    - {"require_header_name": null}（或空串）→ 清除校验头，关闭校验
+    - 空请求体 → 幂等 no-op，返回当前状态
+    返回与 GET 状态同构的完整行（值仅掩码）。
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    if flow.webhook is None:
+        raise HTTPException(status_code=404, detail="尚未生成 Webhook")
+    w = flow.webhook
+    hdr_name, hdr_value_enc = _parse_require_header(
+        payload or {},
+        inherit_name=w.require_header_name,
+        inherit_value_enc=w.require_header_value_enc,
+    )
+    w.require_header_name = hdr_name
+    w.require_header_value_enc = hdr_value_enc
+    write_audit(
+        db, user, "update", "webhook", flow.id,
+        {
+            "flow_id": flow.id,
+            "flow_name": flow.name,
+            "require_header_configured": hdr_name is not None,
+        },
+    )
+    db.commit()
+    return _row(w)
 
 
 @router.post("/api/flows/{flow_id}/webhook/secret")
@@ -411,10 +538,41 @@ async def trigger_webhook(
     L1：配置签名密钥时，成功响应带 X-DataSail-Signature / X-DataSail-Timestamp
     两个头（签名输入 = str(timestamp) + "." + 响应体原始字节，HMAC-SHA256）；
     未配置密钥时行为与旧版完全一致。
+    Run48-D：配置了自定义校验请求头时，触发请求缺少该头或值不匹配 → 401
+    （在限流/执行/投递之前拦截，无运行记录/投递日志/重试/通知）。
     """
     w = db.query(FlowWebhook).filter(FlowWebhook.token_hash == _hash_token(token)).first()
     if w is None or not w.enabled:
         raise HTTPException(status_code=404, detail="Webhook 不存在或已停用")
+
+    # Run48-D：可选自定义校验请求头——配置后要求调用方携带指定头且值匹配，
+    # 缺失/不匹配一律 401。在限流/执行/投递之前拦截：不产生运行记录、不写
+    # 投递日志、不触发投递重试/站内通知（与 429 拦截同层级）。头名可回显
+    # 供调用方排查；头值仅做恒定时长比较（compare_digest），绝不落日志。
+    if w.require_header_name:
+        got = request.headers.get(w.require_header_name)
+        expected = (
+            decrypt_secret(w.require_header_value_enc) if w.require_header_value_enc else None
+        )
+        if got is None:
+            logger.warning(
+                "webhook trigger rejected missing header webhook_id=%s flow_id=%s header=%s",
+                w.id,
+                w.flow_id,
+                w.require_header_name,
+            )
+            raise HTTPException(
+                status_code=401,
+                detail=f"缺少校验请求头 {w.require_header_name}（调用方需携带该头，值需与配置匹配）",
+            )
+        if expected is None or not hmac.compare_digest(got, expected):
+            logger.warning(
+                "webhook trigger rejected header mismatch webhook_id=%s flow_id=%s header=%s",
+                w.id,
+                w.flow_id,
+                w.require_header_name,
+            )
+            raise HTTPException(status_code=401, detail=f"校验请求头 {w.require_header_name} 值不匹配")
 
     # L4：per-token 限流（token 已校验存在 → key 用其哈希，不泄露明文）。
     # 在一切执行/投递之前拦截：超限不产生运行记录、不写投递日志。
