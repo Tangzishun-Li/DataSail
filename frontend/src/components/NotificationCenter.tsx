@@ -84,6 +84,19 @@ const NOTIFICATION_KIND_META: Record<
       </svg>
     ),
   },
+  // Run41-E：调度运行行数差异告警（数据对账；橙色与失败红区分）
+  row_change: {
+    label: KIND_LABELS.row_change,
+    color: '#fb923c',
+    bg: 'rgba(251,146,60,0.12)',
+    icon: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <rect x="4" y="12" width="4" height="8" rx="1" />
+        <rect x="10" y="7" width="4" height="13" rx="1" />
+        <rect x="16" y="3" width="4" height="17" rx="1" />
+      </svg>
+    ),
+  },
   // Run36-A：管理员强制下线等系统级事件（信息蓝，与失败类红色区分）
   system: {
     label: KIND_LABELS.system,
@@ -152,6 +165,7 @@ export default function NotificationCenter() {
     schedule_auto_paused: 0,
     webhook_auto_disabled: 0,
     run_failed: 0,
+    row_change: 0,
     key_expiring: 0,
     system: 0,
   })
@@ -198,6 +212,7 @@ export default function NotificationCenter() {
         schedule_auto_paused: 0,
         webhook_auto_disabled: 0,
         run_failed: 0,
+        row_change: 0,
         key_expiring: 0,
         system: 0,
       }
@@ -499,7 +514,7 @@ export default function NotificationCenter() {
     setFreshIds(new Set())
     setFlashIds(new Set())
     setCount(0)
-    setKindCounts({ schedule_failed: 0, schedule_auto_paused: 0, webhook_auto_disabled: 0, run_failed: 0, key_expiring: 0, system: 0 }) // 后端 read-all 全局生效
+    setKindCounts({ schedule_failed: 0, schedule_auto_paused: 0, webhook_auto_disabled: 0, run_failed: 0, row_change: 0, key_expiring: 0, system: 0 }) // 后端 read-all 全局生效
     try {
       await notificationsApi.markAllRead()
     } catch {

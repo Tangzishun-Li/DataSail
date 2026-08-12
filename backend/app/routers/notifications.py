@@ -25,7 +25,8 @@ router = APIRouter(prefix="/api/notifications", tags=["notifications"])
 # Run24-B：通知类型白名单（列表 kind 筛选 / 未读数按类型计数共用；与前端 KIND_META 对齐）
 # Run36-A：system = 管理员强制下线等系统级事件（users.revoke_user_sessions 写入）
 # Run39-B：webhook_auto_disabled = Webhook 连续失败达阈值自动停用（熔断）
-VALID_KINDS = {"schedule_failed", "schedule_auto_paused", "webhook_auto_disabled", "key_expiring", "run_failed", "system"}
+# Run41-E：row_change = 调度运行行数差异告警（scheduler._maybe_notify_row_change 写入）
+VALID_KINDS = {"schedule_failed", "schedule_auto_paused", "webhook_auto_disabled", "key_expiring", "run_failed", "system", "row_change"}
 
 
 def _check_kind(kind: str | None) -> None:

@@ -445,7 +445,8 @@ export interface RunDiff {
 // ---------- F7 站内通知（失败/预警事件，顶栏铃铛） ----------
 export interface NotificationItem {
   id: number
-  kind: 'schedule_failed' | 'schedule_auto_paused' | 'webhook_auto_disabled' | 'key_expiring' | 'run_failed' | 'system'
+  // Run41-E：row_change = 调度运行行数差异告警（数据对账）
+  kind: 'schedule_failed' | 'schedule_auto_paused' | 'webhook_auto_disabled' | 'key_expiring' | 'run_failed' | 'system' | 'row_change'
   title: string
   body: string
   flow_id: number | null
@@ -819,6 +820,12 @@ export interface RetentionCleanupResult {
   runs: { deleted: number; retention_days: number; skipped?: boolean }
   notifications: { deleted: number; retention_days: number; skipped?: boolean }
   audit: { deleted: number; retention_days: number; skipped?: boolean }
+}
+
+/** Run41-E：调度运行行数差异告警阈值（GET/PUT /api/settings/row-change-threshold，仅管理员）。
+ *  相对差异百分比阈值（默认 50）；0 = 关闭差异告警；负数后端 422 */
+export interface RowChangeThresholdSettings {
+  row_change_threshold_percent: number
 }
 
 /** Run28-D：登录会话时长（GET/PUT /api/settings/session，仅管理员）。

@@ -5,7 +5,7 @@ import type { AlertConfigState } from '../api/client'
 import { ConfirmDialog, Segmented, Toggle } from '../components/ui'
 import { SkeletonBlock } from '../components/Skeleton'
 import { toast } from '../lib/toast'
-import type { RetentionCleanupResult, RetentionSettings, SecuritySettings, SessionSettings, UserRateLimitSettings } from '../types'
+import type { RetentionCleanupResult, RetentionSettings, RowChangeThresholdSettings, SecuritySettings, SessionSettings, UserRateLimitSettings } from '../types'
 import {
   NOTIFICATION_KINDS,
   getNotifyKindPrefs,
@@ -54,12 +54,14 @@ const TABS: { value: Tab; label: string; hint: string }[] = [
 ]
 
 /** Run31-E：通知类型说明（设置页展示）；Run36-A：system = 强制下线等系统事件；
- *  Run39-B：webhook_auto_disabled = Webhook 连续失败自动停用熔断 */
+ *  Run39-B：webhook_auto_disabled = Webhook 连续失败自动停用熔断；
+ *  Run41-E：row_change = 调度运行行数差异告警（数据对账） */
 const NOTIFY_KIND_DESC: Record<NotificationKind, string> = {
   schedule_failed: '定时任务执行失败且重试耗尽',
   schedule_auto_paused: '连续失败达阈值自动暂停（熔断）',
   webhook_auto_disabled: 'Webhook 连续失败达阈值自动停用（熔断）',
   run_failed: '开放端口调用运行失败',
+  row_change: '调度运行行数与上次成功运行差异超阈值（数据对账）',
   key_expiring: 'API Key 即将过期或用量预警',
   system: '管理员强制下线等系统级事件',
 }
@@ -789,6 +791,41 @@ export default function SettingsPage() {
           ? '已授权：新通知到达时将弹出系统提醒，点击提醒可跳转通知中心'
           : '开启后将请求浏览器通知权限，新通知到达时弹出系统提醒（关闭后不再弹）'
 
+  /* ---------- Run41-E 行数差异告警阈值（系统级，仅管理员；0 = 关闭差异告警） ---------- */
+  const [rowChangeThreshold, setRowChangeThreshold] = useState<number | null>(null)
+  const [savingRowChangeThreshold, setSavingRowChangeThreshold] = useState(false)
+
+  // 进入通知 tab（且管理员）时加载当前阈值
+  useEffect(() => {
+    if (!isAdmin || tab !== 'notify') return
+    let cancelled = false
+    settingsApi
+      .getRowChangeThreshold()
+      .then((r: RowChangeThresholdSettings) => {
+        if (!cancelled) setRowChangeThreshold(r.row_change_threshold_percent)
+      })
+      .catch((err: Error) => {
+        if (!cancelled) toast.error(`加载行数差异告警阈值失败：${err.message}`)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isAdmin, tab])
+
+  const saveRowChangeThreshold = async () => {
+    if (rowChangeThreshold === null) return
+    setSavingRowChangeThreshold(true)
+    try {
+      const r = await settingsApi.updateRowChangeThreshold(rowChangeThreshold)
+      setRowChangeThreshold(r.row_change_threshold_percent)
+      toast.success(`行数差异告警阈值已设为 ${r.row_change_threshold_percent}%`)
+    } catch (e: any) {
+      toast.error(`保存失败：${e.message}`)
+    } finally {
+      setSavingRowChangeThreshold(false)
+    }
+  }
+
   return (
     <div className="mx-auto max-w-4xl p-6">
       <h1 className="text-lg font-bold text-[var(--text)]">设置</h1>
@@ -1006,6 +1043,44 @@ export default function SettingsPage() {
                   />
                 </div>
               </div>
+              {/* Run41-E：行数差异告警阈值（系统级，仅管理员；0 = 关闭；保存即生效） */}
+              {isAdmin && (
+                <div className="card grid gap-3 p-5" data-testid="run41e-row-change-card">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[13px] font-medium text-[var(--text)]">行数差异告警阈值</div>
+                      <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                        调度运行的行数与同一流程上一次成功运行相比，相对差异超过该百分比时推送站内
+                        「行数异常」通知（数据对账：ETL 后行数骤变提醒）。0 = 关闭差异告警。
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        className="input w-24"
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={rowChangeThreshold ?? ''}
+                        onChange={(e) => setRowChangeThreshold(Number(e.target.value))}
+                        disabled={rowChangeThreshold === null || savingRowChangeThreshold}
+                        data-testid="run41e-row-change-threshold"
+                        aria-label="行数差异告警阈值（%）"
+                      />
+                      <span className="text-xs text-[var(--text-3)]">%</span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      className="btn btn-primary"
+                      onClick={saveRowChangeThreshold}
+                      disabled={savingRowChangeThreshold || rowChangeThreshold === null}
+                    >
+                      {savingRowChangeThreshold ? '保存中…' : '保存'}
+                    </button>
+                    <span className="text-xs text-[var(--text-3)]">默认 50%；保存后下一次调度运行即按新阈值判定</span>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
