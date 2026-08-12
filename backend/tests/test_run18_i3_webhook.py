@@ -259,12 +259,13 @@ def test_webhook_deliveries_requires_auth_and_ownership(client):
     r = client.get(f"/api/flows/{flow_id}/webhook/deliveries", headers=_auth(t2))
     assert r.status_code == 404
 
-    # 归属用户 → 200 + 结构完整
+    # 归属用户 → 200 + 结构完整（Run36-B：投递行新增 run_id/retried_at）
     rows = _deliveries(client, token, flow_id)
     assert len(rows) == 1
     assert set(rows[0].keys()) == {
         "id", "webhook_id", "status", "attempts",
         "latency_ms", "response_status", "response_snippet", "created_at",
+        "run_id", "retried_at",
     }
 
     # 撤销 webhook → 日志级联清理，端点恢复「尚未生成」

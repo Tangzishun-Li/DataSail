@@ -677,6 +677,13 @@ export const webhookApi = {
     const qs = p.toString()
     return api<DeliveryList>(`/api/flows/${flowId}/webhook/deliveries${qs ? `?${qs}` : ''}`)
   },
+  /** Run36-B：失败投递手动重试（仅 failed 可重试，其余 409；重试复用原入参与版本，
+   * 结果另落一条新投递记录。重试执行同触发端点最长 ~40s，超时放宽到 60s。） */
+  retryDelivery: (flowId: number, deliveryId: number) =>
+    api<{ run_id: number; delivery_id: number; status: 'success'; duration_ms: number }>(
+      `/api/flows/${flowId}/webhook/deliveries/${deliveryId}/retry`,
+      { method: 'POST', timeoutMs: 60000 }
+    ),
 }
 
 export const apiKeyApi = {
