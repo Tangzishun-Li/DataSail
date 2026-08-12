@@ -11,6 +11,9 @@ config.py 是 pydantic-settings env 只读（进程启动即定格），因此�
                             config.webhook_delivery_retention_days（默认 30；Run47-C 对齐
                             audit 口径——未设置即按部署默认 30 天清理，0 = 不清理；
                             Run40-F 引入键，调度器清理统一读本键值表，设置页可运行时调整）
+- sessions_retention_days   user_sessions 登录会话行保留天数，未设置默认 30（0 = 不清理；
+                            Run48-A 引入——过期会话行（行龄超保留窗口且对应 JWT 已过
+                            TTL）由调度器定时回收，登录/登出残留不再无界膨胀）
 
 0 = 不清理（与 scheduler 各 *_cleanup 语义一致）。
 """
@@ -23,6 +26,10 @@ from sqlalchemy.orm import Session
 from .config import settings
 from .models import AppSetting
 
+# Run48-A：user_sessions 登录会话行保留天数键与默认值
+SESSIONS_RETENTION_KEY = "sessions_retention_days"
+DEFAULT_SESSIONS_RETENTION_DAYS = 30
+
 # 数据保留策略键（唯一来源：前端 /api/settings/retention 与 scheduler 清理共用）
 RETENTION_KEYS: tuple[str, ...] = (
     "runs_retention_days",
@@ -30,6 +37,8 @@ RETENTION_KEYS: tuple[str, ...] = (
     "audit_retention_days",
     # Run40-F：webhook 投递记录保留（未设置回落 config 默认 30，0 = 不清理；Run47-C 对齐 audit 口径）
     "webhook_deliveries_retention_days",
+    # Run48-A：登录会话行保留（未设置默认 30，0 = 不清理）
+    SESSIONS_RETENTION_KEY,
 )
 
 # runs/notifications 未设置时的默认（0 = 不清理，与引入本功能前的行为一致）
@@ -289,12 +298,14 @@ def set_row_change_threshold_percent(db: Session, value: int) -> int:
 
 
 def get_retention_days(db: Session, key: str) -> int:
-    """单项保留天数：DB 覆盖 → 否则 audit/webhook 回落 config/env，runs/notifications
+    """单项保留天数：DB 覆盖 → 否则 audit/webhook/sessions 回落各自默认，runs/notifications
     默认 0（不清理）。
 
     - audit_retention_days          回落 config.audit_retention_days（默认 90）
     - webhook_deliveries_retention_days  回落 config.webhook_delivery_retention_days
       （默认 30；Run47-C 对齐 audit 口径——未设置即按部署默认 30 天清理，0 = 不清理）
+    - sessions_retention_days       回落默认 30（Run48-A：user_sessions 登录会话行，
+      0 = 不清理）
     - runs/notifications            未设置默认 0（不清理，保持既有行为）
     """
     row = db.get(AppSetting, key)
@@ -304,6 +315,8 @@ def get_retention_days(db: Session, key: str) -> int:
         return settings.audit_retention_days
     if key == "webhook_deliveries_retention_days":
         return settings.webhook_delivery_retention_days
+    if key == SESSIONS_RETENTION_KEY:
+        return DEFAULT_SESSIONS_RETENTION_DAYS
     return _DEFAULT_RETENTION_DAYS
 
 

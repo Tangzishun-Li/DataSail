@@ -853,7 +853,7 @@ class BackupImportRequest(BaseModel):
 class RetentionSettingsUpdate(BaseModel):
     """Run22-B：数据保留策略更新（部分更新：只提交出现的键）。
 
-    四个字段均为 0 = 不清理；ge=0 拒绝负值（防手滑把历史全删）。
+    五个字段均为 0 = 不清理；ge=0 拒绝负值（防手滑把历史全删）。
     """
 
     runs_retention_days: int | None = Field(default=None, ge=0)
@@ -861,6 +861,8 @@ class RetentionSettingsUpdate(BaseModel):
     audit_retention_days: int | None = Field(default=None, ge=0)
     # Run40-F：webhook 投递记录保留天数（webhook_deliveries，未设置回落 config 默认 30，0 = 不清理）
     webhook_deliveries_retention_days: int | None = Field(default=None, ge=0)
+    # Run48-A：登录会话行保留天数（user_sessions，未设置默认 30，0 = 不清理）
+    sessions_retention_days: int | None = Field(default=None, ge=0)
 
 
 class SessionSettingsUpdate(BaseModel):

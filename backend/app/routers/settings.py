@@ -24,7 +24,7 @@ from ..schemas import (
     SessionSettingsUpdate,
     UserRateLimitUpdate,
 )
-from ..scheduler import audit_cleanup, notifications_cleanup, runs_cleanup
+from ..scheduler import audit_cleanup, notifications_cleanup, runs_cleanup, sessions_cleanup
 from ..settings_store import (
     FLOW_VERSION_KEEP_KEY,
     LOGIN_FAIL_LIMIT_KEY,
@@ -99,15 +99,17 @@ def cleanup_retention(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ) -> dict:
-    """立即按当前保留策略清理三类历史数据（跳过 0 = 不清理的项）。
+    """立即按当前保留策略清理四类历史数据（跳过 0 = 不清理的项）。
 
     与 scheduler tick 共用同一批清理函数；实际删除时各自写 self-audit
-    （trigger=manual，标识设置页手动触发）。
+    （trigger=manual，标识设置页手动触发）。Run48-A：登录会话行并入
+    （sessions 键，手动 trigger 与 tick 复用同一 sessions_cleanup）。
     """
     result = {
         "runs": runs_cleanup(db, trigger="manual"),
         "notifications": notifications_cleanup(db, trigger="manual"),
         "audit": audit_cleanup(db, trigger="manual"),
+        "sessions": sessions_cleanup(db, trigger="manual"),
     }
     # 空清理不写自审（scheduler 约定），此处补一条「手动清理已执行」审计，
     # 便于管理员在审计日志中确认动作发生（含各项清理结果）
