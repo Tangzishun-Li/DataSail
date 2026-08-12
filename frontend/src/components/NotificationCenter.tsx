@@ -11,8 +11,11 @@ import {
   fireDesktopNotification,
   getLastFiredNotificationId,
   getNotifyKindPrefs,
+  getSoundEnabled,
   getSystemNotify,
+  playNotificationSound,
   setLastFiredNotificationId,
+  setSoundEnabled,
 } from '../lib/notifyPrefs'
 import type { KindPrefs, NotificationKind } from '../lib/notifyPrefs'
 import { connectSse } from '../lib/sse'
@@ -20,7 +23,7 @@ import { fmtRelativeShort } from '../lib/time'
 import { toast } from '../lib/toast'
 import type { NotificationItem } from '../types'
 import EmptyState from './EmptyState'
-import { ConfirmDialog } from './ui'
+import { ConfirmDialog, Toggle } from './ui'
 
 /** 类型元信息（标签/配色/图标）：label 与 lib/notifyPrefs 的 KIND_LABELS 同源 */
 const NOTIFICATION_KIND_META: Record<
@@ -138,6 +141,10 @@ const NOTIFICATION_KIND_META: Record<
  *   （LIKE 子串匹配 title/body），搜索范围 = 当前 tab（与 unread/kind 叠加，
  *   支持「加载更早」翻页）；搜索激活时 SSE 新通知不改列表（未必命中关键词），
  *   清空搜索回完整列表；无命中显示「没有匹配的通知」空态。
+ * - Run43-B 声音提示：抽屉底部「声音提示」开关（localStorage sound_enabled，
+ *   默认开）。SSE/轮询拉到新到达通知时（已见游标去重后）若开关开启且类型未
+ *   关闭 → Web Audio 播放短提示音（440Hz+660Hz 双音，无外部资源）；首登/重放
+ *   历史事件不响（会话响铃下界），已读/批量已读/清理不触发。
  *
  * 注意：抽屉用 createPortal 挂到 document.body —— 铃铛在顶栏内，而顶栏
  * ds-glass 带 backdrop-filter，会成为 position:fixed 的包含块，直接把
@@ -172,6 +179,9 @@ export default function NotificationCenter() {
 
   // Run31-E：类型开关（localStorage；设置页写入后经 NOTIFY_PREFS_CHANGED / storage 事件同步）。
   const [kindPrefs, setKindPrefs] = useState<KindPrefs>(getNotifyKindPrefs)
+
+  // Run43-B：声音提示开关（localStorage；默认开，与类型开关同区展示在抽屉底部）。
+  const [soundOn, setSoundOn] = useState(getSoundEnabled)
 
   // Run33-C：新消息入场动画 + 未读强调。
   // - freshIds：应播放入场动画（滑入+淡入）的条目 id 集合 —— SSE prepend 或
@@ -231,6 +241,7 @@ export default function NotificationCenter() {
   useEffect(() => {
     const sync = () => {
       setKindPrefs(getNotifyKindPrefs())
+      setSoundOn(getSoundEnabled())
       refreshCounts()
     }
     window.addEventListener(NOTIFY_PREFS_CHANGED, sync)
@@ -267,17 +278,26 @@ export default function NotificationCenter() {
   // Run36-C：keyword 走 ref——SSE 回调/loadMore 需要读「当前生效」的关键词判断搜索态
   const keywordRef = useRef(keyword)
   keywordRef.current = keyword
+  // Run43-B：响铃下界——本会话「首次加载时的最大通知 id」（SSE 连接前拉取）。
+  // SSE 首连环形缓冲补发的历史事件 id 不高于该下界 → 不响铃（首登不响，
+  // 避免页面加载即响）；此后到达的通知 id 恒大于下界，正常响铃。
+  const ringFloorRef = useRef(0)
 
   // Run31-E：浏览器系统通知（SSE 实时事件与轮询兜底统一入口）。
   // 已见游标（localStorage 持久化）去重：重连补发 / 轮询重复看到同一批不重复弹；
   // 游标在每次收到事件时推进（即使未弹），重新开启开关后只弹新产生的通知。
   // 类型开关同时门控系统弹窗：关闭某类型 = 站内不显示、也不弹系统通知。
+  // Run43-B：声音提示挂同一入口——SSE/轮询拉到的新到达通知都响铃；门控 =
+  // sound_enabled 且类型未关闭且 id 高于会话响铃下界（首登重放不响）。
   const maybeFireSystemNotification = useCallback((n: NotificationItem) => {
     const id = Number(n.id)
     if (id <= getLastFiredNotificationId()) return
     setLastFiredNotificationId(id)
-    if (!getSystemNotify()) return
-    if (getNotifyKindPrefs()[n.kind] === false) return
+    const kindOn = getNotifyKindPrefs()[n.kind] !== false
+    if (kindOn && id > ringFloorRef.current && getSoundEnabled()) {
+      playNotificationSound()
+    }
+    if (!getSystemNotify() || !kindOn) return
     void fireBrowserNotification(n, () => {
       window.focus()
       window.dispatchEvent(new Event('datasail:open-notification-center'))
@@ -413,43 +433,63 @@ export default function NotificationCenter() {
   // 关闭的类型（全部 tab 走 loadList 已含过滤）。
   // Run33-C：SSE 实时到达 → markArrived 进 fresh/flash 集合，条目入场即带
   // 动画与未读高亮；「全部」tab 走 loadList 回最新一页（新条目在顶部）。
+  // Run43-B：连接前先拉「当前最大通知 id」作响铃下界（首登不响：环形缓冲
+  // 首连补发的历史事件 id 不高于下界；此后到达的新通知正常响铃）。
   // tab / kindPrefs / loadList 均经 ref/稳定身份读取：连接只在挂载时建立一次，
   // 切换 tab 不重建 EventSource（重建会丢 last_event_id → 环形缓冲整段重放，
   // 旧事件（read=false 快照）被重新 prepend 进未读 tab）。
   useEffect(() => {
-    const dispose = connectSse(
-      (e) => {
-        if (e.type !== 'notification.created') return
-        const n = e.data as NotificationItem
-        const curTab = tabRef.current
-        maybeFireSystemNotification(n)
-        refreshCounts()
-        if (!openRef.current) return
-        if (keywordRef.current) {
-          // Run36-C：搜索激活时不改列表——新通知未必命中关键词（列表由后端
-          // keyword 过滤，本地插入会破坏「结果集 = 服务端匹配」的一致性）；
-          // 计数照常刷新，用户清空搜索/切换 tab 后自然回到完整列表。
-          return
+    let disposed = false
+    let disposeSse: (() => void) | null = null
+    void (async () => {
+      try {
+        const r = await notificationsApi.list({ limit: 1 })
+        if (disposed) return
+        const top = r.items[0]
+        if (top && Number(top.id) > ringFloorRef.current) {
+          ringFloorRef.current = Number(top.id)
         }
-        if (curTab === 'unread') {
-          // 未读 tab：新通知未读 → 顶部即时插入（SSE payload 与列表行同构）；
-          // 防御去重（重连补发场景），已读通知（创建即未读，理论不发生）不插入
-          if (!n.read && kindPrefsRef.current[n.kind] !== false) {
+      } catch {
+        /* 下界拉取失败：不设限（仅首登去重失效，不阻断连接） */
+      }
+      if (disposed) return
+      disposeSse = connectSse(
+        (e) => {
+          if (e.type !== 'notification.created') return
+          const n = e.data as NotificationItem
+          const curTab = tabRef.current
+          maybeFireSystemNotification(n)
+          refreshCounts()
+          if (!openRef.current) return
+          if (keywordRef.current) {
+            // Run36-C：搜索激活时不改列表——新通知未必命中关键词（列表由后端
+            // keyword 过滤，本地插入会破坏「结果集 = 服务端匹配」的一致性）；
+            // 计数照常刷新，用户清空搜索/切换 tab 后自然回到完整列表。
+            return
+          }
+          if (curTab === 'unread') {
+            // 未读 tab：新通知未读 → 顶部即时插入（SSE payload 与列表行同构）；
+            // 防御去重（重连补发场景），已读通知（创建即未读，理论不发生）不插入
+            if (!n.read && kindPrefsRef.current[n.kind] !== false) {
+              markArrived(n)
+              setItems((prev) => (prev.some((x) => x.id === n.id) ? prev : [n, ...prev]))
+            }
+          } else if (curTab === 'all') {
+            markArrived(n)
+            loadList() // 全部 tab：行为不变，回到最新一页
+          } else if (n.kind === curTab && !n.read) {
+            // Run24-B 类型 tab：按 kind 匹配才顶部插入，不匹配不插入
             markArrived(n)
             setItems((prev) => (prev.some((x) => x.id === n.id) ? prev : [n, ...prev]))
           }
-        } else if (curTab === 'all') {
-          markArrived(n)
-          loadList() // 全部 tab：行为不变，回到最新一页
-        } else if (n.kind === curTab && !n.read) {
-          // Run24-B 类型 tab：按 kind 匹配才顶部插入，不匹配不插入
-          markArrived(n)
-          setItems((prev) => (prev.some((x) => x.id === n.id) ? prev : [n, ...prev]))
-        }
-      },
-      { onStatusChange: (s) => setSseLive(s === 'open') },
-    )
-    return dispose
+        },
+        { onStatusChange: (s) => setSseLive(s === 'open') },
+      )
+    })()
+    return () => {
+      disposed = true
+      disposeSse?.()
+    }
   }, [refreshCounts, loadList, maybeFireSystemNotification, markArrived])
 
   const openDrawer = () => {
@@ -571,6 +611,13 @@ export default function NotificationCenter() {
     } finally {
       setDeleting(false)
     }
+  }
+
+  // Run43-B：声音提示开关——写入即派发 NOTIFY_PREFS_CHANGED（跨组件同步）
+  const onToggleSound = (v: boolean) => {
+    setSoundOn(v)
+    setSoundEnabled(v)
+    toast.success(v ? '声音提示已开启' : '声音提示已关闭')
   }
 
   /** 条目点击：标记已读 + 跳转目标资源 */
@@ -868,6 +915,19 @@ export default function NotificationCenter() {
                     已显示全部
                   </div>
                 ))}
+            </div>
+            {/* Run43-B：声音提示开关——新通知到达响铃（本地偏好即时持久化，默认开） */}
+            <div
+              className="flex items-center justify-between border-t border-[var(--border)] px-4 py-2"
+              title="新通知到达时播放提示音（本浏览器）"
+              data-testid="run43b-sound-row"
+            >
+              <span className="text-[10px] text-[var(--text-3)]">声音提示</span>
+              <Toggle
+                checked={soundOn}
+                onChange={onToggleSound}
+                title="新通知到达时播放提示音（本浏览器）"
+              />
             </div>
             {/* P2 清理区：清空已读 / 清理 30 天前（未读永不删除，仅本人通知） */}
             <div className="flex items-center justify-between border-t border-[var(--border)] px-4 py-2">
