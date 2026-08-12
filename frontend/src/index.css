@@ -990,6 +990,30 @@ kbd {
 .ds-toast-in {
   animation: ds-toast-in 0.18s cubic-bezier(0.2, 0.8, 0.3, 1);
 }
+/* Run33-C：通知中心条目入场（新消息滑入+淡入，200ms ∈ 120-220ms 族）与未读强调
+   （入场后 accent-soft 闪烁→淡回 1.2s）。class 由 NotificationCenter 按
+   fresh/flash id 集合施加；不用 both/forwards fill —— 与上方动效类同理由，
+   避免动画结束后残留 stacking context 困住 fixed 抽屉。 */
+.ds-notif-in {
+  animation: ds-slide-down var(--dur) var(--ease-out);
+}
+.ds-notif-flash {
+  animation: ds-notif-flash 1.2s ease-out;
+}
+.ds-notif-in.ds-notif-flash {
+  animation:
+    ds-slide-down var(--dur) var(--ease-out),
+    ds-notif-flash 1.2s ease-out;
+}
+@keyframes ds-notif-flash {
+  0%,
+  40% {
+    background-color: var(--accent-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
 
 /* 骨架屏（新增）：元素 + shimmer */
 .ds-skeleton,
