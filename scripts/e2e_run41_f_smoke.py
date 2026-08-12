@@ -247,6 +247,8 @@ def main():
             page.wait_for_selector('[data-testid="notify-sub-btn"]', timeout=10000)
             page.click('[data-testid="notify-sub-btn"]')
             page.wait_for_selector('[data-testid="notify-sub-modal"]', timeout=10000)
+            # 列表为异步加载（Promise.all 拉流程+订阅），等待渲染完成再断言，避免竞态
+            page.wait_for_selector(f'[data-testid="notify-sub-flow-{fid_a}"]', timeout=10000)
             check("弹窗出现且 A/B 均在列表", page.locator(f'[data-testid="notify-sub-flow-{fid_a}"]').count() == 1
                   and page.locator(f'[data-testid="notify-sub-flow-{fid_b}"]').count() == 1)
             page.check(f'[data-testid="notify-sub-flow-{fid_a}"]')
@@ -273,6 +275,8 @@ def main():
             page.wait_for_selector('[data-testid="notify-sub-btn"]', timeout=10000)
             page.click('[data-testid="notify-sub-btn"]')
             page.wait_for_selector('[data-testid="notify-sub-modal"]', timeout=10000)
+            # 同上：等异步列表渲染完成再断言回显
+            page.wait_for_selector(f'[data-testid="notify-sub-flow-{fid_a}"]', timeout=10000)
             # 回显勾选 A
             check("弹窗回显已订阅 A", page.locator(f'[data-testid="notify-sub-flow-{fid_a}"]').is_checked())
             page.uncheck(f'[data-testid="notify-sub-flow-{fid_a}"]')
