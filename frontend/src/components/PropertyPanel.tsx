@@ -1225,6 +1225,54 @@ function SqlSourceEditor({
 
   const insert = (text: string) => insertRef.current?.(text)
 
+  /* ---------- Run50-E：INSERT/UPDATE 模板生成（回写目标表向导，复用表结构树） ---------- */
+
+  /** INSERT 模板：列名取表结构；勾选「排除主键」跳过主键列（常见自增 id）；{{pN}} 与全局 {{param}} 约定一致 */
+  const [skipPk, setSkipPk] = useState(true)
+  /** 模板生成后的就地反馈（含无主键等告警） */
+  const [tplNote, setTplNote] = useState<string | null>(null)
+
+  const genInsertTemplate = (t: TableSchema) => {
+    const cols = skipPk ? t.columns.filter((c) => !c.primary_key) : t.columns
+    const skipped = t.columns.length - cols.length
+    if (cols.length === 0) {
+      insert(`INSERT INTO ${t.name} DEFAULT VALUES`)
+      setTplNote(`表「${t.name}」全为主键列：已生成 DEFAULT VALUES 骨架，请手动补列`)
+      return
+    }
+    const names = cols.map((c) => c.name).join(', ')
+    const values = cols.map((_, i) => `{{p${i + 1}}}`).join(', ')
+    insert(`INSERT INTO ${t.name} (${names}) VALUES (${values})`)
+    setTplNote(
+      `已插入 INSERT 模板：${cols.length} 列${skipped ? `（已排除主键 ${skipped} 列）` : ''}；` +
+        'SQL 节点只读（sqlguard 拦截写语句），请复制模板到目标库客户端替换 {{pN}} 后执行',
+    )
+  }
+
+  const genUpdateTemplate = (t: TableSchema) => {
+    const pks = t.columns.filter((c) => c.primary_key)
+    const setCols = t.columns.filter((c) => !c.primary_key)
+    const sets = setCols.map((c, i) => `${c.name} = {{p${i + 1}}}`).join(', ')
+    if (!sets) {
+      insert(`UPDATE ${t.name} SET -- 该表无非主键列，无字段可更新`)
+      setTplNote(`表「${t.name}」所有列均为主键，无字段可 SET`)
+      return
+    }
+    if (pks.length === 0) {
+      insert(`UPDATE ${t.name} SET ${sets} -- ⚠ 该表无主键，请手动补充 WHERE 条件`)
+      setTplNote(`表「${t.name}」无主键：已生成 SET 骨架，请手动补充 WHERE 条件`)
+      return
+    }
+    const where = pks.map((c, i) => `${c.name} = {{pkey${pks.length > 1 ? i + 1 : ''}}}`).join(' AND ')
+    insert(`UPDATE ${t.name} SET ${sets} WHERE ${where}`)
+    setTplNote(
+      (pks.length > 1
+        ? `已插入 UPDATE 模板：复合主键 ${pks.map((c) => c.name).join('、')} 已进 WHERE；`
+        : `已插入 UPDATE 模板：主键 ${pks[0].name} 进 WHERE（{{pkey}}）；`) +
+        '只读节点，模板请复制到目标库客户端执行',
+    )
+  }
+
   /* ---------- Run32-A：SQL 参数自动提取（{{name}} → 映射/声明一键接线） ---------- */
 
   // 节点级映射（防脏 JSON 数组/非对象）
@@ -1291,15 +1339,30 @@ function SqlSourceEditor({
 
         {/* 表结构侧栏：表 → 字段，点击插入光标处（数据来自所选数据源） */}
         <div data-testid="schema-tree" className="mt-2 rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2.5">
-          <div className="mb-1 flex items-center justify-between">
+          <div className="mb-1 flex items-center justify-between gap-2">
             <span className="label !mb-0">表结构</span>
-            <button
-              onClick={load}
-              disabled={!dsId || loading}
-              className="rounded border border-[var(--border)] bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)] hover:text-[var(--text)] disabled:opacity-40"
-            >
-              {loading ? '加载中…' : '刷新'}
-            </button>
+            <div className="flex items-center gap-2">
+              <label
+                className="flex cursor-pointer select-none items-center gap-1 text-[10px] text-[var(--text-2)] hover:text-[var(--text)]"
+                title="生成 INSERT 模板时跳过主键列（常见自增 id）；UPDATE 恒排除，主键只进 WHERE"
+              >
+                <input
+                  type="checkbox"
+                  data-testid="sql-tpl-skip-pk"
+                  checked={skipPk}
+                  onChange={(e) => setSkipPk(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                排除主键
+              </label>
+              <button
+                onClick={load}
+                disabled={!dsId || loading}
+                className="rounded border border-[var(--border)] bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)] hover:text-[var(--text)] disabled:opacity-40"
+              >
+                {loading ? '加载中…' : '刷新'}
+              </button>
+            </div>
           </div>
           {!dsId ? (
             <div className="hint">选择数据源后自动加载</div>
@@ -1329,6 +1392,22 @@ function SqlSourceEditor({
                       title="生成 SELECT 模板（插入光标处）"
                     >
                       SELECT
+                    </button>
+                    <button
+                      onClick={() => genInsertTemplate(t)}
+                      data-testid={`sql-tpl-insert-${t.name}`}
+                      className="shrink-0 rounded border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-1.5 py-0.5 text-[10px] text-[var(--text-info)] hover:bg-[var(--accent)]/20"
+                      title="生成 INSERT 模板（插入光标处）：INSERT INTO 表 (列…) VALUES ({{p1}}, …)"
+                    >
+                      INSERT
+                    </button>
+                    <button
+                      onClick={() => genUpdateTemplate(t)}
+                      data-testid={`sql-tpl-update-${t.name}`}
+                      className="shrink-0 rounded border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-1.5 py-0.5 text-[10px] text-[var(--text-info)] hover:bg-[var(--accent)]/20"
+                      title="生成 UPDATE 模板（插入光标处）：UPDATE 表 SET … WHERE 主键 = {{pkey}}"
+                    >
+                      UPDATE
                     </button>
                   </div>
                   {expanded.has(t.name) && (
@@ -1362,7 +1441,12 @@ function SqlSourceEditor({
               ))}
             </div>
           )}
-          <div className="mt-1.5 hint">点击字段 / SELECT 按钮插入光标处；切换数据源自动刷新。</div>
+          <div className="mt-1.5 hint">点击字段 / SELECT / INSERT / UPDATE 按钮插入光标处；切换数据源自动刷新。</div>
+          {tplNote && (
+            <div data-testid="sql-tpl-note" className="mt-1 text-[10px] leading-relaxed text-[var(--text-info)]">
+              {tplNote}
+            </div>
+          )}
         </div>
       </Section>
 
