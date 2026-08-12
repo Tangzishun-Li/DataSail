@@ -7,6 +7,9 @@
 - POST /api/testcases/{case_id}/run：跑单个用例并对比
 - POST /api/flows/{flow_id}/testcases/run-all：一键回归——全部用例跑一遍，
   逐字段对比期望输出，返回每个用例 pass/fail 与差异明细
+- GET  /api/testcases/{case_id}/runs：单用例运行历史（Run49-D，最近 N 次倒序）
+- GET  /api/flows/{flow_id}/testcases/runs：按流程聚合运行历史（Run49-D，
+  一键回归汇总条点开用，runs 带 case_name）
 - GET  /api/flows/{flow_id}/testcases/export：用例集导出（Run45-C，可携带 JSON，
   跨实例迁移/备份）
 - POST /api/flows/{flow_id}/testcases/import：用例集导入（Run45-C，按名 upsert，
@@ -35,12 +38,16 @@ from sqlalchemy.orm import Session
 from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..engine.dsl import Flow as FlowModel
-from ..models import Flow, FlowTestCase, User
+from ..models import Flow, FlowTestCase, FlowTestCaseRun, User
 from ..notify import notify_testcase_failed
 from ..runner import build_engine, build_flow_model
 from .deps import get_current_user, get_owned_or_404
 
 router = APIRouter(tags=["testcases"])
+
+# Run49-D：失败原因落库截断上限（执行错误可能含完整 SQL/长堆栈；同 Run42-D 的
+# 500 截断保护思路，放宽到 2000 兼顾可读性与行体积）
+_RUN_ERROR_MAX = 2000
 
 
 def _extract_records(output: Any) -> list | None:
@@ -124,6 +131,49 @@ def _run_case(db: Session, flow: Flow, params: dict) -> dict:
         "records": records,
         "duration_ms": result.duration_ms,
         "error": result.error,
+    }
+
+
+# ---------- Run49-D：运行历史 ----------
+
+def _record_run(
+    db: Session,
+    c: FlowTestCase,
+    *,
+    pass_: bool,
+    error: str,
+    row_count: int,
+    duration_ms: int,
+) -> None:
+    """落一条运行历史（与写 last_pass 同一事务提交，成功/失败/异常均插入）。
+
+    error 存失败原因（执行错误原文 / 对比失败的首条差异摘要），截断保护；
+    params 为执行时参数快照（与用例当前 params 一致）。
+    """
+    db.add(
+        FlowTestCaseRun(
+            case_id=c.id,
+            flow_id=c.flow_id,
+            params=c.params or {},
+            pass_=pass_,
+            error=(error or "")[:_RUN_ERROR_MAX],
+            row_count=row_count,
+            duration_ms=duration_ms,
+        )
+    )
+
+
+def _run_row(r: FlowTestCaseRun) -> dict:
+    return {
+        "id": r.id,
+        "case_id": r.case_id,
+        "flow_id": r.flow_id,
+        "params": r.params or {},
+        "pass": r.pass_,
+        "error": r.error or "",
+        "row_count": r.row_count,
+        "duration_ms": r.duration_ms,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
     }
 
 
@@ -405,9 +455,11 @@ def run_testcase(
     flow = get_owned_or_404(db, Flow, c.flow_id, user)
     r = _run_case(db, flow, c.params or {})
     # W3：最近一次运行结果落库（异常路径也写 last_pass=False，时间始终记录）
+    # Run49-D：同一事务另落一条运行历史（只增不删，可追溯）
     c.last_run_at = datetime.now(timezone.utc)
     if r["error"]:
         c.last_pass = False
+        _record_run(db, c, pass_=False, error=r["error"], row_count=0, duration_ms=r["duration_ms"])
         db.commit()
         # Run46-E：单用例运行失败 → 站内通知（1h 同 kind+title 去重由 notify 负责）
         notify_testcase_failed(db, flow, failed=1, total=1, failed_names=[c.name])
@@ -415,6 +467,14 @@ def run_testcase(
         return {"id": c.id, "name": c.name, "pass": False, "error": r["error"], "duration_ms": r["duration_ms"]}
     cmp = _compare(r["records"] or [], c.expected)
     c.last_pass = cmp["pass"]
+    # 对比失败时 error 存首条差异摘要（「每次差异多少」可追溯）
+    _record_run(
+        db, c,
+        pass_=cmp["pass"],
+        error="" if cmp["pass"] else cmp["detail"],
+        row_count=len(r["records"] or []),
+        duration_ms=r["duration_ms"],
+    )
     db.commit()
     if not cmp["pass"]:
         notify_testcase_failed(db, flow, failed=1, total=1, failed_names=[c.name])
@@ -459,10 +519,19 @@ def run_all_testcases(
             "duration_ms": r["duration_ms"],
         })
     # W3：汇总后逐条写回最近结果（异常路径也写 last_pass=False），一次提交
+    # Run49-D：同一事务逐条另落运行历史（只增不删；error 存执行错误原文 /
+    # 对比失败的首条差异摘要，成功为空串）
     now = datetime.now(timezone.utc)
     for c, res in zip(flow.testcases, results):
         c.last_pass = res["pass"]
         c.last_run_at = now
+        _record_run(
+            db, c,
+            pass_=res["pass"],
+            error=res.get("error") or (res.get("detail") if not res["pass"] else ""),
+            row_count=res.get("row_count", 0),
+            duration_ms=res.get("duration_ms", 0),
+        )
     db.commit()
     failed_count = sum(1 for r in results if not r["pass"])
     # Run46-E：有失败 → 站内通知当前用户（全绿 / 无用例不通知；1h 同 kind+title
@@ -482,3 +551,65 @@ def run_all_testcases(
         "failed": failed_count,
         "results": results,
     }
+
+
+# ---------- Run49-D：运行历史查询 ----------
+
+@router.get("/api/testcases/{case_id}/runs")
+def testcase_run_history(
+    case_id: int,
+    limit: int = 20,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """单用例运行历史（最近 N 次，倒序）：时间 / 成败 / 行数 / 耗时 / 错误摘要。
+
+    - limit 默认 20、上限 100（超限截断不报错，同 Run42-D 测试历史口径）；
+    - 归属隔离沿用 get_owned_or_404：不存在 / 他人用例统一 404（不泄露存在性）；
+    - 历史只增不删（无 DELETE 端点），随用例删除 ORM 级联清理；
+    - 保留策略 TODO：settings_store retention 体系（Run48-B 先例）后续覆盖。
+    """
+    c = get_owned_or_404(db, FlowTestCase, case_id, user)
+    limit = max(1, min(limit, 100))
+    rows = (
+        db.query(FlowTestCaseRun)
+        .filter(FlowTestCaseRun.case_id == c.id)
+        .order_by(FlowTestCaseRun.id.desc())
+        .limit(limit)
+        .all()
+    )
+    return [_run_row(r) for r in rows]
+
+
+@router.get("/api/flows/{flow_id}/testcases/runs")
+def flow_testcase_run_history(
+    flow_id: int,
+    limit: int = 20,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """按流程聚合的运行历史（最近 N 条，倒序）：一键回归后展示「本次 N 个用例
+    通过/失败」可点开的历史列表（runs 每行带 case_name 供分组展示）。
+
+    - 归属隔离沿用 get_owned_or_404（他人流程统一 404）；
+    - 返回 {flow_id, total, runs}：total 为该流程累计历史条数（可分页），
+      runs 为最近 N 条（默认 20，上限 100）；
+    - 历史只增不删，随用例删除级联清理（同单用例历史端点口径）。
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    limit = max(1, min(limit, 100))
+    rows = (
+        db.query(FlowTestCaseRun, FlowTestCase.name)
+        .join(FlowTestCase, FlowTestCase.id == FlowTestCaseRun.case_id)
+        .filter(FlowTestCaseRun.flow_id == flow.id)
+        .order_by(FlowTestCaseRun.id.desc())
+        .limit(limit)
+        .all()
+    )
+    runs = [dict(_run_row(r), case_name=name) for r, name in rows]
+    total = (
+        db.query(FlowTestCaseRun)
+        .filter(FlowTestCaseRun.flow_id == flow.id)
+        .count()
+    )
+    return {"flow_id": flow.id, "total": total, "runs": runs}
