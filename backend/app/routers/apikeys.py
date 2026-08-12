@@ -322,6 +322,29 @@ def delete_api_key(key_id: int, request: Request, db: Session = Depends(get_db),
     db.commit()
 
 
+def _key_flow_refs(db: Session, key: ApiKey) -> list[dict]:
+    """Run49-B：扫描 Key 的 flow_id / flow_ids 绑定，返回现有（未软删除）流程 [{id, name}]。
+
+    作用域双轨（Run35-D）：白名单 flow_ids 优先，旧字段 flow_id 兼容并集去重；
+    流程已软删除（回收站）或已物理删除的不计入（开放端口本就不可用，
+    删除 Key 不产生新的失效面）；按流程 id 升序稳定输出。
+    """
+    ids: set[int] = set()
+    if key.flow_id is not None:
+        ids.add(key.flow_id)
+    for fid in key.flow_ids or []:
+        ids.add(fid)
+    if not ids:
+        return []
+    flows = (
+        db.query(Flow)
+        .filter(Flow.id.in_(ids), Flow.deleted_at.is_(None))
+        .order_by(Flow.id)
+        .all()
+    )
+    return [{"id": f.id, "name": f.name} for f in flows]
+
+
 # ---------- Run23-E 批量操作 ----------
 
 def _batch_collect(db: Session, ids: list[int], user: User) -> tuple[list[ApiKey], int]:
@@ -344,12 +367,34 @@ def _batch_collect(db: Session, ids: list[int], user: User) -> tuple[list[ApiKey
     return keys, skipped
 
 
+@batch_router.get("/{key_id}/refs")
+def api_key_refs(
+    key_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run49-B 删除前引用查询：返回该 Key 绑定的流程 {flows: [{id, name}], total}。
+
+    扫描作用域双轨（flow_id 旧单流程 + flow_ids 多流程白名单，Run35-D）的并集；
+    归属隔离沿用 get_owned_or_404（管理员全量 / 普通用户仅本人 Key，
+    不存在或越权统一 404）；已软删除流程不计入。前端删除确认弹窗打开时
+    先查本端点，有绑定流程则红色警示「删除后以下流程的开放端口调用将失效」。
+    """
+    key = get_owned_or_404(db, ApiKey, key_id, user)
+    refs = _key_flow_refs(db, key)
+    return {"total": len(refs), "flows": refs}
+
+
 @batch_router.post("/batch-delete")
 def batch_delete_keys(
     body: ApiKeyBatchRequest,
     request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    include_flows: bool = Query(
+        default=False,
+        description="Run49-B：true 时响应附加 flows 汇总（key_id → 被删 Key 绑定流程列表），供前端删除后影响面提示",
+    ),
 ):
     """批量删除 Key：越权/不存在跳过，返回 {updated: 0, deleted, skipped}。"""
     if not body.ids:
@@ -365,7 +410,11 @@ def batch_delete_keys(
         )
         deleted += 1
     db.commit()
-    return {"updated": 0, "deleted": deleted, "skipped": skipped}
+    resp: dict = {"updated": 0, "deleted": deleted, "skipped": skipped}
+    if include_flows:
+        # 删除前的绑定快照：flush 后 ORM 仍可读（删的是 ApiKey 行，Flow 未动）
+        resp["flows"] = {k.id: _key_flow_refs(db, k) for k in keys}
+    return resp
 
 
 @batch_router.post("/batch-toggle")

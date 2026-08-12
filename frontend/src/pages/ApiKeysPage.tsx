@@ -182,6 +182,12 @@ export default function ApiKeysPage() {
   const [newKeyTitle, setNewKeyTitle] = useState('Key 创建成功（仅显示一次，请立即保存）')
   const [editing, setEditing] = useState<ApiKeyItem | null>(null)
   const [deleting, setDeleting] = useState<ApiKeyItem | null>(null)
+  /** Run49-B：删除前引用查询（单删：当前 Key 的绑定流程；查询失败降级为现状文案） */
+  const [refs, setRefs] = useState<{ total: number; flows: { id: number; name: string }[] } | null>(null)
+  const [refsLoading, setRefsLoading] = useState(false)
+  /** Run49-B：批量删除引用汇总（key_id → 绑定流程，弹窗打开时并行查询） */
+  const [batchRefs, setBatchRefs] = useState<Record<number, { id: number; name: string }[]> | null>(null)
+  const [batchRefsLoading, setBatchRefsLoading] = useState(false)
   /** O7：轮换确认弹窗（行内「轮换」→ 确认 → 展示新明文一次） */
   const [rotating, setRotating] = useState<ApiKeyItem | null>(null)
   const navigate = useNavigate()
@@ -347,10 +353,25 @@ export default function ApiKeysPage() {
     }
   }
 
+  /** Run49-B：点删除先查绑定流程（后端扫描 flow_id/flow_ids），弹窗列出影响面 */
+  const confirmDelete = async (k: ApiKeyItem) => {
+    setDeleting(k)
+    setRefs(null)
+    setRefsLoading(true)
+    try {
+      setRefs(await apiKeyApi.refs(k.id))
+    } catch {
+      setRefs(null) // 查询失败退化为现状文案，不阻断删除
+    } finally {
+      setRefsLoading(false)
+    }
+  }
+
   const remove = async (k: ApiKeyItem) => {
     try {
       await apiKeyApi.remove(k.id)
       setDeleting(null)
+      setRefs(null)
       toast.success(`已删除 Key「${k.name}」`)
       load()
     } catch (err: any) {
@@ -385,15 +406,40 @@ export default function ApiKeysPage() {
     }
   }
 
-  /** Run23-E：批量删除（确认弹窗后一次请求走后端 batch-delete） */
+  /** Run49-B：批量删除弹窗打开时并行查每个选中 Key 的绑定流程（单项失败按无绑定处理） */
+  const confirmBatchDelete = async () => {
+    if (visibleSelected.length === 0) return
+    setBatchDeleteOpen(true)
+    setBatchRefs(null)
+    setBatchRefsLoading(true)
+    try {
+      const entries = await Promise.all(
+        visibleSelected.map(async (k) => {
+          try {
+            return [k.id, (await apiKeyApi.refs(k.id)).flows] as const
+          } catch {
+            return [k.id, []] as const
+          }
+        }),
+      )
+      setBatchRefs(Object.fromEntries(entries.filter(([, flows]) => flows.length > 0)))
+    } finally {
+      setBatchRefsLoading(false)
+    }
+  }
+
+  /** Run23-E：批量删除（确认弹窗后一次请求走后端 batch-delete；include_flows 汇总被删 Key 的失效面） */
   const batchRemove = async () => {
     if (batchBusy || visibleSelected.length === 0) return
     setBatchBusy(true)
     try {
-      const r = await apiKeyApi.batchDelete(visibleSelected.map((k) => k.id))
+      const r = await apiKeyApi.batchDelete(visibleSelected.map((k) => k.id), true)
       setBatchDeleteOpen(false)
+      setBatchRefs(null)
       const skip = r.skipped > 0 ? `（跳过 ${r.skipped} 个无权/不存在）` : ''
-      toast.success(`已删除 ${r.deleted} 个 Key${skip}`)
+      const flows = r.flows ? Object.values(r.flows).reduce((n, f) => n + f.length, 0) : 0
+      const impact = flows > 0 ? `，${flows} 个流程的开放端口调用已失效` : ''
+      toast.success(`已删除 ${r.deleted} 个 Key${skip}${impact}`)
       setSelected(new Set())
       load()
     } catch (err: any) {
@@ -665,7 +711,7 @@ export default function ApiKeysPage() {
               <button onClick={() => batchToggle(false)} disabled={batchBusy} className="btn px-2 py-1 text-[11px]" data-testid="btn-batch-disable">
                 批量禁用
               </button>
-              <button onClick={() => setBatchDeleteOpen(true)} disabled={batchBusy} className="btn btn-danger px-2 py-1 text-[11px]" data-testid="btn-batch-delete-open">
+              <button onClick={confirmBatchDelete} disabled={batchBusy} className="btn btn-danger px-2 py-1 text-[11px]" data-testid="btn-batch-delete-open">
                 批量删除
               </button>
               <button onClick={() => setSelected(new Set())} disabled={batchBusy} className="btn btn-ghost ml-auto px-2 py-1 text-[11px]">
@@ -864,7 +910,7 @@ export default function ApiKeysPage() {
                       >
                         轮换
                       </button>
-                      <button onClick={() => setDeleting(k)} className="btn btn-danger px-2 py-1 text-[11px]">
+                      <button onClick={() => confirmDelete(k)} className="btn btn-danger px-2 py-1 text-[11px]">
                         删除
                       </button>
                     </div>
@@ -959,27 +1005,99 @@ export default function ApiKeysPage() {
         />
       )}
 
-      {/* 删除确认 */}
+      {/* Run49-B 删除确认：先查绑定流程，有绑定则红色警示影响面（仿 DataSourcesPage B3 同款交互） */}
       {deleting && (
         <ConfirmDialog
           title="删除 API Key"
-          message={`删除 Key「${deleting.name}」？使用它的调用方将立即无法访问开放端口。`}
+          message={
+            refsLoading ? (
+              <div className="py-2">
+                <div className="mb-2 text-xs text-[var(--text-3)]">正在查询该 Key 绑定的流程…</div>
+                <TableSkeleton rows={2} cols={3} />
+              </div>
+            ) : refs && refs.total > 0 ? (
+              <div>
+                <div>删除 Key「{deleting.name}」？</div>
+                <div
+                  data-testid="key-delete-refs-warning"
+                  className="mt-2 rounded-md border border-[rgba(239,68,68,0.4)] bg-[rgba(239,68,68,0.08)] px-3 py-2 text-[12px] leading-relaxed text-[var(--text-danger)]"
+                >
+                  <div className="font-medium">删除后以下流程的开放端口调用将失效：</div>
+                  <ul className="mt-1.5 space-y-1">
+                    {refs.flows.map((f) => (
+                      <li
+                        key={f.id}
+                        className="code-chip block truncate rounded-md border border-[var(--border)] px-2 py-1 font-mono text-[11px]"
+                      >
+                        #{f.id} {f.name}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="mt-2 text-[11px] text-[var(--text-3)]">此操作不可撤销。</div>
+              </div>
+            ) : (
+              `删除 Key「${deleting.name}」？使用它的调用方将立即无法访问开放端口。`
+            )
+          }
           confirmText="删除"
           danger
           onConfirm={() => remove(deleting)}
-          onClose={() => setDeleting(null)}
+          onClose={() => {
+            setDeleting(null)
+            setRefs(null)
+          }}
         />
       )}
 
-      {/* Run23-E 批量删除确认 */}
+      {/* Run23-E 批量删除确认（Run49-B：弹窗打开时并行查每个选中 Key 的绑定流程并汇总警示） */}
       {batchDeleteOpen && (
         <ConfirmDialog
           title={`批量删除 ${visibleSelected.length} 个 Key`}
-          message={`确定删除选中的 ${visibleSelected.length} 个 Key？使用它们的调用方将立即无法访问开放端口，此操作不可撤销。`}
+          message={
+            batchRefsLoading ? (
+              <div className="py-2">
+                <div className="mb-2 text-xs text-[var(--text-3)]">正在查询选中 Key 绑定的流程…</div>
+                <TableSkeleton rows={2} cols={3} />
+              </div>
+            ) : batchRefs && Object.keys(batchRefs).length > 0 ? (
+              <div>
+                <div>确定删除选中的 {visibleSelected.length} 个 Key？</div>
+                <div
+                  data-testid="key-batch-refs-warning"
+                  className="mt-2 rounded-md border border-[rgba(239,68,68,0.4)] bg-[rgba(239,68,68,0.08)] px-3 py-2 text-[12px] leading-relaxed text-[var(--text-danger)]"
+                >
+                  <div className="font-medium">删除后以下流程的开放端口调用将失效：</div>
+                  <ul className="mt-1.5 space-y-1.5">
+                    {visibleSelected
+                      .filter((k) => (batchRefs[k.id] || []).length > 0)
+                      .map((k) => (
+                        <li key={k.id}>
+                          <div className="text-[11px] font-medium text-[var(--text)]">Key「{k.name}」</div>
+                          <div className="mt-0.5 flex flex-wrap gap-1">
+                            {(batchRefs[k.id] || []).map((f) => (
+                              <span key={f.id} className="code-chip rounded-md border border-[var(--border)] px-2 py-0.5 font-mono text-[11px]">
+                                #{f.id} {f.name}
+                              </span>
+                            ))}
+                          </div>
+                        </li>
+                      ))}
+                  </ul>
+                </div>
+                <div className="mt-2 text-[11px] text-[var(--text-3)]">此操作不可撤销。</div>
+              </div>
+            ) : (
+              `确定删除选中的 ${visibleSelected.length} 个 Key？使用它们的调用方将立即无法访问开放端口，此操作不可撤销。`
+            )
+          }
           confirmText="批量删除"
           danger
           onConfirm={batchRemove}
-          onClose={() => setBatchDeleteOpen(false)}
+          onClose={() => {
+            setBatchDeleteOpen(false)
+            setBatchRefs(null)
+          }}
         />
       )}
 

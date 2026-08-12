@@ -984,11 +984,13 @@ export const apiKeyApi = {
       method: 'POST',
       body: JSON.stringify({ ids, enabled }),
     }),
-  batchDelete: (ids: number[]) =>
-    api<{ updated: number; deleted: number; skipped: number }>('/api/keys/batch-delete', {
-      method: 'POST',
-      body: JSON.stringify({ ids }),
-    }),
+  batchDelete: (ids: number[], includeFlows = false) =>
+    api<{ updated: number; deleted: number; skipped: number; flows?: Record<number, { id: number; name: string }[]> }>(
+      `/api/keys/batch-delete${includeFlows ? '?include_flows=true' : ''}`,
+      { method: 'POST', body: JSON.stringify({ ids }) },
+    ),
+  /** Run49-B：删除前引用查询——返回该 Key 绑定的流程（flow_id + flow_ids 双模式并集），有绑定则删除后其开放端口调用失效 */
+  refs: (id: number) => api<{ total: number; flows: { id: number; name: string }[] }>(`/api/keys/${id}/refs`),
   /** Run24-C：每个 Key 的调用量统计（次数/成功率/近 7 天趋势/首次调用；days = 聚合窗口天数） */
   usage: (days = 30) => api<ApiKeyUsageItem[]>(`/api/apikeys/usage?days=${days}`),
   /** Run28-B：某 Key 调用明细分页（limit/offset 同 list_runs 风格；status 可选过滤） */
