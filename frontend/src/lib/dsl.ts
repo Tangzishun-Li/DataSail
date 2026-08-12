@@ -56,7 +56,7 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
     case 'transform':
       return { operation: 'filter', rules: [] }
     case 'script':
-      return { expressions: [] }
+      return { code: '' }
     case 'branch':
       return { condition: '' }
     case 'chart':

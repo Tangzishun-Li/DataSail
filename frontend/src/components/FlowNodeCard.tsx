@@ -82,7 +82,14 @@ export const NODE_ICONS: Record<string, ReactNode> = {
     </>
   ),
   transform: <path d="M2.5 2.5h9L7.5 7.2v3.3l-1 1.5V7.2z" />,
-  script: <path d="M5 3.5L2 7l3 3.5M9 3.5L12 7l-3 3.5" />,
+  // Run40-A：脚本节点 = 终端窗口 + 提示符（代码执行语义）
+  script: (
+    <>
+      <path d="M2.5 3h9v8h-9z" />
+      <path d="M4.5 5.6l1.5 1.2-1.5 1.2" />
+      <path d="M7.5 8h2.5" />
+    </>
+  ),
   branch: (
     <>
       <path d="M7 2v3.5" />
@@ -655,6 +662,21 @@ function NodeSummary({ data }: { data: RFNodeData }) {
       )
     case 'transform':
       return <div className="text-[11px] text-[var(--text-3)]">{OP_LABEL[cfg.operation] || cfg.operation}</div>
+    case 'script': {
+      // Run40-A：code 模式（多行 Python）预览前 3 行；旧版 expressions 模式显示条数
+      const code = (cfg.code || '').trim()
+      if (code) {
+        const lines = code.split('\n')
+        return (
+          <div className="max-h-14 overflow-hidden break-words rounded bg-[var(--bg-input)] p-1.5 font-mono text-[10px] leading-snug text-[var(--text-2)]">
+            {lines.slice(0, 3).join('\n')}
+            {lines.length > 3 ? '\n…' : ''}
+          </div>
+        )
+      }
+      const n = (cfg.expressions || []).length
+      return <div className="text-[11px] text-[var(--text-3)]">{n ? `${n} 条表达式（旧版）` : '未填写代码'}</div>
+    }
     case 'window': {
       const fnLabel = WINDOW_LABEL[cfg.function] || cfg.function || '未设置函数'
       const parts = cfg.partition_by?.length ? `按 ${(cfg.partition_by || []).join(', ')} 分区` : '全表'

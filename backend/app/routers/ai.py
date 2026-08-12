@@ -54,6 +54,7 @@ DSL 结构：
   - limit 限量：{"limit": 10}
 - join 表连接：{"left_node": "n2", "right_node": "n3", "join_type": "inner|left", "left_key": "id", "right_key": "id", "right_prefix": ""}
 - union 集合运算：{"operation": "union|intersect|except"}，多路输入合并
+- script 脚本（自定义 Python 代码）：{"code": "result = []\nfor r in data:\n    result.append({**r, 'gross': r['price'] * r['qty']})\ndata = result"}。输入帧绑定变量 data（list[dict]，无上游时 data=[]），把最终结果赋给 data（必须 list[dict]）；仅白名单内置函数（len/str/int/float/sorted/zip/enumerate/round/any/all 等），禁止 import/open/exec/eval/compile 与文件/网络/OS 访问；执行超时 2 秒、输出上限 10000 行；复杂计算/循环/条件组装优先用脚本节点
 - branch 条件分支：{"condition": "amount > 100"}，真/假出边分别加 {"condition": true} / {"condition": false}
 - output 输出：{"fields": [{"field": "name", "as": "客户名"}]}，空数组 = 输出全部字段
 - note 便签：{"text": "说明"}，仅注释不执行

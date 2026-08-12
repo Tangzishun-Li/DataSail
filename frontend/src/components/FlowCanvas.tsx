@@ -1400,6 +1400,13 @@ export default function FlowCanvas({
     return [...fields]
   }, [selectedNode, edges, nodes, runResult])
 
+  /* Run40-A：选中节点最近一次试运行的失败信息（脚本节点编辑器红框 + 行号提示用） */
+  const selectedNodeError = useMemo(() => {
+    if (!selectedNode || !runResult) return undefined
+    if (runResult.node_status?.[selectedNode.id] !== 'error') return undefined
+    return runResult.node_errors?.[selectedNode.id]
+  }, [selectedNode, runResult])
+
   // 面板修改 → 同步画布 + DSL（用闭包取最新值，避免在 setState updater 内触发父组件更新）
   const updateNode = useCallback(
     (id: string, patch: Partial<{ label: string; config: Record<string, any>; disabled: boolean }>) => {
@@ -3536,6 +3543,7 @@ export default function FlowCanvas({
                   schemasByNode={schemasByNode}
                   flowId={flowId}
                   flows={flows}
+                  nodeError={selectedNodeError}
                 />
               </div>
             )}

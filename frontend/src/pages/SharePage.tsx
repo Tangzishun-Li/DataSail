@@ -99,7 +99,7 @@ function nodeSummary(node: { id: string; type: NodeType; label: string; config: 
     case 'constant':
       return `${(c.rows ?? []).length} 行数据`
     case 'script':
-      return `${(c.expressions ?? []).length} 条表达式`
+      return (c.code ?? '').trim() ? `Python 代码节点` : `${(c.expressions ?? []).length} 条表达式`
     case 'branch':
       return String(c.condition ?? '') || '条件分支'
     case 'validate':

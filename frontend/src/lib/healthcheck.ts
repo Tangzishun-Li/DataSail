@@ -254,6 +254,9 @@ export function checkFlowHealth(dsl: FlowDSL): HealthIssue[] {
         break
       }
       case 'script': {
+        // Run40-A：code 模式（多行 Python）优先；旧版 expressions 模式按原逻辑体检
+        const code = (n.config?.code ?? '') as string
+        if (code.trim()) break
         for (const e of (n.config?.expressions ?? []) as Array<{ as?: string; expr?: string }>) {
           if (!e?.as?.trim() || !e?.expr?.trim()) {
             issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」有未填写的计算表达式（需要 as + expr）` })
