@@ -506,6 +506,10 @@ export default function DataSourcesPage() {
   }
 
   const set = (k: string, v: any) => setForm({ ...form, [k]: v })
+  /** Run39-E：options 子字段合并写入（避免整对象替换互相覆盖，如 sqlite path 与 connect_timeout） */
+  const setOption = (k: string, v: any) => set('options', { ...(form.options || {}), [k]: v })
+  /** Run39-E：高级折叠区展开态（默认收起） */
+  const [showAdvanced, setShowAdvanced] = useState(false)
 
   /** F4：全部出现过的标签（按首次出现顺序去重），供筛选条使用 */
   const allTags = useMemo(() => {
@@ -944,7 +948,7 @@ export default function DataSourcesPage() {
             />
             <TagInput value={form.tags || []} onChange={(tags) => set('tags', tags)} />
             {form.db_type === 'sqlite' ? (
-              <input className="input sm:col-span-2" placeholder="SQLite 文件路径（容器内）" value={form.options?.path || ''} onChange={(e) => set('options', { path: e.target.value })} />
+              <input className="input sm:col-span-2" placeholder="SQLite 文件路径（容器内）" value={form.options?.path || ''} onChange={(e) => setOption('path', e.target.value)} />
             ) : (
               <>
                 <input className="input" placeholder="主机" value={form.host} onChange={(e) => set('host', e.target.value)} />
@@ -981,6 +985,56 @@ export default function DataSourcesPage() {
                 </div>
               </>
             )}
+            {/* Run39-E 高级：连接超时（秒）——留空 = 默认 10s；新增/编辑均生效 */}
+            <div className="sm:col-span-2">
+              <button
+                type="button"
+                data-testid="ds-advanced-toggle"
+                aria-expanded={showAdvanced}
+                onClick={() => setShowAdvanced(!showAdvanced)}
+                className="flex w-full items-center justify-between rounded-lg border border-[var(--border)] px-3 py-2 text-[12px] font-medium text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+              >
+                <span>高级</span>
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className={`transition-transform duration-200 ${showAdvanced ? 'rotate-180' : ''}`}
+                >
+                  <polyline points="6 9 12 15 18 9" />
+                </svg>
+              </button>
+              {showAdvanced && (
+                <div data-testid="ds-advanced-panel" className="mt-2 rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-3">
+                  <label className="mb-1.5 block text-[12px] text-[var(--text-2)]">连接超时（秒，留空默认）</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={300}
+                    data-testid="ds-connect-timeout"
+                    className="input"
+                    placeholder="默认 10 秒"
+                    value={form.options?.connect_timeout ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value
+                      if (v === '') {
+                        const opts = { ...(form.options || {}) }
+                        delete opts.connect_timeout
+                        set('options', opts)
+                      } else {
+                        setOption('connect_timeout', Number(v))
+                      }
+                    }}
+                  />
+                  <p className="mt-1 text-[11px] text-[var(--text-3)]">仅网络型数据源（MySQL / PostgreSQL）生效；超时后连接直接失败，不再无限等待。</p>
+                </div>
+              )}
+            </div>
             {editing && (
               <div className="text-[11px] text-[var(--text-3)] sm:col-span-2">提示：修改连接信息后，引用该数据源的流程可能受影响，请保存后重新测试连接。</div>
             )}
