@@ -7,6 +7,7 @@ import csv
 import io
 import json
 import random
+import ssl
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
@@ -270,18 +271,39 @@ _MAX_HTTP_ROWS = 50_000
 
 
 def _http_fetch(
-    url: str, headers: dict[str, str], data: bytes | None, method: str, timeout: float
+    url: str,
+    headers: dict[str, str],
+    data: bytes | None,
+    method: str,
+    timeout: float,
+    ssl_verify: bool = True,
 ) -> tuple[int, bytes]:
-    """单次 HTTP 请求 → (status, raw)。错误统一转可读 RuntimeError（与旧行为一致）。"""
+    """单次 HTTP 请求 → (status, raw)。错误统一转可读 RuntimeError（与旧行为一致）。
+
+    ssl_verify=False 时以 CERT_NONE 上下文跳过证书校验（Run39-C：内网自签证书
+    HTTPS API 场景；默认开启校验，仅限可信环境）。
+    """
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    if ssl_verify:
+        opener = urllib.request.build_opener()
+    else:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as exc:
         detail = exc.read()[:300].decode("utf-8", errors="replace")
         raise RuntimeError(f"HTTP {exc.code}: {exc.reason}（{detail}）") from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"请求失败: {exc.reason}") from exc
+        reason = exc.reason
+        if isinstance(reason, ssl.SSLError):
+            raise RuntimeError(
+                f"请求失败（证书验证失败，可在属性面板关闭 SSL 验证，仅限内网可信环境）: {reason}"
+            ) from exc
+        raise RuntimeError(f"请求失败: {reason}") from exc
     except TimeoutError as exc:
         raise RuntimeError(f"请求超时（{timeout}s）") from exc
 
@@ -330,7 +352,7 @@ def _execute_http_single(cfg: HttpSourceConfig, params: dict[str, Any]) -> DataF
         data = body_text.encode("utf-8")
         headers.setdefault("Content-Type", "application/json")
 
-    status, raw = _http_fetch(url, headers, data, cfg.method, cfg.timeout)
+    status, raw = _http_fetch(url, headers, data, cfg.method, cfg.timeout, cfg.ssl_verify)
     _, records = _parse_http_response(raw, status, cfg)
     return DataFrame.from_records(records)
 
@@ -460,7 +482,7 @@ def execute_http_source(cfg: HttpSourceConfig, params: dict[str, Any]) -> DataFr
             data = body_text.encode("utf-8")
             headers.setdefault("Content-Type", "application/json")
 
-        status, raw = _http_fetch(url, headers, data, cfg.method, cfg.timeout)
+        status, raw = _http_fetch(url, headers, data, cfg.method, cfg.timeout, cfg.ssl_verify)
         payload, records = _parse_http_response(raw, status, cfg)
 
         all_records.extend(records)

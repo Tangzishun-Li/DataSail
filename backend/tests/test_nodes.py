@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import ssl
+import urllib.request
 
 import pytest
 
@@ -868,6 +870,156 @@ def test_http_source_error_propagates():
             assert "data_path" in str(exc) or "无法解析" in str(exc)
     finally:
         stub.close()
+
+
+def _self_signed_cert_pair() -> tuple[bytes, bytes]:
+    """用 cryptography 现场生成 127.0.0.1 自签证书（cert_pem, key_pem）。"""
+    import datetime as _dt
+    import ipaddress
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = _dt.datetime.now(_dt.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - _dt.timedelta(days=1))
+        .not_valid_after(now + _dt.timedelta(days=30))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    cert_pem = cert.public_bytes(serialization.Encoding.PEM)
+    key_pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    return cert_pem, key_pem
+
+
+class _StubHttpsServer:
+    """本地自签 HTTPS 桩（Run39-C SSL 验证开关测试）：返回固定 JSON。"""
+
+    def __init__(self, cert_pem: bytes, key_pem: bytes, handler):
+        import tempfile
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class H(BaseHTTPRequestHandler):
+            def _respond(self):
+                payload = handler(self)
+                data = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self): self._respond()
+
+            def log_message(self, *args):  # 静默
+                pass
+
+        self.server = HTTPServer(("127.0.0.1", 0), H)
+        with tempfile.NamedTemporaryFile(suffix=".crt", delete=False) as cf, \
+                tempfile.NamedTemporaryFile(suffix=".key", delete=False) as kf:
+            cf.write(cert_pem)
+            kf.write(key_pem)
+            cert_path, key_path = cf.name, kf.name
+        tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls_ctx.load_cert_chain(cert_path, key_path)
+        self.server.socket = tls_ctx.wrap_socket(self.server.socket, server_side=True)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def url(self, path="/api"):  # noqa: A003
+        return f"https://127.0.0.1:{self.port}{path}"
+
+
+def test_http_source_ssl_verify_default_true_blocks_self_signed():
+    """Run39-C：ssl_verify 默认开——自签证书直接抛可读错误（含关闭开关提示）。"""
+    from app.engine.dsl import HttpSourceConfig
+    from app.engine.nodes import execute_http_source
+
+    cert_pem, key_pem = _self_signed_cert_pair()
+    stub = _StubHttpsServer(cert_pem, key_pem, lambda req: [{"id": 1}])
+    try:
+        with pytest.raises(RuntimeError) as ei:
+            execute_http_source(HttpSourceConfig(url=stub.url(), timeout=5), {})
+        msg = str(ei.value)
+        assert "证书验证失败" in msg
+        assert "关闭 SSL 验证" in msg
+    finally:
+        stub.close()
+
+
+def test_http_source_ssl_verify_false_accepts_self_signed():
+    """Run39-C：ssl_verify=False 跳过证书校验，自签 HTTPS API 正常取数。"""
+    from app.engine.dsl import HttpSourceConfig
+    from app.engine.nodes import execute_http_source
+
+    cert_pem, key_pem = _self_signed_cert_pair()
+    stub = _StubHttpsServer(cert_pem, key_pem, lambda req: [{"id": 1, "name": "ok"}])
+    try:
+        df = execute_http_source(HttpSourceConfig(url=stub.url(), ssl_verify=False, timeout=5), {})
+        assert df.row_count == 1
+        assert df.records[0]["name"] == "ok"
+    finally:
+        stub.close()
+
+
+def test_http_source_ssl_verify_passes_ssl_context(monkeypatch):
+    """Run39-C：verify 参数透传——关闭时传入 CERT_NONE 上下文，开启时用默认上下文。"""
+    from app.engine.dsl import HttpSourceConfig
+    from app.engine.nodes import execute_http_source
+
+    captured: dict = {}
+    orig_init = urllib.request.HTTPSHandler.__init__
+
+    def fake_init(self, debuglevel=0, context=None):
+        captured["context"] = context
+        orig_init(self, debuglevel=debuglevel, context=context)
+
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "__init__", fake_init)
+
+    def handler(req):
+        return [{"id": 1}]
+
+    # 默认开：不传自定义上下文（走 urllib 默认严格校验）
+    stub = _StubHttpServer(handler)
+    try:
+        execute_http_source(HttpSourceConfig(url=stub.url(), timeout=5), {})
+        assert captured.get("context") is None
+    finally:
+        stub.close()
+
+    # 关闭：传 CERT_NONE 上下文（不校验证书、不查主机名）
+    captured.clear()
+    stub2 = _StubHttpServer(handler)
+    try:
+        execute_http_source(HttpSourceConfig(url=stub2.url(), ssl_verify=False, timeout=5), {})
+        ctx = captured.get("context")
+        assert ctx is not None
+        assert ctx.verify_mode == ssl.CERT_NONE
+        assert ctx.check_hostname is False
+    finally:
+        stub2.close()
 
 
 def test_float_noise_cleaned_at_ingestion():
