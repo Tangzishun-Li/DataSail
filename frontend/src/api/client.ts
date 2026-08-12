@@ -426,6 +426,14 @@ export const meApi = {
       method: 'PUT',
       body: JSON.stringify({ flow_ids }),
     }),
+  /** Run52-E 通知免打扰时段：起止分钟数（一天内 [0,1439]，null = 关闭；start>end = 跨午夜） */
+  getNotifyPreferences: () =>
+    api<{ quiet_start_min: number | null; quiet_end_min: number | null }>('/api/me/notify-preferences'),
+  setNotifyPreferences: (body: { quiet_start_min: number | null; quiet_end_min: number | null }) =>
+    api<{ quiet_start_min: number | null; quiet_end_min: number | null }>('/api/me/notify-preferences', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
 }
 
 /** J1 全量备份/恢复：设置页数据导出导入（导出仅含密码密文，无 API Key/用户密码明文） */

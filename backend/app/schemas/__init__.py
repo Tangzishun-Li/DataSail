@@ -123,6 +123,17 @@ class NotifySubscriptionsIn(BaseModel):
     flow_ids: list[int]
 
 
+class NotifyPreferencesIn(BaseModel):
+    """Run52-E 通知免打扰时段：起止时间（一天内分钟数 [0,1439]）。
+
+    成对设置或都 null（关闭）；start==end 由端点校验 422（两个字段单独看都是
+    合法值，必须在端点层做交叉校验）。
+    """
+
+    quiet_start_min: int | None = Field(default=None, ge=0, le=1439)
+    quiet_end_min: int | None = Field(default=None, ge=0, le=1439)
+
+
 class UserCreate(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=6, max_length=128)
