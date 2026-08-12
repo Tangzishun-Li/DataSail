@@ -162,6 +162,9 @@ _MIGRATE_COLUMNS = {
         "secret_prefix": "VARCHAR(16)",
         "secret_created_at": "DATETIME",
         "consecutive_failures": "INTEGER NOT NULL DEFAULT 0",
+        # Run48-D：可选自定义校验请求头（存量库补列；NULL = 未配置，升级零行为变化）
+        "require_header_name": "VARCHAR(64)",
+        "require_header_value_enc": "VARCHAR(512)",
     },
     # Run36-B：Webhook 投递手动重试——关联运行 + 重试标记（存量库补列；
     # 老记录 run_id/retried_at 为 NULL：不可重试，前端不显示「重试」按钮）

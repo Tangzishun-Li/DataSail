@@ -198,6 +198,13 @@ export interface FileRefs {
   flows: { id: number; name: string }[]
 }
 
+/** Run48-E：文件存储统计（GET /api/files/stats 响应，归属隔离：普通用户仅自己的文件） */
+export interface FileStats {
+  count: number
+  total_bytes: number
+  orphan_count: number
+}
+
 // 当前登录用户（/api/auth/me）
 export interface User {
   id: number
@@ -620,6 +627,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   open_auth_fail: '开放端口鉴权失败',
   open_doc: '开放端口文档',
   audit_purge: '清理审计',
+  file_cleanup: '清理无引用文件',
 }
 
 /** 资源类型 → 中文标签（与后端 resource_type 取值对齐） */
@@ -633,6 +641,7 @@ export const AUDIT_RESOURCE_LABEL: Record<string, string> = {
   schedule: '定时任务',
   open: '开放端口',
   audit_log: '审计日志',
+  file: '文件',
 }
 
 // ---------- 运行监控统计 ----------
@@ -904,13 +913,19 @@ export interface RetentionSettings {
   audit_retention_days: number
   /** Run40-F：Webhook 投递记录保留天数（webhook_deliveries）。未设置回落 config 默认 30（0 = 不清理） */
   webhook_deliveries_retention_days: number
+  /** Run48-A：登录会话行保留天数（user_sessions）。未设置默认 30（0 = 不清理） */
+  sessions_retention_days: number
+  /** Run48-B：数据源测试日志保留天数（datasource_test_log）。未设置回落 config 默认 90（0 = 不清理） */
+  datasource_test_log_retention_days: number
 }
 
-/** POST /api/settings/retention/cleanup 响应：三类数据各自清理结果 */
+/** POST /api/settings/retention/cleanup 响应：四类数据各自清理结果 */
 export interface RetentionCleanupResult {
   runs: { deleted: number; retention_days: number; skipped?: boolean }
   notifications: { deleted: number; retention_days: number; skipped?: boolean }
   audit: { deleted: number; retention_days: number; skipped?: boolean }
+  /** Run48-A：登录会话行清理结果（user_sessions） */
+  sessions: { deleted: number; retention_days: number; skipped?: boolean }
 }
 
 /** Run41-E：调度运行行数差异告警阈值（GET/PUT /api/settings/row-change-threshold，仅管理员）。

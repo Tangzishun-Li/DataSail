@@ -8,6 +8,7 @@ import type {
   DataSource,
   FileAsset,
   FileRefs,
+  FileStats,
   Flow,
   FlowDSL,
   FlowRun,
@@ -617,6 +618,11 @@ export const filesApi = {
   refs: (id: number) => api<FileRefs>(`/api/files/${id}/refs`),
   /** O5：force=true 为弹窗显式确认后的强制删除（有引用时默认 409 拦截） */
   remove: (id: number, force = false) => api(`/api/files/${id}${force ? '?force=true' : ''}`, { method: 'DELETE' }),
+  /** Run48-E：存储统计（文件数 / 总占用 / 无引用数；归属隔离：普通用户仅自己的文件） */
+  stats: () => api<FileStats>('/api/files/stats'),
+  /** Run48-E：批量清理无引用文件（管理员传 allUsers=true 清全量；无孤儿幂等返回 deleted=0） */
+  cleanupOrphans: (allUsers = false) =>
+    api<{ deleted: number }>(`/api/files/cleanup-orphans${allUsers ? '?all_users=true' : ''}`, { method: 'POST' }),
 }
 
 /** E4：AI 辅助生成流程（自然语言 → DSL，OpenAI 兼容接口；未配置时后端 501） */
@@ -888,7 +894,7 @@ export const testcaseApi = {
     api<{ deleted: number }>(`/api/flows/${flowId}/testcases`, { method: 'DELETE' }),
 }
 
-/** Run 13：Webhook 触发运行；L1（Run 19）：投递签名密钥（轮换/撤销）；Run39-B：熔断计数 */
+/** Run 13：Webhook 触发运行；L1（Run 19）：投递签名密钥（轮换/撤销）；Run39-B：熔断计数；Run48-D：自定义校验请求头 */
 export interface WebhookInfo {
   token_prefix: string
   enabled: boolean
@@ -900,11 +906,28 @@ export interface WebhookInfo {
   secret_prefix: string | null
   secret_created_at: string | null
   signature_algorithm: string | null
+  /** Run48-D：可选自定义校验请求头（URL token 防滥用）——名称明文回显，值仅掩码 */
+  require_header_configured: boolean
+  require_header_name: string | null
+  require_header_value_masked: string | null
 }
 export const webhookApi = {
-  /** 生成/替换 webhook（默认同时生成签名密钥，明文仅此一次返回） */
-  create: (flowId: number) =>
-    api<{ token: string; url: string; secret: string | null; secret_prefix: string | null }>(`/api/flows/${flowId}/webhook`, { method: 'POST' }),
+  /** 生成/替换 webhook（默认同时生成签名密钥，明文仅此一次返回；Run48-D：可携带 require_header_name/value 成对配置校验头） */
+  create: (
+    flowId: number,
+    body?: { require_header_name?: string; require_header_value?: string }
+  ) =>
+    api<{
+      token: string
+      url: string
+      secret: string | null
+      secret_prefix: string | null
+      require_header_configured: boolean
+      require_header_name?: string | null
+    }>(`/api/flows/${flowId}/webhook`, {
+      method: 'POST',
+      body: body && (body.require_header_name || body.require_header_value) ? JSON.stringify(body) : undefined,
+    }),
   info: (flowId: number) => api<WebhookInfo>(`/api/flows/${flowId}/webhook`),
   revoke: (flowId: number) => api(`/api/flows/${flowId}/webhook`, { method: 'DELETE' }),
   /** L1：轮换签名密钥（旧密钥立即失效，新密钥明文仅此一次返回） */
@@ -912,15 +935,19 @@ export const webhookApi = {
     api<{ secret: string; secret_prefix: string }>(`/api/flows/${flowId}/webhook/secret`, { method: 'POST' }),
   /** L1：撤销签名密钥（恢复无签名投递，幂等） */
   revokeSecret: (flowId: number) => api(`/api/flows/${flowId}/webhook/secret`, { method: 'DELETE' }),
+  /** Run48-D：更新校验请求头（不重新生成 token；name=null 清除关闭校验；值留空 = 改名沿用原值） */
+  updateRequireHeader: (flowId: number, body: { require_header_name?: string | null; require_header_value?: string }) =>
+    api<WebhookInfo>(`/api/flows/${flowId}/webhook`, { method: 'PATCH', body: JSON.stringify(body) }),
   /**
    * M2：公开触发（无需鉴权）——urlPath 为后端返回的相对地址 /api/webhook/{token}，请求体即流程参数。
-   * I3 失败重试最长 ~40s，超时放宽到 60s。
+   * I3 失败重试最长 ~40s，超时放宽到 60s。Run48-D：headers 可选携带配置的校验头。
    */
-  trigger: (urlPath: string, params: Record<string, unknown>) =>
+  trigger: (urlPath: string, params: Record<string, unknown>, headers?: Record<string, string>) =>
     api<{ run_id: number; output: unknown; duration_ms: number }>(urlPath, {
       method: 'POST',
       body: JSON.stringify(params),
       timeoutMs: 60000,
+      headers,
     }),
   /** O2：投递日志（Run26-B 分页：offset/limit，默认 20 条新 → 旧；Run32-E：status 可选过滤 success/failed） */
   deliveries: (flowId: number, opts: { offset?: number; limit?: number; status?: 'success' | 'failed' } = {}) => {

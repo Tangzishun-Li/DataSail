@@ -21,6 +21,8 @@ RESOURCE_USER = "user"
 RESOURCE_SCHEDULE = "schedule"
 # Q1 告警推送配置（全局设置，仅管理员可改）
 RESOURCE_ALERT_CONFIG = "alert_config"
+# Run48-E：文件资产（上传的 Excel/CSV BLOB，批量清理无引用文件留痕用）
+RESOURCE_FILE = "file"
 # Run32-D：开放端口调用（/api/open/...，外部系统直连的唯一入口）
 RESOURCE_OPEN = "open"
 

@@ -404,6 +404,12 @@ class FlowWebhook(Base):
     secret_enc: Mapped[str | None] = mapped_column(String(512), nullable=True)
     secret_prefix: Mapped[str | None] = mapped_column(String(16), nullable=True)
     secret_created_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Run48-D：可选自定义校验请求头（URL token 防滥用加固）——要求调用方 POST
+    # 触发时携带指定请求头（如 X-Hook-Token），缺失/不匹配一律 401 拦截。头值以
+    # Fernet 加密存储（同 secret_enc 口径），明文仅创建/更新时返回一次；GET 状态
+    # 只回名称与掩码。NULL = 未配置，触发行为与旧版完全一致。
+    require_header_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    require_header_value_enc: Mapped[str | None] = mapped_column(String(512), nullable=True)
 
     flow: Mapped[Flow] = relationship(back_populates="webhook")
     creator: Mapped[User | None] = relationship()
