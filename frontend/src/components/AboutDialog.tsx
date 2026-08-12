@@ -25,12 +25,47 @@ function compareVersions(a: string, b: string): number {
   return 0
 }
 
+/* ---------- Run42-E 应用内自动更新（tauri-plugin-updater） ---------- */
+
+/** withGlobalTauri 注入的 window.__TAURI__ 全局（仅用 core.invoke / core.Channel，无 npm 依赖）。
+ *  shell 命名空间需前端装 @tauri-apps/plugin-shell 才存在，故仍以 core.invoke 直调 plugin:shell|open。 */
+interface TauriGlobal {
+  __TAURI__?: {
+    core?: {
+      invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>
+      /** 下载进度事件通道（plugin:updater|download 的 onEvent 参数，序列化为 __CHANNEL__） */
+      Channel?: new () => { onmessage: ((ev: UpdaterDownloadEvent) => void) | null }
+    }
+    shell?: { open?: (u: string) => Promise<void> }
+  }
+}
+
+/** plugin:updater 下载进度事件（与 Rust DownloadEvent 的序列化对齐：tag=event/content=data） */
+interface UpdaterDownloadEvent {
+  event: 'Started' | 'Progress' | 'Finished'
+  data?: { contentLength?: number; chunkLength?: number }
+}
+
+/** updater 探测结果：null=未探测；'unavailable'=插件不可用（Web / 无 pubkey 未注册 / 更新源无新版本）；
+ *  {rid, version}=桌面端插件可用（rid 供 download/install 使用）。 */
+type UpdaterProbe = { rid: number; version: string } | 'unavailable' | null
+
+/** 应用内更新阶段：idle=未开始；downloading/installing=进行中；done=完成待重启；error=失败可重试 */
+type DlPhase = 'idle' | 'downloading' | 'installing' | 'done' | 'error'
+
 export default function AboutDialog({ onClose }: { onClose: () => void }) {
   const [meta, setMeta] = useState<AppMeta | null>(null)
   const [metaFailed, setMetaFailed] = useState(false)
   const [checking, setChecking] = useState(false)
   // 发现新版本后挂起的更新信息（非空即显示「发现新版本」弹窗，叠加在关于弹窗之上）
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null)
+  /* ---------- Run42-E 应用内更新状态 ---------- */
+  // updater 插件探测结果：非空即探测完成（'unavailable' 或可用元数据）
+  const [updaterProbe, setUpdaterProbe] = useState<UpdaterProbe>(null)
+  const [dlPhase, setDlPhase] = useState<DlPhase>('idle')
+  // 下载百分比（未知总量时为 null → 显示「下载中…」不定态）
+  const [dlPct, setDlPct] = useState<number | null>(null)
+  const [dlErr, setDlErr] = useState('')
 
   const loadMeta = useCallback(async () => {
     try {
@@ -44,13 +79,36 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
     loadMeta()
   }, [loadMeta])
 
+  /** Run42-E：探测桌面端 updater 插件可用性。仅 Rust 侧注册了插件（正式签名发布）时
+   *  plugin:updater|check 才会成功；Web / 无 pubkey 未注册 / 更新源暂无新版本 → 返回 'unavailable'，
+   *  由调用方降级为现有「前往下载」手动路径。 */
+  const probeUpdater = async (): Promise<Exclude<UpdaterProbe, null>> => {
+    const tauri = (window as unknown as TauriGlobal).__TAURI__
+    if (!tauri?.core?.invoke) return 'unavailable'
+    try {
+      const meta = (await tauri.core.invoke('plugin:updater|check', {})) as
+        | { rid: number; version: string }
+        | null
+      if (!meta || typeof meta.rid !== 'number') return 'unavailable'
+      return { rid: meta.rid, version: meta.version }
+    } catch {
+      // 插件未注册（无签名构建）或网络失败：降级手动下载
+      return 'unavailable'
+    }
+  }
+
   const checkUpdates = async () => {
     setChecking(true)
     try {
       const info = await metaApi.updates()
       const current = meta?.version ?? ''
       if (current && compareVersions(info.latest_version, current) > 0) {
-        // 有新版本 → 弹窗（新版本号 / 当前版本 / 更新说明 / 下载按钮）
+        // 有新版本 → 先探测桌面端 updater（仅注册了插件的正式签名构建可用），
+        // 探测完成再弹窗，避免按钮闪烁
+        setUpdaterProbe(await probeUpdater())
+        setDlPhase('idle')
+        setDlPct(null)
+        setDlErr('')
         setUpdateInfo(info)
       } else {
         toast.success('已是最新')
@@ -66,19 +124,59 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
     }
   }
 
+  /** Run42-E：应用内自动下载并安装（调 plugin:updater download/install，Channel 收进度事件）。
+   *  下载中显示百分比（未知总量时不定态）；安装完成提示重启应用；失败留在弹窗内展示并允许重试。 */
+  const downloadAndInstall = async () => {
+    const probe = updaterProbe
+    if (!probe || probe === 'unavailable') return
+    const tauri = (window as unknown as TauriGlobal).__TAURI__
+    const invoke = tauri?.core?.invoke
+    const Channel = tauri?.core?.Channel
+    if (!invoke || !Channel) {
+      setDlPhase('error')
+      setDlErr('当前环境不支持应用内更新')
+      return
+    }
+    setDlPhase('downloading')
+    setDlPct(0)
+    setDlErr('')
+    let downloaded = 0
+    let total: number | null = null
+    const channel = new Channel()
+    channel.onmessage = (ev: UpdaterDownloadEvent) => {
+      if (ev.event === 'Started') {
+        total = ev.data?.contentLength ?? null
+      } else if (ev.event === 'Progress') {
+        downloaded += ev.data?.chunkLength ?? 0
+        setDlPct(total && total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : null)
+      } else if (ev.event === 'Finished') {
+        setDlPct(100)
+      }
+    }
+    try {
+      // 先下载（channel 驱动进度）→ 再安装；两步分离便于展示「正在安装…」阶段
+      const bytesRid = (await invoke('plugin:updater|download', {
+        rid: probe.rid,
+        onEvent: channel,
+      })) as number
+      setDlPhase('installing')
+      await invoke('plugin:updater|install', { updateRid: probe.rid, bytesRid })
+      setDlPhase('done')
+      setDlPct(100)
+      toast.success('更新已完成，请重启应用')
+    } catch (err) {
+      setDlPhase('error')
+      setDlErr(err instanceof Error ? err.message : String(err))
+      toast.error('应用内更新失败，请改用「前往下载」手动安装')
+    }
+  }
+
   /** 打开下载链接：Tauri 桌面端走 shell open（系统浏览器），Web 端 window.open，被拦截则复制链接。
    *  Tauri v2 的 __TAURI__.shell 命名空间需前端引入 @tauri-apps/plugin-shell 才存在；本仓库桌面端
    *  仅依赖 withGlobalTauri 注入的 core，故核心路径用 core.invoke 直调插件命令 plugin:shell|open
    * （Rust 侧已注册 tauri-plugin-shell + capabilities 授予 shell:allow-open）。 */
   const openDownload = async (url: string) => {
-    const tauri = (
-      window as unknown as {
-        __TAURI__?: {
-          shell?: { open?: (u: string) => Promise<void> }
-          core?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> }
-        }
-      }
-    ).__TAURI__
+    const tauri = (window as unknown as TauriGlobal).__TAURI__
     if (tauri?.shell?.open) {
       try {
         await tauri.shell.open(url)
@@ -362,7 +460,7 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
           </div>
         )}
         <p className="text-[11px] leading-relaxed text-[var(--text-3)]">
-          版本号由后端 /api/meta 统一提供；点击「检查更新」从配置的更新源（UPDATE_URL）查询最新版本，发现新版本时弹窗展示更新说明并可一键前往下载。
+          版本号由后端 /api/meta 统一提供；点击「检查更新」从配置的更新源（UPDATE_URL）查询最新版本，发现新版本时弹窗展示更新说明。桌面端正式签名构建（配置了签名公钥）支持应用内一键「下载并安装」，本地无签名构建与 Web 端自动降级为「前往下载」手动安装。
         </p>
       </div>
 
@@ -378,16 +476,44 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
               <button onClick={() => setUpdateInfo(null)} className="btn-dialog">
                 稍后再说
               </button>
-              {updateInfo.download_url ? (
+              {updateInfo.download_url && (
                 <button
                   onClick={() => openDownload(updateInfo.download_url!)}
-                  className="btn-dialog btn-dialog-primary"
+                  className="btn-dialog"
                 >
                   前往下载
                 </button>
+              )}
+              {/* Run42-E：updater 可用（正式签名构建）→ 应用内自动下载安装；否则保持手动下载 */}
+              {updaterProbe && updaterProbe !== 'unavailable' ? (
+                dlPhase === 'done' ? (
+                  <span className="self-center text-[11px] font-medium text-[var(--text-ok)]">
+                    更新已完成，请重启应用
+                  </span>
+                ) : (
+                  <button
+                    data-testid="run42e-download-install-btn"
+                    onClick={downloadAndInstall}
+                    disabled={dlPhase === 'downloading' || dlPhase === 'installing'}
+                    className="btn-dialog btn-dialog-primary"
+                  >
+                    {dlPhase === 'downloading'
+                      ? `下载中${dlPct != null ? ` ${dlPct}%` : '…'}`
+                      : dlPhase === 'installing'
+                        ? '正在安装…'
+                        : '下载并安装'}
+                  </button>
+                )
               ) : (
-                <span className="self-center text-[11px] text-[var(--text-3)]">
-                  发布渠道暂未提供下载链接
+                !updateInfo.download_url && (
+                  <span className="self-center text-[11px] text-[var(--text-3)]">
+                    发布渠道暂未提供下载链接
+                  </span>
+                )
+              )}
+              {dlPhase === 'error' && (
+                <span className="max-w-[200px] truncate self-center text-[11px] text-red-500" title={dlErr}>
+                  {dlErr || '更新失败'}
                 </span>
               )}
             </>
