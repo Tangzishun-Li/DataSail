@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import io
 import sqlite3
 
 import pytest
@@ -235,11 +236,137 @@ def test_csv_escapes_comma_and_quotes(client, external_db):
 
     r = client.get(
         f"/api/open/{flow_id}/v1?city=Beijing&min_amount=70&format=csv",
-        headers={"Authorization": f"Bearer {raw_key}"},
+        headers=headers,
     )
     assert r.status_code == 200
     text = r.text.lstrip("\ufeff")
     assert '"Wei, ""Q"""' in text
+
+
+# ---------- xlsx 导出（Run37-A） ----------
+
+
+def test_xlsx_via_format_param(client, external_db):
+    """?format=xlsx → 合法 xlsx 下载：单 sheet「结果」、表头加粗、中文数据、run_id 响应头。"""
+    raw_key, flow_id, _ = _setup(client, external_db)
+    auth = {"Authorization": f"Bearer {raw_key}"}
+    r = client.get(
+        f"/api/open/{flow_id}/v1?city=Beijing&min_amount=100&format=xlsx",
+        headers=auth,
+    )
+    assert r.status_code == 200, r.text
+    assert (
+        r.headers["content-type"]
+        == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    assert 'filename="flow_{}_v1.xlsx"'.format(flow_id) in r.headers["content-disposition"]
+    # N4：与 csv 同一套响应头（二进制体无法带 JSON meta）
+    assert int(r.headers["x-datasail-run-id"]) > 0
+    assert r.headers["x-datasail-recorded"] == "true"
+
+    from openpyxl import load_workbook
+
+    wb = load_workbook(io.BytesIO(r.content))
+    assert wb.sheetnames == ["结果"]
+    ws = wb["结果"]
+    assert [c.value for c in ws[1]] == ["customerName", "total"]
+    assert all(c.font.bold for c in ws[1])
+    # Beijing & amount>=100：Alice/Carol/Dave 3 行，中文无关但金额为数值类型
+    assert ws.max_row == 4
+    assert ws["A2"].value == "Alice"
+    assert ws["B2"].value == 1200.0
+
+
+def test_xlsx_via_post(client, external_db):
+    """POST + ?format=xlsx 同样生效（导出按钮走 POST 参数体更稳妥）。"""
+    raw_key, flow_id, _ = _setup(client, external_db)
+    auth = {"Authorization": f"Bearer {raw_key}"}
+    r = client.post(
+        f"/api/open/{flow_id}/v1?format=xlsx",
+        json={"city": "Shanghai", "min_amount": 0},
+        headers=auth,
+    )
+    assert r.status_code == 200, r.text
+    from openpyxl import load_workbook
+
+    wb = load_workbook(io.BytesIO(r.content))
+    assert wb["结果"]["A2"].value == "Bob"
+
+
+def test_xlsx_non_table_output_falls_back_json(client):
+    """无输出节点（最终输出 None，非记录列表）→ format=xlsx 被忽略 → 标准 JSON 响应（与 csv 同语义）。"""
+    token = _login(client)
+    headers = _auth(token)
+    dsl = {
+        "nodes": [
+            {
+                "id": "n1",
+                "type": "constant",
+                "label": "常量",
+                "config": {"fields": ["value"], "rows": [{"value": 42}]},
+            },
+        ],
+        "edges": [],
+    }
+    r = client.post("/api/flows", json={"name": "无输出流程", "dsl": dsl}, headers=headers)
+    flow_id = r.json()["id"]
+    client.post(f"/api/flows/{flow_id}/publish", headers=headers)
+    r = client.post(
+        "/api/apikeys",
+        json={"name": "无输出key", "flow_id": flow_id, "rate_limit_per_minute": 60},
+        headers=headers,
+    )
+    raw_key = r.json()["key"]
+
+    r = client.post(
+        f"/api/open/{flow_id}/v1?format=xlsx",
+        json={},
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"].startswith("application/json")
+
+
+def test_xlsx_truncated_headers(client):
+    """超 MAX_STREAM_ROWS 截断：xlsx 与 csv 同一组响应头提示（X-DataSail-Truncated）。"""
+    token = _login(client)
+    headers = _auth(token)
+    # mock 1 万行常量输出（小于引擎 5 万行上限，超过开放端口 1 万导出上限）
+    rows = [{"id": i, "v": f"行{i}"} for i in range(10_001)]
+    dsl = {
+        "nodes": [
+            {
+                "id": "n1",
+                "type": "constant",
+                "label": "常量",
+                "config": {"fields": ["id", "v"], "rows": rows},
+            },
+            {"id": "n2", "type": "output", "label": "输出", "config": {"fields": []}},
+        ],
+        "edges": [{"id": "e1", "source": "n1", "target": "n2"}],
+    }
+    r = client.post("/api/flows", json={"name": "大流程", "dsl": dsl}, headers=headers)
+    flow_id = r.json()["id"]
+    client.post(f"/api/flows/{flow_id}/publish", headers=headers)
+    r = client.post(
+        "/api/apikeys",
+        json={"name": "大key", "flow_id": flow_id, "rate_limit_per_minute": 60},
+        headers=headers,
+    )
+    raw_key = r.json()["key"]
+
+    r = client.get(
+        f"/api/open/{flow_id}/v1?format=xlsx",
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    assert r.headers["x-datasail-truncated"] == "true"
+    assert r.headers["x-datasail-total"] == "10001"
+
+    from openpyxl import load_workbook
+
+    wb = load_workbook(io.BytesIO(r.content))
+    assert wb["结果"].max_row == 10_001  # 表头 + 1 万行截断
 
 
 # ---------- 运行历史 ----------
