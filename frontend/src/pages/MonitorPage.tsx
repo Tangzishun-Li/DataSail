@@ -27,6 +27,8 @@ const SOURCE_LABEL: Record<string, string> = {
   schedule: '定时任务',
   webhook: 'Webhook',
   rerun: '重新运行',
+  // Run35-B：分享链接参数化运行（source=share，监控页可查/可取消）
+  share: '分享运行',
 }
 
 const SOURCE_BADGE: Record<string, string> = {
@@ -35,6 +37,7 @@ const SOURCE_BADGE: Record<string, string> = {
   schedule: 'badge-violet',
   webhook: 'badge-amber',
   rerun: 'badge-blue',
+  share: 'badge-blue',
 }
 
 const STATUS_LABEL: Record<string, string> = {
