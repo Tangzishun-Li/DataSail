@@ -3,6 +3,8 @@
 // - 站内通知按类型开关（关闭 = 前端过滤不显示，通知写入链路零改动）；
 // - 浏览器系统通知提醒（Notification API，权限被拒/不支持时静默降级）；
 // - 桌面 Tauri 通知可选触发（插件未配置时静默跳过，不做硬依赖）。
+// Run43-B：声音提示开关（sound_enabled，默认开）——新通知到达时 Web Audio
+// API 播放短提示音（无外部音频资源，离线可用；浏览器自动播放策略需用户已交互）。
 //
 // 选型说明：偏好放 localStorage 而非后端 user settings——
 // 1) 「关闭某类型 = 前端过滤不显示」的要求下偏好只影响前端展示，
@@ -225,4 +227,98 @@ export function fireDesktopNotification(n: NotificationItem): boolean {
   } catch {
     return false
   }
+}
+
+/* ---------------- 声音提示（Run43-B） ---------------- */
+
+const SOUND_KEY = 'datasail:pref:notify_sound'
+
+/** 声音提示总开关（默认开；与既有类型开关并存，不改动存量键语义） */
+export function getSoundEnabled(): boolean {
+  try {
+    return localStorage.getItem(SOUND_KEY) !== '0'
+  } catch {
+    return true
+  }
+}
+
+export function setSoundEnabled(v: boolean) {
+  try {
+    localStorage.setItem(SOUND_KEY, v ? '1' : '0')
+  } catch {
+    /* ignore */
+  }
+  window.dispatchEvent(new Event(NOTIFY_PREFS_CHANGED))
+}
+
+/** 音频上下文（懒创建：首次响铃才初始化，页面加载不建上下文） */
+let soundCtx: AudioContext | null = null
+/** 实际响铃次数（冒烟测试可观测性：断言开关门控 / 首登不响） */
+let soundRingCount = 0
+/** 突发通知合并：相邻响铃最小间隔（提示音总长约 0.4s，避免连发叠音） */
+const MIN_RING_INTERVAL_MS = 800
+let lastRingAt = 0
+
+function ensureSoundCtx(): AudioContext | null {
+  if (soundCtx) return soundCtx
+  try {
+    const AC: typeof AudioContext | undefined =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!AC) return null
+    soundCtx = new AC()
+  } catch {
+    soundCtx = null
+  }
+  return soundCtx
+}
+
+/**
+ * 播放短提示音（新通知到达时）：Web Audio API 生成，无外部音频资源、离线可用。
+ * 音型：0.15s 440Hz + 0.1s 静音 + 0.15s 660Hz（纯五度），增益 ~0.15 低音量避免打扰；
+ * 10ms 淡入淡出防爆音。浏览器自动播放策略：需用户已在 App 内交互过（点击任意处
+ * 即解锁）；未解锁时 AudioContext 停在 suspended，静默无声——全部调用包
+ * try/catch，失败不干扰主流程。突发通知合并为一声（800ms 间隔门控）。
+ */
+export function playNotificationSound(): void {
+  const now = Date.now()
+  if (now - lastRingAt < MIN_RING_INTERVAL_MS) return
+  lastRingAt = now
+  try {
+    const ctx = ensureSoundCtx()
+    if (!ctx) return
+    // 自动播放限制：用户已交互（sticky activation）后 resume 才可能成功；未解锁静默跳过
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => {})
+    const t0 = ctx.currentTime + 0.02
+    const tone = (start: number, freq: number) => {
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = 'sine'
+      osc.frequency.value = freq
+      gain.gain.setValueAtTime(0, start)
+      gain.gain.linearRampToValueAtTime(0.15, start + 0.01)
+      gain.gain.setValueAtTime(0.15, start + 0.14)
+      gain.gain.linearRampToValueAtTime(0, start + 0.15)
+      osc.connect(gain)
+      gain.connect(ctx.destination)
+      osc.start(start)
+      osc.stop(start + 0.16)
+    }
+    tone(t0, 440)
+    tone(t0 + 0.25, 660)
+    soundRingCount += 1
+  } catch {
+    /* 环境不支持 / 自动播放限制：静默失败 */
+  }
+}
+
+// 冒烟测试可观测性：暴露只读句柄（上下文状态 + 响铃计数），不参与业务逻辑；
+// e2e 断言「声音开关关 → 不响铃」「用户交互后 AudioContext running」「首登不响」。
+;(window as unknown as { __datasailSound?: { context: AudioContext | null; rings: number } }).__datasailSound = {
+  get context() {
+    return soundCtx
+  },
+  get rings() {
+    return soundRingCount
+  },
 }
