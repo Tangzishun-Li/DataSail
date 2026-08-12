@@ -629,11 +629,12 @@ export const webhookApi = {
       body: JSON.stringify(params),
       timeoutMs: 60000,
     }),
-  /** O2：投递日志（Run26-B 分页：offset/limit，默认 20 条新 → 旧） */
-  deliveries: (flowId: number, opts: { offset?: number; limit?: number } = {}) => {
+  /** O2：投递日志（Run26-B 分页：offset/limit，默认 20 条新 → 旧；Run32-E：status 可选过滤 success/failed） */
+  deliveries: (flowId: number, opts: { offset?: number; limit?: number; status?: 'success' | 'failed' } = {}) => {
     const p = new URLSearchParams()
     if (opts.limit) p.set('limit', String(opts.limit))
     if (opts.offset) p.set('offset', String(opts.offset))
+    if (opts.status) p.set('status', opts.status)
     const qs = p.toString()
     return api<DeliveryList>(`/api/flows/${flowId}/webhook/deliveries${qs ? `?${qs}` : ''}`)
   },
