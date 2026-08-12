@@ -805,12 +805,14 @@ export const runsApi = {
 // ---------- F7 站内通知（失败/预警事件：列表 / 未读数 / 已读 / 清理） ----------
 export const notificationsApi = {
   // Run24-B：kind 参数（schedule_failed / key_expiring / run_failed）按类型筛选，可与 unread_only 叠加
-  list: (opts: { limit?: number; unread_only?: boolean; before_id?: number; kind?: string } = {}) => {
+  // Run36-C：keyword 参数（LIKE 子串匹配 title/body）与 unread_only/kind/分页可叠加
+  list: (opts: { limit?: number; unread_only?: boolean; before_id?: number; kind?: string; keyword?: string } = {}) => {
     const p = new URLSearchParams()
     if (opts.limit) p.set('limit', String(opts.limit))
     if (opts.unread_only) p.set('unread_only', '1')
     if (opts.before_id) p.set('before_id', String(opts.before_id))
     if (opts.kind) p.set('kind', opts.kind)
+    if (opts.keyword) p.set('keyword', opts.keyword)
     const qs = p.toString()
     return api<NotificationList>(`/api/notifications${qs ? `?${qs}` : ''}`)
   },

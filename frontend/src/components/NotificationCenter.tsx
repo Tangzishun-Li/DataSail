@@ -110,6 +110,10 @@ const NOTIFICATION_KIND_META: Record<
  *   类型开关同时门控浏览器系统通知（System Notification：title=类型文案、
  *   body=内容摘要，点击聚焦窗口并打开通知中心），SSE 实时事件 + SSE 断开时
  *   30s 轮询兜底都会补发，已见游标（localStorage）去重避免重复弹。
+ * - Run36-C 关键词搜索：搜索框输入 ≥1 字符防抖 300ms 走后端 keyword 参数
+ *   （LIKE 子串匹配 title/body），搜索范围 = 当前 tab（与 unread/kind 叠加，
+ *   支持「加载更早」翻页）；搜索激活时 SSE 新通知不改列表（未必命中关键词），
+ *   清空搜索回完整列表；无命中显示「没有匹配的通知」空态。
  *
  * 注意：抽屉用 createPortal 挂到 document.body —— 铃铛在顶栏内，而顶栏
  * ds-glass 带 backdrop-filter，会成为 position:fixed 的包含块，直接把
@@ -127,6 +131,10 @@ export default function NotificationCenter() {
   // Run24-B：筛选 tab —— 'all' 不过滤；'unread' 带 unread_only=1；类型 tab 带 kind
   type TabId = 'all' | 'unread' | NotificationItem['kind']
   const [tab, setTab] = useState<TabId>('all')
+  // Run36-C：关键词搜索——searchInput 为输入框原始值，keyword 为已应用（防抖后）的关键词；
+  // 搜索走后端 keyword 参数（保留 tab 语义：搜索范围 = 当前 tab，且支持「加载更早」翻页）。
+  const [searchInput, setSearchInput] = useState('')
+  const [keyword, setKeyword] = useState('')
   // 类型 tab 的未读角标：后端 unread-count?kind= 按类型计数（打开/SSE/已读时刷新）
   const [kindCounts, setKindCounts] = useState<Record<NotificationItem['kind'], number>>({
     schedule_failed: 0,
@@ -228,6 +236,9 @@ export default function NotificationCenter() {
   tabRef.current = tab
   const kindPrefsRef = useRef(kindPrefs)
   kindPrefsRef.current = kindPrefs
+  // Run36-C：keyword 走 ref——SSE 回调/loadMore 需要读「当前生效」的关键词判断搜索态
+  const keywordRef = useRef(keyword)
+  keywordRef.current = keyword
 
   // Run31-E：浏览器系统通知（SSE 实时事件与轮询兜底统一入口）。
   // 已见游标（localStorage 持久化）去重：重连补发 / 轮询重复看到同一批不重复弹；
@@ -266,11 +277,15 @@ export default function NotificationCenter() {
     return () => clearInterval(t)
   }, [sseLive, refreshCounts, maybeFireSystemNotification])
 
-  // Esc 关闭抽屉（capture 阶段监听，与 RunDetailDrawer 同款防吞策略）
+  // Esc 关闭抽屉（capture 阶段监听，与 RunDetailDrawer 同款防吞策略）。
+  // Run36-C：焦点在搜索框时 Esc 只清空搜索词、不关闭抽屉（输入中误关抽屉会丢上下文）。
   useEffect(() => {
     if (!open) return
     const esc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key !== 'Escape') return
+      const t = e.target
+      if (t instanceof HTMLElement && t.closest('[data-testid="notification-search"]')) return
+      setOpen(false)
     }
     document.addEventListener('keydown', esc, true)
     return () => document.removeEventListener('keydown', esc, true)
@@ -283,8 +298,10 @@ export default function NotificationCenter() {
   // 全部进 freshIds 播放入场动画；切换 tab 不传（旧条目不重播）。
   // tab/kindPrefs 经 ref 读取（deps 恒空 → 函数身份稳定 → SSE 连接不因
   // 身份变化重建，避免环形缓冲整段重放）。
+  // Run36-C：kw 显式传参（防抖回调 setKeyword 后立即调用时，ref 尚未同步到新值），
+  // 缺省取 keywordRef.current——切 tab / 打开抽屉时沿用当前搜索词（搜索范围 = 当前 tab）。
   const loadList = useCallback(
-    async (t: TabId = tabRef.current, markFresh = false) => {
+    async (t: TabId = tabRef.current, markFresh = false, kw: string = keywordRef.current) => {
       const prefs = kindPrefsRef.current
       setLoading(true)
       try {
@@ -292,6 +309,7 @@ export default function NotificationCenter() {
           limit: 50,
           unread_only: t === 'unread',
           kind: t === 'all' || t === 'unread' ? undefined : t,
+          keyword: kw || undefined,
         })
         const list = r.items.filter((n) => prefs[n.kind] !== false)
         setItems(list)
@@ -313,6 +331,7 @@ export default function NotificationCenter() {
   )
 
   // 加载更早：游标 = 当前最后一条 id；追加期间按钮 loading；追加后保持滚动位置
+  // Run36-C：搜索激活时同样带 keyword（搜索 + 翻页可叠加）
   const loadMore = useCallback(async () => {
     const last = items[items.length - 1]
     if (!last || loadingMore) return
@@ -324,6 +343,7 @@ export default function NotificationCenter() {
         limit: 50,
         unread_only: curTab === 'unread',
         kind: curTab === 'all' || curTab === 'unread' ? undefined : curTab,
+        keyword: keywordRef.current || undefined,
         before_id: last.id,
       })
       setItems((prev) => [...prev, ...r.items.filter((n) => prefs[n.kind] !== false)])
@@ -344,6 +364,22 @@ export default function NotificationCenter() {
     loadList(t)
   }
 
+  // Run36-C：关键词搜索防抖——输入 ≥1 字符（trim 后）300ms 才应用关键词并重拉列表；
+  // 应用即重置游标分页回最新一页（与切 tab 同款：清列表 → 骨架 → 重拉）；
+  // 与已生效 keyword 相同（清空到空串 / 输入未变化）跳过，避免无谓请求；
+  // 搜索范围 = 当前 tab（loadList 内部仍按 tabRef 带 unread_only/kind）。
+  useEffect(() => {
+    const k = searchInput.trim()
+    if (k === keywordRef.current) return
+    const t = setTimeout(() => {
+      setKeyword(k)
+      setItems([])
+      setHasMore(false)
+      loadList(tabRef.current, false, k)
+    }, 300)
+    return () => clearTimeout(t)
+  }, [searchInput, loadList])
+
   // I1 SSE：收到通知事件即时刷红点+列表（抽屉开着时）；卸载时断开连接。
   // Run31-E：新通知同时补发浏览器系统通知（类型开关门控），未读 tab 插入前过滤
   // 关闭的类型（全部 tab 走 loadList 已含过滤）。
@@ -361,6 +397,12 @@ export default function NotificationCenter() {
         maybeFireSystemNotification(n)
         refreshCounts()
         if (!openRef.current) return
+        if (keywordRef.current) {
+          // Run36-C：搜索激活时不改列表——新通知未必命中关键词（列表由后端
+          // keyword 过滤，本地插入会破坏「结果集 = 服务端匹配」的一致性）；
+          // 计数照常刷新，用户清空搜索/切换 tab 后自然回到完整列表。
+          return
+        }
         if (curTab === 'unread') {
           // 未读 tab：新通知未读 → 顶部即时插入（SSE payload 与列表行同构）；
           // 防御去重（重连补发场景），已读通知（创建即未读，理论不发生）不插入
@@ -610,6 +652,47 @@ export default function NotificationCenter() {
               ))}
             </div>
 
+            {/* Run36-C：关键词搜索——≥1 字符防抖 300ms 走后端 keyword 参数；
+                搜索范围 = 当前 tab（与全部/未读/类型筛选叠加）；输入框右侧清空按钮 */}
+            <div className="relative border-b border-[var(--border)] px-4 py-2">
+              <svg
+                className="pointer-events-none absolute left-6 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+                width="12"
+                height="12"
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden
+              >
+                <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+                <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+              <input
+                data-testid="notification-search"
+                className="input w-full pl-7 pr-7"
+                placeholder="搜索通知（如：失败 / API Key）"
+                aria-label="搜索通知"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setSearchInput('')
+                }}
+              />
+              {searchInput && (
+                <button
+                  type="button"
+                  onClick={() => setSearchInput('')}
+                  title="清空搜索"
+                  aria-label="清空搜索"
+                  data-testid="notification-search-clear"
+                  className="absolute right-6 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                >
+                  <svg width="9" height="9" viewBox="0 0 9 9" fill="none" aria-hidden>
+                    <path d="M1 1L8 8M8 1L1 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                  </svg>
+                </button>
+              )}
+            </div>
+
             {/* 列表：可滚动 */}
             <div className="flex-1 overflow-y-auto">
               {loading && items.length === 0 ? (
@@ -629,18 +712,22 @@ export default function NotificationCenter() {
                     </svg>
                   }
                   title={
-                    tab === 'unread'
-                      ? '没有未读通知'
-                      : tab === 'all'
-                        ? '暂无通知'
-                        : `暂无${NOTIFICATION_KIND_META[tab].label}通知`
+                    keyword
+                      ? '没有匹配的通知'
+                      : tab === 'unread'
+                        ? '没有未读通知'
+                        : tab === 'all'
+                          ? '暂无通知'
+                          : `暂无${NOTIFICATION_KIND_META[tab].label}通知`
                   }
                   description={
-                    tab === 'unread'
-                      ? '所有通知都已阅读，可切到「全部」查看历史。'
-                      : tab === 'all'
-                        ? '定时任务失败、API Key 预警、开放端口运行失败都会在这里留痕。'
-                        : `这里只会出现「${NOTIFICATION_KIND_META[tab].label}」类型的通知。`
+                    keyword
+                      ? `没有找到包含「${keyword}」的通知，换个关键词试试。`
+                      : tab === 'unread'
+                        ? '所有通知都已阅读，可切到「全部」查看历史。'
+                        : tab === 'all'
+                          ? '定时任务失败、API Key 预警、开放端口运行失败都会在这里留痕。'
+                          : `这里只会出现「${NOTIFICATION_KIND_META[tab].label}」类型的通知。`
                   }
                 />
               ) : (
