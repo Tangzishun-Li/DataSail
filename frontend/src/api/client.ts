@@ -696,6 +696,20 @@ export const flowApi = {
       method: 'POST',
       body: JSON.stringify({ ids, tags, mode }),
     }),
+  /** Run44-E 全量标签聚合清单：[{tag, count}] 按 count 降序（管理员全量 / 普通用户自己的） */
+  tags: () => api<{ tag: string; count: number }[]>('/api/flows/tags'),
+  /** Run44-E 全局重命名标签：old→new，new 已存在则合并去重；old 不存在 404；返回 {updated} */
+  renameTag: (oldTag: string, newTag: string) =>
+    api<{ updated: number }>('/api/flows/tags/rename', {
+      method: 'POST',
+      body: JSON.stringify({ old: oldTag, new: newTag }),
+    }),
+  /** Run44-E 全局删除标签：从所有可见流程移除该标签；tag 不存在 404；返回 {removed} */
+  deleteTag: (tag: string) =>
+    api<{ removed: number }>('/api/flows/tags/delete', {
+      method: 'POST',
+      body: JSON.stringify({ tag }),
+    }),
   /** K1 批量导出：逐条拉取单流程导出包（复用 /export 逻辑），打包为单个 JSON 下载
    * （flows 数组内每项即标准 .flow.json 包，可单独再导入） */
   batchExport: async (items: { id: number; name: string }[]) => {

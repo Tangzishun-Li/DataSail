@@ -395,6 +395,43 @@ class BatchFlowTagsRequest(BaseModel):
         return _norm_tags(v)
 
 
+class FlowTagRenameRequest(BaseModel):
+    """Run44-E 全局重命名标签：{old, new}——把当前用户可见流程 tags 中的 old 替换为 new。
+
+    old/new 均 trim 且非空（空白 422）；old 不存在（当前用户可见范围）→ 404
+    （决策：不做幂等假成功，让前端过期的清单可见地失效）；old == new → 422
+    （无意义请求，前端保存按钮同样禁用该输入）。
+    """
+
+    old: str
+    new: str
+
+    @field_validator("old", "new")
+    @classmethod
+    def _tag_not_blank(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("标签不能为空白")
+        return v
+
+
+class FlowTagDeleteRequest(BaseModel):
+    """Run44-E 全局删除标签：{tag}——从当前用户可见流程的 tags 中移除该标签。
+
+    tag trim 且非空（空白 422）；不存在（当前用户可见范围）→ 404（同 rename 决策）。
+    """
+
+    tag: str
+
+    @field_validator("tag")
+    @classmethod
+    def _tag_not_blank(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("标签不能为空白")
+        return v
+
+
 class BatchDataSourceDeleteRequest(BaseModel):
     """Run24-D 批量删除数据源：ids 去重后逐条校验归属，越权/不存在跳过不报错。"""
 

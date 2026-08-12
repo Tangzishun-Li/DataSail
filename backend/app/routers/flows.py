@@ -31,6 +31,8 @@ from ..schemas import (
     FlowOut,
     FlowPatch,
     FlowSave,
+    FlowTagDeleteRequest,
+    FlowTagRenameRequest,
     PublishRequest,
     RollbackRequest,
     ShareCreate,
@@ -192,6 +194,107 @@ def list_flows(
                 f.last_run_status = run.status if run else None
                 f.last_run_at = run.created_at if run else None
     return flows
+
+
+def _tag_scope_flows(db: Session, user: User):
+    """Run44-E 标签管理作用域：当前用户可见的流程（软删除一律排除；归档仍可见——标签
+    管理是全量清理，归档流程的标签同样参与聚合/重命名/删除）。与 list_flows 的
+    归属口径一致：管理员全量，普通用户仅自己的。"""
+    q = db.query(Flow).filter(Flow.deleted_at.is_(None))
+    if not user.is_admin:
+        q = q.filter(Flow.owner_id == user.id)
+    return q
+
+
+@router.get("/tags")
+def list_all_tags(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Run44-E 全量标签聚合：遍历当前用户可见流程的 tags，返回 [{tag, count}]。
+
+    - 管理员看全量（所有用户），普通用户只看自己的流程标签；
+    - 软删除流程（回收站）不参与聚合；归档流程参与（仍属可见）；
+    - 按 count 降序，同数按标签名升序（稳定可预期）。
+    """
+    counts: dict[str, int] = {}
+    for f in _tag_scope_flows(db, user).all():
+        for t in f.tags or []:
+            counts[t] = counts.get(t, 0) + 1
+    items = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    return [{"tag": t, "count": c} for t, c in items]
+
+
+@router.post("/tags/rename")
+def rename_all_tag(
+    body: FlowTagRenameRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run44-E 全局重命名标签：把当前用户可见流程 tags 中的 old 替换为 new。
+
+    - new 已存在 → 合并去重（同流程内 [old, new] → [new]；跨流程计数自然合并）；
+    - old 不存在（当前用户可见范围）→ 404——决策：不幂等假成功，前端过期清单
+      可见地失效（重试/刷新即可）；普通用户对他人标签重命名同样 404（不在其作用域）；
+    - old == new → 422（无意义请求）；空白 → 422；
+    - 复用 batchTags 同款 ORM 直写路径（flow.tags = 规范化后的新列表 + 统一 commit），
+      不重复实现；无变化的流程不计数不写审计行；
+    - 审计：单条 operation=tag_rename（resource_type=flow，detail 含 old/new/updated）。
+    """
+    if body.old == body.new:
+        raise HTTPException(status_code=422, detail="old 与 new 不能相同")
+    flows = _tag_scope_flows(db, user).all()
+    old, new = body.old, body.new
+    if not any(old in (f.tags or []) for f in flows):
+        raise HTTPException(status_code=404, detail=f"标签「{old}」不存在")
+    updated = 0
+    for f in flows:
+        tags = f.tags or []
+        if old not in tags:
+            continue
+        merged = _norm_tags([new if t == old else t for t in tags])
+        if merged == tags:
+            continue
+        f.tags = merged
+        updated += 1
+    write_audit(
+        db, user, "tag_rename", "flow", None,
+        {"old": old, "new": new, "updated": updated}, ip=client_ip(request),
+    )
+    db.commit()
+    logger.info("flow tag renamed old=%r new=%r updated=%s user=%s", old, new, updated, user.username)
+    return {"updated": updated}
+
+
+@router.post("/tags/delete")
+def delete_all_tag(
+    body: FlowTagDeleteRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run44-E 全局删除标签：从当前用户可见流程的 tags 中移除该标签。
+
+    - 无该标签的流程不受影响；tag 不存在（当前用户可见范围）→ 404（同 rename 决策）；
+    - 复用 batchTags 同款 ORM 直写路径；无变化的流程不计数不写审计行；
+    - 审计：单条 operation=tag_delete（detail 含 tag/removed）。
+    """
+    flows = _tag_scope_flows(db, user).all()
+    tag = body.tag
+    if not any(tag in (f.tags or []) for f in flows):
+        raise HTTPException(status_code=404, detail=f"标签「{tag}」不存在")
+    removed = 0
+    for f in flows:
+        tags = f.tags or []
+        if tag not in tags:
+            continue
+        f.tags = [t for t in tags if t != tag]
+        removed += 1
+    write_audit(
+        db, user, "tag_delete", "flow", None,
+        {"tag": tag, "removed": removed}, ip=client_ip(request),
+    )
+    db.commit()
+    logger.info("flow tag deleted tag=%r removed=%s user=%s", tag, removed, user.username)
+    return {"removed": removed}
 
 
 @router.post("", response_model=FlowOut, status_code=201)
