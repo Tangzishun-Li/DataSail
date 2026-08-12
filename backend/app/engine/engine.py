@@ -42,6 +42,10 @@ class Engine:
         # Run40-E 数据源级脱敏：datasource_id -> mask_fields 模式列表（精确列名/glob）。
         # None = 未配置脱敏（不注入即零开销）。输出层打码在 engine.run 内解析。
         mask_provider: Callable[[int], list[str]] | None = None,
+        # Run50-A 出站自定义请求头：非空时本次运行期间 http_source 节点的出站
+        # 请求合并携带（用户头覆盖节点同名配置头）。Webhook 投递专用，其余
+        # 调用方不传即零行为变化。
+        delivery_headers: dict[str, str] | None = None,
     ):
         self.connection_provider = connection_provider
         self.file_provider = file_provider
@@ -62,6 +66,8 @@ class Engine:
         # Run40-E 数据源级脱敏：datasource_id -> mask_fields（精确列名/glob 模式列表）。
         # engine.run 在 sql_source 节点执行后解析为帧上实际命中的列名，输出节点统一打码。
         self.mask_provider = mask_provider
+        # Run50-A：出站自定义请求头（http_source 合并携带；子流程同引擎实例共享）。
+        self.delivery_headers = delivery_headers
 
     def _emit_node(self, kind: str, node_id: str, status: str | None = None, duration_ms: int = 0) -> None:
         """触发逐节点进度回调（异常不外抛——进度上报故障不得影响执行主流程）。"""
@@ -171,7 +177,11 @@ class Engine:
                         )
                     elif node.type == "http_source":
                         effective_params = param_ctx if param_ctx else params
-                        out = execute_http_source(HttpSourceConfig(**node.config), effective_params)
+                        out = execute_http_source(
+                            HttpSourceConfig(**node.config),
+                            effective_params,
+                            self.delivery_headers,
+                        )
                     elif node.type == "csv_source":
                         out = execute_csv_source(CsvSourceConfig(**node.config))
                     elif node.type == "excel_source":

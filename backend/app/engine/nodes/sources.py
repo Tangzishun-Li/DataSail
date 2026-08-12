@@ -340,12 +340,20 @@ def _parse_http_response(raw: bytes, status: int, cfg: HttpSourceConfig) -> tupl
     return payload, records
 
 
-def _execute_http_single(cfg: HttpSourceConfig, params: dict[str, Any]) -> DataFrame:
-    """分页关闭（pagination=none）时的单次请求路径：保持 Run38-A 之前行为。"""
+def _execute_http_single(
+    cfg: HttpSourceConfig, params: dict[str, Any], extra_headers: dict[str, str] | None = None
+) -> DataFrame:
+    """分页关闭（pagination=none）时的单次请求路径：保持 Run38-A 之前行为。
+
+    Run50-A：extra_headers 非空时合并到出站请求头（用户头覆盖节点同名配置头，
+    含 Content-Type 默认值——用户显式设置即生效，未设置仍回落 JSON 默认）。
+    """
     url = render_text_template(cfg.url, cfg.params, params)
     # URL 中的非 ASCII 字符（如中文参数值）百分号编码，避免请求行编码失败
     url = quote(url, safe="/:?&=#%+,-.@~'")
     headers = {k: render_text_template(v, cfg.params, params) for k, v in cfg.headers.items()}
+    if extra_headers:
+        headers.update(extra_headers)
     data: bytes | None = None
     if cfg.method in ("POST", "PUT", "PATCH") and cfg.body.strip():
         body_text = render_text_template(cfg.body, cfg.params, params)
@@ -429,8 +437,15 @@ def _find_next_url(payload: Any, path: str) -> str:
     return ""
 
 
-def execute_http_source(cfg: HttpSourceConfig, params: dict[str, Any]) -> DataFrame:
+def execute_http_source(
+    cfg: HttpSourceConfig,
+    params: dict[str, Any],
+    extra_headers: dict[str, str] | None = None,
+) -> DataFrame:
     """HTTP 数据源执行：单次请求（none）或分页循环抓取（offset/cursor/next_url）。
+
+    Run50-A：extra_headers 非空时每轮出站请求合并携带（用户头覆盖节点同名
+    配置头），供 Webhook 投递的目标系统鉴权。
 
     Run38-A 分页语义：
       - offset：每轮 URL 写 offset_param（偏移 = 页序号×page_size）或 page_param
@@ -443,7 +458,7 @@ def execute_http_source(cfg: HttpSourceConfig, params: dict[str, Any]) -> DataFr
     达到 max_pages 置 warning「已达最大页数 N」。
     """
     if cfg.pagination == "none":
-        return _execute_http_single(cfg, params)
+        return _execute_http_single(cfg, params, extra_headers)
 
     max_pages = cfg.max_pages or 1
     page_size = cfg.page_size or 0
@@ -476,6 +491,8 @@ def execute_http_source(cfg: HttpSourceConfig, params: dict[str, Any]) -> DataFr
         elif mode == "next_url" and next_url is not None:
             url = next_url  # 服务端给出的完整 URL，直接请求（不再套模板/编码）
         headers = {k: render_text_template(v, cfg.params, params) for k, v in cfg.headers.items()}
+        if extra_headers:
+            headers.update(extra_headers)
         data: bytes | None = None
         if cfg.method in ("POST", "PUT", "PATCH") and cfg.body.strip():
             body_text = render_text_template(cfg.body, cfg.params, params)

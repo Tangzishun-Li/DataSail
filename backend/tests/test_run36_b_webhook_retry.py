@@ -119,13 +119,15 @@ def _patch_attempt(monkeypatch, *, ok: bool = True, captured: dict | None = None
     """monkeypatch _attempt_delivery：默认成功（constant 输出形状），可捕获入参/阻塞/计数。"""
     import app.routers.webhooks as webhooks_mod
 
-    def _fake(db, flow, version_row, params, run_id):
+    def _fake(db, flow, version_row, params, run_id, delivery_headers=None):  # Run50-A：接受投递头注入参数
         if calls is not None:
             calls["n"] = calls.get("n", 0) + 1
         if captured is not None:
             captured["params"] = params
             captured["version"] = version_row.version
             captured["run_id"] = run_id
+            # Run50-A：捕获注入的出站自定义请求头（断言重试复用当前配置）
+            captured["delivery_headers"] = delivery_headers
         if entered is not None:
             entered.set()
         if block is not None:

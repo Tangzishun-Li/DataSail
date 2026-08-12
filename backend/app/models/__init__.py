@@ -450,6 +450,11 @@ class FlowWebhook(Base):
     # 只回名称与掩码。NULL = 未配置，触发行为与旧版完全一致。
     require_header_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
     require_header_value_enc: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    # Run50-A：出站自定义请求头（目标系统鉴权：Authorization/Bearer 等）——
+    # 该 Webhook 投递运行期间，流程内 http_source 节点的出站请求合并携带这些头
+    # （用户头覆盖节点同名配置头），供目标系统鉴权。JSON dict（键值均为字符串，
+    # 创建/更新时校验：键名合法 HTTP 头名、值禁止换行防头注入）。NULL/{} = 不携带。
+    custom_headers: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     flow: Mapped[Flow] = relationship(back_populates="webhook")
     creator: Mapped[User | None] = relationship()
