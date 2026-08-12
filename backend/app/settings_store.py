@@ -7,6 +7,9 @@ config.py 是 pydantic-settings env 只读（进程启动即定格），因此�
 - notifications_retention_days  notifications 保留天数，未设置默认 0（不清理）
 - audit_retention_days       audit_logs 保留天数，未设置回落到 config.audit_retention_days
                             （env DATASAIL_AUDIT_RETENTION_DAYS 可覆盖，默认 90）
+- webhook_deliveries_retention_days  webhook_deliveries 投递记录保留天数，未设置默认 0
+                            （不清理；Run40-F 新增，覆盖 T2 的 env 只读配置——调度器清理
+                            统一读本键值表，设置页可运行时调整）
 
 0 = 不清理（与 scheduler 各 *_cleanup 语义一致）。
 """
@@ -22,6 +25,8 @@ RETENTION_KEYS: tuple[str, ...] = (
     "runs_retention_days",
     "notifications_retention_days",
     "audit_retention_days",
+    # Run40-F：webhook 投递记录保留（默认 0 = 不清理，与 runs/notifications 同口径）
+    "webhook_deliveries_retention_days",
 )
 
 # runs/notifications 未设置时的默认（0 = 不清理，与引入本功能前的行为一致）
@@ -191,7 +196,8 @@ def set_schedule_auto_pause_threshold(db: Session, value: int) -> int:
 
 
 def get_retention_days(db: Session, key: str) -> int:
-    """单项保留天数：DB 覆盖 → 否则 audit 回落 config/env，runs/notifications 默认 0。"""
+    """单项保留天数：DB 覆盖 → 否则 audit 回落 config/env，其余（runs/notifications/
+    webhook_deliveries）默认 0（不清理）。"""
     row = db.get(AppSetting, key)
     if row is not None and row.value != "":
         return _parse(row.value, _DEFAULT_RETENTION_DAYS)
