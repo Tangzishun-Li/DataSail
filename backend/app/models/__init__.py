@@ -50,6 +50,9 @@ class User(Base):
     # enable 用验证码确认后才置位；disable 需验证当前验证码并清空两者。
     totp_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
     totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Run41-F 通知按流程订阅：flow_id 数组（只收这些流程的失败通知）。
+    # 空/None = 兼容语义「全收」（存量用户行为不变）；存量库由 db._migrate_columns 补列。
+    notify_subscriptions: Mapped[list] = mapped_column(JSON, default=list)
 
     sessions: Mapped[list["UserSession"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"

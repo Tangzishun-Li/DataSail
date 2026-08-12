@@ -143,6 +143,23 @@ export default function SettingsPage() {
   /* Run22-B：数据保留为系统级策略，仅管理员展示该 tab */
   const [isAdmin, setIsAdmin] = useState(false)
 
+  /** Run41-F 通知按流程订阅：通知区显示已订阅流程数（null = 未加载） */
+  const [subCount, setSubCount] = useState<number | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    meApi
+      .getNotifySubscriptions()
+      .then((r) => {
+        if (!cancelled) setSubCount(r.flow_ids.length)
+      })
+      .catch(() => {
+        /* 非关键展示，加载失败静默（流程页可重试） */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   useEffect(() => {
     let cancelled = false
     authApi
@@ -1022,6 +1039,24 @@ export default function SettingsPage() {
                     />
                   </div>
                 ))}
+              </div>
+              {/* Run41-F：通知按流程订阅——只收选中流程的失败通知（空 = 全收） */}
+              <div className="card grid gap-3 p-5" data-testid="run41f-notify-sub-card">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[13px] font-medium text-[var(--text)]">流程通知订阅</div>
+                    <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                      只接收勾选流程的失败通知（开放端口运行失败 / 定时任务失败）；不选任何流程 = 接收全部。
+                      在「流程」页工具栏的「通知订阅」中管理。
+                    </div>
+                  </div>
+                  <div
+                    className="tnum rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-sm font-semibold text-[var(--text)]"
+                    data-testid="notify-sub-count"
+                  >
+                    {subCount === null ? '—' : subCount === 0 ? '全部' : `${subCount} 个`}
+                  </div>
+                </div>
               </div>
               {/* Run31-E：浏览器系统通知（Notification API；权限被拒/不支持时静默降级） */}
               <div className="card grid gap-3 p-5" data-testid="run31e-notify-system-card">

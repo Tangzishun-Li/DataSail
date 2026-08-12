@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { ApiError, clearToken, flowApi, openApiUrl } from '../api/client'
+import { ApiError, clearToken, flowApi, meApi, openApiUrl } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import ShareDialog from '../components/ShareDialog'
 import SharesDialog from '../components/SharesDialog'
@@ -304,6 +304,12 @@ export default function FlowsPage() {
   const [rollbackTarget, setRollbackTarget] = useState<{ flow: FlowItem; version: string } | null>(null)
   const [importing, setImporting] = useState(false)
   const importRef = useRef<HTMLInputElement>(null)
+  /** Run41-F 通知按流程订阅：弹窗（流程列表多选 + 保存）；按钮角标显示当前订阅数 */
+  const [subOpen, setSubOpen] = useState(false)
+  const [subBusy, setSubBusy] = useState(false)
+  const [subAllFlows, setSubAllFlows] = useState<FlowItem[]>([])
+  const [subSelected, setSubSelected] = useState<Set<number>>(new Set())
+  const [subCount, setSubCount] = useState(0)
   /** Run38-D：导入两阶段——preview 结果（确认导入前展示）与待确认的源文件 */
   const [importPreview, setImportPreview] = useState<ImportPreview | null>(null)
   const [pendingImportFile, setPendingImportFile] = useState<File | null>(null)
@@ -803,6 +809,49 @@ export default function FlowsPage() {
     }
   }
 
+  /* ---------- Run41-F 通知按流程订阅：弹窗（流程列表多选 + 保存） ---------- */
+  /** 打开弹窗：拉取全部可见流程 + 当前订阅，勾选回显 */
+  const openSubDialog = async () => {
+    setSubOpen(true)
+    setSubBusy(true)
+    try {
+      const [allFlows, subs] = await Promise.all([
+        flowApi.list(false, false),
+        meApi.getNotifySubscriptions(),
+      ])
+      setSubAllFlows(allFlows)
+      setSubSelected(new Set(subs.flow_ids))
+      setSubCount(subs.flow_ids.length)
+    } catch (err: any) {
+      toast.error(`加载通知订阅失败：${err.message}`)
+      setSubOpen(false)
+    } finally {
+      setSubBusy(false)
+    }
+  }
+  const toggleSubFlow = (id: number) =>
+    setSubSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  /** 保存订阅：PUT flow_ids（空数组 = 全收，兼容语义） */
+  const saveSubscriptions = async () => {
+    setSubBusy(true)
+    try {
+      const ids = [...subSelected]
+      const r = await meApi.setNotifySubscriptions(ids)
+      setSubCount(r.flow_ids.length)
+      toast.success(ids.length ? `已订阅 ${ids.length} 个流程的通知` : '已取消订阅：恢复接收全部流程通知')
+      setSubOpen(false)
+    } catch (err: any) {
+      toast.error(`保存通知订阅失败：${err.message}`)
+    } finally {
+      setSubBusy(false)
+    }
+  }
+
   const publishedCount = flows.filter((f) => f.current_version).length
   const archivedCount = flows.filter((f) => f.archived).length
   /** T3 useCountUp：流程总数 0→N 滚动（prefers-reduced-motion 时直出终值） */
@@ -844,6 +893,29 @@ export default function FlowsPage() {
               />
             </svg>
             分享管理
+          </button>
+          {/* Run41-F：通知按流程订阅——弹窗多选要收通知的流程（空 = 全收）；角标显示订阅数 */}
+          <button
+            onClick={openSubDialog}
+            disabled={subBusy}
+            data-testid="notify-sub-btn"
+            className="btn"
+            title="只接收选中流程的失败通知；不选任何流程 = 接收全部（默认）"
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+              <path
+                d="M8 2a5 5 0 0 0-5 5v3l-1.2 1.6c-.3.4 0 1 .5 1h11.4c.5 0 .8-.6.5-1L13 10V7a5 5 0 0 0-5-5ZM6.5 13.5a1.6 1.6 0 0 0 3 0"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+              />
+            </svg>
+            通知订阅
+            {subCount > 0 && (
+              <span className="tnum rounded-full bg-[var(--accent)]/15 px-1.5 text-[10px] font-semibold text-[var(--accent)]">
+                {subCount}
+              </span>
+            )}
           </button>
           <button onClick={() => setPickerOpen(true)} className="btn" title="从场景模板库新建流程">
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
@@ -1895,6 +1967,72 @@ export default function FlowsPage() {
                   ))}
                 </div>
               )}
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Run41-F：通知按流程订阅——流程列表多选 + 保存（空 = 全收） */}
+      {subOpen && (
+        <Modal
+          title="通知订阅"
+          width={520}
+          onClose={() => !subBusy && setSubOpen(false)}
+          footer={
+            <>
+              <button onClick={() => setSubOpen(false)} disabled={subBusy} className="btn">
+                取消
+              </button>
+              <button
+                onClick={saveSubscriptions}
+                disabled={subBusy}
+                data-testid="notify-sub-save"
+                className="btn btn-primary"
+              >
+                {subBusy ? '保存中…' : '保存'}
+              </button>
+            </>
+          }
+        >
+          <div className="flex flex-col gap-3" data-testid="notify-sub-modal">
+            <p className="text-xs text-[var(--text-3)]">
+              只接收勾选流程的失败通知（含开放端口运行失败 / 定时任务失败）。
+              不勾选任何流程 = 接收全部（默认，存量行为不变）。
+            </p>
+            <div className="max-h-80 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--bg2)]">
+              {subAllFlows.length === 0 ? (
+                <div className="p-4 text-center text-xs text-[var(--text-3)]">暂无流程</div>
+              ) : (
+                subAllFlows.map((f) => (
+                  <label
+                    key={f.id}
+                    className="flex cursor-pointer items-center gap-2 border-b border-[var(--border)] px-3 py-2 text-[13px] text-[var(--text)] last:border-b-0 hover:bg-[var(--bg-hover)]"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={subSelected.has(f.id)}
+                      onChange={() => toggleSubFlow(f.id)}
+                      data-testid={`notify-sub-flow-${f.id}`}
+                      className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent)]"
+                    />
+                    <span className="truncate">{f.name}</span>
+                    <span className="tnum ml-auto shrink-0 text-[11px] text-[var(--text-3)]">#{f.id}</span>
+                  </label>
+                ))
+              )}
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-3)]">
+              <span>
+                已选 <span className="tnum font-semibold text-[var(--accent)]">{subSelected.size}</span> 个流程
+              </span>
+              <button
+                type="button"
+                onClick={() => setSubSelected(new Set())}
+                disabled={subBusy}
+                className="text-[var(--text-2)] underline-offset-2 hover:text-[var(--text)] hover:underline"
+              >
+                清空（恢复全收）
+              </button>
             </div>
           </div>
         </Modal>
