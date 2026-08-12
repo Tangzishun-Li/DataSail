@@ -7,6 +7,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+# Run43-A SSL/TLS：数据源连接加密模式枚举（与 app.datasource.SSL_MODES 同口径）
+from ..datasource import SSL_MODES
+
 
 class LoginRequest(BaseModel):
     username: str
@@ -134,18 +137,31 @@ class BatchUserIdsRequest(BaseModel):
 
 
 def _validate_ds_options(options: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Run39-E 数据源高级选项：options.connect_timeout 必须为 1-300 的整数（秒）。
+    """数据源高级选项校验（Run39-E 连接超时 + Run43-A SSL/TLS）。
 
-    留空/缺省 = 用后端默认（DEFAULT_CONNECT_TIMEOUT=10）；bool 是 int 子类需排除；
-    非法值 422 由 pydantic 统一转出。
+    options.connect_timeout 必须为 1-300 的整数（秒）：留空/缺省 = 用后端默认
+    （DEFAULT_CONNECT_TIMEOUT=10）；bool 是 int 子类需排除；非法值 422 由 pydantic 统一转出。
+    Run43-A：ssl_mode 必须为 none / require / verify-ca 之一（缺省 none = 不加密，
+    行为与旧版一致）；ssl_ca 存在时必须为非空字符串（CA 证书文件路径，仅 verify-ca
+    时生效，路径须为容器/服务端可读——Docker 部署挂载见 docs/build-docker.md）。
     """
     if not options:
         return options
     ct = options.get("connect_timeout")
     if ct is None:
-        return options
-    if isinstance(ct, bool) or not isinstance(ct, int) or not 1 <= ct <= 300:
+        pass
+    elif isinstance(ct, bool) or not isinstance(ct, int) or not 1 <= ct <= 300:
         raise ValueError("connect_timeout 必须为 1-300 的整数（秒），留空则使用默认值")
+    mode = options.get("ssl_mode")
+    if mode is not None and (not isinstance(mode, str) or mode not in SSL_MODES):
+        raise ValueError("ssl_mode 必须为 none / require / verify-ca 之一（默认 none 不加密）")
+    ssl_ca = options.get("ssl_ca")
+    if ssl_ca is not None and (not isinstance(ssl_ca, str) or not ssl_ca.strip()):
+        raise ValueError("ssl_ca 必须为非空字符串（CA 证书文件路径，仅 verify-ca 时生效）")
+    # verify-ca 必须带非空 ssl_ca：空 CA 会让 mysql 静默退化为不校验（CERT_NONE），
+    # 用户以为在校验证书实际没有，属安全降级，这里 422 早拦截。
+    if mode == "verify-ca" and (not isinstance(ssl_ca, str) or not ssl_ca.strip()):
+        raise ValueError("verify-ca 模式必须提供非空 ssl_ca（CA 证书文件路径）")
     return options
 
 

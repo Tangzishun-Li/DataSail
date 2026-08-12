@@ -1106,6 +1106,32 @@ export default function DataSourcesPage() {
               </button>
               {showAdvanced && (
                 <div data-testid="ds-advanced-panel" className="mt-2 rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-3">
+                  {/* Run43-A SSL/TLS：仅网络型数据源（sqlite 本地文件不渲染） */}
+                  {form.db_type !== 'sqlite' && (
+                    <div className="mb-3" data-testid="ds-ssl-block">
+                      <label className="mb-1.5 block text-[12px] text-[var(--text-2)]">SSL 模式</label>
+                      <Select
+                        value={form.options?.ssl_mode ?? 'none'}
+                        options={['none', 'require', 'verify-ca']}
+                        optionLabels={{ none: '不加密', require: '必须加密', 'verify-ca': '校验 CA' }}
+                        onChange={(v) => setOption('ssl_mode', v)}
+                        searchable={false}
+                      />
+                      {form.options?.ssl_mode === 'verify-ca' && (
+                        <input
+                          className="input mt-2"
+                          data-testid="ds-ssl-ca"
+                          placeholder="/etc/ssl/ca.pem（服务端/容器内可读路径）"
+                          value={form.options?.ssl_ca ?? ''}
+                          onChange={(e) => setOption('ssl_ca', e.target.value)}
+                        />
+                      )}
+                      <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-3)]">
+                        企业库强制 TLS 时选「必须加密」；自签 CA 选「校验 CA」并填写证书路径
+                        ——路径须为后端所在容器/服务器上可读（Docker 部署挂载见 docs/build-docker.md）。
+                      </p>
+                    </div>
+                  )}
                   <label className="mb-1.5 block text-[12px] text-[var(--text-2)]">连接超时（秒，留空默认）</label>
                   <input
                     type="number"
