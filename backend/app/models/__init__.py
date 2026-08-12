@@ -344,6 +344,8 @@ class FileAsset(Base):
     sheet_names: Mapped[list] = mapped_column(JSON, default=list)  # xlsx 的 sheet 名列表
     owner_id: Mapped[int | None] = _owner_fk()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    # Run50-B：重命名 / 替换上传时间（替换刷新内容时同步更新；存量库 NULL = 从未替换过）
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
 
     owner: Mapped[User | None] = relationship()
 

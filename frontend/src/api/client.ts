@@ -626,6 +626,15 @@ export const filesApi = {
   refs: (id: number) => api<FileRefs>(`/api/files/${id}/refs`),
   /** O5：force=true 为弹窗显式确认后的强制删除（有引用时默认 409 拦截） */
   remove: (id: number, force = false) => api(`/api/files/${id}${force ? '?force=true' : ''}`, { method: 'DELETE' }),
+  /** Run50-B：重命名（扩展名须与原文件一致，后端 422 拦截；允许重名、前端提示） */
+  rename: (id: number, filename: string) =>
+    api<FileAsset>(`/api/files/${id}`, { method: 'PATCH', body: JSON.stringify({ filename }) }),
+  /** Run50-B：替换上传（multipart 覆盖；扩展名须一致，文件 id 不变→引用流程无需改动） */
+  replace: (id: number, file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return api<FileAsset>(`/api/files/${id}/replace`, { method: 'POST', body: fd })
+  },
   /** Run48-E：存储统计（文件数 / 总占用 / 无引用数；归属隔离：普通用户仅自己的文件） */
   stats: () => api<FileStats>('/api/files/stats'),
   /** Run48-E：批量清理无引用文件（管理员传 allUsers=true 清全量；无孤儿幂等返回 deleted=0） */

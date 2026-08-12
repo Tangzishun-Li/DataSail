@@ -1468,6 +1468,13 @@ EXPECTED="sha256=$(printf '%s.' "$TS" | cat - body.json | openssl dgst -sha256 -
         <Card id="card-faq-manage" title="Q：流程很多怎么管理？">
           <p>流程卡右上角菜单：复制为副本 / 重命名 / 归档 / 删除；筛选支持全部 / 已发布 / 草稿 / 归档。</p>
         </Card>
+        <Card id="card-faq-file-update" title="Q：Excel/CSV 数据文件内容更新了怎么办？">
+          <p>
+            文件资产页支持「重命名」与「替换上传」（Run50-B）：数据内容更新（如每日新增订单的 CSV）直接选新文件
+            「替换」即可——文件 id 不变、引用它的流程无需改动，下次运行时自动用新数据；「重命名」只改展示名，
+            扩展名须与原文件一致（换后缀会改变解析方式，后端会拦截）。
+          </p>
+        </Card>
 
         {/* 部署与运维 */}
         <SectionHeading id="sec-deploy" no="16" title="部署与运维" />

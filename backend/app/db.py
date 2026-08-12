@@ -209,6 +209,8 @@ _MIGRATE_COLUMNS = {
     },
     # Run42-C 发布版本备注：存量库补列（NULL = 老版本无说明，前端显示「—」，行为不变）
     "flow_versions": {"note": "VARCHAR(500)"},
+    # Run50-B：文件重命名 / 替换上传——替换时间（存量库补列 NULL = 从未替换过，行为不变）
+    "file_assets": {"updated_at": "DATETIME"},
 }
 
 
