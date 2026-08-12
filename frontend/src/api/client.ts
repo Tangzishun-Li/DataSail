@@ -671,8 +671,20 @@ export const openApiApi = {
 export const runsApi = {
   /** W5：运行历史列表。days=近 N 天窗口（与监控页一致）；导出用 limit+offset 循环拉全量。
    *  Run22-E：scheduleId=只看某定时任务的运行（后端强制 source=schedule）。
-   *  Run28-E：q=关键词（error 文本或流程名 ILIKE，大小写不敏感）。 */
-  list: (opts: { flowId?: number; scheduleId?: number; limit?: number; offset?: number; days?: number; source?: string; q?: string } = {}) => {
+   *  Run28-E：q=关键词（error 文本或流程名 ILIKE，大小写不敏感）。
+   *  Run31-C：sort=排序字段白名单（id/duration_ms/row_count/status/created_at），
+   *  order=asc|desc（默认 id desc；非法值后端 422）。 */
+  list: (opts: {
+    flowId?: number
+    scheduleId?: number
+    limit?: number
+    offset?: number
+    days?: number
+    source?: string
+    q?: string
+    sort?: 'id' | 'duration_ms' | 'row_count' | 'status' | 'created_at'
+    order?: 'asc' | 'desc'
+  } = {}) => {
     const p = new URLSearchParams()
     if (opts.flowId) p.set('flow_id', String(opts.flowId))
     if (opts.scheduleId) p.set('schedule_id', String(opts.scheduleId))
@@ -681,6 +693,8 @@ export const runsApi = {
     if (opts.days) p.set('days', String(opts.days))
     if (opts.source) p.set('source', opts.source)
     if (opts.q) p.set('q', opts.q)
+    if (opts.sort) p.set('sort', opts.sort)
+    if (opts.order) p.set('order', opts.order)
     const qs = p.toString()
     return api<{ items: FlowRun[]; total: number }>(`/api/runs${qs ? `?${qs}` : ''}`)
   },

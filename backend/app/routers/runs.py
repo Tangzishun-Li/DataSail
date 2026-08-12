@@ -6,6 +6,10 @@ W5：列表接口增加 flow_name（导出 CSV 需要流程名）与 days 窗口
 Run28-E：列表接口新增 q 关键词——error 文本 / 流程名 ILIKE 模糊匹配
 （大小写不敏感，% _ 转义按字面量，与 flow_id/source/status/days 叠加）。
 
+Run31-C：列表接口新增 sort + order 参数——sort 白名单 id / duration_ms /
+row_count / status / created_at（默认 id），order ∈ {asc, desc}（默认 desc），
+非法值 422；duration_ms/row_count 为 NULL 时排最后（见 _runs_order_by）。
+
 I4：单次运行结果导出（GET /api/runs/{run_id}/export?format=csv|json）——
 快照 complete 导全部行，否则导预览行 + meta 截断标记（供 UI 提示「结果过大仅导出预览」）。
 
@@ -23,13 +27,13 @@ import io
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import or_
+from sqlalchemy import case, or_
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
@@ -124,6 +128,30 @@ def _window_start_naive(days: int) -> datetime:
     )
 
 
+# Run31-C：运行历史列表排序白名单（sort 参数），非法值由 FastAPI Literal 校验返回 422
+_SORT_COLUMNS: dict[str, Any] = {
+    "id": FlowRun.id,
+    "duration_ms": FlowRun.duration_ms,
+    "row_count": FlowRun.row_count,
+    "status": FlowRun.status,
+    "created_at": FlowRun.created_at,
+}
+
+
+def _runs_order_by(sort: str | None, order: str | None) -> tuple[Any, ...]:
+    """sort/order → ORDER BY 表达式。默认 id desc 保持原行为。
+
+    duration_ms / row_count 为 NULL 时兜底排最后：case 表达式先按
+    「是否 NULL」升序（非 NULL=0 在前，NULL=1 在后），再按列值排序，
+    SQLite 在 asc/desc 两个方向行为一致（NULL 始终最后）。
+    """
+    col = _SORT_COLUMNS[sort or "id"]
+    expr = col.desc() if order != "asc" else col.asc()
+    if col is FlowRun.duration_ms or col is FlowRun.row_count:
+        return (case((col.is_(None), 1), else_=0).asc(), expr)
+    return (expr,)
+
+
 def _get_visible_run(db: Session, user: User, run_id: int) -> FlowRun:
     r = db.get(FlowRun, run_id)
     if not r:
@@ -174,6 +202,14 @@ def list_runs(
         description="Run28-E 关键词：error 文本或流程名 ILIKE 模糊匹配（%q%，大小写不敏感；"
         "% / _ / \\ 自动转义按字面量匹配；空串/纯空白等同不传）",
     ),
+    sort: Literal["id", "duration_ms", "row_count", "status", "created_at"] | None = Query(
+        default=None,
+        description="Run31-C 排序字段白名单：id / duration_ms / row_count / status / created_at（默认 id）",
+    ),
+    order: Literal["asc", "desc"] | None = Query(
+        default=None,
+        description="Run31-C 排序方向：asc / desc（默认 desc）",
+    ),
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
@@ -203,7 +239,7 @@ def list_runs(
             or_(FlowRun.error.ilike(kw, escape="\\"), Flow.name.ilike(kw, escape="\\"))
         )
     total = query.count()
-    items = query.order_by(FlowRun.id.desc()).offset(offset).limit(limit).all()
+    items = query.order_by(*_runs_order_by(sort, order)).offset(offset).limit(limit).all()
     return {"items": [_row(r, name) for r, name in items], "total": total}
 
 
