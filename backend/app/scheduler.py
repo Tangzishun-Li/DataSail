@@ -289,6 +289,11 @@ def execute_schedule(db, schedule) -> dict:
         # 取消均不动计数（不增不清）
         schedule.consecutive_failures = 0
     db.commit()
+    # Run41-B：调度链——「调度记录推进后」触发下游（与 Run41-E 在「运行完成记录处」
+    # 的差异检测分区，互不调用对方代码）。仅成功触发：失败/取消/重试中不触发下游，
+    # 符合数据链「上游没产出、下游没得消费」语义（设计决策见卡 comment）。
+    if not result.error and not result.cancelled:
+        trigger_downstream_flow(db, schedule, params, depth=0)
     if result.error:
         logger.warning(
             "schedule run failed schedule_id=%s flow_id=%s version=%s status=error duration_ms=%s error=%s retrying=%s consecutive_failures=%s",
@@ -740,3 +745,175 @@ def params_from_json_text(text: str) -> dict:
     if not isinstance(parsed, dict):
         raise ValueError("参数必须是 JSON 对象")
     return parsed
+
+
+# ============ Run41-B 调度链：运行成功后自动触发下游流程（本卡新增区段）============
+#
+# 数据链场景（A 流程产出 → B 流程消费）的自动化：调度运行成功后可自动触发下游
+# 流程一次，无需人工/外部编排。与 Run41-E 的分区约定：E 在「运行完成记录处」
+# 新增差异检测独立函数，本卡在「调度记录推进后」新增下游触发独立函数，两者
+# 互不调用对方代码、各自新增函数不改动对方行。
+#
+# 语义（设计决策，见卡 comment）：
+# - 仅成功触发：失败 / 取消 / 重试中不触发下游——上游没产出，下游没得消费；
+# - 下游以 source='schedule' 跑其最新已发布版本（schedule_id 不落——链触发运行
+#   不属于任何调度的周期，避免污染各调度的「上次运行」精确关联）；
+# - 参数：下游无入参 → 空参；有入参 → 同名透传；缺参用默认值（与试运行同语义）；
+# - 防环：链深度上限 CHAIN_MAX_DEPTH（连续触发计数，超限拒绝 + 警告日志）；
+#   自指 / 成环（A→B→A）在创建/更新接口 DFS 校验拒绝，此处深度计数为兜底；
+# - 并发互斥：复用 acquire_flow_run 非阻塞认领——下游被占用则本次跳过 + 日志，
+#   不阻塞、不排队；
+# - 链续接：下游运行成功后，若该流程自身有声明 downstream 的调度，以 depth+1
+#   继续触发（A→B→C 由 SA.downstream=B 与 SB.downstream=C 两级声明组成）。
+# - 异常兜底：单跳内任何异常记日志并中断本跳（下游未触发），不抛给 execute_schedule。
+
+CHAIN_MAX_DEPTH = 5  # 链深度上限：连续下游触发计数（0 起算，depth>=5 拒绝下一跳）
+
+
+def _chain_schedule_of(db, flow_id: int):
+    """流程的「链续接调度」：flow_id 对应调度中带 downstream_flow_id 的第一条（按 id 升序）。
+
+    Run41-B：下游流程运行成功后，若它自身有调度声明了下游，则链继续往下走。
+    调度 enabled 状态不影响链续接——downstream_flow_id 是链配置声明，不是 cron 启停。
+    """
+    from .models import FlowSchedule
+
+    return (
+        db.query(FlowSchedule)
+        .filter(FlowSchedule.flow_id == flow_id, FlowSchedule.downstream_flow_id.isnot(None))
+        .order_by(FlowSchedule.id.asc())
+        .first()
+    )
+
+
+def _start_param_names(dsl: dict) -> set[str]:
+    """DSL 开始节点声明的参数名集合（空 = 流程无入参）。"""
+    for n in dsl.get("nodes", []):
+        if n.get("type") == "start":
+            return {p.get("name") for p in n.get("config", {}).get("params", []) if p.get("name")}
+    return set()
+
+
+def trigger_downstream_flow(db, schedule, upstream_params: dict, depth: int = 0) -> dict:
+    """Run41-B：调度链——本调度运行成功后，自动触发下游流程一次（source='schedule'）。
+
+    返回 {triggered: bool, reason/status, downstream_flow_id}；所有异常内部兜底，
+    不抛给调用方（execute_schedule / tick 不受单跳失败影响）。
+    """
+    from .models import Flow as FlowORM, FlowVersion
+
+    downstream_flow_id = getattr(schedule, "downstream_flow_id", None)
+    if not downstream_flow_id:
+        return {"triggered": False, "reason": "no_downstream"}
+    if depth >= CHAIN_MAX_DEPTH:
+        logger.warning(
+            "schedule chain depth limit reached schedule_id=%s flow_id=%s downstream_flow_id=%s depth=%s max=%s",
+            schedule.id, schedule.flow_id, downstream_flow_id, depth, CHAIN_MAX_DEPTH,
+        )
+        return {"triggered": False, "reason": "depth_limit"}
+    flow = db.get(FlowORM, downstream_flow_id)
+    if flow is None or flow.deleted_at is not None or flow.archived:
+        logger.warning(
+            "schedule chain downstream unavailable schedule_id=%s downstream_flow_id=%s",
+            schedule.id, downstream_flow_id,
+        )
+        return {"triggered": False, "reason": "downstream_unavailable"}
+    if not flow.current_version:
+        logger.warning(
+            "schedule chain downstream not published schedule_id=%s downstream_flow_id=%s",
+            schedule.id, downstream_flow_id,
+        )
+        return {"triggered": False, "reason": "not_published"}
+    version_row = (
+        db.query(FlowVersion)
+        .filter(FlowVersion.flow_id == downstream_flow_id, FlowVersion.version == flow.current_version)
+        .first()
+    )
+    if version_row is None:
+        return {"triggered": False, "reason": "not_published"}
+
+    # 参数：下游无入参 → 空参；有入参 → 同名透传（缺参用默认值，与试运行同语义）
+    declared = _start_param_names(version_row.dsl)
+    downstream_params = (
+        {k: v for k, v in (upstream_params or {}).items() if k in declared} if declared else {}
+    )
+
+    # 并发互斥：复用 acquire_flow_run 非阻塞认领——下游被占用则本次跳过+日志，不阻塞
+    from .runner import acquire_flow_run, release_flow_run
+
+    if not acquire_flow_run(downstream_flow_id):
+        logger.warning(
+            "schedule chain downstream busy schedule_id=%s downstream_flow_id=%s depth=%s",
+            schedule.id, downstream_flow_id, depth,
+        )
+        return {"triggered": False, "reason": "downstream_busy"}
+
+    logger.info(
+        "schedule chain trigger schedule_id=%s flow_id=%s downstream_flow_id=%s version=%s depth=%s",
+        schedule.id, schedule.flow_id, downstream_flow_id, flow.current_version, depth,
+    )
+    try:
+        # L2：先落 running 行（拿 run_id 供监控页取消），执行结束复用该行写终态——
+        # 与 execute_schedule 同源的引擎调用链（start_run → engine.run → record_run）
+        from . import cancellation
+        from .runner import build_cancel_check, start_run
+
+        run = start_run(
+            db,
+            flow_id=downstream_flow_id,
+            version=flow.current_version,
+            source="schedule",
+            params_keys=list(downstream_params.keys()),
+            params=downstream_params,
+        )
+        cancellation.register(run.id)
+        try:
+            f = build_flow_model(flow.id, flow.name, version_row.dsl)
+            engine = build_engine(db, cancel_check=build_cancel_check(run.id))
+            result = engine.run(f, downstream_params)
+        finally:
+            cancellation.finish(run.id)
+    finally:
+        release_flow_run(downstream_flow_id)
+
+    _masked_params, _preview, _node_outputs, _node_sqls = _snapshots(downstream_params, result)
+    record_run(
+        db,
+        run=run,
+        flow_id=downstream_flow_id,
+        version=flow.current_version,
+        source="schedule",
+        status="cancelled" if result.cancelled else ("ok" if not result.error else "error"),
+        duration_ms=result.duration_ms,
+        error=result.error or "",
+        row_count=row_count(result.output),
+        params_keys=list(downstream_params.keys()),
+        params=downstream_params,
+        node_outputs=_node_outputs,
+        node_sqls=_node_sqls,
+        node_durations=result.node_durations,
+        request_params_masked=_masked_params,
+        output_preview=_preview,
+    )
+    db.commit()
+    if result.error:
+        logger.warning(
+            "schedule chain downstream failed schedule_id=%s downstream_flow_id=%s depth=%s error=%s",
+            schedule.id, downstream_flow_id, depth, result.error[:300],
+        )
+        return {"triggered": True, "status": "error", "downstream_flow_id": downstream_flow_id}
+
+    # 链续接：下游运行成功后，若该流程自身有声明 downstream 的调度 → depth+1 继续
+    logger.info(
+        "schedule chain downstream ok schedule_id=%s downstream_flow_id=%s depth=%s rows=%s",
+        schedule.id, downstream_flow_id, depth, row_count(result.output),
+    )
+    nxt = _chain_schedule_of(db, downstream_flow_id)
+    if nxt is not None:
+        return {
+            "triggered": True,
+            "status": "ok",
+            "downstream_flow_id": downstream_flow_id,
+            "next": trigger_downstream_flow(db, nxt, downstream_params, depth=depth + 1),
+        }
+    return {"triggered": True, "status": "ok", "downstream_flow_id": downstream_flow_id}

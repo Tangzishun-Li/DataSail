@@ -499,6 +499,9 @@ export interface ScheduleItem {
   created_at: string | null
   updated_at: string | null
   owner_id?: number | null
+  /** Run41-B：调度链——运行成功后自动触发下游流程（NULL = 不触发；downstream_flow_name 列表展示用） */
+  downstream_flow_id?: number | null
+  downstream_flow_name?: string
 }
 
 export interface ScheduleRun {
@@ -758,6 +761,8 @@ export interface BackupScheduleItem {
   notify_on_failure?: boolean
   max_retries: number
   retry_delay_minutes: number
+  /** Run41-B：调度链下游（备份文件内的 old flow_id；旧备份无此字段，导入默认不触发） */
+  downstream_flow_id?: number | null
 }
 
 /** POST /api/backup/export 响应 */

@@ -39,13 +39,15 @@ def _row(
     flow_latest_version: str = "",
     auto_pause_threshold: int | None = None,
     run_stats: tuple[int, int] | None = None,
+    downstream_flow_name: str = "",
 ) -> dict:
     """序列化单条调度。last_run 为该任务最近一次运行（source=schedule 且 schedule_id 匹配），
     None 表示从未运行——last_run_at/last_status/last_duration_s/last_run_id 全为 None。
     flow_latest_version 为流程当前已发布版本（N5：调度绑定版本落后提示用）。
     auto_pause_threshold 为当前生效的连续失败自动暂停阈值（Run30-F，前端 tooltip 用；
     未传时按调用点现读 settings_store，保证单条响应口径一致）。
-    run_stats 为累计运行统计 (run_count, success_count)（Run32-F，None 表示从未运行→(0, 0)）。"""
+    run_stats 为累计运行统计 (run_count, success_count)（Run32-F，None 表示从未运行→(0, 0)）。
+    downstream_flow_name 为 Run41-B 链下游流程名（列表展示箭头徽标用；未传为空串）。"""
     if auto_pause_threshold is None:
         from ..settings_store import get_schedule_auto_pause_threshold
 
@@ -84,6 +86,9 @@ def _row(
         "flow_name": flow_name,
         # N5：流程当前已发布版本（判断「调度绑定版本是否落后」用）
         "flow_latest_version": flow_latest_version,
+        # Run41-B：调度链下游流程（NULL = 不触发；downstream_flow_name 列表展示用）
+        "downstream_flow_id": s.downstream_flow_id,
+        "downstream_flow_name": downstream_flow_name,
         "owner_id": s.owner_id,
     }
 
@@ -167,6 +172,44 @@ def _validate_tz_or_422(tz: str | None) -> str:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+def _validate_downstream(
+    db: Session, flow_id: int, downstream_flow_id: int | None, exclude_schedule_id: int | None = None
+) -> None:
+    """Run41-B：调度链下游校验——不能指向自身 / 不存在或已归档 / 成环（DFS 沿既有 downstream 链查）。
+
+    exclude_schedule_id：PATCH 场景排除正在编辑的调度自身（其旧下游即将被新值
+    替换，不参与环判定）。环检测沿「流程 → 其调度声明的 downstream」链做 DFS，
+    任一路径回到 flow_id 即成环（A→B→A 拒绝）；visited 防既有脏数据死循环。
+    """
+    if downstream_flow_id is None:
+        return
+    if downstream_flow_id == flow_id:
+        raise HTTPException(status_code=400, detail="下游流程不能指向自身（会造成无限循环）")
+    target = db.get(Flow, downstream_flow_id)
+    if target is None or target.deleted_at is not None or target.archived:
+        raise HTTPException(status_code=400, detail="下游流程不存在或已归档")
+    q = (
+        db.query(FlowSchedule)
+        .filter(FlowSchedule.downstream_flow_id.isnot(None))
+        .order_by(FlowSchedule.id.asc())
+    )
+    if exclude_schedule_id is not None:
+        q = q.filter(FlowSchedule.id != exclude_schedule_id)
+    downstream_map: dict[int, list[int]] = {}
+    for s in q.all():
+        downstream_map.setdefault(s.flow_id, []).append(s.downstream_flow_id)
+    visited: set[int] = set()
+    stack = [downstream_flow_id]
+    while stack:
+        fid = stack.pop()
+        if fid == flow_id:
+            raise HTTPException(status_code=400, detail="下游链成环（A→B→A），已拒绝")
+        if fid in visited:
+            continue
+        visited.add(fid)
+        stack.extend(downstream_map.get(fid, []))
+
+
 def _apply_patch(s: FlowSchedule, body: SchedulePatch) -> None:
     """字段级更新；cron / tz / enabled 变化时重算 next_run_at。"""
     was_enabled = s.enabled
@@ -194,6 +237,9 @@ def _apply_patch(s: FlowSchedule, body: SchedulePatch) -> None:
         s.retries_used = 0  # 改配置后重置重试计数
     if body.retry_delay_minutes is not None:
         s.retry_delay_minutes = body.retry_delay_minutes
+    # Run41-B：调度链下游（显式传 null = 清除链；不传 = 不改；环/自指已在路由层校验）
+    if "downstream_flow_id" in body.model_fields_set:
+        s.downstream_flow_id = body.downstream_flow_id
     # 时间推进：cron / tz 变化 / 从禁用恢复启用 → 从现在起算；禁用 → 置空
     if body.cron is not None or body.tz is not None or (body.enabled is True and not was_enabled):
         now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -226,6 +272,13 @@ def list_schedules(
     flows = db.query(Flow).filter(Flow.id.in_([s.flow_id for s in items])).all() if items else []
     flow_names = {f.id: f.name for f in flows}
     flow_latest = {f.id: f.current_version for f in flows}
+    # Run41-B：链下游流程名（一次性批量查，列表箭头徽标用）
+    downstream_ids = {s.downstream_flow_id for s in items if s.downstream_flow_id}
+    downstream_names = (
+        {f.id: f.name for f in db.query(Flow).filter(Flow.id.in_(downstream_ids)).all()}
+        if downstream_ids
+        else {}
+    )
     last_runs = _latest_run_map(db, [s.id for s in items])
     stats = _run_stats_map(db, [s.id for s in items])
     threshold = get_schedule_auto_pause_threshold(db)
@@ -233,6 +286,7 @@ def list_schedules(
         _row(
             db, s, flow_names.get(s.flow_id, ""), last_runs.get(s.id),
             flow_latest.get(s.flow_id, ""), threshold, stats.get(s.id),
+            downstream_names.get(s.downstream_flow_id, "") if s.downstream_flow_id else "",
         )
         for s in items
     ]
@@ -271,6 +325,8 @@ def create_schedule(
     flow = _check_flow_version(db, body.flow_id, body.version, user)
     _validate_cron_or_422(body.cron)
     tz = _validate_tz_or_422(body.tz)  # Run40-C：时区（zoneinfo 校验，非法 422）
+    # Run41-B：调度链下游校验（自指 / 不存在或归档 / 成环 DFS，非法 400）
+    _validate_downstream(db, body.flow_id, body.downstream_flow_id)
     now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
     s = FlowSchedule(
         name=body.name,
@@ -283,15 +339,20 @@ def create_schedule(
         notify_on_failure=body.notify_on_failure,
         max_retries=body.max_retries,
         retry_delay_minutes=body.retry_delay_minutes,
+        downstream_flow_id=body.downstream_flow_id,
         next_run_at=next_run_utc(body.cron, now_utc, tz=tz) if body.enabled else None,
         owner_id=user.id,
     )
     db.add(s)
     db.flush()
     # 参数值不落审计（可能含 {{today}} 之外的敏感占位），只记名称/cron/时区/启停
+    # Run41-B：downstream_flow_id 一并落审计（调度链配置留痕）
     write_audit(
         db, user, "create", "schedule", s.id,
-        {"name": s.name, "flow_id": s.flow_id, "cron": s.cron, "tz": s.tz, "enabled": s.enabled},
+        {
+            "name": s.name, "flow_id": s.flow_id, "cron": s.cron, "tz": s.tz, "enabled": s.enabled,
+            "downstream_flow_id": s.downstream_flow_id,
+        },
         ip=client_ip(request),
     )
     db.commit()
@@ -313,18 +374,28 @@ def patch_schedule(
     s = get_owned_or_404(db, FlowSchedule, schedule_id, user)
     if body.version is not None and body.version != s.version:
         _check_flow_version(db, s.flow_id, body.version, user)
+    # Run41-B：调度链下游变更校验（显式传 null = 清除链；不传 = 不改）。
+    # 排除调度自身旧下游参与环判定（将被新值替换）
+    if "downstream_flow_id" in body.model_fields_set:
+        _validate_downstream(db, s.flow_id, body.downstream_flow_id, exclude_schedule_id=s.id)
     _apply_patch(s, body)
     # 只记变更了哪些字段（params 只记字段名，不记值）
     # Run35-F：notify_on_failure 变化同样进 changed 列表（审计留痕）
     # Run40-C：tz 变化同样进 changed 列表（时区语义变更留痕）
+    # Run41-B：downstream_flow_id 显式变更（含清除 null）进 changed + detail 留痕
     changed = [
         k
         for k in ("name", "version", "cron", "tz", "params", "enabled", "notify_on_failure")
         if getattr(body, k) is not None
     ]
+    if "downstream_flow_id" in body.model_fields_set:
+        changed.append("downstream_flow_id")
     write_audit(
         db, user, "update", "schedule", s.id,
-        {"name": s.name, "changed": changed, "cron": s.cron, "enabled": s.enabled},
+        {
+            "name": s.name, "changed": changed, "cron": s.cron, "enabled": s.enabled,
+            "downstream_flow_id": s.downstream_flow_id,
+        },
         ip=client_ip(request),
     )
     db.commit()
@@ -361,6 +432,9 @@ def duplicate_schedule(
         retry_delay_minutes=s.retry_delay_minutes,
         # Run35-F：副本继承失败推送开关（与重试配置同口径整体继承）
         notify_on_failure=s.notify_on_failure,
+        # Run41-B：副本继承调度链下游声明（与流程/版本/cron 同口径整体继承；
+        # 与源同 flow_id+downstream 的边不产生新环，无需重新校验）
+        downstream_flow_id=s.downstream_flow_id,
         next_run_at=None,
         owner_id=user.id,
     )

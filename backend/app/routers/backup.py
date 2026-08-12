@@ -150,6 +150,9 @@ def export_backup(
                 "retry_delay_minutes": s.retry_delay_minutes,
                 # Run35-F：失败推送开关随备份往返（旧备份无此字段 → 导入默认 true）
                 "notify_on_failure": s.notify_on_failure,
+                # Run41-B：调度链下游随备份往返（导入时按 old→new 重映射；
+                # 旧备份无此字段 → 导入默认 None 不触发下游）
+                "downstream_flow_id": s.downstream_flow_id,
             }
             for s in schedules
         ],
@@ -330,6 +333,11 @@ def _plan_schedules(sched_data: list, errors: list[dict], version_sets: dict[int
             "enabled": bool(item.get("enabled", True)),
             # Run35-F：失败推送开关（旧备份无此字段 → 默认 true 沿用全局现状）
             "notify_on_failure": bool(item.get("notify_on_failure", True)),
+            # Run41-B：调度链下游（old flow_id，导入时重映射；不在备份内的引用导入后置空）
+            "downstream_flow_id": item.get("downstream_flow_id")
+            if isinstance(item.get("downstream_flow_id"), int)
+            and item.get("downstream_flow_id") in version_sets
+            else None,
             "max_retries": max(0, min(_int_or(item.get("max_retries"), 0), 10)),
             "retry_delay_minutes": max(1, _int_or(item.get("retry_delay_minutes"), 5)),
             "old_id": old_id if isinstance(old_id, int) else None,
@@ -478,6 +486,8 @@ def _apply_schedules(
                 cron=p["cron"], tz=p["tz"], params=p["params"], enabled=p["enabled"],
                 max_retries=p["max_retries"], retry_delay_minutes=p["retry_delay_minutes"],
                 notify_on_failure=p["notify_on_failure"],
+                # Run41-B：调度链下游按 old→new 重映射（不在备份内 → 导入后置空不触发）
+                downstream_flow_id=flow_map.get(p["downstream_flow_id"]),
                 next_run_at=next_run_utc(p["cron"], now_utc, tz=p["tz"]) if p["enabled"] else None,
                 owner_id=user.id,
             )
@@ -497,6 +507,7 @@ def _apply_schedules(
             row.retry_delay_minutes = p["retry_delay_minutes"]
             row.retries_used = 0  # 改配置后重置重试计数（与 PATCH 口径一致）
             row.notify_on_failure = p["notify_on_failure"]
+            row.downstream_flow_id = flow_map.get(p["downstream_flow_id"])
             row.next_run_at = next_run_utc(p["cron"], now_utc, tz=p["tz"]) if p["enabled"] else None
             overwritten += 1
     return created, overwritten
