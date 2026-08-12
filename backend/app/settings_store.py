@@ -15,6 +15,8 @@ config.py 是 pydantic-settings env 只读（进程启动即定格），因此�
 """
 from __future__ import annotations
 
+import re
+
 from sqlalchemy.orm import Session
 
 from .config import settings
@@ -120,11 +122,14 @@ def get_login_lock_settings(db: Session) -> dict:
     """全量登录安全配置（GET /api/settings/security 与登录校验共用）。
 
     Run45-D：除失败锁定阈值外，含强制 2FA 策略开关（require_2fa，默认 False）。
+    Run46-D：含密码复杂度策略（password_min_length / password_require_complex）。
     """
     return {
         LOGIN_FAIL_LIMIT_KEY: get_login_fail_limit(db),
         LOGIN_LOCK_MINUTES_KEY: get_login_lock_minutes(db),
         REQUIRE_2FA_KEY: get_require_2fa(db),
+        PASSWORD_MIN_LENGTH_KEY: get_password_min_length(db),
+        PASSWORD_REQUIRE_COMPLEX_KEY: get_password_require_complex(db),
     }
 
 
@@ -151,6 +156,8 @@ def set_login_lock_settings(db: Session, values: dict) -> dict:
     # Run45-D：强制 2FA 策略开关（布尔值无白名单——只接受 bool，其余类型忽略不落库）
     if REQUIRE_2FA_KEY in values and isinstance(values[REQUIRE_2FA_KEY], bool):
         _set_require_2fa_row(db, values[REQUIRE_2FA_KEY])
+    # Run46-D：密码复杂度策略（最小长度/复杂要求，与登录锁定同走 /api/settings/security）
+    set_password_policy(db, values)
     # autoflush=False 的 session 下，pending 写入需 flush 后同事务内才能读到
     db.flush()
     return get_login_lock_settings(db)
@@ -356,3 +363,113 @@ def set_user_rate_limit_per_minute(db: Session, value: int) -> int:
         row.value = str(value)
     db.flush()
     return value
+
+
+# ============ Run46-D：密码复杂度策略（企业密码治理闭环，本卡新增区段）============
+# - password_min_length       最小长度（默认 8，范围 6~64；未设置/脏值回落默认）
+# - password_require_complex  复杂要求开关（默认 False = 兼容存量环境；True 时要求
+#   密码至少包含 大写字母/小写字母/数字/符号 四类中的 3 类）
+# 与登录失败锁定 / 强制 2FA 同走 GET/PUT /api/settings/security（安全区可配），
+# 各密码入口（新建用户 / 改密 / 管理员重置 / 批量导入）统一经 validate_password 校验。
+PASSWORD_MIN_LENGTH_KEY = "password_min_length"
+PASSWORD_REQUIRE_COMPLEX_KEY = "password_require_complex"
+PASSWORD_MIN_LENGTH_MIN = 6
+PASSWORD_MIN_LENGTH_MAX = 64
+DEFAULT_PASSWORD_MIN_LENGTH = 8
+
+# 字符类别判定（复杂度「四类选三」）：
+# 大写 [A-Z] / 小写 [a-z] / 数字 [0-9] / 符号（非字母数字即符号，含中文等 Unicode）
+_PW_UPPER = re.compile(r"[A-Z]")
+_PW_LOWER = re.compile(r"[a-z]")
+_PW_DIGIT = re.compile(r"\d")
+_PW_SYMBOL = re.compile(r"[^A-Za-z0-9]")
+
+COMPLEXITY_CLASS_COUNT = 3  # 四类字符中至少出现 3 类
+
+
+def get_password_min_length(db: Session) -> int:
+    """当前生效的最小密码长度：DB 覆盖 → 默认 8（范围 [6,64]，脏值回落默认）。"""
+    row = db.get(AppSetting, PASSWORD_MIN_LENGTH_KEY)
+    if row is not None and row.value != "":
+        try:
+            value = int(row.value)
+        except (TypeError, ValueError):
+            value = 0
+        if PASSWORD_MIN_LENGTH_MIN <= value <= PASSWORD_MIN_LENGTH_MAX:
+            return value
+    return DEFAULT_PASSWORD_MIN_LENGTH
+
+
+def get_password_require_complex(db: Session) -> bool:
+    """当前生效的密码复杂要求开关：DB 覆盖 → 默认 False（行为与引入前一致）。"""
+    row = db.get(AppSetting, PASSWORD_REQUIRE_COMPLEX_KEY)
+    if row is not None and row.value:
+        return row.value.strip().lower() in ("true", "1", "yes")
+    return False
+
+
+def get_password_policy(db: Session) -> dict:
+    """全量密码策略（GET /api/settings/security 回显与各入口校验共用）。"""
+    return {
+        PASSWORD_MIN_LENGTH_KEY: get_password_min_length(db),
+        PASSWORD_REQUIRE_COMPLEX_KEY: get_password_require_complex(db),
+    }
+
+
+def _set_app_setting_row(db: Session, key: str, value: str) -> None:
+    """落库 AppSetting 键值（统一 upsert 语义，不落布尔对象）。"""
+    row = db.get(AppSetting, key)
+    if row is None:
+        db.add(AppSetting(key=key, value=value))
+    else:
+        row.value = value
+
+
+def set_password_policy(db: Session, values: dict) -> dict:
+    """写入密码策略覆盖值（key + 值域校验：非法值不落库回退当前生效值），返回全量最新值。
+
+    调用方负责事务提交与审计日志；只写入出现在 values 里的键（支持部分更新）。
+    """
+    if PASSWORD_MIN_LENGTH_KEY in values:
+        value = values[PASSWORD_MIN_LENGTH_KEY]
+        # bool 是 int 子类：先排除（True 会被当成 1 越过范围校验）
+        if not isinstance(value, bool) and isinstance(value, int) \
+                and PASSWORD_MIN_LENGTH_MIN <= value <= PASSWORD_MIN_LENGTH_MAX:
+            _set_app_setting_row(db, PASSWORD_MIN_LENGTH_KEY, str(value))
+    if PASSWORD_REQUIRE_COMPLEX_KEY in values \
+            and isinstance(values[PASSWORD_REQUIRE_COMPLEX_KEY], bool):
+        _set_app_setting_row(
+            db, PASSWORD_REQUIRE_COMPLEX_KEY,
+            "true" if values[PASSWORD_REQUIRE_COMPLEX_KEY] else "false",
+        )
+    db.flush()
+    return get_password_policy(db)
+
+
+def validate_password(db: Session, password: str, *, exempt_complexity: bool = False) -> str | None:
+    """统一密码策略校验入口（Run46-D）：None = 通过，否则返回中文错误文案。
+
+    新建用户（create_user）/ 改密（POST /api/me/password）/ 管理员重置密码
+    （PATCH /api/users/{id}）/ 用户批量导入（batch-import 显式密码行）必须全部
+    走本函数，保证「最小长度 + 复杂度」策略对每个入口一致生效；批量导入的
+    服务端生成一次性密码可豁免复杂度（exempt_complexity=True，仅满足最小长度——
+    token_urlsafe 生成的串天然达标，豁免语义对齐 O4 首登强制改密）。
+    返回文案直接作为 422 detail 或批量导入行错误 reason，不落任何密码值。
+    """
+    min_length = get_password_min_length(db)
+    if len(password) < min_length:
+        return f"密码至少 {min_length} 位"
+    if len(password) > 128:
+        return "密码最长 128 位"
+    if not exempt_complexity and get_password_require_complex(db):
+        classes = sum(
+            (
+                bool(_PW_UPPER.search(password)),
+                bool(_PW_LOWER.search(password)),
+                bool(_PW_DIGIT.search(password)),
+                bool(_PW_SYMBOL.search(password)),
+            )
+        )
+        if classes < COMPLEXITY_CLASS_COUNT:
+            return "密码需包含大写字母、小写字母、数字、符号中的至少 3 类"
+    return None
