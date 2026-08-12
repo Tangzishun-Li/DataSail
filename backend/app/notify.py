@@ -39,6 +39,8 @@ KIND_SCHEDULE_AUTO_PAUSED = "schedule_auto_paused"
 KIND_WEBHOOK_AUTO_DISABLED = "webhook_auto_disabled"
 KIND_KEY_EXPIRING = "key_expiring"
 KIND_RUN_FAILED = "run_failed"
+# Run44-B：调度「跳过下一次运行」被 cron 触发消费（站内通知，非告警不推外部）
+KIND_SCHEDULE_SKIPPED = "schedule_skipped"
 # Run36-A：系统级事件（管理员强制下线等），不走外部告警推送
 KIND_SYSTEM = "system"
 

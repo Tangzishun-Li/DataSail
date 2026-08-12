@@ -934,3 +934,161 @@ def test_calendar_empty_month_and_invalid_param(client, external_db):
 
     for bad in ["2026-13", "2026-00", "2026", "2026-1", "abc", "", "2026-08-01"]:
         assert _calendar(client, token, bad).status_code == 422, bad
+
+
+# ---------- Run44-B：跳过下一次运行（skip_next_run，维护窗口/节假日单次跳过） ----------
+
+def test_schedule_skip_next_set_clear_idempotent(client, external_db):
+    """设置/清除/幂等：PATCH skip-next {skip:true} 置位、重复设置幂等、{skip:false} 清除；
+    列表响应带 skip_next_run 字段（默认 False）。"""
+    token = _login(client)
+    flow_id, _ = _setup_published_flow(client, token, external_db)
+    sid = _make_schedule(client, token, flow_id).json()["id"]
+
+    # 默认未设置；列表带字段
+    r = client.get("/api/schedules", headers=_auth(token))
+    assert r.status_code == 200
+    assert r.json()[0]["skip_next_run"] is False
+
+    # 设置
+    r = client.patch(f"/api/schedules/{sid}/skip-next", json={"skip": True}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    assert r.json()["skip_next_run"] is True
+    # 重复设置：幂等，仍为跳过（返回当前状态）
+    r = client.patch(f"/api/schedules/{sid}/skip-next", json={"skip": True}, headers=_auth(token))
+    assert r.status_code == 200
+    assert r.json()["skip_next_run"] is True
+    # 清除
+    r = client.patch(f"/api/schedules/{sid}/skip-next", json={"skip": False}, headers=_auth(token))
+    assert r.status_code == 200
+    assert r.json()["skip_next_run"] is False
+    # 重复清除：幂等
+    r = client.patch(f"/api/schedules/{sid}/skip-next", json={"skip": False}, headers=_auth(token))
+    assert r.status_code == 200
+    assert r.json()["skip_next_run"] is False
+
+    # 缺 skip 字段 → 422
+    r = client.patch(f"/api/schedules/{sid}/skip-next", json={}, headers=_auth(token))
+    assert r.status_code == 422
+
+
+def test_schedule_skip_next_audit_trail(client, external_db):
+    """审计：设置/清除各留一条 action=schedule_skip_next；重复设置幂等不重复落审计。"""
+    token = _login(client)
+    flow_id, _ = _setup_published_flow(client, token, external_db)
+    sid = _make_schedule(client, token, flow_id).json()["id"]
+    client.patch(f"/api/schedules/{sid}/skip-next", json={"skip": True}, headers=_auth(token))
+    client.patch(f"/api/schedules/{sid}/skip-next", json={"skip": True}, headers=_auth(token))
+    client.patch(f"/api/schedules/{sid}/skip-next", json={"skip": False}, headers=_auth(token))
+
+    from app import db as db_module
+    from app.models import AuditLog
+
+    with db_module.SessionLocal() as db:
+        rows = (
+            db.query(AuditLog)
+            .filter(AuditLog.action == "schedule_skip_next", AuditLog.resource_id == sid)
+            .order_by(AuditLog.id.asc())
+            .all()
+        )
+        assert len(rows) == 2  # 设置 1 条 + 清除 1 条（重复设置为幂等 no-op）
+        assert rows[0].detail["skip"] is True
+        assert rows[1].detail["skip"] is False
+
+
+def test_schedule_skip_next_ownership_denied(client, external_db):
+    """越权：普通用户设置他人调度跳过 → 404（沿用 get_owned_or_404 统一 404）；不存在 id 亦 404。"""
+    admin = _login(client)
+    flow_id, _ = _setup_published_flow(client, admin, external_db)
+    sid = _make_schedule(client, admin, flow_id).json()["id"]
+
+    r = client.post(
+        "/api/users", json={"username": "alice", "password": "pass123456", "is_admin": False},
+        headers=_auth(admin),
+    )
+    assert r.status_code == 201, r.text
+    alice = _login(client, "alice", "pass123456")
+
+    r = client.patch(f"/api/schedules/{sid}/skip-next", json={"skip": True}, headers=_auth(alice))
+    assert r.status_code == 404
+    assert client.patch("/api/schedules/99999/skip-next", json={"skip": True}, headers=_auth(admin)).status_code == 404
+
+
+def test_schedule_skip_next_tick_consumes(client, external_db):
+    """tick 消费：到期且 skip_next_run=True → 不产生运行、标记自动清除、next_run_at 推进、
+    审计（schedule_skip_consumed）+ 站内通知（kind=schedule_skipped）落库；后续排程正常。"""
+    token = _login(client)
+    flow_id, _ = _setup_published_flow(client, token, external_db)
+    sid = _make_schedule(client, token, flow_id, cron="*/5 * * * *").json()["id"]
+    client.patch(f"/api/schedules/{sid}/skip-next", json={"skip": True}, headers=_auth(token))
+
+    from app import db as db_module
+    from app.models import AuditLog, FlowSchedule, Notification
+
+    with db_module.SessionLocal() as db:
+        s = db.get(FlowSchedule, sid)
+        s.next_run_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=10)
+        db.commit()
+
+    result = tick_due_schedules()
+    assert result["count"] == 1
+    assert result["executed"][0]["status"] == "skipped"
+    assert result["executed"][0]["reason"] == "skip_next_run"
+
+    # 未产生运行记录
+    r = client.get(f"/api/schedules/{sid}/runs", headers=_auth(token))
+    assert r.json() == []
+    with db_module.SessionLocal() as db:
+        s = db.get(FlowSchedule, sid)
+        assert s.skip_next_run is False  # 标记已清除
+        assert s.next_run_at > datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
+        # 审计 + 站内通知
+        assert (
+            db.query(AuditLog)
+            .filter(AuditLog.action == "schedule_skip_consumed", AuditLog.resource_id == sid)
+            .count()
+            == 1
+        )
+        notif = (
+            db.query(Notification)
+            .filter(Notification.kind == "schedule_skipped", Notification.schedule_id == sid)
+            .first()
+        )
+        assert notif is not None
+        assert "已跳过" in notif.title
+
+    # 再 tick：next_run 已推进 → 不重复触发
+    assert tick_due_schedules()["count"] == 0
+
+
+def test_schedule_skip_next_manual_run_not_consumed(client, external_db):
+    """设计决策：手动「立即运行」不清除标记——下次 cron 触发才消费（见卡决策）。"""
+    token = _login(client)
+    flow_id, _ = _setup_published_flow(client, token, external_db)
+    sid = _make_schedule(client, token, flow_id).json()["id"]
+    client.patch(f"/api/schedules/{sid}/skip-next", json={"skip": True}, headers=_auth(token))
+
+    r = client.post(f"/api/schedules/{sid}/run", headers=_auth(token))
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True
+
+    lst = client.get("/api/schedules", headers=_auth(token)).json()
+    row = next(x for x in lst if x["id"] == sid)
+    assert row["skip_next_run"] is True  # 手动运行不消费标记
+
+
+def test_schedule_skip_next_survives_patch_and_disabled(client, external_db):
+    """设计决策：修改 cron/enabled（含停用再启用）不清除标记——「跳过下一次运行」
+    语义恒指向下一次 cron 触发，标记只被触发消费或显式取消清除。"""
+    token = _login(client)
+    flow_id, _ = _setup_published_flow(client, token, external_db)
+    sid = _make_schedule(client, token, flow_id).json()["id"]
+    client.patch(f"/api/schedules/{sid}/skip-next", json={"skip": True}, headers=_auth(token))
+
+    # 改 cron / 停用再启用 → 标记保持
+    client.patch(f"/api/schedules/{sid}", json={"cron": "0 8 * * *"}, headers=_auth(token))
+    client.patch(f"/api/schedules/{sid}", json={"enabled": False}, headers=_auth(token))
+    client.patch(f"/api/schedules/{sid}", json={"enabled": True}, headers=_auth(token))
+    lst = client.get("/api/schedules", headers=_auth(token)).json()
+    row = next(x for x in lst if x["id"] == sid)
+    assert row["skip_next_run"] is True

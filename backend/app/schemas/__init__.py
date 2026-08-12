@@ -731,6 +731,16 @@ class SchedulePatch(BaseModel):
     downstream_flow_id: int | None = Field(default=None)
 
 
+class ScheduleSkipPatch(BaseModel):
+    """Run44-B：跳过下一次运行开关（幂等设置/取消）。
+
+    skip=True 设置「跳过下一次 cron 触发」；重复设置幂等（返回当前状态）。
+    标记由调度 tick 的下次触发消费（跳过并自动清除）；手动「立即运行」不消费。
+    """
+
+    skip: bool
+
+
 class ScheduleOut(BaseModel):
     id: int
     name: str
@@ -757,6 +767,8 @@ class ScheduleOut(BaseModel):
     # 与 L3 last_status 徽标同口径；从未运行 → 双双 0，前端显示「—」）
     run_count: int = 0
     success_count: int = 0
+    # Run44-B：跳过下一次运行（True = 下一次 cron 触发将被跳过，触发后自动清除）
+    skip_next_run: bool = False
     next_run_at: datetime | None = None
     # L3：上次运行反馈（数据治理闭环最后一环）。last_status 取值
     # None（从未运行）/ running / ok / error / rate_limited / cancelled；
