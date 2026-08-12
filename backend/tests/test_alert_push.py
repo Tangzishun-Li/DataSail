@@ -235,9 +235,9 @@ def test_admin_alert_config_endpoint_permissions_and_roundtrip(client):
     headers = _auth(token)
 
     # 建普通用户 B → 403
-    r = client.post("/api/users", json={"username": "bob", "password": "bob123"}, headers=headers)
+    r = client.post("/api/users", json={"username": "bob", "password": "bob12345"}, headers=headers)
     assert r.status_code == 201, r.text
-    b_token = client.post("/api/auth/login", json={"username": "bob", "password": "bob123"}).json()["access_token"]
+    b_token = client.post("/api/auth/login", json={"username": "bob", "password": "bob12345"}).json()["access_token"]
     assert client.get("/api/admin/alert-config", headers=_auth(b_token)).status_code == 403
     assert (
         client.patch("/api/admin/alert-config", headers=_auth(b_token), json={"alert_webhook_url": "https://x/y"})

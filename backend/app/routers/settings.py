@@ -25,13 +25,15 @@ from ..schemas import (
 )
 from ..scheduler import audit_cleanup, notifications_cleanup, runs_cleanup
 from ..settings_store import (
-    ROW_CHANGE_THRESHOLD_KEY,
-    SESSION_TTL_KEY,
     LOGIN_FAIL_LIMIT_KEY,
     LOGIN_LOCK_MINUTES_KEY,
+    PASSWORD_MIN_LENGTH_KEY,
+    PASSWORD_REQUIRE_COMPLEX_KEY,
     REQUIRE_2FA_KEY,
     RETENTION_KEYS,
+    ROW_CHANGE_THRESHOLD_KEY,
     SCHEDULE_AUTO_PAUSE_KEY,
+    SESSION_TTL_KEY,
     USER_RATE_LIMIT_KEY,
     get_login_lock_settings,
     get_retention_settings,
@@ -212,6 +214,9 @@ def update_security_settings(
                 LOGIN_FAIL_LIMIT_KEY: current[LOGIN_FAIL_LIMIT_KEY],
                 LOGIN_LOCK_MINUTES_KEY: current[LOGIN_LOCK_MINUTES_KEY],
                 REQUIRE_2FA_KEY: current[REQUIRE_2FA_KEY],
+                # Run46-D：密码复杂度策略（最小长度 + 复杂要求）随安全策略同路审计
+                PASSWORD_MIN_LENGTH_KEY: current[PASSWORD_MIN_LENGTH_KEY],
+                PASSWORD_REQUIRE_COMPLEX_KEY: current[PASSWORD_REQUIRE_COMPLEX_KEY],
             },
             "requested": values,
         },

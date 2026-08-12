@@ -898,11 +898,20 @@ export interface SessionSettings {
 
 /** Run29-A：登录失败锁定阈值（GET/PUT /api/settings/security，仅管理员）。
  *  值域白名单 login_fail_limit [3,5,8,10]（次）/ login_lock_minutes [1,5,10,15,30,60]（分钟）；
- *  非法值后端回退不落库。Run45-D：require_2fa = 强制全员 2FA 策略开关（布尔，默认 false） */
+ *  非法值后端回退不落库。Run45-D：require_2fa = 强制全员 2FA 策略开关（布尔，默认 false）。
+ *  Run46-D：password_min_length（默认 8，范围 6~64）/ password_require_complex（默认 false） */
 export interface SecuritySettings {
   login_fail_limit: number
   login_lock_minutes: number
   require_2fa?: boolean
+  password_min_length?: number
+  password_require_complex?: boolean
+}
+
+/** Run46-D 密码复杂度策略：当前生效值（/auth/me 回显，普通用户改密页/建号表单数据源） */
+export interface PasswordPolicy {
+  password_min_length: number
+  password_require_complex: boolean
 }
 
 /** Run41-A：登录响应（未启用 2FA = 直接发正式 token；已启用 = need_2fa + 临时票据） */

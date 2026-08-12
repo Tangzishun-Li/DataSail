@@ -48,6 +48,10 @@ class UserOut(BaseModel):
     # Run45-D 强制 2FA 策略：全局开关状态（/auth/me 回显；普通用户据此在
     # 设置页安全区展示「系统要求开启两步验证」提示条；用户列表行默认 False）
     require_2fa: bool = False
+    # Run46-D 密码复杂度策略：当前生效值（/auth/me 回显；改密页/建号表单据此动态
+    # 展示规则提示；用户列表行默认值与引入前一致，不随行回显）
+    password_min_length: int = 8
+    password_require_complex: bool = False
 
     class Config:
         from_attributes = True
@@ -878,6 +882,9 @@ class SecuritySettingsUpdate(BaseModel):
     login_lock_minutes: int | None = Field(default=None, ge=1)
     # Run45-D：强制全员开启两步验证（True = 未绑定用户登录被拦截，绑定后恢复）
     require_2fa: bool | None = None
+    # Run46-D：密码复杂度策略（最小长度 6~64 / 复杂要求开关，非法值后端回退不落库）
+    password_min_length: int | None = Field(default=None, ge=6, le=64)
+    password_require_complex: bool | None = None
 
 
 class ScheduleAutoPauseUpdate(BaseModel):

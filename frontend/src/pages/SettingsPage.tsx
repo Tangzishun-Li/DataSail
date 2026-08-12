@@ -5,7 +5,8 @@ import type { AlertConfigState } from '../api/client'
 import { ConfirmDialog, Modal, Segmented, Toggle } from '../components/ui'
 import { SkeletonBlock } from '../components/Skeleton'
 import { toast } from '../lib/toast'
-import type { BackupCodesStatus, RetentionCleanupResult, RetentionSettings, RowChangeThresholdSettings, SecuritySettings, SessionSettings, UserRateLimitSettings } from '../types'
+import type { BackupCodesStatus, PasswordPolicy, RetentionCleanupResult, RetentionSettings, RowChangeThresholdSettings, SecuritySettings, SessionSettings, UserRateLimitSettings } from '../types'
+import { passwordRuleText, validatePasswordPolicy } from '../lib/passwordPolicy'
 import {
   NOTIFICATION_KINDS,
   getNotifyKindPrefs,
@@ -174,6 +175,11 @@ export default function SettingsPage() {
         setIsAdmin(u.is_admin)
         // Run45-D：强制 2FA 策略状态（普通用户设置页安全区提示条数据源）
         setRequire2faPolicy(u.require_2fa === true)
+        // Run46-D：密码复杂度策略（改密表单动态提示数据源；普通用户无需管理员权限）
+        setPasswordPolicy({
+          password_min_length: u.password_min_length,
+          password_require_complex: u.password_require_complex === true,
+        })
         setLoaded(true)
       })
       .catch((err: any) => {
@@ -226,6 +232,14 @@ export default function SettingsPage() {
   const [newPwd, setNewPwd] = useState('')
   const [confirmPwd, setConfirmPwd] = useState('')
   const [changing, setChanging] = useState(false)
+  /** Run46-D：密码复杂度策略（/auth/me 回显；改密表单按当前生效策略动态提示/拦截） */
+  const [passwordPolicy, setPasswordPolicy] = useState<PasswordPolicy>({
+    password_min_length: 8,
+    password_require_complex: false,
+  })
+  /** Run46-D：新密码即时校验（红字提示；满足策略才允许提交） */
+  const newPwdError = newPwd ? validatePasswordPolicy(passwordPolicy, newPwd) : null
+  const confirmError = confirmPwd && newPwd !== confirmPwd ? '两次输入的新密码不一致' : null
 
   const changePassword = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -233,8 +247,9 @@ export default function SettingsPage() {
       toast.error('请输入当前密码')
       return
     }
-    if (newPwd.length < 6) {
-      toast.error('新密码至少 6 位')
+    const policyErr = validatePasswordPolicy(passwordPolicy, newPwd)
+    if (policyErr) {
+      toast.error(policyErr)
       return
     }
     if (newPwd !== confirmPwd) {
@@ -602,6 +617,56 @@ export default function SettingsPage() {
       toast.error(`保存失败：${err.message}`)
     } finally {
       setSavingLoginLock(false)
+    }
+  }
+
+  /* ---------- Run46-D 密码复杂度策略（仅管理员；DB 持久化，保存即生效） ---------- */
+  /** 最小长度输入框原始值（字符串态，保存时校验 6~64 整数） */
+  const [policyMinLengthRaw, setPolicyMinLengthRaw] = useState('')
+  const [savingPolicy, setSavingPolicy] = useState(false)
+
+  /** 管理员当前生效策略（loginLock 由 GET /api/settings/security 回显，含密码策略键） */
+  const policyMinLength = loginLock?.password_min_length ?? passwordPolicy.password_min_length
+  const policyComplex = loginLock?.password_require_complex ?? passwordPolicy.password_require_complex
+
+  const savePolicyMinLength = async () => {
+    if (savingPolicy) return
+    const n = Number(policyMinLengthRaw)
+    // 前端先拦明显非法值（与后端 6~64 校验一致）；非法值不发起请求
+    if (!Number.isInteger(n) || n < 6 || n > 64) {
+      toast.error('请输入 6-64 的整数（密码最小长度）')
+      return
+    }
+    setSavingPolicy(true)
+    try {
+      const r = await settingsApi.updateSecurity({ password_min_length: n })
+      setLoginLock(r)
+      setPolicyMinLengthRaw(String(r.password_min_length ?? n))
+      toast.success(`密码最小长度已设为 ${r.password_min_length ?? n} 位，立即生效`)
+    } catch (err: any) {
+      toast.error(`保存失败：${err.message}`)
+    } finally {
+      setSavingPolicy(false)
+    }
+  }
+
+  /** 复杂要求开关（True = 密码需至少包含大写/小写/数字/符号中的 3 类） */
+  const onComplexToggle = async (v: boolean) => {
+    if (savingPolicy) return
+    setSavingPolicy(true)
+    try {
+      const r = await settingsApi.updateSecurity({ password_require_complex: v })
+      setLoginLock(r)
+      setPasswordPolicy((p) => ({ ...p, password_require_complex: v }))
+      toast.success(
+        v
+          ? '已开启密码复杂度要求：新密码需包含大写/小写/数字/符号中的至少 3 类'
+          : '已关闭密码复杂度要求：新密码仅需满足最小长度'
+      )
+    } catch (err: any) {
+      toast.error(`保存失败：${err.message}`)
+    } finally {
+      setSavingPolicy(false)
     }
   }
 
@@ -1325,7 +1390,7 @@ export default function SettingsPage() {
                   {savingUserRateLimit && <span className="text-xs text-[var(--text-3)]">保存中…</span>}
                 </div>
               )}
-              <form onSubmit={changePassword} className="card grid gap-4 p-5">
+              <form onSubmit={changePassword} className="card grid gap-4 p-5" data-testid="run46d-change-password-form">
                 <div>
                   <span className="label mb-1.5 block">当前密码</span>
                   <input
@@ -1338,7 +1403,8 @@ export default function SettingsPage() {
                   />
                 </div>
                 <div>
-                  <span className="label mb-1.5 block">新密码（至少 6 位）</span>
+                  {/* Run46-D：规则提示随当前生效策略动态渲染（默认 8 位；复杂要求开启时叠加说明） */}
+                  <span className="label mb-1.5 block">新密码（{passwordRuleText(passwordPolicy)}）</span>
                   <input
                     className="input"
                     type="password"
@@ -1347,7 +1413,13 @@ export default function SettingsPage() {
                     placeholder="设置新密码"
                     minLength={6}
                     autoComplete="new-password"
+                    data-testid="run46d-new-password"
                   />
+                  {newPwdError && (
+                    <div className="mt-1 text-xs text-red-400" role="alert" data-testid="run46d-new-password-error">
+                      {newPwdError}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <span className="label mb-1.5 block">确认新密码</span>
@@ -1360,9 +1432,20 @@ export default function SettingsPage() {
                     minLength={6}
                     autoComplete="new-password"
                   />
+                  {confirmError && (
+                    <div className="mt-1 text-xs text-red-400" role="alert">
+                      {confirmError}
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center gap-3">
-                  <button type="submit" className="btn btn-primary" disabled={changing}>
+                  {/* Run46-D：策略不满足 / 两次不一致时禁用提交（红字即时提示） */}
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={changing || !!newPwdError || !!confirmError}
+                    data-testid="run46d-change-password-submit"
+                  >
                     {changing ? '修改中…' : '修改密码'}
                   </button>
                   <span className="text-xs text-[var(--text-3)]">修改成功后当前登录不失效</span>
@@ -1389,6 +1472,55 @@ export default function SettingsPage() {
                     </div>
                   </div>
                   {savingLoginLock && <span className="text-xs text-[var(--text-3)]">保存中…</span>}
+                </div>
+              )}
+              {/* Run46-D：密码复杂度策略（系统级安全策略，仅管理员；保存即生效，各密码入口统一按新策略校验） */}
+              {isAdmin && (
+                <div className="card grid gap-3 p-5" data-testid="run46d-password-policy-card">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[13px] font-medium text-[var(--text)]">密码复杂度策略</div>
+                      <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                        设置密码最小长度（6-64）与复杂要求：开启后新密码需包含大写字母、小写字母、
+                        数字、符号中的至少 3 类。对新建用户 / 修改密码 / 管理员重置 / 批量导入统一生效
+                        （批量导入由系统生成的一次性密码豁免复杂要求）。保存即生效
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-[var(--text-2)]">最小长度</span>
+                      <input
+                        className="input w-20"
+                        type="number"
+                        min={6}
+                        max={64}
+                        step={1}
+                        value={policyMinLengthRaw || String(policyMinLength)}
+                        onChange={(e) => setPolicyMinLengthRaw(e.target.value)}
+                        disabled={savingPolicy}
+                        data-testid="run46d-password-min-length"
+                      />
+                      <span className="text-xs text-[var(--text-3)]">位</span>
+                      <button
+                        className="btn btn-primary"
+                        onClick={savePolicyMinLength}
+                        disabled={savingPolicy}
+                        data-testid="run46d-password-min-length-save"
+                      >
+                        {savingPolicy ? '保存中…' : '保存'}
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2" data-testid="run46d-require-complex-toggle">
+                      <Toggle
+                        checked={policyComplex === true}
+                        onChange={onComplexToggle}
+                        disabled={savingPolicy}
+                        title="要求密码包含至少 3 类字符"
+                      />
+                      <span className="text-xs text-[var(--text-2)]">要求包含大写/小写/数字/符号中的至少 3 类</span>
+                    </div>
+                  </div>
                 </div>
               )}
               {/* Run45-D：系统要求提示条（策略开启且本人未绑定；登录被拦截的用户会在登录页完成绑定） */}

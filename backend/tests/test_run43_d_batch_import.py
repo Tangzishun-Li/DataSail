@@ -73,7 +73,7 @@ def test_batch_import_mixed_success_failure(client):
     assert [c["username"] for c in body["created"]] == ["zhangsan", "lisi"]
     assert len(body["errors"]) == 2, body
     by_row = {e["row"]: e["reason"] for e in body["errors"]}
-    assert by_row[3] == "密码需 6-128 位", by_row
+    assert by_row[3] == "密码至少 8 位", by_row
     assert by_row[4] == "用户名已存在", by_row
 
     # 成功行落库：昵称/角色正确
@@ -108,7 +108,7 @@ def test_batch_import_weak_password_and_long_username_per_row(client):
     assert [c["username"] for c in body["created"]] == ["okuser"]
     assert {e["row"]: e["reason"] for e in body["errors"]} == {
         1: "用户名过长（最多 64 字符）",
-        3: "密码需 6-128 位",
+        3: "密码至少 8 位",
         4: "用户名不能为空",
     }
 
@@ -219,7 +219,7 @@ def test_batch_import_audit_logged(client):
     detail = rows[0]["detail"]
     assert detail["created"] == 1, detail
     assert detail["errors"] == 2, detail
-    assert set(detail["error_reasons"]) == {"用户名已存在", "密码需 6-128 位"}, detail
+    assert set(detail["error_reasons"]) == {"用户名已存在", "密码至少 8 位"}, detail
     # 审计不落任何密码：detail 只允许计数与原因分布（created 行明文绝不进审计）
     plaintext = body["created"][0]["password"]
     assert plaintext not in str(detail), detail
