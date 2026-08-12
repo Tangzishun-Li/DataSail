@@ -73,6 +73,19 @@ const NOTIFICATION_KIND_META: Record<
       </svg>
     ),
   },
+  // Run36-A：管理员强制下线等系统级事件（信息蓝，与失败类红色区分）
+  system: {
+    label: KIND_LABELS.system,
+    color: '#60a5fa',
+    bg: 'rgba(96,165,250,0.12)',
+    icon: (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <path d="M12 8v4l3 3" />
+        <path d="M3.05 11a9 9 0 1 1 17.9 0" />
+        <circle cx="12" cy="12" r="9" opacity="0.4" />
+      </svg>
+    ),
+  },
 }
 
 /**
@@ -120,6 +133,7 @@ export default function NotificationCenter() {
     schedule_auto_paused: 0,
     run_failed: 0,
     key_expiring: 0,
+    system: 0,
   })
 
   // Run31-E：类型开关（localStorage；设置页写入后经 NOTIFY_PREFS_CHANGED / storage 事件同步）。
@@ -164,6 +178,7 @@ export default function NotificationCenter() {
         schedule_auto_paused: 0,
         run_failed: 0,
         key_expiring: 0,
+        system: 0,
       }
       NOTIFICATION_KINDS.forEach((k, i) => {
         map[k] = counts[i].count
@@ -429,7 +444,7 @@ export default function NotificationCenter() {
     setFreshIds(new Set())
     setFlashIds(new Set())
     setCount(0)
-    setKindCounts({ schedule_failed: 0, schedule_auto_paused: 0, run_failed: 0, key_expiring: 0 }) // 后端 read-all 全局生效
+    setKindCounts({ schedule_failed: 0, schedule_auto_paused: 0, run_failed: 0, key_expiring: 0, system: 0 }) // 后端 read-all 全局生效
     try {
       await notificationsApi.markAllRead()
     } catch {

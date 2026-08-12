@@ -101,6 +101,8 @@ _MIGRATE_COLUMNS = {
         # 默认 0 = 无失败、NULL = 未锁定，升级不误伤存量账号）
         "failed_login_count": "INTEGER NOT NULL DEFAULT 0",
         "locked_until": "DATETIME",
+        # Run36-A token 撤销版本号：存量库补列（默认 0 = 未撤销过，升级不踢人）
+        "token_version": "INTEGER NOT NULL DEFAULT 0",
     },
     # F4 数据源标签：存量库补列（JSON 列表，默认 []）
     # H3 数据源健康状态：存量库补列（NULL = 从未测试）

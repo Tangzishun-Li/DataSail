@@ -390,6 +390,11 @@ export const usersApi = {
       method: 'POST',
       body: JSON.stringify({ ids }),
     }),
+  /** Run36-A 管理员强制下线：目标用户全部登录会话立即失效（token_version+1，旧 token 下次请求 401） */
+  revokeSessions: (id: number) =>
+    api<{ ok: boolean; token_version: number }>(`/api/users/${id}/revoke-sessions`, {
+      method: 'POST',
+    }),
 }
 
 export const dataSourceApi = {

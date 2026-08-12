@@ -36,6 +36,8 @@ KIND_SCHEDULE_FAILED = "schedule_failed"
 KIND_SCHEDULE_AUTO_PAUSED = "schedule_auto_paused"
 KIND_KEY_EXPIRING = "key_expiring"
 KIND_RUN_FAILED = "run_failed"
+# Run36-A：系统级事件（管理员强制下线等），不走外部告警推送
+KIND_SYSTEM = "system"
 
 # 失败类通知去重窗口：同 schedule/flow 1 小时内只留一条
 _FAIL_DEDUPE_HOURS = 1

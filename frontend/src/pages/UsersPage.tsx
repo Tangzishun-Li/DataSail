@@ -115,6 +115,8 @@ export default function UsersPage() {
   const [disableTarget, setDisableTarget] = useState<User | null>(null)
   /** Run30-A 行内删除：确认弹窗目标（级联后果说明后二次确认） */
   const [deleteTarget, setDeleteTarget] = useState<User | null>(null)
+  /** Run36-A 行内强制下线：确认弹窗目标（踢掉目标用户全部登录会话） */
+  const [revokeTarget, setRevokeTarget] = useState<User | null>(null)
   /** Run23-D 批量启停：多选集合 / 批量请求中 / 批量禁用确认弹窗 */
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [batchBusy, setBatchBusy] = useState(false)
@@ -278,6 +280,19 @@ export default function UsersPage() {
       load()
     } catch (err: any) {
       toast.error(err.message || '删除失败')
+    }
+  }
+
+  /** Run36-A 强制下线：token_version+1，目标用户全部已签发 token 立即失效（含未过期） */
+  const revokeSessions = async () => {
+    if (!revokeTarget) return
+    try {
+      await usersApi.revokeSessions(revokeTarget.id)
+      toast.success(`已将「${revokeTarget.username}」强制下线，其全部登录会话已失效`)
+      setRevokeTarget(null)
+      load()
+    } catch (err: any) {
+      toast.error(err.message || '强制下线失败')
     }
   }
 
@@ -539,6 +554,15 @@ export default function UsersPage() {
                     <td className="text-[var(--text-2)]">{fmtTime(u.created_at, '-')}</td>
                     <td className="text-right">
                       <div className="flex justify-end gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+                        {/* Run36-A 强制下线：踢掉该用户全部登录会话（旧 token 立即 401，重新登录恢复） */}
+                        <button
+                          onClick={() => setRevokeTarget(u)}
+                          className="btn btn-ghost px-2 py-1 text-[11px]"
+                          data-testid={`btn-revoke-${u.id}`}
+                          title="强制下线该用户的全部登录会话（其已签发的 token 立即失效）"
+                        >
+                          强制下线
+                        </button>
                         <button
                           onClick={() => {
                             setResetTarget(u)
@@ -690,6 +714,18 @@ export default function UsersPage() {
           danger
           onConfirm={deleteUser}
           onClose={() => setDeleteTarget(null)}
+        />
+      )}
+
+      {/* Run36-A 强制下线确认：明示影响范围（全部会话立即失效，需重新登录） */}
+      {revokeTarget && (
+        <ConfirmDialog
+          title="强制下线"
+          message={`强制下线「${revokeTarget.username}」后，其全部已登录会话将立即失效（已签发的登录态即使未过期也会被拒绝），需要重新登录。确定强制下线？`}
+          confirmText="强制下线"
+          danger
+          onConfirm={revokeSessions}
+          onClose={() => setRevokeTarget(null)}
         />
       )}
     </div>
