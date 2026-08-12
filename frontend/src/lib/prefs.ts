@@ -180,3 +180,27 @@ export function setFlowsView(v: FlowsViewPref) {
     /* ignore */
   }
 }
+
+/* ---------- Run43-E：调度页视图（列表 / 日历），localStorage 持久化，刷新保持 ---------- */
+export type SchedulesViewPref = 'list' | 'calendar'
+
+const SCHEDULES_VIEW_KEY = 'datasail:schedules_view'
+
+/** 调度页视图（列表 / 日历，默认列表；非法值回退默认） */
+export function getSchedulesView(): SchedulesViewPref {
+  try {
+    const raw = localStorage.getItem(SCHEDULES_VIEW_KEY)
+    if (raw === 'list' || raw === 'calendar') return raw
+  } catch {
+    /* ignore */
+  }
+  return 'list'
+}
+
+export function setSchedulesView(v: SchedulesViewPref) {
+  try {
+    localStorage.setItem(SCHEDULES_VIEW_KEY, v)
+  } catch {
+    /* ignore */
+  }
+}
