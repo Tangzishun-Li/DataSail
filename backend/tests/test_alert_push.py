@@ -138,6 +138,57 @@ def test_wecom_dingtalk_official_text_format(client, recorder):
     assert recorder[1][0].startswith("https://oapi.dingtalk.com")
 
 
+# ---------------- 3b) 飞书官方 text 格式（msg_type/content 与企微/钉钉不同） ----------------
+
+def test_feishu_official_text_format(client, recorder):
+    """飞书自定义机器人按官方 {msg_type:text,content:{text}} 推送（键名与企微/钉钉不同，
+    见 open.feishu.cn「自定义机器人 → 发送文本消息」），content 含标题与正文。"""
+    from app import notify
+
+    with _db() as db:
+        from app.models import AppSetting
+
+        db.add(
+            AppSetting(
+                key="alert_feishu_webhook_url",
+                value="https://open.feishu.cn/open-apis/bot/v2/hook/fs123",
+            )
+        )
+        db.commit()
+
+    with _db() as db:
+        s, _ = _make_schedule(db)
+        notify.notify_schedule_failed(db, s, "boom")
+        db.commit()
+
+    assert len(recorder) == 1
+    url, payload = recorder[0]
+    assert url == "https://open.feishu.cn/open-apis/bot/v2/hook/fs123"
+    assert set(payload.keys()) == {"msg_type", "content"}  # 飞书官方 text 消息结构
+    assert payload["msg_type"] == "text"
+    assert "每日对账" in payload["content"]["text"] and "boom" in payload["content"]["text"]
+    assert "kind=schedule_failed" in payload["content"]["text"]  # detail 拼进正文
+
+
+def test_feishu_not_configured_no_extra_request(client, recorder):
+    """未配置飞书 URL：零额外请求（仅配置的通用通道发一条），与现状行为完全一致。"""
+    from app import notify
+
+    with _db() as db:
+        from app.models import AppSetting
+
+        db.add(AppSetting(key="alert_webhook_url", value="https://hooks.example.com/generic/abc"))
+        db.commit()
+
+    with _db() as db:
+        s, _ = _make_schedule(db)
+        notify.notify_schedule_failed(db, s, "boom")
+        db.commit()
+
+    assert len(recorder) == 1
+    assert recorder[0][0] == "https://hooks.example.com/generic/abc"
+
+
 # ---------------- 4) 推送失败不阻断主流程 ----------------
 
 def test_push_failure_does_not_break_main_flow(client, monkeypatch):
@@ -255,6 +306,7 @@ def test_admin_alert_config_endpoint_permissions_and_roundtrip(client):
         json={
             "alert_webhook_url": "https://hooks.example.com/g/secret-path",
             "alert_wecom_webhook_url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=wxtoken12345",
+            "alert_feishu_webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/fstoken67890",
         },
     )
     assert r.status_code == 200
@@ -263,6 +315,8 @@ def test_admin_alert_config_endpoint_permissions_and_roundtrip(client):
     assert "secret-path" not in body["alert_webhook_url"]["masked"]  # 路径尾部被掩盖
     assert "wxtoken12345" not in body["alert_wecom_webhook_url"]["masked"]
     assert body["alert_wecom_webhook_url"]["masked"].startswith("https://qyapi.weixin.qq.com")
+    assert "fstoken67890" not in body["alert_feishu_webhook_url"]["masked"]  # 飞书 hook token 亦脱敏
+    assert body["alert_feishu_webhook_url"]["masked"].startswith("https://open.feishu.cn")
     assert body["alert_dingtalk_webhook_url"]["configured"] is False
 
     # 非 http(s) 开头 → 422

@@ -76,6 +76,7 @@ const ALERT_CHANNEL_LABELS: Record<keyof AlertConfigState, string> = {
   alert_webhook_url: '通用 Webhook',
   alert_wecom_webhook_url: '企业微信机器人',
   alert_dingtalk_webhook_url: '钉钉机器人',
+  alert_feishu_webhook_url: '飞书机器人',
 }
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
@@ -2022,7 +2023,7 @@ export default function SettingsPage() {
             <div className="text-[13px] font-medium text-[var(--text)]">外部告警通道</div>
             <div className="mt-0.5 text-xs leading-5 text-[var(--text-3)]">
               定时任务失败 / 开放端口运行失败 / API Key 即将过期时，除站内通知外同步推送到配置的群机器人或 Webhook
-              （同一事件 1 小时 / 7 天仅推送一次，跟随站内去重窗口）。未配置任何通道 = 仅站内通知。三个环境变量
+              （同一事件 1 小时 / 7 天仅推送一次，跟随站内去重窗口）。未配置任何通道 = 仅站内通知。各通道环境变量
               DATASAIL_ALERT_* 为部署期默认值，此处保存会覆盖环境变量且免重启生效；部署说明见 docs/build-docker.md。
             </div>
           </div>
