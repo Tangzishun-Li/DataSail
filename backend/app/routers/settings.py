@@ -16,6 +16,7 @@ from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..models import User
 from ..schemas import (
+    FlowVersionKeepUpdate,
     RetentionSettingsUpdate,
     RowChangeThresholdUpdate,
     ScheduleAutoPauseUpdate,
@@ -25,6 +26,7 @@ from ..schemas import (
 )
 from ..scheduler import audit_cleanup, notifications_cleanup, runs_cleanup
 from ..settings_store import (
+    FLOW_VERSION_KEEP_KEY,
     LOGIN_FAIL_LIMIT_KEY,
     LOGIN_LOCK_MINUTES_KEY,
     PASSWORD_MIN_LENGTH_KEY,
@@ -35,12 +37,14 @@ from ..settings_store import (
     SCHEDULE_AUTO_PAUSE_KEY,
     SESSION_TTL_KEY,
     USER_RATE_LIMIT_KEY,
+    get_flow_version_keep_count,
     get_login_lock_settings,
     get_retention_settings,
     get_row_change_threshold_percent,
     get_schedule_auto_pause_threshold,
     get_session_ttl_minutes,
     get_user_rate_limit_per_minute,
+    set_flow_version_keep_count,
     set_login_lock_settings,
     set_retention_settings,
     set_row_change_threshold_percent,
@@ -309,6 +313,48 @@ def update_row_change_threshold(
     )
     db.commit()
     return {ROW_CHANGE_THRESHOLD_KEY: current}
+
+
+# ---------- Run47-D：流程版本保留数（版本表无界膨胀治理） ----------
+
+@router.get("/flow-version-keep")
+def get_flow_version_keep(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> dict:
+    """当前生效的流程版本保留数（条）：DB 覆盖值，未设置回落默认 50（最小 10）。"""
+    return {FLOW_VERSION_KEEP_KEY: get_flow_version_keep_count(db)}
+
+
+@router.put("/flow-version-keep")
+def update_flow_version_keep(
+    body: FlowVersionKeepUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """更新流程版本保留数（低于 10 由 schema ge=10 拦截 422 不落库）。
+
+    立即生效（下一次发布/回滚发布即按新上限裁剪版本表，含存量超限流程懒性收敛）。
+    写审计日志后返回最新生效值。
+    """
+    if body.flow_version_keep_count is None:
+        return {FLOW_VERSION_KEEP_KEY: get_flow_version_keep_count(db)}
+    current = set_flow_version_keep_count(db, body.flow_version_keep_count)
+    write_audit(
+        db,
+        admin,
+        action="update",
+        resource_type="setting",
+        detail={
+            "key": FLOW_VERSION_KEEP_KEY,
+            "value": current,
+            "requested": body.flow_version_keep_count,
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {FLOW_VERSION_KEEP_KEY: current}
 
 
 
