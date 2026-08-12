@@ -270,13 +270,17 @@ def build_flow_model(
 
 
 def build_engine(db: Session, user: Any = None, cancel_check: Callable[[], bool] | None = None,
-                 on_node_event: Callable[[str, dict], None] | None = None) -> Engine:
+                 on_node_event: Callable[[str, dict], None] | None = None,
+                 delivery_headers: dict[str, str] | None = None) -> Engine:
     """构造执行引擎：数据源按用户可见范围（user=None 时全量，开放端口/定时任务用）。
 
     惰性 provider：流程不含 sql_source / excel_source 时无需任何数据源即可运行；
     只有真正执行且数据源缺失/无权访问时才报错。
     cancel_check（L2）：非空时引擎在每节点前 / SQL 分批读取循环内检查取消请求。
     on_node_event（Run33-E）：非空时引擎逐节点回调（试运行进度上报，其余调用方不传）。
+    delivery_headers（Run50-A）：非空时注入引擎——本次运行期间 http_source 节点
+    的出站请求合并携带（用户头覆盖节点同名配置头）；Webhook 投递专用，其余
+    调用方（调试/调度/开放端口）不传即零行为变化。
     """
     q = db.query(DataSource)
     if user is not None and not user.is_admin:
@@ -326,6 +330,7 @@ def build_engine(db: Session, user: Any = None, cancel_check: Callable[[], bool]
         cancel_check=cancel_check,
         on_node_event=on_node_event,
         mask_provider=lambda ds_id: mask_map.get(ds_id) or [],
+        delivery_headers=delivery_headers,
     )
 
 
