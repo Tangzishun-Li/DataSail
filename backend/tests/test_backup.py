@@ -498,3 +498,52 @@ def test_import_owner_is_importer(tmp_path, monkeypatch, external_db):
     # alice 再导出：资源闭环
     again = _export(client_b, alice_token)
     assert [f["name"] for f in again["flows"]] == ["销售报表"]
+
+
+# ---------- Run41-B：调度链下游随备份往返 ----------
+
+
+def test_import_restores_downstream_chain_with_flow_remap(tmp_path, monkeypatch, external_db):
+    """链调度 A→B 导出→导入：downstream_flow_id 随备份往返并按 old→new 重映射。"""
+    client_a = _make_client(tmp_path, monkeypatch, "a")
+    admin_a = _login(client_a)
+    ds = _make_ds(client_a, admin_a, "本地库", str(external_db))
+    a_id = _make_flow(client_a, admin_a, "链上游A", ds)
+    b_id = _make_flow(client_a, admin_a, "链下游B", ds)
+    for fid in (a_id, b_id):
+        assert client_a.post(f"/api/flows/{fid}/publish", headers=_auth(admin_a)).status_code == 200
+    r = client_a.post(
+        "/api/schedules",
+        json={"name": "链调度", "flow_id": a_id, "version": "v1", "cron": "0 9 * * *",
+              "enabled": True, "downstream_flow_id": b_id},
+        headers=_auth(admin_a),
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["downstream_flow_id"] == b_id
+
+    payload = _export(client_a, admin_a)
+    sched = payload["schedules"][0]
+    assert sched["downstream_flow_id"] == b_id  # 导出含链字段
+
+    client_b = _make_client(tmp_path, monkeypatch, "b")
+    admin_b = _login(client_b)
+    r = _import(client_b, admin_b, payload)
+    assert r.status_code == 200, r.text
+    assert r.json()["created"]["schedules"] == 1
+
+    rows = client_b.get("/api/schedules", headers=_auth(admin_b)).json()
+    assert len(rows) == 1
+    # 导入后链指向新实例中的 B（flow_id 已重映射，不再是备份里的旧 id）
+    flows = client_b.get("/api/flows", headers=_auth(admin_b)).json()
+    new_b = next(f for f in flows if f["name"] == "链下游B")
+    assert rows[0]["downstream_flow_id"] == new_b["id"]
+    assert rows[0]["downstream_flow_name"] == "链下游B"
+
+    # 旧备份（无 downstream 字段）导入 → 默认 None 不触发下游
+    del payload["schedules"][0]["downstream_flow_id"]
+    client_c = _make_client(tmp_path, monkeypatch, "c")
+    admin_c = _login(client_c)
+    r = _import(client_c, admin_c, payload)
+    assert r.status_code == 200, r.text
+    rows_c = client_c.get("/api/schedules", headers=_auth(admin_c)).json()
+    assert rows_c[0]["downstream_flow_id"] is None
