@@ -11,6 +11,9 @@ from .security import decrypt_secret
 # W1 SQL 护栏：网络型数据库连接超时（秒）。数据库挂起时开放端口请求不再无限挂死。
 DEFAULT_CONNECT_TIMEOUT = 10
 
+# Run43-A SSL/TLS：数据源连接加密模式（走 options JSON，默认 none 行为不变）
+SSL_MODES = ("none", "require", "verify-ca")
+
 
 def _effective_connect_timeout(ds) -> int:
     """Run39-E 连接超时（秒）：options.connect_timeout 优先，缺省/非法值回退默认。
@@ -22,6 +25,48 @@ def _effective_connect_timeout(ds) -> int:
     if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
         return DEFAULT_CONNECT_TIMEOUT
     return raw
+
+
+def _ssl_query_params(ds) -> str:
+    """Run43-A SSL/TLS：按 options.ssl_mode 生成 URL query 参数（& 前缀，空 = 不追加）。
+
+    ssl_mode: none（默认，不加密，行为与旧版一致）/ require（必须加密）/ verify-ca
+    （加密 + 用 ssl_ca 指定的 CA 校验证书链）。sqlite 本地文件一律忽略。
+    安全说明：verify-ca 时 ssl_ca 必须是后端进程所在容器/服务器上可读的 CA 证书
+    文件路径（Docker 部署挂载方式见 docs/build-docker.md），不是前端浏览器路径。
+
+    各驱动实测语义（SQLAlchemy 2.0.51 方言行为）：
+    - mysql+pymysql：SQLAlchemy 会把 ssl_ca / ssl_check_hostname 等 query 参数转成
+      ssl={...} dict 传给 pymysql.connect()。verify-ca → ssl_ca=路径&ssl_check_hostname=false
+      （CERT_REQUIRED 校验证书链、不校验主机名，与 PostgreSQL verify-ca 语义一致，
+      适配内网自签 CA 证书 CN 与连接地址不一致的场景）；require → ssl_verify_cert=0
+      （mysqlclient 兼容参数，pymysql 据此落到 CERT_NONE：加密但不校验证书）。
+      注意：ssl_verify_cert 不能与 ssl_ca 同传——pymysql 收到 ssl_verify_cert 时会
+      用 {"ca": None, ...} 覆盖整个 ssl dict，自定义 CA 会被静默丢弃（实测验证）。
+    - postgresql+psycopg：sslmode=require / verify-ca，verify-ca 时带 sslrootcert=ssl_ca。
+    - mssql+pymssql：encrypt=yes（SQL Server 强制 TLS；FreeTDS 走系统 CA 存储，
+      无自定义 CA 参数，verify-ca 与 require 的 URL 相同）。
+    """
+    mode = (ds.options or {}).get("ssl_mode") or "none"
+    if mode == "none" or ds.db_type == "sqlite":
+        return ""
+    ssl_ca = (ds.options or {}).get("ssl_ca") or ""
+    if ds.db_type == "mysql":
+        if mode == "verify-ca":
+            # API 层已强制 verify-ca 必须带非空 ssl_ca；此处兜底直写库的脏值：
+            # 空 CA 若照常拼 ssl_ca= 会被 SQLAlchemy 丢弃（CERT_NONE 静默降级），
+            # 退化为 require（加密不校验）至少不误导用户以为在校验。
+            if not ssl_ca:
+                return "&ssl_verify_cert=0"
+            return f"&ssl_ca={quote_plus(ssl_ca)}&ssl_check_hostname=false"
+        return "&ssl_verify_cert=0"
+    if ds.db_type == "postgresql":
+        if mode == "verify-ca":
+            return f"&sslmode=verify-ca&sslrootcert={quote_plus(ssl_ca)}"
+        return "&sslmode=require"
+    if ds.db_type == "mssql":
+        return "&encrypt=yes"
+    return ""
 
 
 def build_engine_from_record(ds) -> Engine:
@@ -37,15 +82,17 @@ def build_engine_from_record(ds) -> Engine:
     # W1 SQL 护栏：连接超时（秒）走 URL query 参数——pymysql/psycopg 都会把 query
     # 并入连接参数（connect_timeout 覆盖 TCP 握手/认证阶段）。SQLite 本地文件无连接超时。
     connect_timeout = _effective_connect_timeout(ds)
+    # Run43-A SSL/TLS：按 options.ssl_mode 追加连接加密参数（none 时为空串，行为与旧版一致）
+    ssl_query = _ssl_query_params(ds)
     if ds.db_type == "mysql":
-        url = f"mysql+pymysql://{user}:{passwd}@{ds.host}:{ds.port or 3306}/{quote_plus(ds.database)}?charset=utf8mb4&connect_timeout={connect_timeout}"
+        url = f"mysql+pymysql://{user}:{passwd}@{ds.host}:{ds.port or 3306}/{quote_plus(ds.database)}?charset=utf8mb4&connect_timeout={connect_timeout}{ssl_query}"
     elif ds.db_type == "postgresql":
-        url = f"postgresql+psycopg://{user}:{passwd}@{ds.host}:{ds.port or 5432}/{quote_plus(ds.database)}?connect_timeout={connect_timeout}"
+        url = f"postgresql+psycopg://{user}:{passwd}@{ds.host}:{ds.port or 5432}/{quote_plus(ds.database)}?connect_timeout={connect_timeout}{ssl_query}"
     elif ds.db_type == "mssql":
         # Run40-D SQL Server：pymssql 无 connect_timeout 参数名，等价语义是 login_timeout
         # （覆盖 TCP 握手/登录阶段，秒）；charset=utf8 让 FreeTDS 走 UTF-8 收发中文。
         # SQLAlchemy mssql+pymssql 方言会把 URL query 原样并入 pymssql.connect() 参数。
-        url = f"mssql+pymssql://{user}:{passwd}@{ds.host}:{ds.port or 1433}/{quote_plus(ds.database)}?charset=utf8&login_timeout={connect_timeout}"
+        url = f"mssql+pymssql://{user}:{passwd}@{ds.host}:{ds.port or 1433}/{quote_plus(ds.database)}?charset=utf8&login_timeout={connect_timeout}{ssl_query}"
     elif ds.db_type == "sqlite":
         url = f"sqlite:///{ds.options.get('path', ds.database)}"
     else:
