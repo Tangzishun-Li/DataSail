@@ -166,3 +166,63 @@ def list_table_structure(ds) -> list[dict[str, Any]]:
             row_count = None
         tables.append({"name": name, "row_count": row_count, "columns": columns})
     return tables
+
+
+class TableNotListedError(ValueError):
+    """Run52-B：表名不在数据源表清单白名单中（422）。"""
+
+
+class TableMissingError(RuntimeError):
+    """Run52-B：白名单命中但查询时表已不存在（404，表被并发删除的竞态）。"""
+
+
+def _json_scalar(value: Any) -> Any:
+    """Run52-B：预览单元格值转 JSON 可序列化标量。
+
+    None/str/int/float/bool 原样返回；bytes 按 UTF-8 解码（失败兜底 str）；
+    其余（datetime/date/Decimal/UUID 等）统一 str()。与引擎缓存层
+    _json_default 同思路，保证 FastAPI JSON 响应不因非标量值 500。
+    """
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, (bytes, bytearray)):
+        try:
+            return bytes(value).decode("utf-8")
+        except UnicodeDecodeError:
+            return str(value)
+    if isinstance(value, memoryview):
+        return _json_scalar(value.tobytes())
+    return str(value)
+
+
+def preview_table_rows(ds, table_name: str, limit: int = 50) -> dict[str, Any]:
+    """Run52-B：表数据预览——前 limit 行 + 总行数，纯 SELECT 不落任何历史。
+
+    安全：表名白名单 = list_table_structure 返回的表名（同一 inspector 来源，
+    仅列出的表可预览，杜绝注入）；SQL 中的表名一律用方言 identifier_preparer
+    引号转义（含空格/保留字的表名可正确执行）。
+    方言：mssql 用 SELECT TOP n（SQL Server 无 LIMIT），其余方言统一 LIMIT n。
+    total 复用 /tables 的 COUNT 口径（list_table_structure 的 row_count，
+    失败时为 None 不阻断）。
+    """
+    engine = build_engine_from_record(ds)
+    structure = list_table_structure(ds)
+    by_name = {t["name"]: t for t in structure}
+    if table_name not in by_name:
+        raise TableNotListedError(f"表「{table_name}」不在该数据源的表清单中（请先刷新表结构）")
+    quote = engine.dialect.identifier_preparer.quote
+    qname = quote(table_name)
+    if engine.dialect.name == "mssql":
+        sql = f"SELECT TOP {limit} * FROM {qname}"
+    else:
+        sql = f"SELECT * FROM {qname} LIMIT {limit}"
+    columns = [{"name": c["name"], "type": c["type"]} for c in by_name[table_name]["columns"]]
+    try:
+        with engine.connect() as conn:
+            rows = [[_json_scalar(v) for v in row] for row in conn.execute(text(sql)).fetchall()]
+    except Exception as exc:  # noqa: BLE001 —— 白名单命中但表已被并发删除等竞态
+        lowered = str(exc).lower()
+        if "no such table" in lowered or "doesn't exist" in lowered or "does not exist" in lowered:
+            raise TableMissingError(f"表「{table_name}」不存在或已被删除") from exc
+        raise
+    return {"columns": columns, "rows": rows, "total": by_name[table_name]["row_count"]}

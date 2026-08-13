@@ -610,6 +610,9 @@ export const dataSourceApi = {
   referencingFlows: (id: number) => api<{ id: number; name: string }[]>(`/api/datasources/${id}/flows`),
   tables: (id: number) =>
     api<{ tables: import('../types').TableSchema[]; mask_fields?: string[] }>(`/api/datasources/${id}/tables`),
+  /** Run52-B：表数据预览（前 limit 行 + 总行数；纯查询不落运行历史） */
+  previewTable: (id: number, table: string, limit = 50) =>
+    api<import('../types').TablePreview>(`/api/datasources/${id}/tables/${encodeURIComponent(table)}/preview?limit=${limit}`),
 }
 
 /** Run 13：Excel/CSV 文件资产（excel_source 节点数据来源） */
