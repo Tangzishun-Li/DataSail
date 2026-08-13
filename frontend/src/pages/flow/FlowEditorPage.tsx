@@ -3545,6 +3545,14 @@ function TestCasesDialog({
   const [acceptArm, setAcceptArm] = useState<null | 'single' | { row: number }>(null)
   /** 已采纳过的用例 id 集合（采纳后该行按钮隐藏，避免重复覆盖提示） */
   const [acceptedIds, setAcceptedIds] = useState<Set<number>>(new Set())
+  /* ---------- Run54-A：用例列表搜索 + 结果筛选（纯前端过滤，零后端改动） ---------- */
+  /** 搜索框即时值（防抖生效前先展示）；debouncedSearch 为 300ms 防抖后的生效词 */
+  const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  /** 结果筛选 tab：全部 / 通过 / 失败 / 从未跑过（last_pass: true=通过, false=失败, null=从未跑过） */
+  const [resultFilter, setResultFilter] = useState<'all' | 'passed' | 'failed' | 'never'>('all')
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
 
   const load = async () => {
     setErr('')
@@ -3558,6 +3566,53 @@ function TestCasesDialog({
   useEffect(() => {
     load()
   }, [flowId])
+
+  /* ---------- Run54-A：搜索防抖 300ms（≥1 字生效；清空即时恢复不等防抖） ---------- */
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search), 300)
+    return () => clearTimeout(t)
+  }, [search])
+
+  /** 筛选态标记：搜索词非空 或 非「全部」tab（空态「清除搜索与筛选」按钮判断依据） */
+  const filtering = search.trim() !== '' || resultFilter !== 'all'
+  /** 生效搜索词（trim + 小写，空串 = 全量） */
+  const searchTerm = debouncedSearch.trim().toLowerCase()
+  /** 过滤链：名称子串（大小写不敏感）→ 结果状态，AND 叠加 */
+  const filteredCases = useMemo(() => {
+    const rows = cases ?? []
+    return rows.filter((c) => {
+      if (searchTerm && !c.name.toLowerCase().includes(searchTerm)) return false
+      if (resultFilter === 'passed' && c.last_pass !== true) return false
+      if (resultFilter === 'failed' && c.last_pass !== false) return false
+      if (resultFilter === 'never' && c.last_pass !== null && c.last_pass !== undefined) return false
+      return true
+    })
+  }, [cases, searchTerm, resultFilter])
+
+  /** Run54-A：搜索/筛选变化时选中集只保留可见行（批量删除在筛选态下只删可见选中行） */
+  useEffect(() => {
+    setSelected((prev) => {
+      const visible = new Set(filteredCases.map((c) => c.id))
+      const next = new Set([...prev].filter((id) => visible.has(id)))
+      return next.size === prev.size ? prev : next
+    })
+  }, [filteredCases])
+
+  /** Run54-A：切换筛选/搜索后列表回第一屏 */
+  useEffect(() => {
+    listRef.current?.scrollTo({ top: 0 })
+  }, [resultFilter, debouncedSearch])
+
+  /** Run54-A：清空搜索（Esc / × 用；即时生效不等防抖） */
+  const clearSearch = () => {
+    setSearch('')
+    setDebouncedSearch('')
+  }
+  /** Run54-A：清空搜索与筛选（无命中空态按钮用，恢复全量） */
+  const clearSearchAndFilter = () => {
+    clearSearch()
+    setResultFilter('all')
+  }
 
   const saveCurrent = async () => {
     const n = name.trim()
@@ -3658,19 +3713,20 @@ function TestCasesDialog({
     })
   }
 
+  /** Run54-A：全选只作用于当前可见行（筛选态下不勾选被过滤行；选中集始终 ⊆ 可见行） */
   const toggleAll = () => {
     setSelected((prev) => {
-      if (prev.size === (cases?.length ?? 0) && prev.size > 0) return new Set()
-      return new Set((cases ?? []).map((c) => c.id))
+      if (prev.size === filteredCases.length && prev.size > 0) return new Set()
+      return new Set(filteredCases.map((c) => c.id))
     })
   }
 
-  // 全选 checkbox 的 indeterminate 态（部分选中时显示横杠）
+  // 全选 checkbox 的 indeterminate 态（部分选中时显示横杠；筛选态基于可见行）
   useEffect(() => {
     const el = selectAllRef.current
-    if (!el || !cases) return
-    el.indeterminate = selected.size > 0 && selected.size < cases.length
-  }, [selected, cases])
+    if (!el) return
+    el.indeterminate = selected.size > 0 && selected.size < filteredCases.length
+  }, [selected, filteredCases])
 
   const batchDelete = async () => {
     setBulking(true)
@@ -3896,6 +3952,71 @@ function TestCasesDialog({
           )}
         </div>
 
+        {/* Run54-A：用例列表搜索 + 结果筛选（搜索 ≥1 字防抖 300ms；筛选与搜索 AND 叠加；纯前端零后端改动） */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-0 flex-1">
+            <svg
+              className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              aria-hidden
+            >
+              <circle cx="11" cy="11" r="7" />
+              <path d="M21 21l-4.3-4.3" />
+            </svg>
+            <input
+              ref={searchInputRef}
+              data-testid="testcases-search"
+              className={`input h-8 w-full pl-7 text-xs ${search ? 'pr-7' : ''}`}
+              placeholder="搜索用例名称…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  if (search) e.stopPropagation() // Run54-A：输入中 Esc 只清搜索，不触发弹窗关闭
+                  clearSearch()
+                }
+              }}
+            />
+            {search && (
+              <button
+                type="button"
+                data-testid="testcases-search-clear"
+                onClick={clearSearch}
+                title="清空搜索"
+                aria-label="清空搜索"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+              >
+                <svg width="9" height="9" viewBox="0 0 9 9" fill="none">
+                  <path d="M2 2L7 7M7 2L2 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+              </button>
+            )}
+          </div>
+          <Segmented
+            value={resultFilter}
+            onChange={setResultFilter}
+            testIdPrefix="testcases-filter"
+            options={[
+              { value: 'all', label: '全部' },
+              { value: 'passed', label: '通过' },
+              { value: 'failed', label: '失败' },
+              { value: 'never', label: '从未跑过' },
+            ]}
+          />
+        </div>
+        {/* Run54-A：筛选计数（仅筛选态显示） */}
+        {filtering && (
+          <div data-testid="testcases-filter-count" className="text-[10px] text-[var(--text-3)]">
+            筛选出 {filteredCases.length} / 共 {cases?.length ?? 0} 个
+          </div>
+        )}
+
         {/* 用例列表 */}
         {cases === null &&
           (err ? <LoadError compact message={`用例加载失败：${err}`} onRetry={load} /> : <TableSkeleton rows={4} cols={3} />)}
@@ -3904,21 +4025,40 @@ function TestCasesDialog({
             还没有用例。先点「试运行」，再用上方输入框保存当前参数与输出。
           </div>
         )}
-        {cases !== null && cases.length > 0 && (
-          <div className="max-h-[40vh] overflow-y-auto rounded-md border border-[var(--border)]">
+        {/* Run54-A：搜索/筛选无命中空态——「清除搜索与筛选」一键恢复全量（仿 UsersPage Run24-E） */}
+        {cases !== null && cases.length > 0 && filtering && filteredCases.length === 0 && (
+          <div
+            data-testid="testcases-search-empty"
+            className="rounded-md border border-dashed border-[var(--border)] p-6 text-center text-xs text-[var(--text-3)]"
+          >
+            <div>
+              没有匹配的用例{search.trim() && <>（名称不含「{search.trim()}」）</>}，试试其他关键词或筛选。
+            </div>
+            <button
+              type="button"
+              data-testid="testcases-search-clear-all"
+              onClick={clearSearchAndFilter}
+              className="mt-2 rounded border border-[var(--border)] bg-[var(--bg-hover)] px-2 py-1 text-[11px] text-[var(--text-2)] transition-colors hover:text-[var(--text)]"
+            >
+              清除搜索与筛选
+            </button>
+          </div>
+        )}
+        {cases !== null && cases.length > 0 && filteredCases.length > 0 && (
+          <div ref={listRef} className="max-h-[40vh] overflow-y-auto rounded-md border border-[var(--border)]">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-[var(--border)] bg-[var(--bg2)] text-[10px] uppercase tracking-wider text-[var(--text-3)]">
                   <th className="w-8 px-2 py-2">
-                    {/* Run47-E：全选（部分选中显示 indeterminate 横杠） */}
+                    {/* Run47-E：全选（部分选中显示 indeterminate 横杠）；Run54-A：仅作用于可见行 */}
                     <input
                       ref={selectAllRef}
                       type="checkbox"
-                      checked={cases.length > 0 && selected.size === cases.length}
+                      checked={filteredCases.length > 0 && selected.size === filteredCases.length}
                       onChange={toggleAll}
                       data-testid="testcases-select-all"
                       className="accent-[var(--primary)]"
-                      title="全选/取消全选"
+                      title="全选/取消全选（当前筛选可见行）"
                     />
                   </th>
                   <th className="px-3 py-2 font-medium">用例</th>
@@ -3929,7 +4069,7 @@ function TestCasesDialog({
                 </tr>
               </thead>
               <tbody>
-                {cases.map((c) => (
+                {filteredCases.map((c) => (
                   <tr key={c.id} className={`border-b border-[var(--border)] last:border-0 ${selected.has(c.id) ? 'bg-[var(--primary)]/5' : ''}`}>
                     <td className="px-2 py-2">
                       <input
