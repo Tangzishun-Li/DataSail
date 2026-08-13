@@ -136,14 +136,16 @@ export default function NodePalette() {
       onDragOver={(e) => e.preventDefault()}
       onDrop={onDrop}
     >
-      <div className="border-b border-[var(--border)] p-3">
+      <div className="ds-panel-head border-b border-transparent p-3">
         <div className="mb-2 flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text)]">
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" className="text-[var(--text-3)]">
-              <rect x="1.5" y="1.5" width="4" height="4" rx="1" stroke="currentColor" strokeWidth="1.2" />
-              <rect x="6.5" y="6.5" width="4" height="4" rx="1" stroke="currentColor" strokeWidth="1.2" />
-              <path d="M5.5 3.5h1.5a1.5 1.5 0 0 1 1.5 1.5v1.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-            </svg>
+            <span className="flex h-5 w-5 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--bg2)] text-[var(--text-3)]">
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+                <rect x="1.5" y="1.5" width="4" height="4" rx="1" stroke="currentColor" strokeWidth="1.2" />
+                <rect x="6.5" y="6.5" width="4" height="4" rx="1" stroke="currentColor" strokeWidth="1.2" />
+                <path d="M5.5 3.5h1.5a1.5 1.5 0 0 1 1.5 1.5v1.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+              </svg>
+            </span>
             节点库
           </div>
           {Object.keys(usage).length > 0 && (
@@ -220,7 +222,7 @@ export default function NodePalette() {
                       onDragStart={(e) => onDragStart(e, type)}
                       onDragEnd={() => setDragging(null)}
                       onClick={() => addNode(type)}
-                      className={`card card-hover cursor-grab select-none px-3 py-2 active:cursor-grabbing motion-reduce:transition-none ${
+                      className={`card card-hover relative cursor-grab select-none overflow-hidden px-3 py-2 active:cursor-grabbing motion-reduce:transition-none ${
                         floated ? 'ds-slide-up' : ''
                       } ${
                         dragging
@@ -231,16 +233,29 @@ export default function NodePalette() {
                       }`}
                       title={`点击添加到画布，或拖拽到指定位置（${meta.description}）`}
                     >
+                      <span
+                        aria-hidden
+                        className="absolute inset-y-0 left-0 w-[3px]"
+                        style={{ background: meta.color, opacity: 0.72 }}
+                      />
                       <div className="flex items-center gap-2">
                         {/* 节点库条目 14px 线性 SVG 图标（与画布节点卡片同源，随节点类型色渲染；无对应图标的类型用默认方块占位） */}
-                        <span className="flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden="true">
+                        <span
+                          className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[7px]"
+                          style={{
+                            color: meta.color,
+                            background: `${meta.color}18`,
+                            border: `1px solid ${meta.color}33`,
+                          }}
+                          aria-hidden="true"
+                        >
                           {NODE_ICONS[type] ? (
                             <svg
-                              width="14"
-                              height="14"
+                              width="13"
+                              height="13"
                               viewBox="0 0 14 14"
                               fill="none"
-                              stroke={meta.color}
+                              stroke="currentColor"
                               strokeWidth="1.4"
                               strokeLinecap="round"
                               strokeLinejoin="round"
@@ -276,10 +291,19 @@ export default function NodePalette() {
           )
         })}
         {query && !ORDER.some((c) => groups[c].length) && (
-          <div className="px-2 py-6 text-center text-xs text-[var(--text-3)]">未找到匹配的节点</div>
+          <div className="flex flex-col items-center gap-2 px-3 py-8 text-center">
+            <span className="flex h-9 w-9 items-center justify-center rounded-full border border-dashed border-[var(--border)] text-[var(--text-3)]">
+              <svg width="14" height="14" viewBox="0 0 12 12" fill="none">
+                <circle cx="5.2" cy="5.2" r="3.4" stroke="currentColor" strokeWidth="1.2" />
+                <path d="M7.8 7.8L10.2 10.2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+              </svg>
+            </span>
+            <div className="text-xs text-[var(--text-3)]">未找到匹配的节点</div>
+            <div className="text-[10px] text-[var(--text-3)]">试试类型名或描述，如「查询」「转换」</div>
+          </div>
         )}
       </div>
-      <div className="border-t border-[var(--border)] p-3">
+      <div className="border-t border-[var(--border)] bg-[color-mix(in_srgb,var(--bg2)_45%,transparent)] p-3">
         {dragging ? (
           <div className="ds-pop flex items-center gap-1.5 rounded-md border border-[color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[var(--accent-soft)] px-2.5 py-2 text-[11px] text-[var(--text-info)] motion-reduce:animate-none">
             <svg width="11" height="11" viewBox="0 0 12 12" fill="none" className="shrink-0">

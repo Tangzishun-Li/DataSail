@@ -13,6 +13,7 @@ import type { RecentSql } from '../lib/recentSqls'
 import { toast } from '../lib/toast'
 import { Modal, MultiSelect, Segmented, Select, Toggle } from './ui'
 import { Skeleton } from '../lib/motion'
+import { NodeIcon, nodeAccent } from './FlowNodeCard'
 
 interface Props {
   nodes: Node[]
@@ -1958,13 +1959,21 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
   if (!node && !edge) {
     return (
       <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-panel)]">
-        <div className="border-b border-[var(--border)] px-4 py-3">
-          <div className="text-[13px] font-semibold text-[var(--text)]">属性</div>
+        <div className="ds-panel-head border-b border-transparent px-4 py-3">
+          <div className="flex items-center gap-2">
+            <span className="flex h-5 w-5 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--bg2)] text-[var(--text-3)]">
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+                <rect x="1.5" y="2" width="9" height="8" rx="1.4" stroke="currentColor" strokeWidth="1.2" />
+                <path d="M3.5 5h5M3.5 7.2h3.2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+              </svg>
+            </span>
+            <div className="text-[13px] font-semibold text-[var(--text)]">属性</div>
+          </div>
         </div>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4">
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-2 text-center">
-            <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--bg-card)] shadow-[var(--shadow-low)]">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" className="text-[var(--text-3)]">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--bg-card)] shadow-[var(--shadow-low)]">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" className="text-[var(--text-3)]">
                 <rect x="4" y="4" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
                 <rect x="13" y="13" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
                 <path d="M11 7.5h2a3 3 0 0 1 3 3v2.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
@@ -2007,9 +2016,16 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
   if (edge) {
     return (
       <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-panel)]">
-        <div className="border-b border-[var(--border)] px-4 py-3">
-          <div className="text-[13px] font-semibold text-[var(--text)]">连线属性</div>
-          <div className="mt-0.5 font-mono text-[11px] text-[var(--text-3)]">
+        <div className="ds-panel-head border-b border-transparent px-4 py-3">
+          <div className="flex items-center gap-2">
+            <span className="flex h-5 w-5 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--bg2)] text-[var(--text-3)]">
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+                <path d="M2 6h8M8 3.5L10.5 6 8 8.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </span>
+            <div className="text-[13px] font-semibold text-[var(--text)]">连线属性</div>
+          </div>
+          <div className="mt-1.5 truncate font-mono text-[11px] text-[var(--text-3)]">
             {edge.source} → {edge.target}
           </div>
         </div>
@@ -2041,11 +2057,8 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
 
   return (
     <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-panel)]">
-      <div className="flex items-center gap-2 border-b border-[var(--border)] px-4 py-3">
-        <span
-          className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
-          style={{ background: meta.color, boxShadow: `0 0 8px ${meta.color}66` }}
-        />
+      <div className="ds-panel-head flex items-center gap-2 border-b border-transparent px-4 py-3">
+        <NodeIcon type={nodeType} accent={nodeAccent(nodeType)} />
         <span className="truncate text-[13px] font-semibold text-[var(--text)]">节点属性</span>
         <span className="badge ml-auto shrink-0 !text-[10px]">{meta.label}</span>
       </div>
@@ -2265,7 +2278,7 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
           </button>
         )}
       </div>
-      <div className="border-t border-[var(--border)] p-3">
+      <div className="border-t border-[var(--border)] bg-[color-mix(in_srgb,var(--bg2)_40%,transparent)] p-3">
         <button onClick={onDelete} className="btn btn-danger w-full justify-center">
           删除节点
         </button>

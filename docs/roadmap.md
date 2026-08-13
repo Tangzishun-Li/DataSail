@@ -70,6 +70,12 @@
 
 ---
 
+## 五、知识工作区（方案已立，未排期实施）
+
+详见 [`docs/knowledge-workspace/`](knowledge-workspace/README.md)（2026-08-13）：保留 DataSail 数据流本体，自建文档/知识文件/链接图，AFFiNE 仅作可选旁路。AFFiNE 为 open-core（编辑器 MIT，后端 EE，OctoBase AGPL），**不把对方云或 EE 后端当自己的库**。
+
+---
+
 ## 附：归档说明
 
 - 本清单只收录「有意义但暂不排期」的展望；已落地能力见 README「阶段状态」。

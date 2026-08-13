@@ -75,6 +75,17 @@
   --text-xl: 18px;
   --text-2xl: 24px;
 
+  /* ---- 图标阶梯（导航 / 操作 / 工具 / 热区） ---- */
+  --icon-nav: 16px;
+  --icon-action: 20px;
+  --icon-tool: 14px;
+  --icon-hotzone: 24px;
+
+  /* ---- 画布点阵 / HUD（随主题覆盖） ---- */
+  --canvas-dot: #2e2e35;
+  --canvas-line: rgba(255, 255, 255, 0.035);
+  --canvas-hud-bg: rgba(28, 28, 31, 0.78);
+
   /* ---- 间距（4px 网格） ---- */
   --space-1: 4px;
   --space-2: 8px;
@@ -175,6 +186,11 @@ html[data-theme='light'] {
 
   /* ---- 毛玻璃（白玻璃） ---- */
   --glass-bg: rgba(255, 255, 255, 0.78);
+
+  /* ---- 画布点阵 / HUD（浅底加深点，避免亮色下点阵消失） ---- */
+  --canvas-dot: #c4c4cc;
+  --canvas-line: rgba(0, 0, 0, 0.055);
+  --canvas-hud-bg: rgba(255, 255, 255, 0.84);
 }
 
 /* 亮色下毛玻璃描边 / 橙色徽章文字：玻璃类边框改黑系淡边，badge-orange 加深可读 */
@@ -328,6 +344,60 @@ kbd {
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     box-shadow: var(--shadow-low);
+  }
+
+  /* 编辑器侧栏：顶部分层高光 + 底部分隔，避免纯色块发闷 */
+  .ds-panel-head {
+    position: relative;
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--bg2) 78%, transparent) 0%,
+      transparent 100%
+    );
+  }
+  .ds-panel-head::after {
+    content: "";
+    position: absolute;
+    inset-inline: 12px;
+    bottom: 0;
+    height: 1px;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      var(--border) 12%,
+      var(--border) 88%,
+      transparent
+    );
+  }
+
+  /* 画布底部状态条（节点数 / 选中 / 缩放） */
+  .ds-canvas-hud {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--canvas-hud-bg);
+    box-shadow: var(--shadow-low);
+    backdrop-filter: blur(12px) saturate(140%);
+    -webkit-backdrop-filter: blur(12px) saturate(140%);
+    color: var(--text-3);
+    font-size: var(--text-xs);
+    letter-spacing: 0.02em;
+    pointer-events: none;
+    user-select: none;
+  }
+  .ds-canvas-hud b {
+    color: var(--text-2);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .ds-canvas-hud i {
+    width: 1px;
+    height: 10px;
+    background: var(--border);
+    font-style: normal;
   }
 
   /* 毛玻璃面板（新增） */
@@ -1185,6 +1255,18 @@ kbd {
 .react-flow {
   background: var(--bg0);
 }
+.ds-flow-canvas::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background: radial-gradient(
+    120% 90% at 50% 42%,
+    transparent 58%,
+    color-mix(in srgb, var(--bg0) 42%, transparent) 100%
+  );
+}
 .react-flow__attribution {
   background: transparent;
   color: var(--text-3);
@@ -1218,6 +1300,26 @@ kbd {
 }
 .react-flow__minimap-mask {
   fill: rgba(21, 21, 23, 0.75);
+}
+
+/* 折叠页签：纵向文字 + 顶部高光，与侧栏开合动画配套 */
+.ds-side-tab {
+  position: relative;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg2) 70%, transparent) 0%,
+    var(--bg1) 28%
+  );
+}
+.ds-side-tab::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  inset-inline: 4px;
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  opacity: 0.55;
 }
 .react-flow__edge-path {
   stroke: #55555e;
@@ -1267,8 +1369,16 @@ html[data-theme='light'] .react-flow__edge-path {
   stroke: #c9c9d4;
 }
 html[data-theme='light'] .react-flow__minimap-mask {
-  fill: rgba(0, 0, 0, 0.15);
+  fill: rgba(0, 0, 0, 0.12);
 }
 html[data-theme='light'] .react-flow__minimap-node {
   fill: #a9abb8;
+}
+html[data-theme='light'] .react-flow__controls-button {
+  background: var(--bg1);
+}
+html[data-theme='light'] .ds-flow-canvas .react-flow__minimap {
+  background: rgba(255, 255, 255, 0.94);
+  border-color: var(--border);
+  box-shadow: var(--shadow-md);
 }

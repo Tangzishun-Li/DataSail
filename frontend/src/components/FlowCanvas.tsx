@@ -148,9 +148,9 @@ function ensureCanvasStyles() {
 /* ---- UI-T6 小地图：圆角 + 主题边框/阴影（替代内联 !important 工具类） ---- */
 .ds-flow-canvas .react-flow__minimap {
   border-radius: 14px;
-  border-color: #3a3a41;
-  background: rgba(28, 28, 31, 0.95);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  border-color: var(--border);
+  background: var(--bg1);
+  box-shadow: var(--shadow-md);
 }
 /* ---- Run20-A 拖动对齐辅助线：--accent 半透明细线，不拦截指针。
    ViewportPortal 渲染在视口变换层（.react-flow__viewport-portal）内：
@@ -2713,7 +2713,7 @@ export default function FlowCanvas({
             {palette.phase === 'closed' ? (
               <button
                 onClick={palette.open}
-                className="group flex h-full w-7 flex-col items-center gap-2 border-r border-[var(--border)] bg-[var(--bg1)] py-2 text-[var(--text-3)] transition-colors hover:text-[var(--text)]"
+                className="ds-side-tab group flex h-full w-7 flex-col items-center gap-2 border-r border-[var(--border)] py-2 text-[var(--text-3)] transition-colors hover:bg-[var(--bg2)] hover:text-[var(--text)]"
                 title="展开节点库"
                 aria-label="展开节点库"
               >
@@ -2814,11 +2814,11 @@ export default function FlowCanvas({
              点阵（默认，单层 16px 圆点）/ 网格（保留原有双层：64px 细线 + 16px 圆点）/ 无 */}
           {canvasBg === 'grid' ? (
             <>
-              <Background id="ds-bg-lines" variant={BackgroundVariant.Lines} gap={64} lineWidth={1} color="rgba(255,255,255,0.035)" />
-              <Background id="ds-bg-dots" variant={BackgroundVariant.Dots} gap={16} size={1} color="#2e2e35" />
+              <Background id="ds-bg-lines" variant={BackgroundVariant.Lines} gap={64} lineWidth={1} color="var(--canvas-line)" />
+              <Background id="ds-bg-dots" variant={BackgroundVariant.Dots} gap={16} size={1} color="var(--canvas-dot)" />
             </>
           ) : canvasBg === 'dots' ? (
-            <Background id="ds-bg-dots" variant={BackgroundVariant.Dots} gap={16} size={1} color="#2e2e35" />
+            <Background id="ds-bg-dots" variant={BackgroundVariant.Dots} gap={16} size={1} color="var(--canvas-dot)" />
           ) : null}
           {/* 问题10：自定义中文缩放控件（放大 / 缩小 / 适应画布 + C1 缩放百分比显示与预设），替代默认英文 Controls */}
           <div className="ds-zoom-controls">
@@ -2907,6 +2907,32 @@ export default function FlowCanvas({
             </div>
           )}
         </ReactFlow>
+
+        {nodeCount > 0 && (
+          <div className="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2">
+            <div className="ds-canvas-hud" data-testid="ds-canvas-hud">
+              <span>
+                节点 <b>{nodeCount}</b>
+              </span>
+              <i />
+              <span>
+                连线 <b>{edgeCount}</b>
+              </span>
+              {multiSelNodes.length > 0 && (
+                <>
+                  <i />
+                  <span>
+                    选中 <b>{multiSelNodes.length}</b>
+                  </span>
+                </>
+              )}
+              <i />
+              <span>
+                <b>{Math.round(zoomPct)}%</b>
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* Run22-C：多选 ≥2 节点 → 选区上方浮动对齐/分布工具栏（一键作用于整个选区）。
          * 渲染在画布容器内（flowToScreenPosition 屏幕坐标），zIndex 高于节点层；
@@ -3333,14 +3359,14 @@ export default function FlowCanvas({
             }`}
           >
             <div
-              className={`pointer-events-auto relative mx-6 w-[340px] rounded-2xl border border-[#3b82f6]/30 bg-[var(--bg1)] p-px shadow-2xl ${
+              className={`pointer-events-auto relative mx-6 w-[360px] rounded-2xl border border-[var(--border-accent)] bg-[var(--bg1)] p-px shadow-[var(--shadow-high)] ${
                 nodeCount === 0 ? 'ds-pop' : ''
               }`}
             >
               <div className="rounded-[15px] bg-[var(--bg1)]/95 p-6 text-center">
-                <div className="ds-guide-glow mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#3b82f6]/25 ring-1 ring-[#3b82f6]/30">
+                <div className="ds-guide-glow mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-soft)] ring-1 ring-[var(--border-accent)]">
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-                    <path d="M4 17 L10 7 L15 13 L20 5" stroke="#93c5fd" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d="M4 17 L10 7 L15 13 L20 5" stroke="var(--text-info)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
                 </div>
                 <div className="text-sm font-semibold text-[var(--text)]">从左侧节点库拖入「数据查询」开始你的第一条数据流</div>
@@ -3350,7 +3376,7 @@ export default function FlowCanvas({
                 <div className="mt-4 space-y-2.5">
                   <button
                     onClick={() => window.dispatchEvent(new CustomEvent('datasail:apply-template', { detail: 'query-filter-output' }))}
-                    className="w-full rounded-lg bg-[#2563eb] px-3 py-2 text-xs font-semibold text-white shadow-lg shadow-[#3b82f6]/20 transition-all hover:brightness-110 hover:shadow-[#3b82f6]/35 active:scale-[0.98]"
+                    className="w-full rounded-lg bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white shadow-[var(--shadow-glow)] transition-all hover:bg-[var(--accent-hover)] active:scale-[0.98]"
                   >
                     使用示例模板（查询 → 过滤 → 输出）
                   </button>
@@ -3368,7 +3394,7 @@ export default function FlowCanvas({
                   </p>
                 </div>
                 {/* M7：模板胶囊行（小入口，样式复用 EmptyState capsuleClass；事件由 FlowEditorPage 统一处理） */}
-                <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 border-t border-[#2e2e35] pt-3">
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 border-t border-[var(--border)] pt-3">
                   <button
                     type="button"
                     className={capsuleClass}
@@ -3525,7 +3551,7 @@ export default function FlowCanvas({
             {panel.phase === 'closed' ? (
               <button
                 onClick={panel.open}
-                className="group flex h-full w-7 flex-col items-center gap-2 border-l border-[var(--border)] bg-[var(--bg1)] py-2 text-[var(--text-3)] transition-colors hover:text-[var(--text)]"
+                className="ds-side-tab group flex h-full w-7 flex-col items-center gap-2 border-l border-[var(--border)] py-2 text-[var(--text-3)] transition-colors hover:bg-[var(--bg2)] hover:text-[var(--text)]"
                 title="展开属性面板"
                 aria-label="展开属性面板"
               >
