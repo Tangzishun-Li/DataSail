@@ -97,6 +97,7 @@ function PreviewBlock({ preview }: { preview: any }) {
       resizable
       columnToggle
       storageKey="run-detail-preview"
+      exportVisible
       maxHeight={320}
       emptyText="无输出记录"
       // Run40-E：脱敏列清单透传（output_preview 保留 _masked_columns）——列头 🔒 提示
@@ -401,7 +402,8 @@ export default function RunDetailDrawer({
   const hasFullOutput = output !== undefined && output !== null
 
   // I4 导出：blob 下载 run_{id}.{ext}；快照截断时按响应头提示「结果过大仅导出预览」。
-  // Run37-E：两按钮收敛为「导出结果」格式下拉（CSV/Excel/JSON），xlsx 文件名/类型跟随格式。
+  // Run37-E：两按钮收敛为「导出全量」格式下拉（CSV/Excel/JSON），xlsx 文件名/类型跟随格式。
+  // Run55-E：与预览表工具条「导出当前 N 行」（前端筛选/排序/列显隐所见即所导）并存，互不影响。
   const [exporting, setExporting] = useState<'csv' | 'json' | 'xlsx' | null>(null)
   const exportLabel: Record<'csv' | 'json' | 'xlsx', string> = { csv: 'CSV', xlsx: 'Excel', json: 'JSON' }
   const doExport = async (fmt: 'csv' | 'json' | 'xlsx') => {
@@ -569,7 +571,7 @@ export default function RunDetailDrawer({
                     )}
                   </div>
 
-                  {/* L5 重新运行 + I4 导出结果（各自按快照条件显示；重跑以最新已发布版本执行） */}
+                  {/* L5 重新运行 + I4 导出全量（各自按快照条件显示；重跑以最新已发布版本执行） */}
                   {(hasParamsSnapshot || run.has_snapshot) && (
                     <div className="flex items-center justify-end gap-2">
                       {hasParamsSnapshot && (
@@ -584,7 +586,7 @@ export default function RunDetailDrawer({
                       {run.has_snapshot && (
                         <Menu
                           testId="run-export-btn"
-                          label={exporting ? '导出中…' : '导出结果'}
+                          label={exporting ? '导出中…' : '导出全量'}
                           disabled={exporting !== null}
                           width={128}
                           items={[
