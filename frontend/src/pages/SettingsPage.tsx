@@ -112,6 +112,14 @@ function sessionTtlLabel(minutes: number): string {
   return SESSION_TTL_OPTIONS.find((o) => o.value === minutes)?.label ?? `${minutes} 分钟`
 }
 
+/** Run52-E 通知免打扰：时段时间选项（30 分钟粒度，0-1439 全覆盖） */
+const QUIET_TIME_OPTIONS: number[] = Array.from({ length: 48 }, (_, i) => i * 30)
+
+/** Run52-E：分钟数 → HH:MM（本地时间展示，如 1320 → "22:00"） */
+function fmtMin(min: number): string {
+  return `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`
+}
+
 /** 后端 422/409 的 detail 可能是逐条错误数组：统一转成可读的字符串列表 */
 function fmtErr(err: any): string[] {
   const m = err?.message
@@ -1009,6 +1017,55 @@ export default function SettingsPage() {
     }
   }
 
+  /* ---------- Run52-E 通知免打扰时段（用户级；开启后时段内静默成功类通知，失败必达） ---------- */
+  const [quietEnabled, setQuietEnabled] = useState(false)
+  const [quietStart, setQuietStart] = useState(22 * 60) // 默认 22:00
+  const [quietEnd, setQuietEnd] = useState(7 * 60) // 默认 07:00（跨午夜示例）
+  const [savingQuiet, setSavingQuiet] = useState(false)
+
+  // 进入通知 tab 时加载当前偏好（两字段都有 = 开启）
+  useEffect(() => {
+    if (tab !== 'notify') return
+    let cancelled = false
+    meApi
+      .getNotifyPreferences()
+      .then((r) => {
+        if (cancelled) return
+        if (r.quiet_start_min != null && r.quiet_end_min != null) {
+          setQuietEnabled(true)
+          setQuietStart(r.quiet_start_min)
+          setQuietEnd(r.quiet_end_min)
+        } else {
+          setQuietEnabled(false)
+        }
+      })
+      .catch(() => {
+        /* 非关键展示，加载失败保持默认（保存时会重新拉取校验） */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [tab])
+
+  const saveQuietPrefs = async () => {
+    setSavingQuiet(true)
+    try {
+      const r = await meApi.setNotifyPreferences({
+        quiet_start_min: quietEnabled ? quietStart : null,
+        quiet_end_min: quietEnabled ? quietEnd : null,
+      })
+      if (r.quiet_start_min != null && r.quiet_end_min != null) {
+        toast.success(`免打扰已开启：${fmtMin(r.quiet_start_min)} – ${fmtMin(r.quiet_end_min)}（期间成功类通知静默，失败仍送达）`)
+      } else {
+        toast.success('通知免打扰已关闭，所有通知照常送达')
+      }
+    } catch (e: any) {
+      toast.error(`保存失败：${e.message}`)
+    } finally {
+      setSavingQuiet(false)
+    }
+  }
+
   return (
     <div className="mx-auto max-w-4xl p-6">
       <h1 className="text-lg font-bold text-[var(--text)]">设置</h1>
@@ -1243,6 +1300,63 @@ export default function SettingsPage() {
                     title="系统通知提醒"
                   />
                 </div>
+              </div>
+              {/* Run52-E：通知免打扰时段（用户级；开启后时段内成功类通知静默，失败必达） */}
+              <div className="card grid gap-3 p-5" data-testid="run52e-quiet-card">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[13px] font-medium text-[var(--text)]">通知免打扰</div>
+                    <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                      在设定时段内暂停成功类站内通知（如调度运行成功提示）；失败与系统类通知始终送达，
+                      不会静默吞掉。起止按本地时间，支持跨午夜（如 22:00 – 07:00）。
+                    </div>
+                  </div>
+                  <Toggle checked={quietEnabled} onChange={setQuietEnabled} title="通知免打扰" />
+                </div>
+                {quietEnabled ? (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <select
+                      className="input w-28"
+                      value={quietStart}
+                      onChange={(e) => setQuietStart(Number(e.target.value))}
+                      disabled={savingQuiet}
+                      data-testid="run52e-quiet-start"
+                      aria-label="免打扰开始时间"
+                    >
+                      {QUIET_TIME_OPTIONS.map((m) => (
+                        <option key={m} value={m}>
+                          {fmtMin(m)}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="text-xs text-[var(--text-3)]">至</span>
+                    <select
+                      className="input w-28"
+                      value={quietEnd}
+                      onChange={(e) => setQuietEnd(Number(e.target.value))}
+                      disabled={savingQuiet}
+                      data-testid="run52e-quiet-end"
+                      aria-label="免打扰结束时间"
+                    >
+                      {QUIET_TIME_OPTIONS.map((m) => (
+                        <option key={m} value={m}>
+                          {fmtMin(m)}
+                        </option>
+                      ))}
+                    </select>
+                    <button className="btn btn-primary" onClick={saveQuietPrefs} disabled={savingQuiet}>
+                      {savingQuiet ? '保存中…' : '保存'}
+                    </button>
+                    <span className="text-xs text-[var(--text-3)]">保存后立即生效</span>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button className="btn btn-primary" onClick={saveQuietPrefs} disabled={savingQuiet}>
+                      {savingQuiet ? '保存中…' : '保存'}
+                    </button>
+                    <span className="text-xs text-[var(--text-3)]">已关闭：所有通知照常送达</span>
+                  </div>
+                )}
               </div>
               {/* Run41-E：行数差异告警阈值（系统级，仅管理员；0 = 关闭；保存即生效） */}
               {isAdmin && (
