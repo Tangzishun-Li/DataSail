@@ -3491,6 +3491,14 @@ const IconCopy = ({ className = '' }: { className?: string }) => (
   </svg>
 )
 
+/** Run54-B：编辑用例入口图标（铅笔，同 lucide pencil；与历史/复制图标同区域） */
+const IconEdit = ({ className = '' }: { className?: string }) => (
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" />
+    <path d="m15 5 4 4" />
+  </svg>
+)
+
 type TestCaseItem = {
   id: number
   name: string
@@ -3539,6 +3547,13 @@ function TestCasesDialog({
   const [flowHistoryErr, setFlowHistoryErr] = useState('')
   /* ---------- Run50-D：复制用例（单条足够；复制中禁用该行按钮防重复点击） ---------- */
   const [duping, setDuping] = useState<number | null>(null)
+  /* ---------- Run54-B：编辑用例（改名/改参数/改期望，PATCH /api/testcases/{id}） ---------- */
+  const [editCase, setEditCase] = useState<TestCaseItem | null>(null) // 编辑目标（null = 未打开）
+  const [editName, setEditName] = useState('')
+  const [editParamsText, setEditParamsText] = useState('')
+  const [editExpectedText, setEditExpectedText] = useState('')
+  const [editErr, setEditErr] = useState('')
+  const [editSaving, setEditSaving] = useState(false)
   /* ---------- Run53-A：采纳实际输出为期望——单用例运行结果展示区 + 内联确认态 ---------- */
   const [lastRun, setLastRun] = useState<{ id: number; name: string; pass: boolean; detail?: string; error?: string; actual?: any } | null>(null)
   /** 内联确认武装：null=未武装；'single'=单用例结果区的按钮；{row: id}=回归明细某行 */
@@ -3700,6 +3715,64 @@ function TestCasesDialog({
       setErr(e.message || '复制失败')
     } finally {
       setDuping(null)
+    }
+  }
+
+  /* ---------- Run54-B：编辑用例——改名/改参数/改期望（PATCH /api/testcases/{id}） ---------- */
+  const openEdit = (c: TestCaseItem) => {
+    setEditCase(c)
+    setEditName(c.name)
+    setEditParamsText(JSON.stringify(c.params || {}, null, 2))
+    // 期望 null = 无期望：显示为空；保存时留空即清空期望
+    setEditExpectedText(c.expected == null ? '' : JSON.stringify(c.expected, null, 2))
+    setEditErr('')
+  }
+
+  const saveEdit = async () => {
+    if (!editCase) return
+    const n = editName.trim()
+    if (!n) {
+      setEditErr('请输入用例名称')
+      return
+    }
+    // 参数 JSON 解析（同创建用例口径：必须为 JSON 对象；空/空对象允许）
+    let params: Record<string, any> = {}
+    const paramsText = editParamsText.trim()
+    if (paramsText) {
+      try {
+        const parsed = JSON.parse(paramsText)
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          setEditErr('参数必须是 JSON 对象（如 {"a": 1}），数组/标量不允许')
+          return
+        }
+        params = parsed
+      } catch (e: any) {
+        setEditErr(`参数 JSON 解析失败：${e.message}`)
+        return
+      }
+    }
+    // 期望 JSON：留空 = 清空期望（expected=null 落库）；否则须为合法 JSON
+    let expected: any = null
+    const expectedText = editExpectedText.trim()
+    if (expectedText) {
+      try {
+        expected = JSON.parse(expectedText)
+      } catch (e: any) {
+        setEditErr(`期望 JSON 解析失败：${e.message}`)
+        return
+      }
+    }
+    setEditSaving(true)
+    setEditErr('')
+    try {
+      await testcaseApi.patch(editCase.id, { name: n, params, expected })
+      flash(true, `已更新用例「${n}」`)
+      setEditCase(null) // 保存成功即关闭弹窗（取消/关闭不落库）
+      await load() // 刷新列表：新名称/参数/期望行数即时可见
+    } catch (e: any) {
+      flash(false, `保存失败：${e.message}`) // 透出后端 detail（如「用例名称不能为空」）
+    } finally {
+      setEditSaving(false)
     }
   }
 
@@ -4108,6 +4181,16 @@ function TestCasesDialog({
                       <button onClick={() => runOne(c.id)} className="btn px-2 py-1 text-[10px]" data-testid={`testcases-run-${c.id}`}>
                         运行
                       </button>
+                      {/* Run54-B：编辑用例——改名/改参数/改期望（PATCH；后端不动 last_pass/last_run_at） */}
+                      <button
+                        onClick={() => openEdit(c)}
+                        className="btn btn-ghost px-1.5 py-1 text-[10px]"
+                        data-testid={`testcases-edit-${c.id}`}
+                        title="编辑用例：改名 / 改参数 / 改期望"
+                        aria-label={`编辑用例「${c.name}」`}
+                      >
+                        <IconEdit className="!h-3 !w-3" />
+                      </button>
                       {/* Run49-D：运行历史（最近 20 次，倒序；成败/行数/耗时/错误摘要） */}
                       <button
                         onClick={() => openCaseHistory(c)}
@@ -4318,6 +4401,81 @@ function TestCasesDialog({
                 </div>
               </div>
             )}
+          </Modal>
+        )}
+
+        {/* Run54-B：编辑用例弹窗——改名/改参数/改期望（PATCH；取消/关闭不落库） */}
+        {editCase && (
+          <Modal
+            title={`编辑用例：${editCase.name}`}
+            width={560}
+            stopKeyPropagation
+            onClose={() => {
+              if (!editSaving) setEditCase(null) // 保存中禁止关闭，防半途丢状态
+            }}
+          >
+            <div className="space-y-3">
+              <p className="text-xs text-[var(--text-3)]">
+                修改后保存即生效；不影响上次运行结果（last_pass / last_run_at 保留，后端 PATCH 不动结果字段）。
+              </p>
+              {editErr && (
+                <div className="rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--text-danger)]" data-testid="testcases-edit-err">
+                  {editErr}
+                </div>
+              )}
+              <div>
+                <div className="label !mb-1.5">用例名称（必填）</div>
+                <input
+                  className="input w-full text-xs"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  data-testid="testcases-edit-name"
+                  placeholder="用例名称（如：默认参数、北上广过滤）"
+                />
+              </div>
+              <div>
+                <div className="label !mb-1.5">参数 JSON</div>
+                <textarea
+                  className="input min-h-[72px] w-full resize-y font-mono text-[11px]"
+                  rows={4}
+                  value={editParamsText}
+                  onChange={(e) => setEditParamsText(e.target.value)}
+                  data-testid="testcases-edit-params"
+                  placeholder='{"city": "广州"}'
+                />
+                <div className="mt-1 text-[10px] text-[var(--text-3)]">
+                  留空 = 空对象；须为合法 JSON 对象（数组/标量不允许，同创建用例口径）
+                </div>
+              </div>
+              <div>
+                <div className="label !mb-1.5">期望值 JSON</div>
+                <textarea
+                  className="input min-h-[72px] w-full resize-y font-mono text-[11px]"
+                  rows={4}
+                  value={editExpectedText}
+                  onChange={(e) => setEditExpectedText(e.target.value)}
+                  data-testid="testcases-edit-expected"
+                  placeholder='与输出节点形状一致：{"records": [...], "count": N} 或裸列表；留空 = 清空期望'
+                />
+                <div className="mt-1 text-[10px] text-[var(--text-3)]">
+                  原期望为空（null）时此处显示为空；留空保存即清空期望（下次回归无对比基线）
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  onClick={() => {
+                    if (!editSaving) setEditCase(null)
+                  }}
+                  className="btn text-[11px]"
+                  data-testid="testcases-edit-cancel"
+                >
+                  取消
+                </button>
+                <button onClick={saveEdit} disabled={editSaving} className="btn btn-primary text-[11px]" data-testid="testcases-edit-save">
+                  {editSaving ? '保存中…' : '保存'}
+                </button>
+              </div>
+            </div>
           </Modal>
         )}
       </div>
