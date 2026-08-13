@@ -618,9 +618,14 @@ export const dataSourceApi = {
   referencingFlows: (id: number) => api<{ id: number; name: string }[]>(`/api/datasources/${id}/flows`),
   tables: (id: number) =>
     api<{ tables: import('../types').TableSchema[]; mask_fields?: string[] }>(`/api/datasources/${id}/tables`),
-  /** Run52-B：表数据预览（前 limit 行 + 总行数；纯查询不落运行历史） */
-  previewTable: (id: number, table: string, limit = 50) =>
-    api<import('../types').TablePreview>(`/api/datasources/${id}/tables/${encodeURIComponent(table)}/preview?limit=${limit}`),
+  /** Run52-B：表数据预览（前 limit 行 + 总行数；纯查询不落运行历史）；Run53-D：keyword 可选全列 LIKE 过滤（%/_/\\ 转义按字面量） */
+  previewTable: (id: number, table: string, limit = 50, keyword?: string) => {
+    const qs = new URLSearchParams({ limit: String(limit) })
+    if (keyword) qs.set('keyword', keyword)
+    return api<import('../types').TablePreview>(
+      `/api/datasources/${id}/tables/${encodeURIComponent(table)}/preview?${qs}`,
+    )
+  },
   /** Run52-A：SQL 执行计划 EXPLAIN——sqlite QUERY PLAN / pg / mysql 原生计划；mssql 与非法 SQL 422；不落运行历史 */
   explain: (id: number, body: { sql: string; limit?: number }) =>
     api<{ columns: string[]; rows: unknown[][] }>(`/api/datasources/${id}/explain`, {

@@ -115,9 +115,9 @@ def test_preview_custom_limit(client, external_db):
     assert body["total"] == 3  # total 始终是表总行数，不受 limit 影响
 
 
-@pytest.mark.parametrize("bad", [0, -1, 201, 1000])
+@pytest.mark.parametrize("bad", [0, -1, 501, 1000])
 def test_preview_limit_out_of_range_422(client, external_db, bad):
-    """limit 超范围（<1 或 >200）→ 422。"""
+    """limit 超范围（<1 或 >500）→ 422（Run53-D 上限 200 → 500）。"""
     token = _login(client)
     ds_id = _create_sqlite_ds(client, token, external_db)
 
@@ -238,7 +238,7 @@ def test_preview_mssql_top_branch(monkeypatch):
         def __exit__(self, *a):
             return False
 
-        def execute(self, stmt):
+        def execute(self, stmt, params=None):
             executed.append(str(stmt))
             return FakeResult()
 

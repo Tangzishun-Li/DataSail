@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { dataSourceApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { CardListSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
@@ -337,6 +337,13 @@ export default function DataSourcesPage() {
   const [previewData, setPreviewData] = useState<TablePreview | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewError, setPreviewError] = useState('')
+  /** Run53-D：预览关键词——≥1 字防抖 300ms 后 SQL 层过滤（搜索仅作用于当前表，切换表/关闭清空；Esc/× 清空复原） */
+  const [previewKeyword, setPreviewKeyword] = useState('')
+  const [debouncedPreviewKeyword, setDebouncedPreviewKeyword] = useState('')
+  /** Run53-D：预览 limit 分档 50 → 200 → 500（「加载更多」逐档提升，到 500 隐藏；搜索中禁用） */
+  const [previewLimit, setPreviewLimit] = useState(50)
+  /** Run53-D：加载更多进行中——保留已渲染表格不闪屏，仅按钮转加载态 */
+  const [previewMoreLoading, setPreviewMoreLoading] = useState(false)
   /** Run24-D：健康状态筛选（all = 全部；与名称搜索、标签筛选 AND 叠加） */
   const [filterHealth, setFilterHealth] = useState<HealthFilter>('all')
   /** Run25-D：列表排序（纯前端内存态；点击循环 升序→降序→取消，null=未排序恢复后端顺序） */
@@ -530,20 +537,58 @@ export default function DataSourcesPage() {
       return next
     })
 
-  /** Run52-B：打开/切换表数据预览（纯查询；弹窗已开时点其他表预览按钮直接换内容） */
-  const openPreview = async (table: string) => {
+  /** Run53-D：预览查询单一入口——openPreview / 关键词防抖 / 加载更多 共用（SQL 层过滤 + limit 分档） */
+  const fetchPreview = useCallback(
+    async (table: string, limit: number, kw: string) => {
+      if (!browsing) return
+      setPreviewError('')
+      setPreviewLoading(true)
+      try {
+        setPreviewData(await dataSourceApi.previewTable(browsing.id, table, limit, kw.trim() || undefined))
+      } catch (err: any) {
+        setPreviewError(err?.message || String(err))
+      } finally {
+        setPreviewLoading(false)
+        setPreviewMoreLoading(false)
+      }
+    },
+    [browsing],
+  )
+
+  /** Run53-D：关键词防抖（≥1 字生效 300ms；空串 = 不过滤）；切换表时在 openPreview 里同步清空 */
+  useEffect(() => {
+    if (!previewFor) return
+    const t = setTimeout(() => setDebouncedPreviewKeyword(previewKeyword), 300)
+    return () => clearTimeout(t)
+  }, [previewKeyword, previewFor])
+
+  /** Run53-D：预览表 / limit 档位 / 防抖后关键词变化 → 重新查询（打开预览、加载更多、搜索过滤共用） */
+  useEffect(() => {
+    if (previewFor && browsing) {
+      fetchPreview(previewFor, previewLimit, debouncedPreviewKeyword)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewFor, previewLimit, debouncedPreviewKeyword])
+
+  /** Run52-B：打开/切换表数据预览（纯查询；弹窗已开时点其他表预览按钮直接换内容）
+   * Run53-D：切换表清空搜索词与 limit 档位（搜索仅作用于当前表） */
+  const openPreview = (table: string) => {
     if (!browsing) return
     setPreviewFor(table)
     setPreviewData(null)
     setPreviewError('')
-    setPreviewLoading(true)
-    try {
-      setPreviewData(await dataSourceApi.previewTable(browsing.id, table))
-    } catch (err: any) {
-      setPreviewError(err?.message || String(err))
-    } finally {
-      setPreviewLoading(false)
-    }
+    setPreviewKeyword('')
+    setDebouncedPreviewKeyword('')
+    setPreviewLimit(50)
+    setPreviewMoreLoading(false)
+  }
+
+  /** Run53-D：「加载更多」——limit 50 → 200 → 500 逐档重查（整体替换渲染；保留旧表格不闪屏）；
+   * 已到 500 / 搜索中（过滤结果集重查防语义混乱）/ 加载中 均不可点 */
+  const loadMorePreview = () => {
+    if (!previewFor || previewMoreLoading || previewLimit >= 500 || previewKeyword.trim()) return
+    setPreviewMoreLoading(true)
+    setPreviewLimit((prev) => (prev < 200 ? 200 : 500))
   }
 
   /* ---------- Run51-A：浏览弹窗表结构搜索过滤（前端本地，零后端改动） ---------- */
@@ -1505,9 +1550,12 @@ export default function DataSourcesPage() {
                 </div>
               )}
 
-            {/* Run52-B：表数据预览——浏览弹窗下方嵌入预览区；列头 + 前 50 行表格；
+            {/* Run52-B：表数据预览——浏览弹窗下方嵌入预览区；列头 + 前 limit 行表格；
                 空表「表为空」空态；超宽列截断 + title 提示；右上「共 N 行」+ 关闭；
-                预览区打开时点其他表的预览按钮直接切换内容 */}
+                预览区打开时点其他表的预览按钮直接切换内容
+                Run53-D：顶部搜索框（≥1 字防抖 300ms 后 SQL 层全列 LIKE 过滤；
+                Esc/× 清空复原；无结果空态「清除搜索」；仅作用于当前表，切换表清空）；
+                「加载更多」50 → 200 → 500 逐档（到 500 隐藏；搜索中禁用防语义混乱） */}
             {previewFor && (
               <div className="mt-3 border-t border-[var(--border)] pt-3" data-testid="preview-section">
                 <div className="mb-2 flex items-center justify-between">
@@ -1521,7 +1569,48 @@ export default function DataSourcesPage() {
                     关闭
                   </button>
                 </div>
-                {previewLoading ? (
+                {/* Run53-D：预览搜索框——≥1 字生效（防抖 300ms）；Esc / × 清空复原 */}
+                <div className="relative mb-2">
+                  <svg
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+                    width="12"
+                    height="12"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                  >
+                    <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+                    <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                  </svg>
+                  <input
+                    data-testid="preview-search-input"
+                    className={`input w-full pl-7 ${previewKeyword ? 'pr-7' : ''}`}
+                    placeholder="搜索表内数据（全列关键词匹配）…"
+                    value={previewKeyword}
+                    onChange={(e) => setPreviewKeyword(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.stopPropagation() // 输入中 Esc 只清空搜索，不触发弹窗关闭
+                        setPreviewKeyword('')
+                      }
+                    }}
+                  />
+                  {previewKeyword && (
+                    <button
+                      type="button"
+                      data-testid="preview-search-clear"
+                      onClick={() => setPreviewKeyword('')}
+                      title="清空搜索"
+                      aria-label="清空搜索"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                    >
+                      <svg width="9" height="9" viewBox="0 0 9 9" fill="none">
+                        <path d="M2 2L7 7M7 2L2 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                      </svg>
+                    </button>
+                  )}
+                </div>
+                {previewLoading && !previewData && !previewMoreLoading ? (
                   <TableSkeleton rows={4} cols={4} />
                 ) : previewError ? (
                   <div
@@ -1552,11 +1641,28 @@ export default function DataSourcesPage() {
                   <div>
                     <div className="mb-2 flex items-center justify-between">
                       <span data-testid="preview-total" className="text-[11px] text-[var(--text-3)]">
-                        共 {previewData.total ?? '-'} 行 · 前 {previewData.rows.length} 行
+                        {debouncedPreviewKeyword.trim()
+                          ? `匹配 ${previewData.total ?? '-'} 行 · 前 ${previewData.rows.length} 行`
+                          : `共 ${previewData.total ?? '-'} 行 · 前 ${previewData.rows.length} 行`}
                       </span>
                     </div>
                     {previewData.rows.length === 0 ? (
-                      <EmptyState bare title="表为空" description="这张表里还没有数据。" />
+                      debouncedPreviewKeyword.trim() ? (
+                        /* Run53-D：搜索无结果空态——「清除搜索」一键复原 */
+                        <EmptyState
+                          bare
+                          dataTestId="preview-search-empty"
+                          title="没有匹配的数据"
+                          description={`这张表里没有行包含「${debouncedPreviewKeyword.trim()}」，换个关键词试试。`}
+                          action={
+                            <button type="button" data-testid="preview-search-reset" className="btn" onClick={() => setPreviewKeyword('')}>
+                              清除搜索
+                            </button>
+                          }
+                        />
+                      ) : (
+                        <EmptyState bare title="表为空" description="这张表里还没有数据。" />
+                      )
                     ) : (
                       <div className="overflow-x-auto rounded-md border border-[var(--border)]">
                         <table data-testid="preview-table" className="tbl !text-[10px]">
@@ -1587,6 +1693,24 @@ export default function DataSourcesPage() {
                         </table>
                       </div>
                     )}
+                    {/* Run53-D：「加载更多」——50 → 200 → 500 逐档；到 500 隐藏；搜索中/加载中禁用 */}
+                    {!previewKeyword.trim() &&
+                      previewLimit < 500 &&
+                      previewData.total !== null &&
+                      previewData.total !== undefined &&
+                      previewData.rows.length < previewData.total && (
+                        <div className="mt-2 flex justify-center">
+                          <button
+                            type="button"
+                            data-testid="preview-load-more"
+                            disabled={previewMoreLoading}
+                            onClick={loadMorePreview}
+                            className="btn btn-ghost px-3 py-1 text-[11px]"
+                          >
+                            {previewMoreLoading ? '加载中…' : `加载更多（当前 ${previewLimit} 行 → ${previewLimit < 200 ? 200 : 500} 行）`}
+                          </button>
+                        </div>
+                      )}
                   </div>
                 ) : (
                   <TableSkeleton rows={4} cols={4} />

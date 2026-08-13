@@ -223,15 +223,38 @@ def _json_scalar(value: Any) -> Any:
     return str(value)
 
 
-def preview_table_rows(ds, table_name: str, limit: int = 50) -> dict[str, Any]:
+def _like_pattern(s: str) -> str:
+    """Run53-D：LIKE 模糊模式——转义通配符 %/_ 与转义符本身，按字面量匹配。
+
+    与 Run51-B shares 同款实现（files/runs/notifications 亦同）：关键词含
+    %/_/\\ 时按字面量匹配，防通配符注入（搜「100%」不会退化成匹配全部行），
+    配合 SQL 层 ESCAPE '\\' 生效。
+    """
+    escaped = s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def preview_table_rows(
+    ds, table_name: str, limit: int = 50, keyword: str | None = None
+) -> dict[str, Any]:
     """Run52-B：表数据预览——前 limit 行 + 总行数，纯 SELECT 不落任何历史。
 
+    Run53-D：新增可选 keyword 过滤——非空（strip 后）时在 SQL 层加 WHERE 子句，
+    对该表全部列做 LIKE 子串匹配（列名取自表结构信息后逐一参数化绑定，
+    关键字含 %/_/\\ 按字面量转义，严禁字符串拼接）。total 同步为过滤后行数
+    （与过滤语义一致）；空串/纯空白 = 不过滤（与缺省行为一致）。
+
+    方言：postgresql 用 ILIKE（大小写不敏感）；sqlite 用 LIKE（原生对 ASCII
+    大小写不敏感，等效 ILIKE 语义）；mysql / mssql 用 LIKE（默认 collation
+    大小写不敏感）；mssql 保持 SELECT TOP n 分支。ESCAPE 字面量注意 MySQL
+    字符串转义差异：mysql 需 '\\\\'（文本两个反斜杠 = 一个转义符），其余
+    方言 '\\' 即单个反斜杠。
+
     安全：表名白名单 = list_table_structure 返回的表名（同一 inspector 来源，
-    仅列出的表可预览，杜绝注入）；SQL 中的表名一律用方言 identifier_preparer
-    引号转义（含空格/保留字的表名可正确执行）。
-    方言：mssql 用 SELECT TOP n（SQL Server 无 LIMIT），其余方言统一 LIMIT n。
+    仅列出的表可预览，杜绝注入）；SQL 中的表名/列名一律用方言
+    identifier_preparer 引号转义（含空格/保留字的表名可正确执行）。
     total 复用 /tables 的 COUNT 口径（list_table_structure 的 row_count，
-    失败时为 None 不阻断）。
+    失败时为 None 不阻断）；过滤时改为执行同 WHERE 的 COUNT(*)。
     """
     engine = build_engine_from_record(ds)
     structure = list_table_structure(ds)
@@ -240,17 +263,35 @@ def preview_table_rows(ds, table_name: str, limit: int = 50) -> dict[str, Any]:
         raise TableNotListedError(f"表「{table_name}」不在该数据源的表清单中（请先刷新表结构）")
     quote = engine.dialect.identifier_preparer.quote
     qname = quote(table_name)
+    kw = (keyword or "").strip()
+    where_sql = ""
+    params: dict[str, Any] = {}
+    if kw:
+        cols = [c["name"] for c in by_name[table_name]["columns"]]
+        op = "ILIKE" if engine.dialect.name == "postgresql" else "LIKE"
+        escape_lit = "\\\\" if engine.dialect.name == "mysql" else "\\"
+        if cols:
+            where_sql = " OR ".join(f"{quote(c)} {op} :kw ESCAPE '{escape_lit}'" for c in cols)
+        else:  # 无列表（SQL 中理论上不存在）防御：过滤结果恒为空
+            where_sql = "1=0"
+        params = {"kw": _like_pattern(kw)}
     if engine.dialect.name == "mssql":
-        sql = f"SELECT TOP {limit} * FROM {qname}"
+        sql = f"SELECT TOP {limit} * FROM {qname}" + (f" WHERE {where_sql}" if where_sql else "")
     else:
-        sql = f"SELECT * FROM {qname} LIMIT {limit}"
+        sql = f"SELECT * FROM {qname}" + (f" WHERE {where_sql}" if where_sql else "") + f" LIMIT {limit}"
     columns = [{"name": c["name"], "type": c["type"]} for c in by_name[table_name]["columns"]]
     try:
         with engine.connect() as conn:
-            rows = [[_json_scalar(v) for v in row] for row in conn.execute(text(sql)).fetchall()]
+            rows = [[_json_scalar(v) for v in row] for row in conn.execute(text(sql), params).fetchall()]
+            if where_sql:
+                total = conn.execute(
+                    text(f"SELECT COUNT(*) FROM {qname} WHERE {where_sql}"), params
+                ).scalar_one()
+            else:
+                total = by_name[table_name]["row_count"]
     except Exception as exc:  # noqa: BLE001 —— 白名单命中但表已被并发删除等竞态
         lowered = str(exc).lower()
         if "no such table" in lowered or "doesn't exist" in lowered or "does not exist" in lowered:
             raise TableMissingError(f"表「{table_name}」不存在或已被删除") from exc
         raise
-    return {"columns": columns, "rows": rows, "total": by_name[table_name]["row_count"]}
+    return {"columns": columns, "rows": rows, "total": total}
