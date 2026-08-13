@@ -344,6 +344,16 @@ export default function DataSourcesPage() {
   const [previewLimit, setPreviewLimit] = useState(50)
   /** Run53-D：加载更多进行中——保留已渲染表格不闪屏，仅按钮转加载态 */
   const [previewMoreLoading, setPreviewMoreLoading] = useState(false)
+  /** Run54-C：预览列排序——表头点击 升序→降序→取消 三态循环（key=列下标，rows 为数组行）；
+   * 纯客户端排序作用于「已加载行」（当前 limit 内），不重新请求后端；切换表/搜索词变化取消 */
+  const [previewSort, setPreviewSort] = useState<{ key: number; dir: 'asc' | 'desc' } | null>(null)
+  const onPreviewSortToggle = (colIndex: number) => {
+    setPreviewSort((s) => {
+      if (!s || s.key !== colIndex) return { key: colIndex, dir: 'asc' }
+      if (s.dir === 'asc') return { key: colIndex, dir: 'desc' }
+      return null
+    })
+  }
   /** Run24-D：健康状态筛选（all = 全部；与名称搜索、标签筛选 AND 叠加） */
   const [filterHealth, setFilterHealth] = useState<HealthFilter>('all')
   /** Run25-D：列表排序（纯前端内存态；点击循环 升序→降序→取消，null=未排序恢复后端顺序） */
@@ -571,7 +581,8 @@ export default function DataSourcesPage() {
   }, [previewFor, previewLimit, debouncedPreviewKeyword])
 
   /** Run52-B：打开/切换表数据预览（纯查询；弹窗已开时点其他表预览按钮直接换内容）
-   * Run53-D：切换表清空搜索词与 limit 档位（搜索仅作用于当前表） */
+   * Run53-D：切换表清空搜索词与 limit 档位（搜索仅作用于当前表）
+   * Run54-C：切换表取消列排序（回默认序） */
   const openPreview = (table: string) => {
     if (!browsing) return
     setPreviewFor(table)
@@ -581,6 +592,7 @@ export default function DataSourcesPage() {
     setDebouncedPreviewKeyword('')
     setPreviewLimit(50)
     setPreviewMoreLoading(false)
+    setPreviewSort(null)
   }
 
   /** Run53-D：「加载更多」——limit 50 → 200 → 500 逐档重查（整体替换渲染；保留旧表格不闪屏）；
@@ -590,6 +602,35 @@ export default function DataSourcesPage() {
     setPreviewMoreLoading(true)
     setPreviewLimit((prev) => (prev < 200 ? 200 : 500))
   }
+
+  /* Run54-C 预览列排序派生行：先过滤（后端 SQL 层 keyword 过滤，previewData.rows 即已过滤集）后排序——
+   * 客户端排序仅作用于「已加载行」（当前 limit 内），不重新请求后端；副本排序不改原始 rows（稳定）；
+   * 空值（null/undefined）恒排最后（升/降序都最后）、数值按数值比（避免「10」<「9」字符串序）、
+   * 字符串 localeCompare('zh-CN')（ISO 日期串按字符串比即可）、混合类型转字符串比不抛错（仿 ResultTable）。 */
+  const previewSortedRows = useMemo(() => {
+    if (!previewData || !previewSort) return previewData?.rows ?? []
+    const { key, dir } = previewSort
+    const sign = dir === 'asc' ? 1 : -1
+    return [...previewData.rows].sort((a, b) => {
+      const va = a?.[key]
+      const vb = b?.[key]
+      const aEmpty = va === null || va === undefined
+      const bEmpty = vb === null || vb === undefined
+      if (aEmpty && bEmpty) return 0
+      if (aEmpty) return 1
+      if (bEmpty) return -1
+      const cmp =
+        typeof va === 'number' && typeof vb === 'number'
+          ? va - vb
+          : String(va).localeCompare(String(vb), 'zh-CN')
+      return cmp * sign
+    })
+  }, [previewData, previewSort])
+
+  /** Run54-C：搜索词变化 → 取消排序回默认序（切换表在 openPreview 里同步清空；limit 变化不重置——加载更多后排序保持） */
+  useEffect(() => {
+    setPreviewSort(null)
+  }, [debouncedPreviewKeyword])
 
   /* ---------- Run51-A：浏览弹窗表结构搜索过滤（前端本地，零后端改动） ---------- */
   // 搜索词：trim + 小写，空串 = 不过滤
@@ -1668,16 +1709,46 @@ export default function DataSourcesPage() {
                         <table data-testid="preview-table" className="tbl !text-[10px]">
                           <thead>
                             <tr>
-                              {previewData.columns.map((c) => (
-                                <th key={c.name} className="align-bottom">
-                                  <span className="block truncate font-mono">{c.name}</span>
-                                  <span className="block truncate font-normal text-[9px] text-[var(--text-3)]">{c.type}</span>
-                                </th>
-                              ))}
+                              {previewData.columns.map((c, ci) => {
+                                const active = previewSort?.key === ci
+                                const dir = active ? previewSort!.dir : null
+                                return (
+                                  <th key={c.name} className="align-bottom">
+                                    {/* Run54-C：列头排序——点击 升序→降序→取消 三态循环，▲/▼ 指示（仿 ResultTable） */}
+                                    <button
+                                      type="button"
+                                      data-testid={`preview-sort-${c.name}`}
+                                      onClick={() => onPreviewSortToggle(ci)}
+                                      aria-label={`按${c.name}排序${active ? `，当前${dir === 'asc' ? '升序' : '降序'}` : ''}`}
+                                      title={
+                                        !active
+                                          ? `按${c.name}排序`
+                                          : dir === 'asc'
+                                            ? `按${c.name}排序（当前升序，再次点击降序）`
+                                            : `按${c.name}排序（当前降序，再次点击取消）`
+                                      }
+                                      className={`flex w-full cursor-pointer select-none items-center gap-1 transition-colors ${
+                                        active ? 'text-[var(--text-2)]' : 'hover:text-[var(--text-2)]'
+                                      }`}
+                                    >
+                                      <span className="block truncate font-mono">{c.name}</span>
+                                      {active && (
+                                        <span
+                                          aria-label={`排序指示：按${c.name}${dir === 'asc' ? '升序' : '降序'}`}
+                                          className="text-[9px] leading-none text-[var(--accent)]"
+                                        >
+                                          {dir === 'asc' ? '▲' : '▼'}
+                                        </span>
+                                      )}
+                                    </button>
+                                    <span className="block truncate font-normal text-[9px] text-[var(--text-3)]">{c.type}</span>
+                                  </th>
+                                )
+                              })}
                             </tr>
                           </thead>
                           <tbody>
-                            {previewData.rows.map((row, i) => (
+                            {previewSortedRows.map((row, i) => (
                               <tr key={i}>
                                 {row.map((v, j) => {
                                   const s = v === null || v === undefined ? '' : String(v)
