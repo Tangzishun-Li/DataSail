@@ -204,6 +204,9 @@ _MIGRATE_COLUMNS = {
         "last_pass": "BOOLEAN",
         "last_run_at": "DATETIME",
     },
+    # Run53-A 采纳实际输出为期望：运行历史补实际输出 records 列（存量库补列；
+    # NULL = 旧历史无记录，accept-actual 返回 409 引导先运行一次）
+    "flow_testcase_runs": {"records": "JSON"},
     # Run29-D 分享访问统计：存量库补列（默认 0 = 未被访问；与 Run29-E apikeys 加列不同表）
     # Run30-E 分享访问码保护：存量库补列（NULL = 未设访问码，行为不变）
     # Run37-D 分享最后访问时间：存量库补列（NULL = 从未被成功查看，不回填）
