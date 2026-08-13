@@ -385,6 +385,20 @@ export default function RunDetailDrawer({
   const params = run?.request_params_masked
   const paramsTruncated = !!(params && (params as any).__truncated__)
   const paramsKeys = paramsTruncated ? (params as any).keys ?? [] : []
+  /** Run55-D：请求参数 JSON 一键复制——脱敏快照原样导出；截断场景复制键名清单，避免误当完整参数 */
+  const [paramsCopied, setParamsCopied] = useState(false)
+  const copyParams = async () => {
+    if (!params) return
+    if (await copyText(JSON.stringify(params, null, 2))) {
+      setParamsCopied(true)
+      setTimeout(() => setParamsCopied(false), 1500)
+      toast.success(
+        paramsTruncated ? `结果过大，已复制键名列表（共 ${paramsKeys.length} 个）` : '已复制参数 JSON（脱敏）'
+      )
+    } else {
+      toast.error('复制失败：浏览器未授予剪贴板权限')
+    }
+  }
   // L5：有参数快照（脱敏快照 / 完整入参任一非空）才提供「重新运行」；
   // 无参数运行与历史数据（has_detail=false）不显示。预览一律用脱敏快照，敏感值不进确认弹窗。
   const hasParamsSnapshot =
@@ -639,7 +653,20 @@ export default function RunDetailDrawer({
                     <>
                       {/* 请求参数（只读 JSON，脱敏） */}
                       <div>
-                        <div className="label mb-1.5">请求参数</div>
+                        <div className="mb-1.5 flex items-center justify-between">
+                          <span className="label !mb-0">请求参数</span>
+                          {/* Run55-D：一键复制参数 JSON（脱敏快照；无参数快照时不渲染，对齐 hasParamsSnapshot） */}
+                          {hasParamsSnapshot && (
+                            <button
+                              data-testid="run-params-copy"
+                              onClick={copyParams}
+                              className="rounded px-1.5 py-0.5 text-[10px] text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                              title="复制脱敏后的参数 JSON（敏感值已打码）"
+                            >
+                              {paramsCopied ? '已复制 ✓' : '复制 JSON'}
+                            </button>
+                          )}
+                        </div>
                         {paramsTruncated ? (
                           <div className="space-y-1.5">
                             <div className="rounded-md border border-dashed border-[var(--warn)]/40 bg-[var(--warn)]/5 px-3 py-2 text-[11px] text-[var(--text-warn)]">
@@ -655,7 +682,10 @@ export default function RunDetailDrawer({
                           </div>
                         ) : params && Object.keys(params).length > 0 ? (
                           <div className="max-h-64 overflow-auto rounded-md border border-[var(--border)] bg-[var(--bg0)] p-3">
-                            <pre className="font-mono text-[10px] leading-relaxed text-[var(--text)]">
+                            <pre
+                              className="font-mono text-[10px] leading-relaxed text-[var(--text)]"
+                              data-testid="run-params-json"
+                            >
                               {JSON.stringify(params, null, 2)}
                             </pre>
                           </div>
