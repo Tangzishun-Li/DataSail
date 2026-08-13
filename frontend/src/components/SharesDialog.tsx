@@ -1,11 +1,13 @@
-// 分享管理弹窗（H5）：全部活跃分享一览 + 过期倒计时 + 一键撤销。
-// 数据源：GET /api/shares（仅本人创建、后端自动过滤已过期/已归档），
-// 撤销走 DELETE /api/shares/{flow_id}（与 ShareDialog 同一套撤销逻辑，幂等）。
+// 分享管理弹窗（H5）：分享一览 + 过期倒计时 + 单条/批量撤销。
+// 数据源：GET /api/shares（仅本人创建、已归档流程隐藏；Run54-E 起已过期分享以
+// 「已过期」高亮展示，可勾选批量撤销或一键清理），单条撤销走 DELETE /api/shares/{flow_id}，
+// 批量撤销走 POST /api/shares/batch-revoke（Run54-E）。
 // 安全约定同 ShareDialog：token 明文只在生成时返回一次，列表只展示前缀，
 // 因此一览里无法复制完整链接（需要完整链接请进具体流程的分享管理重新生成）。
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { flowApi } from '../api/client'
 import { fmtTime } from '../lib/time'
+import { toast } from '../lib/toast'
 import { ConfirmDialog, Modal } from './ui'
 
 interface ShareOverviewItem {
@@ -54,6 +56,52 @@ const EyeIcon = ({ className = '' }: { className?: string }) => (
   </svg>
 )
 
+/** Run54-E 多选勾选框：遵循全站「无原生 checkbox」约定自绘（对齐 MonitorPage RunCheck / K3） */
+function SelCheck({
+  checked,
+  partial,
+  onChange,
+  title,
+  testId,
+}: {
+  checked: boolean
+  /** 表头半选态（部分行已选时显示短横线） */
+  partial?: boolean
+  onChange: () => void
+  title?: string
+  testId?: string
+}) {
+  return (
+    <span onClick={(e) => e.stopPropagation()}>
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={checked}
+        aria-label={title}
+        title={title}
+        data-testid={testId}
+        onClick={onChange}
+        className={`flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-[5px] border transition-all duration-150 ${
+          checked
+            ? 'border-[var(--accent)] bg-[var(--accent)] shadow-[0_0_8px_color-mix(in_srgb,var(--accent)_40%,transparent)]'
+            : 'border-[var(--border-strong)] bg-transparent hover:border-[var(--accent)]'
+        }`}
+      >
+        {checked && (
+          <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden>
+            <path d="M1.5 5.5 4 8l4.5-6" stroke="white" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        )}
+        {partial && !checked && (
+          <svg width="8" height="8" viewBox="0 0 8 8" fill="none" aria-hidden>
+            <path d="M1.5 4h5" stroke="var(--accent)" strokeWidth="1.6" strokeLinecap="round" />
+          </svg>
+        )}
+      </button>
+    </span>
+  )
+}
+
 export default function SharesDialog({
   onClose,
   onChanged,
@@ -77,6 +125,11 @@ export default function SharesDialog({
   /** Run51-B：三键排序（到期/访问/创建），默认到期时间升序（与后端默认一致）；同键再点反转方向 */
   const [sortKey, setSortKey] = useState<ShareSortKey>('expires_at')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
+  /** Run54-E：多选（key=flow_id）——刷新/搜索/排序即清空选中（沿 MonitorPage 多选约定） */
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  /** Run54-E：批量撤销确认弹窗开关 + 请求中 */
+  const [batchRevokeOpen, setBatchRevokeOpen] = useState(false)
+  const [batchRevoking, setBatchRevoking] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -89,6 +142,8 @@ export default function SharesDialog({
           order: sortDir,
         })
       )
+      // Run54-E：列表重载后清空选中（批量撤销执行完 / 搜索排序变更后不留过期勾选）
+      setSelected(new Set())
     } catch (err: any) {
       setError(err.message || '加载失败')
     } finally {
@@ -138,7 +193,46 @@ export default function SharesDialog({
   }
 
   const fmt = (iso: string | null) => fmtTime(iso)
-  /** Run37-D 清理过期分享：过期分享在列表本就隐藏，清理只释放 DB 残留记录（toast 反馈条数） */
+
+  // ============ Run54-E：多选 + 批量撤销 ============
+  const allSelected = items.length > 0 && selected.size === items.length
+  const someSelected = selected.size > 0 && !allSelected
+  const toggleSelectAll = () => setSelected(allSelected ? new Set() : new Set(items.map((it) => it.flow_id)))
+  const toggleSelectOne = (flowId: number) =>
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(flowId)) next.delete(flowId)
+      else next.add(flowId)
+      return next
+    })
+  /** 选中的行（⊆ 当前列表；确认弹窗影响面明细用） */
+  const selectedItems = useMemo(() => items.filter((it) => selected.has(it.flow_id)), [items, selected])
+  /** 选中行中含「已过期」的条数（剩余天数 ≤0；与行内「已过期」高亮同一口径） */
+  const expiredSelected = useMemo(
+    () => selectedItems.filter((it) => it.remaining_days <= 0).length,
+    [selectedItems]
+  )
+
+  /** Run54-E：批量撤销选中分享（二次确认 → POST batch-revoke → toast revoked/skipped，刷新清空选中） */
+  const batchRevoke = async () => {
+    if (selected.size === 0 || batchRevoking) return
+    setBatchRevokeOpen(false)
+    setBatchRevoking(true)
+    setError('')
+    try {
+      const r = await flowApi.batchRevokeShares([...selected])
+      const skippedText = r.skipped.length ? `，${r.skipped.length} 条跳过（无权限或不存在）` : ''
+      toast.success(`已撤销 ${r.revoked} 条分享${skippedText}`)
+      await load() // 刷新列表 + 清空选中
+    } catch (err: any) {
+      toast.error(`批量撤销失败：${err.message || '网络错误'}`)
+      setError(err.message || '批量撤销失败')
+    } finally {
+      setBatchRevoking(false)
+    }
+  }
+
+  /** Run37-D 清理过期分享：一键清理全部已过期分享（Run54-E 起列表高亮展示过期行，清理后随之消失；toast 反馈条数） */
   const cleanupExpired = async () => {
     setConfirmCleanup(false)
     setCleaning(true)
@@ -176,12 +270,13 @@ export default function SharesDialog({
           <p className="flex items-start gap-1.5 text-xs">
             <LinkIcon className="mt-0.5 shrink-0 text-[var(--accent)]" />
             <span>
-              当前共有 <strong className="text-[var(--text)]">{items.length} 个活跃分享</strong>
-              （仅本人创建；已过期 / 已归档流程自动隐藏）。分享为只读，有效期生成时可选
-              <strong className="text-[var(--text)]"> 1～365 天或长期有效</strong>，撤销后链接立即失效。
+              当前共有 <strong className="text-[var(--text)]">{items.length} 条分享</strong>
+              （仅本人创建；已归档流程自动隐藏，Run54-E 起已过期分享以橙色高亮展示）。分享为只读，
+              有效期生成时可选 <strong className="text-[var(--text)]"> 1～365 天或长期有效</strong>，
+              撤销后链接立即失效。
             </span>
           </p>
-          {/* Run37-D 批量清理过期分享：过期分享在列表本就隐藏，此处清理 DB 残留记录 */}
+          {/* Run37-D 批量清理过期分享：一键清理全部已过期分享（Run54-E 起列表高亮展示过期行，可勾选批量撤销或此处一次清空） */}
           <button
             onClick={() => setConfirmCleanup(true)}
             disabled={cleaning}
@@ -277,6 +372,48 @@ export default function SharesDialog({
           </div>
         </div>
 
+        {/* Run54-E：多选工具条——全选（当前列表）+ 选中 ≥1 条后出现批量撤销/取消选择；过期与未过期行可混合多选 */}
+        {items.length > 0 && (
+          <div className="flex items-center gap-2">
+            <SelCheck
+              checked={allSelected}
+              partial={someSelected}
+              onChange={toggleSelectAll}
+              title={allSelected ? '取消全选' : '全选当前列表'}
+              testId="run54e-select-all"
+            />
+            <span className="text-[11px] text-[var(--text-3)]">全选</span>
+            {selected.size > 0 && (
+              <div
+                data-testid="run54e-batch-toolbar"
+                className="ml-1 flex items-center gap-2 rounded-md border border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent)_7%,var(--bg2))] px-2.5 py-1"
+              >
+                <span className="text-[11px] text-[var(--text-2)]">
+                  已选 <b className="tnum font-medium text-[var(--accent)]">{selected.size}</b> 条
+                  {expiredSelected > 0 && (
+                    <span className="ml-1.5 text-[11px] text-[var(--text-warn)]">（含 {expiredSelected} 条已过期）</span>
+                  )}
+                </span>
+                <button
+                  onClick={() => setBatchRevokeOpen(true)}
+                  disabled={batchRevoking}
+                  data-testid="run54e-batch-revoke"
+                  className="shrink-0 rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-2.5 py-0.5 text-[12px] text-[var(--text-danger)] transition-colors hover:bg-[var(--danger)]/20 disabled:opacity-50"
+                >
+                  {batchRevoking ? '撤销中…' : `撤销（${selected.size}）`}
+                </button>
+                <button
+                  onClick={() => setSelected(new Set())}
+                  disabled={batchRevoking}
+                  className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-2)]"
+                >
+                  取消选择
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {error && <div className="alert alert-error rounded-lg">{error}</div>}
 
         {loading ? (
@@ -296,7 +433,7 @@ export default function SharesDialog({
                   没有找到包含「<strong className="text-[var(--text)]">{keyword}</strong>」的分享，换个关键词试试。
                 </>
               ) : (
-                <>暂无活跃分享。在流程列表点击「管理分享链接…」即可生成。</>
+                <>暂无分享。在流程列表点击「管理分享链接…」即可生成。</>
               )}
             </span>
           </div>
@@ -304,19 +441,33 @@ export default function SharesDialog({
           <div className="overflow-hidden rounded-xl border border-[var(--border)]">
             {items.map((it, idx) => {
               const d = daysLabel(it)
+              const isChecked = selected.has(it.flow_id)
               return (
                 <div
                   key={it.flow_id}
                   data-testid={`run29d-share-row-${it.flow_id}`}
-                  className={`grid grid-cols-[1fr_auto] items-center gap-3 px-3.5 py-3 text-xs ${
+                  onClick={() => selected.size > 0 && toggleSelectOne(it.flow_id)}
+                  className={`grid grid-cols-[auto_1fr_auto] items-center gap-3 px-3.5 py-3 text-xs ${
                     idx > 0 ? 'border-t border-[var(--border)]' : ''
-                  }`}
+                  } ${isChecked ? 'bg-[var(--accent)]/5' : ''} ${selected.size > 0 ? 'cursor-pointer' : ''}`}
                 >
+                  {/* Run54-E：行勾选框——过期高亮行与未过期行均可勾选混合批量撤销 */}
+                  <SelCheck
+                    checked={isChecked}
+                    onChange={() => toggleSelectOne(it.flow_id)}
+                    title={isChecked ? `取消选择「${it.flow_name}」` : `选择「${it.flow_name}」`}
+                    testId={`run54e-check-${it.flow_id}`}
+                  />
                   <div className="min-w-0 space-y-1.5">
                     <div className="flex items-center gap-2">
                       <span className="truncate text-[13px] font-medium text-[var(--text)]">{it.flow_name}</span>
                       {d.urgent && (
-                        <span className="badge badge-amber shrink-0 rounded-md text-[10px]">即将过期</span>
+                        <span
+                          className="badge badge-amber shrink-0 rounded-md text-[10px]"
+                          data-testid={d.text === '已过期' ? 'run54e-expired-badge' : undefined}
+                        >
+                          {d.text === '已过期' ? '已过期' : '即将过期'}
+                        </span>
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[11px] text-[var(--text-3)]">
@@ -353,7 +504,10 @@ export default function SharesDialog({
                     </div>
                   </div>
                   <button
-                    onClick={() => setConfirmRevoke(it)}
+                    onClick={(e) => {
+                      e.stopPropagation() // Run54-E：批量选择模式下点击行会切换勾选，单条撤销按钮须隔离
+                      setConfirmRevoke(it)
+                    }}
                     disabled={busyId !== null}
                     className="shrink-0 rounded-md border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-2.5 py-1 text-[12px] text-[var(--text-danger)] transition-colors hover:bg-[var(--danger)]/20 disabled:opacity-50"
                   >
@@ -366,20 +520,51 @@ export default function SharesDialog({
         )}
       </div>
 
-      {/* 清理过期分享确认（Run37-D：过期分享在列表本就隐藏，清理仅释放 DB 残留记录） */}
+      {/* 清理过期分享确认（Run37-D：一键清理全部已过期分享，列表中的「已过期」高亮行随之消失） */}
       {confirmCleanup && (
         <ConfirmDialog
           title="清理过期分享"
           message={
             <>
               将删除当前账号<strong className="text-[var(--text)]">全部已过期的分享记录</strong>
-              （过期分享在列表中本就不显示，此处清理仅释放数据库残留；长期有效与未过期的分享不受影响）。确定清理？
+              （列表中以「已过期」高亮展示的行将被一并移除；长期有效与未过期的分享不受影响）。确定清理？
             </>
           }
           confirmText="清理"
           danger
           onConfirm={cleanupExpired}
           onClose={() => setConfirmCleanup(false)}
+        />
+      )}
+
+      {/* Run54-E 批量撤销确认：列出影响面（选中 N 条含 X 条已过期 + 明细），确认后一次批量撤销 */}
+      {batchRevokeOpen && (
+        <ConfirmDialog
+          title="批量撤销分享"
+          message={
+            <>
+              将撤销选中的 <strong className="text-[var(--text)]">{selected.size} 条分享</strong>
+              {expiredSelected > 0 && (
+                <>
+                  ，其中 <strong className="text-[var(--text-warn)]">{expiredSelected} 条已过期</strong>
+                </>
+              )}
+              ，撤销后链接立即失效，已拿到链接的人将无法再查看。确定撤销？
+              <ul className="mt-2 space-y-0.5 text-[12px] text-[var(--text-3)]">
+                {selectedItems.slice(0, 8).map((it) => (
+                  <li key={it.flow_id} className="truncate">
+                    {it.flow_name}
+                    {it.remaining_days <= 0 && <span className="text-[var(--text-warn)]">（已过期）</span>}
+                  </li>
+                ))}
+                {selected.size > 8 && <li className="pt-0.5 text-[var(--text-3)]">…等共 {selected.size} 条</li>}
+              </ul>
+            </>
+          }
+          confirmText={`撤销 ${selected.size} 条`}
+          danger
+          onConfirm={batchRevoke}
+          onClose={() => setBatchRevokeOpen(false)}
         />
       )}
 

@@ -106,8 +106,8 @@ def test_share_overview_flow(client):
     assert client.get(f"/share/{s2['token']}").status_code == 200
 
 
-def test_share_overview_filters_expired(client):
-    """过期分享不出现在列表（但记录仍存在，公开链接同样 404）。"""
+def test_share_overview_shows_expired(client):
+    """过期分享以 remaining_days=0 高亮出现在一览（Run54-E 治理入口；公开链接仍 404）。"""
     token = _admin_token(client)
     flow_id = _make_flow(client, token, "过期流程")
     share = _share(client, token, flow_id)
@@ -123,7 +123,11 @@ def test_share_overview_filters_expired(client):
         row.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
         db.commit()
 
-    assert _list_shares(client, token) == []
+    # Run54-E：过期分享不再隐藏，原样返回（前端橙色「已过期」高亮，可勾选批量撤销/一键清理）
+    items = _list_shares(client, token)
+    assert [it["flow_id"] for it in items] == [flow_id]
+    assert items[0]["remaining_days"] == 0
+    # 记录仍在（未清理），公开链接 404
     assert client.get(f"/share/{share['token']}").status_code == 404
 
 
