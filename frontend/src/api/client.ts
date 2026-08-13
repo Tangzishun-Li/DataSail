@@ -998,12 +998,21 @@ export const testcaseApi = {
     api(`/api/flows/${flowId}/testcases`, { method: 'POST', body: JSON.stringify(body) }),
   patch: (caseId: number, body: any) => api(`/api/testcases/${caseId}`, { method: 'PATCH', body: JSON.stringify(body) }),
   remove: (caseId: number) => api(`/api/testcases/${caseId}`, { method: 'DELETE' }),
-  run: (caseId: number) => api(`/api/testcases/${caseId}/run`, { method: 'POST' }),
-  runAll: (flowId: number) =>
-    api<{ total: number; passed: number; failed: number; results: { id: number; name: string; pass: boolean; detail?: string; error?: string; row_count?: number; duration_ms?: number }[] }>(
-      `/api/flows/${flowId}/testcases/run-all`,
+  /** Run53-A：includeActual=true 时响应带 actual（本次实际输出记录列表；执行错误为 null） */
+  run: (caseId: number, includeActual = false) =>
+    api<{ id: number; name: string; pass: boolean; detail?: string; error?: string; row_count?: number; duration_ms?: number; actual?: any }>(
+      `/api/testcases/${caseId}/run${includeActual ? '?include_actual=true' : ''}`,
       { method: 'POST' }
     ),
+  /** Run53-A：includeActual=true 时每个用例结果带 actual（供「更新期望」按钮直接采纳） */
+  runAll: (flowId: number, includeActual = false) =>
+    api<{ total: number; passed: number; failed: number; results: { id: number; name: string; pass: boolean; detail?: string; error?: string; row_count?: number; duration_ms?: number; actual?: any }[] }>(
+      `/api/flows/${flowId}/testcases/run-all${includeActual ? '?include_actual=true' : ''}`,
+      { method: 'POST' }
+    ),
+  /** Run53-A：采纳最近一次成功执行的实际输出为新期望 → {updated, expected}（409 = 无可采纳记录） */
+  acceptActual: (caseId: number) =>
+    api<{ updated: boolean; expected: any }>(`/api/testcases/${caseId}/accept-actual`, { method: 'POST' }),
   /** Run49-D：单用例运行历史（最近 N 次，默认 20，倒序） */
   runs: (caseId: number, limit = 20) =>
     api<TestCaseRun[]>(`/api/testcases/${caseId}/runs?limit=${limit}`),

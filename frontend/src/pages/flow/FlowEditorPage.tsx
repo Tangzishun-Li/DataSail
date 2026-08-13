@@ -3536,6 +3536,12 @@ function TestCasesDialog({
   const [flowHistoryErr, setFlowHistoryErr] = useState('')
   /* ---------- Run50-D：复制用例（单条足够；复制中禁用该行按钮防重复点击） ---------- */
   const [duping, setDuping] = useState<number | null>(null)
+  /* ---------- Run53-A：采纳实际输出为期望——单用例运行结果展示区 + 内联确认态 ---------- */
+  const [lastRun, setLastRun] = useState<{ id: number; name: string; pass: boolean; detail?: string; error?: string; actual?: any } | null>(null)
+  /** 内联确认武装：null=未武装；'single'=单用例结果区的按钮；{row: id}=回归明细某行 */
+  const [acceptArm, setAcceptArm] = useState<null | 'single' | { row: number }>(null)
+  /** 已采纳过的用例 id 集合（采纳后该行按钮隐藏，避免重复覆盖提示） */
+  const [acceptedIds, setAcceptedIds] = useState<Set<number>>(new Set())
 
   const load = async () => {
     setErr('')
@@ -3574,7 +3580,8 @@ function TestCasesDialog({
     setRegressing(true)
     setErr('')
     try {
-      const r = await testcaseApi.runAll(flowId)
+      // Run53-A：带 includeActual —— 失败行带实际输出，「更新期望」可一键采纳
+      const r = await testcaseApi.runAll(flowId, true)
       setResult(r)
       flash(true, `回归完成：${r.passed}/${r.total} 通过`)
       await load() // W3：结果已落库，刷新列表让「上次结果」徽标即时更新
@@ -3588,12 +3595,29 @@ function TestCasesDialog({
   const runOne = async (id: number) => {
     setErr('')
     try {
-      const r = await testcaseApi.run(id)
+      // Run53-A：带 includeActual —— 失败且非执行错误时展示「更新期望」按钮
+      const r = await testcaseApi.run(id, true)
+      setLastRun(r)
       const label = r.pass ? '通过' : `失败：${r.detail || r.error || ''}`
       flash(r.pass, `用例「${r.name}」${label}`)
       await load() // W3：结果已落库，刷新列表让「上次结果」徽标即时更新
     } catch (e: any) {
       setErr(e.message || '运行失败')
+    }
+  }
+
+  /* ---------- Run53-A：采纳本次实际输出为期望（回归失败一键闭环） ---------- */
+  /** 内联确认：第一次点击「更新期望」武装（按钮变「确认覆盖？」），第二次执行；点其他行自动解除 */
+  const acceptActual = async (caseId: number, name: string) => {
+    setAcceptArm(null)
+    try {
+      const r = await testcaseApi.acceptActual(caseId)
+      const rows = Array.isArray(r.expected?.records) ? r.expected.records.length : r.expected?.count ?? 0
+      setAcceptedIds((prev) => new Set(prev).add(caseId))
+      flash(true, `已用本次实际输出更新「${name}」的期望（${rows} 行），下次回归将以新期望对比`)
+      await load() // 期望摘要（期望行数列）即时更新
+    } catch (e: any) {
+      setErr(e.message || '更新期望失败')
     }
   }
 
@@ -3823,7 +3847,7 @@ function TestCasesDialog({
         </div>
 
         <div className="flex items-center gap-2">
-          <button onClick={runAll} disabled={regressing || !cases?.length} className="btn btn-primary text-[11px]">
+          <button onClick={runAll} disabled={regressing || !cases?.length} className="btn btn-primary text-[11px]" data-testid="testcases-runall-btn">
             {regressing ? '回归中…' : `一键回归（${cases?.length ?? 0} 个用例）`}
           </button>
           {/* Run47-E：批量管理——选中后批量删除（二次确认）；清空全部（二次确认） */}
@@ -3938,7 +3962,7 @@ function TestCasesDialog({
                       )}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2">
-                      <button onClick={() => runOne(c.id)} className="btn px-2 py-1 text-[10px]">
+                      <button onClick={() => runOne(c.id)} className="btn px-2 py-1 text-[10px]" data-testid={`testcases-run-${c.id}`}>
                         运行
                       </button>
                       {/* Run49-D：运行历史（最近 20 次，倒序；成败/行数/耗时/错误摘要） */}
@@ -3973,6 +3997,47 @@ function TestCasesDialog({
           </div>
         )}
 
+        {/* Run53-A：单用例运行结果展示区——失败（非执行错误）且有实际输出时，
+            提供「更新期望（采用本次实际输出）」二次确认按钮（一键闭环） */}
+        {lastRun && (
+          <div className="rounded-md border border-[var(--border)] bg-[var(--bg2)] p-3" data-testid="testcases-lastrun-result">
+            <div className="label !mb-1.5">运行结果</div>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+              <span className={lastRun.pass ? 'text-[var(--text-ok)]' : 'text-[var(--text-danger)]'}>{lastRun.pass ? '✓' : '✗'}</span>
+              <span className="shrink-0 text-[var(--text)]">{lastRun.name}</span>
+              {lastRun.error ? (
+                <span className="truncate text-[var(--text-danger)]" title={lastRun.error}>{lastRun.error}</span>
+              ) : (
+                <span className="truncate text-[var(--text-2)]" title={lastRun.detail}>{lastRun.detail}</span>
+              )}
+              {/* 仅失败且非执行错误（actual 非空）时显示；执行错误隐藏 */}
+              {!lastRun.pass && !lastRun.error && lastRun.actual != null && !acceptedIds.has(lastRun.id) && (
+                acceptArm === 'single' ? (
+                  <>
+                    <span className="text-[10px] text-[var(--text-warn)]">将覆盖现有期望，再次点击确认</span>
+                    <button
+                      onClick={() => acceptActual(lastRun.id, lastRun.name)}
+                      className="btn btn-danger px-2 py-0.5 text-[10px]"
+                      data-testid="testcases-accept-confirm"
+                    >
+                      确认覆盖期望
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    onClick={() => setAcceptArm('single')}
+                    className="btn px-2 py-0.5 text-[10px] text-[var(--text-warn)]"
+                    data-testid="testcases-accept-single"
+                    title="采用本次实际输出作为新期望（覆盖现有期望）"
+                  >
+                    更新期望（采用本次实际输出）
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+        )}
+
         {/* 回归结果明细 */}
         {result && result.results.length > 0 && (
           <div className="rounded-md border border-[var(--border)] bg-[var(--bg2)] p-3">
@@ -3986,6 +4051,28 @@ function TestCasesDialog({
                     <span className="truncate text-[var(--text-danger)]" title={r.error}>{r.error}</span>
                   ) : (
                     <span className="truncate text-[var(--text-2)]" title={r.detail}>{r.detail}</span>
+                  )}
+                  {/* Run53-A：失败行「更新期望」内联按钮（二次点击确认；执行错误隐藏） */}
+                  {!r.pass && !r.error && r.actual != null && !acceptedIds.has(r.id) && (
+                    acceptArm !== 'single' && acceptArm?.row === r.id ? (
+                      <button
+                        onClick={() => acceptActual(r.id, r.name)}
+                        className="btn btn-danger shrink-0 px-1.5 py-0.5 text-[10px]"
+                        data-testid={`testcases-accept-row-${r.id}`}
+                        title="将覆盖现有期望，再次点击确认"
+                      >
+                        确认覆盖期望
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => setAcceptArm({ row: r.id })}
+                        className="btn shrink-0 px-1.5 py-0.5 text-[10px] text-[var(--text-warn)]"
+                        data-testid={`testcases-accept-${r.id}`}
+                        title="采用本次实际输出作为新期望（覆盖现有期望）"
+                      >
+                        更新期望
+                      </button>
+                    )
                   )}
                 </div>
               ))}

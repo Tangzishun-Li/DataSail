@@ -20,6 +20,10 @@
   二次确认由前端做，审计汇总一行）
 - POST /api/flows/{flow_id}/testcases/{case_id}/duplicate：复制用例（Run50-D，
   复制为「{原名} 副本」，params/expected 深拷贝、created_at 刷新；重名允许）
+- POST /api/testcases/{case_id}/accept-actual：采纳最近一次成功执行的实际输出
+  为新期望（Run53-A，回归失败一键闭环；409 = 无可采纳记录）
+- run / run-all 支持可选查询参数 include_actual=true：响应附带本次实际输出
+  （Run53-A，供前端「更新期望」按钮直接采纳，无需手抄 JSON）
 
 Run46-E：回归失败站内通知——run-all 有失败/错误用例、或单用例运行失败时，
 通知当前用户（kind=testcase_failed，title 含流程名，body 汇总失败 N/总 M +
@@ -147,11 +151,14 @@ def _record_run(
     error: str,
     row_count: int,
     duration_ms: int,
+    records: Any | None = None,
 ) -> None:
     """落一条运行历史（与写 last_pass 同一事务提交，成功/失败/异常均插入）。
 
     error 存失败原因（执行错误原文 / 对比失败的首条差异摘要），截断保护；
     params 为执行时参数快照（与用例当前 params 一致）。
+    records（Run53-A）：本次实际输出记录（记录列表；标量输出存原始输出值；
+    执行错误为 NULL），供 accept-actual「采纳本次实际输出为期望」读取。
     """
     db.add(
         FlowTestCaseRun(
@@ -162,6 +169,7 @@ def _record_run(
             error=(error or "")[:_RUN_ERROR_MAX],
             row_count=row_count,
             duration_ms=duration_ms,
+            records=records,
         )
     )
 
@@ -491,27 +499,36 @@ def import_testcases(
 @router.post("/api/testcases/{case_id}/run")
 def run_testcase(
     case_id: int,
+    include_actual: bool = False,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     """跑单个用例：用当前草稿 DSL 执行，与期望输出对比。结果落库（W3）。
 
     失败（执行错误 / 与期望不符）→ 站内通知当前用户（Run46-E，kind=testcase_failed）。
+    include_actual（Run53-A）：true 时响应增加 actual 字段——本次实际输出记录列表
+    （标量输出为 null），执行错误为 null；默认 false 保持既有响应形状兼容。
     """
     c = get_owned_or_404(db, FlowTestCase, case_id, user)
     flow = get_owned_or_404(db, Flow, c.flow_id, user)
     r = _run_case(db, flow, c.params or {})
     # W3：最近一次运行结果落库（异常路径也写 last_pass=False，时间始终记录）
     # Run49-D：同一事务另落一条运行历史（只增不删，可追溯）
+    # Run53-A：records 存本次实际输出（执行错误 NULL；标量输出存原始输出值）
     c.last_run_at = datetime.now(timezone.utc)
     if r["error"]:
         c.last_pass = False
-        _record_run(db, c, pass_=False, error=r["error"], row_count=0, duration_ms=r["duration_ms"])
+        _record_run(db, c, pass_=False, error=r["error"], row_count=0, duration_ms=r["duration_ms"], records=None)
         db.commit()
         # Run46-E：单用例运行失败 → 站内通知（1h 同 kind+title 去重由 notify 负责）
         notify_testcase_failed(db, flow, failed=1, total=1, failed_names=[c.name])
         db.commit()
-        return {"id": c.id, "name": c.name, "pass": False, "error": r["error"], "duration_ms": r["duration_ms"]}
+        resp: dict[str, Any] = {
+            "id": c.id, "name": c.name, "pass": False, "error": r["error"], "duration_ms": r["duration_ms"],
+        }
+        if include_actual:
+            resp["actual"] = None
+        return resp
     cmp = _compare(r["records"] or [], c.expected)
     c.last_pass = cmp["pass"]
     # 对比失败时 error 存首条差异摘要（「每次差异多少」可追溯）
@@ -521,12 +538,13 @@ def run_testcase(
         error="" if cmp["pass"] else cmp["detail"],
         row_count=len(r["records"] or []),
         duration_ms=r["duration_ms"],
+        records=r["records"] if r["records"] is not None else r["output"],
     )
     db.commit()
     if not cmp["pass"]:
         notify_testcase_failed(db, flow, failed=1, total=1, failed_names=[c.name])
         db.commit()
-    return {
+    resp = {
         "id": c.id,
         "name": c.name,
         "pass": cmp["pass"],
@@ -534,11 +552,15 @@ def run_testcase(
         "row_count": len(r["records"] or []),
         "duration_ms": r["duration_ms"],
     }
+    if include_actual:
+        resp["actual"] = r["records"]
+    return resp
 
 
 @router.post("/api/flows/{flow_id}/testcases/run-all")
 def run_all_testcases(
     flow_id: int,
+    include_actual: bool = False,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -546,30 +568,42 @@ def run_all_testcases(
 
     有失败/错误用例 → 站内通知当前用户（Run46-E，kind=testcase_failed，
     body 汇总失败 N/总 M + 失败用例名列表，最多列 5 个）；全绿不通知。
+    include_actual（Run53-A）：true 时每个用例结果增加 actual 字段（本次实际输出
+    记录列表；标量输出为 null），执行错误为 null；默认 false 保持既有响应形状兼容。
     """
     flow = get_owned_or_404(db, Flow, flow_id, user)
     if not flow.dsl.get("nodes"):
         raise HTTPException(status_code=400, detail="流程为空，无法回归：请先添加节点")
     results = []
+    records_list: list[Any | None] = []  # 与 results 平行：本次实际输出（Run53-A 落库）
     for c in flow.testcases:
         r = _run_case(db, flow, c.params or {})
         if r["error"]:
-            results.append({"id": c.id, "name": c.name, "pass": False, "error": r["error"], "duration_ms": r["duration_ms"]})
+            row: dict[str, Any] = {"id": c.id, "name": c.name, "pass": False, "error": r["error"], "duration_ms": r["duration_ms"]}
+            if include_actual:
+                row["actual"] = None
+            results.append(row)
+            records_list.append(None)
             continue
         cmp = _compare(r["records"] or [], c.expected)
-        results.append({
+        row = {
             "id": c.id,
             "name": c.name,
             "pass": cmp["pass"],
             "detail": cmp["detail"],
             "row_count": len(r["records"] or []),
             "duration_ms": r["duration_ms"],
-        })
+        }
+        if include_actual:
+            row["actual"] = r["records"]
+        results.append(row)
+        records_list.append(r["records"] if r["records"] is not None else r["output"])
     # W3：汇总后逐条写回最近结果（异常路径也写 last_pass=False），一次提交
     # Run49-D：同一事务逐条另落运行历史（只增不删；error 存执行错误原文 /
     # 对比失败的首条差异摘要，成功为空串）
+    # Run53-A：records 存本次实际输出（执行错误 NULL；标量输出存原始输出值）
     now = datetime.now(timezone.utc)
-    for c, res in zip(flow.testcases, results):
+    for c, res, rec in zip(flow.testcases, results, records_list):
         c.last_pass = res["pass"]
         c.last_run_at = now
         _record_run(
@@ -578,6 +612,7 @@ def run_all_testcases(
             error=res.get("error") or (res.get("detail") if not res["pass"] else ""),
             row_count=res.get("row_count", 0),
             duration_ms=res.get("duration_ms", 0),
+            records=rec,
         )
     db.commit()
     failed_count = sum(1 for r in results if not r["pass"])
@@ -598,6 +633,65 @@ def run_all_testcases(
         "failed": failed_count,
         "results": results,
     }
+
+
+# ---------- Run53-A：采纳本次实际输出为期望（一键更新期望，免手抄 JSON） ----------
+
+@router.post("/api/testcases/{case_id}/accept-actual")
+def accept_testcase_actual(
+    case_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run53-A 采纳最近一次成功执行的实际输出为新期望（回归失败一键闭环）。
+
+    - 数据源：该用例运行历史（FlowTestCaseRun）中最近一条「成功执行」行
+      （records 非 NULL = 无执行错误）的 records —— 单用例 run 与一键回归
+      run-all 每次执行都会落一条（Run49-D + Run53-A records 列）；
+    - 期望形态：records 为记录列表 → {"records": [...], "count": N}，与
+      _compare 的行级对比期望格式一致；标量输出（records 非列表）→ 按整包
+      JSON 处理：期望 = {"records": <原始输出>, "count": <len>}，与 _compare
+      的「非记录列表期望 → 整包对比」判定对齐；
+    - 无可用记录（从未运行 / 最近一次运行执行错误 → records 全为 NULL）→ 409
+      中文 detail（提示先运行一次）；
+    - 归属沿用 get_owned_or_404：越权 / 不存在统一 404（不泄露存在性）；
+      未登录 401（get_current_user）；
+    - 审计 action=testcase_accept_actual / resource=testcase，detail 记录
+      {case_name, row_count}（期望值不落审计，同 PATCH 安全约定）；
+    - 成功返回 {"updated": true, "expected": 新期望}（expected 回传供前端回显）。
+    """
+    c = get_owned_or_404(db, FlowTestCase, case_id, user)
+    # 最近一条成功执行（无执行错误 = records 非 NULL；倒序取最新）
+    last_ok = (
+        db.query(FlowTestCaseRun)
+        .filter(FlowTestCaseRun.case_id == c.id, FlowTestCaseRun.records.isnot(None))
+        .order_by(FlowTestCaseRun.id.desc())
+        .first()
+    )
+    if last_ok is None:
+        raise HTTPException(
+            status_code=409,
+            detail="没有可采纳的实际输出：该用例从未运行成功，请先运行一次（最近一次运行执行出错也会导致无可用记录）",
+        )
+    records = last_ok.records
+    if isinstance(records, list):
+        # 记录列表：标准期望形态（与 _compare 行级对比一致）
+        expected = {"records": records, "count": len(records)}
+    else:
+        # 标量输出（records 非列表）：按整包 JSON 处理——与 _compare 的期望形态
+        # 判定对齐：非记录列表期望走「整包对比」（expected == {"records": actual,
+        # "count": len(actual)}）。标量输出在 run 时 records 提取失败 → actual 视为
+        # 空列表，故整包形态即 {"records": [], "count": 0}，采纳后重跑必 PASS。
+        expected = {"records": [], "count": 0}
+    c.expected = expected
+    write_audit(
+        db, user, "testcase_accept_actual", "testcase", c.id,
+        {"case_name": c.name, "row_count": len(records) if isinstance(records, list) else 0},
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"updated": True, "expected": expected}
 
 
 # ---------- Run49-D：运行历史查询 ----------

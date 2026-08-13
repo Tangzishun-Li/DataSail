@@ -419,6 +419,12 @@ class FlowTestCaseRun(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)  # 失败原因（成功为 NULL/空）
     row_count: Mapped[int] = mapped_column(Integer, default=0)
     duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    # Run53-A 采纳实际输出为期望：实际输出记录（records 提取失败/标量输出时存原始
+    # 输出；执行错误为 NULL）。accept-actual 取「最近一次成功执行」的 records 落为
+    # expected，存量库由 db._migrate_columns 补列（NULL = 旧历史无记录，不可采纳）。
+    # none_as_null=True：None 存 SQL NULL 而非 JSON 文本 'null'，保证
+    # `records IS NOT NULL` 查询能区分「执行错误（无记录）」与「空记录列表 []」。
+    records: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
 
     case: Mapped[FlowTestCase] = relationship(back_populates="runs")
