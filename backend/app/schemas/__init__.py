@@ -484,10 +484,13 @@ class ShareCreate(BaseModel):
     expires_days 白名单 {1,7,30,90,365}；null/0 = 长期有效（expires_at=None）；
     字段缺失 = 后端缺省 7 天（向后兼容旧客户端不传 body）。
     Run30-E：access_code 可选访问码（≤32 字符，空白/缺省 = 不设）。
+    Run52-C：password 可选访问密码（4-128 字符，空白/缺省 = 不设；明文不落库，
+    服务端只存 PBKDF2 哈希，公开页需先过 POST verify 才能查看）。
     """
 
     expires_days: int | None = None
     access_code: str | None = None
+    password: str | None = None
 
     @field_validator("access_code")
     @classmethod
@@ -500,14 +503,27 @@ class ShareCreate(BaseModel):
             raise ValueError("access_code 不能超过 32 个字符")
         return v or None
 
+    @field_validator("password")
+    @classmethod
+    def _norm_password(cls, v: str | None) -> str | None:
+        """Run52-C：空白 → None（不设密码）；设置后校验长度 4-128 → 422。"""
+        if v is None:
+            return None
+        v = v.strip()
+        if v and not (4 <= len(v) <= 128):
+            raise ValueError("password 长度须在 4-128 个字符之间")
+        return v or None
+
 
 class SharePatch(BaseModel):
     """Run30-E 编辑分享：仅更新 access_code（token 不变，不重发链接）。
 
-    字段缺省 = 不修改既有码；显式空串/空白 = 清除访问码；非空 ≤32 字符 = 设置。
+    Run52-C：password 同理——字段缺省 = 不修改既有密码；显式空串/空白 = 清除；
+    非空 4-128 字符 = 设置（明文不落库，只存 PBKDF2 哈希）。
     """
 
     access_code: str | None = None
+    password: str | None = None
 
     @field_validator("access_code")
     @classmethod
@@ -517,6 +533,16 @@ class SharePatch(BaseModel):
         v = v.strip()
         if len(v) > 32:
             raise ValueError("access_code 不能超过 32 个字符")
+        return v or None
+
+    @field_validator("password")
+    @classmethod
+    def _norm_password(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip()
+        if v and not (4 <= len(v) <= 128):
+            raise ValueError("password 长度须在 4-128 个字符之间")
         return v or None
 
 
