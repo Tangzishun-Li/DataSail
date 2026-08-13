@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy.orm import Session
@@ -71,6 +72,15 @@ ALERT_CHANNELS: dict[str, str] = {
 _EXTERNAL_ALERT_KINDS = {KIND_SCHEDULE_FAILED, KIND_RUN_FAILED, KIND_KEY_EXPIRING}
 # 单通道推送超时：告警是尽力而为，5s 内发不出就放弃，绝不影响主流程
 _WEBHOOK_TIMEOUT_SECONDS = 5.0
+
+# Run52-E 免打扰时段：成功/信息类通知在用户免打扰时段内静默（不落库不推送）。
+# 当前系统尚无成功类通知写入源（调度成功不写站内通知）；schedule_succeeded 为
+# 预留 kind（后续成功类通知写入即自动受免打扰约束）。失败/系统/告警类不在本
+# 集合，永远落库——失败必须可见，勿静默吞掉失败。
+QUIET_SUPPRESSIBLE_KINDS = frozenset({"schedule_succeeded"})
+# 免打扰时段按部署默认时区解释（与调度默认时区同口径：scheduler.DEFAULT_TZ）。
+# 用户在设置页选择的是本地时间，单机部署下本地时区 = 部署时区。
+_QUIET_TZ = ZoneInfo("Asia/Shanghai")
 
 
 def effective_alert_urls(db: Session | None = None) -> dict[str, str]:
@@ -225,6 +235,29 @@ def _now_utc() -> datetime:
     return datetime.now(UTC)
 
 
+def in_quiet_hours(db: Session, user_id: int, now: datetime | None = None) -> bool:
+    """Run52-E：用户通知免打扰时段判断（偏好未设置 = 关闭，返回 False）。
+
+    - 起止为「一天内分钟数」[0,1439]，按部署默认时区（_QUIET_TZ，Asia/Shanghai，
+      与调度默认时区同口径）解释为本地时间；
+    - start < end：now 落在 [start, end) 内为 True；
+    - start > end：跨午夜（如 22:00-07:00）——now 落在 [start, 1440) ∪ [0, end)
+      内为 True（任务卡边界两例：22:00 与 03:00 均在时段内，12:00 在时段外）；
+    - now 为 UTC aware 时间，缺省取当前时刻（测试可注入固定时刻）。
+    """
+    if now is None:
+        now = _now_utc()
+    user = db.get(User, user_id)
+    start, end = (user.quiet_start_min, user.quiet_end_min) if user else (None, None)
+    if start is None or end is None:
+        return False
+    local = now.astimezone(_QUIET_TZ)
+    cur = local.hour * 60 + local.minute
+    if start > end:  # 跨午夜
+        return cur >= start or cur < end
+    return start <= cur < end
+
+
 def _user_subscribed(db: Session, user_id: int, flow_id: int | None) -> bool:
     """Run41-F 按流程订阅过滤：用户 notify_subscriptions 非空且 flow_id 不在其中 → False（跳过发送）。
 
@@ -250,11 +283,19 @@ def create_notification(
     flow_id: int | None = None,
     schedule_id: int | None = None,
     push_external: bool = True,
-) -> Notification:
+) -> Notification | None:
     """写入一条站内通知（不提交，由调用方统一 commit；flush 保证同会话去重查询可见）。
 
     push_external=False（Run35-F 调度级开关短路用）：仅写站内通知，不推外部告警渠道。
+    Run52-E：免打扰时段内成功/信息类通知被静默时返回 None（不落库）。
     """
+    # Run52-E 免打扰时段：成功/信息类通知（QUIET_SUPPRESSIBLE_KINDS）在用户免打扰
+    # 时段内不落库（静默跳过，无 SSE 事件、无外部推送——通知根本没产生）。
+    # 失败/系统/告警类不受影响——失败必须可见，勿静默吞掉失败。返回 None，
+    # 调用方全部忽略返回值（notify_* 去重均在写入前完成），语义安全。
+    if kind in QUIET_SUPPRESSIBLE_KINDS and in_quiet_hours(db, user_id):
+        logger.info("notification suppressed by quiet hours kind=%s user_id=%s", kind, user_id)
+        return None
     n = Notification(
         user_id=user_id,
         kind=kind,
