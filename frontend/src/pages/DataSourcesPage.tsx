@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import type { MouseEvent as ReactMouseEvent } from 'react'
 import { dataSourceApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
+import { cellCopyText } from '../components/ResultTable'
 import { CardListSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal, Select } from '../components/ui'
 import { copyText } from '../lib/clipboard'
@@ -593,6 +596,7 @@ export default function DataSourcesPage() {
     setPreviewLimit(50)
     setPreviewMoreLoading(false)
     setPreviewSort(null)
+    setPreviewCtx(null) // Run55-A：切换表关闭可能悬空的右键菜单
   }
 
   /** Run53-D：「加载更多」——limit 50 → 200 → 500 逐档重查（整体替换渲染；保留旧表格不闪屏）；
@@ -631,6 +635,80 @@ export default function DataSourcesPage() {
   useEffect(() => {
     setPreviewSort(null)
   }, [debouncedPreviewKeyword])
+
+  /* ---------- Run55-A：预览单元格右键复制 + 导出当前预览 CSV（所见即所导） ---------- */
+  /** 右键菜单状态：光标位置 + 行数组引用 + 列下标（仅 td 上右键弹出，空白区不弹） */
+  const [previewCtx, setPreviewCtx] = useState<{ x: number; y: number; row: any[]; col: number } | null>(null)
+  const previewMenuRef = useRef<HTMLDivElement | null>(null)
+
+  const openPreviewCtx = useCallback((e: ReactMouseEvent<HTMLTableCellElement>, row: any[], col: number) => {
+    e.preventDefault() // 屏蔽浏览器默认右键菜单
+    e.stopPropagation()
+    setPreviewCtx({ x: e.clientX, y: e.clientY, row, col })
+  }, [])
+
+  /* 菜单打开期间挂 window 级监听（capture 阶段）：表格外左键点击 / 任意右键 → 关闭（菜单内点击由容器 stopPropagation 拦截） */
+  useEffect(() => {
+    if (!previewCtx) return
+    const onDocClick = (e: MouseEvent) => {
+      if (previewMenuRef.current && !previewMenuRef.current.contains(e.target as Node)) setPreviewCtx(null)
+    }
+    const onDocCtx = () => setPreviewCtx(null)
+    window.addEventListener('click', onDocClick, true)
+    window.addEventListener('contextmenu', onDocCtx, true)
+    return () => {
+      window.removeEventListener('click', onDocClick, true)
+      window.removeEventListener('contextmenu', onDocCtx, true)
+    }
+  }, [previewCtx])
+
+  /** Run55-A 复制单元格值（空值提示（空）；语义与 ResultTable 一致——数值不带千分位） */
+  const previewCopyCell = useCallback(async () => {
+    if (!previewCtx) return
+    const v = previewCtx.row?.[previewCtx.col]
+    const empty = v === null || v === undefined
+    const ok = await copyText(cellCopyText(v))
+    if (ok) toast.success(empty ? '已复制单元格（空）' : '已复制单元格')
+    else toast.error('复制失败：剪贴板不可用')
+    setPreviewCtx(null)
+  }, [previewCtx])
+
+  /** Run55-A 复制整行：TSV 制表符分隔（列序与预览表格一致），末尾 \n 便于 Excel 多行粘贴 */
+  const previewCopyRow = useCallback(async () => {
+    if (!previewCtx || !previewData) return
+    const cols = previewData.columns
+    const tsv = cols.map((_, ci) => cellCopyText(previewCtx.row?.[ci])).join('\t') + '\n'
+    const ok = await copyText(tsv)
+    if (ok) toast.success(`已复制整行（${cols.length} 列）`)
+    else toast.error('复制失败：剪贴板不可用')
+    setPreviewCtx(null)
+  }, [previewCtx, previewData])
+
+  /** Run55-A 导出 CSV：基于当前「搜索过滤 + 排序后」的 previewSortedRows（所见即所导）；
+   * UTF-8 BOM（\uFEFF）防 Excel 中文乱码；表头 = 当前列；空值导出空串；
+   * Blob + a[download] 触发下载 preview_{table}.csv；无数据时按钮禁用（此 handler 兜底不执行）。 */
+  const exportPreviewCsv = useCallback(() => {
+    if (!previewFor || !previewData || previewSortedRows.length === 0) return
+    const cols = previewData.columns
+    const csvCell = (v: unknown) => {
+      const s = cellCopyText(v)
+      return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+    }
+    const lines = [cols.map((c) => csvCell(c.name)).join(',')]
+    for (const row of previewSortedRows) {
+      lines.push(cols.map((_, ci) => csvCell(row?.[ci])).join(','))
+    }
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `preview_${previewFor.replace(/[\\/:*?"<>|\s]/g, '_')}.csv`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+    toast.success(`已导出 ${previewSortedRows.length} 行（${a.download}）`)
+  }, [previewFor, previewData, previewSortedRows])
 
   /* ---------- Run51-A：浏览弹窗表结构搜索过滤（前端本地，零后端改动） ---------- */
   // 搜索词：trim + 小写，空串 = 不过滤
@@ -1604,7 +1682,10 @@ export default function DataSourcesPage() {
                   <button
                     type="button"
                     data-testid="preview-close"
-                    onClick={() => setPreviewFor(null)}
+                    onClick={() => {
+                      setPreviewFor(null)
+                      setPreviewCtx(null) // Run55-A：关闭预览同时收起右键菜单
+                    }}
                     className="shrink-0 rounded px-2 py-0.5 text-[11px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
                   >
                     关闭
@@ -1686,6 +1767,32 @@ export default function DataSourcesPage() {
                           ? `匹配 ${previewData.total ?? '-'} 行 · 前 ${previewData.rows.length} 行`
                           : `共 ${previewData.total ?? '-'} 行 · 前 ${previewData.rows.length} 行`}
                       </span>
+                      {/* Run55-A：导出 CSV——所见即所导（当前搜索+排序后的 previewSortedRows）；无数据禁用 */}
+                      <button
+                        type="button"
+                        data-testid="preview-export-csv"
+                        disabled={previewData.rows.length === 0}
+                        onClick={exportPreviewCsv}
+                        title={
+                          previewData.rows.length === 0
+                            ? '没有可导出的数据'
+                            : '导出当前筛选排序后的数据为 CSV（UTF-8 BOM，Excel 可直接打开）'
+                        }
+                        className="btn btn-ghost px-2.5 py-0.5 text-[11px]"
+                      >
+                        <svg
+                          width="11"
+                          height="11"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          aria-hidden="true"
+                          className="shrink-0 opacity-70"
+                        >
+                          <path d="M8 2v8M4.5 6.5 8 10l3.5-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                          <path d="M2.5 13.5h11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                        </svg>
+                        导出 CSV
+                      </button>
                     </div>
                     {previewData.rows.length === 0 ? (
                       debouncedPreviewKeyword.trim() ? (
@@ -1753,7 +1860,13 @@ export default function DataSourcesPage() {
                                 {row.map((v, j) => {
                                   const s = v === null || v === undefined ? '' : String(v)
                                   return (
-                                    <td key={previewData.columns[j]?.name ?? j} title={s} className="max-w-[140px] truncate font-mono">
+                                    <td
+                                      key={previewData.columns[j]?.name ?? j}
+                                      title={s}
+                                      className="max-w-[140px] truncate font-mono"
+                                      /* Run55-A：单元格右键菜单（复制单元格值 / 复制整行 TSV）；仅 td 命中弹出 */
+                                      onContextMenu={(e) => openPreviewCtx(e, row, j)}
+                                    >
                                       {s}
                                     </td>
                                   )
@@ -1787,6 +1900,51 @@ export default function DataSourcesPage() {
                   <TableSkeleton rows={4} cols={4} />
                 )}
               </div>
+            )}
+            {/* Run55-A 预览单元格右键菜单：自绘轻量（仿 ResultTable ds-pop 风格），createPortal 到 body
+             * 避免被浏览弹窗 overflow 容器裁剪；z-[120] 高于弹窗与 Toast。仅 td 上右键弹出，
+             * 空白区（表格外）右键不弹（浏览器默认菜单）。 */}
+            {previewCtx && previewData && previewData.rows.length > 0 && (
+              createPortal(
+                <div
+                  ref={previewMenuRef}
+                  data-testid="preview-ctx-menu"
+                  className="ds-pop fixed z-[120] w-48 overflow-hidden rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_92%,transparent)] py-1 shadow-[0_16px_48px_rgba(0,0,0,0.6),0_2px_8px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.05)] backdrop-blur-xl"
+                  style={{
+                    left: Math.min(previewCtx.x, (window.innerWidth || 1200) - 184 - 8),
+                    top: Math.min(previewCtx.y, (window.innerHeight || 800) - 96),
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                  onContextMenu={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    data-testid="preview-menu-copy-cell"
+                    onClick={previewCopyCell}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
+                      <path d="M5 5h9v9H5z M2 11V2h9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                    </svg>
+                    复制单元格
+                    {(previewCtx.row?.[previewCtx.col] === null || previewCtx.row?.[previewCtx.col] === undefined) && (
+                      <span className="ml-auto text-[var(--text-3)]">（空）</span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="preview-menu-copy-row"
+                    onClick={previewCopyRow}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-[var(--text-2)] transition-colors duration-100 hover:bg-[color-mix(in_srgb,white_5%,transparent)] hover:text-[var(--text)] active:bg-[color-mix(in_srgb,white_8%,transparent)]"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" className="shrink-0 opacity-70">
+                      <path d="M2 3h12v10H2z M2 6.5h12 M2 10h12 M6 3v10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                    </svg>
+                    复制整行（制表符）
+                  </button>
+                </div>,
+                document.body
+              )
             )}
             </>
           )}
