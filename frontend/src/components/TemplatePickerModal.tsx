@@ -17,6 +17,7 @@ import {
   getAllTemplates,
   importMyTemplates,
   listMyTemplates,
+  updateMyTemplate,
 } from '../lib/myTemplates'
 import { toast } from '../lib/toast'
 import { bumpTemplateUsage, sortByUsage } from '../lib/templateUsage'
@@ -61,6 +62,11 @@ export default function TemplatePickerModal({
   const importFileRef = useRef<HTMLInputElement>(null)
   /** Run52-D：模板名搜索（≥1 字即过滤，Esc/清空即时复原；搜索时忽略分类分组平铺命中） */
   const [query, setQuery] = useState('')
+  /** Run55-B：我的模板编辑弹窗（editing 非空 = 打开；草稿 + 行内校验错误） */
+  const [editing, setEditing] = useState<FlowTemplate | null>(null)
+  const [editName, setEditName] = useState('')
+  const [editDesc, setEditDesc] = useState('')
+  const [editErr, setEditErr] = useState('')
 
   // 打开时刷新数据源列表（创建/应用前总能看到最新数据源）
   useEffect(() => {
@@ -107,6 +113,40 @@ export default function TemplatePickerModal({
     if (selected === key) {
       const rest = listMyTemplates().filter((t) => t.key !== key)
       setSelected(rest.length ? rest[0].key : FLOW_TEMPLATES[0].key)
+    }
+  }
+
+  /** Run55-B：打开我的模板编辑弹窗（预填当前名称/描述，校验错误清空） */
+  const openEdit = (t: FlowTemplate) => {
+    setEditing(t)
+    setEditName(t.name)
+    setEditDesc(t.description)
+    setEditErr('')
+  }
+
+  /**
+   * Run55-B：保存编辑——名称必填（trim 非空，同「存为模板」的落库约束），
+   * 描述可空；updateMyTemplate 原地写回（key/DSL/分类/依赖表不变，不新增模板），
+   * 保存成功 toast + 列表刷新（localStorage 无响应式，myEpoch +1 强制重读）。
+   */
+  const confirmEdit = () => {
+    if (!editing) return
+    const name = editName.trim()
+    if (!name) {
+      setEditErr('模板名称不能为空')
+      return
+    }
+    const r = updateMyTemplate(editing.key, { name, description: editDesc.trim() })
+    if (r.ok) {
+      toast.success('模板已更新')
+      setEditing(null)
+      setMyEpoch((e) => e + 1)
+    } else if (r.reason === 'not_found') {
+      toast.error('模板不存在，可能已被删除')
+      setEditing(null)
+      setMyEpoch((e) => e + 1)
+    } else {
+      toast.error('保存失败：浏览器本地存储不可用')
     }
   }
 
@@ -181,11 +221,12 @@ export default function TemplatePickerModal({
   if (!open) return null
 
   return (
-    <Modal
-      title={mode === 'create' ? '从模板新建流程' : '选择场景模板'}
-      width={760}
-      onClose={onClose}
-      footer={
+    <>
+      <Modal
+        title={mode === 'create' ? '从模板新建流程' : '选择场景模板'}
+        width={760}
+        onClose={onClose}
+        footer={
         <>
           {/* Run45-E：模板资产导出/导入（备份 + 跨浏览器迁移 + 分享给同事） */}
           <div className="mr-auto flex items-center gap-2">
@@ -347,6 +388,17 @@ export default function TemplatePickerModal({
                       </svg>
                     )}
                   </button>
+                  {/* Run55-B：编辑按钮（删除按钮下方竖排；点开编辑弹窗改名称/描述） */}
+                  <button
+                    data-testid={`template-edit-${t.key}`}
+                    onClick={() => openEdit(t)}
+                    title="编辑名称/描述"
+                    className="absolute right-1.5 top-9 rounded p-1 text-[var(--text-3)] opacity-70 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] hover:opacity-100"
+                  >
+                    <svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden>
+                      <path d="M11.2 1.8l3 3L5.7 13.3 2.2 14.2l.9-3.5L11.2 1.8zM8.6 4.4l3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </button>
                 </div>
               ) : (
                 <button key={t.key} onClick={() => setSelected(t.key)} className={cardCls} data-testid={`tpl-card-${t.key}`}>
@@ -461,5 +513,73 @@ export default function TemplatePickerModal({
         </div>
       </div>
     </Modal>
+
+    {/* Run55-B：我的模板编辑弹窗（嵌套于选择器之上；名称必填非空，描述可空多行；取消不落库） */}
+    {editing && (
+      <Modal
+        title="编辑模板"
+        width={440}
+        stopKeyPropagation
+        onClose={() => setEditing(null)}
+        footer={
+          <>
+            <button
+              onClick={() => setEditing(null)}
+              data-testid="template-edit-cancel"
+              className="rounded-md border border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-[13px] text-[var(--text)] hover:bg-[var(--bg3)]"
+            >
+              取消
+            </button>
+            <button
+              onClick={confirmEdit}
+              data-testid="template-edit-save"
+              className="rounded-md bg-[var(--accent)] px-3 py-1.5 text-[13px] font-medium text-white hover:bg-[var(--accent-active)]"
+            >
+              保存
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <div>
+            <div className="mb-1.5 text-[11px] text-[var(--text-2)]">模板名称</div>
+            <input
+              data-testid="template-edit-name"
+              className="input w-full"
+              value={editName}
+              onChange={(e) => {
+                setEditName(e.target.value)
+                if (editErr) setEditErr('')
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') confirmEdit()
+              }}
+              placeholder="模板名称"
+              autoFocus
+            />
+            {editErr && (
+              <div data-testid="template-edit-err" className="mt-1 text-[11px] text-[var(--text-danger)]">
+                {editErr}
+              </div>
+            )}
+          </div>
+          <div>
+            <div className="mb-1.5 text-[11px] text-[var(--text-2)]">描述</div>
+            <textarea
+              data-testid="template-edit-desc"
+              rows={3}
+              className="input w-full resize-y"
+              value={editDesc}
+              onChange={(e) => setEditDesc(e.target.value)}
+              placeholder="模板说明（可选）"
+            />
+          </div>
+          <div className="text-[11px] leading-relaxed text-[var(--text-3)]">
+            修改仅影响名称与描述，DSL / 分类 / 依赖表保持不变；编辑不会新增模板，常用排序计数不受影响。
+          </div>
+        </div>
+      </Modal>
+    )}
+    </>
   )
 }

@@ -45,6 +45,36 @@ export function saveMyTemplate(t: FlowTemplate): SaveMyTemplateResult {
   return { ok: true, key }
 }
 
+export type UpdateMyTemplateResult = { ok: true } | { ok: false; reason: 'not_found' | 'storage' }
+
+/**
+ * 更新用户模板的名称/描述（Run55-B）：按 key 原地写回 localStorage 对应项，
+ * 保留 dsl/category/requires/field_notes/key/created_at 等其余字段不变；
+ * 不产生新 key（常用优先计数 templateUsage 按 key 记数，不受影响），
+ * 不参与容量上限判断（MY_TEMPLATE_LIMIT 只约束新增，编辑不改变数量）。
+ * 读取容错与 listMyTemplates 一致：损坏数据按空表处理 → 返回 not_found。
+ */
+export function updateMyTemplate(
+  key: string,
+  patch: { name?: string; description?: string },
+): UpdateMyTemplateResult {
+  const list = listMyTemplates()
+  const idx = list.findIndex((t) => t.key === key)
+  if (idx < 0) return { ok: false, reason: 'not_found' }
+  const next = [...list]
+  next[idx] = {
+    ...list[idx],
+    ...(patch.name !== undefined ? { name: patch.name } : {}),
+    ...(patch.description !== undefined ? { description: patch.description } : {}),
+  }
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+  } catch {
+    return { ok: false, reason: 'storage' }
+  }
+  return { ok: true }
+}
+
 /** 删除用户模板（key 不存在时静默忽略） */
 export function deleteMyTemplate(key: string): void {
   try {
