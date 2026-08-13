@@ -613,6 +613,12 @@ export const dataSourceApi = {
   /** Run52-B：表数据预览（前 limit 行 + 总行数；纯查询不落运行历史） */
   previewTable: (id: number, table: string, limit = 50) =>
     api<import('../types').TablePreview>(`/api/datasources/${id}/tables/${encodeURIComponent(table)}/preview?limit=${limit}`),
+  /** Run52-A：SQL 执行计划 EXPLAIN——sqlite QUERY PLAN / pg / mysql 原生计划；mssql 与非法 SQL 422；不落运行历史 */
+  explain: (id: number, body: { sql: string; limit?: number }) =>
+    api<{ columns: string[]; rows: unknown[][] }>(`/api/datasources/${id}/explain`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 }
 
 /** Run 13：Excel/CSV 文件资产（excel_source 节点数据来源） */

@@ -1,6 +1,7 @@
 """数据源管理：CRUD + 测试连接 + 引用查询。密码 Fernet 加密存储（审计日志不落密码）。"""
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -10,13 +11,15 @@ from ..audit import client_ip, write_audit
 from ..datasource import (
     TableMissingError,
     TableNotListedError,
+    explain_plan,
     list_table_structure,
     preview_table_rows,
     test_connection,
 )
 from ..db import get_db
+from ..engine.sqlguard import SqlGuardError, validate_readonly_sql
 from ..models import DataSource, DataSourceTestLog, Flow, User
-from ..schemas import BatchDataSourceDeleteRequest, DataSourceCreate, DataSourceDuplicateRequest, DataSourceOut, DataSourcePatch, DataSourceTestLogOut, FlowRef
+from ..schemas import BatchDataSourceDeleteRequest, DataSourceCreate, DataSourceDuplicateRequest, DataSourceOut, DataSourcePatch, DataSourceTestLogOut, ExplainRequest, FlowRef
 from ..security import encrypt_secret
 from .deps import can_access, get_current_user, get_owned_or_404
 
@@ -337,3 +340,52 @@ def preview_table(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 —— 单表失败 500 兜底，错误信息不外泄
         raise HTTPException(status_code=500, detail=f"预览失败：{type(exc).__name__}") from exc
+
+
+# EXPLAIN 前缀剥离：大小写不敏感，兼容用户直接贴「EXPLAIN SELECT …」/「EXPLAIN QUERY PLAN SELECT …」
+_EXPLAIN_PREFIX_RE = re.compile(r"^\s*EXPLAIN\s+(?:QUERY\s+PLAN\s+)?", re.IGNORECASE)
+
+
+def _strip_explain_prefix(sql: str) -> str:
+    return _EXPLAIN_PREFIX_RE.sub("", sql, count=1).strip()
+
+
+# 执行计划行数上限：默认 200、上限 1000（防御极端计划树撑爆响应；超限截断不报错）
+_EXPLAIN_LIMIT_DEFAULT = 200
+_EXPLAIN_LIMIT_MAX = 1000
+
+
+@router.post("/{ds_id}/explain")
+def explain_sql(
+    ds_id: int,
+    body: ExplainRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run52-A：SQL 执行计划（EXPLAIN）——调 SQL 性能不再靠猜，一键看优化器计划。
+
+    鉴权与 /tables 同口径（get_owned_or_404：越权 / 不存在统一 404）；
+    方言适配：sqlite → EXPLAIN QUERY PLAN（4 列 id/parent/notused/detail），
+    postgresql / mysql → EXPLAIN <sql>（原生列）；mssql 无直接等价 → 422。
+    安全：允许可选 EXPLAIN 前缀剥离后复用 sqlguard 只读校验（仅 SELECT/WITH 系 +
+    写关键字 / 多语句 / 危险子句拦截），EXPLAIN 本身不执行查询、不落运行历史
+    （无 FlowRun 行）。连接失败 / SQL 语法错误统一 400（错误原文可读）。
+    """
+    ds = get_owned_or_404(db, DataSource, ds_id, user)
+    sql = _strip_explain_prefix(body.sql)
+    try:
+        validate_readonly_sql(sql)
+    except SqlGuardError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if ds.db_type == "mssql":
+        raise HTTPException(
+            status_code=422,
+            detail="SQL Server 无 EXPLAIN 等价命令，暂不支持执行计划（可在目标库客户端用 SET SHOWPLAN_ALL ON 查看）",
+        )
+    limit = max(1, min(body.limit or _EXPLAIN_LIMIT_DEFAULT, _EXPLAIN_LIMIT_MAX))
+    try:
+        plan = explain_plan(ds, sql)
+    except Exception as exc:  # noqa: BLE001 —— 连接失败/语法错误统一转 400
+        raise HTTPException(status_code=400, detail=f"{type(exc).__name__}: {exc}") from exc
+    plan["rows"] = plan["rows"][:limit]
+    return plan

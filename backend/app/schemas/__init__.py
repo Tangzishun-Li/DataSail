@@ -289,6 +289,17 @@ class FlowRef(BaseModel):
     name: str
 
 
+class ExplainRequest(BaseModel):
+    """Run52-A：SQL 执行计划（EXPLAIN）请求体。
+
+    sql 为空串/仅空白由 sqlguard 校验层 422 拦截（与运行路径同口径）；
+    limit 为返回计划行数上限（默认 200，上限 1000，超限截断不报错）。
+    """
+
+    sql: str
+    limit: int | None = Field(default=None, ge=1, le=1000)
+
+
 class DataSourceOut(BaseModel):
     id: int
     name: str
