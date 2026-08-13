@@ -12,7 +12,7 @@ import TemplatePickerModal from '../../components/TemplatePickerModal'
 import type { TemplatePick } from '../../components/TemplatePickerModal'
 import VersionHistoryModal from '../../components/VersionHistoryModal'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../../components/ui'
-import { aiApi, ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, scheduleApi, testcaseApi, webhookApi } from '../../api/client'
+import { aiApi, ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, scheduleApi, testcaseApi, triggerBlobDownload, webhookApi } from '../../api/client'
 import type { WebhookInfo, TestCaseRun } from '../../api/client'
 import RunDetailDrawer from '../../components/RunDetailDrawer'
 import AiExplainDialog from '../../components/AiExplainDialog'
@@ -4599,6 +4599,8 @@ function WebhookDialog({
   const [detailErr, setDetailErr] = useState('')
   /* ---------- Run49-E：投递统计（健康度总览：成功率/耗时/24h 小计/熔断预警） ---------- */
   const [stats, setStats] = useState<WebhookStats | null>(null) // null = 未生成/加载失败
+  /** Run55-C：投递记录导出 CSV——导出中标记（防连点） */
+  const [delivExporting, setDelivExporting] = useState(false)
 
   const load = async () => {
     setErr('')
@@ -4654,6 +4656,26 @@ function WebhookDialog({
       setStats(await webhookApi.stats(flowId))
     } catch {
       setStats(null)
+    }
+  }
+
+  /** Run55-C：投递记录导出 CSV（归档/交接核对用）——调 export 端点拿 blob 触发
+   * 浏览器下载（webhook_deliveries_{flow_id}.csv）；loading 防连点；成功 toast
+   * 含行数（X-DataSail-Export-Rows 响应头，超 limit 截断时后端另带
+   * X-DataSail-Export-Truncated=true，提示以「（截断）」区分）。 */
+  const exportDeliveries = async () => {
+    if (delivExporting) return
+    setDelivExporting(true)
+    try {
+      const res = await webhookApi.exportCsv(flowId)
+      const rows = Number(res.headers.get('x-datasail-export-rows') ?? 0)
+      const truncated = res.headers.get('x-datasail-export-truncated') === 'true'
+      triggerBlobDownload(await res.blob(), `webhook_deliveries_${flowId}.csv`)
+      toast.success(truncated ? `已导出 ${rows} 条投递记录（超出上限已截断）` : `已导出 ${rows} 条投递记录`)
+    } catch (e: any) {
+      toast.error(e.message || '导出失败，请稍后再试')
+    } finally {
+      setDelivExporting(false)
     }
   }
 
@@ -5298,6 +5320,17 @@ function WebhookDialog({
                   className="btn px-2 py-0.5 text-[10px]"
                 >
                   {delivBusy ? '加载中…' : '刷新'}
+                </button>
+                {/* Run55-C：导出 CSV（归档/交接核对用）——全量不分页，blob 下载，
+                    loading 防连点；成功 toast 含行数 */}
+                <button
+                  onClick={() => void exportDeliveries()}
+                  disabled={delivExporting}
+                  data-testid="webhook-deliveries-export"
+                  title="导出全部投递记录为 CSV（UTF-8 BOM，Excel 可直接打开）"
+                  className="btn px-2 py-0.5 text-[10px]"
+                >
+                  {delivExporting ? '导出中…' : '导出 CSV'}
                 </button>
               </div>
             </div>
