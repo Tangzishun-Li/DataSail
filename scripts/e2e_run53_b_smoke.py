@@ -55,6 +55,11 @@ def check(name: str, ok: bool, extra: str = ""):
     print((f"  PASS {name}" if ok else f"  FAIL {name}") + (f"  [{extra}]" if extra else ""))
 
 
+def _hdr_casefold(msg) -> dict:
+    """HTTPMessage → dict，键统一小写（HTTP 头名大小写不敏感，uvicorn/h11 线缆即小写）。"""
+    return {k.lower(): v for k, v in dict(msg).items()}
+
+
 def http(path: str, method: str = "GET", body: dict | None = None, token: str = "", timeout: int = 30):
     req = urllib.request.Request(API + path, method=method)
     req.add_header("Content-Type", "application/json")
@@ -64,12 +69,12 @@ def http(path: str, method: str = "GET", body: dict | None = None, token: str = 
     try:
         with urllib.request.urlopen(req, data=data, timeout=timeout) as r:
             raw = r.read()
-            return r.status, json.loads(raw) if raw else {}, dict(r.headers)
+            return r.status, json.loads(raw) if raw else {}, _hdr_casefold(r.headers)
     except urllib.error.HTTPError as e:
         try:
-            return e.code, json.loads(e.read() or b"null"), dict(e.headers)
+            return e.code, json.loads(e.read() or b"null"), _hdr_casefold(e.headers)
         except Exception:
-            return e.code, {}, dict(e.headers)
+            return e.code, {}, _hdr_casefold(e.headers)
 
 
 def http_bytes(path: str, method: str = "GET", body: dict | None = None, token: str = "", timeout: int = 30):
@@ -81,9 +86,9 @@ def http_bytes(path: str, method: str = "GET", body: dict | None = None, token: 
     data = json.dumps(body).encode() if body is not None else None
     try:
         with urllib.request.urlopen(req, data=data, timeout=timeout) as r:
-            return r.status, r.read(), dict(r.headers)
+            return r.status, r.read(), _hdr_casefold(r.headers)
     except urllib.error.HTTPError as e:
-        return e.code, e.read(), dict(e.headers)
+        return e.code, e.read(), _hdr_casefold(e.headers)
 
 
 def _ports_free() -> bool:
@@ -238,13 +243,13 @@ def main():
 
         # 单文件下载：200 + 内容一致 + 原文件名（中文 filename*）+ Content-Type
         st, body, headers = http_bytes(f"/api/files/{fa['id']}/download", token=admin_token)
-        cd = headers.get("Content-Disposition", "")
+        cd = headers.get("content-disposition", "")
         unquoted = urllib.parse.unquote(cd)
         check(
             "单文件下载：200 + 内容与上传一致 + 原文件名 + text/csv",
             st == 200 and body == rows_a.encode("utf-8")
             and "attachment" in cd and "订单.csv" in unquoted
-            and headers.get("Content-Type", "").startswith("text/csv"),
+            and headers.get("content-type", "").startswith("text/csv"),
             f"st={st} cd={unquoted[:60]}",
         )
         st, body, headers = http_bytes(f"/api/files/{fb['id']}/download", token=admin_token)
@@ -258,7 +263,7 @@ def main():
         check(
             "批量下载 zip：2 个文件、原始文件名（含中文）、内容一致",
             st == 200
-            and headers.get("Content-Type", "").startswith("application/zip")
+            and headers.get("content-type", "").startswith("application/zip")
             and set(packed) == {"订单.csv", "报表.csv"}
             and packed.get("订单.csv") == rows_a.encode("utf-8")
             and packed.get("报表.csv") == rows_b.encode("utf-8"),
@@ -266,17 +271,17 @@ def main():
         )
         check(
             "批量下载响应头 count=2 / skipped=0 / files-2.zip",
-            headers.get("X-Download-Count") == "2"
-            and headers.get("X-Download-Skipped") == "0"
-            and "files-2.zip" in urllib.parse.unquote(headers.get("Content-Disposition", "")),
-            f"count={headers.get('X-Download-Count')} skipped={headers.get('X-Download-Skipped')}",
+            headers.get("x-download-count") == "2"
+            and headers.get("x-download-skipped") == "0"
+            and "files-2.zip" in urllib.parse.unquote(headers.get("content-disposition", "")),
+            f"count={headers.get('x-download-count')} skipped={headers.get('x-download-skipped')}",
         )
 
         # 重复 id 只打一个包；空数组 422
         st, body, headers = http_bytes(
             "/api/files/batch-download", "POST", {"ids": [fa["id"], fa["id"]]}, admin_token
         )
-        check("重复 id 只打一个包（count=1）", st == 200 and headers.get("X-Download-Count") == "1" and len(_unzip(body)) == 1)
+        check("重复 id 只打一个包（count=1）", st == 200 and headers.get("x-download-count") == "1" and len(_unzip(body)) == 1)
         st, _, _ = http("/api/files/batch-download", "POST", {"ids": []}, admin_token)
         check("空 ids 422（校验拦截）", st == 422, f"st={st}")
 
