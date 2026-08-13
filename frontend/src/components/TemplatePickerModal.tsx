@@ -19,6 +19,7 @@ import {
   listMyTemplates,
 } from '../lib/myTemplates'
 import { toast } from '../lib/toast'
+import { bumpTemplateUsage, sortByUsage } from '../lib/templateUsage'
 import { Modal, Select } from './ui'
 
 export interface TemplatePick {
@@ -58,6 +59,8 @@ export default function TemplatePickerModal({
   const [confirmDel, setConfirmDel] = useState<string | null>(null)
   /** Run45-E：导入模板的隐藏 file input（按钮触发，避免样式约束） */
   const importFileRef = useRef<HTMLInputElement>(null)
+  /** Run52-D：模板名搜索（≥1 字即过滤，Esc/清空即时复原；搜索时忽略分类分组平铺命中） */
+  const [query, setQuery] = useState('')
 
   // 打开时刷新数据源列表（创建/应用前总能看到最新数据源）
   useEffect(() => {
@@ -86,6 +89,8 @@ export default function TemplatePickerModal({
 
   const submit = () => {
     if (!canCreate || !tpl) return
+    // Run52-D：真正使用模板时使用次数 +1（驱动「常用优先」排序）
+    bumpTemplateUsage(tpl.key)
     onPick({ tpl, dsId: needsDs && !skipDs ? (dsId === '' ? null : Number(dsId)) : null, name: name.trim() })
   }
 
@@ -105,7 +110,10 @@ export default function TemplatePickerModal({
     }
   }
 
-  const visible = all.filter((t) => t.category === cat)
+  // Run52-D：搜索（≥1 字过滤模板名，大小写不敏感子串）时忽略分类分组直接平铺命中项；
+  // 分类浏览与搜索平铺视图统一套用「常用优先」排序（使用过的排前，次数降序，未使用保持原序）
+  const q = query.trim().toLowerCase()
+  const visible = sortByUsage(q ? all.filter((t) => t.name.toLowerCase().includes(q)) : all.filter((t) => t.category === cat))
 
   /** Run45-E：导出我的模板（全量 → JSON 文件下载，文件名 datasail_templates_{ts}.json） */
   const onExport = () => {
@@ -220,6 +228,49 @@ export default function TemplatePickerModal({
         </>
       }
     >
+      {/* Run52-D：模板搜索（≥1 字过滤模板名，Esc/清空即时复原；搜索时忽略分类分组平铺命中） */}
+      <div className="relative mb-3">
+        <svg
+          aria-hidden="true"
+          className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+          width="12"
+          height="12"
+          viewBox="0 0 16 16"
+          fill="none"
+        >
+          <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+        <input
+          data-testid="template-search"
+          className={`input w-full pl-7 ${query ? 'pr-7' : ''}`}
+          placeholder="搜索模板名…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            // Esc 只清空搜索（stopPropagation 拦截 Modal 的全局 Esc 关闭）
+            if (e.key === 'Escape') {
+              e.stopPropagation()
+              setQuery('')
+            }
+          }}
+        />
+        {query && (
+          <button
+            type="button"
+            data-testid="template-search-clear"
+            onClick={() => setQuery('')}
+            title="清空搜索"
+            aria-label="清空搜索"
+            className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+          >
+            <svg width="9" height="9" viewBox="0 0 9 9" fill="none">
+              <path d="M2 2L7 7M7 2L2 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </button>
+        )}
+      </div>
+
       <div className="flex gap-4">
         {/* 左：分类 */}
         <div className="w-28 shrink-0 space-y-1">
@@ -243,7 +294,7 @@ export default function TemplatePickerModal({
 
         {/* 右：模板卡片 */}
         <div className="min-w-0 flex-1">
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-2" data-testid="tpl-grid">
             {visible.map((t) => {
               const card = (
                 <div className="flex items-center justify-between gap-2">
@@ -274,7 +325,7 @@ export default function TemplatePickerModal({
               }`
               return isMy ? (
                 <div key={t.key} className="relative" data-testid={`my-template-card-${t.key}`}>
-                  <button onClick={() => setSelected(t.key)} className={cardCls}>
+                  <button onClick={() => setSelected(t.key)} className={cardCls} data-testid={`tpl-card-${t.key}`}>
                     {body}
                   </button>
                   {/* 删除按钮：与卡片按钮平级（避免 button 嵌套），右上角悬浮 */}
@@ -298,15 +349,30 @@ export default function TemplatePickerModal({
                   </button>
                 </div>
               ) : (
-                <button key={t.key} onClick={() => setSelected(t.key)} className={cardCls}>
+                <button key={t.key} onClick={() => setSelected(t.key)} className={cardCls} data-testid={`tpl-card-${t.key}`}>
                   {body}
                 </button>
               )
             })}
           </div>
 
-          {/* Run38-E：我的模板空态 */}
-          {cat === MY_TEMPLATE_CATEGORY && visible.length === 0 && (
+          {/* Run52-D：搜索无结果空态（优先于分类空态） */}
+          {q && visible.length === 0 && (
+            <div
+              data-testid="template-search-empty"
+              className="rounded-lg border border-dashed border-[var(--border)] px-6 py-10 text-center text-[12px] leading-relaxed text-[var(--text-3)]"
+            >
+              没有找到名称包含「{query.trim()}」的模板，换个关键词试试。
+              <div className="mt-3">
+                <button type="button" className="btn" onClick={() => setQuery('')}>
+                  清除搜索
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Run38-E：我的模板空态（非搜索态下） */}
+          {!q && cat === MY_TEMPLATE_CATEGORY && visible.length === 0 && (
             <div
               data-testid="my-template-empty"
               className="rounded-lg border border-dashed border-[var(--border)] px-6 py-10 text-center text-[12px] leading-relaxed text-[var(--text-3)]"
