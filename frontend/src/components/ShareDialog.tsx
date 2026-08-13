@@ -27,6 +27,8 @@ interface ShareInfo {
   created_at: string | null
   /** Run30-E 访问码保护：是否已设置访问码（不回传 hash/明文） */
   has_access_code: boolean
+  /** Run52-C 密码保护：是否已设置访问密码（不回传 hash/明文） */
+  has_password: boolean
 }
 
 const LinkIcon = ({ className = '' }: { className?: string }) => (
@@ -80,15 +82,19 @@ export default function ShareDialog({
   onChanged?: (msg: string) => void
 }) {
   const [info, setInfo] = useState<ShareInfo | null>(null)
-  const [fresh, setFresh] = useState<{ token: string; expires_at: string | null } | null>(null)
+  const [fresh, setFresh] = useState<{ token: string; expires_at: string | null; has_password: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   /** 生成时有效期（Run 19-B）：null = 长期有效；默认 7 天与后端缺省一致 */
   const [days, setDays] = useState<number | null>(7)
   /** Run30-E 访问码（可选）：生成时随 POST 设置；已有分享时可通过「保存访问码」PATCH 修改/清除 */
   const [accessCode, setAccessCode] = useState('')
+  /** Run52-C 访问密码（可选）：生成时随 POST 设置；已有分享时可通过「保存密码」PATCH 修改/清除 */
+  const [password, setPassword] = useState('')
   /** 编辑访问码中（PATCH） */
   const [savingCode, setSavingCode] = useState(false)
+  /** 编辑密码中（PATCH） */
+  const [savingPassword, setSavingPassword] = useState(false)
   /** 复制成功反馈（1.6s 后自动复原） */
   const [copied, setCopied] = useState(false)
   /** A4：撤销分享（旧链接立即失效）需确认 */
@@ -119,7 +125,10 @@ export default function ShareDialog({
       await navigator.clipboard.writeText(text)
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1600)
-      onChanged?.('已复制分享链接')
+      // Run52-C：设了密码的分享，复制后单独提示——密码不随链接走，需另行告知对方
+      onChanged?.(
+        fresh?.has_password ? '已复制分享链接；已设置密码，请单独告知对方' : '已复制分享链接',
+      )
     } catch {
       setError('复制失败，请手动复制')
     }
@@ -129,11 +138,14 @@ export default function ShareDialog({
     setBusy(true)
     setError('')
     try {
-      const r = await flowApi.share(flowId, days, accessCode)
+      const r = await flowApi.share(flowId, days, accessCode, password)
       setFresh(r)
       setAccessCode('')
+      setPassword('')
       await load()
-      onChanged?.(`已生成分享链接（${expiryLabel(days)}有效${r.has_access_code ? '，已设访问码' : ''}）`)
+      onChanged?.(
+        `已生成分享链接（${expiryLabel(days)}有效${r.has_password ? '，已设密码' : ''}${r.has_access_code ? '，已设访问码' : ''}）`,
+      )
     } catch (err: any) {
       setError(err.message || '生成失败')
     } finally {
@@ -154,6 +166,22 @@ export default function ShareDialog({
       setError(err.message || '保存失败')
     } finally {
       setSavingCode(false)
+    }
+  }
+
+  /** Run52-C：编辑访问密码（token 不变）；空输入 = 清除密码，非空 4-128 字符 = 设置 */
+  const savePassword = async () => {
+    setSavingPassword(true)
+    setError('')
+    try {
+      const r = await flowApi.patchShareCode(flowId, '', password)
+      setPassword('')
+      await load()
+      onChanged?.(r.has_password ? '已设置密码，打开链接需输入密码' : '已清除密码，链接恢复免密访问')
+    } catch (err: any) {
+      setError(err.message || '保存失败')
+    } finally {
+      setSavingPassword(false)
     }
   }
 
@@ -208,7 +236,7 @@ export default function ShareDialog({
           <LinkIcon className="mt-0.5 shrink-0 text-[var(--accent)]" />
           <span>
             分享链接为<strong className="text-[var(--text)]">只读</strong>：任何人拿到链接都可查看流程结构（数据源引用会隐藏），
-            但无法修改；有效期可选（1～365 天或长期有效），可设置访问码（≤32 字符，可选），可随时撤销。
+            但无法修改；有效期可选（1～365 天或长期有效），可设置访问码（≤32 字符，可选）与访问密码（4-128 字符，可选），可随时撤销。
             同一流程同时只保留一个分享链接，重新生成会使旧链接立即失效。
           </span>
         </p>
@@ -268,6 +296,42 @@ export default function ShareDialog({
             </button>
           )}
         </div>
+
+        {/* Run52-C 访问密码（可选）：生成时生效；已有分享可单独修改/清除（token 不变）。
+            密码只用于公开页解锁查看，绝不回传/落库明文；留空保存 = 清除。 */}
+        <div className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2 text-[11px] text-[var(--text-2)]">
+          <LockIcon className="shrink-0 text-[var(--text-3)]" />
+          <span className="shrink-0">访问密码</span>
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            maxLength={128}
+            disabled={busy || savingPassword}
+            placeholder={info?.has_password ? '已设密码 · 留空保存 = 清除' : '可选，留空 = 无需密码'}
+            className="input h-8 min-w-0 flex-1 px-2.5 font-mono text-[11px]"
+            data-testid="run52c-password-input"
+          />
+          {info && (
+            <button
+              onClick={savePassword}
+              disabled={busy || savingPassword}
+              className={`shrink-0 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors disabled:opacity-50 ${
+                info.has_password && !password.trim()
+                  ? 'border border-[var(--danger)]/40 bg-[var(--danger)]/10 text-[var(--text-danger)] hover:bg-[var(--danger)]/20'
+                  : 'bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)]'
+              }`}
+              data-testid="run52c-save-password"
+            >
+              {savingPassword ? '保存中…' : info.has_password && !password.trim() ? '清除密码' : '保存密码'}
+            </button>
+          )}
+        </div>
+        {info?.has_password && (
+          <p className="text-[11px] text-[var(--text-3)]" data-testid="run52c-password-hint">
+            已设密码：对方打开链接需先输入密码（请通过微信/邮件等渠道单独告知，勿随链接一起转发）。
+          </p>
+        )}
 
         {error && (
           <div className="alert alert-error rounded-lg">{error}</div>
@@ -357,6 +421,12 @@ export default function ShareDialog({
                   {info.has_access_code && (
                     <span className="badge badge-blue ml-1 rounded-md" data-testid="run30e-has-code-badge">
                       已设访问码
+                    </span>
+                  )}
+                  {/* Run52-C 密码状态（仅布尔，不泄露密码） */}
+                  {info.has_password && (
+                    <span className="badge badge-blue ml-1 rounded-md" data-testid="run52c-has-password-badge">
+                      已设密码
                     </span>
                   )}
                 </div>

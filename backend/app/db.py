@@ -204,10 +204,12 @@ _MIGRATE_COLUMNS = {
     # Run29-D 分享访问统计：存量库补列（默认 0 = 未被访问；与 Run29-E apikeys 加列不同表）
     # Run30-E 分享访问码保护：存量库补列（NULL = 未设访问码，行为不变）
     # Run37-D 分享最后访问时间：存量库补列（NULL = 从未被成功查看，不回填）
+    # Run52-C 分享链接密码保护：存量库补列（NULL = 未设密码，行为不变）
     "flow_shares": {
         "view_count": "INTEGER NOT NULL DEFAULT 0",
         "access_code_hash": "VARCHAR(128)",
         "last_viewed_at": "DATETIME",
+        "password_hash": "VARCHAR(256)",
     },
     # Run42-C 发布版本备注：存量库补列（NULL = 老版本无说明，前端显示「—」，行为不变）
     "flow_versions": {"note": "VARCHAR(500)"},

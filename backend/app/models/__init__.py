@@ -222,6 +222,9 @@ class FlowShare(Base):
     view_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # Run30-E 访问码保护：可选访问码的 sha256（明文不落库，同 token_hash 约定）；NULL = 未设访问码
     access_code_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Run52-C 分享链接密码保护：可选密码的 PBKDF2 哈希（复用 security.hash_password，
+    # salt$hexdigest 格式，明文不落库；存量库经 db.py _MIGRATE_COLUMNS 补列，NULL = 未设密码）
+    password_hash: Mapped[str | None] = mapped_column(String(256), nullable=True)
     # Run37-D 最后访问时间：公开视图成功返回时更新（与 view_count 同一时刻，统计口径一致）；
     # NULL = 从未被成功查看（前端显示「—」）
     last_viewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

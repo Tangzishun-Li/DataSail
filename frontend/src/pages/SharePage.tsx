@@ -176,6 +176,14 @@ export default function SharePage() {
   const [code, setCode] = useState('')
   const [codeError, setCodeError] = useState('')
   const [checking, setChecking] = useState(false)
+  /** Run52-C 密码闸门：403 {code: password_required} 时展示密码输入门；通过 POST verify 解锁后
+   *  密码仅存内存态（刷新需重输），后续 GET 走 X-Share-Password 头、run/导出走 body.password。
+   *  pwInput = 密码门输入框（不参与请求）；pw = 已解锁密码（仅 verify 成功后写入，避免输入抖动触发请求） */
+  const [needPassword, setNeedPassword] = useState(false)
+  const [pwInput, setPwInput] = useState('')
+  const [pw, setPw] = useState('')
+  const [passwordError, setPasswordError] = useState('')
+  const [verifying, setVerifying] = useState(false)
   /** Run35-B：参数化运行：表单值（字符串态，提交时按类型解析）/ 运行中 / 错误 / 结果 */
   const [runParams, setRunParams] = useState<Record<string, string>>({})
   const [running, setRunning] = useState(false)
@@ -191,11 +199,33 @@ export default function SharePage() {
       if (!token) return
       try {
         const url = `${getApiBase()}/share/${token}${withCode ? `?code=${encodeURIComponent(withCode)}` : ''}`
-        const res = await fetch(url)
+        // Run52-C：已解锁（密码在内存态）→ 随请求携带 X-Share-Password 头（不走 URL，避免落日志）
+        const headers: Record<string, string> = {}
+        if (pw) headers['X-Share-Password'] = pw
+        const res = await fetch(url, { headers })
         if (res.status === 401) {
-          // Run30-E：访问码错误（链接有效但码不对）
+          // 访问码错误 / 密码错误（链接有效但凭证不对）
           setCodeError('访问码错误，请重新输入')
+          setPasswordError('密码错误')
           return
+        }
+        if (res.status === 403) {
+          // Run52-C：设了密码且未携带 → 渲染密码输入门（token 不变，不渲染任何内容）
+          let codeFlag = ''
+          try {
+            const j = await res.json()
+            codeFlag = j?.detail?.code ?? j?.code ?? ''
+          } catch {
+            /* ignore */
+          }
+          if (codeFlag === 'password_required') {
+            setNeedPassword(true)
+            setData(null)
+            setNeedCode(false)
+            setCode('')
+            setRunResult(null)
+            return
+          }
         }
         if (!res.ok) {
           let detail = res.statusText
@@ -219,12 +249,14 @@ export default function SharePage() {
         }
         setData(body)
         setNeedCode(false)
+        setNeedPassword(false)
         setError('')
         // Run37-E 修复：仅显式提交访问码（withCode）时保留 code——供带码分享的
         // 运行（body.code）与导出（?code=）携带；无码加载清空，避免切换分享串码。
         // 原 setCode('') 把已解锁的访问码清掉，导致带码分享运行/导出必 401（Run35-B 遗留）。
         setCode(withCode ?? '')
         setCodeError('')
+        setPasswordError('')
         // Run35-B：加载成功后重置运行区（清空上次结果/错误，表单按默认值初始化）
         setRunResult(null)
         setRunError('')
@@ -241,7 +273,7 @@ export default function SharePage() {
         setData(null)
       }
     },
-    [token],
+    [token, pw],
   )
 
   useEffect(() => {
@@ -255,6 +287,45 @@ export default function SharePage() {
     load(code.trim())
       .catch(() => {})
       .finally(() => setChecking(false))
+  }
+
+  /** Run52-C：提交密码 → POST /share/{token}/verify → 通过后写入内存态密码并重新拉取内容。
+   *  密码不落任何存储（localStorage/sessionStorage 均不写），页面刷新需重输；错误 toast「密码错误」。 */
+  const submitPassword = async () => {
+    const value = pwInput.trim()
+    if (!value || verifying) return
+    setVerifying(true)
+    setPasswordError('')
+    try {
+      const res = await fetch(`${getApiBase()}/share/${token}/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: value }),
+      })
+      if (res.status === 401) {
+        toast.error('密码错误')
+        setPasswordError('密码错误')
+        return
+      }
+      if (!res.ok) {
+        let detail = res.statusText
+        try {
+          detail = (await res.json()).detail || detail
+        } catch {
+          /* ignore */
+        }
+        toast.error(detail || '校验失败')
+        return
+      }
+      // 解锁成功：写入内存态密码 → load 依赖变化自动重拉内容（GET 携带 X-Share-Password）
+      setPw(value)
+      setPwInput('')
+      setNeedPassword(false)
+    } catch (err: any) {
+      toast.error(err.message || '网络错误，请稍后重试')
+    } finally {
+      setVerifying(false)
+    }
   }
 
   /** Run35-B：调 run 端点执行已发布版本 → 结果表（Run37-E 起有结果数据时可导出 CSV/Excel，走公开导出端点） */
@@ -272,6 +343,8 @@ export default function SharePage() {
       const body: Record<string, unknown> = { params }
       // 设了访问码的分享：run 端点独立校验 code，随请求体带上（语义同 GET ?code=）
       if (code) body.code = code
+      // Run52-C：设了密码的分享：随请求体带上（语义同 GET X-Share-Password 头）
+      if (pw) body.password = pw
       const res = await fetch(`${getApiBase()}/share/${token}/run`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -310,6 +383,8 @@ export default function SharePage() {
       const body: Record<string, unknown> = { params }
       // 设了访问码的分享：随请求体带上（语义同运行端点）
       if (code) body.code = code
+      // Run52-C：设了密码的分享：随请求体带上（语义同运行端点）
+      if (pw) body.password = pw
       const res = await fetch(
         `${getApiBase()}/share/${token}/run?format=${fmt}`,
         {
@@ -464,7 +539,7 @@ export default function SharePage() {
             </div>
           )}
 
-          {!data && !error && !needCode && <div className="loading">加载分享内容…</div>}
+          {!data && !error && !needCode && !needPassword && <div className="loading">加载分享内容…</div>}
 
           {/* Run30-E 访问码闸门：分享设置了访问码，先输码再看内容（token 不变） */}
           {needCode && !data && !error && (
@@ -505,6 +580,53 @@ export default function SharePage() {
               {codeError && (
                 <div className="mt-2 text-[12px] text-[var(--text-danger)]" data-testid="run30e-code-error">
                   {codeError}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Run52-C 密码闸门：分享设置了访问密码，先输密码再看内容（token 不变）。
+              密码只存内存态：POST verify 解锁后 GET 携带 X-Share-Password 头重拉，
+              刷新页面需重新输入；错误 toast「密码错误」+ 行内提示。 */}
+          {needPassword && !data && !error && (
+            <div className="card ds-fade-in mx-auto max-w-sm rounded-xl p-6 text-center">
+              <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-[var(--accent)]/30 bg-[var(--accent)]/10 text-[var(--accent)]">
+                <svg width="20" height="20" viewBox="0 0 16 16" fill="none" aria-hidden>
+                  <rect x="3" y="7" width="10" height="7" rx="1.8" stroke="currentColor" strokeWidth="1.4" />
+                  <path d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                </svg>
+              </span>
+              <div className="empty-title mt-3">该分享已设置访问密码</div>
+              <div className="empty-hint">输入密码后即可查看流程内容（密码请向分享者单独索取）</div>
+              <div className="mt-4 flex gap-2">
+                <input
+                  type="password"
+                  value={pwInput}
+                  onChange={(e) => {
+                    setPwInput(e.target.value)
+                    setPasswordError('')
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && pwInput.trim() && !verifying) submitPassword()
+                  }}
+                  maxLength={128}
+                  placeholder="访问密码"
+                  autoFocus
+                  className={`input h-10 flex-1 px-3 text-center font-mono text-[13px] ${passwordError ? 'border-[var(--danger)]' : ''}`}
+                  data-testid="share-password-input"
+                />
+                <button
+                  onClick={submitPassword}
+                  disabled={!pwInput.trim() || verifying}
+                  className="btn btn-primary h-10 shrink-0 px-4"
+                  data-testid="share-password-submit"
+                >
+                  {verifying ? <Spinner /> : '确认'}
+                </button>
+              </div>
+              {passwordError && (
+                <div className="mt-2 text-[12px] text-[var(--text-danger)]" data-testid="share-password-error">
+                  {passwordError}
                 </div>
               )}
             </div>

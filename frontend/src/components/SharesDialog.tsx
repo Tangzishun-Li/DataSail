@@ -21,6 +21,8 @@ interface ShareOverviewItem {
   last_viewed_at: string | null
   /** Run30-E 访问码保护：是否已设置访问码（不回传 hash/明文） */
   has_access_code: boolean
+  /** Run52-C 密码保护：是否已设置访问密码（不回传 hash/明文） */
+  has_password: boolean
 }
 
 /** Run51-B：分享列表排序键（到期时间 / 访问次数 / 创建时间，默认到期时间升序与后端一致） */
@@ -331,6 +333,12 @@ export default function SharesDialog({
                       {it.has_access_code && (
                         <span className="badge badge-blue shrink-0 rounded-md text-[10px]" data-testid="run30e-has-code-badge">
                           已设访问码
+                        </span>
+                      )}
+                      {/* Run52-C 密码保护：已设密码的分享显示徽标（仅布尔，不泄露密码） */}
+                      {it.has_password && (
+                        <span className="badge badge-blue shrink-0 rounded-md text-[10px]" data-testid="run52c-has-password-badge">
+                          已设密码
                         </span>
                       )}
                       <span className="flex items-center gap-1">
