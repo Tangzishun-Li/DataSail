@@ -1,6 +1,10 @@
 """公开只读分享视图：GET /share/{token}（不鉴权）+ 分享运行 POST /share/{token}/run + 分享管理一览：GET/DELETE /api/shares（鉴权）。
 
-- GET    /share/{token}       公开只读视图（不鉴权）：脱敏流程结构 + start 参数声明
+- GET    /share/{token}       公开只读视图（不鉴权）：脱敏流程结构 + start 参数声明；
+                               Run52-C：设了密码的分享先回 403 {code: password_required}，
+                               校验通过后携带 X-Share-Password 头查看
+- POST   /share/{token}/verify 公开密码校验（Run52-C，不鉴权）：{password} → 通过 {ok:true} / 错误 401；
+                              成功后后续查看/运行请求携带密码（GET 走 X-Share-Password 头、run 走 body.password）
 - POST   /share/{token}/run   公开分享运行（Run35-B，不鉴权）：填参数 → 出结果表；
                               Run37-A 新增 ?format=csv|xlsx → 下载导出（token/访问码/限流校验不变）
 - GET    /api/shares          全部活跃分享一览（仅本人创建；自动过滤已过期/已归档流程）
@@ -28,6 +32,7 @@ from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run
 from ..runlog import build_snapshot
+from ..security import verify_password
 from ..share import (
     hash_access_code,
     hash_token,
@@ -57,8 +62,29 @@ def _stream_rows(records: list) -> tuple[list, bool]:
     return records[:limit], True
 
 
+def _check_share_password(share: FlowShare, password: Any) -> None:
+    """Run52-C 密码闸门（公开端点共用语义）：
+
+    - 未设密码 → 直接放行（行为不变）；
+    - 设了密码且未带/非字符串 → 403 + {"code": "password_required"}（前端据此渲染密码门；
+      用 403 而非 401 区分「需要密码」与「密码错误」，避免泄露链接有效性语义）；
+    - 密码错误 → 401（detail=密码错误，不计数）。
+    """
+    if not share.password_hash:
+        return
+    if not isinstance(password, str) or not password:
+        raise HTTPException(status_code=403, detail={"code": "password_required"})
+    if not verify_password(password, share.password_hash):
+        raise HTTPException(status_code=401, detail="密码错误")
+
+
 @router.get("/{token}")
-def view_shared_flow(token: str, code: str | None = None, db: Session = Depends(get_db)):
+def view_shared_flow(
+    token: str,
+    request: Request,
+    code: str | None = None,
+    db: Session = Depends(get_db),
+):
     """公开只读分享视图（不鉴权）。Run30-E 访问码保护：
 
     - 未设访问码 → 行为不变（直接返回脱敏流程视图，view_count +1）；
@@ -66,6 +92,11 @@ def view_shared_flow(token: str, code: str | None = None, db: Session = Depends(
       用 200 而非 401 让公开页能把「需要输码」当正常状态渲染，避免泄露链接有效性语义）；
     - 设了访问码且 code 错误 → 401（detail="访问码错误"，不计数）；
     - code 正确 → 正常返回脱敏流程视图（view_count +1，统计仅计成功查看）。
+
+    Run52-C 密码保护（在访问码闸门之前，密码是链接的「锁」、访问码是次级闸门）：
+    - 未设密码 → 行为不变；设了密码且未带 X-Share-Password 头 → 403
+      {"code": "password_required"}（前端引导输密码，不计数）；
+    - 密码错误 → 401（detail="密码错误"，不计数）；密码正确 → 继续访问码闸门。
     """
     share = db.query(FlowShare).filter(FlowShare.token_hash == hash_token(token)).first()
     if share is None or is_expired(share.expires_at):
@@ -74,6 +105,8 @@ def view_shared_flow(token: str, code: str | None = None, db: Session = Depends(
     # H6：软删除的流程分享按 404 处理（与「不存在/已归档」同一语义）
     if flow is None or flow.archived or flow.deleted_at is not None:
         raise HTTPException(status_code=404, detail="分享链接不存在或已失效")
+    # Run52-C 密码闸门：先验密码、再验访问码、最后计数（密码是链接的锁，未解锁不计数）
+    _check_share_password(share, request.headers.get("X-Share-Password"))
     # Run30-E 访问码闸门：先验码、再计数（与 Run29-D「成功查看才 +1」语义一致）
     if share.access_code_hash:
         if not code:
@@ -100,6 +133,25 @@ def view_shared_flow(token: str, code: str | None = None, db: Session = Depends(
         "view_count": share.view_count,
         "last_viewed_at": share.last_viewed_at.isoformat() if share.last_viewed_at else None,
     }
+
+
+@router.post("/{token}/verify")
+def verify_share_password(
+    token: str,
+    body: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+):
+    """公开密码校验（Run52-C，不鉴权）：{password} → 通过 {ok:true}；错误 401；无效/过期 → 404。
+
+    仅做「解锁」校验：不计数、不返回任何流程内容。校验通过后的查看/运行请求
+    仍需携带密码（GET 走 X-Share-Password 头、run 走 body.password）——密码只存于
+    前端内存态（页面刷新需重输），绝不明文落 URL/库/日志。设了密码但 password
+    缺省/非字符串 → 403 {"code": "password_required"}（与 GET 同一语义）。
+    """
+    share, _flow = _validate_share_token(db, token)
+    password = body.get("password") if isinstance(body, dict) else None
+    _check_share_password(share, password)
+    return {"ok": True}
 
 
 def _start_params(dsl: dict) -> list[dict]:
@@ -197,6 +249,8 @@ def list_my_shares(
             "last_viewed_at": s.last_viewed_at.isoformat() if s.last_viewed_at else None,
             # Run30-E 访问码保护：是否已设置访问码（不回传 hash/明文，仅布尔）
             "has_access_code": s.access_code_hash is not None,
+            # Run52-C 密码保护：是否已设置访问密码（不回传 hash/明文，仅布尔）
+            "has_password": s.password_hash is not None,
         })
     return items
 
@@ -323,8 +377,9 @@ def run_shared_flow(
 ):
     """公开分享运行（Run35-B，不鉴权）：凭分享链接执行已发布版本，填参数 → 出结果表。
 
-    请求体 {code?, params}：code 为访问码（设了码的分享必带，语义同 GET 的 ?code=）；
-    params 为流程参数（键=start 节点参数名，值为 JSON 类型值）。
+    请求体 {code?, password?, params}：code 为访问码（设了码的分享必带，语义同 GET 的 ?code=）；
+    password 为访问密码（Run52-C：设了密码的分享必带，语义同 GET 的 X-Share-Password 头——
+    密码只经请求体传输，绝不明文落 URL/日志）；params 为流程参数（键=start 节点参数名，值为 JSON 类型值）。
 
     Run37-A 导出：?format=csv|xlsx 时成功路径返回下载文件（CSV utf-8-sig BOM / xlsx 单
     sheet 表头加粗），文件名 flow_{flow_id}_{run_id}.{ext}，响应头带 X-DataSail-Run-Id；
@@ -333,6 +388,7 @@ def run_shared_flow(
 
     校验与执行链（复用现有语义）：
     - token 有效性/有效期/归档 → 404（与 GET /{token} 同一段校验逻辑）；
+    - 访问密码 → 未带 403 {code: password_required} / 错误 401（Run52-C，先于访问码）；
     - 访问码 → 401（同 GET /{token}）；
     - 限流：每 token 每分钟 10 次（内存滑动窗口/Redis 双通道）→ 429；
     - 取「已发布版本」（flow.current_version 对应 FlowVersion 行）执行——不是
@@ -350,16 +406,21 @@ def run_shared_flow(
     check_trigger_body(request, body)
     params = body.get("params") if isinstance(body, dict) else None
     code = body.get("code") if isinstance(body, dict) else None
+    password = body.get("password") if isinstance(body, dict) else None
     if params is None:
         params = {}
     if not isinstance(params, dict):
         raise HTTPException(status_code=422, detail="params 必须是 JSON 对象")
     if code is not None and not isinstance(code, str):
         raise HTTPException(status_code=422, detail="code 必须是字符串")
+    if password is not None and not isinstance(password, str):
+        raise HTTPException(status_code=422, detail="password 必须是字符串")
     if fmt not in (None, "csv", "xlsx"):
         raise HTTPException(status_code=422, detail="format 仅支持 csv / xlsx")
 
     share, flow = _validate_share_token(db, token)
+    # Run52-C 密码闸门：先密码、后访问码（与 GET /{token} 同一顺序）
+    _check_share_password(share, password)
     _check_share_access_code(share, code)
     # 限流：校验通过后扣额度（无效 token 不占额度，与开放端口 key 校验同序）
     allowed, _ = check_rate_limit(f"share:{share.token_hash[:16]}", _SHARE_RUN_RATE_LIMIT)
