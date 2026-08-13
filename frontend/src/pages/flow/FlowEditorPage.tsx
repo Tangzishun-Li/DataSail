@@ -3568,6 +3568,9 @@ function TestCasesDialog({
   const [resultFilter, setResultFilter] = useState<'all' | 'passed' | 'failed' | 'never'>('all')
   const searchInputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  /* ---------- Run54-D：回归失败项一键重跑（汇总条「重跑失败 N 项」逐条重跑） ---------- */
+  const [rerunning, setRerunning] = useState(false)
+  const [rerunDone, setRerunDone] = useState(0) // 重跑进度（已尝试项数，成功失败都计入）
 
   const load = async () => {
     setErr('')
@@ -3676,6 +3679,51 @@ function TestCasesDialog({
       await load() // W3：结果已落库，刷新列表让「上次结果」徽标即时更新
     } catch (e: any) {
       setErr(e.message || '运行失败')
+    }
+  }
+
+  /* ---------- Run54-D：回归失败项一键重跑（逐条调 run 接口，单条失败不中断） ---------- */
+  const rerunFailed = async () => {
+    if (rerunning || !result) return
+    // 失败项来源 = 最近一次 runAll/runOne 的 result.results 中 pass=false 的行（含 case id）
+    const failedIds = result.results.filter((r) => !r.pass).map((r) => r.id)
+    if (failedIds.length === 0) return
+    setRerunning(true)
+    setRerunDone(0)
+    setErr('')
+    try {
+      const merged = [...result.results]
+      let pass = 0
+      let last: any = null
+      for (const id of failedIds) {
+        try {
+          // Run53-A：带 includeActual —— 重跑后失败行仍可「更新期望」
+          const r = await testcaseApi.run(id, true)
+          last = r
+          const idx = merged.findIndex((x) => x.id === id)
+          if (idx >= 0) merged[idx] = r
+          if (r.pass) pass++
+        } catch (e: any) {
+          // 单条失败不中断后续：保留原失败结果，收集错误继续重跑
+          setErr((prev) => prev || `重跑部分失败：${(e as any).message || '未知错误'}`)
+        } finally {
+          setRerunDone((n) => n + 1)
+        }
+      }
+      // 汇总条按逐项结果合并更新（重新 runAll 太重；total 不变，passed/failed 重算）
+      setResult({
+        total: merged.length,
+        passed: merged.filter((r) => r.pass).length,
+        failed: merged.filter((r) => !r.pass).length,
+        results: merged,
+      })
+      if (last) setLastRun(last) // 运行结果区同步最后一项结果（与单用例运行一致）
+      flash(pass === failedIds.length, `重跑完成：${pass}/${failedIds.length} 失败项已通过`)
+      await load() // W3：结果已落库，刷新列表让「上次结果」徽标即时更新
+    } catch (e: any) {
+      setErr(e.message || '重跑失败')
+    } finally {
+      setRerunning(false)
     }
   }
 
@@ -3979,7 +4027,7 @@ function TestCasesDialog({
         </div>
 
         <div className="flex items-center gap-2">
-          <button onClick={runAll} disabled={regressing || !cases?.length} className="btn btn-primary text-[11px]" data-testid="testcases-runall-btn">
+          <button onClick={runAll} disabled={regressing || rerunning || !cases?.length} className="btn btn-primary text-[11px]" data-testid="testcases-runall-btn">
             {regressing ? '回归中…' : `一键回归（${cases?.length ?? 0} 个用例）`}
           </button>
           {/* Run47-E：批量管理——选中后批量删除（二次确认）；清空全部（二次确认） */}
@@ -4011,17 +4059,31 @@ function TestCasesDialog({
           <input ref={importFileRef} type="file" accept=".json,application/json" className="hidden" data-testid="testcases-import-input" onChange={onImportFile} />
           {/* Run49-D：回归汇总条——可点开该流程聚合运行历史（最近 N 次，含各用例） */}
           {result && (
-            <button
-              onClick={openFlowHistory}
-              className="shrink-0 rounded px-1.5 py-0.5 text-[11px] transition-colors hover:bg-[var(--bg-hover)]"
-              data-testid="testcases-runall-summary"
-              title="点击查看该流程最近运行历史"
-            >
-              <span className="text-[var(--text-ok)]">{result.passed} 通过</span>
-              <span className="mx-1 text-[var(--text-3)]">/</span>
-              <span className="text-[var(--text-danger)]">{result.failed} 失败</span>
-              <span className="ml-1 text-[var(--text-3)]">共 {result.total} 个</span>
-            </button>
+            <>
+              <button
+                onClick={openFlowHistory}
+                className="shrink-0 rounded px-1.5 py-0.5 text-[11px] transition-colors hover:bg-[var(--bg-hover)]"
+                data-testid="testcases-runall-summary"
+                title="点击查看该流程最近运行历史"
+              >
+                <span className="text-[var(--text-ok)]">{result.passed} 通过</span>
+                <span className="mx-1 text-[var(--text-3)]">/</span>
+                <span className="text-[var(--text-danger)]">{result.failed} 失败</span>
+                <span className="ml-1 text-[var(--text-3)]">共 {result.total} 个</span>
+              </button>
+              {/* Run54-D：回归失败项一键重跑——仅 result.failed > 0 时显示；逐条调 run 接口 */}
+              {result.failed > 0 && (
+                <button
+                  onClick={rerunFailed}
+                  disabled={rerunning || regressing}
+                  className="btn btn-ghost shrink-0 px-1.5 py-0.5 text-[11px] text-[var(--text-warn)]"
+                  data-testid="testcases-rerun-failed"
+                  title="按回归明细逐条重跑失败用例（单条失败不中断），完成后刷新列表与汇总"
+                >
+                  {rerunning ? `重跑中…（${rerunDone}/${result.failed}）` : `重跑失败 ${result.failed} 项`}
+                </button>
+              )}
+            </>
           )}
         </div>
 
