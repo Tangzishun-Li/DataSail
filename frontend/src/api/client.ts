@@ -976,6 +976,12 @@ export const flowApi = {
   },
   /** H5：撤销指定流程的分享（复用现有撤销逻辑，幂等 204） */
   revokeShareByFlow: (flowId: number) => api(`/api/shares/${flowId}`, { method: 'DELETE' }),
+  /** Run54-E：批量撤销分享（多选行即列表 flow_id）→ {revoked, skipped}；全部被跳过时 404 */
+  batchRevokeShares: (ids: number[]) =>
+    api<{ revoked: number; skipped: { flow_id: number; reason: string }[] }>('/api/shares/batch-revoke', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
   /** Run37-D：批量清理当前用户全部过期分享 → {deleted: N}（过期分享在列表本就隐藏，清理仅释放 DB 残留） */
   cleanupExpiredShares: () => api<{ deleted: number }>('/api/shares/cleanup-expired', { method: 'POST' }),
   /** Run 13：字段字典自动提取（SQL/表达式正则扫描） */

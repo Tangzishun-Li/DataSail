@@ -7,8 +7,9 @@
                               成功后后续查看/运行请求携带密码（GET 走 X-Share-Password 头、run 走 body.password）
 - POST   /share/{token}/run   公开分享运行（Run35-B，不鉴权）：填参数 → 出结果表；
                               Run37-A 新增 ?format=csv|xlsx → 下载导出（token/访问码/限流校验不变）
-- GET    /api/shares          全部活跃分享一览（仅本人创建；自动过滤已过期/已归档流程）
+- GET    /api/shares          分享一览（仅本人创建；已归档流程隐藏，已过期分享以 remaining_days=0 高亮展示）
 - POST   /api/shares/cleanup-expired 批量清理当前用户全部过期分享（Run37-D）→ {deleted: N}
+- POST   /api/shares/batch-revoke 批量撤销分享（Run54-E）：{ids: [流程id]} → {revoked, skipped}
 - DELETE /api/shares/{flow_id} 撤销指定流程的分享（复用 flows.py 同一套撤销逻辑，幂等 204）
 """
 from __future__ import annotations
@@ -19,6 +20,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..audit import RESOURCE_FLOW_SHARE, client_ip, write_audit
@@ -41,7 +43,7 @@ from ..share import (
     revoke_flow_share,
     sanitize_for_share,
 )
-from .deps import check_trigger_body, get_current_user, get_owned_or_404
+from .deps import can_access, check_trigger_body, get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/share", tags=["share"])
 admin_router = APIRouter(prefix="/api/shares", tags=["shares"])
@@ -216,11 +218,13 @@ def list_my_shares(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """全部活跃分享一览：仅本人创建、未过期、流程未归档/未删除；按到期时间升序（最紧迫在前）。
+    """分享一览：仅本人创建、流程未归档/未删除；按到期时间升序（最紧迫在前）。
 
     Run51-B：keyword 按流程名 ILIKE 子串过滤（%/_/\\\\ 转义按字面量，防通配符注入），
     sort/order 三键排序（expires_at / view_count / created_at，默认 expires_at asc）——
     无参请求行为与原固定 expires_at.asc() 完全一致。
+    Run54-E：已过期分享不再过滤隐藏——原样返回 remaining_days=0（前端橙色「已过期」
+    高亮 + 可勾选批量撤销/一键清理；公开链接仍 404，仅治理入口可见）。
     """
     q = (
         db.query(FlowShare)
@@ -235,8 +239,6 @@ def list_my_shares(
     shares = q.order_by(*_shares_order_by(sort, order)).all()
     items = []
     for s in shares:
-        if is_expired(s.expires_at):
-            continue
         items.append({
             "flow_id": s.flow_id,
             "flow_name": s.flow.name,
@@ -291,6 +293,72 @@ def cleanup_expired_shares(
     )
     db.commit()
     return {"deleted": len(expired)}
+
+
+class BatchShareRevokeBody(BaseModel):
+    """Run54-E 批量撤销请求体：ids 为流程 id 数组（非空 ≤100），同请求重复 id 只处理一次。"""
+
+    ids: list[int]
+
+
+@admin_router.post("/batch-revoke")
+def batch_revoke_shares(
+    body: BatchShareRevokeBody,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """批量撤销分享（Run54-E）：按流程 id 逐条撤销，越权/不存在不整体失败。
+
+    - ids 为流程 id（与 DELETE /api/shares/{flow_id} 同一标识，前端多选行即列表 flow_id），
+      非空 ≤100（空/超限 422）；同请求重复 id 只处理一次（同 Run53-B batch-download 去重语义）；
+    - 逐条归属校验：流程不存在 → skipped(not_found)、他人流程 → skipped(forbidden)、
+      流程存在但无分享 → skipped(no_share)——批量场景不抛 404（否则一条越权毁掉整批），
+      与 batch-download / batch-delete 的 skipped 语义一致；
+    - 至少撤销 1 条 → 200 {revoked, skipped}；全部被跳过 → 404 带 detail
+      （审计仍落一行 count=0 留痕，同 batch-download 全跳过语义）；
+    - 审计一行 action=share_revoke_batch / resource=flow_share，detail 记
+      count/skipped/flow_ids（仅 ID 级信息，不落 token/前缀等分享凭证）。
+    """
+    if not body.ids:
+        raise HTTPException(status_code=422, detail="ids 不能为空")
+    if len(body.ids) > 100:
+        raise HTTPException(status_code=422, detail="一次最多撤销 100 条分享")
+    seen: set[int] = set()
+    revoked: list[int] = []
+    skipped: list[dict[str, Any]] = []
+    for flow_id in body.ids:
+        if flow_id in seen:  # 同一请求内重复 id 只处理一次
+            continue
+        seen.add(flow_id)
+        flow = db.get(Flow, flow_id)
+        if flow is None:
+            skipped.append({"flow_id": flow_id, "reason": "not_found"})
+            continue
+        if not can_access(user, flow):
+            skipped.append({"flow_id": flow_id, "reason": "forbidden"})
+            continue
+        if flow.share is None:
+            skipped.append({"flow_id": flow_id, "reason": "no_share"})
+            continue
+        db.delete(flow.share)
+        revoked.append(flow_id)
+    write_audit(
+        db,
+        user,
+        "share_revoke_batch",
+        RESOURCE_FLOW_SHARE,
+        None,
+        {"count": len(revoked), "skipped": len(skipped), "flow_ids": revoked},
+        ip=client_ip(request),
+    )
+    db.commit()
+    if not revoked:
+        raise HTTPException(
+            status_code=404,
+            detail="没有可撤销的分享（所选流程均不存在、无权访问或没有分享）",
+        )
+    return {"revoked": len(revoked), "skipped": skipped}
 
 
 @admin_router.delete("/{flow_id}", status_code=204)

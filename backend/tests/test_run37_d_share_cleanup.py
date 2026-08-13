@@ -133,14 +133,16 @@ def _audit_rows(client, action: str) -> list:
 
 
 def test_cleanup_expired_deletes_and_counts(client):
-    """过期分享清理：{deleted: 1}，DB 行删除，原公开链接 404，一览不受影响（本就过滤）。"""
+    """过期分享清理：{deleted: 1}，DB 行删除，原公开链接 404，一览清理后不再高亮展示。"""
     token = _admin_token(client)
     fid = _make_flow(client, token, "过期清理")
     share = _share(client, token, fid)
     _expire_share(client, fid)
 
-    # 清理前：过期分享不出现在一览，公开链接 404（背景）
-    assert _list_shares(client, token) == []
+    # 清理前：过期分享以 remaining_days=0 高亮出现在一览（Run54-E 治理入口），公开链接 404
+    items = _list_shares(client, token)
+    assert [it["flow_id"] for it in items] == [fid]
+    assert items[0]["remaining_days"] == 0
     assert client.get(f"/share/{share['token']}").status_code == 404
 
     assert _cleanup(client, token) == {"deleted": 1}
@@ -173,7 +175,7 @@ def test_cleanup_keeps_active_and_permanent(client):
 
     assert _cleanup(client, token) == {"deleted": 1}
 
-    # 未过期 + 长期有效仍在库、链接仍可用、一览两条
+    # 未过期 + 长期有效仍在库、链接仍可用；一览两条（已过期的被清理，Run54-E 清理前本会高亮展示）
     assert client.get(f"/share/{s_active['token']}").status_code == 200
     assert client.get(f"/share/{s_perm['token']}").status_code == 200
     assert client.get(f"/share/{s_exp['token']}").status_code == 404
