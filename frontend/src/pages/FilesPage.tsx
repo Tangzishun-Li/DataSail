@@ -134,6 +134,8 @@ export default function FilesPage() {
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [confirmBatch, setConfirmBatch] = useState(false)
   const [batchDeleting, setBatchDeleting] = useState(false)
+  // Run53-B：批量 zip 下载——勾选打包下载，结果 toast 提示 count/skipped；不改变选中态
+  const [batchDownloading, setBatchDownloading] = useState(false)
   const selectAllRef = useRef<HTMLInputElement>(null)
   // Run49-A：文件名搜索（≥1 字 300ms 防抖，服务端 keyword 过滤）+ 排序（服务端 sort/order，三态循环）
   const [query, setQuery] = useState('')
@@ -333,13 +335,40 @@ export default function FilesPage() {
     }
   }
 
+  /* ---------- Run53-B 文件下载（单文件 + 批量 zip，资产闭环最后一环） ---------- */
+  /** 单文件下载：直连 download 端点，浏览器保存原始上传名；失败 toast（404 等由后端 detail 说明） */
+  const downloadOne = async (f: FileAsset) => {
+    try {
+      await filesApi.download(f.id, f.filename)
+      toast.success(`已开始下载「${f.filename}」`)
+    } catch (err: any) {
+      toast.error(`下载失败：${err.message}`)
+    }
+  }
+
+  /** 批量 zip 下载：勾选文件打包下载；结果 toast 提示 count/skipped；下载不改变选中态（与删除不同） */
+  const downloadBatch = async () => {
+    if (selected.size === 0) return
+    setBatchDownloading(true)
+    try {
+      const r = await filesApi.batchDownload([...selected])
+      toast.success(
+        r.skipped > 0 ? `已下载 ${r.count} 个文件，跳过 ${r.skipped} 个` : `已下载 ${r.count} 个文件`
+      )
+    } catch (err: any) {
+      toast.error(`批量下载失败：${err.message}`)
+    } finally {
+      setBatchDownloading(false)
+    }
+  }
+
   return (
     <div className="mx-auto max-w-6xl p-6">
       <div className="page-head">
         <div>
           <h1 className="text-[20px] font-bold tracking-tight text-[var(--text)]">文件资产</h1>
           <p className="mt-1 max-w-2xl text-[12px] leading-relaxed text-[var(--text-3)]">
-            Excel/CSV 文件统一管理：上传入口在流程编辑器的 excel_source 节点属性面板，本页可预览、重命名、替换与删除。
+            Excel/CSV 文件统一管理：上传入口在流程编辑器的 excel_source 节点属性面板，本页可预览、下载、重命名、替换与删除。
             数据内容更新（如每日新增订单）直接「替换」上传即可——文件 id 不变，引用它的流程无需改动、下次运行自动用新数据。
             被流程引用的文件删除前需显式确认（引用它的流程运行时将报错）。
           </p>
@@ -373,6 +402,16 @@ export default function FilesPage() {
           <span className="text-[11px] text-[var(--text-3)]">无引用</span>
         </div>
         <div className="ml-auto flex items-center gap-2">
+          {/* Run53-B：批量 zip 下载——勾选后出现计数；下载不改变选中态（与删除不同），结果 toast 提示 count/skipped */}
+          <button
+            data-testid="file-batch-download-btn"
+            className="btn px-3 py-1.5 text-[12px]"
+            disabled={selected.size === 0 || batchDownloading}
+            onClick={downloadBatch}
+            title={selected.size === 0 ? '先在列表中勾选要下载的文件' : '批量下载勾选的文件（zip 打包，原文件名保存）'}
+          >
+            {batchDownloading ? '打包中…' : `下载${selected.size > 0 ? `（${selected.size}）` : ''}`}
+          </button>
           {/* Run51-D：多选批量删除——勾选后出现计数；ConfirmDialog 二次确认（列出将删文件名 + 因引用跳过提示） */}
           <button
             data-testid="file-batch-delete-btn"
@@ -518,6 +557,15 @@ export default function FilesPage() {
                   </td>
                   <td>
                     <div className="flex justify-end gap-2">
+                      {/* Run53-B：单文件下载——直连 download 端点，浏览器保存原始上传名；失败 toast */}
+                      <button
+                        onClick={() => downloadOne(f)}
+                        data-testid="file-download-btn"
+                        className="btn px-2.5 py-1 text-[11px]"
+                        title="下载原始文件（备份 / 挪作他用）"
+                      >
+                        下载
+                      </button>
                       <button onClick={() => openPreview(f)} data-testid="file-preview-btn" className="btn px-2.5 py-1 text-[11px]">
                         预览
                       </button>

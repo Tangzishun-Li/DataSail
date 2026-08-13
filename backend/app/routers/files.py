@@ -17,13 +17,28 @@
   同上传的大小/解析校验，更新 content/size/content_type/sheet_names/updated_at，
   文件 id 不变 → 引用它的 excel_source 节点无需改动，下次运行自动用新数据；
   审计 action=replace
+- GET  /api/files/{id}/download：下载原始文件（Run53-B，资产闭环最后一环）——
+  归属校验 get_owned_or_404（越权/不存在统一 404）；内容缺失（BLOB 存库场景的
+  「磁盘缺失」等价语义）→ 404；响应 attachment 带原始上传名（RFC 5987 filename*
+  支持中文）+ Content-Type 按扩展名推断（未知 application/octet-stream）；
+  审计 action=file_download 带 file id 与名称
+- POST /api/files/batch-download：批量 zip 下载（Run53-B）——ids 非空 ≤100（空/超限
+  422，重复 id 只处理一次）；逐条 can_access 归属校验，越权/不存在/内容缺失条目
+  skipped 并在响应头 X-Download-Details 报告（与 batch-delete 的 skipped 语义一致）；
+  zipfile 内存打包（ZIP_STORED 存储原字节不转码），zip 内重名自动加序号后缀；
+  响应 application/zip + attachment files-<n>.zip；计数走响应头
+  X-Download-Count / X-Download-Skipped（body 是二进制没法带 JSON）；
+  全部被跳过 → 404；审计一行 action=file_download_batch 带 count/skipped
 文件内容以 BLOB 存库，归属隔离与其它资源一致（普通用户仅见自己的文件）。
 """
 from __future__ import annotations
 
+import json
+import mimetypes
 from typing import Any, Literal
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -289,6 +304,135 @@ def batch_delete_files(
     return {"deleted": len(doomed), "skipped": len(skipped), "details": skipped}
 
 
+# ---------- Run53-B 文件下载（单文件 + 批量 zip，资产闭环最后一环） ----------
+
+
+def _content_disposition_attachment(filename: str) -> str:
+    """RFC 5987 附件文件名：latin-1 安全兜底 + UTF-8 filename*（中文原样）。
+
+    仿 flows.py export_flow 先例——HTTP 头只能 latin-1，直接放中文会炸；
+    filename* 由浏览器解码为原始上传名，文件名保持原样不做清洗。
+    """
+    ascii_fallback = "".join(c for c in filename if ord(c) < 128) or "file"
+    return f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{quote(filename)}'
+
+
+def _content_type_for(name: str) -> str:
+    """按扩展名推断 Content-Type（下载用）：已知映射 → mimetypes 猜测 → octet-stream。
+
+    与上传/运行期解析的扩展名口径一致（.csv 与 .xlsx 解析路径不同）；
+    未知类型统一 application/octet-stream，不做基于 BLOB 内容的嗅探。
+    """
+    ext = _ext_of(name)
+    known = {
+        ".csv": "text/csv",
+        ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12",
+    }
+    if ext in known:
+        return known[ext]
+    return mimetypes.guess_type(name)[0] or "application/octet-stream"
+
+
+def _unique_zip_name(filename: str, used: set[str]) -> str:
+    """zip 内重名自动加序号后缀：A.csv → A (1).csv → A (2).csv（扩展名保持）。"""
+    if filename not in used:
+        return filename
+    stem, dot, ext = filename.rpartition(".")
+    n = 1
+    while True:
+        candidate = f"{stem} ({n}){dot}{ext}" if dot else f"{filename} ({n})"
+        if candidate not in used:
+            return candidate
+        n += 1
+
+
+class BatchFileDownloadBody(BaseModel):
+    """Run53-B 批量下载请求体：ids 数组（非空 ≤100），同请求重复 id 只处理一次。"""
+
+    ids: list[int]
+
+
+@router.post("/batch-download")
+def batch_download_files(
+    body: BatchFileDownloadBody,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """批量 zip 下载（Run53-B）：勾选文件打包成一个 zip 返回，body 为二进制。
+
+    - ids 非空 ≤100（空/超限 422）；同请求重复 id 只处理一次（同 Run51-D batch-delete）；
+    - 逐条 can_access 归属校验：不存在 → skipped(not_found)、他人文件 →
+      skipped(forbidden)、内容缺失 → skipped(missing)——批量场景不抛 404
+      （否则一条越权毁掉整批），与 batch-delete 的 skipped 语义一致；
+    - zipfile 内存打包（ZIP_STORED 存储原字节不转码），zip 内文件名用原始上传名，
+      重名自动加序号后缀「A (1).csv」；响应 application/zip +
+      Content-Disposition attachment files-<n>.zip（n = 实际打包数）；
+    - 计数与跳过明细走响应头（body 是二进制没法带 JSON）：X-Download-Count /
+      X-Download-Skipped / X-Download-Details（ASCII JSON，≤100 条上限内安全）；
+    - 全部被跳过 → 404 带 detail（审计仍落一行 count=0 留痕）；
+    - 审计一行 action=file_download_batch / resource=file，detail 带 count/skipped。
+    """
+    if not body.ids:
+        raise HTTPException(status_code=422, detail="ids 不能为空")
+    if len(body.ids) > 100:
+        raise HTTPException(status_code=422, detail="一次最多下载 100 个文件")
+    seen: set[int] = set()
+    entries: list[FileAsset] = []
+    skipped: list[dict[str, Any]] = []
+    for file_id in body.ids:
+        if file_id in seen:  # 同一请求内重复 id 只处理一次
+            continue
+        seen.add(file_id)
+        asset = db.get(FileAsset, file_id)
+        if asset is None:
+            skipped.append({"id": file_id, "filename": None, "reason": "not_found"})
+            continue
+        if not can_access(user, asset):
+            skipped.append({"id": file_id, "filename": asset.filename, "reason": "forbidden"})
+            continue
+        if not asset.content:
+            skipped.append({"id": file_id, "filename": asset.filename, "reason": "missing"})
+            continue
+        entries.append(asset)
+
+    write_audit(
+        db,
+        user,
+        "file_download_batch",
+        RESOURCE_FILE,
+        detail={"count": len(entries), "skipped": len(skipped)},
+        ip=client_ip(request),
+    )
+    db.commit()
+    if not entries:
+        raise HTTPException(
+            status_code=404, detail="没有可下载的文件（所选文件均不存在、无权访问或内容缺失）"
+        )
+
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    used: set[str] = set()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        for asset in entries:
+            name = _unique_zip_name(asset.filename, used)
+            used.add(name)
+            zf.writestr(name, asset.content)
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": _content_disposition_attachment(f"files-{len(entries)}.zip"),
+            "X-Download-Count": str(len(entries)),
+            "X-Download-Skipped": str(len(skipped)),
+            "X-Download-Details": json.dumps(skipped, ensure_ascii=True),
+        },
+    )
+
+
 @router.post("", status_code=201)
 async def upload_file(
     file: UploadFile = File(...),
@@ -488,6 +632,42 @@ def file_refs(
     get_owned_or_404(db, FileAsset, file_id, user)
     refs = [{"id": f.id, "name": f.name} for f in _find_file_refs(db, user, file_id)]
     return {"total": len(refs), "flows": refs}
+
+
+@router.get("/{file_id}/download")
+def download_file(
+    file_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """下载原始文件（Run53-B）：资产闭环「上传→预览→下载→删除」的最后一步。
+
+    - 归属校验 get_owned_or_404：越权/不存在统一 404（不泄露存在性）；
+    - 内容缺失（BLOB 存库场景的「磁盘缺失」等价语义，content 为空）→ 404；
+    - 响应 attachment 带原始上传名（RFC 5987 filename* 支持中文，仿 export_flow
+      先例）+ Content-Type 按扩展名推断（_content_type_for，未知 octet-stream）；
+    - 审计 action=file_download / resource=file，resource_id=file id，
+      detail 带文件名（名称/ID 级别，无敏感内容）。
+    """
+    asset = get_owned_or_404(db, FileAsset, file_id, user)
+    if not asset.content:
+        raise HTTPException(status_code=404, detail="文件内容缺失，无法下载")
+    write_audit(
+        db,
+        user,
+        "file_download",
+        RESOURCE_FILE,
+        asset.id,
+        {"filename": asset.filename},
+        ip=client_ip(request),
+    )
+    db.commit()
+    return Response(
+        content=asset.content,
+        media_type=_content_type_for(asset.filename),
+        headers={"Content-Disposition": _content_disposition_attachment(asset.filename)},
+    )
 
 
 @router.delete("/{file_id}", status_code=204)

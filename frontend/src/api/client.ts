@@ -675,6 +675,57 @@ export const filesApi = {
       method: 'POST',
       body: JSON.stringify({ ids, force }),
     }),
+  /** Run53-B：单文件下载——带鉴权 fetch 拿 blob，浏览器保存原始上传名；失败抛 ApiError */
+  download: async (id: number, filename: string) => {
+    const res = await fetch(`${getApiBase()}/api/files/${id}/download`, {
+      headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {},
+    })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        detail = (await res.json()).detail || detail
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(res.status, detail)
+    }
+    triggerBlobDownload(await res.blob(), filename)
+  },
+  /** Run53-B：批量 zip 下载——POST ids → zip blob 触发浏览器下载；count/skipped 走响应头（body 是二进制没法带 JSON） */
+  batchDownload: async (ids: number[]) => {
+    const res = await fetch(`${getApiBase()}/api/files/batch-download`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+      },
+      body: JSON.stringify({ ids }),
+    })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        detail = (await res.json()).detail || detail
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(res.status, detail)
+    }
+    const blob = await res.blob()
+    const count = Number(res.headers.get('x-download-count') ?? 0)
+    const skipped = Number(res.headers.get('x-download-skipped') ?? 0)
+    triggerBlobDownload(blob, `files-${count}.zip`)
+    return { count, skipped }
+  },
+}
+
+/** 触发浏览器保存 Blob（createObjectURL + 临时 <a>，用完即 revoke；flowApi.download 同款） */
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
 }
 
 /** E4：AI 辅助生成流程（自然语言 → DSL，OpenAI 兼容接口；未配置时后端 501） */
