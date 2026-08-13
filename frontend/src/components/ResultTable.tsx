@@ -40,7 +40,13 @@
  * Run43-C：首列冻结（横向滚动锁首列对照行身份）——默认 'auto'：可见列 ≥6 且表宽超容器
  * （真实存在横向滚动）时自动冻结 columns[0]；首列 th/td sticky left-0 + var(--bg1) 不透明防穿透，
  * 表头角部 th top+left 双 sticky（z=4 高于普通表头 3），冻结 td z=1、汇总行首列 z=3；
- * 冻结列不参与列宽拖拽（宽度固定取初始宽）；列显隐隐藏首列 / 空表 / 单列自动解除。 */
+ * 冻结列不参与列宽拖拽（宽度固定取初始宽）；列显隐隐藏首列 / 空表 / 单列自动解除。
+ * Run55-E：导出当前视图（所见即所导）——exportVisible（默认 false）时工具条新增「导出当前 N 行」
+ * 按钮（data-testid=result-export-visible，与既有后端全量导出入口并存）：基于 sortedRows
+ * （已含筛选+排序）与 visibleColumns（列显隐一致，隐藏列不导出）前端生成 CSV（utf-8-sig BOM，
+ * 复用 formatCell 语义），Blob 下载 result_filtered_{storageKey 或实例序号}.csv；
+ * RENDER_LIMIT 截断时仅导出当前已加载的前 renderLimit 行，按钮旁提示「当前仅已加载 N 行」；
+ * 空结果禁用；无工具条（searchable=false）时按钮落在底部导出条（data-testid=result-export-bar）。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
@@ -103,6 +109,12 @@ export interface ResultTableProps {
    * - false：关闭。
    * 冻结列 = columns[0]；列显隐隐藏首列即自动解除冻结（不迁移到新首列）。 */
   freezeFirstColumn?: boolean | 'auto'
+  /** Run55-E 导出当前视图（默认 false）：工具条（无工具条时底部导出条）新增「导出当前 N 行」按钮——
+   * 基于 sortedRows（已含筛选+排序）与 visibleColumns（隐藏列不导出）前端生成 CSV
+   * （utf-8-sig BOM，复用 formatCell 语义），Blob 下载 result_filtered_{storageKey 或实例序号}.csv；
+   * RENDER_LIMIT 截断时仅导出当前已加载的前 renderLimit 行并提示；空结果禁用。
+   * 与既有后端全量导出（导出全量）互不影响，二者并存。 */
+  exportVisible?: boolean
 }
 
 const MIN_COL_W = 60
@@ -129,6 +141,19 @@ export function formatCell(v: unknown): string {
   }
   return String(v)
 }
+
+/** Run55-E 前端 CSV 生成（导出当前视图）：utf-8-sig BOM；表头 = 列 label；单元格 = formatCell 语义
+ * （所见即所导——显示什么导出什么，null→「—」、数值千分位、对象 JSON）；
+ * RFC 4180 转义：含 , " \r \n 的字段整体加引号、内部 " 翻倍，\r\n 行尾（Excel 兼容）。 */
+export function rowsToCsv(rows: Record<string, unknown>[], columns: ResultColumn[]): string {
+  const esc = (s: string) => (/[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s)
+  const out: string[] = [columns.map((c) => esc(c.label)).join(',')]
+  for (const r of rows) out.push(columns.map((c) => esc(formatCell(r?.[c.key]))).join(','))
+  return '\uFEFF' + out.join('\r\n')
+}
+
+/** Run55-E 导出文件名兜底序号：无 storageKey 的组件实例依次 +1（导出文件互不覆盖）。 */
+let resultTableSeq = 0
 
 /** Run30-B 数值解析：number 直接纳入；字符串数字（"123.45"、"-5"、".5"、"1e3"）按可解析数值纳入；
  * NaN/Infinity/空串/非数字串（"N/A"、"12px"、"0x1F" 十六进制等）跳过。 */
@@ -230,6 +255,7 @@ export default function ResultTable({
   tableClassName = '',
   maskedColumns,
   freezeFirstColumn = 'auto',
+  exportVisible = false,
 }: ResultTableProps) {
   /* Run40-E：脱敏列名集合（列头锁图标提示「已脱敏」） */
   const maskedSet = useMemo(() => new Set(maskedColumns ?? []), [maskedColumns])
@@ -517,6 +543,26 @@ export default function ResultTable({
   }, [kw, sort, pageSize])
   const renderRows = capped ? sortedRows.slice(safePage * pageSize, (safePage + 1) * pageSize) : sortedRows
 
+  /* Run55-E 导出当前视图：所见即所导——基于 sortedRows（已含筛选+排序）与 visibleColumns
+   * （列显隐一致，隐藏列不导出）前端生成 CSV（utf-8-sig BOM，复用 formatCell 语义），Blob 下载
+   * result_filtered_{storageKey 或实例序号}.csv；RENDER_LIMIT 截断时仅导出当前已加载的前
+   * renderLimit 行（按钮旁提示「当前仅已加载 N 行」）；空结果禁用。 */
+  const [exportFileBase] = useState(() => storageKey ?? `tbl${++resultTableSeq}`)
+  const exportRowCount = capped ? renderLimit : sortedRows.length
+  const doExportVisible = useCallback(() => {
+    if (sortedRows.length === 0) return
+    const out = capped ? sortedRows.slice(0, renderLimit) : sortedRows
+    const csv = rowsToCsv(out, visibleColumns)
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `result_filtered_${exportFileBase}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+    toast.success(`已导出当前视图 ${out.length} 行（${visibleColumns.length} 列）`)
+  }, [capped, sortedRows, renderLimit, visibleColumns, exportFileBase])
+
   /* Run30-B 数值列汇总：与「共 N 行 · 匹配 M 行」同一数据源（filteredRows），随行内搜索过滤联动重算。
    * 列判型：至少 1 个可解析数值 → number 类列（合计/均值/最小/最大，计数=纳入数值个数）；
    * 否则非数值列仅计数（null/undefined/空串视为空）。无匹配行 / 全非数值列时整体隐藏。 */
@@ -605,6 +651,41 @@ export default function ResultTable({
     return sort!.dir === 'asc' ? `按${c.label}排序（当前升序，再次点击降序）` : `按${c.label}排序（当前降序，再次点击取消）`
   }
 
+  /* Run55-E 导出当前视图按钮组：工具条（有工具条时）与底部导出条（无工具条时）共用；
+   * 截断（capped）时按钮旁提示「当前仅已加载 N 行」；空结果禁用。 */
+  const exportControl = exportVisible ? (
+    <span data-testid="result-export-group" className="flex shrink-0 items-center gap-1.5">
+      <button
+        type="button"
+        data-testid="result-export-visible"
+        disabled={sortedRows.length === 0}
+        onClick={doExportVisible}
+        title={
+          sortedRows.length === 0
+            ? '无结果可导出'
+            : capped
+              ? `结果共 ${sortedRows.length} 行，当前仅已加载前 ${renderLimit} 行`
+              : `导出当前视图（${sortedRows.length} 行，${visibleColumns.length} 列）为 CSV`
+        }
+        aria-label={`导出当前 ${exportRowCount} 行`}
+        className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          'border-[var(--border)] text-[var(--text-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]'
+        }`}
+      >
+        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M8 2v8M4.5 6.5 8 10l3.5-3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M2.5 13h11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        </svg>
+        导出当前 {exportRowCount} 行
+      </button>
+      {capped && (
+        <span data-testid="result-export-hint" className="whitespace-nowrap text-[10px] text-[var(--text-3)]">
+          当前仅已加载 {renderLimit} 行
+        </span>
+      )}
+    </span>
+  ) : null
+
   return (
     <div className={wrapperClassName}>
       {/* Run24-A 行内搜索工具栏：搜索框（≥1 字符即过滤）+ 行数统计随过滤联动 */}
@@ -684,6 +765,7 @@ export default function ResultTable({
               )}
             </button>
           )}
+          {exportControl}
         </div>
       )}
       <div ref={scrollRef} className="overflow-auto" style={containerStyle}>
@@ -916,6 +998,15 @@ export default function ResultTable({
               下一页 ›
             </button>
           </span>
+        </div>
+      )}
+      {/* Run55-E 无工具条（searchable=false）时的底部导出条：按钮组与工具条同一实现，落在表格下方 */}
+      {exportVisible && !searchable && (
+        <div
+          data-testid="result-export-bar"
+          className="flex items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--bg2)]/60 px-2 py-1.5"
+        >
+          {exportControl}
         </div>
       )}
       {/* Run23-C 单元格右键菜单：自绘轻量（参照 FlowCanvas T2 Menu 风格），createPortal 到 body
