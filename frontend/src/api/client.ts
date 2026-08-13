@@ -859,28 +859,35 @@ export const flowApi = {
     URL.revokeObjectURL(url)
   },
   /** 生成/替换只读分享链接（返回 token 明文，仅此一次；expiresDays: 1/7/30/90/365 或 null=长期有效，缺省后端 7 天；
-   *  accessCode: 可选访问码 ≤32 字符，空白/缺省 = 不设，明文只发这一次、服务端只存 sha256） */
-  share: (id: number, expiresDays?: number | null, accessCode?: string) => {
+   *  accessCode: 可选访问码 ≤32 字符，空白/缺省 = 不设，明文只发这一次、服务端只存 sha256；
+   *  password: Run52-C 可选访问密码 4-128 字符，空白/缺省 = 不设，明文只发这一次、服务端只存 PBKDF2 哈希，
+   *  公开页需先输密码（POST verify）才能查看） */
+  share: (id: number, expiresDays?: number | null, accessCode?: string, password?: string) => {
     const body: Record<string, unknown> = {}
     if (expiresDays !== undefined) body.expires_days = expiresDays
     if (accessCode && accessCode.trim()) body.access_code = accessCode.trim()
-    return api<{ token: string; url: string; expires_at: string | null; has_access_code: boolean }>(`/api/flows/${id}/share`, {
+    if (password && password.trim()) body.password = password.trim()
+    return api<{ token: string; url: string; expires_at: string | null; has_access_code: boolean; has_password: boolean }>(`/api/flows/${id}/share`, {
       method: 'POST',
       ...(Object.keys(body).length ? { body: JSON.stringify(body) } : {}),
     })
   },
-  /** 当前分享状态（仅前缀 + 有效期 + 访问次数 + 是否设码，无 token/码明文） */
+  /** 当前分享状态（仅前缀 + 有效期 + 访问次数 + 是否设码/设密码，无 token/码/密码明文） */
   shareInfo: (id: number) =>
-    api<{ url: string; token_prefix: string; expires_at: string | null; created_at: string | null; view_count: number; last_viewed_at: string | null; has_access_code: boolean }>(`/api/flows/${id}/share`),
-  /** Run30-E 编辑分享访问码：token 不变；accessCode 空串 = 清除，非空 ≤32 字符 = 设置 */
-  patchShareCode: (id: number, accessCode: string) =>
-    api<{ token_prefix: string; expires_at: string | null; created_at: string | null; view_count: number; last_viewed_at: string | null; has_access_code: boolean }>(
+    api<{ url: string; token_prefix: string; expires_at: string | null; created_at: string | null; view_count: number; last_viewed_at: string | null; has_access_code: boolean; has_password: boolean }>(`/api/flows/${id}/share`),
+  /** Run30-E 编辑分享访问码：token 不变；accessCode 空串 = 清除，非空 ≤32 字符 = 设置。
+   *  Run52-C：password 空串 = 清除密码，非空 4-128 字符 = 设置（明文只发这一次，服务端只存哈希） */
+  patchShareCode: (id: number, accessCode: string, password?: string) => {
+    const body: Record<string, unknown> = { access_code: accessCode.trim() }
+    if (password !== undefined) body.password = password.trim()
+    return api<{ token_prefix: string; expires_at: string | null; created_at: string | null; view_count: number; last_viewed_at: string | null; has_access_code: boolean; has_password: boolean }>(
       `/api/flows/${id}/share`,
-      { method: 'PATCH', body: JSON.stringify({ access_code: accessCode.trim() }) },
-    ),
+      { method: 'PATCH', body: JSON.stringify(body) },
+    )
+  },
   /** 撤销分享 */
   revokeShare: (id: number) => api(`/api/flows/${id}/share`, { method: 'DELETE' }),
-  /** H5：全部活跃分享一览（仅本人创建，自动过滤已过期/已归档；含 Run29-D 访问次数 + Run37-D 最后访问时间 + Run30-E 是否设码）
+  /** H5：全部活跃分享一览（仅本人创建，自动过滤已过期/已归档；含 Run29-D 访问次数 + Run37-D 最后访问时间 + Run30-E 是否设码 + Run52-C 是否设密码）
    *  Run51-B：keyword 按流程名子串过滤（防抖后传）；sort/order 三键排序（到期/访问/创建，默认到期升序） */
   listShares: (params?: { keyword?: string; sort?: 'expires_at' | 'view_count' | 'created_at'; order?: 'asc' | 'desc' }) => {
     const qs = new URLSearchParams()
@@ -899,6 +906,7 @@ export const flowApi = {
         view_count: number
         last_viewed_at: string | null
         has_access_code: boolean
+        has_password: boolean
       }[]
     >(`/api/shares${q ? `?${q}` : ''}`)
   },

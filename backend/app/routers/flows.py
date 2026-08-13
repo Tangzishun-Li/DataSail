@@ -55,7 +55,7 @@ from ..schemas import (
     StarPatch,
     _norm_tags,
 )
-from ..security import encrypt_secret
+from ..security import encrypt_secret, hash_password
 from ..settings_store import get_flow_version_keep_count
 from ..share import (
     SHARE_DEFAULT_DAYS,
@@ -1430,6 +1430,8 @@ def share_flow(
 ):
     """生成只读分享链接：默认 7 天过期，body.expires_days 可选（1/7/30/90/365 天或 null=长期有效），
     body.access_code 可选访问码（≤32 字符，空白/缺省 = 不设；明文不落库，只存 sha256）。
+    Run52-C：body.password 可选访问密码（4-128 字符，空白/缺省 = 不设；明文不落库，
+    只存 PBKDF2 哈希——公开页需先过 POST /share/{token}/verify 才能查看）。
 
     已有分享则直接替换（旧链接立即失效）。
     """
@@ -1449,6 +1451,9 @@ def share_flow(
     # Run30-E 访问码：schema 已把空白归一为 None；非 None 才落 hash
     access_code = body.access_code if body is not None else None
     access_code_hash = hash_access_code(access_code) if access_code else None
+    # Run52-C 访问密码：schema 已校验 4-128 并归一空白为 None；非 None 才落 PBKDF2 哈希
+    password = body.password if body is not None else None
+    password_hash = hash_password(password) if password else None
     token, prefix, token_hash = make_share_token()
     # 每个流程同时只保留一个分享：重发即撤销旧链接
     if flow.share:
@@ -1461,11 +1466,14 @@ def share_flow(
         expires_at=expires_at,
         created_by=user.id,
         access_code_hash=access_code_hash,
+        password_hash=password_hash,
     ))
     write_audit(
         db, user, "share_create", "flow_share", flow.id,
         {"name": flow.name, "renewed": renewed, "expires_days": expires_days,
-         "access_code_set": access_code_hash is not None}, ip=client_ip(request),
+         "access_code_set": access_code_hash is not None,
+         # Run52-C：只记布尔不记值（明文/哈希均不落审计）
+         "password_set": password_hash is not None}, ip=client_ip(request),
     )
     db.commit()
     share = db.query(FlowShare).filter(FlowShare.flow_id == flow.id).one()
@@ -1474,6 +1482,8 @@ def share_flow(
         "url": f"/share/{token}",
         "expires_at": share.expires_at.isoformat() if share.expires_at else None,
         "has_access_code": share.access_code_hash is not None,
+        # Run52-C：是否已设置访问密码（不回传 hash/明文，仅布尔）
+        "has_password": share.password_hash is not None,
     }
 
 
@@ -1495,6 +1505,8 @@ def get_share_info(flow_id: int, db: Session = Depends(get_db), user: User = Dep
         "last_viewed_at": share.last_viewed_at.isoformat() if share.last_viewed_at else None,
         # Run30-E 访问码保护：是否已设置访问码（不回传 hash/明文，仅布尔）
         "has_access_code": share.access_code_hash is not None,
+        # Run52-C 密码保护：是否已设置访问密码（不回传 hash/明文，仅布尔）
+        "has_password": share.password_hash is not None,
     }
 
 
@@ -1506,9 +1518,11 @@ def edit_share(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """编辑分享访问码（Run30-E）：token 不变、不重发链接。
+    """编辑分享访问码/密码（Run30-E / Run52-C）：token 不变、不重发链接。
 
     access_code 字段缺省 = 不修改既有码；显式空串/空白 = 清除；非空 ≤32 字符 = 设置。
+    Run52-C：password 字段缺省 = 不修改既有密码；显式空串/空白 = 清除；非空 4-128 字符 = 设置
+    （明文不落库，只存 PBKDF2 哈希，审计只记 password_set 布尔）。
     body 整体缺省（旧客户端 PATCH 无 body）→ 仅返回当前状态，不报错。
     """
     flow = get_owned_or_404(db, Flow, flow_id, user)
@@ -1523,6 +1537,15 @@ def edit_share(
             {"name": flow.name, "access_code_set": new_hash is not None}, ip=client_ip(request),
         )
         db.commit()
+    # Run52-C：password 独立编辑（与 access_code 同一语义，可同请求一并修改）
+    if body is not None and "password" in body.model_fields_set:
+        new_pw_hash = hash_password(body.password) if body.password else None
+        share.password_hash = new_pw_hash
+        write_audit(
+            db, user, "share_edit_password", "flow_share", flow.id,
+            {"name": flow.name, "password_set": new_pw_hash is not None}, ip=client_ip(request),
+        )
+        db.commit()
     return {
         "url": f"/share/{share.token_prefix}…",
         "token_prefix": share.token_prefix,
@@ -1532,6 +1555,8 @@ def edit_share(
         # Run37-D 最后访问时间：NULL = 从未被成功查看
         "last_viewed_at": share.last_viewed_at.isoformat() if share.last_viewed_at else None,
         "has_access_code": share.access_code_hash is not None,
+        # Run52-C 密码保护：是否已设置访问密码（不回传 hash/明文，仅布尔）
+        "has_password": share.password_hash is not None,
     }
 
 
