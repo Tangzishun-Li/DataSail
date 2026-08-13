@@ -135,6 +135,34 @@ def safe_connection_provider(engine_map: dict[int, object]):
     return provider
 
 
+def explain_plan(ds, sql: str) -> dict[str, Any]:
+    """Run52-A：执行 EXPLAIN 并返回 {columns, rows}（只走优化器，不执行查询本身）。
+
+    sqlite → EXPLAIN QUERY PLAN（4 列 id/parent/notused/detail，计划树信息在 detail 列）；
+    postgresql / mysql → EXPLAIN <sql>（原生列）。调用方已保证 sql 通过只读校验
+    （SELECT/WITH 系、无写关键字）。EXPLAIN 无数据扫描，超时风险仅限连接阶段
+    （建引擎时已带 connect_timeout，见 build_engine_from_record）。
+    返回值 JSON 安全：非标量单元格（bytes/Decimal 等）统一转 str。
+    """
+    engine = build_engine_from_record(ds)
+    if ds.db_type == "sqlite":
+        stmt = f"EXPLAIN QUERY PLAN {sql}"
+    else:
+        stmt = f"EXPLAIN {sql}"
+    with engine.connect() as conn:
+        result = conn.execute(text(stmt))
+        columns = list(result.keys())
+        rows = [[_json_safe(v) for v in row] for row in result]
+    return {"columns": columns, "rows": rows}
+
+
+def _json_safe(v: Any) -> Any:
+    """EXPLAIN 单元格 JSON 安全化：None/标量原样，其余（bytes/Decimal/date…）转 str。"""
+    if v is None or isinstance(v, (bool, int, float, str)):
+        return v
+    return str(v)
+
+
 def list_table_structure(ds) -> list[dict[str, Any]]:
     """列出数据源的表结构：表名 + 每表字段（名称/类型/可空/主键/默认值）+ 行数。
 
