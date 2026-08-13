@@ -7,7 +7,7 @@ import { copyText } from '../lib/clipboard'
 import { Stagger } from '../lib/motion'
 import { fmtTime, parseServerTime } from '../lib/time'
 import { toast } from '../lib/toast'
-import type { DataSource, DataSourceTestLog, TableSchema } from '../types'
+import type { DataSource, DataSourceTestLog, TablePreview, TableSchema } from '../types'
 
 const EMPTY = { name: '', db_type: 'mysql', host: '', port: 3306, database: '', username: '', password: '', options: {}, tags: [], mask_fields: [] }
 
@@ -332,6 +332,11 @@ export default function DataSourcesPage() {
   const [browseSearch, setBrowseSearch] = useState('')
   /** 最近复制的标识（`table:<名>` / `col:<表>.<列>`），用于按钮勾选反馈 */
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
+  /** Run52-B：表数据预览——previewFor=预览中的表名（弹窗叠加在浏览弹窗之上，可点其他表预览按钮直接切换） */
+  const [previewFor, setPreviewFor] = useState<string | null>(null)
+  const [previewData, setPreviewData] = useState<TablePreview | null>(null)
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const [previewError, setPreviewError] = useState('')
   /** Run24-D：健康状态筛选（all = 全部；与名称搜索、标签筛选 AND 叠加） */
   const [filterHealth, setFilterHealth] = useState<HealthFilter>('all')
   /** Run25-D：列表排序（纯前端内存态；点击循环 升序→降序→取消，null=未排序恢复后端顺序） */
@@ -502,6 +507,7 @@ export default function DataSourcesPage() {
     setExpandedTables(new Set())
     setBrowseSearch('') // Run51-A：每次打开弹窗重置搜索词
     setCopiedKey(null)
+    setPreviewFor(null) // Run52-B：换数据源浏览时关闭残留预览区
     setTablesLoading(true)
     try {
       const r = await dataSourceApi.tables(ds.id)
@@ -523,6 +529,22 @@ export default function DataSourcesPage() {
       else next.add(name)
       return next
     })
+
+  /** Run52-B：打开/切换表数据预览（纯查询；弹窗已开时点其他表预览按钮直接换内容） */
+  const openPreview = async (table: string) => {
+    if (!browsing) return
+    setPreviewFor(table)
+    setPreviewData(null)
+    setPreviewError('')
+    setPreviewLoading(true)
+    try {
+      setPreviewData(await dataSourceApi.previewTable(browsing.id, table))
+    } catch (err: any) {
+      setPreviewError(err?.message || String(err))
+    } finally {
+      setPreviewLoading(false)
+    }
+  }
 
   /* ---------- Run51-A：浏览弹窗表结构搜索过滤（前端本地，零后端改动） ---------- */
   // 搜索词：trim + 小写，空串 = 不过滤
@@ -1419,6 +1441,15 @@ export default function DataSourcesPage() {
                         <span className="shrink-0 text-[10px] text-[var(--text-3)]">{t.row_count ?? '-'} 行</span>
                       </button>
                       <button
+                        onClick={() => openPreview(t.name)}
+                        data-testid={`preview-${t.name}`}
+                        title="预览前 50 行数据"
+                        aria-label={`预览表 ${t.name} 数据`}
+                        className="shrink-0 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-info)]"
+                      >
+                        预览
+                      </button>
+                      <button
                         onClick={() => copyName(tKey, t.name)}
                         title={`复制表名 ${t.name}`}
                         aria-label={`复制表名 ${t.name}`}
@@ -1473,6 +1504,95 @@ export default function DataSourcesPage() {
                 })}
                 </div>
               )}
+
+            {/* Run52-B：表数据预览——浏览弹窗下方嵌入预览区；列头 + 前 50 行表格；
+                空表「表为空」空态；超宽列截断 + title 提示；右上「共 N 行」+ 关闭；
+                预览区打开时点其他表的预览按钮直接切换内容 */}
+            {previewFor && (
+              <div className="mt-3 border-t border-[var(--border)] pt-3" data-testid="preview-section">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="truncate font-mono text-[12px] font-semibold text-[var(--text)]">预览数据：{previewFor}</span>
+                  <button
+                    type="button"
+                    data-testid="preview-close"
+                    onClick={() => setPreviewFor(null)}
+                    className="shrink-0 rounded px-2 py-0.5 text-[11px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                  >
+                    关闭
+                  </button>
+                </div>
+                {previewLoading ? (
+                  <TableSkeleton rows={4} cols={4} />
+                ) : previewError ? (
+                  <div
+                    data-testid="preview-error"
+                    className="flex items-start gap-2 rounded-md border border-[rgba(239,68,68,0.35)] bg-[rgba(239,68,68,0.08)] px-3 py-2.5"
+                  >
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className="mt-0.5 shrink-0 text-[var(--text-danger)]"
+                    >
+                      <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                      <line x1="12" y1="9" x2="12" y2="13" />
+                      <line x1="12" y1="17" x2="12.01" y2="17" />
+                    </svg>
+                    <div className="min-w-0">
+                      <div className="text-[12px] font-medium text-[var(--text-danger)]">数据预览失败</div>
+                      <div className="mt-0.5 break-all font-mono text-[11px] leading-relaxed text-[var(--text-danger)]">{previewError}</div>
+                    </div>
+                  </div>
+                ) : previewData ? (
+                  <div>
+                    <div className="mb-2 flex items-center justify-between">
+                      <span data-testid="preview-total" className="text-[11px] text-[var(--text-3)]">
+                        共 {previewData.total ?? '-'} 行 · 前 {previewData.rows.length} 行
+                      </span>
+                    </div>
+                    {previewData.rows.length === 0 ? (
+                      <EmptyState bare title="表为空" description="这张表里还没有数据。" />
+                    ) : (
+                      <div className="overflow-x-auto rounded-md border border-[var(--border)]">
+                        <table data-testid="preview-table" className="tbl !text-[10px]">
+                          <thead>
+                            <tr>
+                              {previewData.columns.map((c) => (
+                                <th key={c.name} className="align-bottom">
+                                  <span className="block truncate font-mono">{c.name}</span>
+                                  <span className="block truncate font-normal text-[9px] text-[var(--text-3)]">{c.type}</span>
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {previewData.rows.map((row, i) => (
+                              <tr key={i}>
+                                {row.map((v, j) => {
+                                  const s = v === null || v === undefined ? '' : String(v)
+                                  return (
+                                    <td key={previewData.columns[j]?.name ?? j} title={s} className="max-w-[140px] truncate font-mono">
+                                      {s}
+                                    </td>
+                                  )
+                                })}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <TableSkeleton rows={4} cols={4} />
+                )}
+              </div>
+            )}
             </>
           )}
         </Modal>
