@@ -258,7 +258,7 @@ window.__TAURI__ = {{
       if (cmd === 'plugin:updater|check') {{
         window.__taCalls.push({{ cmd, args: args === undefined ? null : args }});
         if (window.__taMode === 'updFail') throw new Error('plugin `updater` not found (mock 未注册)');
-        return {{ rid: 7, currentVersion: '1.3.0', version: '9.9.9', date: null, body: 'mock', rawJson: {{}} }};
+        return {{ rid: 7, currentVersion: '1.3.1', version: '9.9.9', date: null, body: 'mock', rawJson: {{}} }};
       }}
       if (cmd === 'plugin:updater|download') {{
         window.__taCalls.push({{

@@ -1321,7 +1321,7 @@ export default function FlowEditorPage() {
     >
       {/* 标题栏（问题10：沉浸式编辑——不再有跳转用的顶部 TAB，只保留返回/名称/版本）——Run25-B：全屏时隐藏 */}
       {!fullscreen && (
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[var(--border)] bg-[var(--bg1)] px-3">
+      <div className="ds-panel-head flex h-10 shrink-0 items-center gap-2 border-b border-transparent bg-[var(--bg1)] px-3">
         <button onClick={backToFlows} className="btn btn-ghost -ml-1 shrink-0 px-2" title="返回流程列表">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
             <path d="M10 3L5 8l5 5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
@@ -1452,7 +1452,7 @@ export default function FlowEditorPage() {
 
       {/* 功能区工具组（随标签切换，Office 风格分组）——Run25-B：全屏时隐藏 */}
       {hasDsl && !fullscreen && (
-        <div className="glass flex h-11 shrink-0 items-center gap-2 overflow-x-auto border-b-[var(--border)] border-x-0 border-t-0 px-3 shadow-[0_1px_0_rgba(255,255,255,0.03)_inset]">
+        <div className="glass flex h-11 shrink-0 items-center gap-2 overflow-x-auto border-b border-[var(--border)] border-x-0 border-t-0 px-3 shadow-[0_1px_0_rgba(255,255,255,0.03)_inset]">
           {ribbonTab === 'file' && (
             <>
               <RibbonGroup>
@@ -3117,10 +3117,13 @@ function DebugPanel({
                             <span className="block leading-tight">{fieldNotes[c]}</span>
                           ) : null}
                           <span className={`${fieldNotes?.[c] ? 'block font-mono text-[9px] font-normal text-[var(--text-3)]' : 'font-mono'}`}>
-                            {/* Run40-E：脱敏列 🔒 图标 + tooltip「已脱敏」（输出层打码结果） */}
+                            {/* Run40-E：脱敏列锁图标 + tooltip「已脱敏」（输出层打码结果） */}
                             {maskedCols.has(c) && (
-                              <span className="mr-0.5 text-[var(--text-warn)]" title="已脱敏（数据源 mask_fields 配置，输出层打码）">
-                                🔒
+                              <span className="mr-0.5 inline-flex align-middle text-[var(--text-warn)]" title="已脱敏（数据源 mask_fields 配置，输出层打码）">
+                                <svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden>
+                                  <rect x="3" y="7" width="10" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
+                                  <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" strokeWidth="1.4" />
+                                </svg>
                               </span>
                             )}
                             {c}

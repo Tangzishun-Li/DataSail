@@ -231,7 +231,7 @@ export default function ResultTable({
   maskedColumns,
   freezeFirstColumn = 'auto',
 }: ResultTableProps) {
-  /* Run40-E：脱敏列名集合（列头 🔒 提示「已脱敏」） */
+  /* Run40-E：脱敏列名集合（列头锁图标提示「已脱敏」） */
   const maskedSet = useMemo(() => new Set(maskedColumns ?? []), [maskedColumns])
 
   /* Run43-C 首列冻结：横向滚动锁首列对照行身份（th/td sticky left-0 + 不透明底防穿透）。
@@ -708,14 +708,17 @@ export default function ResultTable({
                       }`}
                     >
                       {c.label}
-                      {/* Run40-E：脱敏列 🔒 图标 + tooltip「已脱敏」（输出层打码结果） */}
+                      {/* Run40-E：脱敏列锁图标 + tooltip「已脱敏」（输出层打码结果） */}
                       {maskedSet.has(c.key) && (
                         <span
                           title="已脱敏（数据源 mask_fields 配置，输出层打码）"
                           aria-label={`${c.label}已脱敏`}
-                          className="shrink-0 text-[var(--text-warn)]"
+                          className="inline-flex shrink-0 text-[var(--text-warn)]"
                         >
-                          🔒
+                          <svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden>
+                            <rect x="3" y="7" width="10" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
+                            <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" strokeWidth="1.4" />
+                          </svg>
                         </span>
                       )}
                       {active === c.key && (
@@ -734,9 +737,12 @@ export default function ResultTable({
                         <span
                           title="已脱敏（数据源 mask_fields 配置，输出层打码）"
                           aria-label={`${c.label}已脱敏`}
-                          className="shrink-0 text-[var(--text-warn)]"
+                          className="inline-flex shrink-0 text-[var(--text-warn)]"
                         >
-                          🔒
+                          <svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden>
+                            <rect x="3" y="7" width="10" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
+                            <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" strokeWidth="1.4" />
+                          </svg>
                         </span>
                       )}
                     </span>

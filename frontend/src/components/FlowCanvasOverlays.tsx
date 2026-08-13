@@ -76,7 +76,7 @@ export function CustomControls({
     return (
       <button
         ref={setRootRef}
-        className="ds-pop motion-reduce:animate-none absolute bottom-3 left-3 z-10 flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--bg1)]/90 font-mono text-[11px] tabular-nums text-[var(--text-2)] shadow-lg backdrop-blur transition-colors hover:bg-[var(--bg3)] hover:text-[var(--text)]"
+        className="ds-pop motion-reduce:animate-none absolute bottom-3 left-3 z-10 flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--canvas-hud-bg)] font-mono text-[11px] tabular-nums text-[var(--text-2)] shadow-[var(--shadow-md)] backdrop-blur transition-colors hover:bg-[var(--bg3)] hover:text-[var(--text)]"
         style={popStyle}
         onClick={(e) => {
           e.stopPropagation()
@@ -92,7 +92,7 @@ export function CustomControls({
   return (
     <div
       ref={setRootRef}
-      className="ds-pop motion-reduce:animate-none absolute bottom-3 left-3 z-10 flex flex-col overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg1)]/90 shadow-lg backdrop-blur"
+      className="ds-pop motion-reduce:animate-none absolute bottom-3 left-3 z-10 flex flex-col overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--canvas-hud-bg)] shadow-[var(--shadow-md)] backdrop-blur"
       style={popStyle}
     >
       <button className={btn} onClick={onZoomIn} title="放大（Ctrl+滚轮）" aria-label="放大">
@@ -156,17 +156,17 @@ export function FirstRunHint() {
   return (
     <div
       data-testid="ds-first-run-hint"
-      className="ds-pop motion-reduce:animate-none absolute bottom-56 left-3 z-20 w-[300px] rounded-lg border border-[#3b82f6]/30 bg-[#1c1c1f]/95 p-3 shadow-xl backdrop-blur"
+      className="ds-pop motion-reduce:animate-none absolute bottom-56 left-3 z-20 w-[300px] rounded-lg border border-[var(--border-accent)] bg-[var(--bg1)]/95 p-3 shadow-[var(--shadow-md)] backdrop-blur"
       style={{ '--dur': '180ms' } as CSSProperties}
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="text-[11px] leading-relaxed text-[#e4e4e7]">
+      <div className="text-[11px] leading-relaxed text-[var(--text)]">
         滚轮缩放 · 中/右键拖动平移 · Ctrl+滚轮缩放 · 双击节点聚焦
       </div>
-      <label className="mt-2 flex w-fit cursor-pointer select-none items-center gap-1.5 text-[10px] text-[#6f6f78] hover:text-[#a1a1aa]">
+      <label className="mt-2 flex w-fit cursor-pointer select-none items-center gap-1.5 text-[10px] text-[var(--text-3)] hover:text-[var(--text-2)]">
         <input
           type="checkbox"
-          className="h-3 w-3 accent-[#3b82f6]"
+          className="h-3 w-3 accent-[var(--accent)]"
           onChange={dismissForever}
           aria-label="不再提示"
         />

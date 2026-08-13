@@ -5,9 +5,9 @@
 1) API：/api/meta/updates 返回 latest_version + release_notes + download_url（自托管 JSON 透传）；
 2) API：同一 URL 换成 GitHub Releases 形态（tag_name）→ 502「缺少 latest_version」（按 URL 识别，防御错配）；
 3) Web：关于弹窗 →「检查更新」发现新版本 v9.9.9 →「发现新版本」弹窗断言
-   新版本号 / 当前版本 1.3.0 / 更新说明摘要 /「前往下载」按钮；
+   新版本号 / 当前版本 1.3.1 / 更新说明摘要 /「前往下载」按钮；
 4) 点击「前往下载」→ Web 降级 window.open（注入钩子捕获 URL == download_url）；
-5) 更新源切回当前版本 1.3.0 →「检查更新」Toast「已是最新」（无新版本行为与现状一致）；
+5) 更新源切回当前版本 1.3.1 →「检查更新」Toast「已是最新」（无新版本行为与现状一致）；
 6) 全程 0 JS error；结束清理（mock 线程 / 后端 / vite / 临时库）。
 
 端口：mock / 后端 / vite 均取系统空闲端口（并行会话可能占用固定端口，撞端口会静默连到僵尸后端）。
@@ -279,7 +279,7 @@ def main():
             upd = page.locator(".ds-modal-in", has_text="新版本号").last
             check("发现新版本弹窗出现（叠加于关于弹窗之上）", page.locator(".ds-modal-in").count() == 2 and upd.count() == 1)
             check("弹窗展示新版本号 v9.9.9", upd.locator("text=9.9.9").count() >= 1)
-            check("弹窗展示当前版本 1.3.0", upd.locator("text=1.3.0").count() >= 1)
+            check("弹窗展示当前版本 1.3.1", upd.locator("text=1.3.1").count() >= 1)
             check("弹窗展示更新说明摘要", upd.locator("text=J2 冒烟更新说明").count() == 1)
             check("弹窗有「前往下载」按钮", upd.locator("button:has-text('前往下载')").count() == 1)
 
@@ -300,7 +300,7 @@ def main():
 
             # 更新源切回当前版本 → Toast「已是最新」（无新版本行为与现状一致）
             mock_payload.clear()
-            mock_payload.update({"latest_version": "1.3.0", "release_notes": "same"})
+            mock_payload.update({"latest_version": "1.3.1", "release_notes": "same"})
             page.click("button:has-text('检查更新')")
             page.wait_for_selector(".ds-toast-in:has-text('已是最新')", timeout=60000)
             check("无新版本 Toast「已是最新」", True)
