@@ -320,20 +320,26 @@ def list_tables(ds_id: int, db: Session = Depends(get_db), user: User = Depends(
 def preview_table(
     ds_id: int,
     table: str,
-    limit: int = Query(50, ge=1, le=200),
+    limit: int = Query(50, ge=1, le=500),
+    keyword: str | None = Query(
+        default=None,
+        max_length=200,
+        description="Run53-D 关键词过滤：对全部列 LIKE 子串匹配（%/_/\\ 转义按字面量；空串/纯空白=不过滤）",
+    ),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     """Run52-B 表数据预览：前 limit 行 + 总行数（纯 SELECT，不落运行历史）。
 
-    白名单 = list_table_structure 返回的表名（防注入）；limit 默认 50 上限 200
-    （FastAPI Query ge/le 超限自动 422）；表名不在白名单 422；白名单命中但
-    查询时表已不存在（并发删除竞态）404；其余单表失败 500 兜底且不泄露
-    底层 SQL/连接细节（detail 只带异常类型名）。
+    Run53-D：可选 keyword 在 SQL 层做全列 LIKE 过滤（列名参数化绑定 + 通配符
+    转义防注入），total 为过滤后行数；limit 默认 50 上限 500（FastAPI Query
+    ge/le 超限自动 422）；表名不在白名单 422；白名单命中但查询时表已不存在
+    （并发删除竞态）404；其余单表失败 500 兜底且不泄露底层 SQL/连接细节
+    （detail 只带异常类型名）。
     """
     ds = get_owned_or_404(db, DataSource, ds_id, user)
     try:
-        return preview_table_rows(ds, table, limit)
+        return preview_table_rows(ds, table, limit, keyword=keyword)
     except TableNotListedError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except TableMissingError as exc:
