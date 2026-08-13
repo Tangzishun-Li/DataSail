@@ -42,8 +42,10 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import hashlib
 import hmac
+import io
 import json
 import logging
 import secrets
@@ -53,7 +55,7 @@ from datetime import timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
@@ -926,6 +928,105 @@ def list_webhook_deliveries(
         "offset": offset,
         "limit": limit,
     }
+
+
+# ---------- 投递记录导出 CSV（Run55-C） ----------
+
+# 导出 error 摘要的截断长度：与 notify 失败通知 body 截断（_SNIPPET_MAX）同口径，
+# 截断后再把换行替换为空格——CSV 单元格内不留原始换行，防换行注入（下游按行
+# 拆分的消费者不会因单元格内换行错位）。
+_EXPORT_ERROR_MAX = 200
+# 导出行数上限：默认 1 万行（投递治理归档场景足够；超出截断并置
+# X-DataSail-Export-Truncated 头），显式 limit 可调至 10 万兜底防超大导出。
+_EXPORT_LIMIT_DEFAULT = 10000
+_EXPORT_LIMIT_MAX = 100000
+
+
+@router.get("/api/flows/{flow_id}/webhook/deliveries/export")
+def export_webhook_deliveries(
+    flow_id: int,
+    request: Request,
+    fmt: str = Query(default="csv", alias="format", description="导出格式（当前仅支持 csv）"),
+    limit: int = Query(
+        default=_EXPORT_LIMIT_DEFAULT,
+        ge=1,
+        le=_EXPORT_LIMIT_MAX,
+        description="导出行数上限，超出截断（响应头 X-DataSail-Export-Truncated=true）",
+    ),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """投递记录全量导出（Run55-C，CSV）：归档/交接核对用——不再翻页截图。
+
+    - 归属/存在性校验与列表一致（get_owned_or_404；越权/不存在统一 404；
+      尚未生成 Webhook → 404）；未登录 401。
+    - 不分页一次性导出全部投递（新 → 旧，同列表口径）；limit 兜底防超大
+      导出（默认 1 万行，可显式调大至 10 万），超出截断并带
+      X-DataSail-Export-Truncated=true 头；行数走 X-DataSail-Export-Rows 头。
+    - 字段：id/status/attempts/created_at/duration_ms/status_code/error 摘要
+      （error 截断 + 换行替换防注入；created_at 为 ISO 文本）。CSV 由
+      csv.writer 按 RFC 4180 转义（逗号/引号/换行安全），utf-8-sig BOM 头
+      （Excel 直接打开中文不乱码）；空投递返回 200 + 仅表头（与列表一致）。
+    - 审计：action=export，resource=webhook_delivery_export，detail 含
+      count（导出条数），不落 payload/请求体等敏感内容。
+    """
+    if fmt != "csv":
+        raise HTTPException(status_code=422, detail="format 仅支持 csv")
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    if flow.webhook is None:
+        raise HTTPException(status_code=404, detail="尚未生成 Webhook")
+    q = db.query(WebhookDelivery).filter(WebhookDelivery.webhook_id == flow.webhook.id)
+    # 多取 1 行判定截断（同 audit.py export 口径），再按 limit 截断
+    rows = q.order_by(WebhookDelivery.id.desc()).limit(limit + 1).all()
+    truncated = len(rows) > limit
+    rows = rows[:limit]
+
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["id", "status", "attempts", "created_at", "duration_ms", "status_code", "error"])
+    for d in rows:
+        error = (d.response_snippet or "")[:_EXPORT_ERROR_MAX].replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+        w.writerow(
+            [
+                d.id,
+                d.status,
+                d.attempts,
+                d.created_at.isoformat() if d.created_at else "",
+                d.latency_ms,
+                d.response_status if d.response_status is not None else "",
+                error,
+            ]
+        )
+
+    # 审计留痕：resource=webhook_delivery_export，detail 仅名称/ID/计数级别
+    # （不落 payload/请求体/失败原因原文等敏感内容），与调用方同事务提交
+    write_audit(
+        db,
+        user,
+        "export",
+        "webhook_delivery_export",
+        flow.id,
+        {
+            "flow_id": flow.id,
+            "flow_name": flow.name,
+            "count": len(rows),
+            "truncated": truncated,
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
+
+    headers = {
+        "Content-Disposition": f'attachment; filename="webhook_deliveries_{flow.id}.csv"',
+        "X-DataSail-Export-Rows": str(len(rows)),
+    }
+    if truncated:
+        headers["X-DataSail-Export-Truncated"] = "true"
+    return Response(
+        content="\ufeff" + buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers=headers,
+    )
 
 
 # ---------- 投递统计（Run49-E） ----------

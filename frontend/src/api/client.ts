@@ -724,7 +724,7 @@ export const filesApi = {
 }
 
 /** 触发浏览器保存 Blob（createObjectURL + 临时 <a>，用完即 revoke；flowApi.download 同款） */
-function triggerBlobDownload(blob: Blob, filename: string) {
+export function triggerBlobDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
@@ -1147,6 +1147,26 @@ export const webhookApi = {
   /** Run49-E：投递统计（健康度总览）——成功率/总次数/平均耗时/最近 24h 小计/
    * 最近失败时间/连续失败计数（熔断预警）。尚未生成 Webhook → 404。 */
   stats: (flowId: number) => api<WebhookStats>(`/api/flows/${flowId}/webhook/stats`),
+  /** Run55-C：投递记录导出 CSV（归档/交接核对用）——全量不分页（新 → 旧），
+   * 后端 limit 兜底（默认 1 万行，超出截断带 X-DataSail-Export-Truncated 头），
+   * utf-8-sig BOM（Excel 直接打开）。返回原始 Response 供 blob 下载；
+   * 行数走 X-DataSail-Export-Rows 响应头（成功 toast 显示）。 */
+  exportCsv: async (flowId: number) => {
+    await apiReady
+    const res = await fetch(`${apiBase}/api/flows/${flowId}/webhook/deliveries/export?format=csv`, {
+      headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {},
+    })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        detail = (await res.json()).detail || detail
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(res.status, detail)
+    }
+    return res
+  },
 }
 
 export const apiKeyApi = {
