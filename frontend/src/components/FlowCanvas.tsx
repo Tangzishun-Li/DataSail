@@ -36,6 +36,7 @@ import type { CanvasBackgroundPref } from '../lib/prefs'
 import type { DebugResult, FlowDSL, FlowGroup } from '../types'
 import { NODE_META, NOTE_COLORS } from '../types'
 import type { NodeType } from '../types'
+import { bumpNodeUsage } from '../lib/nodeUsage'
 
 // M4：nodeTypes 在组件内 useMemo 构建（需向 FlowNodeCard 注入 onToggleCollapse 回调），
 // 不再用模块级常量。
@@ -2342,6 +2343,13 @@ export default function FlowCanvas({
       setNodes(next)
       emit(next, edgesRef.current)
       setSelected({ kind: 'node', id: node.id })
+      // Run53-E：节点库主动添加计数（点击 / 节点库内拖放 / 画布拖放三路都经此事件；
+      // 复制粘贴走 pasteNodes 不经此事件，不计）——只计添加成功的节点类型
+      const nt = (node.data as { nodeType?: NodeType } | undefined)?.nodeType
+      if (nt) {
+        bumpNodeUsage(nt)
+        window.dispatchEvent(new CustomEvent('datasail:node-usage-changed'))
+      }
     }
     window.addEventListener('datasail:add-node', handler)
     return () => window.removeEventListener('datasail:add-node', handler)
