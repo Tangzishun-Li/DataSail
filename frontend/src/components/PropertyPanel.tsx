@@ -1178,6 +1178,8 @@ function SqlSourceEditor({
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   /** Run51-A：表结构树搜索——表名/字段名子串过滤（大小写不敏感，≥1 字即时生效；Esc/清空复原；不改变展开语义） */
   const [tableSearch, setTableSearch] = useState('')
+  /** Run53-C：数据源下拉搜索——name/db_type/tags 子串过滤（大小写不敏感，≥1 字即时生效；Esc/×清空复原；只影响候选列表，不清当前值） */
+  const [dsSearch, setDsSearch] = useState('')
   const insertRef = useRef<((text: string) => void) | null>(null)
   /** Run32-A：一键提取/同步后的就地反馈文案 */
   const [extractNote, setExtractNote] = useState<string | null>(null)
@@ -1239,6 +1241,19 @@ function SqlSourceEditor({
     if (!searchTerm || t.name.toLowerCase().includes(searchTerm)) return t.columns
     return t.columns.filter((c) => c.name.toLowerCase().includes(searchTerm))
   }
+
+  /* ---------- Run53-C：数据源下拉搜索过滤（上层过滤 datasources，不改 Select 组件、零新依赖） ---------- */
+  // 搜索词：trim + 小写，空串 = 全量（Select 原生行为不变）
+  const dsSearchTerm = dsSearch.trim().toLowerCase()
+  const filteredDatasources = useMemo(() => {
+    if (!dsSearchTerm) return datasources
+    return datasources.filter((ds) =>
+      [ds.name, ds.db_type, ...(ds.tags ?? [])]
+        .join(' ')
+        .toLowerCase()
+        .includes(dsSearchTerm),
+    )
+  }, [datasources, dsSearchTerm])
 
   const toggle = (name: string) =>
     setExpanded((prev) => {
@@ -1367,21 +1382,83 @@ function SqlSourceEditor({
         <Field label="数据源">
           {datasourcesLoading && datasources.length === 0 ? (
             <Skeleton h={34} r={10} />
-          ) : (
-            <Select
-              value={dsId ?? ''}
-              options={['', ...datasources.map((ds) => ds.id)]}
-              onChange={(v) => patchCfg({ datasource_id: v === '' ? null : Number(v) })}
-              placeholder="未选择"
-              optionLabels={{
-                ...Object.fromEntries(
-                  datasources.map((ds) => [
-                    ds.id,
-                    `#${ds.id} ${ds.name}（${ds.db_type}${ds.tags && ds.tags.length > 0 ? ` · ${ds.tags.join(',')}` : ''}）`,
-                  ]),
-                ),
-              }}
-            />
+          ) : datasources.length === 0 ? null : (
+            <>
+              {/* Run53-C：数据源下拉搜索框（≥1 字即时过滤 name/db_type/tags；Esc / × 清空复原；只影响候选列表，不清当前选中值） */}
+              <div className="relative mb-1.5">
+                <svg
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                >
+                  <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+                  <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+                <input
+                  data-testid="sql-ds-search"
+                  className={`input h-7 w-full py-0 pl-7 text-[11px] ${dsSearch ? 'pr-7' : ''}`}
+                  placeholder="搜索数据源名称/类型/标签"
+                  value={dsSearch}
+                  onChange={(e) => setDsSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      if (dsSearch) e.stopPropagation() // Run53-C：输入中 Esc 只清搜索，不触发面板其他快捷键
+                      setDsSearch('')
+                    }
+                  }}
+                />
+                {dsSearch && (
+                  <button
+                    type="button"
+                    data-testid="sql-ds-search-clear"
+                    onClick={() => setDsSearch('')}
+                    title="清空搜索"
+                    aria-label="清空搜索"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                  >
+                    <svg width="9" height="9" viewBox="0 0 9 9" fill="none">
+                      <path d="M2 2L7 7M7 2L2 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+              {dsSearchTerm && filteredDatasources.length === 0 ? (
+                <div
+                  data-testid="sql-ds-search-empty"
+                  className="flex items-center justify-between gap-2 rounded-md border border-dashed border-[var(--border-strong)] px-2 py-1.5"
+                >
+                  <span className="text-[11px] text-[var(--text-3)]">无匹配数据源：名称/类型/标签不含「{dsSearch.trim()}」</span>
+                  <button
+                    type="button"
+                    onClick={() => setDsSearch('')}
+                    className="shrink-0 rounded border border-[var(--border)] bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)] hover:text-[var(--text)]"
+                  >
+                    清空搜索
+                  </button>
+                </div>
+              ) : (
+                <Select
+                  value={dsId ?? ''}
+                  options={['', ...filteredDatasources.map((ds) => ds.id)]}
+                  onChange={(v) => {
+                    patchCfg({ datasource_id: v === '' ? null : Number(v) })
+                    setDsSearch('') // Run53-C：切换数据源清空搜索词，防旧词误导（同 Run51-A 换库清空先例）
+                  }}
+                  placeholder="未选择"
+                  optionLabels={{
+                    ...Object.fromEntries(
+                      filteredDatasources.map((ds) => [
+                        ds.id,
+                        `#${ds.id} ${ds.name}（${ds.db_type}${ds.tags && ds.tags.length > 0 ? ` · ${ds.tags.join(',')}` : ''}）`,
+                      ]),
+                    ),
+                  }}
+                />
+              )}
+            </>
           )}
           {!datasourcesLoading && datasources.length === 0 && (
             <div className="mt-1 hint">暂无数据源，请先到「数据源」页创建。</div>
