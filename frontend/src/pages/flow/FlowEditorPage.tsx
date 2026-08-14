@@ -3571,6 +3571,10 @@ function TestCasesDialog({
   /* ---------- Run54-D：回归失败项一键重跑（汇总条「重跑失败 N 项」逐条重跑） ---------- */
   const [rerunning, setRerunning] = useState(false)
   const [rerunDone, setRerunDone] = useState(0) // 重跑进度（已尝试项数，成功失败都计入）
+  /* ---------- Run56-D：执行选中（N）——勾选部分用例逐条执行（想跑哪个跑哪个，无需全量回归） ---------- */
+  const [executing, setExecuting] = useState(false)
+  const [execDone, setExecDone] = useState(0) // 执行进度（已尝试项数，成功失败都计入）
+  const [execTotal, setExecTotal] = useState(0) // 本次执行批次总数（进度分母，不随执行中勾选变化）
 
   const load = async () => {
     setErr('')
@@ -3724,6 +3728,53 @@ function TestCasesDialog({
       setErr(e.message || '重跑失败')
     } finally {
       setRerunning(false)
+    }
+  }
+
+  /* ---------- Run56-D：执行选中（N）——仅执行勾选的用例（逐条调 run 接口，单条失败不中断） ---------- */
+  const runSelected = async () => {
+    if (executing || regressing || rerunning || selected.size === 0) return
+    // Run54-A 语义：选中集 ⊆ 可见行（搜索/筛选态下只执行可见选中行）
+    const ids = [...selected]
+    const total = ids.length
+    setExecuting(true)
+    setExecDone(0)
+    setExecTotal(total)
+    setErr('')
+    try {
+      const merged: any[] = []
+      let pass = 0
+      let last: any = null
+      for (const id of ids) {
+        try {
+          // Run53-A：带 includeActual —— 失败行带实际输出，可「更新期望」一键闭环
+          const r = await testcaseApi.run(id, true)
+          last = r
+          merged.push(r)
+          if (r.pass) pass++
+        } catch (e: any) {
+          // 单条失败不中断后续：以执行错误行占位（未产生 run 记录），收集错误继续执行
+          const c = (cases ?? []).find((x) => x.id === id)
+          merged.push({ id, name: c?.name ?? `用例 #${id}`, pass: false, error: (e as any).message || '未知错误' })
+          setErr((prev) => prev || `执行部分失败：${(e as any).message || '未知错误'}`)
+        } finally {
+          setExecDone((n) => n + 1)
+        }
+      }
+      // 汇总条按本次执行批次重建（同 runAll 语义：汇总 = 最近一次执行批次）
+      setResult({
+        total: merged.length,
+        passed: merged.filter((r) => r.pass).length,
+        failed: merged.filter((r) => !r.pass).length,
+        results: merged,
+      })
+      if (last) setLastRun(last) // 运行结果区同步最后一项结果（与单用例运行一致）
+      flash(pass === total, `执行完成：${pass}/${total} 选中用例已通过`)
+      await load() // W3：结果已落库，刷新列表让「上次结果」徽标即时更新（并清空选中）
+    } catch (e: any) {
+      setErr(e.message || '执行失败')
+    } finally {
+      setExecuting(false)
     }
   }
 
@@ -4027,13 +4078,25 @@ function TestCasesDialog({
         </div>
 
         <div className="flex items-center gap-2">
-          <button onClick={runAll} disabled={regressing || rerunning || !cases?.length} className="btn btn-primary text-[11px]" data-testid="testcases-runall-btn">
+          <button onClick={runAll} disabled={regressing || rerunning || executing || !cases?.length} className="btn btn-primary text-[11px]" data-testid="testcases-runall-btn">
             {regressing ? '回归中…' : `一键回归（${cases?.length ?? 0} 个用例）`}
           </button>
+          {/* Run56-D：执行选中（N）——仅选中数>0 显示；逐条调 run 接口（Run54-A 语义：只跑可见选中行） */}
+          {selected.size > 0 && (
+            <button
+              onClick={runSelected}
+              disabled={executing || regressing || rerunning}
+              className="btn px-2 py-1 text-[11px]"
+              data-testid="testcases-run-selected"
+              title={`逐条执行选中的 ${selected.size} 个用例（搜索/筛选态下仅执行可见选中行），失败行可「更新期望」`}
+            >
+              {executing ? `执行中…（${execDone}/${execTotal}）` : `执行选中（${selected.size}）`}
+            </button>
+          )}
           {/* Run47-E：批量管理——选中后批量删除（二次确认）；清空全部（二次确认） */}
           <button
             onClick={() => setConfirmBatch(true)}
-            disabled={bulking || selected.size === 0}
+            disabled={bulking || executing || selected.size === 0}
             className="btn px-2 py-1 text-[11px] text-[var(--text-danger)]"
             data-testid="testcases-batch-delete-btn"
             title={selected.size === 0 ? '先在列表勾选用例' : `删除选中的 ${selected.size} 个用例`}
@@ -4042,7 +4105,7 @@ function TestCasesDialog({
           </button>
           <button
             onClick={() => setConfirmClear(true)}
-            disabled={bulking || !cases?.length}
+            disabled={bulking || executing || !cases?.length}
             className="btn btn-ghost px-2 py-1 text-[11px] text-[var(--text-danger)]"
             data-testid="testcases-clear-all-btn"
             title="清空当前流程全部用例（导入重建前清理，二次确认）"
@@ -4075,7 +4138,7 @@ function TestCasesDialog({
               {result.failed > 0 && (
                 <button
                   onClick={rerunFailed}
-                  disabled={rerunning || regressing}
+                  disabled={rerunning || regressing || executing}
                   className="btn btn-ghost shrink-0 px-1.5 py-0.5 text-[11px] text-[var(--text-warn)]"
                   data-testid="testcases-rerun-failed"
                   title="按回归明细逐条重跑失败用例（单条失败不中断），完成后刷新列表与汇总"
