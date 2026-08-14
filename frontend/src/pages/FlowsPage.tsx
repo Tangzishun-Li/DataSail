@@ -63,6 +63,17 @@ function runStatusLabel(status: string | null | undefined): string {
 
 type Filter = 'all' | 'published' | 'draft' | 'archived' | 'trash'
 
+/* ---------- Run56-B：上次运行状态筛选（全部 / 成功 ok / 失败 error / 限流 rate_limited / 已取消 cancelled / 从未运行 null） ---------- */
+type RunFilter = 'all' | 'ok' | 'error' | 'rate_limited' | 'cancelled' | 'never'
+const RUN_FILTERS: { value: RunFilter; label: string }[] = [
+  { value: 'all', label: '全部' },
+  { value: 'ok', label: '成功' },
+  { value: 'error', label: '失败' },
+  { value: 'rate_limited', label: '限流' },
+  { value: 'cancelled', label: '已取消' },
+  { value: 'never', label: '从未运行' },
+]
+
 /* ---------- Run35-E 流程列表排序（纯前端内存态，作用于搜索/筛选之后；三态循环 升序→降序→取消） ---------- */
 type FlowSortKey = 'updated_at' | 'created_at' | 'name'
 type FlowSortDir = 'asc' | 'desc'
@@ -257,6 +268,8 @@ export default function FlowsPage() {
       else next.add(t)
       return next
     })
+  /** Run56-B：上次运行状态筛选（与搜索/标签/排序/星标 AND 叠加；回收站视图忽略——行内不展示运行状态） */
+  const [runFilter, setRunFilter] = useState<RunFilter>('all')
   /** Run27-C：流程列表视图（卡片网格 / 表格列表），localStorage datasail:flows_view 持久化（刷新保持） */
   const [view, setView] = useState<FlowsViewPref>(getFlowsView)
   const changeView = (v: FlowsViewPref) => {
@@ -633,19 +646,31 @@ export default function FlowsPage() {
     { key: 'delete', label: '删除…', danger: true, onClick: () => setDeleting(f) },
   ]
 
-  const filtered = useMemo(() => {
+  /** 搜索 + 已发布/草稿筛选的中间集——状态筛选/标签聚合/排序都在其后叠加（保证标签聚合与状态计数反映搜索收窄） */
+  const searched = useMemo(() => {
     const q = debouncedQuery.trim().toLowerCase()
-    const list = flows.filter((f) => {
+    return flows.filter((f) => {
       if (filter === 'published' && !f.current_version) return false
       if (filter === 'draft' && f.current_version) return false
       if (!q) return true
       return f.name.toLowerCase().includes(q) || (f.description || '').toLowerCase().includes(q)
     })
+  }, [flows, debouncedQuery, filter])
+
+  /** Run56-B：上次运行状态筛选——客户端基于 last_run_status 过滤（后端 list 已返回）；「从未运行」= 无任何运行记录；回收站忽略 */
+  const statusFiltered = useMemo(() => {
+    if (filter === 'trash' || runFilter === 'all') return searched
+    return searched.filter((f) =>
+      runFilter === 'never' ? f.last_run_status == null : f.last_run_status === runFilter,
+    )
+  }, [searched, runFilter, filter])
+
+  const filtered = useMemo(() => {
     // H6：回收站保持服务端 deleted_at 倒序（星标/更新时间语义不适用）
-    if (filter === 'trash') return list
+    if (filter === 'trash') return statusFiltered
     // F9：星标置顶 + Run35-E 排序——星标组恒排前，组内按所选维度排序；未激活时保持默认
     // （星标内 updated_at 倒序、未星标原顺序）；Array.sort 稳定 → 等值保持原顺序
-    return [...list].sort((a, b) => {
+    return [...statusFiltered].sort((a, b) => {
       if (a.starred !== b.starred) return a.starred ? -1 : 1
       if (sort) {
         const { key, dir } = sort
@@ -666,7 +691,18 @@ export default function FlowsPage() {
       if (a.starred) return (b.updated_at || '').localeCompare(a.updated_at || '')
       return 0
     })
-  }, [flows, debouncedQuery, filter, sort])
+  }, [statusFiltered, filter, sort])
+
+  /** Run56-B：状态计数——基于「搜索后」集合（未受状态筛选影响，多状态计数并存）；未知/异常状态归入「从未运行」之外不展示 */
+  const runCounts = useMemo(() => {
+    const counts: Record<RunFilter, number> = { all: searched.length, ok: 0, error: 0, rate_limited: 0, cancelled: 0, never: 0 }
+    for (const f of searched) {
+      const s = f.last_run_status
+      if (s === 'ok' || s === 'error' || s === 'rate_limited' || s === 'cancelled') counts[s] += 1
+      else counts.never += 1
+    }
+    return counts
+  }, [searched])
 
   /* Run31-D：标签筛选条聚合——从「当前可见流程」（状态筛选 + 搜索后）聚合标签（含计数），
    * 搜索收窄可见集时标签选项同步收窄；已选但已无可见流程的标签仍保留在条上可点掉 */
@@ -696,7 +732,7 @@ export default function FlowsPage() {
   const totalPages = Math.max(1, Math.ceil(visible.length / pageSize))
   useEffect(() => {
     setPage(1)
-  }, [query, filter, tagFilter])
+  }, [query, filter, tagFilter, runFilter])
   useEffect(() => {
     if (page > totalPages) setPage(totalPages)
   }, [page, totalPages])
@@ -1082,6 +1118,52 @@ export default function FlowsPage() {
       {/* Run35-E：排序条——三态循环（升序→降序→取消）；回收站保持服务端删除时间序，不展示 */}
       {filter !== 'trash' && <FlowSortBar sort={sort} onToggle={onFlowSortToggle} />}
 
+      {/* Run56-B：上次运行状态筛选条——状态选项 + 计数（基于搜索后集合）；「全部」一键清除；与搜索/标签/排序/星标 AND 叠加；
+          回收站不展示（行内无运行状态）；计数为 0 的选项隐藏（已选中的保留可点掉） */}
+      {filter !== 'trash' && (
+        <div className="mb-4 flex flex-wrap items-center gap-1.5" data-testid="flow-run-filter-bar">
+          <span className="mr-0.5 text-[11px] text-[var(--text-3)]">上次运行</span>
+          <button
+            type="button"
+            onClick={() => setRunFilter('all')}
+            data-testid="flow-run-filter-all"
+            aria-pressed={runFilter === 'all'}
+            title={runFilter === 'all' ? '未按上次运行状态筛选' : '清除「上次运行」筛选'}
+            className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+              runFilter === 'all'
+                ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                : 'border-[var(--border)] bg-[var(--bg2)] text-[var(--text-2)] hover:border-[var(--border-strong)] hover:text-[var(--text)]'
+            }`}
+          >
+            全部
+          </button>
+          {RUN_FILTERS.filter((r) => r.value !== 'all').map(({ value, label }) => {
+            const count = runCounts[value]
+            const active = runFilter === value
+            // 计数为 0 且未选中的选项隐藏（没有可筛的流程）；已选中的保留，可点其他选项或「全部」退出
+            if (count === 0 && !active) return null
+            return (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setRunFilter(value)}
+                data-testid={`flow-run-filter-${value}`}
+                aria-pressed={active}
+                title={active ? `取消「${label}」筛选` : `只看上次运行「${label}」的流程`}
+                className={`flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+                  active
+                    ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_15%,transparent)] text-[var(--text-info)]'
+                    : 'border-[var(--border)] bg-[var(--bg2)] text-[var(--text-2)] hover:border-[var(--border-strong)] hover:text-[var(--text)]'
+                }`}
+              >
+                {label}
+                <span className="tnum text-[10px] opacity-60">{count}</span>
+              </button>
+            )
+          })}
+        </div>
+      )}
+
       {/* Run31-D：标签筛选条——从当前可见流程聚合（含计数），「全部」清空；与搜索/视图切换/星标并存 */}
       {filter !== 'trash' && barTags.length > 0 && (
         <div className="mb-4 flex flex-wrap items-center gap-1.5" data-testid="flow-tag-filter-bar">
@@ -1290,16 +1372,23 @@ export default function FlowsPage() {
       ) : visible.length === 0 ? (
         <EmptyState
           title="没有匹配的流程"
-          description={tagFilter.size > 0 ? '当前标签筛选下没有流程：换一批标签，或清除标签筛选试试' : '换个关键词，或切换筛选条件试试'}
+          description={
+            tagFilter.size > 0
+              ? '当前标签筛选下没有流程：换一批标签，或清除标签筛选试试'
+              : runFilter !== 'all'
+                ? '当前「上次运行」筛选下没有流程：换个状态，或清除筛选试试'
+                : '换个关键词，或切换筛选条件试试'
+          }
           action={
             <button
               onClick={() => {
                 setQuery('')
                 setTagFilter(new Set())
+                setRunFilter('all')
               }}
               className="btn"
             >
-              清除搜索与标签筛选
+              清除搜索与筛选
             </button>
           }
         />
