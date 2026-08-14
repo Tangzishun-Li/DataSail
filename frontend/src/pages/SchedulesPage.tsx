@@ -9,7 +9,8 @@ import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../components/u
 import { toast } from '../lib/toast'
 import { StaggerRows } from '../lib/motion'
 import { cronHumanOrNull } from '../lib/cronHuman'
-import { getSchedulesView, setSchedulesView } from '../lib/prefs'
+import { getSchedulesSort, getSchedulesView, setSchedulesSort, setSchedulesView } from '../lib/prefs'
+import type { SchedulesSortKey, SchedulesSortPref } from '../lib/prefs'
 import { fmtTime } from '../lib/time'
 import type { FlowRun, ScheduleCalendar, ScheduleImportResult, ScheduleItem, ScheduleRun } from '../types'
 /* 常用 cron 快捷预设 */
@@ -189,6 +190,81 @@ const LAST_STATUS_META: Record<string, { label: string; cls: string; spin?: bool
   rate_limited: { label: '限流', cls: 'badge-amber' },
   running: { label: '进行中', cls: 'badge-blue', spin: true },
   cancelled: { label: '已取消', cls: '' },
+}
+
+/* ---------- Run56-C：调度列表排序（纯前端内存态，作用于服务端搜索/筛选结果之后；三态循环 升序→降序→取消） ---------- */
+/* 上次运行状态权重：失败/限流/进行中/已取消/成功（error 优先展示；从未运行 = 无状态，恒排最后） */
+const LAST_STATUS_WEIGHT: Record<string, number> = {
+  error: 0,
+  rate_limited: 1,
+  running: 2,
+  cancelled: 3,
+  ok: 4,
+}
+const LAST_STATUS_WEIGHT_FALLBACK = 3 // 未知状态按 cancelled 级
+
+/** 排序列取值：名称按显示文本（zh-CN 字典序）、时间列按时间戳；空值（无下次运行/从未运行）恒排最后 */
+const scheduleSortValue = (s: ScheduleItem, key: SchedulesSortKey): string | number | null => {
+  switch (key) {
+    case 'name':
+      return s.name
+    case 'next_run_at':
+      return parseBackendTime(s.next_run_at)
+    case 'last_run_at': {
+      if (!s.last_status) return null
+      const t = parseBackendTime(s.last_run_at)
+      if (t === null) return null
+      return (LAST_STATUS_WEIGHT[s.last_status] ?? LAST_STATUS_WEIGHT_FALLBACK) * 1e13 + t
+    }
+  }
+}
+
+/** 可排序表头：点击 升序→降序→取消 三态循环（null=未排序）；当前列 ▲/▼ 指示 + aria-label 供冒烟断言。
+    Run56-C 对齐 UsersPage SortHeader / FlowsPage FlowSortBar 交互（与 Run22-D 同款实现）。 */
+function SortHeader({
+  col,
+  label,
+  sort,
+  onToggle,
+  testId,
+}: {
+  col: SchedulesSortKey
+  label: string
+  sort: SchedulesSortPref
+  onToggle: (c: SchedulesSortKey) => void
+  testId?: string
+}) {
+  const active = sort?.key === col
+  const dir = active ? sort!.dir : null
+  const sortLabel = active ? `，当前${dir === 'asc' ? '升序' : '降序'}` : ''
+  const sortTitle = !active
+    ? `按${label}排序`
+    : dir === 'asc'
+      ? `按${label}排序（当前升序，再次点击降序）`
+      : `按${label}排序（当前降序，再次点击取消）`
+  return (
+    <th data-testid={testId}>
+      <button
+        type="button"
+        onClick={() => onToggle(col)}
+        aria-label={`按${label}排序${sortLabel}`}
+        title={sortTitle}
+        className={`flex w-full cursor-pointer select-none items-center gap-1 transition-colors ${
+          active ? 'text-[var(--text-2)]' : 'hover:text-[var(--text-2)]'
+        }`}
+      >
+        {label}
+        {active && (
+          <span
+            aria-label={`排序指示：按${label}${dir === 'asc' ? '升序' : '降序'}`}
+            className="text-[9px] leading-none text-[var(--accent)]"
+          >
+            {dir === 'asc' ? '▲' : '▼'}
+          </span>
+        )}
+      </button>
+    </th>
+  )
 }
 
 function LastRunCell({ s, onOpen }: { s: ScheduleItem; onOpen: (runId: number) => void }) {
@@ -386,6 +462,37 @@ export default function SchedulesPage() {
     setView(v)
     setSchedulesView(v)
   }
+
+  /* Run56-C：列表排序（纯前端内存态，作用于服务端搜索/筛选结果之后；与搜索 AND 叠加）。
+     三态循环 升序→降序→取消（null=未排序恢复默认）；localStorage datasail:schedules_sort 持久化（刷新保持）。 */
+  const [sort, setSort] = useState<SchedulesSortPref>(getSchedulesSort)
+  const onSortToggle = (key: SchedulesSortKey) => {
+    setSort((s) => {
+      const next: SchedulesSortPref = !s || s.key !== key ? { key, dir: 'asc' } : s.dir === 'asc' ? { key, dir: 'desc' } : null
+      setSchedulesSort(next)
+      return next
+    })
+  }
+  /** 排序派生行：副本排序不改原始 items（Array.sort 稳定 → 等值保持原顺序）；空值恒排最后 */
+  const sortedItems = useMemo(() => {
+    if (!sort) return items
+    const { key, dir } = sort
+    const sign = dir === 'asc' ? 1 : -1
+    return [...items].sort((a, b) => {
+      const va = scheduleSortValue(a, key)
+      const vb = scheduleSortValue(b, key)
+      const aEmpty = va === null || va === undefined
+      const bEmpty = vb === null || vb === undefined
+      if (aEmpty && bEmpty) return 0
+      if (aEmpty) return 1
+      if (bEmpty) return -1
+      const cmp =
+        typeof va === 'number' && typeof vb === 'number'
+          ? va - vb
+          : String(va).localeCompare(String(vb), 'zh-CN')
+      return cmp * sign
+    })
+  }, [items, sort])
 
   // 表单（新建 / 编辑共用）
   const [editing, setEditing] = useState<ScheduleItem | null>(null)
@@ -1371,22 +1478,23 @@ export default function SchedulesPage() {
                 <th className="w-10">
                   <RowCheck checked={allSelected} onChange={toggleAll} title={allSelected ? '取消全选' : '全选'} testId="schedule-check-all" />
                 </th>
-                <th>名称</th>
+                {/* Run56-C：名称/下次运行/上次运行 三列可排序（点击 升序→降序→取消 循环；localStorage 持久化） */}
+                <SortHeader col="name" label="名称" sort={sort} onToggle={onSortToggle} testId="schedule-sort-name" />
                 <th>流程 / 版本</th>
                 <th>cron</th>
                 <th>失败重试</th>
-                <th>下次运行</th>
-                <th>上次运行</th>
+                <SortHeader col="next_run_at" label="下次运行" sort={sort} onToggle={onSortToggle} testId="schedule-sort-next-run" />
+                <SortHeader col="last_run_at" label="上次运行" sort={sort} onToggle={onSortToggle} testId="schedule-sort-last-run" />
                 <th>状态</th>
                 {/* Run35-F：失败推送开关状态展示（编辑弹窗可切换；默认推送） */}
                 <th>失败推送</th>
                 <th className="text-right">操作</th>
               </tr>
             </thead>
-            <tbody key={items.map((s) => s.id).join(',')}>
+            <tbody key={sortedItems.map((s) => s.id).join(',')}>
               {/* Run33-F T3 行级联入场：key 随 id 集合变化，搜索/筛选后整组行重挂载重播 */}
               <StaggerRows base={40}>
-                {items.map((s) => (
+                {sortedItems.map((s) => (
                 <tr key={s.id} className="odd:bg-white/[0.02]">
                   <td>
                     <RowCheck
