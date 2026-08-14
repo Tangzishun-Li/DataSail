@@ -1140,6 +1140,15 @@ export const webhookApi = {
       `/api/flows/${flowId}/webhook/deliveries/${deliveryId}/retry`,
       { method: 'POST', timeoutMs: 60000 }
     ),
+  /** Run56-A：失败投递批量重试（目标 URL 宕机恢复后积压一批一键重发）——ids 非空
+   * ≤100 去重，逐条复用单条 retry 语义（不存在/跨流程/非 failed/缺运行/已重试计入
+   * skipped），返回 {retried, skipped}；全部跳过 404。每条重试同单条端点（最长
+   * ~40s），批量上限放宽到 3 分钟。 */
+  batchRetryDeliveries: (flowId: number, ids: number[]) =>
+    api<{ retried: number; skipped: { delivery_id: number; reason: string }[] }>(
+      `/api/flows/${flowId}/webhook/deliveries/batch-retry`,
+      { method: 'POST', body: JSON.stringify({ ids }), timeoutMs: 180000 }
+    ),
   /** Run37-C：投递详情——单条完整记录（含请求体快照 request_body 与调用方 IP，
    * 列表端点保持轻量不含这两项，详情弹窗按需拉取） */
   deliveryDetail: (flowId: number, deliveryId: number) =>

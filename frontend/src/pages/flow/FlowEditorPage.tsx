@@ -4601,6 +4601,12 @@ function WebhookDialog({
   const [stats, setStats] = useState<WebhookStats | null>(null) // null = 未生成/加载失败
   /** Run55-C：投递记录导出 CSV——导出中标记（防连点） */
   const [delivExporting, setDelivExporting] = useState(false)
+  /** Run56-A：失败投递批量重试——多选（failed tab 可勾选失败未重试行）+ 工具栏
+   * 「重试选中（N）」+ 二次确认；完成后刷新列表并清空选中 */
+  const [selDelivIds, setSelDelivIds] = useState<Set<number>>(new Set())
+  const [batchRetrying, setBatchRetrying] = useState(false)
+  const [confirmBatchRetry, setConfirmBatchRetry] = useState(false)
+  const delivSelectAllRef = useRef<HTMLInputElement>(null)
 
   const load = async () => {
     setErr('')
@@ -4641,11 +4647,13 @@ function WebhookDialog({
     }
   }
 
-  /** Run32-E：切换状态筛选 tab——重置展开项并重载第一页 */
+  /** Run32-E：切换状态筛选 tab——重置展开项并重载第一页（Run56-A：离开 failed
+   * tab 时清空批量选择，避免残留选中带进其它视图） */
   const switchDelivFilter = (f: 'all' | 'success' | 'failed') => {
     if (f === delivFilter) return
     setDelivFilter(f)
     setExpandedDelivId(null)
+    setSelDelivIds(new Set())
     void loadDeliveries(0, f)
   }
 
@@ -4657,6 +4665,30 @@ function WebhookDialog({
     } catch {
       setStats(null)
     }
+  }
+
+  /** Run56-A：可勾选的投递行——failed tab 下仅「失败且未重试」可选（成功/已重试不可选） */
+  const selectableDelivRows = useMemo(
+    () => (deliveries ?? []).filter((d) => d.status === 'failed' && !d.retried_at),
+    [deliveries]
+  )
+  const allDelivSelected = selectableDelivRows.length > 0 && selDelivIds.size === selectableDelivRows.length
+  /** Run56-A：全选 checkbox 的 indeterminate 态（部分选中时显示横杠，同 Run47-E 用例区） */
+  useEffect(() => {
+    if (delivSelectAllRef.current) {
+      delivSelectAllRef.current.indeterminate = selDelivIds.size > 0 && selDelivIds.size < selectableDelivRows.length
+    }
+  }, [selDelivIds, selectableDelivRows])
+  const toggleDelivSelect = (id: number) => {
+    setSelDelivIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+  const toggleAllDelivSelect = () => {
+    setSelDelivIds(allDelivSelected ? new Set() : new Set(selectableDelivRows.map((d) => d.id)))
   }
 
   /** Run55-C：投递记录导出 CSV（归档/交接核对用）——调 export 端点拿 blob 触发
@@ -4686,6 +4718,12 @@ function WebhookDialog({
     setRetryingDelivId(deliveryId)
     try {
       await webhookApi.retryDelivery(flowId, deliveryId)
+      // Run56-A：单条重试成功后该行不再可选，从批量选中移除
+      setSelDelivIds((prev) => {
+        const next = new Set(prev)
+        next.delete(deliveryId)
+        return next
+      })
       toast.success('重试成功，投递已重新执行')
     } catch (e: any) {
       toast.error(e.message || '重试失败，请稍后再试')
@@ -4693,6 +4731,27 @@ function WebhookDialog({
       setRetryingDelivId(null)
       await loadDeliveries(0)
       void loadStats() // Run49-E：重试成功会新增一条投递，统计同步刷新
+    }
+  }
+
+  /** Run56-A：批量重试选中失败投递——二次确认后调批量端点；toast 报 retried/skipped；
+   * 完成后刷新第一页（已重试标记/新增记录回到真实状态）+ 清空选中；失败同样刷新。 */
+  const batchRetryDeliveries = async () => {
+    setConfirmBatchRetry(false)
+    const ids = [...selDelivIds]
+    if (ids.length === 0) return
+    setBatchRetrying(true)
+    try {
+      const r = await webhookApi.batchRetryDeliveries(flowId, ids)
+      // Run56-A：toast 同时报告 retried/skipped（验收口径：正确报告两类计数）
+      toast.success(`已重试 ${r.retried} 条投递，跳过 ${r.skipped.length} 条`)
+    } catch (e: any) {
+      toast.error(e.message || '批量重试失败，请稍后再试')
+    } finally {
+      setBatchRetrying(false)
+      setSelDelivIds(new Set())
+      await loadDeliveries(0)
+      void loadStats() // Run49-E：批量重试会新增投递记录，统计同步刷新
     }
   }
 
@@ -5314,6 +5373,19 @@ function WebhookDialog({
                     </button>
                   ))}
                 </div>
+                {/* Run56-A：批量重试选中失败投递——仅 failed tab；loading 防连点；
+                    选中 0 条禁用；点击先二次确认（对齐 Run47-E 用例多选交互） */}
+                {delivFilter === 'failed' && (
+                  <button
+                    onClick={() => setConfirmBatchRetry(true)}
+                    disabled={batchRetrying || selDelivIds.size === 0}
+                    data-testid="delivery-batch-retry-btn"
+                    title={selDelivIds.size === 0 ? '先勾选失败投递' : `重试选中的 ${selDelivIds.size} 条失败投递`}
+                    className="rounded-full border border-[#fca5a5]/60 px-2 py-0.5 text-[10px] text-[#fca5a5] transition-colors hover:bg-[#fca5a5]/10 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {batchRetrying ? '重试中…' : `重试选中（${selDelivIds.size}）`}
+                  </button>
+                )}
                 <button
                   onClick={() => void loadDeliveries()}
                   disabled={delivBusy || delivLoadingMore}
@@ -5417,10 +5489,43 @@ function WebhookDialog({
                 <div className="px-3 py-2.5 text-[11px] text-[#6f6f78]">暂无投递记录，触发一次 Webhook 后可见</div>
               )
             ) : (
-              <ul className="max-h-56 divide-y divide-[#2a2a2e] overflow-y-auto">
+              <>
+                {/* Run56-A：failed tab 多选条——全选可重试项（indeterminate 支持）+ 已选计数 */}
+                {delivFilter === 'failed' && selectableDelivRows.length > 0 && (
+                  <div
+                    className="flex items-center gap-3 border-b border-[#2a2a2e] px-3 py-1.5"
+                    data-testid="delivery-select-all-row"
+                  >
+                    <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-[#a1a1aa]">
+                      <input
+                        type="checkbox"
+                        ref={delivSelectAllRef}
+                        checked={allDelivSelected}
+                        onChange={toggleAllDelivSelect}
+                        data-testid="delivery-select-all"
+                        className="h-3 w-3 accent-[var(--accent)]"
+                      />
+                      全选可重试项
+                    </label>
+                    <span className="text-[10px] text-[#6f6f78]" data-testid="delivery-selected-count">
+                      已选 <span className="tnum text-[#a1a1aa]">{selDelivIds.size}</span> 条
+                    </span>
+                  </div>
+                )}
+                <ul className="max-h-56 divide-y divide-[#2a2a2e] overflow-y-auto">
                 {deliveries.map((d) => (
                   <li key={d.id} className="px-3 py-2">
                     <div className="flex items-center gap-2 text-[11px]">
+                      {/* Run56-A：failed tab 下失败未重试行可勾选（成功/已重试不可选） */}
+                      {delivFilter === 'failed' && !d.retried_at && (
+                        <input
+                          type="checkbox"
+                          checked={selDelivIds.has(d.id)}
+                          onChange={() => toggleDelivSelect(d.id)}
+                          data-testid={`delivery-check-${d.id}`}
+                          className="h-3 w-3 shrink-0 accent-[var(--accent)]"
+                        />
+                      )}
                       {d.status === 'success' ? (
                         <span className="badge badge-green">成功</span>
                       ) : (
@@ -5484,7 +5589,8 @@ function WebhookDialog({
                     )}
                   </li>
                 ))}
-              </ul>
+                </ul>
+              </>
             )}
             {/* Run26-B：分页——有更多时「加载更早」追加，到底显示「已加载全部」（仿 NotificationCenter） */}
             {deliveries !== null && deliveries.length > 0 &&
@@ -5570,6 +5676,34 @@ function WebhookDialog({
                 data-testid="delivery-retry-confirm-ok"
               >
                 {retryingDelivId !== null ? '重试中…' : '确认重试'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {/* Run56-A：失败投递批量重试 二次确认 */}
+      {confirmBatchRetry && (
+        <Modal title="批量重试投递" onClose={() => setConfirmBatchRetry(false)}>
+          <div className="p-4" data-testid="delivery-batch-retry-confirm">
+            <p className="text-[13px] leading-relaxed text-[var(--text)]">
+              将对选中的 <b>{selDelivIds.size}</b> 条失败投递逐条执行重试
+              （复用原入参与版本仅重发，不重新触发流程），成功后各生成一条新的投递记录，
+              原失败记录保留可追溯。确定重试吗？
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                onClick={() => setConfirmBatchRetry(false)}
+                className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-[13px] text-[var(--text)] hover:bg-[var(--bg3)]"
+              >
+                取消
+              </button>
+              <button
+                onClick={() => void batchRetryDeliveries()}
+                disabled={batchRetrying}
+                className="rounded-lg bg-[var(--accent)] px-4 py-1.5 text-[13px] font-medium text-white hover:bg-[var(--accent-active)] disabled:cursor-wait disabled:opacity-60"
+                data-testid="delivery-batch-retry-confirm-ok"
+              >
+                {batchRetrying ? '重试中…' : '确认重试'}
               </button>
             </div>
           </div>
