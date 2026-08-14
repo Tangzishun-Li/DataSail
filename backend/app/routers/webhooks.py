@@ -8,6 +8,10 @@
 - POST /api/flows/{flow_id}/webhook/deliveries/{delivery_id}/retry：失败投递
   手动重试（Run36-B，仅 failed 可重试；复用原入参与版本仅重发，不重新触发
   流程管线；幂等认领 + 审计 + 原始失败记录保留可追溯）
+- POST /api/flows/{flow_id}/webhook/deliveries/batch-retry：失败投递批量重试
+  （Run56-A，ids 非空 ≤100 去重；逐条复用单条 retry 语义，不存在/越权/非
+  failed/缺运行/已重试计入 skipped；返回 {retried, skipped}；全跳过 404；
+  审计一行 action=webhook_delivery_batch_retry）
 - DELETE /api/flows/{flow_id}/webhook：撤销
 - POST /api/flows/{flow_id}/webhook/secret：轮换签名密钥（旧密钥立即失效）
 - DELETE /api/flows/{flow_id}/webhook/secret：撤销签名密钥（恢复无签名投递）
@@ -56,6 +60,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel
 from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
@@ -1090,6 +1095,100 @@ def webhook_delivery_stats(
     }
 
 
+# ---------- 批量重试（Run56-A） ----------
+
+
+class BatchWebhookRetryBody(BaseModel):
+    """Run56-A 批量重试请求体：ids 为投递 id 数组（非空 ≤100），同请求重复 id 只处理一次。"""
+
+    ids: list[int]
+
+
+@router.post("/api/flows/{flow_id}/webhook/deliveries/batch-retry")
+def batch_retry_webhook_deliveries(
+    flow_id: int,
+    body: BatchWebhookRetryBody,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """批量重试失败投递（Run56-A）：目标 URL 宕机恢复后积压的一批失败投递一键重发。
+
+    - ids 为投递 id（与单条 retry 同一标识），非空 ≤100（空/超限 422）；同一请求
+      重复 id 只处理一次（同 Run54-E batch-revoke 去重语义）；
+    - 逐条复用单条 retry 语义（执行核心 _retry_delivery_exec）：投递不存在/跨流程
+      → skipped(not_found)、非 failed → skipped(not_failed)、缺原运行/原版本/
+      流程运行中/已重试 → skipped(no_run / no_version / flow_busy /
+      already_retried)——批量场景不整体失败（否则一条坏 id 毁掉整批）；每条
+      真正执行一次投递重发（成功或再次失败都计 retried，结果另落一条投递记录）；
+    - 至少重试 1 条 → 200 {retried, skipped:[{delivery_id, reason}]}；全部跳过 →
+      404 带 detail（审计仍落一行 count=0 留痕，同 batch-revoke 全跳过语义）；
+    - 流程级闸门与单条一致：未生成 Webhook / 软删除 → 404，归档 → 403；
+    - 审计一行 action=webhook_delivery_batch_retry / resource=webhook_delivery，
+      detail 记 count/skipped/delivery_ids（仅 ID 级信息，不落 token/请求体/
+      入参等敏感内容）。
+    """
+    if not body.ids:
+        raise HTTPException(status_code=422, detail="ids 不能为空")
+    if len(body.ids) > 100:
+        raise HTTPException(status_code=422, detail="一次最多重试 100 条投递")
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    if flow.webhook is None:
+        raise HTTPException(status_code=404, detail="尚未生成 Webhook")
+    # H6：软删除流程按 404（与触发端点口径一致）
+    if flow.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="流程不存在")
+    # N1：归档流程禁止重试（与触发端点 403 口径一致——归档是明确状态）
+    if flow.archived:
+        raise HTTPException(status_code=403, detail="流程已归档，无法重试投递")
+
+    seen: set[int] = set()
+    retried: list[int] = []
+    skipped: list[dict[str, Any]] = []
+    for delivery_id in body.ids:
+        if delivery_id in seen:  # 同一请求内重复 id 只处理一次
+            continue
+        seen.add(delivery_id)
+        delivery = db.get(WebhookDelivery, delivery_id)
+        # 跨流程投递 id 一律视为不存在（不泄露其它流程投递的存在性）
+        if delivery is None or delivery.webhook_id != flow.webhook.id:
+            skipped.append({"delivery_id": delivery_id, "reason": "not_found"})
+            continue
+        if delivery.status != "failed":
+            skipped.append({"delivery_id": delivery_id, "reason": "not_failed"})
+            continue
+        try:
+            _retry_delivery_exec(db, flow, delivery, request)
+            retried.append(delivery_id)
+        except _DeliveryRetrySkip as e:
+            skipped.append({"delivery_id": delivery_id, "reason": e.reason})
+
+    # T1：用户主动操作必须留痕——一行聚合（全跳过也落 count=0），
+    # 不落 token/请求体/入参等敏感内容
+    write_audit(
+        db,
+        user,
+        "webhook_delivery_batch_retry",
+        "webhook_delivery",
+        flow.id,
+        {
+            "flow_id": flow.id,
+            "flow_name": flow.name,
+            "count": len(retried),
+            "skipped": len(skipped),
+            "delivery_ids": retried,
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
+    if not retried:
+        raise HTTPException(
+            status_code=404,
+            detail="没有可重试的投递（所选投递均不存在、非失败状态或已重试）",
+        )
+    return {"retried": len(retried), "skipped": skipped}
+
+
 # ---------- 投递详情（Run37-C） ----------
 
 @router.get("/api/flows/{flow_id}/webhook/deliveries/{delivery_id}")
@@ -1116,50 +1215,46 @@ def get_webhook_delivery(
 
 # ---------- 手动重试（Run36-B） ----------
 
-@router.post("/api/flows/{flow_id}/webhook/deliveries/{delivery_id}/retry")
-def retry_webhook_delivery(
-    flow_id: int,
-    delivery_id: int,
-    request: Request,
-    db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    """POST /api/flows/{flow_id}/webhook/deliveries/{delivery_id}/retry：手动重发一次失败投递。
 
-    语义（Run36-B）：
-    - 仅 status=failed 且未重试过（retried_at 为空）的投递可重试：success 或
-      已重试 → 409；投递不存在 / 不属于该流程 → 404；归档流程 → 403。
-    - 重试 = 复用原运行（run_id）的入参与版本重新执行该次投递（仅重发
-      webhook POST：不重新触发流程管线——不鉴权触发限流、不走 1s/5s/30s
-      自动退避、不写站内通知）；结果另落一条新投递记录（attempts = 原序号
-      + 1），原失败记录保留并标记 retried_at 可追溯，前端据此隐藏「重试」。
-    - 幂等：认领式原子 UPDATE（status=failed AND retried_at IS NULL）先到先得，
-      并发点击/重复请求只执行一次，其余 409；流程运行互斥锁保证同流程不同时跑。
-    - 审计：action=retry，resource_type=webhook_delivery（含 flow/run 关联，
-      不含入参与输出）。
+class _DeliveryRetrySkip(Exception):
+    """单条投递重试不可执行的内部信号（Run56-A：批量场景需区分「跳过」与整体失败）。
+
+    单条端点捕获后转 HTTPException（状态码/文案与原 409 完全一致）；
+    批量端点捕获后计入 skipped（reason 为机器可读原因）。
     """
-    flow = get_owned_or_404(db, Flow, flow_id, user)
-    if flow.webhook is None:
-        raise HTTPException(status_code=404, detail="尚未生成 Webhook")
-    # H6：软删除流程按 404（与触发端点口径一致）
-    if flow.deleted_at is not None:
-        raise HTTPException(status_code=404, detail="流程不存在")
-    # N1：归档流程禁止重试（与触发端点 403 口径一致——归档是明确状态）
-    if flow.archived:
-        raise HTTPException(status_code=403, detail="流程已归档，无法重试投递")
 
-    delivery = db.get(WebhookDelivery, delivery_id)
-    # 跨流程投递 id 一律 404（不泄露其它流程投递的存在性）
-    if delivery is None or delivery.webhook_id != flow.webhook.id:
-        raise HTTPException(status_code=404, detail="投递记录不存在")
-    if delivery.status != "failed":
-        raise HTTPException(status_code=409, detail="仅失败状态的投递可重试")
+    def __init__(self, status_code: int, detail: str, reason: str):
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+        self.reason = reason
 
+
+def _retry_delivery_exec(
+    db: Session,
+    flow: Flow,
+    delivery: WebhookDelivery,
+    request: Request,
+) -> tuple[Any, int, bool, _Attempt]:
+    """执行一次失败投递的手动重试（Run36-B 核心，单条/批量共用）。
+
+    重试 = 复用原运行（run_id）的入参与版本重新执行该次投递（仅重发 webhook
+    POST：不重新触发流程管线——不鉴权触发限流、不走 1s/5s/30s 自动退避、不写
+    站内通知）；结果另落一条新投递记录（attempts = 原序号 + 1），原失败记录
+    保留并标记 retried_at 可追溯。
+
+    前置校验失败抛 _DeliveryRetrySkip（原运行缺失 / 原版本缺失 / 流程运行中 /
+    幂等认领失败），由调用方决定转 409（单条）或计入 skipped（批量）；成功返回
+    (new_run, new_delivery_id, ok, attempt)。审计由调用方按场景落（单条
+    action=retry；批量 action=webhook_delivery_batch_retry 一行）。
+    """
     # 原运行：重试复用其入参与版本（原样重发「该次投递」；存量库老记录
-    # run_id 为 NULL，无载荷可复用 → 409 明确拒绝）
+    # run_id 为 NULL，无载荷可复用 → 明确拒绝）
     run = db.get(FlowRun, delivery.run_id) if delivery.run_id else None
     if run is None:
-        raise HTTPException(status_code=409, detail="该投递缺少关联运行记录，无法重试（旧记录需重新触发）")
+        raise _DeliveryRetrySkip(
+            409, "该投递缺少关联运行记录，无法重试（旧记录需重新触发）", "no_run"
+        )
     params = run.params or {}
     version_row = (
         db.query(FlowVersion)
@@ -1167,20 +1262,20 @@ def retry_webhook_delivery(
         .first()
     )
     if version_row is None:
-        raise HTTPException(status_code=409, detail=f"原运行版本 {run.version} 已不存在，无法重试")
+        raise _DeliveryRetrySkip(409, f"原运行版本 {run.version} 已不存在，无法重试", "no_version")
 
     # U2：同流程并发互斥（与触发端点一致：占用中拒绝，锁覆盖整个重试执行）
     from ..runner import acquire_flow_run, release_flow_run
 
     if not acquire_flow_run(flow.id):
-        raise HTTPException(status_code=409, detail="该流程正在运行中，请稍后再试")
+        raise _DeliveryRetrySkip(409, "该流程正在运行中，请稍后再试", "flow_busy")
     try:
-        # 幂等认领：原子 UPDATE 先到先得——并发/重复请求此处 rowcount=0 → 409，
+        # 幂等认领：原子 UPDATE 先到先得——并发/重复请求此处 rowcount=0 → 拒绝，
         # 保证同一投递同时只会被重试一次；成功后重试标记落库即永久生效。
         claimed = db.execute(
             update(WebhookDelivery)
             .where(
-                WebhookDelivery.id == delivery_id,
+                WebhookDelivery.id == delivery.id,
                 WebhookDelivery.status == "failed",
                 WebhookDelivery.retried_at.is_(None),
             )
@@ -1188,7 +1283,7 @@ def retry_webhook_delivery(
         )
         db.commit()
         if claimed.rowcount == 0:
-            raise HTTPException(status_code=409, detail="该投递正在重试中或已重试")
+            raise _DeliveryRetrySkip(409, "该投递正在重试中或已重试", "already_retried")
 
         # L2：先落 running 行（拿 run_id 供监控页取消），执行与记录同触发端点
         from .. import cancellation
@@ -1225,7 +1320,7 @@ def retry_webhook_delivery(
             request_body=json.dumps(params, ensure_ascii=False),
             ip=client_ip(request),
         )
-        # 终态 + 审计（失败路径也要留痕：重试尝试已发生）
+        # 终态（失败路径也要留痕：重试尝试已发生）
         if attempt.cancelled:
             record_run(
                 db,
@@ -1282,25 +1377,73 @@ def retry_webhook_delivery(
             flow.webhook.consecutive_failures = 0
         else:
             _count_failure_and_maybe_disable(db, flow.webhook)
-        # T1：重试是用户主动操作，必须留痕（不含入参/输出等敏感值）
-        write_audit(
-            db,
-            user,
-            "retry",
-            "webhook_delivery",
-            delivery_id,
-            {
-                "flow_id": flow.id,
-                "flow_name": flow.name,
-                "delivery_id": delivery_id,
-                "run_id": new_run.id,
-                "status": "cancelled" if attempt.cancelled else ("success" if ok else "failed"),
-            },
-            ip=client_ip(request),
-        )
         db.commit()
+        return new_run, new_delivery_id, ok, attempt
     finally:
         release_flow_run(flow.id)
+
+
+@router.post("/api/flows/{flow_id}/webhook/deliveries/{delivery_id}/retry")
+def retry_webhook_delivery(
+    flow_id: int,
+    delivery_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """POST /api/flows/{flow_id}/webhook/deliveries/{delivery_id}/retry：手动重发一次失败投递。
+
+    语义（Run36-B）：
+    - 仅 status=failed 且未重试过（retried_at 为空）的投递可重试：success 或
+      已重试 → 409；投递不存在 / 不属于该流程 → 404；归档流程 → 403。
+    - 重试 = 复用原运行（run_id）的入参与版本重新执行该次投递（仅重发
+      webhook POST：不重新触发流程管线——不鉴权触发限流、不走 1s/5s/30s
+      自动退避、不写站内通知）；结果另落一条新投递记录（attempts = 原序号
+      + 1），原失败记录保留并标记 retried_at 可追溯，前端据此隐藏「重试」。
+    - 幂等：认领式原子 UPDATE（status=failed AND retried_at IS NULL）先到先得，
+      并发点击/重复请求只执行一次，其余 409；流程运行互斥锁保证同流程不同时跑。
+    - 审计：action=retry，resource_type=webhook_delivery（含 flow/run 关联，
+      不含入参与输出）。执行核心与批量端点共用 _retry_delivery_exec。
+    """
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    if flow.webhook is None:
+        raise HTTPException(status_code=404, detail="尚未生成 Webhook")
+    # H6：软删除流程按 404（与触发端点口径一致）
+    if flow.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="流程不存在")
+    # N1：归档流程禁止重试（与触发端点 403 口径一致——归档是明确状态）
+    if flow.archived:
+        raise HTTPException(status_code=403, detail="流程已归档，无法重试投递")
+
+    delivery = db.get(WebhookDelivery, delivery_id)
+    # 跨流程投递 id 一律 404（不泄露其它流程投递的存在性）
+    if delivery is None or delivery.webhook_id != flow.webhook.id:
+        raise HTTPException(status_code=404, detail="投递记录不存在")
+    if delivery.status != "failed":
+        raise HTTPException(status_code=409, detail="仅失败状态的投递可重试")
+
+    try:
+        new_run, new_delivery_id, ok, attempt = _retry_delivery_exec(db, flow, delivery, request)
+    except _DeliveryRetrySkip as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
+
+    # T1：重试是用户主动操作，必须留痕（不含入参/输出等敏感值）
+    write_audit(
+        db,
+        user,
+        "retry",
+        "webhook_delivery",
+        delivery_id,
+        {
+            "flow_id": flow.id,
+            "flow_name": flow.name,
+            "delivery_id": delivery_id,
+            "run_id": new_run.id,
+            "status": "cancelled" if attempt.cancelled else ("success" if ok else "failed"),
+        },
+        ip=client_ip(request),
+    )
+    db.commit()
 
     if attempt.cancelled:
         return {"cancelled": True, "run_id": new_run.id, "delivery_id": new_delivery_id, "duration_ms": attempt.latency_ms}
@@ -1318,3 +1461,5 @@ def retry_webhook_delivery(
         detail=error,
         headers={"X-DataSail-Run-Id": str(new_run.id)},
     )
+
+
