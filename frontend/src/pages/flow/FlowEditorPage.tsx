@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { lazy, Suspense } from 'react'
 import type { ReactNode } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ReactFlowProvider } from '@xyflow/react'
 import FlowCanvas, { nodeSearchActive } from '../../components/FlowCanvas'
 import { clearFlowContext, commandPaletteActive, registerFlowContext } from '../../components/CommandPalette'
@@ -68,6 +68,8 @@ export default function FlowEditorPage() {
   const { id } = useParams<{ id: string }>()
   const flowId = Number(id)
   const navigate = useNavigate()
+  /** Run56-E：URL ?focus= 画布定位参数（运行详情「定位」按钮跳转而来） */
+  const [searchParams, setSearchParams] = useSearchParams()
 
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -275,6 +277,33 @@ export default function FlowEditorPage() {
   useEffect(() => {
     load()
   }, [load])
+
+  /* ---------- Run56-E：URL ?focus= 画布定位（运行详情「定位」按钮跳转而来） ----------
+   * dsl 就绪后读取 focus 参数：命中节点 → dispatch datasail:focus-node（FlowCanvas
+   * focusNodeById 选中+居中+闪烁），并 toast 短暂提示；未命中 → toast 降级（不白屏）。
+   * 处理完清掉 URL 参数（replace 不留历史），刷新不再重复触发。
+   * dispatch 延迟 300ms：dsl → FlowCanvas 挂载有异步时序（lazy/Suspense + 节点渲染），
+   * 延迟到画布就绪再派发，避免事件无人监听而丢失。 */
+  useEffect(() => {
+    const focusId = searchParams.get('focus')
+    if (!focusId || !dsl) return
+    const node = dsl.nodes?.find((n) => n.id === focusId)
+    // dispatch 延迟 300ms：等画布就绪再派发；清 URL 必须在 timeout 回调里做——
+    // 若同步清，searchParams 变化会触发本 effect 重跑 → cleanup clearTimeout 取消 dispatch。
+    const t = window.setTimeout(() => {
+      if (node) {
+        window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: { id: focusId } }))
+        toast.success(`已定位节点「${node.label || focusId}」`)
+      } else {
+        toast.info(`画布中不存在节点「${focusId}」，已忽略定位`)
+      }
+      // 处理完清掉 URL 参数（replace 不留历史记录），刷新不再重复触发
+      const next = new URLSearchParams(searchParams)
+      next.delete('focus')
+      setSearchParams(next, { replace: true })
+    }, 300)
+    return () => window.clearTimeout(t)
+  }, [dsl, searchParams, setSearchParams])
 
   /* P1-1：数据源列表（画布卡片上把「数据源 #5」换成数据源名称） */
   useEffect(() => {
