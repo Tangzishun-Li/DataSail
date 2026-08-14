@@ -204,3 +204,39 @@ export function setSchedulesView(v: SchedulesViewPref) {
     /* ignore */
   }
 }
+
+/* ---------- Run56-C：调度列表排序（名称 / 下次运行 / 上次运行），localStorage 持久化，刷新保持 ---------- */
+export type SchedulesSortKey = 'name' | 'next_run_at' | 'last_run_at'
+export type SchedulesSortDir = 'asc' | 'desc'
+export type SchedulesSortPref = { key: SchedulesSortKey; dir: SchedulesSortDir } | null
+
+const SCHEDULES_SORT_KEY = 'datasail:schedules_sort'
+
+const SCHEDULES_SORT_KEYS: SchedulesSortKey[] = ['name', 'next_run_at', 'last_run_at']
+
+/** 调度列表排序（null = 未排序；非法值回退 null） */
+export function getSchedulesSort(): SchedulesSortPref {
+  try {
+    const raw = localStorage.getItem(SCHEDULES_SORT_KEY)
+    if (!raw) return null
+    const v = JSON.parse(raw) as Partial<SchedulesSortPref>
+    if (
+      v &&
+      (v.key === null || (SCHEDULES_SORT_KEYS.includes(v.key as SchedulesSortKey) && (v.dir === 'asc' || v.dir === 'desc')))
+    ) {
+      return v as SchedulesSortPref
+    }
+  } catch {
+    /* ignore */
+  }
+  return null
+}
+
+export function setSchedulesSort(v: SchedulesSortPref) {
+  try {
+    if (v === null) localStorage.removeItem(SCHEDULES_SORT_KEY)
+    else localStorage.setItem(SCHEDULES_SORT_KEY, JSON.stringify(v))
+  } catch {
+    /* ignore */
+  }
+}
