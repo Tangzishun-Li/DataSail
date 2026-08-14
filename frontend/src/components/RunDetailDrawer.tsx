@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import EmptyState from './EmptyState'
 import { LoadError, SkeletonBlock } from './Skeleton'
 import ResultTable from './ResultTable'
@@ -111,11 +111,26 @@ function PreviewBlock({ preview }: { preview: any }) {
  * 失败节点红色标记 + 错误信息（排查「定时/Webhook 挂在哪」）。
  * 老数据 node_outputs 为 null 时优雅降级（提示而非报错）。
  */
-function NodeResultsSection({ run }: { run: FlowRun }) {
+function NodeResultsSection({ run, onClose }: { run: FlowRun; onClose?: () => void }) {
   const nodeOutputs = run?.node_outputs as (Record<string, NodeOutputFrame> & { __records_dropped__?: boolean }) | null | undefined
   // Run32-B：node_id -> 参数渲染后的最终 SQL（含参数真实值——敏感，仅 owner/管理员可见；
   // 老数据为 null；无记录节点不展示 SQL 块）
   const nodeSqls = run?.node_sqls ?? null
+  // Run56-E：节点「定位」——跳回编辑器画布并居中高亮该节点。
+  // 若当前已在编辑器内（pathname 匹配）则直接 dispatch 事件，不重载页面。
+  const navigate = useNavigate()
+  const location = useLocation()
+  const canLocate = !!(run?.flow_id != null && run?.flow_name)
+  const locateNode = (nid: string) => {
+    if (run?.flow_id == null) return
+    onClose?.()
+    if (location.pathname === `/flows/${run.flow_id}`) {
+      // 已在编辑器内：直接 dispatch（不重载页面，画布居中高亮该节点）
+      window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: { id: nid } }))
+      return
+    }
+    navigate(`/flows/${run.flow_id}?focus=${encodeURIComponent(nid)}`)
+  }
   /** 复制反馈：正在复制的节点 id（1.5s 后复位） */
   const [copiedNode, setCopiedNode] = useState<string | null>(null)
   const copySql = async (nid: string, sql: string) => {
@@ -229,6 +244,20 @@ function NodeResultsSection({ run }: { run: FlowRun }) {
                   <span className="ml-auto shrink-0 whitespace-nowrap text-[var(--text-3)]">
                     {rowCount} 行 · {df.schema?.length ?? 0} 字段
                   </span>
+                  {canLocate && (
+                    <button
+                      data-testid={`node-locate-${nid}`}
+                      onClick={(e) => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        locateNode(nid)
+                      }}
+                      className="shrink-0 rounded border border-[var(--border)] bg-[var(--bg3)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                      title="在画布中定位该节点"
+                    >
+                      定位
+                    </button>
+                  )}
                 </summary>
                 {df.warning && (
                   <div className="border-t border-[#f59e0b]/30 bg-[#f59e0b]/10 px-2 py-1 text-[10px] leading-relaxed text-[#fcd34d]">
@@ -701,7 +730,7 @@ export default function RunDetailDrawer({
                       )}
 
                       {/* M4：节点级结果（全量运行摘要 / 试运行全量帧 / 老数据优雅降级） */}
-                      <NodeResultsSection run={run} />
+                      <NodeResultsSection run={run} onClose={onClose} />
 
                       {/* 完整输出 JSON（Run 13 兼容：默认折叠） */}
                       {hasFullOutput && (
