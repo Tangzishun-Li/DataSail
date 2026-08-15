@@ -1102,6 +1102,19 @@ export default function SchedulesPage() {
       .map((id) => items.find((i) => i.id === id))
       .filter((s): s is ScheduleItem => Boolean(s))
   const calDayNextRuns = (date: string) => (calData?.next_runs ?? []).filter((n) => n.date === date)
+  // Run57-D：日格运行概览——失败数 = runs - success（success 为后端 status=ok 计数；
+  // failed 含 error/rate_limited/cancelled/running 等非成功态，与列表状态筛选口径对齐，卡片展示不细分）
+  const calDayRunInfo = (date: string) => {
+    const d = calDayData(date)
+    if (!d || d.runs <= 0) return null
+    const failed = Math.max(0, d.runs - d.success)
+    return { runs: d.runs, success: d.success, failed, allFailed: failed === d.runs }
+  }
+  // Run57-D：日格悬浮 title「N 次运行 · 成功 X · 失败 Y」（无运行日保持无 title）
+  const calDayTitle = (date: string) => {
+    const r = calDayRunInfo(date)
+    return r ? `${r.runs} 次运行 · 成功 ${r.success} · 失败 ${r.failed}` : undefined
+  }
   const calShiftMonth = (delta: number) =>
     setCalMonth((prev) => {
       const [y, m] = prev.split('-').map(Number)
@@ -1328,7 +1341,7 @@ export default function SchedulesPage() {
                   </div>
                 ))}
               </div>
-              {/* 月历网格：每格 = 日号 + 当日运行调度徽标 + 运行次数/成功率小字 + 下次运行落点 */}
+              {/* 月历网格：每格 = 日号(+右上角失败红点) + 当日运行调度徽标 + 运行次数/成功率小字 + 下次运行落点 */}
               <div className="grid grid-cols-7 gap-1">
                 {calCells.map((date, idx) =>
                   date === null ? (
@@ -1337,10 +1350,14 @@ export default function SchedulesPage() {
                     <div
                       key={date}
                       data-testid={`calendar-day-${date}`}
-                      className={`min-h-[92px] rounded-lg border p-1.5 ${
-                        date === calToday
-                          ? 'border-[var(--accent)] bg-[var(--accent)]/[0.05] ring-1 ring-[var(--accent)]/30'
-                          : 'border-[var(--border)]'
+                      data-allfailed={calDayRunInfo(date)?.allFailed ? 'true' : undefined}
+                      title={calDayTitle(date)}
+                      className={`relative min-h-[92px] rounded-lg border p-1.5 ${
+                        calDayRunInfo(date)?.allFailed
+                          ? 'border-[var(--danger)]/40 bg-[var(--danger)]/[0.08]'
+                          : date === calToday
+                            ? 'border-[var(--accent)] bg-[var(--accent)]/[0.05] ring-1 ring-[var(--accent)]/30'
+                            : 'border-[var(--border)]'
                       }`}
                     >
                       <div
@@ -1354,8 +1371,19 @@ export default function SchedulesPage() {
                         const day = calDayData(date)
                         const badges = calDayBadges(date)
                         const nexts = calDayNextRuns(date)
+                        const failed = day ? Math.max(0, day.runs - day.success) : 0
                         return (
                           <>
+                            {/* Run57-D：日格右上角失败红点（failed>0 显示失败数徽标；全失败日格浅红底见外层 cell 类） */}
+                            {failed > 0 && (
+                              <span
+                                data-testid={`calendar-day-failed-${date}`}
+                                title={`${failed} 次失败运行`}
+                                className="absolute right-1 top-1 z-10 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[var(--danger)] px-1 text-[10px] font-semibold leading-none text-white"
+                              >
+                                {failed}
+                              </span>
+                            )}
                             {/* 当日有运行的调度徽标（名称截断 + 颜色点复用 badge 样式；点击打开运行详情） */}
                             {badges.length > 0 && (
                               <div className="mt-1 flex flex-col gap-0.5">
