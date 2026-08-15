@@ -53,6 +53,10 @@ const STATUS_LABEL: Record<string, string> = {
  *  成功/运行中/已取消行 checkbox 禁用，批量重跑时自动跳过并在 toast 说明原因 */
 const isRerunnable = (r: FlowRun) => r.status === 'error' || r.status === 'rate_limited'
 
+/** Run57-E：失败原因列文案——仅 error/rate_limited 行取 error 首行（按换行截取，
+ *  cell 用 truncate 视觉截断约 40 字符 + title 悬浮全文）；error 为空与非失败行一律灰「—」。 */
+const errorFirstLine = (r: FlowRun) => (r.error || '').split(/\r?\n/)[0]
+
 /* Run28-C：重跑参数 JSON 即时校验（复用 Run26-E SchedulesPage validateParamsJson 同款口径）：
  *  空串/{} 视为合法（等价无参数，走原快照）；必须是 JSON 对象（数组/标量报「必须是 JSON 对象」）。
  *  返回错误信息，null = 合法。 */
@@ -138,8 +142,9 @@ const fmtCsvTime = (iso?: string | null) => {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
 }
 
+/** Run57-E：导出列同步携带 error 全文（多行含 \n 由 csvCell 引号包裹转义，Excel 单元格内换行合法）。 */
 const buildCsv = (rows: FlowRun[]) => {
-  const header = ['时间', '流程名', '版本', '状态', '行数', '耗时(ms)', '触发方式']
+  const header = ['时间', '流程名', '版本', '状态', '失败原因', '行数', '耗时(ms)', '触发方式']
   const lines = [header.map(csvCell).join(',')]
   for (const r of rows) {
     lines.push(
@@ -148,6 +153,7 @@ const buildCsv = (rows: FlowRun[]) => {
         csvCell(r.flow_name || (r.flow_id ? `#${r.flow_id}` : '')),
         csvCell(r.version),
         csvCell(STATUS_LABEL[r.status] ?? r.status),
+        csvCell(r.error),
         csvCell(r.row_count),
         csvCell(r.duration_ms),
         csvCell(SOURCE_LABEL[r.source] ?? r.source),
@@ -2280,6 +2286,8 @@ export default function MonitorPage() {
                   <th className="px-3 py-2 font-medium">来源</th>
                   <th className="px-3 py-2 font-medium">版本</th>
                   <th className="px-3 py-2 font-medium">状态</th>
+                  {/* Run57-E：失败原因列——失败行扫一眼即知为什么挂（可搜不可见的缺口补齐） */}
+                  <th className="min-w-[140px] px-3 py-2 font-medium">失败原因</th>
                   <SortHeader col="duration" label="耗时" sortKey={sortKey} sortDir={sortDir} onToggle={toggleSort} alignRight />
                   <SortHeader col="rows" label="行数" sortKey={sortKey} sortDir={sortDir} onToggle={toggleSort} alignRight />
                   <th className="px-3 py-2 font-medium">参数</th>
@@ -2319,6 +2327,20 @@ export default function MonitorPage() {
                     <td className="font-mono text-[11px]">{r.version || '—'}</td>
                     <td>
                       <StatusBadge status={r.status} />
+                    </td>
+                    {/* Run57-E：失败原因列——失败行首行截断 + title 悬浮全文；空 error 与非失败行灰「—」 */}
+                    <td className="max-w-[220px] min-w-[140px]">
+                      {isRerunnable(r) && r.error ? (
+                        <span
+                          className="block truncate font-mono text-[11px] text-[var(--text-danger)]"
+                          title={r.error}
+                          data-testid={`run57e-error-${r.id}`}
+                        >
+                          {errorFirstLine(r)}
+                        </span>
+                      ) : (
+                        <span className="text-[var(--text-3)]">—</span>
+                      )}
                     </td>
                     <td className="tnum text-right font-mono text-[11px]">{fmtMs(r.duration_ms)}</td>
                     <td className="tnum text-right font-mono text-[11px]">{r.row_count}</td>
