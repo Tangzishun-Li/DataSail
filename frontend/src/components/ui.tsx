@@ -85,6 +85,7 @@ export function Select({
   searchable = true,
   mono,
   disabled,
+  testid,
 }: {
   value: any
   options: (string | number)[]
@@ -94,6 +95,8 @@ export function Select({
   searchable?: boolean
   mono?: boolean
   disabled?: boolean
+  /** E2E 冒烟定位用；缺省 ds-select（历史兼容） */
+  testid?: string
 }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -109,7 +112,7 @@ export function Select({
       <button
         type="button"
         disabled={disabled}
-        data-testid="ds-select"
+        data-testid={testid ?? 'ds-select'}
         onClick={() => setOpen((v) => !v)}
         className={`${TRIGGER_CLS} ${open ? 'border-[color-mix(in_srgb,var(--accent)_60%,transparent)]!' : ''} ${mono ? 'font-mono text-xs' : ''}`}
       >
