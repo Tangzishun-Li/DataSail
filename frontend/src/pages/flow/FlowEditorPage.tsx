@@ -1508,7 +1508,7 @@ export default function FlowEditorPage() {
           {ribbonTab === 'file' && (
             <>
               <RibbonGroup>
-                <RibbonTool icon={RIBBON_ICONS.save} label="保存" hint="Ctrl/Cmd+S" primary onClick={save} />
+                <RibbonTool icon={RIBBON_ICONS.save} label="保存" hint="Ctrl/Cmd+S" primary onClick={save} testid="ribbon-save" />
                 <RibbonTool icon={RIBBON_ICONS.copy} label="另存为副本" onClick={duplicateFlow} />
                 <RibbonTool icon={RIBBON_ICONS.export} label="导出" hint=".flow.json" onClick={exportFlow} testid="ribbon-export" />
                 <RibbonTool

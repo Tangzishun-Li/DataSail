@@ -231,6 +231,17 @@ export function checkFlowHealth(dsl: FlowDSL): HealthIssue[] {
           for (const s of (cfg.sort_by ?? []) as Array<{ field?: string }>) {
             if (!s?.field?.trim()) issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」有缺少字段名的排序项` })
           }
+        } else if (op === 'sample') {
+          // Run57-C 随机抽样：n/pct 至少一个、非负整数、pct≤100（与 PropertyPanel 同口径）
+          const hasN = cfg.n !== undefined && cfg.n !== null && cfg.n !== ''
+          const hasP = cfg.pct !== undefined && cfg.pct !== null && cfg.pct !== ''
+          if (!hasN && !hasP) {
+            issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」随机抽样需要填写行数 n 或比例 pct（至少一个）` })
+          } else if (hasN && (cfg.n < 0 || !Number.isInteger(Number(cfg.n)))) {
+            issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」随机抽样的行数 n 需要是非负整数` })
+          } else if (hasP && (cfg.pct < 0 || cfg.pct > 100)) {
+            issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」随机抽样的比例 pct 需要在 0-100 之间` })
+          }
         }
         // limit 支持表达式（如 input.top_n）——按参数引用校验
         if (typeof cfg.limit === 'string' && cfg.limit.trim()) {
