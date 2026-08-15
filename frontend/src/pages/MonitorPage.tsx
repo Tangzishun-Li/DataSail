@@ -11,7 +11,7 @@ import { motionClasses, useCountUp, useInView } from '../lib/motion'
 import { connectSse } from '../lib/sse'
 import { fmtTime, parseServerTime } from '../lib/time'
 import { toast } from '../lib/toast'
-import type { FlowRun, RunDiff, RunDiffRow, StatsErrorItem, StatsOverview, StatsTrendItem } from '../types'
+import type { FlowRun, RunDiff, RunDiffRow, StatsErrorItem, StatsNodeFailureItem, StatsOverview, StatsTrendItem } from '../types'
 
 // 运行监控页：统计卡 + 图表（CSS 自绘，零新依赖）+ 运行历史表格，数据来自 /api/stats/overview 与 /api/runs
 const C = {
@@ -480,6 +480,79 @@ function ErrorTopCard({
                 </div>
                 <div className="w-28 shrink-0 text-right font-mono text-[10px] text-[var(--text-3)]">{fmtTime(e.latest_at)}</div>
               </button>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/* ---------- Run57-B：节点失败分布 —— node_outputs 跨运行聚合 Top10（失败节点 label） ---------- */
+/* 横向条形（失败次数宽度比例）+ 失败次数 + 失败率徽章 + 涉及流程数；
+ * 独立 7/30 天 Segmented（与趋势卡/失败原因卡同款每卡独立窗口，互不联动）；
+ * 空态「窗口内无失败节点」。 */
+function NodeFailuresCard({
+  days,
+  onDaysChange,
+  items,
+}: {
+  days: '7' | '30'
+  onDaysChange: (d: '7' | '30') => void
+  items: StatsNodeFailureItem[] | null
+}) {
+  const max = Math.max(1, ...(items ?? []).map((e) => e.failures))
+  return (
+    <div className="card mt-4 p-4" data-testid="run57b-node-failures">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="text-[13px] font-medium text-[var(--text)]">节点失败分布</div>
+        <Segmented
+          value={days}
+          options={[
+            { value: '7', label: '近 7 天' },
+            { value: '30', label: '近 30 天' },
+          ]}
+          onChange={onDaysChange}
+          testIdPrefix="run57b-days"
+        />
+      </div>
+      {items === null ? (
+        <div className="space-y-2">
+          {[0, 1, 2].map((i) => (
+            <SkeletonBlock key={i} className="h-8 w-full" />
+          ))}
+        </div>
+      ) : items.length === 0 ? (
+        <div className="py-8 text-center text-[12px] text-[var(--text-3)]" data-testid="run57b-empty">
+          窗口内无失败节点
+        </div>
+      ) : (
+        <div className="space-y-1.5">
+          {items.map((e, i) => {
+            const rateBadge = e.failure_rate >= 0.5 ? 'badge badge-red' : 'badge'
+            return (
+              <div
+                key={`${e.label}-${e.type}-${i}`}
+                data-testid={`run57b-item-${i}`}
+                title={`${e.label}${e.type ? `（${e.type}）` : ''}：失败 ${e.failures} 次 / 出现在 ${e.runs_containing} 次失败运行，涉及 ${e.flow_count} 个流程`}
+                className="flex items-center gap-3 rounded-md px-1.5 py-1.5 transition-colors hover:bg-[var(--bg-hover)]"
+              >
+                <div className="w-44 shrink-0 truncate text-[12px] text-[var(--text)]" title={e.label}>
+                  {e.label}
+                </div>
+                <div className="flex h-3.5 flex-1 overflow-hidden rounded-[3px] bg-[var(--bg2)]" title={`${e.label}：失败 ${e.failures} 次`}>
+                  <div style={{ width: `${(e.failures / max) * 100}%`, background: C.fail }} />
+                </div>
+                <div className="w-14 shrink-0 text-right text-[11px] font-medium text-[var(--text)]">
+                  <span className="tnum">{e.failures} 次</span>
+                </div>
+                <div className={`${rateBadge} tnum shrink-0`} title={`失败率 ${fmtPct(e.failure_rate)}（${e.failures}/${e.runs_containing}）`}>
+                  {fmtPct(e.failure_rate)}
+                </div>
+                <div className="w-12 shrink-0 text-right text-[11px] text-[var(--text-3)]" title="该节点失败涉及的流程数">
+                  <span className="tnum">{e.flow_count}</span> 流程
+                </div>
+              </div>
             )
           })}
         </div>
@@ -1015,6 +1088,24 @@ export default function MonitorPage() {
     loadErrorTop()
   }, [loadErrorTop, errTopDays])
 
+  // Run57-B：节点失败分布 —— 独立 7/30 天窗口（与趋势卡/失败原因卡同款），SSE 刷新复用 ref 保持 loadNodeFailures 稳定
+  const [nodeFailDays, setNodeFailDays] = useState<'7' | '30'>('7')
+  const [nodeFailures, setNodeFailures] = useState<StatsNodeFailureItem[] | null>(null)
+  const nodeFailDaysRef = useRef<'7' | '30'>('7')
+  useEffect(() => {
+    nodeFailDaysRef.current = nodeFailDays
+  }, [nodeFailDays])
+  const loadNodeFailures = useCallback(async () => {
+    try {
+      setNodeFailures(await statsApi.nodeFailures(Number(nodeFailDaysRef.current)))
+    } catch {
+      // 节点失败分布拉取失败不影响主统计，保留上次数据
+    }
+  }, [])
+  useEffect(() => {
+    loadNodeFailures()
+  }, [loadNodeFailures, nodeFailDays])
+
   // 运行历史表格
   const [runs, setRuns] = useState<FlowRun[] | null>(null)
   const [runsTotal, setRunsTotal] = useState(0)
@@ -1336,7 +1427,8 @@ export default function MonitorPage() {
     loadRuns()
     loadTrend()
     loadErrorTop()
-  }, [load, loadRuns, loadTrend, loadErrorTop])
+    loadNodeFailures()
+  }, [load, loadRuns, loadTrend, loadErrorTop, loadNodeFailures])
 
   useEffect(() => {
     setLoading(true)
@@ -1974,6 +2066,9 @@ export default function MonitorPage() {
             activeError={activeErrFilter}
             onToggle={toggleErrorFilter}
           />
+
+          {/* Run57-B：节点失败分布（node_outputs 跨运行聚合 Top10；独立 7/30 天窗口，与趋势卡同款不联动） */}
+          <NodeFailuresCard days={nodeFailDays} onDaysChange={setNodeFailDays} items={nodeFailures} />
 
           <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
             {/* 按天运行量 */}
