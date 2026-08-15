@@ -820,9 +820,9 @@ export const flowApi = {
   debugRun: (id: number, params: any) =>
     api(`/api/flows/${id}/debug-run`, { method: 'POST', body: JSON.stringify({ params }) }),
   // ---------- C2 导入 / 导出 / 只读分享 ----------
-  /** 导出完整流程包（.flow.json），走带鉴权的 fetch 下载 */
-  download: async (id: number, name: string) => {
-    const res = await fetch(`${getApiBase()}/api/flows/${id}/export`, {
+  /** 导出完整流程包（.flow.json），走带鉴权的 fetch 下载；Run57-A：include_assets 默认携带配套资产 */
+  download: async (id: number, name: string, includeAssets = true) => {
+    const res = await fetch(`${getApiBase()}/api/flows/${id}/export?include_assets=${includeAssets}`, {
       headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {},
     })
     if (!res.ok) {
@@ -842,11 +842,11 @@ export const flowApi = {
     a.click()
     URL.revokeObjectURL(url)
   },
-  /** 导入流程包：multipart 上传，返回 {flow, warnings} */
+  /** 导入流程包：multipart 上传，返回 {flow, warnings, assets}；Run57-A：assets 为恢复的配套资产计数 */
   import: (file: File) => {
     const fd = new FormData()
     fd.append('file', file)
-    return api<{ flow: any; warnings: { node_id: string; message: string }[] }>('/api/flows/import', {
+    return api<{ flow: any; warnings: { node_id: string; message: string }[]; assets?: { testcases: number; webhook: boolean; schedules: number } }>('/api/flows/import', {
       method: 'POST',
       body: fd,
     })

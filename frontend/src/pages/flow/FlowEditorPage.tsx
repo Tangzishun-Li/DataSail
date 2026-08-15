@@ -109,6 +109,9 @@ export default function FlowEditorPage() {
     include_webhook: false,
     include_schedules: false,
   })
+  /** Run57-A：导出流程包——携带配套资产弹窗（默认勾选 = 与复制语义一致的完整备份） */
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exportIncludeAssets, setExportIncludeAssets] = useState(true)
   // Run27-E：开放端口下架开关（flow 级）——下架后开放端口触发 409，调度/Webhook 不受影响
   const [openDisabled, setOpenDisabled] = useState(false)
   const [openDisableConfirm, setOpenDisableConfirm] = useState(false)
@@ -1104,12 +1107,24 @@ export default function FlowEditorPage() {
     }
   }
 
-  /** 导出完整流程包（.flow.json）：后端打包 DSL + 字段字典 + 备注 + 版本说明 */
-  const exportFlow = async () => {
+  /** Run57-A：导出完整流程包（.flow.json）——先弹「包含配套资产」勾选（默认携带，
+   *  与复制语义一致；token/签名 secret 不随包，导入时重新生成） */
+  const exportFlow = () => {
+    setExportIncludeAssets(true)
+    setExportOpen(true)
+  }
+
+  const doExportFlow = async () => {
+    setExportOpen(false)
     try {
       await ensureSaved() // 先把未保存的修改落库，导出的才是最新内容
-      await flowApi.download(flowId, name)
-      flash(true, '已导出 .flow.json（含字段字典/备注/版本说明）')
+      await flowApi.download(flowId, name, exportIncludeAssets)
+      flash(
+        true,
+        exportIncludeAssets
+          ? '已导出 .flow.json（含字段字典/备注/版本说明 + 测试用例/Webhook/调度）'
+          : '已导出 .flow.json（含字段字典/备注/版本说明）',
+      )
     } catch (err: any) {
       flash(false, `导出失败：${err.message}`)
     }
@@ -1142,12 +1157,20 @@ export default function FlowEditorPage() {
     void doExportImage()
   }
 
-  /** 导入流程包：创建新流程后跳转过去（warnings 在跳转前提示） */
+  /** 导入流程包：创建新流程后跳转过去（warnings 在跳转前提示）；Run57-A：toast 汇总已恢复配套资产 */
   const importFlowFile = async (file: File) => {
     try {
       const r = await flowApi.import(file)
       const warns = r.warnings?.length ? `，${r.warnings.length} 项需注意（${r.warnings[0].message}）` : ''
-      flash(true, `导入成功：${r.flow.name}${warns}`)
+      const a = r.assets as { testcases?: number; webhook?: boolean; schedules?: number } | undefined
+      const parts: string[] = []
+      if (a && (a.testcases || a.webhook || a.schedules)) {
+        if (a.testcases) parts.push(`${a.testcases} 条用例`)
+        if (a.webhook) parts.push('1 条 Webhook')
+        if (a.schedules) parts.push(`${a.schedules} 条调度`)
+      }
+      const assetsTxt = parts.length ? `，已恢复 ${parts.join(' / ')}` : ''
+      flash(true, `导入成功：${r.flow.name}${assetsTxt}${warns}`)
       setTimeout(() => navigate(`/flows/${r.flow.id}`), 1200)
     } catch (err: any) {
       flash(false, `导入失败：${err.message}`)
@@ -1487,7 +1510,7 @@ export default function FlowEditorPage() {
               <RibbonGroup>
                 <RibbonTool icon={RIBBON_ICONS.save} label="保存" hint="Ctrl/Cmd+S" primary onClick={save} />
                 <RibbonTool icon={RIBBON_ICONS.copy} label="另存为副本" onClick={duplicateFlow} />
-                <RibbonTool icon={RIBBON_ICONS.export} label="导出" hint=".flow.json" onClick={exportFlow} />
+                <RibbonTool icon={RIBBON_ICONS.export} label="导出" hint=".flow.json" onClick={exportFlow} testid="ribbon-export" />
                 <RibbonTool
                   icon={RIBBON_ICONS.image}
                   label="导出图片"
@@ -1495,7 +1518,7 @@ export default function FlowEditorPage() {
                   onClick={exportImage}
                   disabled={!dsl || dsl.nodes.length === 0}
                 />
-                <RibbonTool icon={RIBBON_ICONS.import} label="导入" onClick={() => importFileRef.current?.click()} />
+                <RibbonTool icon={RIBBON_ICONS.import} label="导入" onClick={() => importFileRef.current?.click()} testid="ribbon-import" />
                 <RibbonTool
                   icon={RIBBON_ICONS.template}
                   label="存为模板"
@@ -1714,6 +1737,7 @@ export default function FlowEditorPage() {
         type="file"
         accept=".json,application/json"
         className="hidden"
+        data-testid="ribbon-import-input"
         onChange={(e) => {
           const f = e.target.files?.[0]
           if (f) importFlowFile(f)
@@ -2023,6 +2047,40 @@ export default function FlowEditorPage() {
             </button>
             <button className="btn px-3 py-1.5 text-[13px]" onClick={doDuplicate}>
               创建副本
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {/* Run57-A：导出流程包——携带配套资产勾选（默认勾选 = 完整备份；token/签名
+          secret 不随包，导入时重新生成，与复制语义一致） */}
+      {exportOpen && (
+        <Modal title="导出流程包" width={460} onClose={() => setExportOpen(false)}>
+          <div className="space-y-2 px-4 py-4">
+            <p className="pb-1 text-[12.5px] text-[var(--text-3)]">
+              将导出「{name}」为 .flow.json（含 DSL / 字段字典 / 备注 / 版本说明）。可勾选携带以下配套资产，默认携带：
+            </p>
+            <label className="flex cursor-pointer items-start gap-3 rounded-md border border-[var(--border)] bg-[var(--bg2)]/40 p-3 transition-colors hover:border-[var(--primary)]/40 hover:bg-[var(--bg-hover)]">
+              <input
+                type="checkbox"
+                checked={exportIncludeAssets}
+                onChange={(e) => setExportIncludeAssets(e.target.checked)}
+                className="accent-[var(--primary)] mt-0.5"
+              />
+              <span className="min-w-0">
+                <span className="block text-[13px] font-medium text-[var(--text)]">包含配套资产（测试用例 / Webhook / 调度）</span>
+                <span className="block text-[12px] text-[var(--text-3)]">
+                  用例参数与期望、Webhook 配置（触发链接与签名密钥导入时重新生成）、调度配置随包迁移，备份更完整
+                </span>
+              </span>
+            </label>
+          </div>
+          <div className="flex justify-end gap-2 border-t border-[var(--border)] px-4 py-3">
+            <button className="btn btn-ghost px-3 py-1.5 text-[13px]" onClick={() => setExportOpen(false)}>
+              取消
+            </button>
+            <button className="btn px-3 py-1.5 text-[13px]" onClick={doExportFlow} data-testid="export-confirm-btn">
+              导出
             </button>
           </div>
         </Modal>
