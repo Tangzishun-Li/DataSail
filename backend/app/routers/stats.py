@@ -294,3 +294,101 @@ def stats_trend(
             }
         )
     return result
+
+
+@router.get("/node-failures")
+def stats_node_failures(
+    days: int = Query(default=7, ge=1, le=90, description="统计窗口（近 N 天，含今天；仅支持 1/7/14/30/90，其余 422）"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """监控页「节点失败分布」Top：跨运行聚合失败节点（node_outputs，M4 摘要）。
+
+    Run57-B：node_outputs 已随每条运行落库（node_id → {status, error, ...}，
+    失败节点必有条目）但此前只被单次运行详情消费；本端点扫描窗口内
+    status='error' 运行的 node_outputs，按节点 label（取流程当前 DSL；
+    节点已删除/改名则退回 node_id）聚合：
+      failures        该 label 失败的运行数（单次运行去重计 1，同 label 跨流程合并）
+      runs_containing 该 label 出现在失败运行 node_outputs 中的运行数（含成功节点）
+      failure_rate    failures / runs_containing（0~1，失败运行中「背锅」比例）
+      flow_count      该 label 失败涉及的流程数（同 label 跨流程合并计数）
+    按 failures 降序返回 Top 10（并列按 failure_rate 降序）。口径与 /trend 一致：
+    ALLOWED_DAYS 白名单、上海自然日窗口、归属隔离。node_outputs 缺失/NULL 的
+    运行跳过（老记录容错）；条目缺 status 视为未失败；__records_dropped__ 等
+    顶层标记键不参与统计。
+    """
+    if days not in ALLOWED_DAYS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"days 仅支持 {'/'.join(map(str, ALLOWED_DAYS))}（收到 {days}）",
+        )
+    now_utc = datetime.now(timezone.utc)
+    today_sh = _day_bucket(now_utc)
+    window_start = today_sh - timedelta(days=days - 1)
+    # SQLite 列存 naive UTC；取 UTC 口径的宽松下限，避免 tz 比较
+    start_naive = now_utc.replace(tzinfo=None) - timedelta(days=days)
+
+    q = (
+        db.query(FlowRun, Flow)
+        .outerjoin(Flow, Flow.id == FlowRun.flow_id)
+        .filter(FlowRun.created_at >= start_naive)
+        .filter(FlowRun.status == "error")
+        # 老记录无 node_outputs（M4 之前）无节点维度信息，跳过
+        .filter(FlowRun.node_outputs.isnot(None))
+    )
+    if not user.is_admin:
+        q = q.filter(Flow.owner_id == user.id)
+    rows = q.all()
+
+    # 每流程节点 id → (label, type) 映射（当前 DSL；与 RunDetailDrawer 同口径）
+    dsl_cache: dict[int, dict[str, tuple[str, str]]] = {}
+
+    # 聚合键 = (label, type)；同 label 跨流程合并。先全量收集再出榜，保证
+    # 「成功出现在先、失败在后」的运行也能计入 runs_containing（顺序无关）。
+    appearances: dict[tuple[str, str], int] = defaultdict(int)  # 节点出现在失败运行中的运行数
+    failures: dict[tuple[str, str], int] = defaultdict(int)     # 节点失败的运行数
+    flow_ids: dict[tuple[str, str], set] = defaultdict(set)     # 节点失败涉及的流程
+    for run, flow in rows:
+        d = _day_bucket(run.created_at)
+        if d < window_start or d > today_sh:
+            continue  # 窗口边界外的（含未来脏数据）不计入
+        no = run.node_outputs
+        if not isinstance(no, dict) or not no:
+            continue  # 空 dict / 非 dict（脏数据）跳过
+        fid = run.flow_id
+        if fid is not None and fid not in dsl_cache:
+            meta: dict[str, tuple[str, str]] = {}
+            for n in ((flow.dsl or {}).get("nodes") or []) if flow is not None else []:
+                if isinstance(n, dict) and n.get("id"):
+                    meta[n["id"]] = (str(n.get("label") or n["id"]), str(n.get("type") or ""))
+            dsl_cache[fid] = meta
+        meta = dsl_cache.get(fid, {}) if fid is not None else {}
+        seen_run: set[tuple[str, str]] = set()
+        for nid, entry in no.items():
+            if nid.startswith("__") or not isinstance(entry, dict):
+                continue  # 顶层标记键（__records_dropped__）/ 非 dict 条目跳过
+            key = meta.get(nid, (nid, ""))
+            if key in seen_run:
+                continue  # 单次运行去重（同 label 多节点只计 1 运行）
+            seen_run.add(key)
+            appearances[key] += 1
+            if entry.get("status") == "error":
+                failures[key] += 1
+                flow_ids[key].add(fid)
+
+    # 只出失败过的节点；failures 降序，并列按 failure_rate 降序；截断 Top 10
+    return sorted(
+        (
+            {
+                "label": key[0],
+                "type": key[1],
+                "failures": failures[key],
+                "runs_containing": appearances[key],
+                "failure_rate": round(failures[key] / appearances[key], 4) if appearances[key] else 0,
+                "flow_count": len(flow_ids[key]),
+            }
+            for key in failures
+        ),
+        key=lambda x: (x["failures"], x["failure_rate"]),
+        reverse=True,
+    )[:10]
