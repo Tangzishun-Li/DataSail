@@ -783,6 +783,18 @@ export interface StatsErrorItem {
   flow_names: string[]
 }
 
+// Run57-B：节点失败分布（/api/stats/node-failures）单条聚合（失败节点 label Top）
+export interface StatsNodeFailureItem {
+  label: string
+  type: string
+  failures: number
+  runs_containing: number
+  /** 失败运行中该节点「背锅」比例（failures / runs_containing，0~1） */
+  failure_rate: number
+  /** 该节点失败涉及的流程数（同 label 跨流程合并计数） */
+  flow_count: number
+}
+
 export interface NodeMeta {
   label: string
   color: string
