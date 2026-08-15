@@ -448,9 +448,15 @@ def main():
         return 0
     finally:
         _kill_ports()
-        for pth in (db_path, preview_cfg):
+        for pth in (db_path, preview_cfg, ext_db):
             try:
                 pth.unlink()
+            except OSError:
+                pass
+        # sqlite WAL 模式会留下 -wal/-shm 伴生文件，一并清理保证零残留
+        for suffix in ("-wal", "-shm"):
+            try:
+                Path(str(db_path) + suffix).unlink()
             except OSError:
                 pass
 
