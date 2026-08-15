@@ -1,8 +1,10 @@
-'''transform 节点执行器：map / filter / aggregate / dedup / compute / sort / limit。
+'''transform 节点执行器：map / filter / aggregate / dedup / compute / sort / limit / sample。
 从 nodes.py 拆分（A6 结构优化）。'''
 from __future__ import annotations
 
+import math
 import operator as _op
+import random
 from functools import cmp_to_key
 from typing import Any
 
@@ -36,6 +38,8 @@ def execute_transform(cfg: TransformConfig, df: DataFrame, overlay: dict[str, An
         except (TypeError, ValueError):
             raise ValueError(f"limit 无法解析为数字: {cfg.limit!r}")
         return _transform_limit(limit, cfg.offset, df)
+    if op == "sample":
+        return _transform_sample(cfg.n, cfg.pct, cfg.seed, df)
     raise ValueError(f"未知 transform 操作: {op}")
 
 
@@ -72,6 +76,29 @@ def _transform_limit(limit: int, offset: int, df: DataFrame) -> DataFrame:
         limit = len(df.records)
     records = df.records[offset : offset + limit]
     return DataFrame.from_records(records)
+
+
+def _transform_sample(
+    n: int | None, pct: float | None, seed: int | None, df: DataFrame
+) -> DataFrame:
+    """随机抽样（Run57-C）：n 行数优先（精确取 n 行），pct 比例兜底（0-100，按行数 ceil）。
+
+    上限保护：请求行数超过全量时按全量返回，不报错；空输入返回空。
+    seed 固定可复现（random.Random(seed)），seed=None 每次随机（系统熵）。
+    """
+    total = len(df.records)
+    if total == 0:
+        return df
+    if n is not None:
+        k = int(n)
+    else:
+        k = math.ceil(total * (pct or 0) / 100)
+    if k >= total:
+        return df
+    if k <= 0:
+        return DataFrame.from_records([])
+    rng = random.Random(seed) if seed is not None else random.Random()
+    return DataFrame.from_records(rng.sample(df.records, k))
 
 
 def _transform_map(fields: list[MapField], df: DataFrame) -> DataFrame:

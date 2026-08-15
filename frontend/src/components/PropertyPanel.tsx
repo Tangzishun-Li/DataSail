@@ -118,6 +118,7 @@ function Input({
   type,
   hint,
   error,
+  testid,
 }: {
   label?: string
   value: any
@@ -128,6 +129,8 @@ function Input({
   hint?: string
   /** 必填缺失 / 非法输入：红框 + 错误信息 */
   error?: string | null
+  /** E2E 冒烟定位用 */
+  testid?: string
 }) {
   return (
     <Field label={label || ''} hint={hint}>
@@ -136,6 +139,7 @@ function Input({
         type={type}
         value={value ?? ''}
         placeholder={placeholder}
+        data-testid={testid}
         onChange={(e) => onChange(e.target.value)}
       />
       {error && (
@@ -160,6 +164,7 @@ function SelectField({
   optionLabels,
   mono,
   placeholder,
+  testid,
 }: {
   label: string
   value: any
@@ -168,6 +173,8 @@ function SelectField({
   optionLabels?: Record<string, string>
   mono?: boolean
   placeholder?: string
+  /** E2E 冒烟定位用（透传 Select） */
+  testid?: string
 }) {
   return (
     <Field label={label}>
@@ -178,6 +185,7 @@ function SelectField({
         optionLabels={optionLabels}
         mono={mono}
         placeholder={placeholder}
+        testid={testid}
       />
     </Field>
   )
@@ -2523,7 +2531,7 @@ function JoinEditor({
 
 /* ---------- 转换节点 ---------- */
 
-const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit']
+const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample']
 const OP_LABELS: Record<string, string> = {
   filter: '过滤 filter',
   map: '字段映射 map',
@@ -2532,6 +2540,7 @@ const OP_LABELS: Record<string, string> = {
   compute: '字段计算 compute',
   sort: '排序 sort',
   limit: '分页 limit',
+  sample: '随机抽样 sample',
 }
 
 function TransformEditor({
@@ -2570,7 +2579,7 @@ function TransformEditor({
 
   return (
     <>
-      <SelectField label="操作" value={op} options={OP_OPTIONS} optionLabels={OP_LABELS} onChange={(v) => patchCfg({ operation: v })} />
+      <SelectField label="操作" value={op} options={OP_OPTIONS} optionLabels={OP_LABELS} onChange={(v) => patchCfg({ operation: v })} testid="transform-op-select" />
 
       {op === 'filter' && (
         <JsonArea
@@ -2670,7 +2679,68 @@ function TransformEditor({
           <Input label="跳过 offset" value={cfg.offset} onChange={(v) => patchCfg({ offset: Number(v) || 0 })} type="number" />
         </div>
       )}
+
+      {op === 'sample' && (
+        <SampleEditor cfg={cfg} patchCfg={patchCfg} />
+      )}
     </>
+  )
+}
+
+/* ---------- 随机抽样参数面板（Run57-C） ----------
+ * 实现自决：n（行数）与 pct（比例）两个输入并列填写，可二选一也可都填（n 优先，
+ * pct 兜底）；前端实时校验「至少一个 / 非负整数 / pct≤100」，非法红框 + 提示。
+ * seed 留空 = null（每次随机），填固定值可复现（引擎 random.Random(seed)）。
+ */
+function SampleEditor({
+  cfg,
+  patchCfg,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+}) {
+  const hasN = cfg.n !== undefined && cfg.n !== null && cfg.n !== ''
+  const hasP = cfg.pct !== undefined && cfg.pct !== null && cfg.pct !== ''
+  let err: string | null = null
+  if (!hasN && !hasP) err = '行数与比例至少填写一个（n 优先）'
+  else if (hasN && (cfg.n < 0 || !Number.isInteger(Number(cfg.n)))) err = '行数 n 需要是非负整数'
+  else if (hasP && (cfg.pct < 0 || cfg.pct > 100)) err = '比例 pct 需要在 0-100 之间'
+
+  const setNum = (key: string) => (v: string) => {
+    if (key === 'seed') {
+      patchCfg({ seed: v === '' ? null : Number(v) })
+    } else {
+      patchCfg({ [key]: v === '' ? undefined : Number(v) })
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="grid grid-cols-2 gap-2">
+        <Input label="行数 n" value={cfg.n ?? ''} onChange={setNum('n')} type="number" mono testid="sample-n" />
+        <Input label="比例 pct(%)" value={cfg.pct ?? ''} onChange={setNum('pct')} type="number" mono testid="sample-pct" />
+      </div>
+      <Input
+        label="随机种子 seed"
+        value={cfg.seed ?? ''}
+        onChange={setNum('seed')}
+        type="number"
+        mono
+        testid="sample-seed"
+        hint="留空 = 每次随机；固定种子结果可复现（回归/测试场景）"
+      />
+      {err && (
+        <div className="flex items-center gap-1 text-[11px] text-[var(--text-danger)]" data-testid="sample-error">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" className="shrink-0">
+            <circle cx="5" cy="5" r="4" stroke="currentColor" strokeWidth="1.1" />
+            <path d="M5 3v2.4" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+            <circle cx="5" cy="7" r="0.7" fill="currentColor" />
+          </svg>
+          {err}
+        </div>
+      )}
+      <div className="hint">n 优先（精确行数）、pct 兜底（按全量行数比例向上取整）；超出全量行数时按全量返回，不报错。</div>
+    </div>
   )
 }
 

@@ -191,7 +191,7 @@ class SortField(BaseModel):
 
 
 class TransformConfig(BaseModel):
-    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit"]
+    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample"]
     # map
     fields: list[MapField] = Field(default_factory=list)
     # filter
@@ -208,6 +208,24 @@ class TransformConfig(BaseModel):
     # limit（支持数字或表达式字符串，如 "input.top_n"，运行时按参数解析）
     limit: int | str = 0
     offset: int = 0
+    # sample（随机抽样，Run57-C）：n 行数优先（精确取 n 行），pct 比例兜底
+    # （0-100，按全量行数比例向上取整 ceil）；seed 固定可复现（random.Random(seed)），
+    # null/缺省 = 每次随机。n 或 pct 计算结果超过全量行数时按全量返回（上限保护）。
+    n: Optional[int] = None
+    pct: Optional[float] = None
+    seed: Optional[int] = None
+
+    @model_validator(mode="after")
+    def _check_sample(self):
+        if self.operation != "sample":
+            return self
+        if self.n is None and self.pct is None:
+            raise ValueError("随机抽样需要提供 n（行数）或 pct（比例），至少一个")
+        if self.n is not None and self.n < 0:
+            raise ValueError("随机抽样的 n 需要是非负整数")
+        if self.pct is not None and not (0 <= self.pct <= 100):
+            raise ValueError("随机抽样的 pct 需要在 0-100 之间")
+        return self
 
 
 class JoinConfig(BaseModel):
