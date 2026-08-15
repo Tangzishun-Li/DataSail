@@ -1214,8 +1214,26 @@ def _safe_filename(name: str) -> str:
 
 
 @router.get("/{flow_id}/export")
-def export_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """导出完整流程包：DSL（含字段字典）+ 备注 + 版本说明，供跨环境迁移/备份。"""
+def export_flow(
+    flow_id: int,
+    request: Request,
+    include_assets: bool = Query(True, description="Run57-A：是否携带配套资产（测试用例/Webhook/调度），默认携带"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """导出完整流程包：DSL（含字段字典）+ 备注 + 版本说明，供跨环境迁移/备份。
+
+    Run57-A：include_assets=true（默认）时追加 assets 段携带配套资产，与复制
+    （duplicate include_*）语义对齐：
+    - testcases：[{name, params, expected}]（last_pass/last_run_at 不随包——
+      导入后为未运行态，副本从未跑过）；
+    - webhook：{enabled, secret_configured, require_header_name, custom_headers}——
+      token / 签名 secret / 校验头值绝不随包导出（防泄密），导入时重新生成；
+      custom_headers 为调用方配置的出站头（与复制语义一致原样携带）；
+    - schedules：[{name, version, cron, tz, params, enabled, max_retries,
+      retry_delay_minutes, notify_on_failure, downstream_flow_id, description}]。
+    审计 action=export 记录资产计数（不落任何 token/secret 明文）。
+    """
     flow = get_owned_or_404(db, Flow, flow_id, user)
     payload = {
         "format": EXPORT_FORMAT,
@@ -1234,6 +1252,66 @@ def export_flow(flow_id: int, db: Session = Depends(get_db), user: User = Depend
             ],
         },
     }
+    asset_counts: dict[str, Any] = {"testcases": 0, "webhook": False, "schedules": 0}
+    if include_assets:
+        cases = (
+            db.query(FlowTestCase)
+            .filter(FlowTestCase.flow_id == flow.id)
+            .order_by(FlowTestCase.id.asc())
+            .all()
+        )
+        wh = flow.webhook
+        scheds = (
+            db.query(FlowSchedule)
+            .filter(FlowSchedule.flow_id == flow.id)
+            .order_by(FlowSchedule.id.asc())
+            .all()
+        )
+        payload["assets"] = {
+            "testcases": [
+                {"name": c.name, "params": c.params or {}, "expected": c.expected}
+                for c in cases
+            ],
+            # token/signing secret/校验头值不随包：secret_configured 仅记「有没有」，
+            # 导入时据此重新生成；校验头值 Fernet 密文跨实例无意义，导入后需重配
+            "webhook": (
+                {
+                    "enabled": wh.enabled,
+                    "secret_configured": wh.secret_enc is not None,
+                    "require_header_name": wh.require_header_name,
+                    "custom_headers": dict(wh.custom_headers or {}),
+                }
+                if wh is not None
+                else None
+            ),
+            "schedules": [
+                {
+                    "name": s.name,
+                    "version": s.version,
+                    "cron": s.cron,
+                    "tz": (s.tz or "").strip() or DEFAULT_TZ,
+                    "params": s.params or {},
+                    "enabled": s.enabled,
+                    "max_retries": s.max_retries,
+                    "retry_delay_minutes": s.retry_delay_minutes,
+                    "notify_on_failure": s.notify_on_failure,
+                    "downstream_flow_id": s.downstream_flow_id,
+                    "description": s.description or "",
+                }
+                for s in scheds
+            ],
+        }
+        asset_counts = {
+            "testcases": len(cases),
+            "webhook": wh is not None,
+            "schedules": len(scheds),
+        }
+    write_audit(
+        db, user, "export", "flow", flow.id,
+        {"name": flow.name, "include_assets": include_assets, **asset_counts},
+        ip=client_ip(request),
+    )
+    db.commit()
     return Response(
         content=json.dumps(payload, ensure_ascii=False, indent=2),
         media_type="application/json",
@@ -1272,6 +1350,143 @@ def _unique_import_name(db: Session, user: User, base: str) -> str:
         if candidate not in names:
             return candidate
     return f"{base}（导入{int(now_utc().timestamp())}）"
+
+
+def _unique_case_name(base: str, used: set[str]) -> str:
+    """用例名冲突加后缀（Run57-A）：同流程内重名时「（导入）」「（导入2）」…，
+    与流程导入 _unique_import_name 同语义（used 含本批已导入名，避免批内自撞）。"""
+    if base not in used:
+        return base
+    candidates = [f"{base}（导入）"] + [f"{base}（导入{i}）" for i in range(2, 100)]
+    for candidate in candidates:
+        if candidate not in used:
+            return candidate
+    return f"{base}（导入{int(now_utc().timestamp())}）"
+
+
+def _restore_import_assets(data: dict, flow: Flow, db: Session, user: User, warnings: list[dict]) -> dict:
+    """Run57-A：恢复导入包 assets 段（测试用例 / Webhook / 调度），返回各计数。
+
+    与复制（duplicate include_*）语义对齐；旧导出包（无 assets 段）容错：
+    直接返回零计数，不报错。
+    - testcases：params/expected 深拷贝，owner 归导入者，名称冲突加「（导入）」
+      后缀（与流程导入同语义），last_pass/last_run_at 重置为未运行态；
+    - webhook：token 重新生成（只存哈希），签名 secret 按 secret_configured
+      重新生成（Fernet 加密存储），校验头名称原样恢复但值不随包（Fernet 密文
+      跨实例无意义）——值留空并追加警告提示导入后重配；custom_headers 原样继承；
+    - schedules：配置整体恢复，owner 归导入者，next_run_at=None（新流程为草稿
+      无已发布版本，调度休眠不触发，发布后编辑/启用即按 cron 重算——与复制
+      及 create_schedule 可见性语义一致）；downstream_flow_id 仅保留指向
+      「存在、未归档、导入者可见」且非新流程自身的流程，否则清空并记警告。
+    """
+    carried: dict[str, Any] = {"testcases": 0, "webhook": False, "schedules": 0}
+    assets = data.get("assets")
+    if not isinstance(assets, dict):
+        return carried
+    # ---------- 测试用例 ----------
+    raw_cases = assets.get("testcases")
+    if isinstance(raw_cases, list):
+        used = {
+            r[0]
+            for r in db.query(FlowTestCase.name).filter(FlowTestCase.flow_id == flow.id).all()
+        }
+        for raw in raw_cases:
+            if not isinstance(raw, dict):
+                continue
+            cname = str(raw.get("name") or "").strip()
+            if not cname:
+                continue
+            cname = _unique_case_name(cname, used)
+            used.add(cname)
+            params = raw.get("params")
+            if params is not None and not isinstance(params, dict):
+                params = {}
+            expected = raw.get("expected")
+            db.add(FlowTestCase(
+                flow_id=flow.id,
+                name=cname,
+                params=dict(params or {}),
+                expected=_copy.deepcopy(expected) if expected is not None else None,
+                last_pass=None,
+                last_run_at=None,
+                owner_id=user.id,
+            ))
+            carried["testcases"] += 1
+    # ---------- Webhook ----------
+    raw_wh = assets.get("webhook")
+    if isinstance(raw_wh, dict):
+        token = secrets.token_urlsafe(24)
+        secret = secrets.token_urlsafe(32) if raw_wh.get("secret_configured") else None
+        hdr_name = str(raw_wh.get("require_header_name") or "").strip() or None
+        if hdr_name:
+            warnings.append({
+                "node_id": "",
+                "message": "Webhook 校验请求头值不随包迁移，请导入后在 Webhook 配置中重新设置",
+            })
+        custom_headers = raw_wh.get("custom_headers")
+        db.add(FlowWebhook(
+            flow_id=flow.id,
+            token_hash=hashlib.sha256(token.encode()).hexdigest(),
+            token_prefix=token[:8],
+            enabled=bool(raw_wh.get("enabled", True)),
+            consecutive_failures=0,
+            created_by=user.id,
+            secret_enc=encrypt_secret(secret) if secret else None,
+            secret_prefix=secret[:6] if secret else None,
+            secret_created_at=_now() if secret else None,
+            require_header_name=hdr_name,
+            require_header_value_enc=None,  # 值不随包：导入后重配
+            custom_headers=dict(custom_headers) if isinstance(custom_headers, dict) else None,
+        ))
+        carried["webhook"] = True
+    # ---------- 调度 ----------
+    raw_scheds = assets.get("schedules")
+    if isinstance(raw_scheds, list):
+        cleared_links = 0
+        for raw in raw_scheds:
+            if not isinstance(raw, dict):
+                continue
+            cron = str(raw.get("cron") or "").strip()
+            if not cron:
+                continue  # 坏数据跳过，不阻断整体导入
+            downstream = raw.get("downstream_flow_id")
+            if isinstance(downstream, int) and downstream != flow.id:
+                target = db.get(Flow, downstream)
+                if (
+                    target is None or target.deleted_at is not None
+                    or target.archived or not can_access(user, target)
+                ):
+                    downstream = None
+                    cleared_links += 1
+            else:
+                downstream = None
+            raw_params = raw.get("params")
+            db.add(FlowSchedule(
+                name=str(raw.get("name") or "").strip() or "未命名调度",
+                flow_id=flow.id,
+                version=str(raw.get("version") or flow.current_version or ""),
+                cron=cron,
+                tz=str(raw.get("tz") or "").strip() or DEFAULT_TZ,
+                params=dict(raw_params) if isinstance(raw_params, dict) else {},
+                enabled=bool(raw.get("enabled", True)),
+                next_run_at=None,  # 草稿流程无已发布版本：休眠，发布后编辑/启用生效
+                max_retries=int(raw.get("max_retries") or 0),
+                retry_delay_minutes=int(raw.get("retry_delay_minutes") or 5),
+                retries_used=0,
+                consecutive_failures=0,
+                notify_on_failure=bool(raw.get("notify_on_failure", True)),
+                downstream_flow_id=downstream,
+                skip_next_run=False,
+                description=str(raw.get("description") or "")[:512],
+                owner_id=user.id,
+            ))
+            carried["schedules"] += 1
+        if cleared_links:
+            warnings.append({
+                "node_id": "",
+                "message": f"{cleared_links} 条调度下游链已清除（目标流程不存在、已归档或不可见）",
+            })
+    return carried
 
 
 def _extract_import_package(data: dict) -> tuple[str, str, dict, list[str]]:
@@ -1380,7 +1595,12 @@ async def import_flow(
     user: User = Depends(get_current_user),
 ):
     """导入流程包：校验 DSL 完整性 → 脱敏（敏感键 + 不可见数据源引用）
-    → 创建新流程（名称冲突自动加后缀，owner 为导入者）。"""
+    → 创建新流程（名称冲突自动加后缀，owner 为导入者）。
+
+    Run57-A：包内含 assets 段时同步恢复配套资产（测试用例 / Webhook / 调度，
+    语义与复制对齐，详见 _restore_import_assets）；旧包无 assets 段容错导入
+    零报错。审计 detail 记录各资产计数（token/secret 明文绝不落审计）。
+    """
     data = _parse_import_payload(await file.read())
 
     name, description, dsl, tags, warnings, _ = _prepare_import(data, db, user)
@@ -1388,13 +1608,15 @@ async def import_flow(
     flow = Flow(name=name, description=description, dsl=dsl, tags=tags, owner_id=user.id)
     db.add(flow)
     db.flush()
+    assets_restored = _restore_import_assets(data, flow, db, user, warnings)
     write_audit(
         db, user, "import", "flow", flow.id,
-        {"name": flow.name, "warnings": len(warnings)}, ip=client_ip(request),
+        {"name": flow.name, "warnings": len(warnings), **assets_restored},
+        ip=client_ip(request),
     )
     db.commit()
     db.refresh(flow)
-    return {"flow": FlowOut.model_validate(flow), "warnings": warnings}
+    return {"flow": FlowOut.model_validate(flow), "warnings": warnings, "assets": assets_restored}
 
 
 @router.post("/import/preview")
