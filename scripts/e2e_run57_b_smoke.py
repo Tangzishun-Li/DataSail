@@ -245,7 +245,7 @@ def main():
             "nodes": [
                 {"id": "n1", "type": "sql_source", "label": "查订单表", "config": {"sql": "SELECT 1", "datasource_id": None}},
                 {"id": "n2", "type": "output", "label": "输出结果", "config": {"fields": []}},
-                {"id": "n3", "type": "transform", "label": "字段清洗", "config": {}},
+                {"id": "n3", "type": "transform", "label": "字段清洗", "config": {"operation": "dedup"}},
             ],
             "edges": [],
         }
