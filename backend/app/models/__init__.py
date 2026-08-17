@@ -372,6 +372,10 @@ class FlowTestCase(Base):
     name: Mapped[str] = mapped_column(String(128))
     params: Mapped[dict] = mapped_column(JSON, default=dict)
     expected: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 期望输出
+    # Run58-B 来源运行 id：从运行详情「存为测试用例」生成时记录（NULL = 手工创建 /
+    # 导入 / 复制）。作为幂等键：同一运行只允许沉淀一个用例（重复点击返回已有用例，
+    # 不重复创建）。存量库由 db._migrate_columns 补列，老用例为 NULL 不受影响。
+    source_run_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     # W3 测试用例结果持久化：最近一次运行结果（NULL = 从未跑过；失败也记录，
     # 便于「上次回归全绿了吗」随时可答）
     last_pass: Mapped[bool | None] = mapped_column(Boolean, nullable=True)

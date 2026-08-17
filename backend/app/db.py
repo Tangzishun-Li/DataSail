@@ -203,6 +203,8 @@ _MIGRATE_COLUMNS = {
     "flow_testcases": {
         "last_pass": "BOOLEAN",
         "last_run_at": "DATETIME",
+        # Run58-B 来源运行 id（从运行详情「存为测试用例」生成时记录；NULL = 手工创建；幂等键）
+        "source_run_id": "INTEGER",
     },
     # Run53-A 采纳实际输出为期望：运行历史补实际输出 records 列（存量库补列；
     # NULL = 旧历史无记录，accept-actual 返回 409 引导先运行一次）
