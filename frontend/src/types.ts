@@ -722,9 +722,14 @@ export interface StatsTopFlow {
   avg_duration_ms: number
 }
 
+/** Run58-E：/api/stats/overview sources —— 每来源次数 + 状态细分（ok 绿/失败红/限流黄），
+ * 向后兼容保留 runs 字段（旧消费方仍可读次数）。 */
 export interface StatsSource {
-  source: 'open' | 'debug' | 'schedule'
+  source: 'open' | 'debug' | 'schedule' | 'webhook' | 'rerun' | 'share'
   runs: number
+  ok: number
+  failed: number
+  rate_limited: number
 }
 
 export interface StatsOverview {
