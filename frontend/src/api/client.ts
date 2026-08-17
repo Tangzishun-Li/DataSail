@@ -1234,6 +1234,8 @@ export const runsApi = {
     days?: number
     source?: string
     q?: string
+    /** Run58-D：节点钻取——只看某节点 label 失败（status=error）的运行（后端过滤 status∈error/rate_limited 且 node_outputs 内该节点失败） */
+    nodeLabel?: string
     sort?: 'id' | 'duration_ms' | 'row_count' | 'status' | 'created_at'
     order?: 'asc' | 'desc'
   } = {}) => {
@@ -1246,6 +1248,7 @@ export const runsApi = {
     if (opts.days) p.set('days', String(opts.days))
     if (opts.source) p.set('source', opts.source)
     if (opts.q) p.set('q', opts.q)
+    if (opts.nodeLabel) p.set('node_label', opts.nodeLabel)
     if (opts.sort) p.set('sort', opts.sort)
     if (opts.order) p.set('order', opts.order)
     const qs = p.toString()

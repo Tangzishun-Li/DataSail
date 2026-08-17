@@ -217,6 +217,13 @@ def list_runs(
         default=None,
         description="Run31-C 排序方向：asc / desc（默认 desc）",
     ),
+    node_label: str | None = Query(
+        default=None,
+        max_length=128,
+        description="Run58-D 节点钻取：只看某节点 label 失败（status=error）的运行——"
+        "限制 status∈error/rate_limited 且 node_outputs 内某节点 label(按流程当前 DSL 解析，"
+        "节点已删/改名退回 node_id)的 status=error 才命中；与 flow_id/source/status/days/q 全部 AND 叠加",
+    ),
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
@@ -254,6 +261,57 @@ def list_runs(
         query = query.filter(
             or_(FlowRun.error.ilike(kw, escape="\\"), Flow.name.ilike(kw, escape="\\"))
         )
+    # Run58-D：节点钻取——node_label 非空时只保留「该节点 label 失败」的运行：
+    #   ① 运行本身须为失败运行（status ∈ error/rate_limited，与 node-failures
+    #      聚合口径一致；stats.node-failures 只扫 status='error'，此处放开到
+    #      rate_limited 供「限流运行内节点失败」一并钻取）；无 node_outputs
+    #      （M4 之前老记录）无法判定节点维度 → 自然排除；
+    #   ② 节点 label 按流程当前 DSL 解析（node_id → label），节点已删除/改名
+    #      （不在当前 DSL）退回 node_id 精确匹配——与 stats.py 完全同口径；
+    #   ③ node_outputs 条目兼容 M4 前后两种形态：M4 后为完整摘要
+    #      {status, error, schema, records, ...}，M4 前/降级形态可能只有
+    #      {schema, records, row_count} 无 status（视为未失败，不命中）；
+    #      非 dict 条目 / __records_dropped__ 等顶层标记键跳过。
+    #   节点维度匹配无法下推 SQL（label 在流程 DSL、node_outputs 为 JSON 列），
+    #   故先按 status∈error/rate_limited + node_outputs 非空收窄候选集，再 Python
+    #   侧逐行过滤——候选集小（失败运行占比低），offset/limit 分页在过滤后执行。
+    if node_label is not None and node_label.strip():
+        nl = node_label.strip()
+        query = query.filter(
+            FlowRun.status.in_(["error", "rate_limited"]),
+            FlowRun.node_outputs.isnot(None),
+        )
+        # 按 SQL 排序取回全部候选，Python 侧过滤后重新分页（顺序保持 SQL 排序）
+        candidates = query.order_by(*_runs_order_by(sort, order)).all()
+        # 流程当前 DSL 缓存：flow_id → {node_id: label}（与 stats.py 同口径）
+        dsl_cache: dict[int, dict[str, str]] = {}
+        matched: list[tuple[FlowRun, str | None]] = []
+        for r, rname in candidates:
+            no = r.node_outputs
+            if not isinstance(no, dict) or not no:
+                continue
+            if r.flow_id is not None and r.flow_id not in dsl_cache:
+                meta: dict[str, str] = {}
+                if r.flow is not None and isinstance(r.flow.dsl, dict):
+                    for n in r.flow.dsl.get("nodes", []):
+                        if isinstance(n, dict) and n.get("id"):
+                            meta[str(n["id"])] = str(n.get("label") or n["id"])
+                dsl_cache[r.flow_id] = meta
+            meta = dsl_cache.get(r.flow_id, {}) if r.flow_id is not None else {}
+            hit = False
+            for nid, entry in no.items():
+                if nid.startswith("__") or not isinstance(entry, dict):
+                    continue  # 顶层标记键 / 非 dict 条目跳过
+                if entry.get("status") != "error":
+                    continue  # 无 status（M4 前降级形态）或未失败的节点不命中
+                if meta.get(nid, nid) == nl:
+                    hit = True
+                    break
+            if hit:
+                matched.append((r, rname))
+        total = len(matched)
+        items = matched[offset : offset + limit]
+        return {"items": [_row(r, name) for r, name in items], "total": total}
     total = query.count()
     items = query.order_by(*_runs_order_by(sort, order)).offset(offset).limit(limit).all()
     return {"items": [_row(r, name) for r, name in items], "total": total}
