@@ -1271,6 +1271,24 @@ export const runsApi = {
       method: 'POST',
       body: params === undefined ? undefined : JSON.stringify({ params }),
     }),
+  /** Run58-B：成功运行一键存为测试用例——POST /api/runs/{id}/testcase，可选 name
+   * （缺省「从运行 #id 生成」）。params/期望由后端从运行快照生成，不接受前端传参；
+   * created=false = 该运行已沉淀过用例（幂等返回已有用例，不重复建行）。 */
+  createTestCaseFromRun: (id: number, name?: string) =>
+    api<{
+      id: number
+      flow_id: number
+      name: string
+      params: any
+      expected: any
+      last_pass: boolean | null
+      last_run_at: string | null
+      created_at: string | null
+      created: boolean
+    }>(`/api/runs/${id}/testcase`, {
+      method: 'POST',
+      body: name === undefined ? undefined : JSON.stringify({ name }),
+    }),
   /** H1：批量清理——保留最近 keep_recent 条（默认 100），可选 flow_id / before 过滤，返回 {deleted} */
   cleanup: (body: { flowId?: number; before?: string; keepRecent?: number }) => {
     const payload: Record<string, unknown> = {}

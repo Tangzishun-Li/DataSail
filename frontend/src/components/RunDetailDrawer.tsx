@@ -11,7 +11,7 @@ import { copyText } from '../lib/clipboard'
 import type { FlowDSL, FlowRun, NodeOutputFrame } from '../types'
 import AiExplainDialog from './AiExplainDialog'
 import AiOptimizeDialog from './AiOptimizeDialog'
-import { ConfirmDialog, Menu } from './ui'
+import { ConfirmDialog, Menu, Modal } from './ui'
 
 /**
  * S2 运行详情抽屉：单次调用「发了什么参数（脱敏）、返回什么、多久」。
@@ -512,6 +512,51 @@ export default function RunDetailDrawer({
     }
   }
 
+  /* ---------- Run58-B：成功运行一键沉淀回归用例「存为测试用例」 ----------
+   * 仅 status=ok 显示（按钮本身按状态渲染）；点开名称弹窗（默认「从运行 #id 生成」
+   * 可改）→ POST /api/runs/{id}/testcase（params/期望由后端从运行快照生成，
+   * 前端只传名称）→ toast 新用例 id；同一运行重复生成幂等返回已有用例（created
+   * =false）。成功后抽屉内显示绿色横幅，可一键跳转该流程的「测试用例」对话框
+   * （/flows/:id?testcases=1，FlowEditorPage 收到参数自动打开；流程已删只 toast）。 */
+  const [saveTcOpen, setSaveTcOpen] = useState(false)
+  const [tcName, setTcName] = useState('')
+  const [savingTc, setSavingTc] = useState(false)
+  const [tcCreated, setTcCreated] = useState<{ id: number; created: boolean } | null>(null)
+  // 切换运行（列表/历史选中另一行）时复位创建横幅与弹窗
+  useEffect(() => {
+    setTcCreated(null)
+    setSaveTcOpen(false)
+    setSavingTc(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [run?.id])
+  const openSaveTc = () => {
+    if (!run) return
+    setTcName(`从运行 #${run.id} 生成`)
+    setSaveTcOpen(true)
+  }
+  const doSaveTc = async () => {
+    if (!run || savingTc) return
+    setSavingTc(true)
+    try {
+      const r = await runsApi.createTestCaseFromRun(run.id, tcName.trim())
+      setSaveTcOpen(false)
+      setTcCreated({ id: r.id, created: r.created })
+      toast.success(
+        r.created ? `已存为测试用例 #${r.id}` : `该运行已存在测试用例 #${r.id}（未重复创建）`
+      )
+    } catch (e) {
+      toast.error(`存为测试用例失败：${e instanceof ApiError ? e.message : '网络错误'}`)
+    } finally {
+      setSavingTc(false)
+    }
+  }
+  const openTestcasesOfFlow = () => {
+    if (!run || run.flow_id == null) return
+    onClose()
+    // 与 Run56-E「?focus= 定位节点」同款跨页跳转约定：编辑器页收到 ?testcases=1 自动打开用例对话框
+    navigate(`/flows/${run.flow_id}?testcases=1`)
+  }
+
   return (
     <div
       className="fixed inset-0 z-[100] flex justify-end bg-black/60 backdrop-blur-sm"
@@ -542,6 +587,19 @@ export default function RunDetailDrawer({
                 title="打开该运行所属流程的编辑器"
               >
                 打开流程
+              </button>
+            )}
+            {/* Run58-B：成功运行一键沉淀为回归用例（仅 ok 状态显示；失败/运行中/
+                限流/取消不可沉淀——后端 422，前端按状态隐藏入口） */}
+            {run?.status === 'ok' && (
+              <button
+                data-testid="run-save-testcase"
+                onClick={openSaveTc}
+                disabled={savingTc}
+                className="btn btn-ghost px-2.5 py-1 text-[11px]"
+                title="把本次成功运行的参数与期望行数一键存为回归用例（同一运行重复点击幂等返回已有用例）"
+              >
+                {savingTc ? '保存中…' : '存为测试用例'}
               </button>
             )}
             {/* Run40-B：AI 优化建议（需关联流程；无 Key 隐藏，对齐 generate-flow 501 处理） */}
@@ -613,6 +671,29 @@ export default function RunDetailDrawer({
                       </button>
                     )}
                   </div>
+
+                  {/* Run58-B：生成成功横幅（toast 之外的可视回执；流程可打开时提供
+                      「打开用例集」一键跳转 /flows/:id?testcases=1，流程已删仅保留横幅） */}
+                  {tcCreated && run && (
+                    <div
+                      className="flex items-center justify-between gap-3 rounded-md border border-[#16a34a]/40 bg-[#16a34a]/10 px-3 py-2 text-xs text-[#86efac]"
+                      data-testid="run-testcase-created"
+                    >
+                      <span data-testid="run-testcase-created-text">
+                        {tcCreated.created ? '已创建测试用例' : '该运行已有测试用例'}{' '}
+                        <span className="font-mono">#{tcCreated.id}</span>
+                      </span>
+                      {canOpenFlow && (
+                        <button
+                          data-testid="run-testcase-jump"
+                          onClick={openTestcasesOfFlow}
+                          className="shrink-0 rounded-md bg-[#16a34a]/20 px-2 py-1 text-[10px] font-medium text-[#86efac] transition-colors hover:bg-[#16a34a]/35"
+                        >
+                          打开用例集 ↗
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   {/* L5 重新运行 + I4 导出全量（各自按快照条件显示；重跑以最新已发布版本执行） */}
                   {(hasParamsSnapshot || run.has_snapshot) && (
@@ -801,6 +882,61 @@ export default function RunDetailDrawer({
           flowName={run?.flow_name}
           onClose={() => setOptimizeTarget(null)}
         />
+      )}
+
+      {/* Run58-B：存为测试用例——名称编辑弹窗（默认名可改；参数取运行真实入参、
+          期望=本次输出行数；保存中禁点防连击；空名禁确认） */}
+      {saveTcOpen && run && (
+        <Modal
+          title={`存为测试用例（运行 #${run.id}）`}
+          onClose={() => !savingTc && setSaveTcOpen(false)}
+          width={440}
+        >
+          <div className="space-y-3">
+            <div>
+              <div className="label mb-1.5">用例名称</div>
+              <input
+                data-testid="run-testcase-name"
+                value={tcName}
+                onChange={(e) => setTcName(e.target.value)}
+                autoFocus
+                maxLength={128}
+                placeholder="从运行生成…"
+                className="w-full rounded-md border border-[var(--border)] bg-[var(--bg-input)] px-2.5 py-1.5 text-[12px] text-[var(--text)] outline-none transition-colors focus:border-[var(--accent)]"
+              />
+              {!tcName.trim() && (
+                <div className="mt-1 text-[10px] text-[var(--text-danger)]" data-testid="run-testcase-name-error">
+                  名称不能为空
+                </div>
+              )}
+            </div>
+            <div className="rounded-md border border-dashed border-[var(--border)] bg-[var(--bg0)] px-3 py-2 text-[11px] leading-relaxed text-[var(--text-2)]">
+              将把本次成功的运行沉淀为回归用例：
+              <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                <li>参数 = 该运行的真实入参快照</li>
+                <li>期望 = 行数期望（本次输出 {run.row_count ?? 0} 行，回归只比行数不比内容）</li>
+                <li>同一运行重复生成幂等返回已有用例，不会建重复行</li>
+              </ul>
+            </div>
+          </div>
+          <div className="mt-4 flex justify-end gap-2">
+            <button
+              className="btn btn-ghost px-3 py-1.5 text-[11px]"
+              onClick={() => setSaveTcOpen(false)}
+              disabled={savingTc}
+            >
+              取消
+            </button>
+            <button
+              data-testid="run-testcase-confirm"
+              className="btn btn-primary px-3 py-1.5 text-[11px]"
+              onClick={doSaveTc}
+              disabled={savingTc || !tcName.trim()}
+            >
+              {savingTc ? '保存中…' : '存为测试用例'}
+            </button>
+          </div>
+        </Modal>
       )}
 
       {/* L2：取消运行确认弹窗 */}
