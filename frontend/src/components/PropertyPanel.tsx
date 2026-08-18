@@ -2531,7 +2531,7 @@ function JoinEditor({
 
 /* ---------- 转换节点 ---------- */
 
-const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample']
+const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample', 'pivot', 'unpivot']
 const OP_LABELS: Record<string, string> = {
   filter: '过滤 filter',
   map: '字段映射 map',
@@ -2541,6 +2541,8 @@ const OP_LABELS: Record<string, string> = {
   sort: '排序 sort',
   limit: '分页 limit',
   sample: '随机抽样 sample',
+  pivot: '行转列 pivot',
+  unpivot: '列转行 unpivot',
 }
 
 function TransformEditor({
@@ -2683,7 +2685,202 @@ function TransformEditor({
       {op === 'sample' && (
         <SampleEditor cfg={cfg} patchCfg={patchCfg} />
       )}
+
+      {op === 'pivot' && (
+        <PivotEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
+      )}
+
+      {op === 'unpivot' && (
+        <UnpivotEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
+      )}
     </>
+  )
+}
+
+/* ---------- Run59-A：行转列 pivot / 列转行 unpivot 参数面板 ---------- */
+
+const PIVOT_AGG_OPTIONS = ['sum', 'avg', 'count', 'min', 'max']
+const PIVOT_AGG_LABELS: Record<string, string> = {
+  sum: '求和 sum',
+  avg: '平均 avg',
+  count: '计数 count',
+  min: '最小值 min',
+  max: '最大值 max',
+}
+
+function PivotEditor({
+  cfg,
+  patchCfg,
+  upstreamFields,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  upstreamFields: string[]
+}) {
+  let err: string | null = null
+  if (!(cfg.pivot_field ?? '').trim()) err = '需要选择做列头的字段（pivot_field）'
+  else if (!(cfg.value_field ?? '').trim()) err = '需要选择做值的字段（value_field）'
+  return (
+    <div className="space-y-2">
+      <div className="grid grid-cols-2 gap-2">
+        <Input
+          label="分组字段（逗号分隔）"
+          value={(cfg.group_by || []).join(',')}
+          onChange={(v) => patchCfg({ group_by: v.split(',').map((s: string) => s.trim()).filter(Boolean) })}
+          mono
+          hint="保留列，可留空（全表单组）"
+          testid="pivot-group-by"
+        />
+        <SelectField
+          label="聚合方式"
+          value={cfg.agg ?? 'sum'}
+          options={PIVOT_AGG_OPTIONS}
+          optionLabels={PIVOT_AGG_LABELS}
+          onChange={(v) => patchCfg({ agg: v })}
+          testid="pivot-agg"
+        />
+      </div>
+      <FieldPicker
+        label="做列头的字段"
+        value={cfg.pivot_field ?? ''}
+        onChange={(v) => patchCfg({ pivot_field: v })}
+        options={upstreamFields}
+        placeholder="如 month"
+        hint="其唯一值成为新列名"
+      />
+      <FieldPicker
+        label="做值的字段"
+        value={cfg.value_field ?? ''}
+        onChange={(v) => patchCfg({ value_field: v })}
+        options={upstreamFields}
+        placeholder="如 amount"
+        hint="按聚合方式填充单元格"
+      />
+      {err && (
+        <div className="flex items-center gap-1 text-[11px] text-[var(--text-danger)]" data-testid="pivot-error">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" className="shrink-0">
+            <circle cx="5" cy="5" r="4" stroke="currentColor" strokeWidth="1.1" />
+            <path d="M5 3v2.4" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+            <circle cx="5" cy="7" r="0.7" fill="currentColor" />
+          </svg>
+          {err}
+        </div>
+      )}
+      <div className="hint">长表转宽表：如按部门×月份汇总金额。sum/count 缺失组合补 0，avg/min/max 缺失组合为空。</div>
+    </div>
+  )
+}
+
+function UnpivotEditor({
+  cfg,
+  patchCfg,
+  upstreamFields,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  upstreamFields: string[]
+}) {
+  const valueFields = cfg.value_fields ?? []
+  const [draft, setDraft] = useState('')
+  const commitDraft = () => {
+    const parts = draft.split(',').map((s: string) => s.trim()).filter(Boolean)
+    if (parts.length === 0) return
+    const next = [...valueFields]
+    for (const p of parts) if (!next.includes(p)) next.push(p)
+    patchCfg({ value_fields: next })
+    setDraft('')
+  }
+  let err: string | null = null
+  if (valueFields.length === 0) err = '需要选择要展开的字段（value_fields）'
+  return (
+    <div className="space-y-2">
+      <Input
+        label="保留字段（逗号分隔，可留空）"
+        value={(cfg.id_fields || []).join(',')}
+        onChange={(v) => patchCfg({ id_fields: v.split(',').map((s: string) => s.trim()).filter(Boolean) })}
+        mono
+        hint="每行展开时原样透传"
+        testid="unpivot-id-fields"
+      />
+      <div className="space-y-1">
+        <div className="text-[11px] font-medium text-[var(--text-2)]">要展开的字段</div>
+        {upstreamFields.length > 0 ? (
+          <FieldPicker
+            label="要展开的字段"
+            value=""
+            onChange={(v) => {
+              if (!v) return
+              const next = [...valueFields]
+              if (!next.includes(v)) next.push(v)
+              patchCfg({ value_fields: next })
+            }}
+            options={upstreamFields.filter((f) => !valueFields.includes(f))}
+            placeholder="选择要展开的列…"
+            hint="点击添加，每个字段展开为一行"
+          />
+        ) : (
+          <input
+            className="input font-mono text-xs"
+            value={draft}
+            placeholder="如 q1（回车添加，逗号分隔多个）"
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                commitDraft()
+              }
+            }}
+            onBlur={commitDraft}
+          />
+        )}
+        {valueFields.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {valueFields.map((f: string) => (
+              <span
+                key={f}
+                className="flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg-card)] px-2 py-1 font-mono text-[11px]"
+              >
+                {f}
+                <button
+                  onClick={() => patchCfg({ value_fields: valueFields.filter((x: string) => x !== f) })}
+                  className="text-[var(--text-3)] hover:text-[var(--text-danger)]"
+                  aria-label={`移除 ${f}`}
+                >
+                  ✕
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <Input
+          label="键列名"
+          value={cfg.key_name ?? 'variable'}
+          onChange={(v) => patchCfg({ key_name: v })}
+          mono
+          testid="unpivot-key-name"
+        />
+        <Input
+          label="值列名"
+          value={cfg.value_name ?? 'value'}
+          onChange={(v) => patchCfg({ value_name: v })}
+          mono
+          testid="unpivot-value-name"
+        />
+      </div>
+      {err && (
+        <div className="flex items-center gap-1 text-[11px] text-[var(--text-danger)]" data-testid="unpivot-error">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" className="shrink-0">
+            <circle cx="5" cy="5" r="4" stroke="currentColor" strokeWidth="1.1" />
+            <path d="M5 3v2.4" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+            <circle cx="5" cy="7" r="0.7" fill="currentColor" />
+          </svg>
+          {err}
+        </div>
+      )}
+      <div className="hint">宽表转长表：多个值列合并为 key/value 对，常用于多季度/多月份指标堆叠。</div>
+    </div>
   )
 }
 
