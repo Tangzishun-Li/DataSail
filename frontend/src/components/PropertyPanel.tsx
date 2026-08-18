@@ -239,6 +239,8 @@ const EXPR_FUNCTIONS: { name: string; desc: string }[] = [
   { name: 'split', desc: '按分隔符拆成列表（默认逗号）' },
   { name: 'join', desc: '列表拼接为字符串' },
   { name: 'substr', desc: '截取子串（1 基，对齐 SQL）' },
+  { name: 'regex_extract', desc: '正则提取（第 group 组，默认 1，group=0 整个匹配）' },
+  { name: 'regex_replace', desc: '正则替换（支持 \\1 反向引用）' },
   { name: 'trim', desc: '去首尾空白（strip 别名）' },
   { name: 'pad_left', desc: '左侧补字符到指定宽度（默认补 0）' },
   { name: 'pad_right', desc: '右侧补字符到指定宽度（默认补空格）' },
