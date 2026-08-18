@@ -2624,7 +2624,7 @@ function TransformEditor({
       )}
 
       {op === 'dedup' && (
-        <Input label="去重字段（逗号分隔，留空=整行）" value={(cfg.dedup_on || []).join(',')} onChange={(v) => patchCfg({ dedup_on: v.split(',').map((s: string) => s.trim()).filter(Boolean) })} mono />
+        <DedupEditor cfg={cfg} patchCfg={patchCfg} />
       )}
 
       {op === 'compute' && (
@@ -2700,6 +2700,77 @@ function TransformEditor({
         <FlattenEditor cfg={cfg} patchCfg={patchCfg} />
       )}
     </>
+  )
+}
+
+/* ---------- Run60-D：dedup 保留策略编辑器 ---------- */
+
+const DEDUP_STRATEGY_OPTIONS = ['first', 'last']
+const DEDUP_STRATEGY_LABELS: Record<string, string> = {
+  first: '保留首行 first',
+  last: '保留尾行 last',
+}
+
+function DedupEditor({
+  cfg,
+  patchCfg,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+}) {
+  const strategy = cfg.dedup_strategy ?? 'first'
+  const orderBy: { field: string; order: string }[] = cfg.dedup_order_by ?? []
+  return (
+    <div className="space-y-2">
+      <Input label="去重字段（逗号分隔，留空=整行）" value={(cfg.dedup_on || []).join(',')} onChange={(v) => patchCfg({ dedup_on: v.split(',').map((s: string) => s.trim()).filter(Boolean) })} mono />
+      <SelectField
+        label="保留策略"
+        value={strategy}
+        options={DEDUP_STRATEGY_OPTIONS}
+        optionLabels={DEDUP_STRATEGY_LABELS}
+        onChange={(v) => patchCfg({ dedup_strategy: v })}
+        testid="dedup-strategy"
+      />
+      {strategy === 'last' && (
+        <div className="space-y-2">
+          <div className="text-[11px] font-medium text-[var(--text-secondary)]">排序依据（决定保留哪条尾行，可选）</div>
+          {(orderBy as { field: string; order: string }[]).map((s: { field: string; order: string }, i: number) => (
+            <div key={i} className="flex items-center gap-1.5">
+              <input
+                className="input flex-1 font-mono text-xs"
+                placeholder="字段名"
+                value={s.field}
+                onChange={(e) => {
+                  const next = [...orderBy]
+                  next[i] = { ...s, field: e.target.value }
+                  patchCfg({ dedup_order_by: next })
+                }}
+              />
+              <Select
+                value={s.order}
+                options={['asc', 'desc']}
+                onChange={(v) => {
+                  const next = [...orderBy]
+                  next[i] = { ...s, order: v }
+                  patchCfg({ dedup_order_by: next })
+                }}
+                optionLabels={{ asc: '升序', desc: '降序' }}
+              />
+              <button
+                onClick={() => patchCfg({ dedup_order_by: orderBy.filter((_: any, idx: number) => idx !== i) })}
+                className="btn btn-danger px-2 py-1 text-[11px]"
+              >
+                删
+              </button>
+            </div>
+          ))}
+          <button onClick={() => patchCfg({ dedup_order_by: [...orderBy, { field: '', order: 'asc' }] })} className="btn w-full justify-center text-[11px]">
+            + 添加排序字段
+          </button>
+          <div className="hint">last 会先按排序依据重排，再保留每组最后一行；留空则按输入顺序保留每组最后一次出现。</div>
+        </div>
+      )}
+    </div>
   )
 }
 
