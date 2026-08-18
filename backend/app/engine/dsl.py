@@ -191,12 +191,12 @@ class SortField(BaseModel):
 
 
 class TransformConfig(BaseModel):
-    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample"]
+    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample", "pivot", "unpivot"]
     # map
     fields: list[MapField] = Field(default_factory=list)
     # filter
     rules: list[FilterRule] = Field(default_factory=list)
-    # aggregate
+    # aggregate / pivot
     group_by: list[str] = Field(default_factory=list)
     aggregations: list[Aggregation] = Field(default_factory=list)
     # dedup
@@ -214,6 +214,23 @@ class TransformConfig(BaseModel):
     n: Optional[int] = None
     pct: Optional[float] = None
     seed: Optional[int] = None
+    # pivot（行转列，Run59-A）：长表转宽表
+    #   group_by    保留列（分组键，与 aggregate 共用字段）
+    #   pivot_field 做列头的字段（其唯一值 → 动态列名）
+    #   value_field 做值的字段（按 agg 聚合填充单元格）
+    #   agg         聚合方式：sum/avg/count/min/max（缺省 sum）
+    pivot_field: str = ""
+    value_field: str = ""
+    agg: Literal["sum", "avg", "count", "min", "max"] = "sum"
+    # unpivot（列转行，Run59-A）：宽表转长表
+    #   id_fields   保留列（每行展开时原样透传）
+    #   value_fields 要展开的列（每列 → 一行 key/value）
+    #   key_name    键列名（缺省 variable）
+    #   value_name  值列名（缺省 value）
+    id_fields: list[str] = Field(default_factory=list)
+    value_fields: list[str] = Field(default_factory=list)
+    key_name: str = "variable"
+    value_name: str = "value"
 
     @model_validator(mode="after")
     def _check_sample(self):
@@ -225,6 +242,22 @@ class TransformConfig(BaseModel):
             raise ValueError("随机抽样的 n 需要是非负整数")
         if self.pct is not None and not (0 <= self.pct <= 100):
             raise ValueError("随机抽样的 pct 需要在 0-100 之间")
+        return self
+
+    @model_validator(mode="after")
+    def _check_pivot_unpivot(self):
+        if self.operation == "pivot":
+            if not self.pivot_field.strip():
+                raise ValueError("行转列 pivot 需要提供做列头的字段（pivot_field）")
+            if not self.value_field.strip():
+                raise ValueError("行转列 pivot 需要提供做值的字段（value_field）")
+        elif self.operation == "unpivot":
+            if not self.value_fields:
+                raise ValueError("列转行 unpivot 需要提供要展开的字段（value_fields）")
+            if not self.key_name.strip():
+                raise ValueError("列转行 unpivot 的键列名（key_name）不能为空")
+            if not self.value_name.strip():
+                raise ValueError("列转行 unpivot 的值列名（value_name）不能为空")
         return self
 
 
