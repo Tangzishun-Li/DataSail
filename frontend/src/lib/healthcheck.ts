@@ -261,6 +261,18 @@ export function checkFlowHealth(dsl: FlowDSL): HealthIssue[] {
           if (typeof sep === 'string' && sep.trim() === '') {
             issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」展开嵌套的分隔符 separator 不能为空` })
           }
+        } else if (op === 'fill') {
+          // Run60-B 空值填充：至少一个字段（与后端 TransformConfig validator 同口径）
+          const fills = cfg.fill_fields ?? []
+          if (!Array.isArray(fills) || fills.length === 0) {
+            issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」空值填充需要至少添加一个字段` })
+          } else {
+            for (const f of fills as Array<{ field?: string }>) {
+              if (!f?.field?.trim()) {
+                issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」空值填充的字段名不能为空` })
+              }
+            }
+          }
         }
         // limit 支持表达式（如 input.top_n）——按参数引用校验
         if (typeof cfg.limit === 'string' && cfg.limit.trim()) {
