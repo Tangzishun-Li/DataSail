@@ -308,6 +308,18 @@ export default function FlowEditorPage() {
     return () => window.clearTimeout(t)
   }, [dsl, searchParams, setSearchParams])
 
+  /* ---------- Run58-B：URL ?testcases=1 —— 运行详情「打开用例集」跳转而来（与
+   * Run56-E ?focus= 同款跨页约定）：自动打开测试用例对话框；处理完清参（replace
+   * 不留历史），刷新不重复触发。无需等 dsl——对话框按 flowId 自己拉取。 */
+  useEffect(() => {
+    if (searchParams.get('testcases') !== '1') return
+    setTestcasesOpen(true)
+    const next = new URLSearchParams(searchParams)
+    next.delete('testcases')
+    setSearchParams(next, { replace: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, setSearchParams])
+
   /* P1-1：数据源列表（画布卡片上把「数据源 #5」换成数据源名称） */
   useEffect(() => {
     dataSourceApi
