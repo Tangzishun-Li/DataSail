@@ -242,6 +242,12 @@ export function checkFlowHealth(dsl: FlowDSL): HealthIssue[] {
           } else if (hasP && (cfg.pct < 0 || cfg.pct > 100)) {
             issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」随机抽样的比例 pct 需要在 0-100 之间` })
           }
+        } else if (op === 'flatten') {
+          // Run59-C 展开嵌套：separator 非空（与后端 TransformConfig validator 同口径）
+          const sep = cfg.flatten_separator ?? '.'
+          if (typeof sep === 'string' && sep.trim() === '') {
+            issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」展开嵌套的分隔符 separator 不能为空` })
+          }
         }
         // limit 支持表达式（如 input.top_n）——按参数引用校验
         if (typeof cfg.limit === 'string' && cfg.limit.trim()) {

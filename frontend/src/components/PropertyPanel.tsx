@@ -2531,7 +2531,7 @@ function JoinEditor({
 
 /* ---------- 转换节点 ---------- */
 
-const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample']
+const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample', 'flatten']
 const OP_LABELS: Record<string, string> = {
   filter: '过滤 filter',
   map: '字段映射 map',
@@ -2541,6 +2541,7 @@ const OP_LABELS: Record<string, string> = {
   sort: '排序 sort',
   limit: '分页 limit',
   sample: '随机抽样 sample',
+  flatten: '展开嵌套 flatten',
 }
 
 function TransformEditor({
@@ -2683,6 +2684,10 @@ function TransformEditor({
       {op === 'sample' && (
         <SampleEditor cfg={cfg} patchCfg={patchCfg} />
       )}
+
+      {op === 'flatten' && (
+        <FlattenEditor cfg={cfg} patchCfg={patchCfg} />
+      )}
     </>
   )
 }
@@ -2740,6 +2745,55 @@ function SampleEditor({
         </div>
       )}
       <div className="hint">n 优先（精确行数）、pct 兜底（按全量行数比例向上取整）；超出全量行数时按全量返回，不报错。</div>
+    </div>
+  )
+}
+
+/* ---------- 展开嵌套 flatten 参数面板（Run59-C） ----------
+ * separator：嵌套键分隔符（默认 .）；数组策略三选一：
+ *   expand = 每个元素一行（笛卡尔展开，无数组字段复制到每行）
+ *   json   = 数组保留为 JSON 字符串（如 "[1, 2]"）
+ *   index  = 列名带下标（tags[0]/tags[1]）
+ */
+const FLATTEN_ARRAY_MODES = [
+  { value: 'expand', label: 'expand 每元素一行' },
+  { value: 'json', label: 'json 保留字符串' },
+  { value: 'index', label: 'index 列带下标' },
+]
+
+function FlattenEditor({
+  cfg,
+  patchCfg,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+}) {
+  const separator = cfg.flatten_separator ?? '.'
+  const arraysMode = cfg.flatten_arrays ?? 'expand'
+  const sepEmpty = separator.trim() === ''
+
+  return (
+    <div className="space-y-2">
+      <Input
+        label="分隔符 separator"
+        value={separator}
+        onChange={(v) => patchCfg({ flatten_separator: v })}
+        mono
+        testid="flatten-separator"
+        error={sepEmpty ? '分隔符不能为空（默认 .）' : null}
+        hint="嵌套键连接符，默认点号（user.name）；自定义如 __ 可防键名冲突"
+      />
+      <Field label="数组策略 arrays">
+        <Segmented
+          value={arraysMode}
+          options={FLATTEN_ARRAY_MODES}
+          onChange={(v) => patchCfg({ flatten_arrays: v })}
+          testIdPrefix="flatten-arrays-mode"
+        />
+      </Field>
+      <div className="hint">
+        expand：数组每元素一行（无数组字段复制到每行）；json：数组整体保留为 JSON 字符串；index：列名带下标（tags[0]）。
+      </div>
     </div>
   )
 }

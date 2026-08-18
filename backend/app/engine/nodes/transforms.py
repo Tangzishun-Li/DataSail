@@ -1,7 +1,8 @@
-'''transform 节点执行器：map / filter / aggregate / dedup / compute / sort / limit / sample。
+'''transform 节点执行器：map / filter / aggregate / dedup / compute / sort / limit / sample / flatten。
 从 nodes.py 拆分（A6 结构优化）。'''
 from __future__ import annotations
 
+import json
 import math
 import operator as _op
 import random
@@ -40,6 +41,8 @@ def execute_transform(cfg: TransformConfig, df: DataFrame, overlay: dict[str, An
         return _transform_limit(limit, cfg.offset, df)
     if op == "sample":
         return _transform_sample(cfg.n, cfg.pct, cfg.seed, df)
+    if op == "flatten":
+        return _transform_flatten(cfg.flatten_separator, cfg.flatten_arrays, df)
     raise ValueError(f"未知 transform 操作: {op}")
 
 
@@ -259,5 +262,110 @@ def _cast(v: Any, cast: str) -> Any:
     if cast == "bool":
         return bool(v) if v is not None else None
     return v
+
+
+def _transform_flatten(separator: str, arrays: str, df: DataFrame) -> DataFrame:
+    """Run59-C：展开嵌套 JSON/数组为扁平行。
+
+    separator 点号分隔嵌套键（"." 默认，自定义如 "__" 防键名冲突）。
+    arrays 数组处理策略：
+      - expand: 数组每个元素一行（笛卡尔展开，无数组字段复制到每行）；
+                多数组同时存在时按最长数组展开，短数组缺位补 None；
+                嵌套数组（数组元素本身是 dict）继续递归展开其内部键；
+                空数组展开为一行（该键值为 None）——保证每行一致性。
+      - json:   数组整体保留为 JSON 字符串（如 "[1, 2]"）。
+      - index:  列名带下标（tags[0]/tags[1]），单行输出。
+
+    Schema 从展平后的首条记录推断（所有键取并集，DataFrame.from_records）。
+    """
+    if not separator.strip():
+        separator = "."
+    out: list[dict[str, Any]] = []
+    for rec in df.records:
+        if arrays == "json":
+            out.append(_flatten_rec_json(rec, separator))
+        elif arrays == "index":
+            out.append(_flatten_rec_index(rec, separator))
+        else:
+            out.extend(_flatten_rec_expand(rec, separator))
+    return DataFrame.from_records(out)
+
+
+def _flatten_rec_json(rec: dict, sep: str) -> dict[str, Any]:
+    """展开为单行；数组保留为 JSON 字符串（json 模式）。"""
+    flat: dict[str, Any] = {}
+
+    def walk(value: Any, prefix: str) -> None:
+        if isinstance(value, dict):
+            for k, v in value.items():
+                key = f"{prefix}{sep}{k}" if prefix else k
+                walk(v, key)
+        elif isinstance(value, list):
+            flat[prefix] = json.dumps(value, ensure_ascii=False)
+        else:
+            flat[prefix] = value
+
+    walk(rec, "")
+    return flat
+
+
+def _flatten_rec_index(rec: dict, sep: str) -> dict[str, Any]:
+    """展开为单行；数组列名带下标（index 模式），如 tags[0]/tags[1]。"""
+    flat: dict[str, Any] = {}
+
+    def walk(value: Any, prefix: str) -> None:
+        if isinstance(value, dict):
+            for k, v in value.items():
+                key = f"{prefix}{sep}{k}" if prefix else k
+                walk(v, key)
+        elif isinstance(value, list):
+            for i, v in enumerate(value):
+                walk(v, f"{prefix}[{i}]")
+        else:
+            flat[prefix] = value
+
+    walk(rec, "")
+    return flat
+
+
+def _flatten_rec_expand(rec: dict, sep: str) -> list[dict[str, Any]]:
+    """展开为多行（expand 模式）：数组元素逐行，无数组字段复制到每行。"""
+    # 找到最大的数组长度（用于对齐多数组笛卡尔展开）
+    max_len = 1
+    for v in rec.values():
+        if isinstance(v, list) and len(v) > max_len:
+            max_len = len(v)
+
+    rows: list[dict[str, Any]] = []
+    for i in range(max_len):
+        flat: dict[str, Any] = {}
+
+        def walk(value: Any, prefix: str, idx: int) -> None:
+            if isinstance(value, dict):
+                for k, v in value.items():
+                    key = f"{prefix}{sep}{k}" if prefix else k
+                    walk(v, key, idx)
+            elif isinstance(value, list):
+                if idx < len(value):
+                    elem = value[idx]
+                    # 数组元素本身是 dict → 继续递归展开（嵌套数组）
+                    if isinstance(elem, dict):
+                        for k, v in elem.items():
+                            key = f"{prefix}{sep}{k}" if prefix else k
+                            walk(v, key, idx)
+                    elif isinstance(elem, list):
+                        # 二维数组：保留为 JSON 字符串（无法二维展开）
+                        flat[prefix] = json.dumps(elem, ensure_ascii=False)
+                    else:
+                        flat[prefix] = elem
+                else:
+                    # 短数组缺位补 None（对齐最长数组）
+                    flat[prefix] = None
+            else:
+                flat[prefix] = value
+
+        walk(rec, "", i)
+        rows.append(flat)
+    return rows
 
 
