@@ -50,7 +50,7 @@ DSL 结构：
 - transform 数据转换：{"operation": "map|filter|aggregate|dedup|compute|sort|limit", ...}
   - map 映射选字段：{"fields": [{"field": "name", "as": "姓名"}]}
   - filter 过滤：{"rules": [{"expr": "amount > 100"}]}（expr 是 Python 表达式，可引用记录字段）
-  - aggregate 聚合：{"group_by": ["product"], "aggregations": [{"field": "amount", "func": "sum", "as": "total"}]}（func: sum|avg|min|max|count|count_distinct）
+  - aggregate 聚合：{"group_by": ["product"], "aggregations": [{"field": "amount", "func": "sum", "as": "total"}]}（func: sum|avg|min|max|count|count_distinct|median|percentile|string_agg|first|last；percentile 可带 percentile_p 0-100，string_agg 可带 separator，first/last 可带 order_by）
   - dedup 去重：{"dedup_on": ["id"]}
   - compute 计算列：{"expressions": [{"as": "gross", "expr": "price * qty"}]}
   - sort 排序：{"sort_by": [{"field": "total", "order": "desc"}]}

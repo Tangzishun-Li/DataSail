@@ -44,7 +44,19 @@ def _aggregate_values(func: str, values: list[Any]) -> Any:
         return min(nums)
     if func == "max":
         return max(nums)
+    if func == "median":
+        return _median(nums)
     raise ValueError(f"未知聚合方式: {func}")
+
+
+def _median(nums: list[float | int]) -> float | int:
+    """排序取中位：奇数取中间，偶数取两中间值均值（保留 6 位）。"""
+    s = sorted(nums)
+    n = len(s)
+    mid = n // 2
+    if n % 2 == 1:
+        return s[mid]
+    return round((s[mid - 1] + s[mid]) / 2, 6)
 
 
 def _chart_group_key(v: Any) -> Any:

@@ -2565,6 +2565,148 @@ const OP_LABELS: Record<string, string> = {
   flatten: '展开嵌套 flatten',
 }
 
+/* Run60-A：聚合函数白名单（与 backend/app/engine/dsl.py Aggregation.func 对齐） */
+const AGG_FUNCS = [
+  'sum', 'avg', 'min', 'max', 'count', 'count_distinct',
+  'median', 'percentile', 'string_agg', 'first', 'last',
+]
+const AGG_FUNC_LABELS: Record<string, string> = {
+  sum: '求和 sum',
+  avg: '平均 avg',
+  min: '最小 min',
+  max: '最大 max',
+  count: '计数 count（非空行数）',
+  count_distinct: '去重计数 count_distinct',
+  median: '中位数 median',
+  percentile: '分位数 percentile（需 p 值）',
+  string_agg: '拼接 string_agg（需分隔符）',
+  first: '首值 first（配合排序）',
+  last: '尾值 last（配合排序）',
+}
+
+/* Run60-A：聚合节点表格式配置面板（字段 / 函数 / 别名 + 函数专属参数） */
+function AggregatePanel({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void }) {
+  const aggs = (cfg.aggregations ?? []) as Array<Record<string, any>>
+  const setAgg = (i: number, p: Record<string, any>) => {
+    const next = aggs.map((a, idx) => (idx === i ? { ...a, ...p } : a))
+    patchCfg({ aggregations: next })
+  }
+  const addAgg = () => patchCfg({ aggregations: [...aggs, { field: '', func: 'sum', as: '' }] })
+  const removeAgg = (i: number) => patchCfg({ aggregations: aggs.filter((_, idx) => idx !== i) })
+  return (
+    <div className="space-y-2">
+      <Input
+        label="分组字段（逗号分隔，留空=全表单组）"
+        value={(cfg.group_by || []).join(',')}
+        onChange={(v) => patchCfg({ group_by: v.split(',').map((s: string) => s.trim()).filter(Boolean) })}
+        mono
+      />
+      <div>
+        <div className="mb-1.5 flex items-center justify-between">
+          <span className="label !mb-0">聚合项</span>
+          <button onClick={addAgg} className="btn px-2 py-1 text-[11px]">+ 添加聚合</button>
+        </div>
+        {aggs.length === 0 && <div className="hint">至少一个聚合项，如 {"{"} field: amount, func: sum, as: total {"}"}</div>}
+        <div className="space-y-1.5">
+          {aggs.map((a, i) => (
+            <div key={i} className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2">
+              <div className="flex items-center gap-1.5">
+                <input
+                  className="input min-w-0 flex-1 font-mono text-xs"
+                  placeholder="字段名"
+                  value={a.field ?? ''}
+                  onChange={(e) => setAgg(i, { field: e.target.value })}
+                />
+                <Select
+                  value={a.func ?? 'sum'}
+                  options={AGG_FUNCS}
+                  optionLabels={AGG_FUNC_LABELS}
+                  onChange={(v) => setAgg(i, { func: v })}
+                  mono
+                />
+                <button onClick={() => removeAgg(i)} className="btn btn-danger px-2 py-1 text-[11px]" title="删除聚合">删</button>
+              </div>
+              <input
+                className="input mt-1.5 w-full text-xs"
+                placeholder="输出别名（可选，默认 func_字段）"
+                value={a.as ?? ''}
+                onChange={(e) => setAgg(i, { as: e.target.value })}
+              />
+              {a.func === 'percentile' && (
+                <div className="mt-1.5 grid grid-cols-2 items-center gap-1.5">
+                  <span className="hint">分位点 p（0-100）</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    className="input text-xs"
+                    value={a.percentile_p ?? 50}
+                    onChange={(e) => setAgg(i, { percentile_p: Number(e.target.value) })}
+                  />
+                </div>
+              )}
+              {a.func === 'string_agg' && (
+                <div className="mt-1.5 grid grid-cols-2 items-center gap-1.5">
+                  <span className="hint">分隔符（默认逗号）</span>
+                  <input
+                    className="input text-xs"
+                    value={a.separator ?? ','}
+                    onChange={(e) => setAgg(i, { separator: e.target.value })}
+                  />
+                </div>
+              )}
+              {(a.func === 'first' || a.func === 'last') && (
+                <div className="mt-1.5 space-y-1">
+                  <div className="hint">组内排序（可选；留空 = 按输入顺序取）</div>
+                  {((a.order_by ?? []) as Array<Record<string, any>>).map((s: Record<string, any>, j: number) => (
+                    <div key={j} className="flex items-center gap-1.5">
+                      <input
+                        className="input min-w-0 flex-1 font-mono text-xs"
+                        placeholder="排序字段"
+                        value={s.field ?? ''}
+                        onChange={(e) => {
+                          const next = [...((a.order_by ?? []) as Array<Record<string, any>>)]
+                          next[j] = { ...s, field: e.target.value }
+                          setAgg(i, { order_by: next })
+                        }}
+                      />
+                      <Select
+                        value={s.order ?? 'asc'}
+                        options={['asc', 'desc']}
+                        optionLabels={{ asc: '升序', desc: '降序' }}
+                        onChange={(v) => {
+                          const next = [...((a.order_by ?? []) as Array<Record<string, any>>)]
+                          next[j] = { ...s, order: v }
+                          setAgg(i, { order_by: next })
+                        }}
+                      />
+                      <button
+                        onClick={() => setAgg(i, { order_by: ((a.order_by ?? []) as Array<Record<string, any>>).filter((_: any, idx: number) => idx !== j) })}
+                        className="btn btn-danger px-2 py-1 text-[11px]"
+                      >
+                        删
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    onClick={() => setAgg(i, { order_by: [...((a.order_by ?? []) as Array<Record<string, any>>), { field: '', order: 'asc' }] })}
+                    className="btn w-full justify-center text-[11px]"
+                  >
+                    + 添加排序字段
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="hint">
+        func: {AGG_FUNCS.join(' / ')}；percentile 用 percentile_p（0-100，默认 50），string_agg 用 separator，first/last 用 order_by。
+      </div>
+    </div>
+  )
+}
+
 function TransformEditor({
   cfg,
   patchCfg,
@@ -2627,17 +2769,7 @@ function TransformEditor({
       )}
 
       {op === 'aggregate' && (
-        <>
-          <Input label="分组字段（逗号分隔）" value={(cfg.group_by || []).join(',')} onChange={(v) => patchCfg({ group_by: v.split(',').map((s: string) => s.trim()).filter(Boolean) })} mono />
-          <JsonArea
-            label="聚合"
-            value={cfg.aggregations ?? []}
-            onChange={(v) => patchCfg({ aggregations: v })}
-            rows={6}
-            placeholder='[{"field": "amount", "func": "sum", "as": "total"}]'
-            hint="func: sum/avg/min/max/count/count_distinct"
-          />
-        </>
+        <AggregatePanel cfg={cfg} patchCfg={patchCfg} />
       )}
 
       {op === 'dedup' && (
@@ -3752,13 +3884,14 @@ const CHART_TYPE_LABELS: Record<string, string> = {
   line: '折线图 line',
   pie: '饼图 pie',
 }
-const AGG_OPTIONS = ['sum', 'avg', 'count', 'min', 'max']
+const AGG_OPTIONS = ['sum', 'avg', 'count', 'min', 'max', 'median']
 const AGG_LABELS: Record<string, string> = {
   sum: '求和 sum',
   avg: '平均 avg',
   count: '计数 count（非空行数）',
   min: '最小 min',
   max: '最大 max',
+  median: '中位数 median',
 }
 
 /** 静态收集上游节点的输出字段（沿入边 + join 左/右表引用），作为图表字段的下拉提示。
