@@ -2550,7 +2550,7 @@ function JoinEditor({
 
 /* ---------- 转换节点 ---------- */
 
-const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample', 'pivot', 'unpivot', 'flatten']
+const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample', 'pivot', 'unpivot', 'flatten', 'fill']
 const OP_LABELS: Record<string, string> = {
   filter: '过滤 filter',
   map: '字段映射 map',
@@ -2563,6 +2563,7 @@ const OP_LABELS: Record<string, string> = {
   pivot: '行转列 pivot',
   unpivot: '列转行 unpivot',
   flatten: '展开嵌套 flatten',
+  fill: '空值填充 fill',
 }
 
 /* Run60-A：聚合函数白名单（与 backend/app/engine/dsl.py Aggregation.func 对齐） */
@@ -2847,6 +2848,9 @@ function TransformEditor({
       )}
       {op === 'flatten' && (
         <FlattenEditor cfg={cfg} patchCfg={patchCfg} />
+      )}
+      {op === 'fill' && (
+        <FillEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
       )}
     </>
   )
@@ -3141,6 +3145,127 @@ function FlattenEditor({
       <div className="hint">
         expand：数组每元素一行（无数组字段复制到每行）；json：数组整体保留为 JSON 字符串；index：列名带下标（tags[0]）。
       </div>
+    </div>
+  )
+}
+
+/* ---------- 空值填充 fill 参数面板（Run60-B） ----------
+ * 整列级空值填充，与 coalesce/ifnull 的表达式级单值不同维度：
+ * 每列一条 { field, strategy, value }。
+ *   value   用户指定常量（value 输入框；字符串/数字原样入 DSL，null/空 = 不填）
+ *   ffill   前值填充（pad：沿用最近一个非空值，开头连续空保持空）
+ *   bfill   后值填充（backfill：沿用之后最近一个非空值，结尾连续空保持空）
+ *   mean    列均值（仅数值列，全空列保持空）
+ *   median  列中位数（仅数值列，全空列保持空）
+ */
+const FILL_STRATEGIES = [
+  { value: 'value', label: '常量 value' },
+  { value: 'ffill', label: '前值 ffill' },
+  { value: 'bfill', label: '后值 bfill' },
+  { value: 'mean', label: '均值 mean' },
+  { value: 'median', label: '中位数 median' },
+]
+
+function FillEditor({
+  cfg,
+  patchCfg,
+  upstreamFields,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  upstreamFields: string[]
+}) {
+  const fillFields = cfg.fill_fields ?? []
+  const update = (i: number, p: Record<string, any>) => {
+    const next = [...fillFields]
+    next[i] = { ...(next[i] ?? {}), ...p }
+    patchCfg({ fill_fields: next })
+  }
+  const remove = (i: number) => {
+    patchCfg({ fill_fields: fillFields.filter((_: any, idx: number) => idx !== i) })
+  }
+  const addRow = () => {
+    patchCfg({ fill_fields: [...fillFields, { field: '', strategy: 'value', value: '' }] })
+  }
+  const err = fillFields.length === 0 ? '至少添加一个字段' : null
+
+  return (
+    <div className="space-y-2">
+      {fillFields.map((s: { field?: string; strategy?: string; value?: any }, i: number) => {
+        const strategy = s.strategy ?? 'value'
+        const fieldEmpty = !String(s.field ?? '').trim()
+        return (
+          <div key={i} className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2 space-y-2">
+            <div className="flex items-center gap-1.5">
+              <FieldPicker
+                label="字段"
+                value={s.field ?? ''}
+                onChange={(v) => update(i, { field: v })}
+                options={upstreamFields}
+                placeholder="如 amount"
+              />
+              <button
+                onClick={() => remove(i)}
+                className="btn btn-danger px-2 py-1 text-[11px] self-end"
+                aria-label={`移除填充规则 ${i + 1}`}
+              >
+                删
+              </button>
+            </div>
+            <Field label="策略 strategy">
+              <Segmented
+                value={strategy as any}
+                options={FILL_STRATEGIES}
+                onChange={(v) => update(i, { strategy: v })}
+                testIdPrefix={`fill-strategy-${i}`}
+              />
+            </Field>
+            {strategy === 'value' && (
+              <Input
+                label="填充常量 value"
+                value={s.value ?? ''}
+                onChange={(v) => update(i, { value: v })}
+                mono
+                testid={`fill-value-${i}`}
+                placeholder="如 0 / 未知 / 2026-01-01"
+                hint="留空 = 不填充；数字按数字类型写入"
+              />
+            )}
+            {strategy !== 'value' && (
+              <div className="hint">
+                {strategy === 'ffill' && '前值填充：空值沿用最近一个非空值；开头连续空保持空。'}
+                {strategy === 'bfill' && '后值填充：空值沿用之后最近一个非空值；结尾连续空保持空。'}
+                {strategy === 'mean' && '列均值填充：仅数值列参与计算，全空列保持空。'}
+                {strategy === 'median' && '列中位数填充：仅数值列参与计算，全空列保持空。'}
+              </div>
+            )}
+            {fieldEmpty && (
+              <div className="flex items-center gap-1 text-[11px] text-[var(--text-danger)]" data-testid={`fill-error-${i}`}>
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" className="shrink-0">
+                  <circle cx="5" cy="5" r="4" stroke="currentColor" strokeWidth="1.1" />
+                  <path d="M5 3v2.4" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+                  <circle cx="5" cy="7" r="0.7" fill="currentColor" />
+                </svg>
+                字段名不能为空
+              </div>
+            )}
+          </div>
+        )
+      })}
+      <button onClick={addRow} className="btn w-full justify-center text-[11px]">
+        + 添加填充字段
+      </button>
+      {err && (
+        <div className="flex items-center gap-1 text-[11px] text-[var(--text-danger)]" data-testid="fill-error">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" className="shrink-0">
+            <circle cx="5" cy="5" r="4" stroke="currentColor" strokeWidth="1.1" />
+            <path d="M5 3v2.4" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+            <circle cx="5" cy="7" r="0.7" fill="currentColor" />
+          </svg>
+          {err}
+        </div>
+      )}
+      <div className="hint">整列级空值填充：value 填常量、ffill 沿前值、bfill 沿后值、mean/median 用列统计值；支持多列，行序不变。</div>
     </div>
   )
 }
