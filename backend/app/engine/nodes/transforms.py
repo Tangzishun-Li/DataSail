@@ -1,4 +1,4 @@
-'''transform 节点执行器：map / filter / aggregate / dedup / compute / sort / limit / sample / pivot / unpivot / flatten。
+'''transform 节点执行器：map / filter / aggregate / dedup / compute / sort / limit / sample / pivot / unpivot / flatten / fill。
 从 nodes.py 拆分（A6 结构优化）。'''
 from __future__ import annotations
 
@@ -7,10 +7,11 @@ import math
 import operator as _op
 import random
 from functools import cmp_to_key
+from statistics import median as _median
 from typing import Any
 
 from ..dsl import (
-    Aggregation, DataFrame, FilterRule, MapField, SortField, TransformConfig,
+    Aggregation, DataFrame, FillSpec, FilterRule, MapField, SortField, TransformConfig,
 )
 from .common import _apply_expressions, resolve_value, safe_eval
 
@@ -47,6 +48,8 @@ def execute_transform(cfg: TransformConfig, df: DataFrame, overlay: dict[str, An
         return _transform_unpivot(cfg.id_fields, cfg.value_fields, cfg.key_name, cfg.value_name, df)
     if op == "flatten":
         return _transform_flatten(cfg.flatten_separator, cfg.flatten_arrays, df)
+    if op == "fill":
+        return _transform_fill(cfg.fill_fields, df)
     raise ValueError(f"未知 transform 操作: {op}")
 
 
@@ -451,6 +454,94 @@ def _transform_dedup(dedup_on: list[str], df: DataFrame) -> DataFrame:
             seen.add(key)
             out.append(rec)
     return DataFrame.from_records(out)
+
+
+# ---------- Run60-B：fill 空值填充 ----------
+
+
+def _transform_fill(fill_fields: list[FillSpec], df: DataFrame) -> DataFrame:
+    """整列级空值填充（Run60-B）。
+
+    与 coalesce/ifnull 的表达式级单值不同，fill 是整列级操作：
+    对 fill_fields 中声明的每一列按 strategy 填充空值（None）。
+
+    strategy:
+      - value  用户指定常量（spec.value，任意 JSON 标量，None 视为「不填」）
+      - ffill  前值填充（pad）：沿用最近一个非空值；开头连续空保持 None
+      - bfill  后值填充（backfill）：沿用之后最近一个非空值；结尾连续空保持 None
+      - mean   列均值（仅数值列参与计算，非数值全忽略；全空列保持 None）
+      - median 列中位数（仅数值列；全空列保持 None；偶数个取中间两数均值）
+
+    未出现在 fill_fields 中的列原样保留。行序与输入一致（原地改写，无排序）。
+    空输入返回空帧。
+    """
+    if not fill_fields or not df.records:
+        return df
+    records = [dict(r) for r in df.records]
+    for spec in fill_fields:
+        field = spec.field
+        if field not in records[0]:
+            continue
+        strategy = spec.strategy
+        if strategy == "value":
+            if spec.value is None:
+                continue  # 填充常量 None 无意义，跳过
+            for rec in records:
+                if rec.get(field) is None:
+                    rec[field] = spec.value
+        elif strategy == "ffill":
+            _fill_ffill(records, field)
+        elif strategy == "bfill":
+            _fill_bfill(records, field)
+        elif strategy == "mean":
+            _fill_stat(records, field, mode="mean")
+        elif strategy == "median":
+            _fill_stat(records, field, mode="median")
+    return DataFrame.from_records(records)
+
+
+def _fill_ffill(records: list[dict], field: str) -> None:
+    """前值填充：None 处沿用最近一个非空值；开头连续空保持 None。"""
+    last = None
+    for rec in records:
+        v = rec.get(field)
+        if v is None:
+            rec[field] = last
+        else:
+            last = v
+
+
+def _fill_bfill(records: list[dict], field: str) -> None:
+    """后值填充：None 处沿用之后最近一个非空值；结尾连续空保持 None。"""
+    next_val = None
+    for rec in reversed(records):
+        v = rec.get(field)
+        if v is None:
+            rec[field] = next_val
+        else:
+            next_val = v
+
+
+def _fill_stat(records: list[dict], field: str, mode: str) -> None:
+    """均值/中位数填充：仅数值列参与，全空列保持 None。
+
+    数值判定：int / float（bool 是 int 子类，单独排除，避免把 True/False
+    当 1/0 参与统计）。混合列（数值 + 字符串）同样只统计数值部分。
+    """
+    vals = [
+        v for r in records
+        if (v := r.get(field)) is not None
+        and isinstance(v, (int, float)) and not isinstance(v, bool)
+    ]
+    if not vals:
+        return  # 全空 / 全非数值：无法统计，保持 None
+    if mode == "mean":
+        stat = round(sum(vals) / len(vals), 6)
+    else:
+        stat = round(_median(vals), 6)
+    for rec in records:
+        if rec.get(field) is None:
+            rec[field] = stat
 
 
 def _cast(v: Any, cast: str) -> Any:
