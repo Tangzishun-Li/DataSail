@@ -1416,6 +1416,8 @@ export const scheduleApi = {
   runNow: (id: number) => api(`/api/schedules/${id}/run`, { method: 'POST' }),
   duplicate: (id: number) => api<ScheduleItem>(`/api/schedules/${id}/duplicate`, { method: 'POST' }),
   runs: (id: number, limit = 20) => api<ScheduleRun[]>(`/api/schedules/${id}/runs?limit=${limit}`),
+  // Run59-D：单调度窗口内成功率统计（days 仅 7|30，白名单服务端校验）
+  stats: (id: number, days = 7) => api<ScheduleStats>(`/api/schedules/${id}/stats?days=${days}`),
   // Run20-D：cron 下次运行预览（未来 3 次触发时间，可指定时区 tz，默认 Asia/Shanghai）
   nextRuns: (cron: string, tz?: string) => {
     const p = new URLSearchParams({ cron })

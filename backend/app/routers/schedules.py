@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from statistics import mean
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import case, func, or_, select
@@ -835,3 +837,92 @@ def schedule_runs(
         }
         for r in rows
     ]
+
+
+# ---------- Run59-D：调度任务成功率统计（per-schedule 聚合） ----------
+
+# 统计窗口白名单：仅 7/30 天（含今天），其余 422（与 stats.ALLOWED_DAYS 分域：调度卡只需近 7/30 两档）
+SCHEDULE_STATS_ALLOWED_DAYS = (7, 30)
+
+
+@router.get("/{schedule_id}/stats")
+def schedule_stats(
+    schedule_id: int,
+    days: int = Query(default=7, ge=1, le=90, description="统计窗口（近 N 天，含今天；仅支持 7/30，其余 422）"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run59-D：单个调度的窗口内成功率统计（列表「成功率卡片」数据源）。
+
+    - 归属隔离：get_owned_or_404（普通用户只能查自己流程的调度，管理员全量；
+      不存在/无权统一 404，与列表/历史运行同口径）；
+    - 计算口径：窗口内 source=schedule 且 schedule_id 精确匹配的 flow_runs；
+      status=ok 为成功（与 _run_stats_map / 上次运行徽标同口径）；
+    - 窗口为「上海自然日」口径（与 stats 模块一致）：start = 今天零点（上海）前推
+      days-1 天；SQLite 列存 naive UTC，取 UTC 口径宽松下限过滤（避免 tz 比较）；
+    - 返回 {total_runs, success, failed, rate_limited, success_rate, avg_duration_ms,
+      last_failure_at}。success_rate = success/total（0~1，无运行 0）；
+      failed = 非 ok/rate_limited/running 的终态（error/cancelled），running 只计入
+      total_runs 不计成败（与监控页同口径）；last_failure_at = 窗口内最近一次
+      status=error 的 created_at（无失败 null）。
+    """
+    if days not in SCHEDULE_STATS_ALLOWED_DAYS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"days 仅支持 {'/'.join(map(str, SCHEDULE_STATS_ALLOWED_DAYS))}（收到 {days}）",
+        )
+    s = get_owned_or_404(db, FlowSchedule, schedule_id, user)
+    sh = ZoneInfo("Asia/Shanghai")
+    now_utc = datetime.now(timezone.utc)
+    today_sh = now_utc.astimezone(sh).date()
+    window_start = today_sh - timedelta(days=days - 1)
+    # SQLite 列存 naive UTC；取 UTC 口径的宽松下限（今天上海零点 = 昨天 16:00 UTC，
+    # 再减 1 天余量覆盖窗口内最晚的上海自然日），过滤后按上海自然日精确判定
+    start_naive = now_utc.replace(tzinfo=None) - timedelta(days=days + 1)
+
+    rows = (
+        db.query(FlowRun)
+        .filter(
+            FlowRun.source == "schedule",
+            FlowRun.schedule_id == s.id,
+            FlowRun.created_at >= start_naive,
+        )
+        .order_by(FlowRun.created_at.desc(), FlowRun.id.desc())
+        .all()
+    )
+
+    total_runs = success = failed = rate_limited = 0
+    durations: list[int] = []
+    last_failure_at: str | None = None
+    for r in rows:
+        if r.created_at is None:
+            continue
+        d = r.created_at.replace(tzinfo=timezone.utc).astimezone(sh).date()
+        if d < window_start or d > today_sh:
+            continue  # 窗口边界外的（含未来脏数据）不计入
+        total_runs += 1
+        if r.status == "running":
+            continue  # 未终态：计入 total 不计成败（与监控页口径一致）
+        durations.append(r.duration_ms or 0)
+        if r.status == "ok":
+            success += 1
+        elif r.status == "rate_limited":
+            rate_limited += 1
+        else:  # error / cancelled 及其他非成功态 → failed
+            failed += 1
+            if r.status == "error" and last_failure_at is None:
+                last_failure_at = r.created_at.isoformat()
+
+    return {
+        "schedule_id": s.id,
+        "days": days,
+        "window_start": window_start.isoformat(),
+        "window_end": today_sh.isoformat(),
+        "total_runs": total_runs,
+        "success": success,
+        "failed": failed,
+        "rate_limited": rate_limited,
+        "success_rate": round(success / total_runs, 4) if total_runs else 0,
+        "avg_duration_ms": round(mean(durations)) if durations else 0,
+        "last_failure_at": last_failure_at,
+    }
