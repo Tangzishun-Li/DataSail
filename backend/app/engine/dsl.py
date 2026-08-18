@@ -201,6 +201,14 @@ class TransformConfig(BaseModel):
     aggregations: list[Aggregation] = Field(default_factory=list)
     # dedup
     dedup_on: list[str] = Field(default_factory=list)
+    # dedup 保留策略（Run60-D）：first = 保留首行（原行为，输入序输出）；
+    # last = 保留尾行。dedup_order_by 为 last 时的排序依据（SortField 列表，
+    # 多字段按顺序生效）：先按 order_by 排序再取每组最后一行（升序取组内
+    # 最大、降序取组内最小）；order_by 为空时按输入顺序保留每组最后一次出现。
+    # first 策略忽略 dedup_order_by。两组输出皆按各组首见序（pandas
+    # drop_duplicates(keep=first/last) 语义）。
+    dedup_strategy: Literal["first", "last"] = "first"
+    dedup_order_by: list[SortField] = Field(default_factory=list)
     # compute
     expressions: list[ComputeExpr] = Field(default_factory=list)
     # sort
