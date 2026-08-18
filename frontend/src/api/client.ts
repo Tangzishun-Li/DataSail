@@ -633,6 +633,35 @@ export const dataSourceApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  // ---------- Run58-A 数据源定义导出 / 导入 JSON（迁移完整性——密码密文不随包） ----------
+  /** 导出数据源定义 JSON（datasources.json）——连接参数全量，密码/密文绝不随包，password_configured 仅记「有没有」 */
+  exportDatasources: async () => {
+    const res = await fetch(`${getApiBase()}/api/datasources/export`, {
+      headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {},
+    })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        detail = (await res.json()).detail || detail
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(res.status, detail)
+    }
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'datasources.json'
+    a.click()
+    URL.revokeObjectURL(url)
+  },
+  /** 导入数据源定义 JSON（接受 export 形状或 {datasources:[...]}）：逐条重建、名称冲突加「（导入）」后缀、密码不落库 */
+  importDatasources: (payload: unknown) =>
+    api<{ imported: number; skipped: { name: string; reason: string }[]; warnings: { name: string; reason: string }[] }>(
+      '/api/datasources/import',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
 }
 
 /** Run 13：Excel/CSV 文件资产（excel_source 节点数据来源） */
