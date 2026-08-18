@@ -15,7 +15,7 @@ from app.engine.nodes import (
 )
 from app.engine.dsl import (
     Aggregation, BranchConfig, ChartConfig, ChartSeries, ComputeExpr, FilterRule, JoinConfig, MapField,
-    OutputConfig, OutputField, SqlSourceConfig, StartConfig, TransformConfig,
+    OutputConfig, OutputField, SortField, SqlSourceConfig, StartConfig, TransformConfig,
 )
 from app.engine.validator import DslValidationError, topological_order, validate
 
@@ -152,6 +152,152 @@ def test_transform_aggregate():
     assert by_user[1]["avg_amt"] == 75.0
     assert by_user[1]["cnt"] == 2
     assert by_user[2]["total"] == 300
+
+
+def test_transform_aggregate_median():
+    """median：排序取中位（奇数取中间，偶数取两中间值均值）。"""
+    df = DataFrame.from_records(
+        [
+            {"g": "a", "v": 10},
+            {"g": "a", "v": 30},
+            {"g": "a", "v": 20},
+            {"g": "b", "v": 5},
+            {"g": "b", "v": 15},
+            {"g": "b", "v": None},
+            {"g": "c", "v": None},
+        ]
+    )
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[Aggregation(field="v", func="median", as_="med")],
+    )
+    out = execute_transform(cfg, df)
+    by_g = {r["g"]: r["med"] for r in out.records}
+    assert by_g["a"] == 20.0       # 奇数：中间值
+    assert by_g["b"] == 10.0       # 偶数：(5+15)/2
+    assert by_g["c"] is None       # 全空组回退 None
+
+
+def test_transform_aggregate_percentile():
+    """percentile：线性插值分位（numpy 式 linear），p=0/p=50/p=100 边界。"""
+    df = DataFrame.from_records(
+        [
+            {"g": "a", "v": 10},
+            {"g": "a", "v": 20},
+            {"g": "a", "v": 30},
+            {"g": "a", "v": 40},
+        ]
+    )
+    # 4 个数：p=25 → idx=0.75 → 10 + (20-10)*0.75 = 17.5
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[
+            Aggregation(field="v", func="percentile", as_="p25", percentile_p=25),
+            Aggregation(field="v", func="percentile", as_="p50", percentile_p=50),
+            Aggregation(field="v", func="percentile", as_="p0", percentile_p=0),
+            Aggregation(field="v", func="percentile", as_="p100", percentile_p=100),
+        ],
+    )
+    out = execute_transform(cfg, df)
+    row = out.records[0]
+    assert row["p25"] == 17.5
+    assert row["p50"] == 25.0
+    assert row["p0"] == 10
+    assert row["p100"] == 40
+
+
+def test_transform_aggregate_string_agg():
+    """string_agg：按分组拼接字段（默认逗号；自定义分隔符；跳过 None）。"""
+    df = DataFrame.from_records(
+        [
+            {"g": "a", "tag": "x"},
+            {"g": "a", "tag": "y"},
+            {"g": "a", "tag": None},
+            {"g": "b", "tag": "z"},
+        ]
+    )
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[
+            Aggregation(field="tag", func="string_agg", as_="tags"),
+            Aggregation(field="tag", func="string_agg", as_="tags2", separator=" | "),
+        ],
+    )
+    out = execute_transform(cfg, df)
+    by_g = {r["g"]: r for r in out.records}
+    assert by_g["a"]["tags"] == "x,y"      # 默认逗号，None 跳过
+    assert by_g["a"]["tags2"] == "x | y"
+    assert by_g["b"]["tags"] == "z"
+    # 全空组回退 None
+    df2 = DataFrame.from_records([{"g": "c", "tag": None}])
+    out2 = execute_transform(
+        TransformConfig(operation="aggregate", group_by=["g"], aggregations=[Aggregation(field="tag", func="string_agg", as_="tags")]),
+        df2,
+    )
+    assert out2.records[0]["tags"] is None
+
+
+def test_transform_aggregate_first_last():
+    """first/last：缺省按输入顺序；order_by 升/降序 + None 恒排最后 + 多字段排序。"""
+    df = DataFrame.from_records(
+        [
+            {"g": "a", "v": "c1", "seq": 2},
+            {"g": "a", "v": "c2", "seq": 1},
+            {"g": "a", "v": "c3", "seq": None},
+            {"g": "a", "v": "c4", "seq": 3},
+            {"g": "b", "v": "x"},
+        ]
+    )
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[
+            Aggregation(field="v", func="first", as_="f_default"),
+            Aggregation(field="v", func="last", as_="l_default"),
+            Aggregation(field="v", func="first", as_="f_seq", order_by=[SortField(field="seq", order="asc")]),
+            Aggregation(field="v", func="last", as_="l_seq", order_by=[SortField(field="seq", order="asc")]),
+            Aggregation(field="v", func="first", as_="f_seq_desc", order_by=[SortField(field="seq", order="desc")]),
+        ],
+    )
+    out = execute_transform(cfg, df)
+    by_g = {r["g"]: r for r in out.records}
+    # 无 order_by：输入顺序
+    assert by_g["a"]["f_default"] == "c1"
+    assert by_g["a"]["l_default"] == "c4"
+    # 按 seq 升序（None 排最后）：c2(1) → c1(2) → c4(3) → c3(None)
+    assert by_g["a"]["f_seq"] == "c2"
+    assert by_g["a"]["l_seq"] == "c3"
+    # 按 seq 降序（None 仍排最后）：c4(3) → c1(2) → c2(1) → c3(None)
+    assert by_g["a"]["f_seq_desc"] == "c4"
+    # 单条组：first=last
+    assert by_g["b"]["f_default"] == "x"
+    assert by_g["b"]["l_default"] == "x"
+
+
+def test_transform_aggregate_first_last_multi_key():
+    """first/last 多字段排序：先主键后次键（与 sort 节点语义一致）。"""
+    df = DataFrame.from_records(
+        [
+            {"g": "a", "v": "p1", "k1": 1, "k2": 9},
+            {"g": "a", "v": "p2", "k1": 1, "k2": 3},
+            {"g": "a", "v": "p3", "k1": 2, "k2": 5},
+        ]
+    )
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[
+            Aggregation(field="v", func="first", as_="f", order_by=[SortField(field="k1"), SortField(field="k2")]),
+            Aggregation(field="v", func="last", as_="l", order_by=[SortField(field="k1"), SortField(field="k2")]),
+        ],
+    )
+    out = execute_transform(cfg, df)
+    row = out.records[0]
+    assert row["f"] == "p2"  # k1=1,k2=3 最小
+    assert row["l"] == "p3"  # k1=2 最大
 
 
 def test_transform_dedup():
@@ -1144,6 +1290,19 @@ def test_chart_string_numbers_coerced():
         df,
     )
     assert out["chart"]["series"][0]["values"] == [1500, None]
+
+
+def test_chart_aggregate_median():
+    """图表节点聚合方式新增 median：奇数取中间，偶数取均值。"""
+    df = DataFrame.from_records(
+        [{"g": "a", "v": 10}, {"g": "a", "v": 30}, {"g": "a", "v": 20}, {"g": "b", "v": 5}, {"g": "b", "v": 15}]
+    )
+    out = execute_chart(
+        ChartConfig(chart_type="bar", x_field="g", series=[ChartSeries(field="v")], aggregate="median"),
+        df,
+    )
+    values = out["chart"]["series"][0]["values"]
+    assert dict(zip(out["chart"]["x_values"], values)) == {"a": 20, "b": 10.0}
 
 
 
