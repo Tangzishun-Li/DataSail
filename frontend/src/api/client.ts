@@ -1184,8 +1184,10 @@ export const webhookApi = {
   deliveryDetail: (flowId: number, deliveryId: number) =>
     api<WebhookDeliveryDetail>(`/api/flows/${flowId}/webhook/deliveries/${deliveryId}`),
   /** Run49-E：投递统计（健康度总览）——成功率/总次数/平均耗时/最近 24h 小计/
-   * 最近失败时间/连续失败计数（熔断预警）。尚未生成 Webhook → 404。 */
-  stats: (flowId: number) => api<WebhookStats>(`/api/flows/${flowId}/webhook/stats`),
+   * 最近失败时间/连续失败计数（熔断预警）。尚未生成 Webhook → 404。
+   * Run58-C：days=7|30 控制按天趋势窗口（其余值后端 422）。 */
+  stats: (flowId: number, days: '7' | '30' = '7') =>
+    api<WebhookStats>(`/api/flows/${flowId}/webhook/stats?days=${days}`),
   /** Run55-C：投递记录导出 CSV（归档/交接核对用）——全量不分页（新 → 旧），
    * 后端 limit 兜底（默认 1 万行，超出截断带 X-DataSail-Export-Truncated 头），
    * utf-8-sig BOM（Excel 直接打开）。返回原始 Response 供 blob 下载；
