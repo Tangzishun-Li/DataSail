@@ -191,7 +191,7 @@ class SortField(BaseModel):
 
 
 class TransformConfig(BaseModel):
-    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample"]
+    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample", "flatten"]
     # map
     fields: list[MapField] = Field(default_factory=list)
     # filter
@@ -214,17 +214,26 @@ class TransformConfig(BaseModel):
     n: Optional[int] = None
     pct: Optional[float] = None
     seed: Optional[int] = None
+    # flatten（Run59-C：展开嵌套 JSON/数组）：flatten_separator 点号分隔嵌套键
+    # （"." 默认；自定义如 "__" 防键名冲突）；flatten_arrays 数组处理策略：
+    #   expand = 每个元素一行（笛卡尔展开，无数组的字段复制到每行）
+    #   json   = 数组整体保留为 JSON 字符串（如 "[1, 2]"）
+    #   index  = 列名带下标（tags[0]/tags[1]）
+    flatten_separator: str = "."
+    flatten_arrays: Literal["expand", "json", "index"] = "expand"
 
     @model_validator(mode="after")
     def _check_sample(self):
-        if self.operation != "sample":
-            return self
-        if self.n is None and self.pct is None:
-            raise ValueError("随机抽样需要提供 n（行数）或 pct（比例），至少一个")
-        if self.n is not None and self.n < 0:
-            raise ValueError("随机抽样的 n 需要是非负整数")
-        if self.pct is not None and not (0 <= self.pct <= 100):
-            raise ValueError("随机抽样的 pct 需要在 0-100 之间")
+        if self.operation == "sample":
+            if self.n is None and self.pct is None:
+                raise ValueError("随机抽样需要提供 n（行数）或 pct（比例），至少一个")
+            if self.n is not None and self.n < 0:
+                raise ValueError("随机抽样的 n 需要是非负整数")
+            if self.pct is not None and not (0 <= self.pct <= 100):
+                raise ValueError("随机抽样的 pct 需要在 0-100 之间")
+        elif self.operation == "flatten":
+            if not self.flatten_separator.strip():
+                raise ValueError("展开嵌套需要非空的 separator（默认 .）")
         return self
 
 
