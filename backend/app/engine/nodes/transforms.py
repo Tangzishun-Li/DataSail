@@ -203,6 +203,21 @@ def _init_agg(a: Aggregation, rec: dict) -> Any:
         return 1
     if a.func == "count_distinct":
         return {v} if v is not None else set()
+    # Run60-A：median / percentile 收集全部非空值（空组回退 None）
+    if a.func in ("median", "percentile"):
+        return [v] if v is not None else []
+    # Run60-A：string_agg 按输入序拼接（跳过 None）
+    if a.func == "string_agg":
+        return [v] if v is not None else []
+    # Run60-A：first/last 按组内 order_by 排序后取首/尾；无 order_by 时 = 输入顺序。
+    # 延迟排序：accum 阶段只追加 (排序键, 值)，finalize 统一排序保证跨记录稳定。
+    if a.func in ("first", "last"):
+        if a.order_by:
+            # 排序键元组：None 恒排最后（与 _transform_sort 一致），非 None 原值比较
+            keys = tuple((rec.get(s.field) is None, rec.get(s.field)) for s in a.order_by)
+        else:
+            keys = ()
+        return [[keys, v]]
     return v  # min/max 初始值
 
 
@@ -226,6 +241,18 @@ def _accum_agg(row: dict, a: Aggregation, rec: dict) -> None:
     elif a.func == "max":
         if v is not None and (cur is None or v > cur):
             row[key] = v
+    elif a.func in ("median", "percentile"):
+        if v is not None:
+            cur.append(v)
+    elif a.func == "string_agg":
+        if v is not None:
+            cur.append(v)
+    elif a.func in ("first", "last"):
+        if a.order_by:
+            keys = tuple((rec.get(s.field) is None, rec.get(s.field)) for s in a.order_by)
+        else:
+            keys = ()
+        cur.append([keys, v])
 
 
 def _finalize(row: dict, aggs: list[Aggregation]) -> dict:
@@ -240,7 +267,67 @@ def _finalize(row: dict, aggs: list[Aggregation]) -> dict:
             out[key] = round(out[key], 6)
         elif a.func == "count_distinct":
             out[key] = len(out[key])
+        elif a.func == "median":
+            out[key] = _quantile(sorted(out[key]), 0.5) if out[key] else None
+        elif a.func == "percentile":
+            vals = sorted(out[key])
+            out[key] = _quantile(vals, a.percentile_p / 100.0) if vals else None
+        elif a.func == "string_agg":
+            out[key] = a.separator.join(str(x) for x in out[key]) if out[key] else None
+        elif a.func in ("first", "last"):
+            pairs = out[key]
+            if not pairs:
+                out[key] = None
+                continue
+            if a.order_by:
+                # 稳定排序：按配置的排序键（asc 升序；desc 反转键实现降序）
+                import functools
+
+                def _cmp(x: tuple, y: tuple) -> int:
+                    for i, s in enumerate(a.order_by):
+                        xk, yk = x[0][i], y[0][i]
+                        # (is_none, value) 键：None 恒排最后（升降序一致，与 _transform_sort 相同）
+                        if xk == yk:
+                            continue
+                        if xk[0] != yk[0]:
+                            return -1 if not xk[0] else 1
+                        try:
+                            less = xk[1] < yk[1]
+                        except TypeError:
+                            less = str(xk[1]) < str(yk[1])
+                        if s.order == "desc":
+                            less = not less
+                        return -1 if less else 1
+                    return 0
+
+                pairs.sort(key=functools.cmp_to_key(_cmp))
+            out[key] = pairs[0][1] if a.func == "first" else pairs[-1][1]
     return out
+
+
+def _quantile(vals: list, p: float) -> Any:
+    """线性插值分位（numpy 式 'linear' 方法）。vals 已升序。
+
+    p=0 → 最小值，p=1 → 最大值；中间值按位置插值：
+    idx = p * (n - 1)，取 floor 与 ceil 两邻近值线性加权。
+    """
+    n = len(vals)
+    if n == 0:
+        return None
+    if n == 1:
+        return vals[0]
+    pos = p * (n - 1)
+    lo = int(pos)
+    hi = min(lo + 1, n - 1)
+    weight = pos - lo
+    if weight == 0:
+        return vals[lo]
+    a, b = vals[lo], vals[hi]
+    try:
+        return round(a + (b - a) * weight, 6)
+    except TypeError:
+        # 非数值（字符串/混合类型）回退：取邻近位置值
+        return vals[lo] if weight < 0.5 else vals[hi]
 
 
 # ---------- Run59-A：pivot（行转列）/ unpivot（列转行） ----------

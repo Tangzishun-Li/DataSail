@@ -174,8 +174,24 @@ class FilterRule(BaseModel):
 class Aggregation(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
     field: str
-    func: Literal["sum", "avg", "min", "max", "count", "count_distinct"]
+    func: Literal[
+        "sum", "avg", "min", "max", "count", "count_distinct",
+        "median", "percentile", "string_agg", "first", "last",
+    ]
     as_: str = Field(default="", alias="as")
+    # Run60-A 新函数专属配置（对其它函数无影响）：
+    #   percentile_p: percentile 分位点（0-100，线性插值，默认 50 = 中位数）
+    #   separator:    string_agg 拼接分隔符（默认逗号）
+    #   order_by:     first/last 组内排序（SortField 列表；缺省 = 输入顺序）
+    percentile_p: float = Field(default=50.0, ge=0, le=100)
+    separator: str = ","
+    order_by: list["SortField"] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_percentile(self):
+        if self.func == "percentile" and not (0 <= self.percentile_p <= 100):
+            raise ValueError("percentile 的 p 值需要在 0-100 之间")
+        return self
 
 
 class ComputeExpr(BaseModel):
@@ -557,7 +573,7 @@ class ChartConfig(BaseModel):
     chart_type: bar（柱状）/ line（折线）/ pie（饼图）
     x_field:   x 轴分组字段（饼图为分类字段）
     series:    数值字段列表（可多系列；pie 仅用第一个系列）
-    aggregate: 聚合方式，聚合发生在引擎侧（sum/avg/count/min/max）
+    aggregate: 聚合方式，聚合发生在引擎侧（sum/avg/count/min/max/median）
 
     输出结构 {schema, records, chart:{type, x, x_values, series[]}}，
     其中 chart 为可直接交给前端渲染的配置 JSON。
@@ -566,7 +582,7 @@ class ChartConfig(BaseModel):
     chart_type: Literal["bar", "line", "pie"] = "bar"
     x_field: str = ""
     series: list[ChartSeries] = Field(default_factory=list)
-    aggregate: Literal["sum", "avg", "count", "min", "max"] = "sum"
+    aggregate: Literal["sum", "avg", "count", "min", "max", "median"] = "sum"
 
 
 
