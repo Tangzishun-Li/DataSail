@@ -8,7 +8,7 @@ from typing import Callable
 from pydantic import ValidationError
 
 from .dsl import (
-    Edge, Flow, Node, NotifyConfig, SCRIPT_CODE_MAX_LEN, SqlSourceConfig,
+    Edge, Flow, JoinConfig, Node, NotifyConfig, SCRIPT_CODE_MAX_LEN, SqlSourceConfig,
     SubflowConfig, TransformConfig, WindowConfig,
 )
 
@@ -97,6 +97,18 @@ def validate_transform_node(node: Node) -> None:
         raise DslValidationError(f"节点「{node.label or node.id}」配置无效: {exc}") from exc
 
 
+def validate_join_node(node: Node) -> None:
+    """保存路径早拦截：join 配置形状必须合法（Run60-C：join_type 白名单 + max_rows ≥ 0）。
+
+    与运行期 JoinConfig(**config) 解析同口径——非法 join_type（如 "outer"）或
+    负 max_rows 保存/发布/试运行即 422（带 detail），而不是拖到运行时才失败。
+    """
+    try:
+        JoinConfig(**node.config)
+    except Exception as exc:  # noqa: BLE001 — pydantic ValidationError
+        raise DslValidationError(f"连接节点「{node.label or node.id}」配置无效: {exc}") from exc
+
+
 def validate(flow: Flow) -> list[Node]:
     """整体校验：节点 id 唯一 + 拓扑排序 + join 引用存在 + sql_source 配置/mock 合法 + 分组引用存在。
 
@@ -141,6 +153,10 @@ def _node_checks(flow: Flow) -> None:
             # Run57-C：transform 配置形状早拦截（含 sample 的 n/pct/seed 校验），
             # 与运行期 TransformConfig(**config) 同口径，非法保存/发布即 422
             validate_transform_node(n)
+        elif n.type == "join":
+            # Run60-C：join 配置形状早拦截（join_type 白名单 + max_rows ≥ 0），
+            # 与运行期 JoinConfig(**config) 同口径，非法保存/发布即 422
+            validate_join_node(n)
         elif n.type == "notify":
             validate_notify_node(n)
         elif n.type == "script":
