@@ -700,6 +700,12 @@ class ApiKeyOut(BaseModel):
     class Config:
         from_attributes = True
 
+    @field_validator("allow_ips", mode="before")
+    @classmethod
+    def _allow_ips_none_to_empty(cls, v):
+        """存量库迁移行 allow_ips 列为 NULL：对外统一序列化为 []（= 不限来源），不 500（与 flow_ids 同约定）。"""
+        return v or []
+
     @field_validator("flow_ids", mode="before")
     @classmethod
     def _flow_ids_none_to_empty(cls, v):
