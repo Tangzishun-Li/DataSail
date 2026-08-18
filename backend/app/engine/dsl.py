@@ -276,14 +276,24 @@ class JoinConfig(BaseModel):
     left_node / right_node 直接引用节点 id（显式、不依赖连线顺序）。
     right_prefix 非空时右侧字段统一加前缀；留空且字段名与左侧冲突时自动加 "r_"。
     重命名后仍与左表冲突（左表已存在 r_xxx / 前缀列）时追加 _2/_3 序号保唯一。
+
+    join_type（Run60-C）：
+      inner 内连接（只保留左右都命中的行）
+      left  左连接（保留左侧全部行，右侧缺失补 None）
+      right 右连接（保留右侧全部行，左侧缺失补 None——翻转 left 语义）
+      full  全连接（左右未命中均补 None）
+      cross 笛卡尔积（左行 × 右行，需 max_rows 上限保护，默认 10000，超出截断并提示）
     """
 
     left_node: str
     right_node: str
-    join_type: Literal["inner", "left"] = "inner"
+    join_type: Literal["inner", "left", "right", "full", "cross"] = "inner"
     left_key: str
     right_key: str
     right_prefix: str = ""
+    # Run60-C cross 笛卡尔积行数上限（0 = 不限；默认 10000，超出截断并提示）。
+    # 与其他连接类型共用该字段（right/full 最多为左+右行数，通常不触发）。
+    max_rows: int = Field(default=10000, ge=0)
 
 
 class BranchConfig(BaseModel):

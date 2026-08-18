@@ -50,7 +50,7 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
     case 'constant':
       return { fields: [], rows: [] }
     case 'join':
-      return { left_node: '', right_node: '', join_type: 'inner', left_key: '', right_key: '', right_prefix: '' }
+      return { left_node: '', right_node: '', join_type: 'inner', left_key: '', right_key: '', right_prefix: '', max_rows: 10000 }
     case 'union':
       return { operation: 'union' }
     case 'transform':

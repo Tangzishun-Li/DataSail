@@ -650,16 +650,25 @@ function NodeSummary({ data }: { data: RFNodeData }) {
           {!cfg.file_id && <div className="text-[10px] text-[var(--text-warn)]">↑ 属性面板上传 Excel/CSV</div>}
         </div>
       )
-    case 'join':
+    case 'join': {
       // P1-1：左/右表以上游节点显示名呈现，内部 id 只留 title 悬浮
+      // Run60-C：join 类型映射（RIGHT/FULL/CROSS 新增）
+      const JOIN_LABEL: Record<string, string> = {
+        inner: 'INNER',
+        left: 'LEFT',
+        right: 'RIGHT',
+        full: 'FULL',
+        cross: 'CROSS',
+      }
       return (
         <div className="break-words text-[11px] text-[var(--text-2)]" title={`左表 ${cfg.left_node} · 右表 ${cfg.right_node}`}>
           {data.nodeNames?.[cfg.left_node] || cfg.left_node || '?'} + {data.nodeNames?.[cfg.right_node] || cfg.right_node || '?'}
           <div className="break-words text-[var(--text-3)]">
-            {cfg.join_type === 'left' ? 'LEFT' : 'INNER'} JOIN on {cfg.left_key || '?'} = {cfg.right_key || '?'}
+            {(JOIN_LABEL[cfg.join_type] || 'INNER')} JOIN on {cfg.left_key || '?'} = {cfg.right_key || '?'}
           </div>
         </div>
       )
+    }
     case 'transform':
       return <div className="text-[11px] text-[var(--text-3)]">{OP_LABEL[cfg.operation] || cfg.operation}</div>
     case 'script': {
