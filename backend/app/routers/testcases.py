@@ -90,6 +90,16 @@ def _load_dsl(flow: Flow) -> FlowModel:
 
 def _compare(actual: list, expected: Any) -> dict:
     """逐条逐字段对比。返回 {pass, detail}。"""
+    # Run58-B：行数期望——expected = {"row_count": N} 只比行数不比内容。
+    # 「从运行存为测试用例」的默认期望形态：数据漂移不误报，行数变化才红；
+    # 判定先于 records 提取（该形状无 records 键，落入整包对比会永远失败）。
+    if isinstance(expected, dict) and "row_count" in expected and "records" not in expected:
+        want = expected["row_count"]
+        if not isinstance(want, int) or want < 0:
+            return {"pass": False, "detail": "row_count 期望必须是 ≥0 的整数"}
+        same = len(actual) == want
+        detail = f"行数一致（{len(actual)} 行）" if same else f"行数不一致：实际 {len(actual)} 行 vs 期望 {want} 行"
+        return {"pass": same, "detail": detail}
     exp_records = _extract_records(expected) if expected is not None else None
     if expected is not None and exp_records is None:
         # 期望不是记录列表（如标量输出）：整包 JSON 对比

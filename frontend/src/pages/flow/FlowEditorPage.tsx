@@ -308,6 +308,18 @@ export default function FlowEditorPage() {
     return () => window.clearTimeout(t)
   }, [dsl, searchParams, setSearchParams])
 
+  /* ---------- Run58-B：URL ?testcases=1 —— 运行详情「打开用例集」跳转而来（与
+   * Run56-E ?focus= 同款跨页约定）：自动打开测试用例对话框；处理完清参（replace
+   * 不留历史），刷新不重复触发。无需等 dsl——对话框按 flowId 自己拉取。 */
+  useEffect(() => {
+    if (searchParams.get('testcases') !== '1') return
+    setTestcasesOpen(true)
+    const next = new URLSearchParams(searchParams)
+    next.delete('testcases')
+    setSearchParams(next, { replace: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, setSearchParams])
+
   /* P1-1：数据源列表（画布卡片上把「数据源 #5」换成数据源名称） */
   useEffect(() => {
     dataSourceApi
@@ -4697,6 +4709,88 @@ function TestCasesDialog({
 
 /* ============ Run 13：Webhook 触发链接弹窗 ============ */
 
+/* Run58-C：Webhook 投递按天趋势迷你柱状图——每日 attempts 柱（失败红色底段 +
+ * 成功绿色顶段堆叠），悬停 title 显示日期/次数/成功率/平均耗时；SVG 自绘零第三方
+ * 依赖，风格对齐监控页 TrendBarChart（成功 #22c55e / 失败 #ef4444 同色板）。
+ * daily 由后端按上海自然日分桶补零（无投递日 attempts=0 占位），柱位天然连续。 */
+const TREND_OK = '#22c55e'
+const TREND_FAIL = '#ef4444'
+
+function WebhookTrendChart({ daily }: { daily: WebhookStats['daily'] }) {
+  const total = daily.reduce((s, d) => s + d.attempts, 0)
+  if (total === 0) {
+    return (
+      <div
+        className="py-6 text-center text-[11px] text-[var(--text-3)]"
+        data-testid="webhook-trend-empty"
+      >
+        该窗口内还没有投递记录，触发一次 Webhook 后趋势会出现在这里。
+      </div>
+    )
+  }
+  const W = 560
+  const H = 96
+  const padTop = 6
+  const padBottom = 16
+  const plotH = H - padTop - padBottom
+  const max = Math.max(1, ...daily.map((d) => d.attempts))
+  const slot = W / daily.length
+  const barW = Math.min(26, slot * 0.62)
+  const labelStep = daily.length > 14 ? 5 : 1
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      className="h-24 w-full"
+      role="img"
+      aria-label="Webhook 投递按天趋势柱状图"
+      data-testid="webhook-trend-chart"
+    >
+      {/* 水平参考线 50%（不另画 25/75，卡片紧凑） */}
+      <line
+        x1={0}
+        x2={W}
+        y1={padTop + plotH * 0.5}
+        y2={padTop + plotH * 0.5}
+        stroke="var(--border)"
+        strokeWidth={1}
+        strokeDasharray="2 3"
+        opacity={0.45}
+      />
+      {daily.map((d, i) => {
+        const x = i * slot + (slot - barW) / 2
+        const h = d.attempts === 0 ? 0 : Math.max(3, (d.attempts / max) * plotH)
+        const okH = d.attempts === 0 ? 0 : (d.success / d.attempts) * h
+        const failH = d.attempts === 0 ? 0 : h - okH
+        const rate = d.attempts ? (d.success / d.attempts) * 100 : 0
+        return (
+          <g
+            key={d.date}
+            data-testid={`webhook-trend-bar-${d.date}`}
+            data-attempts={d.attempts}
+            data-success={d.success}
+            data-failed={d.failed}
+          >
+            {/* 悬停详情：日期/次数/成功率/平均耗时 */}
+            <title>{`${d.date}\n投递 ${d.attempts} 次 · 成功 ${d.success} · 失败 ${d.failed}\n成功率 ${rate.toFixed(1)}% · 平均 ${d.avg_latency_ms} ms`}</title>
+            {/* 空日占位轨道 */}
+            {d.attempts === 0 && (
+              <rect x={x} y={padTop} width={barW} height={plotH} rx={2} fill="var(--bg2)" opacity={0.55} />
+            )}
+            {/* 堆叠：失败(底) → 成功(顶)；段高 <1px 时舍弃（避免亚像素色条） */}
+            {failH >= 1 && <rect x={x} y={padTop + plotH - failH} width={barW} height={failH} rx={1} fill={TREND_FAIL} />}
+            {okH >= 1 && <rect x={x} y={padTop + plotH - failH - okH} width={barW} height={okH} rx={2} fill={TREND_OK} />}
+            {i % labelStep === 0 && (
+              <text x={x + barW / 2} y={H - 4} textAnchor="middle" fontSize={9} className="fill-[var(--text-3)]">
+                {d.date.slice(5)}
+              </text>
+            )}
+          </g>
+        )
+      })}
+    </svg>
+  )
+}
+
 function WebhookDialog({
   flowId,
   onClose,
@@ -4749,6 +4843,8 @@ function WebhookDialog({
   const [detailErr, setDetailErr] = useState('')
   /* ---------- Run49-E：投递统计（健康度总览：成功率/耗时/24h 小计/熔断预警） ---------- */
   const [stats, setStats] = useState<WebhookStats | null>(null) // null = 未生成/加载失败
+  /* ---------- Run58-C：按天趋势窗口（近 7/30 天；独立 Segmented，不联动监控页各卡） ---------- */
+  const [trendDays, setTrendDays] = useState<'7' | '30'>('7')
   /** Run55-C：投递记录导出 CSV——导出中标记（防连点） */
   const [delivExporting, setDelivExporting] = useState(false)
   /** Run56-A：失败投递批量重试——多选（failed tab 可勾选失败未重试行）+ 工具栏
@@ -4808,14 +4904,20 @@ function WebhookDialog({
   }
 
   /** Run49-E：投递统计（成功率/耗时/24h 小计/熔断计数）——静默刷新，失败置空
-   * （未生成 Webhook 时后端 404，统计条整体隐藏） */
+   * （未生成 Webhook 时后端 404，统计条整体隐藏）。Run58-C：按 trendDays 窗口拉 daily。 */
   const loadStats = async () => {
     try {
-      setStats(await webhookApi.stats(flowId))
+      setStats(await webhookApi.stats(flowId, trendDays))
     } catch {
       setStats(null)
     }
   }
+  /** Run58-C：7|30 天窗口切换 → 重拉统计（Segmented 独立窗口；initial 加载由 load()
+   * 负责，此处只在窗口变化后补拉，避免打开弹窗时重复请求） */
+  useEffect(() => {
+    if (info) void loadStats()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trendDays])
 
   /** Run56-A：可勾选的投递行——failed tab 下仅「失败且未重试」可选（成功/已重试不可选） */
   const selectableDelivRows = useMemo(
@@ -5556,14 +5658,15 @@ function WebhookDialog({
                 </button>
               </div>
             </div>
-            {/* Run49-E 统计条：成功率 / 总次数·成功·失败 / 平均耗时 / 最近 24h 小计 +
-                连续失败熔断预警（consecutive_failures>0 红色提示；阈值 10 与后端
-                WEBHOOK_AUTO_DISABLE_THRESHOLD 一致）。样式仿 FilesPage 统计条同款。 */}
             {stats && (
-              <div
-                className="flex flex-wrap items-center gap-x-5 gap-y-1.5 border-b border-[#333338] px-3 py-2"
-                data-testid="webhook-stats-bar"
-              >
+              <div className="border-b border-[#333338]">
+                {/* Run49-E 统计条：成功率 / 总次数·成功·失败 / 平均耗时 / 最近 24h 小计 +
+                    连续失败熔断预警（consecutive_failures>0 红色提示；阈值 10 与后端
+                    WEBHOOK_AUTO_DISABLE_THRESHOLD 一致）。样式仿 FilesPage 统计条同款。 */}
+                <div
+                  className="flex flex-wrap items-center gap-x-5 gap-y-1.5 px-3 py-2"
+                  data-testid="webhook-stats-bar"
+                >
                 <div className="flex items-baseline gap-1.5">
                   <span data-testid="webhook-stats-success-rate" className="tnum text-[16px] font-bold leading-none text-[var(--text)]">
                     {(stats.success_rate * 100).toFixed(1)}%
@@ -5618,6 +5721,34 @@ function WebhookDialog({
                       : `连续失败 ${stats.consecutive_failures} 次，接近熔断阈值（10）`}
                   </span>
                 )}
+                </div>
+                {/* Run58-C：按天趋势（迷你柱状图 + 独立 7/30 天 Segmented，不联动监控页各卡；
+                    daily 由 stats 一次带回，切窗口重拉）。空窗口走图表组件内空态。 */}
+                <div className="px-3 pb-2" data-testid="webhook-trend-section">
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-3 text-[10px] text-[#6f6f78]">
+                      <span className="flex items-center gap-1">
+                        <i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: TREND_OK }} />
+                        成功
+                      </span>
+                      <span className="flex items-center gap-1">
+                        <i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: TREND_FAIL }} />
+                        失败
+                      </span>
+                      <span>按天投递量</span>
+                    </div>
+                    <Segmented
+                      value={trendDays}
+                      options={[
+                        { value: '7', label: '近 7 天' },
+                        { value: '30', label: '近 30 天' },
+                      ]}
+                      onChange={setTrendDays}
+                      testIdPrefix="webhook-trend-days"
+                    />
+                  </div>
+                  <WebhookTrendChart daily={stats.daily ?? []} />
+                </div>
               </div>
             )}
             {delivErr && <div className="border-b border-[#333338] px-3 py-1.5 text-[11px] text-[#fca5a5]">{delivErr}</div>}

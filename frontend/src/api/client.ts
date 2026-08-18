@@ -633,6 +633,35 @@ export const dataSourceApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  // ---------- Run58-A 数据源定义导出 / 导入 JSON（迁移完整性——密码密文不随包） ----------
+  /** 导出数据源定义 JSON（datasources.json）——连接参数全量，密码/密文绝不随包，password_configured 仅记「有没有」 */
+  exportDatasources: async () => {
+    const res = await fetch(`${getApiBase()}/api/datasources/export`, {
+      headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {},
+    })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        detail = (await res.json()).detail || detail
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(res.status, detail)
+    }
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'datasources.json'
+    a.click()
+    URL.revokeObjectURL(url)
+  },
+  /** 导入数据源定义 JSON（接受 export 形状或 {datasources:[...]}）：逐条重建、名称冲突加「（导入）」后缀、密码不落库 */
+  importDatasources: (payload: unknown) =>
+    api<{ imported: number; skipped: { name: string; reason: string }[]; warnings: { name: string; reason: string }[] }>(
+      '/api/datasources/import',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
 }
 
 /** Run 13：Excel/CSV 文件资产（excel_source 节点数据来源） */
@@ -1155,8 +1184,10 @@ export const webhookApi = {
   deliveryDetail: (flowId: number, deliveryId: number) =>
     api<WebhookDeliveryDetail>(`/api/flows/${flowId}/webhook/deliveries/${deliveryId}`),
   /** Run49-E：投递统计（健康度总览）——成功率/总次数/平均耗时/最近 24h 小计/
-   * 最近失败时间/连续失败计数（熔断预警）。尚未生成 Webhook → 404。 */
-  stats: (flowId: number) => api<WebhookStats>(`/api/flows/${flowId}/webhook/stats`),
+   * 最近失败时间/连续失败计数（熔断预警）。尚未生成 Webhook → 404。
+   * Run58-C：days=7|30 控制按天趋势窗口（其余值后端 422）。 */
+  stats: (flowId: number, days: '7' | '30' = '7') =>
+    api<WebhookStats>(`/api/flows/${flowId}/webhook/stats?days=${days}`),
   /** Run55-C：投递记录导出 CSV（归档/交接核对用）——全量不分页（新 → 旧），
    * 后端 limit 兜底（默认 1 万行，超出截断带 X-DataSail-Export-Truncated 头），
    * utf-8-sig BOM（Excel 直接打开）。返回原始 Response 供 blob 下载；
@@ -1273,6 +1304,24 @@ export const runsApi = {
     api<FlowRun>(`/api/runs/${id}/rerun`, {
       method: 'POST',
       body: params === undefined ? undefined : JSON.stringify({ params }),
+    }),
+  /** Run58-B：成功运行一键存为测试用例——POST /api/runs/{id}/testcase，可选 name
+   * （缺省「从运行 #id 生成」）。params/期望由后端从运行快照生成，不接受前端传参；
+   * created=false = 该运行已沉淀过用例（幂等返回已有用例，不重复建行）。 */
+  createTestCaseFromRun: (id: number, name?: string) =>
+    api<{
+      id: number
+      flow_id: number
+      name: string
+      params: any
+      expected: any
+      last_pass: boolean | null
+      last_run_at: string | null
+      created_at: string | null
+      created: boolean
+    }>(`/api/runs/${id}/testcase`, {
+      method: 'POST',
+      body: name === undefined ? undefined : JSON.stringify({ name }),
     }),
   /** H1：批量清理——保留最近 keep_recent 条（默认 100），可选 flow_id / before 过滤，返回 {deleted} */
   cleanup: (body: { flowId?: number; before?: string; keepRecent?: number }) => {
