@@ -812,6 +812,8 @@ export interface StatsNodeFailureItem {
   failure_rate: number
   /** 该节点失败涉及的流程数（同 label 跨流程合并计数） */
   flow_count: number
+  /** Run58-D：该 label 失败的最多 3 条运行 id（created_at 倒序取最近）——「查看失败运行」钻取预置 node_label 过滤 */
+  sample_run_ids: number[]
 }
 
 export interface NodeMeta {
