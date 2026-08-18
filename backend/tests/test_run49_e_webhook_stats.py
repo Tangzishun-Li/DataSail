@@ -181,14 +181,18 @@ def test_stats_24h_window_boundary(client):
 
 
 def test_stats_empty_webhook_all_zero(client):
-    """无投递记录：全零结构不报错。"""
+    """无投递记录：全零结构不报错（Run58-C 起新增 days/daily 按天趋势，同样全零）。"""
     token = _login(client)
     flow_id = _make_flow(client, token)
     _make_webhook(client, token, flow_id)
 
     st, body = _get_stats(client, token, flow_id)
     assert st == 200, body
-    assert body == {
+    # 原字段精确匹配（向后兼容：Run49-E 字段形状不变）
+    assert {k: body[k] for k in (
+        "total", "success", "failed", "pending", "success_rate", "avg_latency_ms",
+        "last_24h", "last_failure_at", "consecutive_failures",
+    )} == {
         "total": 0,
         "success": 0,
         "failed": 0,
@@ -199,6 +203,17 @@ def test_stats_empty_webhook_all_zero(client):
         "last_failure_at": None,
         "consecutive_failures": 0,
     }
+    # Run58-C：默认窗口 30 天，逐日补零（attempts/success/failed/latency 全 0），
+    # 日期升序且末位为上海自然日「今天」
+    assert body["days"] == 30
+    assert len(body["daily"]) == 30
+    from zoneinfo import ZoneInfo
+    today_sh = datetime.now(timezone.utc).astimezone(ZoneInfo("Asia/Shanghai")).date()
+    assert body["daily"][-1]["date"] == today_sh.isoformat()
+    assert all(d["attempts"] == 0 and d["success"] == 0 and d["failed"] == 0
+               and d["avg_latency_ms"] == 0 for d in body["daily"])
+    dates = [d["date"] for d in body["daily"]]
+    assert dates == sorted(dates) and len(set(dates)) == 30  # 升序连续无重复
 
 
 def test_stats_no_webhook_404(client):
