@@ -491,15 +491,20 @@ function ErrorTopCard({
 /* ---------- Run57-B：节点失败分布 —— node_outputs 跨运行聚合 Top10（失败节点 label） ---------- */
 /* 横向条形（失败次数宽度比例）+ 失败次数 + 失败率徽章 + 涉及流程数；
  * 独立 7/30 天 Segmented（与趋势卡/失败原因卡同款每卡独立窗口，互不联动）；
- * 空态「窗口内无失败节点」。 */
+ * 空态「窗口内无失败节点」。
+ * Run58-D：每行 hover 出现「查看失败运行」按钮 → onViewRuns(label) 钻取该节点
+ * 失败运行列表（预置 node_label 过滤）。整行不设点击（避免与失败率徽章 hover
+ * 提示的既有交互冲突），按钮独立触发并对行事件 stopPropagation。 */
 function NodeFailuresCard({
   days,
   onDaysChange,
   items,
+  onViewRuns,
 }: {
   days: '7' | '30'
   onDaysChange: (d: '7' | '30') => void
   items: StatsNodeFailureItem[] | null
+  onViewRuns: (label: string) => void
 }) {
   const max = Math.max(1, ...(items ?? []).map((e) => e.failures))
   return (
@@ -535,7 +540,7 @@ function NodeFailuresCard({
                 key={`${e.label}-${e.type}-${i}`}
                 data-testid={`run57b-item-${i}`}
                 title={`${e.label}${e.type ? `（${e.type}）` : ''}：失败 ${e.failures} 次 / 出现在 ${e.runs_containing} 次失败运行，涉及 ${e.flow_count} 个流程`}
-                className="flex items-center gap-3 rounded-md px-1.5 py-1.5 transition-colors hover:bg-[var(--bg-hover)]"
+                className="group flex items-center gap-3 rounded-md px-1.5 py-1.5 transition-colors hover:bg-[var(--bg-hover)]"
               >
                 <div className="w-44 shrink-0 truncate text-[12px] text-[var(--text)]" title={e.label}>
                   {e.label}
@@ -552,6 +557,19 @@ function NodeFailuresCard({
                 <div className="w-12 shrink-0 text-right text-[11px] text-[var(--text-3)]" title="该节点失败涉及的流程数">
                   <span className="tnum">{e.flow_count}</span> 流程
                 </div>
+                {/* Run58-D：hover 出现「查看失败运行」——预置 node_label 过滤直达失败运行列表 */}
+                <button
+                  type="button"
+                  data-testid={`run58d-view-${i}`}
+                  onClick={(ev) => {
+                    ev.stopPropagation()
+                    onViewRuns(e.label)
+                  }}
+                  className="shrink-0 rounded px-2 py-0.5 text-[11px] text-[var(--accent)] opacity-0 transition-opacity hover:bg-[var(--accent)]/10 group-hover:opacity-100"
+                  title={`查看节点「${e.label}」的失败运行（最近示例：#${(e.sample_run_ids ?? []).join(' #') || '—'}）`}
+                >
+                  查看失败运行
+                </button>
               </div>
             )
           })}
@@ -1158,6 +1176,28 @@ export default function MonitorPage() {
   const [statusFilter, setStatusFilter] = useState('')
   const [sourceFilter, setSourceFilter] = useState('')
   const [flowFilter, setFlowFilter] = useState('')
+  // Run58-D：节点钻取过滤——「节点失败分布」行「查看失败运行」→ 预置 node_label。
+  // 本过滤作用在「列表数据源」层（loadRuns 传 node_label 给后端），不在 filteredRuns
+  // 前端筛选项里——列表行不含 node_outputs 无法前端匹配，复用后端 list_runs?
+  // node_label（status∈error/rate_limited 且该节点失败）。ref 双份保持 loadRuns
+  // 稳定（SSE 刷新复用不重建），配合 changeNodeDrill 显式重拉。
+  const [nodeDrill, setNodeDrillState] = useState('')
+  const nodeDrillRef = useRef('')
+  useEffect(() => {
+    nodeDrillRef.current = nodeDrill
+  }, [nodeDrill])
+  /** 切入当节点：设 state+ref 并显式重拉列表（数据源层过滤）；URL ?node= 同步。 */
+  const changeNodeDrill = (v: string) => {
+    nodeDrillRef.current = v
+    setNodeDrillState(v)
+    loadRuns()
+    if (v !== focusNode) {
+      const sp = new URLSearchParams(searchParams)
+      if (v) sp.set('node', v)
+      else sp.delete('node')
+      setSearchParams(sp, { replace: true })
+    }
+  }
   // Run28-E：关键词——error 文本 / 流程名模糊匹配（300ms 防抖、即时输入回显，
   // 过滤用防抖值；交互同 DataSourcesPage 名称搜索）
   const [keyword, setKeyword] = useState('')
@@ -1280,6 +1320,13 @@ export default function MonitorPage() {
     return v && ['ok', 'error', 'rate_limited', 'running', 'cancelled'].includes(v) ? v : ''
   }, [searchParams])
 
+  // Run58-D：节点钻取参数（「节点失败分布」行「查看失败运行」→ ?node=label 直达该节点
+  // 失败运行，与 flowFilter/source/status 同款 URL 联动：URL 预置优先，手动清除后清 URL）。
+  const focusNode = useMemo(() => {
+    const v = searchParams.get('node')
+    return v && v.length <= 128 ? v : ''
+  }, [searchParams])
+
   // URL 参数预置筛选状态（URL 优先）；用户在 Select 手动调整后以手动值为准（见 changeFlowFilter/changeSourceFilter）
   useEffect(() => {
     if (focusFlowId) setFlowFilter(String(focusFlowId))
@@ -1290,6 +1337,12 @@ export default function MonitorPage() {
   useEffect(() => {
     if (focusStatus) setStatusFilter(focusStatus)
   }, [focusStatus])
+  // Run58-D：?node= 预置节点过滤（本卡过滤在「列表数据源」层：changeNodeDrill 同步
+  // ref + state + 显式重拉 + URL；URL 预置时 v===focusNode 跳过 URL 写入保留原地址）
+  useEffect(() => {
+    if (focusNode) changeNodeDrill(focusNode)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusNode])
 
   /** 手动改流程筛选：状态为准并清除 URL 里的 flow_id，避免 banner 与筛选不一致 */
   const changeFlowFilter = (v: string) => {
@@ -1330,7 +1383,9 @@ export default function MonitorPage() {
     setRunsLoading(true)
     setRunsError('')
     try {
-      const r = await runsApi.list({ limit: 500 })
+      // Run58-D：节点钻取激活时传 node_label（数据源层过滤——列表前端过滤无法匹配
+      // node_outputs，故复用后端 list_runs node_label 参数；无 node 过滤时行为不变）
+      const r = await runsApi.list({ limit: 500, nodeLabel: nodeDrillRef.current || undefined })
       setRuns(r.items)
       setRunsTotal(r.total ?? r.items.length)
     } catch (e: any) {
@@ -2089,8 +2144,20 @@ export default function MonitorPage() {
             onToggle={toggleErrorFilter}
           />
 
-          {/* Run57-B：节点失败分布（node_outputs 跨运行聚合 Top10；独立 7/30 天窗口，与趋势卡同款不联动） */}
-          <NodeFailuresCard days={nodeFailDays} onDaysChange={setNodeFailDays} items={nodeFailures} />
+          {/* Run57-B：节点失败分布（node_outputs 跨运行聚合 Top10；独立 7/30 天窗口，与趋势卡同款不联动）
+              Run58-D：行内「查看失败运行」→ 预置 node_label 过滤直达失败运行列表 + 滚动定位 */}
+          <NodeFailuresCard
+            days={nodeFailDays}
+            onDaysChange={setNodeFailDays}
+            items={nodeFailures}
+            onViewRuns={(label) => {
+              changeNodeDrill(label)
+              // 滚动到运行历史筛选区（提示条处；等效用户手动筛选后聚焦列表）
+              document
+                .querySelector('[data-testid="run58d-node-banner"]')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+            }}
+          />
 
           <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
             {/* 按天运行量 */}
@@ -2228,6 +2295,26 @@ export default function MonitorPage() {
               共 {runsTotal} 条{runsTotal > 500 && ' · 仅展示最近 500 条'}，与上方统计窗口（{windowDays} 天）对齐
             </div>
           </div>
+          {/* Run58-D：节点钻取提示条——「查看失败运行」切入后显示当前 node_label 过滤 + 清除按钮
+              （清除 = 清 nodeDrill + 清 URL ?node= + 重拉全量；与 flowFilter/status 联动同口径） */}
+          {nodeDrill && (
+            <div
+              data-testid="run58d-node-banner"
+              className="flex items-center gap-2 rounded-md border border-[color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[color-mix(in_srgb,var(--accent)_8%,var(--bg2))] px-3 py-1.5 text-[12px] text-[var(--text)]"
+            >
+              <span className="truncate" title={nodeDrill}>
+                仅显示节点「<span className="font-medium text-[var(--accent)]">{nodeDrill}</span>」的失败运行
+              </span>
+              <button
+                type="button"
+                onClick={() => changeNodeDrill('')}
+                data-testid="run58d-node-clear"
+                className="shrink-0 rounded px-2 py-0.5 text-[11px] !text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)]"
+              >
+                清除
+              </button>
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <div className="w-28">
               <Select

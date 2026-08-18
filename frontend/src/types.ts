@@ -457,9 +457,24 @@ export interface WebhookDeliveryDetail extends WebhookDelivery {
   ip: string | null
 }
 
+/** Run58-C：Webhook 投递按天趋势单日数据点（GET /api/flows/{id}/webhook/stats?days=）
+ * 与后端 webhooks.py `webhook_delivery_stats` daily 对齐：上海自然日分桶
+ * （与 stats.py _day_bucket 同口径），无投递日 attempts=0 补零保证连续。 */
+export interface WebhookDailyItem {
+  /** 上海自然日（YYYY-MM-DD） */
+  date: string
+  /** 当日投递尝试条数（含失败重试记录，与 total 口径一致） */
+  attempts: number
+  success: number
+  failed: number
+  /** 当日全部投递 latency 均值（ms，取整）；当日无投递为 0 */
+  avg_latency_ms: number
+}
+
 /** Run49-E：Webhook 投递统计（GET /api/flows/{id}/webhook/stats）——健康度总览。
  * 字段与后端 webhooks.py `webhook_delivery_stats` 对齐：成功率 0..1（4 位小数）、
- * 平均耗时取整 ms、最近 24h 小计、最近失败时间与熔断计数（Run39-B 口径透传）。 */
+ * 平均耗时取整 ms、最近 24h 小计、最近失败时间与熔断计数（Run39-B 口径透传）。
+ * Run58-C 扩展：days/daily 按天趋势（近 days 天，含今天；days ∈ {7,30}）。 */
 export interface WebhookStats {
   /** 全部投递尝试条数（含失败重试记录，与投递列表 total 口径一致） */
   total: number
@@ -477,6 +492,10 @@ export interface WebhookStats {
   last_failure_at: string | null
   /** Run39-B：连续失败计数（达阈值自动停用熔断；>0 时前端提示「接近熔断阈值」） */
   consecutive_failures: number
+  /** Run58-C：按天趋势窗口（7|30，仅这两个值；其余 422） */
+  days: number
+  /** Run58-C：近 days 天（含今天）逐日投递量/成功率数据点，日期升序、逐日补零连续 */
+  daily: WebhookDailyItem[]
 }
 
 // ---------- 版本对比（C4：DSL diff） ----------
@@ -798,6 +817,8 @@ export interface StatsNodeFailureItem {
   failure_rate: number
   /** 该节点失败涉及的流程数（同 label 跨流程合并计数） */
   flow_count: number
+  /** Run58-D：该 label 失败的最多 3 条运行 id（created_at 倒序取最近）——「查看失败运行」钻取预置 node_label 过滤 */
+  sample_run_ids: number[]
 }
 
 export interface NodeMeta {

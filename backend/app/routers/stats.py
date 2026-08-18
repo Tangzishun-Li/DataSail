@@ -331,6 +331,11 @@ def stats_node_failures(
     ALLOWED_DAYS 白名单、上海自然日窗口、归属隔离。node_outputs 缺失/NULL 的
     运行跳过（老记录容错）；条目缺 status 视为未失败；__records_dropped__ 等
     顶层标记键不参与统计。
+
+    Run58-D：每条聚合新增 sample_run_ids = 该 label 失败的最多 3 条运行 id
+    （created_at 倒序取最近，参 Run28/31 的「最 近 N」口径）——前端「查看失败
+    运行」钻取用，与 list_runs node_label 过滤（runs.py）共享同一 label 解析
+    路径（流程当前 DSL；节点已删除/改名则退回 node_id）。
     """
     if days not in ALLOWED_DAYS:
         raise HTTPException(
@@ -350,6 +355,9 @@ def stats_node_failures(
         .filter(FlowRun.status == "error")
         # 老记录无 node_outputs（M4 之前）无节点维度信息，跳过
         .filter(FlowRun.node_outputs.isnot(None))
+        # Run58-D：按创建时间倒序（同秒按 id 倒序）——聚合本身顺序无关，
+        # 但 sample_run_ids 取「最近 3 个失败运行」依赖稳定倒序
+        .order_by(FlowRun.created_at.desc(), FlowRun.id.desc())
     )
     if not user.is_admin:
         q = q.filter(Flow.owner_id == user.id)
@@ -363,6 +371,9 @@ def stats_node_failures(
     appearances: dict[tuple[str, str], int] = defaultdict(int)  # 节点出现在失败运行中的运行数
     failures: dict[tuple[str, str], int] = defaultdict(int)     # 节点失败的运行数
     flow_ids: dict[tuple[str, str], set] = defaultdict(set)     # 节点失败涉及的流程
+    # Run58-D：该 label 失败的最近运行 id（rows 已按 created_at 倒序 → 首见即最近，
+    # 前 3 个去重运行即「最近 3 个失败运行」；单次运行经 seen_run 去重只计一次）
+    sample_run_ids: dict[tuple[str, str], list[int]] = defaultdict(list)
     for run, flow in rows:
         d = _day_bucket(run.created_at)
         if d < window_start or d > today_sh:
@@ -390,6 +401,9 @@ def stats_node_failures(
             if entry.get("status") == "error":
                 failures[key] += 1
                 flow_ids[key].add(fid)
+                # Run58-D：rows 倒序 → 每条失败的运行按最近先后收集，截断最近 3 个
+                if len(sample_run_ids[key]) < 3:
+                    sample_run_ids[key].append(run.id)
 
     # 只出失败过的节点；failures 降序，并列按 failure_rate 降序；截断 Top 10
     return sorted(
@@ -401,6 +415,9 @@ def stats_node_failures(
                 "runs_containing": appearances[key],
                 "failure_rate": round(failures[key] / appearances[key], 4) if appearances[key] else 0,
                 "flow_count": len(flow_ids[key]),
+                # Run58-D：该 label 失败的最多 3 条运行 id（时间倒序）——前端
+                # 钻取「查看失败运行」预置 node_label 过滤，与 sample 口径一致
+                "sample_run_ids": sample_run_ids[key],
             }
             for key in failures
         ),
