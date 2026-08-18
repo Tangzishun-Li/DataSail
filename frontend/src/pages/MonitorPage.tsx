@@ -622,36 +622,57 @@ function TopFlowsChart({ flows, highlightId }: { flows: StatsOverview['top_flows
   )
 }
 
-/* 来源分布：三格 + 比例条 */
+/* ---------- Run58-E：来源分布 —— 每来源横向条形（次数 + 占比 + 状态混色） ----------
+ * 复用 /overview sources 数据（stats.py 已扩展 {runs, ok, failed, rate_limited}）：
+ * sources 无独立端点，卡随 F6 统计窗口（windowDays，页面顶部 RangeSwitcher）联动，
+ * 不新增请求（与趋势/失败原因 Top/节点失败各卡独立 7|30 Segmented 的差异在于——
+ * 那些卡有独立端点可自管窗口，本卡数据已在 /overview 载荷内，注释留痕）。
+ * 条长 = 该来源占窗口总次数比例；条内左→右 = 失败(红)→限流(黄)→成功(绿) 状态构成，
+ * 与 DailyRunsChart 同色系（ok 绿/失败红/限流黄）；悬停 title 给次数 + 状态明细。 */
 function SourcesChart({ sources }: { sources: StatsOverview['sources'] }) {
   const total = sources.reduce((s, x) => s + x.runs, 0)
   if (total === 0) {
-    return <div className="py-10 text-center text-[13px] text-[var(--text-3)]">暂无运行记录</div>
+    return (
+      <div className="py-8 text-center text-[12px] text-[var(--text-3)]" data-testid="run58e-empty">
+        窗口内无运行
+      </div>
+    )
   }
   return (
-    <div>
-      <div className="grid grid-cols-3 gap-3">
-        {sources.map((s) => (
-          <div key={s.source} className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] p-3 text-center transition-colors hover:border-[var(--border-strong)]">
-            <div className="text-[11px] text-[var(--text-3)]">{SOURCE_LABEL[s.source] ?? s.source}</div>
-            <div className="tnum mt-1 text-[22px] font-bold text-[var(--text)]">{s.runs}</div>
-            <div className="text-[10px] text-[var(--text-3)]">{total ? fmtPct(s.runs / total) : '—'}</div>
-          </div>
-        ))}
-      </div>
-      <div className="mt-3 flex h-2.5 overflow-hidden rounded-[3px] bg-[var(--bg2)]">
-        {sources.map((s) =>
-          s.runs > 0 ? (
+    <div className="space-y-1.5">
+      {sources
+        .filter((s) => s.runs > 0)
+        .map((s) => {
+          const pct = s.runs / total
+          const okPct = (s.ok / s.runs) * 100
+          const failPct = (s.failed / s.runs) * 100
+          const limitPct = (s.rate_limited / s.runs) * 100
+          const label = SOURCE_LABEL[s.source] ?? s.source
+          return (
             <div
               key={s.source}
-              style={{
-                width: `${(s.runs / total) * 100}%`,
-                background: s.source === 'open' ? '#3b82f6' : s.source === 'debug' ? '#22c55e' : '#a78bfa',
-              }}
-            />
-          ) : null
-        )}
-      </div>
+              data-testid={`run58e-source-${s.source}`}
+              className="flex items-center gap-3 rounded-md px-1.5 py-1.5 transition-colors hover:bg-[var(--bg-hover)]"
+            >
+              <div className="w-20 shrink-0 truncate text-[12px] text-[var(--text)]" title={label}>
+                {label}
+              </div>
+              <div
+                className="flex h-3.5 flex-1 overflow-hidden rounded-[3px] bg-[var(--bg2)]"
+                title={`${label}：${s.runs} 次 · 成功 ${s.ok} · 失败 ${s.failed} · 限流 ${s.rate_limited}`}
+              >
+                <div className="flex h-full min-w-[2px] overflow-hidden rounded-[3px]" style={{ width: `${pct * 100}%` }}>
+                  {failPct > 0 && <div style={{ width: `${failPct}%`, background: C.fail }} />}
+                  {limitPct > 0 && <div style={{ width: `${limitPct}%`, background: C.limit }} />}
+                  {okPct > 0 && <div style={{ width: `${okPct}%`, background: C.ok }} />}
+                </div>
+              </div>
+              <div className="w-24 shrink-0 text-right text-[11px] text-[var(--text-2)]">
+                <span className="tnum font-medium text-[var(--text)]">{s.runs} 次</span> · {fmtPct(pct)}
+              </div>
+            </div>
+          )
+        })}
     </div>
   )
 }
@@ -688,6 +709,7 @@ function RangeSwitcher({
           { value: 'custom', label: '自定义' },
         ]}
         onChange={onRangeChange}
+        testIdPrefix="f6-window"
       />
       {rangeMode === 'custom' && (
         <div className="flex items-center gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--bg-panel)] p-1">
@@ -2169,9 +2191,17 @@ export default function MonitorPage() {
               <TopFlowsChart flows={data.top_flows} highlightId={focusFlowId} />
             </div>
 
-            {/* 来源分布 */}
-            <div className="card p-4">
-              <div className="mb-3 text-[13px] font-medium text-[var(--text)]">来源分布</div>
+            {/* Run58-E：来源分布——每来源次数 + 占比 + 状态混色（ok 绿/失败红/限流黄），
+                随 F6 统计窗口联动（数据来自 /overview sources，无独立端点）。 */}
+            <div className="card p-4" data-testid="run58e-source-card">
+              <div className="mb-3 flex items-center justify-between">
+                <div className="text-[13px] font-medium text-[var(--text)]">来源分布</div>
+                <div className="flex items-center gap-3 text-[10px] text-[var(--text-3)]">
+                  <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.ok }} />成功</span>
+                  <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.fail }} />失败</span>
+                  <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.limit }} />限流</span>
+                </div>
+              </div>
               <SourcesChart sources={data.sources} />
             </div>
           </div>

@@ -98,9 +98,12 @@ def test_overview_empty_db(client):
     assert all(d["runs"] == 0 for d in data["daily"])
     assert data["top_flows"] == []
     assert data["sources"] == [
-        {"source": "open", "runs": 0},
-        {"source": "debug", "runs": 0},
-        {"source": "schedule", "runs": 0},
+        {"source": "open", "runs": 0, "ok": 0, "failed": 0, "rate_limited": 0},
+        {"source": "debug", "runs": 0, "ok": 0, "failed": 0, "rate_limited": 0},
+        {"source": "schedule", "runs": 0, "ok": 0, "failed": 0, "rate_limited": 0},
+        {"source": "webhook", "runs": 0, "ok": 0, "failed": 0, "rate_limited": 0},
+        {"source": "rerun", "runs": 0, "ok": 0, "failed": 0, "rate_limited": 0},
+        {"source": "share", "runs": 0, "ok": 0, "failed": 0, "rate_limited": 0},
     ]
 
 
@@ -213,9 +216,12 @@ def test_overview_sources_distribution(client):
 
     sources = client.get("/api/stats/overview?days=7", headers=_auth(token)).json()["sources"]
     assert sources == [
-        {"source": "open", "runs": 2},
-        {"source": "debug", "runs": 1},
-        {"source": "schedule", "runs": 1},
+        {"source": "open", "runs": 2, "ok": 2, "failed": 0, "rate_limited": 0},
+        {"source": "debug", "runs": 1, "ok": 1, "failed": 0, "rate_limited": 0},
+        {"source": "schedule", "runs": 1, "ok": 1, "failed": 0, "rate_limited": 0},
+        {"source": "webhook", "runs": 0, "ok": 0, "failed": 0, "rate_limited": 0},
+        {"source": "rerun", "runs": 0, "ok": 0, "failed": 0, "rate_limited": 0},
+        {"source": "share", "runs": 0, "ok": 0, "failed": 0, "rate_limited": 0},
     ]
 
 
