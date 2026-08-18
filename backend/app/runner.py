@@ -38,9 +38,9 @@ from .engine.engine import Engine
 from .engine.sqlguard import validate_readonly_sql
 from .engine.validator import (
     DslValidationError, FlowResolver, _check_script_node, check_subflow_cycles,
-    topological_order, validate, validate_groups, validate_notify_node,
-    validate_sql_source_node, validate_subflow_node, validate_transform_node,
-    validate_window_node,
+    topological_order, validate, validate_groups, validate_join_node,
+    validate_notify_node, validate_sql_source_node, validate_subflow_node,
+    validate_transform_node, validate_window_node,
 )
 from .models import DataSource, FileAsset, Flow, FlowRun, FlowRunLock
 from .runlog import build_snapshot
@@ -262,6 +262,10 @@ def build_flow_model(
             # 注意：新建/保存草稿走 allow_empty=True 不调 validate()，此处循环是
             # 保存路径的唯一校验点（_node_checks 只覆盖发布/试运行的 validate 路径）
             validate_transform_node(n)
+        elif n.type == "join":
+            # Run60-C：join 配置形状早拦截（join_type 白名单 + max_rows ≥ 0）。
+            # 保存路径走 allow_empty=True 不调 validate()，此处是保存路径唯一校验点
+            validate_join_node(n)
         elif n.type == "script":
             # Run40-A：脚本节点 code 非空 + 长度上限（保存即 422，与发布/试运行口径一致）
             _check_script_node(n)
