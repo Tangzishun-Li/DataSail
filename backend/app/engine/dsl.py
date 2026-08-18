@@ -190,8 +190,23 @@ class SortField(BaseModel):
     order: Literal["asc", "desc"] = "asc"
 
 
+class FillSpec(BaseModel):
+    """Run60-B 空值填充：单列填充策略。"""
+
+    field: str
+    strategy: Literal["value", "ffill", "bfill", "mean", "median"] = "value"
+    # value 策略的填充常量（其余策略忽略）
+    value: Any = None
+
+    @model_validator(mode="after")
+    def _check(self):
+        if not self.field.strip():
+            raise ValueError("空值填充需要提供字段名（field）")
+        return self
+
+
 class TransformConfig(BaseModel):
-    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample", "pivot", "unpivot", "flatten"]
+    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample", "pivot", "unpivot", "flatten", "fill"]
     # map
     fields: list[MapField] = Field(default_factory=list)
     # filter
@@ -238,6 +253,14 @@ class TransformConfig(BaseModel):
     #   index  = 列名带下标（tags[0]/tags[1]）
     flatten_separator: str = "."
     flatten_arrays: Literal["expand", "json", "index"] = "expand"
+    # fill（Run60-B 空值填充）：整列级空值填充，每列一条 FillSpec
+    #   策略 strategy：
+    #     value  用户指定常量（fill_value，任意 JSON 标量）
+    #     ffill  前值填充（pad：沿用最近一个非空值，开头连续空保持 None）
+    #     bfill  后值填充（backfill：沿用最近一个非空值，结尾连续空保持 None）
+    #     mean   列均值（仅数值列；全空列保持 None）
+    #     median 列中位数（仅数值列；全空列保持 None）
+    fill_fields: list[FillSpec] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check_sample(self):
@@ -251,6 +274,9 @@ class TransformConfig(BaseModel):
         elif self.operation == "flatten":
             if not self.flatten_separator.strip():
                 raise ValueError("展开嵌套需要非空的 separator（默认 .）")
+        elif self.operation == "fill":
+            if not self.fill_fields:
+                raise ValueError("空值填充需要至少提供一个字段（fill_fields）")
         return self
 
     @model_validator(mode="after")
