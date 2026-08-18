@@ -12,7 +12,7 @@ import { cronHumanOrNull } from '../lib/cronHuman'
 import { getSchedulesSort, getSchedulesView, setSchedulesSort, setSchedulesView } from '../lib/prefs'
 import type { SchedulesSortKey, SchedulesSortPref } from '../lib/prefs'
 import { fmtTime } from '../lib/time'
-import type { FlowRun, ScheduleCalendar, ScheduleImportResult, ScheduleItem, ScheduleRun } from '../types'
+import type { FlowRun, ScheduleCalendar, ScheduleImportResult, ScheduleItem, ScheduleRun, ScheduleStats } from '../types'
 /* 常用 cron 快捷预设 */
 const CRON_PRESETS: { label: string; expr: string }[] = [
   { label: '每 5 分钟', expr: '*/5 * * * *' },
@@ -334,6 +334,207 @@ function SuccessRateBadge({ s }: { s: ScheduleItem }) {
   )
 }
 
+/* ---------- Run59-D：调度任务成功率统计（窗口内聚合，懒加载） ---------- */
+const fmtMs = (ms: number | null | undefined): string => {
+  if (ms == null || ms === 0) return '—'
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`
+}
+
+/** 窗口成功率 → 徽标色（100% 绿 / 0% 红 / 中间态琥珀；无运行灰） */
+const statsRateCls = (st: ScheduleStats | null): string => {
+  if (!st || st.total_runs === 0) return ''
+  const rate = Math.round(st.success_rate * 100)
+  return rate === 100 ? 'badge-green' : rate === 0 ? 'badge-red' : 'badge-amber'
+}
+
+/* Run59-D：列表行内「近 7 天」迷你统计徽标。
+   数据懒加载：首次悬浮（mouseenter）或点击才请求 stats API（不随列表批量拉取）；
+   已加载后缓存于组件实例，重复悬浮/点击不重复请求。展示窗口成功率 + 总次数，
+   title 悬浮明细（成功/失败/限流/平均耗时/最近失败）；点击打开统计抽屉。 */
+function ScheduleStatsMini({ s, onOpen }: { s: ScheduleItem; onOpen: (sid: number) => void }) {
+  const [stats, setStats] = useState<ScheduleStats | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const reqRef = useRef(0)
+
+  const load = async () => {
+    if (stats || loading) return
+    const reqId = ++reqRef.current
+    setLoading(true)
+    setError('')
+    try {
+      const d = await scheduleApi.stats(s.id, 7)
+      if (reqRef.current === reqId) setStats(d)
+    } catch (e: any) {
+      if (reqRef.current === reqId) setError(e.message || '加载失败')
+    } finally {
+      if (reqRef.current === reqId) setLoading(false)
+    }
+  }
+
+  const rate = stats && stats.total_runs > 0 ? Math.round(stats.success_rate * 100) : 0
+  const title = stats
+    ? `近 ${stats.days} 天：运行 ${stats.total_runs} 次 · 成功 ${stats.success} · 失败 ${stats.failed} · 限流 ${stats.rate_limited} · 平均耗时 ${fmtMs(stats.avg_duration_ms)}${
+        stats.last_failure_at ? ` · 最近失败 ${fmtTimeUtc(stats.last_failure_at)}` : ''
+      }`
+    : '悬浮或点击查看近 7 天成功率统计（点击展开详情抽屉）'
+
+  return (
+    <button
+      type="button"
+      data-testid={`schedule-stats-${s.id}`}
+      onMouseEnter={() => void load()}
+      onClick={() => {
+        void load()
+        onOpen(s.id)
+      }}
+      title={title}
+      className={`badge whitespace-nowrap transition-colors hover:brightness-125 ${statsRateCls(stats)}`}
+    >
+      {stats ? `${rate}%（${stats.total_runs} 次）` : loading ? '近7天 …' : error ? '统计加载失败' : '近7天 —'}
+    </button>
+  )
+}
+
+/* Run59-D：成功率统计抽屉（点击行内迷你徽标展开）。
+   打开时懒加载 7 天 + 30 天两组窗口统计（Promise.all，仅此一次）；展示成功率
+   大字 + 成功/失败/限流/平均耗时明细 + 最近失败时间；Esc/遮罩关闭。 */
+function ScheduleStatsDrawer({ schedule, onClose }: { schedule: ScheduleItem; onClose: () => void }) {
+  const [stats7, setStats7] = useState<ScheduleStats | null>(null)
+  const [stats30, setStats30] = useState<ScheduleStats | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const reqRef = useRef(0)
+
+  const load = async () => {
+    const reqId = ++reqRef.current
+    setLoading(true)
+    setError('')
+    try {
+      const [d7, d30] = await Promise.all([scheduleApi.stats(schedule.id, 7), scheduleApi.stats(schedule.id, 30)])
+      if (reqRef.current !== reqId) return
+      setStats7(d7)
+      setStats30(d30)
+    } catch (e: any) {
+      if (reqRef.current === reqId) setError(e.message || '加载失败')
+    } finally {
+      if (reqRef.current === reqId) setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void load()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [schedule.id])
+
+  // Esc 关闭（capture 阶段，与 RunHistoryDrawer 同款防吞策略）
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      onClose()
+    }
+    document.addEventListener('keydown', esc, true)
+    return () => document.removeEventListener('keydown', esc, true)
+  }, [onClose])
+
+  const lastFail = stats7?.last_failure_at ?? stats30?.last_failure_at
+
+  return (
+    <div
+      className="fixed inset-0 z-[100] flex justify-end bg-black/60 backdrop-blur-sm"
+      onMouseDown={onClose}
+      data-testid="schedule-stats-drawer"
+    >
+      <div
+        className="ds-drawer-in motion-reduce:animate-none flex h-full w-[560px] max-w-[94vw] flex-col border-l border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_97%,transparent)] shadow-[-24px_0_60px_rgba(0,0,0,.5)] backdrop-blur-xl"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        {/* 头部 */}
+        <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
+          <div className="min-w-0">
+            <div className="text-[14px] font-semibold text-[var(--text)]">成功率统计 · {schedule.name}</div>
+            <div className="mt-0.5 truncate text-[11px] text-[var(--text-3)]">
+              {schedule.flow_name} <span className="font-mono">#{schedule.id}</span> · cron {schedule.cron}
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className="rounded-md p-1 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] active:scale-90"
+            title="关闭（Esc）"
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+              <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
+
+        {/* 内容 */}
+        <div className="flex-1 overflow-y-auto px-4 py-4">
+          {loading ? (
+            <TableSkeleton rows={4} cols={3} />
+          ) : error ? (
+            <LoadError compact message={`统计加载失败：${error}`} onRetry={load} />
+          ) : (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                {[stats7, stats30].map((st, i) => {
+                  const is7 = i === 0
+                  const title = is7 ? '近 7 天' : '近 30 天'
+                  const rate = st && st.total_runs > 0 ? Math.round(st.success_rate * 100) : 0
+                  const rateCls = !st || st.total_runs === 0
+                    ? 'text-[var(--text-3)]'
+                    : rate === 100
+                      ? 'text-[var(--text-ok)]'
+                      : rate === 0
+                        ? 'text-[var(--text-danger)]'
+                        : 'text-[var(--text-warn)]'
+                  return (
+                    <div
+                      key={is7 ? 'd7' : 'd30'}
+                      data-testid={`schedule-stats-card-${is7 ? '7' : '30'}`}
+                      className="rounded-xl border border-[var(--border)] bg-[var(--bg2)] p-4"
+                    >
+                      <div className="text-[12px] font-medium text-[var(--text-2)]">{title}</div>
+                      <div className={`mt-2 text-[30px] font-bold leading-none tnum ${rateCls}`}>
+                        {st ? `${rate}%` : '—'}
+                      </div>
+                      {st && (
+                        <>
+                          <div className="mt-2 text-[11px] text-[var(--text-3)]">
+                            运行 <span className="tnum text-[var(--text-2)]">{st.total_runs}</span> 次 · 成功{' '}
+                            <span className="tnum text-[var(--text-ok)]">{st.success}</span> · 失败{' '}
+                            <span className="tnum text-[var(--text-danger)]">{st.failed}</span> · 限流{' '}
+                            <span className="tnum text-[var(--text-warn)]">{st.rate_limited}</span>
+                          </div>
+                          <div className="mt-1 text-[11px] text-[var(--text-3)]">
+                            平均耗时 <span className="tnum text-[var(--text-2)]">{fmtMs(st.avg_duration_ms)}</span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+              {/* 最近失败 + 窗口说明 */}
+              <div className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] p-3 text-[11px] text-[var(--text-2)]">
+                <div data-testid="schedule-stats-last-failure" className="flex items-center gap-1.5">
+                  <span className="text-[var(--text-3)]">最近失败</span>
+                  <span className={`tnum ${lastFail ? 'text-[var(--text-danger)]' : ''}`}>
+                    {lastFail ? fmtTimeUtc(lastFail) : '窗口内无失败'}
+                  </span>
+                </div>
+                <div className="mt-1 text-[10px] text-[var(--text-3)]">
+                  统计口径：该任务过去 7 / 30 天（上海自然日）触发产生的运行；成功 = status=ok，限流与进行中不计成败，平均耗时仅含已结束运行
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /* Run43-E：调度日历常量——月历网格（周一~周日中文列头）+ 调度颜色点。
    颜色点按调度 id 取确定性色（同任务跨月同色，视觉可追溯）；徽标本体复用列表 badge 样式。 */
 const CALENDAR_DOT_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#ef4444', '#84cc16']
@@ -602,6 +803,8 @@ export default function SchedulesPage() {
 
   // Run22-E：行内「历史」按钮 → 运行历史抽屉（全部运行记录下钻）
   const [historyFor, setHistoryFor] = useState<ScheduleItem | null>(null)
+  // Run59-D：行内「近 7 天」成功率统计 → 统计抽屉（懒加载 7/30 天窗口聚合）
+  const [statsFor, setStatsFor] = useState<ScheduleItem | null>(null)
 
   const openRunDetail = async (s: ScheduleItem, runId: number) => {
     const reqId = ++runDetailReqRef.current
@@ -1513,6 +1716,8 @@ export default function SchedulesPage() {
                 <th>失败重试</th>
                 <SortHeader col="next_run_at" label="下次运行" sort={sort} onToggle={onSortToggle} testId="schedule-sort-next-run" />
                 <SortHeader col="last_run_at" label="上次运行" sort={sort} onToggle={onSortToggle} testId="schedule-sort-last-run" />
+                {/* Run59-D：近 7 天成功率统计（懒加载迷你徽标，悬浮明细 + 点击抽屉） */}
+                <th data-testid="schedule-stats-header">近 7 天</th>
                 <th>状态</th>
                 {/* Run35-F：失败推送开关状态展示（编辑弹窗可切换；默认推送） */}
                 <th>失败推送</th>
@@ -1623,6 +1828,10 @@ export default function SchedulesPage() {
                   </td>
                   <td>
                     <LastRunCell s={s} onOpen={(runId) => openRunDetail(s, runId)} />
+                  </td>
+                  <td>
+                    {/* Run59-D：近 7 天成功率迷你统计（懒加载；悬浮/点击加载，点击展开抽屉） */}
+                    <ScheduleStatsMini s={s} onOpen={(sid) => setStatsFor(items.find((i) => i.id === sid) ?? s)} />
                   </td>
                   <td>
                     {/* Run30-F：连续失败达阈值自动暂停 → 「自动暂停」徽标（tooltip 显示
@@ -2154,6 +2363,9 @@ export default function SchedulesPage() {
 
       {/* Run22-E：行内「历史」→ 运行历史抽屉（独立组件，与 Run22-A 批量工具条互不干扰） */}
       {historyFor && <RunHistoryDrawer schedule={historyFor} onClose={() => setHistoryFor(null)} />}
+
+      {/* Run59-D：行内「近 7 天」成功率统计 → 统计抽屉（懒加载 7/30 天窗口聚合，Esc/遮罩关闭） */}
+      {statsFor && <ScheduleStatsDrawer schedule={statsFor} onClose={() => setStatsFor(null)} />}
     </div>
   )
 }
