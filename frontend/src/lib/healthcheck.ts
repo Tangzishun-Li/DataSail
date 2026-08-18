@@ -242,6 +242,19 @@ export function checkFlowHealth(dsl: FlowDSL): HealthIssue[] {
           } else if (hasP && (cfg.pct < 0 || cfg.pct > 100)) {
             issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」随机抽样的比例 pct 需要在 0-100 之间` })
           }
+        } else if (op === 'pivot') {
+          // Run59-A 行转列：pivot_field/value_field 必填（与 PropertyPanel/后端同口径）
+          if (!String(cfg.pivot_field ?? '').trim()) {
+            issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」行转列需要选择做列头的字段（pivot_field）` })
+          }
+          if (!String(cfg.value_field ?? '').trim()) {
+            issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」行转列需要选择做值的字段（value_field）` })
+          }
+        } else if (op === 'unpivot') {
+          // Run59-A 列转行：value_fields 非空（与 PropertyPanel/后端同口径）
+          if (!Array.isArray(cfg.value_fields) || cfg.value_fields.length === 0) {
+            issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」列转行需要选择要展开的字段（value_fields）` })
+          }
         }
         // limit 支持表达式（如 input.top_n）——按参数引用校验
         if (typeof cfg.limit === 'string' && cfg.limit.trim()) {
