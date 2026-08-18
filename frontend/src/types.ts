@@ -821,6 +821,14 @@ export interface StatsNodeFailureItem {
   sample_run_ids: number[]
 }
 
+// Run59-E：运行耗时分布直方图（/api/stats/duration-distribution）单档（0-1s/1-5s/5-30s/30s-5m/5m-30m/30m+）
+export interface DurationBucket {
+  range: string
+  count: number
+  /** 占比 0~1（count / total） */
+  pct: number
+}
+
 export interface NodeMeta {
   label: string
   color: string

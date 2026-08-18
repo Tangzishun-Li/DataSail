@@ -4,6 +4,7 @@
 运行，本模块按时间窗口（近 1/7/14/30/90 天，F6 白名单）聚合出监控页所需指标。
 日期口径为 Asia/Shanghai 自然日（与定时任务一致），created_at 落库为 UTC。
 Run58-E：sources 扩展为每来源 {runs, ok, failed, rate_limited} 状态细分（向后兼容保留 runs）。
+Run59-E：新增 /duration-distribution 运行耗时分布直方图（6 档耗时区间，duration_ms 直方图）。
 """
 from __future__ import annotations
 
@@ -424,3 +425,73 @@ def stats_node_failures(
         key=lambda x: (x["failures"], x["failure_rate"]),
         reverse=True,
     )[:10]
+
+
+# Run59-E：运行耗时分布直方图 —— 6 档耗时区间（固定顺序，前端按序渲染）
+DURATION_BUCKETS = [
+    {"range": "0-1s", "min_ms": 0, "max_ms": 1000},
+    {"range": "1-5s", "min_ms": 1000, "max_ms": 5000},
+    {"range": "5-30s", "min_ms": 5000, "max_ms": 30000},
+    {"range": "30s-5m", "min_ms": 30000, "max_ms": 300000},
+    {"range": "5m-30m", "min_ms": 300000, "max_ms": 1800000},
+    {"range": "30m+", "min_ms": 1800000, "max_ms": None},  # ≥30 分钟
+]
+
+
+@router.get("/duration-distribution")
+def stats_duration_distribution(
+    days: int = Query(default=7, ge=1, le=90, description="统计窗口（近 N 天，含今天；仅支持 1/7/14/30/90，其余 422）"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """监控页「运行耗时分布」直方图数据：{buckets: [{range, count, pct}, ...]}。
+
+    Run59-E：与 /trend 同窗口（ALLOWED_DAYS 白名单）、同归属隔离。duration_ms 从
+    flow_runs.duration_ms 取值，NULL/0 跳过（试运行可能无完整计时）；running 态
+    （无终态耗时）不参与。分桶为左闭右开 [min_ms, max_ms)，最后一档 30m+ 无上限。
+    空窗口/全跳过时返回六档 count=0 pct=0（补零连续，前端可直接渲染空态）。
+    """
+    if days not in ALLOWED_DAYS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"days 仅支持 {'/'.join(map(str, ALLOWED_DAYS))}（收到 {days}）",
+        )
+    now_utc = datetime.now(timezone.utc)
+    today_sh = _day_bucket(now_utc)
+    window_start = today_sh - timedelta(days=days - 1)
+    # SQLite 列存 naive UTC；取 UTC 口径的宽松下限，避免 tz 比较
+    start_naive = now_utc.replace(tzinfo=None) - timedelta(days=days)
+
+    q = (
+        db.query(FlowRun)
+        .outerjoin(Flow, Flow.id == FlowRun.flow_id)
+        .filter(FlowRun.created_at >= start_naive)
+        # NULL/0 跳过（试运行可能无完整计时）；只有有耗时的运行才进直方图
+        .filter(FlowRun.duration_ms.isnot(None), FlowRun.duration_ms > 0)
+    )
+    if not user.is_admin:
+        q = q.filter(Flow.owner_id == user.id)
+    rows = q.all()
+
+    counts = [0] * len(DURATION_BUCKETS)
+    for run in rows:
+        d = _day_bucket(run.created_at)
+        if d < window_start or d > today_sh:
+            continue  # 窗口边界外的（含未来脏数据）不计入
+        ms = run.duration_ms or 0
+        for i, b in enumerate(DURATION_BUCKETS):
+            if b["min_ms"] <= ms < (b["max_ms"] if b["max_ms"] is not None else float("inf")):
+                counts[i] += 1
+                break
+
+    total = sum(counts)
+    buckets = [
+        {
+            "range": b["range"],
+            "count": counts[i],
+            "pct": round(counts[i] / total, 4) if total else 0.0,
+        }
+        for i, b in enumerate(DURATION_BUCKETS)
+    ]
+    return {"days": days, "window_start": window_start.isoformat(), "window_end": today_sh.isoformat(), "total": total, "buckets": buckets}
+
