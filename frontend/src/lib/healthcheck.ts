@@ -255,6 +255,12 @@ export function checkFlowHealth(dsl: FlowDSL): HealthIssue[] {
           if (!Array.isArray(cfg.value_fields) || cfg.value_fields.length === 0) {
             issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」列转行需要选择要展开的字段（value_fields）` })
           }
+        } else if (op === 'flatten') {
+          // Run59-C 展开嵌套：separator 非空（与后端 TransformConfig validator 同口径）
+          const sep = cfg.flatten_separator ?? '.'
+          if (typeof sep === 'string' && sep.trim() === '') {
+            issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」展开嵌套的分隔符 separator 不能为空` })
+          }
         }
         // limit 支持表达式（如 input.top_n）——按参数引用校验
         if (typeof cfg.limit === 'string' && cfg.limit.trim()) {
