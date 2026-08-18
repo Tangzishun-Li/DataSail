@@ -382,6 +382,11 @@ export default function DataSourcesPage() {
   const [historyLogs, setHistoryLogs] = useState<DataSourceTestLog[] | null>(null)
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState('')
+  /** Run58-A 数据源定义导出/导入 JSON：导出直接下载 datasources.json；导入先解析文件
+   *  确认条数（importPreview）→ 提交 → toast 汇总 + 刷新列表 */
+  const importFileRef = useRef<HTMLInputElement>(null)
+  const [importPreview, setImportPreview] = useState<{ payload: any; count: number } | null>(null)
+  const [importBusy, setImportBusy] = useState(false)
 
   /** Run42-D：打开「测试历史」弹窗并拉取最近 20 次（失败 400 不影响——历史端点独立于测试结果） */
   const openHistory = async (ds: DataSource) => {
@@ -891,6 +896,53 @@ export default function DataSourcesPage() {
     openEdit(copy)
   }
 
+  /** Run58-A：导出数据源定义（datasources.json）——连接参数全量，密码/密文绝不随包；
+   *  toast 明确提示「密码需导入后重新配置」（与 Run57-A 流程包同一语义） */
+  const doExportDatasources = async () => {
+    try {
+      await dataSourceApi.exportDatasources()
+      toast.success(`已导出 datasources.json（${items.length} 条数据源定义；密码不随包，导入后需重新配置）`)
+    } catch (err: any) {
+      toast.error(`导出失败：${err.message}`)
+    }
+  }
+
+  /** Run58-A：文件选择 → 解析 JSON（兼容 export 形状 / {datasources:[...]} / 裸数组）→
+   *  确认弹窗显示将新建 N 条；解析失败 toast 报错不提交 */
+  const onImportFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]
+    if (!f) return
+    try {
+      const text = await f.text()
+      const payload = JSON.parse(text)
+      let list: unknown = Array.isArray(payload) ? payload : (payload as any)?.datasources
+      if (!Array.isArray(list)) throw new Error('缺少 datasources 数组')
+      const normalized = Array.isArray(payload) ? { datasources: payload } : payload
+      setImportPreview({ payload: normalized, count: list.length })
+    } catch (err: any) {
+      toast.error(`导入文件解析失败：${err.message}`)
+    } finally {
+      if (importFileRef.current) importFileRef.current.value = ''
+    }
+  }
+
+  /** Run58-A：确认导入 → toast 汇总（导入 N 条 / 跳过 M 条 / 警告数）+ 刷新列表 */
+  const doImportDatasources = async () => {
+    if (!importPreview || importBusy) return
+    setImportBusy(true)
+    try {
+      const r = await dataSourceApi.importDatasources(importPreview.payload)
+      const warnTxt = r.warnings.length ? `，${r.warnings.length} 条需注意（密码未随包，导入后需重新配置再测试）` : ''
+      toast.success(`已导入 ${r.imported} 条数据源（跳过 ${r.skipped.length} 条非法条目）${warnTxt}`)
+      setImportPreview(null)
+      load()
+    } catch (err: any) {
+      toast.error(`导入失败：${err.message}`)
+    } finally {
+      setImportBusy(false)
+    }
+  }
+
   return (
     <div className="mx-auto max-w-6xl p-6">
       {/* 页面标题区：标题 + 说明 + 主操作（渐变按钮） */}
@@ -910,6 +962,24 @@ export default function DataSourcesPage() {
             title={items.length === 0 ? '暂无数据源' : batchTesting ? '测试进行中…' : '串行测试全部数据源连接'}
           >
             {batchTesting ? '测试中…' : '全部测试'}
+          </button>
+          {/* Run58-A：导出数据源定义 JSON（datasources.json，密码密文不随包） */}
+          <button
+            onClick={doExportDatasources}
+            data-testid="ds-export"
+            className="btn"
+            title="导出数据源定义 JSON（数据源定义迁移/备份；密码不随包，导入后需重新配置）"
+          >
+            导出
+          </button>
+          {/* Run58-A：导入数据源定义 JSON（文件选择 → 确认弹窗 → 逐条重建） */}
+          <button
+            onClick={() => importFileRef.current?.click()}
+            data-testid="ds-import"
+            className="btn"
+            title="从 datasources.json 导入数据源定义（名称冲突自动加「（导入）」后缀；密码需导入后重新配置）"
+          >
+            导入
           </button>
           <button onClick={openCreate} className="btn btn-primary">
             新增数据源
@@ -1427,6 +1497,29 @@ export default function DataSourcesPage() {
           danger
           onConfirm={batchRemove}
           onClose={() => setBatchDeleteOpen(false)}
+        />
+      )}
+
+      {/* Run58-A：导入文件选择（隐藏 input，与「导入」按钮共用同一 ref；选择后解析确认再提交） */}
+      <input
+        ref={importFileRef}
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        data-testid="ds-import-input"
+        onChange={onImportFileSelected}
+      />
+
+      {/* Run58-A：导入确认弹窗——显示将新建 N 条 + 密码/后缀说明 → 提交导入 → toast 汇总 + 刷新 */}
+      {importPreview && (
+        <ConfirmDialog
+          title={`导入数据源定义 · 将新建 ${importPreview.count} 条`}
+          message={`将从 datasources.json 新建 ${importPreview.count} 条数据源定义：连接参数（类型/主机/端口/库名/用户名/标签/高级选项）随包迁移，名称冲突自动加「（导入）」后缀，非法条目将跳过。密码不随包迁移——导入后需在连接配置中重新填写再测试。`}
+          confirmText="导入"
+          onConfirm={doImportDatasources}
+          onClose={() => {
+            if (!importBusy) setImportPreview(null)
+          }}
         />
       )}
 
