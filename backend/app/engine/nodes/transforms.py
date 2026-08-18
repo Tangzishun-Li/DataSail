@@ -1,4 +1,4 @@
-'''transform 节点执行器：map / filter / aggregate / dedup / compute / sort / limit / sample。
+'''transform 节点执行器：map / filter / aggregate / dedup / compute / sort / limit / sample / pivot / unpivot。
 从 nodes.py 拆分（A6 结构优化）。'''
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from functools import cmp_to_key
 from typing import Any
 
 from ..dsl import (
-    Aggregation, DataFrame, FilterRule, MapField, SortField,
+    Aggregation, DataFrame, FilterRule, MapField, SortField, TransformConfig,
 )
 from .common import _apply_expressions, resolve_value, safe_eval
 
@@ -40,6 +40,10 @@ def execute_transform(cfg: TransformConfig, df: DataFrame, overlay: dict[str, An
         return _transform_limit(limit, cfg.offset, df)
     if op == "sample":
         return _transform_sample(cfg.n, cfg.pct, cfg.seed, df)
+    if op == "pivot":
+        return _transform_pivot(cfg.group_by, cfg.pivot_field, cfg.value_field, cfg.agg, df)
+    if op == "unpivot":
+        return _transform_unpivot(cfg.id_fields, cfg.value_fields, cfg.key_name, cfg.value_name, df)
     raise ValueError(f"未知 transform 操作: {op}")
 
 
@@ -234,6 +238,116 @@ def _finalize(row: dict, aggs: list[Aggregation]) -> dict:
         elif a.func == "count_distinct":
             out[key] = len(out[key])
     return out
+
+
+# ---------- Run59-A：pivot（行转列）/ unpivot（列转行） ----------
+
+
+def _transform_pivot(
+    group_by: list[str],
+    pivot_field: str,
+    value_field: str,
+    agg: str,
+    df: DataFrame,
+) -> DataFrame:
+    """行转列：长表 → 宽表。
+
+    按 group_by 分组；pivot_field 的非空唯一值（首次出现序）生成动态列名；
+    value_field 按 agg（sum/avg/count/min/max）聚合填充单元格。
+    缺失组合（该分组下没有对应 pivot 值的记录）：
+      - sum / count → 0（不存在即零条/零和，与 aggregate 节点口径一致）
+      - avg / min / max → None（无数据即空）
+    pivot_field 为 None 的记录不产出列也不计入任何列（分组本身保留）。
+    """
+    pivot_cols: list[str] = []
+    seen: set[Any] = set()
+    for rec in df.records:
+        v = rec.get(pivot_field)
+        if v is not None and v not in seen:
+            seen.add(v)
+            pivot_cols.append(str(v))
+
+    buckets: dict[tuple, dict] = {}
+    order: list[tuple] = []
+    for rec in df.records:
+        key = tuple(rec.get(g) for g in group_by)
+        if key not in buckets:
+            buckets[key] = {g: rec.get(g) for g in group_by}
+            for c in pivot_cols:
+                buckets[key][c] = _pivot_cell_init(agg)
+            order.append(key)
+        pv = rec.get(pivot_field)
+        if pv is not None and str(pv) in buckets[key]:
+            buckets[key][str(pv)] = _pivot_cell_accum(
+                agg, buckets[key][str(pv)], rec.get(value_field)
+            )
+    records = [_pivot_cell_final(buckets[k], pivot_cols, agg) for k in order]
+    return DataFrame.from_records(records)
+
+
+def _pivot_cell_init(agg: str) -> Any:
+    if agg == "sum":
+        return 0
+    if agg == "avg":
+        return []
+    if agg == "count":
+        return 0
+    return None  # min/max 起始哨兵（无记录保持 None）
+
+
+def _pivot_cell_accum(agg: str, cur: Any, v: Any) -> Any:
+    if v is None:
+        return cur
+    if agg == "sum":
+        return cur + v
+    if agg == "avg":
+        cur.append(v)
+        return cur
+    if agg == "count":
+        return cur + 1
+    if agg == "min":
+        return v if cur is None or v < cur else cur
+    if agg == "max":
+        return v if cur is None or v > cur else cur
+    return cur
+
+
+def _pivot_cell_final(row: dict, pivot_cols: list[str], agg: str) -> dict:
+    out = dict(row)
+    for c in pivot_cols:
+        cur = out[c]
+        if agg == "avg":
+            # P1-3：浮点累加同样会产生噪声，统一保留 6 位（与 aggregate 同口径）
+            out[c] = round(sum(cur) / len(cur), 6) if cur else None
+        elif agg == "sum":
+            out[c] = round(cur, 6)
+    return out
+
+
+def _transform_unpivot(
+    id_fields: list[str],
+    value_fields: list[str],
+    key_name: str,
+    value_name: str,
+    df: DataFrame,
+) -> DataFrame:
+    """列转行：宽表 → 长表。
+
+    每条记录按 value_fields 展开：id_fields 原样透传，每个展开字段产出
+    一行 {**id 值, key_name: 字段名, value_name: 单元格值}。
+    空输入 → 空帧；value_fields 为空在 DSL 校验层拦截（此处防御性直接返回）。
+    """
+    if not value_fields:
+        return df
+    out: list[dict] = []
+    for rec in df.records:
+        base = {f: rec.get(f) for f in id_fields}
+        for f in value_fields:
+            row = dict(base)
+            row[key_name] = f
+            row[value_name] = rec.get(f)
+            out.append(row)
+    return DataFrame.from_records(out)
 
 
 def _transform_dedup(dedup_on: list[str], df: DataFrame) -> DataFrame:
