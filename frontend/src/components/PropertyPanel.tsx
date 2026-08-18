@@ -2517,14 +2517,31 @@ function JoinEditor({
       <SelectField
         label="连接类型"
         value={cfg.join_type}
-        options={['inner', 'left']}
-        optionLabels={{ inner: '内连接 INNER（只留匹配行）', left: '左连接 LEFT（保留左表全部）' }}
+        options={['inner', 'left', 'right', 'full', 'cross']}
+        optionLabels={{
+          inner: '内连接 INNER（只留匹配行）',
+          left: '左连接 LEFT（保留左表全部）',
+          right: '右连接 RIGHT（保留右表全部）',
+          full: '全连接 FULL（左右未命中均保留）',
+          cross: '笛卡尔积 CROSS（左行×右行）',
+        }}
         onChange={(v) => patchCfg({ join_type: v })}
       />
       <div className="grid grid-cols-2 gap-2">
         <Input label="左表 Key" value={cfg.left_key} onChange={(v) => patchCfg({ left_key: v })} mono placeholder="product_id" />
         <Input label="右表 Key" value={cfg.right_key} onChange={(v) => patchCfg({ right_key: v })} mono placeholder="id" />
       </div>
+      {cfg.join_type === 'cross' && (
+        <Input
+          label="行数上限"
+          value={cfg.max_rows ?? 10000}
+          onChange={(v) => patchCfg({ max_rows: Math.max(0, Number(v) || 0) })}
+          type="number"
+          mono
+          hint="笛卡尔积结果行数上限（0 = 不限，默认 10000），超出截断并提示"
+          testid="join-max-rows"
+        />
+      )}
       <Input label="右表字段前缀（可选）" value={cfg.right_prefix} onChange={(v) => patchCfg({ right_prefix: v })} mono placeholder="如 inv_" hint="留空时：与左表重名字段自动加 r_ 前缀，重命名后仍冲突追加 _2 序号；join key 列不输出。" />
       <div className="hint">左右表须与当前节点连线，且位于其上游；未连线会执行报错。</div>
     </>

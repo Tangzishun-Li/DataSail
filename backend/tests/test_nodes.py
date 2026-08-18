@@ -447,6 +447,115 @@ def test_join_right_prefix():
     assert out.records == [{"id": 1, "name": "a", "inv_name": "b"}]
 
 
+# ---------- Run60-C：right / full / cross ----------
+
+def test_join_right_keeps_unmatched():
+    """右连接：以右表为主，左表未命中补 None，左侧 key 列不输出。"""
+    left = DataFrame.from_records([{"id": 1, "name": "a"}, {"id": 2, "name": "b"}])
+    right = DataFrame.from_records([{"pid": 1, "qty": 10}, {"pid": 9, "qty": 90}])
+    cfg = JoinConfig(left_node="l", right_node="r", join_type="right", left_key="id", right_key="pid")
+    out = execute_join(cfg, left, right)
+    assert out.row_count == 2
+    by_pid = {r["pid"]: r for r in out.records}
+    assert by_pid[1]["qty"] == 10
+    assert by_pid[1]["name"] == "a"
+    # 右表未命中的行：左侧字段补 None，左 key 列不输出
+    assert by_pid[9]["qty"] == 90
+    assert by_pid[9]["name"] is None
+    assert "id" not in by_pid[9]
+
+
+def test_join_right_autoprefix_collision():
+    """右连接：左表（次表）字段与右表重名时自动加 r_ 前缀。"""
+    left = DataFrame.from_records([{"id": 1, "qty": 5}])
+    right = DataFrame.from_records([{"id": 1, "qty": 10, "price": 9.9}])
+    cfg = JoinConfig(left_node="l", right_node="r", join_type="right", left_key="id", right_key="id")
+    out = execute_join(cfg, left, right)
+    # 右表为主：右侧 qty 保留原名，左侧 qty 加 r_ 前缀；左 key 列不输出
+    assert out.records == [{"id": 1, "qty": 10, "price": 9.9, "r_qty": 5}]
+
+
+def test_join_full_keeps_both_unmatched():
+    """全连接：左右未命中均补 None，两侧 key 列都保留。"""
+    left = DataFrame.from_records([{"id": 1, "name": "a"}, {"id": 2, "name": "b"}])
+    right = DataFrame.from_records([{"pid": 1, "qty": 10}, {"pid": 9, "qty": 90}])
+    cfg = JoinConfig(left_node="l", right_node="r", join_type="full", left_key="id", right_key="pid")
+    out = execute_join(cfg, left, right)
+    assert out.row_count == 3
+    by_id = {r["id"]: r for r in out.records if r.get("id") is not None}
+    by_pid = {r["pid"]: r for r in out.records if r.get("pid") is not None}
+    # 左表命中行：左右字段都保留，两侧 key 同值
+    assert by_id[1]["name"] == "a" and by_id[1]["qty"] == 10
+    # 左表未命中行：右侧字段 None
+    assert by_id[2]["name"] == "b" and by_id[2]["qty"] is None
+    # 右表未命中行：左侧字段 None
+    assert by_pid[9]["qty"] == 90 and by_pid[9]["name"] is None
+
+
+def test_join_full_key_collision_autoprefix():
+    """全连接：右表字段与左表重名时自动加 r_ 前缀（右侧 key 列也重名规避）。"""
+    left = DataFrame.from_records([{"id": 1, "qty": 5}, {"id": 2, "qty": 6}])
+    right = DataFrame.from_records([{"id": 1, "qty": 10}])
+    cfg = JoinConfig(left_node="l", right_node="r", join_type="full", left_key="id", right_key="id")
+    out = execute_join(cfg, left, right)
+    # 右表 id 与左表 id 重名 → r_id；右表 qty 与左表 qty 重名 → r_qty
+    hit = [r for r in out.records if r["id"] == 1][0]
+    assert hit["r_id"] == 1 and hit["r_qty"] == 10 and hit["qty"] == 5
+    miss = [r for r in out.records if r["id"] == 2][0]
+    assert miss["qty"] == 6 and miss["r_id"] is None and miss["r_qty"] is None
+
+
+def test_join_cross_cartesian():
+    """笛卡尔积：左 2 行 × 右 3 行 = 6 行。"""
+    left = DataFrame.from_records([{"id": 1, "name": "a"}, {"id": 2, "name": "b"}])
+    right = DataFrame.from_records([{"x": 10}, {"x": 20}, {"x": 30}])
+    cfg = JoinConfig(left_node="l", right_node="r", join_type="cross", left_key="", right_key="")
+    out = execute_join(cfg, left, right)
+    assert out.row_count == 6
+    pairs = {(r["id"], r["x"]) for r in out.records}
+    assert pairs == {(1, 10), (1, 20), (1, 30), (2, 10), (2, 20), (2, 30)}
+    assert not out.truncated
+
+
+def test_join_cross_max_rows_truncates():
+    """笛卡尔积超过 max_rows 上限被截断并打 truncated/warning 标记。"""
+    left = DataFrame.from_records([{"i": i} for i in range(5)])
+    right = DataFrame.from_records([{"j": j} for j in range(5)])
+    cfg = JoinConfig(left_node="l", right_node="r", join_type="cross",
+                     left_key="", right_key="", max_rows=10)
+    out = execute_join(cfg, left, right)
+    assert out.row_count == 10
+    assert out.truncated is True
+    assert "10000" not in out.warning and "截断" in out.warning
+    assert out.warning == "笛卡尔积结果超过 10 行已截断"
+
+
+def test_join_cross_max_rows_zero_unlimited():
+    """max_rows=0 表示不限制：6 行笛卡尔积全保留。"""
+    left = DataFrame.from_records([{"i": i} for i in range(2)])
+    right = DataFrame.from_records([{"j": j} for j in range(3)])
+    cfg = JoinConfig(left_node="l", right_node="r", join_type="cross",
+                     left_key="", right_key="", max_rows=0)
+    out = execute_join(cfg, left, right)
+    assert out.row_count == 6
+    assert not out.truncated
+
+
+def test_join_type_whitelist_rejects_unknown():
+    """join_type 白名单：非法类型（如 outer）构造 JoinConfig 即报错。"""
+    import pytest
+    with pytest.raises(Exception):
+        JoinConfig(left_node="l", right_node="r", join_type="outer", left_key="id", right_key="id")
+
+
+def test_join_max_rows_rejects_negative():
+    """max_rows 为负值构造 JoinConfig 即报错（ge=0）。"""
+    import pytest
+    with pytest.raises(Exception):
+        JoinConfig(left_node="l", right_node="r", join_type="cross",
+                   left_key="", right_key="", max_rows=-1)
+
+
 # ---------- sort / limit ----------
 
 def test_transform_sort_multi_field():
