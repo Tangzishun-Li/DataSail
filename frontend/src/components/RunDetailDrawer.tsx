@@ -283,6 +283,60 @@ function NodeResultsSection({ run, onClose }: { run: FlowRun; onClose?: () => vo
                   </div>
                 )}
                 {/* Run32-B：该节点实际执行的最终 SQL（参数渲染后，含真实值；代码块可复制） */}
+                {/* Run60-F：HTTP 响应元数据——状态码/响应头/耗时（仅 HTTP 节点有值） */}
+                {df.http_status != null && (
+                  <div className="border-t border-[var(--border)] bg-[#0f172a] px-2 py-1.5" data-testid={`node-http-meta-${nid}`}>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px]">
+                      <span className="font-mono font-medium">
+                        <span className="text-[var(--text-3)]">HTTP </span>
+                        <span
+                          className={
+                            df.http_status >= 200 && df.http_status < 300
+                              ? 'text-[#22c55e]'
+                              : df.http_status >= 400
+                                ? 'text-[#ef4444]'
+                                : 'text-[#f59e0b]'
+                          }
+                        >
+                          {df.http_status}
+                        </span>
+                      </span>
+                      {df.http_elapsed_ms != null && (
+                        <span className="text-[var(--text-3)]">
+                          {fmtMs(df.http_elapsed_ms)}
+                        </span>
+                      )}
+                      {df.http_headers?.['x-ratelimit-remaining'] != null && (
+                        <span className="text-[#f59e0b]" title="API 限流余量">
+                          余量: {df.http_headers['x-ratelimit-remaining']}
+                        </span>
+                      )}
+                      {df.http_headers?.['retry-after'] != null && (
+                        <span className="text-[#ef4444]" title="限流重试等待秒数">
+                          重试: {df.http_headers['retry-after']}s
+                        </span>
+                      )}
+                      {df.http_headers?.['x-ratelimit-limit'] != null && (
+                        <span className="text-[var(--text-3)]" title="API 限流总量">
+                          限额: {df.http_headers['x-ratelimit-limit']}
+                        </span>
+                      )}
+                    </div>
+                    {/* 完整响应头折叠展示（调试分页游标/自定义头） */}
+                    {df.http_headers && Object.keys(df.http_headers).length > 0 && (
+                      <details className="mt-1">
+                        <summary className="cursor-pointer text-[9px] text-[var(--text-3)] hover:text-[var(--text-2)]">
+                          响应头（{Object.keys(df.http_headers).length} 个）
+                        </summary>
+                        <pre className="max-h-32 overflow-auto mt-1 rounded bg-[var(--bg0)] p-1.5 font-mono text-[9px] leading-relaxed text-[var(--text-3)]">
+                          {Object.entries(df.http_headers)
+                            .map(([k, v]) => `${k}: ${v}`)
+                            .join('\n')}
+                        </pre>
+                      </details>
+                    )}
+                  </div>
+                )}
                 {nodeSql != null && (
                   <div className="border-t border-[var(--border)] bg-[#0b1220]">
                     <div className="flex items-center justify-between px-2 py-1">
