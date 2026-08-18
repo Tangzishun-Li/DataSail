@@ -29,6 +29,7 @@ import type {
   StatsErrorItem,
   StatsNodeFailureItem,
   DurationBucket,
+  ScheduleStats,
   StatsOverview,
   StatsTrendItem,
   ApiKeyUsageItem,
