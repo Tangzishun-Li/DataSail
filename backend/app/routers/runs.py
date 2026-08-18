@@ -40,12 +40,13 @@ from sqlalchemy.orm import Session
 from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..export import XLSX_MEDIA_TYPE, snapshot_to_xlsx
-from ..models import ApiKey, Flow, FlowRun, FlowVersion, User
+from ..models import ApiKey, Flow, FlowRun, FlowTestCase, FlowVersion, User
 from ..runlog import compare_snapshots
 from ..runner import build_engine, build_flow_model, record_run, row_count
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from .deps import get_current_user, get_owned_or_404
+from .testcases import _row as testcase_row
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
 
@@ -570,6 +571,92 @@ def rerun_run(
         run_id, flow.id, version, user.username, new_run.status, new_run.id,
     )
     return _row(new_run)
+
+
+# ---------- Run58-B：运行详情「存为测试用例」——成功运行一键沉淀回归用例 ----------
+
+class RunToTestCaseBody(BaseModel):
+    """Run58-B 从运行生成用例请求体：name 可选（默认「从运行 #id 生成」）。
+
+    仅名称可由用户自定义；params/expected 由后端从运行快照自动生成，
+    不接受前端传入（避免伪造参数/期望污染回归资产）。
+    """
+
+    name: str | None = None
+
+
+@router.post("/{run_id}/testcase", status_code=201)
+def create_testcase_from_run(
+    run_id: int,
+    request: Request,
+    body: RunToTestCaseBody | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run58-B：从成功运行一键沉淀回归用例（调试成果固化，免手工填参）。
+
+    - 鉴权：复用 _get_visible_run——不存在 / 他人流程统一 404（不泄露存在性），
+      未登录 401（get_current_user）；运行须关联存活流程（孤儿/流程已删 409，
+      与 rerun 同口径）；仅 status=ok 的成功运行可生成（失败/运行中/已取消/
+      限流 422，中文 detail 提示先用成功运行）；
+    - params：取运行真实入参快照（FlowRun.params 完整快照，与 rerun 同源；
+      历史数据缺失时回退脱敏快照 request_params_masked，再兜底空参）。字段名
+      对齐用例 params 形状（{参数名: 值} 平面 dict）；敏感值语义：直接沿用
+      运行快照原文（与 rerun 一致——用例要在回归时复现当时的真实执行，脱敏
+      会改变执行结果），审计 detail 不落参数值（安全约定）；
+    - expected：生成「行数期望」{"row_count": N}（取运行 row_count）——回归
+      只比行数不比内容：数据变化不误报，行数变化才失败，最稳妥（_compare
+      已扩展支持该形态，见 testcases.py）；
+    - name：body.name 可选，strip 后非空则采用；缺省 → 「从运行 #{run_id} 生成」；
+      空串/纯空白 422（与 create_testcase 同规则）；
+    - 幂等：同运行重复生成 → 已存在返回 200 + 已存在用例 id（created=false，
+      不重复建行）；审计仅首次创建落一条（action=create / resource=testcase，
+      detail 注明确源 run_id + flow_id + case_name，不含参数/期望值）。
+    """
+    r = _get_visible_run(db, user, run_id)
+    if r.status != "ok":
+        raise HTTPException(
+            status_code=422,
+            detail="仅成功运行可存为测试用例（失败/运行中/已取消/限流的运行不可沉淀）",
+        )
+    if r.flow_id is None:
+        raise HTTPException(status_code=409, detail="该运行未关联流程，无法存为测试用例")
+    flow = db.get(Flow, r.flow_id)
+    if flow is None:
+        raise HTTPException(status_code=409, detail="流程已删除，无法存为测试用例")
+    # 幂等键：source_run_id 唯一标记「由该运行沉淀的用例」——重复点击直接返回已有行
+    existing = (
+        db.query(FlowTestCase)
+        .filter(FlowTestCase.source_run_id == run_id, FlowTestCase.flow_id == flow.id)
+        .first()
+    )
+    if existing is not None:
+        return JSONResponse(content={**testcase_row(existing), "created": False}, status_code=200)
+    name = body.name if body is not None else None
+    name = (name or "").strip() if name is not None else None
+    if name is None:
+        name = f"从运行 #{run_id} 生成"
+    elif not name:
+        raise HTTPException(status_code=422, detail="用例名称不能为空")
+    params = r.params if r.params is not None else (r.request_params_masked or {})
+    c = FlowTestCase(
+        flow_id=flow.id,
+        name=name,
+        params=params,
+        expected={"row_count": r.row_count},
+        source_run_id=run_id,
+        owner_id=user.id,
+    )
+    db.add(c)
+    db.flush()
+    write_audit(
+        db, user, "create", "testcase", c.id,
+        {"case_name": c.name, "run_id": run_id, "flow_id": flow.id},
+        ip=client_ip(request),
+    )
+    db.commit()
+    db.refresh(c)
+    return {**testcase_row(c), "created": True}
 
 
 @router.post("/cleanup")
