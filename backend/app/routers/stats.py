@@ -1,12 +1,13 @@
 """运行监控统计：按天运行量/成功率/平均耗时、Top 流程、来源分布、限流次数。
 
-一期「运行监控」的聚合层：flow_runs 表已逐条记录每次 open/debug/schedule 运行，
-本模块按时间窗口（近 1/7/14/30/90 天，F6 白名单）聚合出监控页所需指标。
+一期「运行监控」的聚合层：flow_runs 表已逐条记录每次 open/debug/schedule/webhook/rerun/share
+运行，本模块按时间窗口（近 1/7/14/30/90 天，F6 白名单）聚合出监控页所需指标。
 日期口径为 Asia/Shanghai 自然日（与定时任务一致），created_at 落库为 UTC。
+Run58-E：sources 扩展为每来源 {runs, ok, failed, rate_limited} 状态细分（向后兼容保留 runs）。
 """
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from statistics import mean
 from zoneinfo import ZoneInfo
@@ -23,7 +24,7 @@ router = APIRouter(prefix="/api/stats", tags=["stats"])
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 # 来源展示顺序（固定，便于前端渲染）
-SOURCE_ORDER = ["open", "debug", "schedule"]
+SOURCE_ORDER = ["open", "debug", "schedule", "webhook", "rerun", "share"]
 
 # F6：统计窗口白名单（近 N 天，含今天）；其余值 422
 ALLOWED_DAYS = (1, 7, 14, 30, 90)
@@ -70,35 +71,43 @@ def stats_overview(
     # 按上海自然日分桶（同时收集 summary / top flows / sources 所需中间态）
     daily: dict[date, dict] = {}
     flow_agg: dict[int, dict] = defaultdict(lambda: {"runs": 0, "ok": 0, "failures": 0, "rate_limited": 0, "durations": []})
-    sources: Counter[str] = Counter()
+    # Run58-E：来源×状态二次统计——每来源聚合 {runs, ok, failed, rate_limited}，
+    # 供监控页「来源分布」迷你卡渲染状态混色（ok 绿/失败红/限流黄）。
+    # running 态计入 runs（与 total 口径一致：不结束不参与成败/限流桶）。
+    source_agg: dict[str, dict] = defaultdict(lambda: {"runs": 0, "ok": 0, "failures": 0, "rate_limited": 0})
     total = {"runs": 0, "ok": 0, "failures": 0, "rate_limited": 0, "durations": []}
 
     for run, flow_name in rows:
         d = _day_bucket(run.created_at)
         if d < window_start or d > today_sh:
             continue  # 窗口边界外的（含未来脏数据）不计入
+        src = run.source or "open"
+        src_agg = source_agg[src]
         if run.status == "running":
             # L2：运行中——计入 total.runs（监控页空态与「今日运行」依赖 total，
             # 否则运行中的首条记录会让页面误判为「还没有运行记录」而隐藏全部表格），
             # 但不进成功/失败/限流桶、不进平均耗时与按天图表（未终态不参与统计，
             # 完成后再由 record_run 落终态聚合）
             total["runs"] += 1
-            sources[run.source or "open"] += 1
+            src_agg["runs"] += 1
             continue
         b = daily.setdefault(d, {"runs": 0, "ok": 0, "failures": 0, "rate_limited": 0, "durations": []})
         b["runs"] += 1
         total["runs"] += 1
-        sources[run.source or "open"] += 1
+        src_agg["runs"] += 1
         dur = run.duration_ms or 0
         if run.status == "ok":
             b["ok"] += 1
             total["ok"] += 1
+            src_agg["ok"] += 1
         elif run.status == "rate_limited":
             b["rate_limited"] += 1
             total["rate_limited"] += 1
+            src_agg["rate_limited"] += 1
         else:
             b["failures"] += 1
             total["failures"] += 1
+            src_agg["failures"] += 1
         b["durations"].append(dur)
         total["durations"].append(dur)
 
@@ -162,7 +171,13 @@ def stats_overview(
         "daily": daily_list,
         "top_flows": top_flows,
         "sources": [
-            {"source": s, "runs": sources.get(s, 0)}
+            {
+                "source": s,
+                "runs": source_agg[s]["runs"],
+                "ok": source_agg[s]["ok"],
+                "failed": source_agg[s]["failures"],
+                "rate_limited": source_agg[s]["rate_limited"],
+            }
             for s in SOURCE_ORDER
         ],
     }
