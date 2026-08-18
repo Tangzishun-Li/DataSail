@@ -354,6 +354,12 @@ export interface NodeOutputFrame {
   mocked?: boolean
   /** E3：该节点本次是否命中结果缓存 */
   cached?: boolean
+  /** Run60-F：HTTP 数据源响应元数据——出站请求状态码 */
+  http_status?: number
+  /** Run60-F：HTTP 数据源响应头（调试分页/限流关键头） */
+  http_headers?: Record<string, string>
+  /** Run60-F：HTTP 数据源请求耗时（毫秒） */
+  http_elapsed_ms?: number
 }
 
 export interface DebugResult {

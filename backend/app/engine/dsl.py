@@ -40,6 +40,11 @@ class DataFrame(BaseModel):
     # warning 携带「结果超过 N 行已截断」提示文案（试运行面板/开放端口可见）
     truncated: bool = Field(default=False, serialization_alias="_truncated")
     warning: str = ""
+    # Run60-F：HTTP 数据源响应元数据——出站请求的状态码/响应头/耗时透出到
+    # node_outputs 摘要，方便调试分页/限流/错误；非 HTTP 节点为 None
+    http_status: int | None = None
+    http_headers: dict[str, str] | None = None
+    http_elapsed_ms: int | None = None
 
     @classmethod
     def from_records(cls, records: list[dict]) -> "DataFrame":
