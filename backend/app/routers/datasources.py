@@ -1,10 +1,12 @@
-"""数据源管理：CRUD + 测试连接 + 引用查询。密码 Fernet 加密存储（审计日志不落密码）。"""
+"""数据源管理：CRUD + 测试连接 + 引用查询 + 导出/导入（Run58-A）。密码 Fernet 加密存储（审计日志不落密码）。"""
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
@@ -19,8 +21,19 @@ from ..datasource import (
 from ..db import get_db
 from ..engine.sqlguard import SqlGuardError, validate_readonly_sql
 from ..models import DataSource, DataSourceTestLog, Flow, User
-from ..schemas import BatchDataSourceDeleteRequest, DataSourceCreate, DataSourceDuplicateRequest, DataSourceOut, DataSourcePatch, DataSourceTestLogOut, ExplainRequest, FlowRef
+from ..schemas import (
+    BatchDataSourceDeleteRequest,
+    DataSourceCreate,
+    DataSourceDuplicateRequest,
+    DataSourceOut,
+    DataSourcePatch,
+    DataSourceTestLogOut,
+    ExplainRequest,
+    FlowRef,
+    _validate_ds_options,
+)
 from ..security import encrypt_secret
+from ..share import now_utc
 from .deps import can_access, get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/datasources", tags=["datasources"])
@@ -190,6 +203,217 @@ def batch_delete_datasources(
         deleted += 1
     db.commit()
     return {"deleted": deleted, "skipped": skipped}
+
+
+# ============ Run58-A 数据源定义导出 / 导入 JSON（迁移完整性——密码密文不随包） ============
+# 导出包格式标记：与流程包（datasail-flow）分开命名空间，互不混淆
+_DATASOURCES_EXPORT_FORMAT = "datasail-datasources"
+_DATASOURCES_EXPORT_VERSION = 1
+# 导入条目 db_type 白名单（与 DataSourceCreate pattern 同口径）
+_DS_TYPES_ALLOWED = {"mysql", "postgresql", "sqlite", "mssql"}
+# 名称冲突后缀（与流程导入 _unique_import_name / 用例 _unique_case_name 同语义）
+_DS_IMPORT_SUFFIX = "（导入）"
+
+
+def _ds_export_item(ds: DataSource) -> dict:
+    """单条数据源导出形状：全部连接参数携带，密码/密文绝不出现。
+
+    options 原样携带（connect_timeout / ssl_mode / ssl_ca / sqlite path 等连接参数，
+    Run39-E/Run43-A 语义随包）；password_configured 仅记「有没有」——与 Run57-A
+    Webhook secret_configured 同一语义：Fernet 密文跨实例无意义，绝不随包导出。
+    """
+    return {
+        "name": ds.name,
+        "db_type": ds.db_type,
+        "host": ds.host or "",
+        "port": ds.port or 0,
+        "database": ds.database or "",
+        "username": ds.username or "",
+        "options": dict(ds.options or {}),
+        "tags": list(ds.tags or []),
+        "mask_fields": list(ds.mask_fields or []),
+        "password_configured": bool(ds.password_encrypted),
+    }
+
+
+@router.get("/export")
+def export_datasources(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run58-A：导出当前用户可管理的数据源定义清单为 datasources.json。
+
+    归属口径与列表一致（普通用户 = 自己的，管理员 = 全量）；每条含全部连接参数
+    （name/db_type/host/port/database/username/options/tags/mask_fields），但绝不
+    携带 password（哪怕 Fernet 密文）——password_configured 标记「有没有」，
+    导入后需手动补填。审计 action=export 记录条数，不落密码。
+    """
+    q = db.query(DataSource)
+    if not user.is_admin:
+        q = q.filter(DataSource.owner_id == user.id)
+    all_ds = q.order_by(DataSource.id).all()
+    payload = {
+        "format": _DATASOURCES_EXPORT_FORMAT,
+        "format_version": _DATASOURCES_EXPORT_VERSION,
+        "exported_at": now_utc().isoformat(),
+        "exported_by": user.username,
+        "datasources": [_ds_export_item(ds) for ds in all_ds],
+    }
+    write_audit(
+        db, user, "export", "datasource", None,
+        {"count": len(all_ds)}, ip=client_ip(request),
+    )
+    db.commit()
+    return Response(
+        content=json.dumps(payload, ensure_ascii=False, indent=2),
+        media_type="application/json",
+        headers={
+            "Content-Disposition": 'attachment; filename="datasources.json"',
+        },
+    )
+
+
+def _visible_ds_names(db: Session, user: User) -> set[str]:
+    """当前用户可见（可管理）数据源的名称集合：普通用户 = 自己的，管理员 = 全量（与列表口径一致）。"""
+    q = db.query(DataSource.name)
+    if not user.is_admin:
+        q = q.filter(DataSource.owner_id == user.id)
+    return {r[0] for r in q.all()}
+
+
+def _unique_ds_name(base: str, used: set[str]) -> str:
+    """导入名称冲突加「（导入）」后缀（批内自撞防重，与流程导入同语义）。
+
+    后缀格式与流程导入 _unique_import_name 完全一致：「X（导入）」「X（导入2）」…。
+    """
+    if base not in used:
+        return base
+    candidates = [f"{base}{_DS_IMPORT_SUFFIX}"] + [f"{base}{_DS_IMPORT_SUFFIX.strip('）')}{i}）" for i in range(2, 100)]
+    for candidate in candidates:
+        if candidate not in used:
+            return candidate
+    return f"{base}{_DS_IMPORT_SUFFIX.strip('）')}{int(now_utc().timestamp())}）"
+
+
+def _coerce_ds_import_item(raw: object, index: int) -> tuple[dict | None, str]:
+    """单条导入条目校验 / 类型归一：合法返回 (attrs, "")，非法返回 (None, reason)。
+
+    容错语义：非法字段 / 缺失必填 → skipped + reason（不整体 500）。字段只用白名单
+    键显式构造——payload 里任何密码类键（password / password_encrypted / secret /
+    token 等）天然被丢弃，绝不落库（跨实例 Fernet 无意义，与 Run57-A 一致）。
+    """
+    if not isinstance(raw, dict):
+        return None, "条目不是 JSON 对象"
+    name = str(raw.get("name") or "").strip()
+    if not name:
+        return None, "缺少必填字段 name（非空字符串）"
+    db_type = str(raw.get("db_type") or "").strip()
+    if db_type not in _DS_TYPES_ALLOWED:
+        return None, f"db_type 非法（须为 {'/'.join(sorted(_DS_TYPES_ALLOWED))} 之一）"
+    host = str(raw.get("host") or "")
+    try:
+        port = int(raw.get("port") or 0)
+    except (TypeError, ValueError):
+        return None, "port 必须为整数"
+    database = str(raw.get("database") or "")
+    username = str(raw.get("username") or "")
+    options = raw.get("options")
+    if options is None:
+        options = {}
+    if not isinstance(options, dict):
+        return None, "options 必须为对象"
+    try:
+        options = _validate_ds_options(dict(options))
+    except ValueError as exc:
+        return None, f"options 非法：{exc}"
+    tags = raw.get("tags")
+    if tags is None:
+        tags = []
+    elif not isinstance(tags, list) or not all(isinstance(v, str) and v.strip() for v in tags):
+        return None, "tags 必须为非空字符串数组"
+    else:
+        tags = [v.strip() for v in tags]
+    mask_fields = raw.get("mask_fields")
+    if mask_fields is None:
+        mask_fields = []
+    elif not isinstance(mask_fields, list) or not all(isinstance(v, str) and v.strip() for v in mask_fields):
+        return None, "mask_fields 必须为非空字符串数组"
+    else:
+        mask_fields = [v.strip() for v in mask_fields]
+    return {
+        "name": name,
+        "db_type": db_type,
+        "host": host,
+        "port": port,
+        "database": database,
+        "username": username,
+        "options": options,
+        "tags": tags,
+        "mask_fields": mask_fields,
+        # 仅记「有没有」：导出包标记源库已配密码 → 导入后需手动补填再测试（绝不落值）
+        "password_configured": bool(raw.get("password_configured")),
+    }, ""
+
+
+@router.post("/import")
+def import_datasources(
+    request: Request,
+    payload: dict = Body(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Run58-A：导入数据源定义 JSON（接受 export 形状或 {datasources: [...]}），逐条重建。
+
+    容错：非法字段 / 缺失必填 → skipped + reason（不整体 500）；空清单 →
+    {imported: 0}（200）。名称冲突加「（导入）」后缀（批内自撞防重，与流程导入
+    同语义）；密码类键声明式丢弃绝不落库——password_configured=true 的条目追加
+    警告「密码未随包迁移，导入后需手动补填再测试」。owner 归导入者。
+    审计 action=import 记录 imported/skipped/warnings 数量，绝不落密码。
+    """
+    if not isinstance(payload, dict) or "datasources" not in payload:
+        raise HTTPException(status_code=422, detail="导入内容缺少 datasources 数组")
+    raw_items = payload["datasources"]
+    if not isinstance(raw_items, list):
+        raise HTTPException(status_code=422, detail="datasources 必须为数组")
+    used = _visible_ds_names(db, user)  # 已存在名（与流程导入同：对已有名加后缀）
+    imported = 0
+    skipped: list[dict] = []
+    warnings: list[dict] = []
+    for index, raw in enumerate(raw_items, 1):
+        attrs, reason = _coerce_ds_import_item(raw, index)
+        if attrs is None:
+            label = (str(raw.get("name") or "") if isinstance(raw, dict) else "") or f"第 {index} 条"
+            skipped.append({"name": label, "reason": reason})
+            continue
+        final_name = _unique_ds_name(attrs["name"], used)
+        used.add(final_name)  # 批内自撞防重：同批重名第二条起加后缀
+        db.add(DataSource(
+            name=final_name,
+            db_type=attrs["db_type"],
+            host=attrs["host"],
+            port=attrs["port"],
+            database=attrs["database"],
+            username=attrs["username"],
+            password_encrypted="",  # 密码不随包：导入后为空，需手动补填（与 duplicate 同语义）
+            options=attrs["options"],
+            tags=attrs["tags"],
+            mask_fields=attrs["mask_fields"],
+            owner_id=user.id,
+        ))
+        imported += 1
+        if attrs["password_configured"]:
+            warnings.append({
+                "name": final_name,
+                "reason": "密码未随包迁移，导入后需在数据源连接配置中重新填写再测试",
+            })
+    write_audit(
+        db, user, "import", "datasource", None,
+        {"imported": imported, "skipped": len(skipped), "warnings": len(warnings)},
+        ip=client_ip(request),
+    )
+    db.commit()
+    return {"imported": imported, "skipped": skipped, "warnings": warnings}
 
 
 @router.patch("/{ds_id}", response_model=DataSourceOut)

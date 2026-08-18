@@ -54,8 +54,9 @@ import json
 import logging
 import secrets
 import time
+from collections import defaultdict
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -78,6 +79,7 @@ from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run, row_count
 from ..security import decrypt_secret, encrypt_secret
 from .deps import check_trigger_body, get_current_user, get_owned_or_404
+from .stats import _day_bucket
 
 router = APIRouter(tags=["webhook"])
 
@@ -1039,11 +1041,15 @@ def export_webhook_deliveries(
 @router.get("/api/flows/{flow_id}/webhook/stats")
 def webhook_delivery_stats(
     flow_id: int,
+    days: int = Query(default=30, ge=1, le=30, description="Run58-C 按天趋势窗口（近 N 天，含今天；仅支持 7/30，其余 422）"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     """Run49-E 投递统计（健康度总览）：成功率/总次数/平均耗时/最近 24h 小计/
     最近失败时间/连续失败计数——一次请求给出「这个 webhook 健不健康」。
+    Run58-C 扩展：daily 按天趋势（近 days 天，上海自然日分桶补零，无投递日
+    attempts=0 连续占位），回答「过去 7/30 天投递数量与成功率怎么变化」。
+    原字段全保留，向后兼容。
 
     聚合口径（与投递日志列表一致：全部投递尝试，含重试产生的记录）：
     - total/success/failed：按 status 计；pending = 非 success/failed 行数
@@ -1053,12 +1059,23 @@ def webhook_delivery_stats(
     - last_24h：created_at ≥ now-24h 窗口内的 total/success/failed；
     - last_failure_at：最近一条失败投递的 created_at（ISO），无失败为 null；
     - consecutive_failures：直接透传 FlowWebhook 熔断字段（Run39-B 口径，触发/重试
-      时累计，成功归零，达阈值自动停用）。
+      时累计，成功归零，达阈值自动停用）；
+    - daily：近 days 天（含今天）逐日 {date, attempts, success, failed,
+      avg_latency_ms}，日期升序；按 Asia/Shanghai 自然日分桶（口径同 stats.py
+      _day_bucket），从窗口首日到今天逐日补零保证连续（前端柱状图不跳日）；
+      days 仅支持 7/30，其余 422。
     归属隔离与列表一致：get_owned_or_404；尚未生成 Webhook → 404。
     """
     flow = get_owned_or_404(db, Flow, flow_id, user)
     if flow.webhook is None:
         raise HTTPException(status_code=404, detail="尚未生成 Webhook")
+    # Run58-C：趋势窗口白名单 {7, 30}（镜像监控页 7/30 分段；其余值 422，
+    # 不走 Query ge/le 兜底，避免 15 之类中间值悄悄放行）
+    if days not in (7, 30):
+        raise HTTPException(
+            status_code=422,
+            detail=f"days 仅支持 7/30（收到 {days}）",
+        )
     w = flow.webhook
     base = db.query(WebhookDelivery).filter(WebhookDelivery.webhook_id == w.id)
     total = base.count()
@@ -1082,6 +1099,40 @@ def webhook_delivery_stats(
         )
         .scalar()
     )
+    # Run58-C：按天趋势聚合（上海自然日分桶，口径同 stats.py _day_bucket；
+    # created_at 列存 naive UTC，取 UTC 口径宽松下限避免 tz 比较；分桶后
+    # 窗口边界外的行丢弃——与 stats.py /overview 同法）
+    now_utc = _now()
+    today_sh = _day_bucket(now_utc)
+    window_start = today_sh - timedelta(days=days - 1)
+    start_naive = now_utc.replace(tzinfo=None) - timedelta(days=days)
+    per_day: dict[date, list[WebhookDelivery]] = defaultdict(list)
+    for row in (
+        db.query(WebhookDelivery)
+        .filter(WebhookDelivery.webhook_id == w.id, WebhookDelivery.created_at >= start_naive)
+        .all()
+    ):
+        d = _day_bucket(row.created_at)
+        if d < window_start or d > today_sh:
+            continue  # 窗口边界外的（含未来脏数据）不计入
+        per_day[d].append(row)
+    daily = []
+    for offset in range(days):
+        d = today_sh - timedelta(days=offset)
+        rows = per_day.get(d, [])
+        ok = sum(1 for r in rows if r.status == "success")
+        fl = sum(1 for r in rows if r.status == "failed")
+        lats = [r.latency_ms for r in rows if r.latency_ms is not None]
+        daily.append(
+            {
+                "date": d.isoformat(),
+                "attempts": len(rows),
+                "success": ok,
+                "failed": fl,
+                "avg_latency_ms": round(sum(lats) / len(lats)) if lats else 0,
+            }
+        )
+    daily.reverse()  # 升序：窗口首日 → 今天
     return {
         "total": total,
         "success": success,
@@ -1092,6 +1143,9 @@ def webhook_delivery_stats(
         "last_24h": {"total": total_24h, "success": success_24h, "failed": failed_24h},
         "last_failure_at": last_failure_at.isoformat() if last_failure_at else None,
         "consecutive_failures": w.consecutive_failures or 0,
+        # Run58-C：按天趋势（向后兼容：原字段全保留，新增 days/daily）
+        "days": days,
+        "daily": daily,
     }
 
 
