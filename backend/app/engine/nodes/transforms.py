@@ -25,7 +25,7 @@ def execute_transform(cfg: TransformConfig, df: DataFrame, overlay: dict[str, An
     if op == "aggregate":
         return _transform_aggregate(cfg.group_by, cfg.aggregations, df)
     if op == "dedup":
-        return _transform_dedup(cfg.dedup_on, df)
+        return _transform_dedup(cfg.dedup_on, df, cfg.dedup_strategy, cfg.dedup_order_by)
     if op == "compute":
         return _apply_expressions(cfg.expressions, df, overlay)
     if op == "sort":
@@ -443,12 +443,35 @@ def _transform_unpivot(
     return DataFrame.from_records(out)
 
 
-def _transform_dedup(dedup_on: list[str], df: DataFrame) -> DataFrame:
+def _transform_dedup(
+    dedup_on: list[str],
+    df: DataFrame,
+    strategy: str = "first",
+    order_by: list[SortField] | None = None,
+) -> DataFrame:
+    """去重（Run60-D 保留策略增强）。
+
+    first（默认）：保留每组首行，输出保持输入顺序 —— 原行为不变。
+    last：保留每组尾行。order_by 非空时先按 order_by 排序（与 sort 节点
+    同口径：None 恒排最后、类型冲突按字符串比较），排序后取每组最后一行；
+    order_by 为空时按输入顺序取每组最后一次出现。
+    输出顺序：两组皆按「各组首见序」输出（first 为输入首见序；last 为
+    排序后首见序），与 pandas drop_duplicates(keep=first/last) 语义一致。
+    """
     if not dedup_on:
         dedup_on = [c.name for c in df.schema]
+    records = df.records
+    if strategy == "last":
+        if order_by:
+            records = _transform_sort(order_by, df).records
+        # 逐条覆盖：每组保留最后一行；dict 保插入序 → 按各组首见序输出
+        picked: dict[tuple, dict] = {}
+        for rec in records:
+            picked[tuple(rec.get(f) for f in dedup_on)] = rec
+        return DataFrame.from_records(list(picked.values()))
     seen: set[tuple] = set()
     out: list[dict] = []
-    for rec in df.records:
+    for rec in records:
         key = tuple(rec.get(f) for f in dedup_on)
         if key not in seen:
             seen.add(key)
