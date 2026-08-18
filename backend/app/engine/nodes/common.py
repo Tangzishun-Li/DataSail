@@ -130,6 +130,45 @@ def _replace(s: Any, old: Any, new: Any) -> Any:
     return s.replace("" if old is None else str(old), "" if new is None else str(new))
 
 
+def _regex_extract(s: Any, pattern: Any, group: int = 1) -> Any:
+    """正则提取：re.search 匹配后返回第 group 组；无匹配返回 None。
+
+    group 默认 1（第一个捕获组），group=0 返回整个匹配；None/非字符串输入
+    返回 None；pattern 无效或 group 越界时不抛异常返回 None（宽容优先）。
+    """
+    if not isinstance(s, str) or not isinstance(pattern, str) or not pattern:
+        return None
+    try:
+        g = int(group)
+    except (TypeError, ValueError):
+        return None
+    try:
+        m = re.search(pattern, s)
+    except re.error:
+        return None
+    if m is None:
+        return None
+    try:
+        return m.group(g)
+    except (IndexError, ValueError):
+        return None
+
+
+def _regex_replace(s: Any, pattern: Any, repl: Any) -> Any:
+    """正则替换：re.sub 替换所有匹配部分；无匹配原样返回。
+
+    repl 支持 \\1 等反向引用（Python re.sub 语义）；None/非字符串输入
+    原样返回；pattern 无效时不抛异常原样返回（宽容优先）。
+    """
+    if not isinstance(s, str) or not isinstance(pattern, str) or not pattern:
+        return s
+    r = "" if repl is None else str(repl)
+    try:
+        return re.sub(pattern, r, s)
+    except re.error:
+        return s
+
+
 def _split(s: Any, sep: str = ",") -> list:
     """按分隔符拆为列表（可配合 len/下标使用）；None/非字符串返回空列表。"""
     if not isinstance(s, str):
@@ -364,6 +403,8 @@ _SAFE_BUILTINS: dict[str, Any] = {
     # Run38-C：数据清洗常用函数（键序即前端 EXPR_FUNCTIONS 提示顺序，勿乱调）
     "contains": _contains, "startswith": _startswith, "endswith": _endswith,
     "replace": _replace, "split": _split, "join": _join, "substr": _substr,
+    # Run59-B：正则提取/替换（re.search 第 group 组 / re.sub 全替换）
+    "regex_extract": _regex_extract, "regex_replace": _regex_replace,
     "trim": _trim, "pad_left": _pad_left, "pad_right": _pad_right,
     "coalesce": _coalesce, "ifnull": _ifnull,
     "format_date": _format_date, "date_add": _date_add,
