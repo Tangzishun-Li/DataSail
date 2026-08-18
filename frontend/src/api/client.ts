@@ -28,6 +28,7 @@ import type {
   UserRateLimitSettings,
   StatsErrorItem,
   StatsNodeFailureItem,
+  DurationBucket,
   StatsOverview,
   StatsTrendItem,
   ApiKeyUsageItem,
@@ -1459,6 +1460,8 @@ export const statsApi = {
   errors: (days = 7, limit = 10) => api<StatsErrorItem[]>(`/api/stats/errors?days=${days}&limit=${limit}`),
   // Run57-B：节点失败分布（node_outputs 跨运行聚合 Top10；days 7|30）
   nodeFailures: (days = 7) => api<StatsNodeFailureItem[]>(`/api/stats/node-failures?days=${days}`),
+  // Run59-E：运行耗时分布直方图（6 档耗时区间；days 7|30）
+  durationDistribution: (days = 7) => api<{ days: number; window_start: string; window_end: string; total: number; buckets: DurationBucket[] }>(`/api/stats/duration-distribution?days=${days}`),
 }
 
 // ---------- Q1 告警推送配置（仅管理员；URL 脱敏回显，query token 不落地前端） ----------

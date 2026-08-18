@@ -11,7 +11,7 @@ import { motionClasses, useCountUp, useInView } from '../lib/motion'
 import { connectSse } from '../lib/sse'
 import { fmtTime, parseServerTime } from '../lib/time'
 import { toast } from '../lib/toast'
-import type { FlowRun, RunDiff, RunDiffRow, StatsErrorItem, StatsNodeFailureItem, StatsOverview, StatsTrendItem } from '../types'
+import type { DurationBucket, FlowRun, RunDiff, RunDiffRow, StatsErrorItem, StatsNodeFailureItem, StatsOverview, StatsTrendItem } from '../types'
 
 // 运行监控页：统计卡 + 图表（CSS 自绘，零新依赖）+ 运行历史表格，数据来自 /api/stats/overview 与 /api/runs
 const C = {
@@ -570,6 +570,89 @@ function NodeFailuresCard({
                 >
                   查看失败运行
                 </button>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/* ---------- Run59-E：耗时分布 —— 6 档耗时区间横向柱状图（0-1s/1-5s/5-30s/30s-5m/5m-30m/30m+） ----------
+ * 独立 7/30 天 Segmented（与趋势卡/失败原因卡/节点失败卡同款每卡独立窗口，互不联动）；
+ * 每档一行：柱长=占比，柱内数字=次数+百分比；30s+（30s-5m/5m-30m/30m+）档标红
+ * （性能警示色，与 C.fail 同色系——超过 30 秒即可能拖慢下游调用方）。
+ * 空窗口（total=0）→ 空态文案「该窗口内无有效耗时记录」。 */
+const DURATION_WARN_RANGES = new Set(['30s-5m', '5m-30m', '30m+'])
+
+function DurationDistributionCard({
+  days,
+  onDaysChange,
+  data,
+}: {
+  days: '7' | '30'
+  onDaysChange: (d: '7' | '30') => void
+  data: { total: number; buckets: DurationBucket[] } | null
+}) {
+  const max = Math.max(1, ...(data?.buckets ?? []).map((b) => b.count))
+  return (
+    <div className="card mt-4 p-4" data-testid="duration-dist-card">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="text-[13px] font-medium text-[var(--text)]">耗时分布</div>
+        <Segmented
+          value={days}
+          options={[
+            { value: '7', label: '近 7 天' },
+            { value: '30', label: '近 30 天' },
+          ]}
+          onChange={onDaysChange}
+          testIdPrefix="duration-dist-days"
+        />
+      </div>
+      {data === null ? (
+        <div className="space-y-2">
+          {[0, 1, 2].map((i) => (
+            <SkeletonBlock key={i} className="h-8 w-full" />
+          ))}
+        </div>
+      ) : data.total === 0 ? (
+        <div className="py-8 text-center text-[12px] text-[var(--text-3)]" data-testid="duration-dist-empty">
+          该窗口内无有效耗时记录（全部运行无完整计时，或窗口内无运行）
+        </div>
+      ) : (
+        <div className="space-y-1.5">
+          {data.buckets.map((b, i) => {
+            const warn = DURATION_WARN_RANGES.has(b.range)
+            const barColor = warn ? C.fail : C.dur
+            const barWidth = b.count === 0 ? 0 : Math.max(2, (b.count / max) * 100)
+            return (
+              <div
+                key={b.range}
+                data-testid={`duration-dist-bucket-${i}`}
+                title={`${b.range}：${b.count} 次（${fmtPct(b.pct)}）${warn ? ' · 超过 30 秒，可能拖慢调用方' : ''}`}
+                className="flex items-center gap-3 rounded-md px-1.5 py-1.5 transition-colors hover:bg-[var(--bg-hover)]"
+              >
+                <div className={`w-14 shrink-0 text-[12px] ${warn ? 'font-medium text-[var(--text-danger)]' : 'text-[var(--text)]'}`}>
+                  {b.range}
+                </div>
+                <div className="flex h-4 flex-1 items-center overflow-hidden rounded-[3px] bg-[var(--bg2)]">
+                  <div
+                    data-testid={`duration-dist-bar-${i}`}
+                    className="flex h-full items-center justify-end overflow-hidden rounded-[3px] pl-1 pr-1"
+                    style={{
+                      width: `${barWidth}%`,
+                      background: barColor,
+                      minWidth: b.count > 0 ? '52px' : undefined,
+                    }}
+                  >
+                    {b.count > 0 && (
+                      <span className="whitespace-nowrap text-[10px] font-medium text-white" data-testid={`duration-dist-value-${i}`}>
+                        {b.count} 次 · {fmtPct(b.pct)}
+                      </span>
+                    )}
+                  </div>
+                </div>
               </div>
             )
           })}
@@ -1146,6 +1229,25 @@ export default function MonitorPage() {
     loadNodeFailures()
   }, [loadNodeFailures, nodeFailDays])
 
+  // Run59-E：耗时分布 —— 独立 7/30 天窗口（与趋势卡/失败原因卡/节点失败卡同款），
+  // SSE 刷新复用 ref 保持 loadDurationDist 稳定
+  const [durationDistDays, setDurationDistDays] = useState<'7' | '30'>('7')
+  const [durationDist, setDurationDist] = useState<{ total: number; buckets: DurationBucket[] } | null>(null)
+  const durationDistDaysRef = useRef<'7' | '30'>('7')
+  useEffect(() => {
+    durationDistDaysRef.current = durationDistDays
+  }, [durationDistDays])
+  const loadDurationDist = useCallback(async () => {
+    try {
+      setDurationDist(await statsApi.durationDistribution(Number(durationDistDaysRef.current)))
+    } catch {
+      // 耗时分布拉取失败不影响主统计，保留上次数据
+    }
+  }, [])
+  useEffect(() => {
+    loadDurationDist()
+  }, [loadDurationDist, durationDistDays])
+
   // 运行历史表格
   const [runs, setRuns] = useState<FlowRun[] | null>(null)
   const [runsTotal, setRunsTotal] = useState(0)
@@ -1505,7 +1607,8 @@ export default function MonitorPage() {
     loadTrend()
     loadErrorTop()
     loadNodeFailures()
-  }, [load, loadRuns, loadTrend, loadErrorTop, loadNodeFailures])
+    loadDurationDist()
+  }, [load, loadRuns, loadTrend, loadErrorTop, loadNodeFailures, loadDurationDist])
 
   useEffect(() => {
     setLoading(true)
@@ -2157,6 +2260,14 @@ export default function MonitorPage() {
                 .querySelector('[data-testid="run58d-node-banner"]')
                 ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
             }}
+          />
+
+          {/* Run59-E：耗时分布（6 档耗时区间横向柱状图；独立 7/30 天窗口，与其余卡不联动；
+              30s+ 档标红警示，柱内数字=次数+百分比） */}
+          <DurationDistributionCard
+            days={durationDistDays}
+            onDaysChange={setDurationDistDays}
+            data={durationDist}
           />
 
           <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
