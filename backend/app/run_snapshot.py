@@ -108,6 +108,16 @@ def node_outputs_snapshot(result: Any) -> dict | None:
             "mocked": bool(getattr(result, "node_mocked", {}).get(nid, False)),
             "status": getattr(result, "node_status", {}).get(nid, "ok"),
             "error": getattr(result, "node_errors", {}).get(nid, ""),
+            # Run60-F：HTTP 响应元数据透出——仅非 None 时写入快照（避免膨胀非 HTTP 节点）
+            **(
+                {
+                    "http_status": df.http_status,
+                    "http_headers": df.http_headers,
+                    "http_elapsed_ms": df.http_elapsed_ms,
+                }
+                if df.http_status is not None
+                else {}
+            ),
         }
         for nid, df in node_outputs.items()
     }
