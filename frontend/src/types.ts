@@ -672,6 +672,31 @@ export interface ScheduleRun {
   created_at: string | null
 }
 
+/** Run59-D：单调度窗口内成功率统计（GET /api/schedules/{id}/stats?days=7|30） */
+export interface ScheduleStats {
+  schedule_id: number
+  /** 统计窗口天数（7 | 30） */
+  days: number
+  /** 窗口起点（上海自然日，YYYY-MM-DD） */
+  window_start: string
+  /** 窗口终点（上海自然日，YYYY-MM-DD） */
+  window_end: string
+  /** 窗口内运行总数（source=schedule 且 schedule_id 精确匹配；含 running） */
+  total_runs: number
+  /** 成功数（status=ok） */
+  success: number
+  /** 失败数（error/cancelled 等非成功终态） */
+  failed: number
+  /** 限流数（rate_limited，独立展示不计成败） */
+  rate_limited: number
+  /** 成功率 0~1（success/total_runs，无运行 0） */
+  success_rate: number
+  /** 平均耗时 ms（仅终态运行参与） */
+  avg_duration_ms: number
+  /** 窗口内最近一次失败时间（ISO；无失败 null） */
+  last_failure_at: string | null
+}
+
 // ---------- 审计日志（D4：管理员可查关键操作留痕） ----------
 export interface AuditLogItem {
   id: number
