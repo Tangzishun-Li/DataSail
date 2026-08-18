@@ -277,12 +277,18 @@ def _http_fetch(
     method: str,
     timeout: float,
     ssl_verify: bool = True,
-) -> tuple[int, bytes]:
-    """单次 HTTP 请求 → (status, raw)。错误统一转可读 RuntimeError（与旧行为一致）。
+) -> tuple[int, bytes, dict[str, str], int]:
+    """单次 HTTP 请求 → (status, raw, response_headers, elapsed_ms)。错误统一转可读 RuntimeError。
 
     ssl_verify=False 时以 CERT_NONE 上下文跳过证书校验（Run39-C：内网自签证书
     HTTPS API 场景；默认开启校验，仅限可信环境）。
+
+    Run60-F：返回响应头（dict[str, str]，小写键名）和耗时毫秒，供调用方
+    将 HTTP 元数据透出到 DataFrame / node_outputs 摘要。
     """
+    import time as _time
+
+    t0 = _time.monotonic()
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     if ssl_verify:
         opener = urllib.request.build_opener()
@@ -293,18 +299,26 @@ def _http_fetch(
         opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx))
     try:
         with opener.open(req, timeout=timeout) as resp:
-            return resp.status, resp.read()
+            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+            raw = resp.read()
+            elapsed_ms = int((_time.monotonic() - t0) * 1000)
+            return resp.status, raw, resp_headers, elapsed_ms
     except urllib.error.HTTPError as exc:
+        resp_headers = {k.lower(): v for k, v in exc.headers.items()}
         detail = exc.read()[:300].decode("utf-8", errors="replace")
+        elapsed_ms = int((_time.monotonic() - t0) * 1000)
+        # HTTPError 同样携带响应头和耗时（限流场景 429/503 等需要 Retry-After 等头信息）
         raise RuntimeError(f"HTTP {exc.code}: {exc.reason}（{detail}）") from exc
     except urllib.error.URLError as exc:
         reason = exc.reason
+        elapsed_ms = int((_time.monotonic() - t0) * 1000)
         if isinstance(reason, ssl.SSLError):
             raise RuntimeError(
                 f"请求失败（证书验证失败，可在属性面板关闭 SSL 验证，仅限内网可信环境）: {reason}"
             ) from exc
         raise RuntimeError(f"请求失败: {reason}") from exc
     except TimeoutError as exc:
+        elapsed_ms = int((_time.monotonic() - t0) * 1000)
         raise RuntimeError(f"请求超时（{timeout}s）") from exc
 
 
@@ -347,6 +361,9 @@ def _execute_http_single(
 
     Run50-A：extra_headers 非空时合并到出站请求头（用户头覆盖节点同名配置头，
     含 Content-Type 默认值——用户显式设置即生效，未设置仍回落 JSON 默认）。
+
+    Run60-F：响应元数据（status_code / headers / elapsed_ms）透出到 DataFrame，
+    供 node_outputs 摘要展示。
     """
     url = render_text_template(cfg.url, cfg.params, params)
     # URL 中的非 ASCII 字符（如中文参数值）百分号编码，避免请求行编码失败
@@ -360,9 +377,15 @@ def _execute_http_single(
         data = body_text.encode("utf-8")
         headers.setdefault("Content-Type", "application/json")
 
-    status, raw = _http_fetch(url, headers, data, cfg.method, cfg.timeout, cfg.ssl_verify)
+    status, raw, resp_headers, elapsed_ms = _http_fetch(
+        url, headers, data, cfg.method, cfg.timeout, cfg.ssl_verify
+    )
     _, records = _parse_http_response(raw, status, cfg)
-    return DataFrame.from_records(records)
+    df = DataFrame.from_records(records)
+    df.http_status = status
+    df.http_headers = resp_headers
+    df.http_elapsed_ms = elapsed_ms
+    return df
 
 
 def _set_query_param(url: str, name: str, value: str) -> str:
@@ -470,6 +493,10 @@ def execute_http_source(
     all_records: list[dict] = []
     next_url: str | None = None  # next_url 模式：服务端给出的下一页完整 URL
     cursor: str = ""  # cursor 模式：上一轮响应探测出的游标
+    # Run60-F：分页元数据累加器——status/headers 取最后一页，elapsed 累计全分页
+    last_status: int = 0
+    last_headers: dict[str, str] = {}
+    total_elapsed_ms: int = 0
 
     while page_idx < max_pages:
         # 每轮渲染 url/headers/body（模板沿用 render_text_template）
@@ -499,10 +526,16 @@ def execute_http_source(
             data = body_text.encode("utf-8")
             headers.setdefault("Content-Type", "application/json")
 
-        status, raw = _http_fetch(url, headers, data, cfg.method, cfg.timeout, cfg.ssl_verify)
+        status, raw, resp_headers, elapsed_ms = _http_fetch(
+            url, headers, data, cfg.method, cfg.timeout, cfg.ssl_verify
+        )
         payload, records = _parse_http_response(raw, status, cfg)
 
         all_records.extend(records)
+        # Run60-F：累积分页元数据——last_status/last_headers 取最后一页，总耗时累加
+        last_status = status
+        last_headers = resp_headers
+        total_elapsed_ms += elapsed_ms
         if len(all_records) > _MAX_HTTP_ROWS:
             all_records = all_records[:_MAX_HTTP_ROWS]
             truncated = True
@@ -538,6 +571,10 @@ def execute_http_source(
         warnings.append(f"已达最大页数 {max_pages}")
 
     df = DataFrame.from_records(all_records)
+    # Run60-F：分页场景元数据——status/headers 取最后一页，elapsed 为全分页累计耗时
+    df.http_status = last_status
+    df.http_headers = last_headers
+    df.http_elapsed_ms = total_elapsed_ms
     if truncated:
         df.truncated = True
     if warnings:
