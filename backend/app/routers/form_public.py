@@ -242,6 +242,12 @@ def _validate_field_answer(field: dict, value: Any) -> str | None:
         if not re.match(r"^\\+?[\\d\\s\\-()]{7,}$", value):
             return f"「{label}」电话格式不正确"
 
+    elif field_type == "signature":
+        if not isinstance(value, str):
+            return f"「{label}」需要是签名数据"
+        if not value.startswith("data:image/"):
+            return f"「{label}」签名格式无效，需为 data URL"
+
     return None
 
 
