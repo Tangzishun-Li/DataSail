@@ -4,6 +4,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import addressData from '../data/china-addresses.json'
 import { formsApi } from '../api/client'
+import i18nLocales from '../data/i18n-locale.json'
+
 
 /* ── 类型定义 ── */
 
@@ -30,6 +32,8 @@ export interface FormField {
   description?: string
   conditions?: FieldCondition[]
   condition_logic?: 'and' | 'or'
+  /** P4-5/P4-6: 多语言文本覆盖 */
+  i18n?: Record<string, { label?: string; placeholder?: string; description?: string }>
 }
 
 interface FormLayout {
@@ -63,6 +67,11 @@ export interface FormDefinition {
   fields: FormField[]
   layout: FormLayout
   i18n?: FormI18n
+  /** P4-5/P4-6: 支持的语言列表 */
+  supported_languages?: string[]
+  /** P4-5/P4-6: 默认语言 */
+  default_language?: string
+
 }
 
 /* ── 条件逻辑求值 ── */
@@ -134,6 +143,32 @@ export function resolveFieldTranslation(
     placeholder: trans.placeholder !== undefined ? trans.placeholder : field.placeholder,
     description: trans.description !== undefined ? trans.description : field.description,
   }
+/* ── P4-6: locale 检测 + i18n 文本解析 ── */
+
+/** 从 URL ?lang=xx 或 navigator.language 检测 locale，返回 2 字母代码 */
+export function detectLocale(available: string[], fallback = 'zh'): string {
+  // 1. URL 参数优先
+  const params = new URLSearchParams(window.location.search)
+  const urlLang = params.get('lang')
+  if (urlLang && available.includes(urlLang)) return urlLang
+  // 2. 浏览器语言（取前 2 字母匹配）
+  const nav = navigator.language || navigator.languages?.[0] || ''
+  const base = nav.split('-')[0].toLowerCase()
+  if (available.includes(base)) return base
+  // 3. 兜底
+  return available.includes(fallback) ? fallback : (available[0] ?? fallback)
+}
+
+/** 获取字段的本地化文本（label / placeholder / description） */
+export function getI18nText(
+  field: FormField,
+  locale: string,
+  key: 'label' | 'placeholder' | 'description',
+  fallback?: string,
+): string {
+  if (locale && field.i18n?.[locale]?.[key]) return field.i18n[locale][key]!
+  return fallback ?? (key === 'label' ? field.label : (field[key] ?? ''))
+
 }
 
 /* ── 字段渲染器 ── */
@@ -1135,6 +1170,11 @@ export interface FormPreviewProps {
   submitError?: string
   /** 当前语言（用于 i18n 渲染），如 "zh" 或 "en" */
   locale?: string
+  /** P4-6: 当前语言代码 */
+  locale?: string
+  /** P4-6: 语言切换回调 */
+  onLocaleChange?: (locale: string) => void
+
 }
 
 export default function FormPreview({
@@ -1150,7 +1190,38 @@ export default function FormPreview({
   submitText,
   submitError,
   locale,
+  locale: externalLocale,
+  onLocaleChange,
+
 }: FormPreviewProps) {
+  // P4-6: locale 管理
+  const supportedLangs = definition.supported_languages || []
+  const hasI18n = supportedLangs.length > 1
+  const defaultLang = definition.default_language || 'zh'
+  const [internalLocale, setInternalLocale] = useState(() =>
+    hasI18n ? detectLocale(supportedLangs, defaultLang) : defaultLang,
+  )
+  const currentLocale = externalLocale ?? internalLocale
+  const [langMenuOpen, setLangMenuOpen] = useState(false)
+
+  const handleLocaleSwitch = useCallback((lang: string) => {
+    if (onLocaleChange) onLocaleChange(lang)
+    else setInternalLocale(lang)
+    setLangMenuOpen(false)
+  }, [onLocaleChange])
+
+  // P4-6: 点击外部关闭语言菜单
+  const langMenuRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!langMenuOpen) return
+    const handler = (e: MouseEvent) => {
+      if (langMenuRef.current && !langMenuRef.current.contains(e.target as Node)) {
+        setLangMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handler)
+    return () => document.removeEventListener('mousedown', handler)
+  }, [langMenuOpen])
   // 内部状态：编辑器预览模式自行管理答案和页码
   const [internalAnswers, setInternalAnswers] = useState<Record<string, any>>(() => {
     const init: Record<string, any> = {}
@@ -1229,6 +1300,42 @@ export default function FormPreview({
           {definition.description && (
             <p className="mt-1 text-[13px] text-[var(--text-3)]">{definition.description}</p>
           )}
+          {/* P4-6: 语言切换按钮 */}
+          {hasI18n && (
+            <div ref={langMenuRef} className="relative mt-3 inline-block">
+              <button
+                type="button"
+                onClick={() => setLangMenuOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg1)] px-3 py-1.5 text-[12px] text-[var(--text-2)] transition-all duration-150 hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden>
+                  <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="1.5" />
+                  <path d="M2 12h20M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z" stroke="currentColor" strokeWidth="1.5" />
+                </svg>
+                {i18nLocales[currentLocale as keyof typeof i18nLocales] || currentLocale}
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" aria-hidden>
+                  <path d="M6 9l6 6 6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+              {langMenuOpen && (
+                <div className="absolute left-1/2 z-50 mt-1 w-32 -translate-x-1/2 rounded-xl border border-[var(--border)] bg-[var(--bg1)] py-1 shadow-xl">
+                  {supportedLangs.map((lang) => (
+                    <button
+                      key={lang}
+                      type="button"
+                      onClick={() => handleLocaleSwitch(lang)}
+                      className={`flex w-full items-center gap-2 px-3 py-1.5 text-[12px] transition-colors hover:bg-[var(--bg2)] ${
+                        lang === currentLocale ? 'font-medium text-[var(--accent)]' : 'text-[var(--text-2)]'
+                      }`}
+                    >
+                      {lang === currentLocale && <span className="text-[10px]">✓</span>}
+                      {i18nLocales[lang as keyof typeof i18nLocales] || lang}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* 进度条（仅多页时显示） */}
@@ -1263,6 +1370,40 @@ export default function FormPreview({
                 />
               </div>
             ))
+            currentFields.map((field) => {
+              // P4-6: 应用 i18n 到字段文本
+              const displayLabel = getI18nText(field, currentLocale, 'label', field.label)
+              const displayDesc = getI18nText(field, currentLocale, 'description')
+              const displayPlaceholder = getI18nText(field, currentLocale, 'placeholder')
+              const resolvedField: FormField = {
+                ...field,
+                label: displayLabel,
+                description: displayDesc || undefined,
+                placeholder: displayPlaceholder || undefined,
+              }
+              return (
+                <div
+                  key={field.id}
+                  className="rounded-2xl border border-[var(--border)] bg-[var(--bg1)] p-5 shadow-sm transition-all duration-150 hover:shadow-md"
+                >
+                  <label className="mb-3 flex items-baseline gap-1.5 text-[14px] font-medium text-[var(--text)]">
+                    {displayLabel}
+                    {field.required && <span className="text-[var(--danger)]">*</span>}
+                  </label>
+                  {displayDesc && (
+                    <p className="mb-1.5 text-[11px] text-[var(--text-3)]">{displayDesc}</p>
+                  )}
+                  <FieldRenderer
+                    field={resolvedField}
+                    value={answers[field.id]}
+                    onChange={(v) => handleAnswerChange(field.id, v)}
+                    error={externalErrors?.[field.id]}
+                    readOnly={readOnly}
+                  />
+                </div>
+              )
+            })
+
           )}
         </div>
 
