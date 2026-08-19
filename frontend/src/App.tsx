@@ -31,6 +31,7 @@ const UsersPage = lazy(() => import('./pages/UsersPage'))
 const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage'))
 const DocsPage = lazy(() => import('./pages/DocsPage'))
 const SettingsPage = lazy(() => import('./pages/SettingsPage'))
+const FormFillPage = lazy(() => import('./pages/FormFillPage'))
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -443,6 +444,8 @@ function AppRoutes() {
           <Route path="/login" element={<LazyRoute fallback={<CenteredSpinner />}><LoginPage /></LazyRoute>} />
           {/* 只读分享视图：公开路由（不要求登录），token 鉴权在后端 */}
           <Route path="/share/:token" element={<LazyRoute fallback={<CenteredSpinner />}><SharePage /></LazyRoute>} />
+          {/* 表单填写页：公开路由（不要求登录），token 鉴权在后端 */}
+          <Route path="/form/:token" element={<LazyRoute fallback={<CenteredSpinner />}><FormFillPage /></LazyRoute>} />
           <Route
             path="/*"
             element={
