@@ -299,6 +299,12 @@ def _validate_field_answer(field: dict, value: Any) -> str | None:
             if not isinstance(val, str):
                 return f"「{label}」的{lvl}需要是文本"
 
+    elif field_type == "signature":
+        if not isinstance(value, str):
+            return f"「{label}」需要是签名数据"
+        if not value.startswith("data:image/"):
+            return f"「{label}」签名格式无效，需为 data URL"
+
     return None
 
 def _evaluate_conditions(conditions: list[dict], logic: str, answers: dict[str, Any]) -> bool:

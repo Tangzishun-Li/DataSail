@@ -1,7 +1,7 @@
 // Run65-P2-3：多页表单填写页（section 分页 + 进度条 + 前进/后退导航）
 // 路由：/form/:token → FormFillPage
 // API：GET /form/{token} → 表单定义 | POST /form/{token}/responses → 提交回复
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { getApiBase } from '../api/client'
 import addressData from '../data/china-addresses.json'
@@ -439,6 +439,114 @@ function PhoneField({ field, value, onChange, error }: {
   )
 }
 
+function SignatureField({ field, value, onChange, error }: {
+  field: FormField; value: string; onChange: (v: string) => void; error?: string
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const isDrawing = useRef(false)
+  const lastPos = useRef({ x: 0, y: 0 })
+
+  const width = field.config?.width || 300
+  const height = field.config?.height || 150
+  const penColor = field.config?.pen_color || '#000000'
+  const penWidth = field.config?.pen_width || 2
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, width, height)
+  }, [width, height])
+
+  const getPos = useCallback((e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current!
+    const rect = canvas.getBoundingClientRect()
+    const scaleX = canvas.width / rect.width
+    const scaleY = canvas.height / rect.height
+    if ('touches' in e) {
+      const touch = e.touches[0]
+      return { x: (touch.clientX - rect.left) * scaleX, y: (touch.clientY - rect.top) * scaleY }
+    }
+    return { x: (e.clientX - rect.left) * scaleX, y: (e.clientY - rect.top) * scaleY }
+  }, [])
+
+  const startDraw = useCallback((e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
+    isDrawing.current = true
+    lastPos.current = getPos(e)
+  }, [getPos])
+
+  const draw = useCallback((e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
+    if (!isDrawing.current) return
+    const canvas = canvasRef.current!
+    const ctx = canvas.getContext('2d')!
+    const pos = getPos(e)
+    ctx.beginPath()
+    ctx.strokeStyle = penColor
+    ctx.lineWidth = penWidth
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    ctx.moveTo(lastPos.current.x, lastPos.current.y)
+    ctx.lineTo(pos.x, pos.y)
+    ctx.stroke()
+    lastPos.current = pos
+  }, [getPos, penColor, penWidth])
+
+  const endDraw = useCallback(() => {
+    if (!isDrawing.current) return
+    isDrawing.current = false
+    // 导出为 base64
+    const canvas = canvasRef.current!
+    const dataUrl = canvas.toDataURL('image/png')
+    onChange(dataUrl)
+  }, [onChange])
+
+  const clear = useCallback(() => {
+    const canvas = canvasRef.current!
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, width, height)
+    onChange('')
+  }, [width, height, onChange])
+
+  return (
+    <div>
+      <div
+        className="relative inline-block rounded-lg border border-[var(--border)] bg-white"
+        style={{ width: '100%', maxWidth: width }}
+      >
+        <canvas
+          ref={canvasRef}
+          width={width}
+          height={height}
+          className="block w-full cursor-crosshair rounded-lg touch-none"
+          onMouseDown={startDraw}
+          onMouseMove={draw}
+          onMouseUp={endDraw}
+          onMouseLeave={endDraw}
+          onTouchStart={startDraw}
+          onTouchMove={draw}
+          onTouchEnd={endDraw}
+        />
+      </div>
+      <div className="mt-2 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={clear}
+          className="rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 py-1.5 text-[12px] text-[var(--text-2)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+        >
+          清除
+        </button>
+        {value && (
+          <span className="text-[11px] text-[var(--ok)]">✓ 已签名</span>
+        )}
+      </div>
+      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+    </div>
+  )
+}
+
 function UrlField({ field, value, onChange, error }: {
   field: FormField; value: string; onChange: (v: string) => void; error?: string
 }) {
@@ -636,6 +744,8 @@ function FieldRenderer({ field, value, onChange, error }: {
       return <IdCardField field={field} value={value ?? ''} onChange={onChange} error={error} />
     case 'address':
       return <AddressField field={field} value={value ?? { province: '', city: '', district: '', street: '' }} onChange={onChange} error={error} />
+    case 'signature':
+      return <SignatureField field={field} value={value ?? ''} onChange={onChange} error={error} />
     default:
       return <TextField field={field} value={value ?? ''} onChange={onChange} error={error} />
   }
@@ -767,6 +877,9 @@ function validate(fields: FormField[], answers: Record<string, any>): FieldError
             errors[f.id] = '身份证校验位不正确'
           }
         }
+      case 'signature': {
+        const s = String(v)
+        if (!s.startsWith('data:image/')) errors[f.id] = '请完成签名'
         break
       }
     }
