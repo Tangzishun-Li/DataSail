@@ -174,6 +174,12 @@ const FIELD_TYPES: Record<string, FieldTypeMeta> = {
     category: '高级',
     defaultConfig: { width: 300, height: 150, pen_color: '#000000', pen_width: 2 },
     description: '手写签名',
+  money: {
+    label: '金额',
+    icon: '💰',
+    category: '高级',
+    defaultConfig: { currency: 'CNY', min: 0, max: null, precision: 2, symbol: true },
+    description: '货币金额',
   },
   section: {
     label: '分页符',
@@ -721,6 +727,60 @@ function FieldPropertyPanel({
                   max={10}
                 />
               </label>
+          {field.type === 'money' && (
+            <>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-[var(--text-2)]">货币</span>
+                <select
+                  value={config.currency ?? 'CNY'}
+                  onChange={(e) => onUpdate({ config: { ...config, currency: e.target.value } })}
+                  className="input h-8 text-[12px]"
+                >
+                  <option value="CNY">CNY (¥ 人民币)</option>
+                  <option value="USD">USD ($ 美元)</option>
+                  <option value="EUR">EUR (€ 欧元)</option>
+                  <option value="GBP">GBP (£ 英镑)</option>
+                  <option value="JPY">JPY (¥ 日元)</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-[var(--text-2)]">最小值</span>
+                <input
+                  type="number"
+                  value={config.min ?? ''}
+                  onChange={(e) => onUpdate({ config: { ...config, min: e.target.value ? Number(e.target.value) : undefined } })}
+                  className="input h-8 text-[12px]"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-[var(--text-2)]">最大值</span>
+                <input
+                  type="number"
+                  value={config.max ?? ''}
+                  onChange={(e) => onUpdate({ config: { ...config, max: e.target.value ? Number(e.target.value) : undefined } })}
+                  className="input h-8 text-[12px]"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-[var(--text-2)]">小数位数</span>
+                <input
+                  type="number"
+                  value={config.precision ?? 2}
+                  onChange={(e) => onUpdate({ config: { ...config, precision: Number(e.target.value) } })}
+                  className="input h-8 text-[12px]"
+                  min={0}
+                  max={6}
+                />
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={config.symbol !== false}
+                  onChange={(e) => onUpdate({ config: { ...config, symbol: e.target.checked } })}
+                  className="h-3.5 w-3.5 rounded border-[var(--border)] accent-[var(--accent)]"
+                />
+                <span className="text-[12px] text-[var(--text-2)]">显示货币符号</span>
+              </label>
             </>
           )}
 
@@ -1147,6 +1207,8 @@ function PreviewField({ field }: { field: FormField }) {
         <div className="flex items-center justify-center rounded-[10px] border border-dashed border-[var(--border)] bg-[var(--bg2)]/50 py-8 text-[13px] text-[var(--text-3)]">
           ✍ 签名区域（{config.width || 300} × {config.height || 150}）
         </div>
+      {field.type === 'money' && (
+        <input type="text" disabled placeholder="0.00" className="input text-[13px] opacity-60" />
       )}
     </div>
   )
