@@ -1,0 +1,180 @@
+"""表单收集模块 ORM 模型（Run65 Phase 1）。
+
+四张新表：forms / form_shares / form_responses / form_files。
+参照 00-完整架构设计.md 第四节。
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    JSON,
+    String,
+    Text,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from ..db import Base
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Form(Base):
+    """表单定义。
+
+    - definition: JSON，存表单字段定义（完整 schema）。
+    - settings: JSON，表单级设置。
+    - status: draft / published / closed / expired。
+    """
+
+    __tablename__ = "forms"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    title: Mapped[str] = mapped_column(String(256), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="")
+    # JSON: 表单字段定义（完整 schema）
+    definition: Mapped[dict] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="draft", nullable=False)
+    # JSON: 表单级设置（allow_anonymous / require_login / ...）
+    settings: Mapped[dict] = mapped_column(JSON, default=dict)
+    theme: Mapped[str] = mapped_column(String(32), default="default")
+    owner_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=True
+    )
+    linked_flow_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("flows.id"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # relationships
+    shares: Mapped[list["FormShare"]] = relationship(
+        back_populates="form", cascade="all, delete-orphan"
+    )
+    responses: Mapped[list["FormResponse"]] = relationship(
+        back_populates="form", cascade="all, delete-orphan"
+    )
+    files: Mapped[list["FormFile"]] = relationship(
+        back_populates="form", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        Index("idx_forms_owner", "owner_id"),
+        Index("idx_forms_status", "status"),
+    )
+
+
+class FormShare(Base):
+    """分享配置。
+
+    - token_hash: SHA256(token)，索引。
+    - is_active: 软删除标记。
+    """
+
+    __tablename__ = "form_shares"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    form_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("forms.id", ondelete="CASCADE"), nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    token_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    access_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    password_hash: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    max_views: Mapped[int] = mapped_column(Integer, default=0)
+    view_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Integer, default=1)
+
+    # relationships
+    form: Mapped[Form] = relationship(back_populates="shares")
+
+    __table_args__ = (
+        Index("idx_form_shares_token", "token_hash"),
+        Index("idx_form_shares_form", "form_id"),
+    )
+
+
+class FormResponse(Base):
+    """表单回复。
+
+    - answers: JSON，存 {field_id: value}。
+    - status: submitted / processed / error。
+    """
+
+    __tablename__ = "form_responses"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    form_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("forms.id", ondelete="CASCADE"), nullable=False
+    )
+    share_token: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    respondent_ip: Mapped[str] = mapped_column(String(64), default="")
+    respondent_ua: Mapped[str] = mapped_column(String(256), default="")
+    # JSON: {user_id, name, ...}
+    respondent_info: Mapped[dict] = mapped_column(JSON, default=dict)
+    # JSON: {field_id: value}
+    answers: Mapped[dict] = mapped_column(JSON, nullable=False)
+    # JSON: {field_id: [file_ids]}
+    files: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default="submitted", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # relationships
+    form: Mapped[Form] = relationship(back_populates="responses")
+    file_records: Mapped[list["FormFile"]] = relationship(
+        back_populates="response", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        Index("idx_form_responses_form", "form_id"),
+        Index("idx_form_responses_created", "created_at"),
+        Index("idx_form_responses_status", "status"),
+    )
+
+
+class FormFile(Base):
+    """文件上传记录。
+
+    - stored_path: 内部存储路径。
+    """
+
+    __tablename__ = "form_files"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    response_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("form_responses.id", ondelete="CASCADE"), nullable=True
+    )
+    form_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("forms.id", ondelete="CASCADE"), nullable=False
+    )
+    field_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    original_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    stored_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+
+    # relationships
+    form: Mapped[Form] = relationship(back_populates="files")
+    response: Mapped[FormResponse | None] = relationship(back_populates="file_records")
+
+    __table_args__ = (
+        Index("idx_form_files_response", "response_id"),
+    )
