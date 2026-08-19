@@ -1220,3 +1220,13 @@ export interface FormStatsResponse {
   total: number
   fields: FormFieldStats[]
 }
+
+export interface FormTemplateItem {
+  id: number
+  name: string
+  description: string
+  category: string
+  icon: string
+  field_count: number
+  is_system: boolean
+}

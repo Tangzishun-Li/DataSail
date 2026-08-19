@@ -29,6 +29,137 @@ from .deps import can_access, get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/forms", tags=["forms"])
 
+# ---------------------------------------------------------------------------
+# Form Templates — 6 个预置模板
+# ---------------------------------------------------------------------------
+
+SYSTEM_TEMPLATES = [
+    {
+        "name": "客户满意度调查",
+        "description": "收集客户对产品/服务的满意度评价",
+        "category": "system",
+        "icon": "⭐",
+        "definition": {
+            "fields": [
+                {"id": "name", "type": "text", "label": "姓名", "config": {}},
+                {"id": "email", "type": "email", "label": "邮箱", "config": {}},
+                {"id": "satisfaction", "type": "rating", "label": "满意度", "config": {"min": 1, "max": 5}},
+                {"id": "product_review", "type": "textarea", "label": "产品评价", "config": {}},
+                {"id": "suggestion", "type": "textarea", "label": "建议", "config": {}},
+            ],
+            "layout": {},
+        },
+        "settings": {},
+    },
+    {
+        "name": "活动报名表",
+        "description": "线下活动/培训报名信息收集",
+        "category": "system",
+        "icon": "📝",
+        "definition": {
+            "fields": [
+                {"id": "name", "type": "text", "label": "姓名", "config": {}},
+                {"id": "phone", "type": "phone", "label": "手机号", "config": {"format": "cn"}},
+                {"id": "email", "type": "email", "label": "邮箱", "config": {}},
+                {"id": "company", "type": "text", "label": "公司", "config": {}},
+                {"id": "attendees", "type": "number", "label": "参与人数", "config": {"min": 1}},
+                {"id": "remark", "type": "textarea", "label": "备注", "config": {}},
+            ],
+            "layout": {},
+        },
+        "settings": {},
+    },
+    {
+        "name": "客户反馈表",
+        "description": "收集客户问题反馈和建议",
+        "category": "system",
+        "icon": "💬",
+        "definition": {
+            "fields": [
+                {"id": "contact", "type": "text", "label": "联系方式", "config": {}},
+                {"id": "feedback_type", "type": "select", "label": "反馈类型", "config": {
+                    "options": [
+                        {"label": "产品问题", "value": "product_issue"},
+                        {"label": "服务建议", "value": "service_suggestion"},
+                        {"label": "投诉", "value": "complaint"},
+                        {"label": "其他", "value": "other"},
+                    ]
+                }},
+                {"id": "description", "type": "textarea", "label": "问题描述", "config": {"required": True}},
+                {"id": "attachment", "type": "file", "label": "附件", "config": {}},
+            ],
+            "layout": {},
+        },
+        "settings": {},
+    },
+    {
+        "name": "质量巡检表",
+        "description": "现场质量巡检记录",
+        "category": "system",
+        "icon": "🔍",
+        "definition": {
+            "fields": [
+                {"id": "inspect_date", "type": "date", "label": "巡检日期", "config": {"required": True}},
+                {"id": "inspector", "type": "text", "label": "巡检员", "config": {"required": True}},
+                {"id": "area", "type": "text", "label": "巡检区域", "config": {}},
+                {"id": "check_result", "type": "select", "label": "检查项", "config": {
+                    "options": [
+                        {"label": "合格", "value": "pass"},
+                        {"label": "不合格", "value": "fail"},
+                        {"label": "待确认", "value": "pending"},
+                    ]
+                }},
+                {"id": "issue_desc", "type": "textarea", "label": "问题描述", "config": {}},
+                {"id": "signature", "type": "signature", "label": "签名", "config": {}},
+            ],
+            "layout": {},
+        },
+        "settings": {},
+    },
+    {
+        "name": "物资领用登记",
+        "description": "办公物资/设备领用登记",
+        "category": "system",
+        "icon": "📦",
+        "definition": {
+            "fields": [
+                {"id": "applicant", "type": "text", "label": "领用人", "config": {"required": True}},
+                {"id": "department", "type": "text", "label": "部门", "config": {}},
+                {"id": "item_name", "type": "text", "label": "物资名称", "config": {"required": True}},
+                {"id": "quantity", "type": "number", "label": "数量", "config": {"min": 1, "required": True}},
+                {"id": "spec", "type": "text", "label": "规格型号", "config": {}},
+                {"id": "receive_date", "type": "date", "label": "领用日期", "config": {}},
+                {"id": "remark", "type": "textarea", "label": "备注", "config": {}},
+            ],
+            "layout": {},
+        },
+        "settings": {},
+    },
+    {
+        "name": "信息采集表",
+        "description": "人员基础信息采集",
+        "category": "system",
+        "icon": "📋",
+        "definition": {
+            "fields": [
+                {"id": "full_name", "type": "text", "label": "姓名", "config": {"required": True}},
+                {"id": "gender", "type": "radio", "label": "性别", "config": {
+                    "options": [
+                        {"label": "男", "value": "male"},
+                        {"label": "女", "value": "female"},
+                    ]
+                }},
+                {"id": "id_card", "type": "id_card", "label": "身份证号", "config": {}},
+                {"id": "phone", "type": "phone", "label": "手机号", "config": {"format": "cn"}},
+                {"id": "address", "type": "address", "label": "地址", "config": {"levels": ["province", "city", "district"]}},
+                {"id": "email", "type": "email", "label": "邮箱", "config": {}},
+            ],
+            "layout": {},
+        },
+        "settings": {},
+    },
+]
+
 
 # ---------------------------------------------------------------------------
 # Schemas
@@ -160,6 +291,154 @@ def _build_export_rows(
             row[f] = cell_value(val)
         rows.append(row)
     return rows
+
+
+# ---------------------------------------------------------------------------
+# Form Templates — schemas, seed, endpoints
+# ---------------------------------------------------------------------------
+
+from ..models.forms import FormTemplate  # noqa: E402
+
+
+class TemplateCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128)
+    description: str = ""
+    icon: str = "📋"
+    definition: _Definition
+    settings: dict[str, Any] = Field(default_factory=dict)
+
+
+class TemplateApply(BaseModel):
+    name: str | None = Field(default=None, max_length=128)
+    title: str | None = Field(default=None, max_length=256)
+
+
+def _seed_system_templates(db: Session) -> None:
+    """插入预置模板（INSERT OR IGNORE 语义，无则创建，有则跳过）。"""
+    existing = db.query(FormTemplate.name).filter(FormTemplate.is_system == 1).count()  # noqa: E712
+    if existing >= len(SYSTEM_TEMPLATES):
+        return
+    existing_names = {t[0] for t in db.query(FormTemplate.name).filter(FormTemplate.is_system == 1).all()}  # noqa: E712
+    for tmpl in SYSTEM_TEMPLATES:
+        if tmpl["name"] not in existing_names:
+            db.add(FormTemplate(
+                name=tmpl["name"],
+                description=tmpl["description"],
+                category=tmpl["category"],
+                icon=tmpl["icon"],
+                definition=tmpl["definition"],
+                settings=tmpl["settings"],
+                is_system=1,
+            ))
+    db.commit()
+
+
+@router.get("/templates")
+def list_templates(
+    category: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[dict]:
+    """GET /api/forms/templates — 列出模板（支持 ?category=system|custom）。"""
+    _seed_system_templates(db)
+    query = db.query(FormTemplate)
+    if category == "system":
+        query = query.filter(FormTemplate.is_system == 1)  # noqa: E712
+    elif category == "custom":
+        query = query.filter(FormTemplate.is_system == 0, FormTemplate.owner_id == user.id)  # noqa: E712
+    else:
+        from sqlalchemy import or_
+        query = query.filter(
+            or_(FormTemplate.is_system == 1, FormTemplate.owner_id == user.id)  # noqa: E712
+        )
+    items = query.order_by(FormTemplate.id).all()
+    return [
+        {
+            "id": t.id,
+            "name": t.name,
+            "description": t.description,
+            "category": t.category,
+            "icon": t.icon,
+            "field_count": len((t.definition or {}).get("fields", [])),
+            "is_system": bool(t.is_system),
+        }
+        for t in items
+    ]
+
+
+@router.post("/templates", status_code=201)
+def create_template(
+    body: TemplateCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """POST /api/forms/templates — 创建自定义模板（需登录）。"""
+    _validate_definition(body.definition.model_dump())
+    tmpl = FormTemplate(
+        name=body.name,
+        description=body.description,
+        category="custom",
+        icon=body.icon,
+        definition=body.definition.model_dump(),
+        settings=body.settings,
+        is_system=0,
+        owner_id=user.id,
+    )
+    db.add(tmpl)
+    db.commit()
+    db.refresh(tmpl)
+    return {
+        "id": tmpl.id,
+        "name": tmpl.name,
+        "description": tmpl.description,
+        "category": tmpl.category,
+        "icon": tmpl.icon,
+        "field_count": len((tmpl.definition or {}).get("fields", [])),
+        "is_system": bool(tmpl.is_system),
+    }
+
+
+@router.post("/templates/{template_id}/apply", status_code=201)
+def apply_template(
+    template_id: int,
+    body: TemplateApply | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """POST /api/forms/templates/{id}/apply — 从模板创建表单（返回新表单 ID）。"""
+    tmpl = db.query(FormTemplate).filter(FormTemplate.id == template_id).first()
+    if not tmpl:
+        raise HTTPException(404, "模板不存在")
+
+    form_name = (body.name if body and body.name else tmpl.name).strip()
+    form_title = (body.title if body and body.title else tmpl.name).strip()
+
+    # name 唯一性（自动生成后缀避免冲突）
+    if db.query(Form).filter(Form.name == form_name).first():
+        i = 2
+        while db.query(Form).filter(Form.name == f"{form_name}_{i}").first():
+            i += 1
+        form_name = f"{form_name}_{i}"
+
+    form = Form(
+        name=form_name,
+        title=form_title,
+        description=tmpl.description,
+        definition=tmpl.definition,
+        settings=tmpl.settings,
+        status="draft",
+        owner_id=user.id,
+    )
+    db.add(form)
+    db.commit()
+    db.refresh(form)
+    return {
+        "id": form.id,
+        "name": form.name,
+        "title": form.title,
+        "status": form.status,
+        "created_at": form.created_at.isoformat(),
+    }
 
 
 # ---------------------------------------------------------------------------
