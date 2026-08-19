@@ -2569,7 +2569,7 @@ const OP_LABELS: Record<string, string> = {
 /* Run60-A：聚合函数白名单（与 backend/app/engine/dsl.py Aggregation.func 对齐） */
 const AGG_FUNCS = [
   'sum', 'avg', 'min', 'max', 'count', 'count_distinct',
-  'median', 'percentile', 'string_agg', 'first', 'last',
+  'median', 'percentile', 'string_agg', 'first', 'last', 'array_agg',
 ]
 const AGG_FUNC_LABELS: Record<string, string> = {
   sum: '求和 sum',
@@ -2583,6 +2583,7 @@ const AGG_FUNC_LABELS: Record<string, string> = {
   string_agg: '拼接 string_agg（需分隔符）',
   first: '首值 first（配合排序）',
   last: '尾值 last（配合排序）',
+  array_agg: '收集列表 array_agg',
 }
 
 /* Run60-A：聚合节点表格式配置面板（字段 / 函数 / 别名 + 函数专属参数） */
@@ -2702,7 +2703,7 @@ function AggregatePanel({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg:
         </div>
       </div>
       <div className="hint">
-        func: {AGG_FUNCS.join(' / ')}；percentile 用 percentile_p（0-100，默认 50），string_agg 用 separator，first/last 用 order_by。
+        func: {AGG_FUNCS.join(' / ')}；percentile 用 percentile_p（0-100，默认 50），string_agg 用 separator，first/last 用 order_by；array_agg 收集分组值为列表。
       </div>
     </div>
   )
