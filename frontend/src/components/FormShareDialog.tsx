@@ -61,10 +61,11 @@ function fillUrl(token: string): string {
   return `${base}/form/${token}`
 }
 
-/** 构建嵌入 iframe HTML 片段 */
+/** 构建嵌入 iframe HTML 片段（使用精简版 embed 端点，无品牌头） */
 function embedHtml(token: string): string {
-  const url = fillUrl(token)
-  return `<iframe src="${url}" width="100%" height="600" frameborder="0" style="border:1px solid #e5e7eb;border-radius:8px;"></iframe>`
+  const base = getApiBase() || window.location.origin
+  const url = `${base}/form/${token}/embed`
+  return `<iframe src="${url}" width="100%" height="600" frameborder="0" style="border:1px solid #e5e7eb;border-radius:8px;" allow="clipboard-write"></iframe>`
 }
 
 // ---------- Main Component ----------

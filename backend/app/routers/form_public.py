@@ -1,10 +1,11 @@
-"""公开表单端点：GET /form/{token} + POST /form/{token}/responses + POST /form/{token}/upload + GET /form/{token}/status。
+"""公开表单端点：GET /form/{token} + POST /form/{token}/responses + POST /form/{token}/upload + GET /form/{token}/status + GET /form/{token}/embed。
 
 无需鉴权，通过 token 哈希匹配 form_shares 表访问表单。
 参考轨道文本 4.4-4.5 + 架构文档 5.2-5.3。
 """
 from __future__ import annotations
 
+import json as _json
 import re
 import uuid
 from datetime import datetime, timezone
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form as FastAPIForm, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -65,7 +67,6 @@ class FormStatus(BaseModel):
     """表单状态。"""
     fillable: bool
     reason: str | None = None
-
 
 # ── 辅助函数 ──
 
@@ -200,7 +201,7 @@ def _validate_field_answer(field: dict, value: Any) -> str | None:
     elif field_type == "email":
         if not isinstance(value, str):
             return f"「{label}」需要是文本"
-        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", value):
+        if not re.match(r"^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", value):
             return f"「{label}」邮箱格式不正确"
 
     elif field_type == "date":
@@ -210,7 +211,7 @@ def _validate_field_answer(field: dict, value: Any) -> str | None:
             datetime.fromisoformat(value)
         except ValueError:
             # 允许纯日期格式 YYYY-MM-DD
-            if not re.match(r"^\d{4}-\d{2}-\d{2}$", value):
+            if not re.match(r"^\\d{4}-\\d{2}-\\d{2}$", value):
                 return f"「{label}」日期格式不正确"
 
     elif field_type == "radio":
@@ -237,7 +238,7 @@ def _validate_field_answer(field: dict, value: Any) -> str | None:
     elif field_type == "phone":
         if not isinstance(value, str):
             return f"「{label}」需要是文本"
-        if not re.match(r"^\+?[\d\s\-()]{7,}$", value):
+        if not re.match(r"^\\+?[\\d\\s\\-()]{7,}$", value):
             return f"「{label}」电话格式不正确"
 
     return None
@@ -429,3 +430,348 @@ def get_form_status(token: str, db: Session = Depends(get_db)):
             return {"fillable": False, "reason": "表单已达到最大回复数上限"}
 
     return {"fillable": True}
+
+
+# ── 嵌入页 ──
+
+
+def _escape(s: str) -> str:
+    """HTML 转义。"""
+    return (s.replace("&", "&amp;").replace("<", "&lt;")
+             .replace(">", "&gt;").replace('"', "&quot;"))
+
+
+def _js_str(s: str) -> str:
+    """将 Python 字符串安全嵌入到 JavaScript 单引号字符串字面量中。"""
+    return s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r").replace("<", "\\x3c")
+
+
+def _js_json(obj: Any) -> str:
+    """将 Python 对象序列化为 JSON 字符串，可直接嵌入 JS 代码。"""
+    return _json.dumps(obj, ensure_ascii=False)
+
+
+@router.get("/{token}/embed", response_class=HTMLResponse)
+def get_form_embed(token: str, request: Request, db: Session = Depends(get_db)):
+    """嵌入式精简版表单页面（iframe 友好，无品牌头，自适应高度）。"""
+    share, form = _resolve_share(token, db)
+
+    # 增加浏览计数
+    share.view_count += 1
+    db.commit()
+
+    definition = form.definition or {}
+    fields_data = definition.get("fields", [])
+    layout_data = definition.get("layout", {})
+    title = form.title or "表单"
+    description = form.description or ""
+
+    # 用于前端提交时的 API 基地址
+    origin = str(request.base_url).rstrip("/")
+
+    # 把字段/布局转为 JSON 嵌入 JS；title/description 注入 layout 供 JS 读取
+    layout_with_meta = {**layout_data, "_title": title, "_desc": description}
+    js_fields = _js_json(fields_data)
+    js_layout = _js_json(layout_with_meta)
+
+    html = _build_embed_html(
+        title=title,
+        description=description,
+        fields_json=js_fields,
+        layout_json=js_layout,
+        token=token,
+        origin=origin,
+        submit_text=layout_data.get("submit_text", "提交"),
+    )
+    return HTMLResponse(content=html)
+
+
+def _build_embed_html(
+    *,
+    title: str,
+    description: str,
+    fields_json: str,
+    layout_json: str,
+    token: str,
+    origin: str,
+    submit_text: str,
+) -> str:
+    """拼接嵌入页完整 HTML。使用字符串拼接避免 .format() 转义地狱。"""
+    # CSS 是静态模板（无需转义），直接写死
+    css = _EMBED_CSS
+
+    # JS 模板：用占位符替换，避免 Python format 与 JS/CSS 花括号冲突
+    js = _EMBED_JS
+    js = js.replace("__FIELDS_JSON__", fields_json)
+    js = js.replace("__LAYOUT_JSON__", layout_json)
+    js = js.replace("__TOKEN__", _js_str(token))
+    js = js.replace("__ORIGIN__", _js_str(origin))
+    js = js.replace("__SUBMIT_TEXT__", _js_str(submit_text))
+
+    # HTML 模板
+    html = (
+        '<!DOCTYPE html>\n'
+        '<html lang="zh-CN">\n'
+        '<head>\n'
+        '<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">\n'
+        f'<title>{_escape(title)}</title>\n'
+        '<style>\n'
+        f'{css}\n'
+        '</style>\n'
+        '</head>\n'
+        '<body>\n'
+        '<div class="ds-embed" id="ds-embed">\n'
+        '  <div class="ds-loading">加载中…</div>\n'
+        '</div>\n'
+        '<script>\n'
+        f'{js}\n'
+        '</script>\n'
+        '</body>\n'
+        '</html>'
+    )
+    return html
+
+
+# ── 嵌入页 CSS（静态，无转义问题）──
+
+_EMBED_CSS = """\
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  background:transparent;color:#1a1a2e;line-height:1.6;padding:0;margin:0}
+.ds-embed{max-width:640px;margin:0 auto;padding:16px}
+.ds-title{font-size:18px;font-weight:700;margin-bottom:4px;color:#1a1a2e}
+.ds-desc{font-size:13px;color:#6b7280;margin-bottom:16px}
+.ds-field{margin-bottom:14px}
+.ds-label{display:block;font-size:13px;font-weight:600;color:#374151;margin-bottom:5px}
+.ds-label .ds-req{color:#ef4444;margin-left:2px}
+.ds-input,.ds-select,.ds-textarea{width:100%;padding:8px 12px;font-size:14px;border:1px solid #d1d5db;
+  border-radius:8px;background:#fff;color:#1a1a2e;outline:none;transition:border-color .15s}
+.ds-input:focus,.ds-select:focus,.ds-textarea:focus{border-color:#3b82f6;box-shadow:0 0 0 3px rgba(59,130,246,.12)}
+.ds-textarea{resize:vertical;min-height:80px}
+.ds-select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 12px center;padding-right:32px}
+.ds-options{display:flex;flex-wrap:wrap;gap:8px}
+.ds-opt-btn{padding:6px 14px;font-size:13px;border:1px solid #d1d5db;border-radius:8px;background:#fff;
+  color:#374151;cursor:pointer;transition:all .15s}
+.ds-opt-btn:hover{border-color:#9ca3af}
+.ds-opt-btn.active{border-color:#3b82f6;background:#eff6ff;color:#2563eb}
+.ds-rating{display:flex;gap:6px}
+.ds-rating-btn{width:36px;height:36px;display:flex;align-items:center;justify-content:center;
+  border:1px solid #d1d5db;border-radius:8px;background:#fff;color:#6b7280;font-size:14px;font-weight:600;
+  cursor:pointer;transition:all .15s}
+.ds-rating-btn:hover{border-color:#3b82f6;color:#3b82f6}
+.ds-rating-btn.active{border-color:#3b82f6;background:#3b82f6;color:#fff;
+  box-shadow:0 2px 8px rgba(59,130,246,.3)}
+.ds-err{font-size:12px;color:#ef4444;margin-top:4px}
+.ds-submit{width:100%;padding:10px;font-size:15px;font-weight:600;color:#fff;
+  background:#3b82f6;border:none;border-radius:10px;cursor:pointer;transition:all .15s;
+  box-shadow:0 4px 12px rgba(59,130,246,.3)}
+.ds-submit:hover{background:#2563eb}
+.ds-submit:disabled{opacity:.5;cursor:not-allowed}
+.ds-success{text-align:center;padding:32px 16px}
+.ds-success-icon{width:56px;height:56px;border-radius:50%;background:#ecfdf5;
+  display:inline-flex;align-items:center;justify-content:center;margin-bottom:12px}
+.ds-success h2{font-size:18px;color:#1a1a2e;margin-bottom:6px}
+.ds-success p{font-size:14px;color:#6b7280}
+.ds-error-box{padding:12px;border:1px solid #fca5a5;border-radius:10px;background:#fef2f2;
+  color:#dc2626;font-size:13px;margin-bottom:12px;text-align:center}
+.ds-loading{text-align:center;padding:32px;color:#6b7280;font-size:14px}
+.ds-radio-group{display:flex;flex-direction:column;gap:8px}
+.ds-radio-opt{display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid #d1d5db;
+  border-radius:8px;background:#fff;cursor:pointer;transition:all .15s}
+.ds-radio-opt:hover{border-color:#9ca3af}
+.ds-radio-opt.active{border-color:#3b82f6;background:#eff6ff}
+.ds-radio-dot{width:18px;height:18px;border-radius:50%;border:2px solid #d1d5db;display:flex;
+  align-items:center;justify-content:center;transition:all .15s;flex-shrink:0}
+.ds-radio-opt.active .ds-radio-dot{border-color:#3b82f6}
+.ds-radio-dot-inner{width:8px;height:8px;border-radius:50%;background:#3b82f6;display:none}
+.ds-radio-opt.active .ds-radio-dot-inner{display:block}
+.ds-check-group{display:flex;flex-direction:column;gap:8px}
+.ds-check-opt{display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid #d1d5db;
+  border-radius:8px;background:#fff;cursor:pointer;transition:all .15s}
+.ds-check-opt:hover{border-color:#9ca3af}
+.ds-check-opt.active{border-color:#3b82f6;background:#eff6ff}
+.ds-check-box{width:18px;height:18px;border-radius:4px;border:2px solid #d1d5db;display:flex;
+  align-items:center;justify-content:center;transition:all .15s;flex-shrink:0}
+.ds-check-opt.active .ds-check-box{border-color:#3b82f6;background:#3b82f6}
+.ds-check-tick{display:none;color:#fff}
+.ds-check-opt.active .ds-check-tick{display:block}
+.ds-section-title{font-size:16px;font-weight:700;color:#1a1a2e;margin:20px 0 8px}
+.ds-divider{border:none;border-top:1px solid #e5e7eb;margin:16px 0}
+.ds-description-text{font-size:13px;color:#6b7280;line-height:1.5}"""
+
+
+# ── 嵌入页 JS（用 __ 占位符，由 _build_embed_html 替换）──
+
+_EMBED_JS = r"""\
+(function(){
+  var FIELDS = __FIELDS_JSON__;
+  var LAYOUT = __LAYOUT_JSON__;
+  var TOKEN = '__TOKEN__';
+  var API = '__ORIGIN__';
+  var SUBMIT_TEXT = '__SUBMIT_TEXT__';
+  var answers = {};
+  var errors = {};
+
+  // 初始化答案
+  FIELDS.forEach(function(f){
+    if(f.type==='multiselect'||f.type==='checkbox') answers[f.id]=[];
+    else if(f.type==='rating') answers[f.id]=0;
+    else answers[f.id]='';
+  });
+
+  function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+
+  function setVal(id,val){answers[id]=val;errors[id]=null;render();}
+  function toggleArr(id,val){
+    var arr=Array.isArray(answers[id])?answers[id]:[];
+    var idx=arr.indexOf(val);
+    if(idx>=0) arr.splice(idx,1); else arr.push(val);
+    answers[id]=arr;errors[id]=null;render();
+  }
+  // 暴露到 window 供 onclick 调用
+  window._dsSet=setVal;
+  window._dsToggleArr=toggleArr;
+
+  function render(){
+    var c=document.getElementById('ds-embed');
+    var h='';
+    h+='<div class="ds-title">'+esc(LAYOUT._title||'表单')+'</div>';
+    if(LAYOUT._desc) h+='<div class="ds-desc">'+esc(LAYOUT._desc)+'</div>';
+
+    FIELDS.forEach(function(f){
+      if(f.visible===false) return;
+      if(f.type==='section'){h+='<div class="ds-section-title">'+esc(f.label)+'</div>';return;}
+      if(f.type==='divider'){h+='<hr class="ds-divider">';return;}
+      if(f.type==='description'){h+='<div class="ds-description-text">'+esc(f.config&&f.config.text||f.label)+'</div>';return;}
+      if(f.type==='hidden') return;
+      h+='<div class="ds-field">';
+      h+='<label class="ds-label">'+esc(f.label)+(f.required?'<span class="ds-req">*</span>':'')+'</label>';
+      h+=renderField(f);
+      if(errors[f.id]) h+='<div class="ds-err">'+esc(errors[f.id])+'</div>';
+      h+='</div>';
+    });
+
+    h+='<button class="ds-submit" id="ds-submit-btn">'+esc(LAYOUT.submit_text||SUBMIT_TEXT)+'</button>';
+    c.innerHTML=h;
+    document.getElementById('ds-submit-btn').onclick=submitForm;
+    notifyHeight();
+  }
+
+  function renderField(f){
+    var v=answers[f.id], cfg=f.config||{};
+    var fid=f.id;
+    switch(f.type){
+      case 'textarea':
+        return '<textarea class="ds-textarea" rows="'+(cfg.rows||4)+'" placeholder="'+esc(f.placeholder||'请输入'+f.label)+'" oninput="window._dsSet(\''+fid+'\',this.value)">'+esc(v)+'</textarea>';
+      case 'number':
+        return '<input class="ds-input" type="number" value="'+esc(v)+'" placeholder="'+esc(f.placeholder||'请输入'+f.label)+'" '+(cfg.min!==undefined?'min="'+cfg.min+'"':'')+' '+(cfg.max!==undefined?'max="'+cfg.max+'"':'')+' oninput="window._dsSet(\''+fid+'\',this.value)">';
+      case 'date':
+        return '<input class="ds-input" type="date" value="'+esc(v)+'" '+(cfg.min_date?'min="'+cfg.min_date+'"':'')+' '+(cfg.max_date?'max="'+cfg.max_date+'"':'')+' oninput="window._dsSet(\''+fid+'\',this.value)">';
+      case 'email':
+        return '<input class="ds-input" type="email" value="'+esc(v)+'" placeholder="'+esc(f.placeholder||'请输入邮箱')+'" oninput="window._dsSet(\''+fid+'\',this.value)">';
+      case 'select':
+        var opts=(cfg.options||[]).map(function(o){return '<option value="'+esc(o.value||o.label)+'"'+(v===(o.value||o.label)?' selected':'')+'>'+esc(o.label)+'</option>'}).join('');
+        return '<select class="ds-select" onchange="window._dsSet(\''+fid+'\',this.value)"><option value="">请选择</option>'+opts+'</select>';
+      case 'multiselect':
+        return renderMultiSelect(f,v,cfg);
+      case 'radio':
+        return renderRadio(f,v,cfg);
+      case 'checkbox':
+        return renderCheckbox(f,v,cfg);
+      case 'rating':
+        return renderRating(f,v,cfg);
+      default:
+        return '<input class="ds-input" type="text" value="'+esc(v)+'" placeholder="'+esc(f.placeholder||'请输入'+f.label)+'" oninput="window._dsSet(\''+fid+'\',this.value)">';
+    }
+  }
+
+  function renderMultiSelect(f,v,cfg){
+    var arr=Array.isArray(v)?v:[];
+    return '<div class="ds-options">'+(cfg.options||[]).map(function(o){
+      var val=o.value||o.label;
+      var active=arr.indexOf(val)>=0;
+      return '<button type="button" class="ds-opt-btn'+(active?' active':'')+'" onclick="window._dsToggleArr(\''+f.id+'\',\''+esc(val)+'\')">'+esc(o.label)+'</button>';
+    }).join('')+'</div>';
+  }
+
+  function renderRadio(f,v,cfg){
+    return '<div class="ds-radio-group">'+(cfg.options||[]).map(function(o){
+      var val=o.value||o.label;
+      var active=v===val;
+      return '<div class="ds-radio-opt'+(active?' active':'')+'" onclick="window._dsSet(\''+f.id+'\',\''+esc(val)+'\')">'
+        +'<div class="ds-radio-dot"><div class="ds-radio-dot-inner"></div></div>'
+        +'<span>'+esc(o.label)+'</span></div>';
+    }).join('')+'</div>';
+  }
+
+  function renderCheckbox(f,v,cfg){
+    var arr=Array.isArray(v)?v:[];
+    return '<div class="ds-check-group">'+(cfg.options||[]).map(function(o){
+      var val=o.value||o.label;
+      var active=arr.indexOf(val)>=0;
+      return '<div class="ds-check-opt'+(active?' active':'')+'" onclick="window._dsToggleArr(\''+f.id+'\',\''+esc(val)+'\')">'
+        +'<div class="ds-check-box"><svg class="ds-check-tick" width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M2 5.5L4 7.5L8 3" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></div>'
+        +'<span>'+esc(o.label)+'</span></div>';
+    }).join('')+'</div>';
+  }
+
+  function renderRating(f,v,cfg){
+    var max=cfg.max||5;
+    var btns='';
+    for(var i=1;i<=max;i++){
+      btns+='<button type="button" class="ds-rating-btn'+(i<=v?' active':'')+'" onclick="window._dsSet(\''+f.id+'\','+i+')">'+i+'</button>';
+    }
+    return '<div class="ds-rating">'+btns+'</div>';
+  }
+
+  // 校验
+  function validate(){
+    var errs={};
+    FIELDS.forEach(function(f){
+      if(f.visible===false||f.type==='section'||f.type==='divider'||f.type==='description'||f.type==='hidden') return;
+      var v=answers[f.id];
+      if(f.required){
+        if(v===undefined||v===null||v===''||(Array.isArray(v)&&v.length===0)||v===0){
+          errs[f.id]='此项为必填';return;
+        }
+      }
+      if(v===undefined||v===null||v==='') return;
+      var cfg=f.config||{};
+      if(f.type==='email'&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v))) errs[f.id]='请输入有效邮箱';
+      if(f.type==='number'){var n=Number(v);if(isNaN(n))errs[f.id]='请输入有效数字';else{if(cfg.min!==undefined&&n<Number(cfg.min))errs[f.id]='最小值为 '+cfg.min;else if(cfg.max!==undefined&&n>Number(cfg.max))errs[f.id]='最大值为 '+cfg.max;}}
+    });
+    return errs;
+  }
+
+  // 提交
+  window.submitForm=function(){
+    var e=validate();errors=e;
+    if(Object.keys(e).length>0){render();return;}
+    var btn=document.getElementById('ds-submit-btn');
+    btn.disabled=true;btn.textContent='提交中…';
+    fetch(API+'/form/'+TOKEN+'/responses',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({answers:answers})
+    }).then(function(r){
+      if(!r.ok) return r.json().then(function(j){throw new Error(j.detail||r.statusText)});
+      return r.json();
+    }).then(function(){
+      var msg=LAYOUT.success_message||'感谢您的填写！';
+      document.getElementById('ds-embed').innerHTML=
+        '<div class="ds-success"><div class="ds-success-icon"><svg width="28" height="28" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="#16a34a" stroke-width="2"/><path d="M8 12.5l2.5 2.5L16 9.5" stroke="#16a34a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>'
+        +'<h2>提交成功</h2><p>'+esc(msg)+'</p></div>';
+      notifyHeight();
+    }).catch(function(err){
+      btn.disabled=false;btn.textContent=SUBMIT_TEXT;
+      var box=document.createElement('div');box.className='ds-error-box';box.textContent=err.message||'提交失败';
+      btn.parentNode.insertBefore(box,btn);notifyHeight();
+    });
+  };
+
+  function notifyHeight(){
+    try{var h=document.body.scrollHeight;parent.postMessage({type:'ds-embed-height',height:h},'*')}catch(e){}
+  }
+
+  render();
+})();"""
