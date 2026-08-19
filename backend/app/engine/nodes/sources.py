@@ -1,4 +1,4 @@
-'''数据源节点执行器：start / sql_source / http_source / csv_source / excel_source / constant。
+'''数据源节点执行器：start / sql_source / http_source / csv_source / excel_source / constant / form_source。
 从 nodes.py 拆分（A6 结构优化）。'''
 from __future__ import annotations
 
@@ -21,13 +21,14 @@ from sqlparse.tokens import DML, Keyword, Punctuation, Wildcard
 
 from ..dsl import (
     ColumnSchema, ConstantConfig, CsvSourceConfig, DataFrame, ExcelSourceConfig,
-    HttpSourceConfig, MockColumn, RunCancelled, SqlSourceConfig, StartConfig, clean_value,
+    FormSourceConfig, HttpSourceConfig, MockColumn, RunCancelled, SqlSourceConfig,
+    StartConfig, clean_value,
 )
 from ..sqlguard import validate_readonly_sql
 from .common import (
     ConnectionProvider, FileProvider, _coerce_cell, _coerce_param,
     _coerce_xlsx_cell, _get_path, render_sql_final, render_sql_template,
-    render_text_template,
+    render_text_template, safe_eval,
 )
 
 def execute_start(cfg: StartConfig, params: dict[str, Any]) -> DataFrame:
@@ -748,5 +749,87 @@ def execute_constant(cfg: ConstantConfig) -> DataFrame:
             records=out,
         )
     return DataFrame.from_records(records)
+
+
+def execute_form_source(
+    cfg: FormSourceConfig,
+    db: Any,
+    params: dict[str, Any] | None = None,
+) -> DataFrame:
+    """表单回复 → DataFrame（Run65-P1-5，与 csv_source 同级数据源）。
+
+    查询 form_responses 表，按 mode 过滤后展平 answers JSON → 扁平行。
+    - all: 全部回复
+    - recent: 倒序取最近 limit 条
+    - since: 增量读取（cfg.since_time 或 params["since"] ISO 时间戳）
+    include_metadata=True 时追加 _submitted_at / _response_id / _ip 列。
+    filter 为 safe_eval 沙箱表达式，对展平后每行过滤（True 保留）。
+    fields 非空时仅投影指定列（含元数据列需显式列出）。
+    """
+    from sqlalchemy import asc, desc
+
+    from ...models.forms import FormResponse  # 延迟导入避免循环
+
+    params = params or {}
+    q = db.query(FormResponse).filter(FormResponse.form_id == cfg.form_id)
+
+    # ── mode 过滤 ──
+    since_str = cfg.since_time or params.get("since", "")
+    if cfg.mode == "since" and since_str:
+        try:
+            since_dt = datetime.fromisoformat(since_str)
+        except (ValueError, TypeError):
+            raise ValueError(
+                f"since 时间格式无效: {since_str}（需 ISO 格式，如 2026-01-01T00:00:00）"
+            )
+        q = q.filter(FormResponse.created_at >= since_dt)
+    if cfg.mode == "recent":
+        q = q.order_by(desc(FormResponse.created_at))
+        if cfg.limit > 0:
+            q = q.limit(cfg.limit)
+    else:
+        q = q.order_by(asc(FormResponse.created_at))
+        if cfg.limit > 0:
+            q = q.limit(cfg.limit)
+
+    rows = q.all()
+
+    # ── 展平 answers JSON → 扁平行 ──
+    flat_records: list[dict[str, Any]] = []
+    for resp in rows:
+        rec: dict[str, Any] = {}
+        # answers 展开：{field_id: value} → 每个 field_id 一列
+        answers = resp.answers or {}
+        if isinstance(answers, dict):
+            rec.update(answers)
+        # 元数据列
+        if cfg.include_metadata:
+            rec["_submitted_at"] = resp.created_at.isoformat() if resp.created_at else ""
+            rec["_response_id"] = resp.id
+            rec["_ip"] = resp.respondent_ip or ""
+        flat_records.append(rec)
+
+    # ── filter 表达式过滤 ──
+    if cfg.filter:
+        filtered: list[dict[str, Any]] = []
+        for rec in flat_records:
+            try:
+                if safe_eval(cfg.filter, rec):
+                    filtered.append(rec)
+            except Exception:
+                # filter 表达式求值失败（变量不存在/类型错误）→ 保留该行
+                filtered.append(rec)
+        flat_records = filtered
+
+    # ── fields 投影 ──
+    if cfg.fields:
+        projected: list[dict[str, Any]] = []
+        for rec in flat_records:
+            projected.append({f: rec.get(f) for f in cfg.fields})
+        flat_records = projected
+
+    if not flat_records:
+        return DataFrame.empty()
+    return DataFrame.from_records(flat_records)
 
 

@@ -23,6 +23,8 @@ export type NodeType =
 
   | 'notify'
 
+  | 'form_source'
+
 export type NodeCategory = 'input' | 'process' | 'output'
 
 export interface FlowNode {
@@ -889,6 +891,7 @@ export const NODE_META: Record<NodeType, NodeMeta> = {
   notify: { label: '消息推送', color: '#eab308', category: 'process', description: '按消息模板把上游数据逐条推送到企微/钉钉/通用 Webhook' },
   output: { label: '输出', color: '#a78bfa', category: 'output', description: 'JSON 响应（字段裁剪/重命名）' },
   note: { label: '便签', color: '#facc15', category: 'process', description: '画布注释（纯备注，不参与数据流执行）' },
+  form_source: { label: '表单数据', color: '#a855f7', category: 'input', description: '读取表单回复数据，展平为 DataFrame（支持全量/最近/增量模式）' },
 }
 
 export const NODE_CATEGORY_LABEL: Record<NodeCategory, string> = {
