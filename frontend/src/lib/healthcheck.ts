@@ -47,8 +47,9 @@ function templateRefs(text: unknown): string[] {
 /**
  * 体检入口：返回问题列表（空数组 = 无问题）。
  * 每条问题带节点 id，供面板「点击定位」通过 datasail:focus-node 事件跳转画布。
+ * @param knownDatasourceIds 已配置数据源 id 集合（可选；提供时校验 sql_source 数据源引用）
  */
-export function checkFlowHealth(dsl: FlowDSL): HealthIssue[] {
+export function checkFlowHealth(dsl: FlowDSL, knownDatasourceIds?: Set<number>): HealthIssue[] {
   const issues: HealthIssue[] = []
   const nodes = dsl.nodes ?? []
   const edges = dsl.edges ?? []
@@ -142,12 +143,17 @@ export function checkFlowHealth(dsl: FlowDSL): HealthIssue[] {
         if (Number(cfg.mock_rows ?? 0) > 0) break
         if (cfg.datasource_id == null || cfg.datasource_id === '') {
           issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」未选择数据源` })
+        } else if (knownDatasourceIds && !knownDatasourceIds.has(Number(cfg.datasource_id))) {
+          issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」引用的数据源 #${cfg.datasource_id} 不存在（可能已被删除）` })
         }
         const sql = typeof cfg.sql === 'string' ? cfg.sql.trim() : ''
         if (!sql) {
           issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」的 SQL 为空` })
         } else {
           checkTemplateRefs(issues, n, sql, declared, cfg.params, 'SQL')
+          for (const err of checkSqlSyntax(sql)) {
+            issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」的${err}` })
+          }
         }
         checkParamMap(issues, n, cfg.params, declared)
         break
@@ -226,6 +232,10 @@ export function checkFlowHealth(dsl: FlowDSL): HealthIssue[] {
               issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」有未填写的计算表达式（需要 as + expr）` })
             }
             checkExprRefs(issues, n, e?.expr, declared)
+            if (typeof e?.expr === 'string' && e.expr.trim()) {
+              const bracketErr = checkBracketBalance(e.expr)
+              if (bracketErr) issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」的表达式「${e.as}」${bracketErr}` })
+            }
           }
         } else if (op === 'sort') {
           for (const s of (cfg.sort_by ?? []) as Array<{ field?: string }>) {
@@ -288,6 +298,8 @@ export function checkFlowHealth(dsl: FlowDSL): HealthIssue[] {
           issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」的条件表达式为空` })
         } else {
           checkExprRefs(issues, n, cond, declared)
+          const bracketErr = checkBracketBalance(cond)
+          if (bracketErr) issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」的条件表达式${bracketErr}` })
         }
         for (const src of Object.values((cfg.variables as Record<string, unknown>) ?? {})) {
           const ref = paramRefOf(src)
@@ -348,6 +360,22 @@ export function checkFlowHealth(dsl: FlowDSL): HealthIssue[] {
         }
         break
       }
+      case 'notify': {
+        const cfg = n.config ?? {}
+        const url = typeof cfg.url === 'string' ? cfg.url.trim() : ''
+        if (!url) {
+          issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」的 Webhook URL 为空` })
+        } else {
+          checkTemplateRefs(issues, n, url, declared, cfg.params, 'Webhook URL')
+        }
+        const tpl = typeof cfg.template === 'string' ? cfg.template.trim() : ''
+        if (!tpl) {
+          issues.push({ nodeId: n.id, severity: 'error', message: `「${label}」的消息模板为空` })
+        } else {
+          checkTemplateRefs(issues, n, tpl, declared, cfg.params, '消息模板')
+        }
+        break
+      }
       default:
         break
     }
@@ -397,4 +425,39 @@ function checkExprRefs(issues: HealthIssue[], n: FlowNode, expr: unknown, declar
       issues.push({ nodeId: n.id, severity: 'warning', message: `「${nodeLabel(n)}」的表达式引用了未声明的参数 input.${m[1]}（开始节点未声明）` })
     }
   }
+}
+
+/** Run61-D：括号/方括号/花括号/引号配对检测（忽略引号内的字符） */
+function checkBracketBalance(text: string): string | null {
+  const stack: string[] = []
+  const pairs: Record<string, string> = { ')': '(', ']': '[', '}': '{' }
+  let inSingleQuote = false
+  let inDoubleQuote = false
+  let inBacktick = false
+  for (const ch of text) {
+    if (ch === "'" && !inDoubleQuote && !inBacktick) { inSingleQuote = !inSingleQuote; continue }
+    if (ch === '"' && !inSingleQuote && !inBacktick) { inDoubleQuote = !inDoubleQuote; continue }
+    if (ch === '`' && !inSingleQuote && !inDoubleQuote) { inBacktick = !inBacktick; continue }
+    if (inSingleQuote || inDoubleQuote || inBacktick) continue
+    if (ch === '(' || ch === '[' || ch === '{') stack.push(ch)
+    else if (ch === ')' || ch === ']' || ch === '}') {
+      const expected = pairs[ch]
+      if (!stack.length || stack[stack.length - 1] !== expected) return `多余的「${ch}」`
+      stack.pop()
+    }
+  }
+  if (inSingleQuote) return '未闭合的单引号'
+  if (inDoubleQuote) return '未闭合的双引号'
+  if (inBacktick) return '未闭合的反引号'
+  if (stack.length) return `${stack.length} 个未闭合的「${stack[stack.length - 1]}」`
+  return null
+}
+
+/** Run61-D：SQL 基本语法校验（引号/括号配对 + SELECT 关键字存在） */
+function checkSqlSyntax(text: string): string[] {
+  const errs: string[] = []
+  const bracketErr = checkBracketBalance(text)
+  if (bracketErr) errs.push(`SQL ${bracketErr}`)
+  if (!/\bSELECT\b/i.test(text)) errs.push('SQL 缺少 SELECT 关键字')
+  return errs
 }

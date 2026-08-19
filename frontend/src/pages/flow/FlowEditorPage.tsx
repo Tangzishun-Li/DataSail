@@ -712,7 +712,7 @@ export default function FlowEditorPage() {
   /** B1 体检：有错误 → 弹「体检结果」面板并中断；仅警告 → toast 提示不阻断；无问题 → 直接放行 */
   const checkOrProceed = (action: 'run' | 'publish', proceed: () => void) => {
     if (!dsl) return
-    const issues = checkFlowHealth(dsl)
+    const issues = checkFlowHealth(dsl, new Set(datasources.map((ds) => ds.id)))
     const errors = issues.filter((i) => i.severity === 'error')
     if (errors.length) {
       setHealthIssues(issues)
@@ -729,7 +729,7 @@ export default function FlowEditorPage() {
   /** F1：顶部工具栏「体检」——手动体检；无问题显示「未发现问题 ✓」 */
   const openHealthPanel = () => {
     if (!dsl) return
-    const issues = checkFlowHealth(dsl)
+    const issues = checkFlowHealth(dsl, new Set(datasources.map((ds) => ds.id)))
     if (issues.length) {
       setHealthIssues(issues)
       setHealthAction(null) // 手动模式：仅查看/定位，无待放行动作
