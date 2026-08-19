@@ -379,7 +379,8 @@ def list_shares(
                 "expires_at": s.expires_at.isoformat() if s.expires_at else None,
                 "max_views": s.max_views,
                 "view_count": s.view_count,
-                "created_at": s.created_at.isoformat(),
+                "created_at": s.created_at.isoformat() if s.created_at else None,
+                "is_active": bool(s.is_active),
             }
             for s in shares
         ]
