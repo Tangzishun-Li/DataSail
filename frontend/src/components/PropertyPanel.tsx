@@ -2555,7 +2555,7 @@ function JoinEditor({
 
 /* ---------- 转换节点 ---------- */
 
-const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample', 'pivot', 'unpivot', 'flatten', 'fill', 'conditional']
+const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample', 'pivot', 'unpivot', 'flatten', 'fill', 'conditional', 'rolling']
 const OP_LABELS: Record<string, string> = {
   filter: '过滤 filter',
   map: '字段映射 map',
@@ -2570,6 +2570,7 @@ const OP_LABELS: Record<string, string> = {
   flatten: '展开嵌套 flatten',
   fill: '空值填充 fill',
   conditional: '条件赋值 conditional',
+  rolling: '滑动窗口 rolling',
 }
 
 /* Run60-A：聚合函数白名单（与 backend/app/engine/dsl.py Aggregation.func 对齐） */
@@ -2865,7 +2866,79 @@ function TransformEditor({
       {op === 'conditional' && (
         <ConditionalEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
       )}
+      {op === 'rolling' && (
+        <RollingPanel cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
+      )}
     </>
+  )
+}
+
+/* ---------- Run63-A：滑动窗口 rolling 参数面板 ---------- */
+
+const ROLLING_FUNC_OPTIONS = ['moving_avg', 'moving_sum', 'moving_count']
+const ROLLING_FUNC_LABELS: Record<string, string> = {
+  moving_avg: '移动平均 moving_avg',
+  moving_sum: '移动求和 moving_sum',
+  moving_count: '移动计数 moving_count',
+}
+
+function RollingPanel({
+  cfg,
+  patchCfg,
+  upstreamFields,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  upstreamFields: string[]
+}) {
+  const rollingFunc = cfg.rolling_func ?? 'moving_avg'
+  const rollingField = cfg.rolling_field ?? ''
+  const rollingWindow = cfg.rolling_window ?? 7
+  const rollingMinPeriods = cfg.rolling_min_periods ?? 1
+
+  return (
+    <div className='space-y-2'>
+      <SelectField
+        label='聚合函数'
+        value={rollingFunc}
+        options={ROLLING_FUNC_OPTIONS}
+        optionLabels={ROLLING_FUNC_LABELS}
+        onChange={(v) => patchCfg({ rolling_func: v })}
+        testid='rolling-func'
+      />
+      <FieldPicker
+        label='聚合字段'
+        value={rollingField}
+        onChange={(v) => patchCfg({ rolling_field: v })}
+        options={upstreamFields}
+        placeholder='如 amount'
+        hint='数值字段，窗口内跳过 None'
+      />
+      <div className='grid grid-cols-2 gap-2'>
+        <Input
+          label='窗口大小 window'
+          value={rollingWindow}
+          onChange={(v) => patchCfg({ rolling_window: Math.max(1, Number(v) || 7) })}
+          type='number'
+          mono
+          testid='rolling-window'
+          hint='行数，含当前行，向前取 N 行'
+        />
+        <Input
+          label='最少非空数 min_periods'
+          value={rollingMinPeriods}
+          onChange={(v) => patchCfg({ rolling_min_periods: Math.max(1, Number(v) || 1) })}
+          type='number'
+          mono
+          testid='rolling-min-periods'
+          hint='不足时输出 None'
+        />
+      </div>
+      <div className='hint'>
+        按输入顺序逐行计算，窗口向前（含当前行）；不支持分区（如需分区请先 aggregate+flatten）。
+        moving_avg = 非空值之和/非空值个数；moving_sum = 非空值之和；moving_count = 非空值个数。
+      </div>
+    </div>
   )
 }
 
