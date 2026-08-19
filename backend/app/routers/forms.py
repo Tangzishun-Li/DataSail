@@ -1,7 +1,7 @@
-"""表单 CRUD API（Run65-P1-2）。
+"""表单 CRUD API（Run65-P1-2 + P2-6 增强）。
 
-12 个端点覆盖表单生命周期：
-  CRUD  ·  状态流转 ·  分享管理 ·  回复查询 ·  绑定流程
+15 个端点覆盖表单生命周期：
+  CRUD  ·  状态流转 ·  分享管理 ·  回复查询/导出(CSV/XLSX) ·  绑定流程
 参照 01-轨道文本.md 第四节 API 契约 4.1-4.3 + 5.1。
 """
 from __future__ import annotations
@@ -21,6 +21,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..db import get_db
+from ..export import XLSX_MEDIA_TYPE, cell_value, records_to_xlsx
 from ..models import Flow, Form, FormResponse, FormShare, User, _now
 from ..models.forms import FormFile
 from .deps import can_access, get_current_user, get_owned_or_404
@@ -121,6 +122,43 @@ def _share_token_pair() -> tuple[str, str]:
     token = secrets.token_urlsafe(32)
     h = hashlib.sha256(token.encode()).hexdigest()
     return token, h
+
+
+def _field_label_map(form: Form) -> dict[str, str]:
+    """从 form.definition 提取 field_id → label 映射，用于导出列名。"""
+    fields = (form.definition or {}).get("fields") or []
+    return {f["id"]: f["label"] for f in fields if f.get("id") and f.get("label")}
+
+
+def _collect_all_field_ids(responses: list[FormResponse]) -> list[str]:
+    """按首次出现顺序收集所有回复中出现的 field_id。"""
+    seen: set[str] = set()
+    order: list[str] = []
+    for r in responses:
+        for k in r.answers:
+            if k not in seen:
+                seen.add(k)
+                order.append(k)
+    return order
+
+
+def _build_export_rows(
+    responses: list[FormResponse],
+    all_fields: list[str],
+) -> list[dict]:
+    """将回复列表转为导出行列表（列名用 field_id，调用方决定 label 映射）。"""
+    rows: list[dict] = []
+    for r in responses:
+        row: dict[str, Any] = {
+            "id": r.id,
+            "status": r.status,
+            "created_at": r.created_at.isoformat(),
+        }
+        for f in all_fields:
+            val = r.answers.get(f, "")
+            row[f] = cell_value(val)
+        rows.append(row)
+    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -442,11 +480,19 @@ def list_responses(
 @router.get("/{form_id}/responses/export")
 def export_responses(
     form_id: int,
-    format: Literal["csv", "json"] = Query(default="json"),
+    format: Literal["csv", "json", "xlsx"] = Query(default="json"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """GET /api/forms/{id}/responses/export — 导出回复（CSV/JSON）。"""
+    """GET /api/forms/{id}/responses/export — 导出回复（CSV/JSON/XLSX）。
+
+    - json: 返回 JSON 数组（默认）。
+    - csv: UTF-8 BOM CSV 下载，列名优先使用表单字段 label（fallback field_id）。
+    - xlsx: openpyxl 单 sheet「回复」下载，表头加粗，列名同 CSV。
+    """
+    if format not in ("csv", "json", "xlsx"):
+        raise HTTPException(422, "format 仅支持 csv / json / xlsx")
+
     form = get_owned_or_404(db, Form, form_id, user)
     responses = (
         db.query(FormResponse)
@@ -454,6 +500,8 @@ def export_responses(
         .order_by(FormResponse.created_at)
         .all()
     )
+
+    # --- JSON ---
     if format == "json":
         return [
             {
@@ -465,23 +513,56 @@ def export_responses(
             }
             for r in responses
         ]
-    # CSV export
+
+    # --- CSV / XLSX 共用预处理 ---
+    label_map = _field_label_map(form)
+    all_fields = _collect_all_field_ids(responses)
+    rows = _build_export_rows(responses, all_fields)
+
+    # 列名：label 映射存在时用 label，否则回退 field_id
+    meta_cols = ["id", "status", "created_at"]
+    meta_labels = ["回复ID", "状态", "提交时间"]
+    field_headers = [label_map.get(f, f) for f in all_fields]
+    full_header = meta_labels + field_headers
+    full_keys = meta_cols + all_fields
+
+    # --- XLSX ---
+    if format == "xlsx":
+        # 将 rows 的 key 替换为 label 后再传给 records_to_xlsx
+        labeled_rows = []
+        for row in rows:
+            labeled = {}
+            for k, h in zip(full_keys, full_header):
+                labeled[h] = row.get(k, "")
+            labeled_rows.append(labeled)
+        xlsx_bytes = records_to_xlsx(labeled_rows)
+        # 重命名 sheet 为「回复」（覆盖 export.py 默认的「结果」）
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(xlsx_bytes))
+        ws = wb.active
+        if ws is not None:
+            ws.title = "回复"
+        buf = io.BytesIO()
+        wb.save(buf)
+        return StreamingResponse(
+            io.BytesIO(buf.getvalue()),
+            media_type=XLSX_MEDIA_TYPE,
+            headers={
+                "Content-Disposition": f'attachment; filename="form_{form_id}_responses.xlsx"'
+            },
+        )
+
+    # --- CSV ---
     if not responses:
         return StreamingResponse(
-            io.BytesIO(b"id,answers,files,status,created_at\n"),
+            io.BytesIO((",".join(full_header) + "\n").encode("utf-8-sig")),
             media_type="text/csv",
             headers={"Content-Disposition": f"attachment; filename=form_{form_id}_responses.csv"},
         )
-    # Collect all field ids across responses
-    all_fields: list[str] = []
-    for r in responses:
-        for k in r.answers:
-            if k not in all_fields:
-                all_fields.append(k)
+
     buf = io.StringIO()
     writer = csv.writer(buf)
-    header = ["id", "status", "created_at"] + [f"field:{f}" for f in all_fields]
-    writer.writerow(header)
+    writer.writerow(full_header)
     for r in responses:
         row = [r.id, r.status, r.created_at.isoformat()]
         for f in all_fields:

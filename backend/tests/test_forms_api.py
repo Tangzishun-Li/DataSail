@@ -271,7 +271,7 @@ def test_link_flow(client):
 
 
 def test_responses_list_and_export(client):
-    """回复列表 + 导出（JSON/CSV）。"""
+    """回复列表 + 导出（JSON/CSV/XLSX）。"""
     token = _login(client)
     fid = _create_form(client, token)
 
@@ -295,3 +295,27 @@ def test_responses_list_and_export(client):
     )
     assert r.status_code == 200
     assert "text/csv" in r.headers["content-type"]
+    # 空回复 CSV 应包含 label 列名（姓名/年龄）
+    body = r.content.decode("utf-8-sig")
+    assert "姓名" in body
+    assert "年龄" in body
+
+    # export XLSX (empty)
+    r = client.get(
+        f"/api/forms/{fid}/responses/export?format=xlsx",
+        headers=_auth(token),
+    )
+    assert r.status_code == 200
+    assert "spreadsheetml" in r.headers["content-type"]
+    # 验证 XLSX 可解析且 sheet 名为「回复」
+    from openpyxl import load_workbook
+    import io
+    wb = load_workbook(io.BytesIO(r.content))
+    assert wb.sheetnames == ["回复"]
+
+    # export invalid format
+    r = client.get(
+        f"/api/forms/{fid}/responses/export?format=xml",
+        headers=_auth(token),
+    )
+    assert r.status_code == 422
