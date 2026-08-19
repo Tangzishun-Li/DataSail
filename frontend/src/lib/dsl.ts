@@ -83,6 +83,10 @@ export function nodeDefaults(type: NodeType): Record<string, any> {
       return { target_flow_id: null }
     case 'notify':
       return { channel: 'wecom', url: '', template: '', max_messages: 20 }
+    case 'form_source':
+      return { form_id: null, mode: 'all', limit: 10000, fields: [], include_metadata: true, filter: '' }
+    default:
+      return {}
   }
 }
 
