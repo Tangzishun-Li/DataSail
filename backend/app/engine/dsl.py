@@ -182,11 +182,12 @@ class Aggregation(BaseModel):
     func: Literal[
         "sum", "avg", "min", "max", "count", "count_distinct",
         "median", "percentile", "string_agg", "first", "last",
+        "array_agg",
     ]
     as_: str = Field(default="", alias="as")
     # Run60-A 新函数专属配置（对其它函数无影响）：
     #   percentile_p: percentile 分位点（0-100，线性插值，默认 50 = 中位数）
-    #   separator:    string_agg 拼接分隔符（默认逗号）
+    #   separator:    string_agg / array_agg 拼接分隔符（string_agg 默认逗号，array_agg 不使用）
     #   order_by:     first/last 组内排序（SortField 列表；缺省 = 输入顺序）
     percentile_p: float = Field(default=50.0, ge=0, le=100)
     separator: str = ","
