@@ -24,6 +24,7 @@ import type {
   ScheduleItem,
   FormListItem,
   FormResponseItem,
+  FormStatsResponse,
   SecuritySettings,
   SessionSettings,
   ScheduleRun,
@@ -1653,4 +1654,5 @@ export const formsApi = {
     return api<{ total: number; items: FormResponseItem[] }>(`/api/forms/${id}/responses${qs ? '?' + qs : ''}`)
   },
   exportCsvUrl: (id: number) => `${apiBase}/api/forms/${id}/responses/export?format=csv`,
+  getStats: (id: number) => api<FormStatsResponse>(`/api/forms/${id}/responses/stats`),
 }
