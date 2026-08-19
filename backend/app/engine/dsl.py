@@ -182,7 +182,7 @@ class Aggregation(BaseModel):
     func: Literal[
         "sum", "avg", "min", "max", "count", "count_distinct",
         "median", "percentile", "string_agg", "first", "last",
-        "array_agg",
+        "array_agg", "variance", "stddev",
     ]
     as_: str = Field(default="", alias="as")
     # Run60-A 新函数专属配置（对其它函数无影响）：
