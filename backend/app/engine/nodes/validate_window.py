@@ -113,6 +113,30 @@ def _compile_rule(rule: ValidateRule) -> dict[str, Any]:
         compiled["min_len"] = rule.params.get("min_length")
     if rule.type == "max_length":
         compiled["max_len"] = rule.params.get("max_length")
+    # --- format rules: email / phone / url ---
+    if rule.type == "email":
+        compiled["regex"] = re.compile(
+            r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$"
+        )
+    if rule.type == "phone":
+        country = rule.params.get("country", "international")
+        if country == "cn":
+            # 中国手机号 11 位 / 座机 0+区号+号码
+            compiled["regex"] = re.compile(
+                r"^(1[3-9]\d{9}|0\d{2,3}-?\d{7,8})$"
+            )
+        else:
+            # 国际格式：可选 + 号，7-20 位数字/空格/横杠/括号
+            compiled["regex"] = re.compile(
+                r"^\+?[\d\s\-\(\)]{7,20}$"
+            )
+    if rule.type == "url":
+        schemes = rule.params.get("schemes", ["http", "https"])
+        # 构造 scheme 匹配正则：^https?://... 或 ^ftp://...
+        scheme_alt = "|".join(re.escape(s) for s in schemes) if schemes else "https?"
+        compiled["regex"] = re.compile(
+            rf"^(?:{scheme_alt})://[^\s/$.?#].[^\s]*$"
+        )
     return compiled
 
 
@@ -163,6 +187,12 @@ def _check_rule(
         if max_len is not None:
             return n <= max_len
         return True  # 未设 max_length 参数时保守通过
+    if t in ("email", "phone", "url"):
+        if value is None:
+            return True  # None 跳过（不参与格式校验）
+        if not isinstance(value, str):
+            return False
+        return compiled["regex"].search(value) is not None
     return False  # 未知期望类型：一律判失败（validator 已拦，双保险）
 
 
@@ -206,6 +236,14 @@ def _rule_param_summary(rule: ValidateRule) -> str:
         return f"≥{p.get('min_length', '?')}字符"
     if rule.type == "max_length":
         return f"≤{p.get('max_length', '?')}字符"
+    if rule.type == "email":
+        return "邮箱格式"
+    if rule.type == "phone":
+        country = p.get("country", "international")
+        return f"电话格式({country})"
+    if rule.type == "url":
+        schemes = p.get("schemes", ["http", "https"])
+        return f"URL格式({'+'.join(schemes)})"
     return "-"
 
 
@@ -236,6 +274,12 @@ def _rule_message(rule: ValidateRule, value: Any) -> str:
         return f"字段 {field} 长度不足 {p.get('min_length', '?')} 字符"
     if rule.type == "max_length":
         return f"字段 {field} 长度超过 {p.get('max_length', '?')} 字符"
+    if rule.type == "email":
+        return f"字段 {field} 不是合法邮箱格式"
+    if rule.type == "phone":
+        return f"字段 {field} 不是合法电话号码格式"
+    if rule.type == "url":
+        return f"字段 {field} 不是合法 URL 格式"
     return f"字段 {field} 校验未通过"
 
 
