@@ -1719,3 +1719,153 @@ def test_disabled_branch_outputs_empty(engine):
     assert result.node_status["n2"] == "skipped"
     assert result.node_outputs["n2"].schema == []
     assert result.node_outputs["n2"].records == []
+
+
+# ---- Run62-B: variance / stddev ----
+
+
+def test_transform_aggregate_variance():
+    """基本方差计算：ddof=1 样本方差。"""
+    df = DataFrame.from_records(
+        [
+            {"g": "a", "v": 2},
+            {"g": "a", "v": 4},
+            {"g": "a", "v": 4},
+            {"g": "a", "v": 4},
+            {"g": "a", "v": 5},
+            {"g": "a", "v": 5},
+            {"g": "a", "v": 7},
+            {"g": "a", "v": 9},
+        ]
+    )
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[Aggregation(field="v", func="variance", as_="var")],
+    )
+    out = execute_transform(cfg, df)
+    # numpy.var([2,4,4,4,5,5,7,9], ddof=1) = 4.571428571428571
+    assert abs(out.records[0]["var"] - 4.571428571428571) < 0.001
+
+
+def test_transform_aggregate_stddev():
+    """基本标准差计算：方差的平方根。"""
+    df = DataFrame.from_records(
+        [
+            {"g": "a", "v": 2},
+            {"g": "a", "v": 4},
+            {"g": "a", "v": 4},
+            {"g": "a", "v": 4},
+            {"g": "a", "v": 5},
+            {"g": "a", "v": 5},
+            {"g": "a", "v": 7},
+            {"g": "a", "v": 9},
+        ]
+    )
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[Aggregation(field="v", func="stddev", as_="sd")],
+    )
+    out = execute_transform(cfg, df)
+    # sqrt(4.571428571428571) = 2.138089935299395
+    assert abs(out.records[0]["sd"] - 2.138089935299395) < 0.001
+
+
+def test_transform_aggregate_variance_single_value():
+    """单值组返回 None（ddof=1 需至少 2 个点）。"""
+    df = DataFrame.from_records([{"g": "a", "v": 42}])
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[
+            Aggregation(field="v", func="variance", as_="var"),
+            Aggregation(field="v", func="stddev", as_="sd"),
+        ],
+    )
+    out = execute_transform(cfg, df)
+    assert out.records[0]["var"] is None
+    assert out.records[0]["sd"] is None
+
+
+def test_transform_aggregate_variance_empty_group():
+    """空组返回 None。"""
+    df = DataFrame.from_records([{"g": "a", "v": None}])
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[Aggregation(field="v", func="variance", as_="var")],
+    )
+    out = execute_transform(cfg, df)
+    assert out.records[0]["var"] is None
+
+
+def test_transform_aggregate_variance_negative():
+    """负值方差计算正确。"""
+    df = DataFrame.from_records(
+        [
+            {"g": "a", "v": -3},
+            {"g": "a", "v": -1},
+            {"g": "a", "v": 1},
+            {"g": "a", "v": 3},
+        ]
+    )
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[Aggregation(field="v", func="variance", as_="var")],
+    )
+    out = execute_transform(cfg, df)
+    # numpy.var([-3,-1,1,3], ddof=1) = 6.666666666666667
+    assert abs(out.records[0]["var"] - 6.666666666666667) < 0.001
+
+
+def test_transform_aggregate_variance_group_by():
+    """多组分组方差计算正确。"""
+    df = DataFrame.from_records(
+        [
+            {"g": "a", "v": 1},
+            {"g": "a", "v": 3},
+            {"g": "a", "v": 5},
+            {"g": "b", "v": 10},
+            {"g": "b", "v": 20},
+            {"g": "b", "v": 30},
+        ]
+    )
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[
+            Aggregation(field="v", func="variance", as_="var"),
+            Aggregation(field="v", func="stddev", as_="sd"),
+        ],
+    )
+    out = execute_transform(cfg, df)
+    by_g = {r["g"]: r for r in out.records}
+    # numpy.var([1,3,5], ddof=1) = 4.0
+    assert by_g["a"]["var"] == 4.0
+    assert by_g["a"]["sd"] == 2.0
+    # numpy.var([10,20,30], ddof=1) = 100.0
+    assert by_g["b"]["var"] == 100.0
+    assert by_g["b"]["sd"] == 10.0
+
+
+def test_transform_aggregate_variance_matches_numpy():
+    """与标准公式对比验证：已知数据集的方差/标准差。"""
+    # [10, 12, 23, 23, 16, 23, 21, 16] — mean=18, population var=24.75, sample var=28.285714
+    data = [10, 12, 23, 23, 16, 23, 21, 16]
+    df = DataFrame.from_records([{"g": "a", "v": x} for x in data])
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[
+            Aggregation(field="v", func="variance", as_="var"),
+            Aggregation(field="v", func="stddev", as_="sd"),
+        ],
+    )
+    out = execute_transform(cfg, df)
+    # ddof=1: sum of sq diffs = 28+28+28+28+28+28+28+28 = ... let me compute properly
+    # mean=18, diffs: -8,-6,5,5,-2,5,3,-2, sq: 64,36,25,25,4,25,9,4 = 192
+    # sample var = 192/7 ≈ 27.428571
+    assert abs(out.records[0]["var"] - 27.428571) < 0.001
+    assert abs(out.records[0]["sd"] - 5.237229) < 0.001

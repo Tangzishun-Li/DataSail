@@ -2583,6 +2583,7 @@ const OP_LABELS: Record<string, string> = {
 const AGG_FUNCS = [
   'sum', 'avg', 'min', 'max', 'count', 'count_distinct',
   'median', 'percentile', 'string_agg', 'first', 'last', 'array_agg',
+  'variance', 'stddev',
 ]
 const AGG_FUNC_LABELS: Record<string, string> = {
   sum: '求和 sum',
@@ -2597,6 +2598,8 @@ const AGG_FUNC_LABELS: Record<string, string> = {
   first: '首值 first（配合排序）',
   last: '尾值 last（配合排序）',
   array_agg: '收集列表 array_agg',
+  variance: '样本方差 variance（ddof=1）',
+  stddev: '样本标准差 stddev（ddof=1）',
 }
 
 /* Run60-A：聚合节点表格式配置面板（字段 / 函数 / 别名 + 函数专属参数） */

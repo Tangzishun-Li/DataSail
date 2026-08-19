@@ -217,6 +217,11 @@ def _init_agg(a: Aggregation, rec: dict) -> Any:
     # Run61-B：array_agg 收集分组内非 None 值为 list（保留原始类型）
     if a.func == "array_agg":
         return [v] if v is not None else []
+    # Run62-B：variance/stddev 用 Welford 在线算法（数值稳定，单次遍历，不存全值）
+    if a.func in ("variance", "stddev"):
+        if v is not None:
+            return {"count": 1, "mean": float(v), "m2": 0.0}
+        return {"count": 0, "mean": 0.0, "m2": 0.0}
     # Run60-A：first/last 按组内 order_by 排序后取首/尾；无 order_by 时 = 输入顺序。
     # 延迟排序：accum 阶段只追加 (排序键, 值)，finalize 统一排序保证跨记录稳定。
     if a.func in ("first", "last"):
@@ -258,6 +263,13 @@ def _accum_agg(row: dict, a: Aggregation, rec: dict) -> None:
     elif a.func == "array_agg":
         if v is not None:
             cur.append(v)
+    elif a.func in ("variance", "stddev"):
+        if v is not None:
+            cur["count"] += 1
+            delta = v - cur["mean"]
+            cur["mean"] += delta / cur["count"]
+            delta2 = v - cur["mean"]
+            cur["m2"] += delta * delta2
     elif a.func in ("first", "last"):
         if a.order_by:
             keys = tuple((rec.get(s.field) is None, rec.get(s.field)) for s in a.order_by)
@@ -288,6 +300,13 @@ def _finalize(row: dict, aggs: list[Aggregation]) -> dict:
         elif a.func == "array_agg":
             # Run61-B：保留原始类型（int 还是 int，不拼字符串）；全空组返回空列表
             out[key] = out[key] if out[key] else []
+        elif a.func in ("variance", "stddev"):
+            # Run62-B：Welford 最终化（ddof=1 样本方差，与 Excel STDEV.S / pandas 一致）
+            st = out[key]
+            if st["count"] < 2:
+                out[key] = None
+            else:
+                out[key] = math.sqrt(st["m2"] / (st["count"] - 1)) if a.func == "stddev" else st["m2"] / (st["count"] - 1)
         elif a.func in ("first", "last"):
             pairs = out[key]
             if not pairs:
