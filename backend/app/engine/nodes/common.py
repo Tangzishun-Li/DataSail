@@ -393,13 +393,90 @@ def _is_empty(v: Any) -> bool:
     return v is None or v == ""
 
 
+def _is_none(v: Any) -> bool:
+    """是否为 None。"""
+    return v is None
+
+
+def _is_numeric(v: Any) -> bool:
+    """是否为数值或可解析为数值的字符串；None/bool/非数值返回 False。"""
+    if v is None or isinstance(v, bool):
+        return False
+    if isinstance(v, (int, float)):
+        return True
+    if isinstance(v, str):
+        s = v.strip()
+        if not s:
+            return False
+        try:
+            float(s)
+            return True
+        except ValueError:
+            return False
+    return False
+
+
+def _pow(base: Any, exp: Any) -> Any:
+    """幂运算：base**exp；非法输入返回 None（宽容优先）。"""
+    try:
+        return pow(float(base), float(exp))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _date_extract(v: Any, part: str) -> Any:
+    """从日期/字符串提取年/月/日/时/分/星期几；非法输入返回 None。"""
+    d = _parse_date(v)
+    if d is None:
+        return None
+    part = part.lower()
+    if part == "year":
+        return d.year if isinstance(d, (date, datetime)) else None
+    if part == "month":
+        return d.month if isinstance(d, (date, datetime)) else None
+    if part == "day":
+        return d.day if isinstance(d, (date, datetime)) else None
+    if isinstance(d, datetime):
+        if part == "hour":
+            return d.hour
+        if part == "minute":
+            return d.minute
+    elif part in ("hour", "minute"):
+        return None
+    if part == "weekday":
+        # 0=周一 ... 6=周日（对齐 Python datetime.weekday）
+        return d.weekday() if isinstance(d, (date, datetime)) else None
+    return None
+
+
+def _year(v: Any) -> Any:
+    return _date_extract(v, "year")
+
+def _month(v: Any) -> Any:
+    return _date_extract(v, "month")
+
+def _day(v: Any) -> Any:
+    return _date_extract(v, "day")
+
+def _hour(v: Any) -> Any:
+    return _date_extract(v, "hour")
+
+def _minute(v: Any) -> Any:
+    return _date_extract(v, "minute")
+
+def _weekday(v: Any) -> Any:
+    return _date_extract(v, "weekday")
+
+
 _SAFE_BUILTINS: dict[str, Any] = {
     "int": int, "float": float, "str": str, "bool": bool, "len": len,
-    "abs": abs, "round": round, "min": min, "max": max, "sum": sum,
+    "abs": abs, "round": round, "pow": _pow, "min": min, "max": max, "sum": sum,
     "lower": lambda s: s.lower() if isinstance(s, str) else s,
     "upper": lambda s: s.upper() if isinstance(s, str) else s,
     "strip": lambda s: s.strip() if isinstance(s, str) else s,
     "now": lambda: __import__("datetime").datetime.now().isoformat(),
+    "year": _year, "month": _month, "day": _day,
+    "hour": _hour, "minute": _minute, "weekday": _weekday,
     # Run38-C：数据清洗常用函数（键序即前端 EXPR_FUNCTIONS 提示顺序，勿乱调）
     "contains": _contains, "startswith": _startswith, "endswith": _endswith,
     "replace": _replace, "split": _split, "join": _join, "substr": _substr,
@@ -410,6 +487,7 @@ _SAFE_BUILTINS: dict[str, Any] = {
     "format_date": _format_date, "date_add": _date_add,
     "floor": _floor, "ceil": _ceil, "round_digits": _round_digits,
     "to_int": _to_int, "to_float": _to_float, "to_str": _to_str,
+    "is_none": _is_none, "is_numeric": _is_numeric,
     "not_empty": _not_empty, "is_empty": _is_empty,
 }
 

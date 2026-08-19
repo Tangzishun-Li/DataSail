@@ -1,4 +1,4 @@
-'''transform 节点执行器：map / filter / aggregate / dedup / compute / sort / limit / sample / pivot / unpivot / flatten / fill。
+'''transform 节点执行器：map / filter / aggregate / dedup / compute / sort / limit / sample / pivot / unpivot / flatten / fill / conditional。
 从 nodes.py 拆分（A6 结构优化）。'''
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from statistics import median as _median
 from typing import Any
 
 from ..dsl import (
-    Aggregation, DataFrame, FillSpec, FilterRule, MapField, SortField, TransformConfig,
+    Aggregation, ConditionalRule, DataFrame, FillSpec, FilterRule, MapField, SortField, TransformConfig,
 )
 from .common import _apply_expressions, resolve_value, safe_eval
 
@@ -50,6 +50,8 @@ def execute_transform(cfg: TransformConfig, df: DataFrame, overlay: dict[str, An
         return _transform_flatten(cfg.flatten_separator, cfg.flatten_arrays, df)
     if op == "fill":
         return _transform_fill(cfg.fill_fields, df)
+    if op == "conditional":
+        return _transform_conditional(cfg.conditional_rules, cfg.conditional_alias, df, overlay)
     raise ValueError(f"未知 transform 操作: {op}")
 
 
@@ -212,6 +214,9 @@ def _init_agg(a: Aggregation, rec: dict) -> Any:
     # Run60-A：string_agg 按输入序拼接（跳过 None）
     if a.func == "string_agg":
         return [v] if v is not None else []
+    # Run61-B：array_agg 收集分组内非 None 值为 list（保留原始类型）
+    if a.func == "array_agg":
+        return [v] if v is not None else []
     # Run60-A：first/last 按组内 order_by 排序后取首/尾；无 order_by 时 = 输入顺序。
     # 延迟排序：accum 阶段只追加 (排序键, 值)，finalize 统一排序保证跨记录稳定。
     if a.func in ("first", "last"):
@@ -250,6 +255,9 @@ def _accum_agg(row: dict, a: Aggregation, rec: dict) -> None:
     elif a.func == "string_agg":
         if v is not None:
             cur.append(v)
+    elif a.func == "array_agg":
+        if v is not None:
+            cur.append(v)
     elif a.func in ("first", "last"):
         if a.order_by:
             keys = tuple((rec.get(s.field) is None, rec.get(s.field)) for s in a.order_by)
@@ -277,6 +285,9 @@ def _finalize(row: dict, aggs: list[Aggregation]) -> dict:
             out[key] = _quantile(vals, a.percentile_p / 100.0) if vals else None
         elif a.func == "string_agg":
             out[key] = a.separator.join(str(x) for x in out[key]) if out[key] else None
+        elif a.func == "array_agg":
+            # Run61-B：保留原始类型（int 还是 int，不拼字符串）；全空组返回空列表
+            out[key] = out[key] if out[key] else []
         elif a.func in ("first", "last"):
             pairs = out[key]
             if not pairs:
@@ -520,6 +531,44 @@ def _transform_fill(fill_fields: list[FillSpec], df: DataFrame) -> DataFrame:
             _fill_stat(records, field, mode="mean")
         elif strategy == "median":
             _fill_stat(records, field, mode="median")
+    return DataFrame.from_records(records)
+
+
+def _transform_conditional(
+    rules: list[ConditionalRule],
+    alias: str,
+    df: DataFrame,
+    overlay: dict[str, Any] | None = None,
+) -> DataFrame:
+    """条件赋值（Run61-C）：按顺序匹配 when 条件，首个命中写 then 值。
+
+    对每行依次求值 rules 中的 when 表达式（与 branch/compute 同安全沙箱），
+    首个返回 truthy 的规则决定该行的 then 值；无匹配时取 else_ 值。
+    输出列名 = alias（默认 "condition"），原帧列全部保留。
+    空输入或无规则时直接返回原帧。
+    """
+    if not rules or not df.records:
+        return df
+    ctx = dict(overlay or {})
+    # else 兜底值：取最后一个非 None 的 else_ 作为默认值
+    else_value = None
+    for rule in reversed(rules):
+        if rule.else_ is not None:
+            else_value = rule.else_
+            break
+    records = [dict(r) for r in df.records]
+    for rec in records:
+        row_ctx = {**ctx, **rec}
+        value = else_value  # else 兜底
+        for rule in rules:
+            try:
+                matched = bool(safe_eval(rule.when, row_ctx))
+            except Exception:
+                matched = False
+            if matched:
+                value = rule.then
+                break
+        rec[alias] = value
     return DataFrame.from_records(records)
 
 

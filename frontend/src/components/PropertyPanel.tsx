@@ -254,6 +254,15 @@ const EXPR_FUNCTIONS: { name: string; desc: string }[] = [
   { name: 'to_int', desc: '安全转整数（失败返回默认值）' },
   { name: 'to_float', desc: '安全转浮点（失败返回默认值）' },
   { name: 'to_str', desc: '转字符串（None 转空串）' },
+  { name: 'is_none', desc: '是否为 None' },
+  { name: 'is_numeric', desc: '是否为数值或可解析为数值的字符串' },
+  { name: 'pow', desc: '幂运算（base**exp）' },
+  { name: 'year', desc: '提取年份' },
+  { name: 'month', desc: '提取月份（1-12）' },
+  { name: 'day', desc: '提取日（1-31）' },
+  { name: 'hour', desc: '提取小时（0-23，需 datetime）' },
+  { name: 'minute', desc: '提取分钟（0-59，需 datetime）' },
+  { name: 'weekday', desc: '星期几（0=周一…6=周日）' },
   { name: 'not_empty', desc: '非空判断（非 None 且非空串）' },
   { name: 'is_empty', desc: '是否为空（None 或空串）' },
 ]
@@ -2550,7 +2559,7 @@ function JoinEditor({
 
 /* ---------- 转换节点 ---------- */
 
-const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample', 'pivot', 'unpivot', 'flatten', 'fill']
+const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample', 'pivot', 'unpivot', 'flatten', 'fill', 'conditional']
 const OP_LABELS: Record<string, string> = {
   filter: '过滤 filter',
   map: '字段映射 map',
@@ -2564,12 +2573,13 @@ const OP_LABELS: Record<string, string> = {
   unpivot: '列转行 unpivot',
   flatten: '展开嵌套 flatten',
   fill: '空值填充 fill',
+  conditional: '条件赋值 conditional',
 }
 
 /* Run60-A：聚合函数白名单（与 backend/app/engine/dsl.py Aggregation.func 对齐） */
 const AGG_FUNCS = [
   'sum', 'avg', 'min', 'max', 'count', 'count_distinct',
-  'median', 'percentile', 'string_agg', 'first', 'last',
+  'median', 'percentile', 'string_agg', 'first', 'last', 'array_agg',
 ]
 const AGG_FUNC_LABELS: Record<string, string> = {
   sum: '求和 sum',
@@ -2583,6 +2593,7 @@ const AGG_FUNC_LABELS: Record<string, string> = {
   string_agg: '拼接 string_agg（需分隔符）',
   first: '首值 first（配合排序）',
   last: '尾值 last（配合排序）',
+  array_agg: '收集列表 array_agg',
 }
 
 /* Run60-A：聚合节点表格式配置面板（字段 / 函数 / 别名 + 函数专属参数） */
@@ -2702,7 +2713,7 @@ function AggregatePanel({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg:
         </div>
       </div>
       <div className="hint">
-        func: {AGG_FUNCS.join(' / ')}；percentile 用 percentile_p（0-100，默认 50），string_agg 用 separator，first/last 用 order_by。
+        func: {AGG_FUNCS.join(' / ')}；percentile 用 percentile_p（0-100，默认 50），string_agg 用 separator，first/last 用 order_by；array_agg 收集分组值为列表。
       </div>
     </div>
   )
@@ -2851,6 +2862,9 @@ function TransformEditor({
       )}
       {op === 'fill' && (
         <FillEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
+      )}
+      {op === 'conditional' && (
+        <ConditionalEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
       )}
     </>
   )
@@ -3337,6 +3351,116 @@ function FillEditor({
         </div>
       )}
       <div className="hint">整列级空值填充：value 填常量、ffill 沿前值、bfill 沿后值、mean/median 用列统计值；支持多列，行序不变。</div>
+    </div>
+  )
+}
+
+/* ---------- Run61-C：条件赋值 conditional 编辑器 ---------- */
+
+function ConditionalEditor({
+  cfg,
+  patchCfg,
+  upstreamFields,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  upstreamFields: string[]
+}) {
+  const rules = (cfg.conditional_rules ?? []) as Array<Record<string, any>>
+  const alias = (cfg.conditional_alias ?? 'condition') as string
+  const setRule = (i: number, p: Record<string, any>) => {
+    const next = rules.map((r, idx) => (idx === i ? { ...r, ...p } : r))
+    patchCfg({ conditional_rules: next })
+  }
+  const addRule = () => patchCfg({ conditional_rules: [...rules, { when: '', then: '' }] })
+  const removeRule = (i: number) => patchCfg({ conditional_rules: rules.filter((_: any, idx: number) => idx !== i) })
+  const err = rules.length === 0 ? '至少添加一条条件规则' : null
+  const exprHelper = useMemo(
+    () => ({ fields: upstreamFields, functions: EXPR_FUNCTIONS }),
+    [upstreamFields]
+  )
+
+  return (
+    <div className="space-y-2">
+      <Input
+        label="输出列名 alias"
+        value={alias}
+        onChange={(v) => patchCfg({ conditional_alias: v || 'condition' })}
+        mono
+        testid="conditional-alias"
+        placeholder="condition"
+        hint="结果写入此列名，默认 condition"
+      />
+      {rules.map((r: { when?: string; then?: any; else?: any }, i: number) => {
+        const whenEmpty = !String(r.when ?? '').trim()
+        return (
+          <div key={i} className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2 space-y-2">
+            <div className="flex items-center gap-1.5">
+              <span className="label !mb-0 shrink-0">when</span>
+              <input
+                className="input min-w-0 flex-1 font-mono text-xs"
+                placeholder="如 amount > 1000"
+                value={r.when ?? ''}
+                onChange={(e) => setRule(i, { when: e.target.value })}
+                data-testid={`conditional-when-${i}`}
+              />
+              <button
+                onClick={() => removeRule(i)}
+                className="btn btn-danger px-2 py-1 text-[11px] self-end"
+                aria-label={`移除条件规则 ${i + 1}`}
+              >
+                删
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="label !mb-0 shrink-0">then</span>
+              <input
+                className="input min-w-0 flex-1 font-mono text-xs"
+                placeholder={'如 "高" 或 3'}
+                value={r.then ?? ''}
+                onChange={(e) => setRule(i, { then: e.target.value })}
+                data-testid={`conditional-then-${i}`}
+              />
+            </div>
+            {i === rules.length - 1 && (
+              <div className="flex items-center gap-1.5">
+                <span className="label !mb-0 shrink-0">else</span>
+                <input
+                  className="input min-w-0 flex-1 font-mono text-xs"
+                  placeholder="默认值（不填 = None）"
+                  value={(r as any).else ?? ''}
+                  onChange={(e) => setRule(i, { else: e.target.value })}
+                  data-testid={`conditional-else-${i}`}
+                />
+              </div>
+            )}
+            {whenEmpty && (
+              <div className="flex items-center gap-1 text-[11px] text-[var(--text-danger)]" data-testid={`conditional-error-${i}`}>
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" className="shrink-0">
+                  <circle cx="5" cy="5" r="4" stroke="currentColor" strokeWidth="1.1" />
+                  <path d="M5 3v2.4" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+                  <circle cx="5" cy="7" r="0.7" fill="currentColor" />
+                </svg>
+                when 条件不能为空
+              </div>
+            )}
+          </div>
+        )
+      })}
+      <button onClick={addRule} className="btn w-full justify-center text-[11px]" data-testid="conditional-add-rule">
+        + 添加条件规则
+      </button>
+      {err && (
+        <div className="flex items-center gap-1 text-[11px] text-[var(--text-danger)]" data-testid="conditional-error">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" className="shrink-0">
+            <circle cx="5" cy="5" r="4" stroke="currentColor" strokeWidth="1.1" />
+            <path d="M5 3v2.4" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+            <circle cx="5" cy="7" r="0.7" fill="currentColor" />
+          </svg>
+          {err}
+        </div>
+      )}
+      <div className="hint">条件赋值：按顺序匹配 when 表达式，首个命中写 then 值到输出列；末条规则可设 else 默认值。表达式可引用字段名。</div>
     </div>
   )
 }
@@ -4322,13 +4446,16 @@ function ChartEditor({
 
 /* ---------- 数据校验节点（E1） ---------- */
 
-const VALIDATE_RULE_TYPES = ['not_null', 'type', 'range', 'enum', 'regex']
+const VALIDATE_RULE_TYPES = ['not_null', 'type', 'range', 'enum', 'regex', 'unique', 'min_length', 'max_length']
 const VALIDATE_RULE_LABELS: Record<string, string> = {
   not_null: '非空 not_null',
   type: '类型 type',
   range: '范围 range',
   enum: '枚举 enum',
   regex: '正则 regex',
+  unique: '唯一 unique',
+  min_length: '最小长度 min_length',
+  max_length: '最大长度 max_length',
 }
 const VALIDATE_EXPECT_TYPES = ['integer', 'float', 'string', 'boolean']
 const VALIDATE_EXPECT_LABELS: Record<string, string> = {
@@ -4373,7 +4500,7 @@ function ValidateEditor({
 
       <div className="flex items-center justify-between">
         <span className="label !mb-0">校验规则</span>
-        <button onClick={add} className="btn px-2 py-1 text-[11px]">
+        <button onClick={add} className="btn px-2 py-1 text-[11px]" data-testid="validate-add-rule">
           + 添加规则
         </button>
       </div>
@@ -4391,8 +4518,9 @@ function ValidateEditor({
             value={r.type}
             options={VALIDATE_RULE_TYPES}
             optionLabels={VALIDATE_RULE_LABELS}
-            onChange={(v) => update(i, { type: v, params: v === 'not_null' ? {} : r.params ?? {} })}
+            onChange={(v) => update(i, { type: v, params: v === 'not_null' || v === 'unique' ? {} : r.params ?? {} })}
             placeholder="规则类型"
+            testid={`validate-rule-type-${i}`}
           />
           <RuleParams rule={r} update={update} index={i} />
           <input
@@ -4505,13 +4633,39 @@ function RuleParams({
     return (
       <input
         className="input font-mono text-xs"
-        placeholder="正则，如 ^[A-Z]{2}-\d+$"
+        placeholder="正则，如 ^[A-Z]{2}-\\d+$"
         value={params.pattern ?? ''}
         onChange={(e) => setParams({ pattern: e.target.value })}
       />
     )
   }
-  return null // not_null 无参数
+  if (rule.type === 'min_length') {
+    return (
+      <input
+        className="input font-mono text-xs"
+        placeholder="最小字符数（≥0）"
+        type="number"
+        min={0}
+        data-testid={`validate-min-length-${index}`}
+        value={params.min_length ?? ''}
+        onChange={(e) => setParams({ min_length: e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0) })}
+      />
+    )
+  }
+  if (rule.type === 'max_length') {
+    return (
+      <input
+        className="input font-mono text-xs"
+        placeholder="最大字符数（≥0）"
+        type="number"
+        min={0}
+        data-testid={`validate-max-length-${index}`}
+        value={params.max_length ?? ''}
+        onChange={(e) => setParams({ max_length: e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0) })}
+      />
+    )
+  }
+  return null // not_null / unique 无参数
 }
 
 /* ---------- 消息推送节点（B4） ---------- */
