@@ -20,6 +20,7 @@ from .routers import (
     events,
     files,
     flows,
+    form_public,
     forms,
     me,
     meta,
@@ -91,6 +92,7 @@ app.include_router(settings_router.router)
 app.include_router(stats.router)
 app.include_router(testcases.router)
 app.include_router(webhooks.router)
+app.include_router(form_public.router)
 app.include_router(forms.router)
 
 # 默认凭据只在开发环境安全：用默认值启动时打醒目警告
