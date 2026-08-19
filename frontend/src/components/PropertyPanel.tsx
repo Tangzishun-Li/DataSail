@@ -4668,7 +4668,7 @@ function traceUpstreamSource(
     case 'excel_source':
       return { kind: 'file', name: cfg.filename || 'Excel 文件' }
     case 'form_source':
-      return { kind: 'datasource', name: cfg.form_id ? `表单 #${cfg.form_id}` : '表单数据' }
+      return { kind: 'datasource', id: 0, name: cfg.form_id ? `表单 #${cfg.form_id}` : '表单数据' }
     case 'http_source':
       return { kind: 'http', name: cfg.url || 'HTTP 接口' }
     case 'constant':
