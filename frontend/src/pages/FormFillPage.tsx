@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { getApiBase } from '../api/client'
+import addressData from '../data/china-addresses.json'
 
 /* ── 类型定义 ── */
 
@@ -496,6 +497,108 @@ function IdCardField({ field: _field, value, onChange, error }: {
   )
 }
 
+/* ── 地址字段：省/市/区/街道级联选择 ── */
+
+interface AddressValue {
+  province: string
+  city: string
+  district: string
+  street: string
+}
+
+interface AddressDistrict { name: string }
+interface AddressCity { name: string; districts: AddressDistrict[] }
+interface AddressProvince { name: string; cities: AddressCity[] }
+interface AddressData { provinces: AddressProvince[] }
+
+function AddressField({ field, value, onChange, error }: {
+  field: FormField; value: AddressValue; onChange: (v: AddressValue) => void; error?: string
+}) {
+  const levels: string[] = field.config?.levels || ['province', 'city', 'district', 'street']
+  const v: AddressValue = value || { province: '', city: '', district: '', street: '' }
+
+  const data = addressData as unknown as AddressData
+  const provinces = data.provinces || []
+  const selectedProvince = provinces.find((p: AddressProvince) => p.name === v.province)
+  const cities = selectedProvince?.cities || []
+  const selectedCity = cities.find((c: AddressCity) => c.name === v.city)
+  const districts = selectedCity?.districts || []
+
+  const update = (patch: Partial<AddressValue>) => {
+    const next = { ...v, ...patch }
+    // 级联重置：省变→清市区，市变→清区
+    if (patch.province !== undefined && patch.province !== v.province) {
+      next.city = ''
+      next.district = ''
+    }
+    if (patch.city !== undefined && patch.city !== v.city) {
+      next.district = ''
+    }
+    onChange(next)
+  }
+
+  const selectClass = `flex-1 min-w-0 appearance-none rounded-[10px] border bg-[var(--bg-input)] px-3.5 py-2.5 text-[14px] text-[var(--text)] outline-none transition-all duration-150 focus:border-[color-mix(in_srgb,var(--accent)_70%,transparent)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent)_20%,transparent)] ${
+    error ? 'border-[var(--danger)]' : 'border-[var(--border)]'
+  }`
+
+  return (
+    <div>
+      <div className="flex flex-col gap-2.5 sm:flex-row">
+        {levels.includes('province') && (
+          <select
+            value={v.province}
+            onChange={(e) => update({ province: e.target.value })}
+            className={selectClass}
+          >
+            <option value="">省/市</option>
+            {provinces.map((p: AddressProvince) => (
+              <option key={p.name} value={p.name}>{p.name}</option>
+            ))}
+          </select>
+        )}
+        {levels.includes('city') && (
+          <select
+            value={v.city}
+            onChange={(e) => update({ city: e.target.value })}
+            disabled={!v.province}
+            className={selectClass}
+          >
+            <option value="">市/区</option>
+            {cities.map((c: AddressCity) => (
+              <option key={c.name} value={c.name}>{c.name}</option>
+            ))}
+          </select>
+        )}
+        {levels.includes('district') && (
+          <select
+            value={v.district}
+            onChange={(e) => update({ district: e.target.value })}
+            disabled={!v.city}
+            className={selectClass}
+          >
+            <option value="">区/县</option>
+            {districts.map((d: AddressDistrict) => (
+              <option key={d.name} value={d.name}>{d.name}</option>
+            ))}
+          </select>
+        )}
+      </div>
+      {levels.includes('street') && (
+        <input
+          type="text"
+          value={v.street}
+          onChange={(e) => update({ street: e.target.value })}
+          placeholder="街道/详细地址（选填）"
+          className={`mt-2.5 w-full rounded-[10px] border bg-[var(--bg-input)] px-3.5 py-2.5 text-[14px] text-[var(--text)] outline-none transition-all duration-150 placeholder:text-[var(--text-3)] focus:border-[color-mix(in_srgb,var(--accent)_70%,transparent)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent)_20%,transparent)] ${
+            error ? 'border-[var(--danger)]' : 'border-[var(--border)]'
+          }`}
+        />
+      )}
+      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+    </div>
+  )
+}
+
 /* ── 字段路由：type → 组件 ── */
 
 function FieldRenderer({ field, value, onChange, error }: {
@@ -531,6 +634,8 @@ function FieldRenderer({ field, value, onChange, error }: {
       return <UrlField field={field} value={value ?? ''} onChange={onChange} error={error} />
     case 'id_card':
       return <IdCardField field={field} value={value ?? ''} onChange={onChange} error={error} />
+    case 'address':
+      return <AddressField field={field} value={value ?? { province: '', city: '', district: '', street: '' }} onChange={onChange} error={error} />
     default:
       return <TextField field={field} value={value ?? ''} onChange={onChange} error={error} />
   }
@@ -544,17 +649,33 @@ function validate(fields: FormField[], answers: Record<string, any>): FieldError
     if (f.visible === false) continue
     if (f.type === 'section') continue // section 不需要校验
     const v = answers[f.id]
+    const cfg = f.config || {}
     // 必填
     if (f.required) {
-      if (v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0) || v === 0) {
+      if (f.type === 'address') {
+        const addr = v as AddressValue | undefined
+        const levels: string[] = cfg.levels || ['province', 'city', 'district', 'street']
+        if (!addr || typeof addr !== 'object') {
+          errors[f.id] = '此项为必填'
+          continue
+        }
+        const requiredLevels = ['province', 'city', 'district']
+        for (const lvl of levels) {
+          if (requiredLevels.includes(lvl) && !(addr as unknown as Record<string, string>)[lvl]?.trim()) {
+            const lvlLabels: Record<string, string> = { province: '省/市', city: '市/区', district: '区/县' }
+            const lvlLabel = lvlLabels[lvl] || lvl
+            errors[f.id] = `${lvlLabel}为必填`
+            break
+          }
+        }
+        if (errors[f.id]) continue
+      } else if (v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0) || v === 0) {
         errors[f.id] = '此项为必填'
         continue
       }
     }
     // 空值跳过后续校验
     if (v === undefined || v === null || v === '') continue
-
-    const cfg = f.config || {}
     switch (f.type) {
       case 'text':
       case 'textarea': {
@@ -735,6 +856,7 @@ export default function FormFillPage() {
           for (const f of data.fields ?? []) {
             if (f.type === 'multiselect' || f.type === 'checkbox') init[f.id] = []
             else if (f.type === 'rating') init[f.id] = 0
+            else if (f.type === 'address') init[f.id] = { province: '', city: '', district: '', street: '' }
             else init[f.id] = ''
           }
           setAnswers(init)

@@ -379,3 +379,137 @@ def test_get_form_embed_post_message_height(client: TestClient, db_session: Sess
     html = resp.text
     assert "parent.postMessage" in html
     assert "ds-embed-height" in html
+
+
+# ── address 字段测试 ──
+
+
+def _create_address_form(db: Session, required: bool = True) -> tuple[Form, str]:
+    """创建包含 address 字段的已发布表单。"""
+    token, prefix, token_hash = make_share_token()
+    form = Form(
+        name="address_form",
+        title="地址表单",
+        definition={
+            "fields": [
+                {
+                    "id": "f_addr",
+                    "type": "address",
+                    "label": "收货地址",
+                    "required": required,
+                    "order": 0,
+                    "config": {"levels": ["province", "city", "district", "street"]},
+                },
+            ],
+            "layout": {"columns": 1, "submit_text": "提交"},
+        },
+        status="published",
+    )
+    db.add(form)
+    db.flush()
+    share = FormShare(form_id=form.id, token_hash=token_hash, token_prefix=prefix)
+    db.add(share)
+    db.commit()
+    db.refresh(form)
+    return form, token
+
+
+def test_address_complete_submission(client: TestClient, db_session: Session):
+    """address 完整提交（省市区街道全有）。"""
+    form, token = _create_address_form(db_session)
+    resp = client.post(
+        f"/form/{token}/responses",
+        json={
+            "answers": {
+                "f_addr": {
+                    "province": "辽宁省",
+                    "city": "丹东市",
+                    "district": "振兴区",
+                    "street": "振兴路123号",
+                }
+            }
+        },
+    )
+    assert resp.status_code == 201
+    data = resp.json()
+    assert "id" in data
+
+
+def test_address_missing_required_level(client: TestClient, db_session: Session):
+    """address 缺少必填级别返回 400。"""
+    form, token = _create_address_form(db_session)
+    resp = client.post(
+        f"/form/{token}/responses",
+        json={
+            "answers": {
+                "f_addr": {
+                    "province": "辽宁省",
+                    "city": "",  # 缺少 city
+                    "district": "振兴区",
+                }
+            }
+        },
+    )
+    assert resp.status_code == 400
+    data = resp.json()
+    assert "errors" in data["detail"]
+    assert any("市/区" in e for e in data["detail"]["errors"])
+
+
+def test_address_format_not_object(client: TestClient, db_session: Session):
+    """address 值不是对象返回 400。"""
+    form, token = _create_address_form(db_session)
+    resp = client.post(
+        f"/form/{token}/responses",
+        json={"answers": {"f_addr": "辽宁省丹东市振兴区"}},
+    )
+    assert resp.status_code == 400
+    data = resp.json()
+    assert any("地址对象" in e for e in data["detail"]["errors"])
+
+
+def test_address_optional_not_required(client: TestClient, db_session: Session):
+    """非必填 address 字段可以为空。"""
+    form, token = _create_address_form(db_session, required=False)
+    resp = client.post(
+        f"/form/{token}/responses",
+        json={"answers": {}},
+    )
+    assert resp.status_code == 201
+
+
+def test_address_only_province(client: TestClient, db_session: Session):
+    """address 仅填 province（street 可选）。"""
+    form, token = _create_address_form(db_session)
+    # 创建只启用 province 的表单
+    token2, prefix2, token_hash2 = make_share_token()
+    form2 = Form(
+        name="address_form_province",
+        title="省地址表单",
+        definition={
+            "fields": [
+                {
+                    "id": "f_addr",
+                    "type": "address",
+                    "label": "省份",
+                    "required": True,
+                    "order": 0,
+                    "config": {"levels": ["province"]},
+                },
+            ],
+            "layout": {},
+        },
+        status="published",
+    )
+    db_session.add(form2)
+    db_session.flush()
+    share2 = FormShare(form_id=form2.id, token_hash=token_hash2, token_prefix=prefix2)
+    db_session.add(share2)
+    db_session.commit()
+    db_session.refresh(form2)
+
+    resp = client.post(
+        f"/form/{token2}/responses",
+        json={"answers": {"f_addr": {"province": "北京市", "city": "", "district": "", "street": ""}}},
+    )
+    assert resp.status_code == 201

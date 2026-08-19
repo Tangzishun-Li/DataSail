@@ -136,6 +136,15 @@ def _validate_field_answer(field: dict, value: Any) -> str | None:
             return f"「{label}」为必填项"
         if isinstance(value, list) and len(value) == 0:
             return f"「{label}」为必填项"
+        if isinstance(value, dict):
+            # address 类型：province/city/district 必填
+            if field_type == "address":
+                required_levels = config.get("levels", ["province", "city", "district"])
+                for lvl in required_levels:
+                    if lvl in ("province", "city", "district"):
+                        if not value.get(lvl, "").strip():
+                            level_label = {"province": "省/市", "city": "市/区", "district": "区/县"}[lvl]
+                            return f"「{label}」的{level_label}为必填项"
 
     # 非必填且为空，跳过后续校验
     if value is None or (isinstance(value, str) and not value.strip()):
@@ -278,8 +287,19 @@ def _validate_field_answer(field: dict, value: Any) -> str | None:
             except (ValueError, IndexError):
                 return f"「{label}」身份证号格式不正确"
 
-    return None
+    elif field_type == "address":
+        if not isinstance(value, dict):
+            return f"「{label}」需要是地址对象"
+        levels = config.get("levels", ["province", "city", "district", "street"])
+        for lvl in levels:
+            val = value.get(lvl, "")
+            if lvl == "street":
+                # street 自由输入，非必填，跳过校验
+                continue
+            if not isinstance(val, str):
+                return f"「{label}」的{lvl}需要是文本"
 
+    return None
 
 def _evaluate_conditions(conditions: list[dict], logic: str, answers: dict[str, Any]) -> bool:
     """评估字段的条件显示规则。
@@ -722,6 +742,7 @@ _EMBED_JS = r"""\
   FIELDS.forEach(function(f){
     if(f.type==='multiselect'||f.type==='checkbox') answers[f.id]=[];
     else if(f.type==='rating') answers[f.id]=0;
+    else if(f.type==='address') answers[f.id]={province:'',city:'',district:'',street:''};
     else answers[f.id]='';
   });
 
@@ -786,6 +807,8 @@ _EMBED_JS = r"""\
         return renderCheckbox(f,v,cfg);
       case 'rating':
         return renderRating(f,v,cfg);
+      case 'address':
+        return '<input class="ds-input" type="text" value="'+esc(typeof v==='object'?((v.province||'')+(v.city||'')+(v.district||'')+(v.street||'')):v)+'" placeholder="'+esc(f.placeholder||'请输入地址')+'" oninput="window._dsSet(\''+fid+'\',this.value)">';
       default:
         return '<input class="ds-input" type="text" value="'+esc(v)+'" placeholder="'+esc(f.placeholder||'请输入'+f.label)+'" oninput="window._dsSet(\''+fid+'\',this.value)">';
     }
@@ -804,7 +827,7 @@ _EMBED_JS = r"""\
     return '<div class="ds-radio-group">'+(cfg.options||[]).map(function(o){
       var val=o.value||o.label;
       var active=v===val;
-      return '<div class="ds-radio-opt'+(active?' active':'')+'" onclick="window._dsSet(\''+f.id+'\',\''+esc(val)+'\')">'
+      return '<div class="ds-radio-opt'+(active?' active':'')+'" onclick="window._dsSet(\''+f.id+'\',\''+esc(val)+'\')"'
         +'<div class="ds-radio-dot"><div class="ds-radio-dot-inner"></div></div>'
         +'<span>'+esc(o.label)+'</span></div>';
     }).join('')+'</div>';
@@ -815,7 +838,7 @@ _EMBED_JS = r"""\
     return '<div class="ds-check-group">'+(cfg.options||[]).map(function(o){
       var val=o.value||o.label;
       var active=arr.indexOf(val)>=0;
-      return '<div class="ds-check-opt'+(active?' active':'')+'" onclick="window._dsToggleArr(\''+f.id+'\',\''+esc(val)+'\')">'
+      return '<div class="ds-check-opt'+(active?' active':'')+'" onclick="window._dsToggleArr(\''+f.id+'\',\''+esc(val)+'\')"'
         +'<div class="ds-check-box"><svg class="ds-check-tick" width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M2 5.5L4 7.5L8 3" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></div>'
         +'<span>'+esc(o.label)+'</span></div>';
     }).join('')+'</div>';
