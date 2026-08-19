@@ -233,14 +233,50 @@ def _validate_field_answer(field: dict, value: Any) -> str | None:
     elif field_type == "url":
         if not isinstance(value, str):
             return f"「{label}」需要是文本"
-        if not re.match(r"^https?://", value):
-            return f"「{label}」需要是有效的 URL"
+        schemes = config.get("schemes", ["http", "https"])
+        scheme_pattern = "|".join(re.escape(s) for s in schemes)
+        if not re.match(rf"^({scheme_pattern})://[^\s]+$", value):
+            return f"「{label}」需要是有效的 URL（支持: {'/'.join(schemes)}）"
 
     elif field_type == "phone":
         if not isinstance(value, str):
             return f"「{label}」需要是文本"
-        if not re.match(r"^\\+?[\\d\\s\\-()]{7,}$", value):
-            return f"「{label}」电话格式不正确"
+        phone_fmt = config.get("format", "cn")
+        if phone_fmt == "cn":
+            # 中国手机号：+86-1xx-xxxx-xxxx / 1xx-xxxx-xxxx / 0xxx-xxxx-xxxx
+            digits = re.sub(r"[\s\-+]", "", value)
+            if re.match(r"^(86)?1[3-9]\d{9}$", digits) or re.match(r"^0\d{2,3}\d{7,8}$", digits):
+                pass  # valid
+            else:
+                return f"「{label}」手机号格式不正确（示例: 13800138000 或 +86-13800138000）"
+        else:
+            # 国际格式：+<country_code><number>，至少 8 位数字
+            digits = re.sub(r"[\s\-+()]", "", value)
+            if not re.match(r"^\d{8,15}$", digits):
+                return f"「{label}」电话格式不正确（国际格式示例: +1-202-555-0123）"
+
+    elif field_type == "id_card":
+        if not isinstance(value, str):
+            return f"「{label}」需要是文本"
+        # 去除空格后校验
+        id_val = value.strip().replace(" ", "").replace("-", "")
+        country = config.get("country", "cn")
+        if country == "cn":
+            # 中国身份证 18 位：6 位地区 + 8 位出生日期 + 3 位顺序 + 1 位校验码
+            if len(id_val) != 18:
+                return f"「{label}」身份证号必须是 18 位"
+            if not re.match(r"^[0-9Xx]{17}[\dXx]$", id_val):
+                return f"「{label}」身份证号格式不正确"
+            # 校验位算法 (GB 11643-1999)
+            weights = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2]
+            check_chars = "10X98765432"
+            try:
+                total = sum(int(id_val[i]) * weights[i] for i in range(17))
+                expected = check_chars[total % 11]
+                if id_val[17].upper() != expected:
+                    return f"「{label}」身份证校验位不正确"
+            except (ValueError, IndexError):
+                return f"「{label}」身份证号格式不正确"
 
     return None
 

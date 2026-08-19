@@ -409,6 +409,93 @@ function RatingField({ field, value, onChange, error }: {
   )
 }
 
+const PHONE_PREFIX_CN = '+86'
+
+function PhoneField({ field, value, onChange, error }: {
+  field: FormField; value: string; onChange: (v: string) => void; error?: string
+}) {
+  const isCn = (field.config?.format ?? 'cn') === 'cn'
+  return (
+    <div>
+      <div className="flex gap-2">
+        {isCn && (
+          <span className="flex items-center rounded-[10px] border border-[var(--border)] bg-[var(--bg2)] px-3 text-[14px] font-medium text-[var(--text-3)]">
+            {PHONE_PREFIX_CN}
+          </span>
+        )}
+        <input
+          type="tel"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={isCn ? '13800138000' : '+1-202-555-0123'}
+          className={`flex-1 rounded-[10px] border bg-[var(--bg-input)] px-3.5 py-2.5 text-[14px] text-[var(--text)] outline-none transition-all duration-150 placeholder:text-[var(--text-3)] focus:border-[color-mix(in_srgb,var(--accent)_70%,transparent)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent)_20%,transparent)] ${
+            error ? 'border-[var(--danger)]' : 'border-[var(--border)]'
+          }`}
+        />
+      </div>
+      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+    </div>
+  )
+}
+
+function UrlField({ field, value, onChange, error }: {
+  field: FormField; value: string; onChange: (v: string) => void; error?: string
+}) {
+  const schemes = field.config?.schemes ?? ['http', 'https']
+  const defaultScheme = schemes.includes('https') ? 'https://' : (schemes[0] ?? 'https://')
+  return (
+    <div>
+      <input
+        type="url"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={field.placeholder || 'https://example.com'}
+        onBlur={() => {
+          // 自动补全协议
+          if (value && !value.match(/^[a-zA-Z]+:\/\//)) {
+            onChange(defaultScheme + value)
+          }
+        }}
+        className={`w-full rounded-[10px] border bg-[var(--bg-input)] px-3.5 py-2.5 text-[14px] text-[var(--text)] outline-none transition-all duration-150 placeholder:text-[var(--text-3)] focus:border-[color-mix(in_srgb,var(--accent)_70%,transparent)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent)_20%,transparent)] ${
+          error ? 'border-[var(--danger)]' : 'border-[var(--border)]'
+        }`}
+      />
+      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+    </div>
+  )
+}
+
+function formatIdCard(raw: string): string {
+  // 格式化身份证号为 XXXXXXXX-XXXXXXXX-XX
+  const digits = raw.replace(/[\s\-]/g, '')
+  if (digits.length <= 6) return digits
+  if (digits.length <= 14) return digits.slice(0, 6) + '-' + digits.slice(6)
+  return digits.slice(0, 6) + '-' + digits.slice(6, 14) + '-' + digits.slice(14, 18)
+}
+
+function IdCardField({ field: _field, value, onChange, error }: {
+  field: FormField; value: string; onChange: (v: string) => void; error?: string
+}) {
+  return (
+    <div>
+      <input
+        type="text"
+        value={formatIdCard(value)}
+        onChange={(e) => {
+          // 存储时去掉格式化字符
+          onChange(e.target.value.replace(/[\s\-]/g, ''))
+        }}
+        placeholder="XXXXXXXX-XXXXXXXX-XX"
+        maxLength={22} // 18 digits + 2 dashes + 2 buffer
+        className={`w-full rounded-[10px] border bg-[var(--bg-input)] px-3.5 py-2.5 text-[14px] tracking-wider text-[var(--text)] outline-none transition-all duration-150 placeholder:text-[var(--text-3)] focus:border-[color-mix(in_srgb,var(--accent)_70%,transparent)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent)_20%,transparent)] ${
+          error ? 'border-[var(--danger)]' : 'border-[var(--border)]'
+        }`}
+      />
+      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+    </div>
+  )
+}
+
 /* ── 字段路由：type → 组件 ── */
 
 function FieldRenderer({ field, value, onChange, error }: {
@@ -438,6 +525,12 @@ function FieldRenderer({ field, value, onChange, error }: {
       return <EmailField field={field} value={value ?? ''} onChange={onChange} error={error} />
     case 'rating':
       return <RatingField field={field} value={value ?? 0} onChange={onChange} error={error} />
+    case 'phone':
+      return <PhoneField field={field} value={value ?? ''} onChange={onChange} error={error} />
+    case 'url':
+      return <UrlField field={field} value={value ?? ''} onChange={onChange} error={error} />
+    case 'id_card':
+      return <IdCardField field={field} value={value ?? ''} onChange={onChange} error={error} />
     default:
       return <TextField field={field} value={value ?? ''} onChange={onChange} error={error} />
   }
@@ -512,6 +605,47 @@ function validate(fields: FormField[], answers: Record<string, any>): FieldError
         const min = cfg.min || 1
         const max = cfg.max || RATING_MAX_DEFAULT
         if (n < min || n > max) errors[f.id] = `请选择 ${min}-${max} 之间的值`
+        break
+      }
+      case 'phone': {
+        const s = String(v)
+        const phoneFmt = cfg.format ?? 'cn'
+        if (phoneFmt === 'cn') {
+          const digits = s.replace(/[\s\-+]/g, '')
+          if (!/^(86)?1[3-9]\d{9}$/.test(digits) && !/^0\d{2,3}\d{7,8}$/.test(digits)) {
+            errors[f.id] = '手机号格式不正确'
+          }
+        } else {
+          const digits = s.replace(/[\s\-+()]/g, '')
+          if (!/^\d{8,15}$/.test(digits)) {
+            errors[f.id] = '电话格式不正确'
+          }
+        }
+        break
+      }
+      case 'url': {
+        const s = String(v)
+        const schemes = cfg.schemes ?? ['http', 'https']
+        const pattern = schemes.map((sc: string) => sc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+        if (!new RegExp(`^(${pattern})://[^\\s]+$`).test(s)) {
+          errors[f.id] = '请输入有效 URL'
+        }
+        break
+      }
+      case 'id_card': {
+        const raw = String(v).replace(/[\s\-]/g, '')
+        if (raw.length !== 18 || !/^[0-9Xx]{17}[\dXx]$/.test(raw)) {
+          errors[f.id] = '身份证号必须是 18 位'
+        } else {
+          const weights = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2]
+          const checkChars = '10X98765432'
+          let total = 0
+          for (let i = 0; i < 17; i++) total += parseInt(raw[i]) * weights[i]
+          const expected = checkChars[total % 11]
+          if (raw[17].toUpperCase() !== expected) {
+            errors[f.id] = '身份证校验位不正确'
+          }
+        }
         break
       }
     }
