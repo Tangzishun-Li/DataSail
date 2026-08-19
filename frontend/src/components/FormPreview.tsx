@@ -620,6 +620,60 @@ function SignatureField({ field, value, onChange, error, readOnly }: {
 
 const CURRENCY_SYMBOLS: Record<string, string> = { CNY: '¥', USD: '$', EUR: '€', GBP: '£', JPY: '¥' }
 
+/* ── Formula 公式字段 ── */
+
+function computeFormula(expression: string, answers: Record<string, any>): number | null {
+  if (!expression) return null
+  try {
+    // 替换 {field_id} → 实际数值
+    let expr = expression.replace(/\{(\w+)\}/g, (_m, fid: string) => {
+      const val = answers[fid]
+      if (val === undefined || val === null || val === '') throw new Error(`field ${fid} not answered`)
+      return String(Number(val))
+    })
+    // 白名单校验：只允许数字、运算符、括号、空格、小数点
+    if (/[^0-9+\-*/%().\s]/.test(expr)) return null
+    // eslint-disable-next-line no-eval
+    const result = Function(`"use strict"; return (${expr})`)()
+    if (typeof result !== 'number' || !isFinite(result)) return null
+    return result
+  } catch {
+    return null
+  }
+}
+
+function FormulaField({ field, answers }: {
+  field: FormField; answers: Record<string, any>
+}) {
+  const expression = field.config?.expression || ''
+  const precision = field.config?.precision ?? 2
+  const result = computeFormula(expression, answers)
+
+  const formatResult = (n: number) => {
+    return n.toLocaleString('en-US', {
+      minimumFractionDigits: precision,
+      maximumFractionDigits: precision,
+    })
+  }
+
+  return (
+    <div>
+      <div className="w-full rounded-[10px] border border-[var(--border)] bg-[var(--bg2)]/50 px-3.5 py-2.5 text-[14px] text-[var(--text)] cursor-default opacity-80">
+        {result !== null ? (
+          <span className="font-medium">{formatResult(result)}</span>
+        ) : (
+          <span className="text-[var(--text-3)]">—</span>
+        )}
+      </div>
+      {expression && (
+        <div className="mt-1 text-[11px] text-[var(--text-3)] font-mono">
+          fx: {expression}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function MoneyField({ field, value, onChange, error, readOnly }: {
   field: FormField; value: string; onChange: (v: string) => void; error?: string; readOnly?: boolean
 }) {
@@ -662,12 +716,13 @@ function MoneyField({ field, value, onChange, error, readOnly }: {
 
 /* ── 字段路由：type → 组件 ── */
 
-function FieldRenderer({ field, value, onChange, error, readOnly }: {
+function FieldRenderer({ field, value, onChange, error, readOnly, answers }: {
   field: FormField
   value: any
   onChange: (v: any) => void
   error?: string
   readOnly?: boolean
+  answers?: Record<string, any>
 }) {
   switch (field.type) {
     case 'text':
@@ -702,6 +757,8 @@ function FieldRenderer({ field, value, onChange, error, readOnly }: {
       return <SignatureField field={field} value={value ?? ''} onChange={onChange} error={error} readOnly={readOnly} />
     case 'money':
       return <MoneyField field={field} value={value ?? ''} onChange={onChange} error={error} readOnly={readOnly} />
+    case 'formula':
+      return <FormulaField field={field} answers={answers ?? {}} />
     default:
       return <TextField field={field} value={value ?? ''} onChange={onChange} error={error} readOnly={readOnly} />
   }
@@ -716,6 +773,7 @@ export function validate(fields: FormField[], answers: Record<string, any>): Fie
   for (const f of fields) {
     if (f.visible === false) continue
     if (f.type === 'section') continue
+    if (f.type === 'formula') continue  // formula 字段不参与用户校验
     const v = answers[f.id]
     if (f.required) {
       if (v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0) || v === 0) {
@@ -1018,6 +1076,7 @@ export default function FormPreview({
                   onChange={(v) => handleAnswerChange(field.id, v)}
                   error={externalErrors?.[field.id]}
                   readOnly={readOnly}
+                  answers={answers}
                 />
               </div>
             ))

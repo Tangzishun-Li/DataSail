@@ -5,7 +5,9 @@
 """
 from __future__ import annotations
 
+import ast
 import json as _json
+import operator
 import re
 import uuid
 from datetime import datetime, timezone
@@ -121,6 +123,72 @@ def _check_form_state(form: Form, share: FormShare, db: Session) -> None:
         count = db.query(FormResponse).filter(FormResponse.form_id == form.id).count()
         if count >= max_responses:
             raise HTTPException(status_code=410, detail="表单已达到最大回复数上限")
+
+
+# ── 公式安全求值 ──
+
+_SAFE_OPERATORS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.Mod: operator.mod,
+    ast.USub: operator.neg,
+    ast.UAdd: operator.pos,
+}
+
+
+def _safe_eval_formula(expression: str, answers: dict[str, Any]) -> float | None:
+    """安全求值公式表达式。
+
+    只允许数字、运算符 (+,-,*,/,% )、括号和 {field_id} 引用。
+    返回计算结果或 None（解析失败时）。
+    """
+    if not expression:
+        return None
+
+    # 1) 替换 {field_id} → 实际值
+    def _replace_ref(m: re.Match) -> str:
+        fid = m.group(1)
+        val = answers.get(fid)
+        if val is None or val == "":
+            raise ValueError(f"field {fid} not answered")
+        return str(float(val))
+
+    try:
+        expr = re.sub(r"\{(\w+)\}", _replace_ref, expression)
+    except (ValueError, TypeError):
+        return None
+
+    # 2) 校验字符白名单：数字、运算符、括号、空格、小数点
+    if re.search(r"[^0-9+\-*/%().\s]", expr):
+        return None
+
+    # 3) AST 求值
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except (SyntaxError, ValueError):
+        return None
+
+    def _eval_node(node: ast.AST) -> float:
+        if isinstance(node, ast.Expression):
+            return _eval_node(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return float(node.value)
+        if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_OPERATORS:
+            left = _eval_node(node.left)
+            right = _eval_node(node.right)
+            if isinstance(node.op, ast.Div) and right == 0:
+                raise ZeroDivisionError
+            return _SAFE_OPERATORS[type(node.op)](left, right)
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_OPERATORS:
+            return _SAFE_OPERATORS[type(node.op)](_eval_node(node.operand))
+        raise ValueError("unsupported node")
+
+    try:
+        return _eval_node(tree)
+    except (ValueError, ZeroDivisionError, TypeError, AttributeError):
+        return None
 
 
 def _validate_field_answer(field: dict, value: Any) -> str | None:
@@ -327,6 +395,15 @@ def _validate_field_answer(field: dict, value: Any) -> str | None:
             if abs(round(num * multiplier) - num * multiplier) > 1e-9:
                 return f"「{label}」最多支持 {precision} 位小数"
 
+    elif field_type == "formula":
+        # formula 字段不接受用户输入，自动计算
+        # 如果有值，校验是否为有效数字
+        if value is not None and value != "" and not isinstance(value, (dict, list)):
+            try:
+                float(value)  # type: ignore[arg-type]
+            except (ValueError, TypeError):
+                return f"「{label}」计算结果无效"
+
     return None
 
 def _evaluate_conditions(conditions: list[dict], logic: str, answers: dict[str, Any]) -> bool:
@@ -455,8 +532,19 @@ def submit_response(
 
     definition = form.definition or {}
 
+    # 自动计算 formula 字段
+    fields = definition.get("fields", [])
+    computed_answers = dict(body.answers)
+    for f in fields:
+        if f.get("type") == "formula":
+            expression = (f.get("config") or {}).get("expression", "")
+            result = _safe_eval_formula(expression, computed_answers)
+            if result is not None:
+                precision = (f.get("config") or {}).get("precision", 2)
+                computed_answers[f["id"]] = round(result, int(precision))
+
     # 字段级校验
-    errors = _validate_answers(body.answers, definition)
+    errors = _validate_answers(computed_answers, definition)
     if errors:
         raise HTTPException(status_code=400, detail={"errors": errors})
 
@@ -473,13 +561,13 @@ def submit_response(
     ip = request.client.host if request.client else ""
     ua = request.headers.get("user-agent", "")
 
-    # 保存回复
+    # 保存回复（包含自动计算的 formula 值）
     response = FormResponse(
         form_id=form.id,
         share_token=token[:16],
         respondent_ip=ip,
         respondent_ua=ua,
-        answers=body.answers,
+        answers=computed_answers,
         files=file_refs,
     )
     db.add(response)

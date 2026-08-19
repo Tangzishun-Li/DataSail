@@ -169,6 +169,13 @@ const FIELD_TYPES: Record<string, FieldTypeMeta> = {
     defaultConfig: {},
     description: '分隔表单为多页',
   },
+  formula: {
+    label: '公式',
+    icon: 'fx',
+    category: '高级',
+    defaultConfig: { expression: '', precision: 2, display: 'readonly' },
+    description: '引用其他字段计算',
+  },
 }
 
 const FIELD_CATEGORIES = ['基础', '选择', '高级', '布局']
@@ -452,8 +459,8 @@ function FieldPropertyPanel({
             />
           </label>
 
-          {/* section 类型隐藏占位文本、描述、必填 */}
-          {field.type !== 'section' && (
+          {/* section/formula 类型隐藏占位文本、描述、必填 */}
+          {field.type !== 'section' && field.type !== 'formula' && (
             <>
               <label className="flex flex-col gap-1">
                 <span className="text-[11px] text-[var(--text-2)]">占位文本</span>
@@ -585,6 +592,57 @@ function FieldPropertyPanel({
               options={config.options || []}
               onChange={(options) => onUpdate({ config: { ...config, options } })}
             />
+          )}
+
+          {field.type === 'formula' && (
+            <>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-[var(--text-2)]">公式表达式</span>
+                <input
+                  type="text"
+                  value={config.expression || ''}
+                  onChange={(e) => onUpdate({ config: { ...config, expression: e.target.value } })}
+                  className="input h-8 text-[12px] font-mono"
+                  placeholder="{f_qty} * {f_price}"
+                />
+                <span className="text-[10px] text-[var(--text-3)]">用 {'{field_id}'} 引用其他字段，支持 + - * / % 和括号</span>
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-[var(--text-2)]">精度（小数位）</span>
+                <input
+                  type="number"
+                  value={config.precision ?? 2}
+                  onChange={(e) => onUpdate({ config: { ...config, precision: Number(e.target.value) } })}
+                  className="input h-8 text-[12px]"
+                  min={0}
+                  max={10}
+                />
+              </label>
+              <div className="rounded-lg border border-[var(--border)] bg-[var(--bg0)] p-2">
+                <div className="text-[11px] text-[var(--text-3)] mb-1">可用字段（仅 number 类型）</div>
+                <div className="flex flex-wrap gap-1">
+                  {allFields
+                    .filter((f) => f.type === 'number' && f.id !== field.id)
+                    .map((f) => (
+                      <span
+                        key={f.id}
+                        className="inline-flex items-center gap-1 rounded bg-[var(--bg2)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)] font-mono cursor-pointer hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+                        onClick={() => {
+                          const expr = config.expression || ''
+                          const newExpr = expr ? `${expr} {${f.id}}` : `{${f.id}}`
+                          onUpdate({ config: { ...config, expression: newExpr } })
+                        }}
+                        title={`点击插入 {${f.id}}`}
+                      >
+                        {f.label} ({f.id})
+                      </span>
+                    ))}
+                  {allFields.filter((f) => f.type === 'number' && f.id !== field.id).length === 0 && (
+                    <span className="text-[10px] text-[var(--text-3)]">暂无数字字段</span>
+                  )}
+                </div>
+              </div>
+            </>
           )}
         </div>
 
