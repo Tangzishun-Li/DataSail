@@ -4,46 +4,228 @@ import { formsApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { fmtTime } from '../lib/time'
 import { toast } from '../lib/toast'
-import type { FormListItem, FormResponseItem } from '../types'
+import type { FormListItem, FormResponseItem, FormFieldStats } from '../types'
 
 const PAGE_SIZE = 20
 
-/** 简易横向条形图（无图表库） */
-function FieldDistribution({ responses, fields }: { responses: FormResponseItem[]; fields: { id: string; label: string }[] }) {
-  if (!responses.length || !fields.length) return null
+// ---------------------------------------------------------------------------
+// Pure-CSS chart components (no chart library)
+// ---------------------------------------------------------------------------
+
+/** Horizontal bar chart for select/radio/multiselect/checkbox */
+function BarChart({ distribution }: { distribution: Record<string, number> }) {
+  const entries = Object.entries(distribution).filter(([, c]) => c > 0).sort((a, b) => b[1] - a[1])
+  if (!entries.length) return <span className="text-[11px] text-[var(--text-3)]">暂无数据</span>
+  const maxCount = Math.max(...entries.map(([, c]) => c), 1)
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg-card)] p-4">
-      <h3 className="text-[13px] font-medium text-[var(--text)]">字段分布统计</h3>
-      {fields.map((f) => {
-        const counts: Record<string, number> = {}
-        for (const r of responses) {
-          const val = r.answers?.[f.id]
-          const key = val != null ? String(val) : '（未填写）'
-          counts[key] = (counts[key] || 0) + 1
-        }
-        const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 8)
-        const maxCount = Math.max(...entries.map(([, c]) => c), 1)
-        return (
-          <div key={f.id} className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-[var(--text-2)]">{f.label}</span>
-            {entries.map(([val, count]) => (
-              <div key={val} className="flex items-center gap-2">
-                <span className="w-32 truncate text-[11px] text-[var(--text-3)]" title={val}>{val}</span>
-                <div className="relative h-4 flex-1 overflow-hidden rounded bg-[var(--bg2)]">
-                  <div
-                    className="absolute inset-y-0 left-0 rounded bg-[var(--accent)]/70 transition-[width]"
-                    style={{ width: `${(count / maxCount) * 100}%` }}
-                  />
-                </div>
-                <span className="w-8 text-right text-[11px] text-[var(--text-3)]">{count}</span>
-              </div>
-            ))}
+    <div className="flex flex-col gap-1">
+      {entries.map(([label, count]) => (
+        <div key={label} className="flex items-center gap-2">
+          <span className="w-28 shrink-0 truncate text-[11px] text-[var(--text-2)]" title={label}>{label}</span>
+          <div className="relative h-4 flex-1 overflow-hidden rounded bg-[var(--bg2)]">
+            <div
+              className="absolute inset-y-0 left-0 rounded bg-[var(--accent)]/70 transition-[width]"
+              style={{ width: `${(count / maxCount) * 100}%` }}
+            />
           </div>
+          <span className="w-8 shrink-0 text-right text-[11px] text-[var(--text-3)]">{count}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** Star distribution bar chart for rating (1-5) */
+function RatingChart({ distribution, avg }: { distribution: Record<string, number>; avg: number }) {
+  const entries = ['5', '4', '3', '2', '1']
+  const total = entries.reduce((s, k) => s + (distribution[k] || 0), 0)
+  if (!total) return <span className="text-[11px] text-[var(--text-3)]">暂无数据</span>
+  const maxCount = Math.max(...entries.map((k) => distribution[k] || 0), 1)
+  return (
+    <div className="flex flex-col gap-1">
+      {entries.map((star) => {
+        const count = distribution[star] || 0
+        return (
+          <div key={star} className="flex items-center gap-2">
+            <span className="w-12 shrink-0 text-right text-[11px] text-[var(--text-2)]">{star} ★</span>
+            <div className="relative h-4 flex-1 overflow-hidden rounded bg-[var(--bg2)]">
+              <div
+                className="absolute inset-y-0 left-0 rounded transition-[width]"
+                style={{
+                  width: `${(count / maxCount) * 100}%`,
+                  backgroundColor: `color-mix(in srgb, var(--accent) 70%, transparent)`,
+                }}
+              />
+            </div>
+            <span className="w-8 shrink-0 text-right text-[11px] text-[var(--text-3)]">{count}</span>
+          </div>
+        )
+      })}
+      <div className="mt-1 text-[11px] text-[var(--text-3)]">
+        平均 <span className="font-medium text-[var(--text-2)]">{avg}</span> 分 · {total} 条
+      </div>
+    </div>
+  )
+}
+
+/** Histogram for number fields */
+function NumberChart({ stats }: { stats: Record<string, any> }) {
+  const buckets: { range: string; count: number }[] = stats.distribution || []
+  if (!buckets.length) return <span className="text-[11px] text-[var(--text-3)]">暂无数据</span>
+  const maxCount = Math.max(...buckets.map((b) => b.count), 1)
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="mb-1 flex gap-3 text-[11px] text-[var(--text-3)]">
+        <span>最小 <b className="text-[var(--text-2)]">{stats.min}</b></span>
+        <span>最大 <b className="text-[var(--text-2)]">{stats.max}</b></span>
+        <span>均值 <b className="text-[var(--text-2)]">{stats.avg}</b></span>
+        <span>中位 <b className="text-[var(--text-2)]">{stats.median}</b></span>
+      </div>
+      {buckets.map((b) => (
+        <div key={b.range} className="flex items-center gap-2">
+          <span className="w-28 shrink-0 truncate text-[11px] text-[var(--text-2)]" title={b.range}>{b.range}</span>
+          <div className="relative h-4 flex-1 overflow-hidden rounded bg-[var(--bg2)]">
+            <div
+              className="absolute inset-y-0 left-0 rounded bg-[var(--accent)]/70 transition-[width]"
+              style={{ width: `${(b.count / maxCount) * 100}%` }}
+            />
+          </div>
+          <span className="w-8 shrink-0 text-right text-[11px] text-[var(--text-3)]">{b.count}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** Word frequency tags for text fields */
+function TextChart({ top }: { top: { value: string; count: number }[] }) {
+  if (!top.length) return <span className="text-[11px] text-[var(--text-3)]">暂无数据</span>
+  const maxCount = Math.max(...top.map((t) => t.count), 1)
+  return (
+    <div className="flex flex-wrap gap-2">
+      {top.map((t) => {
+        // Scale font-size from 11px (min) to 20px (max) based on frequency
+        const ratio = t.count / maxCount
+        const fontSize = 11 + ratio * 9
+        const opacity = 0.5 + ratio * 0.5
+        return (
+          <span
+            key={t.value}
+            className="inline-block rounded bg-[var(--bg2)] px-2 py-0.5 text-[var(--text)]"
+            style={{ fontSize: `${fontSize}px`, opacity }}
+            title={`${t.value}: ${t.count} 次`}
+          >
+            {t.value}
+          </span>
         )
       })}
     </div>
   )
 }
+
+/** Per-field stats card — renders the right chart by field type */
+function FieldStatsCard({ field }: { field: FormFieldStats }) {
+  const { type, stats, label } = field
+  let chart: React.ReactNode = null
+
+  if (type === 'select' || type === 'radio' || type === 'multiselect' || type === 'checkbox') {
+    chart = <BarChart distribution={stats.distribution || {}} />
+  } else if (type === 'rating') {
+    chart = <RatingChart distribution={stats.distribution || {}} avg={stats.avg ?? 0} />
+  } else if (type === 'number') {
+    chart = <NumberChart stats={stats} />
+  } else if (type === 'text' || type === 'textarea' || type === 'email' || type === 'phone' || type === 'url' || type === 'id_card' || type === 'date' || type === 'datetime') {
+    chart = <TextChart top={stats.top || []} />
+  } else {
+    return null // Unknown type — skip
+  }
+
+  const answered = stats.answered ?? 0
+  const total = stats.total ?? 0
+
+  return (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-card)] p-4">
+      <div className="mb-2 flex items-center justify-between">
+        <h4 className="text-[12px] font-medium text-[var(--text)]">{label}</h4>
+        <span className="text-[10px] text-[var(--text-3)]">{answered}/{total} 已填写</span>
+      </div>
+      {chart}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Collapsible stats panel
+// ---------------------------------------------------------------------------
+
+function ResponseStatsPanel({ formId }: { formId: number }) {
+  const [statsData, setStatsData] = useState<FormFieldStats[]>([])
+  const [loading, setLoading] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+
+  const loadStats = useCallback(async () => {
+    if (statsData.length > 0 || loading) return // Already loaded or loading
+    setLoading(true)
+    try {
+      const res = await formsApi.getStats(formId)
+      setStatsData(res.fields || [])
+    } catch {
+      // Silently fail — stats are optional
+    } finally {
+      setLoading(false)
+    }
+  }, [formId, statsData.length, loading])
+
+  const toggle = () => {
+    if (!expanded) loadStats()
+    setExpanded((v) => !v)
+  }
+
+  // Filter out fields with no meaningful data (answered = 0)
+  const visibleFields = statsData.filter((f) => (f.stats.answered ?? 0) > 0)
+
+  return (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-card)]">
+      <button
+        onClick={toggle}
+        className="flex w-full items-center justify-between px-4 py-3 text-left"
+      >
+        <div className="flex items-center gap-2">
+          <span className="text-[13px] font-medium text-[var(--text)]">📊 统计图表</span>
+          {!expanded && statsData.length > 0 && (
+            <span className="text-[11px] text-[var(--text-3)]">{visibleFields.length} 个字段</span>
+          )}
+        </div>
+        <span className="text-[11px] text-[var(--text-3)]">
+          {expanded ? '收起 ▲' : '展开 ▼'}
+        </span>
+      </button>
+      {expanded && (
+        <div className="border-t border-[var(--border)] px-4 pb-4 pt-3">
+          {loading && (
+            <div className="flex items-center justify-center py-6">
+              <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-[#3a3a41] border-t-[#3b82f6]" />
+            </div>
+          )}
+          {!loading && visibleFields.length === 0 && (
+            <p className="py-4 text-center text-[12px] text-[var(--text-3)]">暂无可统计数据</p>
+          )}
+          {!loading && visibleFields.length > 0 && (
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              {visibleFields.map((f) => (
+                <FieldStatsCard key={f.id} field={f} />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Main page
+// ---------------------------------------------------------------------------
 
 export default function FormResponsesPage() {
   const { id } = useParams<{ id: string }>()
@@ -98,7 +280,7 @@ export default function FormResponsesPage() {
 
   return (
     <div className="flex h-full flex-col gap-4 p-5">
-      {/* 顶栏 */}
+      {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
           <Link to="/forms" className="text-[12px] text-[var(--accent)] hover:underline">← 返回列表</Link>
@@ -139,12 +321,10 @@ export default function FormResponsesPage() {
         )}
       </div>
 
-      {/* 分布统计 */}
-      {responses.length > 0 && fields.length > 0 && (
-        <FieldDistribution responses={responses} fields={fields} />
-      )}
+      {/* Stats panel (collapsible) */}
+      {total > 0 && <ResponseStatsPanel formId={formId} />}
 
-      {/* 回复列表 */}
+      {/* Response list */}
       {!loading && responses.length === 0 && (
         <EmptyState title="暂无回复" description="表单发布后，用户提交的回复将显示在这里" />
       )}
@@ -191,7 +371,7 @@ export default function FormResponsesPage() {
         </div>
       )}
 
-      {/* 分页 */}
+      {/* Pagination */}
       {totalPages > 1 && (
         <div className="flex items-center justify-center gap-2 pt-2">
           <button
