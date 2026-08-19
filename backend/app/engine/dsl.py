@@ -474,17 +474,23 @@ class WindowConfig(BaseModel):
       - running_sum:  分区内按 order_by 排序后累计求和（到当前行为止的所有值之和）
       - running_avg:  分区内按 order_by 排序后累计平均（到当前行为止的所有值的平均）
       - running_count: 分区内按 order_by 排序后累计计数（到当前行为止的行数，按分区重置）
+      - ntile:        分区内按 order_by 排序后等频分桶，输出桶号 1~n（余数分配到前几桶）
+      - first_value:  取窗口框架内第一行的 field 值（默认到当前行为止）
+      - last_value:   取窗口框架内最后一行的 field 值（即当前行）
     partition_by 为空 = 全表一个分区；order_by 为空 = 保持输入行序（rank 全并列）。
     lag/lead 的 field 为空时取第一个排序字段；两者都为空则报错。
     running_sum/running_avg/running_count 需要 order_by（排序确定累计顺序）+ field（取值字段）。
+    ntile 需要 order_by（排序确定分桶顺序）；first_value/last_value 需要 field（取值字段）。
     输出 = 原帧 + 追加 alias 列，行序与输入一致（与 SQL 窗口一致）。
     """
 
-    function: Literal["row_number", "rank", "dense_rank", "lag", "lead", "running_sum", "running_avg", "running_count"]
+    function: Literal["row_number", "rank", "dense_rank", "lag", "lead", "running_sum", "running_avg", "running_count", "ntile", "first_value", "last_value"]
     partition_by: list[str] = Field(default_factory=list)
     order_by: list[WindowOrderField] = Field(default_factory=list)
     # 输出列名（必填）
     alias: str = ""
+    # ntile 专属：分桶数（≥ 2）
+    n_buckets: int = Field(default=4, ge=2)
     # lag/lead 专属：取值字段（空 = 第一个排序字段）与偏移/缺省值
     field: str = ""
     offset: int = 1
@@ -502,6 +508,12 @@ class WindowConfig(BaseModel):
         if self.function in ("running_sum", "running_avg", "running_count"):
             if not self.order_by:
                 raise ValueError(f"{self.function} 需要 order_by（排序确定累计顺序）")
+            if not self.field.strip():
+                raise ValueError(f"{self.function} 需要 field（取值字段）")
+        if self.function == "ntile":
+            if not self.order_by:
+                raise ValueError("ntile 需要 order_by（排序确定分桶顺序）")
+        if self.function in ("first_value", "last_value"):
             if not self.field.strip():
                 raise ValueError(f"{self.function} 需要 field（取值字段）")
         for f in self.partition_by:
