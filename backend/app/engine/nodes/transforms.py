@@ -55,6 +55,10 @@ def execute_transform(cfg: TransformConfig, df: DataFrame, overlay: dict[str, An
         return _transform_conditional(cfg.conditional_rules, cfg.conditional_alias, df, overlay)
     if op == "split_rows":
         return _transform_split_rows(cfg.split_rows_field, cfg.split_rows_separator, cfg.split_rows_output, df)
+    if op == "rolling":
+        return _transform_rolling(cfg.rolling_func, cfg.rolling_field, cfg.rolling_window, cfg.rolling_min_periods, df)
+    if op == "reindex":
+        return _transform_reindex(cfg.reindex_group_by, cfg.reindex_order_by, cfg.reindex_start, cfg.reindex_alias, df)
     raise ValueError(f"未知 transform 操作: {op}")
 
 
@@ -243,6 +247,9 @@ def _init_agg(a: Aggregation, rec: dict) -> Any:
         else:
             keys = ()
         return [[keys, v]]
+    # Run63-B：product 连乘（None 跳过，全 None 返回 None；与 min/max 同策略）
+    if a.func == "product":
+        return v
     return v  # min/max 初始值
 
 
@@ -299,6 +306,9 @@ def _accum_agg(row: dict, a: Aggregation, rec: dict) -> None:
         else:
             keys = ()
         cur.append([keys, v])
+    elif a.func == "product":
+        if v is not None:
+            row[key] = v if cur is None else cur * v
 
 
 def _finalize(row: dict, aggs: list[Aggregation]) -> dict:
@@ -323,6 +333,9 @@ def _finalize(row: dict, aggs: list[Aggregation]) -> dict:
         elif a.func == "array_agg":
             # Run61-B：保留原始类型（int 还是 int，不拼字符串）；全空组返回空列表
             out[key] = out[key] if out[key] else []
+        elif a.func == "product":
+            # Run63-B：连乘结果保留 6 位小数；全 None 组返回 None
+            out[key] = round(out[key], 6) if out[key] is not None else None
         elif a.func in ("variance", "stddev"):
             # Run62-B：Welford 最终化（ddof=1 样本方差，与 Excel STDEV.S / pandas 一致）
             st = out[key]
@@ -845,5 +858,99 @@ def _transform_split_rows(field: str, separator: str, output: str, df: DataFrame
             row[output] = part
             out.append(row)
     return DataFrame.from_records(out)
+# ---------- Run63-A: rolling 滑动窗口聚合 ----------
+
+
+def _transform_rolling(
+    func: str,
+    field: str,
+    window: int,
+    min_periods: int,
+    df: DataFrame,
+) -> DataFrame:
+    """滑动窗口聚合（Run63-A）。
+
+    按输入顺序逐行计算，窗口向前（含当前行，最多取前 window-1 行）。
+    窗口内跳过 None 值；当非空值数 < min_periods 时输出 None。
+
+    func:
+      - moving_avg:   窗口内非空值之和 / 非空值个数
+      - moving_sum:   窗口内非空值之和
+      - moving_count: 窗口内非空值个数
+    不支持 partition_by（transform 级只有全帧窗口）。
+    输出列名 = f"{func}_{field}"，原帧列全部保留。
+    """
+    if not df.records:
+        return df
+
+    out_name = f"{func}_{field}"
+    records = [dict(r) for r in df.records]
+    window = max(1, window)
+    min_periods = max(1, min_periods)
+
+    for i in range(len(records)):
+        # 窗口起点：向前最多 window-1 行
+        start = max(0, i - window + 1)
+        vals = []
+        for j in range(start, i + 1):
+            v = records[j].get(field)
+            if v is not None and isinstance(v, (int, float)) and not isinstance(v, bool):
+                vals.append(v)
+
+        if len(vals) < min_periods:
+            records[i][out_name] = None
+        elif func == "moving_avg":
+            records[i][out_name] = round(sum(vals) / len(vals), 6)
+        elif func == "moving_sum":
+            records[i][out_name] = round(sum(vals), 6)
+        elif func == "moving_count":
+            records[i][out_name] = len(vals)
+
+    return DataFrame.from_records(records)
+
+
+def _transform_reindex(
+    group_by: list[str],
+    order_by: list[SortField],
+    start: int,
+    alias: str,
+    df: DataFrame,
+) -> DataFrame:
+    """Run63-E 分组重编号：为每行生成分组内连续编号。
+
+    按 group_by 分组，每组从 start 开始递增；组内按 order_by 排序后编号
+    （None 恒排最后，与 _transform_sort 同约定）。order_by 为空时按输入顺序编号。
+    group_by 为空时全表一个分组。
+    """
+    if not df.records:
+        return df
+
+    records = df.records
+
+    # 全表一个分组：直接按 order_by 排序后编号
+    if not group_by:
+        if order_by:
+            records = _transform_sort(order_by, DataFrame.from_records(records)).records
+        result = []
+        for i, rec in enumerate(records):
+            result.append({**rec, alias: start + i})
+        return DataFrame.from_records(result)
+
+    # 按 group_by 分组
+    from itertools import groupby as _groupby
+
+    def _group_key(rec: dict) -> tuple:
+        return tuple((rec.get(f) is None, rec.get(f)) for f in group_by)
+
+    sorted_records = sorted(records, key=_group_key)
+    result = []
+    for _key, group_iter in _groupby(sorted_records, key=_group_key):
+        group = list(group_iter)
+        if order_by:
+            group = _transform_sort(order_by, DataFrame.from_records(group)).records
+        for i, rec in enumerate(group):
+            result.append({**rec, alias: start + i})
+    return DataFrame.from_records(result)
+
 
 
