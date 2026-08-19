@@ -373,6 +373,14 @@ def _validate_field_answer(field: dict, value: Any) -> str | None:
         if not value.startswith("data:image/"):
             return f"「{label}」签名格式无效，需为 data URL"
 
+    elif field_type == "reference":
+        if not isinstance(value, str):
+            return f"「{label}」需要是文本"
+        # reference 值应来自来源表单的数据
+        # 简单校验：值不为空即可（详细校验需要查来源表单，太重）
+        if not value.strip():
+            return f"「{label}」请选择一个选项"
+
     elif field_type == "money":
         # value 为数字（int/float）
         if not isinstance(value, (int, float)):
