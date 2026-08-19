@@ -53,6 +53,17 @@ interface FormField {
   condition_logic?: 'and' | 'or'
 }
 
+interface FormI18nTranslation {
+  fields?: Record<string, { label?: string; placeholder?: string; description?: string }>
+  layout?: { submit_text?: string; success_message?: string }
+}
+
+interface FormI18n {
+  supported_languages: string[]
+  default_language: string
+  translations: Record<string, FormI18nTranslation>
+}
+
 interface FormLayout {
   columns?: number
   submit_text?: string
@@ -65,6 +76,7 @@ interface FormDefinition {
   description?: string
   fields: FormField[]
   layout: FormLayout
+  i18n?: FormI18n
 }
 
 /* ── 字段类型元数据 ── */
@@ -394,12 +406,18 @@ function FieldPropertyPanel({
   onUpdate,
   onDelete,
   onClose,
+  editLocale,
+  i18n,
+  onTranslationUpdate,
 }: {
   field: FormField | null
   allFields: FormField[]
   onUpdate: (patch: Partial<FormField>) => void
   onDelete: () => void
   onClose: () => void
+  editLocale?: string
+  i18n?: FormI18n
+  onTranslationUpdate?: (fieldId: string, patch: { label?: string; placeholder?: string; description?: string }) => void
 }) {
   if (!field) {
     return (
@@ -489,6 +507,57 @@ function FieldPropertyPanel({
             </>
           )}
         </div>
+
+        {/* 翻译编辑（仅非默认语言时显示） */}
+        {editLocale && editLocale !== 'zh' && field.type !== 'section' && onTranslationUpdate && (
+          <div className="flex flex-col gap-3">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent)]">
+              {editLocale === 'en' ? 'English 翻译' : `${editLocale} 翻译`}
+            </div>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-[var(--text-2)]">
+                翻译 Label
+                <span className="ml-1 text-[var(--text-3)]">（原文: {field.label}）</span>
+              </span>
+              <input
+                type="text"
+                value={i18n?.translations?.[editLocale]?.fields?.[field.id]?.label || ''}
+                onChange={(e) => onTranslationUpdate(field.id, { label: e.target.value })}
+                className="input h-8 text-[12px]"
+                placeholder={`翻译: ${field.label}`}
+              />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-[var(--text-2)]">
+                翻译 Placeholder
+                <span className="ml-1 text-[var(--text-3)]">（原文: {field.placeholder || '无'}）</span>
+              </span>
+              <input
+                type="text"
+                value={i18n?.translations?.[editLocale]?.fields?.[field.id]?.placeholder || ''}
+                onChange={(e) => onTranslationUpdate(field.id, { placeholder: e.target.value })}
+                className="input h-8 text-[12px]"
+                placeholder={`翻译: ${field.placeholder || ''}`}
+              />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-[var(--text-2)]">
+                翻译 Description
+                <span className="ml-1 text-[var(--text-3)]">（原文: {field.description || '无'}）</span>
+              </span>
+              <input
+                type="text"
+                value={i18n?.translations?.[editLocale]?.fields?.[field.id]?.description || ''}
+                onChange={(e) => onTranslationUpdate(field.id, { description: e.target.value })}
+                className="input h-8 text-[12px]"
+                placeholder={`翻译: ${field.description || ''}`}
+              />
+            </label>
+          </div>
+        )}
 
         {/* 类型特定配置 */}
         <div className="flex flex-col gap-3">
@@ -840,6 +909,7 @@ export default function FormEditorPage() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [previewMode, setPreviewMode] = useState(false)
+  const [editLocale, setEditLocale] = useState<string>('zh')
   const [activeId, setActiveId] = useState<string | null>(null)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [hasUnsaved, setHasUnsaved] = useState(false)
@@ -860,6 +930,7 @@ export default function FormEditorPage() {
             order: field.order ?? i,
           })),
           layout: def.layout || {},
+          i18n: def.i18n || undefined,
         })
       })
       .catch((e) => setError(e?.message || '加载失败'))
@@ -940,7 +1011,59 @@ export default function FormEditorPage() {
     setTimeout(scheduleSave, 0)
   }, [scheduleSave])
 
-  // 拖拽排序
+  // ── i18n 多语言操作 ──
+
+  const addLanguage = useCallback((lang: string) => {
+    setDefinition((prev) => {
+      const i18n = prev.i18n || {
+        supported_languages: ['zh'],
+        default_language: 'zh',
+        translations: {},
+      }
+      if (i18n.supported_languages.includes(lang)) return prev
+      return {
+        ...prev,
+        i18n: {
+          ...i18n,
+          supported_languages: [...i18n.supported_languages, lang],
+          translations: {
+            ...i18n.translations,
+            [lang]: { fields: {}, layout: {} },
+          },
+        },
+      }
+    })
+    setEditLocale(lang)
+    setTimeout(scheduleSave, 0)
+  }, [scheduleSave])
+
+  const updateFieldTranslation = useCallback(
+    (fieldId: string, patch: { label?: string; placeholder?: string; description?: string }) => {
+      setDefinition((prev) => {
+        if (!prev.i18n) return prev
+        const langTrans = prev.i18n.translations[editLocale] || { fields: {}, layout: {} }
+        const fieldTrans = langTrans.fields?.[fieldId] || {}
+        return {
+          ...prev,
+          i18n: {
+            ...prev.i18n,
+            translations: {
+              ...prev.i18n.translations,
+              [editLocale]: {
+                ...langTrans,
+                fields: {
+                  ...langTrans.fields,
+                  [fieldId]: { ...fieldTrans, ...patch },
+                },
+              },
+            },
+          },
+        }
+      })
+      setTimeout(scheduleSave, 0)
+    },
+    [editLocale, scheduleSave],
+  )
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -1025,6 +1148,47 @@ export default function FormEditorPage() {
           className="h-7 flex-1 bg-transparent text-[14px] font-semibold text-[var(--text)] outline-none placeholder:text-[var(--text-3)]"
           placeholder="表单标题"
         />
+
+        {/* 语言切换 Tab */}
+        {!previewMode && (
+          <div className="flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg2)] p-0.5">
+            <button
+              type="button"
+              onClick={() => setEditLocale('zh')}
+              className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                editLocale === 'zh'
+                  ? 'bg-[var(--accent)] text-white shadow-sm'
+                  : 'text-[var(--text-2)] hover:text-[var(--text)]'
+              }`}
+            >
+              中文
+            </button>
+            {definition.i18n?.supported_languages
+              .filter((l) => l !== 'zh')
+              .map((lang) => (
+                <button
+                  key={lang}
+                  type="button"
+                  onClick={() => setEditLocale(lang)}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    editLocale === lang
+                      ? 'bg-[var(--accent)] text-white shadow-sm'
+                      : 'text-[var(--text-2)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {lang === 'en' ? 'English' : lang}
+                </button>
+              ))}
+            <button
+              type="button"
+              onClick={() => addLanguage('en')}
+              className="rounded-md px-2 py-1 text-[11px] text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+              title="添加 English 语言"
+            >
+              + 语言
+            </button>
+          </div>
+        )}
 
         <div className="flex items-center gap-2">
           {/* 保存状态 */}
@@ -1125,6 +1289,9 @@ export default function FormEditorPage() {
                 onUpdate={(patch) => selectedField && updateField(selectedField.id, patch)}
                 onDelete={() => selectedField && deleteField(selectedField.id)}
                 onClose={() => setSelectedFieldId(null)}
+                editLocale={editLocale}
+                i18n={definition.i18n}
+                onTranslationUpdate={updateFieldTranslation}
               />
             </div>
           </>

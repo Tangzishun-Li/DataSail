@@ -45,6 +45,7 @@ class _Definition(BaseModel):
     """表单 definition JSON 校验结构。"""
     fields: list[_FieldDef] = Field(..., min_length=1)
     layout: dict[str, Any] = Field(default_factory=dict)
+    i18n: dict[str, Any] | None = None  # 多语言配置
 
 
 class FormCreate(BaseModel):

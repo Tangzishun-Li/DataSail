@@ -38,11 +38,30 @@ interface FormLayout {
   success_redirect?: string
 }
 
+export interface FormI18nTranslation {
+  fields?: Record<string, {
+    label?: string
+    placeholder?: string
+    description?: string
+  }>
+  layout?: {
+    submit_text?: string
+    success_message?: string
+  }
+}
+
+export interface FormI18n {
+  supported_languages: string[]
+  default_language: string
+  translations: Record<string, FormI18nTranslation>
+}
+
 export interface FormDefinition {
   title: string
   description?: string
   fields: FormField[]
   layout: FormLayout
+  i18n?: FormI18n
 }
 
 /* ── 条件逻辑求值 ── */
@@ -91,6 +110,28 @@ export function evaluateConditions(field: FormField, answers: Record<string, any
     return conditions.every((c) => evaluateSingleCondition(c, answers))
   } else {
     return conditions.some((c) => evaluateSingleCondition(c, answers))
+  }
+}
+
+/* ── i18n 字段翻译解析 ── */
+
+/**
+ * 根据 locale 和 i18n 配置，解析字段的翻译文本。
+ * 有翻译 → 用翻译；无翻译 → 用默认语言原值。
+ */
+export function resolveFieldTranslation(
+  field: FormField,
+  i18n: FormI18n | undefined,
+  locale: string | undefined,
+): FormField {
+  if (!i18n || !locale || locale === i18n.default_language) return field
+  const trans = i18n.translations?.[locale]?.fields?.[field.id]
+  if (!trans) return field
+  return {
+    ...field,
+    label: trans.label || field.label,
+    placeholder: trans.placeholder !== undefined ? trans.placeholder : field.placeholder,
+    description: trans.description !== undefined ? trans.description : field.description,
   }
 }
 
@@ -913,6 +954,8 @@ export interface FormPreviewProps {
   submitText?: string
   /** 全局错误信息（显示在按钮上方） */
   submitError?: string
+  /** 当前语言（用于 i18n 渲染），如 "zh" 或 "en" */
+  locale?: string
 }
 
 export default function FormPreview({
@@ -927,6 +970,7 @@ export default function FormPreview({
   submitting = false,
   submitText,
   submitError,
+  locale,
 }: FormPreviewProps) {
   // 内部状态：编辑器预览模式自行管理答案和页码
   const [internalAnswers, setInternalAnswers] = useState<Record<string, any>>(() => {
@@ -967,17 +1011,35 @@ export default function FormPreview({
     })
   }, [definition, answers])
 
+  // i18n 字段翻译：根据 locale 解析字段的 label/placeholder/description
+  const translatedFields = useMemo(() => {
+    if (!locale || !definition?.i18n) return visibleFields
+    return visibleFields.map((f) => resolveFieldTranslation(f, definition.i18n, locale))
+  }, [visibleFields, locale, definition?.i18n])
+
+  // i18n layout 翻译
+  const resolvedLayout = useMemo(() => {
+    if (!locale || !definition?.i18n) return definition?.layout
+    const layoutTrans = definition.i18n.translations?.[locale]?.layout
+    if (!layoutTrans) return definition?.layout
+    return {
+      ...definition?.layout,
+      ...(layoutTrans.submit_text ? { submit_text: layoutTrans.submit_text } : {}),
+      ...(layoutTrans.success_message ? { success_message: layoutTrans.success_message } : {}),
+    }
+  }, [locale, definition?.i18n, definition?.layout])
+
   // 分页计算
   const pages = useMemo(() => {
-    return splitIntoPages(visibleFields)
-  }, [visibleFields])
+    return splitIntoPages(translatedFields)
+  }, [translatedFields])
 
   const totalPages = pages.length
   const isMultiPage = totalPages > 1
   const isLastPage = currentPage === totalPages - 1
   const currentFields = isMultiPage
     ? (pages[currentPage]?.fields ?? [])
-    : visibleFields
+    : translatedFields
 
   return (
     <div className="flex h-full flex-col overflow-y-auto bg-[var(--bg0)] p-6">
@@ -1079,14 +1141,14 @@ export default function FormPreview({
               disabled={submitting}
               className="mt-6 w-full rounded-xl bg-[var(--accent)] py-2.5 text-[14px] font-medium text-white shadow-sm transition-colors hover:opacity-90 disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              {submitting ? <FormSpinner /> : (submitText || definition.layout?.submit_text || '提交')}
+              {submitting ? <FormSpinner /> : (submitText || resolvedLayout?.submit_text || '提交')}
             </button>
           ) : (
             <button
               type="button"
               className="mt-6 w-full rounded-xl bg-[var(--accent)] py-2.5 text-[14px] font-medium text-white shadow-sm transition-colors hover:opacity-90"
             >
-              {submitText || definition.layout?.submit_text || '提交'}
+              {submitText || resolvedLayout?.submit_text || '提交'}
             </button>
           )
         )}
