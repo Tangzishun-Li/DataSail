@@ -646,7 +646,7 @@ function MoneyField({ field, value, onChange, error, readOnly }: {
           onChange={(e) => {
             const raw = e.target.value.replace(/[^0-9.\-]/g, '')
             const num = parseFloat(raw)
-            onChange(isNaN(num) ? raw : num)
+            onChange(isNaN(num) ? raw : String(num))
           }}
           placeholder="0.00"
           readOnly={readOnly}
@@ -791,7 +791,7 @@ export function validate(fields: FormField[], answers: Record<string, any>): Fie
       case 'url': {
         const s = String(v)
         const schemes = cfg.schemes || ['http', 'https']
-        const pattern = schemes.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+        const pattern = (schemes as string[]).map((s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
         if (!new RegExp(`^(${pattern})://.+`).test(s)) errors[f.id] = '请输入有效的URL'
         break
       }

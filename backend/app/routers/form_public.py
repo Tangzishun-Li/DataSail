@@ -324,7 +324,7 @@ def _validate_field_answer(field: dict, value: Any) -> str | None:
         precision = config.get("precision", 2)
         if precision is not None:
             multiplier = 10 ** int(precision)
-            if round(num * multiplier) != num * multiplier:
+            if abs(round(num * multiplier) - num * multiplier) > 1e-9:
                 return f"「{label}」最多支持 {precision} 位小数"
 
     return None
