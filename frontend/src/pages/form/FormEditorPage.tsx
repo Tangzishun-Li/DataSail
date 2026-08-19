@@ -168,6 +168,13 @@ const FIELD_TYPES: Record<string, FieldTypeMeta> = {
     defaultConfig: { max_rating: 5 },
     description: '星级评分',
   },
+  signature: {
+    label: '签名',
+    icon: '✍',
+    category: '高级',
+    defaultConfig: { width: 300, height: 150, pen_color: '#000000', pen_width: 2 },
+    description: '手写签名',
+  },
   section: {
     label: '分页符',
     icon: '📄',
@@ -670,6 +677,51 @@ function FieldPropertyPanel({
                 )
               })}
             </div>
+          {field.type === 'signature' && (
+            <>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-[var(--text-2)]">画布宽度</span>
+                <input
+                  type="number"
+                  value={config.width ?? 300}
+                  onChange={(e) => onUpdate({ config: { ...config, width: Number(e.target.value) } })}
+                  className="input h-8 text-[12px]"
+                  min={100}
+                  max={800}
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-[var(--text-2)]">画布高度</span>
+                <input
+                  type="number"
+                  value={config.height ?? 150}
+                  onChange={(e) => onUpdate({ config: { ...config, height: Number(e.target.value) } })}
+                  className="input h-8 text-[12px]"
+                  min={50}
+                  max={400}
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-[var(--text-2)]">笔颜色</span>
+                <input
+                  type="color"
+                  value={config.pen_color ?? '#000000'}
+                  onChange={(e) => onUpdate({ config: { ...config, pen_color: e.target.value } })}
+                  className="h-8 w-full rounded border border-[var(--border)]"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-[var(--text-2)]">笔粗细</span>
+                <input
+                  type="number"
+                  value={config.pen_width ?? 2}
+                  onChange={(e) => onUpdate({ config: { ...config, pen_width: Number(e.target.value) } })}
+                  className="input h-8 text-[12px]"
+                  min={1}
+                  max={10}
+                />
+              </label>
+            </>
           )}
 
           {hasOptions && (
@@ -1091,6 +1143,9 @@ function PreviewField({ field }: { field: FormField }) {
           {(config.levels || ['province', 'city', 'district', 'street']).includes('street') && (
             <input type="text" disabled placeholder="街道地址" className="input flex-1 text-[12px]" />
           )}
+      {field.type === 'signature' && (
+        <div className="flex items-center justify-center rounded-[10px] border border-dashed border-[var(--border)] bg-[var(--bg2)]/50 py-8 text-[13px] text-[var(--text-3)]">
+          ✍ 签名区域（{config.width || 300} × {config.height || 150}）
         </div>
       )}
     </div>

@@ -12,6 +12,7 @@ import io
 import json
 import secrets
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -749,6 +750,73 @@ def export_responses(
         media_type="text/csv",
         headers={"Content-Disposition": f"attachment; filename=form_{form_id}_responses.csv"},
     )
+
+
+# ---------------------------------------------------------------------------
+# 签名上传
+# ---------------------------------------------------------------------------
+
+class SignatureUpload(BaseModel):
+    """签名上传请求。"""
+    field_id: str
+    data_url: str  # data:image/png;base64,...
+
+
+@router.post("/{form_id}/upload-signature", status_code=201)
+def upload_signature(
+    form_id: int,
+    body: SignatureUpload,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """POST /api/forms/{id}/upload-signature — 上传签名图片。
+
+    接收 base64 data URL，解码后存储到 uploads/signatures/{form_id}/ 目录。
+    """
+    import base64 as b64mod
+    import re as _re
+
+    form = get_owned_or_404(db, Form, form_id, user)
+
+    # 校验 data URL 格式
+    match = _re.match(r"^data:image/(png|jpeg|jpg);base64,(.+)$", body.data_url)
+    if not match:
+        raise HTTPException(400, "签名格式无效，需为 data:image/png;base64,... 或 data:image/jpeg;base64,...")
+
+    img_format = match.group(1)
+    img_data = match.group(2)
+
+    try:
+        img_bytes = b64mod.b64decode(img_data)
+    except Exception:
+        raise HTTPException(400, "签名数据解码失败")
+
+    # 存储
+    sig_dir = Path(f"uploads/signatures/{form_id}")
+    sig_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = int(datetime.now(timezone.utc).timestamp())
+    filename = f"{body.field_id}_{timestamp}.{img_format if img_format != 'jpg' else 'jpeg'}"
+    stored_path = sig_dir / filename
+    stored_path.write_bytes(img_bytes)
+
+    # 保存到 form_files
+    file_record = FormFile(
+        form_id=form.id,
+        field_id=body.field_id,
+        original_name=filename,
+        stored_path=str(stored_path),
+        mime_type=f"image/{img_format if img_format != 'jpg' else 'jpeg'}",
+        size_bytes=len(img_bytes),
+    )
+    db.add(file_record)
+    db.commit()
+    db.refresh(file_record)
+
+    return {
+        "file_id": file_record.id,
+        "field_id": body.field_id,
+        "file_path": str(stored_path),
+    }
 
 
 # ---------------------------------------------------------------------------
