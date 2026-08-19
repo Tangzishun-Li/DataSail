@@ -32,6 +32,12 @@ interface FieldOption {
   value: string
 }
 
+interface FieldCondition {
+  field_id: string
+  operator: 'eq' | 'neq' | 'contains' | 'gt' | 'lt'
+  value: any
+}
+
 interface FormField {
   id: string
   type: string
@@ -42,6 +48,8 @@ interface FormField {
   config?: Record<string, any>
   visible?: boolean
   description?: string
+  conditions?: FieldCondition[]
+  condition_logic?: 'and' | 'or'
 }
 
 interface FormLayout {
@@ -263,6 +271,11 @@ function SortableFieldCard({
           {field.required && (
             <span className="shrink-0 text-[11px] text-[var(--danger)]">*</span>
           )}
+          {(field.conditions?.length ?? 0) > 0 && (
+            <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1 py-0.5 text-[9px] font-medium text-[var(--accent)]" title="有条件显示规则">
+              条件
+            </span>
+          )}
         </div>
         <div className="text-[11px] text-[var(--text-3)]">{meta.label}</div>
       </div>
@@ -313,11 +326,13 @@ function DragOverlayCard({ field }: { field: FormField }) {
 
 function FieldPropertyPanel({
   field,
+  allFields,
   onUpdate,
   onDelete,
   onClose,
 }: {
   field: FormField | null
+  allFields: FormField[]
   onUpdate: (patch: Partial<FormField>) => void
   onDelete: () => void
   onClose: () => void
@@ -501,6 +516,18 @@ function FieldPropertyPanel({
           )}
         </div>
 
+        {/* 条件显示配置 */}
+        <div className="flex flex-col gap-3">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-3)]">条件显示</div>
+          <ConditionsEditor
+            conditions={field.conditions || []}
+            logic={field.condition_logic || 'and'}
+            allFields={allFields}
+            currentFieldId={field.id}
+            onChange={(conditions, logic) => onUpdate({ conditions, condition_logic: logic })}
+          />
+        </div>
+
         {/* 删除按钮 */}
         <button
           type="button"
@@ -599,6 +626,129 @@ function OptionsEditor({
           >
             <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M2 2l4 4M6 2l-4 4" /></svg>
           </button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/* ── 条件显示编辑器 ── */
+
+const OPERATORS: { value: FieldCondition['operator']; label: string }[] = [
+  { value: 'eq', label: '等于' },
+  { value: 'neq', label: '不等于' },
+  { value: 'contains', label: '包含' },
+  { value: 'gt', label: '大于' },
+  { value: 'lt', label: '小于' },
+]
+
+function ConditionsEditor({
+  conditions,
+  logic,
+  allFields,
+  currentFieldId,
+  onChange,
+}: {
+  conditions: FieldCondition[]
+  logic: 'and' | 'or'
+  allFields: FormField[]
+  currentFieldId: string
+  onChange: (conditions: FieldCondition[], logic: 'and' | 'or') => void
+}) {
+  // 排除当前字段自身，避免循环引用
+  const availableFields = allFields.filter((f) => f.id !== currentFieldId)
+
+  const addCondition = () => {
+    if (availableFields.length === 0) return
+    onChange(
+      [...conditions, { field_id: availableFields[0].id, operator: 'eq', value: '' }],
+      logic,
+    )
+  }
+
+  const updateCondition = (i: number, patch: Partial<FieldCondition>) => {
+    const next = conditions.map((c, j) => (j === i ? { ...c, ...patch } : c))
+    onChange(next, logic)
+  }
+
+  const removeCondition = (i: number) => {
+    onChange(conditions.filter((_, j) => j !== i), logic)
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between">
+        <span className="text-[11px] text-[var(--text-2)]">条件显示规则</span>
+        <button
+          type="button"
+          onClick={addCondition}
+          disabled={availableFields.length === 0}
+          className="text-[11px] text-[var(--accent)] hover:underline disabled:opacity-40"
+        >
+          + 添加条件
+        </button>
+      </div>
+
+      {conditions.length === 0 && (
+        <div className="rounded-lg border border-dashed border-[var(--border)] py-4 text-center text-[11px] text-[var(--text-3)]">
+          无条件限制，始终显示
+        </div>
+      )}
+
+      {conditions.length > 1 && (
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] text-[var(--text-3)]">满足</span>
+          <select
+            value={logic}
+            onChange={(e) => onChange(conditions, e.target.value as 'and' | 'or')}
+            className="input h-6 flex-1 text-[11px]"
+          >
+            <option value="and">全部条件 (AND)</option>
+            <option value="or">任一条件 (OR)</option>
+          </select>
+          <span className="text-[11px] text-[var(--text-3)]">时显示</span>
+        </div>
+      )}
+
+      {conditions.map((cond, i) => (
+        <div key={i} className="flex flex-col gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg0)] p-2">
+          <div className="flex items-center gap-1">
+            <span className="shrink-0 text-[10px] text-[var(--text-3)]">当</span>
+            <select
+              value={cond.field_id}
+              onChange={(e) => updateCondition(i, { field_id: e.target.value })}
+              className="input h-6 flex-1 text-[11px]"
+            >
+              {availableFields.map((f) => (
+                <option key={f.id} value={f.id}>{f.label}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => removeCondition(i)}
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-3)] hover:bg-red-500/10 hover:text-red-400"
+            >
+              <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M2 2l4 4M6 2l-4 4" /></svg>
+            </button>
+          </div>
+          <div className="flex items-center gap-1">
+            <select
+              value={cond.operator}
+              onChange={(e) => updateCondition(i, { operator: e.target.value as FieldCondition['operator'] })}
+              className="input h-6 w-20 text-[11px]"
+            >
+              {OPERATORS.map((op) => (
+                <option key={op.value} value={op.value}>{op.label}</option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={cond.value ?? ''}
+              onChange={(e) => updateCondition(i, { value: e.target.value })}
+              className="input h-6 flex-1 text-[11px]"
+              placeholder="值"
+            />
+          </div>
         </div>
       ))}
     </div>
@@ -1032,6 +1182,7 @@ export default function FormEditorPage() {
             <div className="w-[280px] shrink-0 border-l border-[var(--border)] bg-[var(--bg-card)]">
               <FieldPropertyPanel
                 field={selectedField}
+                allFields={definition.fields}
                 onUpdate={(patch) => selectedField && updateField(selectedField.id, patch)}
                 onDelete={() => selectedField && deleteField(selectedField.id)}
                 onClose={() => setSelectedFieldId(null)}
