@@ -1169,3 +1169,39 @@ export interface ScheduleCalendar {
   days: ScheduleCalendarDay[]
   next_runs: ScheduleCalendarNextRun[]
 }
+
+// Run65-P1-6 表单管理类型
+export interface FormListItem {
+  id: number
+  name: string
+  title: string
+  description: string
+  definition: { fields: { id: string; type: string; label: string; [k: string]: any }[]; layout: Record<string, any> }
+  status: 'draft' | 'published' | 'closed'
+  settings: Record<string, any>
+  theme: string
+  linked_flow_id: number | null
+  created_at: string
+  updated_at: string | null
+  published_at: string | null
+  closed_at: string | null
+  response_count: number
+  share_count: number
+}
+
+export interface FormShareItem {
+  id: number
+  token_prefix: string
+  expires_at: string | null
+  max_views: number
+  view_count: number
+  created_at: string
+}
+
+export interface FormResponseItem {
+  id: number
+  answers: Record<string, any>
+  files: Record<string, any> | null
+  status: string
+  created_at: string
+}
