@@ -22,6 +22,9 @@ import type {
   RowChangeThresholdSettings,
   RunDiff,
   ScheduleItem,
+  FormListItem,
+  FormShareItem,
+  FormResponseItem,
   SecuritySettings,
   SessionSettings,
   ScheduleRun,
@@ -1611,4 +1614,44 @@ export const metaApi = {
   get: () => api<AppMeta>('/api/meta'),
   /** 未配置更新源 → 501；上游异常 → 502（均抛 ApiError，detail 可直接展示） */
   updates: () => api<UpdateInfo>('/api/meta/updates'),
+}
+
+/** Run65-P1-6 表单管理 API */
+export const formsApi = {
+  list: (params?: { status?: string; q?: string; page?: number; page_size?: number }) => {
+    const sp = new URLSearchParams()
+    if (params?.status) sp.set('status', params.status)
+    if (params?.q) sp.set('q', params.q)
+    if (params?.page) sp.set('page', String(params.page))
+    if (params?.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return api<{ total: number; items: FormListItem[] }>(`/api/forms${qs ? '?' + qs : ''}`)
+  },
+  get: (id: number) => api<FormListItem>(`/api/forms/${id}`),
+  create: (body: { name: string; title: string; description?: string; definition: any; settings?: any; theme?: string }) =>
+    api<{ id: number; name: string; title: string; status: string; created_at: string }>('/api/forms', { method: 'POST', body: JSON.stringify(body) }),
+  update: (id: number, body: Record<string, any>) =>
+    api<FormListItem>(`/api/forms/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  delete: (id: number) =>
+    api<void>(`/api/forms/${id}`, { method: 'DELETE' }),
+  publish: (id: number) =>
+    api<{ id: number; status: string; published_at: string; share_token: string }>(`/api/forms/${id}/publish`, { method: 'POST' }),
+  close: (id: number) =>
+    api<{ id: number; status: string; closed_at: string }>(`/api/forms/${id}/close`, { method: 'POST' }),
+  reopen: (id: number) =>
+    api<{ id: number; status: string }>(`/api/forms/${id}/reopen`, { method: 'POST' }),
+  createShare: (id: number, body?: { expires_at?: string; max_views?: number }) =>
+    api<FormShareItem>(`/api/forms/${id}/share`, { method: 'POST', body: JSON.stringify(body || {}) }),
+  listShares: (id: number) =>
+    api<{ items: FormShareItem[] }>(`/api/forms/${id}/shares`),
+  revokeShare: (id: number, shareId: number) =>
+    api<void>(`/api/forms/${id}/shares/${shareId}`, { method: 'DELETE' }),
+  listResponses: (id: number, params?: { page?: number; page_size?: number }) => {
+    const sp = new URLSearchParams()
+    if (params?.page) sp.set('page', String(params.page))
+    if (params?.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return api<{ total: number; items: FormResponseItem[] }>(`/api/forms/${id}/responses${qs ? '?' + qs : ''}`)
+  },
+  exportCsvUrl: (id: number) => `${apiBase}/api/forms/${id}/responses/export?format=csv`,
 }
