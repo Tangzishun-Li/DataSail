@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { getApiBase } from '../api/client'
-import FormPreview, { validate, splitIntoPages, evaluateConditions, type FormDefinition } from '../components/FormPreview'
+import FormPreview, { validate, splitIntoPages, evaluateConditions, detectLocale, type FormDefinition } from '../components/FormPreview'
 
 /* ── Logo（品牌一致性） ── */
 function Logo() {
@@ -41,6 +41,31 @@ export default function FormFillPage() {
   const [submitted, setSubmitted] = useState(false)
   const [submitError, setSubmitError] = useState('')
   const [currentPage, setCurrentPage] = useState(0)
+  const [locale, setLocale] = useState('zh')
+
+  // P4-6: 从 URL 参数检测 locale
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const urlLang = params.get('lang')
+    if (urlLang) setLocale(urlLang)
+  }, [])
+
+  // P4-6: 表单加载后根据 supported_languages 自动检测 locale
+  useEffect(() => {
+    if (!formDef?.supported_languages?.length) return
+    const detected = detectLocale(formDef.supported_languages, formDef.default_language || 'zh')
+    const params = new URLSearchParams(window.location.search)
+    const urlLang = params.get('lang')
+    if (!urlLang) setLocale(detected)
+  }, [formDef])
+
+  // P4-6: 切换语言时更新 URL 参数
+  const handleLocaleChange = useCallback((lang: string) => {
+    setLocale(lang)
+    const url = new URL(window.location.href)
+    url.searchParams.set('lang', lang)
+    window.history.replaceState({}, '', url.toString())
+  }, [])
 
   // 加载表单定义
   useEffect(() => {
@@ -227,6 +252,8 @@ export default function FormFillPage() {
             submitting={submitting}
             submitText={formDef?.layout?.submit_text || '提交'}
             submitError={submitError}
+            locale={locale}
+            onLocaleChange={handleLocaleChange}
           />
         </div>
       </main>
