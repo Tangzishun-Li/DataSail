@@ -1,4 +1,4 @@
-// Run65-P1-3：公开表单填写页（无登录，响应式 JSON→React 渲染器）
+// Run65-P2-3：多页表单填写页（section 分页 + 进度条 + 前进/后退导航）
 // 路由：/form/:token → FormFillPage
 // API：GET /form/{token} → 表单定义 | POST /form/{token}/responses → 提交回复
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -106,7 +106,6 @@ function evaluateConditions(field: FormField, answers: Record<string, any>): boo
 }
 
 /* ── Logo（品牌一致性） ── */
-
 function Logo() {
   return (
     <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-[var(--accent)] to-[var(--accent-dim)] shadow-[0_0_0_1px_rgba(59,130,246,0.35),0_2px_8px_rgba(59,130,246,0.25)]">
@@ -115,6 +114,28 @@ function Logo() {
         <path d="M3 21 L21 21" stroke="#fff" strokeWidth="2" strokeLinecap="round" opacity="0.6" />
       </svg>
     </span>
+  )
+}
+
+/* ── 进度条组件 ── */
+
+function ProgressBar({ current, total }: { current: number; total: number }) {
+  const pct = total > 0 ? Math.round(((current + 1) / total) * 100) : 0
+  return (
+    <div className="mb-6">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-[13px] font-medium text-[var(--text-2)]">
+          第 {current + 1} / {total} 步
+        </span>
+        <span className="text-[12px] text-[var(--text-3)]">{pct}%</span>
+      </div>
+      <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg2)]">
+        <div
+          className="h-full rounded-full bg-gradient-to-r from-[var(--accent)] to-[var(--accent-dim)] transition-all duration-500 ease-out"
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+    </div>
   )
 }
 
@@ -428,6 +449,7 @@ function validate(fields: FormField[], answers: Record<string, any>): FieldError
   const errors: FieldErrors = {}
   for (const f of fields) {
     if (f.visible === false) continue
+    if (f.type === 'section') continue // section 不需要校验
     const v = answers[f.id]
     // 必填
     if (f.required) {
@@ -505,6 +527,43 @@ function Spinner() {
   )
 }
 
+/* ── 分页逻辑：按 section 字段拆分页面 ── */
+
+interface FormPage {
+  title: string
+  fields: FormField[]
+}
+
+function splitIntoPages(fields: FormField[]): FormPage[] {
+  const pages: FormPage[] = []
+  let currentFields: FormField[] = []
+
+  for (const field of fields) {
+    if (field.type === 'section') {
+      // section 前的内容为一页
+      if (currentFields.length > 0) {
+        pages.push({ title: '', fields: currentFields })
+      }
+      // section 自身开启新页
+      currentFields = []
+    } else {
+      currentFields.push(field)
+    }
+  }
+
+  // 最后一页
+  if (currentFields.length > 0) {
+    pages.push({ title: '', fields: currentFields })
+  }
+
+  // 如果没有任何 section，整个表单为一页
+  if (pages.length === 0) {
+    pages.push({ title: '', fields: fields.filter(f => f.type !== 'section') })
+  }
+
+  return pages
+}
+
 /* ── 主组件 ── */
 
 export default function FormFillPage() {
@@ -518,6 +577,7 @@ export default function FormFillPage() {
   const [submitting, setSubmitting] = useState(false)
   const [submitted, setSubmitted] = useState(false)
   const [submitError, setSubmitError] = useState('')
+  const [currentPage, setCurrentPage] = useState(0)
 
   // 加载表单定义
   useEffect(() => {
@@ -555,6 +615,15 @@ export default function FormFillPage() {
     return () => { cancelled = true }
   }, [token])
 
+  // 分页计算
+  const pages = useMemo(() => {
+    const allFields = (formDef?.fields ?? []).filter(f => f.visible !== false)
+    return splitIntoPages(allFields)
+  }, [formDef])
+
+  const totalPages = pages.length
+  const isMultiPage = totalPages > 1
+
   const updateAnswer = useCallback((fieldId: string, value: any) => {
     setAnswers((prev) => ({ ...prev, [fieldId]: value }))
     // 清除该字段的错误
@@ -576,13 +645,56 @@ export default function FormFillPage() {
     })
   }, [formDef, answers])
 
+  // 校验当前页的字段
+  const validateCurrentPage = useCallback((): boolean => {
+    if (!isMultiPage) return true
+    const pageFields = pages[currentPage]?.fields ?? []
+    const pageErrors = validate(pageFields, answers)
+    setErrors(pageErrors)
+    return Object.keys(pageErrors).length === 0
+  }, [isMultiPage, pages, currentPage, answers])
+
+  // 下一页
+  const goNext = useCallback(() => {
+    if (!validateCurrentPage()) {
+      // 滚动到第一个错误字段
+      const pageFields = pages[currentPage]?.fields ?? []
+      const firstErrId = pageFields.find(f => errors[f.id])?.id
+      const el = document.getElementById(`field-${firstErrId}`)
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      return
+    }
+    if (currentPage < totalPages - 1) {
+      setCurrentPage(prev => prev + 1)
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    }
+  }, [validateCurrentPage, pages, currentPage, errors, totalPages])
+
+  // 上一页
+  const goPrev = useCallback(() => {
+    if (currentPage > 0) {
+      setCurrentPage(prev => prev - 1)
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    }
+  }, [currentPage])
+
   const handleSubmit = useCallback(async () => {
     if (!formDef || !token) return
-    // 校验
-    const errs = validate(visibleFields, answers)
+    // 校验所有页
+    const allFields = (formDef.fields ?? []).filter(f => f.visible !== false && f.type !== 'section')
+    const errs = validate(allFields, answers)
     setErrors(errs)
     if (Object.keys(errs).length > 0) {
-      // 滚动到第一个错误字段
+      // 找到第一个错误所在的页
+      const firstErrField = allFields.find(f => errs[f.id])
+      if (firstErrField && isMultiPage) {
+        for (let i = 0; i < pages.length; i++) {
+          if (pages[i].fields.some(f => f.id === firstErrField.id)) {
+            setCurrentPage(i)
+            break
+          }
+        }
+      }
       const firstErrId = Object.keys(errs)[0]
       const el = document.getElementById(`field-${firstErrId}`)
       el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -619,7 +731,7 @@ export default function FormFillPage() {
     } finally {
       setSubmitting(false)
     }
-  }, [formDef, token, answers, visibleFields])
+  }, [formDef, token, answers, isMultiPage, pages])
 
   /* ── 渲染 ── */
 
@@ -676,6 +788,8 @@ export default function FormFillPage() {
   const title = formDef?.title || '表单'
   const description = formDef?.description || ''
   const submitText = formDef?.layout?.submit_text || '提交'
+  const isLastPage = currentPage === totalPages - 1
+  const currentFields = isMultiPage ? (pages[currentPage]?.fields ?? []) : (formDef?.fields ?? []).filter(f => f.visible !== false)
 
   return (
     <div className="flex min-h-screen flex-col bg-[var(--bg0)]">
@@ -698,9 +812,12 @@ export default function FormFillPage() {
             )}
           </div>
 
+          {/* 进度条（仅多页时显示） */}
+          {isMultiPage && <ProgressBar current={currentPage} total={totalPages} />}
+
           {/* 字段列表 */}
           <div className="flex flex-col gap-5">
-            {visibleFields.map((field) => (
+            {currentFields.map((field) => (
               <div
                 key={field.id}
                 id={`field-${field.id}`}
@@ -720,21 +837,63 @@ export default function FormFillPage() {
             ))}
           </div>
 
-          {/* 提交按钮 */}
+          {/* 导航按钮 */}
           <div className="mt-8 flex flex-col items-center gap-3">
             {submitError && (
               <div className="w-full rounded-xl border border-[var(--danger)] bg-[var(--danger-soft)] px-4 py-3 text-[13px] text-[var(--danger)]">
                 {submitError}
               </div>
             )}
-            <button
-              type="button"
-              onClick={handleSubmit}
-              disabled={submitting}
-              className="w-full rounded-xl bg-[var(--accent)] px-6 py-3 text-[15px] font-semibold text-white shadow-[0_4px_16px_rgba(59,130,246,0.35)] transition-all duration-150 hover:bg-[var(--accent-hover)] hover:shadow-[0_6px_24px_rgba(59,130,246,0.45)] active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed sm:w-auto sm:px-12"
-            >
-              {submitting ? <Spinner /> : submitText}
-            </button>
+
+            {isMultiPage ? (
+              <div className="flex w-full items-center justify-between gap-4">
+                {/* 上一步 */}
+                <button
+                  type="button"
+                  onClick={goPrev}
+                  disabled={currentPage === 0}
+                  className="flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg1)] px-6 py-3 text-[14px] font-medium text-[var(--text-2)] transition-all duration-150 hover:border-[var(--border-strong)] hover:text-[var(--text)] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+                    <path d="M15 18l-6-6 6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  上一步
+                </button>
+
+                {/* 下一步 / 提交 */}
+                {isLastPage ? (
+                  <button
+                    type="button"
+                    onClick={handleSubmit}
+                    disabled={submitting}
+                    className="flex items-center gap-2 rounded-xl bg-[var(--accent)] px-6 py-3 text-[14px] font-semibold text-white shadow-[0_4px_16px_rgba(59,130,246,0.35)] transition-all duration-150 hover:bg-[var(--accent-hover)] hover:shadow-[0_6px_24px_rgba(59,130,246,0.45)] active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed"
+                  >
+                    {submitting ? <Spinner /> : submitText}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={goNext}
+                    className="flex items-center gap-2 rounded-xl bg-[var(--accent)] px-6 py-3 text-[14px] font-semibold text-white shadow-[0_4px_16px_rgba(59,130,246,0.35)] transition-all duration-150 hover:bg-[var(--accent-hover)] hover:shadow-[0_6px_24px_rgba(59,130,246,0.45)] active:scale-[0.98]"
+                  >
+                    下一步
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+                      <path d="M9 18l6-6-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+            ) : (
+              /* 单页模式：直接提交按钮 */
+              <button
+                type="button"
+                onClick={handleSubmit}
+                disabled={submitting}
+                className="w-full rounded-xl bg-[var(--accent)] px-6 py-3 text-[15px] font-semibold text-white shadow-[0_4px_16px_rgba(59,130,246,0.35)] transition-all duration-150 hover:bg-[var(--accent-hover)] hover:shadow-[0_6px_24px_rgba(59,130,246,0.45)] active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed sm:w-auto sm:px-12"
+              >
+                {submitting ? <Spinner /> : submitText}
+              </button>
+            )}
           </div>
 
           {/* 底部留白（手机端安全区） */}
