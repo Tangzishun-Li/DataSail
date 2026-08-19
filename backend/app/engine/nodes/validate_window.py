@@ -281,6 +281,8 @@ def execute_window(cfg: WindowConfig, df: DataFrame) -> DataFrame:
     checked_fields = list(cfg.partition_by) + [o.field for o in cfg.order_by]
     if cfg.function in ("lag", "lead") and cfg.field.strip():
         checked_fields.append(cfg.field)
+    if cfg.function in ("running_sum", "running_avg", "running_count") and cfg.field.strip():
+        checked_fields.append(cfg.field)
     unknown = [f for f in checked_fields if f not in known]
     if unknown:
         raise ValueError(
@@ -302,7 +304,7 @@ def execute_window(cfg: WindowConfig, df: DataFrame) -> DataFrame:
 
     cmp_fn = _window_cmp(cfg.order_by)
     fn = cfg.function
-    # lag/lead 的取值字段：显式 field 优先，否则取第一个排序字段
+    # lag/lead/running_* 的取值字段：显式 field 优先，否则取第一个排序字段
     value_field = cfg.field.strip() or (cfg.order_by[0].field if cfg.order_by else "")
 
     values: dict[int, Any] = {}
@@ -326,9 +328,23 @@ def execute_window(cfg: WindowConfig, df: DataFrame) -> DataFrame:
                     rank = pos + 1 if fn == "rank" else rank + 1
                 values[rows[k][0]] = rank
                 prev_k = k
-        else:  # lag / lead
+        elif fn in ("lag", "lead"):
             off = cfg.offset
             for pos, k in enumerate(idx_sorted):
                 j = pos - off if fn == "lag" else pos + off
                 values[rows[k][0]] = rows[idx_sorted[j]][1].get(value_field) if 0 <= j < n else cfg.default
+        else:  # running_sum / running_avg / running_count
+            running_sum = 0.0
+            running_count = 0
+            for pos, k in enumerate(idx_sorted):
+                val = rows[k][1].get(value_field)
+                if val is not None and isinstance(val, (int, float)):
+                    running_sum += float(val)
+                    running_count += 1
+                if fn == "running_sum":
+                    values[rows[k][0]] = running_sum
+                elif fn == "running_avg":
+                    values[rows[k][0]] = running_sum / running_count if running_count else None
+                else:  # running_count
+                    values[rows[k][0]] = running_count
     return DataFrame.from_records([{**rec, cfg.alias: values[i]} for i, rec in enumerate(df.records)])

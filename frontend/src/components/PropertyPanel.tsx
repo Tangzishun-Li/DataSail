@@ -3473,13 +3473,16 @@ function ConditionalEditor({
 
 /* ---------- 窗口函数节点（Run 16 E2） ---------- */
 
-const WINDOW_FUNCTIONS = ['row_number', 'rank', 'dense_rank', 'lag', 'lead']
+const WINDOW_FUNCTIONS = ['row_number', 'rank', 'dense_rank', 'lag', 'lead', 'running_sum', 'running_avg', 'running_count']
 const WINDOW_FUNC_LABELS: Record<string, string> = {
   row_number: '编号 row_number（1,2,3…）',
   rank: '排名 rank（并列跳号）',
   dense_rank: '排名 dense_rank（并列不跳号）',
   lag: '前一行 lag（环比昨日）',
   lead: '后一行 lead',
+  running_sum: '累计求和 running_sum',
+  running_avg: '累计平均 running_avg',
+  running_count: '累计计数 running_count',
 }
 
 interface WindowOrderRow {
@@ -3577,6 +3580,8 @@ function WindowEditor({
 }) {
   const fn = cfg.function ?? 'row_number'
   const isLagLead = fn === 'lag' || fn === 'lead'
+  const isCumulative = fn === 'running_sum' || fn === 'running_avg' || fn === 'running_count'
+  const needsField = isLagLead || isCumulative
   const orderBy: WindowOrderRow[] = cfg.order_by ?? []
   const updateOrder = (i: number, patch: Partial<WindowOrderRow>) => {
     const next = orderBy.map((s, idx) => (idx === i ? { ...s, ...patch } : s))
@@ -3669,8 +3674,17 @@ function WindowEditor({
           </div>
         </>
       )}
+      {isCumulative && (
+        <FieldPicker
+          label="取值字段（必填）"
+          value={cfg.field ?? ''}
+          onChange={(v) => patchCfg({ field: v })}
+          options={upstreamFields}
+          placeholder="要累计的数值字段"
+        />
+      )}
       <div className="rounded-md border border-[#f97316]/30 bg-[#f97316]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-warn)]">
-        典型用法：分组 TopN = row_number 分区排序后接「数据转换 · 分页」；环比 = lag 按日期排序取上一行销量。
+        典型用法：分组 TopN = row_number 分区排序后接「数据转换 · 分页」；环比 = lag 按日期排序取上一行销量；累计销售 = running_sum 按日期排序取值字段累加。
       </div>
     </>
   )

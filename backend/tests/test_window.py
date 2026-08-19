@@ -443,3 +443,129 @@ def test_api_save_window_two_inputs_422(client):
     r = client.post("/api/flows", json={"name": "双输入窗口", "description": "", "dsl": dsl}, headers=_auth(token))
     assert r.status_code == 422, r.text
     assert "输入端口" in r.json()["detail"]
+
+
+# ---------- running_sum / running_avg / running_count ----------
+
+def test_window_running_sum_basic():
+    """基本累计求和：按 sales 升序排序，逐行累加（输出保持输入行序）。"""
+    df = _df([
+        {"id": 1, "sales": 10}, {"id": 2, "sales": 30},
+        {"id": 3, "sales": 20}, {"id": 4, "sales": 50},
+    ])
+    out = execute_window(WindowConfig(
+        function="running_sum", field="sales",
+        order_by=[{"field": "sales", "direction": "asc"}], alias="cum_sum",
+    ), df)
+    # 输入行序不变
+    assert [r["sales"] for r in out.records] == [10, 30, 20, 50]
+    # 排序后: 10(idx0)→20(idx2)→30(idx1)→50(idx3); 累计: 10→30→60→110
+    # 映射回输入行序: idx0=10, idx1=60, idx2=30, idx3=110
+    assert [r["cum_sum"] for r in out.records] == [10.0, 60.0, 30.0, 110.0]
+
+
+def test_window_running_sum_partition():
+    """分区重置：每组独立累计。"""
+    df = _df([
+        {"product": "A", "sales": 10}, {"product": "B", "sales": 99},
+        {"product": "A", "sales": 30}, {"product": "B", "sales": 50},
+        {"product": "A", "sales": 20},
+    ])
+    out = execute_window(WindowConfig(
+        function="running_sum", field="sales", partition_by=["product"],
+        order_by=[{"field": "sales", "direction": "asc"}], alias="cum",
+    ), df)
+    # 行序 = 输入行序
+    assert [r["sales"] for r in out.records] == [10, 99, 30, 50, 20]
+    # A 排序: 10→20→30, 累计: 10→30→60; B 排序: 50→99, 累计: 50→149
+    # 映射回输入行序: (A,10,10),(B,99,149),(A,30,60),(B,50,50),(A,20,30)
+    assert [(r["product"], r["sales"], r["cum"]) for r in out.records] == [
+        ("A", 10, 10.0), ("B", 99, 149.0), ("A", 30, 60.0), ("B", 50, 50.0), ("A", 20, 30.0),
+    ]
+
+
+def test_window_running_avg_basic():
+    """基本累计平均：求和 / 计数。"""
+    df = _df([
+        {"id": 1, "v": 10}, {"id": 2, "v": 30},
+        {"id": 3, "v": 20}, {"id": 4, "v": 50},
+    ])
+    out = execute_window(WindowConfig(
+        function="running_avg", field="v",
+        order_by=[{"field": "v", "direction": "asc"}], alias="avg",
+    ), df)
+    # 排序: 10→20→30→50; 累计平均: 10→15→20→27.5
+    # 映射回输入行序: idx0=10, idx1=20, idx2=15, idx3=27.5
+    assert [r["avg"] for r in out.records] == [10.0, 20.0, 15.0, 27.5]
+
+
+def test_window_running_count_basic():
+    """累计计数：等价于 row_number 但语义不同（按分区重置）。"""
+    df = _df([
+        {"product": "A", "v": 10}, {"product": "B", "v": 99},
+        {"product": "A", "v": 30}, {"product": "B", "v": 50},
+    ])
+    out = execute_window(WindowConfig(
+        function="running_count", field="v", partition_by=["product"],
+        order_by=[{"field": "v", "direction": "asc"}], alias="cnt",
+    ), df)
+    # A 排序: 10→30, 计数: 1→2; B 排序: 50→99, 计数: 1→2
+    # 映射回输入行序: (A,10,1),(B,99,2),(A,30,2),(B,50,1)
+    assert [r["cnt"] for r in out.records] == [1, 2, 2, 1]
+
+
+def test_window_running_sum_no_order_by_error():
+    """缺少 order_by 报错。"""
+    with pytest.raises(ValueError, match="order_by"):
+        WindowConfig(function="running_sum", field="v", order_by=[], alias="x")
+
+
+def test_window_running_sum_no_field_error():
+    """缺少 field 报错。"""
+    with pytest.raises(ValueError, match="field"):
+        WindowConfig(function="running_sum", field="", order_by=[{"field": "v"}], alias="x")
+
+
+def test_window_running_sum_with_null():
+    """null 值跳过（不参与累计求和/平均），null 行输出当前累计值。"""
+    df = _df([
+        {"id": 1, "v": 10}, {"id": 2, "v": None},
+        {"id": 3, "v": 20}, {"id": 4, "v": None},
+    ])
+    out = execute_window(WindowConfig(
+        function="running_sum", field="v",
+        order_by=[{"field": "v", "direction": "asc"}], alias="cum",
+    ), df)
+    # 排序: 10(idx0)→20(idx2)→None(idx1)→None(idx3) (None 恒排最后)
+    # 累计: 10→30→30→30 (null 不参与累加但行仍输出当前累计值)
+    assert [r["cum"] for r in out.records] == [10.0, 30.0, 30.0, 30.0]
+
+
+def test_window_running_sum_empty_frame():
+    """空帧行数为 0，field 需存在于 schema 中才能通过校验。"""
+    from app.engine.dsl import ColumnSchema
+    df = DataFrame(schema=[ColumnSchema(name="v", type="integer")], records=[])
+    out = execute_window(WindowConfig(
+        function="running_sum", field="v",
+        order_by=[{"field": "v"}], alias="cum",
+    ), df)
+    assert len(out.records) == 0
+    assert out.row_count == 0
+
+
+def test_api_save_running_sum_flow(client):
+    """API 保存 running_sum 流程：校验通过、试运行输出正确。"""
+    token = _login(client)
+    dsl = _window_dsl({
+        "function": "running_sum", "field": "sales",
+        "order_by": [{"field": "sales", "direction": "asc"}], "alias": "cum_sales",
+    })
+    r = client.post("/api/flows", json={"name": "累计销售", "description": "", "dsl": dsl}, headers=_auth(token))
+    assert r.status_code == 201, r.text
+    flow_id = r.json()["id"]
+    # 试运行验证：常量 sales=10 → 累计求和 → cum_sales=10.0
+    r2 = client.post(f"/api/flows/{flow_id}/debug-run", json={"params": {}}, headers=_auth(token))
+    assert r2.status_code == 200, r2.text
+    rec = r2.json()["output"]["records"][0]
+    assert rec["cum_sales"] == 10.0
+    assert rec["sales"] == 10
