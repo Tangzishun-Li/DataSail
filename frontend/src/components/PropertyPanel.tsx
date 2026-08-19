@@ -4615,7 +4615,7 @@ function ChartEditor({
 
 /* ---------- 数据校验节点（E1） ---------- */
 
-const VALIDATE_RULE_TYPES = ['not_null', 'type', 'range', 'enum', 'regex', 'unique', 'min_length', 'max_length', 'email', 'phone', 'url']
+const VALIDATE_RULE_TYPES = ['not_null', 'type', 'range', 'enum', 'regex', 'unique', 'min_length', 'max_length', 'email', 'phone', 'url', 'positive', 'negative']
 const VALIDATE_RULE_LABELS: Record<string, string> = {
   not_null: '非空 not_null',
   type: '类型 type',
@@ -4628,6 +4628,8 @@ const VALIDATE_RULE_LABELS: Record<string, string> = {
   email: '邮箱格式 email',
   phone: '电话格式 phone',
   url: 'URL格式 url',
+  positive: '严格正数 positive',
+  negative: '严格负数 negative',
 }
 const VALIDATE_EXPECT_TYPES = ['integer', 'float', 'string', 'boolean']
 const VALIDATE_EXPECT_LABELS: Record<string, string> = {
