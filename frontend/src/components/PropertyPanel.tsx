@@ -2550,7 +2550,7 @@ function JoinEditor({
 
 /* ---------- 转换节点 ---------- */
 
-const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample', 'pivot', 'unpivot', 'flatten', 'fill']
+const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample', 'pivot', 'unpivot', 'flatten', 'fill', 'conditional']
 const OP_LABELS: Record<string, string> = {
   filter: '过滤 filter',
   map: '字段映射 map',
@@ -2564,6 +2564,7 @@ const OP_LABELS: Record<string, string> = {
   unpivot: '列转行 unpivot',
   flatten: '展开嵌套 flatten',
   fill: '空值填充 fill',
+  conditional: '条件赋值 conditional',
 }
 
 /* Run60-A：聚合函数白名单（与 backend/app/engine/dsl.py Aggregation.func 对齐） */
@@ -2851,6 +2852,9 @@ function TransformEditor({
       )}
       {op === 'fill' && (
         <FillEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
+      )}
+      {op === 'conditional' && (
+        <ConditionalEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
       )}
     </>
   )
@@ -3337,6 +3341,116 @@ function FillEditor({
         </div>
       )}
       <div className="hint">整列级空值填充：value 填常量、ffill 沿前值、bfill 沿后值、mean/median 用列统计值；支持多列，行序不变。</div>
+    </div>
+  )
+}
+
+/* ---------- Run61-C：条件赋值 conditional 编辑器 ---------- */
+
+function ConditionalEditor({
+  cfg,
+  patchCfg,
+  upstreamFields,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  upstreamFields: string[]
+}) {
+  const rules = (cfg.conditional_rules ?? []) as Array<Record<string, any>>
+  const alias = (cfg.conditional_alias ?? 'condition') as string
+  const setRule = (i: number, p: Record<string, any>) => {
+    const next = rules.map((r, idx) => (idx === i ? { ...r, ...p } : r))
+    patchCfg({ conditional_rules: next })
+  }
+  const addRule = () => patchCfg({ conditional_rules: [...rules, { when: '', then: '' }] })
+  const removeRule = (i: number) => patchCfg({ conditional_rules: rules.filter((_: any, idx: number) => idx !== i) })
+  const err = rules.length === 0 ? '至少添加一条条件规则' : null
+  const exprHelper = useMemo(
+    () => ({ fields: upstreamFields, functions: EXPR_FUNCTIONS }),
+    [upstreamFields]
+  )
+
+  return (
+    <div className="space-y-2">
+      <Input
+        label="输出列名 alias"
+        value={alias}
+        onChange={(v) => patchCfg({ conditional_alias: v || 'condition' })}
+        mono
+        testid="conditional-alias"
+        placeholder="condition"
+        hint="结果写入此列名，默认 condition"
+      />
+      {rules.map((r: { when?: string; then?: any; else?: any }, i: number) => {
+        const whenEmpty = !String(r.when ?? '').trim()
+        return (
+          <div key={i} className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2 space-y-2">
+            <div className="flex items-center gap-1.5">
+              <span className="label !mb-0 shrink-0">when</span>
+              <input
+                className="input min-w-0 flex-1 font-mono text-xs"
+                placeholder="如 amount > 1000"
+                value={r.when ?? ''}
+                onChange={(e) => setRule(i, { when: e.target.value })}
+                data-testid={`conditional-when-${i}`}
+              />
+              <button
+                onClick={() => removeRule(i)}
+                className="btn btn-danger px-2 py-1 text-[11px] self-end"
+                aria-label={`移除条件规则 ${i + 1}`}
+              >
+                删
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="label !mb-0 shrink-0">then</span>
+              <input
+                className="input min-w-0 flex-1 font-mono text-xs"
+                placeholder={'如 "高" 或 3'}
+                value={r.then ?? ''}
+                onChange={(e) => setRule(i, { then: e.target.value })}
+                data-testid={`conditional-then-${i}`}
+              />
+            </div>
+            {i === rules.length - 1 && (
+              <div className="flex items-center gap-1.5">
+                <span className="label !mb-0 shrink-0">else</span>
+                <input
+                  className="input min-w-0 flex-1 font-mono text-xs"
+                  placeholder="默认值（不填 = None）"
+                  value={(r as any).else ?? ''}
+                  onChange={(e) => setRule(i, { else: e.target.value })}
+                  data-testid={`conditional-else-${i}`}
+                />
+              </div>
+            )}
+            {whenEmpty && (
+              <div className="flex items-center gap-1 text-[11px] text-[var(--text-danger)]" data-testid={`conditional-error-${i}`}>
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" className="shrink-0">
+                  <circle cx="5" cy="5" r="4" stroke="currentColor" strokeWidth="1.1" />
+                  <path d="M5 3v2.4" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+                  <circle cx="5" cy="7" r="0.7" fill="currentColor" />
+                </svg>
+                when 条件不能为空
+              </div>
+            )}
+          </div>
+        )
+      })}
+      <button onClick={addRule} className="btn w-full justify-center text-[11px]" data-testid="conditional-add-rule">
+        + 添加条件规则
+      </button>
+      {err && (
+        <div className="flex items-center gap-1 text-[11px] text-[var(--text-danger)]" data-testid="conditional-error">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" className="shrink-0">
+            <circle cx="5" cy="5" r="4" stroke="currentColor" strokeWidth="1.1" />
+            <path d="M5 3v2.4" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+            <circle cx="5" cy="7" r="0.7" fill="currentColor" />
+          </svg>
+          {err}
+        </div>
+      )}
+      <div className="hint">条件赋值：按顺序匹配 when 表达式，首个命中写 then 值到输出列；末条规则可设 else 默认值。表达式可引用字段名。</div>
     </div>
   )
 }
