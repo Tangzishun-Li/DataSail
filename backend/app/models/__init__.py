@@ -651,4 +651,4 @@ class AppSetting(Base):
 
 
 # ── Run65 收集模块（Form Collection）──
-from .forms import Form, FormFile, FormResponse, FormShare  # noqa: E402, F401
+from .forms import Form, FormFile, FormResponse, FormShare, FormTemplate  # noqa: E402, F401

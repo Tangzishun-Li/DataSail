@@ -25,6 +25,7 @@ import type {
   FormListItem,
   FormResponseItem,
   FormStatsResponse,
+  FormTemplateItem,
   SecuritySettings,
   SessionSettings,
   ScheduleRun,
@@ -1658,5 +1659,21 @@ export const formsApi = {
   referenceData: (formId: number, fieldId: string) =>
     api<{ options: { value: string; label: string }[] }>(
       `/api/forms/${formId}/reference-data?field_id=${encodeURIComponent(fieldId)}`
+    ),
+
+  // ── Form Templates ──
+  listTemplates: (params?: { category?: string }) => {
+    const sp = new URLSearchParams()
+    if (params?.category) sp.set('category', params.category)
+    const qs = sp.toString()
+    return api<FormTemplateItem[]>(`/api/forms/templates${qs ? '?' + qs : ''}`)
+  },
+  createTemplate: (body: { name: string; description?: string; icon?: string; definition: any; settings?: any }) =>
+    api<FormTemplateItem>('/api/forms/templates', { method: 'POST', body: JSON.stringify(body) }),
+  applyTemplate: (templateId: number, body?: { name?: string; title?: string }) =>
+    api<{ id: number; name: string; title: string; status: string; created_at: string }>(
+      `/api/forms/templates/${templateId}/apply`,
+      { method: 'POST', body: JSON.stringify(body || {}) },
+    ),
     ),
 }
