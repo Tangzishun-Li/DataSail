@@ -52,6 +52,8 @@ def execute_transform(cfg: TransformConfig, df: DataFrame, overlay: dict[str, An
         return _transform_fill(cfg.fill_fields, df)
     if op == "conditional":
         return _transform_conditional(cfg.conditional_rules, cfg.conditional_alias, df, overlay)
+    if op == "split_rows":
+        return _transform_split_rows(cfg.split_rows_field, cfg.split_rows_separator, cfg.split_rows_output, df)
     raise ValueError(f"未知 transform 操作: {op}")
 
 
@@ -750,5 +752,36 @@ def _flatten_rec_expand(rec: dict, sep: str) -> list[dict[str, Any]]:
         walk(rec, "", i)
         rows.append(flat)
     return rows
+
+
+# ---------- Run64-A：split_rows 分列展开 / 一列拆多行 ----------
+
+
+def _transform_split_rows(field: str, separator: str, output: str, df: DataFrame) -> DataFrame:
+    """分列展开（Run64-A）：将包含分隔符的字段展开为多行。
+
+    对每条记录取 field 值，按 separator 分割得到列表；
+    每个元素复制该行为新行，output 列赋值为该元素。
+
+    - None / 空字符串值 → 跳过该行（不产出任何行）
+    - 非字符串值先 str() 再 split（int/float/bool 自动转字符串）
+    - 空分隔符兜底为 ","（防御性）
+    - 原帧所有字段保留，追加 output 列
+    """
+    if not separator:
+        separator = ","
+    out: list[dict] = []
+    for rec in df.records:
+        v = rec.get(field)
+        if v is None:
+            continue
+        parts = str(v).split(separator)
+        if not parts:
+            continue
+        for part in parts:
+            row = dict(rec)
+            row[output] = part
+            out.append(row)
+    return DataFrame.from_records(out)
 
 

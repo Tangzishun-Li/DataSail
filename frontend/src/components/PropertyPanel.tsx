@@ -2555,7 +2555,7 @@ function JoinEditor({
 
 /* ---------- 转换节点 ---------- */
 
-const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample', 'pivot', 'unpivot', 'flatten', 'fill', 'conditional']
+const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample', 'pivot', 'unpivot', 'flatten', 'fill', 'conditional', 'split_rows']
 const OP_LABELS: Record<string, string> = {
   filter: '过滤 filter',
   map: '字段映射 map',
@@ -2570,6 +2570,7 @@ const OP_LABELS: Record<string, string> = {
   flatten: '展开嵌套 flatten',
   fill: '空值填充 fill',
   conditional: '条件赋值 conditional',
+  split_rows: '分列展开 split_rows',
 }
 
 /* Run60-A：聚合函数白名单（与 backend/app/engine/dsl.py Aggregation.func 对齐） */
@@ -2864,6 +2865,9 @@ function TransformEditor({
       )}
       {op === 'conditional' && (
         <ConditionalEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
+      )}
+      {op === 'split_rows' && (
+        <SplitRowsEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
       )}
     </>
   )
@@ -3228,6 +3232,50 @@ function FlattenEditor({
       </Field>
       <div className="hint">
         expand：数组每元素一行（无数组字段复制到每行）；json：数组整体保留为 JSON 字符串；index：列名带下标（tags[0]）。
+      </div>
+    </div>
+  )
+}
+
+/* ---------- Run64-A：分列展开 split_rows 参数面板 ---------- */
+
+function SplitRowsEditor({
+  cfg,
+  patchCfg,
+  upstreamFields,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  upstreamFields?: string[]
+}) {
+  return (
+    <div className="space-y-2">
+      <FieldPicker
+        label="展开字段 field"
+        value={cfg.split_rows_field ?? ''}
+        onChange={(v) => patchCfg({ split_rows_field: v })}
+        options={upstreamFields ?? []}
+        placeholder="选择要展开的字段…"
+        hint='包含分隔符的字段，如 "Python,Go,Rust"'
+      />
+      <Input
+        label="分隔符 separator"
+        value={cfg.split_rows_separator ?? ','}
+        onChange={(v) => patchCfg({ split_rows_separator: v })}
+        mono
+        placeholder=","
+        hint="默认逗号；自定义如 | 或 ;"
+      />
+      <Input
+        label="输出列名 output"
+        value={cfg.split_rows_output ?? 'value'}
+        onChange={(v) => patchCfg({ split_rows_output: v })}
+        mono
+        placeholder="value"
+        hint="展开后每行的值写入此列名（默认 value）"
+      />
+      <div className="hint">
+        将字段按分隔符拆开，每值一行，其余字段复制。输入 [{JSON.stringify({name:'张三',tags:'Python,Go'})}] → 输出 [{JSON.stringify({name:'张三',tags:'Python,Go',tag:'Python'})},{JSON.stringify({name:'张三',tags:'Python,Go',tag:'Go'})}]
       </div>
     </div>
   )

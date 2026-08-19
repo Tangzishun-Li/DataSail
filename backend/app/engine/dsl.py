@@ -244,7 +244,7 @@ class ConditionalRule(BaseModel):
 
 
 class TransformConfig(BaseModel):
-    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample", "pivot", "unpivot", "flatten", "fill", "conditional"]
+    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample", "pivot", "unpivot", "flatten", "fill", "conditional", "split_rows"]
     # map
     fields: list[MapField] = Field(default_factory=list)
     # filter
@@ -312,6 +312,13 @@ class TransformConfig(BaseModel):
     # 无匹配时用 else_ 值（默认 None）
     conditional_rules: list[ConditionalRule] = Field(default_factory=list)
     conditional_alias: str = "condition"
+    # split_rows（Run64-A）：分列展开/一列拆多行
+    #   split_rows_field      要展开的字段名（必填）
+    #   split_rows_separator  分隔符（默认 ","）
+    #   split_rows_output     输出列名（默认 "value"）
+    split_rows_field: str = ""
+    split_rows_separator: str = ","
+    split_rows_output: str = "value"
 
     @model_validator(mode="after")
     def _check_sample(self):
@@ -331,6 +338,9 @@ class TransformConfig(BaseModel):
         elif self.operation == "conditional":
             if not self.conditional_rules:
                 raise ValueError("条件赋值需要至少提供一条规则（conditional_rules）")
+        elif self.operation == "split_rows":
+            if not self.split_rows_field.strip():
+                raise ValueError("分列展开 split_rows 需要提供要展开的字段（split_rows_field）")
         return self
 
     @model_validator(mode="after")
