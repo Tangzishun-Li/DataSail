@@ -290,3 +290,97 @@ def test_security_still_enforced():
     ]:
         with pytest.raises(Exception):
             _ev(bad, {"a": 1})
+
+
+# ---------- Run62-D：日期运算核心函数 ----------
+
+# --- date_diff ---
+
+def test_date_diff_days():
+    assert _ev("date_diff('2026-01-01', '2026-01-10')") == 9
+    assert _ev("date_diff('2026-01-10', '2026-01-01')") == -9
+    assert _ev("date_diff('2026-01-01', '2026-01-01')") == 0
+
+
+def test_date_diff_months():
+    assert _ev("date_diff('2026-01-15', '2026-04-15', unit='months')") == 3
+    assert _ev("date_diff('2026-04-15', '2026-01-15', unit='months')") == -3
+    assert _ev("date_diff('2025-12-01', '2026-03-01', unit='months')") == 3
+
+
+def test_date_diff_years():
+    assert _ev("date_diff('2020-06-15', '2025-06-15', unit='years')") == 5
+    assert _ev("date_diff('2025-06-15', '2020-06-15', unit='years')") == -5
+
+
+def test_date_diff_cross_year():
+    assert _ev("date_diff('2025-12-28', '2026-01-03')") == 6
+    assert _ev("date_diff('2024-03-01', '2025-06-01', unit='months')") == 15
+
+
+# --- date_trunc ---
+
+def test_date_trunc_day():
+    assert _ev("date_trunc('2026-08-15')") == "2026-08-15"
+    assert _ev("date_trunc('2026-08-15', unit='day')") == "2026-08-15"
+
+
+def test_date_trunc_week():
+    # 2026-08-15 is Saturday → trunc to Monday = 2026-08-10
+    assert _ev("date_trunc('2026-08-15', unit='week')") == "2026-08-10"
+    # Monday stays Monday
+    assert _ev("date_trunc('2026-08-10', unit='week')") == "2026-08-10"
+
+
+def test_date_trunc_month():
+    assert _ev("date_trunc('2026-08-15', unit='month')") == "2026-08-01"
+    assert _ev("date_trunc('2026-01-31', unit='month')") == "2026-01-01"
+
+
+def test_date_trunc_quarter():
+    # Aug → Q3 starts July 1
+    assert _ev("date_trunc('2026-08-15', unit='quarter')") == "2026-07-01"
+    # Jan → Q1 starts Jan 1
+    assert _ev("date_trunc('2026-01-15', unit='quarter')") == "2026-01-01"
+    # Apr → Q2 starts Apr 1
+    assert _ev("date_trunc('2026-04-30', unit='quarter')") == "2026-04-01"
+    # Oct → Q4 starts Oct 1
+    assert _ev("date_trunc('2026-10-25', unit='quarter')") == "2026-10-01"
+
+
+def test_date_trunc_year():
+    assert _ev("date_trunc('2026-08-15', unit='year')") == "2026-01-01"
+
+
+# --- date_part ---
+
+def test_date_part_quarter():
+    assert _ev("date_part('2026-08-15', field='quarter')") == 3
+    assert _ev("date_part('2026-01-01', field='quarter')") == 1
+    assert _ev("date_part('2026-04-30', field='quarter')") == 2
+    assert _ev("date_part('2026-12-31', field='quarter')") == 4
+
+
+def test_date_part_week():
+    # 2026-08-15 is a Saturday in ISO week 33
+    assert _ev("date_part('2026-08-15', field='week')") == 33
+
+
+def test_date_part_day_of_year():
+    assert _ev("date_part('2026-01-01', field='day_of_year')") == 1
+    assert _ev("date_part('2026-08-15', field='day_of_year')") == 227
+
+
+# --- 异常/边界 ---
+
+def test_date_diff_invalid_types():
+    assert _ev("date_diff('not-a-date', '2026-01-01')") is None
+    assert _ev("date_diff('2026-01-01', 'not-a-date')") is None
+    assert _ev("date_diff(v, '2026-01-01')", {"v": None}) is None
+    assert _ev("date_diff(True, '2026-01-01')") is None
+
+
+def test_date_trunc_invalid_unit():
+    assert _ev("date_trunc('2026-08-15', unit='invalid')") is None
+    assert _ev("date_trunc(v)", {"v": None}) is None
+    assert _ev("date_trunc('not-a-date', unit='day')") is None

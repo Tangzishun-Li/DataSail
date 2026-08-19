@@ -468,6 +468,88 @@ def _weekday(v: Any) -> Any:
     return _date_extract(v, "weekday")
 
 
+def _date_diff(date1: Any, date2: Any, unit: str = "days") -> Any:
+    """计算两个日期的差值。unit: days/months/years。
+    days: (date2 - date1).days
+    months: (year2-year1)*12 + (month2-month1)
+    years: year2 - year1
+    """
+    d1 = _parse_date(date1)
+    d2 = _parse_date(date2)
+    if d1 is None or d2 is None:
+        return None
+    base1 = d1.date() if isinstance(d1, datetime) else d1
+    base2 = d2.date() if isinstance(d2, datetime) else d2
+    unit = str(unit).lower()
+    if unit == "days":
+        return (base2 - base1).days
+    if unit == "months":
+        return (base2.year - base1.year) * 12 + (base2.month - base1.month)
+    if unit == "years":
+        return base2.year - base1.year
+    return None
+
+
+def _date_trunc(dt: Any, unit: str = "day") -> Any:
+    """截断日期到指定精度。unit: day/week/month/quarter/year。
+    day: 不变
+    week: 本周一
+    month: 本月1日
+    quarter: 本季度首月1日
+    year: 本年1月1日
+    """
+    d = _parse_date(dt)
+    if d is None:
+        return None
+    base = d.date() if isinstance(d, datetime) else d
+    unit = str(unit).lower()
+    if unit == "day":
+        return base.isoformat()
+    if unit == "week":
+        # Monday = 0, Sunday = 6
+        monday = base - timedelta(days=base.weekday())
+        return monday.isoformat()
+    if unit == "month":
+        return base.replace(day=1).isoformat()
+    if unit == "quarter":
+        q_month = ((base.month - 1) // 3) * 3 + 1
+        return base.replace(month=q_month, day=1).isoformat()
+    if unit == "year":
+        return base.replace(month=1, day=1).isoformat()
+    return None
+
+
+def _date_part(dt: Any, field: str) -> Any:
+    """增强版日期提取。field: year/month/day/hour/minute/weekday/quarter/week/day_of_year
+    相比 _date_extract，额外支持 quarter/week/day_of_year。
+    """
+    d = _parse_date(dt)
+    if d is None:
+        return None
+    base = d.date() if isinstance(d, datetime) else d
+    field = str(field).lower()
+    if field == "year":
+        return base.year
+    if field == "month":
+        return base.month
+    if field == "day":
+        return base.day
+    if field == "hour":
+        return d.hour if isinstance(d, datetime) else None
+    if field == "minute":
+        return d.minute if isinstance(d, datetime) else None
+    if field == "weekday":
+        return base.weekday()  # 0=Monday ... 6=Sunday
+    if field == "quarter":
+        return (base.month - 1) // 3 + 1
+    if field == "week":
+        # ISO week number
+        return base.isocalendar()[1]
+    if field == "day_of_year":
+        return base.timetuple().tm_yday
+    return None
+
+
 _SAFE_BUILTINS: dict[str, Any] = {
     "int": int, "float": float, "str": str, "bool": bool, "len": len,
     "abs": abs, "round": round, "pow": _pow, "min": min, "max": max, "sum": sum,
@@ -489,6 +571,8 @@ _SAFE_BUILTINS: dict[str, Any] = {
     "to_int": _to_int, "to_float": _to_float, "to_str": _to_str,
     "is_none": _is_none, "is_numeric": _is_numeric,
     "not_empty": _not_empty, "is_empty": _is_empty,
+    # Run62-D：日期运算核心函数
+    "date_diff": _date_diff, "date_trunc": _date_trunc, "date_part": _date_part,
 }
 
 _OPS: dict[type[ast.operator] | type[ast.cmpop] | type[ast.boolop] | type[ast.unaryop], Any] = {
