@@ -161,9 +161,16 @@ const FIELD_TYPES: Record<string, FieldTypeMeta> = {
     defaultConfig: { max_rating: 5 },
     description: '星级评分',
   },
+  section: {
+    label: '分页符',
+    icon: '📄',
+    category: '布局',
+    defaultConfig: {},
+    description: '分隔表单为多页',
+  },
 }
 
-const FIELD_CATEGORIES = ['基础', '选择', '高级']
+const FIELD_CATEGORIES = ['基础', '选择', '高级', '布局']
 
 function genId(): string {
   return 'f_' + Math.random().toString(36).slice(2, 10)
@@ -230,6 +237,62 @@ function SortableFieldCard({
   }
 
   const meta = FIELD_TYPES[field.type] || { label: field.type, icon: '?' }
+
+  // section 类型显示为分页符样式
+  if (field.type === 'section') {
+    return (
+      <div
+        ref={setNodeRef}
+        style={style}
+        onClick={onSelect}
+        className={`group relative flex items-center gap-3 rounded-xl border border-dashed px-3 py-2 transition-all duration-150 cursor-pointer ${
+          isSelected
+            ? 'border-[var(--accent)] bg-[var(--accent-soft)] shadow-[0_0_0_1px_var(--accent)]'
+            : 'border-[var(--border-strong)] bg-[var(--bg2)]/50 hover:border-[var(--accent)]/50'
+        } ${isDragging ? 'z-50 shadow-lg' : ''}`}
+      >
+        {/* 拖拽手柄 */}
+        <div
+          {...attributes}
+          {...listeners}
+          className="flex h-6 w-6 shrink-0 cursor-grab items-center justify-center rounded text-[var(--text-3)] hover:bg-[var(--bg2)] hover:text-[var(--text-2)] active:cursor-grabbing"
+          title="拖拽排序"
+        >
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+            <circle cx="4" cy="3" r="1" fill="currentColor" />
+            <circle cx="8" cy="3" r="1" fill="currentColor" />
+            <circle cx="4" cy="6" r="1" fill="currentColor" />
+            <circle cx="8" cy="6" r="1" fill="currentColor" />
+            <circle cx="4" cy="9" r="1" fill="currentColor" />
+            <circle cx="8" cy="9" r="1" fill="currentColor" />
+          </svg>
+        </div>
+
+        {/* 分页符标识 */}
+        <div className="flex flex-1 items-center gap-2">
+          <div className="h-px flex-1 bg-[var(--border)]" />
+          <span className="shrink-0 text-[11px] font-medium text-[var(--text-3)]">
+            {field.label || '--- 分页 ---'}
+          </span>
+          <div className="h-px flex-1 bg-[var(--border)]" />
+        </div>
+
+        {/* 操作按钮 */}
+        <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onDelete() }}
+            className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-3)] hover:bg-red-500/10 hover:text-red-400"
+            title="删除字段"
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+              <path d="M2.5 3.5h7M4.5 3.5V2.5a1 1 0 0 1 1-1h1a1 1 0 0 1 1 1v1M5 5.5v3M7 5.5v3M3.5 3.5l.5 6.5a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1l.5-6.5" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div
@@ -376,46 +439,54 @@ function FieldPropertyPanel({
           <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-3)]">基本属性</div>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[11px] text-[var(--text-2)]">标签</span>
+            <span className="text-[11px] text-[var(--text-2)]">
+              {field.type === 'section' ? '分页标题' : '标签'}
+            </span>
             <input
               type="text"
               value={field.label}
               onChange={(e) => onUpdate({ label: e.target.value })}
               className="input h-8 text-[12px]"
+              placeholder={field.type === 'section' ? '第N页' : `请输入${field.label}`}
             />
           </label>
 
-          <label className="flex flex-col gap-1">
-            <span className="text-[11px] text-[var(--text-2)]">占位文本</span>
-            <input
-              type="text"
-              value={field.placeholder || ''}
-              onChange={(e) => onUpdate({ placeholder: e.target.value })}
-              className="input h-8 text-[12px]"
-              placeholder={`请输入${field.label}`}
-            />
-          </label>
+          {/* section 类型隐藏占位文本、描述、必填 */}
+          {field.type !== 'section' && (
+            <>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-[var(--text-2)]">占位文本</span>
+                <input
+                  type="text"
+                  value={field.placeholder || ''}
+                  onChange={(e) => onUpdate({ placeholder: e.target.value })}
+                  className="input h-8 text-[12px]"
+                  placeholder={`请输入${field.label}`}
+                />
+              </label>
 
-          <label className="flex flex-col gap-1">
-            <span className="text-[11px] text-[var(--text-2)]">描述</span>
-            <input
-              type="text"
-              value={field.description || ''}
-              onChange={(e) => onUpdate({ description: e.target.value })}
-              className="input h-8 text-[12px]"
-              placeholder="可选的字段说明"
-            />
-          </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-[var(--text-2)]">描述</span>
+                <input
+                  type="text"
+                  value={field.description || ''}
+                  onChange={(e) => onUpdate({ description: e.target.value })}
+                  className="input h-8 text-[12px]"
+                  placeholder="可选的字段说明"
+                />
+              </label>
 
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={field.required || false}
-              onChange={(e) => onUpdate({ required: e.target.checked })}
-              className="h-3.5 w-3.5 rounded border-[var(--border)] accent-[var(--accent)]"
-            />
-            <span className="text-[12px] text-[var(--text-2)]">必填</span>
-          </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={field.required || false}
+                  onChange={(e) => onUpdate({ required: e.target.checked })}
+                  className="h-3.5 w-3.5 rounded border-[var(--border)] accent-[var(--accent)]"
+                />
+                <span className="text-[12px] text-[var(--text-2)]">必填</span>
+              </label>
+            </>
+          )}
         </div>
 
         {/* 类型特定配置 */}
@@ -799,6 +870,19 @@ function FormPreview({ definition }: { definition: FormDefinition }) {
 function PreviewField({ field }: { field: FormField }) {
   const config = field.config || {}
   const options: FieldOption[] = config.options || []
+
+  // section 类型显示为分页符
+  if (field.type === 'section') {
+    return (
+      <div className="my-2 flex items-center gap-3">
+        <div className="h-px flex-1 bg-[var(--border)]" />
+        <span className="shrink-0 text-[12px] font-medium text-[var(--text-3)]">
+          {field.label || '--- 分页 ---'}
+        </span>
+        <div className="h-px flex-1 bg-[var(--border)]" />
+      </div>
+    )
+  }
 
   return (
     <div>
