@@ -244,7 +244,7 @@ class ConditionalRule(BaseModel):
 
 
 class TransformConfig(BaseModel):
-    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample", "pivot", "unpivot", "flatten", "fill", "conditional"]
+    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample", "pivot", "unpivot", "flatten", "fill", "conditional", "rolling"]
     # map
     fields: list[MapField] = Field(default_factory=list)
     # filter
@@ -312,6 +312,15 @@ class TransformConfig(BaseModel):
     # 无匹配时用 else_ 值（默认 None）
     conditional_rules: list[ConditionalRule] = Field(default_factory=list)
     conditional_alias: str = "condition"
+    # rolling（Run63-A 滑动窗口聚合）：
+    #   rolling_func       聚合函数：moving_avg / moving_sum / moving_count
+    #   rolling_field      聚合字段（取值列名）
+    #   rolling_window     窗口大小（行数，含当前行，向前取 window 行）
+    #   rolling_min_periods 最少需要多少个非空值才计算（不足时输出 None）
+    rolling_func: Literal["moving_avg", "moving_sum", "moving_count"] = "moving_avg"
+    rolling_field: str = ""
+    rolling_window: int = Field(default=7, ge=1)
+    rolling_min_periods: int = Field(default=1, ge=1)
 
     @model_validator(mode="after")
     def _check_sample(self):
@@ -331,6 +340,9 @@ class TransformConfig(BaseModel):
         elif self.operation == "conditional":
             if not self.conditional_rules:
                 raise ValueError("条件赋值需要至少提供一条规则（conditional_rules）")
+        elif self.operation == "rolling":
+            if not self.rolling_field.strip():
+                raise ValueError("滑动窗口聚合需要提供聚合字段（rolling_field）")
         return self
 
     @model_validator(mode="after")

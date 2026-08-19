@@ -52,6 +52,8 @@ def execute_transform(cfg: TransformConfig, df: DataFrame, overlay: dict[str, An
         return _transform_fill(cfg.fill_fields, df)
     if op == "conditional":
         return _transform_conditional(cfg.conditional_rules, cfg.conditional_alias, df, overlay)
+    if op == "rolling":
+        return _transform_rolling(cfg.rolling_func, cfg.rolling_field, cfg.rolling_window, cfg.rolling_min_periods, df)
     raise ValueError(f"未知 transform 操作: {op}")
 
 
@@ -750,5 +752,56 @@ def _flatten_rec_expand(rec: dict, sep: str) -> list[dict[str, Any]]:
         walk(rec, "", i)
         rows.append(flat)
     return rows
+
+
+# ---------- Run63-A：rolling 滑动窗口聚合 ----------
+
+
+def _transform_rolling(
+    func: str,
+    field: str,
+    window: int,
+    min_periods: int,
+    df: DataFrame,
+) -> DataFrame:
+    """滑动窗口聚合（Run63-A）。
+
+    按输入顺序逐行计算，窗口向前（含当前行，最多取前 window-1 行）。
+    窗口内跳过 None 值；当非空值数 < min_periods 时输出 None。
+
+    func:
+      - moving_avg:   窗口内非空值之和 / 非空值个数
+      - moving_sum:   窗口内非空值之和
+      - moving_count: 窗口内非空值个数
+    不支持 partition_by（transform 级只有全帧窗口）。
+    输出列名 = f"{func}_{field}"，原帧列全部保留。
+    """
+    if not df.records:
+        return df
+
+    out_name = f"{func}_{field}"
+    records = [dict(r) for r in df.records]
+    window = max(1, window)
+    min_periods = max(1, min_periods)
+
+    for i in range(len(records)):
+        # 窗口起点：向前最多 window-1 行
+        start = max(0, i - window + 1)
+        vals = []
+        for j in range(start, i + 1):
+            v = records[j].get(field)
+            if v is not None and isinstance(v, (int, float)) and not isinstance(v, bool):
+                vals.append(v)
+
+        if len(vals) < min_periods:
+            records[i][out_name] = None
+        elif func == "moving_avg":
+            records[i][out_name] = round(sum(vals) / len(vals), 6)
+        elif func == "moving_sum":
+            records[i][out_name] = round(sum(vals), 6)
+        elif func == "moving_count":
+            records[i][out_name] = len(vals)
+
+    return DataFrame.from_records(records)
 
 
