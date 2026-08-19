@@ -268,6 +268,12 @@ const EXPR_FUNCTIONS: { name: string; desc: string }[] = [
   { name: 'date_diff', desc: '日期差（天/月/年）' },
   { name: 'date_trunc', desc: '日期截断（到天/周/月/季/年）' },
   { name: 'date_part', desc: '日期部件提取（增强版）' },
+  /* Run64-E：表达式高频缺口补全 */
+  { name: 'clamp', desc: '值域钳位 clamp(val,lo,hi)' },
+  { name: 'concat', desc: '字符串拼接' },
+  { name: 'map_value', desc: '值映射 map_value(val,k1,v1,k2,v2,default)' },
+  { name: 'reverse', desc: '字符串反转' },
+  { name: 'title', desc: '标题大小写' },
 ]
 
 /** 未取得上游 schema 时的静态常见字段兜底字典 */
@@ -2555,7 +2561,7 @@ function JoinEditor({
 
 /* ---------- 转换节点 ---------- */
 
-const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample', 'pivot', 'unpivot', 'flatten', 'fill', 'conditional', 'split_rows']
+const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample', 'pivot', 'unpivot', 'flatten', 'fill', 'conditional', 'split_rows', 'rolling', 'reindex']
 const OP_LABELS: Record<string, string> = {
   filter: '过滤 filter',
   map: '字段映射 map',
@@ -2571,14 +2577,15 @@ const OP_LABELS: Record<string, string> = {
   fill: '空值填充 fill',
   conditional: '条件赋值 conditional',
   split_rows: '分列展开 split_rows',
+  rolling: '滑动窗口 rolling',
+  reindex: '分组重编号 reindex',
 }
 
 /* Run60-A：聚合函数白名单（与 backend/app/engine/dsl.py Aggregation.func 对齐） */
 const AGG_FUNCS = [
   'sum', 'avg', 'min', 'max', 'count', 'count_distinct',
   'median', 'percentile', 'string_agg', 'first', 'last', 'array_agg',
-  'variance', 'stddev',
-  'mode', 'skew', 'kurtosis',
+  'variance', 'stddev', 'mode', 'skew', 'kurtosis', 'product',
 ]
 const AGG_FUNC_LABELS: Record<string, string> = {
   sum: '求和 sum',
@@ -2598,6 +2605,7 @@ const AGG_FUNC_LABELS: Record<string, string> = {
   mode: '众数 mode（最频繁值）',
   skew: '偏度 skew（< 0 左偏，> 0 右偏）',
   kurtosis: '峰度 kurtosis（Fisher，正态=0）',
+  product: '连乘 product',
 }
 
 /* Run60-A：聚合节点表格式配置面板（字段 / 函数 / 别名 + 函数专属参数） */
@@ -2717,7 +2725,7 @@ function AggregatePanel({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg:
         </div>
       </div>
       <div className="hint">
-        func: {AGG_FUNCS.join(' / ')}；percentile 用 percentile_p（0-100，默认 50），string_agg 用 separator，first/last 用 order_by；array_agg 收集分组值为列表。
+        func: {AGG_FUNCS.join(' / ')}；percentile 用 percentile_p（0-100，默认 50），string_agg 用 separator，first/last 用 order_by；array_agg 收集分组值为列表；product 分组内连乘。
       </div>
     </div>
   )
@@ -2873,7 +2881,82 @@ function TransformEditor({
       {op === 'split_rows' && (
         <SplitRowsEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
       )}
+      {op === 'rolling' && (
+        <RollingPanel cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
+      )}
+      {op === 'reindex' && (
+        <ReindexEditor cfg={cfg} patchCfg={patchCfg} />
+      )}
     </>
+  )
+}
+
+/* ---------- Run63-A：滑动窗口 rolling 参数面板 ---------- */
+
+const ROLLING_FUNC_OPTIONS = ['moving_avg', 'moving_sum', 'moving_count']
+const ROLLING_FUNC_LABELS: Record<string, string> = {
+  moving_avg: '移动平均 moving_avg',
+  moving_sum: '移动求和 moving_sum',
+  moving_count: '移动计数 moving_count',
+}
+
+function RollingPanel({
+  cfg,
+  patchCfg,
+  upstreamFields,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  upstreamFields: string[]
+}) {
+  const rollingFunc = cfg.rolling_func ?? 'moving_avg'
+  const rollingField = cfg.rolling_field ?? ''
+  const rollingWindow = cfg.rolling_window ?? 7
+  const rollingMinPeriods = cfg.rolling_min_periods ?? 1
+
+  return (
+    <div className='space-y-2'>
+      <SelectField
+        label='聚合函数'
+        value={rollingFunc}
+        options={ROLLING_FUNC_OPTIONS}
+        optionLabels={ROLLING_FUNC_LABELS}
+        onChange={(v) => patchCfg({ rolling_func: v })}
+        testid='rolling-func'
+      />
+      <FieldPicker
+        label='聚合字段'
+        value={rollingField}
+        onChange={(v) => patchCfg({ rolling_field: v })}
+        options={upstreamFields}
+        placeholder='如 amount'
+        hint='数值字段，窗口内跳过 None'
+      />
+      <div className='grid grid-cols-2 gap-2'>
+        <Input
+          label='窗口大小 window'
+          value={rollingWindow}
+          onChange={(v) => patchCfg({ rolling_window: Math.max(1, Number(v) || 7) })}
+          type='number'
+          mono
+          testid='rolling-window'
+          hint='行数，含当前行，向前取 N 行'
+        />
+        <Input
+          label='最少非空数 min_periods'
+          value={rollingMinPeriods}
+          onChange={(v) => patchCfg({ rolling_min_periods: Math.max(1, Number(v) || 1) })}
+          type='number'
+          mono
+          testid='rolling-min-periods'
+          hint='不足时输出 None'
+        />
+      </div>
+      <div className='hint'>
+        按输入顺序逐行计算，窗口向前（含当前行）；不支持分区（如需分区请先 aggregate+flatten）。
+        moving_avg = 非空值之和/非空值个数；moving_sum = 非空值之和；moving_count = 非空值个数。
+      </div>
+    </div>
   )
 }
 
@@ -3411,7 +3494,6 @@ function FillEditor({
 function ConditionalEditor({
   cfg,
   patchCfg,
-  upstreamFields,
 }: {
   cfg: Record<string, any>
   patchCfg: (p: Record<string, any>) => void
@@ -3512,9 +3594,92 @@ function ConditionalEditor({
   )
 }
 
+/* ---------- Run63-E：分组重编号 reindex 编辑器 ---------- */
+
+function ReindexEditor({
+  cfg,
+  patchCfg,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+}) {
+  const groupBy = (cfg.reindex_group_by ?? []) as string[]
+  const orderBy = (cfg.reindex_order_by ?? []) as Array<{ field: string; order: string }>
+  const start = (cfg.reindex_start ?? 1) as number
+  const alias = (cfg.reindex_alias ?? 'row_index') as string
+
+  const setOrderBy = (i: number, p: Record<string, any>) => {
+    const next = orderBy.map((r, idx) => (idx === i ? { ...r, ...p } : r))
+    patchCfg({ reindex_order_by: next })
+  }
+
+  return (
+    <div className="space-y-2">
+      <Input
+        label="分组字段（逗号分隔，留空=全表）"
+        value={groupBy.join(',')}
+        onChange={(v) => patchCfg({ reindex_group_by: v.split(',').map((s: string) => s.trim()).filter(Boolean) })}
+        mono
+        testid="reindex-group-by"
+        placeholder="如 category, region"
+        hint="按这些字段分组编号；留空时全表连续编号"
+      />
+      <Input
+        label="输出列名 alias"
+        value={alias}
+        onChange={(v) => patchCfg({ reindex_alias: v || 'row_index' })}
+        mono
+        testid="reindex-alias"
+        placeholder="row_index"
+        hint="结果写入此列名，默认 row_index"
+      />
+      <Input
+        label="起始编号 start"
+        value={start}
+        onChange={(v) => patchCfg({ reindex_start: Number(v) || 1 })}
+        type="number"
+        testid="reindex-start"
+        hint="每组从该值开始递增，默认 1"
+      />
+      <div>
+        <div className="label mb-1">组内排序 order_by</div>
+        {orderBy.map((s: { field: string; order: string }, i: number) => (
+          <div key={i} className="flex items-center gap-1.5 mb-1">
+            <input
+              className="input flex-1 font-mono text-xs"
+              placeholder="字段名"
+              value={s.field}
+              onChange={(e) => setOrderBy(i, { field: e.target.value })}
+            />
+            <Select
+              value={s.order}
+              options={['asc', 'desc']}
+              onChange={(v) => setOrderBy(i, { order: v })}
+              optionLabels={{ asc: '升序', desc: '降序' }}
+            />
+            <button
+              onClick={() => patchCfg({ reindex_order_by: orderBy.filter((_: any, idx: number) => idx !== i) })}
+              className="btn btn-danger px-2 py-1 text-[11px]"
+            >
+              删
+            </button>
+          </div>
+        ))}
+        <button
+          onClick={() => patchCfg({ reindex_order_by: [...orderBy, { field: '', order: 'asc' }] })}
+          className="btn w-full justify-center text-[11px]"
+        >
+          + 添加排序字段
+        </button>
+        <div className="hint">组内按这些字段排序后编号；留空时按输入顺序编号。</div>
+      </div>
+    </div>
+  )
+}
+
 /* ---------- 窗口函数节点（Run 16 E2） ---------- */
 
-const WINDOW_FUNCTIONS = ['row_number', 'rank', 'dense_rank', 'lag', 'lead', 'running_sum', 'running_avg', 'running_count', 'ntile', 'first_value', 'last_value']
+const WINDOW_FUNCTIONS = ['row_number', 'rank', 'dense_rank', 'lag', 'lead', 'running_sum', 'running_avg', 'running_count', 'ntile', 'first_value', 'last_value', 'percent_rank']
 const WINDOW_FUNC_LABELS: Record<string, string> = {
   row_number: '编号 row_number（1,2,3…）',
   rank: '排名 rank（并列跳号）',
@@ -3527,6 +3692,7 @@ const WINDOW_FUNC_LABELS: Record<string, string> = {
   ntile: '等频分桶 ntile（1~N 桶号）',
   first_value: '窗口首值 first_value',
   last_value: '窗口尾值 last_value',
+  percent_rank: '百分位排名 percent_rank（0~1）',
 }
 
 interface WindowOrderRow {
@@ -4519,7 +4685,7 @@ function ChartEditor({
 
 /* ---------- 数据校验节点（E1） ---------- */
 
-const VALIDATE_RULE_TYPES = ['not_null', 'type', 'range', 'enum', 'regex', 'unique', 'min_length', 'max_length', 'email', 'phone', 'url']
+const VALIDATE_RULE_TYPES = ['not_null', 'type', 'range', 'enum', 'regex', 'unique', 'min_length', 'max_length', 'email', 'phone', 'url', 'positive', 'negative']
 const VALIDATE_RULE_LABELS: Record<string, string> = {
   not_null: '非空 not_null',
   type: '类型 type',
@@ -4532,6 +4698,8 @@ const VALIDATE_RULE_LABELS: Record<string, string> = {
   email: '邮箱格式 email',
   phone: '电话格式 phone',
   url: 'URL格式 url',
+  positive: '严格正数 positive',
+  negative: '严格负数 negative',
 }
 const VALIDATE_EXPECT_TYPES = ['integer', 'float', 'string', 'boolean']
 const VALIDATE_EXPECT_LABELS: Record<string, string> = {

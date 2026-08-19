@@ -182,8 +182,7 @@ class Aggregation(BaseModel):
     func: Literal[
         "sum", "avg", "min", "max", "count", "count_distinct",
         "median", "percentile", "string_agg", "first", "last",
-        "array_agg", "variance", "stddev",
-        "mode", "skew", "kurtosis",
+        "array_agg", "variance", "stddev", "mode", "skew", "kurtosis", "product",
     ]
     as_: str = Field(default="", alias="as")
     # Run60-A 新函数专属配置（对其它函数无影响）：
@@ -245,7 +244,7 @@ class ConditionalRule(BaseModel):
 
 
 class TransformConfig(BaseModel):
-    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample", "pivot", "unpivot", "flatten", "fill", "conditional", "split_rows"]
+    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample", "pivot", "unpivot", "flatten", "fill", "conditional", "split_rows", "rolling", "reindex"]
     # map
     fields: list[MapField] = Field(default_factory=list)
     # filter
@@ -320,6 +319,20 @@ class TransformConfig(BaseModel):
     split_rows_field: str = ""
     split_rows_separator: str = ","
     split_rows_output: str = "value"
+    # rolling（Run63-A 滑动窗口聚合）：
+    #   rolling_func       聚合函数：moving_avg / moving_sum / moving_count
+    #   rolling_field      聚合字段（取值列名）
+    #   rolling_window     窗口大小（行数，含当前行，向前取 window 行）
+    #   rolling_min_periods 最少需要多少个非空值才计算（不足时输出 None）
+    rolling_func: Literal["moving_avg", "moving_sum", "moving_count"] = "moving_avg"
+    rolling_field: str = ""
+    rolling_window: int = Field(default=7, ge=1)
+    rolling_min_periods: int = Field(default=1, ge=1)
+    # reindex（Run63-E 分组重编号）：每行生成分组内连续编号
+    reindex_group_by: list[str] = Field(default_factory=list)
+    reindex_order_by: list[SortField] = Field(default_factory=list)
+    reindex_start: int = 1
+    reindex_alias: str = "row_index"
 
     @model_validator(mode="after")
     def _check_sample(self):
@@ -342,6 +355,9 @@ class TransformConfig(BaseModel):
         elif self.operation == "split_rows":
             if not self.split_rows_field.strip():
                 raise ValueError("分列展开 split_rows 需要提供要展开的字段（split_rows_field）")
+        elif self.operation == "rolling":
+            if not self.rolling_field.strip():
+                raise ValueError("滑动窗口聚合需要提供聚合字段（rolling_field）")
         return self
 
     @model_validator(mode="after")
@@ -488,6 +504,7 @@ class WindowConfig(BaseModel):
       - ntile:        分区内按 order_by 排序后等频分桶，输出桶号 1~n（余数分配到前几桶）
       - first_value:  取窗口框架内第一行的 field 值（默认到当前行为止）
       - last_value:   取窗口框架内最后一行的 field 值（即当前行）
+      - percent_rank:  百分位排名（SQL PERCENT_RANK），值域 [0, 1]
     partition_by 为空 = 全表一个分区；order_by 为空 = 保持输入行序（rank 全并列）。
     lag/lead 的 field 为空时取第一个排序字段；两者都为空则报错。
     running_sum/running_avg/running_count 需要 order_by（排序确定累计顺序）+ field（取值字段）。
@@ -495,7 +512,7 @@ class WindowConfig(BaseModel):
     输出 = 原帧 + 追加 alias 列，行序与输入一致（与 SQL 窗口一致）。
     """
 
-    function: Literal["row_number", "rank", "dense_rank", "lag", "lead", "running_sum", "running_avg", "running_count", "ntile", "first_value", "last_value"]
+    function: Literal["row_number", "rank", "dense_rank", "lag", "lead", "running_sum", "running_avg", "running_count", "ntile", "first_value", "last_value", "percent_rank"]
     partition_by: list[str] = Field(default_factory=list)
     order_by: list[WindowOrderField] = Field(default_factory=list)
     # 输出列名（必填）
@@ -687,7 +704,7 @@ class ChartConfig(BaseModel):
 
 
 
-ValidateRuleType = Literal["not_null", "type", "range", "enum", "regex", "unique", "min_length", "max_length", "email", "phone", "url"]
+ValidateRuleType = Literal["not_null", "type", "range", "enum", "regex", "unique", "min_length", "max_length", "email", "phone", "url", "positive", "negative"]
 
 
 class ValidateRule(BaseModel):
