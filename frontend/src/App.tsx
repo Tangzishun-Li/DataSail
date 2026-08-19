@@ -31,6 +31,8 @@ const UsersPage = lazy(() => import('./pages/UsersPage'))
 const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage'))
 const DocsPage = lazy(() => import('./pages/DocsPage'))
 const SettingsPage = lazy(() => import('./pages/SettingsPage'))
+const FormsPage = lazy(() => import('./pages/FormsPage'))
+const FormResponsesPage = lazy(() => import('./pages/FormResponsesPage'))
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -196,6 +198,15 @@ const IconHome = (p: IconProps) => (
   </IconBase>
 )
 
+const IconClipboard = (p: IconProps) => (
+  <IconBase {...p}>
+    <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+    <rect x="8" y="2" width="8" height="4" rx="1" ry="1" />
+    <path d="M9 12h6" />
+    <path d="M9 16h6" />
+  </IconBase>
+)
+
 const NAV = [
   { to: '/dashboard', label: '工作台', icon: <IconHome /> },
   { to: '/flows', label: '流程', icon: <IconFlow /> },
@@ -203,6 +214,7 @@ const NAV = [
   { to: '/files', label: '文件资产', icon: <IconFile /> },
   { to: '/apikeys', label: 'API Key', icon: <IconKey /> },
   { to: '/schedules', label: '定时任务', icon: <IconClock /> },
+  { to: '/forms', label: '收集', icon: <IconClipboard /> },
   { to: '/monitor', label: '监控', icon: <IconActivity /> },
   { to: '/docs', label: '文档', icon: <IconBook /> },
 ]
@@ -416,6 +428,8 @@ function Layout() {
             <Route path="/files" element={<LazyRoute fallback={<CardListSkeleton />}><FilesPage /></LazyRoute>} />
             <Route path="/apikeys" element={<LazyRoute fallback={<TableSkeleton />}><ApiKeysPage /></LazyRoute>} />
             <Route path="/schedules" element={<LazyRoute fallback={<TableSkeleton />}><SchedulesPage /></LazyRoute>} />
+            <Route path="/forms" element={<LazyRoute fallback={<TableSkeleton />}><FormsPage /></LazyRoute>} />
+            <Route path="/forms/:id/responses" element={<LazyRoute fallback={<TableSkeleton />}><FormResponsesPage /></LazyRoute>} />
             <Route path="/monitor" element={<LazyRoute fallback={<CardListSkeleton />}><MonitorPage /></LazyRoute>} />
             <Route path="/users" element={<LazyRoute fallback={<TableSkeleton />}><UsersPage /></LazyRoute>} />
             <Route path="/audit-logs" element={<LazyRoute fallback={<TableSkeleton />}><AuditLogsPage /></LazyRoute>} />
