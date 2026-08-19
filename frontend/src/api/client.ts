@@ -1465,6 +1465,47 @@ export const statsApi = {
   durationDistribution: (days = 7) => api<{ days: number; window_start: string; window_end: string; total: number; buckets: DurationBucket[] }>(`/api/stats/duration-distribution?days=${days}`),
 }
 
+// ---------- Run65 表单收集模块（P1-7 分享机制） ----------
+
+export interface FormShareItem {
+  id: number
+  token_prefix: string
+  expires_at: string | null
+  max_views: number
+  view_count: number
+  created_at: string | null
+  is_active: boolean
+}
+
+export const formApi = {
+  /** 创建新分享链接（返回 token 明文，仅此一次） */
+  createShare: (
+    formId: number,
+    expiresAt?: string | null,
+    maxViews = 0,
+  ) => {
+    const body: Record<string, unknown> = {}
+    if (expiresAt !== undefined) body.expires_at = expiresAt
+    if (maxViews > 0) body.max_views = maxViews
+    return api<{
+      id: number
+      token: string
+      token_prefix: string
+      expires_at: string | null
+      max_views: number
+    }>(`/api/forms/${formId}/share`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+  /** 获取所有活跃分享链接 */
+  listShares: (formId: number) =>
+    api<{ items: FormShareItem[] }>(`/api/forms/${formId}/shares`),
+  /** 撤销分享链接（软删除） */
+  revokeShare: (formId: number, shareId: number) =>
+    api(`/api/forms/${formId}/shares/${shareId}`, { method: 'DELETE' }),
+}
+
 // ---------- Q1 告警推送配置（仅管理员；URL 脱敏回显，query token 不落地前端） ----------
 export interface AlertChannelState {
   configured: boolean
