@@ -3426,10 +3426,6 @@ function ConditionalEditor({
   const addRule = () => patchCfg({ conditional_rules: [...rules, { when: '', then: '' }] })
   const removeRule = (i: number) => patchCfg({ conditional_rules: rules.filter((_: any, idx: number) => idx !== i) })
   const err = rules.length === 0 ? '至少添加一条条件规则' : null
-  const exprHelper = useMemo(
-    () => ({ fields: upstreamFields, functions: EXPR_FUNCTIONS }),
-    [upstreamFields]
-  )
 
   return (
     <div className="space-y-2">
@@ -3518,7 +3514,7 @@ function ConditionalEditor({
 
 /* ---------- 窗口函数节点（Run 16 E2） ---------- */
 
-const WINDOW_FUNCTIONS = ['row_number', 'rank', 'dense_rank', 'lag', 'lead', 'running_sum', 'running_avg', 'running_count']
+const WINDOW_FUNCTIONS = ['row_number', 'rank', 'dense_rank', 'lag', 'lead', 'running_sum', 'running_avg', 'running_count', 'ntile', 'first_value', 'last_value']
 const WINDOW_FUNC_LABELS: Record<string, string> = {
   row_number: '编号 row_number（1,2,3…）',
   rank: '排名 rank（并列跳号）',
@@ -3528,6 +3524,9 @@ const WINDOW_FUNC_LABELS: Record<string, string> = {
   running_sum: '累计求和 running_sum',
   running_avg: '累计平均 running_avg',
   running_count: '累计计数 running_count',
+  ntile: '等频分桶 ntile（1~N 桶号）',
+  first_value: '窗口首值 first_value',
+  last_value: '窗口尾值 last_value',
 }
 
 interface WindowOrderRow {
@@ -3626,7 +3625,7 @@ function WindowEditor({
   const fn = cfg.function ?? 'row_number'
   const isLagLead = fn === 'lag' || fn === 'lead'
   const isCumulative = fn === 'running_sum' || fn === 'running_avg' || fn === 'running_count'
-  const needsField = isLagLead || isCumulative
+  const isFvLv = fn === 'first_value' || fn === 'last_value'
   const orderBy: WindowOrderRow[] = cfg.order_by ?? []
   const updateOrder = (i: number, patch: Partial<WindowOrderRow>) => {
     const next = orderBy.map((s, idx) => (idx === i ? { ...s, ...patch } : s))
@@ -3719,17 +3718,26 @@ function WindowEditor({
           </div>
         </>
       )}
-      {isCumulative && (
+      {(isCumulative || isFvLv) && (
         <FieldPicker
-          label="取值字段（必填）"
+          label={isFvLv ? "取值字段（必填）" : "取值字段（必填）"}
           value={cfg.field ?? ''}
           onChange={(v) => patchCfg({ field: v })}
           options={upstreamFields}
           placeholder="要累计的数值字段"
         />
       )}
+      {fn === 'ntile' && (
+        <Input
+          label="分桶数 n_buckets"
+          value={cfg.n_buckets ?? 4}
+          onChange={(v) => patchCfg({ n_buckets: Math.max(2, Number(v) || 4) })}
+          type="number"
+          hint="将数据等分为 N 桶（≥ 2），输出桶号 1~N"
+        />
+      )}
       <div className="rounded-md border border-[#f97316]/30 bg-[#f97316]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-warn)]">
-        典型用法：分组 TopN = row_number 分区排序后接「数据转换 · 分页」；环比 = lag 按日期排序取上一行销量；累计销售 = running_sum 按日期排序取值字段累加。
+        典型用法：分组 TopN = row_number 分区排序后接「数据转换 · 分页」；环比 = lag 按日期排序取上一行销量；累计销售 = running_sum 按日期排序取值字段累加；分桶 = ntile 按排序等频分组；首尾值 = first_value/last_value 取分区排序后首/尾行字段值。
       </div>
     </>
   )
