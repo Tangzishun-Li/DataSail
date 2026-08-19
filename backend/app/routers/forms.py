@@ -477,6 +477,173 @@ def list_responses(
     }
 
 
+@router.get("/{form_id}/responses/stats")
+def response_stats(
+    form_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """GET /api/forms/{id}/responses/stats — 每字段分布统计。
+
+    返回结构:
+      total: int
+      fields: [
+        { id, label, type, stats: <per-type> }
+      ]
+
+    stats 形状:
+      select/radio       → { distribution: { label: count }, answered, total }
+      multiselect/checkbox → { distribution: { option_label: count }, answered, total }
+      number             → { min, max, avg, median, distribution: [ {range, count} ], answered, total }
+      rating             → { distribution: { "1": n, ..., "5": n }, avg, answered, total }
+      text/textarea/email/phone/url/id_card/date/datetime → { top: [ {value, count} ], answered, total }
+      其他               → { answered, total }
+    """
+    form = get_owned_or_404(db, Form, form_id, user)
+    fields: list[dict] = form.definition.get("fields", []) if isinstance(form.definition, dict) else []
+
+    responses = (
+        db.query(FormResponse)
+        .filter(FormResponse.form_id == form.id)
+        .all()
+    )
+    total_responses = len(responses)
+
+    # Pre-extract answers for each response
+    answers_list: list[dict] = []
+    for r in responses:
+        ans = r.answers if isinstance(r.answers, dict) else {}
+        answers_list.append(ans)
+
+    field_stats: list[dict] = []
+    for fdef in fields:
+        fid = fdef.get("id", "")
+        ftype = fdef.get("type", "")
+        flabel = fdef.get("label", fid)
+
+        # Collect all non-None values for this field
+        values: list[Any] = []
+        for ans in answers_list:
+            v = ans.get(fid)
+            if v is not None and v != "":
+                values.append(v)
+
+        answered = len(values)
+
+        if ftype in ("select", "radio"):
+            # { label: count }
+            dist: dict[str, int] = {}
+            # Also map value→label from options if available
+            options = fdef.get("config", {}).get("options", [])
+            val_to_label: dict[str, str] = {}
+            for opt in options:
+                if isinstance(opt, dict):
+                    val_to_label[opt.get("value", "")] = opt.get("label", opt.get("value", ""))
+            for v in values:
+                key = val_to_label.get(str(v), str(v))
+                dist[key] = dist.get(key, 0) + 1
+            field_stats.append({
+                "id": fid, "label": flabel, "type": ftype,
+                "stats": {"distribution": dist, "answered": answered, "total": total_responses},
+            })
+
+        elif ftype in ("multiselect", "checkbox"):
+            # Each value may be a list; flatten to per-option counts
+            option_counts: dict[str, int] = {}
+            options = fdef.get("config", {}).get("options", [])
+            val_to_label_ms: dict[str, str] = {}
+            for opt in options:
+                if isinstance(opt, dict):
+                    val_to_label_ms[opt.get("value", "")] = opt.get("label", opt.get("value", ""))
+            for v in values:
+                items = v if isinstance(v, list) else [v]
+                for item in items:
+                    key = val_to_label_ms.get(str(item), str(item))
+                    option_counts[key] = option_counts.get(key, 0) + 1
+            field_stats.append({
+                "id": fid, "label": flabel, "type": ftype,
+                "stats": {"distribution": option_counts, "answered": answered, "total": total_responses},
+            })
+
+        elif ftype == "number":
+            nums: list[float] = []
+            for v in values:
+                try:
+                    nums.append(float(v))
+                except (ValueError, TypeError):
+                    pass
+            if nums:
+                nums_sorted = sorted(nums)
+                n = len(nums_sorted)
+                min_val = nums_sorted[0]
+                max_val = nums_sorted[-1]
+                avg_val = sum(nums_sorted) / n
+                if n % 2 == 1:
+                    median_val = nums_sorted[n // 2]
+                else:
+                    median_val = (nums_sorted[n // 2 - 1] + nums_sorted[n // 2]) / 2
+                # 5-bucket histogram
+                bucket_size = (max_val - min_val) / 5 if max_val > min_val else 1
+                if bucket_size == 0:
+                    bucket_size = 1
+                buckets: list[dict] = []
+                for i in range(5):
+                    lo = min_val + i * bucket_size
+                    hi = lo + bucket_size if i < 4 else max_val + 0.001
+                    label = f"{lo:.1f}~{hi:.1f}"
+                    if i < 4:
+                        count = sum(1 for x in nums if lo <= x < hi)
+                    else:
+                        count = sum(1 for x in nums if lo <= x <= max_val)
+                    buckets.append({"range": label, "count": count})
+                field_stats.append({
+                    "id": fid, "label": flabel, "type": ftype,
+                    "stats": {
+                        "min": min_val, "max": max_val,
+                        "avg": round(avg_val, 2), "median": median_val,
+                        "distribution": buckets, "answered": answered, "total": total_responses,
+                    },
+                })
+            else:
+                field_stats.append({
+                    "id": fid, "label": flabel, "type": ftype,
+                    "stats": {"min": None, "max": None, "avg": None, "median": None, "distribution": [], "answered": 0, "total": total_responses},
+                })
+
+        elif ftype == "rating":
+            dist_r: dict[str, int] = {str(i): 0 for i in range(1, 6)}
+            for v in values:
+                try:
+                    iv = int(float(v))
+                    if 1 <= iv <= 5:
+                        dist_r[str(iv)] = dist_r.get(str(iv), 0) + 1
+                except (ValueError, TypeError):
+                    pass
+            avg_r = 0.0
+            if answered:
+                rsum = sum(int(float(v)) for v in values if v is not None)
+                avg_r = round(rsum / answered, 2)
+            field_stats.append({
+                "id": fid, "label": flabel, "type": ftype,
+                "stats": {"distribution": dist_r, "avg": avg_r, "answered": answered, "total": total_responses},
+            })
+
+        else:
+            # text, textarea, email, phone, url, id_card, date, datetime, etc.
+            # Word frequency for text-like, or top values
+            str_vals = [str(v) for v in values]
+            freq: dict[str, int] = {}
+            for s in str_vals:
+                freq[s] = freq.get(s, 0) + 1
+            top = sorted(freq.items(), key=lambda x: -x[1])[:20]
+            field_stats.append({
+                "id": fid, "label": flabel, "type": ftype,
+                "stats": {"top": [{"value": k, "count": c} for k, c in top], "answered": answered, "total": total_responses},
+            })
+
+    return {"total": total_responses, "fields": field_stats}
+
+
 @router.get("/{form_id}/responses/export")
 def export_responses(
     form_id: int,

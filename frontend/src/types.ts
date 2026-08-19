@@ -1208,3 +1208,15 @@ export interface FormResponseItem {
   status: string
   created_at: string
 }
+
+export interface FormFieldStats {
+  id: string
+  label: string
+  type: string
+  stats: Record<string, any>
+}
+
+export interface FormStatsResponse {
+  total: number
+  fields: FormFieldStats[]
+}
