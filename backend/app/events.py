@@ -105,10 +105,13 @@ def unsubscribe(sub_id: int) -> None:
 
 
 def _visible(event: dict, user_id: int, is_admin: bool) -> bool:
-    """事件对当前用户是否可见：本人事件全可见；管理员额外可见全部运行事件。"""
+    """事件对当前用户是否可见：本人事件全可见；管理员额外可见全部运行事件和表单回复事件。"""
     if event["user_id"] == user_id:
         return True
-    return is_admin and event["type"].startswith("run.")
+    if is_admin:
+        # 管理员可见全部运行事件 + 全部表单回复事件
+        return event["type"].startswith("run.") or event["type"].startswith("form_response.")
+    return False
 
 
 def replay_after(
@@ -192,3 +195,20 @@ def publish_notification(n: Notification) -> int | None:
         "created_at": n.created_at.isoformat() if n.created_at else None,
     }
     return publish("notification.created", user_id=n.user_id, data=data)
+
+
+def publish_form_response(form_id: int, form_owner_id: int | None, response) -> int | None:
+    """表单回复提交后发布 form_response.created（管理端实时推送）。
+
+    事件归属 = 表单 owner_id（管理员在订阅端额外可见全部事件）。
+    response 是 FormResponse ORM 实例。
+    """
+    from .models.forms import FormResponse  # noqa: F811 — avoid circular at module level
+    data = {
+        "response_id": response.id,
+        "form_id": form_id,
+        "answers": response.answers if isinstance(response.answers, dict) else {},
+        "status": response.status,
+        "created_at": response.created_at.isoformat() if hasattr(response, 'created_at') and response.created_at else None,
+    }
+    return publish("form_response.created", user_id=form_owner_id, data=data)

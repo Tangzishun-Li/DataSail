@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..db import get_db
+from ..events import publish_form_response
 from ..models.forms import Form, FormFile, FormResponse, FormShare
 from ..share import hash_token
 
@@ -335,6 +336,9 @@ def submit_response(
     db.add(response)
     db.commit()
     db.refresh(response)
+
+    # 发布 SSE 事件：新回复推送到管理端
+    publish_form_response(form_id=form.id, form_owner_id=form.owner_id, response=response)
 
     return {"id": response.id, "created_at": response.created_at.isoformat()}
 
