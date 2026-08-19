@@ -231,6 +231,9 @@ def _init_agg(a: Aggregation, rec: dict) -> Any:
         else:
             keys = ()
         return [[keys, v]]
+    # Run63-B：product 连乘（None 跳过，全 None 返回 None；与 min/max 同策略）
+    if a.func == "product":
+        return v
     return v  # min/max 初始值
 
 
@@ -276,6 +279,9 @@ def _accum_agg(row: dict, a: Aggregation, rec: dict) -> None:
         else:
             keys = ()
         cur.append([keys, v])
+    elif a.func == "product":
+        if v is not None:
+            row[key] = v if cur is None else cur * v
 
 
 def _finalize(row: dict, aggs: list[Aggregation]) -> dict:
@@ -300,6 +306,9 @@ def _finalize(row: dict, aggs: list[Aggregation]) -> dict:
         elif a.func == "array_agg":
             # Run61-B：保留原始类型（int 还是 int，不拼字符串）；全空组返回空列表
             out[key] = out[key] if out[key] else []
+        elif a.func == "product":
+            # Run63-B：连乘结果保留 6 位小数；全 None 组返回 None
+            out[key] = round(out[key], 6) if out[key] is not None else None
         elif a.func in ("variance", "stddev"):
             # Run62-B：Welford 最终化（ddof=1 样本方差，与 Excel STDEV.S / pandas 一致）
             st = out[key]
