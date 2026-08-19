@@ -23,6 +23,7 @@ import type {
   RunDiff,
   ScheduleItem,
   FormListItem,
+  FormTemplateItem,
   FormResponseItem,
   FormStatsResponse,
   SecuritySettings,
@@ -1655,4 +1656,28 @@ export const formsApi = {
   },
   exportCsvUrl: (id: number) => `${apiBase}/api/forms/${id}/responses/export?format=csv`,
   getStats: (id: number) => api<FormStatsResponse>(`/api/forms/${id}/responses/stats`),
+  saveAsTemplate: (id: number, body: { name: string; description?: string }) =>
+    api<{ id: number; name: string; description: string; is_system: boolean }>(
+      `/api/forms/${id}/save-as-template`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+}
+
+/** Run65-P4-1/P4-2 表单模板 API */
+export const formTemplatesApi = {
+  list: (params?: { category?: string }) => {
+    const sp = new URLSearchParams()
+    if (params?.category) sp.set('category', params.category)
+    const qs = sp.toString()
+    return api<{ items: FormTemplateItem[] }>(`/api/form-templates${qs ? '?' + qs : ''}`)
+  },
+  create: (body: { name: string; description?: string; definition: any; settings?: any; icon?: string }) =>
+    api<FormTemplateItem>('/api/form-templates', { method: 'POST', body: JSON.stringify(body) }),
+  delete: (id: number) =>
+    api<void>(`/api/form-templates/${id}`, { method: 'DELETE' }),
+  apply: (id: number, body: { name: string; title: string }) =>
+    api<{ id: number; name: string; title: string; status: string; created_at: string }>(
+      `/api/form-templates/${id}/apply`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
 }
