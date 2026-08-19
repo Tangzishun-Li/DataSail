@@ -41,6 +41,19 @@ export default function FormFillPage() {
   const [submitted, setSubmitted] = useState(false)
   const [submitError, setSubmitError] = useState('')
   const [currentPage, setCurrentPage] = useState(0)
+  const [locale, setLocale] = useState<string>('')
+
+  // 解析 locale：URL ?lang= → navigator.language → 默认
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const urlLang = params.get('lang')
+    if (urlLang) {
+      setLocale(urlLang.split('-')[0].toLowerCase())
+    } else {
+      const browserLang = navigator.language || ''
+      setLocale(browserLang.split('-')[0].toLowerCase() || 'zh')
+    }
+  }, [])
 
   // 加载表单定义
   useEffect(() => {
@@ -50,7 +63,8 @@ export default function FormFillPage() {
       setLoading(true)
       setError('')
       try {
-        const res = await fetch(`${getApiBase()}/form/${token}`)
+        const langParam = locale ? `?lang=${locale}` : ''
+        const res = await fetch(`${getApiBase()}/form/${token}${langParam}`)
         if (!res.ok) {
           if (res.status === 410) throw new Error('此表单已关闭或已过期')
           if (res.status === 404) throw new Error('表单链接无效或已过期')
@@ -76,7 +90,7 @@ export default function FormFillPage() {
     }
     load()
     return () => { cancelled = true }
-  }, [token])
+  }, [token, locale])
 
   const updateAnswer = useCallback((fieldId: string, value: any) => {
     setAnswers((prev) => ({ ...prev, [fieldId]: value }))
@@ -227,6 +241,7 @@ export default function FormFillPage() {
             submitting={submitting}
             submitText={formDef?.layout?.submit_text || '提交'}
             submitError={submitError}
+            locale={locale}
           />
         </div>
       </main>

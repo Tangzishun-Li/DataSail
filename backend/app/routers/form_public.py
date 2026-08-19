@@ -425,8 +425,15 @@ def _validate_answers(answers: dict[str, Any], definition: dict) -> list[str]:
 
 
 @router.get("/{token}")
-def get_form(token: str, db: Session = Depends(get_db)):
-    """获取表单定义（公开填写入口）。"""
+def get_form(
+    token: str,
+    request: Request,
+    lang: str | None = None,
+    db: Session = Depends(get_db),
+):
+    """获取表单定义（公开填写入口）。
+    支持 ?lang=en 查询参数或 Accept-Language 头进行多语言渲染。
+    """
     share, form = _resolve_share(token, db)
 
     # 增加浏览计数
@@ -434,11 +441,76 @@ def get_form(token: str, db: Session = Depends(get_db)):
     db.commit()
 
     definition = form.definition or {}
+    fields = definition.get("fields", [])
+    layout = definition.get("layout", {})
+
+    # ── i18n 语言解析 ──
+    i18n = definition.get("i18n")
+    if i18n and fields:
+        # 1. 显式 ?lang= 参数优先
+        # 2. Accept-Language 请求头
+        # 3. i18n.default_language
+        # 4. fields 原始语言（default_language）
+        resolved_lang = lang
+        if not resolved_lang and request:
+            accept_lang = request.headers.get("accept-language", "")
+            supported = i18n.get("supported_languages", [])
+            # 简单解析：取第一个匹配的支持语言
+            for part in accept_lang.split(","):
+                part = part.strip().lower()
+                if not part:
+                    continue
+                # 去掉质量值 q=0.9
+                code = part.split(";")[0].split("-")[0].strip()
+                if code in supported:
+                    resolved_lang = code
+                    break
+                    # 也匹配 "en-US" → "en"
+                base = code[:2] if len(code) > 2 else code
+                if base in supported:
+                    resolved_lang = base
+                    break
+        default_lang = i18n.get("default_language", "zh")
+        if not resolved_lang:
+            resolved_lang = default_lang
+
+        # 如果请求语言不是 default_language 且有翻译，替换字段文本
+        if resolved_lang != default_lang:
+            translations = i18n.get("translations", {}).get(resolved_lang, {})
+            field_trans = translations.get("fields", {})
+            layout_trans = translations.get("layout", {})
+
+            translated_fields = []
+            for f in fields:
+                f_trans = field_trans.get(f.get("id", ""), {})
+                if f_trans:
+                    tf = {**f}
+                    if f_trans.get("label"):
+                        tf["label"] = f_trans["label"]
+                    if f_trans.get("placeholder") is not None:
+                        tf["placeholder"] = f_trans["placeholder"]
+                    if f_trans.get("description") is not None:
+                        tf["description"] = f_trans["description"]
+                    translated_fields.append(tf)
+                else:
+                    translated_fields.append(f)
+            fields = translated_fields
+
+            # 替换 layout 文本
+            if layout_trans:
+                if layout_trans.get("submit_text"):
+                    layout = {**layout, "submit_text": layout_trans["submit_text"]}
+                if layout_trans.get("success_message"):
+                    layout = {
+                        **layout,
+                        "success_message": layout_trans["success_message"],
+                    }
+
     return {
         "title": form.title,
         "description": form.description,
-        "fields": definition.get("fields", []),
-        "layout": definition.get("layout", {}),
+        "fields": fields,
+        "layout": layout,
     }
 
 
