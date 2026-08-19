@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 from ..dsl import (
-    BranchConfig, DataFrame, OutputConfig, UnionConfig,
+    BranchConfig, DataFrame, OutputConfig, OutputField, UnionConfig,
 )
 from .common import resolve_value, safe_eval
 
@@ -70,12 +70,46 @@ def execute_branch(cfg: BranchConfig, df: DataFrame, overlay: dict[str, Any] | N
     return DataFrame.from_records(t_recs), DataFrame.from_records(f_recs)
 
 
+def _format_value(v: Any, field: OutputField) -> Any:
+    """Run62-E 单值格式化：按 OutputField 的格式化参数处理值。"""
+    if v is None:
+        return v
+    # 数值小数位数
+    if field.decimal_places is not None and isinstance(v, (int, float)):
+        return round(float(v), field.decimal_places)
+    # 日期格式化
+    if field.date_format is not None and isinstance(v, str):
+        try:
+            from datetime import datetime
+            # 尝试多种常见日期格式
+            dt = None
+            for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f",
+                        "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S.%fZ",
+                        "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d"):
+                try:
+                    dt = datetime.strptime(v, fmt)
+                    break
+                except ValueError:
+                    continue
+            if dt is not None:
+                return dt.strftime(field.date_format)
+        except Exception:
+            pass
+    # 字符串截断
+    if field.string_max_length is not None and len(str(v)) > field.string_max_length:
+        return str(v)[:field.string_max_length] + "…"
+    return v
+
+
 def execute_output(cfg: OutputConfig, df: DataFrame, mask_columns: set[str] | None = None) -> Any:
-    """输出节点：字段裁剪/重命名，返回最终 JSON 可序列化对象。
+    """输出节点：字段裁剪/重命名/格式化，返回最终 JSON 可序列化对象。
 
     Run40-E：mask_columns 非空时对命中列做输出层脱敏（数据源 mask_fields 在
     engine 层解析为具体列名后传入）。字段裁剪场景按「源字段名」判定是否脱敏
     （重命名 as_ 不绕过脱敏）；返回 dict 附 _masked_columns（前端列头 🔒 依据）。
+
+    Run62-E：新增字段级格式化（decimal_places / date_format / string_max_length），
+    在裁剪/重命名/脱敏之后执行，兼容旧配置（缺失字段视为无格式化）。
     """
     mask_cols = mask_columns or set()
     if not cfg.fields:
@@ -92,6 +126,8 @@ def execute_output(cfg: OutputConfig, df: DataFrame, mask_columns: set[str] | No
                 if f.field in mask_cols:
                     v = mask_value(v)
                     masked_keys.add(key)
+                # Run62-E：格式化
+                v = _format_value(v, f)
                 out_rec[key] = v
             records.append(out_rec)
         masked_keys = sorted(masked_keys)

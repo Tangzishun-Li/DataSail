@@ -387,6 +387,10 @@ class OutputField(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
     field: str
     as_: str = Field(default="", alias="as")
+    # Run62-E 字段格式化
+    decimal_places: int | None = None        # 数值小数位数
+    date_format: str | None = None           # 日期格式化模板
+    string_max_length: int | None = None     # 字符串最大长度（超出截断 + "…")
 
 
 class OutputConfig(BaseModel):

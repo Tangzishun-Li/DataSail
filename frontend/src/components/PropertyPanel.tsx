@@ -2259,14 +2259,7 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
           )}
 
           {nodeType === 'output' && (
-            <JsonArea
-              label="输出字段（空数组 = 全部字段）"
-              value={cfg.fields ?? []}
-              onChange={(v) => patchCfg({ fields: v })}
-              rows={8}
-              placeholder='[{"field": "product_id", "as": "productId"}]'
-              hint='{"field": 原字段, "as": 输出名称}'
-            />
+            <OutputEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
           )}
 
           {nodeType === 'chart' && (
@@ -4486,6 +4479,101 @@ const VALIDATE_EXPECT_LABELS: Record<string, string> = {
   float: '数字 float（含整数）',
   string: '字符串 string',
   boolean: '布尔 boolean',
+}
+
+// ---------- Run62-E 输出字段格式化编辑器 ----------
+
+function OutputEditor({
+  cfg,
+  patchCfg,
+  upstreamFields,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  upstreamFields: string[]
+}) {
+  const fields = (cfg.fields ?? []) as Array<{
+    field: string; as_?: string; as?: string
+    decimal_places?: number | null; date_format?: string | null; string_max_length?: number | null
+  }>
+
+  const update = (i: number, p: Record<string, any>) => {
+    const next = fields.map((f, idx) => idx === i ? { ...f, ...p } : f)
+    patchCfg({ fields: next })
+  }
+  const remove = (i: number) => {
+    patchCfg({ fields: fields.filter((_: any, idx: number) => idx !== i) })
+  }
+  const addRow = () => {
+    patchCfg({ fields: [...fields, { field: '', as: '' }] })
+  }
+
+  return (
+    <div className="space-y-2">
+      {fields.map((f, i) => (
+        <div key={i} className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2 space-y-1.5">
+          <div className="flex items-center gap-1.5">
+            <FieldPicker
+              label="字段"
+              value={f.field}
+              onChange={(v) => update(i, { field: v })}
+              options={upstreamFields}
+              placeholder="如 amount"
+            />
+            <Input
+              label="输出名 as"
+              value={f.as_ ?? (f as any).as ?? ''}
+              onChange={(v) => update(i, { as: v })}
+              mono
+              placeholder="如 amount"
+              testid={`output-as-${i}`}
+            />
+            <button
+              onClick={() => remove(i)}
+              className="btn btn-danger px-2 py-1 text-[11px] self-end"
+              aria-label={`移除输出字段 ${i + 1}`}
+            >删</button>
+          </div>
+          {/* 格式化参数 */}
+          <div className="flex items-end gap-1.5 flex-wrap">
+            <Input
+              label="小数位数"
+              value={f.decimal_places ?? ''}
+              onChange={(v) => update(i, { decimal_places: v === '' ? null : Number(v) })}
+              type="number"
+              placeholder="如 2"
+              testid={`output-decimal-places-${i}`}
+              hint="留空=不格式化"
+            />
+            <Input
+              label="日期格式"
+              value={f.date_format ?? ''}
+              onChange={(v) => update(i, { date_format: v || null })}
+              mono
+              placeholder="YYYY-MM-DD"
+              testid={`output-date-format-${i}`}
+              hint="留空=不格式化"
+            />
+            <Input
+              label="最大长度"
+              value={f.string_max_length ?? ''}
+              onChange={(v) => update(i, { string_max_length: v === '' ? null : Number(v) })}
+              type="number"
+              placeholder="如 50"
+              testid={`output-string-max-length-${i}`}
+              hint="超出截断+…"
+            />
+          </div>
+        </div>
+      ))}
+      <button onClick={addRow} className="btn w-full justify-center text-[11px]">
+        + 添加输出字段
+      </button>
+      <div className="hint">
+        空数组 = 全部字段原样输出。格式化参数可选：小数位数、日期模板、字符串最大长度。
+      </div>
+    </div>
+  )
 }
 
 function ValidateEditor({

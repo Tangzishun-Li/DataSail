@@ -391,6 +391,116 @@ def test_output_all_fields():
     assert out == {"records": [{"a": 1}], "count": 1}
 
 
+# ---------- Run62-E 字段级格式化 ----------
+
+def test_output_decimal_places():
+    """数值小数位数格式化"""
+    df = DataFrame.from_records([
+        {"amount": 123.456789, "price": 10.1},
+    ])
+    cfg = OutputConfig(fields=[
+        OutputField(field="amount", as_="amount", decimal_places=2),
+        OutputField(field="price", as_="price", decimal_places=0),
+    ])
+    out = execute_output(cfg, df)
+    assert out["records"][0]["amount"] == 123.46
+    assert out["records"][0]["price"] == 10.0
+
+
+def test_output_date_format():
+    """日期格式化"""
+    df = DataFrame.from_records([
+        {"created_at": "2026-08-19T15:30:00"},
+    ])
+    cfg = OutputConfig(fields=[
+        OutputField(field="created_at", as_="date", date_format="%Y/%m/%d"),
+    ])
+    out = execute_output(cfg, df)
+    assert out["records"][0]["date"] == "2026/08/19"
+
+
+def test_output_string_truncate():
+    """字符串截断"""
+    df = DataFrame.from_records([
+        {"desc": "这是一个很长的描述文字，需要截断"},
+    ])
+    cfg = OutputConfig(fields=[
+        OutputField(field="desc", as_="desc", string_max_length=5),
+    ])
+    out = execute_output(cfg, df)
+    assert out["records"][0]["desc"] == "这是一个很…"
+
+
+def test_output_no_format_passthrough():
+    """无格式化参数时原样透传（向后兼容）"""
+    df = DataFrame.from_records([
+        {"amount": 123.456789, "desc": "测试"},
+    ])
+    cfg = OutputConfig(fields=[
+        OutputField(field="amount", as_="val"),
+        OutputField(field="desc", as_="text"),
+    ])
+    out = execute_output(cfg, df)
+    assert out["records"][0]["val"] == 123.456789
+    assert out["records"][0]["text"] == "测试"
+
+
+def test_output_combined_formats():
+    """同时使用多种格式化"""
+    df = DataFrame.from_records([
+        {"amount": 99.999, "created": "2026-01-15 10:30:00", "name": "很长的名字"},
+    ])
+    cfg = OutputConfig(fields=[
+        OutputField(field="amount", as_="金额", decimal_places=1),
+        OutputField(field="created", as_="日期", date_format="%Y-%m-%d"),
+        OutputField(field="name", as_="名称", string_max_length=3),
+    ])
+    out = execute_output(cfg, df)
+    r = out["records"][0]
+    assert r["金额"] == 100.0
+    assert r["日期"] == "2026-01-15"
+    assert r["名称"] == "很长的…"
+
+
+def test_output_decimal_places_rounding():
+    """四舍五入验证"""
+    df = DataFrame.from_records([
+        {"v": 1.235}, {"v": 1.245}, {"v": 1.255},
+    ])
+    cfg = OutputConfig(fields=[
+        OutputField(field="v", as_="v", decimal_places=2),
+    ])
+    out = execute_output(cfg, df)
+    vals = [r["v"] for r in out["records"]]
+    assert vals == [1.24, 1.25, 1.25]
+
+
+def test_output_string_no_truncate_when_short():
+    """短字符串不截断"""
+    df = DataFrame.from_records([
+        {"name": "短"},
+    ])
+    cfg = OutputConfig(fields=[
+        OutputField(field="name", as_="name", string_max_length=10),
+    ])
+    out = execute_output(cfg, df)
+    assert out["records"][0]["name"] == "短"
+
+
+def test_output_format_none_passthrough():
+    """None 值不格式化"""
+    df = DataFrame.from_records([
+        {"amount": None, "desc": None},
+    ])
+    cfg = OutputConfig(fields=[
+        OutputField(field="amount", as_="a", decimal_places=2),
+        OutputField(field="desc", as_="d", string_max_length=5),
+    ])
+    out = execute_output(cfg, df)
+    assert out["records"][0]["a"] is None
+    assert out["records"][0]["d"] is None
+
+
 # ---------- 完整流程 ----------
 
 def test_full_flow_query_filter_output(engine):
