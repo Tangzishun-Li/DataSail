@@ -660,7 +660,7 @@ class ChartConfig(BaseModel):
 
 
 
-ValidateRuleType = Literal["not_null", "type", "range", "enum", "regex", "unique", "min_length", "max_length"]
+ValidateRuleType = Literal["not_null", "type", "range", "enum", "regex", "unique", "min_length", "max_length", "email", "phone", "url"]
 
 
 class ValidateRule(BaseModel):
@@ -675,6 +675,9 @@ class ValidateRule(BaseModel):
       - unique:      无参数（字段值全局唯一；重复行计入 fail_count）
       - min_length:  params.min_length ≥ 0 整数（字符串最小长度，None 跳过）
       - max_length:  params.max_length ≥ 0 整数（字符串最大长度，None 跳过）
+      - email:       无参数（RFC 5322 简化版正则匹配邮箱格式）
+      - phone:       params.country 可选（默认 international；支持 cn 中国手机号/座机）
+      - url:         params.schemes 可选（默认 ["http", "https"]；校验 URL 格式）
     """
 
     model_config = ConfigDict(populate_by_name=True)

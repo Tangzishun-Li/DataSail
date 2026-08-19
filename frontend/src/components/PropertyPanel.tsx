@@ -4466,7 +4466,7 @@ function ChartEditor({
 
 /* ---------- 数据校验节点（E1） ---------- */
 
-const VALIDATE_RULE_TYPES = ['not_null', 'type', 'range', 'enum', 'regex', 'unique', 'min_length', 'max_length']
+const VALIDATE_RULE_TYPES = ['not_null', 'type', 'range', 'enum', 'regex', 'unique', 'min_length', 'max_length', 'email', 'phone', 'url']
 const VALIDATE_RULE_LABELS: Record<string, string> = {
   not_null: '非空 not_null',
   type: '类型 type',
@@ -4476,6 +4476,9 @@ const VALIDATE_RULE_LABELS: Record<string, string> = {
   unique: '唯一 unique',
   min_length: '最小长度 min_length',
   max_length: '最大长度 max_length',
+  email: '邮箱格式 email',
+  phone: '电话格式 phone',
+  url: 'URL格式 url',
 }
 const VALIDATE_EXPECT_TYPES = ['integer', 'float', 'string', 'boolean']
 const VALIDATE_EXPECT_LABELS: Record<string, string> = {
@@ -4538,7 +4541,7 @@ function ValidateEditor({
             value={r.type}
             options={VALIDATE_RULE_TYPES}
             optionLabels={VALIDATE_RULE_LABELS}
-            onChange={(v) => update(i, { type: v, params: v === 'not_null' || v === 'unique' ? {} : r.params ?? {} })}
+            onChange={(v) => update(i, { type: v, params: v === 'not_null' || v === 'unique' || v === 'email' ? {} : r.params ?? {} })}
             placeholder="规则类型"
             testid={`validate-rule-type-${i}`}
           />
@@ -4685,7 +4688,31 @@ function RuleParams({
       />
     )
   }
-  return null // not_null / unique 无参数
+  if (rule.type === 'phone') {
+    return (
+      <Select
+        value={params.country ?? 'international'}
+        options={['international', 'cn']}
+        optionLabels={{ international: '国际格式 international', cn: '中国格式 cn（手机号+座机）' }}
+        onChange={(v) => setParams({ country: v })}
+        placeholder="地区格式"
+        testid={`validate-phone-country-${index}`}
+      />
+    )
+  }
+  if (rule.type === 'url') {
+    const schemes: string[] = params.schemes ?? ['http', 'https']
+    return (
+      <input
+        className="input font-mono text-xs"
+        placeholder="允许 scheme（逗号分隔），默认 http,https"
+        value={schemes.join(',')}
+        onChange={(e) => setParams({ schemes: e.target.value.split(',').map((s: string) => s.trim()).filter(Boolean) })}
+        data-testid={`validate-url-schemes-${index}`}
+      />
+    )
+  }
+  return null // not_null / unique / email 无参数
 }
 
 /* ---------- 消息推送节点（B4） ---------- */
