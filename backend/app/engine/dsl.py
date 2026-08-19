@@ -226,8 +226,24 @@ class FillSpec(BaseModel):
         return self
 
 
+class ConditionalRule(BaseModel):
+    """Run61-C 条件赋值规则：按顺序匹配 when 条件，首个命中写 then 值。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    when: str
+    then: Any = None
+    else_: Any = Field(default=None, alias="else")
+
+    @model_validator(mode="after")
+    def _check(self):
+        if not self.when.strip():
+            raise ValueError("条件赋值 when 不能为空")
+        return self
+
+
 class TransformConfig(BaseModel):
-    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample", "pivot", "unpivot", "flatten", "fill"]
+    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample", "pivot", "unpivot", "flatten", "fill", "conditional"]
     # map
     fields: list[MapField] = Field(default_factory=list)
     # filter
@@ -290,6 +306,11 @@ class TransformConfig(BaseModel):
     #     mean   列均值（仅数值列；全空列保持 None）
     #     median 列中位数（仅数值列；全空列保持 None）
     fill_fields: list[FillSpec] = Field(default_factory=list)
+    # conditional（Run61-C 条件赋值 case/when）：按顺序匹配 when 条件，
+    # 首个命中行写 then 值到输出列（列名 = alias，默认 "condition"），
+    # 无匹配时用 else_ 值（默认 None）
+    conditional_rules: list[ConditionalRule] = Field(default_factory=list)
+    conditional_alias: str = "condition"
 
     @model_validator(mode="after")
     def _check_sample(self):
@@ -306,6 +327,9 @@ class TransformConfig(BaseModel):
         elif self.operation == "fill":
             if not self.fill_fields:
                 raise ValueError("空值填充需要至少提供一个字段（fill_fields）")
+        elif self.operation == "conditional":
+            if not self.conditional_rules:
+                raise ValueError("条件赋值需要至少提供一条规则（conditional_rules）")
         return self
 
     @model_validator(mode="after")
