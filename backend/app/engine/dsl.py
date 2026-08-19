@@ -22,7 +22,7 @@ NodeType = Literal[
     "start", "sql_source", "join", "transform", "branch", "output",
     "union", "constant", "script", "http_source", "csv_source",
     "excel_source", "note", "chart", "validate", "window", "subflow",
-    "notify",
+    "notify", "form_source",
 ]
 
 
@@ -659,6 +659,25 @@ class NoteConfig(BaseModel):
     # M5：便签 emoji 图标（画布左上角 16px 渲染；空 = 无图标）
     icon: str = ""
 
+class FormSourceConfig(BaseModel):
+    """表单数据源配置（Run65-P1-5）：表单回复 → DataFrame（与 csv_source 同级数据源）。
+
+    form_id 指向已创建的表单（forms 表）；mode 控制读取范围：
+    - all: 读取全部回复（默认）
+    - recent: 按 limit 倒序取最近 N 条
+    - since: 按 ISO 时间戳增量读取（params.since / cfg.since_time 二选一）
+    fields 为空时输出全部字段（answers 展开列 + 可选元数据列）；
+    include_metadata=True 时追加 _submitted_at / _response_id / _ip 列；
+    filter 为安全沙箱表达式（复用 safe_eval 语义），过滤展平后的行。
+    """
+
+    form_id: int
+    mode: Literal["all", "recent", "since"] = "all"
+    limit: int = Field(default=10000, ge=0, le=100000)
+    fields: list[str] = Field(default_factory=list)  # 空 = 全部
+    include_metadata: bool = True
+    filter: str = ""
+    since_time: str = ""  # ISO 格式时间戳（mode="since" 时生效）
 
 class SubflowConfig(BaseModel):
     """子流程节点（B5）：按 id 活引用另一个流程，把该流程的输出帧作为本节点输出。

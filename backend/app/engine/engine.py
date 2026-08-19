@@ -8,15 +8,15 @@ from typing import Any, Callable, cast
 from .cache import ResultCache, cache_key, result_cache
 from .dsl import (
     BranchConfig, ConstantConfig, CsvSourceConfig, DataFrame, ExcelSourceConfig,
-    Flow, HttpSourceConfig, JoinConfig, Node, NotifyConfig, OutputConfig,
-    RunCancelled, RunResult, ScriptConfig, SqlSourceConfig, StartConfig,
-    SubflowConfig, TransformConfig, UnionConfig, ChartConfig, ValidateConfig,
-
-    WindowConfig,
+    Flow, FormSourceConfig, HttpSourceConfig, JoinConfig, Node, NotifyConfig,
+    OutputConfig, RunCancelled, RunResult, ScriptConfig, SqlSourceConfig,
+    StartConfig, SubflowConfig, TransformConfig, UnionConfig, ChartConfig,
+    ValidateConfig, WindowConfig,
 )
 from .nodes import (
     ConnectionProvider, FileProvider, apply_mask, execute_branch, execute_constant,
-    execute_csv_source, execute_excel_source, execute_http_source, execute_join,
+    execute_csv_source, execute_excel_source, execute_form_source,
+    execute_http_source, execute_join,
     execute_chart, execute_notify, execute_output, execute_script,
     execute_sql_source, execute_start, execute_transform, execute_union,
     execute_validate, execute_window, render_sql_final,
@@ -46,6 +46,9 @@ class Engine:
         # 请求合并携带（用户头覆盖节点同名配置头）。Webhook 投递专用，其余
         # 调用方不传即零行为变化。
         delivery_headers: dict[str, str] | None = None,
+        # Run65-P1-5：表单数据源节点需要 DB session 直接查询 form_responses 表。
+        # 由 runner.build_engine 注入；测试可注入内存 mock。
+        db_session: Any = None,
     ):
         self.connection_provider = connection_provider
         self.file_provider = file_provider
@@ -68,6 +71,8 @@ class Engine:
         self.mask_provider = mask_provider
         # Run50-A：出站自定义请求头（http_source 合并携带；子流程同引擎实例共享）。
         self.delivery_headers = delivery_headers
+        # Run65-P1-5：表单数据源节点直接访问 DB session（查询 form_responses 表）。
+        self.db_session = db_session
 
     def _emit_node(self, kind: str, node_id: str, status: str | None = None, duration_ms: int = 0) -> None:
         """触发逐节点进度回调（异常不外抛——进度上报故障不得影响执行主流程）。"""
@@ -189,6 +194,13 @@ class Engine:
                             raise RuntimeError("文件数据源节点需要 file_provider（当前环境未注入）")
                         out = execute_excel_source(
                             ExcelSourceConfig(**node.config), cast(FileProvider, self.file_provider)
+                        )
+                    elif node.type == "form_source":
+                        if self.db_session is None:
+                            raise RuntimeError("表单数据源节点需要 db_session（当前环境未注入）")
+                        effective_params = param_ctx if param_ctx else params
+                        out = execute_form_source(
+                            FormSourceConfig(**node.config), self.db_session, effective_params
                         )
                     elif node.type == "join":
                         jc = JoinConfig(**node.config)
