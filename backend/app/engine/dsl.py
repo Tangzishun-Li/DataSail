@@ -704,7 +704,7 @@ class ChartConfig(BaseModel):
 
 
 
-ValidateRuleType = Literal["not_null", "type", "range", "enum", "regex", "unique", "min_length", "max_length", "email", "phone", "url", "positive", "negative"]
+ValidateRuleType = Literal["not_null", "type", "range", "enum", "regex", "unique", "min_length", "max_length", "email", "phone", "url", "positive", "negative", "date", "ip_address", "credit_card"]
 
 
 class ValidateRule(BaseModel):

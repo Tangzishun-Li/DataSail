@@ -12,7 +12,7 @@ from .dsl import (
     SubflowConfig, TransformConfig, WindowConfig,
 )
 
-VALIDATE_RULE_TYPES = ("not_null", "type", "range", "enum", "regex", "unique", "min_length", "max_length", "email", "phone", "url", "positive", "negative")
+VALIDATE_RULE_TYPES = ("not_null", "type", "range", "enum", "regex", "unique", "min_length", "max_length", "email", "phone", "url", "positive", "negative", "date", "ip_address", "credit_card")
 VALIDATE_EXPECT_TYPES = ("integer", "float", "string", "boolean")
 
 

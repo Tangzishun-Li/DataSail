@@ -4685,7 +4685,7 @@ function ChartEditor({
 
 /* ---------- 数据校验节点（E1） ---------- */
 
-const VALIDATE_RULE_TYPES = ['not_null', 'type', 'range', 'enum', 'regex', 'unique', 'min_length', 'max_length', 'email', 'phone', 'url', 'positive', 'negative']
+const VALIDATE_RULE_TYPES = ['not_null', 'type', 'range', 'enum', 'regex', 'unique', 'min_length', 'max_length', 'email', 'phone', 'url', 'positive', 'negative', 'date', 'ip_address', 'credit_card']
 const VALIDATE_RULE_LABELS: Record<string, string> = {
   not_null: '非空 not_null',
   type: '类型 type',
@@ -4700,6 +4700,9 @@ const VALIDATE_RULE_LABELS: Record<string, string> = {
   url: 'URL格式 url',
   positive: '严格正数 positive',
   negative: '严格负数 negative',
+  date: '日期格式 date',
+  ip_address: 'IP地址 ip_address',
+  credit_card: '信用卡号 credit_card（Luhn）',
 }
 const VALIDATE_EXPECT_TYPES = ['integer', 'float', 'string', 'boolean']
 const VALIDATE_EXPECT_LABELS: Record<string, string> = {
@@ -4857,7 +4860,7 @@ function ValidateEditor({
             value={r.type}
             options={VALIDATE_RULE_TYPES}
             optionLabels={VALIDATE_RULE_LABELS}
-            onChange={(v) => update(i, { type: v, params: v === 'not_null' || v === 'unique' || v === 'email' ? {} : r.params ?? {} })}
+            onChange={(v) => update(i, { type: v, params: v === 'not_null' || v === 'unique' || v === 'email' || v === 'ip_address' || v === 'credit_card' ? {} : r.params ?? {} })}
             placeholder="规则类型"
             testid={`validate-rule-type-${i}`}
           />
@@ -5028,7 +5031,18 @@ function RuleParams({
       />
     )
   }
-  return null // not_null / unique / email 无参数
+  if (rule.type === 'date') {
+    return (
+      <input
+        className="input font-mono text-xs"
+        placeholder="日期格式（留空=自动检测），如 YYYY-MM-DD、DD/MM/YYYY"
+        value={params.format ?? ''}
+        onChange={(e) => setParams({ format: e.target.value || undefined })}
+        data-testid={`validate-date-format-${index}`}
+      />
+    )
+  }
+  return null // not_null / unique / email / ip_address / credit_card 无参数
 }
 
 /* ---------- 消息推送节点（B4） ---------- */
