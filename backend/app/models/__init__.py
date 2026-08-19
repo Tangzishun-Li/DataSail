@@ -648,3 +648,7 @@ class AppSetting(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(String(512), default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+
+# ── Run65 收集模块（Form Collection）──
+from .forms import Form, FormFile, FormResponse, FormShare  # noqa: E402, F401
