@@ -12,6 +12,7 @@ import {
   useSensors,
   type DragEndEvent,
   type DragStartEvent,
+  type DragOverEvent,
   DragOverlay,
 } from '@dnd-kit/core'
 import {
@@ -269,6 +270,7 @@ function SortableFieldCard({
   if (field.type === 'section') {
     return (
       <div
+        id={`field-${field.id}`}
         ref={setNodeRef}
         style={style}
         onClick={onSelect}
@@ -308,6 +310,17 @@ function SortableFieldCard({
         <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
           <button
             type="button"
+            onClick={(e) => { e.stopPropagation(); onDuplicate() }}
+            className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-3)] hover:bg-[var(--bg2)] hover:text-[var(--text-2)]"
+            title="复制字段"
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+              <rect x="3.5" y="3.5" width="7" height="7" rx="1.5" />
+              <path d="M8.5 3.5V2.5a1 1 0 0 0-1-1h-5a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h1" />
+            </svg>
+          </button>
+          <button
+            type="button"
             onClick={(e) => { e.stopPropagation(); onDelete() }}
             className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-3)] hover:bg-red-500/10 hover:text-red-400"
             title="删除字段"
@@ -323,6 +336,7 @@ function SortableFieldCard({
 
   return (
     <div
+      id={`field-${field.id}`}
       ref={setNodeRef}
       style={style}
       onClick={onSelect}
@@ -408,6 +422,51 @@ function DragOverlayCard({ field }: { field: FormField }) {
         {meta.icon}
       </span>
       <span className="text-[13px] font-medium text-[var(--text)]">{field.label}</span>
+    </div>
+  )
+}
+
+/* ── 确认弹窗 ── */
+
+function ConfirmDialog({
+  open,
+  title,
+  message,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean
+  title: string
+  message: string
+  onConfirm: () => void
+  onCancel: () => void
+}) {
+  if (!open) return null
+  return (
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40" onClick={onCancel}>
+      <div
+        className="w-[320px] rounded-xl border border-[var(--border)] bg-[var(--bg-card)] p-4 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-2 text-[14px] font-semibold text-[var(--text)]">{title}</div>
+        <div className="mb-4 text-[12px] text-[var(--text-2)]">{message}</div>
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-1.5 text-[12px] text-[var(--text-2)] hover:bg-[var(--bg-hover)]"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="rounded-lg bg-red-500 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-red-600"
+          >
+            确认删除
+          </button>
+        </div>
+      </div>
     </div>
   )
 }
@@ -1230,6 +1289,7 @@ export default function FormEditorPage() {
   const [activeId, setActiveId] = useState<string | null>(null)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [hasUnsaved, setHasUnsaved] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
 
   // 加载表单
   useEffect(() => {
@@ -1285,8 +1345,8 @@ export default function FormEditorPage() {
       visible: true,
     }
     setDefinition((prev) => {
-      const next = { ...prev, fields: [...prev.fields, newField] }
-      return next
+      const fields = [...prev.fields, { ...newField, order: prev.fields.length }]
+      return { ...prev, fields }
     })
     setSelectedFieldId(newField.id)
     setTimeout(scheduleSave, 0)
@@ -1301,15 +1361,22 @@ export default function FormEditorPage() {
   }, [scheduleSave])
 
   const deleteField = useCallback((fieldId: string) => {
+    setDeleteTarget(fieldId)
+  }, [])
+
+  const confirmDelete = useCallback(() => {
+    if (!deleteTarget) return
     setDefinition((prev) => ({
       ...prev,
-      fields: prev.fields.filter((f) => f.id !== fieldId),
+      fields: prev.fields.filter((f) => f.id !== deleteTarget),
     }))
-    setSelectedFieldId((prev) => (prev === fieldId ? null : prev))
+    setSelectedFieldId((prev) => (prev === deleteTarget ? null : prev))
+    setDeleteTarget(null)
     setTimeout(scheduleSave, 0)
-  }, [scheduleSave])
+  }, [deleteTarget, scheduleSave])
 
   const duplicateField = useCallback((fieldId: string) => {
+    let newId: string | null = null
     setDefinition((prev) => {
       const idx = prev.fields.findIndex((f) => f.id === fieldId)
       if (idx < 0) return prev
@@ -1319,11 +1386,23 @@ export default function FormEditorPage() {
         id: genId(),
         label: orig.label + ' (副本)',
         config: { ...orig.config },
+        conditions: orig.conditions ? orig.conditions.map((c) => ({ ...c })) : [],
       }
+      newId = copy.id
       const fields = [...prev.fields]
       fields.splice(idx + 1, 0, copy)
-      return { ...prev, fields }
+      return {
+        ...prev,
+        fields: fields.map((f, i) => ({ ...f, order: i })),
+      }
     })
+    // auto-select the new copy and scroll into view
+    if (newId) {
+      setSelectedFieldId(newId)
+      setTimeout(() => {
+        document.getElementById('field-' + newId)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      }, 50)
+    }
     setTimeout(scheduleSave, 0)
   }, [scheduleSave])
 
@@ -1337,6 +1416,22 @@ export default function FormEditorPage() {
     setActiveId(event.active.id as string)
   }, [])
 
+  const handleDragOver = useCallback((event: DragOverEvent) => {
+    const { active, over } = event
+    if (!over || active.id === over.id) return
+
+    setDefinition((prev) => {
+      const activeIdx = prev.fields.findIndex((f) => f.id === active.id)
+      const overIdx = prev.fields.findIndex((f) => f.id === over.id)
+      if (activeIdx < 0 || overIdx < 0 || activeIdx === overIdx) return prev
+      const moved = arrayMove(prev.fields, activeIdx, overIdx)
+      return {
+        ...prev,
+        fields: moved.map((f, i) => ({ ...f, order: i })),
+      }
+    })
+  }, [])
+
   const handleDragEnd = useCallback((event: DragEndEvent) => {
     const { active, over } = event
     setActiveId(null)
@@ -1346,7 +1441,11 @@ export default function FormEditorPage() {
       const oldIndex = prev.fields.findIndex((f) => f.id === active.id)
       const newIndex = prev.fields.findIndex((f) => f.id === over.id)
       if (oldIndex < 0 || newIndex < 0) return prev
-      return { ...prev, fields: arrayMove(prev.fields, oldIndex, newIndex) }
+      const moved = arrayMove(prev.fields, oldIndex, newIndex)
+      return {
+        ...prev,
+        fields: moved.map((f, i) => ({ ...f, order: i })),
+      }
     })
     setTimeout(scheduleSave, 0)
   }, [scheduleSave])
@@ -1478,6 +1577,7 @@ export default function FormEditorPage() {
                   sensors={sensors}
                   collisionDetection={closestCenter}
                   onDragStart={handleDragStart}
+                  onDragOver={handleDragOver}
                   onDragEnd={handleDragEnd}
                 >
                   <SortableContext
@@ -1520,6 +1620,15 @@ export default function FormEditorPage() {
           <FormPreview definition={definition} />
         )}
       </div>
+
+      {/* 删除确认弹窗 */}
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title="删除字段"
+        message={deleteTarget ? `确定删除「${definition.fields.find((f) => f.id === deleteTarget)?.label || '未知字段'}」？此操作不可撤销。` : ''}
+        onConfirm={confirmDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   )
 }
