@@ -41,18 +41,6 @@ export default function FormFillPage() {
   const [submitted, setSubmitted] = useState(false)
   const [submitError, setSubmitError] = useState('')
   const [currentPage, setCurrentPage] = useState(0)
-  const [locale, setLocale] = useState<string>('')
-
-  // 解析 locale：URL ?lang= → navigator.language → 默认
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search)
-    const urlLang = params.get('lang')
-    if (urlLang) {
-      setLocale(urlLang.split('-')[0].toLowerCase())
-    } else {
-      const browserLang = navigator.language || ''
-      setLocale(browserLang.split('-')[0].toLowerCase() || 'zh')
-    }
   const [locale, setLocale] = useState('zh')
 
   // P4-6: 从 URL 参数检测 locale
@@ -77,7 +65,6 @@ export default function FormFillPage() {
     const url = new URL(window.location.href)
     url.searchParams.set('lang', lang)
     window.history.replaceState({}, '', url.toString())
-
   }, [])
 
   // 加载表单定义

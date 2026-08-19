@@ -3,9 +3,7 @@
 // 用途：FormEditorPage 预览模式 + FormFillPage 填写页
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import addressData from '../data/china-addresses.json'
-import { formsApi } from '../api/client'
 import i18nLocales from '../data/i18n-locale.json'
-
 
 /* ── 类型定义 ── */
 
@@ -43,35 +41,15 @@ interface FormLayout {
   success_redirect?: string
 }
 
-export interface FormI18nTranslation {
-  fields?: Record<string, {
-    label?: string
-    placeholder?: string
-    description?: string
-  }>
-  layout?: {
-    submit_text?: string
-    success_message?: string
-  }
-}
-
-export interface FormI18n {
-  supported_languages: string[]
-  default_language: string
-  translations: Record<string, FormI18nTranslation>
-}
-
 export interface FormDefinition {
   title: string
   description?: string
   fields: FormField[]
   layout: FormLayout
-  i18n?: FormI18n
   /** P4-5/P4-6: 支持的语言列表 */
   supported_languages?: string[]
   /** P4-5/P4-6: 默认语言 */
   default_language?: string
-
 }
 
 /* ── 条件逻辑求值 ── */
@@ -123,26 +101,6 @@ export function evaluateConditions(field: FormField, answers: Record<string, any
   }
 }
 
-/* ── i18n 字段翻译解析 ── */
-
-/**
- * 根据 locale 和 i18n 配置，解析字段的翻译文本。
- * 有翻译 → 用翻译；无翻译 → 用默认语言原值。
- */
-export function resolveFieldTranslation(
-  field: FormField,
-  i18n: FormI18n | undefined,
-  locale: string | undefined,
-): FormField {
-  if (!i18n || !locale || locale === i18n.default_language) return field
-  const trans = i18n.translations?.[locale]?.fields?.[field.id]
-  if (!trans) return field
-  return {
-    ...field,
-    label: trans.label || field.label,
-    placeholder: trans.placeholder !== undefined ? trans.placeholder : field.placeholder,
-    description: trans.description !== undefined ? trans.description : field.description,
-  }
 /* ── P4-6: locale 检测 + i18n 文本解析 ── */
 
 /** 从 URL ?lang=xx 或 navigator.language 检测 locale，返回 2 字母代码 */
@@ -168,7 +126,6 @@ export function getI18nText(
 ): string {
   if (locale && field.i18n?.[locale]?.[key]) return field.i18n[locale][key]!
   return fallback ?? (key === 'label' ? field.label : (field[key] ?? ''))
-
 }
 
 /* ── 字段渲染器 ── */
@@ -697,60 +654,6 @@ function SignatureField({ field, value, onChange, error, readOnly }: {
 
 const CURRENCY_SYMBOLS: Record<string, string> = { CNY: '¥', USD: '$', EUR: '€', GBP: '£', JPY: '¥' }
 
-/* ── Formula 公式字段 ── */
-
-function computeFormula(expression: string, answers: Record<string, any>): number | null {
-  if (!expression) return null
-  try {
-    // 替换 {field_id} → 实际数值
-    let expr = expression.replace(/\{(\w+)\}/g, (_m, fid: string) => {
-      const val = answers[fid]
-      if (val === undefined || val === null || val === '') throw new Error(`field ${fid} not answered`)
-      return String(Number(val))
-    })
-    // 白名单校验：只允许数字、运算符、括号、空格、小数点
-    if (/[^0-9+\-*/%().\s]/.test(expr)) return null
-    // eslint-disable-next-line no-eval
-    const result = Function(`"use strict"; return (${expr})`)()
-    if (typeof result !== 'number' || !isFinite(result)) return null
-    return result
-  } catch {
-    return null
-  }
-}
-
-function FormulaField({ field, answers }: {
-  field: FormField; answers: Record<string, any>
-}) {
-  const expression = field.config?.expression || ''
-  const precision = field.config?.precision ?? 2
-  const result = computeFormula(expression, answers)
-
-  const formatResult = (n: number) => {
-    return n.toLocaleString('en-US', {
-      minimumFractionDigits: precision,
-      maximumFractionDigits: precision,
-    })
-  }
-
-  return (
-    <div>
-      <div className="w-full rounded-[10px] border border-[var(--border)] bg-[var(--bg2)]/50 px-3.5 py-2.5 text-[14px] text-[var(--text)] cursor-default opacity-80">
-        {result !== null ? (
-          <span className="font-medium">{formatResult(result)}</span>
-        ) : (
-          <span className="text-[var(--text-3)]">—</span>
-        )}
-      </div>
-      {expression && (
-        <div className="mt-1 text-[11px] text-[var(--text-3)] font-mono">
-          fx: {expression}
-        </div>
-      )}
-    </div>
-  )
-}
-
 function MoneyField({ field, value, onChange, error, readOnly }: {
   field: FormField; value: string; onChange: (v: string) => void; error?: string; readOnly?: boolean
 }) {
@@ -791,133 +694,14 @@ function MoneyField({ field, value, onChange, error, readOnly }: {
   )
 }
 
-function ReferenceField({ field, value, onChange, error, readOnly }: {
-  field: FormField; value: string | string[]; onChange: (v: string | string[]) => void; error?: string; readOnly?: boolean
-}) {
-  const config = field.config || {}
-  const sourceFormId = config.source_form_id
-  const sourceFieldId = config.source_field_id
-  const multiple = config.multiple || false
-  const [options, setOptions] = useState<{ value: string; label: string }[]>([])
-  const [loading, setLoading] = useState(false)
-  const [search, setSearch] = useState('')
-
-  useEffect(() => {
-    if (!sourceFormId || !sourceFieldId) return
-    setLoading(true)
-    formsApi.referenceData(sourceFormId, sourceFieldId)
-      .then((res) => setOptions(res.options || []))
-      .catch(() => setOptions([]))
-      .finally(() => setLoading(false))
-  }, [sourceFormId, sourceFieldId])
-
-  const filtered = search
-    ? options.filter((o) => o.label.toLowerCase().includes(search.toLowerCase()) || o.value.toLowerCase().includes(search.toLowerCase()))
-    : options
-
-  if (multiple) {
-    const selected: string[] = Array.isArray(value) ? value : []
-    const toggle = (v: string) => {
-      if (readOnly) return
-      onChange(selected.includes(v) ? selected.filter((x) => x !== v) : [...selected, v])
-    }
-    return (
-      <div>
-        {loading ? (
-          <div className="flex items-center gap-2 text-[13px] text-[var(--text-3)]">
-            <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-[var(--border)] border-t-[var(--accent)]" />
-            加载中...
-          </div>
-        ) : options.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-[var(--border)] py-3 text-center text-[13px] text-[var(--text-3)]">
-            暂无数据
-          </div>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {options.length > 5 && (
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索..."
-                className="w-full rounded-[10px] border border-[var(--border)] bg-[var(--bg-input)] px-3 py-1.5 text-[12px] text-[var(--text)] outline-none placeholder:text-[var(--text-3)]"
-              />
-            )}
-            <div className="flex flex-wrap gap-2">
-              {filtered.map((opt) => {
-                const sel = selected.includes(opt.value)
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => toggle(opt.value)}
-                    disabled={readOnly}
-                    className={`rounded-lg border px-3 py-1.5 text-[13px] transition-all duration-150 ${
-                      sel
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-hover)]'
-                        : 'border-[var(--border)] bg-[var(--bg-input)] text-[var(--text-2)] hover:border-[var(--border-strong)] hover:text-[var(--text)]'
-                    } ${readOnly ? 'cursor-default opacity-60 hover:border-[var(--border)] hover:text-[var(--text-2)]' : ''}`}
-                  >
-                    {opt.label}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        )}
-        {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
-      </div>
-    )
-  }
-
-  // 单选模式
-  return (
-    <div>
-      {loading ? (
-        <div className="flex items-center gap-2 text-[13px] text-[var(--text-3)]">
-          <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-[var(--border)] border-t-[var(--accent)]" />
-          加载中...
-        </div>
-      ) : (
-        <div className="flex flex-col gap-2">
-          {options.length > 5 && (
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索..."
-              className="w-full rounded-[10px] border border-[var(--border)] bg-[var(--bg-input)] px-3 py-1.5 text-[12px] text-[var(--text)] outline-none placeholder:text-[var(--text-3)]"
-            />
-          )}
-          <select
-            value={typeof value === 'string' ? value : ''}
-            onChange={(e) => !readOnly && onChange(e.target.value)}
-            disabled={readOnly || options.length === 0}
-            className={`w-full appearance-none rounded-[10px] border bg-[var(--bg-input)] px-3.5 py-2.5 text-[14px] text-[var(--text)] outline-none transition-all duration-150 focus:border-[color-mix(in_srgb,var(--accent)_70%,transparent)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent)_20%,transparent)] ${
-              error ? 'border-[var(--danger)]' : 'border-[var(--border)]'
-            } ${readOnly ? 'cursor-default opacity-60' : ''}`}
-          >
-            <option value="">{options.length === 0 ? '暂无数据' : '请选择'}</option>
-            {filtered.map((opt) => (
-              <option key={opt.value} value={opt.value}>{opt.label}</option>
-            ))}
-          </select>
-        </div>
-      )}
-      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
-    </div>
-  )
-}
-
 /* ── 字段路由：type → 组件 ── */
 
-function FieldRenderer({ field, value, onChange, error, readOnly, answers }: {
+function FieldRenderer({ field, value, onChange, error, readOnly }: {
   field: FormField
   value: any
   onChange: (v: any) => void
   error?: string
   readOnly?: boolean
-  answers?: Record<string, any>
 }) {
   switch (field.type) {
     case 'text':
@@ -952,10 +736,6 @@ function FieldRenderer({ field, value, onChange, error, readOnly, answers }: {
       return <SignatureField field={field} value={value ?? ''} onChange={onChange} error={error} readOnly={readOnly} />
     case 'money':
       return <MoneyField field={field} value={value ?? ''} onChange={onChange} error={error} readOnly={readOnly} />
-    case 'formula':
-      return <FormulaField field={field} answers={answers ?? {}} />
-    case 'reference':
-      return <ReferenceField field={field} value={value ?? (field.config?.multiple ? [] : '')} onChange={onChange} error={error} readOnly={readOnly} />
     default:
       return <TextField field={field} value={value ?? ''} onChange={onChange} error={error} readOnly={readOnly} />
   }
@@ -970,7 +750,6 @@ export function validate(fields: FormField[], answers: Record<string, any>): Fie
   for (const f of fields) {
     if (f.visible === false) continue
     if (f.type === 'section') continue
-    if (f.type === 'formula') continue  // formula 字段不参与用户校验
     const v = answers[f.id]
     if (f.required) {
       if (v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0) || v === 0) {
@@ -1168,13 +947,10 @@ export interface FormPreviewProps {
   submitText?: string
   /** 全局错误信息（显示在按钮上方） */
   submitError?: string
-  /** 当前语言（用于 i18n 渲染），如 "zh" 或 "en" */
-  locale?: string
   /** P4-6: 当前语言代码 */
   locale?: string
   /** P4-6: 语言切换回调 */
   onLocaleChange?: (locale: string) => void
-
 }
 
 export default function FormPreview({
@@ -1189,10 +965,8 @@ export default function FormPreview({
   submitting = false,
   submitText,
   submitError,
-  locale,
   locale: externalLocale,
   onLocaleChange,
-
 }: FormPreviewProps) {
   // P4-6: locale 管理
   const supportedLangs = definition.supported_languages || []
@@ -1261,35 +1035,17 @@ export default function FormPreview({
     })
   }, [definition, answers])
 
-  // i18n 字段翻译：根据 locale 解析字段的 label/placeholder/description
-  const translatedFields = useMemo(() => {
-    if (!locale || !definition?.i18n) return visibleFields
-    return visibleFields.map((f) => resolveFieldTranslation(f, definition.i18n, locale))
-  }, [visibleFields, locale, definition?.i18n])
-
-  // i18n layout 翻译
-  const resolvedLayout = useMemo(() => {
-    if (!locale || !definition?.i18n) return definition?.layout
-    const layoutTrans = definition.i18n.translations?.[locale]?.layout
-    if (!layoutTrans) return definition?.layout
-    return {
-      ...definition?.layout,
-      ...(layoutTrans.submit_text ? { submit_text: layoutTrans.submit_text } : {}),
-      ...(layoutTrans.success_message ? { success_message: layoutTrans.success_message } : {}),
-    }
-  }, [locale, definition?.i18n, definition?.layout])
-
   // 分页计算
   const pages = useMemo(() => {
-    return splitIntoPages(translatedFields)
-  }, [translatedFields])
+    return splitIntoPages(visibleFields)
+  }, [visibleFields])
 
   const totalPages = pages.length
   const isMultiPage = totalPages > 1
   const isLastPage = currentPage === totalPages - 1
   const currentFields = isMultiPage
     ? (pages[currentPage]?.fields ?? [])
-    : translatedFields
+    : visibleFields
 
   return (
     <div className="flex h-full flex-col overflow-y-auto bg-[var(--bg0)] p-6">
@@ -1348,28 +1104,6 @@ export default function FormPreview({
               添加字段来构建你的表单
             </div>
           ) : (
-            currentFields.map((field) => (
-              <div
-                key={field.id}
-                className="rounded-2xl border border-[var(--border)] bg-[var(--bg1)] p-5 shadow-sm transition-all duration-150 hover:shadow-md"
-              >
-                <label className="mb-3 flex items-baseline gap-1.5 text-[14px] font-medium text-[var(--text)]">
-                  {field.label}
-                  {field.required && <span className="text-[var(--danger)]">*</span>}
-                </label>
-                {field.description && (
-                  <p className="mb-1.5 text-[11px] text-[var(--text-3)]">{field.description}</p>
-                )}
-                <FieldRenderer
-                  field={field}
-                  value={answers[field.id]}
-                  onChange={(v) => handleAnswerChange(field.id, v)}
-                  error={externalErrors?.[field.id]}
-                  readOnly={readOnly}
-                  answers={answers}
-                />
-              </div>
-            ))
             currentFields.map((field) => {
               // P4-6: 应用 i18n 到字段文本
               const displayLabel = getI18nText(field, currentLocale, 'label', field.label)
@@ -1403,7 +1137,6 @@ export default function FormPreview({
                 </div>
               )
             })
-
           )}
         </div>
 
@@ -1462,14 +1195,14 @@ export default function FormPreview({
               disabled={submitting}
               className="mt-6 w-full rounded-xl bg-[var(--accent)] py-2.5 text-[14px] font-medium text-white shadow-sm transition-colors hover:opacity-90 disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              {submitting ? <FormSpinner /> : (submitText || resolvedLayout?.submit_text || '提交')}
+              {submitting ? <FormSpinner /> : (submitText || definition.layout?.submit_text || '提交')}
             </button>
           ) : (
             <button
               type="button"
               className="mt-6 w-full rounded-xl bg-[var(--accent)] py-2.5 text-[14px] font-medium text-white shadow-sm transition-colors hover:opacity-90"
             >
-              {submitText || resolvedLayout?.submit_text || '提交'}
+              {submitText || definition.layout?.submit_text || '提交'}
             </button>
           )
         )}
