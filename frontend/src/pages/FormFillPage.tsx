@@ -54,6 +54,10 @@ interface FieldErrors {
 
 const RATING_MAX_DEFAULT = 5
 
+const CURRENCY_SYMBOLS: Record<string, string> = {
+  CNY: '¥', USD: '$', EUR: '€', GBP: '£', JPY: '¥',
+}
+
 /* ── 条件逻辑求值 ── */
 
 function evaluateSingleCondition(cond: FieldCondition, answers: Record<string, any>): boolean {
@@ -702,6 +706,85 @@ function AddressField({ field, value, onChange, error }: {
           }`}
         />
       )}
+function MoneyField({ field, value, onChange, error }: {
+  field: FormField; value: string; onChange: (v: string) => void; error?: string
+}) {
+  const config = field.config || {}
+  const currency = config.currency || 'CNY'
+  const precision = config.precision ?? 2
+  const showSymbol = config.symbol !== false
+  const symbol = CURRENCY_SYMBOLS[currency] || '¥'
+  const [displayValue, setDisplayValue] = useState(value || '')
+  const [isFocused, setIsFocused] = useState(false)
+
+  // 格式化为千分位显示
+  const formatNumber = (raw: string): string => {
+    if (!raw) return ''
+    // 只保留数字和小数点
+    const cleaned = raw.replace(/[^0-9.]/g, '')
+    const parts = cleaned.split('.')
+    // 整数部分加千分位
+    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+    // 限制小数位数
+    if (parts.length > 1) {
+      parts[1] = parts[1].slice(0, precision)
+    }
+    return parts.join('.')
+  }
+
+  // 还原为纯数字（提交给后端）
+  const toRawNumber = (formatted: string): string => {
+    return formatted.replace(/,/g, '')
+  }
+
+  // 同步外部 value
+  useEffect(() => {
+    if (!isFocused) {
+      setDisplayValue(formatNumber(value || ''))
+    }
+  }, [value, isFocused, precision])
+
+  const handleChange = (raw: string) => {
+    // 允许输入：数字、小数点、且最多一个小数点
+    const cleaned = raw.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1')
+    const formatted = formatNumber(cleaned)
+    setDisplayValue(formatted)
+    // 将纯数字传给父组件
+    const numStr = toRawNumber(formatted)
+    onChange(numStr)
+  }
+
+  const handleFocus = () => {
+    setIsFocused(true)
+  }
+
+  const handleBlur = () => {
+    setIsFocused(false)
+    // 失焦时格式化显示
+    setDisplayValue(formatNumber(toRawNumber(displayValue)))
+  }
+
+  return (
+    <div>
+      <div className="relative">
+        {showSymbol && (
+          <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[14px] text-[var(--text-3)] pointer-events-none select-none">
+            {symbol}
+          </span>
+        )}
+        <input
+          type="text"
+          inputMode="decimal"
+          value={displayValue}
+          onChange={(e) => handleChange(e.target.value)}
+          onFocus={handleFocus}
+          onBlur={handleBlur}
+          placeholder={`0${precision > 0 ? '.' + '0'.repeat(precision) : ''}`}
+          className={`w-full rounded-[10px] border bg-[var(--bg-input)] py-2.5 text-[14px] text-[var(--text)] outline-none transition-all duration-150 placeholder:text-[var(--text-3)] focus:border-[color-mix(in_srgb,var(--accent)_70%,transparent)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent)_20%,transparent)] ${showSymbol ? 'pl-8 pr-3.5' : 'px-3.5'} ${
+            error ? 'border-[var(--danger)]' : 'border-[var(--border)]'
+          }`}
+        />
+      </div>
       {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
     </div>
   )
@@ -746,6 +829,8 @@ function FieldRenderer({ field, value, onChange, error }: {
       return <AddressField field={field} value={value ?? { province: '', city: '', district: '', street: '' }} onChange={onChange} error={error} />
     case 'signature':
       return <SignatureField field={field} value={value ?? ''} onChange={onChange} error={error} />
+    case 'money':
+      return <MoneyField field={field} value={value ?? ''} onChange={onChange} error={error} />
     default:
       return <TextField field={field} value={value ?? ''} onChange={onChange} error={error} />
   }
@@ -880,6 +965,17 @@ function validate(fields: FormField[], answers: Record<string, any>): FieldError
       case 'signature': {
         const s = String(v)
         if (!s.startsWith('data:image/')) errors[f.id] = '请完成签名'
+        break
+      }
+      case 'money': {
+        const raw = String(v).replace(/,/g, '')
+        const n = Number(raw)
+        if (Number.isNaN(n)) {
+          errors[f.id] = '请输入有效金额'
+        } else {
+          if (cfg.min !== undefined && n < Number(cfg.min)) errors[f.id] = `最小值为 ${cfg.min}`
+          else if (cfg.max !== undefined && n > Number(cfg.max)) errors[f.id] = `最大值为 ${cfg.max}`
+        }
         break
       }
     }
