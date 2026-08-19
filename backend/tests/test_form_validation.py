@@ -282,3 +282,113 @@ class TestMoneyRequired:
         """非必填字段传 None/空串通过。"""
         assert _validate_field_answer(_money_field(required=False), None) is None
         assert _validate_field_answer(_money_field(required=False), "") is None
+
+
+# ── formula 测试 ──
+
+
+def _formula_field(label: str = "总价", expression: str = "", precision: int = 2, required: bool = False) -> dict:
+    """构造 formula 字段定义。"""
+    return {
+        "id": "f_formula1",
+        "type": "formula",
+        "label": label,
+        "required": required,
+        "config": {"expression": expression, "precision": precision, "display": "readonly"},
+    }
+
+
+class TestFormulaValidation:
+    def test_formula_valid_number(self):
+        """formula 字段传有效数字通过。"""
+        assert _validate_field_answer(_formula_field(), 100) is None
+        assert _validate_field_answer(_formula_field(), 99.99) is None
+
+    def test_formula_valid_string_number(self):
+        """formula 字段传字符串数字通过。"""
+        assert _validate_field_answer(_formula_field(), "123.45") is None
+
+    def test_formula_invalid_string(self):
+        """formula 字段传无效字符串报错。"""
+        err = _validate_field_answer(_formula_field(), "abc")
+        assert err is not None
+        assert "计算结果" in err
+
+    def test_formula_none_optional(self):
+        """非必填 formula 字段传 None 通过。"""
+        assert _validate_field_answer(_formula_field(required=False), None) is None
+
+    def test_formula_empty_string_optional(self):
+        """非必填 formula 字段传空串通过。"""
+        assert _validate_field_answer(_formula_field(required=False), "") is None
+
+    def test_formula_dict_value(self):
+        """formula 字段传 dict 跳过校验。"""
+        assert _validate_field_answer(_formula_field(), {"province": "x"}) is None
+
+    def test_formula_list_value(self):
+        """formula 字段传 list 跳过校验。"""
+        assert _validate_field_answer(_formula_field(), [1, 2]) is None
+
+
+class TestSafeEvalFormula:
+    """测试 _safe_eval_formula 安全求值函数。"""
+
+    def test_simple_multiply(self):
+        from app.routers.form_public import _safe_eval_formula
+        result = _safe_eval_formula("{f_qty} * {f_price}", {"f_qty": 3, "f_price": 10})
+        assert result == 30.0
+
+    def test_addition(self):
+        from app.routers.form_public import _safe_eval_formula
+        result = _safe_eval_formula("{a} + {b}", {"a": 5, "b": 3})
+        assert result == 8.0
+
+    def test_subtraction(self):
+        from app.routers.form_public import _safe_eval_formula
+        result = _safe_eval_formula("{a} - {b}", {"a": 10, "b": 3})
+        assert result == 7.0
+
+    def test_division(self):
+        from app.routers.form_public import _safe_eval_formula
+        result = _safe_eval_formula("{a} / {b}", {"a": 10, "b": 4})
+        assert result == 2.5
+
+    def test_modulo(self):
+        from app.routers.form_public import _safe_eval_formula
+        result = _safe_eval_formula("{a} % {b}", {"a": 10, "b": 3})
+        assert result == 1.0
+
+    def test_division_by_zero(self):
+        from app.routers.form_public import _safe_eval_formula
+        result = _safe_eval_formula("{a} / {b}", {"a": 10, "b": 0})
+        assert result is None
+
+    def test_complex_expression(self):
+        from app.routers.form_public import _safe_eval_formula
+        result = _safe_eval_formula("({a} + {b}) * {c}", {"a": 2, "b": 3, "c": 4})
+        assert result == 20.0
+
+    def test_missing_field(self):
+        from app.routers.form_public import _safe_eval_formula
+        result = _safe_eval_formula("{a} * {b}", {"a": 1})  # b missing
+        assert result is None
+
+    def test_empty_expression(self):
+        from app.routers.form_public import _safe_eval_formula
+        assert _safe_eval_formula("", {"a": 1}) is None
+        assert _safe_eval_formula(None, {"a": 1}) is None  # type: ignore[arg-type]
+
+    def test_forbidden_characters(self):
+        from app.routers.form_public import _safe_eval_formula
+        # 函数调用不允许
+        result = _safe_eval_formula("__import__('os')", {})
+        assert result is None
+        # 属性访问不允许
+        result = _safe_eval_formula("a.__class__", {})
+        assert result is None
+
+    def test_negative_number(self):
+        from app.routers.form_public import _safe_eval_formula
+        result = _safe_eval_formula("-{a}", {"a": 5})
+        assert result == -5.0

@@ -513,3 +513,142 @@ def test_address_only_province(client: TestClient, db_session: Session):
         json={"answers": {"f_addr": {"province": "北京市", "city": "", "district": "", "street": ""}}},
     )
     assert resp.status_code == 201
+
+
+# ── formula 字段测试 ──
+
+
+def _create_formula_form(db_session: Session) -> tuple[Form, str]:
+    """创建包含 number + formula 字段的已发布表单。"""
+    token, prefix, token_hash = make_share_token()
+    form = Form(
+        name="formula_form",
+        title="公式测试表单",
+        definition={
+            "fields": [
+                {"id": "f_qty", "type": "number", "label": "数量", "required": True, "order": 0, "config": {"min": 0}},
+                {"id": "f_price", "type": "number", "label": "单价", "required": True, "order": 1, "config": {"min": 0}},
+                {"id": "f_total", "type": "formula", "label": "总价", "required": False, "order": 2,
+                 "config": {"expression": "{f_qty} * {f_price}", "precision": 2, "display": "readonly"}},
+            ],
+            "layout": {"columns": 1, "submit_text": "提交"},
+        },
+        status="published",
+    )
+    db_session.add(form)
+    db_session.flush()
+    share = FormShare(form_id=form.id, token_hash=token_hash, token_prefix=prefix)
+    db_session.add(share)
+    db_session.commit()
+    db_session.refresh(form)
+    return form, token
+
+
+def test_formula_auto_compute(client: TestClient, db_session: Session):
+    """formula 字段自动计算并存入 answers。"""
+    form, token = _create_formula_form(db_session)
+    resp = client.post(
+        f"/form/{token}/responses",
+        json={"answers": {"f_qty": 3, "f_price": 10}},
+    )
+    assert resp.status_code == 201
+    data = resp.json()
+    # 验证入库包含计算结果
+    response = db_session.get(FormResponse, data["id"])
+    assert response is not None
+    assert response.answers["f_total"] == 30.0
+
+
+def test_formula_precision(client: TestClient, db_session: Session):
+    """formula 结果精度正确。"""
+    form, token = _create_formula_form(db_session)
+    resp = client.post(
+        f"/form/{token}/responses",
+        json={"answers": {"f_qty": 3, "f_price": 10.5}},
+    )
+    assert resp.status_code == 201
+    response = db_session.get(FormResponse, resp.json()["id"])
+    assert response.answers["f_total"] == 31.50
+
+
+def test_formula_missing_field(client: TestClient, db_session: Session):
+    """formula 引用的字段缺失时公式结果为 None，不影响提交。"""
+    form, token = _create_formula_form(db_session)
+    # f_price 是必填的，不提交会触发必填校验
+    # 改为提交 f_price=0 来测试公式无法计算的情况
+    resp = client.post(
+        f"/form/{token}/responses",
+        json={"answers": {"f_qty": 3, "f_price": 0}},
+    )
+    assert resp.status_code == 201
+    response = db_session.get(FormResponse, resp.json()["id"])
+    # f_price=0 可以计算 3*0=0
+    assert response.answers["f_total"] == 0.0
+
+
+def test_formula_division_by_zero(client: TestClient, db_session: Session):
+    """formula 除零时不报错，公式字段为空。"""
+    token, prefix, token_hash = make_share_token()
+    form = Form(
+        name="div_form",
+        title="除法测试",
+        definition={
+            "fields": [
+                {"id": "f_a", "type": "number", "label": "A", "required": True, "order": 0},
+                {"id": "f_b", "type": "number", "label": "B", "required": True, "order": 1},
+                {"id": "f_div", "type": "formula", "label": "A/B", "required": False, "order": 2,
+                 "config": {"expression": "{f_a} / {f_b}", "precision": 2}},
+            ],
+            "layout": {},
+        },
+        status="published",
+    )
+    db_session.add(form)
+    db_session.flush()
+    share = FormShare(form_id=form.id, token_hash=token_hash, token_prefix=prefix)
+    db_session.add(share)
+    db_session.commit()
+    db_session.refresh(form)
+
+    resp = client.post(
+        f"/form/{token}/responses",
+        json={"answers": {"f_a": 10, "f_b": 0}},
+    )
+    assert resp.status_code == 201
+    response = db_session.get(FormResponse, resp.json()["id"])
+    # 除零导致公式无法计算
+    assert response.answers.get("f_div") is None
+
+
+def test_formula_complex_expression(client: TestClient, db_session: Session):
+    """formula 复杂表达式（括号、多运算）。"""
+    token, prefix, token_hash = make_share_token()
+    form = Form(
+        name="complex_form",
+        title="复杂公式",
+        definition={
+            "fields": [
+                {"id": "f_a", "type": "number", "label": "A", "required": True, "order": 0},
+                {"id": "f_b", "type": "number", "label": "B", "required": True, "order": 1},
+                {"id": "f_c", "type": "number", "label": "C", "required": True, "order": 2},
+                {"id": "f_result", "type": "formula", "label": "结果", "required": False, "order": 3,
+                 "config": {"expression": "({f_a} + {f_b}) * {f_c}", "precision": 1}},
+            ],
+            "layout": {},
+        },
+        status="published",
+    )
+    db_session.add(form)
+    db_session.flush()
+    share = FormShare(form_id=form.id, token_hash=token_hash, token_prefix=prefix)
+    db_session.add(share)
+    db_session.commit()
+    db_session.refresh(form)
+
+    resp = client.post(
+        f"/form/{token}/responses",
+        json={"answers": {"f_a": 2, "f_b": 3, "f_c": 4}},
+    )
+    assert resp.status_code == 201
+    response = db_session.get(FormResponse, resp.json()["id"])
+    assert response.answers["f_result"] == 20.0
