@@ -2,8 +2,10 @@
 自 main 的 E1/E2 批次移植（main 侧实现位于单文件 nodes.py，A6 拆包后补回）。'''
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections import Counter
+from datetime import datetime
 from functools import cmp_to_key
 from typing import Any, Callable
 
@@ -137,7 +139,36 @@ def _compile_rule(rule: ValidateRule) -> dict[str, Any]:
         compiled["regex"] = re.compile(
             rf"^(?:{scheme_alt})://[^\s/$.?#].[^\s]*$"
         )
+    # --- date rule ---
+    if rule.type == "date":
+        fmt = rule.params.get("format", "")
+        if fmt:
+            compiled["date_format"] = fmt
+        else:
+            # 无 format 时自动检测：ISO YYYY-MM-DD + 常见格式
+            compiled["date_format"] = None
+            compiled["date_auto_formats"] = [
+                "%Y-%m-%d",
+                "%Y/%m/%d",
+                "%d/%m/%Y",
+                "%m/%d/%Y",
+                "%Y-%m-%d %H:%M:%S",
+                "%Y/%m/%d %H:%M:%S",
+            ]
     return compiled
+
+
+def _luhn_check(digits: str) -> bool:
+    """Luhn algorithm: verify credit card number format (not issuer validation)."""
+    total = 0
+    for i, d in enumerate(reversed(digits)):
+        n = int(d)
+        if i % 2 == 1:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+    return total % 10 == 0
 
 
 def _check_rule(
@@ -201,6 +232,49 @@ def _check_rule(
         if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
             return False
         return value < 0
+    if t == "date":
+        if value is None:
+            return True  # None 跳过
+        s = str(value).strip()
+        if not s:
+            return True  # 空字符串跳过
+        explicit_fmt = compiled.get("date_format")
+        if explicit_fmt:
+            try:
+                datetime.strptime(s, explicit_fmt)
+                return True
+            except ValueError:
+                return False
+        # 自动检测：逐一尝试常见格式
+        for fmt in compiled.get("date_auto_formats", []):
+            try:
+                datetime.strptime(s, fmt)
+                return True
+            except ValueError:
+                continue
+        return False
+    if t == "ip_address":
+        if value is None:
+            return True  # None 跳过
+        s = str(value).strip()
+        if not s:
+            return True  # 空字符串跳过
+        try:
+            ipaddress.ip_address(s)
+            return True
+        except ValueError:
+            return False
+    if t == "credit_card":
+        if value is None:
+            return True  # None 跳过
+        s = str(value).strip()
+        if not s:
+            return True  # 空字符串跳过
+        # 去除空格和横杠
+        digits = re.sub(r"[\s\-]", "", s)
+        if not digits.isdigit():
+            return False
+        return _luhn_check(digits)
     return False  # 未知期望类型：一律判失败（validator 已拦，双保险）
 
 
@@ -256,6 +330,13 @@ def _rule_param_summary(rule: ValidateRule) -> str:
         return "严格正数(>0)"
     if rule.type == "negative":
         return "严格负数(<0)"
+    if rule.type == "date":
+        fmt = p.get("format", "")
+        return f"日期格式({fmt})" if fmt else "日期格式(自动检测)"
+    if rule.type == "ip_address":
+        return "IP地址格式"
+    if rule.type == "credit_card":
+        return "信用卡号(Luhn)"
     return "-"
 
 
@@ -296,6 +377,13 @@ def _rule_message(rule: ValidateRule, value: Any) -> str:
         return f"字段 {field} 需要 > 0 的正数"
     if rule.type == "negative":
         return f"字段 {field} 需要 < 0 的负数"
+    if rule.type == "date":
+        fmt = p.get("format", "")
+        return f"字段 {field} 不是合法日期格式" + (f"（期望 {fmt}）" if fmt else "")
+    if rule.type == "ip_address":
+        return f"字段 {field} 不是合法 IP 地址"
+    if rule.type == "credit_card":
+        return f"字段 {field} 不是合法信用卡号（Luhn 校验失败）"
     return f"字段 {field} 校验未通过"
 
 
