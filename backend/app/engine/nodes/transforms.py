@@ -6,6 +6,7 @@ import json
 import math
 import operator as _op
 import random
+from collections import Counter
 from functools import cmp_to_key
 from statistics import median as _median
 from typing import Any
@@ -222,6 +223,15 @@ def _init_agg(a: Aggregation, rec: dict) -> Any:
         if v is not None:
             return {"count": 1, "mean": float(v), "m2": 0.0}
         return {"count": 0, "mean": 0.0, "m2": 0.0}
+    # Run64-B：mode 用 Counter 统计频次（finalize 取最高频值）
+    if a.func == "mode":
+        return Counter({v: 1}) if v is not None else Counter()
+    # Run64-B：skew/kurtosis 用累积 sum/sum_sq/sum_cb/sum4/count（finalize 用 Fisher-Pearson / Fisher）
+    if a.func in ("skew", "kurtosis"):
+        if v is not None:
+            fv = float(v)
+            return {"count": 1, "sum": fv, "sum_sq": fv * fv, "sum_cb": fv ** 3, "sum4": fv ** 4}
+        return {"count": 0, "sum": 0.0, "sum_sq": 0.0, "sum_cb": 0.0, "sum4": 0.0}
     # Run60-A：first/last 按组内 order_by 排序后取首/尾；无 order_by 时 = 输入顺序。
     # 延迟排序：accum 阶段只追加 (排序键, 值)，finalize 统一排序保证跨记录稳定。
     if a.func in ("first", "last"):
@@ -270,6 +280,17 @@ def _accum_agg(row: dict, a: Aggregation, rec: dict) -> None:
             cur["mean"] += delta / cur["count"]
             delta2 = v - cur["mean"]
             cur["m2"] += delta * delta2
+    elif a.func == "mode":
+        if v is not None:
+            cur[v] += 1
+    elif a.func in ("skew", "kurtosis"):
+        if v is not None:
+            fv = float(v)
+            cur["count"] += 1
+            cur["sum"] += fv
+            cur["sum_sq"] += fv * fv
+            cur["sum_cb"] += fv ** 3
+            cur["sum4"] += fv ** 4
     elif a.func in ("first", "last"):
         if a.order_by:
             keys = tuple((rec.get(s.field) is None, rec.get(s.field)) for s in a.order_by)
@@ -307,6 +328,47 @@ def _finalize(row: dict, aggs: list[Aggregation]) -> dict:
                 out[key] = None
             else:
                 out[key] = math.sqrt(st["m2"] / (st["count"] - 1)) if a.func == "stddev" else st["m2"] / (st["count"] - 1)
+        elif a.func == "mode":
+            # Run64-B：频次最高值；并列时取较小值（与 pandas mode 一致）
+            ctr = out[key]
+            if not ctr:
+                out[key] = None
+            else:
+                max_freq = max(ctr.values())
+                # 保留并列最高频的值，取最小
+                candidates = [v for v, f in ctr.items() if f == max_freq]
+                out[key] = min(candidates)
+        elif a.func in ("skew", "kurtosis"):
+            # Run64-B：Fisher-Pearson 偏度 / Fisher 超额峰度（与 scipy.stats.skew/kurtosis(bias=False) 对齐）
+            # scipy 公式使用 biased central moments (m2/n, m3/n, m4/n)
+            st = out[key]
+            n = st["count"]
+            if n < 3:
+                out[key] = None
+            else:
+                mean = st["sum"] / n
+                m2 = st["sum_sq"] - n * mean * mean  # sum of squared deviations
+                m3 = st["sum_cb"] - 3 * mean * st["sum_sq"] + 2 * n * mean ** 3  # sum of cubed deviations
+                m4 = st["sum4"] - 4 * mean * st["sum_cb"] + 6 * mean * mean * st["sum_sq"] - 3 * n * mean ** 4
+                # biased central moments
+                mu2 = m2 / n
+                mu3 = m3 / n
+                mu4 = m4 / n
+                if mu2 <= 0:
+                    out[key] = None
+                else:
+                    if a.func == "skew":
+                        # G1 = sqrt(n*(n-1)) / (n-2) * mu3 / mu2^1.5
+                        out[key] = round(
+                            math.sqrt(n * (n - 1)) / (n - 2) * mu3 / mu2 ** 1.5,
+                            6,
+                        )
+                    else:
+                        # G2 = ((n²-1)*mu4/mu2² - 3(n-1)²) / ((n-2)(n-3))
+                        out[key] = round(
+                            ((n * n - 1) * mu4 / (mu2 * mu2) - 3 * (n - 1) ** 2) / ((n - 2) * (n - 3)),
+                            6,
+                        )
         elif a.func in ("first", "last"):
             pairs = out[key]
             if not pairs:

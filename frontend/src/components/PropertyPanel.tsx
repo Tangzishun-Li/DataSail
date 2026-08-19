@@ -2577,6 +2577,7 @@ const AGG_FUNCS = [
   'sum', 'avg', 'min', 'max', 'count', 'count_distinct',
   'median', 'percentile', 'string_agg', 'first', 'last', 'array_agg',
   'variance', 'stddev',
+  'mode', 'skew', 'kurtosis',
 ]
 const AGG_FUNC_LABELS: Record<string, string> = {
   sum: '求和 sum',
@@ -2593,6 +2594,9 @@ const AGG_FUNC_LABELS: Record<string, string> = {
   array_agg: '收集列表 array_agg',
   variance: '样本方差 variance（ddof=1）',
   stddev: '样本标准差 stddev（ddof=1）',
+  mode: '众数 mode（最频繁值）',
+  skew: '偏度 skew（< 0 左偏，> 0 右偏）',
+  kurtosis: '峰度 kurtosis（Fisher，正态=0）',
 }
 
 /* Run60-A：聚合节点表格式配置面板（字段 / 函数 / 别名 + 函数专属参数） */

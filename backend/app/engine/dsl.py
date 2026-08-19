@@ -183,6 +183,7 @@ class Aggregation(BaseModel):
         "sum", "avg", "min", "max", "count", "count_distinct",
         "median", "percentile", "string_agg", "first", "last",
         "array_agg", "variance", "stddev",
+        "mode", "skew", "kurtosis",
     ]
     as_: str = Field(default="", alias="as")
     # Run60-A 新函数专属配置（对其它函数无影响）：
