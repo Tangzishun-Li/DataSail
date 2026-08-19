@@ -244,7 +244,7 @@ class ConditionalRule(BaseModel):
 
 
 class TransformConfig(BaseModel):
-    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample", "pivot", "unpivot", "flatten", "fill", "conditional", "rolling"]
+    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample", "pivot", "unpivot", "flatten", "fill", "conditional", "rolling", "reindex"]
     # map
     fields: list[MapField] = Field(default_factory=list)
     # filter
@@ -321,6 +321,11 @@ class TransformConfig(BaseModel):
     rolling_field: str = ""
     rolling_window: int = Field(default=7, ge=1)
     rolling_min_periods: int = Field(default=1, ge=1)
+    # reindex（Run63-E 分组重编号）：每行生成分组内连续编号
+    reindex_group_by: list[str] = Field(default_factory=list)
+    reindex_order_by: list[SortField] = Field(default_factory=list)
+    reindex_start: int = 1
+    reindex_alias: str = "row_index"
 
     @model_validator(mode="after")
     def _check_sample(self):
