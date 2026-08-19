@@ -1,0 +1,677 @@
+// Run65-P1-3：公开表单填写页（无登录，响应式 JSON→React 渲染器）
+// 路由：/form/:token → FormFillPage
+// API：GET /form/{token} → 表单定义 | POST /form/{token}/responses → 提交回复
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useParams } from 'react-router-dom'
+import { getApiBase } from '../api/client'
+
+/* ── 类型定义 ── */
+
+interface FieldOption {
+  label: string
+  value: string
+}
+
+interface FormField {
+  id: string
+  type: string
+  label: string
+  placeholder?: string
+  required?: boolean
+  order?: number
+  config?: Record<string, any>
+  visible?: boolean
+}
+
+interface FormLayout {
+  columns?: number
+  submit_text?: string
+  success_message?: string
+  success_redirect?: string
+}
+
+interface FormDefinition {
+  title: string
+  description?: string
+  fields: FormField[]
+  layout: FormLayout
+}
+
+interface FieldErrors {
+  [fieldId: string]: string
+}
+
+/* ── 字段类型常量 ── */
+
+const RATING_MAX_DEFAULT = 5
+
+/* ── Logo（品牌一致性） ── */
+
+function Logo() {
+  return (
+    <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-[var(--accent)] to-[var(--accent-dim)] shadow-[0_0_0_1px_rgba(59,130,246,0.35),0_2px_8px_rgba(59,130,246,0.25)]">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+        <path d="M3 17 L9 7 L14 13 L21 4" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M3 21 L21 21" stroke="#fff" strokeWidth="2" strokeLinecap="round" opacity="0.6" />
+      </svg>
+    </span>
+  )
+}
+
+/* ── 字段渲染器 ── */
+
+function TextField({ field, value, onChange, error }: {
+  field: FormField; value: string; onChange: (v: string) => void; error?: string
+}) {
+  return (
+    <div>
+      <input
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={field.placeholder || `请输入${field.label}`}
+        maxLength={field.config?.max_length || undefined}
+        className={`w-full rounded-[10px] border bg-[var(--bg-input)] px-3.5 py-2.5 text-[14px] text-[var(--text)] outline-none transition-all duration-150 placeholder:text-[var(--text-3)] focus:border-[color-mix(in_srgb,var(--accent)_70%,transparent)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent)_20%,transparent)] ${
+          error ? 'border-[var(--danger)]' : 'border-[var(--border)]'
+        }`}
+      />
+      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+    </div>
+  )
+}
+
+function TextareaField({ field, value, onChange, error }: {
+  field: FormField; value: string; onChange: (v: string) => void; error?: string
+}) {
+  const rows = field.config?.rows || 4
+  return (
+    <div>
+      <textarea
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={field.placeholder || `请输入${field.label}`}
+        maxLength={field.config?.max_length || undefined}
+        rows={rows}
+        className={`w-full resize-y rounded-[10px] border bg-[var(--bg-input)] px-3.5 py-2.5 text-[14px] text-[var(--text)] outline-none transition-all duration-150 placeholder:text-[var(--text-3)] focus:border-[color-mix(in_srgb,var(--accent)_70%,transparent)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent)_20%,transparent)] ${
+          error ? 'border-[var(--danger)]' : 'border-[var(--border)]'
+        }`}
+      />
+      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+    </div>
+  )
+}
+
+function NumberField({ field, value, onChange, error }: {
+  field: FormField; value: string; onChange: (v: string) => void; error?: string
+}) {
+  const min = field.config?.min
+  const max = field.config?.max
+  const step = field.config?.step || 1
+  return (
+    <div>
+      <input
+        type="number"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={field.placeholder || `请输入${field.label}`}
+        min={min !== undefined ? Number(min) : undefined}
+        max={max !== undefined ? Number(max) : undefined}
+        step={step}
+        className={`w-full rounded-[10px] border bg-[var(--bg-input)] px-3.5 py-2.5 text-[14px] text-[var(--text)] outline-none transition-all duration-150 placeholder:text-[var(--text-3)] focus:border-[color-mix(in_srgb,var(--accent)_70%,transparent)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent)_20%,transparent)] ${
+          error ? 'border-[var(--danger)]' : 'border-[var(--border)]'
+        }`}
+      />
+      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+    </div>
+  )
+}
+
+function DateField({ field, value, onChange, error }: {
+  field: FormField; value: string; onChange: (v: string) => void; error?: string
+}) {
+  return (
+    <div>
+      <input
+        type="date"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        min={field.config?.min_date || undefined}
+        max={field.config?.max_date || undefined}
+        className={`w-full rounded-[10px] border bg-[var(--bg-input)] px-3.5 py-2.5 text-[14px] text-[var(--text)] outline-none transition-all duration-150 focus:border-[color-mix(in_srgb,var(--accent)_70%,transparent)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent)_20%,transparent)] ${
+          error ? 'border-[var(--danger)]' : 'border-[var(--border)]'
+        }`}
+      />
+      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+    </div>
+  )
+}
+
+function SelectField({ field, value, onChange, error }: {
+  field: FormField; value: string; onChange: (v: string) => void; error?: string
+}) {
+  const options: FieldOption[] = field.config?.options || []
+  return (
+    <div>
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className={`w-full appearance-none rounded-[10px] border bg-[var(--bg-input)] px-3.5 py-2.5 text-[14px] text-[var(--text)] outline-none transition-all duration-150 focus:border-[color-mix(in_srgb,var(--accent)_70%,transparent)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent)_20%,transparent)] ${
+          error ? 'border-[var(--danger)]' : 'border-[var(--border)]'
+        }`}
+      >
+        <option value="">请选择</option>
+        {options.map((opt) => (
+          <option key={opt.value} value={opt.value}>{opt.label}</option>
+        ))}
+      </select>
+      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+    </div>
+  )
+}
+
+function MultiselectField({ field, value, onChange, error }: {
+  field: FormField; value: string[]; onChange: (v: string[]) => void; error?: string
+}) {
+  const options: FieldOption[] = field.config?.options || []
+  const toggle = (v: string) => {
+    onChange(value.includes(v) ? value.filter((x) => x !== v) : [...value, v])
+  }
+  return (
+    <div>
+      <div className="flex flex-wrap gap-2">
+        {options.map((opt) => {
+          const selected = value.includes(opt.value)
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => toggle(opt.value)}
+              className={`rounded-lg border px-3 py-1.5 text-[13px] transition-all duration-150 ${
+                selected
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-hover)]'
+                  : 'border-[var(--border)] bg-[var(--bg-input)] text-[var(--text-2)] hover:border-[var(--border-strong)] hover:text-[var(--text)]'
+              }`}
+            >
+              {opt.label}
+            </button>
+          )
+        })}
+      </div>
+      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+    </div>
+  )
+}
+
+function RadioField({ field, value, onChange, error }: {
+  field: FormField; value: string; onChange: (v: string) => void; error?: string
+}) {
+  const options: FieldOption[] = field.config?.options || []
+  return (
+    <div className="flex flex-col gap-2">
+      {options.map((opt) => (
+        <label
+          key={opt.value}
+          className={`flex cursor-pointer items-center gap-3 rounded-lg border px-3.5 py-2.5 transition-all duration-150 ${
+            value === opt.value
+              ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+              : 'border-[var(--border)] bg-[var(--bg-input)] hover:border-[var(--border-strong)]'
+          }`}
+        >
+          <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 transition-all duration-150 ${
+            value === opt.value ? 'border-[var(--accent)]' : 'border-[var(--border-strong)]'
+          }`}>
+            {value === opt.value && <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />}
+          </span>
+          <span className="text-[14px] text-[var(--text)]">{opt.label}</span>
+          <input
+            type="radio"
+            name={field.id}
+            value={opt.value}
+            checked={value === opt.value}
+            onChange={() => onChange(opt.value)}
+            className="sr-only"
+          />
+        </label>
+      ))}
+      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+    </div>
+  )
+}
+
+function CheckboxField({ field, value, onChange, error }: {
+  field: FormField; value: string[]; onChange: (v: string[]) => void; error?: string
+}) {
+  const options: FieldOption[] = field.config?.options || []
+  const toggle = (v: string) => {
+    onChange(value.includes(v) ? value.filter((x) => x !== v) : [...value, v])
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      {options.map((opt) => {
+        const checked = value.includes(opt.value)
+        return (
+          <label
+            key={opt.value}
+            className={`flex cursor-pointer items-center gap-3 rounded-lg border px-3.5 py-2.5 transition-all duration-150 ${
+              checked
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                : 'border-[var(--border)] bg-[var(--bg-input)] hover:border-[var(--border-strong)]'
+            }`}
+          >
+            <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border-2 transition-all duration-150 ${
+              checked ? 'border-[var(--accent)] bg-[var(--accent)]' : 'border-[var(--border-strong)]'
+            }`}>
+              {checked && (
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+                  <path d="M2 5.5L4 7.5L8 3" stroke="#fff" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              )}
+            </span>
+            <span className="text-[14px] text-[var(--text)]">{opt.label}</span>
+            <input
+              type="checkbox"
+              checked={checked}
+              onChange={() => toggle(opt.value)}
+              className="sr-only"
+            />
+          </label>
+        )
+      })}
+      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+    </div>
+  )
+}
+
+function EmailField({ field, value, onChange, error }: {
+  field: FormField; value: string; onChange: (v: string) => void; error?: string
+}) {
+  return (
+    <div>
+      <input
+        type="email"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={field.placeholder || '请输入邮箱地址'}
+        className={`w-full rounded-[10px] border bg-[var(--bg-input)] px-3.5 py-2.5 text-[14px] text-[var(--text)] outline-none transition-all duration-150 placeholder:text-[var(--text-3)] focus:border-[color-mix(in_srgb,var(--accent)_70%,transparent)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent)_20%,transparent)] ${
+          error ? 'border-[var(--danger)]' : 'border-[var(--border)]'
+        }`}
+      />
+      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+    </div>
+  )
+}
+
+function RatingField({ field, value, onChange, error }: {
+  field: FormField; value: number; onChange: (v: number) => void; error?: string
+}) {
+  const max = field.config?.max || RATING_MAX_DEFAULT
+  return (
+    <div>
+      <div className="flex gap-1.5">
+        {Array.from({ length: max }, (_, i) => i + 1).map((n) => (
+          <button
+            key={n}
+            type="button"
+            onClick={() => onChange(n)}
+            className={`flex h-10 w-10 items-center justify-center rounded-lg text-[16px] font-medium transition-all duration-150 ${
+              n <= value
+                ? 'bg-[var(--accent)] text-white shadow-[0_2px_8px_rgba(59,130,246,0.35)]'
+                : 'border border-[var(--border)] bg-[var(--bg-input)] text-[var(--text-3)] hover:border-[var(--border-strong)] hover:text-[var(--text)]'
+            }`}
+          >
+            {n}
+          </button>
+        ))}
+      </div>
+      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+    </div>
+  )
+}
+
+/* ── 字段路由：type → 组件 ── */
+
+function FieldRenderer({ field, value, onChange, error }: {
+  field: FormField
+  value: any
+  onChange: (v: any) => void
+  error?: string
+}) {
+  switch (field.type) {
+    case 'text':
+      return <TextField field={field} value={value ?? ''} onChange={onChange} error={error} />
+    case 'textarea':
+      return <TextareaField field={field} value={value ?? ''} onChange={onChange} error={error} />
+    case 'number':
+      return <NumberField field={field} value={value ?? ''} onChange={onChange} error={error} />
+    case 'date':
+      return <DateField field={field} value={value ?? ''} onChange={onChange} error={error} />
+    case 'select':
+      return <SelectField field={field} value={value ?? ''} onChange={onChange} error={error} />
+    case 'multiselect':
+      return <MultiselectField field={field} value={value ?? []} onChange={onChange} error={error} />
+    case 'radio':
+      return <RadioField field={field} value={value ?? ''} onChange={onChange} error={error} />
+    case 'checkbox':
+      return <CheckboxField field={field} value={value ?? []} onChange={onChange} error={error} />
+    case 'email':
+      return <EmailField field={field} value={value ?? ''} onChange={onChange} error={error} />
+    case 'rating':
+      return <RatingField field={field} value={value ?? 0} onChange={onChange} error={error} />
+    default:
+      return <TextField field={field} value={value ?? ''} onChange={onChange} error={error} />
+  }
+}
+
+/* ── 校验 ── */
+
+function validate(fields: FormField[], answers: Record<string, any>): FieldErrors {
+  const errors: FieldErrors = {}
+  for (const f of fields) {
+    if (f.visible === false) continue
+    const v = answers[f.id]
+    // 必填
+    if (f.required) {
+      if (v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0) || v === 0) {
+        errors[f.id] = '此项为必填'
+        continue
+      }
+    }
+    // 空值跳过后续校验
+    if (v === undefined || v === null || v === '') continue
+
+    const cfg = f.config || {}
+    switch (f.type) {
+      case 'text':
+      case 'textarea': {
+        const s = String(v)
+        if (cfg.max_length && s.length > cfg.max_length) {
+          errors[f.id] = `最多 ${cfg.max_length} 个字符`
+        } else if (cfg.pattern) {
+          try {
+            if (!new RegExp(cfg.pattern).test(s)) errors[f.id] = '格式不正确'
+          } catch { /* invalid regex, skip */ }
+        }
+        break
+      }
+      case 'number': {
+        const n = Number(v)
+        if (Number.isNaN(n)) {
+          errors[f.id] = '请输入有效数字'
+        } else {
+          if (cfg.min !== undefined && n < Number(cfg.min)) errors[f.id] = `最小值为 ${cfg.min}`
+          else if (cfg.max !== undefined && n > Number(cfg.max)) errors[f.id] = `最大值为 ${cfg.max}`
+        }
+        break
+      }
+      case 'date': {
+        const d = String(v)
+        if (cfg.min_date && d < cfg.min_date) errors[f.id] = `日期不能早于 ${cfg.min_date}`
+        else if (cfg.max_date && d > cfg.max_date) errors[f.id] = `日期不能晚于 ${cfg.max_date}`
+        break
+      }
+      case 'email': {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v))) errors[f.id] = '请输入有效邮箱'
+        break
+      }
+      case 'multiselect': {
+        const arr = v as string[]
+        if (cfg.min_select && arr.length < cfg.min_select) errors[f.id] = `至少选择 ${cfg.min_select} 项`
+        else if (cfg.max_select && arr.length > cfg.max_select) errors[f.id] = `最多选择 ${cfg.max_select} 项`
+        break
+      }
+      case 'checkbox': {
+        const arr = v as string[]
+        if (cfg.min_check && arr.length < cfg.min_check) errors[f.id] = `至少勾选 ${cfg.min_check} 项`
+        else if (cfg.max_check && arr.length > cfg.max_check) errors[f.id] = `最多勾选 ${cfg.max_check} 项`
+        break
+      }
+      case 'rating': {
+        const n = Number(v)
+        const min = cfg.min || 1
+        const max = cfg.max || RATING_MAX_DEFAULT
+        if (n < min || n > max) errors[f.id] = `请选择 ${min}-${max} 之间的值`
+        break
+      }
+    }
+  }
+  return errors
+}
+
+/* ── Spinner ── */
+
+function Spinner() {
+  return (
+    <span className="inline-block h-5 w-5 animate-spin rounded-full border-2 border-[#3a3a41] border-t-[#3b82f6]" />
+  )
+}
+
+/* ── 主组件 ── */
+
+export default function FormFillPage() {
+  const { token } = useParams<{ token: string }>()
+
+  const [formDef, setFormDef] = useState<FormDefinition | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [answers, setAnswers] = useState<Record<string, any>>({})
+  const [errors, setErrors] = useState<FieldErrors>({})
+  const [submitting, setSubmitting] = useState(false)
+  const [submitted, setSubmitted] = useState(false)
+  const [submitError, setSubmitError] = useState('')
+
+  // 加载表单定义
+  useEffect(() => {
+    if (!token) return
+    let cancelled = false
+    const load = async () => {
+      setLoading(true)
+      setError('')
+      try {
+        const res = await fetch(`${getApiBase()}/form/${token}`)
+        if (!res.ok) {
+          if (res.status === 410) throw new Error('此表单已关闭或已过期')
+          if (res.status === 404) throw new Error('表单链接无效或已过期')
+          throw new Error(res.statusText)
+        }
+        const data = await res.json()
+        if (!cancelled) {
+          setFormDef(data)
+          // 初始化答案
+          const init: Record<string, any> = {}
+          for (const f of data.fields ?? []) {
+            if (f.type === 'multiselect' || f.type === 'checkbox') init[f.id] = []
+            else if (f.type === 'rating') init[f.id] = 0
+            else init[f.id] = ''
+          }
+          setAnswers(init)
+        }
+      } catch (err: any) {
+        if (!cancelled) setError(err.message || '加载失败')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    load()
+    return () => { cancelled = true }
+  }, [token])
+
+  const updateAnswer = useCallback((fieldId: string, value: any) => {
+    setAnswers((prev) => ({ ...prev, [fieldId]: value }))
+    // 清除该字段的错误
+    setErrors((prev) => {
+      if (prev[fieldId]) {
+        const next = { ...prev }
+        delete next[fieldId]
+        return next
+      }
+      return prev
+    })
+  }, [])
+
+  // 可见字段（visible !== false）
+  const visibleFields = useMemo(() => {
+    return (formDef?.fields ?? []).filter((f) => f.visible !== false)
+  }, [formDef])
+
+  const handleSubmit = useCallback(async () => {
+    if (!formDef || !token) return
+    // 校验
+    const errs = validate(visibleFields, answers)
+    setErrors(errs)
+    if (Object.keys(errs).length > 0) {
+      // 滚动到第一个错误字段
+      const firstErrId = Object.keys(errs)[0]
+      const el = document.getElementById(`field-${firstErrId}`)
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      return
+    }
+
+    setSubmitting(true)
+    setSubmitError('')
+    try {
+      const res = await fetch(`${getApiBase()}/form/${token}/responses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ answers }),
+      })
+      if (!res.ok) {
+        let detail = res.statusText
+        try {
+          const j = await res.json()
+          detail = j.detail || j.message || detail
+        } catch { /* ignore */ }
+        if (res.status === 410) throw new Error('此表单已关闭')
+        if (res.status === 429) throw new Error('提交过于频繁，请稍后再试')
+        throw new Error(detail)
+      }
+      setSubmitted(true)
+    } catch (err: any) {
+      setSubmitError(err.message || '提交失败，请稍后重试')
+    } finally {
+      setSubmitting(false)
+    }
+  }, [formDef, token, answers, visibleFields])
+
+  /* ── 渲染 ── */
+
+  // 加载中
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg0)]">
+        <div className="flex flex-col items-center gap-3">
+          <Spinner />
+          <span className="text-[13px] text-[var(--text-3)]">加载表单中…</span>
+        </div>
+      </div>
+    )
+  }
+
+  // 加载失败
+  if (error) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg0)]">
+        <div className="mx-4 w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--bg1)] p-8 text-center shadow-2xl">
+          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--danger-soft)]">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden>
+              <circle cx="12" cy="12" r="10" stroke="var(--danger)" strokeWidth="2" />
+              <path d="M15 9l-6 6M9 9l6 6" stroke="var(--danger)" strokeWidth="2" strokeLinecap="round" />
+            </svg>
+          </div>
+          <h2 className="mb-2 text-[16px] font-semibold text-[var(--text)]">无法加载表单</h2>
+          <p className="text-[13px] text-[var(--text-3)]">{error}</p>
+        </div>
+      </div>
+    )
+  }
+
+  // 提交成功
+  if (submitted) {
+    const successMsg = formDef?.layout?.success_message || '感谢您的填写！'
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg0)]">
+        <div className="mx-4 w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--bg1)] p-8 text-center shadow-2xl">
+          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--ok-soft)]">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden>
+              <circle cx="12" cy="12" r="10" stroke="var(--ok)" strokeWidth="2" />
+              <path d="M8 12.5l2.5 2.5L16 9.5" stroke="var(--ok)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </div>
+          <h2 className="mb-2 text-[16px] font-semibold text-[var(--text)]">提交成功</h2>
+          <p className="text-[13px] text-[var(--text-3)]">{successMsg}</p>
+        </div>
+      </div>
+    )
+  }
+
+  // 正常表单
+  const title = formDef?.title || '表单'
+  const description = formDef?.description || ''
+  const submitText = formDef?.layout?.submit_text || '提交'
+
+  return (
+    <div className="flex min-h-screen flex-col bg-[var(--bg0)]">
+      {/* 顶部品牌条 */}
+      <header className="flex h-12 shrink-0 items-center gap-3 border-b border-[var(--border)] bg-[var(--bg1)]/90 px-4 backdrop-blur">
+        <Logo />
+        <span className="text-[14px] font-bold tracking-wide text-[var(--text)]">
+          DataSail <span className="font-normal text-[var(--text-3)]">数帆</span>
+        </span>
+      </header>
+
+      {/* 表单主体 */}
+      <main className="flex flex-1 justify-center px-4 py-8 sm:px-6">
+        <div className="w-full max-w-2xl">
+          {/* 表单标题卡 */}
+          <div className="mb-6 rounded-2xl border border-[var(--border)] bg-[var(--bg1)] p-6 shadow-xl">
+            <h1 className="mb-2 text-[20px] font-bold text-[var(--text)]">{title}</h1>
+            {description && (
+              <p className="text-[13px] leading-relaxed text-[var(--text-3)]">{description}</p>
+            )}
+          </div>
+
+          {/* 字段列表 */}
+          <div className="flex flex-col gap-5">
+            {visibleFields.map((field) => (
+              <div
+                key={field.id}
+                id={`field-${field.id}`}
+                className="rounded-2xl border border-[var(--border)] bg-[var(--bg1)] p-5 shadow-sm transition-all duration-150 hover:shadow-md"
+              >
+                <label className="mb-3 flex items-baseline gap-1.5 text-[14px] font-medium text-[var(--text)]">
+                  {field.label}
+                  {field.required && <span className="text-[var(--danger)]">*</span>}
+                </label>
+                <FieldRenderer
+                  field={field}
+                  value={answers[field.id]}
+                  onChange={(v) => updateAnswer(field.id, v)}
+                  error={errors[field.id]}
+                />
+              </div>
+            ))}
+          </div>
+
+          {/* 提交按钮 */}
+          <div className="mt-8 flex flex-col items-center gap-3">
+            {submitError && (
+              <div className="w-full rounded-xl border border-[var(--danger)] bg-[var(--danger-soft)] px-4 py-3 text-[13px] text-[var(--danger)]">
+                {submitError}
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={handleSubmit}
+              disabled={submitting}
+              className="w-full rounded-xl bg-[var(--accent)] px-6 py-3 text-[15px] font-semibold text-white shadow-[0_4px_16px_rgba(59,130,246,0.35)] transition-all duration-150 hover:bg-[var(--accent-hover)] hover:shadow-[0_6px_24px_rgba(59,130,246,0.45)] active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed sm:w-auto sm:px-12"
+            >
+              {submitting ? <Spinner /> : submitText}
+            </button>
+          </div>
+
+          {/* 底部留白（手机端安全区） */}
+          <div className="h-8 sm:h-12" />
+        </div>
+      </main>
+    </div>
+  )
+}
