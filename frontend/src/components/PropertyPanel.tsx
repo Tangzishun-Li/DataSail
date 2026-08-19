@@ -2867,7 +2867,7 @@ function TransformEditor({
         <ConditionalEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
       )}
       {op === 'reindex' && (
-        <ReindexEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
+        <ReindexEditor cfg={cfg} patchCfg={patchCfg} />
       )}
     </>
   )
@@ -3363,7 +3363,6 @@ function FillEditor({
 function ConditionalEditor({
   cfg,
   patchCfg,
-  upstreamFields,
 }: {
   cfg: Record<string, any>
   patchCfg: (p: Record<string, any>) => void
@@ -3378,10 +3377,6 @@ function ConditionalEditor({
   const addRule = () => patchCfg({ conditional_rules: [...rules, { when: '', then: '' }] })
   const removeRule = (i: number) => patchCfg({ conditional_rules: rules.filter((_: any, idx: number) => idx !== i) })
   const err = rules.length === 0 ? '至少添加一条条件规则' : null
-  const exprHelper = useMemo(
-    () => ({ fields: upstreamFields, functions: EXPR_FUNCTIONS }),
-    [upstreamFields]
-  )
 
   return (
     <div className="space-y-2">
@@ -3473,11 +3468,9 @@ function ConditionalEditor({
 function ReindexEditor({
   cfg,
   patchCfg,
-  upstreamFields,
 }: {
   cfg: Record<string, any>
   patchCfg: (p: Record<string, any>) => void
-  upstreamFields: string[]
 }) {
   const groupBy = (cfg.reindex_group_by ?? []) as string[]
   const orderBy = (cfg.reindex_order_by ?? []) as Array<{ field: string; order: string }>
@@ -3663,7 +3656,6 @@ function WindowEditor({
   const fn = cfg.function ?? 'row_number'
   const isLagLead = fn === 'lag' || fn === 'lead'
   const isCumulative = fn === 'running_sum' || fn === 'running_avg' || fn === 'running_count'
-  const needsField = isLagLead || isCumulative
   const orderBy: WindowOrderRow[] = cfg.order_by ?? []
   const updateOrder = (i: number, patch: Partial<WindowOrderRow>) => {
     const next = orderBy.map((s, idx) => (idx === i ? { ...s, ...patch } : s))
