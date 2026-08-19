@@ -341,6 +341,7 @@ def build_engine(db: Session, user: Any = None, cancel_check: Callable[[], bool]
         on_node_event=on_node_event,
         mask_provider=lambda ds_id: mask_map.get(ds_id) or [],
         delivery_headers=delivery_headers,
+        db_session=db,
     )
 
 
