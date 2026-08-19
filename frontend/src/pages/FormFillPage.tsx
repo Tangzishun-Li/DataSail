@@ -12,6 +12,12 @@ interface FieldOption {
   value: string
 }
 
+interface FieldCondition {
+  field_id: string
+  operator: 'eq' | 'neq' | 'contains' | 'gt' | 'lt'
+  value: any
+}
+
 interface FormField {
   id: string
   type: string
@@ -21,6 +27,8 @@ interface FormField {
   order?: number
   config?: Record<string, any>
   visible?: boolean
+  conditions?: FieldCondition[]
+  condition_logic?: 'and' | 'or'
 }
 
 interface FormLayout {
@@ -44,6 +52,58 @@ interface FieldErrors {
 /* ── 字段类型常量 ── */
 
 const RATING_MAX_DEFAULT = 5
+
+/* ── 条件逻辑求值 ── */
+
+function evaluateSingleCondition(cond: FieldCondition, answers: Record<string, any>): boolean {
+  const answer = answers[cond.field_id]
+  const condVal = cond.value
+
+  switch (cond.operator) {
+    case 'eq': {
+      // 兼容数字和字符串比较
+      if (answer === undefined || answer === null) return false
+      const a = String(answer)
+      const b = String(condVal)
+      return a === b
+    }
+    case 'neq': {
+      if (answer === undefined || answer === null) return true
+      return String(answer) !== String(condVal)
+    }
+    case 'contains': {
+      if (!answer) return false
+      if (Array.isArray(answer)) return answer.includes(String(condVal))
+      return String(answer).includes(String(condVal))
+    }
+    case 'gt': {
+      const numA = Number(answer)
+      const numB = Number(condVal)
+      if (Number.isNaN(numA) || Number.isNaN(numB)) return false
+      return numA > numB
+    }
+    case 'lt': {
+      const numA = Number(answer)
+      const numB = Number(condVal)
+      if (Number.isNaN(numA) || Number.isNaN(numB)) return false
+      return numA < numB
+    }
+    default:
+      return true
+  }
+}
+
+function evaluateConditions(field: FormField, answers: Record<string, any>): boolean {
+  const conditions = field.conditions || []
+  if (conditions.length === 0) return true
+
+  const logic = field.condition_logic || 'and'
+  if (logic === 'and') {
+    return conditions.every((c) => evaluateSingleCondition(c, answers))
+  } else {
+    return conditions.some((c) => evaluateSingleCondition(c, answers))
+  }
+}
 
 /* ── Logo（品牌一致性） ── */
 
@@ -508,10 +568,13 @@ export default function FormFillPage() {
     })
   }, [])
 
-  // 可见字段（visible !== false）
+  // 可见字段：手动隐藏(visible=false) + 条件逻辑评估
   const visibleFields = useMemo(() => {
-    return (formDef?.fields ?? []).filter((f) => f.visible !== false)
-  }, [formDef])
+    return (formDef?.fields ?? []).filter((f) => {
+      if (f.visible === false) return false
+      return evaluateConditions(f, answers)
+    })
+  }, [formDef, answers])
 
   const handleSubmit = useCallback(async () => {
     if (!formDef || !token) return
@@ -529,10 +592,16 @@ export default function FormFillPage() {
     setSubmitting(true)
     setSubmitError('')
     try {
+      // 只提交可见字段的答案
+      const visibleIds = new Set(visibleFields.map((f) => f.id))
+      const visibleAnswers: Record<string, any> = {}
+      for (const [k, v] of Object.entries(answers)) {
+        if (visibleIds.has(k)) visibleAnswers[k] = v
+      }
       const res = await fetch(`${getApiBase()}/form/${token}/responses`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ answers }),
+        body: JSON.stringify({ answers: visibleAnswers }),
       })
       if (!res.ok) {
         let detail = res.statusText
