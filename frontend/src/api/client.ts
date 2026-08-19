@@ -1655,4 +1655,8 @@ export const formsApi = {
   },
   exportCsvUrl: (id: number) => `${apiBase}/api/forms/${id}/responses/export?format=csv`,
   getStats: (id: number) => api<FormStatsResponse>(`/api/forms/${id}/responses/stats`),
+  referenceData: (formId: number, fieldId: string) =>
+    api<{ options: { value: string; label: string }[] }>(
+      `/api/forms/${formId}/reference-data?field_id=${encodeURIComponent(fieldId)}`
+    ),
 }

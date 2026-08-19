@@ -162,6 +162,13 @@ const FIELD_TYPES: Record<string, FieldTypeMeta> = {
     defaultConfig: { max_rating: 5 },
     description: '星级评分',
   },
+  reference: {
+    label: '引用',
+    icon: '🔗',
+    category: '高级',
+    defaultConfig: { source_form_id: 0, source_field_id: '', display_field_id: '', multiple: false },
+    description: '从其他表单拉取数据',
+  },
   section: {
     label: '分页符',
     icon: '📄',
@@ -386,17 +393,130 @@ function DragOverlayCard({ field }: { field: FormField }) {
   )
 }
 
+/* ── 引用字段配置编辑器 ── */
+
+function ReferenceConfigEditor({
+  config,
+  currentFormId,
+  onChange,
+}: {
+  config: Record<string, any>
+  currentFormId: number
+  onChange: (patch: Record<string, any>) => void
+}) {
+  const [forms, setForms] = useState<{ id: number; name: string; title: string; status: string }[]>([])
+  const [sourceFields, setSourceFields] = useState<{ id: string; label: string; type: string }[]>([])
+  const [loadingForms, setLoadingForms] = useState(false)
+  const [loadingFields, setLoadingFields] = useState(false)
+
+  // 加载表单列表
+  useEffect(() => {
+    setLoadingForms(true)
+    formsApi.list({ status: 'published', page_size: 100 })
+      .then((res) => setForms(res.items.filter((f) => f.id !== currentFormId)))
+      .catch(() => {})
+      .finally(() => setLoadingForms(false))
+  }, [currentFormId])
+
+  // 当 source_form_id 变化时，加载来源表单的字段
+  useEffect(() => {
+    const srcId = config.source_form_id
+    if (!srcId) { setSourceFields([]); return }
+    setLoadingFields(true)
+    formsApi.get(srcId)
+      .then((f) => {
+        const def = (f.definition || {}) as Record<string, any>
+        const fields = (def.fields || [])
+          .filter((fld: any) => fld.type !== 'section' && fld.type !== 'divider')
+          .map((fld: any) => ({ id: fld.id, label: fld.label, type: fld.type }))
+        setSourceFields(fields)
+      })
+      .catch(() => setSourceFields([]))
+      .finally(() => setLoadingFields(false))
+  }, [config.source_form_id])
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-3)]">引用配置</div>
+
+      <label className="flex flex-col gap-1">
+        <span className="text-[11px] text-[var(--text-2)]">来源表单</span>
+        <select
+          value={config.source_form_id || ''}
+          onChange={(e) => {
+            const id = Number(e.target.value)
+            onChange({ source_form_id: id, source_field_id: '', display_field_id: '' })
+          }}
+          className="input h-8 text-[12px]"
+          disabled={loadingForms}
+        >
+          <option value="">请选择来源表单</option>
+          {forms.map((f) => (
+            <option key={f.id} value={f.id}>{f.title || f.name}</option>
+          ))}
+        </select>
+      </label>
+
+      {config.source_form_id > 0 && (
+        <>
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] text-[var(--text-2)]">值字段（作为选项值）</span>
+            <select
+              value={config.source_field_id || ''}
+              onChange={(e) => onChange({ source_field_id: e.target.value })}
+              className="input h-8 text-[12px]"
+              disabled={loadingFields}
+            >
+              <option value="">请选择值字段</option>
+              {sourceFields.map((f) => (
+                <option key={f.id} value={f.id}>{f.label}</option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] text-[var(--text-2)]">显示字段（作为选项标签）</span>
+            <select
+              value={config.display_field_id || ''}
+              onChange={(e) => onChange({ display_field_id: e.target.value })}
+              className="input h-8 text-[12px]"
+              disabled={loadingFields}
+            >
+              <option value="">请选择显示字段</option>
+              {sourceFields.map((f) => (
+                <option key={f.id} value={f.id}>{f.label}</option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={config.multiple || false}
+              onChange={(e) => onChange({ multiple: e.target.checked })}
+              className="h-3.5 w-3.5 rounded border-[var(--border)] accent-[var(--accent)]"
+            />
+            <span className="text-[12px] text-[var(--text-2)]">允许多选</span>
+          </label>
+        </>
+      )}
+    </div>
+  )
+}
+
 /* ── 属性面板 ── */
 
 function FieldPropertyPanel({
   field,
   allFields,
+  formId,
   onUpdate,
   onDelete,
   onClose,
 }: {
   field: FormField | null
   allFields: FormField[]
+  formId: number
   onUpdate: (patch: Partial<FormField>) => void
   onDelete: () => void
   onClose: () => void
@@ -584,6 +704,14 @@ function FieldPropertyPanel({
             <OptionsEditor
               options={config.options || []}
               onChange={(options) => onUpdate({ config: { ...config, options } })}
+            />
+          )}
+
+          {field.type === 'reference' && (
+            <ReferenceConfigEditor
+              config={config}
+              currentFormId={formId}
+              onChange={(patch) => onUpdate({ config: { ...config, ...patch } })}
             />
           )}
         </div>
@@ -1122,6 +1250,7 @@ export default function FormEditorPage() {
               <FieldPropertyPanel
                 field={selectedField}
                 allFields={definition.fields}
+                formId={formId}
                 onUpdate={(patch) => selectedField && updateField(selectedField.id, patch)}
                 onDelete={() => selectedField && deleteField(selectedField.id)}
                 onClose={() => setSelectedFieldId(null)}

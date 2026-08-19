@@ -3,6 +3,7 @@
 // 用途：FormEditorPage 预览模式 + FormFillPage 填写页
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import addressData from '../data/china-addresses.json'
+import { formsApi } from '../api/client'
 
 /* ── 类型定义 ── */
 
@@ -660,6 +661,124 @@ function MoneyField({ field, value, onChange, error, readOnly }: {
   )
 }
 
+function ReferenceField({ field, value, onChange, error, readOnly }: {
+  field: FormField; value: string | string[]; onChange: (v: string | string[]) => void; error?: string; readOnly?: boolean
+}) {
+  const config = field.config || {}
+  const sourceFormId = config.source_form_id
+  const sourceFieldId = config.source_field_id
+  const multiple = config.multiple || false
+  const [options, setOptions] = useState<{ value: string; label: string }[]>([])
+  const [loading, setLoading] = useState(false)
+  const [search, setSearch] = useState('')
+
+  useEffect(() => {
+    if (!sourceFormId || !sourceFieldId) return
+    setLoading(true)
+    formsApi.referenceData(sourceFormId, sourceFieldId)
+      .then((res) => setOptions(res.options || []))
+      .catch(() => setOptions([]))
+      .finally(() => setLoading(false))
+  }, [sourceFormId, sourceFieldId])
+
+  const filtered = search
+    ? options.filter((o) => o.label.toLowerCase().includes(search.toLowerCase()) || o.value.toLowerCase().includes(search.toLowerCase()))
+    : options
+
+  if (multiple) {
+    const selected: string[] = Array.isArray(value) ? value : []
+    const toggle = (v: string) => {
+      if (readOnly) return
+      onChange(selected.includes(v) ? selected.filter((x) => x !== v) : [...selected, v])
+    }
+    return (
+      <div>
+        {loading ? (
+          <div className="flex items-center gap-2 text-[13px] text-[var(--text-3)]">
+            <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-[var(--border)] border-t-[var(--accent)]" />
+            加载中...
+          </div>
+        ) : options.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-[var(--border)] py-3 text-center text-[13px] text-[var(--text-3)]">
+            暂无数据
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2">
+            {options.length > 5 && (
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="搜索..."
+                className="w-full rounded-[10px] border border-[var(--border)] bg-[var(--bg-input)] px-3 py-1.5 text-[12px] text-[var(--text)] outline-none placeholder:text-[var(--text-3)]"
+              />
+            )}
+            <div className="flex flex-wrap gap-2">
+              {filtered.map((opt) => {
+                const sel = selected.includes(opt.value)
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => toggle(opt.value)}
+                    disabled={readOnly}
+                    className={`rounded-lg border px-3 py-1.5 text-[13px] transition-all duration-150 ${
+                      sel
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-hover)]'
+                        : 'border-[var(--border)] bg-[var(--bg-input)] text-[var(--text-2)] hover:border-[var(--border-strong)] hover:text-[var(--text)]'
+                    } ${readOnly ? 'cursor-default opacity-60 hover:border-[var(--border)] hover:text-[var(--text-2)]' : ''}`}
+                  >
+                    {opt.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+        {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+      </div>
+    )
+  }
+
+  // 单选模式
+  return (
+    <div>
+      {loading ? (
+        <div className="flex items-center gap-2 text-[13px] text-[var(--text-3)]">
+          <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-[var(--border)] border-t-[var(--accent)]" />
+          加载中...
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {options.length > 5 && (
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索..."
+              className="w-full rounded-[10px] border border-[var(--border)] bg-[var(--bg-input)] px-3 py-1.5 text-[12px] text-[var(--text)] outline-none placeholder:text-[var(--text-3)]"
+            />
+          )}
+          <select
+            value={typeof value === 'string' ? value : ''}
+            onChange={(e) => !readOnly && onChange(e.target.value)}
+            disabled={readOnly || options.length === 0}
+            className={`w-full appearance-none rounded-[10px] border bg-[var(--bg-input)] px-3.5 py-2.5 text-[14px] text-[var(--text)] outline-none transition-all duration-150 focus:border-[color-mix(in_srgb,var(--accent)_70%,transparent)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent)_20%,transparent)] ${
+              error ? 'border-[var(--danger)]' : 'border-[var(--border)]'
+            } ${readOnly ? 'cursor-default opacity-60' : ''}`}
+          >
+            <option value="">{options.length === 0 ? '暂无数据' : '请选择'}</option>
+            {filtered.map((opt) => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
+          </select>
+        </div>
+      )}
+      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+    </div>
+  )
+}
+
 /* ── 字段路由：type → 组件 ── */
 
 function FieldRenderer({ field, value, onChange, error, readOnly }: {
@@ -702,6 +821,8 @@ function FieldRenderer({ field, value, onChange, error, readOnly }: {
       return <SignatureField field={field} value={value ?? ''} onChange={onChange} error={error} readOnly={readOnly} />
     case 'money':
       return <MoneyField field={field} value={value ?? ''} onChange={onChange} error={error} readOnly={readOnly} />
+    case 'reference':
+      return <ReferenceField field={field} value={value ?? (field.config?.multiple ? [] : '')} onChange={onChange} error={error} readOnly={readOnly} />
     default:
       return <TextField field={field} value={value ?? ''} onChange={onChange} error={error} readOnly={readOnly} />
   }
