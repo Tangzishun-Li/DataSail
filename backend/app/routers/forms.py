@@ -444,6 +444,70 @@ def revoke_share(
     db.commit()
 
 
+@router.get("/{form_id}/reference-data")
+def get_reference_data(
+    form_id: int,
+    field_id: str = Query(..., description="reference 字段 ID"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """GET /api/forms/{id}/reference-data?field_id=f_xxx — 引用字段数据源。
+
+    读取指定 reference 字段的 config（source_form_id / source_field_id /
+    display_field_id），查询来源表单的所有回复，提取去重后的选项列表。
+    """
+    form = get_owned_or_404(db, Form, form_id, user)
+    definition = form.definition or {}
+    fields = definition.get("fields", [])
+
+    # 找到指定的 reference 字段
+    target_field = None
+    for f in fields:
+        if f.get("id") == field_id and f.get("type") == "reference":
+            target_field = f
+            break
+
+    if not target_field:
+        raise HTTPException(404, f"字段 {field_id} 不存在或不是 reference 类型")
+
+    config = target_field.get("config", {})
+    source_form_id = config.get("source_form_id")
+    source_field_id = config.get("source_field_id")
+    display_field_id = config.get("display_field_id")
+
+    if not source_form_id or not source_field_id:
+        raise HTTPException(422, "reference 字段配置不完整：缺少 source_form_id 或 source_field_id")
+
+    # 查询来源表单
+    source_form = db.get(Form, source_form_id)
+    if not source_form:
+        raise HTTPException(404, f"来源表单 {source_form_id} 不存在")
+
+    # 查询来源表单的所有回复
+    responses = (
+        db.query(FormResponse)
+        .filter(FormResponse.form_id == source_form_id)
+        .all()
+    )
+
+    # 提取选项：source_field_id 的值作为 value，display_field_id 的值作为 label
+    seen: set[str] = set()
+    options: list[dict[str, str]] = []
+    for r in responses:
+        answers = r.answers if isinstance(r.answers, dict) else {}
+        value = str(answers.get(source_field_id, "")).strip()
+        if not value or value in seen:
+            continue
+        seen.add(value)
+        if display_field_id:
+            label = str(answers.get(display_field_id, value)).strip()
+        else:
+            label = value
+        options.append({"value": value, "label": label})
+
+    return {"options": options}
+
+
 # ---------------------------------------------------------------------------
 # 回复查询 + 导出
 # ---------------------------------------------------------------------------
