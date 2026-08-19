@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..export import XLSX_MEDIA_TYPE, cell_value, records_to_xlsx
 from ..models import Flow, Form, FormResponse, FormShare, User, _now
-from ..models.forms import FormFile
+from ..models.forms import FormFile, FormTemplate
 from .deps import can_access, get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/forms", tags=["forms"])
@@ -841,6 +841,45 @@ def link_flow(
     form.updated_at = _now()
     db.commit()
     return {"id": form.id, "linked_flow_id": form.linked_flow_id}
+
+
+# ---------------------------------------------------------------------------
+# 保存为模板（P4-2）
+# ---------------------------------------------------------------------------
+
+class SaveAsTemplateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128)
+    description: str = ""
+
+
+@router.post("/{form_id}/save-as-template", status_code=201)
+def save_as_template(
+    form_id: int,
+    body: SaveAsTemplateRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """POST /api/forms/{id}/save-as-template — 保存当前表单为自定义模板。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+    tpl = FormTemplate(
+        name=body.name,
+        description=body.description,
+        category="custom",
+        icon="📋",
+        definition=form.definition,
+        settings=form.settings,
+        is_system=0,
+        owner_id=user.id,
+    )
+    db.add(tpl)
+    db.commit()
+    db.refresh(tpl)
+    return {
+        "id": tpl.id,
+        "name": tpl.name,
+        "description": tpl.description,
+        "is_system": False,
+    }
 
 
 @router.delete("/{form_id}/link-flow")
