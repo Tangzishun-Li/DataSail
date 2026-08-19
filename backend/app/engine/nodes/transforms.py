@@ -212,6 +212,9 @@ def _init_agg(a: Aggregation, rec: dict) -> Any:
     # Run60-A：string_agg 按输入序拼接（跳过 None）
     if a.func == "string_agg":
         return [v] if v is not None else []
+    # Run61-B：array_agg 收集分组内非 None 值为 list（保留原始类型）
+    if a.func == "array_agg":
+        return [v] if v is not None else []
     # Run60-A：first/last 按组内 order_by 排序后取首/尾；无 order_by 时 = 输入顺序。
     # 延迟排序：accum 阶段只追加 (排序键, 值)，finalize 统一排序保证跨记录稳定。
     if a.func in ("first", "last"):
@@ -250,6 +253,9 @@ def _accum_agg(row: dict, a: Aggregation, rec: dict) -> None:
     elif a.func == "string_agg":
         if v is not None:
             cur.append(v)
+    elif a.func == "array_agg":
+        if v is not None:
+            cur.append(v)
     elif a.func in ("first", "last"):
         if a.order_by:
             keys = tuple((rec.get(s.field) is None, rec.get(s.field)) for s in a.order_by)
@@ -277,6 +283,9 @@ def _finalize(row: dict, aggs: list[Aggregation]) -> dict:
             out[key] = _quantile(vals, a.percentile_p / 100.0) if vals else None
         elif a.func == "string_agg":
             out[key] = a.separator.join(str(x) for x in out[key]) if out[key] else None
+        elif a.func == "array_agg":
+            # Run61-B：保留原始类型（int 还是 int，不拼字符串）；全空组返回空列表
+            out[key] = out[key] if out[key] else []
         elif a.func in ("first", "last"):
             pairs = out[key]
             if not pairs:
