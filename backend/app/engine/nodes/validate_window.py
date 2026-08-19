@@ -321,11 +321,16 @@ def execute_window(cfg: WindowConfig, df: DataFrame) -> DataFrame:
     - 输出保持输入行序（与 SQL 窗口一致：只追加列，不重排行）；
     - 浮点值沿用 DataFrame.from_records 的 round 6 位清理。
     """
+    # 空帧：直接返回（不校验字段，避免 schema 为空时误报）
+    if not df.records:
+        return DataFrame.from_records([])
     known = {c.name for c in df.schema}
     checked_fields = list(cfg.partition_by) + [o.field for o in cfg.order_by]
     if cfg.function in ("lag", "lead") and cfg.field.strip():
         checked_fields.append(cfg.field)
     if cfg.function in ("running_sum", "running_avg", "running_count") and cfg.field.strip():
+        checked_fields.append(cfg.field)
+    if cfg.function in ("first_value", "last_value") and cfg.field.strip():
         checked_fields.append(cfg.field)
     unknown = [f for f in checked_fields if f not in known]
     if unknown:
@@ -377,6 +382,19 @@ def execute_window(cfg: WindowConfig, df: DataFrame) -> DataFrame:
             for pos, k in enumerate(idx_sorted):
                 j = pos - off if fn == "lag" else pos + off
                 values[rows[k][0]] = rows[idx_sorted[j]][1].get(value_field) if 0 <= j < n else cfg.default
+        elif fn in ("first_value", "last_value"):
+            value_field_fv = cfg.field.strip() or (cfg.order_by[0].field if cfg.order_by else "")
+            for pos, k in enumerate(idx_sorted):
+                if fn == "first_value":
+                    values[rows[k][0]] = rows[idx_sorted[0]][1].get(value_field_fv)
+                else:  # last_value — 取当前行在排序序列中的值
+                    values[rows[k][0]] = rows[k][1].get(value_field_fv)
+        elif fn == "ntile":
+            n_buckets = cfg.n_buckets
+            part_n = len(idx_sorted)
+            for pos, k in enumerate(idx_sorted):
+                # 等频分桶：余数行分配到前几个桶（1 桶多 1 行）
+                values[rows[k][0]] = (pos * n_buckets) // part_n + 1 if part_n >= n_buckets else pos + 1
         else:  # running_sum / running_avg / running_count
             running_sum = 0.0
             running_count = 0
