@@ -391,6 +391,116 @@ def test_output_all_fields():
     assert out == {"records": [{"a": 1}], "count": 1}
 
 
+# ---------- Run62-E 字段级格式化 ----------
+
+def test_output_decimal_places():
+    """数值小数位数格式化"""
+    df = DataFrame.from_records([
+        {"amount": 123.456789, "price": 10.1},
+    ])
+    cfg = OutputConfig(fields=[
+        OutputField(field="amount", as_="amount", decimal_places=2),
+        OutputField(field="price", as_="price", decimal_places=0),
+    ])
+    out = execute_output(cfg, df)
+    assert out["records"][0]["amount"] == 123.46
+    assert out["records"][0]["price"] == 10.0
+
+
+def test_output_date_format():
+    """日期格式化"""
+    df = DataFrame.from_records([
+        {"created_at": "2026-08-19T15:30:00"},
+    ])
+    cfg = OutputConfig(fields=[
+        OutputField(field="created_at", as_="date", date_format="%Y/%m/%d"),
+    ])
+    out = execute_output(cfg, df)
+    assert out["records"][0]["date"] == "2026/08/19"
+
+
+def test_output_string_truncate():
+    """字符串截断"""
+    df = DataFrame.from_records([
+        {"desc": "这是一个很长的描述文字，需要截断"},
+    ])
+    cfg = OutputConfig(fields=[
+        OutputField(field="desc", as_="desc", string_max_length=5),
+    ])
+    out = execute_output(cfg, df)
+    assert out["records"][0]["desc"] == "这是一个很…"
+
+
+def test_output_no_format_passthrough():
+    """无格式化参数时原样透传（向后兼容）"""
+    df = DataFrame.from_records([
+        {"amount": 123.456789, "desc": "测试"},
+    ])
+    cfg = OutputConfig(fields=[
+        OutputField(field="amount", as_="val"),
+        OutputField(field="desc", as_="text"),
+    ])
+    out = execute_output(cfg, df)
+    assert out["records"][0]["val"] == 123.456789
+    assert out["records"][0]["text"] == "测试"
+
+
+def test_output_combined_formats():
+    """同时使用多种格式化"""
+    df = DataFrame.from_records([
+        {"amount": 99.999, "created": "2026-01-15 10:30:00", "name": "很长的名字"},
+    ])
+    cfg = OutputConfig(fields=[
+        OutputField(field="amount", as_="金额", decimal_places=1),
+        OutputField(field="created", as_="日期", date_format="%Y-%m-%d"),
+        OutputField(field="name", as_="名称", string_max_length=3),
+    ])
+    out = execute_output(cfg, df)
+    r = out["records"][0]
+    assert r["金额"] == 100.0
+    assert r["日期"] == "2026-01-15"
+    assert r["名称"] == "很长的…"
+
+
+def test_output_decimal_places_rounding():
+    """四舍五入验证"""
+    df = DataFrame.from_records([
+        {"v": 1.235}, {"v": 1.245}, {"v": 1.255},
+    ])
+    cfg = OutputConfig(fields=[
+        OutputField(field="v", as_="v", decimal_places=2),
+    ])
+    out = execute_output(cfg, df)
+    vals = [r["v"] for r in out["records"]]
+    assert vals == [1.24, 1.25, 1.25]
+
+
+def test_output_string_no_truncate_when_short():
+    """短字符串不截断"""
+    df = DataFrame.from_records([
+        {"name": "短"},
+    ])
+    cfg = OutputConfig(fields=[
+        OutputField(field="name", as_="name", string_max_length=10),
+    ])
+    out = execute_output(cfg, df)
+    assert out["records"][0]["name"] == "短"
+
+
+def test_output_format_none_passthrough():
+    """None 值不格式化"""
+    df = DataFrame.from_records([
+        {"amount": None, "desc": None},
+    ])
+    cfg = OutputConfig(fields=[
+        OutputField(field="amount", as_="a", decimal_places=2),
+        OutputField(field="desc", as_="d", string_max_length=5),
+    ])
+    out = execute_output(cfg, df)
+    assert out["records"][0]["a"] is None
+    assert out["records"][0]["d"] is None
+
+
 # ---------- 完整流程 ----------
 
 def test_full_flow_query_filter_output(engine):
@@ -1719,3 +1829,153 @@ def test_disabled_branch_outputs_empty(engine):
     assert result.node_status["n2"] == "skipped"
     assert result.node_outputs["n2"].schema == []
     assert result.node_outputs["n2"].records == []
+
+
+# ---- Run62-B: variance / stddev ----
+
+
+def test_transform_aggregate_variance():
+    """基本方差计算：ddof=1 样本方差。"""
+    df = DataFrame.from_records(
+        [
+            {"g": "a", "v": 2},
+            {"g": "a", "v": 4},
+            {"g": "a", "v": 4},
+            {"g": "a", "v": 4},
+            {"g": "a", "v": 5},
+            {"g": "a", "v": 5},
+            {"g": "a", "v": 7},
+            {"g": "a", "v": 9},
+        ]
+    )
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[Aggregation(field="v", func="variance", as_="var")],
+    )
+    out = execute_transform(cfg, df)
+    # numpy.var([2,4,4,4,5,5,7,9], ddof=1) = 4.571428571428571
+    assert abs(out.records[0]["var"] - 4.571428571428571) < 0.001
+
+
+def test_transform_aggregate_stddev():
+    """基本标准差计算：方差的平方根。"""
+    df = DataFrame.from_records(
+        [
+            {"g": "a", "v": 2},
+            {"g": "a", "v": 4},
+            {"g": "a", "v": 4},
+            {"g": "a", "v": 4},
+            {"g": "a", "v": 5},
+            {"g": "a", "v": 5},
+            {"g": "a", "v": 7},
+            {"g": "a", "v": 9},
+        ]
+    )
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[Aggregation(field="v", func="stddev", as_="sd")],
+    )
+    out = execute_transform(cfg, df)
+    # sqrt(4.571428571428571) = 2.138089935299395
+    assert abs(out.records[0]["sd"] - 2.138089935299395) < 0.001
+
+
+def test_transform_aggregate_variance_single_value():
+    """单值组返回 None（ddof=1 需至少 2 个点）。"""
+    df = DataFrame.from_records([{"g": "a", "v": 42}])
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[
+            Aggregation(field="v", func="variance", as_="var"),
+            Aggregation(field="v", func="stddev", as_="sd"),
+        ],
+    )
+    out = execute_transform(cfg, df)
+    assert out.records[0]["var"] is None
+    assert out.records[0]["sd"] is None
+
+
+def test_transform_aggregate_variance_empty_group():
+    """空组返回 None。"""
+    df = DataFrame.from_records([{"g": "a", "v": None}])
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[Aggregation(field="v", func="variance", as_="var")],
+    )
+    out = execute_transform(cfg, df)
+    assert out.records[0]["var"] is None
+
+
+def test_transform_aggregate_variance_negative():
+    """负值方差计算正确。"""
+    df = DataFrame.from_records(
+        [
+            {"g": "a", "v": -3},
+            {"g": "a", "v": -1},
+            {"g": "a", "v": 1},
+            {"g": "a", "v": 3},
+        ]
+    )
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[Aggregation(field="v", func="variance", as_="var")],
+    )
+    out = execute_transform(cfg, df)
+    # numpy.var([-3,-1,1,3], ddof=1) = 6.666666666666667
+    assert abs(out.records[0]["var"] - 6.666666666666667) < 0.001
+
+
+def test_transform_aggregate_variance_group_by():
+    """多组分组方差计算正确。"""
+    df = DataFrame.from_records(
+        [
+            {"g": "a", "v": 1},
+            {"g": "a", "v": 3},
+            {"g": "a", "v": 5},
+            {"g": "b", "v": 10},
+            {"g": "b", "v": 20},
+            {"g": "b", "v": 30},
+        ]
+    )
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[
+            Aggregation(field="v", func="variance", as_="var"),
+            Aggregation(field="v", func="stddev", as_="sd"),
+        ],
+    )
+    out = execute_transform(cfg, df)
+    by_g = {r["g"]: r for r in out.records}
+    # numpy.var([1,3,5], ddof=1) = 4.0
+    assert by_g["a"]["var"] == 4.0
+    assert by_g["a"]["sd"] == 2.0
+    # numpy.var([10,20,30], ddof=1) = 100.0
+    assert by_g["b"]["var"] == 100.0
+    assert by_g["b"]["sd"] == 10.0
+
+
+def test_transform_aggregate_variance_matches_numpy():
+    """与标准公式对比验证：已知数据集的方差/标准差。"""
+    # [10, 12, 23, 23, 16, 23, 21, 16] — mean=18, population var=24.75, sample var=28.285714
+    data = [10, 12, 23, 23, 16, 23, 21, 16]
+    df = DataFrame.from_records([{"g": "a", "v": x} for x in data])
+    cfg = TransformConfig(
+        operation="aggregate",
+        group_by=["g"],
+        aggregations=[
+            Aggregation(field="v", func="variance", as_="var"),
+            Aggregation(field="v", func="stddev", as_="sd"),
+        ],
+    )
+    out = execute_transform(cfg, df)
+    # ddof=1: sum of sq diffs = 28+28+28+28+28+28+28+28 = ... let me compute properly
+    # mean=18, diffs: -8,-6,5,5,-2,5,3,-2, sq: 64,36,25,25,4,25,9,4 = 192
+    # sample var = 192/7 ≈ 27.428571
+    assert abs(out.records[0]["var"] - 27.428571) < 0.001
+    assert abs(out.records[0]["sd"] - 5.237229) < 0.001

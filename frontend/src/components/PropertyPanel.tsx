@@ -265,6 +265,9 @@ const EXPR_FUNCTIONS: { name: string; desc: string }[] = [
   { name: 'weekday', desc: '星期几（0=周一…6=周日）' },
   { name: 'not_empty', desc: '非空判断（非 None 且非空串）' },
   { name: 'is_empty', desc: '是否为空（None 或空串）' },
+  { name: 'date_diff', desc: '日期差（天/月/年）' },
+  { name: 'date_trunc', desc: '日期截断（到天/周/月/季/年）' },
+  { name: 'date_part', desc: '日期部件提取（增强版）' },
 ]
 
 /** 未取得上游 schema 时的静态常见字段兜底字典 */
@@ -2256,14 +2259,7 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
           )}
 
           {nodeType === 'output' && (
-            <JsonArea
-              label="输出字段（空数组 = 全部字段）"
-              value={cfg.fields ?? []}
-              onChange={(v) => patchCfg({ fields: v })}
-              rows={8}
-              placeholder='[{"field": "product_id", "as": "productId"}]'
-              hint='{"field": 原字段, "as": 输出名称}'
-            />
+            <OutputEditor cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
           )}
 
           {nodeType === 'chart' && (
@@ -2580,6 +2576,7 @@ const OP_LABELS: Record<string, string> = {
 const AGG_FUNCS = [
   'sum', 'avg', 'min', 'max', 'count', 'count_distinct',
   'median', 'percentile', 'string_agg', 'first', 'last', 'array_agg',
+  'variance', 'stddev',
 ]
 const AGG_FUNC_LABELS: Record<string, string> = {
   sum: '求和 sum',
@@ -2594,6 +2591,8 @@ const AGG_FUNC_LABELS: Record<string, string> = {
   first: '首值 first（配合排序）',
   last: '尾值 last（配合排序）',
   array_agg: '收集列表 array_agg',
+  variance: '样本方差 variance（ddof=1）',
+  stddev: '样本标准差 stddev（ddof=1）',
 }
 
 /* Run60-A：聚合节点表格式配置面板（字段 / 函数 / 别名 + 函数专属参数） */
@@ -3467,13 +3466,16 @@ function ConditionalEditor({
 
 /* ---------- 窗口函数节点（Run 16 E2） ---------- */
 
-const WINDOW_FUNCTIONS = ['row_number', 'rank', 'dense_rank', 'lag', 'lead']
+const WINDOW_FUNCTIONS = ['row_number', 'rank', 'dense_rank', 'lag', 'lead', 'running_sum', 'running_avg', 'running_count']
 const WINDOW_FUNC_LABELS: Record<string, string> = {
   row_number: '编号 row_number（1,2,3…）',
   rank: '排名 rank（并列跳号）',
   dense_rank: '排名 dense_rank（并列不跳号）',
   lag: '前一行 lag（环比昨日）',
   lead: '后一行 lead',
+  running_sum: '累计求和 running_sum',
+  running_avg: '累计平均 running_avg',
+  running_count: '累计计数 running_count',
 }
 
 interface WindowOrderRow {
@@ -3571,6 +3573,8 @@ function WindowEditor({
 }) {
   const fn = cfg.function ?? 'row_number'
   const isLagLead = fn === 'lag' || fn === 'lead'
+  const isCumulative = fn === 'running_sum' || fn === 'running_avg' || fn === 'running_count'
+  const needsField = isLagLead || isCumulative
   const orderBy: WindowOrderRow[] = cfg.order_by ?? []
   const updateOrder = (i: number, patch: Partial<WindowOrderRow>) => {
     const next = orderBy.map((s, idx) => (idx === i ? { ...s, ...patch } : s))
@@ -3663,8 +3667,17 @@ function WindowEditor({
           </div>
         </>
       )}
+      {isCumulative && (
+        <FieldPicker
+          label="取值字段（必填）"
+          value={cfg.field ?? ''}
+          onChange={(v) => patchCfg({ field: v })}
+          options={upstreamFields}
+          placeholder="要累计的数值字段"
+        />
+      )}
       <div className="rounded-md border border-[#f97316]/30 bg-[#f97316]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-warn)]">
-        典型用法：分组 TopN = row_number 分区排序后接「数据转换 · 分页」；环比 = lag 按日期排序取上一行销量。
+        典型用法：分组 TopN = row_number 分区排序后接「数据转换 · 分页」；环比 = lag 按日期排序取上一行销量；累计销售 = running_sum 按日期排序取值字段累加。
       </div>
     </>
   )
@@ -4446,7 +4459,7 @@ function ChartEditor({
 
 /* ---------- 数据校验节点（E1） ---------- */
 
-const VALIDATE_RULE_TYPES = ['not_null', 'type', 'range', 'enum', 'regex', 'unique', 'min_length', 'max_length']
+const VALIDATE_RULE_TYPES = ['not_null', 'type', 'range', 'enum', 'regex', 'unique', 'min_length', 'max_length', 'email', 'phone', 'url']
 const VALIDATE_RULE_LABELS: Record<string, string> = {
   not_null: '非空 not_null',
   type: '类型 type',
@@ -4456,6 +4469,9 @@ const VALIDATE_RULE_LABELS: Record<string, string> = {
   unique: '唯一 unique',
   min_length: '最小长度 min_length',
   max_length: '最大长度 max_length',
+  email: '邮箱格式 email',
+  phone: '电话格式 phone',
+  url: 'URL格式 url',
 }
 const VALIDATE_EXPECT_TYPES = ['integer', 'float', 'string', 'boolean']
 const VALIDATE_EXPECT_LABELS: Record<string, string> = {
@@ -4463,6 +4479,101 @@ const VALIDATE_EXPECT_LABELS: Record<string, string> = {
   float: '数字 float（含整数）',
   string: '字符串 string',
   boolean: '布尔 boolean',
+}
+
+// ---------- Run62-E 输出字段格式化编辑器 ----------
+
+function OutputEditor({
+  cfg,
+  patchCfg,
+  upstreamFields,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  upstreamFields: string[]
+}) {
+  const fields = (cfg.fields ?? []) as Array<{
+    field: string; as_?: string; as?: string
+    decimal_places?: number | null; date_format?: string | null; string_max_length?: number | null
+  }>
+
+  const update = (i: number, p: Record<string, any>) => {
+    const next = fields.map((f, idx) => idx === i ? { ...f, ...p } : f)
+    patchCfg({ fields: next })
+  }
+  const remove = (i: number) => {
+    patchCfg({ fields: fields.filter((_: any, idx: number) => idx !== i) })
+  }
+  const addRow = () => {
+    patchCfg({ fields: [...fields, { field: '', as: '' }] })
+  }
+
+  return (
+    <div className="space-y-2">
+      {fields.map((f, i) => (
+        <div key={i} className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2 space-y-1.5">
+          <div className="flex items-center gap-1.5">
+            <FieldPicker
+              label="字段"
+              value={f.field}
+              onChange={(v) => update(i, { field: v })}
+              options={upstreamFields}
+              placeholder="如 amount"
+            />
+            <Input
+              label="输出名 as"
+              value={f.as_ ?? (f as any).as ?? ''}
+              onChange={(v) => update(i, { as: v })}
+              mono
+              placeholder="如 amount"
+              testid={`output-as-${i}`}
+            />
+            <button
+              onClick={() => remove(i)}
+              className="btn btn-danger px-2 py-1 text-[11px] self-end"
+              aria-label={`移除输出字段 ${i + 1}`}
+            >删</button>
+          </div>
+          {/* 格式化参数 */}
+          <div className="flex items-end gap-1.5 flex-wrap">
+            <Input
+              label="小数位数"
+              value={f.decimal_places ?? ''}
+              onChange={(v) => update(i, { decimal_places: v === '' ? null : Number(v) })}
+              type="number"
+              placeholder="如 2"
+              testid={`output-decimal-places-${i}`}
+              hint="留空=不格式化"
+            />
+            <Input
+              label="日期格式"
+              value={f.date_format ?? ''}
+              onChange={(v) => update(i, { date_format: v || null })}
+              mono
+              placeholder="YYYY-MM-DD"
+              testid={`output-date-format-${i}`}
+              hint="留空=不格式化"
+            />
+            <Input
+              label="最大长度"
+              value={f.string_max_length ?? ''}
+              onChange={(v) => update(i, { string_max_length: v === '' ? null : Number(v) })}
+              type="number"
+              placeholder="如 50"
+              testid={`output-string-max-length-${i}`}
+              hint="超出截断+…"
+            />
+          </div>
+        </div>
+      ))}
+      <button onClick={addRow} className="btn w-full justify-center text-[11px]">
+        + 添加输出字段
+      </button>
+      <div className="hint">
+        空数组 = 全部字段原样输出。格式化参数可选：小数位数、日期模板、字符串最大长度。
+      </div>
+    </div>
+  )
 }
 
 function ValidateEditor({
@@ -4518,7 +4629,7 @@ function ValidateEditor({
             value={r.type}
             options={VALIDATE_RULE_TYPES}
             optionLabels={VALIDATE_RULE_LABELS}
-            onChange={(v) => update(i, { type: v, params: v === 'not_null' || v === 'unique' ? {} : r.params ?? {} })}
+            onChange={(v) => update(i, { type: v, params: v === 'not_null' || v === 'unique' || v === 'email' ? {} : r.params ?? {} })}
             placeholder="规则类型"
             testid={`validate-rule-type-${i}`}
           />
@@ -4665,7 +4776,31 @@ function RuleParams({
       />
     )
   }
-  return null // not_null / unique 无参数
+  if (rule.type === 'phone') {
+    return (
+      <Select
+        value={params.country ?? 'international'}
+        options={['international', 'cn']}
+        optionLabels={{ international: '国际格式 international', cn: '中国格式 cn（手机号+座机）' }}
+        onChange={(v) => setParams({ country: v })}
+        placeholder="地区格式"
+        testid={`validate-phone-country-${index}`}
+      />
+    )
+  }
+  if (rule.type === 'url') {
+    const schemes: string[] = params.schemes ?? ['http', 'https']
+    return (
+      <input
+        className="input font-mono text-xs"
+        placeholder="允许 scheme（逗号分隔），默认 http,https"
+        value={schemes.join(',')}
+        onChange={(e) => setParams({ schemes: e.target.value.split(',').map((s: string) => s.trim()).filter(Boolean) })}
+        data-testid={`validate-url-schemes-${index}`}
+      />
+    )
+  }
+  return null // not_null / unique / email 无参数
 }
 
 /* ---------- 消息推送节点（B4） ---------- */
