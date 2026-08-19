@@ -2577,7 +2577,7 @@ const OP_LABELS: Record<string, string> = {
 const AGG_FUNCS = [
   'sum', 'avg', 'min', 'max', 'count', 'count_distinct',
   'median', 'percentile', 'string_agg', 'first', 'last', 'array_agg',
-  'variance', 'stddev',
+  'variance', 'stddev', 'product',
 ]
 const AGG_FUNC_LABELS: Record<string, string> = {
   sum: '求和 sum',
@@ -2594,6 +2594,7 @@ const AGG_FUNC_LABELS: Record<string, string> = {
   array_agg: '收集列表 array_agg',
   variance: '样本方差 variance（ddof=1）',
   stddev: '样本标准差 stddev（ddof=1）',
+  product: '连乘 product',
 }
 
 /* Run60-A：聚合节点表格式配置面板（字段 / 函数 / 别名 + 函数专属参数） */
@@ -2713,7 +2714,7 @@ function AggregatePanel({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg:
         </div>
       </div>
       <div className="hint">
-        func: {AGG_FUNCS.join(' / ')}；percentile 用 percentile_p（0-100，默认 50），string_agg 用 separator，first/last 用 order_by；array_agg 收集分组值为列表。
+        func: {AGG_FUNCS.join(' / ')}；percentile 用 percentile_p（0-100，默认 50），string_agg 用 separator，first/last 用 order_by；array_agg 收集分组值为列表；product 分组内连乘。
       </div>
     </div>
   )
