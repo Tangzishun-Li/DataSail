@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from functools import cmp_to_key
 from typing import Any, Callable
 
@@ -20,25 +21,34 @@ def execute_validate(cfg: ValidateConfig, df: DataFrame) -> DataFrame:
     mode='rows'：异常行（原字段 + _errors 列，逗号分隔错误信息）；全部通过时输出空帧但保留 schema。
 
     规则语义（value 取记录字段，缺失视为 None）：
-      - not_null: None / 空字符串 判失败
-      - type:     params.expect ∈ integer/float/string/boolean（bool 不算 integer/float）
-      - range:    params.min / params.max 闭区间，至少一侧；非数值判失败
-      - enum:     params.values 白名单，值不在其中判失败
-      - regex:    params.pattern 用 re.search 匹配字符串；非字符串判失败
+      - not_null:    None / 空字符串 判失败
+      - type:        params.expect ∈ integer/float/string/boolean（bool 不算 integer/float）
+      - range:       params.min / params.max 闭区间，至少一侧；非数值判失败
+      - enum:        params.values 白名单，值不在其中判失败
+      - regex:       params.pattern 用 re.search 匹配字符串；非字符串判失败
+      - unique:      全列范围检查值唯一（重复行判失败）；None 重复也算重复
+      - min_length:  str(value) 长度 >= params.min_length；None 跳过
+      - max_length:  str(value) 长度 <= params.max_length；None 跳过
     """
     if cfg.mode == "rows":
         return _validate_rows(cfg, df)
     return _validate_report(cfg, df)
 
 
+def _col_value_counts(df: DataFrame, field: str) -> Counter[Any]:
+    """整列值频次统计（用于 unique 规则全列扫描）。"""
+    return Counter(rec.get(field) for rec in df.records)
+
+
 def _validate_report(cfg: ValidateConfig, df: DataFrame) -> DataFrame:
     records: list[dict[str, Any]] = []
     for rule in cfg.rules:
+        col_counts = _col_value_counts(df, rule.field) if rule.type == "unique" else None
         compiled = _compile_rule(rule)
         fail_values: list[Any] = []
         pass_count = fail_count = 0
         for rec in df.records:
-            if _check_rule(compiled, rec.get(rule.field)):
+            if _check_rule(compiled, rec.get(rule.field), col_value_counts=col_counts):
                 pass_count += 1
             else:
                 fail_count += 1
@@ -57,11 +67,17 @@ def _validate_report(cfg: ValidateConfig, df: DataFrame) -> DataFrame:
 
 def _validate_rows(cfg: ValidateConfig, df: DataFrame) -> DataFrame:
     compiled = [_compile_rule(r) for r in cfg.rules]
+    # 预算每字段 value_counts（用于 unique 规则）
+    field_counts: dict[str, Counter[Any]] = {}
+    for rule in cfg.rules:
+        if rule.type == "unique" and rule.field not in field_counts:
+            field_counts[rule.field] = _col_value_counts(df, rule.field)
     out: list[dict[str, Any]] = []
     for rec in df.records:
         errors: list[str] = []
         for rule, checker in zip(cfg.rules, compiled):
-            if not _check_rule(checker, rec.get(rule.field)):
+            col_counts = field_counts.get(rule.field) if rule.type == "unique" else None
+            if not _check_rule(checker, rec.get(rule.field), col_value_counts=col_counts):
                 errors.append(_rule_message(rule, rec.get(rule.field)))
         if errors:
             row = dict(rec)
@@ -93,10 +109,19 @@ def _compile_rule(rule: ValidateRule) -> dict[str, Any]:
             compiled["regex"] = re.compile(pattern)
         except re.error as exc:
             raise ValueError(f"校验规则「{rule.field}」的正则不合法: {pattern!r}（{exc}）") from exc
+    if rule.type == "min_length":
+        compiled["min_len"] = rule.params.get("min_length")
+    if rule.type == "max_length":
+        compiled["max_len"] = rule.params.get("max_length")
     return compiled
 
 
-def _check_rule(compiled: dict[str, Any], value: Any) -> bool:
+def _check_rule(
+    compiled: dict[str, Any],
+    value: Any,
+    *,
+    col_value_counts: Counter[Any] | None = None,
+) -> bool:
     rule: ValidateRule = compiled["rule"]
     t = rule.type
     if t == "not_null":
@@ -118,7 +143,27 @@ def _check_rule(compiled: dict[str, Any], value: Any) -> bool:
         if value is None or not isinstance(value, str):
             return False
         return compiled["regex"].search(value) is not None
-    return False
+    if t == "unique":
+        if col_value_counts is None:
+            return True  # 无全列上下文时保守通过
+        return col_value_counts.get(value, 0) <= 1
+    if t == "min_length":
+        if value is None:
+            return True  # None 跳过（不参与长度校验）
+        n = len(str(value))
+        min_len = compiled.get("min_len")
+        if min_len is not None:
+            return n >= min_len
+        return True  # 未设 min_length 参数时保守通过
+    if t == "max_length":
+        if value is None:
+            return True  # None 跳过
+        n = len(str(value))
+        max_len = compiled.get("max_len")
+        if max_len is not None:
+            return n <= max_len
+        return True  # 未设 max_length 参数时保守通过
+    return False  # 未知期望类型：一律判失败（validator 已拦，双保险）
 
 
 def _matches_expected_type(value: Any, expect: Any) -> bool:
@@ -155,6 +200,12 @@ def _rule_param_summary(rule: ValidateRule) -> str:
         return f"values={values}（{len(values)}项）"
     if rule.type == "regex":
         return f"pattern={p.get('pattern', '')}"
+    if rule.type == "unique":
+        return "全局唯一"
+    if rule.type == "min_length":
+        return f"≥{p.get('min_length', '?')}字符"
+    if rule.type == "max_length":
+        return f"≤{p.get('max_length', '?')}字符"
     return "-"
 
 
@@ -179,6 +230,12 @@ def _rule_message(rule: ValidateRule, value: Any) -> str:
         return f"字段 {field} 必须是 {p.get('values') or []} 之一"
     if rule.type == "regex":
         return f"字段 {field} 不符合格式要求"
+    if rule.type == "unique":
+        return f"字段 {field} 存在重复值"
+    if rule.type == "min_length":
+        return f"字段 {field} 长度不足 {p.get('min_length', '?')} 字符"
+    if rule.type == "max_length":
+        return f"字段 {field} 长度超过 {p.get('max_length', '?')} 字符"
     return f"字段 {field} 校验未通过"
 
 

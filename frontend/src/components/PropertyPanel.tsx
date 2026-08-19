@@ -4332,13 +4332,16 @@ function ChartEditor({
 
 /* ---------- 数据校验节点（E1） ---------- */
 
-const VALIDATE_RULE_TYPES = ['not_null', 'type', 'range', 'enum', 'regex']
+const VALIDATE_RULE_TYPES = ['not_null', 'type', 'range', 'enum', 'regex', 'unique', 'min_length', 'max_length']
 const VALIDATE_RULE_LABELS: Record<string, string> = {
   not_null: '非空 not_null',
   type: '类型 type',
   range: '范围 range',
   enum: '枚举 enum',
   regex: '正则 regex',
+  unique: '唯一 unique',
+  min_length: '最小长度 min_length',
+  max_length: '最大长度 max_length',
 }
 const VALIDATE_EXPECT_TYPES = ['integer', 'float', 'string', 'boolean']
 const VALIDATE_EXPECT_LABELS: Record<string, string> = {
@@ -4383,7 +4386,7 @@ function ValidateEditor({
 
       <div className="flex items-center justify-between">
         <span className="label !mb-0">校验规则</span>
-        <button onClick={add} className="btn px-2 py-1 text-[11px]">
+        <button onClick={add} className="btn px-2 py-1 text-[11px]" data-testid="validate-add-rule">
           + 添加规则
         </button>
       </div>
@@ -4401,8 +4404,9 @@ function ValidateEditor({
             value={r.type}
             options={VALIDATE_RULE_TYPES}
             optionLabels={VALIDATE_RULE_LABELS}
-            onChange={(v) => update(i, { type: v, params: v === 'not_null' ? {} : r.params ?? {} })}
+            onChange={(v) => update(i, { type: v, params: v === 'not_null' || v === 'unique' ? {} : r.params ?? {} })}
             placeholder="规则类型"
+            testid={`validate-rule-type-${i}`}
           />
           <RuleParams rule={r} update={update} index={i} />
           <input
@@ -4515,13 +4519,39 @@ function RuleParams({
     return (
       <input
         className="input font-mono text-xs"
-        placeholder="正则，如 ^[A-Z]{2}-\d+$"
+        placeholder="正则，如 ^[A-Z]{2}-\\d+$"
         value={params.pattern ?? ''}
         onChange={(e) => setParams({ pattern: e.target.value })}
       />
     )
   }
-  return null // not_null 无参数
+  if (rule.type === 'min_length') {
+    return (
+      <input
+        className="input font-mono text-xs"
+        placeholder="最小字符数（≥0）"
+        type="number"
+        min={0}
+        data-testid={`validate-min-length-${index}`}
+        value={params.min_length ?? ''}
+        onChange={(e) => setParams({ min_length: e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0) })}
+      />
+    )
+  }
+  if (rule.type === 'max_length') {
+    return (
+      <input
+        className="input font-mono text-xs"
+        placeholder="最大字符数（≥0）"
+        type="number"
+        min={0}
+        data-testid={`validate-max-length-${index}`}
+        value={params.max_length ?? ''}
+        onChange={(e) => setParams({ max_length: e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0) })}
+      />
+    )
+  }
+  return null // not_null / unique 无参数
 }
 
 /* ---------- 消息推送节点（B4） ---------- */

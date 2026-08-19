@@ -627,18 +627,21 @@ class ChartConfig(BaseModel):
 
 
 
-ValidateRuleType = Literal["not_null", "type", "range", "enum", "regex"]
+ValidateRuleType = Literal["not_null", "type", "range", "enum", "regex", "unique", "min_length", "max_length"]
 
 
 class ValidateRule(BaseModel):
     """数据校验规则（E1）。
 
     field: 待校验字段；type: 规则类型；params: 随类型变化的参数；msg: 自定义失败信息。
-      - not_null: 无参数（字段值不能为 None/空）
-      - type:     params.expect ∈ integer/float/string/boolean（期望数据类型）
-      - range:    params.min / params.max 至少其一（数值区间，闭区间）
-      - enum:     params.values 非空数组（允许值白名单）
-      - regex:    params.pattern 合法正则（字符串匹配，re.search 语义）
+      - not_null:    无参数（字段值不能为 None/空）
+      - type:        params.expect ∈ integer/float/string/boolean（期望数据类型）
+      - range:       params.min / params.max 至少其一（数值区间，闭区间）
+      - enum:        params.values 非空数组（允许值白名单）
+      - regex:       params.pattern 合法正则（字符串匹配，re.search 语义）
+      - unique:      无参数（字段值全局唯一；重复行计入 fail_count）
+      - min_length:  params.min_length ≥ 0 整数（字符串最小长度，None 跳过）
+      - max_length:  params.max_length ≥ 0 整数（字符串最大长度，None 跳过）
     """
 
     model_config = ConfigDict(populate_by_name=True)
