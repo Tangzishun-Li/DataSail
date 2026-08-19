@@ -193,6 +193,14 @@ def _check_rule(
         if not isinstance(value, str):
             return False
         return compiled["regex"].search(value) is not None
+    if t == "positive":
+        if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        return value > 0
+    if t == "negative":
+        if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        return value < 0
     return False  # 未知期望类型：一律判失败（validator 已拦，双保险）
 
 
@@ -244,6 +252,10 @@ def _rule_param_summary(rule: ValidateRule) -> str:
     if rule.type == "url":
         schemes = p.get("schemes", ["http", "https"])
         return f"URL格式({'+'.join(schemes)})"
+    if rule.type == "positive":
+        return "严格正数(>0)"
+    if rule.type == "negative":
+        return "严格负数(<0)"
     return "-"
 
 
@@ -280,6 +292,10 @@ def _rule_message(rule: ValidateRule, value: Any) -> str:
         return f"字段 {field} 不是合法电话号码格式"
     if rule.type == "url":
         return f"字段 {field} 不是合法 URL 格式"
+    if rule.type == "positive":
+        return f"字段 {field} 需要 > 0 的正数"
+    if rule.type == "negative":
+        return f"字段 {field} 需要 < 0 的负数"
     return f"字段 {field} 校验未通过"
 
 
