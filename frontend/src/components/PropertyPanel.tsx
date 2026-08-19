@@ -265,6 +265,9 @@ const EXPR_FUNCTIONS: { name: string; desc: string }[] = [
   { name: 'weekday', desc: '星期几（0=周一…6=周日）' },
   { name: 'not_empty', desc: '非空判断（非 None 且非空串）' },
   { name: 'is_empty', desc: '是否为空（None 或空串）' },
+  { name: 'date_diff', desc: '日期差（天/月/年）' },
+  { name: 'date_trunc', desc: '日期截断（到天/周/月/季/年）' },
+  { name: 'date_part', desc: '日期部件提取（增强版）' },
 ]
 
 /** 未取得上游 schema 时的静态常见字段兜底字典 */
