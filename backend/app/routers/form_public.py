@@ -243,8 +243,64 @@ def _validate_field_answer(field: dict, value: Any) -> str | None:
     return None
 
 
+def _evaluate_conditions(conditions: list[dict], logic: str, answers: dict[str, Any]) -> bool:
+    """评估字段的条件显示规则。
+    
+    返回 True 表示字段应该显示（条件满足）。
+    """
+    if not conditions:
+        return True
+    
+    results = []
+    for cond in conditions:
+        field_id = cond.get("field_id", "")
+        operator = cond.get("operator", "eq")
+        cond_val = cond.get("value")
+        answer = answers.get(field_id)
+        
+        if operator == "eq":
+            # 兼容数字和字符串比较
+            if answer is None:
+                results.append(False)
+            else:
+                results.append(str(answer) == str(cond_val))
+        elif operator == "neq":
+            if answer is None:
+                results.append(True)
+            else:
+                results.append(str(answer) != str(cond_val))
+        elif operator == "contains":
+            if not answer:
+                results.append(False)
+            elif isinstance(answer, list):
+                results.append(str(cond_val) in answer)
+            else:
+                results.append(str(cond_val) in str(answer))
+        elif operator == "gt":
+            try:
+                results.append(float(answer) > float(cond_val))
+            except (ValueError, TypeError):
+                results.append(False)
+        elif operator == "lt":
+            try:
+                results.append(float(answer) < float(cond_val))
+            except (ValueError, TypeError):
+                results.append(False)
+        else:
+            results.append(True)
+    
+    if logic == "and":
+        return all(results)
+    else:
+        return any(results)
+
+
 def _validate_answers(answers: dict[str, Any], definition: dict) -> list[str]:
-    """校验所有字段的答案，返回错误列表。"""
+    """校验所有字段的答案，返回错误列表。
+    
+    条件显示逻辑：当字段有条件时，根据当前 answers 评估条件，
+    不满足条件的字段跳过校验（隐藏字段不需要提交/校验）。
+    """
     errors = []
     fields = definition.get("fields", [])
 
@@ -257,6 +313,14 @@ def _validate_answers(answers: dict[str, Any], definition: dict) -> list[str]:
             continue
         field_id = field.get("id", "")
         value = answers.get(field_id)
+        
+        # 条件显示评估：不满足条件的字段跳过校验
+        conditions = field.get("conditions", [])
+        if conditions:
+            logic = field.get("condition_logic", "and")
+            if not _evaluate_conditions(conditions, logic, answers):
+                continue
+        
         error = _validate_field_answer(field, value)
         if error:
             errors.append(error)
