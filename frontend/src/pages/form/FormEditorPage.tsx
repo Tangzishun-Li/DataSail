@@ -23,6 +23,7 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { formsApi } from '../../api/client'
+import { Modal } from '../../components/ui'
 import { toast } from '../../lib/toast'
 import FormPreview from '../../components/FormPreview'
 
@@ -1029,6 +1030,12 @@ export default function FormEditorPage() {
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [hasUnsaved, setHasUnsaved] = useState(false)
 
+  // ── 保存为模板（P4-2） ──
+  const [tplDialogOpen, setTplDialogOpen] = useState(false)
+  const [tplName, setTplName] = useState('')
+  const [tplDesc, setTplDesc] = useState('')
+  const [tplSaving, setTplSaving] = useState(false)
+
   // 加载表单
   useEffect(() => {
     if (!formId) return
@@ -1164,6 +1171,26 @@ export default function FormEditorPage() {
     }
   }, [formId, definition])
 
+  // 保存为模板
+  const handleSaveAsTemplate = useCallback(async () => {
+    if (!formId || !tplName.trim()) return
+    setTplSaving(true)
+    try {
+      await formsApi.saveAsTemplate(formId, {
+        name: tplName.trim(),
+        description: tplDesc.trim(),
+      })
+      toast.success('已保存为模板')
+      setTplDialogOpen(false)
+      setTplName('')
+      setTplDesc('')
+    } catch (e: any) {
+      toast.error(e?.message || '保存失败')
+    } finally {
+      setTplSaving(false)
+    }
+  }, [formId, tplName, tplDesc])
+
   const selectedField = definition.fields.find((f) => f.id === selectedFieldId) || null
   const activeField = definition.fields.find((f) => f.id === activeId) || null
 
@@ -1243,6 +1270,25 @@ export default function FormEditorPage() {
             {previewMode ? '编辑' : '预览'}
           </button>
 
+          {/* 保存为模板 */}
+          <button
+            type="button"
+            onClick={() => {
+              setTplName(definition.title || '我的模板')
+              setTplDesc('')
+              setTplDialogOpen(true)
+            }}
+            className="flex h-7 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium text-[var(--text-2)] hover:bg-[var(--bg2)] hover:text-[var(--text)]"
+            title="保存为模板"
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+              <rect x="1.5" y="1.5" width="9" height="9" rx="1.5" />
+              <path d="M4 1.5V4h4V1.5" />
+              <path d="M1.5 7.5h9" />
+            </svg>
+            保存为模板
+          </button>
+
           {/* 保存 */}
           <button
             type="button"
@@ -1319,6 +1365,46 @@ export default function FormEditorPage() {
           <FormPreview definition={definition} />
         )}
       </div>
+
+      {/* 保存为模板弹窗 */}
+      {tplDialogOpen && (
+        <Modal title="保存为模板" onClose={() => setTplDialogOpen(false)}>
+          <div className="flex flex-col gap-4 p-5">
+            <div>
+              <label className="mb-1 block text-[12px] text-[var(--text-2)]">模板名称</label>
+              <input
+                type="text"
+                value={tplName}
+                onChange={(e) => setTplName(e.target.value)}
+                className="input w-full text-[13px]"
+                placeholder="如 我的满意度调查"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[12px] text-[var(--text-2)]">模板描述（选填）</label>
+              <input
+                type="text"
+                value={tplDesc}
+                onChange={(e) => setTplDesc(e.target.value)}
+                className="input w-full text-[13px]"
+                placeholder="简要描述模板用途"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setTplDialogOpen(false)} className="btn btn-ghost text-[12px]">
+                取消
+              </button>
+              <button
+                onClick={handleSaveAsTemplate}
+                disabled={tplSaving || !tplName.trim()}
+                className="btn btn-primary text-[12px]"
+              >
+                {tplSaving ? '保存中...' : '保存'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   )
 }
