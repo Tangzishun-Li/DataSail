@@ -109,15 +109,22 @@ const FIELD_TYPES: Record<string, FieldTypeMeta> = {
     label: '电话',
     icon: '📞',
     category: '基础',
-    defaultConfig: {},
+    defaultConfig: { format: 'cn' },
     description: '电话号码',
   },
   url: {
     label: '链接',
     icon: '🔗',
     category: '基础',
-    defaultConfig: {},
+    defaultConfig: { schemes: ['http', 'https'] },
     description: '网页链接',
+  },
+  id_card: {
+    label: '身份证',
+    icon: '🪪',
+    category: '高级',
+    defaultConfig: { country: 'cn' },
+    description: '身份证号码',
   },
   date: {
     label: '日期',
@@ -579,6 +586,56 @@ function FieldPropertyPanel({
             </label>
           )}
 
+          {field.type === 'phone' && (
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-[var(--text-2)]">格式</span>
+              <select
+                value={config.format ?? 'cn'}
+                onChange={(e) => onUpdate({ config: { ...config, format: e.target.value } })}
+                className="input h-8 text-[12px]"
+              >
+                <option value="cn">中国手机号</option>
+                <option value="intl">国际电话</option>
+              </select>
+            </label>
+          )}
+
+          {field.type === 'url' && (
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-[var(--text-2)]">允许协议</span>
+              <div className="flex gap-3">
+                {['http', 'https'].map((s) => (
+                  <label key={s} className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={(config.schemes ?? ['http', 'https']).includes(s)}
+                      onChange={(e) => {
+                        const cur = config.schemes ?? ['http', 'https']
+                        const next = e.target.checked ? [...cur, s] : cur.filter((x: string) => x !== s)
+                        onUpdate({ config: { ...config, schemes: next } })
+                      }}
+                      className="h-3.5 w-3.5 rounded border-[var(--border)] accent-[var(--accent)]"
+                    />
+                    <span className="text-[12px] text-[var(--text-2)]">{s}</span>
+                  </label>
+                ))}
+              </div>
+            </label>
+          )}
+
+          {field.type === 'id_card' && (
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-[var(--text-2)]">国家</span>
+              <select
+                value={config.country ?? 'cn'}
+                onChange={(e) => onUpdate({ config: { ...config, country: e.target.value } })}
+                className="input h-8 text-[12px]"
+              >
+                <option value="cn">中国（18位）</option>
+              </select>
+            </label>
+          )}
+
           {hasOptions && (
             <OptionsEditor
               options={config.options || []}
@@ -911,11 +968,20 @@ function PreviewField({ field }: { field: FormField }) {
       )}
 
       {field.type === 'phone' && (
-        <input type="tel" disabled placeholder={field.placeholder || '请输入电话'} className="input text-[13px] opacity-60" />
+        <div className="flex gap-2">
+          {(config.format ?? 'cn') === 'cn' && (
+            <span className="flex items-center rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-2 text-[12px] text-[var(--text-3)] opacity-60">+86</span>
+          )}
+          <input type="tel" disabled placeholder={field.placeholder || '请输入电话'} className="input flex-1 text-[13px] opacity-60" />
+        </div>
       )}
 
       {field.type === 'url' && (
-        <input type="url" disabled placeholder={field.placeholder || '请输入链接'} className="input text-[13px] opacity-60" />
+        <input type="url" disabled placeholder={field.placeholder || 'https://example.com'} className="input text-[13px] opacity-60" />
+      )}
+
+      {field.type === 'id_card' && (
+        <input type="text" disabled placeholder="XXXXXXXX-XXXXXXXX-XX" className="input text-[13px] opacity-60" />
       )}
 
       {field.type === 'date' && (
