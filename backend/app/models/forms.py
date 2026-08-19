@@ -201,3 +201,27 @@ class FormFile(Base):
     __table_args__ = (
         Index("idx_form_files_response", "response_id"),
     )
+
+
+class FormTemplate(Base):
+    """表单模板。is_system=True 为预置，False 为用户自定义。"""
+
+    __tablename__ = "form_templates"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="")
+    category: Mapped[str] = mapped_column(String(32), default="custom")  # system/custom
+    icon: Mapped[str] = mapped_column(String(16), default="📋")
+    definition: Mapped[dict] = mapped_column(JSON, nullable=False)
+    settings: Mapped[dict] = mapped_column(JSON, default=dict)
+    is_system: Mapped[int] = mapped_column(Integer, default=0)  # 1=预置模板
+    owner_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+
+    __table_args__ = (
+        Index("idx_form_templates_category", "category"),
+        Index("idx_form_templates_owner", "owner_id"),
+    )

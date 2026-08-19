@@ -1192,6 +1192,18 @@ export interface FormListItem {
   share_count: number
 }
 
+export interface FormTemplateItem {
+  id: number
+  name: string
+  description: string
+  category: string
+  icon: string
+  field_count: number
+  is_system: boolean
+  owner_id: number | null
+  created_at: string | null
+}
+
 export interface FormShareItem {
   id: number
   token_prefix: string

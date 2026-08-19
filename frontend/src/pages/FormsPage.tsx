@@ -1,6 +1,6 @@
 import { useEffect, useCallback, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { formsApi } from '../api/client'
+import { formsApi, formTemplatesApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { ConfirmDialog, Menu, Modal } from '../components/ui'
 import { toast } from '../lib/toast'
@@ -14,12 +14,6 @@ const STATUS_TABS = [
   { key: 'draft', label: '草稿' },
   { key: 'published', label: '已发布' },
   { key: 'closed', label: '已关闭' },
-]
-
-const TEMPLATE_CATEGORY_TABS = [
-  { key: '', label: '全部' },
-  { key: 'system', label: '系统模板' },
-  { key: 'custom', label: '我的模板' },
 ]
 
 function StatusBadge({ status }: { status: string }) {
@@ -38,6 +32,9 @@ function StatusBadge({ status }: { status: string }) {
 
 export default function FormsPage() {
   const navigate = useNavigate()
+  const [tab, setTab] = useState<'forms' | 'templates'>('forms')
+
+  // ── Forms tab state ──
   const [items, setItems] = useState<FormListItem[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
@@ -56,15 +53,15 @@ export default function FormsPage() {
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [kwDraft, setKwDraft] = useState('')
 
-  // ── Template picker state ──
-  const [templateOpen, setTemplateOpen] = useState(false)
+  // ── Templates tab state ──
   const [templates, setTemplates] = useState<FormTemplateItem[]>([])
-  const [templateCat, setTemplateCat] = useState('')
-  const [templateLoading, setTemplateLoading] = useState(false)
+  const [tplLoading, setTplLoading] = useState(false)
+  const [tplCategoryFilter, setTplCategoryFilter] = useState('') // ''=all, 'system', 'custom'
+  const [deleteTplTarget, setDeleteTplTarget] = useState<FormTemplateItem | null>(null)
   const [applyTarget, setApplyTarget] = useState<FormTemplateItem | null>(null)
   const [applyName, setApplyName] = useState('')
   const [applyTitle, setApplyTitle] = useState('')
-  const [applying, setApplying] = useState(false)
+  const [applyLoading, setApplyLoading] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -96,6 +93,24 @@ export default function FormsPage() {
     }, 300)
     return () => { if (debounceRef.current) clearTimeout(debounceRef.current) }
   }, [kwDraft])
+
+  const loadTemplates = useCallback(async () => {
+    setTplLoading(true)
+    try {
+      const res = await formTemplatesApi.list({
+        category: tplCategoryFilter || undefined,
+      })
+      setTemplates(res.items)
+    } catch (e: any) {
+      toast.error(e?.message || '加载模板失败')
+    } finally {
+      setTplLoading(false)
+    }
+  }, [tplCategoryFilter])
+
+  useEffect(() => {
+    if (tab === 'templates') loadTemplates()
+  }, [tab, loadTemplates])
 
   const handleCreate = async () => {
     if (!newName.trim() || !newTitle.trim()) {
@@ -204,299 +219,107 @@ export default function FormsPage() {
   }
 
   // ── Template handlers ──
-  const loadTemplates = useCallback(async (cat: string) => {
-    setTemplateLoading(true)
+  const handleDeleteTemplate = async () => {
+    if (!deleteTplTarget) return
     try {
-      const res = await formsApi.listTemplates({ category: cat || undefined })
-      setTemplates(res)
-    } catch {
-      setTemplates([])
-    } finally {
-      setTemplateLoading(false)
+      await formTemplatesApi.delete(deleteTplTarget.id)
+      toast.success('模板已删除')
+      setDeleteTplTarget(null)
+      loadTemplates()
+    } catch (e: any) {
+      toast.error(e?.message || '删除失败')
     }
-  }, [])
-
-  const handleOpenTemplates = () => {
-    setTemplateOpen(true)
-    setTemplateCat('')
-    loadTemplates('')
-  }
-
-  const handleTemplateClick = (tmpl: FormTemplateItem) => {
-    setApplyTarget(tmpl)
-    setApplyName('')
-    setApplyTitle('')
   }
 
   const handleApplyTemplate = async () => {
-    if (!applyTarget) return
-    setApplying(true)
+    if (!applyTarget || !applyName.trim() || !applyTitle.trim()) return
+    setApplyLoading(true)
     try {
-      const body: { name?: string; title?: string } = {}
-      if (applyName.trim()) body.name = applyName.trim()
-      if (applyTitle.trim()) body.title = applyTitle.trim()
-      const res = await formsApi.applyTemplate(applyTarget.id, body)
-      toast.success('表单已从模板创建')
+      const res = await formTemplatesApi.apply(applyTarget.id, {
+        name: applyName.trim(),
+        title: applyTitle.trim(),
+      })
+      toast.success('已从模板创建表单')
       setApplyTarget(null)
-      setTemplateOpen(false)
+      setApplyName('')
+      setApplyTitle('')
       navigate(`/forms/${res.id}/edit`)
     } catch (e: any) {
       toast.error(e?.message || '创建失败')
     } finally {
-      setApplying(false)
+      setApplyLoading(false)
     }
+  }
+
+  const openApplyDialog = (tpl: FormTemplateItem) => {
+    setApplyTarget(tpl)
+    setApplyName(`${tpl.name.replace(/\s+/g, '_').toLowerCase()}_v1`)
+    setApplyTitle(tpl.name)
   }
 
   const totalPages = Math.ceil(total / PAGE_SIZE)
 
   return (
     <div className="flex h-full flex-col gap-4 p-5">
-      {/* 顶栏：标题 + 新建按钮 */}
+      {/* 顶栏：标题 + Tab + 新建按钮 */}
       <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-[15px] font-semibold text-[var(--text)]">表单管理</h1>
-          <p className="mt-0.5 text-[12px] text-[var(--text-3)]">创建和管理数据收集表单</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={handleOpenTemplates}
-            className="btn btn-ghost text-[12px]"
-          >
-            从模板新建
-          </button>
-          <button
-            onClick={() => setCreateOpen(true)}
-            className="btn btn-primary"
-          >
-            + 新建表单
-          </button>
-        </div>
-      </div>
-
-      {/* 状态筛选 + 搜索 */}
-      <div className="flex items-center gap-3">
-        <div className="flex gap-1 rounded-lg bg-[var(--bg2)] p-0.5">
-          {STATUS_TABS.map((t) => (
-            <button
-              key={t.key}
-              onClick={() => { setStatusFilter(t.key); setPage(1) }}
-              className={`rounded-md px-3 py-1 text-[12px] font-medium transition-colors ${
-                statusFilter === t.key
-                  ? 'bg-[var(--accent)] text-white'
-                  : 'text-[var(--text-2)] hover:text-[var(--text)]'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-        <input
-          type="text"
-          placeholder="搜索表单名称..."
-          value={kwDraft}
-          onChange={(e) => setKwDraft(e.target.value)}
-          className="input h-8 w-60 text-[12px]"
-        />
-      </div>
-
-      {/* 错误态 */}
-      {error && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-[13px] text-red-400">
-          {error}
-          <button onClick={load} className="ml-2 underline hover:no-underline">重试</button>
-        </div>
-      )}
-
-      {/* 加载态 */}
-      {loading && items.length === 0 && (
-        <div className="flex flex-1 items-center justify-center">
-          <span className="inline-block h-5 w-5 animate-spin rounded-full border-2 border-[#3a3a41] border-t-[#3b82f6]" />
-        </div>
-      )}
-
-      {/* 空态 */}
-      {!loading && !error && items.length === 0 && (
-        <EmptyState
-          title="还没有表单"
-          description="创建第一个表单来收集数据"
-          action={
-            <div className="flex gap-2">
-              <button onClick={handleOpenTemplates} className="btn btn-ghost text-[12px]">
-                从模板新建
-              </button>
-              <button onClick={() => setCreateOpen(true)} className="btn btn-primary text-[12px]">
-                + 新建表单
-              </button>
-            </div>
-          }
-        />
-      )}
-
-      {/* 列表 */}
-      {!loading && items.length > 0 && (
-        <div className="flex flex-1 flex-col gap-3">
-          <div className="flex flex-col gap-2">
-            {items.map((item) => (
-              <div
-                key={item.id}
-                className="group flex items-center gap-4 rounded-xl border border-[var(--border)] bg-[var(--bg-card)] px-4 py-3 transition-colors hover:border-[var(--accent)]/30"
+        <div className="flex items-center gap-4">
+          <div>
+            <h1 className="text-[15px] font-semibold text-[var(--text)]">表单管理</h1>
+            <p className="mt-0.5 text-[12px] text-[var(--text-3)]">创建和管理数据收集表单</p>
+          </div>
+          {/* Tab 切换 */}
+          <div className="flex gap-1 rounded-lg bg-[var(--bg2)] p-0.5">
+            {[
+              { key: 'forms' as const, label: '表单' },
+              { key: 'templates' as const, label: '我的模板' },
+            ].map((t) => (
+              <button
+                key={t.key}
+                onClick={() => setTab(t.key)}
+                className={`rounded-md px-3 py-1 text-[12px] font-medium transition-colors ${
+                  tab === t.key
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'text-[var(--text-2)] hover:text-[var(--text)]'
+                }`}
               >
-                {/* 名称 */}
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[13px] font-medium text-[var(--text)]">{item.title || item.name}</div>
-                  <div className="mt-0.5 truncate text-[11px] text-[var(--text-3)]">{item.name}</div>
-                </div>
-
-                {/* 状态 */}
-                <div className="w-16 text-center">
-                  <StatusBadge status={item.status} />
-                </div>
-
-                {/* 回复数 */}
-                <div className="w-16 text-center">
-                  <span className="text-[12px] text-[var(--text-2)]">{item.response_count}</span>
-                  <span className="ml-0.5 text-[11px] text-[var(--text-3)]">回复</span>
-                </div>
-
-                {/* 创建时间 */}
-                <div className="w-36 text-right text-[11px] text-[var(--text-3)]">
-                  {fmtTime(item.created_at)}
-                </div>
-
-                {/* 操作 */}
-                <div className="w-8">
-                  <Menu
-                    items={[
-                      { key: 'edit', label: '编辑', onClick: () => navigate(`/forms/${item.id}/edit`) },
-                      ...(item.status === 'draft' ? [{ key: 'publish', label: '发布', onClick: () => handlePublish(item) }] : []),
-                      ...(item.status === 'published' ? [{ key: 'close', label: '关闭', onClick: () => handleClose(item) }] : []),
-                      ...(item.status === 'closed' ? [{ key: 'reopen', label: '重新打开', onClick: () => handleReopen(item) }] : []),
-                      { key: 'share', label: '分享', onClick: () => handleShare(item) },
-                      { key: 'responses', label: '查看回复', onClick: () => navigate(`/forms/${item.id}/responses`) },
-                      { key: 'delete', label: '删除', onClick: () => setDeleteTarget(item), danger: true },
-                    ]}
-                  />
-                </div>
-              </div>
+                {t.label}
+              </button>
             ))}
           </div>
-
-          {/* 分页 */}
-          {totalPages > 1 && (
-            <div className="flex items-center justify-center gap-2 pt-2">
+        </div>
+        <div className="flex items-center gap-2">
+          {tab === 'forms' && (
+            <>
               <button
-                disabled={page <= 1}
-                onClick={() => setPage((p) => p - 1)}
-                className="btn btn-ghost h-7 px-3 text-[12px] disabled:opacity-40"
+                onClick={() => { setTab('templates') }}
+                className="btn btn-ghost text-[12px]"
               >
-                上一页
+                从模板新建
               </button>
-              <span className="text-[12px] text-[var(--text-3)]">
-                {page} / {totalPages}（共 {total} 条）
-              </span>
               <button
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => p + 1)}
-                className="btn btn-ghost h-7 px-3 text-[12px] disabled:opacity-40"
+                onClick={() => setCreateOpen(true)}
+                className="btn btn-primary"
               >
-                下一页
+                + 新建表单
               </button>
-            </div>
+            </>
           )}
         </div>
-      )}
+      </div>
 
-      {/* 新建表单弹窗 */}
-      {createOpen && (
-        <Modal title="新建表单" onClose={() => setCreateOpen(false)}>
-          <div className="flex flex-col gap-4 p-5">
-            <div>
-              <label className="mb-1 block text-[12px] text-[var(--text-2)]">表单标识（英文，唯一）</label>
-              <input
-                type="text"
-                placeholder="如 feedback_v1"
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                className="input w-full text-[13px]"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[12px] text-[var(--text-2)]">表单标题（展示给用户）</label>
-              <input
-                type="text"
-                placeholder="如 用户反馈收集"
-                value={newTitle}
-                onChange={(e) => setNewTitle(e.target.value)}
-                className="input w-full text-[13px]"
-              />
-            </div>
-            <div className="flex justify-end gap-2">
-              <button onClick={() => setCreateOpen(false)} className="btn btn-ghost text-[12px]">
-                取消
-              </button>
-              <button onClick={handleCreate} disabled={creating} className="btn btn-primary text-[12px]">
-                {creating ? '创建中...' : '创建'}
-              </button>
-            </div>
-          </div>
-        </Modal>
-      )}
-
-      {/* 删除确认 */}
-      {deleteTarget && (
-        <ConfirmDialog
-          title="删除表单"
-          message={`确定要删除表单「${deleteTarget.title || deleteTarget.name}」吗？此操作不可撤销。`}
-          onConfirm={handleDelete}
-          onClose={() => setDeleteTarget(null)}
-          danger
-        />
-      )}
-
-      {/* 分享管理弹窗 */}
-      {shareTarget && (
-        <Modal title={`分享管理 — ${shareTarget.title || shareTarget.name}`} onClose={() => setShareTarget(null)}>
-          <div className="flex flex-col gap-3 p-5">
-            <button onClick={handleCreateShare} className="btn btn-primary self-start text-[12px]">
-              + 生成分享链接
-            </button>
-            {shareLoading ? (
-              <div className="flex justify-center py-4">
-                <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-[#3a3a41] border-t-[#3b82f6]" />
-              </div>
-            ) : shareList.length === 0 ? (
-              <p className="py-2 text-center text-[12px] text-[var(--text-3)]">暂无分享链接</p>
-            ) : (
-              <div className="flex flex-col gap-2">
-                {shareList.map((s) => (
-                  <div key={s.id} className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2">
-                    <div>
-                      <span className="font-mono text-[12px] text-[var(--text)]">{s.token_prefix}...</span>
-                      <span className="ml-2 text-[11px] text-[var(--text-3)]">浏览 {s.view_count} 次</span>
-                    </div>
-                    <button onClick={() => handleRevokeShare(s.id)} className="text-[11px] text-red-400 hover:text-red-300">
-                      撤销
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </Modal>
-      )}
-
-      {/* 模板选择器弹窗 */}
-      {templateOpen && !applyTarget && (
-        <Modal title="从模板新建表单" onClose={() => setTemplateOpen(false)}>
-          <div className="flex flex-col gap-4 p-5">
-            {/* 分类筛选 */}
+      {/* ═══ 表单 Tab ═══ */}
+      {tab === 'forms' && (
+        <>
+          {/* 状态筛选 + 搜索 */}
+          <div className="flex items-center gap-3">
             <div className="flex gap-1 rounded-lg bg-[var(--bg2)] p-0.5">
-              {TEMPLATE_CATEGORY_TABS.map((t) => (
+              {STATUS_TABS.map((t) => (
                 <button
                   key={t.key}
-                  onClick={() => { setTemplateCat(t.key); loadTemplates(t.key) }}
+                  onClick={() => { setStatusFilter(t.key); setPage(1) }}
                   className={`rounded-md px-3 py-1 text-[12px] font-medium transition-colors ${
-                    templateCat === t.key
+                    statusFilter === t.key
                       ? 'bg-[var(--accent)] text-white'
                       : 'text-[var(--text-2)] hover:text-[var(--text)]'
                   }`}
@@ -505,80 +328,333 @@ export default function FormsPage() {
                 </button>
               ))}
             </div>
+            <input
+              type="text"
+              placeholder="搜索表单名称..."
+              value={kwDraft}
+              onChange={(e) => setKwDraft(e.target.value)}
+              className="input h-8 w-60 text-[12px]"
+            />
+          </div>
 
-            {/* 模板卡片网格 */}
-            {templateLoading ? (
-              <div className="flex justify-center py-8">
-                <span className="inline-block h-5 w-5 animate-spin rounded-full border-2 border-[#3a3a41] border-t-[#3b82f6]" />
-              </div>
-            ) : templates.length === 0 ? (
-              <p className="py-4 text-center text-[12px] text-[var(--text-3)]">暂无模板</p>
-            ) : (
-              <div className="grid grid-cols-2 gap-3 max-h-[400px] overflow-y-auto">
-                {templates.map((tmpl) => (
-                  <button
-                    key={tmpl.id}
-                    onClick={() => handleTemplateClick(tmpl)}
-                    className="flex flex-col gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-card)] p-4 text-left transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--accent)]/5"
+          {/* 错误态 */}
+          {error && (
+            <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-[13px] text-red-400">
+              {error}
+              <button onClick={load} className="ml-2 underline hover:no-underline">重试</button>
+            </div>
+          )}
+
+          {/* 加载态 */}
+          {loading && items.length === 0 && (
+            <div className="flex flex-1 items-center justify-center">
+              <span className="inline-block h-5 w-5 animate-spin rounded-full border-2 border-[#3a3a41] border-t-[#3b82f6]" />
+            </div>
+          )}
+
+          {/* 空态 */}
+          {!loading && !error && items.length === 0 && (
+            <EmptyState
+              title="还没有表单"
+              description="创建第一个表单来收集数据"
+              action={
+                <button onClick={() => setCreateOpen(true)} className="btn btn-primary text-[12px]">
+                  + 新建表单
+                </button>
+              }
+            />
+          )}
+
+          {/* 列表 */}
+          {!loading && items.length > 0 && (
+            <div className="flex flex-1 flex-col gap-3">
+              <div className="flex flex-col gap-2">
+                {items.map((item) => (
+                  <div
+                    key={item.id}
+                    className="group flex items-center gap-4 rounded-xl border border-[var(--border)] bg-[var(--bg-card)] px-4 py-3 transition-colors hover:border-[var(--accent)]/30"
                   >
-                    <div className="flex items-center gap-2">
-                      <span className="text-[18px]">{tmpl.icon}</span>
-                      <span className="text-[13px] font-medium text-[var(--text)] truncate">{tmpl.name}</span>
+                    {/* 名称 */}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13px] font-medium text-[var(--text)]">{item.title || item.name}</div>
+                      <div className="mt-0.5 truncate text-[11px] text-[var(--text-3)]">{item.name}</div>
                     </div>
-                    <p className="text-[11px] text-[var(--text-3)] line-clamp-2">{tmpl.description}</p>
-                    <div className="text-[11px] text-[var(--text-3)]">
-                      {tmpl.field_count} 个字段
-                      {tmpl.is_system && <span className="ml-2 text-[var(--accent)]">系统</span>}
+
+                    {/* 状态 */}
+                    <div className="w-16 text-center">
+                      <StatusBadge status={item.status} />
                     </div>
-                  </button>
+
+                    {/* 回复数 */}
+                    <div className="w-16 text-center">
+                      <span className="text-[12px] text-[var(--text-2)]">{item.response_count}</span>
+                      <span className="ml-0.5 text-[11px] text-[var(--text-3)]">回复</span>
+                    </div>
+
+                    {/* 创建时间 */}
+                    <div className="w-36 text-right text-[11px] text-[var(--text-3)]">
+                      {fmtTime(item.created_at)}
+                    </div>
+
+                    {/* 操作 */}
+                    <div className="w-8">
+                      <Menu
+                        items={[
+                          { key: 'edit', label: '编辑', onClick: () => navigate(`/forms/${item.id}/edit`) },
+                          ...(item.status === 'draft' ? [{ key: 'publish', label: '发布', onClick: () => handlePublish(item) }] : []),
+                          ...(item.status === 'published' ? [{ key: 'close', label: '关闭', onClick: () => handleClose(item) }] : []),
+                          ...(item.status === 'closed' ? [{ key: 'reopen', label: '重新打开', onClick: () => handleReopen(item) }] : []),
+                          { key: 'share', label: '分享', onClick: () => handleShare(item) },
+                          { key: 'responses', label: '查看回复', onClick: () => navigate(`/forms/${item.id}/responses`) },
+                          { key: 'delete', label: '删除', onClick: () => setDeleteTarget(item), danger: true },
+                        ]}
+                      />
+                    </div>
+                  </div>
                 ))}
               </div>
-            )}
-          </div>
-        </Modal>
+
+              {/* 分页 */}
+              {totalPages > 1 && (
+                <div className="flex items-center justify-center gap-2 pt-2">
+                  <button
+                    disabled={page <= 1}
+                    onClick={() => setPage((p) => p - 1)}
+                    className="btn btn-ghost h-7 px-3 text-[12px] disabled:opacity-40"
+                  >
+                    上一页
+                  </button>
+                  <span className="text-[12px] text-[var(--text-3)]">
+                    {page} / {totalPages}（共 {total} 条）
+                  </span>
+                  <button
+                    disabled={page >= totalPages}
+                    onClick={() => setPage((p) => p + 1)}
+                    className="btn btn-ghost h-7 px-3 text-[12px] disabled:opacity-40"
+                  >
+                    下一页
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 新建表单弹窗 */}
+          {createOpen && (
+            <Modal title="新建表单" onClose={() => setCreateOpen(false)}>
+              <div className="flex flex-col gap-4 p-5">
+                <div>
+                  <label className="mb-1 block text-[12px] text-[var(--text-2)]">表单标识（英文，唯一）</label>
+                  <input
+                    type="text"
+                    placeholder="如 feedback_v1"
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    className="input w-full text-[13px]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] text-[var(--text-2)]">表单标题（展示给用户）</label>
+                  <input
+                    type="text"
+                    placeholder="如 用户反馈收集"
+                    value={newTitle}
+                    onChange={(e) => setNewTitle(e.target.value)}
+                    className="input w-full text-[13px]"
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button onClick={() => setCreateOpen(false)} className="btn btn-ghost text-[12px]">
+                    取消
+                  </button>
+                  <button onClick={handleCreate} disabled={creating} className="btn btn-primary text-[12px]">
+                    {creating ? '创建中...' : '创建'}
+                  </button>
+                </div>
+              </div>
+            </Modal>
+          )}
+
+          {/* 删除确认 */}
+          {deleteTarget && (
+            <ConfirmDialog
+              title="删除表单"
+              message={`确定要删除表单「${deleteTarget.title || deleteTarget.name}」吗？此操作不可撤销。`}
+              onConfirm={handleDelete}
+              onClose={() => setDeleteTarget(null)}
+              danger
+            />
+          )}
+
+          {/* 分享管理弹窗 */}
+          {shareTarget && (
+            <Modal title={`分享管理 — ${shareTarget.title || shareTarget.name}`} onClose={() => setShareTarget(null)}>
+              <div className="flex flex-col gap-3 p-5">
+                <button onClick={handleCreateShare} className="btn btn-primary self-start text-[12px]">
+                  + 生成分享链接
+                </button>
+                {shareLoading ? (
+                  <div className="flex justify-center py-4">
+                    <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-[#3a3a41] border-t-[#3b82f6]" />
+                  </div>
+                ) : shareList.length === 0 ? (
+                  <p className="py-2 text-center text-[12px] text-[var(--text-3)]">暂无分享链接</p>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {shareList.map((s) => (
+                      <div key={s.id} className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2">
+                        <div>
+                          <span className="font-mono text-[12px] text-[var(--text)]">{s.token_prefix}...</span>
+                          <span className="ml-2 text-[11px] text-[var(--text-3)]">浏览 {s.view_count} 次</span>
+                        </div>
+                        <button onClick={() => handleRevokeShare(s.id)} className="text-[11px] text-red-400 hover:text-red-300">
+                          撤销
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </Modal>
+          )}
+        </>
       )}
 
-      {/* 从模板创建确认弹窗 */}
-      {applyTarget && (
-        <Modal title={`从「${applyTarget.name}」创建表单`} onClose={() => setApplyTarget(null)}>
-          <div className="flex flex-col gap-4 p-5">
-            <div className="flex items-center gap-2 rounded-lg bg-[var(--bg2)] p-3">
-              <span className="text-[20px]">{applyTarget.icon}</span>
-              <div>
-                <div className="text-[13px] font-medium text-[var(--text)]">{applyTarget.name}</div>
-                <div className="text-[11px] text-[var(--text-3)]">{applyTarget.description} · {applyTarget.field_count} 个字段</div>
-              </div>
-            </div>
-            <div>
-              <label className="mb-1 block text-[12px] text-[var(--text-2)]">表单标识（留空使用模板名）</label>
-              <input
-                type="text"
-                placeholder={applyTarget.name}
-                value={applyName}
-                onChange={(e) => setApplyName(e.target.value)}
-                className="input w-full text-[13px]"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[12px] text-[var(--text-2)]">表单标题（留空使用模板名）</label>
-              <input
-                type="text"
-                placeholder={applyTarget.name}
-                value={applyTitle}
-                onChange={(e) => setApplyTitle(e.target.value)}
-                className="input w-full text-[13px]"
-              />
-            </div>
-            <div className="flex justify-end gap-2">
-              <button onClick={() => setApplyTarget(null)} className="btn btn-ghost text-[12px]">
-                取消
-              </button>
-              <button onClick={handleApplyTemplate} disabled={applying} className="btn btn-primary text-[12px]">
-                {applying ? '创建中...' : '创建表单'}
-              </button>
+      {/* ═══ 模板 Tab ═══ */}
+      {tab === 'templates' && (
+        <>
+          {/* 分类筛选 */}
+          <div className="flex items-center gap-3">
+            <div className="flex gap-1 rounded-lg bg-[var(--bg2)] p-0.5">
+              {[
+                { key: '', label: '全部' },
+                { key: 'system', label: '系统模板' },
+                { key: 'custom', label: '我的模板' },
+              ].map((t) => (
+                <button
+                  key={t.key}
+                  onClick={() => setTplCategoryFilter(t.key)}
+                  className={`rounded-md px-3 py-1 text-[12px] font-medium transition-colors ${
+                    tplCategoryFilter === t.key
+                      ? 'bg-[var(--accent)] text-white'
+                      : 'text-[var(--text-2)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
             </div>
           </div>
-        </Modal>
+
+          {/* 加载态 */}
+          {tplLoading && templates.length === 0 && (
+            <div className="flex flex-1 items-center justify-center">
+              <span className="inline-block h-5 w-5 animate-spin rounded-full border-2 border-[#3a3a41] border-t-[#3b82f6]" />
+            </div>
+          )}
+
+          {/* 空态 */}
+          {!tplLoading && templates.length === 0 && (
+            <EmptyState
+              title="还没有模板"
+              description="在表单编辑器中将当前表单保存为模板"
+            />
+          )}
+
+          {/* 模板卡片列表 */}
+          {!tplLoading && templates.length > 0 && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {templates.map((tpl) => (
+                <div
+                  key={tpl.id}
+                  className="flex flex-col rounded-xl border border-[var(--border)] bg-[var(--bg-card)] p-4 transition-colors hover:border-[var(--accent)]/30"
+                >
+                  <div className="mb-2 flex items-center gap-2">
+                    <span className="text-[18px]">{tpl.icon}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13px] font-medium text-[var(--text)]">{tpl.name}</div>
+                      <div className="truncate text-[11px] text-[var(--text-3)]">{tpl.description || '暂无描述'}</div>
+                    </div>
+                    {tpl.is_system && (
+                      <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--accent)]">
+                        系统
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mb-3 text-[11px] text-[var(--text-3)]">
+                    {tpl.field_count} 个字段
+                  </div>
+
+                  <div className="mt-auto flex items-center gap-2">
+                    <button
+                      onClick={() => openApplyDialog(tpl)}
+                      className="btn btn-primary h-7 flex-1 text-[12px]"
+                    >
+                      使用此模板
+                    </button>
+                    {!tpl.is_system && (
+                      <button
+                        onClick={() => setDeleteTplTarget(tpl)}
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-[var(--text-3)] hover:bg-red-500/10 hover:text-red-400"
+                        title="删除模板"
+                      >
+                        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+                          <path d="M2.5 3.5h7M4.5 3.5V2.5a1 1 0 0 1 1-1h1a1 1 0 0 1 1 1v1M5 5.5v3M7 5.5v3M3.5 3.5l.5 6.5a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1l.5-6.5" />
+                        </svg>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* 删除模板确认 */}
+          {deleteTplTarget && (
+            <ConfirmDialog
+              title="删除模板"
+              message={`确定要删除模板「${deleteTplTarget.name}」吗？此操作不可撤销。`}
+              onConfirm={handleDeleteTemplate}
+              onClose={() => setDeleteTplTarget(null)}
+              danger
+            />
+          )}
+
+          {/* 使用模板弹窗 */}
+          {applyTarget && (
+            <Modal title={`使用模板 — ${applyTarget.name}`} onClose={() => setApplyTarget(null)}>
+              <div className="flex flex-col gap-4 p-5">
+                <div>
+                  <label className="mb-1 block text-[12px] text-[var(--text-2)]">表单标识（英文，唯一）</label>
+                  <input
+                    type="text"
+                    value={applyName}
+                    onChange={(e) => setApplyName(e.target.value)}
+                    className="input w-full text-[13px]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] text-[var(--text-2)]">表单标题</label>
+                  <input
+                    type="text"
+                    value={applyTitle}
+                    onChange={(e) => setApplyTitle(e.target.value)}
+                    className="input w-full text-[13px]"
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button onClick={() => setApplyTarget(null)} className="btn btn-ghost text-[12px]">
+                    取消
+                  </button>
+                  <button onClick={handleApplyTemplate} disabled={applyLoading} className="btn btn-primary text-[12px]">
+                    {applyLoading ? '创建中...' : '创建表单'}
+                  </button>
+                </div>
+              </div>
+            </Modal>
+          )}
+        </>
       )}
     </div>
   )

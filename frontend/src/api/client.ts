@@ -23,9 +23,9 @@ import type {
   RunDiff,
   ScheduleItem,
   FormListItem,
+  FormTemplateItem,
   FormResponseItem,
   FormStatsResponse,
-  FormTemplateItem,
   SecuritySettings,
   SessionSettings,
   ScheduleRun,
@@ -1656,24 +1656,28 @@ export const formsApi = {
   },
   exportCsvUrl: (id: number) => `${apiBase}/api/forms/${id}/responses/export?format=csv`,
   getStats: (id: number) => api<FormStatsResponse>(`/api/forms/${id}/responses/stats`),
-  referenceData: (formId: number, fieldId: string) =>
-    api<{ options: { value: string; label: string }[] }>(
-      `/api/forms/${formId}/reference-data?field_id=${encodeURIComponent(fieldId)}`
+  saveAsTemplate: (id: number, body: { name: string; description?: string }) =>
+    api<{ id: number; name: string; description: string; is_system: boolean }>(
+      `/api/forms/${id}/save-as-template`,
+      { method: 'POST', body: JSON.stringify(body) },
     ),
+}
 
-  // ── Form Templates ──
-  listTemplates: (params?: { category?: string }) => {
+/** Run65-P4-1/P4-2 表单模板 API */
+export const formTemplatesApi = {
+  list: (params?: { category?: string }) => {
     const sp = new URLSearchParams()
     if (params?.category) sp.set('category', params.category)
     const qs = sp.toString()
-    return api<FormTemplateItem[]>(`/api/forms/templates${qs ? '?' + qs : ''}`)
+    return api<{ items: FormTemplateItem[] }>(`/api/form-templates${qs ? '?' + qs : ''}`)
   },
-  createTemplate: (body: { name: string; description?: string; icon?: string; definition: any; settings?: any }) =>
-    api<FormTemplateItem>('/api/forms/templates', { method: 'POST', body: JSON.stringify(body) }),
-  applyTemplate: (templateId: number, body?: { name?: string; title?: string }) =>
+  create: (body: { name: string; description?: string; definition: any; settings?: any; icon?: string }) =>
+    api<FormTemplateItem>('/api/form-templates', { method: 'POST', body: JSON.stringify(body) }),
+  delete: (id: number) =>
+    api<void>(`/api/form-templates/${id}`, { method: 'DELETE' }),
+  apply: (id: number, body: { name: string; title: string }) =>
     api<{ id: number; name: string; title: string; status: string; created_at: string }>(
-      `/api/forms/templates/${templateId}/apply`,
-      { method: 'POST', body: JSON.stringify(body || {}) },
-    ),
+      `/api/form-templates/${id}/apply`,
+      { method: 'POST', body: JSON.stringify(body) },
     ),
 }
