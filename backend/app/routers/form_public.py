@@ -242,6 +242,28 @@ def _validate_field_answer(field: dict, value: Any) -> str | None:
         if not re.match(r"^\\+?[\\d\\s\\-()]{7,}$", value):
             return f"「{label}」电话格式不正确"
 
+    elif field_type == "money":
+        # value 为数字（int/float）
+        if not isinstance(value, (int, float)):
+            try:
+                value = float(value)
+            except (ValueError, TypeError):
+                return f"「{label}」需要是数字"
+        num = float(value)
+        # 校验 min/max 范围
+        min_val = config.get("min")
+        max_val = config.get("max")
+        if min_val is not None and num < float(min_val):
+            return f"「{label}」不能小于 {min_val}"
+        if max_val is not None and num > float(max_val):
+            return f"「{label}」不能大于 {max_val}"
+        # 校验精度（config.precision 位小数）
+        precision = config.get("precision", 2)
+        if precision is not None:
+            multiplier = 10 ** int(precision)
+            if round(num * multiplier) != num * multiplier:
+                return f"「{label}」最多支持 {precision} 位小数"
+
     return None
 
 
