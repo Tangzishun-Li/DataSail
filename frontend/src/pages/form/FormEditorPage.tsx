@@ -833,6 +833,7 @@ function FieldPropertyPanel({
                 </div>
               </div>
             </>
+          )}
           {field.type === 'reference' && (
             <ReferenceConfigEditor
               config={config}
