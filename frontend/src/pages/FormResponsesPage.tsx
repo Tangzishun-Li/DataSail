@@ -1,6 +1,7 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { formsApi } from '../api/client'
+import { connectSse, type SseEvent } from '../lib/sse'
 import EmptyState from '../components/EmptyState'
 import { fmtTime } from '../lib/time'
 import { toast } from '../lib/toast'
@@ -55,6 +56,9 @@ export default function FormResponsesPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [expandedId, setExpandedId] = useState<number | null>(null)
+  const [sseConnected, setSseConnected] = useState(false)
+  const responsesRef = useRef(responses)
+  responsesRef.current = responses
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -75,6 +79,39 @@ export default function FormResponsesPage() {
   }, [formId, page])
 
   useEffect(() => { load() }, [load])
+
+  // SSE 实时推送：新回复到达时自动 prepend 到列表
+  useEffect(() => {
+    if (!formId) return
+    const disconnect = connectSse((event: SseEvent) => {
+      if (event.type !== 'form_response.created') return
+      const d = event.data
+      if (d.form_id !== formId) return
+
+      // 构造新回复对象
+      const newResp: FormResponseItem = {
+        id: d.response_id,
+        answers: d.answers || {},
+        files: null,
+        status: d.status || 'submitted',
+        created_at: d.created_at || event.created_at,
+      }
+
+      // 仅在第 1 页时 prepend（其他页跳过，避免混乱）
+      if (page === 1) {
+        setResponses((prev) => {
+          // 去重（防止 SSE 重连补发导致重复）
+          if (prev.some((r) => r.id === newResp.id)) return prev
+          return [newResp, ...prev].slice(0, PAGE_SIZE)
+        })
+      }
+      setTotal((prev) => prev + 1)
+      toast.success('收到新回复')
+    }, {
+      onStatusChange: (status) => setSseConnected(status === 'open'),
+    })
+    return disconnect
+  }, [formId, page])
 
   const totalPages = Math.ceil(total / PAGE_SIZE)
   const fields = form?.definition?.fields || []
@@ -106,7 +143,12 @@ export default function FormResponsesPage() {
             <h1 className="text-[15px] font-semibold text-[var(--text)]">
               {form?.title || form?.name || '表单回复'}
             </h1>
-            <p className="mt-0.5 text-[12px] text-[var(--text-3)]">共 {total} 条回复</p>
+            <p className="mt-0.5 text-[12px] text-[var(--text-3)]">
+              共 {total} 条回复
+              {sseConnected && (
+                <span className="ml-2 inline-block h-1.5 w-1.5 rounded-full bg-emerald-400" title="实时推送已连接" />
+              )}
+            </p>
           </div>
         </div>
         {form && (
