@@ -3540,7 +3540,7 @@ function ConditionalEditor({
 
 /* ---------- 窗口函数节点（Run 16 E2） ---------- */
 
-const WINDOW_FUNCTIONS = ['row_number', 'rank', 'dense_rank', 'lag', 'lead', 'running_sum', 'running_avg', 'running_count']
+const WINDOW_FUNCTIONS = ['row_number', 'rank', 'dense_rank', 'lag', 'lead', 'running_sum', 'running_avg', 'running_count', 'percent_rank']
 const WINDOW_FUNC_LABELS: Record<string, string> = {
   row_number: '编号 row_number（1,2,3…）',
   rank: '排名 rank（并列跳号）',
@@ -3550,6 +3550,7 @@ const WINDOW_FUNC_LABELS: Record<string, string> = {
   running_sum: '累计求和 running_sum',
   running_avg: '累计平均 running_avg',
   running_count: '累计计数 running_count',
+  percent_rank: '百分位排名 percent_rank（0~1）',
 }
 
 interface WindowOrderRow {

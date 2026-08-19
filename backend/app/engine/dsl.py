@@ -486,13 +486,14 @@ class WindowConfig(BaseModel):
       - running_sum:  分区内按 order_by 排序后累计求和（到当前行为止的所有值之和）
       - running_avg:  分区内按 order_by 排序后累计平均（到当前行为止的所有值的平均）
       - running_count: 分区内按 order_by 排序后累计计数（到当前行为止的行数，按分区重置）
+      - percent_rank:  百分位排名（SQL PERCENT_RANK），值域 [0, 1]
     partition_by 为空 = 全表一个分区；order_by 为空 = 保持输入行序（rank 全并列）。
     lag/lead 的 field 为空时取第一个排序字段；两者都为空则报错。
     running_sum/running_avg/running_count 需要 order_by（排序确定累计顺序）+ field（取值字段）。
     输出 = 原帧 + 追加 alias 列，行序与输入一致（与 SQL 窗口一致）。
     """
 
-    function: Literal["row_number", "rank", "dense_rank", "lag", "lead", "running_sum", "running_avg", "running_count"]
+    function: Literal["row_number", "rank", "dense_rank", "lag", "lead", "running_sum", "running_avg", "running_count", "percent_rank"]
     partition_by: list[str] = Field(default_factory=list)
     order_by: list[WindowOrderField] = Field(default_factory=list)
     # 输出列名（必填）
