@@ -2555,7 +2555,7 @@ function JoinEditor({
 
 /* ---------- 转换节点 ---------- */
 
-const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample', 'pivot', 'unpivot', 'flatten', 'fill', 'conditional', 'rolling']
+const OP_OPTIONS = ['filter', 'map', 'aggregate', 'dedup', 'compute', 'sort', 'limit', 'sample', 'pivot', 'unpivot', 'flatten', 'fill', 'conditional', 'rolling', 'reindex']
 const OP_LABELS: Record<string, string> = {
   filter: '过滤 filter',
   map: '字段映射 map',
@@ -2571,6 +2571,7 @@ const OP_LABELS: Record<string, string> = {
   fill: '空值填充 fill',
   conditional: '条件赋值 conditional',
   rolling: '滑动窗口 rolling',
+  reindex: '分组重编号 reindex',
 }
 
 /* Run60-A：聚合函数白名单（与 backend/app/engine/dsl.py Aggregation.func 对齐） */
@@ -2869,6 +2870,9 @@ function TransformEditor({
       )}
       {op === 'rolling' && (
         <RollingPanel cfg={cfg} patchCfg={patchCfg} upstreamFields={upstreamFields} />
+      )}
+      {op === 'reindex' && (
+        <ReindexEditor cfg={cfg} patchCfg={patchCfg} />
       )}
     </>
   )
@@ -3433,7 +3437,6 @@ function FillEditor({
 function ConditionalEditor({
   cfg,
   patchCfg,
-  upstreamFields,
 }: {
   cfg: Record<string, any>
   patchCfg: (p: Record<string, any>) => void
@@ -3448,10 +3451,6 @@ function ConditionalEditor({
   const addRule = () => patchCfg({ conditional_rules: [...rules, { when: '', then: '' }] })
   const removeRule = (i: number) => patchCfg({ conditional_rules: rules.filter((_: any, idx: number) => idx !== i) })
   const err = rules.length === 0 ? '至少添加一条条件规则' : null
-  const exprHelper = useMemo(
-    () => ({ fields: upstreamFields, functions: EXPR_FUNCTIONS }),
-    [upstreamFields]
-  )
 
   return (
     <div className="space-y-2">
@@ -3534,6 +3533,89 @@ function ConditionalEditor({
         </div>
       )}
       <div className="hint">条件赋值：按顺序匹配 when 表达式，首个命中写 then 值到输出列；末条规则可设 else 默认值。表达式可引用字段名。</div>
+    </div>
+  )
+}
+
+/* ---------- Run63-E：分组重编号 reindex 编辑器 ---------- */
+
+function ReindexEditor({
+  cfg,
+  patchCfg,
+}: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+}) {
+  const groupBy = (cfg.reindex_group_by ?? []) as string[]
+  const orderBy = (cfg.reindex_order_by ?? []) as Array<{ field: string; order: string }>
+  const start = (cfg.reindex_start ?? 1) as number
+  const alias = (cfg.reindex_alias ?? 'row_index') as string
+
+  const setOrderBy = (i: number, p: Record<string, any>) => {
+    const next = orderBy.map((r, idx) => (idx === i ? { ...r, ...p } : r))
+    patchCfg({ reindex_order_by: next })
+  }
+
+  return (
+    <div className="space-y-2">
+      <Input
+        label="分组字段（逗号分隔，留空=全表）"
+        value={groupBy.join(',')}
+        onChange={(v) => patchCfg({ reindex_group_by: v.split(',').map((s: string) => s.trim()).filter(Boolean) })}
+        mono
+        testid="reindex-group-by"
+        placeholder="如 category, region"
+        hint="按这些字段分组编号；留空时全表连续编号"
+      />
+      <Input
+        label="输出列名 alias"
+        value={alias}
+        onChange={(v) => patchCfg({ reindex_alias: v || 'row_index' })}
+        mono
+        testid="reindex-alias"
+        placeholder="row_index"
+        hint="结果写入此列名，默认 row_index"
+      />
+      <Input
+        label="起始编号 start"
+        value={start}
+        onChange={(v) => patchCfg({ reindex_start: Number(v) || 1 })}
+        type="number"
+        testid="reindex-start"
+        hint="每组从该值开始递增，默认 1"
+      />
+      <div>
+        <div className="label mb-1">组内排序 order_by</div>
+        {orderBy.map((s: { field: string; order: string }, i: number) => (
+          <div key={i} className="flex items-center gap-1.5 mb-1">
+            <input
+              className="input flex-1 font-mono text-xs"
+              placeholder="字段名"
+              value={s.field}
+              onChange={(e) => setOrderBy(i, { field: e.target.value })}
+            />
+            <Select
+              value={s.order}
+              options={['asc', 'desc']}
+              onChange={(v) => setOrderBy(i, { order: v })}
+              optionLabels={{ asc: '升序', desc: '降序' }}
+            />
+            <button
+              onClick={() => patchCfg({ reindex_order_by: orderBy.filter((_: any, idx: number) => idx !== i) })}
+              className="btn btn-danger px-2 py-1 text-[11px]"
+            >
+              删
+            </button>
+          </div>
+        ))}
+        <button
+          onClick={() => patchCfg({ reindex_order_by: [...orderBy, { field: '', order: 'asc' }] })}
+          className="btn w-full justify-center text-[11px]"
+        >
+          + 添加排序字段
+        </button>
+        <div className="hint">组内按这些字段排序后编号；留空时按输入顺序编号。</div>
+      </div>
     </div>
   )
 }
@@ -3649,7 +3731,6 @@ function WindowEditor({
   const fn = cfg.function ?? 'row_number'
   const isLagLead = fn === 'lag' || fn === 'lead'
   const isCumulative = fn === 'running_sum' || fn === 'running_avg' || fn === 'running_count'
-  const needsField = isLagLead || isCumulative
   const orderBy: WindowOrderRow[] = cfg.order_by ?? []
   const updateOrder = (i: number, patch: Partial<WindowOrderRow>) => {
     const next = orderBy.map((s, idx) => (idx === i ? { ...s, ...patch } : s))
