@@ -294,6 +294,7 @@ export default function FormsPage() {
                 <div className="w-8">
                   <Menu
                     items={[
+                      { key: 'edit', label: '编辑', onClick: () => navigate(`/forms/${item.id}/edit`) },
                       ...(item.status === 'draft' ? [{ key: 'publish', label: '发布', onClick: () => handlePublish(item) }] : []),
                       ...(item.status === 'published' ? [{ key: 'close', label: '关闭', onClick: () => handleClose(item) }] : []),
                       ...(item.status === 'closed' ? [{ key: 'reopen', label: '重新打开', onClick: () => handleReopen(item) }] : []),
