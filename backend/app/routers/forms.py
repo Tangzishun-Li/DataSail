@@ -684,6 +684,13 @@ def export_responses(
     # --- CSV / XLSX 共用预处理 ---
     label_map = _field_label_map(form)
     all_fields = _collect_all_field_ids(responses)
+    # 回退：无回复时用表单定义的字段（确保 CSV/XLSX 表头仍含列名）
+    if not all_fields:
+        all_fields = [
+            f["id"]
+            for f in (form.definition or {}).get("fields") or []
+            if f.get("id") and f.get("type") not in ("section",)
+        ]
     rows = _build_export_rows(responses, all_fields)
 
     # 列名：label 映射存在时用 label，否则回退 field_id
