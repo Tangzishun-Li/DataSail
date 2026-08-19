@@ -302,3 +302,80 @@ def test_form_status_expired(client: TestClient, db_session: Session):
     data = resp.json()
     assert data["fillable"] is False
     assert "截止" in data["reason"]
+
+
+# ── GET /form/{token}/embed ──
+
+
+def test_get_form_embed_success(client: TestClient, db_session: Session):
+    """嵌入端点返回完整 HTML 页面。"""
+    form, token = _create_published_form(db_session)
+
+    resp = client.get(f"/form/{token}/embed")
+    assert resp.status_code == 200
+    assert "text/html" in resp.headers["content-type"]
+    html = resp.text
+    # 包含基本 HTML 结构
+    assert "<!DOCTYPE html>" in html
+    assert '<html lang="zh-CN">' in html
+    assert "<title>测试表单</title>" in html
+    # 包含表单字段数据（JSON 嵌入）
+    assert '"f1"' in html
+    assert '"f2"' in html
+    assert '"f3"' in html
+    # 包含交互脚本
+    assert "window._dsSet" in html
+    assert "window.submitForm" in html
+    # 无 DataSail 品牌头（精简版特征）
+    assert "DataSail" not in html
+    assert "ds-embed" in html
+
+
+def test_get_form_embed_invalid_token(client: TestClient, db_session: Session):
+    """无效 token 返回 404。"""
+    resp = client.get("/form/nonexistent_embed_token/embed")
+    assert resp.status_code == 404
+
+
+def test_get_form_embed_increments_view_count(client: TestClient, db_session: Session):
+    """嵌入端点增加浏览计数。"""
+    form, token = _create_published_form(db_session)
+
+    # 初始浏览计数
+    share = db_session.query(FormShare).filter(FormShare.form_id == form.id).first()
+    initial_count = share.view_count
+
+    client.get(f"/form/{token}/embed")
+
+    db_session.refresh(share)
+    assert share.view_count == initial_count + 1
+
+
+def test_get_form_embed_contains_title_and_description(client: TestClient, db_session: Session):
+    """嵌入页面包含表单标题和描述。"""
+    form, token = _create_published_form(db_session)
+
+    resp = client.get(f"/form/{token}/embed")
+    html = resp.text
+    assert "测试表单" in html
+    assert "这是一个测试表单" in html
+
+
+def test_get_form_embed_submit_text_from_layout(client: TestClient, db_session: Session):
+    """嵌入页面使用 layout 中的 submit_text。"""
+    form, token = _create_published_form(db_session)
+
+    resp = client.get(f"/form/{token}/embed")
+    html = resp.text
+    # 默认 submit_text 是 "提交"
+    assert "提交" in html
+
+
+def test_get_form_embed_post_message_height(client: TestClient, db_session: Session):
+    """嵌入页面包含 postMessage 高度通知机制。"""
+    form, token = _create_published_form(db_session)
+
+    resp = client.get(f"/form/{token}/embed")
+    html = resp.text
+    assert "parent.postMessage" in html
+    assert "ds-embed-height" in html
