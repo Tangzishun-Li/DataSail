@@ -52,6 +52,8 @@ def execute_transform(cfg: TransformConfig, df: DataFrame, overlay: dict[str, An
         return _transform_fill(cfg.fill_fields, df)
     if op == "conditional":
         return _transform_conditional(cfg.conditional_rules, cfg.conditional_alias, df, overlay)
+    if op == "reindex":
+        return _transform_reindex(cfg.reindex_group_by, cfg.reindex_order_by, cfg.reindex_start, cfg.reindex_alias, df)
     raise ValueError(f"未知 transform 操作: {op}")
 
 
@@ -750,5 +752,49 @@ def _flatten_rec_expand(rec: dict, sep: str) -> list[dict[str, Any]]:
         walk(rec, "", i)
         rows.append(flat)
     return rows
+
+
+def _transform_reindex(
+    group_by: list[str],
+    order_by: list[SortField],
+    start: int,
+    alias: str,
+    df: DataFrame,
+) -> DataFrame:
+    """Run63-E 分组重编号：为每行生成分组内连续编号。
+
+    按 group_by 分组，每组从 start 开始递增；组内按 order_by 排序后编号
+    （None 恒排最后，与 _transform_sort 同约定）。order_by 为空时按输入顺序编号。
+    group_by 为空时全表一个分组。
+    """
+    if not df.records:
+        return df
+
+    records = df.records
+
+    # 全表一个分组：直接按 order_by 排序后编号
+    if not group_by:
+        if order_by:
+            records = _transform_sort(order_by, DataFrame.from_records(records)).records
+        result = []
+        for i, rec in enumerate(records):
+            result.append({**rec, alias: start + i})
+        return DataFrame.from_records(result)
+
+    # 按 group_by 分组
+    from itertools import groupby as _groupby
+
+    def _group_key(rec: dict) -> tuple:
+        return tuple((rec.get(f) is None, rec.get(f)) for f in group_by)
+
+    sorted_records = sorted(records, key=_group_key)
+    result = []
+    for _key, group_iter in _groupby(sorted_records, key=_group_key):
+        group = list(group_iter)
+        if order_by:
+            group = _transform_sort(order_by, DataFrame.from_records(group)).records
+        for i, rec in enumerate(group):
+            result.append({**rec, alias: start + i})
+    return DataFrame.from_records(result)
 
 
