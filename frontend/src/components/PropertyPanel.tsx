@@ -2138,6 +2138,8 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
 
           {nodeType === 'excel_source' && <ExcelSourceEditor cfg={cfg} patchCfg={patchCfg} />}
 
+          {nodeType === 'form_source' && <FormSourceEditor cfg={cfg} patchCfg={patchCfg} />}
+
           {nodeType === 'note' && (
             <>
               <TextArea
@@ -4328,6 +4330,120 @@ function ExcelSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchC
   )
 }
 
+/* ---------- 表单数据源节点 ---------- */
+
+function FormSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void }) {
+  const [forms, setForms] = useState<{ id: number; name: string; title: string; status: string }[]>([])
+  const [formsErr, setFormsErr] = useState('')
+  const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    setLoading(true)
+    setFormsErr('')
+    fetch('/api/forms?status=published')
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`)
+        return r.json()
+      })
+      .then((data) => setForms(Array.isArray(data) ? data : data.items ?? []))
+      .catch((err) => setFormsErr(err.message || '加载表单列表失败'))
+      .finally(() => setLoading(false))
+  }, [])
+
+  const formId = cfg.form_id ?? null
+  const mode = cfg.mode ?? 'all'
+  const limit = cfg.limit ?? 10000
+  const fields: string[] = cfg.fields ?? []
+  const includeMetadata = cfg.include_metadata !== false
+  const filter = cfg.filter ?? ''
+  const sinceTime = cfg.since_time ?? ''
+
+  return (
+    <>
+      <Field label="表单">
+        <select
+          value={formId ?? ''}
+          onChange={(e) => patchCfg({ form_id: e.target.value ? Number(e.target.value) : null })}
+          className="select w-full"
+        >
+          <option value="">— 请选择表单 —</option>
+          {forms.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.title || f.name}（{f.status}）
+            </option>
+          ))}
+        </select>
+        {loading && <div className="mt-1 text-[11px] text-[var(--text-3)]">加载中…</div>}
+        {formsErr && <div className="mt-1 text-[11px] text-[var(--text-danger)]">{formsErr}</div>}
+      </Field>
+
+      <Field label="读取模式">
+        <select
+          value={mode}
+          onChange={(e) => patchCfg({ mode: e.target.value })}
+          className="select w-full"
+        >
+          <option value="all">全部回复</option>
+          <option value="recent">最近 N 条</option>
+          <option value="since">增量（指定时间后）</option>
+        </select>
+      </Field>
+
+      {mode === 'recent' && (
+        <Field label="条数上限">
+          <input
+            type="number"
+            value={limit}
+            min={0}
+            max={100000}
+            onChange={(e) => patchCfg({ limit: Number(e.target.value) || 10000 })}
+            className="input w-full"
+          />
+        </Field>
+      )}
+
+      {mode === 'since' && (
+        <Field label="起始时间">
+          <input
+            type="datetime-local"
+            value={sinceTime ? sinceTime.slice(0, 16) : ''}
+            onChange={(e) => patchCfg({ since_time: e.target.value ? new Date(e.target.value).toISOString() : '' })}
+            className="input w-full"
+          />
+          <div className="mt-1 hint">读取此时间之后提交的回复</div>
+        </Field>
+      )}
+
+      <Field label="字段投影">
+        <input
+          type="text"
+          value={fields.join(', ')}
+          placeholder="留空=全部字段"
+          onChange={(e) => patchCfg({ fields: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })}
+          className="input w-full"
+        />
+        <div className="mt-1 hint">逗号分隔字段名，留空输出所有字段</div>
+      </Field>
+
+      <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-2)]">
+        <Toggle checked={includeMetadata} onChange={(v) => patchCfg({ include_metadata: v })} />
+        包含元数据列（_submitted_at / _response_id / _ip）
+      </label>
+
+      <Field label="过滤表达式">
+        <input
+          type="text"
+          value={filter}
+          placeholder="如 score > 80"
+          onChange={(e) => patchCfg({ filter: e.target.value })}
+          className="input w-full"
+        />
+        <div className="mt-1 hint">安全沙箱表达式，True 保留该行</div>
+      </Field>
+    </>
+  )
+}
+
 /* ---------- 常量数据节点 ---------- */
 
 function ConstantEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void }) {
@@ -4551,6 +4667,8 @@ function traceUpstreamSource(
       return { kind: 'file', name: 'CSV 文本' }
     case 'excel_source':
       return { kind: 'file', name: cfg.filename || 'Excel 文件' }
+    case 'form_source':
+      return { kind: 'datasource', name: cfg.form_id ? `表单 #${cfg.form_id}` : '表单数据' }
     case 'http_source':
       return { kind: 'http', name: cfg.url || 'HTTP 接口' }
     case 'constant':
