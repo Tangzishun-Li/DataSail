@@ -550,6 +550,16 @@ def _date_part(dt: Any, field: str) -> Any:
     return None
 
 
+def _map_value(val, *args):
+    """值映射/switch：map_value(val, k1, v1, k2, v2, ..., default)。"""
+    if len(args) < 1 or len(args) % 2 == 0:
+        raise ValueError("map_value requires at least 1 arg and odd count (key-val pairs + default)")
+    for i in range(0, len(args) - 1, 2):
+        if val == args[i]:
+            return args[i + 1]
+    return args[-1]  # default
+
+
 _SAFE_BUILTINS: dict[str, Any] = {
     "int": int, "float": float, "str": str, "bool": bool, "len": len,
     "abs": abs, "round": round, "pow": _pow, "min": min, "max": max, "sum": sum,
@@ -573,6 +583,12 @@ _SAFE_BUILTINS: dict[str, Any] = {
     "not_empty": _not_empty, "is_empty": _is_empty,
     # Run62-D：日期运算核心函数
     "date_diff": _date_diff, "date_trunc": _date_trunc, "date_part": _date_part,
+    # Run64-E：表达式高频缺口补全
+    "concat": lambda *args: "".join("" if a is None else str(a) for a in args),
+    "reverse": lambda s: s[::-1] if isinstance(s, str) else s,
+    "clamp": lambda val, lo, hi: max(lo, min(hi, val)) if val is not None else None,
+    "title": lambda s: s.title() if isinstance(s, str) else s,
+    "map_value": _map_value,
 }
 
 _OPS: dict[type[ast.operator] | type[ast.cmpop] | type[ast.boolop] | type[ast.unaryop], Any] = {

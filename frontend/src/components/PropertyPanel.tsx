@@ -268,6 +268,12 @@ const EXPR_FUNCTIONS: { name: string; desc: string }[] = [
   { name: 'date_diff', desc: '日期差（天/月/年）' },
   { name: 'date_trunc', desc: '日期截断（到天/周/月/季/年）' },
   { name: 'date_part', desc: '日期部件提取（增强版）' },
+  /* Run64-E：表达式高频缺口补全 */
+  { name: 'clamp', desc: '值域钳位 clamp(val,lo,hi)' },
+  { name: 'concat', desc: '字符串拼接' },
+  { name: 'map_value', desc: '值映射 map_value(val,k1,v1,k2,v2,default)' },
+  { name: 'reverse', desc: '字符串反转' },
+  { name: 'title', desc: '标题大小写' },
 ]
 
 /** 未取得上游 schema 时的静态常见字段兜底字典 */
