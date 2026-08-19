@@ -175,6 +175,13 @@ const FIELD_TYPES: Record<string, FieldTypeMeta> = {
     defaultConfig: {},
     description: '分隔表单为多页',
   },
+  address: {
+    label: '地址',
+    icon: '📍',
+    category: '高级',
+    defaultConfig: { levels: ['province', 'city', 'district', 'street'] },
+    description: '省市区街道级联选择',
+  },
 }
 
 const FIELD_CATEGORIES = ['基础', '选择', '高级', '布局']
@@ -634,6 +641,35 @@ function FieldPropertyPanel({
                 <option value="cn">中国（18位）</option>
               </select>
             </label>
+          {field.type === 'address' && (
+            <div className="flex flex-col gap-2">
+              <span className="text-[11px] text-[var(--text-2)]">启用级别</span>
+              {[
+                { key: 'province', label: '省/市' },
+                { key: 'city', label: '市/区' },
+                { key: 'district', label: '区/县' },
+                { key: 'street', label: '街道（自由输入）' },
+              ].map(({ key, label }) => {
+                const levels: string[] = config.levels || ['province', 'city', 'district', 'street']
+                const checked = levels.includes(key)
+                return (
+                  <label key={key} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        const next = e.target.checked
+                          ? [...levels, key]
+                          : levels.filter((l: string) => l !== key)
+                        onUpdate({ config: { ...config, levels: next } })
+                      }}
+                      className="h-3.5 w-3.5 rounded border-[var(--border)] accent-[var(--accent)]"
+                    />
+                    <span className="text-[12px] text-[var(--text-2)]">{label}</span>
+                  </label>
+                )
+              })}
+            </div>
           )}
 
           {hasOptions && (
@@ -1032,6 +1068,29 @@ function PreviewField({ field }: { field: FormField }) {
           {Array.from({ length: config.max_rating || 5 }).map((_, i) => (
             <span key={i} className="text-[20px] text-[var(--text-3)] opacity-40">★</span>
           ))}
+        </div>
+      )}
+
+      {field.type === 'address' && (
+        <div className="flex gap-2 opacity-60">
+          {(config.levels || ['province', 'city', 'district', 'street']).includes('province') && (
+            <select disabled className="input flex-1 text-[12px]">
+              <option>省/市</option>
+            </select>
+          )}
+          {(config.levels || ['province', 'city', 'district', 'street']).includes('city') && (
+            <select disabled className="input flex-1 text-[12px]">
+              <option>市/区</option>
+            </select>
+          )}
+          {(config.levels || ['province', 'city', 'district', 'street']).includes('district') && (
+            <select disabled className="input flex-1 text-[12px]">
+              <option>区/县</option>
+            </select>
+          )}
+          {(config.levels || ['province', 'city', 'district', 'street']).includes('street') && (
+            <input type="text" disabled placeholder="街道地址" className="input flex-1 text-[12px]" />
+          )}
         </div>
       )}
     </div>
