@@ -313,7 +313,7 @@ def _window_cmp(order: list[WindowOrderField]) -> Callable[[dict, dict], int]:
 
 
 def execute_window(cfg: WindowConfig, df: DataFrame) -> DataFrame:
-    """窗口函数节点：over() 分区排序语义（row_number/rank/dense_rank/lag/lead）。
+    """窗口函数节点：over() 分区排序语义（row_number/rank/dense_rank/lag/lead/running_*/percent_rank）。
 
     - 分区（partition_by 为空 = 全表一个分区）内按 order_by 排序后计算；
     - rank 并列同号、后续跳号；dense_rank 并列同号、后续不跳号；
@@ -377,6 +377,20 @@ def execute_window(cfg: WindowConfig, df: DataFrame) -> DataFrame:
             for pos, k in enumerate(idx_sorted):
                 j = pos - off if fn == "lag" else pos + off
                 values[rows[k][0]] = rows[idx_sorted[j]][1].get(value_field) if 0 <= j < n else cfg.default
+        elif fn == "percent_rank":
+            # SQL PERCENT_RANK: (rank_pos) / (total - 1), rank_pos 从 0 起
+            # 单行分区 → 0.0（避免 0/0）；并列行输出相同百分位
+            total = n
+            if total == 1:
+                values[rows[idx_sorted[0]][0]] = 0.0
+            else:
+                rank = 0
+                prev_k: int | None = None
+                for pos, k in enumerate(idx_sorted):
+                    if prev_k is None or cmp_fn(rows[prev_k][1], rows[k][1]) != 0:
+                        rank = pos  # rank_pos 从 0 起
+                    values[rows[k][0]] = rank / (total - 1)
+                    prev_k = k
         else:  # running_sum / running_avg / running_count
             running_sum = 0.0
             running_count = 0
