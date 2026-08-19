@@ -244,7 +244,7 @@ class ConditionalRule(BaseModel):
 
 
 class TransformConfig(BaseModel):
-    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample", "pivot", "unpivot", "flatten", "fill", "conditional"]
+    operation: Literal["map", "filter", "aggregate", "dedup", "compute", "sort", "limit", "sample", "pivot", "unpivot", "flatten", "fill", "conditional", "reindex"]
     # map
     fields: list[MapField] = Field(default_factory=list)
     # filter
@@ -312,6 +312,11 @@ class TransformConfig(BaseModel):
     # 无匹配时用 else_ 值（默认 None）
     conditional_rules: list[ConditionalRule] = Field(default_factory=list)
     conditional_alias: str = "condition"
+    # reindex（Run63-E 分组重编号）：每行生成分组内连续编号
+    reindex_group_by: list[str] = Field(default_factory=list)
+    reindex_order_by: list[SortField] = Field(default_factory=list)
+    reindex_start: int = 1
+    reindex_alias: str = "row_index"
 
     @model_validator(mode="after")
     def _check_sample(self):
