@@ -6,7 +6,8 @@ import { useParams, Link } from 'react-router-dom'
 import { formAuditApi, formsApi } from '../api/client'
 import { fmtTime } from '../lib/time'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
-import { FormAuditLogItem, AUDIT_ACTION_LABEL } from '../types'
+import type { FormAuditLogItem } from '../types'
+import { AUDIT_ACTION_LABEL } from '../types'
 
 const ACTION_OPTIONS = [
   'created', 'published', 'closed', 'deleted',

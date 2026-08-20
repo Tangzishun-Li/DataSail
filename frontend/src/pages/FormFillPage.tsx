@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { getApiBase } from '../api/client'
+import { formCaptchaApi } from '../api/client'
 import FormPreview, { validate, splitIntoPages, evaluateConditions, detectLocale, type FormDefinition } from '../components/FormPreview'
 
 /* ── Logo（品牌一致性） ── */
@@ -42,6 +43,11 @@ export default function FormFillPage() {
   const [submitError, setSubmitError] = useState('')
   const [currentPage, setCurrentPage] = useState(0)
   const [locale, setLocale] = useState('zh')
+
+  // P6-3: 验证码状态
+  const [captchaId, setCaptchaId] = useState('')
+  const [captchaImage, setCaptchaImage] = useState('')
+  const [captchaAnswer, setCaptchaAnswer] = useState('')
 
   // P4-6: 从 URL 参数检测 locale
   useEffect(() => {
@@ -104,6 +110,26 @@ export default function FormFillPage() {
     return () => { cancelled = true }
   }, [token, locale])
 
+  // P6-3: 加载验证码
+  const loadCaptcha = useCallback(async () => {
+    if (!token) return
+    try {
+      const res = await formCaptchaApi.getCaptcha(token)
+      setCaptchaId(res.captcha_id)
+      setCaptchaImage(res.image)
+      setCaptchaAnswer('')
+    } catch {
+      // 验证码加载失败静默处理
+    }
+  }, [token])
+
+  // P6-3: 表单加载后如果需要验证码则自动加载
+  useEffect(() => {
+    if ((formDef as any)?.require_captcha) {
+      loadCaptcha()
+    }
+  }, [formDef, loadCaptcha])
+
   const updateAnswer = useCallback((fieldId: string, value: any) => {
     setAnswers((prev) => ({ ...prev, [fieldId]: value }))
     setErrors((prev) => {
@@ -157,7 +183,11 @@ export default function FormFillPage() {
       const res = await fetch(`${getApiBase()}/form/${token}/responses`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ answers: visibleAnswers }),
+        body: JSON.stringify({
+          answers: visibleAnswers,
+          // P6-3: 验证码
+          ...((formDef as any)?.require_captcha ? { captcha_id: captchaId, captcha_answer: captchaAnswer } : {}),
+        }),
       })
       if (!res.ok) {
         let detail = res.statusText
@@ -175,7 +205,7 @@ export default function FormFillPage() {
     } finally {
       setSubmitting(false)
     }
-  }, [formDef, token, answers])
+  }, [formDef, token, answers, captchaId, captchaAnswer])
 
   /* ── 渲染 ── */
 
@@ -257,6 +287,37 @@ export default function FormFillPage() {
             onLocaleChange={handleLocaleChange}
 
           />
+
+          {/* P6-3: 验证码区域 */}
+          {(formDef as any)?.require_captcha && !submitted && (
+            <div className="mt-4 flex flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg1)] p-4">
+              <div className="text-[12px] font-medium text-[var(--text)]">验证码</div>
+              <div className="flex items-center gap-3">
+                {captchaImage && (
+                  <img
+                    src={captchaImage}
+                    alt="验证码"
+                    className="h-10 w-28 rounded border border-[var(--border)] object-cover"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={loadCaptcha}
+                  className="text-[11px] text-[var(--accent)] hover:underline"
+                >
+                  换一张
+                </button>
+              </div>
+              <input
+                type="text"
+                value={captchaAnswer}
+                onChange={(e) => setCaptchaAnswer(e.target.value)}
+                className="input h-8 w-full max-w-[200px] text-[12px]"
+                placeholder="请输入验证码"
+                autoComplete="off"
+              />
+            </div>
+          )}
         </div>
       </main>
     </div>

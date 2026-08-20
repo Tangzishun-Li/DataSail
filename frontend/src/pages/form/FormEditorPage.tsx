@@ -557,6 +557,58 @@ function FieldPropertyPanel({
       <div className="flex h-full flex-col gap-4 p-4">
         <div className="text-[13px] font-semibold text-[var(--text)]">表单设置</div>
 
+        {/* 数据保留天数（P6-2） */}
+        <label className="flex flex-col gap-1">
+          <span className="text-[12px] font-medium text-[var(--text)]">数据保留天数</span>
+          <input
+            type="number"
+            value={formSettings?.retention_days ?? 0}
+            onChange={(e) => {
+              onSettingsChange?.({ retention_days: Math.max(0, Number(e.target.value)) })
+            }}
+            className="input h-8 text-[12px]"
+            min={0}
+            placeholder="0"
+          />
+          <span className="text-[10px] text-[var(--text-3)]">
+            0 = 永久保留，&gt;0 = N 天后自动清理过期回复
+          </span>
+        </label>
+
+        {/* 填写频率限制（P6-3） */}
+        <label className="flex flex-col gap-1">
+          <span className="text-[12px] font-medium text-[var(--text)]">填写频率限制</span>
+          <input
+            type="number"
+            value={formSettings?.rate_limit_per_ip ?? 0}
+            onChange={(e) => {
+              onSettingsChange?.({ rate_limit_per_ip: Math.max(0, Number(e.target.value)) })
+            }}
+            className="input h-8 text-[12px]"
+            min={0}
+            placeholder="0"
+          />
+          <span className="text-[10px] text-[var(--text-3)]">
+            每个 IP 每分钟最多提交次数，0 = 不限制
+          </span>
+        </label>
+
+        {/* 启用验证码（P6-3） */}
+        <label className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2.5">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[12px] font-medium text-[var(--text)]">启用验证码</span>
+            <span className="text-[11px] text-[var(--text-3)]">开启后填写时需输入图形验证码</span>
+          </div>
+          <input
+            type="checkbox"
+            checked={!!formSettings?.require_captcha}
+            onChange={(e) => {
+              onSettingsChange?.({ require_captcha: e.target.checked })
+            }}
+            className="h-4 w-4 rounded border-[var(--border)] accent-[var(--accent)]"
+          />
+        </label>
+
         {/* 匿名模式开关 */}
         <label className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2.5">
           <div className="flex flex-col gap-0.5">

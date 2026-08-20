@@ -1331,3 +1331,19 @@ def list_audit_logs(
         page=page,
         page_size=page_size,
     )
+
+
+# ---------------------------------------------------------------------------
+# 数据保留策略（Run65-P6-2）
+# ---------------------------------------------------------------------------
+
+@router.post("/retention/cleanup")
+def trigger_retention_cleanup(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """POST /api/forms/retention/cleanup — 手动触发过期回复清理（测试用）。"""
+    from ..services.retention_service import cleanup_expired_responses
+
+    count = cleanup_expired_responses(db)
+    return {"expired_count": count}

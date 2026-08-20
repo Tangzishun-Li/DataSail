@@ -1662,6 +1662,14 @@ export const formsApi = {
       `/api/forms/${id}/save-as-template`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
+  /** P6-2：表单数据保留清理（按各表单 retention_days 策略自动清理过期回复） */
+  retentionCleanup: () => api<{ deleted: number }>('/api/forms/retention/cleanup', { method: 'POST' }),
+}
+
+/** P6-3：获取表单验证码（图片 + captcha_id） */
+export const formCaptchaApi = {
+  getCaptcha: (token: string) =>
+    api<{ captcha_id: string; image: string }>(`/form/${token}/captcha`),
 }
 
 /** Run65-P4-1/P4-2 表单模板 API */
