@@ -771,7 +771,9 @@ def execute_form_source(
     from ...models.forms import FormResponse  # 延迟导入避免循环
 
     params = params or {}
-    q = db.query(FormResponse).filter(FormResponse.form_id == cfg.form_id)
+    q = db.query(FormResponse).filter(
+        FormResponse.form_id == cfg.form_id, FormResponse.deleted_at.is_(None)
+    )
 
     # ── mode 过滤 ──
     since_str = cfg.since_time or params.get("since", "")

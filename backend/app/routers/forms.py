@@ -226,7 +226,7 @@ def _validate_definition(defn: dict) -> None:
 def _form_response(f: Form, db: Session) -> dict:
     """构建 GET /api/forms/{id} 的返回体。"""
     resp_count = db.query(func.count(FormResponse.id)).filter(
-        FormResponse.form_id == f.id
+        FormResponse.form_id == f.id, FormResponse.deleted_at.is_(None)
     ).scalar()
     share_count = db.query(func.count(FormShare.id)).filter(
         FormShare.form_id == f.id, FormShare.is_active == 1  # noqa: E712
@@ -763,10 +763,10 @@ def get_reference_data(
     if not source_form:
         raise HTTPException(404, f"来源表单 {source_form_id} 不存在")
 
-    # 查询来源表单的所有回复
+    # 查询来源表单的所有回复（排除已删除）
     responses = (
         db.query(FormResponse)
-        .filter(FormResponse.form_id == source_form_id)
+        .filter(FormResponse.form_id == source_form_id, FormResponse.deleted_at.is_(None))
         .all()
     )
 
@@ -792,6 +792,16 @@ def get_reference_data(
 # 回复查询 + 导出
 # ---------------------------------------------------------------------------
 
+class ResponseEdit(BaseModel):
+    """编辑回复请求体。"""
+    answers: dict[str, Any]
+
+
+class BatchDeleteRequest(BaseModel):
+    """批量删除请求体。"""
+    response_ids: list[int]
+
+
 @router.get("/{form_id}/responses")
 def list_responses(
     form_id: int,
@@ -800,9 +810,12 @@ def list_responses(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
-    """GET /api/forms/{id}/responses — 回复列表（分页）。"""
+    """GET /api/forms/{id}/responses — 回复列表（分页，排除已删除）。"""
     form = get_owned_or_404(db, Form, form_id, user)
-    query = db.query(FormResponse).filter(FormResponse.form_id == form.id)
+    query = db.query(FormResponse).filter(
+        FormResponse.form_id == form.id,
+        FormResponse.deleted_at.is_(None),
+    )
     total = query.count()
     items = query.order_by(FormResponse.created_at.desc()).offset(
         (page - 1) * page_size
@@ -820,6 +833,86 @@ def list_responses(
             for r in items
         ],
     }
+
+
+@router.put("/{form_id}/responses/{response_id}")
+def edit_response(
+    form_id: int,
+    response_id: int,
+    body: ResponseEdit,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """PUT /api/forms/{id}/responses/{rid} — 编辑回复（仅 submitted 可编辑）。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+    resp = db.query(FormResponse).filter(
+        FormResponse.id == response_id,
+        FormResponse.form_id == form.id,
+        FormResponse.deleted_at.is_(None),
+    ).first()
+    if not resp:
+        raise HTTPException(404, "回复不存在")
+    if resp.status != "submitted":
+        raise HTTPException(400, f"当前状态 '{resp.status}' 不允许编辑，仅 submitted 可编辑")
+    resp.answers = body.answers
+    db.commit()
+    db.refresh(resp)
+    return {
+        "id": resp.id,
+        "answers": resp.answers,
+        "status": resp.status,
+        "created_at": resp.created_at.isoformat(),
+    }
+
+
+@router.delete("/{form_id}/responses/{response_id}", status_code=200)
+def delete_response(
+    form_id: int,
+    response_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """DELETE /api/forms/{id}/responses/{rid} — 软删除单条回复。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+    resp = db.query(FormResponse).filter(
+        FormResponse.id == response_id,
+        FormResponse.form_id == form.id,
+        FormResponse.deleted_at.is_(None),
+    ).first()
+    if not resp:
+        raise HTTPException(404, "回复不存在")
+    resp.deleted_at = _now()
+    db.commit()
+    return {"id": resp.id, "deleted": True}
+
+
+@router.post("/{form_id}/responses/batch-delete")
+def batch_delete_responses(
+    form_id: int,
+    body: BatchDeleteRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """POST /api/forms/{id}/responses/batch-delete — 批量软删除回复。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+    if not body.response_ids:
+        raise HTTPException(422, "response_ids 不能为空")
+    now = _now()
+    deleted_count = 0
+    failed_ids: list[int] = []
+    for rid in body.response_ids:
+        resp = db.query(FormResponse).filter(
+            FormResponse.id == rid,
+            FormResponse.form_id == form.id,
+            FormResponse.deleted_at.is_(None),
+        ).first()
+        if resp:
+            resp.deleted_at = now
+            deleted_count += 1
+        else:
+            failed_ids.append(rid)
+    db.commit()
+    return {"deleted_count": deleted_count, "failed_ids": failed_ids}
 
 
 @router.get("/{form_id}/responses/stats")
@@ -849,7 +942,7 @@ def response_stats(
 
     responses = (
         db.query(FormResponse)
-        .filter(FormResponse.form_id == form.id)
+        .filter(FormResponse.form_id == form.id, FormResponse.deleted_at.is_(None))
         .all()
     )
     total_responses = len(responses)
@@ -1008,7 +1101,7 @@ def export_responses(
     form = get_owned_or_404(db, Form, form_id, user)
     responses = (
         db.query(FormResponse)
-        .filter(FormResponse.form_id == form.id)
+        .filter(FormResponse.form_id == form.id, FormResponse.deleted_at.is_(None))
         .order_by(FormResponse.created_at)
         .all()
     )

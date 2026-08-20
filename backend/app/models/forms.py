@@ -135,6 +135,7 @@ class FormResponse(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
     processed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
 
     # relationships
     form: Mapped[Form] = relationship(back_populates="responses")
