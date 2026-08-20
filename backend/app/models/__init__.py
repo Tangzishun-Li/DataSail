@@ -652,3 +652,7 @@ class AppSetting(Base):
 
 # ── Run65 收集模块（Form Collection）──
 from .forms import Form, FormFile, FormResponse, FormShare, FormTemplate  # noqa: E402, F401
+
+# ── Run65-P6-5 表单审计日志 ──
+from .audit_log import FormAuditLog  # noqa: E402, F401
+

@@ -35,6 +35,7 @@ const FormFillPage = lazy(() => import('./pages/FormFillPage'))
 const FormsPage = lazy(() => import('./pages/FormsPage'))
 const FormResponsesPage = lazy(() => import('./pages/FormResponsesPage'))
 const FormEditorPage = lazy(() => import('./pages/form/FormEditorPage'))
+const FormAuditLogsPage = lazy(() => import('./pages/FormAuditLogsPage'))
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -433,6 +434,7 @@ function Layout() {
             <Route path="/forms" element={<LazyRoute fallback={<TableSkeleton />}><FormsPage /></LazyRoute>} />
             <Route path="/forms/:id/edit" element={<LazyRoute fallback={<CanvasSkeleton />}><FormEditorPage /></LazyRoute>} />
             <Route path="/forms/:id/responses" element={<LazyRoute fallback={<TableSkeleton />}><FormResponsesPage /></LazyRoute>} />
+            <Route path="/forms/:id/audit-logs" element={<LazyRoute fallback={<TableSkeleton />}><FormAuditLogsPage /></LazyRoute>} />
             <Route path="/monitor" element={<LazyRoute fallback={<CardListSkeleton />}><MonitorPage /></LazyRoute>} />
             <Route path="/users" element={<LazyRoute fallback={<TableSkeleton />}><UsersPage /></LazyRoute>} />
             <Route path="/audit-logs" element={<LazyRoute fallback={<TableSkeleton />}><AuditLogsPage /></LazyRoute>} />

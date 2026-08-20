@@ -26,6 +26,7 @@ import type {
   FormTemplateItem,
   FormResponseItem,
   FormStatsResponse,
+  FormAuditLogItem,
   SecuritySettings,
   SessionSettings,
   ScheduleRun,
@@ -1664,6 +1665,28 @@ export const formsApi = {
 }
 
 /** Run65-P4-1/P4-2 表单模板 API */
+
+/** P6-5: 表单操作审计日志 API */
+export const formAuditApi = {
+  list: (formId: number, params?: {
+    action?: string
+    from?: string
+    to?: string
+    page?: number
+    page_size?: number
+  }) => {
+    const sp = new URLSearchParams()
+    if (params?.action) sp.set('action', params.action)
+    if (params?.from) sp.set('from', params.from)
+    if (params?.to) sp.set('to', params.to)
+    if (params?.page) sp.set('page', String(params.page))
+    if (params?.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return api<{ total: number; items: FormAuditLogItem[] }>(
+      `/api/forms/${formId}/audit-logs${qs ? '?' + qs : ''}`,
+    )
+  },
+}
 export const formTemplatesApi = {
   list: (params?: { category?: string }) => {
     const sp = new URLSearchParams()
