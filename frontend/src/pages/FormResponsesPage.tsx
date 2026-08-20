@@ -400,7 +400,11 @@ export default function FormResponsesPage() {
                         <div key={f.id} className="flex flex-col gap-0.5">
                           <span className="text-[11px] text-[var(--text-3)]">{f.label}</span>
                           <span className="text-[12px] text-[var(--text)]">
-                            {val != null ? (typeof val === 'object' ? JSON.stringify(val) : String(val)) : '（未填写）'}
+                            {val === '[ENCRYPTED]' ? (
+                              <span className="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-amber-400">
+                                🔒 敏感数据
+                              </span>
+                            ) : val != null ? (typeof val === 'object' ? JSON.stringify(val) : String(val)) : '（未填写）'}
                           </span>
                         </div>
                       )

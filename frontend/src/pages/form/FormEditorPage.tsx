@@ -49,6 +49,7 @@ interface FormField {
   order?: number
   config?: Record<string, any>
   visible?: boolean
+  sensitive?: boolean
   description?: string
   conditions?: FieldCondition[]
   condition_logic?: 'and' | 'or'
@@ -632,6 +633,19 @@ function FieldPropertyPanel({
                 />
                 <span className="text-[12px] text-[var(--text-2)]">必填</span>
               </label>
+
+              {/* 敏感数据开关（Run65 P6-4）：仅 text/email/phone/id_card 类型 */}
+              {['text', 'email', 'phone', 'id_card'].includes(field.type) && (
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={config.sensitive || false}
+                    onChange={(e) => onUpdate({ config: { ...config, sensitive: e.target.checked } })}
+                    className="h-3.5 w-3.5 rounded border-[var(--border)] accent-[var(--accent)]"
+                  />
+                  <span className="text-[12px] text-[var(--text-2)]">敏感数据</span>
+                </label>
+              )}
             </>
           )}
         </div>

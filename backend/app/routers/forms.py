@@ -26,6 +26,7 @@ from ..export import XLSX_MEDIA_TYPE, cell_value, records_to_xlsx
 from ..models import Flow, Form, FormResponse, FormShare, User, _now
 from ..models.forms import FormFile, FormTemplate
 from .deps import can_access, get_current_user, get_owned_or_404
+from ..services.encryption_service import decrypt_dict_answers, mask_dict_answers
 
 router = APIRouter(prefix="/api/forms", tags=["forms"])
 
@@ -807,18 +808,24 @@ def list_responses(
     items = query.order_by(FormResponse.created_at.desc()).offset(
         (page - 1) * page_size
     ).limit(page_size).all()
+    # 敏感字段处理（Run65 P6-4）：admin 解密，非 admin 遮蔽
+    fields_def = (form.definition or {}).get("fields", [])
+    result_items = []
+    for r in items:
+        if user.is_admin:
+            display_answers = decrypt_dict_answers(r.answers, fields_def)
+        else:
+            display_answers = mask_dict_answers(r.answers, fields_def)
+        result_items.append({
+            "id": r.id,
+            "answers": display_answers,
+            "files": r.files,
+            "status": r.status,
+            "created_at": r.created_at.isoformat(),
+        })
     return {
         "total": total,
-        "items": [
-            {
-                "id": r.id,
-                "answers": r.answers,
-                "files": r.files,
-                "status": r.status,
-                "created_at": r.created_at.isoformat(),
-            }
-            for r in items
-        ],
+        "items": result_items,
     }
 
 
@@ -854,10 +861,12 @@ def response_stats(
     )
     total_responses = len(responses)
 
-    # Pre-extract answers for each response
+    # Pre-extract answers for each response（Run65 P6-4：admin 解密敏感字段）
     answers_list: list[dict] = []
     for r in responses:
         ans = r.answers if isinstance(r.answers, dict) else {}
+        if user.is_admin:
+            ans = decrypt_dict_answers(ans, fields)
         answers_list.append(ans)
 
     field_stats: list[dict] = []
@@ -1012,6 +1021,12 @@ def export_responses(
         .order_by(FormResponse.created_at)
         .all()
     )
+
+    # Run65 P6-4：导出时 admin 解密敏感字段
+    fields_def = (form.definition or {}).get("fields", [])
+    if user.is_admin:
+        for r in responses:
+            r.answers = decrypt_dict_answers(r.answers, fields_def)
 
     # --- JSON ---
     if format == "json":
