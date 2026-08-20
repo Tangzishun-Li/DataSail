@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react'
+import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { formsApi } from '../api/client'
 import { connectSse, type SseEvent } from '../lib/sse'
@@ -8,6 +8,213 @@ import { toast } from '../lib/toast'
 import type { FormListItem, FormResponseItem, FormFieldStats } from '../types'
 
 const PAGE_SIZE = 20
+
+// ---------------------------------------------------------------------------
+// Debounce hook
+// ---------------------------------------------------------------------------
+function useDebounce<T>(value: T, delay: number): T {
+  const [debounced, setDebounced] = useState(value)
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), delay)
+    return () => clearTimeout(timer)
+  }, [value, delay])
+  return debounced
+}
+
+// ---------------------------------------------------------------------------
+// Filter bar component
+// ---------------------------------------------------------------------------
+interface FilterBarProps {
+  form: FormListItem | null
+  filters: FilterState
+  onFiltersChange: (filters: FilterState) => void
+  totalCount: number
+}
+
+interface FilterState {
+  q: string
+  status: string
+  dateFrom: string
+  dateTo: string
+  fieldFilters: Record<string, string>
+}
+
+function FilterBar({ form, filters, onFiltersChange, totalCount }: FilterBarProps) {
+  const fields = form?.definition?.fields || []
+  // 只展示 select/radio 类型的字段作为筛选项
+  const filterableFields = useMemo(
+    () => fields.filter((f) => f.type === 'select' || f.type === 'radio'),
+    [fields],
+  )
+
+  const statusOptions = [
+    { value: 'submitted', label: '已提交' },
+    { value: 'approved', label: '已通过' },
+    { value: 'rejected', label: '已拒绝' },
+    { value: 'pending_approval', label: '待审批' },
+  ]
+
+  return (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-card)] p-4">
+      <div className="flex flex-wrap items-center gap-3">
+        {/* 全文搜索 */}
+        <div className="relative min-w-[200px] flex-1">
+          <input
+            type="text"
+            placeholder="搜索回复内容..."
+            value={filters.q}
+            onChange={(e) => onFiltersChange({ ...filters, q: e.target.value })}
+            className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-[12px] text-[var(--text)] placeholder-[var(--text-3)] focus:border-[var(--accent)] focus:outline-none"
+          />
+          {filters.q && (
+            <button
+              onClick={() => onFiltersChange({ ...filters, q: '' })}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-3)] hover:text-[var(--text)]"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+
+        {/* 状态筛选 */}
+        <select
+          value={filters.status}
+          onChange={(e) => onFiltersChange({ ...filters, status: e.target.value })}
+          className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-[12px] text-[var(--text)] focus:border-[var(--accent)] focus:outline-none"
+        >
+          <option value="">全部状态</option>
+          {statusOptions.map((opt) => (
+            <option key={opt.value} value={opt.value}>{opt.label}</option>
+          ))}
+        </select>
+
+        {/* 日期范围 */}
+        <div className="flex items-center gap-1.5">
+          <input
+            type="date"
+            value={filters.dateFrom}
+            onChange={(e) => onFiltersChange({ ...filters, dateFrom: e.target.value })}
+            className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-[12px] text-[var(--text)] focus:border-[var(--accent)] focus:outline-none"
+          />
+          <span className="text-[11px] text-[var(--text-3)]">至</span>
+          <input
+            type="date"
+            value={filters.dateTo}
+            onChange={(e) => onFiltersChange({ ...filters, dateTo: e.target.value })}
+            className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-[12px] text-[var(--text)] focus:border-[var(--accent)] focus:outline-none"
+          />
+        </div>
+
+        {/* 字段筛选（select/radio） */}
+        {filterableFields.map((f) => {
+          const options = f.config?.options || []
+          return (
+            <select
+              key={f.id}
+              value={filters.fieldFilters[f.id] || ''}
+              onChange={(e) => {
+                const newFieldFilters = { ...filters.fieldFilters }
+                if (e.target.value) {
+                  newFieldFilters[f.id] = e.target.value
+                } else {
+                  delete newFieldFilters[f.id]
+                }
+                onFiltersChange({ ...filters, fieldFilters: newFieldFilters })
+              }}
+              className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-[12px] text-[var(--text)] focus:border-[var(--accent)] focus:outline-none"
+            >
+              <option value="">{f.label}</option>
+              {options.map((opt: { value: string; label: string }) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
+            </select>
+          )
+        })}
+      </div>
+
+      {/* 结果统计 */}
+      <div className="mt-2 flex items-center justify-between">
+        <span className="text-[11px] text-[var(--text-3)]">
+          共 {totalCount} 条结果
+        </span>
+        {(filters.q || filters.status || filters.dateFrom || filters.dateTo || Object.keys(filters.fieldFilters).length > 0) && (
+          <button
+            onClick={() => onFiltersChange({ q: '', status: '', dateFrom: '', dateTo: '', fieldFilters: {} })}
+            className="text-[11px] text-[var(--accent)] hover:underline"
+          >
+            清除筛选
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Pagination component
+// ---------------------------------------------------------------------------
+interface PaginationProps {
+  page: number
+  totalPages: number
+  onPageChange: (page: number) => void
+}
+
+function Pagination({ page, totalPages, onPageChange }: PaginationProps) {
+  if (totalPages <= 1) return null
+
+  // 生成页码数组（最多显示 7 个页码）
+  const pageNumbers = useMemo(() => {
+    const pages: (number | '...')[] = []
+    if (totalPages <= 7) {
+      for (let i = 1; i <= totalPages; i++) pages.push(i)
+    } else {
+      pages.push(1)
+      if (page > 3) pages.push('...')
+      for (let i = Math.max(2, page - 1); i <= Math.min(totalPages - 1, page + 1); i++) {
+        pages.push(i)
+      }
+      if (page < totalPages - 2) pages.push('...')
+      pages.push(totalPages)
+    }
+    return pages
+  }, [page, totalPages])
+
+  return (
+    <div className="flex items-center justify-center gap-1 pt-2">
+      <button
+        disabled={page <= 1}
+        onClick={() => onPageChange(page - 1)}
+        className="btn btn-ghost h-7 px-2 text-[12px] disabled:opacity-40"
+      >
+        上一页
+      </button>
+      {pageNumbers.map((p, i) =>
+        p === '...' ? (
+          <span key={`ellipsis-${i}`} className="px-1 text-[11px] text-[var(--text-3)]">...</span>
+        ) : (
+          <button
+            key={p}
+            onClick={() => onPageChange(p)}
+            className={`h-7 min-w-[28px] rounded px-2 text-[12px] ${
+              p === page
+                ? 'bg-[var(--accent)] text-white'
+                : 'text-[var(--text-2)] hover:bg-[var(--bg2)]'
+            }`}
+          >
+            {p}
+          </button>
+        ),
+      )}
+      <button
+        disabled={page >= totalPages}
+        onClick={() => onPageChange(page + 1)}
+        className="btn btn-ghost h-7 px-2 text-[12px] disabled:opacity-40"
+      >
+        下一页
+      </button>
+    </div>
+  )
+}
 
 // ---------------------------------------------------------------------------
 // Pure-CSS chart components (no chart library)
@@ -105,7 +312,6 @@ function TextChart({ top }: { top: { value: string; count: number }[] }) {
   return (
     <div className="flex flex-wrap gap-2">
       {top.map((t) => {
-        // Scale font-size from 11px (min) to 20px (max) based on frequency
         const ratio = t.count / maxCount
         const fontSize = 11 + ratio * 9
         const opacity = 0.5 + ratio * 0.5
@@ -138,7 +344,7 @@ function FieldStatsCard({ field }: { field: FormFieldStats }) {
   } else if (type === 'text' || type === 'textarea' || type === 'email' || type === 'phone' || type === 'url' || type === 'id_card' || type === 'date' || type === 'datetime') {
     chart = <TextChart top={stats.top || []} />
   } else {
-    return null // Unknown type — skip
+    return null
   }
 
   const answered = stats.answered ?? 0
@@ -165,7 +371,7 @@ function ResponseStatsPanel({ formId }: { formId: number }) {
   const [expanded, setExpanded] = useState(false)
 
   const loadStats = useCallback(async () => {
-    if (statsData.length > 0 || loading) return // Already loaded or loading
+    if (statsData.length > 0 || loading) return
     setLoading(true)
     try {
       const res = await formsApi.getStats(formId)
@@ -182,7 +388,6 @@ function ResponseStatsPanel({ formId }: { formId: number }) {
     setExpanded((v) => !v)
   }
 
-  // Filter out fields with no meaningful data (answered = 0)
   const visibleFields = statsData.filter((f) => (f.stats.answered ?? 0) > 0)
 
   return (
@@ -242,27 +447,61 @@ export default function FormResponsesPage() {
   const responsesRef = useRef(responses)
   responsesRef.current = responses
 
+  // 筛选状态
+  const [filters, setFilters] = useState<FilterState>({
+    q: '',
+    status: '',
+    dateFrom: '',
+    dateTo: '',
+    fieldFilters: {},
+  })
+  // 防抖搜索关键词
+  const debouncedQ = useDebounce(filters.q, 300)
+  // 筛选变化时重置到第一页
+  const prevDebouncedQ = useRef(debouncedQ)
+  const prevFilters = useRef(filters)
+
   const load = useCallback(async () => {
     setLoading(true)
     setError('')
     try {
       const [formRes, respRes] = await Promise.all([
         formsApi.get(formId),
-        formsApi.listResponses(formId, { page, page_size: PAGE_SIZE }),
+        formsApi.listResponses(formId, {
+          limit: PAGE_SIZE,
+          offset: (page - 1) * PAGE_SIZE,
+          q: debouncedQ || undefined,
+          status: filters.status || undefined,
+          date_from: filters.dateFrom || undefined,
+          date_to: filters.dateTo || undefined,
+          fieldFilters: Object.keys(filters.fieldFilters).length > 0 ? filters.fieldFilters : undefined,
+        }),
       ])
       setForm(formRes)
       setResponses(respRes.items)
-      setTotal(respRes.total)
+      setTotal(respRes.meta?.total_count ?? respRes.total)
     } catch (e: any) {
       setError(e?.message || '加载失败')
     } finally {
       setLoading(false)
     }
-  }, [formId, page])
+  }, [formId, page, debouncedQ, filters.status, filters.dateFrom, filters.dateTo, filters.fieldFilters])
 
   useEffect(() => { load() }, [load])
 
-  // SSE 实时推送：新回复到达时自动 prepend 到列表
+  // 筛选变化时重置到第一页
+  useEffect(() => {
+    if (
+      prevDebouncedQ.current !== debouncedQ ||
+      prevFilters.current !== filters
+    ) {
+      setPage(1)
+      prevDebouncedQ.current = debouncedQ
+      prevFilters.current = filters
+    }
+  }, [debouncedQ, filters])
+
+  // SSE 实时推送
   useEffect(() => {
     if (!formId) return
     const disconnect = connectSse((event: SseEvent) => {
@@ -270,7 +509,6 @@ export default function FormResponsesPage() {
       const d = event.data
       if (d.form_id !== formId) return
 
-      // 构造新回复对象
       const newResp: FormResponseItem = {
         id: d.response_id,
         answers: d.answers || {},
@@ -279,10 +517,8 @@ export default function FormResponsesPage() {
         created_at: d.created_at || event.created_at,
       }
 
-      // 仅在第 1 页时 prepend（其他页跳过，避免混乱）
       if (page === 1) {
         setResponses((prev) => {
-          // 去重（防止 SSE 重连补发导致重复）
           if (prev.some((r) => r.id === newResp.id)) return prev
           return [newResp, ...prev].slice(0, PAGE_SIZE)
         })
@@ -339,7 +575,6 @@ export default function FormResponsesPage() {
             target="_blank"
             rel="noopener noreferrer"
             onClick={(e) => {
-              // fetch with auth
               e.preventDefault()
               const url = formsApi.exportCsvUrl(formId)
               fetch(url, {
@@ -362,6 +597,14 @@ export default function FormResponsesPage() {
           </a>
         )}
       </div>
+
+      {/* Filter bar */}
+      <FilterBar
+        form={form}
+        filters={filters}
+        onFiltersChange={setFilters}
+        totalCount={total}
+      />
 
       {/* Stats panel (collapsible) */}
       {total > 0 && <ResponseStatsPanel formId={formId} />}
@@ -414,27 +657,7 @@ export default function FormResponsesPage() {
       )}
 
       {/* Pagination */}
-      {totalPages > 1 && (
-        <div className="flex items-center justify-center gap-2 pt-2">
-          <button
-            disabled={page <= 1}
-            onClick={() => setPage((p) => p - 1)}
-            className="btn btn-ghost h-7 px-3 text-[12px] disabled:opacity-40"
-          >
-            上一页
-          </button>
-          <span className="text-[12px] text-[var(--text-3)]">
-            {page} / {totalPages}
-          </span>
-          <button
-            disabled={page >= totalPages}
-            onClick={() => setPage((p) => p + 1)}
-            className="btn btn-ghost h-7 px-3 text-[12px] disabled:opacity-40"
-          >
-            下一页
-          </button>
-        </div>
-      )}
+      <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
     </div>
   )
 }
