@@ -26,6 +26,7 @@ import type {
   FormTemplateItem,
   FormResponseItem,
   FormStatsResponse,
+  WebhookConfigItem,
   SecuritySettings,
   SessionSettings,
   ScheduleRun,
@@ -1660,6 +1661,21 @@ export const formsApi = {
     api<{ id: number; name: string; description: string; is_system: boolean }>(
       `/api/forms/${id}/save-as-template`,
       { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  // P5-4: Webhook 回调配置
+  listWebhooks: (id: number) =>
+    api<{ items: WebhookConfigItem[] }>(`/api/forms/${id}/webhooks`),
+  createWebhook: (id: number, body: { url: string; method?: string; headers?: Record<string, string>; secret?: string; enabled?: boolean; retry_count?: number }) =>
+    api<WebhookConfigItem>(`/api/forms/${id}/webhooks`, { method: 'POST', body: JSON.stringify(body) }),
+  updateWebhook: (id: number, whId: number, body: Record<string, any>) =>
+    api<WebhookConfigItem>(`/api/forms/${id}/webhooks/${whId}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteWebhook: (id: number, whId: number) =>
+    api<void>(`/api/forms/${id}/webhooks/${whId}`, { method: 'DELETE' }),
+  testWebhook: (id: number, whId: number) =>
+    api<{ success: boolean; status_code: number; detail: string; attempts: number }>(
+      `/api/forms/${id}/webhooks/${whId}/test`,
+      { method: 'POST' },
     ),
 }
 

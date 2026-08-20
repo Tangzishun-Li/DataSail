@@ -1454,6 +1454,19 @@ export default function FormEditorPage() {
             保存为模板
           </button>
 
+          {/* P5-4: Webhook 配置入口 */}
+          <button
+            type="button"
+            onClick={() => navigate(`/forms/${formId}/webhooks`)}
+            className="flex h-7 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium text-[var(--text-2)] hover:bg-[var(--bg2)] hover:text-[var(--text)]"
+            title="Webhook 回调配置"
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+              <path d="M2 6h8M6 2v8M3 3l6 6M9 3l-6 6" />
+            </svg>
+            Webhook
+          </button>
+
           {/* 保存 */}
           <button
             type="button"
