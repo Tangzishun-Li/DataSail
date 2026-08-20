@@ -120,7 +120,9 @@ def _check_form_state(form: Form, share: FormShare, db: Session) -> None:
     # 最大回复数
     max_responses = settings_data.get("max_responses", 0)
     if max_responses > 0:
-        count = db.query(FormResponse).filter(FormResponse.form_id == form.id).count()
+        count = db.query(FormResponse).filter(
+            FormResponse.form_id == form.id, FormResponse.deleted_at.is_(None)
+        ).count()
         if count >= max_responses:
             raise HTTPException(status_code=410, detail="表单已达到最大回复数上限")
 
@@ -745,7 +747,9 @@ def get_form_status(token: str, db: Session = Depends(get_db)):
     # 检查最大回复数
     max_responses = settings_data.get("max_responses", 0)
     if max_responses > 0:
-        count = db.query(FormResponse).filter(FormResponse.form_id == form.id).count()
+        count = db.query(FormResponse).filter(
+            FormResponse.form_id == form.id, FormResponse.deleted_at.is_(None)
+        ).count()
         if count >= max_responses:
             return {"fillable": False, "reason": "表单已达到最大回复数上限"}
 
