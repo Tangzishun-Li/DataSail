@@ -26,6 +26,9 @@ import type {
   FormTemplateItem,
   FormResponseItem,
   FormStatsResponse,
+  AnalyticsTrendsResponse,
+  AnalyticsFieldsResponse,
+  AnalyticsExportResponse,
   SecuritySettings,
   SessionSettings,
   ScheduleRun,
@@ -1661,6 +1664,21 @@ export const formsApi = {
       `/api/forms/${id}/save-as-template`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
+  /* ── P5-1 Analytics ── */
+  analyticsTrends: (id: number, params?: { days?: number }) => {
+    const sp = new URLSearchParams()
+    if (params?.days) sp.set('days', String(params.days))
+    const qs = sp.toString()
+    return api<AnalyticsTrendsResponse>(`/api/forms/${id}/analytics/trends${qs ? '?' + qs : ''}`)
+  },
+  analyticsFields: (id: number) =>
+    api<AnalyticsFieldsResponse>(`/api/forms/${id}/analytics/fields`),
+  analyticsExport: (id: number, params?: { days?: number }) => {
+    const sp = new URLSearchParams()
+    if (params?.days) sp.set('days', String(params.days))
+    const qs = sp.toString()
+    return api<AnalyticsExportResponse>(`/api/forms/${id}/analytics/export${qs ? '?' + qs : ''}`)
+  },
 }
 
 /** Run65-P4-1/P4-2 表单模板 API */
