@@ -29,6 +29,8 @@ import type {
   AnalyticsTrendsResponse,
   AnalyticsFieldsResponse,
   AnalyticsExportResponse,
+  FormApiKeyItem,
+  FormApiKeyCreated,
   SecuritySettings,
   SessionSettings,
   ScheduleRun,
@@ -1730,6 +1732,18 @@ export const formsApi = {
     const qs = sp.toString()
     return api<AnalyticsExportResponse>(`/api/forms/${id}/analytics/export${qs ? '?' + qs : ''}`)
   },
+}
+
+/** P5-5：表单数据开放 API Key */
+export const formApiKeyApi = {
+  list: (formId: number) => api<FormApiKeyItem[]>(`/api/forms/${formId}/apikeys`),
+  create: (formId: number, body: { name: string; expires_at?: string }) =>
+    api<FormApiKeyCreated>(`/api/forms/${formId}/apikeys`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  remove: (formId: number, keyId: number) =>
+    api<void>(`/api/forms/${formId}/apikeys/${keyId}`, { method: 'DELETE' }),
 }
 
 /** Run65-P4-1/P4-2 表单模板 API */

@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from sqlalchemy import (
     DateTime,
@@ -20,6 +20,9 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..db import Base
+
+if TYPE_CHECKING:
+    from .api_key import FormApiKey
 
 
 def _now() -> datetime:
@@ -65,6 +68,9 @@ class Form(Base):
         back_populates="form", cascade="all, delete-orphan"
     )
     files: Mapped[list["FormFile"]] = relationship(
+        back_populates="form", cascade="all, delete-orphan"
+    )
+    api_keys: Mapped[list["FormApiKey"]] = relationship(
         back_populates="form", cascade="all, delete-orphan"
     )
 
