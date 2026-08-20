@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func
@@ -795,20 +795,94 @@ def get_reference_data(
 @router.get("/{form_id}/responses")
 def list_responses(
     form_id: int,
+    # 原有分页（保留兼容）
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    # 新增高级筛选
+    q: str | None = Query(default=None, description="全文搜索（answers JSON 值）"),
+    status: str | None = Query(default=None, description="按状态筛选"),
+    date_from: str | None = Query(default=None, description="起始时间 ISO 8601"),
+    date_to: str | None = Query(default=None, description="截止时间 ISO 8601"),
+    # 新增分页（limit/offset 与 page/page_size 二选一，limit 优先）
+    limit: int | None = Query(default=None, ge=1, le=100),
+    offset: int | None = Query(default=None, ge=0),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    request: Request = None,  # type: ignore[assignment]
 ) -> dict:
-    """GET /api/forms/{id}/responses — 回复列表（分页）。"""
+    """GET /api/forms/{id}/responses — 回复列表（支持高级筛选 + 分页）。
+
+    筛选参数:
+    - q: 全文搜索（搜索 answers JSON 中任意字段值）
+    - field_<field_id>: 按特定字段值精确匹配（动态 Query 参数）
+    - status: 按状态筛选（submitted/approved/rejected/pending_approval）
+    - date_from / date_to: 时间范围筛选（ISO 8601）
+    - limit / offset: 分页（limit 默认 20，最大 100）
+    """
     form = get_owned_or_404(db, Form, form_id, user)
     query = db.query(FormResponse).filter(FormResponse.form_id == form.id)
+
+    # ── 全文搜索 ──
+    if q:
+        # SQLite JSON: 用 json_extract 对每个已知字段做 LIKE 搜索
+        # 获取表单字段定义
+        fields = (form.definition or {}).get("fields", [])
+        field_conditions = []
+        for fdef in fields:
+            fid = fdef.get("id", "")
+            if fid:
+                field_conditions.append(
+                    func.json_extract(FormResponse.answers, f"$.{fid}").like(f"%{q}%")
+                )
+        if field_conditions:
+            from sqlalchemy import or_
+            query = query.filter(or_(*field_conditions))
+        else:
+            # 无字段定义时 fallback：搜索整个 answers 的字符串表示
+            query = query.filter(
+                func.json_extract(FormResponse.answers, "$").like(f"%{q}%")
+            )
+
+    # ── 按状态筛选 ──
+    if status:
+        query = query.filter(FormResponse.status == status)
+
+    # ── 时间范围筛选 ──
+    if date_from:
+        try:
+            dt_from = datetime.fromisoformat(date_from)
+            query = query.filter(FormResponse.created_at >= dt_from)
+        except ValueError:
+            raise HTTPException(422, "date_from 格式无效，需 ISO 8601")
+    if date_to:
+        try:
+            dt_to = datetime.fromisoformat(date_to)
+            query = query.filter(FormResponse.created_at <= dt_to)
+        except ValueError:
+            raise HTTPException(422, "date_to 格式无效，需 ISO 8601")
+
+    # ── 按字段精确匹配（field_<field_id> 动态参数）──
+    if request is not None:
+        from sqlalchemy import func as _func, JSON
+        for key, value in request.query_params.items():
+            if key.startswith("field_") and value:
+                field_id = key[len("field_"):]
+                # JSON_EXTRACT(answers, '$.field_id') = value
+                query = query.filter(
+                    _func.json_extract(FormResponse.answers, f"$.{field_id}") == value
+                )
+
+    # ── 分页 ──
+    if limit is not None:
+        _offset = offset or 0
+    else:
+        _offset = (page - 1) * page_size
+        limit = page_size
+
     total = query.count()
-    items = query.order_by(FormResponse.created_at.desc()).offset(
-        (page - 1) * page_size
-    ).limit(page_size).all()
+    items = query.order_by(FormResponse.created_at.desc()).offset(_offset).limit(limit).all()
+
     return {
-        "total": total,
         "items": [
             {
                 "id": r.id,
@@ -819,6 +893,13 @@ def list_responses(
             }
             for r in items
         ],
+        "meta": {
+            "total_count": total,
+            "limit": limit,
+            "offset": _offset,
+        },
+        # 向后兼容：保留 total 字段
+        "total": total,
     }
 
 
