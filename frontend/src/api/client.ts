@@ -31,6 +31,7 @@ import type {
   AnalyticsExportResponse,
   FormApiKeyItem,
   FormApiKeyCreated,
+  WebhookConfigItem,
   SecuritySettings,
   SessionSettings,
   ScheduleRun,
@@ -1732,6 +1733,20 @@ export const formsApi = {
     const qs = sp.toString()
     return api<AnalyticsExportResponse>(`/api/forms/${id}/analytics/export${qs ? '?' + qs : ''}`)
   },
+  // P5-4: Webhook 回调配置
+  listWebhooks: (id: number) =>
+    api<{ items: WebhookConfigItem[] }>(`/api/forms/${id}/webhooks`),
+  createWebhook: (id: number, body: { url: string; method?: string; headers?: Record<string, string>; secret?: string; enabled?: boolean; retry_count?: number }) =>
+    api<WebhookConfigItem>(`/api/forms/${id}/webhooks`, { method: 'POST', body: JSON.stringify(body) }),
+  updateWebhook: (id: number, whId: number, body: Record<string, any>) =>
+    api<WebhookConfigItem>(`/api/forms/${id}/webhooks/${whId}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteWebhook: (id: number, whId: number) =>
+    api<void>(`/api/forms/${id}/webhooks/${whId}`, { method: 'DELETE' }),
+  testWebhook: (id: number, whId: number) =>
+    api<{ success: boolean; status_code: number; detail: string; attempts: number }>(
+      `/api/forms/${id}/webhooks/${whId}/test`,
+      { method: 'POST' },
+    ),
 }
 
 /** P5-5：表单数据开放 API Key */
