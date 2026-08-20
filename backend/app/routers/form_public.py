@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..events import publish_form_response
 from ..models.forms import Form, FormFile, FormResponse, FormShare
+from ..services.encryption_service import encrypt_dict_answers
 from ..share import hash_token
 
 router = APIRouter(prefix="/form", tags=["form-public"])
@@ -648,6 +649,8 @@ def submit_response(
         ua = request.headers.get("user-agent", "")
         respondent_info = {}
 
+    # 加密敏感字段（Run65 P6-4）
+    computed_answers = encrypt_dict_answers(computed_answers, fields)
     # 保存回复（包含自动计算的 formula 值）
     response = FormResponse(
         form_id=form.id,
