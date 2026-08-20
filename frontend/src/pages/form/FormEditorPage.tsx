@@ -1454,6 +1454,21 @@ export default function FormEditorPage() {
             保存为模板
           </button>
 
+          {/* 数据归档 */}
+          <button
+            type="button"
+            onClick={() => navigate(`/forms/${formId}/archive`)}
+            className="flex h-7 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium text-[var(--text-2)] hover:bg-[var(--bg2)] hover:text-[var(--text)]"
+            title="数据归档"
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+              <rect x="1.5" y="1.5" width="9" height="9" rx="1.5" />
+              <path d="M1.5 4.5h9" />
+              <path d="M4 7h4" />
+            </svg>
+            数据归档
+          </button>
+
           {/* 保存 */}
           <button
             type="button"

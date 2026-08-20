@@ -223,6 +223,8 @@ _MIGRATE_COLUMNS = {
     "flow_versions": {"note": "VARCHAR(500)"},
     # Run50-B：文件重命名 / 替换上传——替换时间（存量库补列 NULL = 从未替换过，行为不变）
     "file_assets": {"updated_at": "DATETIME"},
+    # P5-6：回复数据归档——归档时间标记（存量库补列 NULL = 未归档，查询默认排除）
+    "form_responses": {"archived_at": "DATETIME"},
 }
 
 

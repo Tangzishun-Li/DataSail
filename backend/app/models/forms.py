@@ -135,6 +135,8 @@ class FormResponse(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
     processed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # P5-6：归档标记（非空 = 已归档，查询默认排除）
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     # relationships
     form: Mapped[Form] = relationship(back_populates="responses")
