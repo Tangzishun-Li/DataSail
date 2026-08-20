@@ -1204,6 +1204,21 @@ export interface FormTemplateItem {
   created_at: string | null
 }
 
+/** P5-4: 表单 Webhook 回调配置 */
+export interface WebhookConfigItem {
+  id: number
+  form_id: number
+  url: string
+  method: string
+  headers: Record<string, string>
+  secret_configured: boolean
+  secret_prefix: string | null
+  enabled: boolean
+  retry_count: number
+  created_at: string | null
+  updated_at: string | null
+}
+
 export interface FormShareItem {
   id: number
   token_prefix: string

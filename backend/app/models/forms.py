@@ -73,6 +73,9 @@ class Form(Base):
     api_keys: Mapped[list["FormApiKey"]] = relationship(
         back_populates="form", cascade="all, delete-orphan"
     )
+    webhook_configs: Mapped[list["WebhookConfig"]] = relationship(
+        back_populates="form", cascade="all, delete-orphan"
+    )
 
     __table_args__ = (
         Index("idx_forms_owner", "owner_id"),

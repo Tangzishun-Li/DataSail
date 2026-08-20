@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form as FastAPIForm, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form as FastAPIForm, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -606,6 +606,7 @@ def submit_response(
     token: str,
     body: ResponseSubmit,
     request: Request,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     """提交表单回复（核心端点）。"""
@@ -658,6 +659,44 @@ def submit_response(
 
     # 发布 SSE 事件：新回复推送到管理端
     publish_form_response(form_id=form.id, form_owner_id=form.owner_id, response=response)
+
+    # P5-4：触发表单 Webhook 回调（异步 BackgroundTasks，与 P9 企微/飞书推送同位置）
+    from ..models.webhook_config import WebhookConfig
+    from ..services.webhook_service import fire_webhook as _fire_wh
+
+    def _trigger_webhooks() -> None:
+        from ..db import SessionLocal
+        _db = SessionLocal()
+        try:
+            configs = (
+                _db.query(WebhookConfig)
+                .filter(WebhookConfig.form_id == form.id, WebhookConfig.enabled == True)
+                .all()
+            )
+            payload = {
+                "event": "form.response.submitted",
+                "form_id": form.id,
+                "form_title": form.title,
+                "response_id": response.id,
+                "answers": computed_answers,
+                "submitted_at": response.created_at.isoformat(),
+            }
+            for cfg in configs:
+                try:
+                    _fire_wh(
+                        config_url=cfg.url,
+                        config_method=cfg.method,
+                        config_headers=cfg.headers,
+                        config_secret_enc=cfg.secret_enc,
+                        config_retry_count=cfg.retry_count,
+                        payload=payload,
+                    )
+                except Exception:
+                    pass  # webhook 失败不影响表单提交
+        finally:
+            _db.close()
+
+    background_tasks.add_task(_trigger_webhooks)
 
     return {"id": response.id, "created_at": response.created_at.isoformat()}
 
