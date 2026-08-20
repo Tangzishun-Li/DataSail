@@ -1647,12 +1647,36 @@ export const formsApi = {
     api<{ items: FormShareItem[] }>(`/api/forms/${id}/shares`),
   revokeShare: (id: number, shareId: number) =>
     api<void>(`/api/forms/${id}/shares/${shareId}`, { method: 'DELETE' }),
-  listResponses: (id: number, params?: { page?: number; page_size?: number }) => {
+  listResponses: (id: number, params?: {
+    page?: number
+    page_size?: number
+    q?: string
+    status?: string
+    date_from?: string
+    date_to?: string
+    limit?: number
+    offset?: number
+    fieldFilters?: Record<string, string>
+  }) => {
     const sp = new URLSearchParams()
     if (params?.page) sp.set('page', String(params.page))
     if (params?.page_size) sp.set('page_size', String(params.page_size))
+    if (params?.q) sp.set('q', params.q)
+    if (params?.status) sp.set('status', params.status)
+    if (params?.date_from) sp.set('date_from', params.date_from)
+    if (params?.date_to) sp.set('date_to', params.date_to)
+    if (params?.limit != null) sp.set('limit', String(params.limit))
+    if (params?.offset != null) sp.set('offset', String(params.offset))
+    // field_<field_id> 精确匹配
+    if (params?.fieldFilters) {
+      for (const [fieldId, value] of Object.entries(params.fieldFilters)) {
+        if (value) sp.set(`field_${fieldId}`, value)
+      }
+    }
     const qs = sp.toString()
-    return api<{ total: number; items: FormResponseItem[] }>(`/api/forms/${id}/responses${qs ? '?' + qs : ''}`)
+    return api<{ total: number; items: FormResponseItem[]; meta: { total_count: number; limit: number; offset: number } }>(
+      `/api/forms/${id}/responses${qs ? '?' + qs : ''}`,
+    )
   },
   exportCsvUrl: (id: number) => `${apiBase}/api/forms/${id}/responses/export?format=csv`,
   getStats: (id: number) => api<FormStatsResponse>(`/api/forms/${id}/responses/stats`),
