@@ -1242,3 +1242,44 @@ export interface FormTemplateItem {
   field_count: number
   is_system: boolean
 }
+
+/* ── P5-1 Analytics types ── */
+
+export interface AnalyticsTrendItem {
+  date: string
+  count: number
+}
+
+export interface AnalyticsTrendsResponse {
+  form_id: number
+  total: number
+  range_days: number
+  trends: AnalyticsTrendItem[]
+}
+
+export interface AnalyticsFieldItem {
+  id: string
+  label: string
+  type: string
+  answered?: number
+  distribution?: Record<string, number>
+  stats?: { min: number; max: number; avg: number; median: number; count: number }
+  top?: { value: string; count: number }[]
+}
+
+export interface AnalyticsFieldsResponse {
+  form_id: number
+  total_responses: number
+  fields: AnalyticsFieldItem[]
+}
+
+export interface AnalyticsExportResponse {
+  form_id: number
+  form_name: string
+  form_title: string
+  generated_at: string
+  range_days: number
+  summary: { total_responses: number; total_trend_count: number }
+  trends: AnalyticsTrendItem[]
+  fields: AnalyticsFieldItem[]
+}

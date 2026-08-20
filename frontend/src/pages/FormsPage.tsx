@@ -406,6 +406,7 @@ export default function FormsPage() {
                           ...(item.status === 'closed' ? [{ key: 'reopen', label: '重新打开', onClick: () => handleReopen(item) }] : []),
                           { key: 'share', label: '分享', onClick: () => handleShare(item) },
                           { key: 'responses', label: '查看回复', onClick: () => navigate(`/forms/${item.id}/responses`) },
+                          { key: 'analytics', label: '分析', onClick: () => navigate(`/forms/${item.id}/analytics`) },
                           { key: 'delete', label: '删除', onClick: () => setDeleteTarget(item), danger: true },
                         ]}
                       />
