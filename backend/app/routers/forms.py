@@ -797,12 +797,15 @@ def list_responses(
     form_id: int,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    department_id: int | None = Query(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
-    """GET /api/forms/{id}/responses — 回复列表（分页）。"""
+    """GET /api/forms/{id}/responses — 回复列表（分页，支持部门筛选）。"""
     form = get_owned_or_404(db, Form, form_id, user)
     query = db.query(FormResponse).filter(FormResponse.form_id == form.id)
+    if department_id is not None:
+        query = query.filter(FormResponse.department_id == department_id)
     total = query.count()
     items = query.order_by(FormResponse.created_at.desc()).offset(
         (page - 1) * page_size
@@ -815,6 +818,7 @@ def list_responses(
                 "answers": r.answers,
                 "files": r.files,
                 "status": r.status,
+                "department_id": r.department_id,
                 "created_at": r.created_at.isoformat(),
             }
             for r in items

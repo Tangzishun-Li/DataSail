@@ -62,6 +62,13 @@ class User(Base):
     quiet_start_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
     quiet_end_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
+    # P9-3 企业 SSO 集成：SSO 登录用户的身份关联字段。
+    # sso_provider: SSO 登录时的 provider_name（如 "Azure AD"），本地密码登录为 NULL。
+    # sso_subject: SSO IdP 返回的唯一用户标识（sub claim），用于关联外部身份。
+    # SSO-only 用户的 password_hash 填充哨兵值 "sso$no_password"（verify_password 返回 False）。
+    sso_provider: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    sso_subject: Mapped[str | None] = mapped_column(String(256), nullable=True, index=True)
+
     sessions: Mapped[list["UserSession"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
@@ -652,3 +659,8 @@ class AppSetting(Base):
 
 # ── Run65 收集模块（Form Collection）──
 from .forms import Form, FormFile, FormResponse, FormShare, FormTemplate  # noqa: E402, F401
+
+# ── Run65 Phase 9 企业推送配置 ──
+from .form_push_config import FormPushConfig  # noqa: E402, F401
+from .sso_config import SSOConfig  # noqa: E402, F401
+from .department import Department  # noqa: E402, F401  # Phase 9-5

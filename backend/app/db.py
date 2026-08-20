@@ -223,6 +223,8 @@ _MIGRATE_COLUMNS = {
     "flow_versions": {"note": "VARCHAR(500)"},
     # Run50-B：文件重命名 / 替换上传——替换时间（存量库补列 NULL = 从未替换过，行为不变）
     "file_assets": {"updated_at": "DATETIME"},
+    # Phase 9-5：部门关联（存量库补列；NULL = 未关联部门，升级零行为变化）
+    "form_responses": {"department_id": "INTEGER"},
 }
 
 

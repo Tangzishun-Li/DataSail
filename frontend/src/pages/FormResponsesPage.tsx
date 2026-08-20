@@ -1,11 +1,11 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { useParams, Link } from 'react-router-dom'
-import { formsApi } from '../api/client'
+import { formsApi, departmentsApi } from '../api/client'
 import { connectSse, type SseEvent } from '../lib/sse'
 import EmptyState from '../components/EmptyState'
 import { fmtTime } from '../lib/time'
 import { toast } from '../lib/toast'
-import type { FormListItem, FormResponseItem, FormFieldStats } from '../types'
+import type { FormListItem, FormResponseItem, FormFieldStats, DepartmentNode } from '../types'
 
 const PAGE_SIZE = 20
 
@@ -239,6 +239,8 @@ export default function FormResponsesPage() {
   const [error, setError] = useState('')
   const [expandedId, setExpandedId] = useState<number | null>(null)
   const [sseConnected, setSseConnected] = useState(false)
+  const [departments, setDepartments] = useState<DepartmentNode[]>([])
+  const [deptFilter, setDeptFilter] = useState<number | ''>('')
   const responsesRef = useRef(responses)
   responsesRef.current = responses
 
@@ -246,9 +248,11 @@ export default function FormResponsesPage() {
     setLoading(true)
     setError('')
     try {
+      const params: any = { page, page_size: PAGE_SIZE }
+      if (deptFilter !== '') params.department_id = deptFilter
       const [formRes, respRes] = await Promise.all([
         formsApi.get(formId),
-        formsApi.listResponses(formId, { page, page_size: PAGE_SIZE }),
+        formsApi.listResponses(formId, params),
       ])
       setForm(formRes)
       setResponses(respRes.items)
@@ -258,9 +262,14 @@ export default function FormResponsesPage() {
     } finally {
       setLoading(false)
     }
-  }, [formId, page])
+  }, [formId, page, deptFilter])
 
   useEffect(() => { load() }, [load])
+
+  // 加载部门树（用于筛选下拉）
+  useEffect(() => {
+    departmentsApi.list().then(setDepartments).catch(() => {})
+  }, [])
 
   // SSE 实时推送：新回复到达时自动 prepend 到列表
   useEffect(() => {
@@ -366,6 +375,31 @@ export default function FormResponsesPage() {
       {/* Stats panel (collapsible) */}
       {total > 0 && <ResponseStatsPanel formId={formId} />}
 
+      {/* 部门筛选 + 部门统计入口 */}
+      <div className="flex items-center gap-3">
+        {departments.length > 0 && (
+          <select
+            value={deptFilter}
+            onChange={(e) => {
+              setDeptFilter(e.target.value === '' ? '' : Number(e.target.value))
+              setPage(1)
+            }}
+            className="input h-8 w-48 text-[12px]"
+          >
+            <option value="">全部部门</option>
+            {departments.map((d) => (
+              <option key={d.id} value={d.id}>{d.path}</option>
+            ))}
+          </select>
+        )}
+        <Link
+          to={`/forms/${formId}/departments`}
+          className="btn btn-ghost text-[12px]"
+        >
+          📊 部门统计
+        </Link>
+      </div>
+
       {/* Response list */}
       {!loading && responses.length === 0 && (
         <EmptyState title="暂无回复" description="表单发布后，用户提交的回复将显示在这里" />
@@ -384,9 +418,23 @@ export default function FormResponsesPage() {
               >
                 <div className="flex items-center gap-3">
                   <span className="text-[12px] text-[var(--text-3)]">#{r.id}</span>
-                  <span className="text-[12px] text-[var(--text-2)]">
+                  <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                    r.status === 'pending_approval'
+                      ? 'bg-amber-50 text-amber-600 dark:bg-amber-900/20 dark:text-amber-400'
+                      : r.status === 'rejected'
+                      ? 'bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400'
+                      : 'bg-[var(--bg2)] text-[var(--text-2)]'
+                  }`}>
+                    {r.status === 'pending_approval' && (
+                      <span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
+                    )}
                     {r.status || '—'}
                   </span>
+                  {r.department_id && (
+                    <span className="text-[11px] text-[var(--accent)]">
+                      部门#{r.department_id}
+                    </span>
+                  )}
                 </div>
                 <span className="text-[11px] text-[var(--text-3)]">{fmtTime(r.created_at)}</span>
               </button>

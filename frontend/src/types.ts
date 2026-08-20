@@ -1218,6 +1218,7 @@ export interface FormResponseItem {
   answers: Record<string, any>
   files: Record<string, any> | null
   status: string
+  department_id?: number | null
   created_at: string
 }
 
@@ -1241,4 +1242,71 @@ export interface FormTemplateItem {
   icon: string
   field_count: number
   is_system: boolean
+}
+
+// Run65-P9-4 审批流类型
+export interface ApprovalStepItem {
+  id: number
+  step_order: number
+  approver_type: string
+  approver_id: number | null
+  require_comment: boolean
+}
+
+export interface ApprovalChainItem {
+  id: number
+  form_id: number
+  name: string
+  is_active: boolean
+  created_at: string | null
+  step_count: number
+  steps: ApprovalStepItem[]
+}
+
+export interface ApprovalRecordItem {
+  step_order: number
+  approver_id: number
+  action: string
+  comment: string
+  created_at: string | null
+}
+
+export interface ApprovalDetailItem {
+  id: number
+  response_id: number
+  chain_name: string
+  current_step: number
+  status: string
+  created_at: string | null
+  updated_at: string | null
+  steps: ApprovalStepItem[]
+  records: ApprovalRecordItem[]
+}
+
+export interface PendingApprovalItem {
+  id: number
+  response_id: number
+  chain_name: string
+  current_step: number
+  status: string
+  created_at: string | null
+  answers: Record<string, any>
+  form_id: number
+}
+
+// Phase 9-5：部门/组织架构
+export interface DepartmentNode {
+  id: number
+  name: string
+  parent_id: number | null
+  level: number
+  path: string
+  sso_external_id?: string | null
+  children: DepartmentNode[]
+}
+
+export interface DepartmentStatsItem {
+  department_id: number | null
+  department_name: string
+  response_count: number
 }

@@ -540,3 +540,12 @@ def first_run(response: Response, db: Session = Depends(get_db)):
     # no-store：该状态必须实时（用户表变化后提示应立即消失），不可被浏览器缓存
     response.headers["Cache-Control"] = "no-store"
     return FirstRunOut(first_run=db.query(User).count() == 0)
+
+
+# P9-3：登录页可用 SSO 列表
+@router.get("/sso-list")
+def sso_list(db: Session = Depends(get_db)) -> list[dict]:
+    """返回所有启用的 SSO 配置（登录页显示企业登录按钮）。"""
+    from ..models.sso_config import SSOConfig
+    rows = db.query(SSOConfig).filter(SSOConfig.is_active == True).all()  # noqa: E712
+    return [{"id": r.id, "provider_name": r.provider_name, "authorize_url": r.authorize_url} for r in rows]

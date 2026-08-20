@@ -79,6 +79,69 @@ class TwoFAVerifyRequest(BaseModel):
     code: str = Field(min_length=1, max_length=16)
 
 
+# ---------- P9-3 企业 SSO ----------
+
+class SSOConfigCreate(BaseModel):
+    """创建 SSO 配置请求。"""
+    provider_name: str = Field(min_length=1, max_length=128)
+    provider_type: str = Field(default="oidc", pattern="^(oidc|saml)$")
+    client_id: str = Field(min_length=1, max_length=256)
+    client_secret: str = Field(min_length=1)  # 明文传入，后端加密存储
+    issuer_url: str = Field(min_length=1, max_length=512)
+    authorize_url: str = Field(min_length=1, max_length=512)
+    token_url: str = Field(min_length=1, max_length=512)
+    userinfo_url: str = Field(min_length=1, max_length=512)
+    jwks_url: str = Field(default="", max_length=512)
+    redirect_uri: str = Field(default="", max_length=512)
+    scopes: list[str] = Field(default=["openid", "profile", "email"])
+    is_active: bool = True
+
+
+class SSOConfigUpdate(BaseModel):
+    """更新 SSO 配置请求（所有字段可选）。"""
+    provider_name: str | None = Field(default=None, min_length=1, max_length=128)
+    provider_type: str | None = Field(default=None, pattern="^(oidc|saml)$")
+    client_id: str | None = Field(default=None, min_length=1, max_length=256)
+    client_secret: str | None = Field(default=None, min_length=1)  # 明文传入，后端加密存储
+    issuer_url: str | None = Field(default=None, min_length=1, max_length=512)
+    authorize_url: str | None = Field(default=None, min_length=1, max_length=512)
+    token_url: str | None = Field(default=None, min_length=1, max_length=512)
+    userinfo_url: str | None = Field(default=None, min_length=1, max_length=512)
+    jwks_url: str | None = Field(default=None, max_length=512)
+    redirect_uri: str | None = Field(default=None, max_length=512)
+    scopes: list[str] | None = None
+    is_active: bool | None = None
+
+
+class SSOConfigOut(BaseModel):
+    """SSO 配置响应（client_secret 脱敏）。"""
+    id: int
+    provider_name: str
+    provider_type: str
+    client_id: str
+    client_secret_set: bool  # 是否已设置（脱敏显示）
+    issuer_url: str
+    authorize_url: str
+    token_url: str
+    userinfo_url: str
+    jwks_url: str
+    redirect_uri: str
+    scopes: list[str]
+    is_active: bool
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+    class Config:
+        from_attributes = True
+
+
+class SSOListItem(BaseModel):
+    """登录页 SSO 列表项（精简）。"""
+    id: int
+    provider_name: str
+    authorize_url: str
+
+
 # ---------- Run42-B：一次性恢复码 ----------
 
 class BackupCodesOut(BaseModel):

@@ -1454,6 +1454,19 @@ export default function FormEditorPage() {
             保存为模板
           </button>
 
+          {/* 审批设置 */}
+          <button
+            type="button"
+            onClick={() => navigate(`/forms/${formId}/approval`)}
+            className="flex h-7 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium text-[var(--text-2)] hover:bg-[var(--bg2)] hover:text-[var(--text)]"
+            title="审批设置"
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+              <path d="M2 6l3 3 5-5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            审批设置
+          </button>
+
           {/* 保存 */}
           <button
             type="button"

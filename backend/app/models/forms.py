@@ -22,6 +22,15 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from ..db import Base
 
 
+# Re-export approval models so Base.metadata.create_all picks them up
+from .form_approval import (  # noqa: F401
+    FormApprovalChain,
+    FormApprovalRecord,
+    FormApprovalStep,
+    FormResponseApproval,
+)
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -65,6 +74,9 @@ class Form(Base):
         back_populates="form", cascade="all, delete-orphan"
     )
     files: Mapped[list["FormFile"]] = relationship(
+        back_populates="form", cascade="all, delete-orphan"
+    )
+    push_configs: Mapped[list["FormPushConfig"]] = relationship(  # type: ignore[name-defined]
         back_populates="form", cascade="all, delete-orphan"
     )
 
@@ -132,6 +144,10 @@ class FormResponse(Base):
     # JSON: {field_id: [file_ids]}
     files: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String(16), default="submitted", nullable=False)
+    # Phase 9-5：部门关联（可选，SSO 登录用户自动写入，匿名填写为 NULL）
+    department_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("departments.id"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
     processed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)

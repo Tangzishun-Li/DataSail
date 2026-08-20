@@ -26,6 +26,10 @@ import type {
   FormTemplateItem,
   FormResponseItem,
   FormStatsResponse,
+  ApprovalChainItem,
+  ApprovalStepItem,
+  ApprovalDetailItem,
+  PendingApprovalItem,
   SecuritySettings,
   SessionSettings,
   ScheduleRun,
@@ -1679,5 +1683,81 @@ export const formTemplatesApi = {
     api<{ id: number; name: string; title: string; status: string; created_at: string }>(
       `/api/form-templates/${id}/apply`,
       { method: 'POST', body: JSON.stringify(body) },
+    ),
+}
+
+/** Run65-P9-4 审批流 API */
+export const approvalApi = {
+  // 审批链 CRUD
+  listChains: (formId: number) =>
+    api<ApprovalChainItem[]>(`/api/forms/${formId}/approval-chains`),
+  createChain: (formId: number, body: { name: string; is_active?: boolean }) =>
+    api<ApprovalChainItem>(`/api/forms/${formId}/approval-chains`, {
+      method: 'POST', body: JSON.stringify(body),
+    }),
+  updateChain: (formId: number, chainId: number, body: { name?: string; is_active?: boolean }) =>
+    api<ApprovalChainItem>(`/api/forms/${formId}/approval-chains/${chainId}`, {
+      method: 'PUT', body: JSON.stringify(body),
+    }),
+  deleteChain: (formId: number, chainId: number) =>
+    api<void>(`/api/forms/${formId}/approval-chains/${chainId}`, { method: 'DELETE' }),
+
+  // 审批步骤 CRUD
+  createStep: (formId: number, chainId: number, body: {
+    step_order: number; approver_type?: string; approver_id?: number | null; require_comment?: boolean
+  }) =>
+    api<ApprovalStepItem>(`/api/forms/${formId}/approval-chains/${chainId}/steps`, {
+      method: 'POST', body: JSON.stringify(body),
+    }),
+  updateStep: (formId: number, chainId: number, stepId: number, body: {
+    step_order?: number; approver_type?: string; approver_id?: number | null; require_comment?: boolean
+  }) =>
+    api<ApprovalStepItem>(`/api/forms/${formId}/approval-chains/${chainId}/steps/${stepId}`, {
+      method: 'PUT', body: JSON.stringify(body),
+    }),
+  deleteStep: (formId: number, chainId: number, stepId: number) =>
+    api<void>(`/api/forms/${formId}/approval-chains/${chainId}/steps/${stepId}`, { method: 'DELETE' }),
+
+  // 审批操作
+  listPending: () =>
+    api<PendingApprovalItem[]>('/api/approvals/pending'),
+  getDetail: (approvalId: number) =>
+    api<ApprovalDetailItem>(`/api/approvals/${approvalId}`),
+  approve: (approvalId: number, comment?: string) =>
+    api<{ id: number; status: string; message: string }>(`/api/approvals/${approvalId}/approve`, {
+      method: 'POST', body: JSON.stringify({ comment: comment || '' }),
+    }),
+  reject: (approvalId: number, comment?: string) =>
+    api<{ id: number; status: string; message: string }>(`/api/approvals/${approvalId}/reject`, {
+      method: 'POST', body: JSON.stringify({ comment: comment || '' }),
+    }),
+}
+
+/** Phase 9-5 部门/组织架构 API */
+export const departmentsApi = {
+  list: () => api<import('../types').DepartmentNode[]>('/api/departments'),
+  get: (id: number) => api<import('../types').DepartmentNode>(`/api/departments/${id}`),
+  create: (body: { name: string; parent_id?: number | null }) =>
+    api<{ id: number; name: string; parent_id: number | null; level: number; path: string }>(
+      '/api/departments', { method: 'POST', body: JSON.stringify(body) }
+    ),
+  update: (id: number, body: { name: string }) =>
+    api<{ id: number; name: string }>(`/api/departments/${id}`, {
+      method: 'PUT', body: JSON.stringify(body)
+    }),
+  delete: (id: number) => api<void>(`/api/departments/${id}`, { method: 'DELETE' }),
+  sync: (department_paths: string[]) =>
+    api<{ synced: number; total_paths: number }>('/api/departments/sync', {
+      method: 'POST', body: JSON.stringify({ department_paths })
+    }),
+  listResponses: (deptId: number, formId: number, params?: { page?: number; page_size?: number }) => {
+    const sp = new URLSearchParams({ form_id: String(formId) })
+    if (params?.page) sp.set('page', String(params.page))
+    if (params?.page_size) sp.set('page_size', String(params.page_size))
+    return api<{ total: number; items: any[] }>(`/api/departments/${deptId}/responses?${sp}`)
+  },
+  getStats: (deptId: number, formId: number) =>
+    api<{ department_id: number; department_name: string; total_responses: number }>(
+      `/api/departments/${deptId}/stats?form_id=${formId}`
     ),
 }

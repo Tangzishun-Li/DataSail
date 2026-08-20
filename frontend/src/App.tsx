@@ -29,12 +29,16 @@ const SchedulesPage = lazy(() => import('./pages/SchedulesPage'))
 const MonitorPage = lazy(() => import('./pages/MonitorPage'))
 const UsersPage = lazy(() => import('./pages/UsersPage'))
 const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage'))
+const SSOConfigPage = lazy(() => import('./pages/SSOConfigPage'))
 const DocsPage = lazy(() => import('./pages/DocsPage'))
 const SettingsPage = lazy(() => import('./pages/SettingsPage'))
 const FormFillPage = lazy(() => import('./pages/FormFillPage'))
 const FormsPage = lazy(() => import('./pages/FormsPage'))
 const FormResponsesPage = lazy(() => import('./pages/FormResponsesPage'))
 const FormEditorPage = lazy(() => import('./pages/form/FormEditorPage'))
+const FormApprovalConfigPage = lazy(() => import('./pages/FormApprovalConfigPage'))
+const ApprovalQueuePage = lazy(() => import('./pages/ApprovalQueuePage'))
+const DepartmentStatsPage = lazy(() => import('./pages/DepartmentStatsPage'))
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -384,6 +388,19 @@ function Layout() {
                     </>
                   )}
                 </NavLink>
+                <NavLink to="/sso-config" className={linkCls}>
+                  {({ isActive }) => (
+                    <>
+                      <span className="transition-transform duration-150 group-hover:scale-110">
+                        <IconKey />
+                      </span>
+                      SSO 配置
+                      {isActive && (
+                        <span className="absolute -bottom-[9px] left-1/2 h-[2px] w-6 -translate-x-1/2 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />
+                      )}
+                    </>
+                  )}
+                </NavLink>
               </>
             )}
           </div>
@@ -433,9 +450,13 @@ function Layout() {
             <Route path="/forms" element={<LazyRoute fallback={<TableSkeleton />}><FormsPage /></LazyRoute>} />
             <Route path="/forms/:id/edit" element={<LazyRoute fallback={<CanvasSkeleton />}><FormEditorPage /></LazyRoute>} />
             <Route path="/forms/:id/responses" element={<LazyRoute fallback={<TableSkeleton />}><FormResponsesPage /></LazyRoute>} />
+            <Route path="/forms/:id/departments" element={<LazyRoute fallback={<TableSkeleton />}><DepartmentStatsPage /></LazyRoute>} />
+            <Route path="/forms/:id/approval" element={<LazyRoute fallback={<CanvasSkeleton />}><FormApprovalConfigPage /></LazyRoute>} />
+            <Route path="/approvals" element={<LazyRoute fallback={<TableSkeleton />}><ApprovalQueuePage /></LazyRoute>} />
             <Route path="/monitor" element={<LazyRoute fallback={<CardListSkeleton />}><MonitorPage /></LazyRoute>} />
             <Route path="/users" element={<LazyRoute fallback={<TableSkeleton />}><UsersPage /></LazyRoute>} />
             <Route path="/audit-logs" element={<LazyRoute fallback={<TableSkeleton />}><AuditLogsPage /></LazyRoute>} />
+            <Route path="/sso-config" element={<LazyRoute fallback={<TableSkeleton />}><SSOConfigPage /></LazyRoute>} />
             <Route path="/settings" element={<LazyRoute fallback={<TableSkeleton />}><SettingsPage /></LazyRoute>} />
             <Route path="/docs" element={<LazyRoute fallback={<CardListSkeleton />}><DocsPage /></LazyRoute>} />
             {/* 未知路径兜底：404 页（只匹配 Layout 内未命中路由，不影响现有路由） */}

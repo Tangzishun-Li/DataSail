@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form as FastAPIForm, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form as FastAPIForm, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -43,6 +43,9 @@ class ResponseSubmit(BaseModel):
     """提交回复请求体。"""
     answers: dict[str, Any]
     files: dict[str, list[int]] | None = None
+    department_id: int | None = None
+
+
 
 
 class FormDefinition(BaseModel):
@@ -604,6 +607,7 @@ def submit_response(
     token: str,
     body: ResponseSubmit,
     request: Request,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     """提交表单回复（核心端点）。"""
@@ -649,6 +653,7 @@ def submit_response(
         respondent_ua=ua,
         answers=computed_answers,
         files=file_refs,
+        department_id=body.department_id,
     )
     db.add(response)
     db.commit()
@@ -656,6 +661,24 @@ def submit_response(
 
     # 发布 SSE 事件：新回复推送到管理端
     publish_form_response(form_id=form.id, form_owner_id=form.owner_id, response=response)
+
+    # 审批流：检查表单是否关联了审批链
+    from ..models.form_approval import FormApprovalChain
+    from ..services.approval_service import create_approval_for_response, get_active_chain
+    active_chain = get_active_chain(form.id, db)
+    if active_chain:
+        response.status = "pending_approval"
+        db.commit()
+        create_approval_for_response(response, active_chain, db)
+
+    # 异步推送通知（企微/飞书等），不阻塞响应
+    import asyncio
+    from ..services.form_service import _notify_push_configs
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(_notify_push_configs(form.id, response, db, token))
+    except RuntimeError:
+        pass  # 无事件循环时跳过（测试环境等）
 
     return {"id": response.id, "created_at": response.created_at.isoformat()}
 
