@@ -1164,6 +1164,137 @@ def upload_signature(
 
 
 # ---------------------------------------------------------------------------
+# 数据同步配置（P7-5）
+# ---------------------------------------------------------------------------
+
+from ..models.form_sync import FormSyncConfig, FormSyncLog  # noqa: E402
+
+
+class SyncConfigIn(BaseModel):
+    """同步配置请求体。"""
+    platform: str = Field(..., pattern="^(feishu|airtable|google_sheets)$")
+    config_json: dict = Field(default_factory=dict)
+    field_mapping: dict = Field(default_factory=dict)
+    enabled: bool = True
+    sync_interval_minutes: int = Field(default=15, ge=5, le=1440)
+
+
+@router.put("/{form_id}/sync-config")
+def save_sync_config(
+    form_id: int,
+    body: SyncConfigIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """PUT /api/forms/{id}/sync-config — 保存/更新同步配置。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+
+    config = db.query(FormSyncConfig).filter(FormSyncConfig.form_id == form_id).first()
+    if not config:
+        config = FormSyncConfig(form_id=form_id)
+        db.add(config)
+
+    config.platform = body.platform
+    config.config_json = body.config_json
+    config.field_mapping = body.field_mapping
+    config.enabled = body.enabled
+    config.sync_interval_minutes = body.sync_interval_minutes
+    config.updated_at = _now()
+    db.commit()
+    db.refresh(config)
+
+    return {
+        "id": config.id,
+        "form_id": config.form_id,
+        "platform": config.platform,
+        "config_json": config.config_json,
+        "field_mapping": config.field_mapping,
+        "enabled": bool(config.enabled),
+        "sync_interval_minutes": config.sync_interval_minutes,
+        "last_synced_at": config.last_synced_at.isoformat() if config.last_synced_at else None,
+        "last_sync_status": config.last_sync_status,
+        "last_sync_count": config.last_sync_count,
+    }
+
+
+@router.get("/{form_id}/sync-config")
+def get_sync_config(
+    form_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict | None:
+    """GET /api/forms/{id}/sync-config — 查询同步配置。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+    config = db.query(FormSyncConfig).filter(FormSyncConfig.form_id == form_id).first()
+    if not config:
+        return None
+    return {
+        "id": config.id,
+        "form_id": config.form_id,
+        "platform": config.platform,
+        "config_json": config.config_json,
+        "field_mapping": config.field_mapping,
+        "enabled": bool(config.enabled),
+        "sync_interval_minutes": config.sync_interval_minutes,
+        "last_synced_at": config.last_synced_at.isoformat() if config.last_synced_at else None,
+        "last_sync_status": config.last_sync_status,
+        "last_sync_count": config.last_sync_count,
+    }
+
+
+@router.post("/{form_id}/sync/trigger")
+def trigger_sync(
+    form_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """POST /api/forms/{id}/sync/trigger — 手动触发一次同步。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+
+    from ..services.form_sync_service import sync_form_responses
+    result = sync_form_responses(form_id, db)
+
+    return {
+        "success": result.success,
+        "record_count": result.record_count,
+        "error": result.error,
+        "duration_ms": result.duration_ms,
+    }
+
+
+@router.get("/{form_id}/sync/logs")
+def get_sync_logs(
+    form_id: int,
+    limit: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[dict]:
+    """GET /api/forms/{id}/sync/logs — 同步日志（最近 N 条）。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+    config = db.query(FormSyncConfig).filter(FormSyncConfig.form_id == form_id).first()
+    if not config:
+        return []
+    logs = (
+        db.query(FormSyncLog)
+        .filter(FormSyncLog.sync_config_id == config.id)
+        .order_by(FormSyncLog.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return [
+        {
+            "id": log.id,
+            "status": log.status,
+            "record_count": log.record_count,
+            "error_message": log.error_message,
+            "duration_ms": log.duration_ms,
+            "created_at": log.created_at.isoformat(),
+        }
+        for log in logs
+    ]
+
+
+# ---------------------------------------------------------------------------
 # 绑定流程
 # ---------------------------------------------------------------------------
 
