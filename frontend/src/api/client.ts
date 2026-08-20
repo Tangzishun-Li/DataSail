@@ -1656,6 +1656,21 @@ export const formsApi = {
   },
   exportCsvUrl: (id: number) => `${apiBase}/api/forms/${id}/responses/export?format=csv`,
   getStats: (id: number) => api<FormStatsResponse>(`/api/forms/${id}/responses/stats`),
+  editResponse: (formId: number, responseId: number, body: { answers: Record<string, any> }) =>
+    api<{ id: number; answers: Record<string, any>; status: string; created_at: string }>(
+      `/api/forms/${formId}/responses/${responseId}`,
+      { method: 'PUT', body: JSON.stringify(body) },
+    ),
+  deleteResponse: (formId: number, responseId: number) =>
+    api<{ id: number; deleted: boolean }>(
+      `/api/forms/${formId}/responses/${responseId}`,
+      { method: 'DELETE' },
+    ),
+  batchDeleteResponses: (formId: number, responseIds: number[]) =>
+    api<{ deleted_count: number; failed_ids: number[] }>(
+      `/api/forms/${formId}/responses/batch-delete`,
+      { method: 'POST', body: JSON.stringify({ response_ids: responseIds }) },
+    ),
   saveAsTemplate: (id: number, body: { name: string; description?: string }) =>
     api<{ id: number; name: string; description: string; is_system: boolean }>(
       `/api/forms/${id}/save-as-template`,
