@@ -405,6 +405,23 @@ export default function FormResponsesPage() {
                         </div>
                       )
                     })}
+                    {/* 匿名模式下不显示 IP/UA/用户信息 */}
+                    {!form?.settings?.anonymous_mode && (
+                      <>
+                        {(r as any).respondent_ip && (
+                          <div className="flex flex-col gap-0.5">
+                            <span className="text-[11px] text-[var(--text-3)]">IP 地址</span>
+                            <span className="text-[12px] text-[var(--text)]">{(r as any).respondent_ip}</span>
+                          </div>
+                        )}
+                        {(r as any).respondent_ua && (
+                          <div className="flex flex-col gap-0.5 sm:col-span-2">
+                            <span className="text-[11px] text-[var(--text-3)]">浏览器</span>
+                            <span className="text-[11px] text-[var(--text)] break-all">{(r as any).respondent_ua}</span>
+                          </div>
+                        )}
+                      </>
+                    )}
                   </div>
                 </div>
               )}

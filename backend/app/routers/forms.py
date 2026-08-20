@@ -800,25 +800,34 @@ def list_responses(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
-    """GET /api/forms/{id}/responses — 回复列表（分页）。"""
+    """GET /api/forms/{id}/responses — 回复列表（分页）。
+
+    匿名模式下不返回 respondent_ip / respondent_ua / respondent_info。
+    """
     form = get_owned_or_404(db, Form, form_id, user)
+    is_anonymous = (form.settings or {}).get("anonymous_mode", False)
     query = db.query(FormResponse).filter(FormResponse.form_id == form.id)
     total = query.count()
     items = query.order_by(FormResponse.created_at.desc()).offset(
         (page - 1) * page_size
     ).limit(page_size).all()
+    result_items = []
+    for r in items:
+        item: dict[str, Any] = {
+            "id": r.id,
+            "answers": r.answers,
+            "files": r.files,
+            "status": r.status,
+            "created_at": r.created_at.isoformat(),
+        }
+        if not is_anonymous:
+            item["respondent_ip"] = r.respondent_ip
+            item["respondent_ua"] = r.respondent_ua
+            item["respondent_info"] = r.respondent_info
+        result_items.append(item)
     return {
         "total": total,
-        "items": [
-            {
-                "id": r.id,
-                "answers": r.answers,
-                "files": r.files,
-                "status": r.status,
-                "created_at": r.created_at.isoformat(),
-            }
-            for r in items
-        ],
+        "items": result_items,
     }
 
 
@@ -998,6 +1007,7 @@ def export_responses(
 ):
     """GET /api/forms/{id}/responses/export — 导出回复（CSV/JSON/XLSX）。
 
+    匿名模式下自动脱敏：移除 respondent_ip / respondent_ua / respondent_info 列。
     - json: 返回 JSON 数组（默认）。
     - csv: UTF-8 BOM CSV 下载，列名优先使用表单字段 label（fallback field_id）。
     - xlsx: openpyxl 单 sheet「回复」下载，表头加粗，列名同 CSV。
@@ -1006,6 +1016,7 @@ def export_responses(
         raise HTTPException(422, "format 仅支持 csv / json / xlsx")
 
     form = get_owned_or_404(db, Form, form_id, user)
+    is_anonymous = (form.settings or {}).get("anonymous_mode", False)
     responses = (
         db.query(FormResponse)
         .filter(FormResponse.form_id == form.id)
@@ -1015,16 +1026,21 @@ def export_responses(
 
     # --- JSON ---
     if format == "json":
-        return [
-            {
+        items = []
+        for r in responses:
+            item: dict[str, Any] = {
                 "id": r.id,
                 "answers": r.answers,
                 "files": r.files,
                 "status": r.status,
                 "created_at": r.created_at.isoformat(),
             }
-            for r in responses
-        ]
+            if not is_anonymous:
+                item["respondent_ip"] = r.respondent_ip
+                item["respondent_ua"] = r.respondent_ua
+                item["respondent_info"] = r.respondent_info
+            items.append(item)
+        return items
 
     # --- CSV / XLSX 共用预处理 ---
     label_map = _field_label_map(form)
@@ -1041,6 +1057,10 @@ def export_responses(
     # 列名：label 映射存在时用 label，否则回退 field_id
     meta_cols = ["id", "status", "created_at"]
     meta_labels = ["回复ID", "状态", "提交时间"]
+    # 匿名模式下不导出敏感列
+    if not is_anonymous:
+        meta_cols += ["respondent_ip", "respondent_ua", "respondent_info"]
+        meta_labels += ["IP地址", "浏览器", "用户信息"]
     field_headers = [label_map.get(f, f) for f in all_fields]
     full_header = meta_labels + field_headers
     full_keys = meta_cols + all_fields
@@ -1084,6 +1104,8 @@ def export_responses(
     writer.writerow(full_header)
     for r in responses:
         row = [r.id, r.status, r.created_at.isoformat()]
+        if not is_anonymous:
+            row += [r.respondent_ip, r.respondent_ua, json.dumps(r.respondent_info, ensure_ascii=False) if r.respondent_info else ""]
         for f in all_fields:
             val = r.answers.get(f, "")
             row.append(json.dumps(val, ensure_ascii=False) if isinstance(val, (list, dict)) else str(val))

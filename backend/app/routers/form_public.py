@@ -637,9 +637,16 @@ def submit_response(
                 if not file_rec:
                     raise HTTPException(status_code=400, detail=f"文件 ID {fid} 不存在或不属于此表单")
 
-    # 收集客户端信息
-    ip = request.client.host if request.client else ""
-    ua = request.headers.get("user-agent", "")
+    # 收集客户端信息（匿名模式下跳过）
+    is_anonymous = (form.settings or {}).get("anonymous_mode", False)
+    if is_anonymous:
+        ip = ""
+        ua = ""
+        respondent_info: dict[str, Any] = {}
+    else:
+        ip = request.client.host if request.client else ""
+        ua = request.headers.get("user-agent", "")
+        respondent_info = {}
 
     # 保存回复（包含自动计算的 formula 值）
     response = FormResponse(
@@ -647,6 +654,7 @@ def submit_response(
         share_token=token[:16],
         respondent_ip=ip,
         respondent_ua=ua,
+        respondent_info=respondent_info,
         answers=computed_answers,
         files=file_refs,
     )

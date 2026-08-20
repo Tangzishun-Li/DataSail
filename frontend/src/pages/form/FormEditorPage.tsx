@@ -536,6 +536,8 @@ function FieldPropertyPanel({
   editLocale,
   i18n,
   onTranslationUpdate,
+  formSettings,
+  onSettingsChange,
 }: {
   field: FormField | null
   allFields: FormField[]
@@ -546,11 +548,29 @@ function FieldPropertyPanel({
   editLocale?: string
   i18n?: FormI18n
   onTranslationUpdate?: (fieldId: string, patch: { label?: string; placeholder?: string; description?: string }) => void
+  formSettings?: Record<string, any>
+  onSettingsChange?: (patch: Record<string, any>) => void
 }) {
   if (!field) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center">
-        <div className="text-[13px] text-[var(--text-3)]">选择一个字段来编辑属性</div>
+      <div className="flex h-full flex-col gap-4 p-4">
+        <div className="text-[13px] font-semibold text-[var(--text)]">表单设置</div>
+
+        {/* 匿名模式开关 */}
+        <label className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2.5">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[12px] font-medium text-[var(--text)]">匿名模式</span>
+            <span className="text-[11px] text-[var(--text-3)]">开启后不收集 IP/UA/用户信息</span>
+          </div>
+          <input
+            type="checkbox"
+            checked={!!formSettings?.anonymous_mode}
+            onChange={(e) => {
+              onSettingsChange?.({ anonymous_mode: e.target.checked })
+            }}
+            className="h-4 w-4 rounded border-[var(--border)] accent-[var(--accent)]"
+          />
+        </label>
       </div>
     )
   }
@@ -1101,6 +1121,9 @@ export default function FormEditorPage() {
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [hasUnsaved, setHasUnsaved] = useState(false)
 
+  // ── 表单设置（匿名模式等） ──
+  const [formSettings, setFormSettings] = useState<Record<string, any>>({})
+
   // ── 保存为模板（P4-2） ──
   const [tplDialogOpen, setTplDialogOpen] = useState(false)
   const [tplName, setTplName] = useState('')
@@ -1125,6 +1148,7 @@ export default function FormEditorPage() {
           layout: def.layout || {},
           i18n: def.i18n || undefined,
         })
+        setFormSettings(f.settings || {})
       })
       .catch((e) => setError(e?.message || '加载失败'))
       .finally(() => setLoading(false))
@@ -1138,7 +1162,7 @@ export default function FormEditorPage() {
       if (!formId) return
       setSaving(true)
       try {
-        await formsApi.update(formId, { definition })
+        await formsApi.update(formId, { definition, settings: formSettings })
         setHasUnsaved(false)
       } catch (e: any) {
         toast.error(e?.message || '保存失败')
@@ -1146,7 +1170,7 @@ export default function FormEditorPage() {
         setSaving(false)
       }
     }, 1500)
-  }, [formId, definition])
+  }, [formId, definition, formSettings])
 
   // 字段操作
   const addField = useCallback((type: string) => {
@@ -1285,7 +1309,7 @@ export default function FormEditorPage() {
     if (!formId) return
     setSaving(true)
     try {
-      await formsApi.update(formId, { definition })
+      await formsApi.update(formId, { definition, settings: formSettings })
       setHasUnsaved(false)
       toast.success('已保存')
     } catch (e: any) {
@@ -1293,7 +1317,7 @@ export default function FormEditorPage() {
     } finally {
       setSaving(false)
     }
-  }, [formId, definition])
+  }, [formId, definition, formSettings])
 
   // 保存为模板
   const handleSaveAsTemplate = useCallback(async () => {
@@ -1525,6 +1549,11 @@ export default function FormEditorPage() {
                 editLocale={editLocale}
                 i18n={definition.i18n}
                 onTranslationUpdate={updateFieldTranslation}
+                formSettings={formSettings}
+                onSettingsChange={(patch) => {
+                  setFormSettings((prev) => ({ ...prev, ...patch }))
+                  setTimeout(scheduleSave, 0)
+                }}
               />
             </div>
           </>
