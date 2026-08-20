@@ -802,7 +802,10 @@ def list_responses(
 ) -> dict:
     """GET /api/forms/{id}/responses — 回复列表（分页）。"""
     form = get_owned_or_404(db, Form, form_id, user)
-    query = db.query(FormResponse).filter(FormResponse.form_id == form.id)
+    query = db.query(FormResponse).filter(
+        FormResponse.form_id == form.id,
+        FormResponse.archived_at.is_(None),  # P5-6：排除已归档记录
+    )
     total = query.count()
     items = query.order_by(FormResponse.created_at.desc()).offset(
         (page - 1) * page_size
@@ -849,7 +852,10 @@ def response_stats(
 
     responses = (
         db.query(FormResponse)
-        .filter(FormResponse.form_id == form.id)
+        .filter(
+            FormResponse.form_id == form.id,
+            FormResponse.archived_at.is_(None),  # P5-6：排除已归档记录
+        )
         .all()
     )
     total_responses = len(responses)
@@ -1008,7 +1014,10 @@ def export_responses(
     form = get_owned_or_404(db, Form, form_id, user)
     responses = (
         db.query(FormResponse)
-        .filter(FormResponse.form_id == form.id)
+        .filter(
+            FormResponse.form_id == form.id,
+            FormResponse.archived_at.is_(None),  # P5-6：排除已归档记录
+        )
         .order_by(FormResponse.created_at)
         .all()
     )

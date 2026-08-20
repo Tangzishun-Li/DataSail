@@ -1661,6 +1661,18 @@ export const formsApi = {
       `/api/forms/${id}/save-as-template`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
+  /** P5-6: 归档旧回复 */
+  archive: (id: number, body: { date_before: string; cleanup?: boolean }) =>
+    api<{ archived_count: number; file_path: string; deleted_count?: number }>(
+      `/api/forms/${id}/archive`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  listArchives: (id: number) =>
+    api<{ items: Array<{ filename: string; size: number; archived_at: string; count: number }> }>(
+      `/api/forms/${id}/archives`,
+    ),
+  deleteArchive: (id: number, filename: string) =>
+    api<void>(`/api/forms/${id}/archives/${filename}`, { method: 'DELETE' }),
 }
 
 /** Run65-P4-1/P4-2 表单模板 API */
