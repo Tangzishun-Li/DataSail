@@ -22,6 +22,7 @@ from .routers import (
     flows,
     form_public,
     form_templates,
+    form_webhooks,
     forms,
     me,
     meta,
@@ -94,6 +95,7 @@ app.include_router(stats.router)
 app.include_router(testcases.router)
 app.include_router(webhooks.router)
 app.include_router(form_public.router)
+app.include_router(form_webhooks.router)
 app.include_router(forms.router)
 app.include_router(form_templates.router)
 

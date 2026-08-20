@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     DateTime,
@@ -65,6 +65,9 @@ class Form(Base):
         back_populates="form", cascade="all, delete-orphan"
     )
     files: Mapped[list["FormFile"]] = relationship(
+        back_populates="form", cascade="all, delete-orphan"
+    )
+    webhook_configs: Mapped[list["WebhookConfig"]] = relationship(
         back_populates="form", cascade="all, delete-orphan"
     )
 
