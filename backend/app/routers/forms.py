@@ -25,6 +25,8 @@ from ..db import get_db
 from ..export import XLSX_MEDIA_TYPE, cell_value, records_to_xlsx
 from ..models import Flow, Form, FormResponse, FormShare, User, _now
 from ..models.forms import FormFile, FormTemplate
+from ..services.audit_service import get_logs as get_form_audit_logs
+from ..services.audit_service import log_action as log_form_audit
 from .deps import can_access, get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/forms", tags=["forms"])
@@ -470,6 +472,11 @@ def create_form(
     db.add(form)
     db.commit()
     db.refresh(form)
+    # P6-5: 审计日志
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="created",
+                    detail={"name": form.name, "title": form.title},
+                    ip_address="")
+    db.commit()
     return {
         "id": form.id,
         "name": form.name,
@@ -559,6 +566,10 @@ def delete_form(
 ) -> None:
     """DELETE /api/forms/{id} — 删除表单（ORM 级联删除子表）。"""
     form = get_owned_or_404(db, Form, form_id, user)
+    # P6-5: 审计日志（必须在删除前记录）
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="deleted",
+                    detail={"name": form.name}, ip_address="")
+    db.commit()
     db.delete(form)
     db.commit()
 
@@ -592,6 +603,11 @@ def publish_form(
     )
     db.add(share)
     db.commit()
+    # P6-5: 审计日志
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="published",
+                    detail={"share_token_prefix": token[:8]},
+                    ip_address="")
+    db.commit()
     return {
         "id": form.id,
         "status": form.status,
@@ -614,7 +630,10 @@ def close_form(
     form.closed_at = _now()
     form.updated_at = _now()
     db.commit()
-    db.refresh(form)
+    # P6-5: 审计日志
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="closed",
+                    ip_address="")
+    db.commit()
     return {"id": form.id, "status": form.status, "closed_at": form.closed_at.isoformat()}
 
 
@@ -802,6 +821,10 @@ def list_responses(
 ) -> dict:
     """GET /api/forms/{id}/responses — 回复列表（分页）。"""
     form = get_owned_or_404(db, Form, form_id, user)
+    # P6-5: 审计日志
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="viewed_responses",
+                    ip_address="")
+    db.commit()
     query = db.query(FormResponse).filter(FormResponse.form_id == form.id)
     total = query.count()
     items = query.order_by(FormResponse.created_at.desc()).offset(
@@ -1006,6 +1029,10 @@ def export_responses(
         raise HTTPException(422, "format 仅支持 csv / json / xlsx")
 
     form = get_owned_or_404(db, Form, form_id, user)
+    # P6-5: 审计日志
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="exported",
+                    detail={"format": format}, ip_address="")
+    db.commit()
     responses = (
         db.query(FormResponse)
         .filter(FormResponse.form_id == form.id)
@@ -1238,3 +1265,31 @@ def unlink_flow(
     form.updated_at = _now()
     db.commit()
     return {"id": form.id, "linked_flow_id": None}
+
+
+# ---------------------------------------------------------------------------
+# P6-5: 审计日志查询
+# ---------------------------------------------------------------------------
+
+@router.get("/{form_id}/audit-logs")
+def list_audit_logs(
+    form_id: int,
+    action: str | None = Query(default=None),
+    from_date: str | None = Query(default=None, alias="from"),
+    to_date: str | None = Query(default=None, alias="to"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """GET /api/forms/{id}/audit-logs — 分页查询表单审计日志。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+    return get_form_audit_logs(
+        db,
+        form.id,
+        action=action,
+        from_date=from_date,
+        to_date=to_date,
+        page=page,
+        page_size=page_size,
+    )

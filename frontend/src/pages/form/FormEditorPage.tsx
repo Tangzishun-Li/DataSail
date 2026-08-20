@@ -1454,6 +1454,21 @@ export default function FormEditorPage() {
             保存为模板
           </button>
 
+          {/* 审计日志入口 */}
+          <button
+            type="button"
+            onClick={() => navigate(`/forms/${id}/audit-logs`)}
+            className="flex h-7 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium text-[var(--text-2)] hover:bg-[var(--bg2)] hover:text-[var(--text)]"
+            title="查看审计日志"
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+              <rect x="1.5" y="2" width="9" height="8" rx="1" />
+              <path d="M4 5h4M4 7h2.5" />
+              <path d="M3.5 2V1" />
+            </svg>
+            审计日志
+          </button>
+
           {/* 保存 */}
           <button
             type="button"
