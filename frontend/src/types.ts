@@ -1242,3 +1242,20 @@ export interface FormTemplateItem {
   field_count: number
   is_system: boolean
 }
+
+/** P5-5：表单数据开放 API Key */
+export interface FormApiKeyItem {
+  id: number
+  name: string
+  key_prefix: string
+  form_id: number
+  expires_at: string | null
+  enabled: boolean
+  created_at: string
+  last_used_at: string | null
+}
+
+/** P5-5：创建表单 API Key 返回（含明文 key，仅显示一次） */
+export interface FormApiKeyCreated extends FormApiKeyItem {
+  key: string
+}
