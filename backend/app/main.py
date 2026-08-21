@@ -22,6 +22,7 @@ from .routers import (
     flows,
     form_public,
     form_templates,
+    form_webhook_receive,
     forms,
     me,
     meta,
@@ -96,6 +97,7 @@ app.include_router(webhooks.router)
 app.include_router(form_public.router)
 app.include_router(forms.router)
 app.include_router(form_templates.router)
+app.include_router(form_webhook_receive.router)
 
 # 默认凭据只在开发环境安全：用默认值启动时打醒目警告
 if settings.jwt_secret == "dev-secret-change-me-in-production-please":

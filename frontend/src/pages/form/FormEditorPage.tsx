@@ -1435,6 +1435,19 @@ export default function FormEditorPage() {
             {previewMode ? '编辑' : '预览'}
           </button>
 
+          {/* 外部集成（P7-2：第三方表单 Webhook 接收） */}
+          <button
+            type="button"
+            onClick={() => navigate('/forms/external-mappings')}
+            className="flex h-7 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium text-[var(--text-2)] hover:bg-[var(--bg2)] hover:text-[var(--text)]"
+            title="外部表单集成（Typeform / JotForm / Tally Webhook 接收）"
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+              <path d="M4.5 7.5l3-3M5 3.5 6.2 2.3a2 2 0 0 1 2.8 2.8L7.8 6.3M7 8.5 5.8 9.7a2 2 0 0 1-2.8-2.8L4.2 5.7" />
+            </svg>
+            外部集成
+          </button>
+
           {/* 保存为模板 */}
           <button
             type="button"

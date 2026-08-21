@@ -1681,3 +1681,45 @@ export const formTemplatesApi = {
       { method: 'POST', body: JSON.stringify(body) },
     ),
 }
+
+/** Run65-P7-2 第三方表单 Webhook 接收 — 外部表单映射 API */
+export interface ExternalFormMappingItem {
+  id: number
+  form_id: number
+  form_name: string
+  form_title: string
+  platform: 'typeform' | 'jotform' | 'tally'
+  external_form_id: string
+  field_mapping: Record<string, string>
+  has_secret: boolean
+  webhook_url: string
+  is_active: boolean
+  created_at: string | null
+  updated_at: string | null
+}
+
+export const formWebhookApi = {
+  listMappings: () =>
+    api<{ items: ExternalFormMappingItem[] }>('/api/forms/webhook/mappings'),
+  createMapping: (body: {
+    form_id: number
+    platform: string
+    external_form_id: string
+    field_mapping?: Record<string, string>
+    signature_secret?: string
+  }) =>
+    api<ExternalFormMappingItem>('/api/forms/webhook/mappings', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateMapping: (
+    id: number,
+    body: { field_mapping?: Record<string, string>; signature_secret?: string; is_active?: boolean },
+  ) =>
+    api<ExternalFormMappingItem>(`/api/forms/webhook/mappings/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteMapping: (id: number) =>
+    api<{ id: number; deleted: boolean }>(`/api/forms/webhook/mappings/${id}`, { method: 'DELETE' }),
+}
