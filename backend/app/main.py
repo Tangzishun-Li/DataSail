@@ -1,6 +1,7 @@
 """FastAPI 入口。"""
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from fastapi import FastAPI
@@ -20,10 +21,13 @@ from .routers import (
     events,
     files,
     flows,
+    form_analytics,
+    form_data_api,
+    form_openapi,
     form_public,
-    form_qrcode,
+    form_archive,
     form_templates,
-    form_webhook_receive,
+    form_webhooks,
     forms,
     me,
     meta,
@@ -96,10 +100,14 @@ app.include_router(stats.router)
 app.include_router(testcases.router)
 app.include_router(webhooks.router)
 app.include_router(form_public.router)
+app.include_router(form_analytics.router)
+app.include_router(form_data_api.form_apikeys_router)
+app.include_router(form_data_api.form_open_data_router)
+app.include_router(form_openapi.router)
+app.include_router(form_webhooks.router)
 app.include_router(forms.router)
-app.include_router(form_qrcode.router)
+app.include_router(form_archive.router)
 app.include_router(form_templates.router)
-app.include_router(form_webhook_receive.router)
 
 # 默认凭据只在开发环境安全：用默认值启动时打醒目警告
 if settings.jwt_secret == "dev-secret-change-me-in-production-please":
@@ -117,6 +125,16 @@ if settings.admin_password == "admin123":
 def _startup():
     init_db()
     _seed_system_templates()
+    _start_retention_cleanup()
+
+
+def _start_retention_cleanup():
+    """启动后台数据保留清理任务（每日运行一次）。"""
+    from .services.retention_service import retention_cleanup_loop
+
+    loop = asyncio.get_event_loop()
+    loop.create_task(retention_cleanup_loop(interval_hours=24))
+    logger.info("Retention cleanup background task registered (24h interval)")
 
 
 def _seed_system_templates():

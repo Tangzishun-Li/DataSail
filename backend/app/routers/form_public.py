@@ -14,14 +14,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form as FastAPIForm, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form as FastAPIForm, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..events import publish_form_response
 from ..models.forms import Form, FormFile, FormResponse, FormShare
+from ..ratelimit import check_rate_limit_full
+from ..services.captcha_service import generate_captcha, verify_captcha
+from ..services.encryption_service import encrypt_dict_answers
 from ..share import hash_token
 
 router = APIRouter(prefix="/form", tags=["form-public"])
@@ -43,6 +46,8 @@ class ResponseSubmit(BaseModel):
     """提交回复请求体。"""
     answers: dict[str, Any]
     files: dict[str, list[int]] | None = None
+    captcha_id: str | None = None
+    captcha_answer: str | None = None
 
 
 class FormDefinition(BaseModel):
@@ -120,7 +125,9 @@ def _check_form_state(form: Form, share: FormShare, db: Session) -> None:
     # 最大回复数
     max_responses = settings_data.get("max_responses", 0)
     if max_responses > 0:
-        count = db.query(FormResponse).filter(FormResponse.form_id == form.id).count()
+        count = db.query(FormResponse).filter(
+            FormResponse.form_id == form.id, FormResponse.deleted_at.is_(None)
+        ).count()
         if count >= max_responses:
             raise HTTPException(status_code=410, detail="表单已达到最大回复数上限")
 
@@ -596,6 +603,7 @@ def get_form(
         "description": form.description,
         "fields": fields,
         "layout": layout,
+        "require_captcha": (form.settings or {}).get("require_captcha", False),
     }
 
 
@@ -604,11 +612,35 @@ def submit_response(
     token: str,
     body: ResponseSubmit,
     request: Request,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     """提交表单回复（核心端点）。"""
     share, form = _resolve_share(token, db)
     _check_form_state(form, share, db)
+
+    settings_data = form.settings or {}
+    ip = request.client.host if request.client else ""
+
+    # ── P6-3: 频率限制（IP 级，per hour） ──
+    rate_limit_per_ip = settings_data.get("rate_limit_per_ip", 0)
+    if rate_limit_per_ip > 0:
+        rl_key = f"form:{form.id}:{ip}"
+        allowed, remaining, retry_after = check_rate_limit_full(rl_key, rate_limit_per_ip)
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="提交过于频繁，请稍后再试",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    # ── P6-3: 验证码校验（可选） ──
+    require_captcha = settings_data.get("require_captcha", False)
+    if require_captcha:
+        if not body.captcha_id or not body.captcha_answer:
+            raise HTTPException(status_code=400, detail="请提供验证码")
+        if not verify_captcha(body.captcha_id, body.captcha_answer):
+            raise HTTPException(status_code=400, detail="验证码错误或已过期")
 
     definition = form.definition or {}
 
@@ -637,16 +669,26 @@ def submit_response(
                 if not file_rec:
                     raise HTTPException(status_code=400, detail=f"文件 ID {fid} 不存在或不属于此表单")
 
-    # 收集客户端信息
-    ip = request.client.host if request.client else ""
-    ua = request.headers.get("user-agent", "")
+    # 收集客户端信息（匿名模式下跳过）
+    is_anonymous = (form.settings or {}).get("anonymous_mode", False)
+    if is_anonymous:
+        ip = ""
+        ua = ""
+        respondent_info: dict[str, Any] = {}
+    else:
+        ip = request.client.host if request.client else ""
+        ua = request.headers.get("user-agent", "")
+        respondent_info = {}
 
+    # 加密敏感字段（Run65 P6-4）
+    computed_answers = encrypt_dict_answers(computed_answers, fields)
     # 保存回复（包含自动计算的 formula 值）
     response = FormResponse(
         form_id=form.id,
         share_token=token[:16],
         respondent_ip=ip,
         respondent_ua=ua,
+        respondent_info=respondent_info,
         answers=computed_answers,
         files=file_refs,
     )
@@ -657,7 +699,62 @@ def submit_response(
     # 发布 SSE 事件：新回复推送到管理端
     publish_form_response(form_id=form.id, form_owner_id=form.owner_id, response=response)
 
+    # P5-4：触发表单 Webhook 回调（异步 BackgroundTasks，与 P9 企微/飞书推送同位置）
+    from ..models.webhook_config import WebhookConfig
+    from ..services.webhook_service import fire_webhook as _fire_wh
+
+    def _trigger_webhooks() -> None:
+        from ..db import SessionLocal
+        _db = SessionLocal()
+        try:
+            configs = (
+                _db.query(WebhookConfig)
+                .filter(WebhookConfig.form_id == form.id, WebhookConfig.enabled == True)
+                .all()
+            )
+            payload = {
+                "event": "form.response.submitted",
+                "form_id": form.id,
+                "form_title": form.title,
+                "response_id": response.id,
+                "answers": computed_answers,
+                "submitted_at": response.created_at.isoformat(),
+            }
+            for cfg in configs:
+                try:
+                    _fire_wh(
+                        config_url=cfg.url,
+                        config_method=cfg.method,
+                        config_headers=cfg.headers,
+                        config_secret_enc=cfg.secret_enc,
+                        config_retry_count=cfg.retry_count,
+                        payload=payload,
+                    )
+                except Exception:
+                    pass  # webhook 失败不影响表单提交
+        finally:
+            _db.close()
+
+    background_tasks.add_task(_trigger_webhooks)
+
     return {"id": response.id, "created_at": response.created_at.isoformat()}
+
+
+@router.get("/{token}/captcha")
+def get_captcha(
+    token: str,
+    db: Session = Depends(get_db),
+):
+    """获取图形验证码（P6-3）。返回 captcha_id + SVG 图片 data URI。"""
+    share, form = _resolve_share(token, db)
+    _check_form_state(form, share, db)
+
+    settings_data = form.settings or {}
+    if not settings_data.get("require_captcha", False):
+        raise HTTPException(status_code=400, detail="此表单未启用验证码")
+
+    captcha_id, data_uri = generate_captcha()
+    return {"captcha_id": captcha_id, "image": data_uri}
 
 
 @router.post("/{token}/upload")
@@ -745,7 +842,9 @@ def get_form_status(token: str, db: Session = Depends(get_db)):
     # 检查最大回复数
     max_responses = settings_data.get("max_responses", 0)
     if max_responses > 0:
-        count = db.query(FormResponse).filter(FormResponse.form_id == form.id).count()
+        count = db.query(FormResponse).filter(
+            FormResponse.form_id == form.id, FormResponse.deleted_at.is_(None)
+        ).count()
         if count >= max_responses:
             return {"fillable": False, "reason": "表单已达到最大回复数上限"}
 

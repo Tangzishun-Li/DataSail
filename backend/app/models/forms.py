@@ -6,9 +6,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     ForeignKey,
     Index,
@@ -20,6 +21,9 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..db import Base
+
+if TYPE_CHECKING:
+    from .api_key import FormApiKey
 
 
 def _now() -> datetime:
@@ -56,6 +60,8 @@ class Form(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
     published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # P7-1：表单专属 OpenAPI 文档开关（默认 True，settings.openapi_enabled 可覆盖关闭）
+    openapi_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     # relationships
     shares: Mapped[list["FormShare"]] = relationship(
@@ -67,9 +73,11 @@ class Form(Base):
     files: Mapped[list["FormFile"]] = relationship(
         back_populates="form", cascade="all, delete-orphan"
     )
-    # P7-5 数据同步：一对一
-    sync_config: Mapped["FormSyncConfig | None"] = relationship(
-        back_populates="form", cascade="all, delete-orphan", uselist=False
+    api_keys: Mapped[list["FormApiKey"]] = relationship(
+        back_populates="form", cascade="all, delete-orphan"
+    )
+    webhook_configs: Mapped[list["WebhookConfig"]] = relationship(
+        back_populates="form", cascade="all, delete-orphan"
     )
 
     __table_args__ = (
@@ -139,6 +147,9 @@ class FormResponse(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
     processed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # P5-6：归档标记（非空 = 已归档，查询默认排除）
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
 
     # relationships
     form: Mapped[Form] = relationship(back_populates="responses")

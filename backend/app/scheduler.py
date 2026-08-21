@@ -607,49 +607,6 @@ def datasource_test_log_cleanup(db, trigger: str = "scheduler") -> dict:
     )
 
 
-def tick_form_sync() -> dict:
-    """扫描并执行所有到期的表单同步任务。
-
-    查询所有 enabled=1 的 FormSyncConfig，检查是否到达下次同步时间
-    （last_synced_at + sync_interval_minutes <= now），是则执行同步。
-    由 Celery beat 定期调用（每 60s）。
-    """
-    from .db import SessionLocal
-    from .models.form_sync import FormSyncConfig
-
-    executed: list[dict] = []
-    now_utc = datetime.now(UTC).replace(tzinfo=None)
-    with SessionLocal() as db:
-        configs = db.query(FormSyncConfig).filter(FormSyncConfig.enabled.is_(True)).all()
-        for cfg in configs:
-            if cfg.last_synced_at is None:
-                # 从未同步：立即执行
-                due = True
-            else:
-                # 计算下次同步时间
-                from datetime import timedelta
-                next_sync = cfg.last_synced_at + timedelta(minutes=cfg.sync_interval_minutes)
-                due = next_sync.replace(tzinfo=None) <= now_utc.replace(tzinfo=None)
-            if not due:
-                continue
-            try:
-                from .services.form_sync_service import sync_form_responses
-                result = sync_form_responses(cfg.form_id, db)
-                executed.append({
-                    "form_id": cfg.form_id,
-                    "platform": cfg.platform,
-                    "status": "success" if result.success else "failed",
-                    "count": result.record_count,
-                })
-            except Exception as e:
-                executed.append({
-                    "form_id": cfg.form_id,
-                    "status": "error",
-                    "error": str(e)[:300],
-                })
-    return {"executed": executed}
-
-
 def tick_due_schedules() -> dict:
     """扫描并执行所有到期任务。Celery beat 每 30s 调用一次；测试可直接调用。"""
     from .db import SessionLocal
