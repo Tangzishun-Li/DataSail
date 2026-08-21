@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ApiError, authApi, setMe, setMustChangePassword, setToken } from '../api/client'
+import SSOLoginButton from '../components/SSOLoginButton'
 import type { TotpSetup } from '../types'
 
 /* ================= 登录页专属动效（文件内注入一次，不改全局样式） =================
@@ -445,6 +446,11 @@ export default function LoginPage() {
               {phase === 'loading' ? '登录中…' : phase === 'success' ? '登录成功' : phase === '2fa' ? '验证并登录' : '登录'}
               {phase === 'success' && <CheckIcon />}
             </button>
+          )}
+
+          {/* P9-3：企业 SSO 登录按钮 */}
+          {phase !== '2fa' && phase !== 'bind2fa' && (
+            <SSOLoginButton />
           )}
 
           {firstRun && phase !== '2fa' && phase !== 'bind2fa' && (

@@ -48,6 +48,7 @@ class ResponseSubmit(BaseModel):
     files: dict[str, list[int]] | None = None
     captcha_id: str | None = None
     captcha_answer: str | None = None
+    department_id: int | None = None
 
 
 class FormDefinition(BaseModel):
@@ -926,6 +927,7 @@ def submit_response(
         answers=computed_answers,
         files=file_refs,
         client_nonce=(idem_key or None),
+        department_id=body.department_id,
     )
     db.add(response)
     db.commit()
@@ -971,6 +973,24 @@ def submit_response(
             _db.close()
 
     background_tasks.add_task(_trigger_webhooks)
+
+    # P9-4 审批流：检查表单是否关联了审批链
+    from ..models.form_approval import FormApprovalChain
+    from ..services.approval_service import create_approval_for_response, get_active_chain
+    active_chain = get_active_chain(form.id, db)
+    if active_chain:
+        response.status = "pending_approval"
+        db.commit()
+        create_approval_for_response(response, active_chain, db)
+
+    # P9-1/P9-2 异步推送通知（企微/飞书等），不阻塞响应
+    import asyncio
+    from ..services.form_service import _notify_push_configs
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(_notify_push_configs(form.id, response, db, token))
+    except RuntimeError:
+        pass  # 无事件循环时跳过（测试环境等）
 
     return {"id": response.id, "created_at": response.created_at.isoformat()}
 

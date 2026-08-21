@@ -11,6 +11,8 @@ from .config import APP_VERSION, settings
 from .db import init_db
 from .logging_config import setup_logging
 from .routers import (
+    department,
+    form_push,
     admin,
     ai,
     apikeys,
@@ -24,6 +26,7 @@ from .routers import (
     form_analytics,
     form_data_api,
     form_archive,
+    form_approval,
     form_openapi,
     form_public,
     form_qrcode,
@@ -39,6 +42,7 @@ from .routers import (
     schedules,
     settings as settings_router,
     shares,
+    sso,
     stats,
     testcases,
     users,
@@ -112,6 +116,10 @@ app.include_router(form_archive.router)
 app.include_router(form_qrcode.router)
 app.include_router(form_templates.router)
 app.include_router(form_webhook_receive.router)
+app.include_router(form_approval.router)
+app.include_router(department.router)
+app.include_router(sso.router)
+app.include_router(form_push.router)
 
 # 默认凭据只在开发环境安全：用默认值启动时打醒目警告
 if settings.jwt_secret == "dev-secret-change-me-in-production-please":

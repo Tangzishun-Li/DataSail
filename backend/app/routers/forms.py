@@ -855,6 +855,8 @@ def list_responses(
     # 新增分页（limit/offset 与 page/page_size 二选一，limit 优先）
     limit: int | None = Query(default=None, ge=1, le=100),
     offset: int | None = Query(default=None, ge=0),
+    # P9-5 部门筛选（NULL=全部；0=未关联部门）
+    department_id: int | None = Query(default=None, description="按部门筛选"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
     request: Request = None,  # type: ignore[assignment]
@@ -903,6 +905,10 @@ def list_responses(
     if status:
         query = query.filter(FormResponse.status == status)
 
+    # ── 按部门筛选（P9-5）──
+    if department_id is not None:
+        query = query.filter(FormResponse.department_id == department_id)
+
     # ── 时间范围筛选 ──
     if date_from:
         try:
@@ -950,6 +956,7 @@ def list_responses(
             "answers": display_answers,
             "files": r.files,
             "status": r.status,
+            "department_id": r.department_id,  # P9-5
             "created_at": r.created_at.isoformat(),
         }
         # 匿名模式（Run65 P6-1）：不暴露 IP/UA

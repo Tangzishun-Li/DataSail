@@ -4440,6 +4440,17 @@ function FormSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCf
         />
         <div className="mt-1 hint">安全沙箱表达式，True 保留该行</div>
       </Field>
+
+      {/* Phase 9-5：部门过滤 */}
+      <Field label="部门过滤" hint="仅读取指定部门的回复（留空=全部部门）">
+        <input
+          type="number"
+          value={cfg.department_id ?? ''}
+          placeholder="部门 ID（留空=全部）"
+          onChange={(e) => patchCfg({ department_id: e.target.value ? Number(e.target.value) : null })}
+          className="input w-full"
+        />
+      </Field>
     </>
   )
 }

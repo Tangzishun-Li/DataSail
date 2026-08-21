@@ -29,6 +29,15 @@ if TYPE_CHECKING:
     from .webhook_config import WebhookConfig
 
 
+# Re-export approval models so Base.metadata.create_all picks them up
+from .form_approval import (  # noqa: F401
+    FormApprovalChain,
+    FormApprovalRecord,
+    FormApprovalStep,
+    FormResponseApproval,
+)
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -85,6 +94,9 @@ class Form(Base):
     # P7-5 数据同步：一对一
     sync_config: Mapped["FormSyncConfig | None"] = relationship(
         back_populates="form", cascade="all, delete-orphan", uselist=False
+    )
+    push_configs: Mapped[list["FormPushConfig"]] = relationship(  # type: ignore[name-defined]
+        back_populates="form", cascade="all, delete-orphan"
     )
 
     __table_args__ = (
@@ -151,6 +163,10 @@ class FormResponse(Base):
     # JSON: {field_id: [file_ids]}
     files: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String(16), default="submitted", nullable=False)
+    # Phase 9-5：部门关联（可选，SSO 登录用户自动写入，匿名填写为 NULL）
+    department_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("departments.id"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
     processed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
