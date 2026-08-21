@@ -1508,6 +1508,40 @@ export const formApi = {
   /** 撤销分享链接（软删除） */
   revokeShare: (formId: number, shareId: number) =>
     api(`/api/forms/${formId}/shares/${shareId}`, { method: 'DELETE' }),
+
+  // ---------- P7-4 表单二维码 ----------
+
+  /** 获取单个表单 QR 码图片（PNG/SVG） */
+  getQrcodeUrl: (formId: number, params?: { size?: string; format?: string }) => {
+    const sp = new URLSearchParams()
+    if (params?.size) sp.set('size', params.size)
+    if (params?.format) sp.set('format', params.format)
+    const qs = sp.toString()
+    return `${apiBase}/api/forms/${formId}/qrcode${qs ? '?' + qs : ''}`
+  },
+
+  /** 获取单个表单 QR 码 Blob（用于自定义下载/预览） */
+  downloadQrcode: async (formId: number, params?: { size?: string; format?: string }) => {
+    const url = formApi.getQrcodeUrl(formId, params)
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${getToken()}` } })
+    if (!res.ok) throw new ApiError(res.status, res.statusText)
+    return res.blob()
+  },
+
+  /** 批量生成 QR 码 ZIP（含 index.html 打印页） */
+  downloadBatchQrcode: async (body: { form_ids: number[]; size?: string; format?: string; layout?: string }) => {
+    const res = await fetch(`${apiBase}/api/forms/qrcode/batch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` },
+      body: JSON.stringify(body),
+    })
+    if (!res.ok) {
+      let detail = res.statusText
+      try { detail = (await res.json()).detail || detail } catch { /* ignore */ }
+      throw new ApiError(res.status, detail)
+    }
+    return res.blob()
+  },
 }
 
 // ---------- Q1 告警推送配置（仅管理员；URL 脱敏回显，query token 不落地前端） ----------
