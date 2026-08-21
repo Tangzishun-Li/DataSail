@@ -2,10 +2,21 @@
 // 路由：/form/:token → FormFillPage
 // API：GET /form/{token} → 表单定义 | POST /form/{token}/responses → 提交回复
 // 渲染逻辑已提取到共享组件 FormPreview
+// P7-3：支持 ?embed=1 查询参数——隐藏品牌导航条/页脚，仅保留表单内容，
+//       并通过 postMessage 向父窗口发送高度变化 + 提交结果通知（iframe/SDK 嵌入用）
 import { useCallback, useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { getApiBase } from '../api/client'
 import FormPreview, { validate, splitIntoPages, evaluateConditions, detectLocale, type FormDefinition } from '../components/FormPreview'
+
+/** P7-3: 嵌入模式下向父窗口发消息（非嵌入/无父窗口时静默失败） */
+function postToParent(payload: Record<string, unknown>) {
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(payload, '*')
+    }
+  } catch { /* 跨域不可达时忽略 */ }
+}
 
 /* ── Logo（品牌一致性） ── */
 function Logo() {
@@ -43,11 +54,32 @@ export default function FormFillPage() {
   const [currentPage, setCurrentPage] = useState(0)
   const [locale, setLocale] = useState('zh')
 
+  // P7-3: ?embed=1 嵌入模式——隐藏品牌导航条，仅保留表单内容
+  const [embedMode, setEmbedMode] = useState(false)
+
+  // P7-3: 嵌入模式下内容高度变化时通知父窗口（iframe 高度自适应）
+  useEffect(() => {
+    if (!embedMode) return
+    let lastHeight = 0
+    const notify = () => {
+      const h = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight)
+      if (h !== lastHeight) {
+        lastHeight = h
+        postToParent({ type: 'ds-embed-height', height: h })
+      }
+    }
+    notify()
+    const observer = new ResizeObserver(notify)
+    observer.observe(document.body)
+    return () => observer.disconnect()
+  }, [embedMode, formDef, currentPage, submitted, error, loading])
+
   // P4-6: 从 URL 参数检测 locale
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     const urlLang = params.get('lang')
     if (urlLang) setLocale(urlLang)
+    if (params.get('embed')) setEmbedMode(true)
   }, [])
 
   // P4-6: 表单加载后根据 supported_languages 自动检测 locale
@@ -163,15 +195,19 @@ export default function FormFillPage() {
         let detail = res.statusText
         try {
           const j = await res.json()
-          detail = j.detail || j.message || detail
+          detail = typeof j.detail === 'string' ? j.detail : (j.detail?.errors?.join('；') || j.message || detail)
         } catch { /* ignore */ }
         if (res.status === 410) throw new Error('此表单已关闭')
         if (res.status === 429) throw new Error('提交过于频繁，请稍后再试')
         throw new Error(detail)
       }
       setSubmitted(true)
+      // P7-3: 通知父窗口提交成功（SDK onComplete 回调）
+      postToParent({ type: 'ds-form-submitted', response_id: null })
     } catch (err: any) {
       setSubmitError(err.message || '提交失败，请稍后重试')
+      // P7-3: 通知父窗口提交失败（SDK onError 回调）
+      postToParent({ type: 'ds-form-error', message: err.message || '提交失败，请稍后重试' })
     } finally {
       setSubmitting(false)
     }
@@ -229,6 +265,32 @@ export default function FormFillPage() {
   }
 
   // 正常表单 — FormPreview 负责全部渲染（字段、条件、分页、导航、提交按钮）
+  // P7-3: embed 模式隐藏品牌导航条，仅保留表单内容（透明背景适配宿主页面）
+  if (embedMode) {
+    return (
+      <div className="min-h-screen bg-transparent">
+        <main className="flex justify-center px-2 py-4">
+          <div className="w-full max-w-2xl">
+            <FormPreview
+              definition={formDef!}
+              answers={answers}
+              onAnswerChange={updateAnswer}
+              errors={errors}
+              currentPage={currentPage}
+              onPageChange={setCurrentPage}
+              onSubmit={handleSubmit}
+              submitting={submitting}
+              submitText={formDef?.layout?.submit_text || '提交'}
+              submitError={submitError}
+              locale={locale}
+              onLocaleChange={handleLocaleChange}
+            />
+          </div>
+        </main>
+      </div>
+    )
+  }
+
   return (
     <div className="flex min-h-screen flex-col bg-[var(--bg0)]">
       {/* 顶部品牌条 */}

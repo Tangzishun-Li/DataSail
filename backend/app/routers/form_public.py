@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form as FastAPIForm, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -1077,18 +1077,23 @@ _EMBED_JS = r"""\
     fetch(API+'/form/'+TOKEN+'/responses',{
       method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({answers:answers})
     }).then(function(r){
-      if(!r.ok) return r.json().then(function(j){throw new Error(j.detail||r.statusText)});
+      if(!r.ok) return r.json().then(function(j){throw new Error(typeof j.detail==='string'?j.detail:(j.detail&&j.detail.errors&&j.detail.errors.join('；'))||r.statusText)});
       return r.json();
-    }).then(function(){
+    }).then(function(resp){
       var msg=LAYOUT.success_message||'感谢您的填写！';
       document.getElementById('ds-embed').innerHTML=
         '<div class="ds-success"><div class="ds-success-icon"><svg width="28" height="28" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="#16a34a" stroke-width="2"/><path d="M8 12.5l2.5 2.5L16 9.5" stroke="#16a34a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>'
         +'<h2>提交成功</h2><p>'+esc(msg)+'</p></div>';
+      // P7-3: 通知父页面（SDK 的 onComplete 回调）
+      try{parent.postMessage({type:'ds-form-submitted',response_id:resp&&resp.id||null},'*')}catch(e){}
       notifyHeight();
     }).catch(function(err){
       btn.disabled=false;btn.textContent=SUBMIT_TEXT;
       var box=document.createElement('div');box.className='ds-error-box';box.textContent=err.message||'提交失败';
-      btn.parentNode.insertBefore(box,btn);notifyHeight();
+      btn.parentNode.insertBefore(box,btn);
+      // P7-3: 通知父页面（SDK 的 onError 回调）
+      try{parent.postMessage({type:'ds-form-error',message:err.message||'提交失败'},'*')}catch(e){}
+      notifyHeight();
     });
   };
 
@@ -1098,3 +1103,140 @@ _EMBED_JS = r"""\
 
   render();
 })();"""
+
+# ── JS SDK（P7-3：form/{token}/sdk.js 动态生成，自包含纯 JS 无框架依赖）──
+#
+# 使用方式：
+#   <div id="datasail-form"></div>
+#   <script src="https://your-host/form/{token}/sdk.js"></script>
+#   <script>DatasailForm.mount('#datasail-form', { height: 600 });</script>
+#
+# __TOKEN__ 由端点替换为当前表单 token；其余为静态代码。
+# mount()：在 selector 容器内创建 sandbox iframe 加载 /form/{token}/embed，
+# 监听 embed 页的 ds-embed-height 消息做高度自适应，提交成功后触发 onComplete。
+# unmount()：移除 iframe 与 message 监听。
+_SDK_JS = r"""\
+(function(){
+  'use strict';
+  var TOKEN = '__TOKEN__';
+  var ORIGIN = '__ORIGIN__';
+  var instances = {};
+  var seq = 0;
+
+  function resolveTarget(selector) {
+    if (typeof selector === 'string') return document.querySelector(selector);
+    return selector || null;
+  }
+
+  function handleMessage(event) {
+    var data = event.data;
+    if (!data || typeof data !== 'object') return;
+    // 找到发送消息的 iframe 对应的实例（embed 页只发 ds-embed-height / ds-form-submitted）
+    for (var key in instances) {
+      if (!Object.prototype.hasOwnProperty.call(instances, key)) continue;
+      var inst = instances[key];
+      if (event.source !== inst.iframe.contentWindow) continue;
+      if (data.type === 'ds-embed-height' && typeof data.height === 'number') {
+        if (inst.options.height) {
+          // 固定高度模式：不跟随内容高度
+        } else {
+          inst.iframe.style.height = (data.height + 8) + 'px';
+        }
+      } else if (data.type === 'ds-form-submitted') {
+        if (typeof inst.options.onComplete === 'function') {
+          try { inst.options.onComplete(data.response_id || null); } catch (e) {}
+        }
+      } else if (data.type === 'ds-form-error') {
+        if (typeof inst.options.onError === 'function') {
+          try { inst.options.onError(data.message || '提交失败'); } catch (e) {}
+        }
+      }
+      break;
+    }
+  }
+
+  window.DatasailForm = {
+    /** 在 selector 容器内嵌入表单 iframe。options: { height, onComplete, onError } */
+    mount: function(selector, options) {
+      var target = resolveTarget(selector);
+      if (!target) return null;
+      // 重复 mount 同一容器：先卸载旧实例
+      for (var key in instances) {
+        if (Object.prototype.hasOwnProperty.call(instances, key) && instances[key].container === target) {
+          this.unmount(selector);
+          break;
+        }
+      }
+      options = options || {};
+      var id = 'ds-form-' + (++seq);
+      var iframe = document.createElement('iframe');
+      iframe.id = id;
+      iframe.src = ORIGIN + '/form/' + encodeURIComponent(TOKEN) + '/embed';
+      iframe.setAttribute('title', 'DataSail Form');
+      iframe.setAttribute('frameborder', '0');
+      // sandbox：allow-scripts 运行表单脚本 + allow-same-origin 读取自身高度/提交 fetch；
+      // 不加 allow-top-navigation / allow-popups，嵌入方页面不被 iframe 操作。
+      iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+      iframe.style.width = '100%';
+      iframe.style.border = '0';
+      iframe.style.borderRadius = '8px';
+      iframe.style.background = 'transparent';
+      iframe.style.colorScheme = 'light';
+      if (options.height) {
+        iframe.style.height = (typeof options.height === 'number' ? options.height : parseInt(options.height, 10) || 600) + 'px';
+      } else {
+        iframe.style.height = '320px'; // 初始高度，收到 ds-embed-height 后自适应
+      }
+      target.innerHTML = '';
+      target.appendChild(iframe);
+
+      var inst = { id: id, container: target, iframe: iframe, options: options };
+      instances[id] = inst;
+      if (Object.keys(instances).length === 1) {
+        window.addEventListener('message', handleMessage, false);
+      }
+      return id;
+    },
+
+    /** 移除 selector（或容器元素）对应的 iframe 与事件监听。 */
+    unmount: function(selector) {
+      var target = resolveTarget(selector);
+      for (var key in instances) {
+        if (!Object.prototype.hasOwnProperty.call(instances, key)) continue;
+        var inst = instances[key];
+        if (!target || inst.container === target) {
+          if (inst.iframe.parentNode) inst.iframe.parentNode.removeChild(inst.iframe);
+          delete instances[key];
+        }
+      }
+      if (Object.keys(instances).length === 0) {
+        window.removeEventListener('message', handleMessage, false);
+      }
+    }
+  };
+})();"""
+
+
+@router.get("/{token}/sdk.js")
+def get_form_sdk(token: str, request: Request, db: Session = Depends(get_db)):
+    """动态生成自包含 JS SDK（P7-3）。
+
+    返回 Content-Type: application/javascript; charset=utf-8，
+    Cache-Control: public, max-age=3600（token 即密钥，缓存安全）。
+    未发布表单返回 410，无效 token 返回 404（与 embed 端点一致）。
+    """
+    share, form = _resolve_share(token, db)
+
+    # SDK 是公开分发物：未发布/已关闭的表单不应继续对外提供可嵌入代码
+    if form.status != "published":
+        raise HTTPException(status_code=410, detail="表单未发布或已关闭")
+
+    origin = str(request.base_url).rstrip("/")
+    js = _SDK_JS.replace("__TOKEN__", _js_str(token))
+    js = js.replace("__ORIGIN__", _js_str(origin))
+
+    return Response(
+        content=js,
+        media_type="application/javascript; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
