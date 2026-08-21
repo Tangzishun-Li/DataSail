@@ -1,8 +1,8 @@
 // Run65-P7-5：表单数据同步配置面板
 // 位置：编辑器右侧面板底部（表单设置区）
 import { useState, useEffect, useCallback } from 'react'
-import { formsApi } from '../../api/client'
-import { toast } from '../../lib/toast'
+import { formsApi } from '../api/client'
+import { toast } from '../lib/toast'
 
 interface SyncConfig {
   id: number
@@ -123,6 +123,36 @@ export default function FormSyncConfigPanel({ formId, fields }: Props) {
       toast.error(e?.message || '触发同步失败')
     } finally {
       setTriggering(false)
+    }
+  }
+
+  // P7-5 补充：测试连接（只读探活，不写数据）。未保存的配置先保存再测。
+  const [testing, setTesting] = useState(false)
+  const handleTestConnection = async () => {
+    setTesting(true)
+    try {
+      let cfg = config
+      if (!cfg) {
+        cfg = await formsApi.saveSyncConfig(formId, {
+          platform,
+          config_json: configJson,
+          field_mapping: fieldMapping,
+          enabled,
+          sync_interval_minutes: interval,
+        })
+        setConfig(cfg)
+      }
+      if (!cfg) return
+      const res = await formsApi.testSyncConnection(formId, cfg.id)
+      if (res.ok) {
+        toast.success(`连接成功：${res.detail || res.platform}`)
+      } else {
+        toast.error(`连接失败：${res.error || '未知错误'}`)
+      }
+    } catch (e: any) {
+      toast.error(e?.message || '测试连接失败')
+    } finally {
+      setTesting(false)
     }
   }
 
@@ -385,6 +415,17 @@ export default function FormSyncConfigPanel({ formId, fields }: Props) {
             >
               {saving ? '保存中...' : '保存配置'}
             </button>
+            <button
+              type="button"
+              onClick={handleTestConnection}
+              disabled={testing}
+              className="btn btn-ghost h-7 flex-1 text-[11px]"
+              title="测试目标平台连通性（只读探活）"
+            >
+              {testing ? '测试中...' : '测试连接'}
+            </button>
+          </div>
+          <div className="flex gap-2">
             <button
               type="button"
               onClick={handleTrigger}

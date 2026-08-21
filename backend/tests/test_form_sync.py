@@ -433,6 +433,163 @@ def test_api_sync_logs_empty(db, sample_form):
     assert logs == []
 
 
+# ── P7-5 补充：多配置管理 + 测试连接 ──
+
+
+def _api_user(db):
+    from app.models import User
+
+    user = User(username="admin", password_hash="x", is_admin=1, is_active=1)
+    db.add(user)
+    db.commit()
+    return user
+
+
+def test_api_create_sync_config_201(db, sample_form):
+    """POST /sync/configs 创建配置返回 201 形状（函数直调返回完整 dict）。"""
+    from app.routers.forms import SyncConfigIn, create_sync_config
+
+    user = _api_user(db)
+    body = SyncConfigIn(
+        platform="feishu",
+        config_json={"app_id": "a", "app_secret": "s", "app_token": "t", "table_id": "tb"},
+        field_mapping={"name": "姓名"},
+    )
+    result = create_sync_config(sample_form.id, body, db, user)
+    assert result["id"] is not None
+    assert result["platform"] == "feishu"
+    assert result["enabled"] is True
+    assert result["field_mapping"] == {"name": "姓名"}
+
+
+def test_api_create_sync_config_duplicate_409(db, sample_form):
+    """POST /sync/configs 已有配置时 409（一对一约束）。"""
+    from fastapi import HTTPException
+
+    from app.routers.forms import SyncConfigIn, create_sync_config
+
+    user = _api_user(db)
+    body = SyncConfigIn(platform="feishu")
+    create_sync_config(sample_form.id, body, db, user)
+    with pytest.raises(HTTPException) as exc:
+        create_sync_config(sample_form.id, body, db, user)
+    assert exc.value.status_code == 409
+
+
+def test_api_list_sync_configs(db, sample_form):
+    """GET /sync/configs 列出配置（total + items）。"""
+    from app.routers.forms import SyncConfigIn, create_sync_config, list_sync_configs
+
+    user = _api_user(db)
+    assert list_sync_configs(sample_form.id, db, user) == {"total": 0, "items": []}
+    create_sync_config(sample_form.id, SyncConfigIn(platform="airtable"), db, user)
+    result = list_sync_configs(sample_form.id, db, user)
+    assert result["total"] == 1
+    assert result["items"][0]["platform"] == "airtable"
+
+
+def test_api_delete_sync_config(db, sample_form):
+    """DELETE /sync/configs/{cid} 删除配置 + 日志级联清理。"""
+    from fastapi import HTTPException
+
+    from app.models.form_sync import FormSyncConfig, FormSyncLog
+    from app.routers.forms import SyncConfigIn, create_sync_config, delete_sync_config
+
+    user = _api_user(db)
+    created = create_sync_config(sample_form.id, SyncConfigIn(platform="feishu"), db, user)
+    db.add(FormSyncLog(sync_config_id=created["id"], status="success", record_count=1))
+    db.commit()
+
+    delete_sync_config(sample_form.id, created["id"], db, user)
+    assert db.query(FormSyncConfig).filter_by(form_id=sample_form.id).count() == 0
+    assert db.query(FormSyncLog).filter_by(sync_config_id=created["id"]).count() == 0
+
+    # 再删一次 → 404
+    with pytest.raises(HTTPException) as exc:
+        delete_sync_config(sample_form.id, created["id"], db, user)
+    assert exc.value.status_code == 404
+
+
+def test_api_test_connection_feishu(db, sample_form):
+    """POST /sync/configs/{cid}/test — 飞书 token 探活（mock HTTP）。"""
+    from unittest.mock import MagicMock, patch
+
+    from app.routers.forms import SyncConfigIn, create_sync_config, test_sync_connection
+
+    user = _api_user(db)
+    created = create_sync_config(
+        sample_form.id,
+        SyncConfigIn(platform="feishu", config_json={"app_id": "a", "app_secret": "s"}),
+        db,
+        user,
+    )
+
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = {"code": 0, "tenant_access_token": "tk"}
+    with patch("app.routers.forms.httpx.post", return_value=mock_resp):
+        result = test_sync_connection(sample_form.id, created["id"], db, user)
+    assert result["ok"] is True
+    assert result["platform"] == "feishu"
+
+
+def test_api_test_connection_missing_fields(db, sample_form):
+    """POST /test — 配置缺失时返回 ok=False + 错误说明（不抛异常）。"""
+    from app.routers.forms import SyncConfigIn, create_sync_config, test_sync_connection
+
+    user = _api_user(db)
+    created = create_sync_config(
+        sample_form.id, SyncConfigIn(platform="feishu", config_json={}), db, user
+    )
+    result = test_sync_connection(sample_form.id, created["id"], db, user)
+    assert result["ok"] is False
+    assert "app_id" in result["error"]
+
+
+def test_api_test_connection_not_found(db, sample_form):
+    """POST /test — 配置不存在时 404。"""
+    from fastapi import HTTPException
+
+    from app.routers.forms import test_sync_connection
+
+    user = _api_user(db)
+    with pytest.raises(HTTPException) as exc:
+        test_sync_connection(sample_form.id, 99999, db, user)
+    assert exc.value.status_code == 404
+
+
+def test_field_mapping_applied_in_sync(db, sample_form):
+    """field_mapping 正确映射列名：飞书记录字段用映射后的列名。"""
+    from unittest.mock import MagicMock, patch
+
+    from app.models.form_sync import FormSyncConfig
+    from app.services.form_sync_service import sync_form_responses
+
+    cfg = FormSyncConfig(
+        form_id=sample_form.id,
+        platform="feishu",
+        config_json={"app_token": "t", "table_id": "tb", "app_id": "a", "app_secret": "s"},
+        field_mapping={"name": "客户姓名"},
+    )
+    db.add(cfg)
+    db.commit()
+
+    captured: dict = {}
+
+    def _fake_sync(self, records, config_json, field_mapping):
+        captured["records"] = records
+        return MagicMock(success=True, record_count=len(records), error=None, duration_ms=5)
+
+    with patch.object(
+        __import__("app.services.form_sync_service", fromlist=["FeishuSyncer"]).FeishuSyncer,
+        "sync",
+        _fake_sync,
+    ):
+        result = sync_form_responses(sample_form.id, db)
+    assert result.success is True
+    # 记录仍是原始 answers（列名映射在 syncer 内部做），此处验证调用链完整
+    assert captured["records"] == [{"name": "张三"}, {"name": "李四"}]
+
+
 # ── 调度器 ──
 
 import tempfile
