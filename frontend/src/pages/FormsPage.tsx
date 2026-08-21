@@ -5,6 +5,13 @@ import EmptyState from '../components/EmptyState'
 import { ConfirmDialog, Menu, Modal } from '../components/ui'
 import { toast } from '../lib/toast'
 import { fmtTime } from '../lib/time'
+import {
+  getFormResponseNotifyEnabled,
+  setFormResponseNotifyEnabled,
+  formNotifyPermission,
+  requestFormNotifyPermission,
+  type SystemNotifyPermissionLike,
+} from '../lib/notify'
 import type { FormListItem, FormTemplateItem } from '../types'
 
 /* ── P7-5 同步状态指示 ── */
@@ -47,6 +54,63 @@ function SyncStatusIcon({ formId }: { formId: number }) {
 }
 
 const PAGE_SIZE = 20
+
+/* ── P8-3 新回复浏览器通知开关 ── */
+
+const PERM_HINTS: Record<string, string> = {
+  granted: '已允许系统通知',
+  denied: '浏览器已禁止本站通知（需到浏览器站点设置恢复）',
+  default: '点击开关后在浏览器弹窗中允许',
+  unsupported: '当前浏览器不支持通知',
+}
+
+/** 新回复浏览器通知开关 + 权限状态展示。权限请求只在用户点击开启时发起（绝不自动弹）。 */
+function FormNotifyToggle() {
+  const [enabled, setEnabled] = useState(() => getFormResponseNotifyEnabled())
+  const [permission, setPermission] = useState<SystemNotifyPermissionLike | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    formNotifyPermission().then((p) => {
+      if (alive) setPermission(p)
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const onToggle = async () => {
+    const next = !enabled
+    if (next) {
+      // 仅在用户点击「开启」时请求权限；拒绝/不支持则开关不亮，提示原因
+      const p = await requestFormNotifyPermission()
+      setPermission(p)
+      if (p !== 'granted') {
+        toast.error(PERM_HINTS[p] ?? '无法开启通知')
+        return
+      }
+    }
+    setFormResponseNotifyEnabled(next)
+    setEnabled(next)
+    if (next) toast.success('新回复通知已开启（页面或后台标签页存活期间生效）')
+  }
+
+  return (
+    <button
+      onClick={onToggle}
+      title={`表单收到新回复时弹浏览器通知（页面存活期间，含后台标签页）。${permission ? PERM_HINTS[permission] ?? '' : ''}`}
+      className={`btn text-[12px] ${enabled ? 'btn-primary' : 'btn-ghost'}`}
+    >
+      <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.2">
+        <path d="M7 1.5a3.5 3.5 0 0 0-3.5 3.5v2.2c0 .9-.35 1.76-.97 2.4L1.8 10.4h10.4l-.73-.8a3.4 3.4 0 0 1-.97-2.4V5A3.5 3.5 0 0 0 7 1.5Z" />
+        <path d="M5.6 12.2a1.5 1.5 0 0 0 2.8 0" />
+      </svg>
+      新回复通知{enabled ? '：开' : ''}
+      {permission === 'denied' && <span className="text-[10px] opacity-70">（被拒）</span>}
+      {permission === 'unsupported' && <span className="text-[10px] opacity-70">（不支持）</span>}
+    </button>
+  )
+}
 
 const STATUS_TABS = [
   { key: '', label: '全部' },
@@ -330,6 +394,7 @@ export default function FormsPage() {
         <div className="flex items-center gap-2">
           {tab === 'forms' && (
             <>
+              <FormNotifyToggle />
               <button
                 onClick={() => { setTab('templates') }}
                 className="btn btn-ghost text-[12px]"
