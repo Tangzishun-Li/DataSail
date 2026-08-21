@@ -2,10 +2,9 @@
 // 路由：/forms/qrcode → FormQrCodePage
 // 功能：批量选择表单 → 配置尺寸/格式/布局 → 实时预览 → 下载 ZIP / 打印
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { formApi, getApiBase, triggerBlobDownload } from '../api/client'
-import type { FormListItem } from '../types'
-import { Modal } from '../components/ui'
+import { formsApi, formApi, getApiBase, triggerBlobDownload } from '../../api/client'
+import type { FormListItem } from '../../types'
+import { Modal } from '../../components/ui'
 
 type QrFormat = 'png' | 'svg'
 type QrSize = 'small' | 'medium' | 'large'
@@ -15,7 +14,6 @@ const SIZE_LABELS: Record<QrSize, string> = { small: '小 (200px)', medium: '中
 const LAYOUT_LABELS: Record<QrLayout, string> = { grid: '网格 2x2', list: '列表 2 个/页' }
 
 export default function FormQrCodePage() {
-  const navigate = useNavigate()
   const [forms, setForms] = useState<FormListItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -27,7 +25,7 @@ export default function FormQrCodePage() {
   const [printOpen, setPrintOpen] = useState(false)
 
   useEffect(() => {
-    formApi.list({ page_size: 100 }).then(r => {
+    formsApi.list({ page_size: 100 }).then(r => {
       setForms(r.items)
       setLoading(false)
     }).catch(e => {
