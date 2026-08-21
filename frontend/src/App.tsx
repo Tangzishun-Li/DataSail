@@ -10,6 +10,14 @@ import NotificationCenter from './components/NotificationCenter'
 import BackendStatus from './components/BackendStatus'
 import NotFoundPage from './components/NotFoundPage'
 import { applyTheme, getThemePref } from './lib/theme'
+import { connectSse } from './lib/sse'
+import {
+  getFormResponseNotifyEnabled,
+  formNotifyPermission,
+  parseFormResponseEvent,
+  shouldNotifyFormResponse,
+  showFormResponseNotification,
+} from './lib/notify'
 import CommandPalette from './components/CommandPalette'
 import type { PaletteNavItem } from './components/CommandPalette'
 import { nodeSearchActive } from './components/FlowCanvas'
@@ -282,6 +290,40 @@ function Layout() {
   const location = useLocation()
   const me = getMe()
   const [aboutOpen, setAboutOpen] = useState(false)
+  /* P8-3 新回复浏览器通知：全局订阅 form_response.created（SSE 单连接）。
+     location 走 ref：门控读取最新路由但不触发 SSE 重连（重连会丢 last_event_id）。
+     开关/权限在事件到达时现读（用户中途开开关/授权立即生效，无需重建订阅）。 */
+  const locationRef = useRef(location)
+  useEffect(() => {
+    locationRef.current = location
+  }, [location])
+  useEffect(() => {
+    const dispose = connectSse((e) => {
+      const data = parseFormResponseEvent(e)
+      if (!data) return
+      void (async () => {
+        try {
+          const ctx = {
+            enabled: getFormResponseNotifyEnabled(),
+            permission: await formNotifyPermission(),
+            hidden: document.hidden,
+            onFormResponsesPage: /^\/forms\/\d+\/responses/.test(locationRef.current.pathname),
+            viewingFormId: Number(/^\/forms\/(\d+)\/responses/.exec(locationRef.current.pathname)?.[1]) || null,
+          }
+          if (!shouldNotifyFormResponse(ctx, data)) return
+          await showFormResponseNotification(data.form_id!, data, {
+            onActivate: (formId) => {
+              window.location.hash = `#/forms/${formId}/responses`
+            },
+          })
+        } catch {
+          /* 通知链路任何异常静默降级（不影响 SSE 主通道与其他消费方） */
+        }
+      })()
+    })
+    return dispose
+  }, [])
+
   /* H1：全局 ⌘K 命令面板开关（Layout 内注册 = 登录后任意页面可用；编辑器内同样生效） */
   const [paletteOpen, setPaletteOpen] = useState(false)
   const logout = () => {
