@@ -1,8 +1,9 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useParams, Link } from 'react-router-dom'
-import { formsApi, departmentsApi } from '../api/client'
+import { formsApi, departmentsApi, formAnomalyApi, type AnomalyItem } from '../api/client'
 import { connectSse, type SseEvent } from '../lib/sse'
 import EmptyState from '../components/EmptyState'
+import FormAnomalyBadge from '../components/FormAnomalyBadge'
 import { fmtTime } from '../lib/time'
 import { toast } from '../lib/toast'
 import type { FormListItem, FormResponseItem, FormFieldStats, DepartmentNode } from '../types'
@@ -632,6 +633,9 @@ export default function FormResponsesPage() {
   const [editingResponse, setEditingResponse] = useState<FormResponseItem | null>(null)
   const [deletingResponse, setDeletingResponse] = useState<FormResponseItem | null>(null)
   const [showBatchDelete, setShowBatchDelete] = useState(false)
+  // P10-4: 异常检测 state（扫描结果按 response_id 索引，命中行显示 badge）
+  const [anomalies, setAnomalies] = useState<Record<number, AnomalyItem>>({})
+  const [scanning, setScanning] = useState(false)
   // P5-2: filter state
   const [filters, setFilters] = useState<FilterState>({
     q: '',
@@ -794,6 +798,26 @@ export default function FormResponsesPage() {
       else next.add(id)
       return next
     })
+  }
+
+  // P10-4: 异常检测扫描（空 response_ids = 全量，上限 2000 条由后端控制）
+  const runAnomalyScan = async () => {
+    setScanning(true)
+    try {
+      const res = await formAnomalyApi.scan(formId)
+      const map: Record<number, AnomalyItem> = {}
+      for (const a of res.anomalies) map[a.response_id] = a
+      setAnomalies(map)
+      if (res.anomalies.length === 0) {
+        toast.info(`已扫描 ${res.scanned_count} 条回复，未发现异常`)
+      } else {
+        toast.success(`已扫描 ${res.scanned_count} 条回复，发现 ${res.anomalies.length} 条异常${res.ai_enabled ? '（AI 复核）' : ''}`)
+      }
+    } catch (e: any) {
+      toast.error(e?.message || '异常检测失败')
+    } finally {
+      setScanning(false)
+    }
   }
 
   const toggleSelectAll = () => {
@@ -965,6 +989,15 @@ export default function FormResponsesPage() {
         >
           📊 部门统计
         </Link>
+        {/* P10-4: 异常检测入口（扫描后命中行显示 badge） */}
+        <button
+          onClick={runAnomalyScan}
+          disabled={scanning || total === 0}
+          className="btn btn-ghost text-[12px] disabled:opacity-40"
+          title="本地规则检测异常回复（离群/垃圾/重复/刷票），已配置 AI 时自动二次复核"
+        >
+          {scanning ? '🔍 检测中…' : anomalies && Object.keys(anomalies).length > 0 ? `⚠️ 异常检测（${Object.keys(anomalies).length}）` : '🔍 异常检测'}
+        </button>
       </div>
 
       {/* Response list */}
@@ -1029,6 +1062,8 @@ export default function FormResponsesPage() {
                         部门#{r.department_id}
                       </span>
                     )}
+                    {/* P10-4: 异常检测命中 badge（hover/focus 展示 reasons） */}
+                    {anomalies[r.id] && <FormAnomalyBadge anomaly={anomalies[r.id]} />}
                   </div>
                   <span className="text-[11px] text-[var(--text-3)]">{fmtTime(r.created_at)}</span>
                 </button>

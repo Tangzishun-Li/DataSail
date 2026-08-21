@@ -1980,6 +1980,27 @@ export const approvalApi = {
     }),
 }
 
+/** Phase 10-4 异常回复检测 API */
+export interface AnomalyItem {
+  response_id: number
+  score: number
+  reasons: string[]
+  method: string[]
+}
+
+export interface AnomalyScanResult {
+  anomalies: AnomalyItem[]
+  scanned_count: number
+  ai_enabled: boolean
+}
+
+export const formAnomalyApi = {
+  scan: (formId: number, body: { response_ids?: number[] } = {}) =>
+    api<AnomalyScanResult>(`/api/forms/${formId}/responses/anomalies`, {
+      method: 'POST', body: JSON.stringify(body), timeoutMs: 60000,
+    }),
+}
+
 /** Phase 9-5 部门/组织架构 API */
 export const departmentsApi = {
   list: () => api<import('../types').DepartmentNode[]>('/api/departments'),
