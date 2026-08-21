@@ -157,6 +157,8 @@ class FormResponse(Base):
     # P5-6：归档标记（非空 = 已归档，查询默认排除）
     archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    # P8-2：客户端幂等键（离线提交队列重放去重；NULL = 非离线提交，存量库兼容）
+    client_nonce: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     # relationships
     form: Mapped[Form] = relationship(back_populates="responses")

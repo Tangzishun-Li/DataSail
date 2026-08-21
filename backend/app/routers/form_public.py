@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form as FastAPIForm, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form as FastAPIForm, HTTPException, Request, Response as FastAPIResponse, UploadFile
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -832,6 +832,7 @@ def submit_response(
     request: Request,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
+    _resp: FastAPIResponse = None,
 ):
     """提交表单回复（核心端点）。"""
     share, form = _resolve_share(token, db)
@@ -839,6 +840,20 @@ def submit_response(
 
     settings_data = form.settings or {}
     ip = request.client.host if request.client else ""
+
+    # ── P8-2: 幂等键重放保护（离线队列恢复联网后自动重放，同 key 返回首次结果） ──
+    idem_key = request.headers.get("x-idempotency-key", "").strip()[:64]
+    if idem_key:
+        existing = (
+            db.query(FormResponse)
+            .filter(FormResponse.form_id == form.id, FormResponse.client_nonce == idem_key)
+            .first()
+        )
+        if existing is not None:
+            # 重放：不新建、不重复计数/触发 Webhook，返回首次结果（200 区别于首提 201）
+            if _resp is not None:
+                _resp.status_code = 200
+            return {"id": existing.id, "created_at": existing.created_at.isoformat()}
 
     # ── P6-3: 频率限制（IP 级，per hour） ──
     rate_limit_per_ip = settings_data.get("rate_limit_per_ip", 0)
@@ -901,6 +916,7 @@ def submit_response(
     # 加密敏感字段（Run65 P6-4）
     computed_answers = encrypt_dict_answers(computed_answers, fields)
     # 保存回复（包含自动计算的 formula 值）
+    # P8-2: 记录幂等键（离线队列重放去重依据；无 key 时为 NULL，行为不变）
     response = FormResponse(
         form_id=form.id,
         share_token=token[:16],
@@ -909,6 +925,7 @@ def submit_response(
         respondent_info=respondent_info,
         answers=computed_answers,
         files=file_refs,
+        client_nonce=(idem_key or None),
     )
     db.add(response)
     db.commit()

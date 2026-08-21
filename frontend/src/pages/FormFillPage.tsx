@@ -4,10 +4,12 @@
 // 渲染逻辑已提取到共享组件 FormPreview
 // P7-3：支持 ?embed=1 查询参数——隐藏品牌导航条/页脚，仅保留表单内容，
 //       并通过 postMessage 向父窗口发送高度变化 + 提交结果通知（iframe/SDK 嵌入用）
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { getApiBase } from '../api/client'
 import { formCaptchaApi } from '../api/client'
+import * as offlineQueue from '../lib/offlineQueue'
+import { toast } from '../lib/toast'
 import FormPreview, { validate, splitIntoPages, evaluateConditions, detectLocale, type FormDefinition } from '../components/FormPreview'
 
 /** P7-3: 嵌入模式下向父窗口发消息（非嵌入/无父窗口时静默失败） */
@@ -64,6 +66,21 @@ function setupFormPwa(token: string) {
   } catch { /* 静默降级 */ }
 }
 
+/* ── P8-2: 网络类失败判定（离线入队条件） ── */
+
+/** fetch 层异常 = 断网/DNS/超时/连接被拒 → 可离线入队重试 */
+function isOfflineError(err: unknown): boolean {
+  return err instanceof TypeError || (err instanceof Error && err.name === 'AbortError')
+}
+
+/**
+ * HTTP 层网络类失败：5xx 服务端/网关不可用、0 无响应。
+ * 4xx（校验失败/表单关闭/限频）不属网络故障，不入队——重放也不会成功。
+ */
+function isNetworkClassFailure(status: number): boolean {
+  return status === 0 || status >= 500
+}
+
 /* ── Logo（品牌一致性） ── */
 function Logo() {
   return (
@@ -108,10 +125,63 @@ export default function FormFillPage() {
   // P7-3: ?embed=1 嵌入模式——隐藏品牌导航条，仅保留表单内容
   const [embedMode, setEmbedMode] = useState(false)
 
+  // P8-2: 离线提交队列——待同步数量 / 本页提交是否已离线入队 / 同步进行中
+  const [pendingCount, setPendingCount] = useState(() => offlineQueue.count())
+  const [queued, setQueued] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const syncRunningRef = useRef(false)
+
   // P8-1: PWA——移动端/standalone 时注入 manifest 并注册 Service Worker（失败静默降级）
   useEffect(() => {
     if (token) setupFormPwa(token)
   }, [token])
+
+  // P8-2: 待同步数量刷新（本页入队/清除后调用）
+  const refreshPending = useCallback(() => setPendingCount(offlineQueue.count()), [])
+
+  // P8-2: 重放离线队列——按入队顺序逐条提交；成功→toast「离线提交已同步」+清除条目；
+  // 仍失败（4xx 校验 / 429 限频 / 5xx）→保留条目下次再试；网络仍不可达→本轮终止
+  const syncPending = useCallback(async () => {
+    if (syncRunningRef.current || !navigator.onLine) return
+    syncRunningRef.current = true
+    setSyncing(true)
+    try {
+      for (const item of offlineQueue.list()) {
+        try {
+          const res = await fetch(`${getApiBase()}/form/${item.token}/responses`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Idempotency-Key': item.nonce },
+            body: JSON.stringify({ answers: item.answers, ...(item.files ? { files: item.files } : {}) }),
+          })
+          if (res.ok) {
+            offlineQueue.remove(item.nonce)
+            toast.success('离线提交已同步')
+          }
+        } catch {
+          break // 网络仍不可达：停止本轮，等下次 online 事件
+        }
+      }
+    } finally {
+      syncRunningRef.current = false
+      setSyncing(false)
+      const left = offlineQueue.count()
+      setPendingCount(left)
+      if (left === 0) setQueued(false) // 全部同步完成：撤掉黄条回到正常填写视图
+    }
+  }, [])
+
+  // P8-2: 恢复网络（window online）自动重放；storage 事件跟随其他标签页的队列变化
+  useEffect(() => {
+    refreshPending()
+    const onOnline = () => { void syncPending() }
+    const onStorage = () => refreshPending()
+    window.addEventListener('online', onOnline)
+    window.addEventListener('storage', onStorage)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('storage', onStorage)
+    }
+  }, [refreshPending, syncPending])
 
   // P7-3: 嵌入模式下内容高度变化时通知父窗口（iframe 高度自适应）
   useEffect(() => {
@@ -251,20 +321,25 @@ export default function FormFillPage() {
 
     setSubmitting(true)
     setSubmitError('')
+    // 只提交可见字段的答案（P8-2: 提到 try 外，离线入队与在线提交共用同一份）
+    const visibleIds = new Set(
+      (formDef.fields ?? [])
+        .filter((f) => f.visible !== false && evaluateConditions(f, answers))
+        .map((f) => f.id)
+    )
+    const visibleAnswers: Record<string, any> = {}
+    for (const [k, v] of Object.entries(answers)) {
+      if (visibleIds.has(k)) visibleAnswers[k] = v
+    }
+    // P8-2: 幂等键——每次点击提交生成新 nonce，网络失败入队后重放复用同一 nonce
+    const nonce = offlineQueue.makeNonce()
     try {
-      // 只提交可见字段的答案
-      const visibleIds = new Set(
-        (formDef.fields ?? [])
-          .filter((f) => f.visible !== false && evaluateConditions(f, answers))
-          .map((f) => f.id)
-      )
-      const visibleAnswers: Record<string, any> = {}
-      for (const [k, v] of Object.entries(answers)) {
-        if (visibleIds.has(k)) visibleAnswers[k] = v
-      }
       const res = await fetch(`${getApiBase()}/form/${token}/responses`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': nonce, // P8-2: 离线重放幂等
+        },
         body: JSON.stringify({
           answers: visibleAnswers,
           // P6-3: 验证码
@@ -277,6 +352,18 @@ export default function FormFillPage() {
           const j = await res.json()
           detail = typeof j.detail === 'string' ? j.detail : (j.detail?.errors?.join('；') || j.message || detail)
         } catch { /* ignore */ }
+        // P8-2: 网络类失败（超时/断网/网关 5xx）→ 先落地离线队列再提示
+        if (isNetworkClassFailure(res.status)) {
+          offlineQueue.add({
+            token,
+            answers: visibleAnswers,
+            created_at: Date.now(),
+            nonce,
+          })
+          setQueued(true)
+          postToParent({ type: 'ds-form-error', message: '网络异常，提交已保存待同步' })
+          return
+        }
         if (res.status === 410) throw new Error('此表单已关闭')
         if (res.status === 429) throw new Error('提交过于频繁，请稍后再试')
         throw new Error(detail)
@@ -285,6 +372,18 @@ export default function FormFillPage() {
       // P7-3: 通知父窗口提交成功（SDK onComplete 回调）
       postToParent({ type: 'ds-form-submitted', response_id: null })
     } catch (err: any) {
+      // P8-2: fetch 层异常（TypeError=断网/DNS/超时）→ 离线入队，数据不丢
+      if (isOfflineError(err)) {
+        offlineQueue.add({
+          token,
+          answers: visibleAnswers,
+          created_at: Date.now(),
+          nonce,
+        })
+        setQueued(true)
+        postToParent({ type: 'ds-form-error', message: '网络异常，提交已保存待同步' })
+        return
+      }
       setSubmitError(err.message || '提交失败，请稍后重试')
       // P7-3: 通知父窗口提交失败（SDK onError 回调）
       postToParent({ type: 'ds-form-error', message: err.message || '提交失败，请稍后重试' })
@@ -352,10 +451,25 @@ export default function FormFillPage() {
 
   // 正常表单 — FormPreview 负责全部渲染（字段、条件、分页、导航、提交按钮）
   // P7-3: embed 模式隐藏品牌导航条，仅保留表单内容（透明背景适配宿主页面）
-  if (embedMode) {
+  // P8-2: queued=true 时顶部黄条提示「已保存待同步」（覆盖 loading/error/submitted 之外的正常渲染路径）
+  if (queued) {
     return (
-      <div className="min-h-screen bg-transparent">
-        <main className="flex justify-center px-2 py-4">
+      <div className="flex min-h-screen flex-col bg-[var(--bg0)]">
+        <div className="flex items-start gap-2 border-b border-[#b45309]/30 bg-[#fbbf24]/15 px-4 py-3 text-[13px] text-[#fcd34d]">
+          <span aria-hidden>⚠️</span>
+          <span>
+            网络异常，提交已保存在本机（{pendingCount} 条离线提交待同步）。恢复网络后将自动上传，无需重新填写。
+          </span>
+          <button
+            type="button"
+            onClick={() => { void syncPending() }}
+            disabled={syncing || !navigator.onLine}
+            className="ml-auto shrink-0 rounded-md border border-[#b45309]/40 px-2 py-0.5 text-[12px] text-[#fcd34d] hover:bg-[#fbbf24]/20 disabled:opacity-50"
+          >
+            {syncing ? '同步中…' : '立即重试'}
+          </button>
+        </div>
+        <main className="flex flex-1 justify-center px-4 py-8 sm:px-6">
           <div className="w-full max-w-2xl">
             <FormPreview
               definition={formDef!}
@@ -376,6 +490,30 @@ export default function FormFillPage() {
       </div>
     )
   }
+
+  const embedView = (
+    <div className="min-h-screen bg-transparent">
+      <main className="flex justify-center px-2 py-4">
+        <div className="w-full max-w-2xl">
+          <FormPreview
+            definition={formDef!}
+            answers={answers}
+            onAnswerChange={updateAnswer}
+            errors={errors}
+            currentPage={currentPage}
+            onPageChange={setCurrentPage}
+            onSubmit={handleSubmit}
+            submitting={submitting}
+            submitText={formDef?.layout?.submit_text || '提交'}
+            submitError={submitError}
+            locale={locale}
+            onLocaleChange={handleLocaleChange}
+          />
+        </div>
+      </main>
+    </div>
+  )
+  if (embedMode) return embedView
 
   return (
     <div className="flex min-h-screen flex-col bg-[var(--bg0)]">

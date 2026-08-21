@@ -215,11 +215,20 @@ def test_daily_counts_and_avg_latency(client):
     flow_id = _make_flow(client, token)
     _make_webhook(client, token, flow_id)
     wid = _webhook_id(flow_id)
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
-    # 全部落在同一上海日（上海 09:00 UTC=上海 17:00；上海 10:00 UTC=18:00）
-    t1 = now.replace(hour=1, minute=0, second=0)  # 上海 09:00
-    t2 = now.replace(hour=2, minute=0, second=0)  # 上海 10:00
-    t3 = now.replace(hour=3, minute=0, second=0)  # 上海 11:00
+    # 全部落在同一上海日（上海 09:00 / 10:00 / 11:00）。
+    # 以上海「今天 00:00」为基准构造，而非 now.replace(hour=1..3)：后者在
+    # UTC≥16:00（上海已跨零点）时段会把种子落到上海昨日 → daily[-1] 断言失败
+    # （时区脆弱 flake，2026-08-21 P8-2 回归时发现并修复）。
+    sh_midnight_utc = (
+        datetime.now(timezone.utc)
+        .astimezone(ZoneInfo("Asia/Shanghai"))
+        .replace(hour=0, minute=0, second=0, microsecond=0)
+        .astimezone(timezone.utc)
+        .replace(tzinfo=None)
+    )
+    t1 = sh_midnight_utc + timedelta(hours=9)   # 上海 09:00
+    t2 = sh_midnight_utc + timedelta(hours=10)  # 上海 10:00
+    t3 = sh_midnight_utc + timedelta(hours=11)  # 上海 11:00
     _seed_deliveries(
         wid,
         [
