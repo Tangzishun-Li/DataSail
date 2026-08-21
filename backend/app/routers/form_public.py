@@ -14,11 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-<<<<<<< HEAD
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form as FastAPIForm, HTTPException, Request, UploadFile
-=======
-from fastapi import APIRouter, Depends, File, Form as FastAPIForm, HTTPException, Request, UploadFile
->>>>>>> data/t_3b62a8c1-p7-3-sdk
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
