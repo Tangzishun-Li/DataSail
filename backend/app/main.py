@@ -21,6 +21,7 @@ from .routers import (
     files,
     flows,
     form_public,
+    form_qrcode,
     form_templates,
     form_webhook_receive,
     forms,
@@ -96,6 +97,7 @@ app.include_router(testcases.router)
 app.include_router(webhooks.router)
 app.include_router(form_public.router)
 app.include_router(forms.router)
+app.include_router(form_qrcode.router)
 app.include_router(form_templates.router)
 app.include_router(form_webhook_receive.router)
 
