@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import addressData from '../data/china-addresses.json'
 import i18nLocales from '../data/i18n-locale.json'
+import { compressImage, formatSize, isImageFile } from '../lib/imageCompress'
 
 /* ── 类型定义 ── */
 
@@ -694,6 +695,156 @@ function MoneyField({ field, value, onChange, error, readOnly }: {
   )
 }
 
+/* ── P8-4: 文件字段（选择文件 + 移动端拍照 + 图片压缩 + 缩略图预览） ── */
+
+/** 已选文件条目：压缩后的 blob + 展示元数据 */
+interface PickedFile {
+  file: File
+  /** 压缩后的实际上传体；非图片/阈值内 = 原文件 */
+  blob: Blob
+  originalSize: number
+  compressedSize: number
+  compressed: boolean
+}
+
+function pickFiles(input: HTMLInputElement): void {
+  input.click()
+}
+
+function FileField({ field, value, onChange, error, readOnly }: {
+  field: FormField; value: PickedFile[]; onChange: (v: PickedFile[]) => void; error?: string; readOnly?: boolean
+}) {
+  const selectRef = useRef<HTMLInputElement>(null)
+  const cameraRef = useRef<HTMLInputElement>(null)
+  const [busy, setBusy] = useState(false)
+  const cfg = field.config || {}
+  const multiple = cfg.multiple === true
+  const maxFiles = Number(cfg.max_files) || (multiple ? 9 : 1)
+
+  const addFiles = useCallback(async (list: FileList | null) => {
+    if (!list || list.length === 0 || readOnly) return
+    setBusy(true)
+    try {
+      const picked: PickedFile[] = []
+      for (const raw of Array.from(list)) {
+        let entry: PickedFile = { file: raw, blob: raw, originalSize: raw.size, compressedSize: raw.size, compressed: false }
+        if (isImageFile(raw)) {
+          try {
+            const r = await compressImage(raw, { maxEdge: 1600, quality: 0.8, thresholdKB: 500 })
+            entry = { file: raw, blob: r.blob, originalSize: r.originalSize, compressedSize: r.compressedSize, compressed: r.compressedSize < r.originalSize }
+          } catch { /* 压缩失败用原文件 */ }
+        }
+        picked.push(entry)
+      }
+      onChange(multiple ? [...(value ?? []), ...picked].slice(0, maxFiles) : picked.slice(0, 1))
+    } finally {
+      setBusy(false)
+    }
+  }, [readOnly, value, multiple, maxFiles, onChange])
+
+  const removeAt = useCallback((idx: number) => {
+    if (readOnly) return
+    const next = (value ?? []).filter((_, i) => i !== idx)
+    onChange(next)
+  }, [readOnly, value, onChange])
+
+  return (
+    <div>
+      {!readOnly && (
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => pickFiles(selectRef.current!)}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 py-2 text-[13px] text-[var(--text-2)] transition-all duration-150 hover:border-[var(--border-strong)] hover:text-[var(--text)] active:scale-[0.98] disabled:opacity-60"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden>
+              <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            选择文件
+          </button>
+          {/* 拍照按钮：仅触屏设备显示（移动端直接唤起后置相机） */}
+          {'ontouchstart' in window && (
+            <button
+              type="button"
+              onClick={() => pickFiles(cameraRef.current!)}
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent)] bg-[var(--accent-soft)] px-3 py-2 text-[13px] font-medium text-[var(--accent)] transition-all duration-150 hover:bg-[var(--accent)] hover:text-white active:scale-[0.98] disabled:opacity-60"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden>
+                <path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                <circle cx="12" cy="13" r="4" stroke="currentColor" strokeWidth="1.8" />
+              </svg>
+              拍照
+            </button>
+          )}
+          {busy && <span className="self-center text-[12px] text-[var(--text-3)]">处理中…</span>}
+        </div>
+      )}
+      {/* 隐藏 input：普通选择 + 相机捕获 */}
+      <input ref={selectRef} type="file" accept={cfg.accept || undefined} multiple={multiple} className="hidden"
+        onChange={(e) => { addFiles(e.target.files); e.target.value = '' }} />
+      <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden"
+        onChange={(e) => { addFiles(e.target.files); e.target.value = '' }} />
+
+      {/* 已选文件列表：缩略图预览 + 压缩前后体积 + 移除重选 */}
+      {(value ?? []).length > 0 && (
+        <div className="mt-3 flex flex-col gap-2">
+          {value.map((item, idx) => (
+            <FileItemThumb key={`${item.file.name}-${idx}`} item={item} onRemove={() => removeAt(idx)} />
+          ))}
+        </div>
+      )}
+      {error && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{error}</p>}
+    </div>
+  )
+}
+
+/** 单个已选文件的缩略图行 */
+function FileItemThumb({ item, onRemove }: { item: PickedFile; onRemove: () => void }) {
+  const isImg = isImageFile(item.file) || (item.blob.type || '').startsWith('image/')
+  const [thumbUrl, setThumbUrl] = useState('')
+
+  useEffect(() => {
+    if (!isImg) return
+    const url = URL.createObjectURL(item.blob)
+    setThumbUrl(url)
+    return () => URL.revokeObjectURL(url)
+  }, [isImg, item.blob])
+
+  return (
+    <div className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--bg2)] p-2">
+      <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-md bg-[var(--bg-input)]">
+        {isImg && thumbUrl ? (
+          <img src={thumbUrl} alt={item.file.name} className="h-full w-full object-cover" />
+        ) : (
+          <span className="text-[10px] font-medium text-[var(--text-3)]">
+            {(item.file.name.split('.').pop() || '?').toUpperCase().slice(0, 4)}
+          </span>
+        )}
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[12px] text-[var(--text)]">{item.file.name}</p>
+        <p className="mt-0.5 text-[11px] text-[var(--text-3)]">
+          {item.compressed
+            ? `${formatSize(item.originalSize)} → ${formatSize(item.compressedSize)}（已压缩）`
+            : formatSize(item.compressedSize)}
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={onRemove}
+        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-3)] transition-colors hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+        aria-label="移除"
+      >
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none">
+          <path d="M18 6L6 18M6 6l12 12" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+        </svg>
+      </button>
+    </div>
+  )
+}
+
 /* ── 字段路由：type → 组件 ── */
 
 function FieldRenderer({ field, value, onChange, error, readOnly }: {
@@ -736,6 +887,8 @@ function FieldRenderer({ field, value, onChange, error, readOnly }: {
       return <SignatureField field={field} value={value ?? ''} onChange={onChange} error={error} readOnly={readOnly} />
     case 'money':
       return <MoneyField field={field} value={value ?? ''} onChange={onChange} error={error} readOnly={readOnly} />
+    case 'file':
+      return <FileField field={field} value={value ?? []} onChange={onChange} error={error} readOnly={readOnly} />
     default:
       return <TextField field={field} value={value ?? ''} onChange={onChange} error={error} readOnly={readOnly} />
   }
@@ -853,6 +1006,15 @@ export function validate(fields: FormField[], answers: Record<string, any>): Fie
         if (isNaN(n)) { errors[f.id] = '请输入有效金额'; break }
         if (cfg.min !== undefined && n < Number(cfg.min)) errors[f.id] = `最小金额为 ${cfg.min}`
         else if (cfg.max !== undefined && n > Number(cfg.max)) errors[f.id] = `最大金额为 ${cfg.max}`
+        break
+      }
+      case 'file': {
+        const files = (v as unknown[]) || []
+        if (cfg.min_files && files.length < cfg.min_files) {
+          errors[f.id] = `至少上传 ${cfg.min_files} 个文件`
+        } else if (cfg.max_files && files.length > cfg.max_files) {
+          errors[f.id] = `最多上传 ${cfg.max_files} 个文件`
+        }
         break
       }
     }
@@ -1000,7 +1162,7 @@ export default function FormPreview({
   const [internalAnswers, setInternalAnswers] = useState<Record<string, any>>(() => {
     const init: Record<string, any> = {}
     for (const f of definition.fields ?? []) {
-      if (f.type === 'multiselect' || f.type === 'checkbox') init[f.id] = []
+      if (f.type === 'multiselect' || f.type === 'checkbox' || f.type === 'file') init[f.id] = []
       else if (f.type === 'rating') init[f.id] = 0
       else init[f.id] = ''
     }

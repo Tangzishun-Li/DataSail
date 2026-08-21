@@ -246,7 +246,7 @@ export default function FormFillPage() {
           // 初始化答案
           const init: Record<string, any> = {}
           for (const f of data.fields ?? []) {
-            if (f.type === 'multiselect' || f.type === 'checkbox') init[f.id] = []
+            if (f.type === 'multiselect' || f.type === 'checkbox' || f.type === 'file') init[f.id] = []
             else if (f.type === 'rating') init[f.id] = 0
             else init[f.id] = ''
           }
@@ -294,6 +294,26 @@ export default function FormFillPage() {
     })
   }, [])
 
+  // P8-4: 上传单个文件到 /form/{token}/upload，返回 file_id
+  const uploadOneFile = useCallback(async (fieldId: string, blob: Blob, filename: string): Promise<number> => {
+    const fd = new FormData()
+    // 压缩产物是 JPEG blob（无文件名），统一按 .jpg 命名；原文件保留原名
+    const uploadName = blob instanceof File ? blob.name : filename.replace(/\.[^.]*$/, '') + '.jpg'
+    fd.append('file', blob, uploadName)
+    fd.append('field_id', fieldId)
+    const res = await fetch(`${getApiBase()}/form/${token}/upload`, { method: 'POST', body: fd })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        const j = await res.json()
+        detail = typeof j.detail === 'string' ? j.detail : detail
+      } catch { /* ignore */ }
+      throw new Error(`文件上传失败：${detail}`)
+    }
+    const data = await res.json()
+    return data.file_id
+  }, [token])
+
   const handleSubmit = useCallback(async () => {
     if (!formDef || !token) return
     // 校验所有页
@@ -333,7 +353,41 @@ export default function FormFillPage() {
     }
     // P8-2: 幂等键——每次点击提交生成新 nonce，网络失败入队后重放复用同一 nonce
     const nonce = offlineQueue.makeNonce()
+    // P8-4×P8-2 集成：file 引用提到 try 外，离线入队路径也能携带（重放不丢附件）
+    const fileRefs: Record<string, number[]> = {}
+    // 入队前把可能残留的 Blob 值替换为文件名摘要（Blob 进 JSON.stringify 会变成 {}）
+    const queueSubmission = () => {
+      const safeAnswers: Record<string, any> = {}
+      for (const [k, v] of Object.entries(visibleAnswers)) {
+        if (Array.isArray(v) && v.some((p) => p && typeof p === 'object' && 'blob' in p)) {
+          safeAnswers[k] = v.map((p: any) => p?.file?.name ?? '附件')
+        } else {
+          safeAnswers[k] = v
+        }
+      }
+      offlineQueue.add({
+        token,
+        answers: safeAnswers,
+        ...(Object.keys(fileRefs).length > 0 ? { files: fileRefs } : {}),
+        created_at: Date.now(),
+        nonce,
+      })
+    }
     try {
+      // P8-4: file 字段值是 PickedFile[]（含 Blob），不能直接 JSON 序列化——
+      // 先逐个上传拿 file_id，再以 {field_id: [file_id]} 形式随提交引用
+      for (const f of formDef.fields ?? []) {
+        if (f.type !== 'file' || !visibleIds.has(f.id)) continue
+        const picked = (answers[f.id] ?? []) as Array<{ blob: Blob; file: File }>
+        if (picked.length === 0) continue
+        const ids: number[] = []
+        for (const p of picked) {
+          ids.push(await uploadOneFile(f.id, p.blob, p.file.name))
+        }
+        fileRefs[f.id] = ids
+        // answers 里只留文件名摘要，避免 Blob 进入 JSON 序列化
+        delete visibleAnswers[f.id]
+      }
       const res = await fetch(`${getApiBase()}/form/${token}/responses`, {
         method: 'POST',
         headers: {
@@ -342,6 +396,7 @@ export default function FormFillPage() {
         },
         body: JSON.stringify({
           answers: visibleAnswers,
+          ...(Object.keys(fileRefs).length > 0 ? { files: fileRefs } : {}),
           // P6-3: 验证码
           ...((formDef as any)?.require_captcha ? { captcha_id: captchaId, captcha_answer: captchaAnswer } : {}),
         }),
@@ -354,12 +409,7 @@ export default function FormFillPage() {
         } catch { /* ignore */ }
         // P8-2: 网络类失败（超时/断网/网关 5xx）→ 先落地离线队列再提示
         if (isNetworkClassFailure(res.status)) {
-          offlineQueue.add({
-            token,
-            answers: visibleAnswers,
-            created_at: Date.now(),
-            nonce,
-          })
+          queueSubmission()
           setQueued(true)
           postToParent({ type: 'ds-form-error', message: '网络异常，提交已保存待同步' })
           return
@@ -374,12 +424,7 @@ export default function FormFillPage() {
     } catch (err: any) {
       // P8-2: fetch 层异常（TypeError=断网/DNS/超时）→ 离线入队，数据不丢
       if (isOfflineError(err)) {
-        offlineQueue.add({
-          token,
-          answers: visibleAnswers,
-          created_at: Date.now(),
-          nonce,
-        })
+        queueSubmission()
         setQueued(true)
         postToParent({ type: 'ds-form-error', message: '网络异常，提交已保存待同步' })
         return
@@ -390,7 +435,7 @@ export default function FormFillPage() {
     } finally {
       setSubmitting(false)
     }
-  }, [formDef, token, answers, captchaId, captchaAnswer])
+  }, [formDef, token, answers, captchaId, captchaAnswer, uploadOneFile])
 
   /* ── 渲染 ── */
 
