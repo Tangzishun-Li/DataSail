@@ -652,3 +652,14 @@ class AppSetting(Base):
 
 # ── Run65 收集模块（Form Collection）──
 from .forms import Form, FormFile, FormResponse, FormShare, FormTemplate  # noqa: E402, F401
+from .api_key import FormApiKey  # noqa: E402, F401
+
+# ── P5-4 表单 Webhook 回调 ──
+from .webhook_config import WebhookConfig  # noqa: E402, F401
+
+# ── Run65-P6-5 表单审计日志 ──
+from .audit_log import FormAuditLog  # noqa: E402, F401
+
+# ── P7-2 入站 Webhook 映射 / P7-5 外部同步配置 ──
+from .form_webhook import ExternalFormMapping  # noqa: E402, F401
+from .form_sync import FormSyncConfig, FormSyncLog  # noqa: E402, F401

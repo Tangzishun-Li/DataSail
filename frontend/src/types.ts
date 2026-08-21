@@ -718,6 +718,18 @@ export interface AuditLogItem {
   created_at: string | null
 }
 
+/** P6-5: 表单操作审计日志项 */
+export interface FormAuditLogItem {
+  id: number
+  form_id: number | null
+  user_id: number | null
+  username: string
+  action: string
+  detail: Record<string, any>
+  ip_address: string
+  created_at: string | null
+}
+
 /** 操作 → 中文标签（与后端 action 取值对齐） */
 export const AUDIT_ACTION_LABEL: Record<string, string> = {
   login: '登录',
@@ -739,6 +751,14 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   open_doc: '开放端口文档',
   audit_purge: '清理审计',
   file_cleanup: '清理无引用文件',
+  // P6-5: 表单操作审计
+  created: '创建表单',
+  published: '发布表单',
+  closed: '关闭表单',
+  reopened: '重新打开',
+  deleted: '删除表单',
+  viewed_responses: '查看回复',
+  exported: '导出数据',
 }
 
 /** 资源类型 → 中文标签（与后端 resource_type 取值对齐） */
@@ -1204,6 +1224,21 @@ export interface FormTemplateItem {
   created_at: string | null
 }
 
+/** P5-4: 表单 Webhook 回调配置 */
+export interface WebhookConfigItem {
+  id: number
+  form_id: number
+  url: string
+  method: string
+  headers: Record<string, string>
+  secret_configured: boolean
+  secret_prefix: string | null
+  enabled: boolean
+  retry_count: number
+  created_at: string | null
+  updated_at: string | null
+}
+
 export interface FormShareItem {
   id: number
   token_prefix: string
@@ -1241,4 +1276,62 @@ export interface FormTemplateItem {
   icon: string
   field_count: number
   is_system: boolean
+}
+
+/* ── P5-1 Analytics types ── */
+
+export interface AnalyticsTrendItem {
+  date: string
+  count: number
+}
+
+export interface AnalyticsTrendsResponse {
+  form_id: number
+  total: number
+  range_days: number
+  trends: AnalyticsTrendItem[]
+}
+
+export interface AnalyticsFieldItem {
+  id: string
+  label: string
+  type: string
+  answered?: number
+  distribution?: Record<string, number>
+  stats?: { min: number; max: number; avg: number; median: number; count: number }
+  top?: { value: string; count: number }[]
+}
+
+export interface AnalyticsFieldsResponse {
+  form_id: number
+  total_responses: number
+  fields: AnalyticsFieldItem[]
+}
+
+export interface AnalyticsExportResponse {
+  form_id: number
+  form_name: string
+  form_title: string
+  generated_at: string
+  range_days: number
+  summary: { total_responses: number; total_trend_count: number }
+  trends: AnalyticsTrendItem[]
+  fields: AnalyticsFieldItem[]
+}
+
+/** P5-5：表单数据开放 API Key */
+export interface FormApiKeyItem {
+  id: number
+  name: string
+  key_prefix: string
+  form_id: number
+  expires_at: string | null
+  enabled: boolean
+  created_at: string
+  last_used_at: string | null
+}
+
+/** P5-5：创建表单 API Key 返回（含明文 key，仅显示一次） */
+export interface FormApiKeyCreated extends FormApiKeyItem {
+  key: string
 }

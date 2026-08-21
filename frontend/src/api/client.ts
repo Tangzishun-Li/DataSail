@@ -26,6 +26,13 @@ import type {
   FormTemplateItem,
   FormResponseItem,
   FormStatsResponse,
+  AnalyticsTrendsResponse,
+  AnalyticsFieldsResponse,
+  AnalyticsExportResponse,
+  FormApiKeyItem,
+  FormApiKeyCreated,
+  WebhookConfigItem,
+  FormAuditLogItem,
   SecuritySettings,
   SessionSettings,
   ScheduleRun,
@@ -1508,6 +1515,40 @@ export const formApi = {
   /** 撤销分享链接（软删除） */
   revokeShare: (formId: number, shareId: number) =>
     api(`/api/forms/${formId}/shares/${shareId}`, { method: 'DELETE' }),
+
+  // ---------- P7-4 表单二维码 ----------
+
+  /** 获取单个表单 QR 码图片（PNG/SVG） */
+  getQrcodeUrl: (formId: number, params?: { size?: string; format?: string }) => {
+    const sp = new URLSearchParams()
+    if (params?.size) sp.set('size', params.size)
+    if (params?.format) sp.set('format', params.format)
+    const qs = sp.toString()
+    return `${apiBase}/api/forms/${formId}/qrcode${qs ? '?' + qs : ''}`
+  },
+
+  /** 获取单个表单 QR 码 Blob（用于自定义下载/预览） */
+  downloadQrcode: async (formId: number, params?: { size?: string; format?: string }) => {
+    const url = formApi.getQrcodeUrl(formId, params)
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${getToken()}` } })
+    if (!res.ok) throw new ApiError(res.status, res.statusText)
+    return res.blob()
+  },
+
+  /** 批量生成 QR 码 ZIP（含 index.html 打印页） */
+  downloadBatchQrcode: async (body: { form_ids: number[]; size?: string; format?: string; layout?: string }) => {
+    const res = await fetch(`${apiBase}/api/forms/qrcode/batch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` },
+      body: JSON.stringify(body),
+    })
+    if (!res.ok) {
+      let detail = res.statusText
+      try { detail = (await res.json()).detail || detail } catch { /* ignore */ }
+      throw new ApiError(res.status, detail)
+    }
+    return res.blob()
+  },
 }
 
 // ---------- Q1 告警推送配置（仅管理员；URL 脱敏回显，query token 不落地前端） ----------
@@ -1647,23 +1688,185 @@ export const formsApi = {
     api<{ items: FormShareItem[] }>(`/api/forms/${id}/shares`),
   revokeShare: (id: number, shareId: number) =>
     api<void>(`/api/forms/${id}/shares/${shareId}`, { method: 'DELETE' }),
-  listResponses: (id: number, params?: { page?: number; page_size?: number }) => {
+  listResponses: (id: number, params?: {
+    page?: number
+    page_size?: number
+    q?: string
+    status?: string
+    date_from?: string
+    date_to?: string
+    limit?: number
+    offset?: number
+    fieldFilters?: Record<string, string>
+  }) => {
     const sp = new URLSearchParams()
     if (params?.page) sp.set('page', String(params.page))
     if (params?.page_size) sp.set('page_size', String(params.page_size))
+    if (params?.q) sp.set('q', params.q)
+    if (params?.status) sp.set('status', params.status)
+    if (params?.date_from) sp.set('date_from', params.date_from)
+    if (params?.date_to) sp.set('date_to', params.date_to)
+    if (params?.limit != null) sp.set('limit', String(params.limit))
+    if (params?.offset != null) sp.set('offset', String(params.offset))
+    // field_<field_id> 精确匹配
+    if (params?.fieldFilters) {
+      for (const [fieldId, value] of Object.entries(params.fieldFilters)) {
+        if (value) sp.set(`field_${fieldId}`, value)
+      }
+    }
     const qs = sp.toString()
-    return api<{ total: number; items: FormResponseItem[] }>(`/api/forms/${id}/responses${qs ? '?' + qs : ''}`)
+    return api<{ total: number; items: FormResponseItem[]; meta: { total_count: number; limit: number; offset: number } }>(
+      `/api/forms/${id}/responses${qs ? '?' + qs : ''}`,
+    )
   },
   exportCsvUrl: (id: number) => `${apiBase}/api/forms/${id}/responses/export?format=csv`,
   getStats: (id: number) => api<FormStatsResponse>(`/api/forms/${id}/responses/stats`),
+  editResponse: (formId: number, responseId: number, body: { answers: Record<string, any> }) =>
+    api<{ id: number; answers: Record<string, any>; status: string; created_at: string }>(
+      `/api/forms/${formId}/responses/${responseId}`,
+      { method: 'PUT', body: JSON.stringify(body) },
+    ),
+  deleteResponse: (formId: number, responseId: number) =>
+    api<{ id: number; deleted: boolean }>(
+      `/api/forms/${formId}/responses/${responseId}`,
+      { method: 'DELETE' },
+    ),
+  batchDeleteResponses: (formId: number, responseIds: number[]) =>
+    api<{ deleted_count: number; failed_ids: number[] }>(
+      `/api/forms/${formId}/responses/batch-delete`,
+      { method: 'POST', body: JSON.stringify({ response_ids: responseIds }) },
+    ),
   saveAsTemplate: (id: number, body: { name: string; description?: string }) =>
     api<{ id: number; name: string; description: string; is_system: boolean }>(
       `/api/forms/${id}/save-as-template`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
+  /** P5-6: 归档旧回复 */
+  archive: (id: number, body: { date_before: string; cleanup?: boolean }) =>
+    api<{ archived_count: number; file_path: string; deleted_count?: number }>(
+      `/api/forms/${id}/archive`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  listArchives: (id: number) =>
+    api<{ items: Array<{ filename: string; size: number; archived_at: string; count: number }> }>(
+      `/api/forms/${id}/archives`,
+    ),
+  deleteArchive: (id: number, filename: string) =>
+    api<void>(`/api/forms/${id}/archives/${filename}`, { method: 'DELETE' }),
+  /* ── P5-1 Analytics ── */
+  analyticsTrends: (id: number, params?: { days?: number }) => {
+    const sp = new URLSearchParams()
+    if (params?.days) sp.set('days', String(params.days))
+    const qs = sp.toString()
+    return api<AnalyticsTrendsResponse>(`/api/forms/${id}/analytics/trends${qs ? '?' + qs : ''}`)
+  },
+  analyticsFields: (id: number) =>
+    api<AnalyticsFieldsResponse>(`/api/forms/${id}/analytics/fields`),
+  analyticsExport: (id: number, params?: { days?: number }) => {
+    const sp = new URLSearchParams()
+    if (params?.days) sp.set('days', String(params.days))
+    const qs = sp.toString()
+    return api<AnalyticsExportResponse>(`/api/forms/${id}/analytics/export${qs ? '?' + qs : ''}`)
+  },
+  // P5-4: Webhook 回调配置
+  listWebhooks: (id: number) =>
+    api<{ items: WebhookConfigItem[] }>(`/api/forms/${id}/webhooks`),
+  createWebhook: (id: number, body: { url: string; method?: string; headers?: Record<string, string>; secret?: string; enabled?: boolean; retry_count?: number }) =>
+    api<WebhookConfigItem>(`/api/forms/${id}/webhooks`, { method: 'POST', body: JSON.stringify(body) }),
+  updateWebhook: (id: number, whId: number, body: Record<string, any>) =>
+    api<WebhookConfigItem>(`/api/forms/${id}/webhooks/${whId}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteWebhook: (id: number, whId: number) =>
+    api<void>(`/api/forms/${id}/webhooks/${whId}`, { method: 'DELETE' }),
+  testWebhook: (id: number, whId: number) =>
+    api<{ success: boolean; status_code: number; detail: string; attempts: number }>(
+      `/api/forms/${id}/webhooks/${whId}/test`,
+      { method: 'POST' },
+    ),
+  /** P6-2：表单数据保留清理（按各表单 retention_days 策略自动清理过期回复） */
+  retentionCleanup: () => api<{ deleted: number }>('/api/forms/retention/cleanup', { method: 'POST' }),
+
+  // ── P7-5 数据同步 ──
+  getSyncConfig: (id: number) =>
+    api<{
+      id: number; form_id: number; platform: string; config_json: Record<string, any>;
+      field_mapping: Record<string, string>; enabled: boolean; sync_interval_minutes: number;
+      last_synced_at: string | null; last_sync_status: string | null; last_sync_count: number;
+    } | null>(`/api/forms/${id}/sync-config`),
+  saveSyncConfig: (id: number, body: {
+    platform: string; config_json: Record<string, any>; field_mapping: Record<string, string>;
+    enabled: boolean; sync_interval_minutes: number;
+  }) =>
+    api<{
+      id: number; form_id: number; platform: string; config_json: Record<string, any>;
+      field_mapping: Record<string, string>; enabled: boolean; sync_interval_minutes: number;
+      last_synced_at: string | null; last_sync_status: string | null; last_sync_count: number;
+    }>(`/api/forms/${id}/sync-config`, { method: 'PUT', body: JSON.stringify(body) }),
+  triggerSync: (id: number) =>
+    api<{ success: boolean; record_count: number; error: string | null; duration_ms: number }>(
+      `/api/forms/${id}/sync/trigger`, { method: 'POST' },
+    ),
+  getSyncLogs: (id: number, limit = 20) =>
+    api<Array<{
+      id: number; status: string; record_count: number; error_message: string | null;
+      duration_ms: number; created_at: string;
+    }>>(`/api/forms/${id}/sync/logs?limit=${limit}`),
+  // ── P7-5 补充：多配置管理 + 测试连接 ──
+  listSyncConfigs: (id: number) =>
+    api<{ total: number; items: Array<Record<string, any>> }>(`/api/forms/${id}/sync/configs`),
+  createSyncConfig: (id: number, body: {
+    platform: string; config_json: Record<string, any>; field_mapping: Record<string, string>;
+    enabled: boolean; sync_interval_minutes: number;
+  }) =>
+    api<Record<string, any>>(`/api/forms/${id}/sync/configs`, { method: 'POST', body: JSON.stringify(body) }),
+  deleteSyncConfig: (id: number, configId: number) =>
+    api<void>(`/api/forms/${id}/sync/configs/${configId}`, { method: 'DELETE' }),
+  testSyncConnection: (id: number, configId: number) =>
+    api<{ platform: string; ok: boolean; detail?: string; error?: string }>(
+      `/api/forms/${id}/sync/configs/${configId}/test`, { method: 'POST' },
+    ),
+}
+
+/** P5-5：表单数据开放 API Key */
+export const formApiKeyApi = {
+  list: (formId: number) => api<FormApiKeyItem[]>(`/api/forms/${formId}/apikeys`),
+  create: (formId: number, body: { name: string; expires_at?: string }) =>
+    api<FormApiKeyCreated>(`/api/forms/${formId}/apikeys`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  remove: (formId: number, keyId: number) =>
+    api<void>(`/api/forms/${formId}/apikeys/${keyId}`, { method: 'DELETE' }),
+}
+
+/** P6-3：获取表单验证码（图片 + captcha_id） */
+export const formCaptchaApi = {
+  getCaptcha: (token: string) =>
+    api<{ captcha_id: string; image: string }>(`/form/${token}/captcha`),
 }
 
 /** Run65-P4-1/P4-2 表单模板 API */
+
+/** P6-5: 表单操作审计日志 API */
+export const formAuditApi = {
+  list: (formId: number, params?: {
+    action?: string
+    from?: string
+    to?: string
+    page?: number
+    page_size?: number
+  }) => {
+    const sp = new URLSearchParams()
+    if (params?.action) sp.set('action', params.action)
+    if (params?.from) sp.set('from', params.from)
+    if (params?.to) sp.set('to', params.to)
+    if (params?.page) sp.set('page', String(params.page))
+    if (params?.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return api<{ total: number; items: FormAuditLogItem[] }>(
+      `/api/forms/${formId}/audit-logs${qs ? '?' + qs : ''}`,
+    )
+  },
+}
 export const formTemplatesApi = {
   list: (params?: { category?: string }) => {
     const sp = new URLSearchParams()
@@ -1680,4 +1883,46 @@ export const formTemplatesApi = {
       `/api/form-templates/${id}/apply`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
+}
+
+/** Run65-P7-2 第三方表单 Webhook 接收 — 外部表单映射 API */
+export interface ExternalFormMappingItem {
+  id: number
+  form_id: number
+  form_name: string
+  form_title: string
+  platform: 'typeform' | 'jotform' | 'tally'
+  external_form_id: string
+  field_mapping: Record<string, string>
+  has_secret: boolean
+  webhook_url: string
+  is_active: boolean
+  created_at: string | null
+  updated_at: string | null
+}
+
+export const formWebhookApi = {
+  listMappings: () =>
+    api<{ items: ExternalFormMappingItem[] }>('/api/forms/webhook/mappings'),
+  createMapping: (body: {
+    form_id: number
+    platform: string
+    external_form_id: string
+    field_mapping?: Record<string, string>
+    signature_secret?: string
+  }) =>
+    api<ExternalFormMappingItem>('/api/forms/webhook/mappings', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateMapping: (
+    id: number,
+    body: { field_mapping?: Record<string, string>; signature_secret?: string; is_active?: boolean },
+  ) =>
+    api<ExternalFormMappingItem>(`/api/forms/webhook/mappings/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteMapping: (id: number) =>
+    api<{ id: number; deleted: boolean }>(`/api/forms/webhook/mappings/${id}`, { method: 'DELETE' }),
 }

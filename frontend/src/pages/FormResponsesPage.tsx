@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react'
+import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { formsApi } from '../api/client'
 import { connectSse, type SseEvent } from '../lib/sse'
@@ -8,6 +8,147 @@ import { toast } from '../lib/toast'
 import type { FormListItem, FormResponseItem, FormFieldStats } from '../types'
 
 const PAGE_SIZE = 20
+
+// ---------------------------------------------------------------------------
+// Debounce hook
+// ---------------------------------------------------------------------------
+function useDebounce<T>(value: T, delay: number): T {
+  const [debounced, setDebounced] = useState(value)
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), delay)
+    return () => clearTimeout(timer)
+  }, [value, delay])
+  return debounced
+}
+
+// ---------------------------------------------------------------------------
+// Filter bar component
+// ---------------------------------------------------------------------------
+interface FilterBarProps {
+  form: FormListItem | null
+  filters: FilterState
+  onFiltersChange: (filters: FilterState) => void
+  totalCount: number
+}
+
+interface FilterState {
+  q: string
+  status: string
+  dateFrom: string
+  dateTo: string
+  fieldFilters: Record<string, string>
+}
+
+function FilterBar({ form, filters, onFiltersChange, totalCount }: FilterBarProps) {
+  const fields = form?.definition?.fields || []
+  // 只展示 select/radio 类型的字段作为筛选项
+  const filterableFields = useMemo(
+    () => fields.filter((f) => f.type === 'select' || f.type === 'radio'),
+    [fields],
+  )
+
+  const statusOptions = [
+    { value: 'submitted', label: '已提交' },
+    { value: 'approved', label: '已通过' },
+    { value: 'rejected', label: '已拒绝' },
+    { value: 'pending_approval', label: '待审批' },
+  ]
+
+  return (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-card)] p-4">
+      <div className="flex flex-wrap items-center gap-3">
+        {/* 全文搜索 */}
+        <div className="relative min-w-[200px] flex-1">
+          <input
+            type="text"
+            placeholder="搜索回复内容..."
+            value={filters.q}
+            onChange={(e) => onFiltersChange({ ...filters, q: e.target.value })}
+            className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-[12px] text-[var(--text)] placeholder-[var(--text-3)] focus:border-[var(--accent)] focus:outline-none"
+          />
+          {filters.q && (
+            <button
+              onClick={() => onFiltersChange({ ...filters, q: '' })}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[var(--text-3)] hover:text-[var(--text)]"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+
+        {/* 状态筛选 */}
+        <select
+          value={filters.status}
+          onChange={(e) => onFiltersChange({ ...filters, status: e.target.value })}
+          className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-[12px] text-[var(--text)] focus:border-[var(--accent)] focus:outline-none"
+        >
+          <option value="">全部状态</option>
+          {statusOptions.map((opt) => (
+            <option key={opt.value} value={opt.value}>{opt.label}</option>
+          ))}
+        </select>
+
+        {/* 日期范围 */}
+        <div className="flex items-center gap-1.5">
+          <input
+            type="date"
+            value={filters.dateFrom}
+            onChange={(e) => onFiltersChange({ ...filters, dateFrom: e.target.value })}
+            className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-[12px] text-[var(--text)] focus:border-[var(--accent)] focus:outline-none"
+          />
+          <span className="text-[11px] text-[var(--text-3)]">至</span>
+          <input
+            type="date"
+            value={filters.dateTo}
+            onChange={(e) => onFiltersChange({ ...filters, dateTo: e.target.value })}
+            className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-[12px] text-[var(--text)] focus:border-[var(--accent)] focus:outline-none"
+          />
+        </div>
+
+        {/* 字段筛选（select/radio） */}
+        {filterableFields.map((f) => {
+          const options = f.config?.options || []
+          return (
+            <select
+              key={f.id}
+              value={filters.fieldFilters[f.id] || ''}
+              onChange={(e) => {
+                const newFieldFilters = { ...filters.fieldFilters }
+                if (e.target.value) {
+                  newFieldFilters[f.id] = e.target.value
+                } else {
+                  delete newFieldFilters[f.id]
+                }
+                onFiltersChange({ ...filters, fieldFilters: newFieldFilters })
+              }}
+              className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-[12px] text-[var(--text)] focus:border-[var(--accent)] focus:outline-none"
+            >
+              <option value="">{f.label}</option>
+              {options.map((opt: { value: string; label: string }) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
+            </select>
+          )
+        })}
+      </div>
+
+      {/* 结果统计 */}
+      <div className="mt-2 flex items-center justify-between">
+        <span className="text-[11px] text-[var(--text-3)]">
+          共 {totalCount} 条结果
+        </span>
+        {(filters.q || filters.status || filters.dateFrom || filters.dateTo || Object.keys(filters.fieldFilters).length > 0) && (
+          <button
+            onClick={() => onFiltersChange({ q: '', status: '', dateFrom: '', dateTo: '', fieldFilters: {} })}
+            className="text-[11px] text-[var(--accent)] hover:underline"
+          >
+            清除筛选
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
 
 // ---------------------------------------------------------------------------
 // Pure-CSS chart components (no chart library)
@@ -105,7 +246,6 @@ function TextChart({ top }: { top: { value: string; count: number }[] }) {
   return (
     <div className="flex flex-wrap gap-2">
       {top.map((t) => {
-        // Scale font-size from 11px (min) to 20px (max) based on frequency
         const ratio = t.count / maxCount
         const fontSize = 11 + ratio * 9
         const opacity = 0.5 + ratio * 0.5
@@ -138,7 +278,7 @@ function FieldStatsCard({ field }: { field: FormFieldStats }) {
   } else if (type === 'text' || type === 'textarea' || type === 'email' || type === 'phone' || type === 'url' || type === 'id_card' || type === 'date' || type === 'datetime') {
     chart = <TextChart top={stats.top || []} />
   } else {
-    return null // Unknown type — skip
+    return null
   }
 
   const answered = stats.answered ?? 0
@@ -165,7 +305,7 @@ function ResponseStatsPanel({ formId }: { formId: number }) {
   const [expanded, setExpanded] = useState(false)
 
   const loadStats = useCallback(async () => {
-    if (statsData.length > 0 || loading) return // Already loaded or loading
+    if (statsData.length > 0 || loading) return
     setLoading(true)
     try {
       const res = await formsApi.getStats(formId)
@@ -182,7 +322,6 @@ function ResponseStatsPanel({ formId }: { formId: number }) {
     setExpanded((v) => !v)
   }
 
-  // Filter out fields with no meaningful data (answered = 0)
   const visibleFields = statsData.filter((f) => (f.stats.answered ?? 0) > 0)
 
   return (
@@ -225,6 +364,245 @@ function ResponseStatsPanel({ formId }: { formId: number }) {
 }
 
 // ---------------------------------------------------------------------------
+// Edit Modal
+// ---------------------------------------------------------------------------
+
+function EditResponseModal({
+  response,
+  fields,
+  formId,
+  onClose,
+  onSaved,
+}: {
+  response: FormResponseItem
+  fields: { id: string; type: string; label: string; config?: Record<string, any> }[]
+  formId: number
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const [answers, setAnswers] = useState<Record<string, any>>({ ...response.answers })
+  const [saving, setSaving] = useState(false)
+
+  const handleSave = async () => {
+    setSaving(true)
+    try {
+      await formsApi.editResponse(formId, response.id, { answers })
+      toast.success('回复已更新')
+      onSaved()
+    } catch (e: any) {
+      toast.error(e?.message || '保存失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const updateAnswer = (fieldId: string, value: any) => {
+    setAnswers((prev) => ({ ...prev, [fieldId]: value }))
+  }
+
+  const renderInput = (field: { id: string; type: string; label: string; config?: Record<string, any> }) => {
+    const val = answers[field.id]
+    const cfg = field.config || {}
+
+    if (field.type === 'textarea') {
+      return (
+        <textarea
+          className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2 text-[13px] text-[var(--text)] outline-none focus:border-[var(--accent)]"
+          rows={3}
+          value={typeof val === 'string' ? val : JSON.stringify(val ?? '')}
+          onChange={(e) => updateAnswer(field.id, e.target.value)}
+        />
+      )
+    }
+    if (field.type === 'number') {
+      return (
+        <input
+          type="number"
+          className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2 text-[13px] text-[var(--text)] outline-none focus:border-[var(--accent)]"
+          value={val ?? ''}
+          min={cfg.min}
+          max={cfg.max}
+          onChange={(e) => updateAnswer(field.id, e.target.value === '' ? '' : Number(e.target.value))}
+        />
+      )
+    }
+    if (field.type === 'select' || field.type === 'radio') {
+      const options = cfg.options || []
+      return (
+        <select
+          className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2 text-[13px] text-[var(--text)] outline-none focus:border-[var(--accent)]"
+          value={val ?? ''}
+          onChange={(e) => updateAnswer(field.id, e.target.value)}
+        >
+          <option value="">请选择</option>
+          {options.map((opt: any) => (
+            <option key={opt.value || opt.label} value={opt.value || opt.label}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+      )
+    }
+    // Default: text input
+    return (
+      <input
+        type="text"
+        className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2 text-[13px] text-[var(--text)] outline-none focus:border-[var(--accent)]"
+        value={typeof val === 'string' ? val : (val != null ? String(val) : '')}
+        onChange={(e) => updateAnswer(field.id, e.target.value)}
+      />
+    )
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onClose}>
+      <div
+        className="w-full max-w-lg max-h-[80vh] overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--bg-card)] p-5 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-4 flex items-center justify-between">
+          <h3 className="text-[14px] font-semibold text-[var(--text)]">编辑回复 #{response.id}</h3>
+          <button onClick={onClose} className="text-[18px] text-[var(--text-3)] hover:text-[var(--text)]">✕</button>
+        </div>
+        <div className="flex flex-col gap-3">
+          {fields.map((f) => (
+            <div key={f.id} className="flex flex-col gap-1">
+              <label className="text-[12px] font-medium text-[var(--text-2)]">{f.label}</label>
+              {renderInput(f)}
+            </div>
+          ))}
+        </div>
+        <div className="mt-4 flex justify-end gap-2">
+          <button onClick={onClose} className="btn btn-ghost text-[12px]">取消</button>
+          <button
+            onClick={handleSave}
+            disabled={saving}
+            className="btn btn-primary text-[12px]"
+          >
+            {saving ? '保存中…' : '保存'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Delete Confirmation Modal
+// ---------------------------------------------------------------------------
+
+function DeleteConfirmModal({
+  response,
+  formId,
+  onClose,
+  onDeleted,
+}: {
+  response: FormResponseItem
+  formId: number
+  onClose: () => void
+  onDeleted: () => void
+}) {
+  const [deleting, setDeleting] = useState(false)
+
+  const handleDelete = async () => {
+    setDeleting(true)
+    try {
+      await formsApi.deleteResponse(formId, response.id)
+      toast.success('回复已删除')
+      onDeleted()
+    } catch (e: any) {
+      toast.error(e?.message || '删除失败')
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onClose}>
+      <div
+        className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--bg-card)] p-5 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h3 className="text-[14px] font-semibold text-[var(--text)]">确认删除</h3>
+        <p className="mt-2 text-[13px] text-[var(--text-2)]">
+          确定要删除回复 #{response.id}？此操作不可恢复。
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button onClick={onClose} className="btn btn-ghost text-[12px]">取消</button>
+          <button
+            onClick={handleDelete}
+            disabled={deleting}
+            className="btn bg-red-500/90 text-white text-[12px] hover:bg-red-600"
+          >
+            {deleting ? '删除中…' : '确定删除'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Batch Delete Confirmation Modal
+// ---------------------------------------------------------------------------
+
+function BatchDeleteConfirmModal({
+  count,
+  formId,
+  responseIds,
+  onClose,
+  onDeleted,
+}: {
+  count: number
+  formId: number
+  responseIds: number[]
+  onClose: () => void
+  onDeleted: () => void
+}) {
+  const [deleting, setDeleting] = useState(false)
+
+  const handleDelete = async () => {
+    setDeleting(true)
+    try {
+      const res = await formsApi.batchDeleteResponses(formId, responseIds)
+      toast.success(`已删除 ${res.deleted_count} 条回复`)
+      if (res.failed_ids.length > 0) {
+        toast.error(`${res.failed_ids.length} 条删除失败`)
+      }
+      onDeleted()
+    } catch (e: any) {
+      toast.error(e?.message || '批量删除失败')
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onClose}>
+      <div
+        className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--bg-card)] p-5 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h3 className="text-[14px] font-semibold text-[var(--text)]">批量删除</h3>
+        <p className="mt-2 text-[13px] text-[var(--text-2)]">
+          确定要删除选中的 <b>{count}</b> 条回复？此操作不可恢复。
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button onClick={onClose} className="btn btn-ghost text-[12px]">取消</button>
+          <button
+            onClick={handleDelete}
+            disabled={deleting}
+            className="btn bg-red-500/90 text-white text-[12px] hover:bg-red-600"
+          >
+            {deleting ? '删除中…' : `确定删除 ${count} 条`}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
 // Main page
 // ---------------------------------------------------------------------------
 
@@ -242,27 +620,65 @@ export default function FormResponsesPage() {
   const responsesRef = useRef(responses)
   responsesRef.current = responses
 
+  // P5-3: selection / edit / delete state
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
+  const [editingResponse, setEditingResponse] = useState<FormResponseItem | null>(null)
+  const [deletingResponse, setDeletingResponse] = useState<FormResponseItem | null>(null)
+  const [showBatchDelete, setShowBatchDelete] = useState(false)
+  // P5-2: filter state
+  const [filters, setFilters] = useState<FilterState>({
+    q: '',
+    status: '',
+    dateFrom: '',
+    dateTo: '',
+    fieldFilters: {},
+  })
+  const debouncedQ = useDebounce(filters.q, 300)
+  const prevDebouncedQ = useRef(debouncedQ)
+  const prevFilters = useRef(filters)
+
   const load = useCallback(async () => {
     setLoading(true)
     setError('')
     try {
       const [formRes, respRes] = await Promise.all([
         formsApi.get(formId),
-        formsApi.listResponses(formId, { page, page_size: PAGE_SIZE }),
+        formsApi.listResponses(formId, {
+          limit: PAGE_SIZE,
+          offset: (page - 1) * PAGE_SIZE,
+          q: debouncedQ || undefined,
+          status: filters.status || undefined,
+          date_from: filters.dateFrom || undefined,
+          date_to: filters.dateTo || undefined,
+          fieldFilters: Object.keys(filters.fieldFilters).length > 0 ? filters.fieldFilters : undefined,
+        }),
       ])
       setForm(formRes)
       setResponses(respRes.items)
-      setTotal(respRes.total)
+      setTotal(respRes.meta?.total_count ?? respRes.total)
+      setSelectedIds(new Set()) // reset selection on page change
     } catch (e: any) {
       setError(e?.message || '加载失败')
     } finally {
       setLoading(false)
     }
-  }, [formId, page])
+  }, [formId, page, debouncedQ, filters.status, filters.dateFrom, filters.dateTo, filters.fieldFilters])
 
   useEffect(() => { load() }, [load])
 
-  // SSE 实时推送：新回复到达时自动 prepend 到列表
+  // P5-2: 筛选变化时重置到第一页
+  useEffect(() => {
+    if (
+      prevDebouncedQ.current !== debouncedQ ||
+      prevFilters.current !== filters
+    ) {
+      setPage(1)
+      prevDebouncedQ.current = debouncedQ
+      prevFilters.current = filters
+    }
+  }, [debouncedQ, filters])
+
+  // SSE 实时推送
   useEffect(() => {
     if (!formId) return
     const disconnect = connectSse((event: SseEvent) => {
@@ -270,7 +686,6 @@ export default function FormResponsesPage() {
       const d = event.data
       if (d.form_id !== formId) return
 
-      // 构造新回复对象
       const newResp: FormResponseItem = {
         id: d.response_id,
         answers: d.answers || {},
@@ -279,10 +694,8 @@ export default function FormResponsesPage() {
         created_at: d.created_at || event.created_at,
       }
 
-      // 仅在第 1 页时 prepend（其他页跳过，避免混乱）
       if (page === 1) {
         setResponses((prev) => {
-          // 去重（防止 SSE 重连补发导致重复）
           if (prev.some((r) => r.id === newResp.id)) return prev
           return [newResp, ...prev].slice(0, PAGE_SIZE)
         })
@@ -294,6 +707,26 @@ export default function FormResponsesPage() {
     })
     return disconnect
   }, [formId, page])
+
+  // Selection helpers
+  const toggleSelect = (id: number) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const toggleSelectAll = () => {
+    if (selectedIds.size === responses.length) {
+      setSelectedIds(new Set())
+    } else {
+      setSelectedIds(new Set(responses.map((r) => r.id)))
+    }
+  }
+
+  const isAllSelected = responses.length > 0 && selectedIds.size === responses.length
 
   const totalPages = Math.ceil(total / PAGE_SIZE)
   const fields = form?.definition?.fields || []
@@ -333,35 +766,65 @@ export default function FormResponsesPage() {
             </p>
           </div>
         </div>
-        {form && (
-          <a
-            href={formsApi.exportCsvUrl(formId)}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(e) => {
-              // fetch with auth
-              e.preventDefault()
-              const url = formsApi.exportCsvUrl(formId)
-              fetch(url, {
-                headers: { Authorization: `Bearer ${localStorage.getItem('datasail_token') || ''}` },
-              }).then((r) => {
-                if (!r.ok) throw new Error('导出失败')
-                return r.blob()
-              }).then((blob) => {
-                const a = document.createElement('a')
-                a.href = URL.createObjectURL(blob)
-                a.download = `${form?.name || 'form'}_responses.csv`
-                a.click()
-                URL.revokeObjectURL(a.href)
-                toast.success('CSV 已导出')
-              }).catch((e2: any) => toast.error(e2?.message || '导出失败'))
-            }}
-            className="btn btn-ghost text-[12px]"
-          >
-            导出 CSV
-          </a>
-        )}
+        <div className="flex items-center gap-2">
+          {form && (
+            <a
+              href={formsApi.exportCsvUrl(formId)}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                e.preventDefault()
+                const url = formsApi.exportCsvUrl(formId)
+                fetch(url, {
+                  headers: { Authorization: `Bearer ${localStorage.getItem('datasail_token') || ''}` },
+                }).then((r) => {
+                  if (!r.ok) throw new Error('导出失败')
+                  return r.blob()
+                }).then((blob) => {
+                  const a = document.createElement('a')
+                  a.href = URL.createObjectURL(blob)
+                  a.download = `${form?.name || 'form'}_responses.csv`
+                  a.click()
+                  URL.revokeObjectURL(a.href)
+                  toast.success('CSV 已导出')
+                }).catch((e2: any) => toast.error(e2?.message || '导出失败'))
+              }}
+              className="btn btn-ghost text-[12px]"
+            >
+              导出 CSV
+            </a>
+          )}
+        </div>
       </div>
+
+      {/* P5-2: Filter bar */}
+      <FilterBar
+        form={form}
+        filters={filters}
+        onFiltersChange={setFilters}
+        totalCount={total}
+      />
+
+      {/* P5-3: Batch action bar */}
+      {selectedIds.size > 0 && (
+        <div className="flex items-center gap-3 rounded-xl border border-[var(--accent)]/30 bg-[var(--accent)]/5 px-4 py-2">
+          <span className="text-[12px] text-[var(--text-2)]">
+            已选中 <b>{selectedIds.size}</b> 条
+          </span>
+          <button
+            onClick={() => setShowBatchDelete(true)}
+            className="btn bg-red-500/90 text-white text-[11px] hover:bg-red-600"
+          >
+            批量删除
+          </button>
+          <button
+            onClick={() => setSelectedIds(new Set())}
+            className="btn btn-ghost text-[11px]"
+          >
+            取消选择
+          </button>
+        </div>
+      )}
 
       {/* Stats panel (collapsible) */}
       {total > 0 && <ResponseStatsPanel formId={formId} />}
@@ -373,38 +836,107 @@ export default function FormResponsesPage() {
 
       {responses.length > 0 && (
         <div className="flex flex-col gap-2">
+          {/* Select-all header */}
+          <div className="flex items-center gap-3 px-4 py-1">
+            <input
+              type="checkbox"
+              checked={isAllSelected}
+              onChange={toggleSelectAll}
+              className="h-3.5 w-3.5 accent-[var(--accent)]"
+            />
+            <span className="text-[11px] text-[var(--text-3)]">
+              {isAllSelected ? '取消全选' : '全选本页'}
+            </span>
+          </div>
+
           {responses.map((r) => (
             <div
               key={r.id}
-              className="rounded-xl border border-[var(--border)] bg-[var(--bg-card)] transition-colors hover:border-[var(--accent)]/30"
+              className={`rounded-xl border bg-[var(--bg-card)] transition-colors ${
+                selectedIds.has(r.id)
+                  ? 'border-[var(--accent)]/50 bg-[var(--accent)]/5'
+                  : 'border-[var(--border)] hover:border-[var(--accent)]/30'
+              }`}
             >
-              <button
-                onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
-                className="flex w-full items-center justify-between px-4 py-3 text-left"
-              >
-                <div className="flex items-center gap-3">
-                  <span className="text-[12px] text-[var(--text-3)]">#{r.id}</span>
-                  <span className="text-[12px] text-[var(--text-2)]">
-                    {r.status || '—'}
-                  </span>
+              <div className="flex items-center px-4 py-3">
+                {/* Checkbox */}
+                <input
+                  type="checkbox"
+                  checked={selectedIds.has(r.id)}
+                  onChange={() => toggleSelect(r.id)}
+                  className="mr-3 h-3.5 w-3.5 shrink-0 accent-[var(--accent)]"
+                />
+
+                {/* Expand trigger */}
+                <button
+                  onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
+                  className="flex flex-1 items-center justify-between text-left"
+                >
+                  <div className="flex items-center gap-3">
+                    <span className="text-[12px] text-[var(--text-3)]">#{r.id}</span>
+                    <span className="text-[12px] text-[var(--text-2)]">
+                      {r.status || '—'}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-[var(--text-3)]">{fmtTime(r.created_at)}</span>
+                </button>
+
+                {/* Action buttons */}
+                <div className="ml-3 flex items-center gap-1 shrink-0">
+                  {r.status === 'submitted' && (
+                    <button
+                      onClick={() => setEditingResponse(r)}
+                      className="rounded px-2 py-1 text-[11px] text-[var(--accent)] hover:bg-[var(--accent)]/10"
+                      title="编辑回复"
+                    >
+                      编辑
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setDeletingResponse(r)}
+                    className="rounded px-2 py-1 text-[11px] text-red-400 hover:bg-red-500/10"
+                    title="删除回复"
+                  >
+                    删除
+                  </button>
                 </div>
-                <span className="text-[11px] text-[var(--text-3)]">{fmtTime(r.created_at)}</span>
-              </button>
+              </div>
 
               {expandedId === r.id && (
                 <div className="border-t border-[var(--border)] px-4 py-3">
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {fields.map((f) => {
+                    {fields.map((f: any) => {
                       const val = r.answers?.[f.id]
                       return (
                         <div key={f.id} className="flex flex-col gap-0.5">
                           <span className="text-[11px] text-[var(--text-3)]">{f.label}</span>
                           <span className="text-[12px] text-[var(--text)]">
-                            {val != null ? (typeof val === 'object' ? JSON.stringify(val) : String(val)) : '（未填写）'}
+                            {val === '[ENCRYPTED]' ? (
+                              <span className="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-amber-400">
+                                🔒 敏感数据
+                              </span>
+                            ) : val != null ? (typeof val === 'object' ? JSON.stringify(val) : String(val)) : '（未填写）'}
                           </span>
                         </div>
                       )
                     })}
+                    {/* 匿名模式下不显示 IP/UA/用户信息 */}
+                    {!form?.settings?.anonymous_mode && (
+                      <>
+                        {(r as any).respondent_ip && (
+                          <div className="flex flex-col gap-0.5">
+                            <span className="text-[11px] text-[var(--text-3)]">IP 地址</span>
+                            <span className="text-[12px] text-[var(--text)]">{(r as any).respondent_ip}</span>
+                          </div>
+                        )}
+                        {(r as any).respondent_ua && (
+                          <div className="flex flex-col gap-0.5 sm:col-span-2">
+                            <span className="text-[11px] text-[var(--text-3)]">浏览器</span>
+                            <span className="text-[11px] text-[var(--text)] break-all">{(r as any).respondent_ua}</span>
+                          </div>
+                        )}
+                      </>
+                    )}
                   </div>
                 </div>
               )}
@@ -413,6 +945,7 @@ export default function FormResponsesPage() {
         </div>
       )}
 
+      {/* Pagination */}
       {/* Pagination */}
       {totalPages > 1 && (
         <div className="flex items-center justify-center gap-2 pt-2">
@@ -434,6 +967,34 @@ export default function FormResponsesPage() {
             下一页
           </button>
         </div>
+      )}
+
+      {/* P5-3: Modals */}
+      {editingResponse && (
+        <EditResponseModal
+          response={editingResponse}
+          fields={fields}
+          formId={formId}
+          onClose={() => setEditingResponse(null)}
+          onSaved={() => { setEditingResponse(null); load() }}
+        />
+      )}
+      {deletingResponse && (
+        <DeleteConfirmModal
+          response={deletingResponse}
+          formId={formId}
+          onClose={() => setDeletingResponse(null)}
+          onDeleted={() => { setDeletingResponse(null); load() }}
+        />
+      )}
+      {showBatchDelete && (
+        <BatchDeleteConfirmModal
+          count={selectedIds.size}
+          formId={formId}
+          responseIds={Array.from(selectedIds)}
+          onClose={() => setShowBatchDelete(false)}
+          onDeleted={() => { setShowBatchDelete(false); load() }}
+        />
       )}
     </div>
   )

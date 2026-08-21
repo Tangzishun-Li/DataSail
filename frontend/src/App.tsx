@@ -34,7 +34,16 @@ const SettingsPage = lazy(() => import('./pages/SettingsPage'))
 const FormFillPage = lazy(() => import('./pages/FormFillPage'))
 const FormsPage = lazy(() => import('./pages/FormsPage'))
 const FormResponsesPage = lazy(() => import('./pages/FormResponsesPage'))
+const FormAnalyticsPage = lazy(() => import('./pages/FormAnalyticsPage'))
 const FormEditorPage = lazy(() => import('./pages/form/FormEditorPage'))
+const FormArchivePage = lazy(() => import('./pages/FormArchivePage'))
+const FormApiKeysPage = lazy(() => import('./pages/FormApiKeysPage'))
+const FormWebhookConfigPage = lazy(() => import('./pages/FormWebhookConfigPage'))
+const FormOpenApiPage = lazy(() => import('./pages/FormOpenApiPage'))
+const FormAuditLogsPage = lazy(() => import('./pages/FormAuditLogsPage'))
+const FormExternalMappingsPage = lazy(() => import('./pages/form/FormExternalMappingsPage'))
+const FormQrCodePage = lazy(() => import('./pages/form/FormQrCodePage'))
+const FormEmbedPreviewPage = lazy(() => import('./pages/form/FormEmbedPreviewPage'))
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -432,7 +441,16 @@ function Layout() {
             <Route path="/schedules" element={<LazyRoute fallback={<TableSkeleton />}><SchedulesPage /></LazyRoute>} />
             <Route path="/forms" element={<LazyRoute fallback={<TableSkeleton />}><FormsPage /></LazyRoute>} />
             <Route path="/forms/:id/edit" element={<LazyRoute fallback={<CanvasSkeleton />}><FormEditorPage /></LazyRoute>} />
+            <Route path="/forms/:id/apikeys" element={<LazyRoute fallback={<TableSkeleton />}><FormApiKeysPage /></LazyRoute>} />
+            <Route path="/forms/:id/webhooks" element={<LazyRoute fallback={<TableSkeleton />}><FormWebhookConfigPage /></LazyRoute>} />
+            <Route path="/forms/:id/openapi" element={<LazyRoute fallback={<TableSkeleton />}><FormOpenApiPage /></LazyRoute>} />
+            <Route path="/forms/:id/embed" element={<LazyRoute fallback={<CanvasSkeleton />}><FormEmbedPreviewPage /></LazyRoute>} />
             <Route path="/forms/:id/responses" element={<LazyRoute fallback={<TableSkeleton />}><FormResponsesPage /></LazyRoute>} />
+            <Route path="/forms/:id/archive" element={<LazyRoute fallback={<TableSkeleton />}><FormArchivePage /></LazyRoute>} />
+            <Route path="/forms/:id/analytics" element={<LazyRoute fallback={<TableSkeleton />}><FormAnalyticsPage /></LazyRoute>} />
+            <Route path="/forms/:id/audit-logs" element={<LazyRoute fallback={<TableSkeleton />}><FormAuditLogsPage /></LazyRoute>} />
+            <Route path="/forms/external-mappings" element={<LazyRoute fallback={<TableSkeleton />}><FormExternalMappingsPage /></LazyRoute>} />
+            <Route path="/forms/qrcode" element={<LazyRoute fallback={<CanvasSkeleton />}><FormQrCodePage /></LazyRoute>} />
             <Route path="/monitor" element={<LazyRoute fallback={<CardListSkeleton />}><MonitorPage /></LazyRoute>} />
             <Route path="/users" element={<LazyRoute fallback={<TableSkeleton />}><UsersPage /></LazyRoute>} />
             <Route path="/audit-logs" element={<LazyRoute fallback={<TableSkeleton />}><AuditLogsPage /></LazyRoute>} />

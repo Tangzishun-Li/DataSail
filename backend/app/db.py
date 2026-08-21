@@ -223,6 +223,11 @@ _MIGRATE_COLUMNS = {
     "flow_versions": {"note": "VARCHAR(500)"},
     # Run50-B：文件重命名 / 替换上传——替换时间（存量库补列 NULL = 从未替换过，行为不变）
     "file_assets": {"updated_at": "DATETIME"},
+    # P5-6：回复数据归档——归档时间标记（存量库补列 NULL = 未归档，查询默认排除）
+    # P5-3 回复软删除：存量库补列（NULL = 未删除，升级零行为变化）
+    "form_responses": {"archived_at": "DATETIME", "deleted_at": "DATETIME"},
+    # P7-1：表单 OpenAPI 文档开关（存量库补列 NULL = 启用，升级零行为变化）
+    "forms": {"openapi_enabled": "BOOLEAN"},
 }
 
 

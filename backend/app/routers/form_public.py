@@ -14,14 +14,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form as FastAPIForm, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form as FastAPIForm, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..events import publish_form_response
 from ..models.forms import Form, FormFile, FormResponse, FormShare
+from ..ratelimit import check_rate_limit_full
+from ..services.captcha_service import generate_captcha, verify_captcha
+from ..services.encryption_service import encrypt_dict_answers
 from ..share import hash_token
 
 router = APIRouter(prefix="/form", tags=["form-public"])
@@ -43,6 +46,8 @@ class ResponseSubmit(BaseModel):
     """提交回复请求体。"""
     answers: dict[str, Any]
     files: dict[str, list[int]] | None = None
+    captcha_id: str | None = None
+    captcha_answer: str | None = None
 
 
 class FormDefinition(BaseModel):
@@ -120,7 +125,9 @@ def _check_form_state(form: Form, share: FormShare, db: Session) -> None:
     # 最大回复数
     max_responses = settings_data.get("max_responses", 0)
     if max_responses > 0:
-        count = db.query(FormResponse).filter(FormResponse.form_id == form.id).count()
+        count = db.query(FormResponse).filter(
+            FormResponse.form_id == form.id, FormResponse.deleted_at.is_(None)
+        ).count()
         if count >= max_responses:
             raise HTTPException(status_code=410, detail="表单已达到最大回复数上限")
 
@@ -596,6 +603,7 @@ def get_form(
         "description": form.description,
         "fields": fields,
         "layout": layout,
+        "require_captcha": (form.settings or {}).get("require_captcha", False),
     }
 
 
@@ -604,11 +612,35 @@ def submit_response(
     token: str,
     body: ResponseSubmit,
     request: Request,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     """提交表单回复（核心端点）。"""
     share, form = _resolve_share(token, db)
     _check_form_state(form, share, db)
+
+    settings_data = form.settings or {}
+    ip = request.client.host if request.client else ""
+
+    # ── P6-3: 频率限制（IP 级，per hour） ──
+    rate_limit_per_ip = settings_data.get("rate_limit_per_ip", 0)
+    if rate_limit_per_ip > 0:
+        rl_key = f"form:{form.id}:{ip}"
+        allowed, remaining, retry_after = check_rate_limit_full(rl_key, rate_limit_per_ip)
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="提交过于频繁，请稍后再试",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    # ── P6-3: 验证码校验（可选） ──
+    require_captcha = settings_data.get("require_captcha", False)
+    if require_captcha:
+        if not body.captcha_id or not body.captcha_answer:
+            raise HTTPException(status_code=400, detail="请提供验证码")
+        if not verify_captcha(body.captcha_id, body.captcha_answer):
+            raise HTTPException(status_code=400, detail="验证码错误或已过期")
 
     definition = form.definition or {}
 
@@ -637,16 +669,26 @@ def submit_response(
                 if not file_rec:
                     raise HTTPException(status_code=400, detail=f"文件 ID {fid} 不存在或不属于此表单")
 
-    # 收集客户端信息
-    ip = request.client.host if request.client else ""
-    ua = request.headers.get("user-agent", "")
+    # 收集客户端信息（匿名模式下跳过）
+    is_anonymous = (form.settings or {}).get("anonymous_mode", False)
+    if is_anonymous:
+        ip = ""
+        ua = ""
+        respondent_info: dict[str, Any] = {}
+    else:
+        ip = request.client.host if request.client else ""
+        ua = request.headers.get("user-agent", "")
+        respondent_info = {}
 
+    # 加密敏感字段（Run65 P6-4）
+    computed_answers = encrypt_dict_answers(computed_answers, fields)
     # 保存回复（包含自动计算的 formula 值）
     response = FormResponse(
         form_id=form.id,
         share_token=token[:16],
         respondent_ip=ip,
         respondent_ua=ua,
+        respondent_info=respondent_info,
         answers=computed_answers,
         files=file_refs,
     )
@@ -657,7 +699,62 @@ def submit_response(
     # 发布 SSE 事件：新回复推送到管理端
     publish_form_response(form_id=form.id, form_owner_id=form.owner_id, response=response)
 
+    # P5-4：触发表单 Webhook 回调（异步 BackgroundTasks，与 P9 企微/飞书推送同位置）
+    from ..models.webhook_config import WebhookConfig
+    from ..services.webhook_service import fire_webhook as _fire_wh
+
+    def _trigger_webhooks() -> None:
+        from ..db import SessionLocal
+        _db = SessionLocal()
+        try:
+            configs = (
+                _db.query(WebhookConfig)
+                .filter(WebhookConfig.form_id == form.id, WebhookConfig.enabled == True)
+                .all()
+            )
+            payload = {
+                "event": "form.response.submitted",
+                "form_id": form.id,
+                "form_title": form.title,
+                "response_id": response.id,
+                "answers": computed_answers,
+                "submitted_at": response.created_at.isoformat(),
+            }
+            for cfg in configs:
+                try:
+                    _fire_wh(
+                        config_url=cfg.url,
+                        config_method=cfg.method,
+                        config_headers=cfg.headers,
+                        config_secret_enc=cfg.secret_enc,
+                        config_retry_count=cfg.retry_count,
+                        payload=payload,
+                    )
+                except Exception:
+                    pass  # webhook 失败不影响表单提交
+        finally:
+            _db.close()
+
+    background_tasks.add_task(_trigger_webhooks)
+
     return {"id": response.id, "created_at": response.created_at.isoformat()}
+
+
+@router.get("/{token}/captcha")
+def get_captcha(
+    token: str,
+    db: Session = Depends(get_db),
+):
+    """获取图形验证码（P6-3）。返回 captcha_id + SVG 图片 data URI。"""
+    share, form = _resolve_share(token, db)
+    _check_form_state(form, share, db)
+
+    settings_data = form.settings or {}
+    if not settings_data.get("require_captcha", False):
+        raise HTTPException(status_code=400, detail="此表单未启用验证码")
+
+    captcha_id, data_uri = generate_captcha()
+    return {"captcha_id": captcha_id, "image": data_uri}
 
 
 @router.post("/{token}/upload")
@@ -745,7 +842,9 @@ def get_form_status(token: str, db: Session = Depends(get_db)):
     # 检查最大回复数
     max_responses = settings_data.get("max_responses", 0)
     if max_responses > 0:
-        count = db.query(FormResponse).filter(FormResponse.form_id == form.id).count()
+        count = db.query(FormResponse).filter(
+            FormResponse.form_id == form.id, FormResponse.deleted_at.is_(None)
+        ).count()
         if count >= max_responses:
             return {"fillable": False, "reason": "表单已达到最大回复数上限"}
 
@@ -1077,18 +1176,23 @@ _EMBED_JS = r"""\
     fetch(API+'/form/'+TOKEN+'/responses',{
       method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({answers:answers})
     }).then(function(r){
-      if(!r.ok) return r.json().then(function(j){throw new Error(j.detail||r.statusText)});
+      if(!r.ok) return r.json().then(function(j){throw new Error(typeof j.detail==='string'?j.detail:(j.detail&&j.detail.errors&&j.detail.errors.join('；'))||r.statusText)});
       return r.json();
-    }).then(function(){
+    }).then(function(resp){
       var msg=LAYOUT.success_message||'感谢您的填写！';
       document.getElementById('ds-embed').innerHTML=
         '<div class="ds-success"><div class="ds-success-icon"><svg width="28" height="28" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="#16a34a" stroke-width="2"/><path d="M8 12.5l2.5 2.5L16 9.5" stroke="#16a34a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>'
         +'<h2>提交成功</h2><p>'+esc(msg)+'</p></div>';
+      // P7-3: 通知父页面（SDK 的 onComplete 回调）
+      try{parent.postMessage({type:'ds-form-submitted',response_id:resp&&resp.id||null},'*')}catch(e){}
       notifyHeight();
     }).catch(function(err){
       btn.disabled=false;btn.textContent=SUBMIT_TEXT;
       var box=document.createElement('div');box.className='ds-error-box';box.textContent=err.message||'提交失败';
-      btn.parentNode.insertBefore(box,btn);notifyHeight();
+      btn.parentNode.insertBefore(box,btn);
+      // P7-3: 通知父页面（SDK 的 onError 回调）
+      try{parent.postMessage({type:'ds-form-error',message:err.message||'提交失败'},'*')}catch(e){}
+      notifyHeight();
     });
   };
 
@@ -1098,3 +1202,140 @@ _EMBED_JS = r"""\
 
   render();
 })();"""
+
+# ── JS SDK（P7-3：form/{token}/sdk.js 动态生成，自包含纯 JS 无框架依赖）──
+#
+# 使用方式：
+#   <div id="datasail-form"></div>
+#   <script src="https://your-host/form/{token}/sdk.js"></script>
+#   <script>DatasailForm.mount('#datasail-form', { height: 600 });</script>
+#
+# __TOKEN__ 由端点替换为当前表单 token；其余为静态代码。
+# mount()：在 selector 容器内创建 sandbox iframe 加载 /form/{token}/embed，
+# 监听 embed 页的 ds-embed-height 消息做高度自适应，提交成功后触发 onComplete。
+# unmount()：移除 iframe 与 message 监听。
+_SDK_JS = r"""\
+(function(){
+  'use strict';
+  var TOKEN = '__TOKEN__';
+  var ORIGIN = '__ORIGIN__';
+  var instances = {};
+  var seq = 0;
+
+  function resolveTarget(selector) {
+    if (typeof selector === 'string') return document.querySelector(selector);
+    return selector || null;
+  }
+
+  function handleMessage(event) {
+    var data = event.data;
+    if (!data || typeof data !== 'object') return;
+    // 找到发送消息的 iframe 对应的实例（embed 页只发 ds-embed-height / ds-form-submitted）
+    for (var key in instances) {
+      if (!Object.prototype.hasOwnProperty.call(instances, key)) continue;
+      var inst = instances[key];
+      if (event.source !== inst.iframe.contentWindow) continue;
+      if (data.type === 'ds-embed-height' && typeof data.height === 'number') {
+        if (inst.options.height) {
+          // 固定高度模式：不跟随内容高度
+        } else {
+          inst.iframe.style.height = (data.height + 8) + 'px';
+        }
+      } else if (data.type === 'ds-form-submitted') {
+        if (typeof inst.options.onComplete === 'function') {
+          try { inst.options.onComplete(data.response_id || null); } catch (e) {}
+        }
+      } else if (data.type === 'ds-form-error') {
+        if (typeof inst.options.onError === 'function') {
+          try { inst.options.onError(data.message || '提交失败'); } catch (e) {}
+        }
+      }
+      break;
+    }
+  }
+
+  window.DatasailForm = {
+    /** 在 selector 容器内嵌入表单 iframe。options: { height, onComplete, onError } */
+    mount: function(selector, options) {
+      var target = resolveTarget(selector);
+      if (!target) return null;
+      // 重复 mount 同一容器：先卸载旧实例
+      for (var key in instances) {
+        if (Object.prototype.hasOwnProperty.call(instances, key) && instances[key].container === target) {
+          this.unmount(selector);
+          break;
+        }
+      }
+      options = options || {};
+      var id = 'ds-form-' + (++seq);
+      var iframe = document.createElement('iframe');
+      iframe.id = id;
+      iframe.src = ORIGIN + '/form/' + encodeURIComponent(TOKEN) + '/embed';
+      iframe.setAttribute('title', 'DataSail Form');
+      iframe.setAttribute('frameborder', '0');
+      // sandbox：allow-scripts 运行表单脚本 + allow-same-origin 读取自身高度/提交 fetch；
+      // 不加 allow-top-navigation / allow-popups，嵌入方页面不被 iframe 操作。
+      iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+      iframe.style.width = '100%';
+      iframe.style.border = '0';
+      iframe.style.borderRadius = '8px';
+      iframe.style.background = 'transparent';
+      iframe.style.colorScheme = 'light';
+      if (options.height) {
+        iframe.style.height = (typeof options.height === 'number' ? options.height : parseInt(options.height, 10) || 600) + 'px';
+      } else {
+        iframe.style.height = '320px'; // 初始高度，收到 ds-embed-height 后自适应
+      }
+      target.innerHTML = '';
+      target.appendChild(iframe);
+
+      var inst = { id: id, container: target, iframe: iframe, options: options };
+      instances[id] = inst;
+      if (Object.keys(instances).length === 1) {
+        window.addEventListener('message', handleMessage, false);
+      }
+      return id;
+    },
+
+    /** 移除 selector（或容器元素）对应的 iframe 与事件监听。 */
+    unmount: function(selector) {
+      var target = resolveTarget(selector);
+      for (var key in instances) {
+        if (!Object.prototype.hasOwnProperty.call(instances, key)) continue;
+        var inst = instances[key];
+        if (!target || inst.container === target) {
+          if (inst.iframe.parentNode) inst.iframe.parentNode.removeChild(inst.iframe);
+          delete instances[key];
+        }
+      }
+      if (Object.keys(instances).length === 0) {
+        window.removeEventListener('message', handleMessage, false);
+      }
+    }
+  };
+})();"""
+
+
+@router.get("/{token}/sdk.js")
+def get_form_sdk(token: str, request: Request, db: Session = Depends(get_db)):
+    """动态生成自包含 JS SDK（P7-3）。
+
+    返回 Content-Type: application/javascript; charset=utf-8，
+    Cache-Control: public, max-age=3600（token 即密钥，缓存安全）。
+    未发布表单返回 410，无效 token 返回 404（与 embed 端点一致）。
+    """
+    share, form = _resolve_share(token, db)
+
+    # SDK 是公开分发物：未发布/已关闭的表单不应继续对外提供可嵌入代码
+    if form.status != "published":
+        raise HTTPException(status_code=410, detail="表单未发布或已关闭")
+
+    origin = str(request.base_url).rstrip("/")
+    js = _SDK_JS.replace("__TOKEN__", _js_str(token))
+    js = js.replace("__ORIGIN__", _js_str(origin))
+
+    return Response(
+        content=js,
+        media_type="application/javascript; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )

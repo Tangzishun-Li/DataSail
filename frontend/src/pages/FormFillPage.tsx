@@ -2,10 +2,22 @@
 // 路由：/form/:token → FormFillPage
 // API：GET /form/{token} → 表单定义 | POST /form/{token}/responses → 提交回复
 // 渲染逻辑已提取到共享组件 FormPreview
+// P7-3：支持 ?embed=1 查询参数——隐藏品牌导航条/页脚，仅保留表单内容，
+//       并通过 postMessage 向父窗口发送高度变化 + 提交结果通知（iframe/SDK 嵌入用）
 import { useCallback, useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { getApiBase } from '../api/client'
+import { formCaptchaApi } from '../api/client'
 import FormPreview, { validate, splitIntoPages, evaluateConditions, detectLocale, type FormDefinition } from '../components/FormPreview'
+
+/** P7-3: 嵌入模式下向父窗口发消息（非嵌入/无父窗口时静默失败） */
+function postToParent(payload: Record<string, unknown>) {
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(payload, '*')
+    }
+  } catch { /* 跨域不可达时忽略 */ }
+}
 
 /* ── Logo（品牌一致性） ── */
 function Logo() {
@@ -43,11 +55,37 @@ export default function FormFillPage() {
   const [currentPage, setCurrentPage] = useState(0)
   const [locale, setLocale] = useState('zh')
 
+  // P6-3: 验证码状态
+  const [captchaId, setCaptchaId] = useState('')
+  const [captchaImage, setCaptchaImage] = useState('')
+  const [captchaAnswer, setCaptchaAnswer] = useState('')
+
+  // P7-3: ?embed=1 嵌入模式——隐藏品牌导航条，仅保留表单内容
+  const [embedMode, setEmbedMode] = useState(false)
+
+  // P7-3: 嵌入模式下内容高度变化时通知父窗口（iframe 高度自适应）
+  useEffect(() => {
+    if (!embedMode) return
+    let lastHeight = 0
+    const notify = () => {
+      const h = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight)
+      if (h !== lastHeight) {
+        lastHeight = h
+        postToParent({ type: 'ds-embed-height', height: h })
+      }
+    }
+    notify()
+    const observer = new ResizeObserver(notify)
+    observer.observe(document.body)
+    return () => observer.disconnect()
+  }, [embedMode, formDef, currentPage, submitted, error, loading])
+
   // P4-6: 从 URL 参数检测 locale
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     const urlLang = params.get('lang')
     if (urlLang) setLocale(urlLang)
+    if (params.get('embed')) setEmbedMode(true)
   }, [])
 
   // P4-6: 表单加载后根据 supported_languages 自动检测 locale
@@ -104,6 +142,26 @@ export default function FormFillPage() {
     return () => { cancelled = true }
   }, [token, locale])
 
+  // P6-3: 加载验证码
+  const loadCaptcha = useCallback(async () => {
+    if (!token) return
+    try {
+      const res = await formCaptchaApi.getCaptcha(token)
+      setCaptchaId(res.captcha_id)
+      setCaptchaImage(res.image)
+      setCaptchaAnswer('')
+    } catch {
+      // 验证码加载失败静默处理
+    }
+  }, [token])
+
+  // P6-3: 表单加载后如果需要验证码则自动加载
+  useEffect(() => {
+    if ((formDef as any)?.require_captcha) {
+      loadCaptcha()
+    }
+  }, [formDef, loadCaptcha])
+
   const updateAnswer = useCallback((fieldId: string, value: any) => {
     setAnswers((prev) => ({ ...prev, [fieldId]: value }))
     setErrors((prev) => {
@@ -157,25 +215,33 @@ export default function FormFillPage() {
       const res = await fetch(`${getApiBase()}/form/${token}/responses`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ answers: visibleAnswers }),
+        body: JSON.stringify({
+          answers: visibleAnswers,
+          // P6-3: 验证码
+          ...((formDef as any)?.require_captcha ? { captcha_id: captchaId, captcha_answer: captchaAnswer } : {}),
+        }),
       })
       if (!res.ok) {
         let detail = res.statusText
         try {
           const j = await res.json()
-          detail = j.detail || j.message || detail
+          detail = typeof j.detail === 'string' ? j.detail : (j.detail?.errors?.join('；') || j.message || detail)
         } catch { /* ignore */ }
         if (res.status === 410) throw new Error('此表单已关闭')
         if (res.status === 429) throw new Error('提交过于频繁，请稍后再试')
         throw new Error(detail)
       }
       setSubmitted(true)
+      // P7-3: 通知父窗口提交成功（SDK onComplete 回调）
+      postToParent({ type: 'ds-form-submitted', response_id: null })
     } catch (err: any) {
       setSubmitError(err.message || '提交失败，请稍后重试')
+      // P7-3: 通知父窗口提交失败（SDK onError 回调）
+      postToParent({ type: 'ds-form-error', message: err.message || '提交失败，请稍后重试' })
     } finally {
       setSubmitting(false)
     }
-  }, [formDef, token, answers])
+  }, [formDef, token, answers, captchaId, captchaAnswer])
 
   /* ── 渲染 ── */
 
@@ -229,6 +295,32 @@ export default function FormFillPage() {
   }
 
   // 正常表单 — FormPreview 负责全部渲染（字段、条件、分页、导航、提交按钮）
+  // P7-3: embed 模式隐藏品牌导航条，仅保留表单内容（透明背景适配宿主页面）
+  if (embedMode) {
+    return (
+      <div className="min-h-screen bg-transparent">
+        <main className="flex justify-center px-2 py-4">
+          <div className="w-full max-w-2xl">
+            <FormPreview
+              definition={formDef!}
+              answers={answers}
+              onAnswerChange={updateAnswer}
+              errors={errors}
+              currentPage={currentPage}
+              onPageChange={setCurrentPage}
+              onSubmit={handleSubmit}
+              submitting={submitting}
+              submitText={formDef?.layout?.submit_text || '提交'}
+              submitError={submitError}
+              locale={locale}
+              onLocaleChange={handleLocaleChange}
+            />
+          </div>
+        </main>
+      </div>
+    )
+  }
+
   return (
     <div className="flex min-h-screen flex-col bg-[var(--bg0)]">
       {/* 顶部品牌条 */}
@@ -257,6 +349,37 @@ export default function FormFillPage() {
             onLocaleChange={handleLocaleChange}
 
           />
+
+          {/* P6-3: 验证码区域 */}
+          {(formDef as any)?.require_captcha && !submitted && (
+            <div className="mt-4 flex flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg1)] p-4">
+              <div className="text-[12px] font-medium text-[var(--text)]">验证码</div>
+              <div className="flex items-center gap-3">
+                {captchaImage && (
+                  <img
+                    src={captchaImage}
+                    alt="验证码"
+                    className="h-10 w-28 rounded border border-[var(--border)] object-cover"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={loadCaptcha}
+                  className="text-[11px] text-[var(--accent)] hover:underline"
+                >
+                  换一张
+                </button>
+              </div>
+              <input
+                type="text"
+                value={captchaAnswer}
+                onChange={(e) => setCaptchaAnswer(e.target.value)}
+                className="input h-8 w-full max-w-[200px] text-[12px]"
+                placeholder="请输入验证码"
+                autoComplete="off"
+              />
+            </div>
+          )}
         </div>
       </main>
     </div>

@@ -11,12 +11,14 @@ import hashlib
 import io
 import json
 import secrets
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+import httpx
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -25,7 +27,10 @@ from ..db import get_db
 from ..export import XLSX_MEDIA_TYPE, cell_value, records_to_xlsx
 from ..models import Flow, Form, FormResponse, FormShare, User, _now
 from ..models.forms import FormFile, FormTemplate
+from ..services.audit_service import get_logs as get_form_audit_logs
+from ..services.audit_service import log_action as log_form_audit
 from .deps import can_access, get_current_user, get_owned_or_404
+from ..services.encryption_service import decrypt_dict_answers, mask_dict_answers
 
 router = APIRouter(prefix="/api/forms", tags=["forms"])
 
@@ -166,10 +171,25 @@ SYSTEM_TEMPLATES = [
 # ---------------------------------------------------------------------------
 
 class _FieldDef(BaseModel):
-    """单个表单字段定义（校验用）。"""
+    """单个表单字段定义（校验用）。
+
+    P7-1 修复：此前仅保留 id/type/label，编辑器保存的 required/config/
+    placeholder/description/conditions 在 create/update 后被静默丢弃，
+    导致公开端校验与 OpenAPI 文档拿不到真实字段配置。改为透传保留。
+    """
     id: str = Field(..., min_length=1)
     type: str = Field(..., min_length=1)
     label: str = Field(..., min_length=1)
+    placeholder: str | None = None
+    description: str | None = None
+    required: bool = False
+    order: int | None = None
+    config: dict[str, Any] = Field(default_factory=dict)
+    visible: bool = True
+    sensitive: bool = False
+    conditions: list[dict[str, Any]] = Field(default_factory=list)
+    condition_logic: str | None = None  # and / or
+    options: list[dict[str, Any]] | None = None  # 兼容旧定义（options 直接挂字段）
 
 
 class _Definition(BaseModel):
@@ -226,7 +246,9 @@ def _validate_definition(defn: dict) -> None:
 def _form_response(f: Form, db: Session) -> dict:
     """构建 GET /api/forms/{id} 的返回体。"""
     resp_count = db.query(func.count(FormResponse.id)).filter(
-        FormResponse.form_id == f.id
+        FormResponse.form_id == f.id,
+        FormResponse.deleted_at.is_(None),
+        FormResponse.archived_at.is_(None),
     ).scalar()
     share_count = db.query(func.count(FormShare.id)).filter(
         FormShare.form_id == f.id, FormShare.is_active == 1  # noqa: E712
@@ -470,6 +492,11 @@ def create_form(
     db.add(form)
     db.commit()
     db.refresh(form)
+    # P6-5: 审计日志
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="created",
+                    detail={"name": form.name, "title": form.title},
+                    ip_address="")
+    db.commit()
     return {
         "id": form.id,
         "name": form.name,
@@ -559,6 +586,10 @@ def delete_form(
 ) -> None:
     """DELETE /api/forms/{id} — 删除表单（ORM 级联删除子表）。"""
     form = get_owned_or_404(db, Form, form_id, user)
+    # P6-5: 审计日志（必须在删除前记录）
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="deleted",
+                    detail={"name": form.name}, ip_address="")
+    db.commit()
     db.delete(form)
     db.commit()
 
@@ -592,6 +623,11 @@ def publish_form(
     )
     db.add(share)
     db.commit()
+    # P6-5: 审计日志
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="published",
+                    detail={"share_token_prefix": token[:8]},
+                    ip_address="")
+    db.commit()
     return {
         "id": form.id,
         "status": form.status,
@@ -614,7 +650,10 @@ def close_form(
     form.closed_at = _now()
     form.updated_at = _now()
     db.commit()
-    db.refresh(form)
+    # P6-5: 审计日志
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="closed",
+                    ip_address="")
+    db.commit()
     return {"id": form.id, "status": form.status, "closed_at": form.closed_at.isoformat()}
 
 
@@ -763,10 +802,10 @@ def get_reference_data(
     if not source_form:
         raise HTTPException(404, f"来源表单 {source_form_id} 不存在")
 
-    # 查询来源表单的所有回复
+    # 查询来源表单的所有回复（排除已删除）
     responses = (
         db.query(FormResponse)
-        .filter(FormResponse.form_id == source_form_id)
+        .filter(FormResponse.form_id == source_form_id, FormResponse.deleted_at.is_(None))
         .all()
     )
 
@@ -792,34 +831,223 @@ def get_reference_data(
 # 回复查询 + 导出
 # ---------------------------------------------------------------------------
 
+class ResponseEdit(BaseModel):
+    """编辑回复请求体。"""
+    answers: dict[str, Any]
+
+
+class BatchDeleteRequest(BaseModel):
+    """批量删除请求体。"""
+    response_ids: list[int]
+
+
 @router.get("/{form_id}/responses")
 def list_responses(
     form_id: int,
+    # 原有分页（保留兼容）
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    # 新增高级筛选
+    q: str | None = Query(default=None, description="全文搜索（answers JSON 值）"),
+    status: str | None = Query(default=None, description="按状态筛选"),
+    date_from: str | None = Query(default=None, description="起始时间 ISO 8601"),
+    date_to: str | None = Query(default=None, description="截止时间 ISO 8601"),
+    # 新增分页（limit/offset 与 page/page_size 二选一，limit 优先）
+    limit: int | None = Query(default=None, ge=1, le=100),
+    offset: int | None = Query(default=None, ge=0),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    request: Request = None,  # type: ignore[assignment]
+) -> dict:
+    """GET /api/forms/{id}/responses — 回复列表（支持高级筛选 + 分页 + 匿名 + 加密）。
+
+    筛选参数:
+    - q: 全文搜索（搜索 answers JSON 中任意字段值）
+    - field_<field_id>: 按特定字段值精确匹配（动态 Query 参数）
+    - status: 按状态筛选（submitted/approved/rejected/pending_approval）
+    - date_from / date_to: 时间范围筛选（ISO 8601）
+    - limit / offset: 分页（limit 默认 20，最大 100）
+    匿名模式下不返回 respondent_ip / respondent_ua / respondent_info。
+    """
+    form = get_owned_or_404(db, Form, form_id, user)
+    is_anonymous = (form.settings or {}).get("anonymous_mode", False)
+    # P6-5: 审计日志
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="viewed_responses",
+                    ip_address="")
+    db.commit()
+    query = db.query(FormResponse).filter(
+        FormResponse.form_id == form.id,
+        FormResponse.deleted_at.is_(None),  # P5-3：排除已删除
+        FormResponse.archived_at.is_(None),  # P5-6：排除已归档
+    )
+
+    # ── 全文搜索 ──
+    if q:
+        fields = (form.definition or {}).get("fields", [])
+        field_conditions = []
+        for fdef in fields:
+            fid = fdef.get("id", "")
+            if fid:
+                field_conditions.append(
+                    func.json_extract(FormResponse.answers, f"$.{fid}").like(f"%{q}%")
+                )
+        if field_conditions:
+            from sqlalchemy import or_
+            query = query.filter(or_(*field_conditions))
+        else:
+            query = query.filter(
+                func.json_extract(FormResponse.answers, "$").like(f"%{q}%")
+            )
+
+    # ── 按状态筛选 ──
+    if status:
+        query = query.filter(FormResponse.status == status)
+
+    # ── 时间范围筛选 ──
+    if date_from:
+        try:
+            dt_from = datetime.fromisoformat(date_from)
+            query = query.filter(FormResponse.created_at >= dt_from)
+        except ValueError:
+            raise HTTPException(422, "date_from 格式无效，需 ISO 8601")
+    if date_to:
+        try:
+            dt_to = datetime.fromisoformat(date_to)
+            query = query.filter(FormResponse.created_at <= dt_to)
+        except ValueError:
+            raise HTTPException(422, "date_to 格式无效，需 ISO 8601")
+
+    # ── 按字段精确匹配（field_<field_id> 动态参数）──
+    if request is not None:
+        from sqlalchemy import func as _func, JSON
+        for key, value in request.query_params.items():
+            if key.startswith("field_") and value:
+                field_id = key[len("field_"):]
+                query = query.filter(
+                    _func.json_extract(FormResponse.answers, f"$.{field_id}") == value
+                )
+
+    # ── 分页 ──
+    if limit is not None:
+        _offset = offset or 0
+    else:
+        _offset = (page - 1) * page_size
+        limit = page_size
+
+    total = query.count()
+    items = query.order_by(FormResponse.created_at.desc()).offset(_offset).limit(limit).all()
+
+    # 敏感字段处理（Run65 P6-4）：admin 解密，非 admin 遮蔽
+    fields_def = (form.definition or {}).get("fields", [])
+    result_items = []
+    for r in items:
+        if user.is_admin:
+            display_answers = decrypt_dict_answers(r.answers, fields_def)
+        else:
+            display_answers = mask_dict_answers(r.answers, fields_def)
+        item: dict[str, Any] = {
+            "id": r.id,
+            "answers": display_answers,
+            "files": r.files,
+            "status": r.status,
+            "created_at": r.created_at.isoformat(),
+        }
+        # 匿名模式（Run65 P6-1）：不暴露 IP/UA
+        if not is_anonymous:
+            item["respondent_ip"] = r.respondent_ip
+            item["respondent_ua"] = r.respondent_ua
+            item["respondent_info"] = r.respondent_info
+        result_items.append(item)
+    return {
+        "items": result_items,
+        "meta": {
+            "total_count": total,
+            "limit": limit,
+            "offset": _offset,
+        },
+        # 向后兼容：保留 total 字段
+        "total": total,
+    }
+
+
+@router.put("/{form_id}/responses/{response_id}")
+def edit_response(
+    form_id: int,
+    response_id: int,
+    body: ResponseEdit,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
-    """GET /api/forms/{id}/responses — 回复列表（分页）。"""
+    """PUT /api/forms/{id}/responses/{rid} — 编辑回复（仅 submitted 可编辑）。"""
     form = get_owned_or_404(db, Form, form_id, user)
-    query = db.query(FormResponse).filter(FormResponse.form_id == form.id)
-    total = query.count()
-    items = query.order_by(FormResponse.created_at.desc()).offset(
-        (page - 1) * page_size
-    ).limit(page_size).all()
+    resp = db.query(FormResponse).filter(
+        FormResponse.id == response_id,
+        FormResponse.form_id == form.id,
+        FormResponse.deleted_at.is_(None),
+    ).first()
+    if not resp:
+        raise HTTPException(404, "回复不存在")
+    if resp.status != "submitted":
+        raise HTTPException(400, f"当前状态 '{resp.status}' 不允许编辑，仅 submitted 可编辑")
+    resp.answers = body.answers
+    db.commit()
+    db.refresh(resp)
     return {
-        "total": total,
-        "items": [
-            {
-                "id": r.id,
-                "answers": r.answers,
-                "files": r.files,
-                "status": r.status,
-                "created_at": r.created_at.isoformat(),
-            }
-            for r in items
-        ],
+        "id": resp.id,
+        "answers": resp.answers,
+        "status": resp.status,
+        "created_at": resp.created_at.isoformat(),
     }
+
+
+@router.delete("/{form_id}/responses/{response_id}", status_code=200)
+def delete_response(
+    form_id: int,
+    response_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """DELETE /api/forms/{id}/responses/{rid} — 软删除单条回复。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+    resp = db.query(FormResponse).filter(
+        FormResponse.id == response_id,
+        FormResponse.form_id == form.id,
+        FormResponse.deleted_at.is_(None),
+    ).first()
+    if not resp:
+        raise HTTPException(404, "回复不存在")
+    resp.deleted_at = _now()
+    db.commit()
+    return {"id": resp.id, "deleted": True}
+
+
+@router.post("/{form_id}/responses/batch-delete")
+def batch_delete_responses(
+    form_id: int,
+    body: BatchDeleteRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """POST /api/forms/{id}/responses/batch-delete — 批量软删除回复。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+    if not body.response_ids:
+        raise HTTPException(422, "response_ids 不能为空")
+    now = _now()
+    deleted_count = 0
+    failed_ids: list[int] = []
+    for rid in body.response_ids:
+        resp = db.query(FormResponse).filter(
+            FormResponse.id == rid,
+            FormResponse.form_id == form.id,
+            FormResponse.deleted_at.is_(None),
+        ).first()
+        if resp:
+            resp.deleted_at = now
+            deleted_count += 1
+        else:
+            failed_ids.append(rid)
+    db.commit()
+    return {"deleted_count": deleted_count, "failed_ids": failed_ids}
 
 
 @router.get("/{form_id}/responses/stats")
@@ -849,15 +1077,21 @@ def response_stats(
 
     responses = (
         db.query(FormResponse)
-        .filter(FormResponse.form_id == form.id)
+        .filter(
+            FormResponse.form_id == form.id,
+            FormResponse.deleted_at.is_(None),  # P5-3：排除已删除
+            FormResponse.archived_at.is_(None),  # P5-6：排除已归档
+        )
         .all()
     )
     total_responses = len(responses)
 
-    # Pre-extract answers for each response
+    # Pre-extract answers for each response（Run65 P6-4：admin 解密敏感字段）
     answers_list: list[dict] = []
     for r in responses:
         ans = r.answers if isinstance(r.answers, dict) else {}
+        if user.is_admin:
+            ans = decrypt_dict_answers(ans, fields)
         answers_list.append(ans)
 
     field_stats: list[dict] = []
@@ -998,6 +1232,7 @@ def export_responses(
 ):
     """GET /api/forms/{id}/responses/export — 导出回复（CSV/JSON/XLSX）。
 
+    匿名模式下自动脱敏：移除 respondent_ip / respondent_ua / respondent_info 列。
     - json: 返回 JSON 数组（默认）。
     - csv: UTF-8 BOM CSV 下载，列名优先使用表单字段 label（fallback field_id）。
     - xlsx: openpyxl 单 sheet「回复」下载，表头加粗，列名同 CSV。
@@ -1006,25 +1241,45 @@ def export_responses(
         raise HTTPException(422, "format 仅支持 csv / json / xlsx")
 
     form = get_owned_or_404(db, Form, form_id, user)
+    is_anonymous = (form.settings or {}).get("anonymous_mode", False)
+    # P6-5: 审计日志
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="exported",
+                    detail={"format": format}, ip_address="")
+    db.commit()
     responses = (
         db.query(FormResponse)
-        .filter(FormResponse.form_id == form.id)
+        .filter(
+            FormResponse.form_id == form.id,
+            FormResponse.deleted_at.is_(None),  # P5-3：排除已删除
+            FormResponse.archived_at.is_(None),  # P5-6：排除已归档
+        )
         .order_by(FormResponse.created_at)
         .all()
     )
 
+    # Run65 P6-4：导出时 admin 解密敏感字段
+    fields_def = (form.definition or {}).get("fields", [])
+    if user.is_admin:
+        for r in responses:
+            r.answers = decrypt_dict_answers(r.answers, fields_def)
+
     # --- JSON ---
     if format == "json":
-        return [
-            {
+        items = []
+        for r in responses:
+            item: dict[str, Any] = {
                 "id": r.id,
                 "answers": r.answers,
                 "files": r.files,
                 "status": r.status,
                 "created_at": r.created_at.isoformat(),
             }
-            for r in responses
-        ]
+            if not is_anonymous:
+                item["respondent_ip"] = r.respondent_ip
+                item["respondent_ua"] = r.respondent_ua
+                item["respondent_info"] = r.respondent_info
+            items.append(item)
+        return items
 
     # --- CSV / XLSX 共用预处理 ---
     label_map = _field_label_map(form)
@@ -1041,6 +1296,10 @@ def export_responses(
     # 列名：label 映射存在时用 label，否则回退 field_id
     meta_cols = ["id", "status", "created_at"]
     meta_labels = ["回复ID", "状态", "提交时间"]
+    # 匿名模式下不导出敏感列
+    if not is_anonymous:
+        meta_cols += ["respondent_ip", "respondent_ua", "respondent_info"]
+        meta_labels += ["IP地址", "浏览器", "用户信息"]
     field_headers = [label_map.get(f, f) for f in all_fields]
     full_header = meta_labels + field_headers
     full_keys = meta_cols + all_fields
@@ -1084,6 +1343,8 @@ def export_responses(
     writer.writerow(full_header)
     for r in responses:
         row = [r.id, r.status, r.created_at.isoformat()]
+        if not is_anonymous:
+            row += [r.respondent_ip, r.respondent_ua, json.dumps(r.respondent_info, ensure_ascii=False) if r.respondent_info else ""]
         for f in all_fields:
             val = r.answers.get(f, "")
             row.append(json.dumps(val, ensure_ascii=False) if isinstance(val, (list, dict)) else str(val))
@@ -1164,6 +1425,320 @@ def upload_signature(
 
 
 # ---------------------------------------------------------------------------
+# 数据同步配置（P7-5）
+# ---------------------------------------------------------------------------
+
+from ..models.form_sync import FormSyncConfig, FormSyncLog  # noqa: E402
+
+
+class SyncConfigIn(BaseModel):
+    """同步配置请求体。"""
+    platform: str = Field(..., pattern="^(feishu|airtable|google_sheets)$")
+    config_json: dict = Field(default_factory=dict)
+    field_mapping: dict = Field(default_factory=dict)
+    enabled: bool = True
+    sync_interval_minutes: int = Field(default=15, ge=5, le=1440)
+
+
+@router.put("/{form_id}/sync-config")
+def save_sync_config(
+    form_id: int,
+    body: SyncConfigIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """PUT /api/forms/{id}/sync-config — 保存/更新同步配置。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+
+    config = db.query(FormSyncConfig).filter(FormSyncConfig.form_id == form_id).first()
+    if not config:
+        config = FormSyncConfig(form_id=form_id)
+        db.add(config)
+
+    config.platform = body.platform
+    config.config_json = body.config_json
+    config.field_mapping = body.field_mapping
+    config.enabled = body.enabled
+    config.sync_interval_minutes = body.sync_interval_minutes
+    config.updated_at = _now()
+    db.commit()
+    db.refresh(config)
+
+    return {
+        "id": config.id,
+        "form_id": config.form_id,
+        "platform": config.platform,
+        "config_json": config.config_json,
+        "field_mapping": config.field_mapping,
+        "enabled": bool(config.enabled),
+        "sync_interval_minutes": config.sync_interval_minutes,
+        "last_synced_at": config.last_synced_at.isoformat() if config.last_synced_at else None,
+        "last_sync_status": config.last_sync_status,
+        "last_sync_count": config.last_sync_count,
+    }
+
+
+@router.get("/{form_id}/sync-config")
+def get_sync_config(
+    form_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict | None:
+    """GET /api/forms/{id}/sync-config — 查询同步配置。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+    config = db.query(FormSyncConfig).filter(FormSyncConfig.form_id == form_id).first()
+    if not config:
+        return None
+    return {
+        "id": config.id,
+        "form_id": config.form_id,
+        "platform": config.platform,
+        "config_json": config.config_json,
+        "field_mapping": config.field_mapping,
+        "enabled": bool(config.enabled),
+        "sync_interval_minutes": config.sync_interval_minutes,
+        "last_synced_at": config.last_synced_at.isoformat() if config.last_synced_at else None,
+        "last_sync_status": config.last_sync_status,
+        "last_sync_count": config.last_sync_count,
+    }
+
+
+@router.post("/{form_id}/sync/trigger")
+def trigger_sync(
+    form_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """POST /api/forms/{id}/sync/trigger — 手动触发一次同步。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+
+    from ..services.form_sync_service import sync_form_responses
+    result = sync_form_responses(form_id, db)
+
+    return {
+        "success": result.success,
+        "record_count": result.record_count,
+        "error": result.error,
+        "duration_ms": result.duration_ms,
+    }
+
+
+@router.get("/{form_id}/sync/logs")
+def get_sync_logs(
+    form_id: int,
+    limit: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[dict]:
+    """GET /api/forms/{id}/sync/logs — 同步日志（最近 N 条）。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+    config = db.query(FormSyncConfig).filter(FormSyncConfig.form_id == form_id).first()
+    if not config:
+        return []
+    logs = (
+        db.query(FormSyncLog)
+        .filter(FormSyncLog.sync_config_id == config.id)
+        .order_by(FormSyncLog.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return [
+        {
+            "id": log.id,
+            "status": log.status,
+            "record_count": log.record_count,
+            "error_message": log.error_message,
+            "duration_ms": log.duration_ms,
+            "created_at": log.created_at.isoformat(),
+        }
+        for log in logs
+    ]
+
+
+# ── P7-5 补充：多配置管理 + 测试连接（卡面端点契约） ──
+
+
+def _sync_config_response(c: FormSyncConfig) -> dict:
+    """同步配置统一序列化。"""
+    return {
+        "id": c.id,
+        "form_id": c.form_id,
+        "platform": c.platform,
+        "config_json": c.config_json,
+        "field_mapping": c.field_mapping,
+        "enabled": bool(c.enabled),
+        "sync_interval_minutes": c.sync_interval_minutes,
+        "last_synced_at": c.last_synced_at.isoformat() if c.last_synced_at else None,
+        "last_sync_status": c.last_sync_status,
+        "last_sync_count": c.last_sync_count,
+        "last_sync_error": c.last_sync_error,
+        "created_at": c.created_at.isoformat() if c.created_at else None,
+    }
+
+
+@router.get("/{form_id}/sync/configs")
+def list_sync_configs(
+    form_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """GET /api/forms/{id}/sync/configs — 列出同步配置（本实现每表单一条，返回数组形状以对齐契约）。"""
+    get_owned_or_404(db, Form, form_id, user)
+    configs = db.query(FormSyncConfig).filter(FormSyncConfig.form_id == form_id).all()
+    return {"total": len(configs), "items": [_sync_config_response(c) for c in configs]}
+
+
+@router.post("/{form_id}/sync/configs", status_code=201)
+def create_sync_config(
+    form_id: int,
+    body: SyncConfigIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """POST /api/forms/{id}/sync/configs — 创建同步配置（201）。
+
+    本实现 FormSyncConfig 与表单一对一（form_id UNIQUE）：已有配置时返回 409，
+    引导走 PUT /sync-config 更新（与面板 upsert 语义一致）。
+    """
+    get_owned_or_404(db, Form, form_id, user)
+    if db.query(FormSyncConfig).filter(FormSyncConfig.form_id == form_id).first():
+        raise HTTPException(409, "该表单已存在同步配置，请使用 PUT /sync-config 更新")
+    config = FormSyncConfig(
+        form_id=form_id,
+        platform=body.platform,
+        config_json=body.config_json,
+        field_mapping=body.field_mapping,
+        enabled=1 if body.enabled else 0,
+        sync_interval_minutes=body.sync_interval_minutes,
+    )
+    db.add(config)
+    db.commit()
+    db.refresh(config)
+    return _sync_config_response(config)
+
+
+@router.delete("/{form_id}/sync/configs/{config_id}", status_code=204)
+def delete_sync_config(
+    form_id: int,
+    config_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> None:
+    """DELETE /api/forms/{id}/sync/configs/{cid} — 删除同步配置（日志随 ORM 级联清理）。"""
+    get_owned_or_404(db, Form, form_id, user)
+    config = (
+        db.query(FormSyncConfig)
+        .filter(FormSyncConfig.id == config_id, FormSyncConfig.form_id == form_id)
+        .first()
+    )
+    if not config:
+        raise HTTPException(404, "同步配置不存在")
+    db.delete(config)
+    db.commit()
+
+
+def _test_platform_connection(platform: str, config_json: dict) -> dict:
+    """按平台做轻量连通性测试（只读探活，不写数据）。
+
+    - feishu: tenant_access_token 换取成功即连通
+    - airtable: meta/tables 表级读取（验证 key + base + table 三者）
+    - google_sheets: JWT 换 access_token + spreadsheet metadata 读取
+    """
+    try:
+        if platform == "feishu":
+            app_id = config_json.get("app_id", "")
+            app_secret = config_json.get("app_secret", "")
+            if not app_id or not app_secret:
+                return {"ok": False, "error": "缺少 app_id/app_secret"}
+            resp = httpx.post(
+                "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+                json={"app_id": app_id, "app_secret": app_secret},
+                timeout=10.0,
+            )
+            data = resp.json()
+            if data.get("code") != 0:
+                return {"ok": False, "error": f"飞书鉴权失败: {data.get('msg', '')}"}
+            return {"ok": True, "detail": "tenant_access_token 获取成功"}
+
+        if platform == "airtable":
+            api_key = config_json.get("api_key", "")
+            base_id = config_json.get("base_id", "")
+            if not api_key or not base_id:
+                return {"ok": False, "error": "缺少 api_key/base_id"}
+            resp = httpx.get(
+                f"https://api.airtable.com/v0/meta/bases/{base_id}/tables",
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=10.0,
+            )
+            if resp.status_code != 200:
+                return {"ok": False, "error": f"Airtable 返回 {resp.status_code}"}
+            tables = resp.json().get("tables", [])
+            return {"ok": True, "detail": f"连接成功，base 含 {len(tables)} 张表"}
+
+        if platform == "google_sheets":
+            sa_json = config_json.get("service_account_json", "")
+            spreadsheet_id = config_json.get("spreadsheet_id", "")
+            if not sa_json or not spreadsheet_id:
+                return {"ok": False, "error": "缺少 service_account_json/spreadsheet_id"}
+            sa_info = json.loads(sa_json) if isinstance(sa_json, str) else sa_json
+            import jwt as pyjwt
+
+            now = int(time.time())
+            signed = pyjwt.encode(
+                {
+                    "iss": sa_info["client_email"],
+                    "scope": "https://www.googleapis.com/auth/spreadsheets.readonly",
+                    "aud": "https://oauth2.googleapis.com/token",
+                    "iat": now,
+                    "exp": now + 3600,
+                },
+                sa_info["private_key"],
+                algorithm="RS256",
+            )
+            token_resp = httpx.post(
+                "https://oauth2.googleapis.com/token",
+                data={"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": signed},
+                timeout=10.0,
+            )
+            if token_resp.status_code != 200:
+                return {"ok": False, "error": f"Google 鉴权失败: {token_resp.status_code}"}
+            access_token = token_resp.json()["access_token"]
+            meta_resp = httpx.get(
+                f"https://sheets.googleapis.com/v4/spreadsheets/{spreadsheet_id}?fields=properties.title",
+                headers={"Authorization": f"Bearer {access_token}"},
+                timeout=10.0,
+            )
+            if meta_resp.status_code != 200:
+                return {"ok": False, "error": f"Spreadsheet 读取失败: {meta_resp.status_code}"}
+            title = meta_resp.json().get("properties", {}).get("title", "")
+            return {"ok": True, "detail": f"连接成功：{title}"}
+
+        return {"ok": False, "error": f"不支持的平台: {platform}"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:300]}
+
+
+@router.post("/{form_id}/sync/configs/{config_id}/test")
+def test_sync_connection(
+    form_id: int,
+    config_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """POST /api/forms/{id}/sync/configs/{cid}/test — 测试目标平台连通性（只读探活）。"""
+    get_owned_or_404(db, Form, form_id, user)
+    config = (
+        db.query(FormSyncConfig)
+        .filter(FormSyncConfig.id == config_id, FormSyncConfig.form_id == form_id)
+        .first()
+    )
+    if not config:
+        raise HTTPException(404, "同步配置不存在")
+    result = _test_platform_connection(config.platform, config.config_json or {})
+    return {"platform": config.platform, **result}
+
+
+# ---------------------------------------------------------------------------
 # 绑定流程
 # ---------------------------------------------------------------------------
 
@@ -1238,3 +1813,47 @@ def unlink_flow(
     form.updated_at = _now()
     db.commit()
     return {"id": form.id, "linked_flow_id": None}
+
+
+# ---------------------------------------------------------------------------
+# P6-5: 审计日志查询
+# ---------------------------------------------------------------------------
+
+@router.get("/{form_id}/audit-logs")
+def list_audit_logs(
+    form_id: int,
+    action: str | None = Query(default=None),
+    from_date: str | None = Query(default=None, alias="from"),
+    to_date: str | None = Query(default=None, alias="to"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """GET /api/forms/{id}/audit-logs — 分页查询表单审计日志。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+    return get_form_audit_logs(
+        db,
+        form.id,
+        action=action,
+        from_date=from_date,
+        to_date=to_date,
+        page=page,
+        page_size=page_size,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 数据保留策略（Run65-P6-2）
+# ---------------------------------------------------------------------------
+
+@router.post("/retention/cleanup")
+def trigger_retention_cleanup(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """POST /api/forms/retention/cleanup — 手动触发过期回复清理（测试用）。"""
+    from ..services.retention_service import cleanup_expired_responses
+
+    count = cleanup_expired_responses(db)
+    return {"expired_count": count}
