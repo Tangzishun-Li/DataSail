@@ -11,12 +11,14 @@ import hashlib
 import io
 import json
 import secrets
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+import httpx
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -1420,6 +1422,320 @@ def upload_signature(
         "field_id": body.field_id,
         "file_path": str(stored_path),
     }
+
+
+# ---------------------------------------------------------------------------
+# 数据同步配置（P7-5）
+# ---------------------------------------------------------------------------
+
+from ..models.form_sync import FormSyncConfig, FormSyncLog  # noqa: E402
+
+
+class SyncConfigIn(BaseModel):
+    """同步配置请求体。"""
+    platform: str = Field(..., pattern="^(feishu|airtable|google_sheets)$")
+    config_json: dict = Field(default_factory=dict)
+    field_mapping: dict = Field(default_factory=dict)
+    enabled: bool = True
+    sync_interval_minutes: int = Field(default=15, ge=5, le=1440)
+
+
+@router.put("/{form_id}/sync-config")
+def save_sync_config(
+    form_id: int,
+    body: SyncConfigIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """PUT /api/forms/{id}/sync-config — 保存/更新同步配置。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+
+    config = db.query(FormSyncConfig).filter(FormSyncConfig.form_id == form_id).first()
+    if not config:
+        config = FormSyncConfig(form_id=form_id)
+        db.add(config)
+
+    config.platform = body.platform
+    config.config_json = body.config_json
+    config.field_mapping = body.field_mapping
+    config.enabled = body.enabled
+    config.sync_interval_minutes = body.sync_interval_minutes
+    config.updated_at = _now()
+    db.commit()
+    db.refresh(config)
+
+    return {
+        "id": config.id,
+        "form_id": config.form_id,
+        "platform": config.platform,
+        "config_json": config.config_json,
+        "field_mapping": config.field_mapping,
+        "enabled": bool(config.enabled),
+        "sync_interval_minutes": config.sync_interval_minutes,
+        "last_synced_at": config.last_synced_at.isoformat() if config.last_synced_at else None,
+        "last_sync_status": config.last_sync_status,
+        "last_sync_count": config.last_sync_count,
+    }
+
+
+@router.get("/{form_id}/sync-config")
+def get_sync_config(
+    form_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict | None:
+    """GET /api/forms/{id}/sync-config — 查询同步配置。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+    config = db.query(FormSyncConfig).filter(FormSyncConfig.form_id == form_id).first()
+    if not config:
+        return None
+    return {
+        "id": config.id,
+        "form_id": config.form_id,
+        "platform": config.platform,
+        "config_json": config.config_json,
+        "field_mapping": config.field_mapping,
+        "enabled": bool(config.enabled),
+        "sync_interval_minutes": config.sync_interval_minutes,
+        "last_synced_at": config.last_synced_at.isoformat() if config.last_synced_at else None,
+        "last_sync_status": config.last_sync_status,
+        "last_sync_count": config.last_sync_count,
+    }
+
+
+@router.post("/{form_id}/sync/trigger")
+def trigger_sync(
+    form_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """POST /api/forms/{id}/sync/trigger — 手动触发一次同步。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+
+    from ..services.form_sync_service import sync_form_responses
+    result = sync_form_responses(form_id, db)
+
+    return {
+        "success": result.success,
+        "record_count": result.record_count,
+        "error": result.error,
+        "duration_ms": result.duration_ms,
+    }
+
+
+@router.get("/{form_id}/sync/logs")
+def get_sync_logs(
+    form_id: int,
+    limit: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[dict]:
+    """GET /api/forms/{id}/sync/logs — 同步日志（最近 N 条）。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+    config = db.query(FormSyncConfig).filter(FormSyncConfig.form_id == form_id).first()
+    if not config:
+        return []
+    logs = (
+        db.query(FormSyncLog)
+        .filter(FormSyncLog.sync_config_id == config.id)
+        .order_by(FormSyncLog.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return [
+        {
+            "id": log.id,
+            "status": log.status,
+            "record_count": log.record_count,
+            "error_message": log.error_message,
+            "duration_ms": log.duration_ms,
+            "created_at": log.created_at.isoformat(),
+        }
+        for log in logs
+    ]
+
+
+# ── P7-5 补充：多配置管理 + 测试连接（卡面端点契约） ──
+
+
+def _sync_config_response(c: FormSyncConfig) -> dict:
+    """同步配置统一序列化。"""
+    return {
+        "id": c.id,
+        "form_id": c.form_id,
+        "platform": c.platform,
+        "config_json": c.config_json,
+        "field_mapping": c.field_mapping,
+        "enabled": bool(c.enabled),
+        "sync_interval_minutes": c.sync_interval_minutes,
+        "last_synced_at": c.last_synced_at.isoformat() if c.last_synced_at else None,
+        "last_sync_status": c.last_sync_status,
+        "last_sync_count": c.last_sync_count,
+        "last_sync_error": c.last_sync_error,
+        "created_at": c.created_at.isoformat() if c.created_at else None,
+    }
+
+
+@router.get("/{form_id}/sync/configs")
+def list_sync_configs(
+    form_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """GET /api/forms/{id}/sync/configs — 列出同步配置（本实现每表单一条，返回数组形状以对齐契约）。"""
+    get_owned_or_404(db, Form, form_id, user)
+    configs = db.query(FormSyncConfig).filter(FormSyncConfig.form_id == form_id).all()
+    return {"total": len(configs), "items": [_sync_config_response(c) for c in configs]}
+
+
+@router.post("/{form_id}/sync/configs", status_code=201)
+def create_sync_config(
+    form_id: int,
+    body: SyncConfigIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """POST /api/forms/{id}/sync/configs — 创建同步配置（201）。
+
+    本实现 FormSyncConfig 与表单一对一（form_id UNIQUE）：已有配置时返回 409，
+    引导走 PUT /sync-config 更新（与面板 upsert 语义一致）。
+    """
+    get_owned_or_404(db, Form, form_id, user)
+    if db.query(FormSyncConfig).filter(FormSyncConfig.form_id == form_id).first():
+        raise HTTPException(409, "该表单已存在同步配置，请使用 PUT /sync-config 更新")
+    config = FormSyncConfig(
+        form_id=form_id,
+        platform=body.platform,
+        config_json=body.config_json,
+        field_mapping=body.field_mapping,
+        enabled=1 if body.enabled else 0,
+        sync_interval_minutes=body.sync_interval_minutes,
+    )
+    db.add(config)
+    db.commit()
+    db.refresh(config)
+    return _sync_config_response(config)
+
+
+@router.delete("/{form_id}/sync/configs/{config_id}", status_code=204)
+def delete_sync_config(
+    form_id: int,
+    config_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> None:
+    """DELETE /api/forms/{id}/sync/configs/{cid} — 删除同步配置（日志随 ORM 级联清理）。"""
+    get_owned_or_404(db, Form, form_id, user)
+    config = (
+        db.query(FormSyncConfig)
+        .filter(FormSyncConfig.id == config_id, FormSyncConfig.form_id == form_id)
+        .first()
+    )
+    if not config:
+        raise HTTPException(404, "同步配置不存在")
+    db.delete(config)
+    db.commit()
+
+
+def _test_platform_connection(platform: str, config_json: dict) -> dict:
+    """按平台做轻量连通性测试（只读探活，不写数据）。
+
+    - feishu: tenant_access_token 换取成功即连通
+    - airtable: meta/tables 表级读取（验证 key + base + table 三者）
+    - google_sheets: JWT 换 access_token + spreadsheet metadata 读取
+    """
+    try:
+        if platform == "feishu":
+            app_id = config_json.get("app_id", "")
+            app_secret = config_json.get("app_secret", "")
+            if not app_id or not app_secret:
+                return {"ok": False, "error": "缺少 app_id/app_secret"}
+            resp = httpx.post(
+                "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+                json={"app_id": app_id, "app_secret": app_secret},
+                timeout=10.0,
+            )
+            data = resp.json()
+            if data.get("code") != 0:
+                return {"ok": False, "error": f"飞书鉴权失败: {data.get('msg', '')}"}
+            return {"ok": True, "detail": "tenant_access_token 获取成功"}
+
+        if platform == "airtable":
+            api_key = config_json.get("api_key", "")
+            base_id = config_json.get("base_id", "")
+            if not api_key or not base_id:
+                return {"ok": False, "error": "缺少 api_key/base_id"}
+            resp = httpx.get(
+                f"https://api.airtable.com/v0/meta/bases/{base_id}/tables",
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=10.0,
+            )
+            if resp.status_code != 200:
+                return {"ok": False, "error": f"Airtable 返回 {resp.status_code}"}
+            tables = resp.json().get("tables", [])
+            return {"ok": True, "detail": f"连接成功，base 含 {len(tables)} 张表"}
+
+        if platform == "google_sheets":
+            sa_json = config_json.get("service_account_json", "")
+            spreadsheet_id = config_json.get("spreadsheet_id", "")
+            if not sa_json or not spreadsheet_id:
+                return {"ok": False, "error": "缺少 service_account_json/spreadsheet_id"}
+            sa_info = json.loads(sa_json) if isinstance(sa_json, str) else sa_json
+            import jwt as pyjwt
+
+            now = int(time.time())
+            signed = pyjwt.encode(
+                {
+                    "iss": sa_info["client_email"],
+                    "scope": "https://www.googleapis.com/auth/spreadsheets.readonly",
+                    "aud": "https://oauth2.googleapis.com/token",
+                    "iat": now,
+                    "exp": now + 3600,
+                },
+                sa_info["private_key"],
+                algorithm="RS256",
+            )
+            token_resp = httpx.post(
+                "https://oauth2.googleapis.com/token",
+                data={"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": signed},
+                timeout=10.0,
+            )
+            if token_resp.status_code != 200:
+                return {"ok": False, "error": f"Google 鉴权失败: {token_resp.status_code}"}
+            access_token = token_resp.json()["access_token"]
+            meta_resp = httpx.get(
+                f"https://sheets.googleapis.com/v4/spreadsheets/{spreadsheet_id}?fields=properties.title",
+                headers={"Authorization": f"Bearer {access_token}"},
+                timeout=10.0,
+            )
+            if meta_resp.status_code != 200:
+                return {"ok": False, "error": f"Spreadsheet 读取失败: {meta_resp.status_code}"}
+            title = meta_resp.json().get("properties", {}).get("title", "")
+            return {"ok": True, "detail": f"连接成功：{title}"}
+
+        return {"ok": False, "error": f"不支持的平台: {platform}"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:300]}
+
+
+@router.post("/{form_id}/sync/configs/{config_id}/test")
+def test_sync_connection(
+    form_id: int,
+    config_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """POST /api/forms/{id}/sync/configs/{cid}/test — 测试目标平台连通性（只读探活）。"""
+    get_owned_or_404(db, Form, form_id, user)
+    config = (
+        db.query(FormSyncConfig)
+        .filter(FormSyncConfig.id == config_id, FormSyncConfig.form_id == form_id)
+        .first()
+    )
+    if not config:
+        raise HTTPException(404, "同步配置不存在")
+    result = _test_platform_connection(config.platform, config.config_json or {})
+    return {"platform": config.platform, **result}
 
 
 # ---------------------------------------------------------------------------

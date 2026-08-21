@@ -7,6 +7,45 @@ import { toast } from '../lib/toast'
 import { fmtTime } from '../lib/time'
 import type { FormListItem, FormTemplateItem } from '../types'
 
+/* ── P7-5 同步状态指示 ── */
+
+function SyncStatusIcon({ formId }: { formId: number }) {
+  const [status, setStatus] = useState<'unknown' | 'configured' | 'success' | 'failed'>('unknown')
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const cfg = await formsApi.getSyncConfig(formId)
+      if (!cfg || !cfg.enabled) {
+        setStatus('unknown')
+        return
+      }
+      if (cfg.last_sync_status === 'success') setStatus('success')
+      else if (cfg.last_sync_status === 'failed') setStatus('failed')
+      else setStatus('configured')
+    } catch {
+      setStatus('unknown')
+    }
+  }, [formId])
+
+  useEffect(() => { loadStatus() }, [loadStatus])
+
+  if (status === 'unknown') return null
+  const map: Record<string, { color: string; label: string }> = {
+    configured: { color: 'text-[#9ca3af]', label: '已配置同步' },
+    success: { color: 'text-emerald-400', label: '同步正常' },
+    failed: { color: 'text-red-400', label: '同步失败' },
+  }
+  const s = map[status]
+  return (
+    <span title={s.label}>
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.2" className={s.color}>
+        <circle cx="7" cy="7" r="5" />
+        <path d="M7 4v3l2 2" />
+      </svg>
+    </span>
+  )
+}
+
 const PAGE_SIZE = 20
 
 const STATUS_TABS = [
@@ -381,8 +420,9 @@ export default function FormsPage() {
                     </div>
 
                     {/* 状态 */}
-                    <div className="w-16 text-center">
+                    <div className="flex w-20 items-center justify-center gap-1.5">
                       <StatusBadge status={item.status} />
+                      <SyncStatusIcon formId={item.id} />
                     </div>
 
                     {/* 回复数 */}

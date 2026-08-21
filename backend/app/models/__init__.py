@@ -659,3 +659,7 @@ from .webhook_config import WebhookConfig  # noqa: E402, F401
 
 # ── Run65-P6-5 表单审计日志 ──
 from .audit_log import FormAuditLog  # noqa: E402, F401
+
+# ── P7-2 入站 Webhook 映射 / P7-5 外部同步配置 ──
+from .form_webhook import ExternalFormMapping  # noqa: E402, F401
+from .form_sync import FormSyncConfig, FormSyncLog  # noqa: E402, F401

@@ -23,10 +23,12 @@ from .routers import (
     flows,
     form_analytics,
     form_data_api,
+    form_archive,
     form_openapi,
     form_public,
-    form_archive,
+    form_qrcode,
     form_templates,
+    form_webhook_receive,
     form_webhooks,
     forms,
     me,
@@ -107,7 +109,9 @@ app.include_router(form_openapi.router)
 app.include_router(form_webhooks.router)
 app.include_router(forms.router)
 app.include_router(form_archive.router)
+app.include_router(form_qrcode.router)
 app.include_router(form_templates.router)
+app.include_router(form_webhook_receive.router)
 
 # 默认凭据只在开发环境安全：用默认值启动时打醒目警告
 if settings.jwt_secret == "dev-secret-change-me-in-production-please":

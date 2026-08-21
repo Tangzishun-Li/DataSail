@@ -24,6 +24,9 @@ from ..db import Base
 
 if TYPE_CHECKING:
     from .api_key import FormApiKey
+    from .form_sync import FormSyncConfig
+    from .form_webhook import ExternalFormMapping
+    from .webhook_config import WebhookConfig
 
 
 def _now() -> datetime:
@@ -78,6 +81,10 @@ class Form(Base):
     )
     webhook_configs: Mapped[list["WebhookConfig"]] = relationship(
         back_populates="form", cascade="all, delete-orphan"
+    )
+    # P7-5 数据同步：一对一
+    sync_config: Mapped["FormSyncConfig | None"] = relationship(
+        back_populates="form", cascade="all, delete-orphan", uselist=False
     )
 
     __table_args__ = (

@@ -43,9 +43,21 @@ def schedule_tick():
     return tick_due_schedules()
 
 
+@celery_app.task(name="datasail.form_sync_tick")
+def form_sync_tick():
+    """表单同步心跳：扫描到期的同步配置并执行（Celery beat 每 60s 触发）。"""
+    from .scheduler import tick_form_sync
+
+    return tick_form_sync()
+
+
 celery_app.conf.beat_schedule = {
     "datasail-schedule-tick": {
         "task": "datasail.schedule_tick",
         "schedule": 30.0,
+    },
+    "datasail-form-sync-tick": {
+        "task": "datasail.form_sync_tick",
+        "schedule": 60.0,
     },
 }

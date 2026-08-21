@@ -23,6 +23,8 @@ dependencies = [
     "openpyxl>=3.1",
     # httpx 为运行时依赖：app/routers/ai.py 模块级导入（E4 AI 辅助生成，调 OpenAI 兼容接口）
     "httpx>=0.27",
+    # Run65-P7-4 表单二维码批量生成（轨道文本新依赖审批清单内）
+    "qrcode[pil]>=8.0",
 ]
 
 [dependency-groups]
