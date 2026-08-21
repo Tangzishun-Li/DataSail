@@ -113,6 +113,9 @@ _MIGRATE_COLUMNS = {
         # Run52-E 通知免打扰时段：存量库补列（NULL = 未设置 = 免打扰关闭，行为不变）
         "quiet_start_min": "INTEGER",
         "quiet_end_min": "INTEGER",
+        # P9-3 企业 SSO：存量库补列（NULL = 本地密码登录，升级零行为变化）
+        "sso_provider": "VARCHAR(128)",
+        "sso_subject": "VARCHAR(255)",
     },
     # F4 数据源标签：存量库补列（JSON 列表，默认 []）
     # H3 数据源健康状态：存量库补列（NULL = 从未测试）

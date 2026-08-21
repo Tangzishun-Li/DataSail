@@ -1702,6 +1702,7 @@ export const formsApi = {
     limit?: number
     offset?: number
     fieldFilters?: Record<string, string>
+    department_id?: number
   }) => {
     const sp = new URLSearchParams()
     if (params?.page) sp.set('page', String(params.page))
@@ -1718,6 +1719,7 @@ export const formsApi = {
         if (value) sp.set(`field_${fieldId}`, value)
       }
     }
+    if (params?.department_id !== undefined) sp.set('department_id', String(params.department_id))
     const qs = sp.toString()
     return api<{ total: number; items: FormResponseItem[]; meta: { total_count: number; limit: number; offset: number } }>(
       `/api/forms/${id}/responses${qs ? '?' + qs : ''}`,
