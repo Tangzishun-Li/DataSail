@@ -126,7 +126,7 @@ export default function FormFillPage() {
           // 初始化答案
           const init: Record<string, any> = {}
           for (const f of data.fields ?? []) {
-            if (f.type === 'multiselect' || f.type === 'checkbox') init[f.id] = []
+            if (f.type === 'multiselect' || f.type === 'checkbox' || f.type === 'file') init[f.id] = []
             else if (f.type === 'rating') init[f.id] = 0
             else init[f.id] = ''
           }
@@ -174,6 +174,26 @@ export default function FormFillPage() {
     })
   }, [])
 
+  // P8-4: 上传单个文件到 /form/{token}/upload，返回 file_id
+  const uploadOneFile = useCallback(async (fieldId: string, blob: Blob, filename: string): Promise<number> => {
+    const fd = new FormData()
+    // 压缩产物是 JPEG blob（无文件名），统一按 .jpg 命名；原文件保留原名
+    const uploadName = blob instanceof File ? blob.name : filename.replace(/\.[^.]*$/, '') + '.jpg'
+    fd.append('file', blob, uploadName)
+    fd.append('field_id', fieldId)
+    const res = await fetch(`${getApiBase()}/form/${token}/upload`, { method: 'POST', body: fd })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        const j = await res.json()
+        detail = typeof j.detail === 'string' ? j.detail : detail
+      } catch { /* ignore */ }
+      throw new Error(`文件上传失败：${detail}`)
+    }
+    const data = await res.json()
+    return data.file_id
+  }, [token])
+
   const handleSubmit = useCallback(async () => {
     if (!formDef || !token) return
     // 校验所有页
@@ -212,11 +232,27 @@ export default function FormFillPage() {
       for (const [k, v] of Object.entries(answers)) {
         if (visibleIds.has(k)) visibleAnswers[k] = v
       }
+      // P8-4: file 字段值是 PickedFile[]（含 Blob），不能直接 JSON 序列化——
+      // 先逐个上传拿 file_id，再以 {field_id: [file_id]} 形式随提交引用
+      const fileRefs: Record<string, number[]> = {}
+      for (const f of formDef.fields ?? []) {
+        if (f.type !== 'file' || !visibleIds.has(f.id)) continue
+        const picked = (answers[f.id] ?? []) as Array<{ blob: Blob; file: File }>
+        if (picked.length === 0) continue
+        const ids: number[] = []
+        for (const p of picked) {
+          ids.push(await uploadOneFile(f.id, p.blob, p.file.name))
+        }
+        fileRefs[f.id] = ids
+        // answers 里只留文件名摘要，避免 Blob 进入 JSON 序列化
+        delete visibleAnswers[f.id]
+      }
       const res = await fetch(`${getApiBase()}/form/${token}/responses`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           answers: visibleAnswers,
+          ...(Object.keys(fileRefs).length > 0 ? { files: fileRefs } : {}),
           // P6-3: 验证码
           ...((formDef as any)?.require_captcha ? { captcha_id: captchaId, captcha_answer: captchaAnswer } : {}),
         }),
@@ -241,7 +277,7 @@ export default function FormFillPage() {
     } finally {
       setSubmitting(false)
     }
-  }, [formDef, token, answers, captchaId, captchaAnswer])
+  }, [formDef, token, answers, captchaId, captchaAnswer, uploadOneFile])
 
   /* ── 渲染 ── */
 
