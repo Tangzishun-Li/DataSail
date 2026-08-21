@@ -32,3 +32,4 @@ examples/ecommerce/ecommerce.db
 # e2e 运行产物（截图不入库）
 scripts/docs/screenshots/
 .venv
+.encryption_key
