@@ -4,11 +4,12 @@
 // 渲染逻辑已提取到共享组件 FormPreview
 // P7-3：支持 ?embed=1 查询参数——隐藏品牌导航条/页脚，仅保留表单内容，
 //       并通过 postMessage 向父窗口发送高度变化 + 提交结果通知（iframe/SDK 嵌入用）
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { getApiBase } from '../api/client'
 import { formCaptchaApi } from '../api/client'
 import FormPreview, { validate, splitIntoPages, evaluateConditions, detectLocale, type FormDefinition } from '../components/FormPreview'
+import { useSwipeNavigation } from '../lib/useSwipeNavigation'
 
 /** P7-3: 嵌入模式下向父窗口发消息（非嵌入/无父窗口时静默失败） */
 function postToParent(payload: Record<string, unknown>) {
@@ -62,6 +63,24 @@ export default function FormFillPage() {
 
   // P7-3: ?embed=1 嵌入模式——隐藏品牌导航条，仅保留表单内容
   const [embedMode, setEmbedMode] = useState(false)
+
+  // P8-5: 多页表单总页数（镜像 FormPreview 的分页规则：手动隐藏 + 条件逻辑 + section 拆分）
+  const totalPages = useMemo(() => {
+    if (!formDef) return 1
+    const visible = (formDef.fields ?? []).filter((f) => f.visible !== false && evaluateConditions(f, answers))
+    return Math.max(splitIntoPages(visible).length, 1)
+  }, [formDef, answers])
+
+  // P8-5: 滑动翻页手势（仅多页启用；单页表单 hook 内部直接禁用）
+  const { swipeHandlers, swipe } = useSwipeNavigation({
+    currentPage,
+    totalPages,
+    onPageChange: setCurrentPage,
+  })
+  // 跟手位移：拖动中实时跟随（无过渡），松手/翻页后归零并带过渡动画回弹
+  const swipeStyle = swipe.swiping
+    ? { transform: `translateX(${swipe.offsetX}px)`, transition: 'none' }
+    : { transform: 'translateX(0px)', transition: 'transform 200ms ease-out' }
 
   // P7-3: 嵌入模式下内容高度变化时通知父窗口（iframe 高度自适应）
   useEffect(() => {
@@ -300,21 +319,23 @@ export default function FormFillPage() {
     return (
       <div className="min-h-screen bg-transparent">
         <main className="flex justify-center px-2 py-4">
-          <div className="w-full max-w-2xl">
-            <FormPreview
-              definition={formDef!}
-              answers={answers}
-              onAnswerChange={updateAnswer}
-              errors={errors}
-              currentPage={currentPage}
-              onPageChange={setCurrentPage}
-              onSubmit={handleSubmit}
-              submitting={submitting}
-              submitText={formDef?.layout?.submit_text || '提交'}
-              submitError={submitError}
-              locale={locale}
-              onLocaleChange={handleLocaleChange}
-            />
+          <div className="w-full max-w-2xl" {...swipeHandlers}>
+            <div style={swipeStyle}>
+              <FormPreview
+                definition={formDef!}
+                answers={answers}
+                onAnswerChange={updateAnswer}
+                errors={errors}
+                currentPage={currentPage}
+                onPageChange={setCurrentPage}
+                onSubmit={handleSubmit}
+                submitting={submitting}
+                submitText={formDef?.layout?.submit_text || '提交'}
+                submitError={submitError}
+                locale={locale}
+                onLocaleChange={handleLocaleChange}
+              />
+            </div>
           </div>
         </main>
       </div>
@@ -333,22 +354,23 @@ export default function FormFillPage() {
 
       {/* 表单主体 */}
       <main className="flex flex-1 justify-center px-4 py-8 sm:px-6">
-        <div className="w-full max-w-2xl">
-          <FormPreview
-            definition={formDef!}
-            answers={answers}
-            onAnswerChange={updateAnswer}
-            errors={errors}
-            currentPage={currentPage}
-            onPageChange={setCurrentPage}
-            onSubmit={handleSubmit}
-            submitting={submitting}
-            submitText={formDef?.layout?.submit_text || '提交'}
-            submitError={submitError}
-            locale={locale}
-            onLocaleChange={handleLocaleChange}
-
-          />
+        <div className="w-full max-w-2xl" {...swipeHandlers}>
+          <div style={swipeStyle}>
+            <FormPreview
+              definition={formDef!}
+              answers={answers}
+              onAnswerChange={updateAnswer}
+              errors={errors}
+              currentPage={currentPage}
+              onPageChange={setCurrentPage}
+              onSubmit={handleSubmit}
+              submitting={submitting}
+              submitText={formDef?.layout?.submit_text || '提交'}
+              submitError={submitError}
+              locale={locale}
+              onLocaleChange={handleLocaleChange}
+            />
+          </div>
 
           {/* P6-3: 验证码区域 */}
           {(formDef as any)?.require_captcha && !submitted && (

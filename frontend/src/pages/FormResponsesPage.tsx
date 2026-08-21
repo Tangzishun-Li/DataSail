@@ -6,6 +6,11 @@ import EmptyState from '../components/EmptyState'
 import { fmtTime } from '../lib/time'
 import { toast } from '../lib/toast'
 import type { FormListItem, FormResponseItem, FormFieldStats } from '../types'
+import {
+  PULL_REFRESH_THRESHOLD_PX,
+  pullIndicatorOffset,
+  shouldTriggerRefresh,
+} from '../lib/pullToRefresh'
 
 const PAGE_SIZE = 20
 
@@ -666,6 +671,70 @@ export default function FormResponsesPage() {
 
   useEffect(() => { load() }, [load])
 
+  // P8-5: 下拉刷新状态（仅列表滚动置顶时启用，防与纵向滚动冲突）
+  const [pullState, setPullState] = useState<'idle' | 'pulling' | 'refreshing'>('idle')
+  const [pullOffset, setPullOffset] = useState(0)
+  const pullStartRef = useRef<number | null>(null)
+  const pullArmedRef = useRef(false) // 本次触摸是否已判定为下拉手势（防抖动误触）
+
+  const finishPull = useCallback((clientY: number) => {
+    const startY = pullStartRef.current
+    pullStartRef.current = null
+    if (startY === null || pullState === 'refreshing') return
+    const dy = clientY - startY
+    if (pullArmedRef.current && shouldTriggerRefresh(true, dy)) {
+      setPullState('refreshing')
+      setPullOffset(PULL_REFRESH_THRESHOLD_PX)
+      load().finally(() => {
+        setPullState('idle')
+        setPullOffset(0)
+      })
+    } else {
+      setPullState('idle')
+      setPullOffset(0)
+    }
+    pullArmedRef.current = false
+  }, [pullState, load])
+
+  const onTouchStart = useCallback((e: React.TouchEvent) => {
+    if (pullState === 'refreshing') return
+    if (e.touches.length !== 1) return
+    // 仅当列表滚动置顶时才进入下拉跟踪（防与滚动冲突）
+    const scroller = document.querySelector('main.overflow-auto') as HTMLElement | null
+    const atTop = !scroller || scroller.scrollTop <= 0
+    if (!atTop) return
+    pullStartRef.current = e.touches[0].clientY
+    pullArmedRef.current = false
+  }, [pullState])
+
+  const onTouchMove = useCallback((e: React.TouchEvent) => {
+    const startY = pullStartRef.current
+    if (startY === null || e.touches.length !== 1) return
+    const dy = e.touches[0].clientY - startY
+    if (dy <= 0) {
+      // 回到起点以上：取消武装，让位给正常滚动
+      pullStartRef.current = null
+      pullArmedRef.current = false
+      setPullState('idle')
+      setPullOffset(0)
+      return
+    }
+    pullArmedRef.current = true
+    setPullState('pulling')
+    setPullOffset(pullIndicatorOffset(dy))
+  }, [])
+
+  const onTouchEnd = useCallback((e: React.TouchEvent) => {
+    finishPull(e.changedTouches[0].clientY)
+  }, [finishPull])
+  const onTouchCancel = useCallback(() => {
+    pullStartRef.current = null
+    pullArmedRef.current = false
+    setPullState('idle')
+    setPullOffset(0)
+  }, [])
+  const swipeHandlers = { onTouchStart, onTouchMove, onTouchEnd, onTouchCancel }
+
   // P5-2: 筛选变化时重置到第一页
   useEffect(() => {
     if (
@@ -749,7 +818,42 @@ export default function FormResponsesPage() {
   }
 
   return (
-    <div className="flex h-full flex-col gap-4 p-5">
+    <div className="flex h-full flex-col gap-4 p-5" {...swipeHandlers}>
+      {/* P8-5: 下拉刷新指示器（纯 CSS：旋转箭头 + 松手刷新/刷新中文案） */}
+      {pullState !== 'idle' && (
+        <div
+          className="flex items-center justify-center overflow-hidden"
+          style={{
+            height: pullOffset,
+            transition: pullState === 'pulling' ? 'none' : 'height 200ms ease-out',
+          }}
+        >
+          <span
+            className={`flex items-center gap-2 text-[12px] ${
+              pullState === 'refreshing' ? 'text-[var(--accent)]' : 'text-[var(--text-3)]'
+            }`}
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              aria-hidden
+              className={pullState === 'refreshing' ? 'animate-spin' : ''}
+              style={
+                pullState === 'pulling'
+                  ? { transform: `rotate(${Math.min(pullOffset / PULL_REFRESH_THRESHOLD_PX, 1) * 180}deg)` }
+                  : undefined
+              }
+            >
+              <path d="M21 12a9 9 0 11-3-6.7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+              <path d="M21 3v6h-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            {pullState === 'refreshing' ? '刷新中…' : (pullOffset >= PULL_REFRESH_THRESHOLD_PX ? '松手刷新' : '下拉刷新')}
+          </span>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
