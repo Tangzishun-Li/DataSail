@@ -26,6 +26,7 @@ import { formsApi } from '../../api/client'
 import { Modal } from '../../components/ui'
 import { toast } from '../../lib/toast'
 import FormPreview from '../../components/FormPreview'
+import FormSyncConfigPanel from '../../components/FormSyncConfigPanel'
 
 /* ── 字段类型定义 ── */
 
@@ -1085,6 +1086,105 @@ function ConditionsEditor({
 
 /* ── 主编辑器页面 ── */
 
+/* ── P6-3: 表单设置面板（频率限制 + 验证码） ── */
+
+function FormSettingsPanel({
+  settings,
+  onSave,
+  onClose,
+}: {
+  settings: Record<string, any>
+  onSave: (s: Record<string, any>) => void
+  onClose: () => void
+}) {
+  const [rateLimit, setRateLimit] = useState<number>(settings.rate_limit_per_ip ?? 0)
+  const [requireCaptcha, setRequireCaptcha] = useState<boolean>(settings.require_captcha ?? false)
+
+  const handleSave = () => {
+    onSave({ ...settings, rate_limit_per_ip: rateLimit, require_captcha: requireCaptcha })
+  }
+
+  return (
+    <div className="flex h-full flex-col">
+      {/* 标题栏 */}
+      <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2">
+        <span className="text-[13px] font-semibold text-[var(--text)]">表单设置</span>
+        <button
+          type="button"
+          onClick={onClose}
+          className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-3)] hover:bg-[var(--bg2)] hover:text-[var(--text)]"
+        >
+          ✕
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-3">
+        {/* 频率限制 */}
+        <div className="mb-5">
+          <label className="mb-1 block text-[12px] font-medium text-[var(--text)]">频率限制</label>
+          <p className="mb-2 text-[11px] text-[var(--text-3)]">
+            限制每个 IP 在指定时间窗口内的提交次数。设置为 0 表示不限制。
+          </p>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min={0}
+              max={1000}
+              value={rateLimit}
+              onChange={(e) => setRateLimit(Math.max(0, Number(e.target.value)))}
+              className="input w-20 text-[13px]"
+            />
+            <span className="text-[12px] text-[var(--text-3)]">次/分钟</span>
+          </div>
+          {rateLimit > 0 && (
+            <p className="mt-1 text-[11px] text-[var(--ok)]">
+              ✓ 已启用：每 IP 每分钟最多 {rateLimit} 次提交，超出返回 429
+            </p>
+          )}
+        </div>
+
+        {/* 验证码 */}
+        <div className="mb-5">
+          <label className="mb-1 block text-[12px] font-medium text-[var(--text)]">验证码</label>
+          <p className="mb-2 text-[11px] text-[var(--text-3)]">
+            启用后，填写人需要输入图形验证码才能提交表单。
+          </p>
+          <button
+            type="button"
+            onClick={() => setRequireCaptcha(!requireCaptcha)}
+            className={`flex h-8 items-center gap-2 rounded-lg px-3 text-[12px] font-medium transition-colors ${
+              requireCaptcha
+                ? 'bg-[var(--accent)] text-white'
+                : 'border border-[var(--border)] text-[var(--text-2)] hover:bg-[var(--bg2)]'
+            }`}
+          >
+            <div className={`h-4 w-7 rounded-full transition-colors ${requireCaptcha ? 'bg-white/30' : 'bg-[var(--bg2)]'}`}>
+              <div className={`h-4 w-4 rounded-full bg-white shadow transition-transform ${requireCaptcha ? 'translate-x-3' : 'translate-x-0'}`} />
+            </div>
+            {requireCaptcha ? '已启用' : '未启用'}
+          </button>
+          {requireCaptcha && (
+            <p className="mt-1 text-[11px] text-[var(--ok)]">
+              ✓ 已启用：填写页将显示 4 位数字图形验证码
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* 保存按钮 */}
+      <div className="border-t border-[var(--border)] p-3">
+        <button
+          type="button"
+          onClick={handleSave}
+          className="btn btn-primary h-8 w-full text-[12px]"
+        >
+          保存设置
+        </button>
+      </div>
+    </div>
+  )
+}
+
 export default function FormEditorPage() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
@@ -1100,6 +1200,9 @@ export default function FormEditorPage() {
   const [activeId, setActiveId] = useState<string | null>(null)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [hasUnsaved, setHasUnsaved] = useState(false)
+  // P6-3: 表单设置（rate_limit_per_ip / require_captcha）
+  const [formSettings, setFormSettings] = useState<Record<string, any>>({})
+  const [showSettings, setShowSettings] = useState(false)
 
   // ── 保存为模板（P4-2） ──
   const [tplDialogOpen, setTplDialogOpen] = useState(false)
@@ -1125,6 +1228,8 @@ export default function FormEditorPage() {
           layout: def.layout || {},
           i18n: def.i18n || undefined,
         })
+        // P6-3: 加载表单设置
+        setFormSettings(f.settings || {})
       })
       .catch((e) => setError(e?.message || '加载失败'))
       .finally(() => setLoading(false))
@@ -1295,6 +1400,21 @@ export default function FormEditorPage() {
     }
   }, [formId, definition])
 
+  // P6-3: 保存表单设置（rate_limit_per_ip / require_captcha）
+  const saveFormSettings = useCallback(async (newSettings: Record<string, any>) => {
+    if (!formId) return
+    setFormSettings(newSettings)
+    setSaving(true)
+    try {
+      await formsApi.update(formId, { settings: newSettings })
+      toast.success('设置已保存')
+    } catch (e: any) {
+      toast.error(e?.message || '保存设置失败')
+    } finally {
+      setSaving(false)
+    }
+  }, [formId])
+
   // 保存为模板
   const handleSaveAsTemplate = useCallback(async () => {
     if (!formId || !tplName.trim()) return
@@ -1413,6 +1533,7 @@ export default function FormEditorPage() {
           )}
 
           {/* 预览切换 */}
+          {!showSettings && (
           <button
             type="button"
             onClick={() => setPreviewMode(!previewMode)}
@@ -1433,6 +1554,24 @@ export default function FormEditorPage() {
               )}
             </svg>
             {previewMode ? '编辑' : '预览'}
+          </button>
+          )}
+
+          {/* P6-3: 表单设置 */}
+          <button
+            type="button"
+            onClick={() => { setShowSettings(!showSettings); setSelectedFieldId(null); setPreviewMode(false) }}
+            className={`flex h-7 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium transition-colors ${
+              showSettings
+                ? 'bg-[var(--accent)] text-white'
+                : 'text-[var(--text-2)] hover:bg-[var(--bg2)] hover:text-[var(--text)]'
+            }`}
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+              <circle cx="6" cy="6" r="1.5" />
+              <path d="M6 1v1.5M6 9.5V11M1 6h1.5M9.5 6H11M2.4 2.4l1 1M8.6 8.6l1 1M2.4 9.6l1-1M8.6 3.4l1-1" />
+            </svg>
+            设置
           </button>
 
           {/* 外部集成（P7-2：第三方表单 Webhook 接收） */}
@@ -1526,19 +1665,30 @@ export default function FormEditorPage() {
               )}
             </div>
 
-            {/* 右侧：属性面板 */}
-            <div className="w-[280px] shrink-0 border-l border-[var(--border)] bg-[var(--bg-card)]">
-              <FieldPropertyPanel
-                field={selectedField}
-                allFields={definition.fields}
-                formId={formId}
-                onUpdate={(patch) => selectedField && updateField(selectedField.id, patch)}
-                onDelete={() => selectedField && deleteField(selectedField.id)}
-                onClose={() => setSelectedFieldId(null)}
-                editLocale={editLocale}
-                i18n={definition.i18n}
-                onTranslationUpdate={updateFieldTranslation}
-              />
+            {/* 右侧：属性面板 + 数据同步 */}
+            <div className="flex w-[280px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-card)]">
+              <div className="flex-1 overflow-y-auto">
+                {showSettings ? (
+                  <FormSettingsPanel
+                    settings={formSettings}
+                    onSave={saveFormSettings}
+                    onClose={() => setShowSettings(false)}
+                  />
+                ) : (
+                  <FieldPropertyPanel
+                    field={selectedField}
+                    allFields={definition.fields}
+                    formId={formId}
+                    onUpdate={(patch) => selectedField && updateField(selectedField.id, patch)}
+                    onDelete={() => selectedField && deleteField(selectedField.id)}
+                    onClose={() => setSelectedFieldId(null)}
+                    editLocale={editLocale}
+                    i18n={definition.i18n}
+                    onTranslationUpdate={updateFieldTranslation}
+                  />
+                )}
+              </div>
+              <FormSyncConfigPanel formId={formId} fields={definition.fields} />
             </div>
           </>
         ) : (

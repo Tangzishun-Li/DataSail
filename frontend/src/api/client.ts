@@ -1661,6 +1661,45 @@ export const formsApi = {
       `/api/forms/${id}/save-as-template`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
+  // ── P7-5 数据同步 ──
+  getSyncConfig: (id: number) =>
+    api<{
+      id: number; form_id: number; platform: string; config_json: Record<string, any>;
+      field_mapping: Record<string, string>; enabled: boolean; sync_interval_minutes: number;
+      last_synced_at: string | null; last_sync_status: string | null; last_sync_count: number;
+    } | null>(`/api/forms/${id}/sync-config`),
+  saveSyncConfig: (id: number, body: {
+    platform: string; config_json: Record<string, any>; field_mapping: Record<string, string>;
+    enabled: boolean; sync_interval_minutes: number;
+  }) =>
+    api<{
+      id: number; form_id: number; platform: string; config_json: Record<string, any>;
+      field_mapping: Record<string, string>; enabled: boolean; sync_interval_minutes: number;
+      last_synced_at: string | null; last_sync_status: string | null; last_sync_count: number;
+    }>(`/api/forms/${id}/sync-config`, { method: 'PUT', body: JSON.stringify(body) }),
+  triggerSync: (id: number) =>
+    api<{ success: boolean; record_count: number; error: string | null; duration_ms: number }>(
+      `/api/forms/${id}/sync/trigger`, { method: 'POST' },
+    ),
+  getSyncLogs: (id: number, limit = 20) =>
+    api<Array<{
+      id: number; status: string; record_count: number; error_message: string | null;
+      duration_ms: number; created_at: string;
+    }>>(`/api/forms/${id}/sync/logs?limit=${limit}`),
+  // ── P7-5 补充：多配置管理 + 测试连接 ──
+  listSyncConfigs: (id: number) =>
+    api<{ total: number; items: Array<Record<string, any>> }>(`/api/forms/${id}/sync/configs`),
+  createSyncConfig: (id: number, body: {
+    platform: string; config_json: Record<string, any>; field_mapping: Record<string, string>;
+    enabled: boolean; sync_interval_minutes: number;
+  }) =>
+    api<Record<string, any>>(`/api/forms/${id}/sync/configs`, { method: 'POST', body: JSON.stringify(body) }),
+  deleteSyncConfig: (id: number, configId: number) =>
+    api<void>(`/api/forms/${id}/sync/configs/${configId}`, { method: 'DELETE' }),
+  testSyncConnection: (id: number, configId: number) =>
+    api<{ platform: string; ok: boolean; detail?: string; error?: string }>(
+      `/api/forms/${id}/sync/configs/${configId}/test`, { method: 'POST' },
+    ),
 }
 
 /** Run65-P4-1/P4-2 表单模板 API */
