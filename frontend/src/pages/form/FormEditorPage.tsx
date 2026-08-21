@@ -1676,6 +1676,20 @@ export default function FormEditorPage() {
             外部集成
           </button>
 
+          {/* 嵌入代码（P7-3） */}
+          <button
+            type="button"
+            onClick={() => navigate(`/forms/${formId}/embed`)}
+            className="flex h-7 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium text-[var(--text-2)] hover:bg-[var(--bg2)] hover:text-[var(--text)]"
+            title="获取嵌入代码（iframe / JS SDK）"
+            data-testid="editor-embed-button"
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2">
+              <path d="M5 4 1.5 8 5 12M11 4l3.5 4-3.5 4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            嵌入
+          </button>
+
           {/* 保存为模板 */}
           <button
             type="button"
