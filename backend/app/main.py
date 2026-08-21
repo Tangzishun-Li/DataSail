@@ -1,6 +1,7 @@
 """FastAPI 入口。"""
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from fastapi import FastAPI
@@ -122,6 +123,16 @@ if settings.admin_password == "admin123":
 def _startup():
     init_db()
     _seed_system_templates()
+    _start_retention_cleanup()
+
+
+def _start_retention_cleanup():
+    """启动后台数据保留清理任务（每日运行一次）。"""
+    from .services.retention_service import retention_cleanup_loop
+
+    loop = asyncio.get_event_loop()
+    loop.create_task(retention_cleanup_loop(interval_hours=24))
+    logger.info("Retention cleanup background task registered (24h interval)")
 
 
 def _seed_system_templates():

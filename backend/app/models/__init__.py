@@ -656,3 +656,6 @@ from .api_key import FormApiKey  # noqa: E402, F401
 
 # ── P5-4 表单 Webhook 回调 ──
 from .webhook_config import WebhookConfig  # noqa: E402, F401
+
+# ── Run65-P6-5 表单审计日志 ──
+from .audit_log import FormAuditLog  # noqa: E402, F401

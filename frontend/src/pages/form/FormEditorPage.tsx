@@ -49,6 +49,7 @@ interface FormField {
   order?: number
   config?: Record<string, any>
   visible?: boolean
+  sensitive?: boolean
   description?: string
   conditions?: FieldCondition[]
   condition_logic?: 'and' | 'or'
@@ -536,6 +537,8 @@ function FieldPropertyPanel({
   editLocale,
   i18n,
   onTranslationUpdate,
+  formSettings,
+  onSettingsChange,
 }: {
   field: FormField | null
   allFields: FormField[]
@@ -546,11 +549,81 @@ function FieldPropertyPanel({
   editLocale?: string
   i18n?: FormI18n
   onTranslationUpdate?: (fieldId: string, patch: { label?: string; placeholder?: string; description?: string }) => void
+  formSettings?: Record<string, any>
+  onSettingsChange?: (patch: Record<string, any>) => void
 }) {
   if (!field) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center">
-        <div className="text-[13px] text-[var(--text-3)]">选择一个字段来编辑属性</div>
+      <div className="flex h-full flex-col gap-4 p-4">
+        <div className="text-[13px] font-semibold text-[var(--text)]">表单设置</div>
+
+        {/* 数据保留天数（P6-2） */}
+        <label className="flex flex-col gap-1">
+          <span className="text-[12px] font-medium text-[var(--text)]">数据保留天数</span>
+          <input
+            type="number"
+            value={formSettings?.retention_days ?? 0}
+            onChange={(e) => {
+              onSettingsChange?.({ retention_days: Math.max(0, Number(e.target.value)) })
+            }}
+            className="input h-8 text-[12px]"
+            min={0}
+            placeholder="0"
+          />
+          <span className="text-[10px] text-[var(--text-3)]">
+            0 = 永久保留，&gt;0 = N 天后自动清理过期回复
+          </span>
+        </label>
+
+        {/* 填写频率限制（P6-3） */}
+        <label className="flex flex-col gap-1">
+          <span className="text-[12px] font-medium text-[var(--text)]">填写频率限制</span>
+          <input
+            type="number"
+            value={formSettings?.rate_limit_per_ip ?? 0}
+            onChange={(e) => {
+              onSettingsChange?.({ rate_limit_per_ip: Math.max(0, Number(e.target.value)) })
+            }}
+            className="input h-8 text-[12px]"
+            min={0}
+            placeholder="0"
+          />
+          <span className="text-[10px] text-[var(--text-3)]">
+            每个 IP 每分钟最多提交次数，0 = 不限制
+          </span>
+        </label>
+
+        {/* 启用验证码（P6-3） */}
+        <label className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2.5">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[12px] font-medium text-[var(--text)]">启用验证码</span>
+            <span className="text-[11px] text-[var(--text-3)]">开启后填写时需输入图形验证码</span>
+          </div>
+          <input
+            type="checkbox"
+            checked={!!formSettings?.require_captcha}
+            onChange={(e) => {
+              onSettingsChange?.({ require_captcha: e.target.checked })
+            }}
+            className="h-4 w-4 rounded border-[var(--border)] accent-[var(--accent)]"
+          />
+        </label>
+
+        {/* 匿名模式开关 */}
+        <label className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2.5">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[12px] font-medium text-[var(--text)]">匿名模式</span>
+            <span className="text-[11px] text-[var(--text-3)]">开启后不收集 IP/UA/用户信息</span>
+          </div>
+          <input
+            type="checkbox"
+            checked={!!formSettings?.anonymous_mode}
+            onChange={(e) => {
+              onSettingsChange?.({ anonymous_mode: e.target.checked })
+            }}
+            className="h-4 w-4 rounded border-[var(--border)] accent-[var(--accent)]"
+          />
+        </label>
       </div>
     )
   }
@@ -632,6 +705,19 @@ function FieldPropertyPanel({
                 />
                 <span className="text-[12px] text-[var(--text-2)]">必填</span>
               </label>
+
+              {/* 敏感数据开关（Run65 P6-4）：仅 text/email/phone/id_card 类型 */}
+              {['text', 'email', 'phone', 'id_card'].includes(field.type) && (
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={config.sensitive || false}
+                    onChange={(e) => onUpdate({ config: { ...config, sensitive: e.target.checked } })}
+                    className="h-3.5 w-3.5 rounded border-[var(--border)] accent-[var(--accent)]"
+                  />
+                  <span className="text-[12px] text-[var(--text-2)]">敏感数据</span>
+                </label>
+              )}
             </>
           )}
         </div>
@@ -1101,6 +1187,9 @@ export default function FormEditorPage() {
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [hasUnsaved, setHasUnsaved] = useState(false)
 
+  // ── 表单设置（匿名模式等） ──
+  const [formSettings, setFormSettings] = useState<Record<string, any>>({})
+
   // ── 保存为模板（P4-2） ──
   const [tplDialogOpen, setTplDialogOpen] = useState(false)
   const [tplName, setTplName] = useState('')
@@ -1125,6 +1214,7 @@ export default function FormEditorPage() {
           layout: def.layout || {},
           i18n: def.i18n || undefined,
         })
+        setFormSettings(f.settings || {})
       })
       .catch((e) => setError(e?.message || '加载失败'))
       .finally(() => setLoading(false))
@@ -1138,7 +1228,7 @@ export default function FormEditorPage() {
       if (!formId) return
       setSaving(true)
       try {
-        await formsApi.update(formId, { definition })
+        await formsApi.update(formId, { definition, settings: formSettings })
         setHasUnsaved(false)
       } catch (e: any) {
         toast.error(e?.message || '保存失败')
@@ -1146,7 +1236,7 @@ export default function FormEditorPage() {
         setSaving(false)
       }
     }, 1500)
-  }, [formId, definition])
+  }, [formId, definition, formSettings])
 
   // 字段操作
   const addField = useCallback((type: string) => {
@@ -1285,7 +1375,7 @@ export default function FormEditorPage() {
     if (!formId) return
     setSaving(true)
     try {
-      await formsApi.update(formId, { definition })
+      await formsApi.update(formId, { definition, settings: formSettings })
       setHasUnsaved(false)
       toast.success('已保存')
     } catch (e: any) {
@@ -1293,7 +1383,7 @@ export default function FormEditorPage() {
     } finally {
       setSaving(false)
     }
-  }, [formId, definition])
+  }, [formId, definition, formSettings])
 
   // 保存为模板
   const handleSaveAsTemplate = useCallback(async () => {
@@ -1495,6 +1585,21 @@ export default function FormEditorPage() {
             Webhook
           </button>
 
+          {/* 审计日志入口 */}
+          <button
+            type="button"
+            onClick={() => navigate(`/forms/${id}/audit-logs`)}
+            className="flex h-7 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium text-[var(--text-2)] hover:bg-[var(--bg2)] hover:text-[var(--text)]"
+            title="查看审计日志"
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+              <rect x="1.5" y="2" width="9" height="8" rx="1" />
+              <path d="M4 5h4M4 7h2.5" />
+              <path d="M3.5 2V1" />
+            </svg>
+            审计日志
+          </button>
+
           {/* 保存 */}
           <button
             type="button"
@@ -1566,6 +1671,11 @@ export default function FormEditorPage() {
                 editLocale={editLocale}
                 i18n={definition.i18n}
                 onTranslationUpdate={updateFieldTranslation}
+                formSettings={formSettings}
+                onSettingsChange={(patch) => {
+                  setFormSettings((prev) => ({ ...prev, ...patch }))
+                  setTimeout(scheduleSave, 0)
+                }}
               />
             </div>
           </>

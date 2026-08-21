@@ -718,6 +718,18 @@ export interface AuditLogItem {
   created_at: string | null
 }
 
+/** P6-5: 表单操作审计日志项 */
+export interface FormAuditLogItem {
+  id: number
+  form_id: number | null
+  user_id: number | null
+  username: string
+  action: string
+  detail: Record<string, any>
+  ip_address: string
+  created_at: string | null
+}
+
 /** 操作 → 中文标签（与后端 action 取值对齐） */
 export const AUDIT_ACTION_LABEL: Record<string, string> = {
   login: '登录',
@@ -739,6 +751,14 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   open_doc: '开放端口文档',
   audit_purge: '清理审计',
   file_cleanup: '清理无引用文件',
+  // P6-5: 表单操作审计
+  created: '创建表单',
+  published: '发布表单',
+  closed: '关闭表单',
+  reopened: '重新打开',
+  deleted: '删除表单',
+  viewed_responses: '查看回复',
+  exported: '导出数据',
 }
 
 /** 资源类型 → 中文标签（与后端 resource_type 取值对齐） */

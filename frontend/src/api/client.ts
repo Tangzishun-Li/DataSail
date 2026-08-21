@@ -32,6 +32,7 @@ import type {
   FormApiKeyItem,
   FormApiKeyCreated,
   WebhookConfigItem,
+  FormAuditLogItem,
   SecuritySettings,
   SessionSettings,
   ScheduleRun,
@@ -1747,6 +1748,8 @@ export const formsApi = {
       `/api/forms/${id}/webhooks/${whId}/test`,
       { method: 'POST' },
     ),
+  /** P6-2：表单数据保留清理（按各表单 retention_days 策略自动清理过期回复） */
+  retentionCleanup: () => api<{ deleted: number }>('/api/forms/retention/cleanup', { method: 'POST' }),
 }
 
 /** P5-5：表单数据开放 API Key */
@@ -1761,7 +1764,35 @@ export const formApiKeyApi = {
     api<void>(`/api/forms/${formId}/apikeys/${keyId}`, { method: 'DELETE' }),
 }
 
+/** P6-3：获取表单验证码（图片 + captcha_id） */
+export const formCaptchaApi = {
+  getCaptcha: (token: string) =>
+    api<{ captcha_id: string; image: string }>(`/form/${token}/captcha`),
+}
+
 /** Run65-P4-1/P4-2 表单模板 API */
+
+/** P6-5: 表单操作审计日志 API */
+export const formAuditApi = {
+  list: (formId: number, params?: {
+    action?: string
+    from?: string
+    to?: string
+    page?: number
+    page_size?: number
+  }) => {
+    const sp = new URLSearchParams()
+    if (params?.action) sp.set('action', params.action)
+    if (params?.from) sp.set('from', params.from)
+    if (params?.to) sp.set('to', params.to)
+    if (params?.page) sp.set('page', String(params.page))
+    if (params?.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return api<{ total: number; items: FormAuditLogItem[] }>(
+      `/api/forms/${formId}/audit-logs${qs ? '?' + qs : ''}`,
+    )
+  },
+}
 export const formTemplatesApi = {
   list: (params?: { category?: string }) => {
     const sp = new URLSearchParams()

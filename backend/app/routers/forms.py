@@ -25,7 +25,10 @@ from ..db import get_db
 from ..export import XLSX_MEDIA_TYPE, cell_value, records_to_xlsx
 from ..models import Flow, Form, FormResponse, FormShare, User, _now
 from ..models.forms import FormFile, FormTemplate
+from ..services.audit_service import get_logs as get_form_audit_logs
+from ..services.audit_service import log_action as log_form_audit
 from .deps import can_access, get_current_user, get_owned_or_404
+from ..services.encryption_service import decrypt_dict_answers, mask_dict_answers
 
 router = APIRouter(prefix="/api/forms", tags=["forms"])
 
@@ -472,6 +475,11 @@ def create_form(
     db.add(form)
     db.commit()
     db.refresh(form)
+    # P6-5: 审计日志
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="created",
+                    detail={"name": form.name, "title": form.title},
+                    ip_address="")
+    db.commit()
     return {
         "id": form.id,
         "name": form.name,
@@ -561,6 +569,10 @@ def delete_form(
 ) -> None:
     """DELETE /api/forms/{id} — 删除表单（ORM 级联删除子表）。"""
     form = get_owned_or_404(db, Form, form_id, user)
+    # P6-5: 审计日志（必须在删除前记录）
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="deleted",
+                    detail={"name": form.name}, ip_address="")
+    db.commit()
     db.delete(form)
     db.commit()
 
@@ -594,6 +606,11 @@ def publish_form(
     )
     db.add(share)
     db.commit()
+    # P6-5: 审计日志
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="published",
+                    detail={"share_token_prefix": token[:8]},
+                    ip_address="")
+    db.commit()
     return {
         "id": form.id,
         "status": form.status,
@@ -616,7 +633,10 @@ def close_form(
     form.closed_at = _now()
     form.updated_at = _now()
     db.commit()
-    db.refresh(form)
+    # P6-5: 审计日志
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="closed",
+                    ip_address="")
+    db.commit()
     return {"id": form.id, "status": form.status, "closed_at": form.closed_at.isoformat()}
 
 
@@ -822,7 +842,7 @@ def list_responses(
     user: User = Depends(get_current_user),
     request: Request = None,  # type: ignore[assignment]
 ) -> dict:
-    """GET /api/forms/{id}/responses — 回复列表（支持高级筛选 + 分页）。
+    """GET /api/forms/{id}/responses — 回复列表（支持高级筛选 + 分页 + 匿名 + 加密）。
 
     筛选参数:
     - q: 全文搜索（搜索 answers JSON 中任意字段值）
@@ -830,8 +850,14 @@ def list_responses(
     - status: 按状态筛选（submitted/approved/rejected/pending_approval）
     - date_from / date_to: 时间范围筛选（ISO 8601）
     - limit / offset: 分页（limit 默认 20，最大 100）
+    匿名模式下不返回 respondent_ip / respondent_ua / respondent_info。
     """
     form = get_owned_or_404(db, Form, form_id, user)
+    is_anonymous = (form.settings or {}).get("anonymous_mode", False)
+    # P6-5: 审计日志
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="viewed_responses",
+                    ip_address="")
+    db.commit()
     query = db.query(FormResponse).filter(
         FormResponse.form_id == form.id,
         FormResponse.deleted_at.is_(None),  # P5-3：排除已删除
@@ -894,17 +920,29 @@ def list_responses(
     total = query.count()
     items = query.order_by(FormResponse.created_at.desc()).offset(_offset).limit(limit).all()
 
+    # 敏感字段处理（Run65 P6-4）：admin 解密，非 admin 遮蔽
+    fields_def = (form.definition or {}).get("fields", [])
+    result_items = []
+    for r in items:
+        if user.is_admin:
+            display_answers = decrypt_dict_answers(r.answers, fields_def)
+        else:
+            display_answers = mask_dict_answers(r.answers, fields_def)
+        item: dict[str, Any] = {
+            "id": r.id,
+            "answers": display_answers,
+            "files": r.files,
+            "status": r.status,
+            "created_at": r.created_at.isoformat(),
+        }
+        # 匿名模式（Run65 P6-1）：不暴露 IP/UA
+        if not is_anonymous:
+            item["respondent_ip"] = r.respondent_ip
+            item["respondent_ua"] = r.respondent_ua
+            item["respondent_info"] = r.respondent_info
+        result_items.append(item)
     return {
-        "items": [
-            {
-                "id": r.id,
-                "answers": r.answers,
-                "files": r.files,
-                "status": r.status,
-                "created_at": r.created_at.isoformat(),
-            }
-            for r in items
-        ],
+        "items": result_items,
         "meta": {
             "total_count": total,
             "limit": limit,
@@ -1031,10 +1069,12 @@ def response_stats(
     )
     total_responses = len(responses)
 
-    # Pre-extract answers for each response
+    # Pre-extract answers for each response（Run65 P6-4：admin 解密敏感字段）
     answers_list: list[dict] = []
     for r in responses:
         ans = r.answers if isinstance(r.answers, dict) else {}
+        if user.is_admin:
+            ans = decrypt_dict_answers(ans, fields)
         answers_list.append(ans)
 
     field_stats: list[dict] = []
@@ -1175,6 +1215,7 @@ def export_responses(
 ):
     """GET /api/forms/{id}/responses/export — 导出回复（CSV/JSON/XLSX）。
 
+    匿名模式下自动脱敏：移除 respondent_ip / respondent_ua / respondent_info 列。
     - json: 返回 JSON 数组（默认）。
     - csv: UTF-8 BOM CSV 下载，列名优先使用表单字段 label（fallback field_id）。
     - xlsx: openpyxl 单 sheet「回复」下载，表头加粗，列名同 CSV。
@@ -1183,6 +1224,11 @@ def export_responses(
         raise HTTPException(422, "format 仅支持 csv / json / xlsx")
 
     form = get_owned_or_404(db, Form, form_id, user)
+    is_anonymous = (form.settings or {}).get("anonymous_mode", False)
+    # P6-5: 审计日志
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="exported",
+                    detail={"format": format}, ip_address="")
+    db.commit()
     responses = (
         db.query(FormResponse)
         .filter(
@@ -1194,18 +1240,29 @@ def export_responses(
         .all()
     )
 
+    # Run65 P6-4：导出时 admin 解密敏感字段
+    fields_def = (form.definition or {}).get("fields", [])
+    if user.is_admin:
+        for r in responses:
+            r.answers = decrypt_dict_answers(r.answers, fields_def)
+
     # --- JSON ---
     if format == "json":
-        return [
-            {
+        items = []
+        for r in responses:
+            item: dict[str, Any] = {
                 "id": r.id,
                 "answers": r.answers,
                 "files": r.files,
                 "status": r.status,
                 "created_at": r.created_at.isoformat(),
             }
-            for r in responses
-        ]
+            if not is_anonymous:
+                item["respondent_ip"] = r.respondent_ip
+                item["respondent_ua"] = r.respondent_ua
+                item["respondent_info"] = r.respondent_info
+            items.append(item)
+        return items
 
     # --- CSV / XLSX 共用预处理 ---
     label_map = _field_label_map(form)
@@ -1222,6 +1279,10 @@ def export_responses(
     # 列名：label 映射存在时用 label，否则回退 field_id
     meta_cols = ["id", "status", "created_at"]
     meta_labels = ["回复ID", "状态", "提交时间"]
+    # 匿名模式下不导出敏感列
+    if not is_anonymous:
+        meta_cols += ["respondent_ip", "respondent_ua", "respondent_info"]
+        meta_labels += ["IP地址", "浏览器", "用户信息"]
     field_headers = [label_map.get(f, f) for f in all_fields]
     full_header = meta_labels + field_headers
     full_keys = meta_cols + all_fields
@@ -1265,6 +1326,8 @@ def export_responses(
     writer.writerow(full_header)
     for r in responses:
         row = [r.id, r.status, r.created_at.isoformat()]
+        if not is_anonymous:
+            row += [r.respondent_ip, r.respondent_ua, json.dumps(r.respondent_info, ensure_ascii=False) if r.respondent_info else ""]
         for f in all_fields:
             val = r.answers.get(f, "")
             row.append(json.dumps(val, ensure_ascii=False) if isinstance(val, (list, dict)) else str(val))
@@ -1419,3 +1482,47 @@ def unlink_flow(
     form.updated_at = _now()
     db.commit()
     return {"id": form.id, "linked_flow_id": None}
+
+
+# ---------------------------------------------------------------------------
+# P6-5: 审计日志查询
+# ---------------------------------------------------------------------------
+
+@router.get("/{form_id}/audit-logs")
+def list_audit_logs(
+    form_id: int,
+    action: str | None = Query(default=None),
+    from_date: str | None = Query(default=None, alias="from"),
+    to_date: str | None = Query(default=None, alias="to"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """GET /api/forms/{id}/audit-logs — 分页查询表单审计日志。"""
+    form = get_owned_or_404(db, Form, form_id, user)
+    return get_form_audit_logs(
+        db,
+        form.id,
+        action=action,
+        from_date=from_date,
+        to_date=to_date,
+        page=page,
+        page_size=page_size,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 数据保留策略（Run65-P6-2）
+# ---------------------------------------------------------------------------
+
+@router.post("/retention/cleanup")
+def trigger_retention_cleanup(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """POST /api/forms/retention/cleanup — 手动触发过期回复清理（测试用）。"""
+    from ..services.retention_service import cleanup_expired_responses
+
+    count = cleanup_expired_responses(db)
+    return {"expired_count": count}

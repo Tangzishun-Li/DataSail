@@ -911,11 +911,32 @@ export default function FormResponsesPage() {
                         <div key={f.id} className="flex flex-col gap-0.5">
                           <span className="text-[11px] text-[var(--text-3)]">{f.label}</span>
                           <span className="text-[12px] text-[var(--text)]">
-                            {val != null ? (typeof val === 'object' ? JSON.stringify(val) : String(val)) : '（未填写）'}
+                            {val === '[ENCRYPTED]' ? (
+                              <span className="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-amber-400">
+                                🔒 敏感数据
+                              </span>
+                            ) : val != null ? (typeof val === 'object' ? JSON.stringify(val) : String(val)) : '（未填写）'}
                           </span>
                         </div>
                       )
                     })}
+                    {/* 匿名模式下不显示 IP/UA/用户信息 */}
+                    {!form?.settings?.anonymous_mode && (
+                      <>
+                        {(r as any).respondent_ip && (
+                          <div className="flex flex-col gap-0.5">
+                            <span className="text-[11px] text-[var(--text-3)]">IP 地址</span>
+                            <span className="text-[12px] text-[var(--text)]">{(r as any).respondent_ip}</span>
+                          </div>
+                        )}
+                        {(r as any).respondent_ua && (
+                          <div className="flex flex-col gap-0.5 sm:col-span-2">
+                            <span className="text-[11px] text-[var(--text-3)]">浏览器</span>
+                            <span className="text-[11px] text-[var(--text)] break-all">{(r as any).respondent_ua}</span>
+                          </div>
+                        )}
+                      </>
+                    )}
                   </div>
                 </div>
               )}

@@ -15,13 +15,16 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form as FastAPIForm, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..events import publish_form_response
 from ..models.forms import Form, FormFile, FormResponse, FormShare
+from ..ratelimit import check_rate_limit_full
+from ..services.captcha_service import generate_captcha, verify_captcha
+from ..services.encryption_service import encrypt_dict_answers
 from ..share import hash_token
 
 router = APIRouter(prefix="/form", tags=["form-public"])
@@ -43,6 +46,8 @@ class ResponseSubmit(BaseModel):
     """提交回复请求体。"""
     answers: dict[str, Any]
     files: dict[str, list[int]] | None = None
+    captcha_id: str | None = None
+    captcha_answer: str | None = None
 
 
 class FormDefinition(BaseModel):
@@ -598,6 +603,7 @@ def get_form(
         "description": form.description,
         "fields": fields,
         "layout": layout,
+        "require_captcha": (form.settings or {}).get("require_captcha", False),
     }
 
 
@@ -612,6 +618,29 @@ def submit_response(
     """提交表单回复（核心端点）。"""
     share, form = _resolve_share(token, db)
     _check_form_state(form, share, db)
+
+    settings_data = form.settings or {}
+    ip = request.client.host if request.client else ""
+
+    # ── P6-3: 频率限制（IP 级，per hour） ──
+    rate_limit_per_ip = settings_data.get("rate_limit_per_ip", 0)
+    if rate_limit_per_ip > 0:
+        rl_key = f"form:{form.id}:{ip}"
+        allowed, remaining, retry_after = check_rate_limit_full(rl_key, rate_limit_per_ip)
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="提交过于频繁，请稍后再试",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    # ── P6-3: 验证码校验（可选） ──
+    require_captcha = settings_data.get("require_captcha", False)
+    if require_captcha:
+        if not body.captcha_id or not body.captcha_answer:
+            raise HTTPException(status_code=400, detail="请提供验证码")
+        if not verify_captcha(body.captcha_id, body.captcha_answer):
+            raise HTTPException(status_code=400, detail="验证码错误或已过期")
 
     definition = form.definition or {}
 
@@ -640,16 +669,26 @@ def submit_response(
                 if not file_rec:
                     raise HTTPException(status_code=400, detail=f"文件 ID {fid} 不存在或不属于此表单")
 
-    # 收集客户端信息
-    ip = request.client.host if request.client else ""
-    ua = request.headers.get("user-agent", "")
+    # 收集客户端信息（匿名模式下跳过）
+    is_anonymous = (form.settings or {}).get("anonymous_mode", False)
+    if is_anonymous:
+        ip = ""
+        ua = ""
+        respondent_info: dict[str, Any] = {}
+    else:
+        ip = request.client.host if request.client else ""
+        ua = request.headers.get("user-agent", "")
+        respondent_info = {}
 
+    # 加密敏感字段（Run65 P6-4）
+    computed_answers = encrypt_dict_answers(computed_answers, fields)
     # 保存回复（包含自动计算的 formula 值）
     response = FormResponse(
         form_id=form.id,
         share_token=token[:16],
         respondent_ip=ip,
         respondent_ua=ua,
+        respondent_info=respondent_info,
         answers=computed_answers,
         files=file_refs,
     )
@@ -699,6 +738,23 @@ def submit_response(
     background_tasks.add_task(_trigger_webhooks)
 
     return {"id": response.id, "created_at": response.created_at.isoformat()}
+
+
+@router.get("/{token}/captcha")
+def get_captcha(
+    token: str,
+    db: Session = Depends(get_db),
+):
+    """获取图形验证码（P6-3）。返回 captcha_id + SVG 图片 data URI。"""
+    share, form = _resolve_share(token, db)
+    _check_form_state(form, share, db)
+
+    settings_data = form.settings or {}
+    if not settings_data.get("require_captcha", False):
+        raise HTTPException(status_code=400, detail="此表单未启用验证码")
+
+    captcha_id, data_uri = generate_captcha()
+    return {"captcha_id": captcha_id, "image": data_uri}
 
 
 @router.post("/{token}/upload")
