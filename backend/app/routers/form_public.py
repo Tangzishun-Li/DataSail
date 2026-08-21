@@ -515,6 +515,224 @@ def _validate_answers(answers: dict[str, Any], definition: dict) -> list[str]:
 
 # ── 端点 ──
 
+# ── PWA（P8-1）：动态 manifest / Service Worker（注册在 /{token} 之前，优先匹配）──
+
+import base64 as _base64
+import hashlib as _hashlib
+import io as _io
+
+# SW 静态资源缓存版本号：资源结构变更时递增，旧缓存由 activate 事件清理
+_SW_CACHE_VERSION = "v1"
+
+# 内存 icon 缓存：token:title → {size: png_bytes}（进程内复用，避免重复渲染）
+_icon_cache: dict[str, dict[int, bytes]] = {}
+
+
+def _pwa_theme_color(form: Form) -> str:
+    """PWA 主题色：settings.theme_color 合法时优先，否则按主题明暗取默认值。"""
+    settings_data = form.settings or {}
+    custom = settings_data.get("theme_color")
+    if isinstance(custom, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", custom):
+        return custom
+    theme = settings_data.get("theme", "dark")
+    return "#f7f7f8" if theme == "light" else "#151517"
+
+
+def _generate_pwa_icons(token: str, title: str) -> list[dict[str, Any]]:
+    """Pillow 现场生成 192/512 PNG 图标（首字符 + token 派生底色），以 data URL 内嵌。
+
+    无外部字体文件依赖：依次尝试常见 CJK 字体路径（Linux 容器/macOS/Windows），
+    全部缺失时退回 Pillow 内置位图字体——NAS Docker 部署同样可用。
+    """
+    cache_key = f"{token}:{title}"
+    png_by_size = _icon_cache.get(cache_key)
+    if png_by_size is None:
+        from PIL import Image, ImageDraw, ImageFont
+
+        # 底色从 token 派生：同 token 稳定，不同 token 可区分
+        digest = _hashlib.sha256(token.encode()).hexdigest()
+        bg = (int(digest[0:2], 16), int(digest[2:4], 16), int(digest[4:6], 16))
+        char = (title or "表")[0]
+
+        png_by_size = {}
+        for size in (512, 192):
+            img = Image.new("RGB", (size, size), bg)
+            draw = ImageDraw.Draw(img)
+            font = None
+            for font_path in (
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",  # Linux/Docker
+                "/System/Library/Fonts/PingFang.ttc",                      # macOS
+                "C:/Windows/Fonts/msyh.ttc",                               # Windows
+            ):
+                try:
+                    font = ImageFont.truetype(font_path, int(size * 0.5))
+                    break
+                except OSError:
+                    continue
+            if font is None:
+                font = ImageFont.load_default()
+            left, top, right, bottom = draw.textbbox((0, 0), char, font=font)
+            draw.text(
+                ((size - (right - left)) / 2 - left, (size - (bottom - top)) / 2 - top),
+                char,
+                fill="white",
+                font=font,
+            )
+            buf = _io.BytesIO()
+            img.save(buf, format="PNG")
+            png_by_size[size] = buf.getvalue()
+        _icon_cache[cache_key] = png_by_size
+
+    return [
+        {
+            "src": f"data:image/png;base64,{_base64.b64encode(png_by_size[size]).decode()}",
+            "sizes": f"{size}x{size}",
+            "type": "image/png",
+            "purpose": "any",
+        }
+        for size in (192, 512)
+    ]
+
+
+def _build_manifest(token: str, form: Form) -> dict[str, Any]:
+    """构建 web app manifest 对象（P8-1）。"""
+    title = form.title or form.name or "表单"
+    theme_color = _pwa_theme_color(form)
+    return {
+        "name": title,
+        "short_name": title[:12],
+        "description": form.description or "",
+        "start_url": f"/form/{token}?source=pwa",
+        "scope": f"/form/{token}/",
+        "display": "standalone",
+        "orientation": "portrait",
+        "background_color": theme_color,
+        "theme_color": theme_color,
+        "icons": _generate_pwa_icons(token, title),
+    }
+
+
+# Service Worker 模板（P8-1）：__*__ 占位符统一经 _json.dumps 后替换，防注入。
+# 缓存策略：
+#   - GET /form/{token}（表单定义）：network-first，离线回退最近一次成功响应；
+#   - 其他同源 GET（JS/CSS/图片等静态资源）：cache-first，同时后台刷新；
+#   - 一切非 GET（POST /form/{token}/responses 提交、POST upload 等）：
+#     在任何 respondWith 之前直接放行给网络——绝不拦截、绝不缓存。
+_SW_TEMPLATE = """\
+// DataSail Form Service Worker (P8-1, generated per-form)
+const CACHE_NAME = __CACHE_NAME__;
+const FORM_URL = __FORM_URL__;
+const CACHE_PREFIX = __CACHE_PREFIX__;
+
+self.addEventListener('install', function (event) {
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', function (event) {
+  // 清理本表单的历史版本缓存后接管页面
+  event.waitUntil(
+    caches.keys().then(function (names) {
+      return Promise.all(names.filter(function (n) {
+        return n.indexOf(CACHE_PREFIX) === 0 && n !== CACHE_NAME;
+      }).map(function (n) { return caches.delete(n); }));
+    }).then(function () { return self.clients.claim(); })
+  );
+});
+
+self.addEventListener('fetch', function (event) {
+  var request = event.request;
+  var url = new URL(request.url);
+
+  // 非 GET（提交/上传等写请求）：不拦截、不缓存，直接走网络
+  if (request.method !== 'GET') return;
+
+  // 表单定义：network-first，离线回退缓存
+  if (url.pathname === FORM_URL) {
+    event.respondWith(
+      fetch(request).then(function (resp) {
+        if (resp && resp.ok) {
+          var clone = resp.clone();
+          caches.open(CACHE_NAME).then(function (c) { c.put(request, clone); });
+        }
+        return resp;
+      }).catch(function () {
+        return caches.match(request).then(function (cached) {
+          return cached || new Response(JSON.stringify({ error: 'offline' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        });
+      })
+    );
+    return;
+  }
+
+  // 同源静态资源：cache-first，命中后仍后台刷新
+  if (url.origin === self.location.origin) {
+    event.respondWith(
+      caches.match(request).then(function (cached) {
+        var refresh = fetch(request).then(function (resp) {
+          if (resp && resp.ok) {
+            var clone = resp.clone();
+            caches.open(CACHE_NAME).then(function (c) { c.put(request, clone); });
+          }
+          return resp;
+        }).catch(function () { return cached; });
+        return cached || refresh;
+      })
+    );
+  }
+  // 其余（跨域请求）不干预
+});
+"""
+
+
+def _build_sw(token: str) -> str:
+    """生成该表单专属 Service Worker JS（token 内嵌，缓存名含 token+版本号）。"""
+    prefix = f"form-{token}-"
+    js = _SW_TEMPLATE
+    js = js.replace("__CACHE_NAME__", _json.dumps(f"{prefix}{_SW_CACHE_VERSION}"))
+    js = js.replace("__FORM_URL__", _json.dumps(f"/form/{token}"))
+    js = js.replace("__CACHE_PREFIX__", _json.dumps(prefix))
+    return js
+
+
+def _check_form_available(form: Form, share: FormShare, db: Session) -> None:
+    """PWA 端点可用性检查：无效 token 404；未发布/关闭/过期一律 404（不泄露存在性）。"""
+    try:
+        _check_form_state(form, share, db)
+    except HTTPException as exc:
+        if exc.status_code == 410:
+            raise HTTPException(status_code=404, detail="表单链接无效或已失效") from None
+        raise
+
+
+@router.get("/{token}/manifest.webmanifest")
+def get_form_manifest(token: str, db: Session = Depends(get_db)):
+    """PWA manifest（P8-1）：名称/图标/主题色随表单动态生成，未发布/过期 404。"""
+    share, form = _resolve_share(token, db)
+    _check_form_available(form, share, db)
+    return Response(
+        content=_json.dumps(_build_manifest(token, form), ensure_ascii=False),
+        media_type="application/manifest+json; charset=utf-8",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@router.get("/{token}/sw.js")
+def get_form_sw(token: str, db: Session = Depends(get_db)):
+    """Service Worker（P8-1）：token 内嵌动态生成，未发布/过期 404。
+
+    默认作用域即 /form/{token}/，天然隔离其他表单与站内页面。
+    """
+    share, form = _resolve_share(token, db)
+    _check_form_available(form, share, db)
+    return Response(
+        content=_build_sw(token),
+        media_type="application/javascript; charset=utf-8",
+        headers={"Cache-Control": "no-cache"},
+    )
+
 
 @router.get("/{token}")
 def get_form(

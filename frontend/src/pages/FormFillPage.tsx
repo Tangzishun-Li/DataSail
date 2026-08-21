@@ -19,6 +19,51 @@ function postToParent(payload: Record<string, unknown>) {
   } catch { /* 跨域不可达时忽略 */ }
 }
 
+/* ── P8-1: PWA（manifest 注入 + Service Worker 注册，失败静默降级） ── */
+
+/** 移动端或已以 standalone 模式运行时视为 PWA 候选环境 */
+function isPwaCandidate(): boolean {
+  try {
+    const standalone =
+      window.matchMedia?.('(display-mode: standalone)').matches ||
+      (navigator as unknown as { standalone?: boolean }).standalone === true
+    const mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+    return Boolean(standalone || mobile)
+  } catch {
+    return false
+  }
+}
+
+/** 按平台给出「添加到主屏幕」引导文案（纯文案，不引依赖） */
+function pwaInstallHint(): string {
+  const ua = navigator.userAgent
+  if (/iPhone|iPad|iPod/i.test(ua)) {
+    return '在 Safari 中点「分享」→「添加到主屏幕」，即可把此表单安装到手机桌面。'
+  }
+  if (/Android/i.test(ua)) {
+    return '在浏览器菜单中选择「添加到主屏幕」或「安装应用」，即可把此表单安装到手机桌面。'
+  }
+  return '在浏览器菜单中选择「添加到主屏幕」，即可把此表单安装到设备桌面。'
+}
+
+/** 注入 <link rel="manifest"> 并注册表单专属 Service Worker；任何失败均静默降级 */
+function setupFormPwa(token: string) {
+  try {
+    const base = getApiBase()
+    const suffix = `/${encodeURIComponent(token)}`
+    if (isPwaCandidate() && !document.querySelector('link[rel="manifest"]')) {
+      const link = document.createElement('link')
+      link.rel = 'manifest'
+      link.href = `${base}/form${suffix}/manifest.webmanifest`
+      document.head.appendChild(link)
+    }
+    if ('serviceWorker' in navigator) {
+      // sw.js 按表单动态生成，作用域即 /form/{token}/，天然隔离其他页面
+      navigator.serviceWorker.register(`${base}/form${suffix}/sw.js`).catch(() => { /* 静默降级 */ })
+    }
+  } catch { /* 静默降级 */ }
+}
+
 /* ── Logo（品牌一致性） ── */
 function Logo() {
   return (
@@ -62,6 +107,11 @@ export default function FormFillPage() {
 
   // P7-3: ?embed=1 嵌入模式——隐藏品牌导航条，仅保留表单内容
   const [embedMode, setEmbedMode] = useState(false)
+
+  // P8-1: PWA——移动端/standalone 时注入 manifest 并注册 Service Worker（失败静默降级）
+  useEffect(() => {
+    if (token) setupFormPwa(token)
+  }, [token])
 
   // P7-3: 嵌入模式下内容高度变化时通知父窗口（iframe 高度自适应）
   useEffect(() => {
@@ -289,6 +339,12 @@ export default function FormFillPage() {
           </div>
           <h2 className="mb-2 text-[16px] font-semibold text-[var(--text)]">提交成功</h2>
           <p className="text-[13px] text-[var(--text-3)]">{successMsg}</p>
+          {/* P8-1: 「添加到主屏幕」引导（纯文案，不引依赖；仅移动端候选环境展示） */}
+          {isPwaCandidate() && (
+            <p className="mt-4 rounded-lg border border-[var(--border)] bg-[var(--bg0)] px-3 py-2 text-[12px] leading-relaxed text-[var(--text-3)]">
+              📱 {pwaInstallHint()}
+            </p>
+          )}
         </div>
       </div>
     )
