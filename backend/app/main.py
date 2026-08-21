@@ -23,6 +23,7 @@ from .routers import (
     flows,
     form_analytics,
     form_data_api,
+    form_openapi,
     form_public,
     form_archive,
     form_templates,
@@ -102,6 +103,7 @@ app.include_router(form_public.router)
 app.include_router(form_analytics.router)
 app.include_router(form_data_api.form_apikeys_router)
 app.include_router(form_data_api.form_open_data_router)
+app.include_router(form_openapi.router)
 app.include_router(form_webhooks.router)
 app.include_router(forms.router)
 app.include_router(form_archive.router)

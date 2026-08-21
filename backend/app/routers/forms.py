@@ -169,10 +169,25 @@ SYSTEM_TEMPLATES = [
 # ---------------------------------------------------------------------------
 
 class _FieldDef(BaseModel):
-    """单个表单字段定义（校验用）。"""
+    """单个表单字段定义（校验用）。
+
+    P7-1 修复：此前仅保留 id/type/label，编辑器保存的 required/config/
+    placeholder/description/conditions 在 create/update 后被静默丢弃，
+    导致公开端校验与 OpenAPI 文档拿不到真实字段配置。改为透传保留。
+    """
     id: str = Field(..., min_length=1)
     type: str = Field(..., min_length=1)
     label: str = Field(..., min_length=1)
+    placeholder: str | None = None
+    description: str | None = None
+    required: bool = False
+    order: int | None = None
+    config: dict[str, Any] = Field(default_factory=dict)
+    visible: bool = True
+    sensitive: bool = False
+    conditions: list[dict[str, Any]] = Field(default_factory=list)
+    condition_logic: str | None = None  # and / or
+    options: list[dict[str, Any]] | None = None  # 兼容旧定义（options 直接挂字段）
 
 
 class _Definition(BaseModel):

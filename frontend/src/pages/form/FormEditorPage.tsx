@@ -1585,6 +1585,20 @@ export default function FormEditorPage() {
             Webhook
           </button>
 
+          {/* P7-1: OpenAPI 文档入口 */}
+          <button
+            type="button"
+            onClick={() => navigate(`/forms/${formId}/openapi`)}
+            className="flex h-7 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium text-[var(--text-2)] hover:bg-[var(--bg2)] hover:text-[var(--text)]"
+            title="OpenAPI 文档"
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+              <circle cx="6" cy="6" r="4.5" />
+              <path d="M6 3.5V6l1.8 1.8" />
+            </svg>
+            OpenAPI
+          </button>
+
           {/* 审计日志入口 */}
           <button
             type="button"

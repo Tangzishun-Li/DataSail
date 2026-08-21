@@ -39,6 +39,7 @@ const FormEditorPage = lazy(() => import('./pages/form/FormEditorPage'))
 const FormArchivePage = lazy(() => import('./pages/FormArchivePage'))
 const FormApiKeysPage = lazy(() => import('./pages/FormApiKeysPage'))
 const FormWebhookConfigPage = lazy(() => import('./pages/FormWebhookConfigPage'))
+const FormOpenApiPage = lazy(() => import('./pages/FormOpenApiPage'))
 const FormAuditLogsPage = lazy(() => import('./pages/FormAuditLogsPage'))
 
 function RequireAuth({ children }: { children: ReactElement }) {
@@ -439,6 +440,7 @@ function Layout() {
             <Route path="/forms/:id/edit" element={<LazyRoute fallback={<CanvasSkeleton />}><FormEditorPage /></LazyRoute>} />
             <Route path="/forms/:id/apikeys" element={<LazyRoute fallback={<TableSkeleton />}><FormApiKeysPage /></LazyRoute>} />
             <Route path="/forms/:id/webhooks" element={<LazyRoute fallback={<TableSkeleton />}><FormWebhookConfigPage /></LazyRoute>} />
+            <Route path="/forms/:id/openapi" element={<LazyRoute fallback={<TableSkeleton />}><FormOpenApiPage /></LazyRoute>} />
             <Route path="/forms/:id/responses" element={<LazyRoute fallback={<TableSkeleton />}><FormResponsesPage /></LazyRoute>} />
             <Route path="/forms/:id/archive" element={<LazyRoute fallback={<TableSkeleton />}><FormArchivePage /></LazyRoute>} />
             <Route path="/forms/:id/analytics" element={<LazyRoute fallback={<TableSkeleton />}><FormAnalyticsPage /></LazyRoute>} />

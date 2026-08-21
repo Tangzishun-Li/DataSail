@@ -226,6 +226,8 @@ _MIGRATE_COLUMNS = {
     # P5-6：回复数据归档——归档时间标记（存量库补列 NULL = 未归档，查询默认排除）
     # P5-3 回复软删除：存量库补列（NULL = 未删除，升级零行为变化）
     "form_responses": {"archived_at": "DATETIME", "deleted_at": "DATETIME"},
+    # P7-1：表单 OpenAPI 文档开关（存量库补列 NULL = 启用，升级零行为变化）
+    "forms": {"openapi_enabled": "BOOLEAN"},
 }
 
 

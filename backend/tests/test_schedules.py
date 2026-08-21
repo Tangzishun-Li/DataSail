@@ -538,10 +538,16 @@ def test_next_runs_boundary_expressions(client):
     for dt in weekdays:
         assert dt.weekday() < 5
         assert (dt.hour, dt.minute) == (9, 0)
-    # 周五 09:00 之后的下一次是周一 09:00（跳过周末）
-    friday = next(dt for dt in weekdays if dt.weekday() == 4)
-    nxt = friday + timedelta(days=1)
-    assert nxt.weekday() == 5 and any(dt == nxt for dt in weekdays) is False  # 周六不会出现
+    # 周五 09:00 之后的下一次是周一 09:00（跳过周末）。
+    # 注意：接下来 3 次中是否包含周五取决于今天是周几（如周五 09:00 后运行，
+    # 接下来 3 次是下周一/二/三，不含周五）——按实际窗口内存在的周五动态断言。
+    fridays_in_window = [dt for dt in weekdays if dt.weekday() == 4]
+    if fridays_in_window:
+        friday = fridays_in_window[0]
+        nxt = friday + timedelta(days=1)
+        assert nxt.weekday() == 5 and any(dt == nxt for dt in weekdays) is False  # 周六不会出现
+        monday = friday + timedelta(days=3)
+        assert monday.weekday() == 0 and any(dt == monday for dt in weekdays) is False  # 下周一在窗口外
 
     # count 参数：5 次；count 越界 → 422
     r = _next_runs(client, token, "0 9 * * *", count=5)
