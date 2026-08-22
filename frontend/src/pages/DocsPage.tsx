@@ -205,6 +205,23 @@ const SECTIONS: TocSection[] = [
       { id: 'card-deploy-update', label: '桌面端自动更新' },
     ],
   },
+  {
+    id: 'sec-collect',
+    no: '17',
+    title: '表单收集',
+    sub: '创建→分享→收集→分析全闭环 · 18种字段类型 · 企业集成 · AI能力',
+    subs: [
+      { id: 'collect-quick', label: '快速上手' },
+      { id: 'collect-fields', label: '字段与校验' },
+      { id: 'collect-share', label: '分享与收集' },
+      { id: 'collect-enterprise', label: '企业集成' },
+      { id: 'collect-ai', label: 'AI 能力' },
+      { id: 'collect-templates', label: '模板与市场' },
+      { id: 'collect-trash', label: '回收站与数据管理' },
+      { id: 'collect-api', label: 'API 速查表' },
+      { id: 'collect-faq', label: 'FAQ' },
+    ],
+  },
 ]
 
 /* 展平锚点：小节 → 归属章节（滚动高亮用） */
@@ -1575,6 +1592,343 @@ EXPECTED="sha256=$(printf '%s.' "$TS" | cat - body.json | openssl dgst -sha256 -
             无签名构建（本地调试等）自动降级为「前往下载」手动路径，不会报错。
           </p>
         </Card>
+
+        {/* 表单收集 */}
+        <SectionHeading id="sec-collect" no="17" title="表单收集（创建→分享→收集→分析全闭环）" />
+
+        {/* ════════ 快速上手 ════════ */}
+        <Card id="collect-quick" title="快速上手（六步跑通第一个表单）">
+          <ol className="list-decimal space-y-1.5 pl-4">
+            <li><b>创建</b>：进入「表单」页点「新建表单」，在编辑器中从左侧字段库拖入字段（文本/数字/选择/日期等 18 种），右侧属性面板配置 label/必填/范围。</li>
+            <li><b>设计</b>：多页表单插入「分节标题」分页符；可启用条件逻辑（当某字段=X 时显示 Y）；支持公式字段（如 数量×单价=总额）自动计算。</li>
+            <li><b>发布</b>：编辑器顶部点「发布」将表单从草稿态（draft）转为发布态（published），系统自动生成分享 token。</li>
+            <li><b>分享</b>：在表单详情页「分享」tab 创建分享链接，支持公开链接、QR 码、iframe 嵌入、JS SDK 弹窗/内嵌共 5 种分发方式。</li>
+            <li><b>收集</b>：受访者打开链接即可填写（无需登录，支持移动端 + PWA 离线填写）；提交后数据进入「回复」列表。</li>
+            <li><b>分析</b>：查看每字段分布（select→饼图、number→直方图）、14 天趋势、使用统计面板（使用量/完成率/平均耗时）；支持 CSV/JSON/XLSX 导出。</li>
+          </ol>
+          <Callout kind="info" title="表单即管道节点" id="callout-form-pipeline" sec="collect-quick">
+            表单回复通过 <code>form_source</code> 节点直接进入数据流程（与 SQL/CSV 数据源同级），可 JOIN、transform、chart、notify，无中间导出环节。
+          </Callout>
+        </Card>
+
+        {/* ════════ 字段与校验 ════════ */}
+        <Card id="collect-fields" title="字段类型一览（18 种）">
+          <p className="mb-2"><b>基础输入（MVP）</b>：text（单行文本）、textarea（多行文本）、number（数字）、date（日期）、datetime（日期时间）、select（单选下拉）、multiselect（多选）、radio（单选按钮）、checkbox（复选框组）、email（邮箱）、rating（评分）。</p>
+          <p className="mb-2"><b>增强输入</b>：file（文件上传）、phone（电话，国际+中国）、url（URL）、id_card（身份证）、address（地址复合字段省市区街道）、signature（画布签名存图）、money（货币，千分位+精度）。</p>
+          <p className="mb-2"><b>布局元素（非输入）</b>：section（分节标题/分页符）、divider（分隔线）、description（描述文本，支持 Markdown）、hidden（隐藏字段，预填值/系统注入来源标记）。</p>
+          <p><b>计算字段</b>：formula（公式，如 <code>数量*单价</code>，填写时实时计算）、reference（引用字段，从其他表单/数据源拉取下拉选项）。</p>
+        </Card>
+
+        <Card id="collect-validation" title="校验规则（字段级）">
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li><b>必填/长度/正则</b>：text/textarea 支持 required、max_length、pattern（正则）。</li>
+            <li><b>范围/精度</b>：number/money 支持 min/max/step/precision。</li>
+            <li><b>选择数量</b>：multiselect/checkbox 支持 min_select/max_select、min_check/max_check。</li>
+            <li><b>格式校验</b>：email 走 RFC5322；phone 按 format（intl/cn）；url 按 schemes；id_card 按 country。</li>
+            <li><b>条件逻辑</b>：字段 visible 可绑 conditions（当 X=Y 时显示 Z），condition_logic 支持 and/or。</li>
+            <li><b>多页校验</b>：按 section 分页后逐页前进/后退，最终提交时全量校验（含跨页条件可见但隐藏的字段——隐藏字段不参与校验）。</li>
+          </ul>
+        </Card>
+
+        <Card id="collect-sensitive" title="敏感字段与加密存储">
+          字段定义中 <code className="text-[var(--text-info)]">config.sensitive: true</code> 时，该字段值用 Fernet（<code>DATASAIL_SECRET_KEY</code>）加密存储：
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>管理员查看与导出时解密原值。</li>
+            <li>非 admin 查看/导出时遮蔽为 <code>[ENCRYPTED]</code>，不暴露原文。</li>
+            <li>AI 分析（情感/摘要）口径同步：admin 解密参与分析，非 admin 遮蔽后视为无有效文本。</li>
+          </ul>
+        </Card>
+
+        {/* ════════ 分享与收集 ════════ */}
+        <Card id="collect-share" title="五种分发方式">
+          <div className="space-y-2">
+            <div><b className="text-[var(--text)]">① 公开链接</b>：<code>/form/&#123;token&#125;</code>，无需登录；可设访问码、密码、过期时间、最大回复数。</div>
+            <div><b className="text-[var(--text)]">② QR 码</b>：「表单」详情页 / <code>GET /api/forms/&#123;id&#125;/qrcode</code>，支持 png/svg、小中大三种尺寸；未发布表单也可生成（扫码后提示「未发布」）。</div>
+            <div><b className="text-[var(--text)]">③ iframe 嵌入</b>：<code>&lt;iframe src=&quot;/form/&#123;token&#125;/embed&quot;&gt;&lt;/iframe&gt;</code>，自适应高度，无品牌头；沙箱运行。</div>
+            <div><b className="text-[var(--text)]">④ JS SDK 弹窗/内嵌</b>：引用 <code>/form/&#123;token&#125;/sdk.js</code>，调用 <code>DataSailForm.mount(&#123; selector, mode: &#39;popup&#39;|&#39;inline&#39; &#125;)</code> 即可挂载；提交后父页面收到 <code>ds-form-submitted</code> message。</div>
+            <div><b className="text-[var(--text)]">⑤ 离线 PWA</b>：填写页 Service Worker 缓存表单定义，断网时入队本地提交、恢复联网自动幂等重放；4xx（校验失败）不入队。</div>
+          </div>
+        </Card>
+
+        <Card id="collect-limits" title="限制与安全">
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li><b>最大回复数</b>：<code>settings.max_responses</code>（0=无限），达上限后提交返回 <code>410 表单已关闭</code>。</li>
+            <li><b>截止时间</b>：<code>settings.deadline</code>（ISO datetime），过期不可填。</li>
+            <li><b>频率限制</b>：<code>settings.rate_limit_per_ip</code>（每 IP 每小时上限，0=不限），超限返回 <code>429 + Retry-After</code> 头。</li>
+            <li><b>验证码</b>：<code>settings.require_captcha</code> 开启后填写页出示图形验证码，提交时校验。</li>
+            <li><b>匿名模式</b>：<code>settings.anonymous_mode</code> 开启后不收集 IP/UA/用户信息；导出时相应列自动移除。</li>
+            <li><b>登录态</b>：<code>settings.require_login</code> 开启后需登录；<code>one_response_per_user</code> 限每用户一次。</li>
+          </ul>
+        </Card>
+
+        {/* ════════ 企业集成 ════════ */}
+        <Card id="collect-enterprise" title="企微/飞书通知（Webhook 推送）">
+          路径：表单详情 →「推送」tab。支持渠道：<b>wecom（企微群机器人）</b> / <b>feishu（飞书群机器人）</b>。
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>配置 webhook_url + secret（可选）。</li>
+            <li>新回复到达时推送卡片消息（含表单标题+提交时间+字段摘要）。</li>
+            <li>带 secret 走 HMAC-SHA256 签名，头 <code>X-Webhook-Signature: sha256=...</code>。</li>
+            <li>可点「发送测试」验证渠道可达性。</li>
+          </ul>
+        </Card>
+
+        <Card id="collect-sso" title="企业 SSO / OIDC">
+          路径：设置页「SSO 配置」或 <code>/sso-config</code> 页。
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>标准 OIDC 协议：配置授权 URL / token URL / client_id / client_secret / scopes。</li>
+            <li>支持多个 SSO 配置，登录页按 config_id 分流。</li>
+            <li>SSO 登录成功后账号自动与本地用户关联（按邮箱/用户名匹配或自动创建）。</li>
+          </ul>
+        </Card>
+
+        <Card id="collect-approval" title="审批流（多级审批）">
+          路径：表单详情 →「审批」tab（<code>/forms/:id/approval</code>）。
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>创建审批链（chain），每链多步骤（step），步骤设审批人类型（指定用户/部门主管/发起人）。</li>
+            <li>回复提交后按链流转：每步 approve → 下一步；任意一步 reject → 整单 rejected。</li>
+            <li>审批状态：pending / approved / rejected，可在回复列表按状态筛选。</li>
+            <li>审批人入口：顶部导航「待我审批」（<code>/approvals</code>）。</li>
+          </ul>
+        </Card>
+
+        <Card id="collect-department" title="部门统计">
+          路径：表单详情 →「部门」tab（<code>/forms/:id/departments</code>）。
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>部门树从 SSO 同步（<code>POST /api/departments/sync</code>）或手动管理（CRUD）。</li>
+            <li>按部门维度聚合回复量、完成率；支持部门内用户筛选。</li>
+          </ul>
+        </Card>
+
+        {/* ════════ AI 能力 ════════ */}
+        <Card id="collect-ai" title="AI 能力（尽力而为，降级优先）">
+          <p className="mb-2">以下功能依赖 <code className="text-[var(--text-info)]">AI_API_KEY / AI_BASE_URL / AI_MODEL</code>（.env 配置，复用平台统一 AI 通道）；未配置时相关入口自动隐藏或返回 501——不打断表单收集主流程。</p>
+          <div className="space-y-2">
+            <div><b className="text-[var(--text)]">① 生成表单</b>：自然语言描述 → 表单 definition。路径：空画布点「AI 生成」或 <code>POST /api/forms/ai/generate</code>；非法定义自动重试 1 次，仍不通过则 422 列出逐条错误。</div>
+            <div><b className="text-[var(--text)]">② 回复分析</b>：对 text/textarea 答案做情感分布+关键词+分类+摘要。<code>POST /api/forms/:id/responses/ai-analysis</code>；仅文本字段参与，非文本/未知字段进 skipped_fields；无有效文本返回 200 空结果（analyzed_count=0，不调 LLM）。</div>
+            <div><b className="text-[var(--text)]">③ 异常检测</b>：本地统计规则 + AI 复核双层。<code>POST /api/forms/:id/responses/anomalies</code> 返回 <code>[&#123; response_id, score, reasons &#125;]</code>；无 Key 时仅跑本地规则层（不打断、不降级返回）。</div>
+            <div><b className="text-[var(--text)]">④ 总结报告</b>：<code>POST /api/forms/:id/responses/ai-report</code>，取近 N 天回复生成本地统计骨架 + LLM 叙事；LLM 失败重试 1 次仍失败 → 降级返回 <code>stats + narrative:null + degraded:true + degraded_reason</code>，本地统计照常可用。</div>
+            <div><b className="text-[var(--text)]">⑤ 智能推荐字段</b>：按表单主题推荐字段组合，<code>POST /api/forms/ai/suggest-fields</code>；LLM 失败重试 1 次后友好降级 <code>degraded=true</code>（建议性功能，降级优于报错）。</div>
+          </div>
+          <Callout kind="warn" title="无 Key 时表现" id="collect-ai-fallback" sec="collect-ai">
+            前端通过 <code>GET /api/ai/status</code> 探测 Key 状态：未配置时隐藏「AI 生成」「AI 分析」「总结报告」入口；异常检测仍可用（仅本地规则层）；推荐字段按钮隐藏。所有降级均返回 200（除显式 501 接口外），不干扰主流程。
+          </Callout>
+        </Card>
+
+        {/* ════════ 模板与市场 ════════ */}
+        <Card id="collect-templates" title="模板库（6 个预置 + 自定义）">
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li><b>预置模板</b>：客户满意度、员工培训反馈、活动报名、物资领用、质量巡检、供应商信息采集（is_system=1）。</li>
+            <li><b>我的模板</b>：表单编辑器「保存为模板」或从任意表单创建自定义模板；支持 CRUD。</li>
+            <li><b>从模板创建</b>：<code>POST /api/form-templates/:id/apply</code>，表单定义+设置一键克隆（需传 name/title，name 唯一性校验）。</li>
+            <li><b>一键克隆表单</b>：表单列表行菜单「克隆」→ <code>POST /api/forms/:id/clone</code>，深拷贝 definition/settings/theme，新表单 status=draft、title 追加「（副本）」。</li>
+          </ul>
+        </Card>
+
+        <Card id="collect-market" title="模板市场（发布/发现/安装）">
+          路径：表单「模板」tab 右上角「🏪 模板市场」或独立页 <code>/templates-market</code>。
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li><b>发布到市场</b>：我的模板行「发布到模板市场」→ <code>POST /api/form-templates/:id/publish</code>，仅 owner 本人（非系统模板）。</li>
+            <li><b>发现</b>：市场列表按 latest/downloads 排序，关键词搜索 name/description；仅 is_public=1 可见。</li>
+            <li><b>安装</b>：「安装」按钮 → <code>POST /api/form-templates/:id/install</code>，复制一份为本人自定义模板（重名加时间戳），downloads+1。</li>
+            <li><b>下架</b>：已发布模板行「从市场下架」→ <code>POST /api/form-templates/:id/unpublish</code>。</li>
+          </ul>
+        </Card>
+
+        {/* ════════ 回收站与数据管理 ════════ */}
+        <Card id="collect-trash" title="表单回收站（软删除 + 30 天清理）">
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li><b>移入回收站</b>：表单列表行菜单「删除」→ <code>DELETE /api/forms/:id</code>，置 <code>deleted_at=now / purge_at=now+30d / status=closed</code>；回复/分享等子记录原地保留。</li>
+            <li><b>查看回收站</b>：表单页「回收站」tab（<code>GET /api/forms/trash</code>），显示剩余天数；管理员可见全部。</li>
+            <li><b>恢复</b>：「恢复」按钮 → <code>POST /api/forms/trash/:id/restore</code>，永远成功；name 与现存冲突时自动追加「(恢复)」后缀（仍冲突则 _2/_3 递增）。</li>
+            <li><b>彻底删除</b>：「彻底删除」→ <code>DELETE /api/forms/trash/:id</code>（ORM 级联清除回复/分享/文件）。</li>
+            <li><b>自动清理</b>：系统启动 + 每日调度对 <code>purge_at &lt;= now</code> 的表单执行彻底删除；也可 <code>POST /api/forms/trash/purge</code> 手动触发（仅管理员）。</li>
+          </ul>
+        </Card>
+
+        <Card id="collect-response-manage" title="回复管理（软删除/恢复/编辑）">
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li><b>软删除单条</b>：回复列表行删除按钮 → <code>DELETE /api/forms/:id/responses/:rid</code>，置 <code>deleted_at</code>（不影响统计计数）。</li>
+            <li><b>批量软删除</b>：勾选后「批量删除」→ <code>POST /api/forms/:id/responses/batch-delete</code>，返回 deleted_count + failed_ids。</li>
+            <li><b>编辑回复</b>：回复行「编辑」按钮修改 answers（校验同提交）。</li>
+            <li><b>数据保留策略</b>：表单 <code>settings.retention_days</code>（&gt;0）到期后自动清理过期回复（每日任务）；也可 <code>POST /api/forms/retention/cleanup</code> 手动触发。</li>
+            <li><b>归档</b>：<code>POST /api/forms/:id/archive</code> 将当前回复打包为 JSON 归档文件下载；可查看/删除归档文件。</li>
+          </ul>
+        </Card>
+
+        <Card id="collect-export" title="导出（匿名模式自动脱敏）">
+          <ul className="mt-1 list-disc space-y-1 pl-4">
+            <li>路径：表单「回复」tab 右上角「导出」。</li>
+            <li>格式：csv（UTF-8 BOM）、json、xlsx（openpyxl 单 sheet，表头加粗）；列名优先字段 label，fallback field_id。</li>
+            <li>匿名模式（<code>settings.anonymous_mode=true</code>）自动移除 respondent_ip / respondent_ua / respondent_info 列。</li>
+            <li>敏感字段（config.sensitive=true）非 admin 导出时遮蔽为 <code>[ENCRYPTED]</code>。</li>
+            <li>开放 API 导出：<code>GET /api/open/form/:id/data?format=json|csv</code>，需表单级 API Key。</li>
+          </ul>
+        </Card>
+
+        {/* ════════ API 速查表 ════════ */}
+        <Card id="collect-api" title="API 速查表（表单收集模块核心端点）">
+          <p className="mb-2 text-[var(--text-2)]">路径以 main.py include_router 实际注册为准；鉴权：管理端需 JWT 登录，公开端无需登录（表单级 API Key 单独标注）。</p>
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th className="w-40">方法 / 路径</th>
+                <th className="w-20">鉴权</th>
+                <th>说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms</td><td>登录</td><td>创建表单（201；409 name 冲突；422 definition 无效）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/forms</td><td>登录</td><td>列表（分页/状态/关键词）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/forms/:id</td><td>登录</td><td>详情（含回复统计摘要）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">PUT /api/forms/:id</td><td>登录</td><td>更新定义</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">DELETE /api/forms/:id</td><td>登录</td><td>软删除（移入回收站，30天后彻底删）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/:id/publish</td><td>登录</td><td>发布（draft→published，生成 token）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/:id/close</td><td>登录</td><td>关闭（published→closed）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/:id/reopen</td><td>登录</td><td>重新打开（closed→published）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/:id/share</td><td>登录</td><td>创建分享链接（201）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/forms/:id/shares</td><td>登录</td><td>分享链接列表</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">DELETE /api/forms/:id/shares/:sid</td><td>登录</td><td>撤销分享（204）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/forms/:id/responses</td><td>登录</td><td>回复列表（分页/筛选）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/forms/:id/responses/stats</td><td>登录</td><td>每字段分布/总数/趋势</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/forms/:id/responses/export</td><td>登录</td><td>导出（csv/json/xlsx）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">PUT /api/forms/:id/responses/:rid</td><td>登录</td><td>编辑单条回复</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">DELETE /api/forms/:id/responses/:rid</td><td>登录</td><td>软删除单条回复</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/:id/responses/batch-delete</td><td>登录</td><td>批量软删除</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/forms/:id/usage</td><td>登录</td><td>使用统计（总量/完成率/平均耗时/14天趋势/by_status）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/:id/clone</td><td>登录</td><td>克隆表单（深拷贝→草稿，201）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/forms/:id/qrcode</td><td>登录</td><td>QR 码图片（png/svg；small/medium/large）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/forms/:id/analytics/trends</td><td>登录</td><td>多维度分析趋势图</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/forms/:id/analytics/fields</td><td>登录</td><td>字段级交叉分析</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/:id/upload-signature</td><td>登录</td><td>文件上传预签名</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/forms/:id/openapi.json</td><td>登录</td><td>该表单 OpenAPI 文档</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/:id/apikeys</td><td>登录</td><td>创建表单级 API Key（201，明文仅返回一次）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/forms/:id/apikeys</td><td>登录</td><td>列出表单 API Key</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">DELETE /api/forms/:id/apikeys/:kid</td><td>登录</td><td>删除表单 API Key（204）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/open/form/:id/data</td><td>表单API Key</td><td>开放数据查询（json/csv）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/:id/webhooks</td><td>登录</td><td>创建 Webhook 配置</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/forms/:id/webhooks</td><td>登录</td><td>列出 Webhook</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/:id/webhooks/:wid/test</td><td>登录</td><td>测试 Webhook</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/:id/push-configs</td><td>登录</td><td>创建企微/飞书推送</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/forms/:id/push-configs</td><td>登录</td><td>列出推送配置</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/ai/generate</td><td>登录</td><td>AI 生成表单（501 if no Key）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/ai/suggest-fields</td><td>登录</td><td>AI 推荐字段（降级返回 degraded）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/:id/responses/ai-analysis</td><td>登录</td><td>AI 情感/关键词/摘要（501 if no Key）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/:id/responses/ai-report</td><td>登录</td><td>AI 总结报告（降级返回 degraded）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/:id/responses/anomalies</td><td>登录</td><td>异常回复检测（本地规则必可用）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/:id/archive</td><td>登录</td><td>打包归档回复（JSON 下载）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/forms/:id/archives</td><td>登录</td><td>归档文件列表</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/:id/approval-chains</td><td>登录</td><td>创建审批链</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/approvals/pending</td><td>登录</td><td>我的待审批列表</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/approvals/:id/approve</td><td>登录</td><td>审批通过</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/approvals/:id/reject</td><td>登录</td><td>审批驳回</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/form-templates</td><td>登录</td><td>模板列表（含预置+我的）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/form-templates</td><td>登录</td><td>创建自定义模板</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/form-templates/:id/apply</td><td>登录</td><td>从模板新建表单</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/form-templates/:id/publish</td><td>登录</td><td>发布到模板市场</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/form-templates/:id/unpublish</td><td>登录</td><td>从市场下架</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/form-templates/marketplace</td><td>登录</td><td>市场列表（is_public=1）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/form-templates/:id/detail</td><td>登录</td><td>市场模板详情</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/form-templates/:id/install</td><td>登录</td><td>安装模板为本人副本（201）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/forms/trash</td><td>登录</td><td>回收站列表</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/trash/:id/restore</td><td>登录</td><td>恢复表单（永远成功，重名加(恢复)后缀）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">DELETE /api/forms/trash/:id</td><td>登录</td><td>彻底删除（204）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/trash/purge</td><td>管理员</td><td>手动清理已到期表单</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/forms/retention/cleanup</td><td>登录</td><td>手动触发回复过期清理</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/departments/sync</td><td>登录</td><td>SSO 部门树同步</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/departments/:id/stats</td><td>登录</td><td>部门统计</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/sso/configs</td><td>登录</td><td>SSO 配置列表</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /api/sso/configs</td><td>登录</td><td>创建 OIDC 配置</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /api/sso/login/:id</td><td>—</td><td>OIDC 登录入口（重定向到 IdP）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /form/:token</td><td>—</td><td>公开填写页（无需登录）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /form/:token/responses</td><td>—</td><td>提交回复（201；400 校验；410 关闭；429 限频）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /form/:token/status</td><td>—</td><td>表单状态检查</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">POST /form/:token/upload</td><td>—</td><td>文件上传（返回 file_id）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /form/:token/embed</td><td>—</td><td>iframe 嵌入精简页</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /form/:token/sdk.js</td><td>—</td><td>JS SDK 脚本（弹窗/内嵌挂载）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /form/:token/manifest.webmanifest</td><td>—</td><td>PWA manifest</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /form/:token/sw.js</td><td>—</td><td>Service Worker（离线缓存）</td></tr>
+              <tr className="text-[12px]"><td className="font-mono">GET /form/:token/captcha</td><td>—</td><td>获取图形验证码</td></tr>
+            </tbody>
+          </table>
+          <p className="mt-2 text-xs text-[var(--text-3)]">完整路径与响应 schema 以 <code>backend/app/main.py</code> include_router 注册为准；字段级 schema 参见各 router 的 Pydantic model。</p>
+        </Card>
+
+        {/* ════════ FAQ ════════ */}
+        <Card id="collect-faq" title="FAQ（表单收集）">
+          <div className="space-y-3">
+            <div>
+              <div className="flex items-start gap-1.5">
+                <span className="mt-0.5 text-[var(--text-info)]">Q:</span>
+                <div><b className="text-[var(--text)]">忘记管理员密码怎么办？</b></div>
+              </div>
+              <div className="ml-4 mt-0.5">单管理员部署无自助找回：需另一管理员在「用户管理」→「重置密码」设置新密码并传达（重置后该用户强制改密）；如为唯一管理员，只能手动更新数据库 password_hash（或通过初始化脚本调用重置接口）。默认密码 <code>admin123</code> 仅新建部署有效，首次登录强制改密。</div>
+            </div>
+            <div>
+              <div className="flex items-start gap-1.5">
+                <span className="mt-0.5 text-[var(--text-info)]">Q:</span>
+                <div><b className="text-[var(--text)]">换了浏览器/设备，登录状态还在吗？</b></div>
+              </div>
+              <div className="ml-4 mt-0.5">不在。JWT 按签发时定格过期（默认 24h，管理员可在设置页「登录会话时长」调整）；每个设备独立签发，登出仅失效当前设备（删 user_sessions 行）。管理员可强制下线全部会话（token_version+1）。</div>
+            </div>
+            <div>
+              <div className="flex items-start gap-1.5">
+                <span className="mt-0.5 text-[var(--text-info)]">Q:</span>
+                <div><b className="text-[var(--text)]">回复删除了能找回吗？</b></div>
+              </div>
+              <div className="ml-4 mt-0.5">当前 <b>不支持</b> 恢复。单条/批量软删除后 <code>deleted_at</code> 置位，从列表/统计中移除，数据仍在库中但无前端恢复入口；仅管理员可直接操作数据库还原。正式删除路径：软删 → 进入回收站 → 彻底删除（30 天自动或手动 purge），此后不可恢复。</div>
+            </div>
+            <div>
+              <div className="flex items-start gap-1.5">
+                <span className="mt-0.5 text-[var(--text-info)]">Q:</span>
+                <div><b className="text-[var(--text)]">回收站 30 天到期会通知我吗？</b></div>
+              </div>
+              <div className="ml-4 mt-0.5">回收站列表项显示「剩余 N 天」，但系统不会在到期前主动推送提醒。建议在到期前恢复或手动「彻底删除」；到期自动清理在服务启动和每日任务中执行，清理后不可恢复。</div>
+            </div>
+            <div>
+              <div className="flex items-start gap-1.5">
+                <span className="mt-0.5 text-[var(--text-info)]">Q:</span>
+                <div><b className="text-[var(--text)]">匿名模式到底收集了什么？</b></div>
+              </div>
+              <div className="ml-4 mt-0.5"><code>anonymous_mode=true</code> 时：不收集 IP / User-Agent / respondent_info；导出时这三列自动移除。表单字段答案本身仍按原规则收集（含文件上传）。匿名 ≠ 不存储数据——数据仍在库中，仅脱敏来源信息。</div>
+            </div>
+            <div>
+              <div className="flex items-start gap-1.5">
+                <span className="mt-0.5 text-[var(--text-info)]">Q:</span>
+                <div><b className="text-[var(--text)]">频率限制触发条件是什么？</b></div>
+              </div>
+              <div className="ml-4 mt-0.5">按 <code>settings.rate_limit_per_ip</code>（每小时每 IP 上限）；同一 IP 同一表单提交超限返回 <code>429 + Retry-After</code> 头（提示「提交过于频繁」）。当前仅 IP 级，无用户级限频（登录态场景可用 <code>one_response_per_user</code> 替代）。</div>
+            </div>
+            <div>
+              <div className="flex items-start gap-1.5">
+                <span className="mt-0.5 text-[var(--text-info)]">Q:</span>
+                <div><b className="text-[var(--text)]">没配置 AI Key，哪些功能受影响？</b></div>
+              </div>
+              <div className="ml-4 mt-0.5">「AI 生成表单」「AI 分析」「总结报告」「智能推荐字段」入口隐藏或 501；<b>异常检测仍可用</b>（仅本地统计规则层，不依赖 LLM）；表单收集/统计/导出/企业集成等主流程完全不受影响。前端通过 <code>GET /api/ai/status</code> 探测 Key 状态。</div>
+            </div>
+            <div>
+              <div className="flex items-start gap-1.5">
+                <span className="mt-0.5 text-[var(--text-info)]">Q:</span>
+                <div><b className="text-[var(--text)]">模板市场谁能看到/安装？</b></div>
+              </div>
+              <div className="ml-4 mt-0.5">仅 <code>is_public=1</code> 的模板出现在市场列表；发布权限仅 owner 本人（系统模板不可发布）。安装后副本归当前用户所有（重名加时间戳），与原模板解耦——原模板下架/删除不影响已安装副本。</div>
+            </div>
+            <div>
+              <div className="flex items-start gap-1.5">
+                <span className="mt-0.5 text-[var(--text-info)]">Q:</span>
+                <div><b className="text-[var(--text)]">嵌入页白屏怎么排查？</b></div>
+              </div>
+              <div className="ml-4 mt-0.5">常见原因：① 表单未发布（token 存在但 status≠published，公开端返回 410）；② 分享链接已过期（<code>expires_at</code>）或已撤销（is_active=0）；③ 父页面 CSP 限制 iframe 加载（需允许 <code>frame-src</code> 包含域名）；④ SDK 引用 <code>sdk.js</code> 的域名与当前站不同源（跨域需 HTTPS + 对应 CORS）。排查顺序：浏览器控制台 Network → 看 <code>/form/:token</code> 实际返回码与 body。</div>
+            </div>
+            <div>
+              <div className="flex items-start gap-1.5">
+                <span className="mt-0.5 text-[var(--text-info)]">Q:</span>
+                <div><b className="text-[var(--text)]">Webhook 签名失败怎么排查？</b></div>
+              </div>
+              <div className="ml-4 mt-0.5">请求头 <code>X-Webhook-Signature: sha256=...</code>，值 = HMAC-SHA256(secret, body_raw_bytes)。常见原因：① 消费方解析 body 后重新序列化（空格/key 顺序变化导致 hash 不一致）——应取原始字节签名；② secret 配置不一致（表单「推送」tab 查看 secret 前缀是否匹配）；③ 未 URL-decode 签名值（直接比对十六进制字符串）；④ 重试时 body 未幂等（同一事件可能重试，签名应一致）。消费方验签示例：<code>hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()</code>。</div>
+            </div>
+          </div>
+        </Card>
+
       </div>
     </div>
   )
