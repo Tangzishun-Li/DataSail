@@ -94,6 +94,9 @@ def _resolve_share(token: str, db: Session) -> tuple[FormShare, Form]:
 
 def _check_form_state(form: Form, share: FormShare, db: Session) -> None:
     """检查表单是否可填写：published + 未过期 + 未超最大回复数。"""
+    # P11-4：回收站中的表单不可公开填写
+    if form.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="表单不存在")
     if form.status != "published":
         raise HTTPException(status_code=410, detail="表单未发布或已关闭")
 

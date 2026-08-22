@@ -232,7 +232,8 @@ _MIGRATE_COLUMNS = {
     # P9-5 部门关联（存量库补列；NULL = 未关联部门，升级零行为变化）
     "form_responses": {"archived_at": "DATETIME", "deleted_at": "DATETIME", "client_nonce": "VARCHAR(64)", "department_id": "INTEGER"},
     # P7-1：表单 OpenAPI 文档开关（存量库补列 NULL = 启用，升级零行为变化）
-    "forms": {"openapi_enabled": "BOOLEAN"},
+    # P11-4 表单回收站：软删除标记 + 彻底删除时间点（存量库补列 NULL = 未删除，升级零行为变化）
+    "forms": {"openapi_enabled": "BOOLEAN", "deleted_at": "DATETIME", "purge_at": "DATETIME"},
 }
 
 

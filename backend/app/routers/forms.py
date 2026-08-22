@@ -12,7 +12,7 @@ import io
 import json
 import secrets
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -33,6 +33,9 @@ from .deps import can_access, get_current_user, get_owned_or_404
 from ..services.encryption_service import decrypt_dict_answers, mask_dict_answers
 
 router = APIRouter(prefix="/api/forms", tags=["forms"])
+
+# P11-4：回收站保留天数（软删除 → 彻底删除的宽限期）
+TRASH_RETENTION_DAYS = 30
 
 # ---------------------------------------------------------------------------
 # Form Templates — 6 个预置模板
@@ -517,6 +520,8 @@ def list_forms(
 ) -> dict:
     """GET /api/forms — 列表（分页、状态筛选、关键词搜索）。"""
     query = db.query(Form)
+    # P11-4：回收站中的表单不在常规列表可见
+    query = query.filter(Form.deleted_at.is_(None))
     if status:
         query = query.filter(Form.status == status)
     if q:
@@ -584,13 +589,22 @@ def delete_form(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> None:
-    """DELETE /api/forms/{id} — 删除表单（ORM 级联删除子表）。"""
+    """DELETE /api/forms/{id} — 移入回收站（P11-4 软删除）。
+
+    置 deleted_at=now、purge_at=now+30d、status=closed；不触发 ORM 级联，
+    回复/分享等子记录原地保留（恢复即完整）。30 天后由回收站 purge 彻底
+    删除。注意：软删表单的 name 仍占用 forms.name 唯一约束，期间新建/改名
+    撞名会 409——恢复时自动加「(恢复)」后缀，见 form_trash.py。
+    """
     form = get_owned_or_404(db, Form, form_id, user)
-    # P6-5: 审计日志（必须在删除前记录）
-    log_form_audit(db, form_id=form.id, user_id=user.id, action="deleted",
-                    detail={"name": form.name}, ip_address="")
-    db.commit()
-    db.delete(form)
+    now = _now()
+    form.deleted_at = now
+    form.purge_at = now + timedelta(days=TRASH_RETENTION_DAYS)
+    form.status = "closed"
+    # P6-5: 审计日志（action 由 deleted 改为 soft_deleted）
+    log_form_audit(db, form_id=form.id, user_id=user.id, action="soft_deleted",
+                    detail={"name": form.name, "purge_at": form.purge_at.isoformat()},
+                    ip_address="")
     db.commit()
 
 

@@ -24,6 +24,7 @@ import type {
   ScheduleItem,
   FormListItem,
   FormTemplateItem,
+  FormTrashItem,
   FormResponseItem,
   FormStatsResponse,
   AnalyticsTrendsResponse,
@@ -1881,6 +1882,14 @@ export const formsApi = {
     api<{ platform: string; ok: boolean; detail?: string; error?: string }>(
       `/api/forms/${id}/sync/configs/${configId}/test`, { method: 'POST' },
     ),
+  // P11-4：表单回收站
+  trashList: () => api<{ total: number; items: FormTrashItem[] }>('/api/forms/trash'),
+  trashRestore: (formId: number) =>
+    api<{ id: number; name_renamed: boolean; name: string }>(`/api/forms/trash/${formId}/restore`, { method: 'POST' }),
+  trashPurge: (formId: number) =>
+    api<void>(`/api/forms/trash/${formId}`, { method: 'DELETE' }),
+  trashPurgeExpired: () =>
+    api<{ purged: number }>('/api/forms/trash/purge', { method: 'POST' }),
 }
 
 /** P10-2：AI 回复分析（情感/关键词/分类；无 Key 时后端 501，前端据 aiApi.status 隐藏入口） */

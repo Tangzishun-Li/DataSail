@@ -37,6 +37,7 @@ from .routers import (
     form_webhook_receive,
     form_webhooks,
     forms,
+    form_trash,
     me,
     meta,
     notifications,
@@ -118,6 +119,8 @@ app.include_router(form_openapi.router)
 app.include_router(form_webhooks.router)
 # P10-1：AI 生成表单——必须先于 forms.router 注册，避免被 /api/forms/{form_id} 动态路由截胡
 app.include_router(form_ai.router)
+# P11-4：表单回收站——必须紧挨 forms.router 之前，否则 /api/forms/trash 被 /{form_id} 抢为 form_id="trash" 422
+app.include_router(form_trash.router)
 app.include_router(forms.router)
 app.include_router(form_archive.router)
 app.include_router(form_qrcode.router)
@@ -145,6 +148,22 @@ def _startup():
     init_db()
     _seed_system_templates()
     _start_retention_cleanup()
+    _start_trash_purge()  # P11-4：进程启动时清理一次已过期的回收站表单
+
+
+def _start_trash_purge():
+    """P11-4：进程启动时清理一次已过期的回收站表单（purge_at <= now）。
+
+    与 retention_service 同款调度风格——一次性清理，不长期驻留循环
+    （到期表单靠 API purge 触发，启动钩子只清历史积压，保证当日立即可见）。"""
+    from .services.trash_service import run_trash_purge
+
+    try:
+        purged = run_trash_purge()
+        if purged > 0:
+            logger.info("Trash purge on startup: %d forms permanently deleted", purged)
+    except Exception:
+        logger.exception("Trash purge on startup failed")
 
 
 def _start_retention_cleanup():
