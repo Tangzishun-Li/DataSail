@@ -53,7 +53,8 @@ type UpdaterProbe = { rid: number; version: string } | 'unavailable' | null
 /** 应用内更新阶段：idle=未开始；downloading/installing=进行中；done=完成待重启；error=失败可重试 */
 type DlPhase = 'idle' | 'downloading' | 'installing' | 'done' | 'error'
 
-export default function AboutDialog({ onClose }: { onClose: () => void }) {
+/** embedded=true 时不渲染 Modal 外壳，只输出内容区域（供 Settings 页内嵌） */
+export default function AboutDialog({ onClose, embedded }: { onClose: () => void; embedded?: boolean }) {
   const [meta, setMeta] = useState<AppMeta | null>(null)
   const [metaFailed, setMetaFailed] = useState(false)
   const [checking, setChecking] = useState(false)
@@ -332,6 +333,122 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
 
   const updateNotes = updateInfo?.release_notes || updateInfo?.notes
 
+  const content = (
+    <div className="space-y-2.5">
+      <div className="overflow-hidden rounded-lg border border-[var(--border)]">
+        {rows.map((r) => (
+          <div
+            key={r.label}
+            className="flex items-center justify-between gap-4 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--bg2)_60%,transparent)] px-3 py-2 text-[13px] last:border-b-0"
+          >
+            <span className="shrink-0 text-[var(--text-2)]">{r.label}</span>
+            <span className={`min-w-0 truncate text-right font-medium text-[var(--text)] ${r.mono ? 'font-mono text-[12px]' : ''}`}>
+              {r.value}
+            </span>
+          </div>
+        ))}
+      </div>
+      {/* Run34-B 后端地址设置（桌面端专属，Web 端隐藏；连通测试失败给红色状态+详情） */}
+      {isDesktop && (
+        <div
+          data-testid="run34b-backend-addr-card"
+          className="rounded-lg border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg2)_60%,transparent)] p-3"
+        >
+          <div className="mb-1 text-[12px] font-medium text-[var(--text)]">后端地址设置</div>
+          <div className="mb-2 text-[11px] leading-relaxed text-[var(--text-3)]">
+            当前生效：<span className="font-mono text-[var(--text-2)]">{getApiBase() || '同源（当前页面）'}</span>
+            <br />
+            保存后写入本机配置文件，<b className="text-[var(--text-2)]">重启应用后生效</b>（当前会话仍使用原地址）
+          </div>
+          <input
+            data-testid="run34b-backend-addr-input"
+            className="input w-full font-mono text-[12px]"
+            value={baseInput}
+            onChange={(e) => {
+              setBaseInput(e.target.value)
+              setTestResult(null)
+            }}
+            placeholder="http://127.0.0.1:8000"
+            spellCheck={false}
+            autoComplete="off"
+          />
+          <div className="mt-2 flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="run34b-test-btn"
+              className="btn"
+              onClick={testConnection}
+              disabled={testing}
+            >
+              {testing ? '测试中…' : '测试连接'}
+            </button>
+            <button
+              type="button"
+              data-testid="run34b-save-btn"
+              className="btn btn-primary"
+              onClick={saveBase}
+              disabled={savingBase}
+            >
+              {savingBase ? '保存中…' : '保存'}
+            </button>
+            {savedHint && (
+              <span className="text-[11px] text-[var(--text-3)]">已保存，重启应用后生效</span>
+            )}
+          </div>
+          {testResult && (
+            <div
+              data-testid="run34b-test-status"
+              role="status"
+              className={`mt-2 rounded border px-2.5 py-1.5 text-[11px] leading-relaxed ${
+                testResult.ok
+                  ? 'border-[var(--ok-soft)] bg-[color-mix(in_srgb,var(--ok-soft)_35%,transparent)] text-[var(--text-ok)]'
+                  : 'border-red-500/30 bg-red-500/10 text-red-500'
+              }`}
+            >
+              {testResult.ok ? '✓ ' : '✗ '}
+              {testResult.msg}
+            </div>
+          )}
+        </div>
+      )}
+      {/* Run39-D 开机自启开关（桌面端专属，Web 端隐藏；状态读取中禁用开关，切换失败 toast + 回滚） */}
+      {isDesktop && (
+        <div
+          data-testid="run39d-autostart-card"
+          className="rounded-lg border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg2)_60%,transparent)] p-3"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <div className="mb-1 text-[12px] font-medium text-[var(--text)]">开机自启</div>
+              <div className="text-[11px] leading-relaxed text-[var(--text-3)]">
+                {autoLoadFailed
+                  ? '读取状态失败，开关已禁用（重新打开弹窗可重试）'
+                  : autoEnabled === null
+                    ? '正在读取当前状态…'
+                    : autoEnabled
+                      ? '登录系统后自动启动 DataSail（macOS 登录项 / Windows 注册表）'
+                      : '当前未启用开机自启'}
+              </div>
+            </div>
+            <div data-testid="run39d-autostart-toggle">
+              <Toggle
+                checked={autoEnabled === true}
+                disabled={autoEnabled === null}
+                onChange={toggleAutostart}
+                title="开机自启"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+      <p className="text-[11px] leading-relaxed text-[var(--text-3)]">
+        版本号由后端 /api/meta 统一提供；点击「检查更新」从配置的更新源（UPDATE_URL）查询最新版本，发现新版本时弹窗展示更新说明。桌面端正式签名构建（配置了签名公钥）支持应用内一键「下载并安装」，本地无签名构建与 Web 端自动降级为「前往下载」手动安装。
+      </p>
+    </div>
+  )
+
+  if (embedded) return content
+
   return (
     <Modal
       title="关于 DataSail 数帆"
@@ -352,117 +469,7 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
         </>
       }
     >
-      <div className="space-y-2.5">
-        <div className="overflow-hidden rounded-lg border border-[var(--border)]">
-          {rows.map((r) => (
-            <div
-              key={r.label}
-              className="flex items-center justify-between gap-4 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--bg2)_60%,transparent)] px-3 py-2 text-[13px] last:border-b-0"
-            >
-              <span className="shrink-0 text-[var(--text-2)]">{r.label}</span>
-              <span className={`min-w-0 truncate text-right font-medium text-[var(--text)] ${r.mono ? 'font-mono text-[12px]' : ''}`}>
-                {r.value}
-              </span>
-            </div>
-          ))}
-        </div>
-        {/* Run34-B 后端地址设置（桌面端专属，Web 端隐藏；连通测试失败给红色状态+详情） */}
-        {isDesktop && (
-          <div
-            data-testid="run34b-backend-addr-card"
-            className="rounded-lg border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg2)_60%,transparent)] p-3"
-          >
-            <div className="mb-1 text-[12px] font-medium text-[var(--text)]">后端地址设置</div>
-            <div className="mb-2 text-[11px] leading-relaxed text-[var(--text-3)]">
-              当前生效：<span className="font-mono text-[var(--text-2)]">{getApiBase() || '同源（当前页面）'}</span>
-              <br />
-              保存后写入本机配置文件，<b className="text-[var(--text-2)]">重启应用后生效</b>（当前会话仍使用原地址）
-            </div>
-            <input
-              data-testid="run34b-backend-addr-input"
-              className="input w-full font-mono text-[12px]"
-              value={baseInput}
-              onChange={(e) => {
-                setBaseInput(e.target.value)
-                setTestResult(null)
-              }}
-              placeholder="http://127.0.0.1:8000"
-              spellCheck={false}
-              autoComplete="off"
-            />
-            <div className="mt-2 flex items-center gap-2">
-              <button
-                type="button"
-                data-testid="run34b-test-btn"
-                className="btn"
-                onClick={testConnection}
-                disabled={testing}
-              >
-                {testing ? '测试中…' : '测试连接'}
-              </button>
-              <button
-                type="button"
-                data-testid="run34b-save-btn"
-                className="btn btn-primary"
-                onClick={saveBase}
-                disabled={savingBase}
-              >
-                {savingBase ? '保存中…' : '保存'}
-              </button>
-              {savedHint && (
-                <span className="text-[11px] text-[var(--text-3)]">已保存，重启应用后生效</span>
-              )}
-            </div>
-            {testResult && (
-              <div
-                data-testid="run34b-test-status"
-                role="status"
-                className={`mt-2 rounded border px-2.5 py-1.5 text-[11px] leading-relaxed ${
-                  testResult.ok
-                    ? 'border-[var(--ok-soft)] bg-[color-mix(in_srgb,var(--ok-soft)_35%,transparent)] text-[var(--text-ok)]'
-                    : 'border-red-500/30 bg-red-500/10 text-red-500'
-                }`}
-              >
-                {testResult.ok ? '✓ ' : '✗ '}
-                {testResult.msg}
-              </div>
-            )}
-          </div>
-        )}
-        {/* Run39-D 开机自启开关（桌面端专属，Web 端隐藏；状态读取中禁用开关，切换失败 toast + 回滚） */}
-        {isDesktop && (
-          <div
-            data-testid="run39d-autostart-card"
-            className="rounded-lg border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg2)_60%,transparent)] p-3"
-          >
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <div className="mb-1 text-[12px] font-medium text-[var(--text)]">开机自启</div>
-                <div className="text-[11px] leading-relaxed text-[var(--text-3)]">
-                  {autoLoadFailed
-                    ? '读取状态失败，开关已禁用（重新打开弹窗可重试）'
-                    : autoEnabled === null
-                      ? '正在读取当前状态…'
-                      : autoEnabled
-                        ? '登录系统后自动启动 DataSail（macOS 登录项 / Windows 注册表）'
-                        : '当前未启用开机自启'}
-                </div>
-              </div>
-              <div data-testid="run39d-autostart-toggle">
-                <Toggle
-                  checked={autoEnabled === true}
-                  disabled={autoEnabled === null}
-                  onChange={toggleAutostart}
-                  title="开机自启"
-                />
-              </div>
-            </div>
-          </div>
-        )}
-        <p className="text-[11px] leading-relaxed text-[var(--text-3)]">
-          版本号由后端 /api/meta 统一提供；点击「检查更新」从配置的更新源（UPDATE_URL）查询最新版本，发现新版本时弹窗展示更新说明。桌面端正式签名构建（配置了签名公钥）支持应用内一键「下载并安装」，本地无签名构建与 Web 端自动降级为「前往下载」手动安装。
-        </p>
-      </div>
+      {content}
 
       {/* J2 发现新版本弹窗：叠加在关于弹窗之上（stopKeyPropagation 保证 Escape 只关本层） */}
       {updateInfo && (

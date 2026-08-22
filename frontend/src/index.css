@@ -932,6 +932,14 @@ kbd {
     transform: none;
   }
 }
+@keyframes ds-slide-in-left {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
 @keyframes ds-scale-in {
   from {
     opacity: 0;

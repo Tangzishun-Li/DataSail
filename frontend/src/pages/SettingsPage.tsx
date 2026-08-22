@@ -18,6 +18,7 @@ import {
   systemNotifyPermission,
 } from '../lib/notifyPrefs'
 import type { KindPrefs, NotificationKind, SystemNotifyPermission } from '../lib/notifyPrefs'
+import AboutDialog from '../components/AboutDialog'
 import {
   CANVAS_BG_OPTIONS,
   CANVAS_ZOOM_OPTIONS,
@@ -41,7 +42,7 @@ import type { BackupExportPayload, BackupImportPreview, FlowVersionKeepSettings,
 /* 左分组导航（AFFiNE 借鉴 H5）：账号 / 外观 / 默认配置 / 通知 / 安全 / 数据备份 / 数据保留 / 告警推送；
    md 断点以下折叠为顶部横向 Segmented（复用 components/ui.tsx Segmented）。
    数据保留与告警推送为系统级配置，仅管理员展示（TABS 按 isAdmin 过滤渲染）。 */
-type Tab = 'account' | 'appearance' | 'prefs' | 'notify' | 'security' | 'backup' | 'retention' | 'alerts'
+type Tab = 'account' | 'appearance' | 'prefs' | 'notify' | 'security' | 'backup' | 'retention' | 'alerts' | 'about'
 
 const TABS: { value: Tab; label: string; hint: string }[] = [
   { value: 'account', label: '账号', hint: '用户名、昵称与邮箱' },
@@ -52,6 +53,7 @@ const TABS: { value: Tab; label: string; hint: string }[] = [
   { value: 'backup', label: '数据备份', hint: '全量导出 / 恢复导入' },
   { value: 'retention', label: '数据保留', hint: '运行记录 / 通知 / 审计 / 投递记录 / 测试日志 / 登录会话保留天数与版本保留数' },
   { value: 'alerts', label: '告警推送', hint: '失败事件外部 Webhook 通道' },
+  { value: 'about', label: '关于', hint: '版本信息与更新检查' },
 ]
 
 /** Run31-E：通知类型说明（设置页展示）；Run36-A：system = 强制下线等系统事件；
@@ -2200,6 +2202,12 @@ export default function SettingsPage() {
             </span>
           </div>
         </form>
+      )}
+
+      {tab === 'about' && (
+        <div className="card p-5">
+          <AboutDialog onClose={() => {}} embedded />
+        </div>
       )}
       </div>
     </div>

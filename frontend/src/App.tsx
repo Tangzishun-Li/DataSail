@@ -5,7 +5,6 @@ import { HashRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate 
 import { ME_UPDATED_EVENT, authApi, clearMe, clearToken, getMe, getToken, setMe } from './api/client'
 import { ToastHost } from './components/Toast'
 import ErrorBoundary from './components/ErrorBoundary'
-import AboutDialog from './components/AboutDialog'
 import NotificationCenter from './components/NotificationCenter'
 import BackendStatus from './components/BackendStatus'
 import NotFoundPage from './components/NotFoundPage'
@@ -305,7 +304,6 @@ function Layout() {
   const navigate = useNavigate()
   const location = useLocation()
   const me = getMe()
-  const [aboutOpen, setAboutOpen] = useState(false)
   /* P8-3 新回复浏览器通知：全局订阅 form_response.created（SSE 单连接）。
      location 走 ref：门控读取最新路由但不触发 SSE 重连（重连会丢 last_event_id）。
      开关/权限在事件到达时现读（用户中途开开关/授权立即生效，无需重建订阅）。 */
@@ -342,6 +340,14 @@ function Layout() {
 
   /* H1：全局 ⌘K 命令面板开关（Layout 内注册 = 登录后任意页面可用；编辑器内同样生效） */
   const [paletteOpen, setPaletteOpen] = useState(false)
+  /* 侧栏导航（原型）：点击品牌名触发，包含全部导航项 */
+  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const toggleSidebar = () => setSidebarOpen((v) => !v)
+  const closeSidebar = () => setSidebarOpen(false)
+  /* 侧栏导航切换后自动关闭 */
+  useEffect(() => {
+    closeSidebar()
+  }, [location.pathname])
   const logout = () => {
     // 先向后端留登出审计痕迹（尽力而为，失败也照常清理本地登录态）
     authApi.logout().catch(() => {})
@@ -401,10 +407,12 @@ function Layout() {
       {/* 现代深色玻璃导航：毛玻璃 + 细边框，按 T1 令牌统一高度与间距 */}
       <header className="ds-glass relative z-20 flex h-[52px] shrink-0 items-center gap-1.5 border-b border-(--border) border-x-0 border-t-0 px-4 shadow-(--shadow-low)">
         <div className="mr-6 flex shrink-0 items-center gap-2.5">
-          <Logo size={22} />
-          <span className="whitespace-nowrap text-[15px] font-bold tracking-wide text-(--text)">
-            DataSail <span className="font-normal text-(--text-3)">数帆</span>
-          </span>
+          <button onClick={toggleSidebar} className="flex items-center gap-2.5 cursor-pointer" title="展开导航侧栏">
+            <Logo size={22} />
+            <span className="whitespace-nowrap text-[15px] font-bold tracking-wide text-(--text)">
+              DataSail <span className="font-normal text-(--text-3)">数帆</span>
+            </span>
+          </button>
         </div>
         {/* G1 导航区：flex-1 min-w-0 允许收缩，窄窗口横向滚动（no-scrollbar 隐藏滚动条）；logo 与右侧操作区固定 */}
         {!inEditor && (
@@ -477,16 +485,104 @@ function Layout() {
           </NavLink>
           <BackendStatus />
           <UserChip />
-          <button onClick={() => setAboutOpen(true)} className="btn btn-ghost gap-1.5 px-3 text-[12px]" title="版本信息与更新检查">
-            关于
-          </button>
           <button onClick={logout} className="btn btn-ghost gap-1.5 px-3 text-[12px]">
             <IconLogout className="h-3.5 w-3.5" />
             退出登录
           </button>
         </div>
       </header>
-      {aboutOpen && <AboutDialog onClose={() => setAboutOpen(false)} />}
+      {/* 侧栏导航（原型）：点击品牌名触发，从左侧滑入，包含全部导航项 */}
+      {sidebarOpen && (
+        <>
+          {/* 半透明遮罩：点击关闭侧栏 */}
+          <div className="fixed inset-0 z-40 bg-black/40 backdrop-blur-sm" onClick={closeSidebar} />
+          {/* 侧栏面板：从左侧滑入，毛玻璃效果 */}
+          <aside className="ds-glass fixed left-0 top-0 z-50 flex h-full w-[240px] flex-col border-r border-(--border) shadow-[--shadow-high] animate-[ds-slide-in-left_0.2s_var(--ease-out)]">
+            {/* 品牌区 */}
+            <div className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-(--border) px-4">
+              <Logo size={22} />
+              <span className="whitespace-nowrap text-[15px] font-bold tracking-wide text-(--text)">
+                DataSail <span className="font-normal text-(--text-3)">数帆</span>
+              </span>
+            </div>
+            {/* 导航列表 */}
+            <nav className="flex-1 overflow-y-auto px-3 py-3">
+              <div className="space-y-0.5">
+                {NAV.map((n) => (
+                  <NavLink key={n.to} to={n.to} className={linkCls}>
+                    {({ isActive }) => (
+                      <>
+                        <span className="transition-transform duration-150 group-hover:scale-110">{n.icon}</span>
+                        {n.label}
+                        {isActive && (
+                          <span className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-gradient-to-b from-[#60a5fa] to-[#a78bfa]" />
+                        )}
+                      </>
+                    )}
+                  </NavLink>
+                ))}
+                {me?.is_admin && (
+                  <>
+                    <div className="my-2 border-t border-(--border)" />
+                    <NavLink to="/users" className={linkCls}>
+                      {({ isActive }) => (
+                        <>
+                          <span className="transition-transform duration-150 group-hover:scale-110"><IconUsers /></span>
+                          用户管理
+                          {isActive && (
+                            <span className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-gradient-to-b from-[#60a5fa] to-[#a78bfa]" />
+                          )}
+                        </>
+                      )}
+                    </NavLink>
+                    <NavLink to="/audit-logs" className={linkCls}>
+                      {({ isActive }) => (
+                        <>
+                          <span className="transition-transform duration-150 group-hover:scale-110"><IconAudit /></span>
+                          审计日志
+                          {isActive && (
+                            <span className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-gradient-to-b from-[#60a5fa] to-[#a78bfa]" />
+                          )}
+                        </>
+                      )}
+                    </NavLink>
+                    <NavLink to="/sso-config" className={linkCls}>
+                      {({ isActive }) => (
+                        <>
+                          <span className="transition-transform duration-150 group-hover:scale-110"><IconKey /></span>
+                          SSO 配置
+                          {isActive && (
+                            <span className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-gradient-to-b from-[#60a5fa] to-[#a78bfa]" />
+                          )}
+                        </>
+                      )}
+                    </NavLink>
+                  </>
+                )}
+                <div className="my-2 border-t border-(--border)" />
+                <NavLink to="/settings" className={linkCls}>
+                  {({ isActive }) => (
+                    <>
+                      <span className="transition-transform duration-150 group-hover:scale-110"><IconGear /></span>
+                      设置
+                      {isActive && (
+                        <span className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-gradient-to-b from-[#60a5fa] to-[#a78bfa]" />
+                      )}
+                    </>
+                  )}
+                </NavLink>
+              </div>
+            </nav>
+            {/* 底部：退出登录 */}
+            <div className="shrink-0 border-t border-(--border) p-3">
+              <button onClick={logout} className="btn btn-ghost w-full gap-2 px-3 text-[12px]">
+                <IconLogout className="h-3.5 w-3.5" />
+                退出登录
+              </button>
+            </div>
+          </aside>
+        </>
+      )}
       {/* H1：全局 ⌘K 命令面板（登录态任意页面；编辑器内节点搜索开启期间不弹出） */}
       {paletteOpen && <CommandPalette navItems={paletteNavItems} onClose={() => setPaletteOpen(false)} />}
       <main className="min-h-0 flex-1 overflow-auto bg-(--bg0)">
