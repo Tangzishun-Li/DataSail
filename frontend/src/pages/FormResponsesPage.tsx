@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
-import { useParams, Link } from 'react-router-dom'
+import { useParams, Link, useNavigate } from 'react-router-dom'
 import { formsApi, departmentsApi, aiApi, formAnomalyApi, type AnomalyItem } from '../api/client'
 import { connectSse, type SseEvent } from '../lib/sse'
 import EmptyState from '../components/EmptyState'
@@ -616,6 +616,7 @@ function BatchDeleteConfirmModal({
 export default function FormResponsesPage() {
   const { id } = useParams<{ id: string }>()
   const formId = Number(id)
+  const navigate = useNavigate()
   const [form, setForm] = useState<FormListItem | null>(null)
   const [responses, setResponses] = useState<FormResponseItem[]>([])
   const [total, setTotal] = useState(0)
@@ -948,6 +949,14 @@ export default function FormResponsesPage() {
             >
               导出 CSV
             </a>
+          )}
+          {form && (
+            <button
+              onClick={() => navigate(`/forms/${formId}/usage`)}
+              className="btn btn-ghost text-[12px]"
+            >
+              使用统计
+            </button>
           )}
         </div>
       </div>

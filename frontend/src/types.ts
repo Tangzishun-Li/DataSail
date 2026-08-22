@@ -1271,6 +1271,17 @@ export interface FormStatsResponse {
   fields: FormFieldStats[]
 }
 
+/** P11-3: 表单使用统计响应 */
+export interface FormUsageResponse {
+  form_id: number
+  total_responses: number
+  completed_count: number
+  completion_rate: number
+  avg_duration_seconds: number | null
+  daily_trend: Array<{ date: string; count: number }>
+  by_status: Record<string, number>
+}
+
 export interface FormTemplateItem {
   id: number
   name: string
