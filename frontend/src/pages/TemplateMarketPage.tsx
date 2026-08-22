@@ -4,7 +4,6 @@ import { formTemplatesApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { Modal } from '../components/ui'
 import { toast } from '../lib/toast'
-import { fmtTime } from '../lib/time'
 import type { MarketplaceTemplateItem, TemplateDetailResponse } from '../types'
 
 const SORT_OPTIONS = [

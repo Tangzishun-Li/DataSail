@@ -24,7 +24,6 @@ import type {
   ScheduleItem,
   FormListItem,
   FormTemplateItem,
-  MarketplaceTemplateItem,
   MarketplaceListResponse,
   TemplateDetailResponse,
   PublishTemplateResponse,
