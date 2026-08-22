@@ -1905,6 +1905,44 @@ export interface FormAiAnalysisResult {
   skipped_fields: string[]
 }
 
+/** P10-5：AI 总结报告 — 本地统计 + LLM 叙事（narrative 可为 null 的降级结构） */
+export interface FormAiReportFieldStats {
+  type: string
+  label: string
+  total_answers: number
+  options?: string[]
+  top3: { value: string; count: number }[]
+  avg?: number
+  min?: number
+  max?: number
+}
+
+export interface FormAiReportStats {
+  total_responses: number
+  text_responses_count: number
+  daily_trend: Record<string, number>
+  fields: Record<string, FormAiReportFieldStats>
+}
+
+export interface FormAiReportNarrative {
+  title: string
+  summary: string
+  highlights: string[]
+  field_insights: { field_id: string; label: string; insight: string }[]
+  recommendations: string[]
+}
+
+export interface FormAiReportResult {
+  form_id: number
+  range_days: number
+  responses_in_window: number
+  stats: FormAiReportStats
+  narrative: FormAiReportNarrative | null
+  degraded: boolean
+  degraded_reason?: string
+  generated_at: string
+}
+
 export const formResponseAiApi = {
   analyze: (formId: number, body: { response_ids?: number[]; field_ids?: string[] }) =>
     api<FormAiAnalysisResult>(`/api/forms/${formId}/responses/ai-analysis`, {
@@ -1912,6 +1950,15 @@ export const formResponseAiApi = {
       body: JSON.stringify(body),
       // LLM 分析耗时较长，放宽超时
       timeoutMs: 60000,
+    }),
+
+  /** P10-5：AI 总结报告（本地统计 + LLM 叙事；days 缺省 30，范围 1..365） */
+  aiReport: (formId: number, body: { days?: number } = {}) =>
+    api<FormAiReportResult>(`/api/forms/${formId}/responses/ai-report`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      // LLM 叙事耗时较长，放宽超时
+      timeoutMs: 90000,
     }),
 }
 
