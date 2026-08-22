@@ -22,11 +22,12 @@ import {
   useSortable,
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { formsApi } from '../../api/client'
+import { formsApi, aiApi } from '../../api/client'
 import { Modal } from '../../components/ui'
 import { toast } from '../../lib/toast'
 import FormPreview from '../../components/FormPreview'
 import FormSyncConfigPanel from '../../components/FormSyncConfigPanel'
+import FormAiGenerateDialog from '../../components/FormAiGenerateDialog'
 
 /* ── 字段类型定义 ── */
 
@@ -74,7 +75,7 @@ interface FormLayout {
   success_redirect?: string
 }
 
-interface FormDefinition {
+export interface FormDefinition {
   title: string
   description?: string
   fields: FormField[]
@@ -1197,6 +1198,21 @@ export default function FormEditorPage() {
   const [tplDesc, setTplDesc] = useState('')
   const [tplSaving, setTplSaving] = useState(false)
 
+  // ── P10-1 AI 生成表单（enabled=false 时隐藏入口，与 E4 AI 生成流程同款探测） ──
+  const [aiEnabled, setAiEnabled] = useState(false)
+  const [aiDialogOpen, setAiDialogOpen] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    aiApi
+      .status()
+      .then((s) => alive && setAiEnabled(!!s.enabled))
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [])
+
   // 加载表单
   useEffect(() => {
     if (!formId) return
@@ -1386,6 +1402,21 @@ export default function FormEditorPage() {
     }
   }, [formId, definition, formSettings])
 
+  // P10-1：应用 AI 生成结果——替换编辑器全部字段（用户可在编辑器继续调整）
+  const applyAiDefinition = useCallback(
+    (def: FormDefinition) => {
+      setDefinition((prev) => ({
+        ...prev,
+        description: def.description || prev.description,
+        fields: def.fields,
+        layout: def.layout || prev.layout,
+      }))
+      setSelectedFieldId(null)
+      setTimeout(scheduleSave, 0)
+    },
+    [scheduleSave],
+  )
+
   // 保存为模板
   const handleSaveAsTemplate = useCallback(async () => {
     if (!formId || !tplName.trim()) return
@@ -1552,6 +1583,23 @@ export default function FormEditorPage() {
             </svg>
             嵌入
           </button>
+
+          {/* P10-1 AI 生成表单（AI 未配置时隐藏） */}
+          {aiEnabled && (
+            <button
+              type="button"
+              onClick={() => setAiDialogOpen(true)}
+              className="flex h-7 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium text-[var(--text-2)] hover:bg-[var(--bg2)] hover:text-[var(--text)]"
+              title="用自然语言描述需求，AI 生成表单字段"
+              data-testid="editor-ai-generate-button"
+            >
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+                <path d="M6 1.5l1 2.6 2.6 1-2.6 1L6 8.7 5 6.1 2.4 5.1 5 4.1z" strokeLinejoin="round" />
+                <path d="M9.5 8l.5 1.2 1.2.5-1.2.5-.5 1.2-.5-1.2L7.8 9.7l1.2-.5z" strokeLinejoin="round" />
+              </svg>
+              AI 生成
+            </button>
+          )}
 
           {/* 保存为模板 */}
           <button
@@ -1802,6 +1850,15 @@ export default function FormEditorPage() {
             </div>
           </div>
         </Modal>
+      )}
+
+      {/* P10-1 AI 生成表单弹窗 */}
+      {aiDialogOpen && (
+        <FormAiGenerateDialog
+          formTitle={definition.title}
+          onClose={() => setAiDialogOpen(false)}
+          onApply={applyAiDefinition}
+        />
       )}
     </div>
   )

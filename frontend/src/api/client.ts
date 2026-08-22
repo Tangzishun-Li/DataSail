@@ -813,6 +813,31 @@ export const aiApi = {
     }),
 }
 
+/** P10-1：AI 生成表单（自然语言 → 表单 definition；复用 /api/ai/status 探测可用性） */
+export interface FormAiFieldsSummary {
+  type: string
+  label: string
+}
+
+export const formAiApi = {
+  aiGenerateForm: (
+    prompt: string,
+    title?: string,
+  ) =>
+    api<{
+      definition: {
+        description?: string
+        fields: Record<string, any>[]
+        layout: Record<string, any>
+      }
+      fields_summary: FormAiFieldsSummary[]
+      warnings?: string[] | null
+    }>('/api/forms/ai/generate', {
+      method: 'POST',
+      body: JSON.stringify({ prompt, form_title: title }),
+    }),
+}
+
 export const flowApi = {
   /** H6：trash=1 拉回收站（软删除，deleted_at 倒序）；Run31-D：tag 可传单个或多个（后端多值 AND） */
   list: (archived = false, trash = false, tag?: string | string[]) => {
