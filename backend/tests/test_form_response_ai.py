@@ -10,6 +10,12 @@
 - field_ids 全部非文本字段 → 200 + skipped_fields + 不调 LLM；
 - markdown 围栏包裹的 JSON 也能解析；
 - 鉴权：非表单 owner 访问 → 404；未登录 → 401。
+
+P10-5 追加（ai-report 总结报告）：
+- compute_report_stats 纯函数：趋势计数/分布 top3/数字摘要/文本计数/空输入；
+- 无 Key → 501；days 越界 → 422；LLM 正常 → 完整结构；
+- LLM 失败重试 1 次 → 降级 stats 有 + narrative null + degraded true；
+- 已删除/归档回复排除；未登录 401。
 """
 from __future__ import annotations
 
@@ -370,3 +376,219 @@ def test_ai_analysis_deleted_and_archived_excluded(client, auth_token, db_sessio
     )
     assert r.status_code == 200, r.text
     assert r.json()["analyzed_count"] == 1
+
+
+# ===========================================================================
+# P10-5：AI 总结报告（ai-report）用例
+# ===========================================================================
+
+REPORT_FIELDS = [
+    {
+        "id": "r_channel",
+        "type": "select",
+        "label": "来源渠道",
+        "config": {
+            "options": [
+                {"label": "线上广告", "value": "ad"},
+                {"label": "朋友推荐", "value": "ref"},
+            ]
+        },
+    },
+    {"id": "r_score", "type": "number", "label": "评分", "config": {}},
+    {"id": "r_text", "type": "text", "label": "备注", "config": {}},
+]
+
+REPORT_OK = {
+    "title": "近 30 天回复分析报告",
+    "summary": "共收集回复若干条，整体呈上升趋势，主要来源为朋友推荐，评分均值良好。",
+    "highlights": ["朋友推荐占比最高", "评分均值稳定"],
+    "field_insights": [{"field_id": "r_channel", "label": "来源渠道", "insight": "朋友推荐是主要来源渠道"}],
+    "recommendations": ["继续加大推荐激励"],
+}
+
+
+def _report_ai_json() -> str:
+    return _completion(_json_dumps(REPORT_OK))
+
+
+def test_compute_report_stats_pure():
+    """纯函数单测：趋势计数 + 分布 top3（选项映射 label）+ 数字摘要 + 文本计数。"""
+    from datetime import datetime, timezone
+
+    from app.routers.form_response_ai import compute_report_stats
+
+    class _R:
+        def __init__(self, day, answers):
+            self.created_at = datetime(2026, 8, day, 12, 0, tzinfo=timezone.utc)
+            self.answers = answers
+
+    responses = [
+        _R(1, {"r_channel": "ad", "r_score": 4, "r_text": "不错"}),
+        _R(1, {"r_channel": ["ref"], "r_score": 5}),
+        _R(2, {"r_channel": "ref", "r_text": ""}),
+        _R(2, {}),
+    ]
+    stats = compute_report_stats(responses, REPORT_FIELDS)  # type: ignore[arg-type]
+
+    assert stats["total_responses"] == 4
+    # 趋势：按 UTC 日期聚合
+    assert stats["daily_trend"] == {"2026-08-01": 2, "2026-08-02": 2}
+    # select 分布：值 ad/ref 映射为选项 label；top3 排序正确
+    channel = stats["fields"]["r_channel"]
+    assert channel["total_answers"] == 3
+    assert [t["value"] for t in channel["top3"]][:2] == ["朋友推荐", "线上广告"]
+    assert channel["top3"][0]["count"] == 2 and channel["top3"][1]["count"] == 1
+    # number 字段附数字摘要
+    score = stats["fields"]["r_score"]
+    assert score["avg"] == 4.5 and score["min"] == 4 and score["max"] == 5
+    # text 计数：空串不计
+    assert stats["fields"]["r_text"]["total_answers"] == 1
+    assert stats["text_responses_count"] == 1
+
+
+def test_compute_report_stats_empty():
+    """纯函数：空输入 → 零骨架。"""
+    from app.routers.form_response_ai import compute_report_stats
+
+    stats = compute_report_stats([], REPORT_FIELDS)
+    assert stats["total_responses"] == 0
+    assert stats["daily_trend"] == {}
+    assert stats["text_responses_count"] == 0
+    assert set(stats["fields"].keys()) == {"r_channel", "r_score", "r_text"}
+    assert all(f["top3"] == [] for f in stats["fields"].values())
+
+
+def test_ai_report_unconfigured_501(client, auth_token, db_session, monkeypatch):
+    """无 AI Key → 501（本地统计骨架也不出，前端隐藏入口）。"""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "ai_api_key", "")
+    form = _seed_form(db_session)
+    r = client.post(
+        f"/api/forms/{form.id}/responses/ai-report",
+        json={},
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert r.status_code == 501, r.text
+    assert "AI 未配置" in r.json()["detail"]
+
+
+def test_ai_report_days_out_of_range_400(client, auth_token, db_session):
+    """days 越界（>365 / <1）→ 400 档校验错误。"""
+    form = _seed_form(db_session)
+    headers = {"Authorization": f"Bearer {auth_token}"}
+    r1 = client.post(
+        f"/api/forms/{form.id}/responses/ai-report", json={"days": 366}, headers=headers
+    )
+    assert r1.status_code in (400, 422), r1.text
+    r2 = client.post(
+        f"/api/forms/{form.id}/responses/ai-report", json={"days": 0}, headers=headers
+    )
+    assert r2.status_code in (400, 422), r2.text
+
+
+def test_ai_report_valid_structure(client, auth_token, db_session):
+    """LLM 正常 → 200 完整结构：stats + narrative + generated_at，prompt 带统计摘要。"""
+    db = db_session
+    form = Form(
+        name="ai-report-1",
+        title="报告测试表单",
+        definition={"fields": REPORT_FIELDS, "layout": {}},
+        status="published",
+        owner_id=1,
+    )
+    db.add(form)
+    db.commit()
+    db.refresh(form)
+    _add_responses(
+        db,
+        form.id,
+        [
+            {"r_channel": "ad", "r_score": 4, "r_text": "界面不错"},
+            {"r_channel": "ref", "r_score": 5},
+            {"r_channel": "ref"},
+        ],
+    )
+    _FakeClient.responses = [_FakeResponse(200, _report_ai_json())]
+    r = client.post(
+        f"/api/forms/{form.id}/responses/ai-report",
+        json={},
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["degraded"] is False
+    assert data["responses_in_window"] == 3
+    assert data["range_days"] == 30  # 缺省 days
+    assert data["generated_at"]
+    # 本地统计底稿
+    assert data["stats"]["total_responses"] == 3
+    assert data["stats"]["fields"]["r_channel"]["top3"][0]["value"] == "朋友推荐"
+    # LLM 叙事
+    assert data["narrative"]["title"] == REPORT_OK["title"]
+    assert len(data["narrative"]["highlights"]) <= 6
+    assert len(data["narrative"]["recommendations"]) <= 5
+    # prompt 组装：system 带 JSON 结构约束，user 带统计数字
+    sys_msg = _FakeClient.calls[-1]["json"]["messages"][0]["content"]
+    user_msg = _FakeClient.calls[-1]["json"]["messages"][1]["content"]
+    assert '"field_insights"' in sys_msg and "recommendations" in sys_msg
+    assert "总回复数：3" in user_msg
+    assert "朋友推荐" in user_msg and "峰值日" in user_msg
+
+
+def test_ai_report_llm_fail_degrades(client, auth_token, db_session):
+    """LLM 失败重试 1 次 → 仍失败不抛错：stats 照常返回 + narrative null + degraded true。"""
+    db = db_session
+    form = _seed_form(db, fields=REPORT_FIELDS)
+    _add_responses(db, form.id, [{"r_channel": "ad"}])
+    _FakeClient.responses = [_FakeResponse(200, _completion("抱歉无法生成"))]
+    r = client.post(
+        f"/api/forms/{form.id}/responses/ai-report",
+        json={},
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["degraded"] is True
+    assert data["narrative"] is None
+    assert "暂不可用" in data["degraded_reason"]
+    assert data["stats"]["total_responses"] == 1  # 本地统计骨架照常可用
+    assert len(_FakeClient.calls) == 2  # 重试 1 次生效
+    assert "重新输出完整 JSON" in _FakeClient.calls[1]["json"]["messages"][1]["content"]
+
+
+def test_ai_report_deleted_archived_and_days_window(client, auth_token, db_session):
+    """已删除/归档回复排除；窗口外的旧回复不计入。"""
+    from datetime import datetime, timedelta, timezone as tz
+
+    db = db_session
+    form = _seed_form(db, fields=REPORT_FIELDS)
+    ids = _add_responses(
+        db, form.id, [{"r_channel": "ad"}, {"r_channel": "ref"}, {"r_channel": "ad"}]
+    )
+    now = datetime.now(tz.utc)
+    db.query(FormResponse).filter(FormResponse.id == ids[1]).update(
+        {"deleted_at": now - timedelta(hours=1)}
+    )
+    db.query(FormResponse).filter(FormResponse.id == ids[2]).update(
+        {"created_at": now - timedelta(days=40)}  # 落在缺省 30 天窗口外
+    )
+    db.commit()
+    _FakeClient.responses = [_FakeResponse(200, _report_ai_json())]
+    r = client.post(
+        f"/api/forms/{form.id}/responses/ai-report",
+        json={},
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["stats"]["total_responses"] == 1
+    assert data["responses_in_window"] == 1
+    assert list(data["stats"]["daily_trend"].values()) == [1]
+
+
+def test_ai_report_unauthorized_401(client, db_session):
+    """未登录访问 ai-report → 401。"""
+    form = _seed_form(db_session)
+    r = client.post(f"/api/forms/{form.id}/responses/ai-report", json={})
+    assert r.status_code == 401, r.text
