@@ -26,6 +26,7 @@ import type {
   FormTemplateItem,
   FormResponseItem,
   FormStatsResponse,
+  FormUsageResponse,
   AnalyticsTrendsResponse,
   AnalyticsFieldsResponse,
   AnalyticsExportResponse,
@@ -1810,6 +1811,9 @@ export const formsApi = {
     ),
   deleteArchive: (id: number, filename: string) =>
     api<void>(`/api/forms/${id}/archives/${filename}`, { method: 'DELETE' }),
+  /** P11-3: 表单使用统计（使用量/完成率/平均耗时/14 天趋势/状态分布） */
+  getUsage: (id: number) =>
+    api<FormUsageResponse>(`/api/forms/${id}/usage`),
   /* ── P5-1 Analytics ── */
   analyticsTrends: (id: number, params?: { days?: number }) => {
     const sp = new URLSearchParams()

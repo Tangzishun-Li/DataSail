@@ -34,6 +34,7 @@ from .routers import (
     form_qrcode,
     form_response_ai,
     form_templates,
+    form_usage,
     form_webhook_receive,
     form_webhooks,
     forms,
@@ -118,6 +119,8 @@ app.include_router(form_openapi.router)
 app.include_router(form_webhooks.router)
 # P10-1：AI 生成表单——必须先于 forms.router 注册，避免被 /api/forms/{form_id} 动态路由截胡
 app.include_router(form_ai.router)
+# P11-3：表单使用统计——同 prefix 先注册先匹配，须在 forms.router 之前
+app.include_router(form_usage.router)
 app.include_router(forms.router)
 app.include_router(form_archive.router)
 app.include_router(form_qrcode.router)

@@ -44,6 +44,7 @@ const FormFillPage = lazy(() => import('./pages/FormFillPage'))
 const FormsPage = lazy(() => import('./pages/FormsPage'))
 const FormResponsesPage = lazy(() => import('./pages/FormResponsesPage'))
 const FormAnalyticsPage = lazy(() => import('./pages/FormAnalyticsPage'))
+const FormUsagePage = lazy(() => import('./pages/FormUsagePage'))
 const FormEditorPage = lazy(() => import('./pages/form/FormEditorPage'))
 const FormArchivePage = lazy(() => import('./pages/FormArchivePage'))
 const FormApiKeysPage = lazy(() => import('./pages/FormApiKeysPage'))
@@ -505,6 +506,8 @@ function Layout() {
             <Route path="/forms/:id/openapi" element={<LazyRoute fallback={<TableSkeleton />}><FormOpenApiPage /></LazyRoute>} />
             <Route path="/forms/:id/embed" element={<LazyRoute fallback={<CanvasSkeleton />}><FormEmbedPreviewPage /></LazyRoute>} />
             <Route path="/forms/:id/responses" element={<LazyRoute fallback={<TableSkeleton />}><FormResponsesPage /></LazyRoute>} />
+            {/* P11-3: 表单使用统计 */}
+            <Route path="/forms/:id/usage" element={<LazyRoute fallback={<TableSkeleton />}><FormUsagePage /></LazyRoute>} />
             <Route path="/forms/:id/archive" element={<LazyRoute fallback={<TableSkeleton />}><FormArchivePage /></LazyRoute>} />
             <Route path="/forms/:id/analytics" element={<LazyRoute fallback={<TableSkeleton />}><FormAnalyticsPage /></LazyRoute>} />
             <Route path="/forms/:id/audit-logs" element={<LazyRoute fallback={<TableSkeleton />}><FormAuditLogsPage /></LazyRoute>} />
