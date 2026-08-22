@@ -1457,3 +1457,15 @@ export interface DepartmentStatsItem {
   department_name: string
   response_count: number
 }
+
+// P11-4：表单回收站
+export interface FormTrashItem {
+  id: number
+  name: string
+  title: string
+  status: string
+  deleted_at: string | null
+  purge_at: string | null
+  response_count: number
+  days_left: number
+}

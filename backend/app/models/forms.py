@@ -74,6 +74,12 @@ class Form(Base):
     closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # P7-1：表单专属 OpenAPI 文档开关（默认 True，settings.openapi_enabled 可覆盖关闭）
     openapi_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # P11-4 表单回收站：软删除标记（非空 = 在回收站，列表/详情/公开填写均不可见）
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, index=True
+    )
+    # P11-4：彻底删除时间点（deleted_at + 30 天，启动钩子/手动 purge 清理）
+    purge_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     # relationships
     shares: Mapped[list["FormShare"]] = relationship(

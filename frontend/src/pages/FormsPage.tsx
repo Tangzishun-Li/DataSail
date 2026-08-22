@@ -12,7 +12,7 @@ import {
   requestFormNotifyPermission,
   type SystemNotifyPermissionLike,
 } from '../lib/notify'
-import type { FormListItem, FormTemplateItem } from '../types'
+import type { FormListItem, FormTemplateItem, FormTrashItem } from '../types'
 
 /* ── P7-5 同步状态指示 ── */
 
@@ -135,7 +135,7 @@ function StatusBadge({ status }: { status: string }) {
 
 export default function FormsPage() {
   const navigate = useNavigate()
-  const [tab, setTab] = useState<'forms' | 'templates'>('forms')
+  const [tab, setTab] = useState<'forms' | 'templates' | 'trash'>('forms')
 
   // ── Forms tab state ──
   const [items, setItems] = useState<FormListItem[]>([])
@@ -165,6 +165,12 @@ export default function FormsPage() {
   const [applyName, setApplyName] = useState('')
   const [applyTitle, setApplyTitle] = useState('')
   const [applyLoading, setApplyLoading] = useState(false)
+
+  // ── Trash tab state ──
+  const [trashItems, setTrashItems] = useState<FormTrashItem[]>([])
+  const [trashLoading, setTrashLoading] = useState(false)
+  const [trashError, setTrashError] = useState('')
+  const [purgeTarget, setPurgeTarget] = useState<FormTrashItem | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -375,6 +381,46 @@ export default function FormsPage() {
     setApplyTitle(tpl.name)
   }
 
+  // ── Trash handlers ──
+  const loadTrash = useCallback(async () => {
+    setTrashLoading(true)
+    setTrashError('')
+    try {
+      const res = await formsApi.trashList()
+      setTrashItems(res.items)
+    } catch (e: any) {
+      setTrashError(e?.message || '加载回收站失败')
+    } finally {
+      setTrashLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (tab === 'trash') loadTrash()
+  }, [tab, loadTrash])
+
+  const handleRestore = async (item: FormTrashItem) => {
+    try {
+      const res = await formsApi.trashRestore(item.id)
+      toast.success(res.name_renamed ? `已恢复为「${res.name}」` : '已恢复')
+      loadTrash()
+    } catch (e: any) {
+      toast.error(e?.message || '恢复失败')
+    }
+  }
+
+  const handlePurge = async () => {
+    if (!purgeTarget) return
+    try {
+      await formsApi.trashPurge(purgeTarget.id)
+      toast.success('已彻底删除')
+      setPurgeTarget(null)
+      loadTrash()
+    } catch (e: any) {
+      toast.error(e?.message || '删除失败')
+    }
+  }
+
   const totalPages = Math.ceil(total / PAGE_SIZE)
 
   return (
@@ -391,6 +437,7 @@ export default function FormsPage() {
             {[
               { key: 'forms' as const, label: '表单' },
               { key: 'templates' as const, label: '我的模板' },
+              { key: 'trash' as const, label: '回收站' },
             ].map((t) => (
               <button
                 key={t.key}
@@ -600,7 +647,7 @@ export default function FormsPage() {
           {deleteTarget && (
             <ConfirmDialog
               title="删除表单"
-              message={`确定要删除表单「${deleteTarget.title || deleteTarget.name}」吗？此操作不可撤销。`}
+              message={`确定要删除表单「${deleteTarget.title || deleteTarget.name}」吗？移入回收站，30 天后自动清除。`}
               onConfirm={handleDelete}
               onClose={() => setDeleteTarget(null)}
               danger
@@ -793,6 +840,93 @@ export default function FormsPage() {
                 </div>
               </div>
             </Modal>
+          )}
+        </>
+      )}
+
+      {/* ═══ 回收站 Tab ═══ */}
+      {tab === 'trash' && (
+        <>
+          {trashError && (
+            <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-[13px] text-red-400">
+              {trashError}
+              <button onClick={loadTrash} className="ml-2 underline hover:no-underline">重试</button>
+            </div>
+          )}
+
+          {trashLoading && trashItems.length === 0 && (
+            <div className="flex flex-1 items-center justify-center">
+              <span className="inline-block h-5 w-5 animate-spin rounded-full border-2 border-[#3a3a41] border-t-[#3b82f6]" />
+            </div>
+          )}
+
+          {!trashLoading && !trashError && trashItems.length === 0 && (
+            <EmptyState
+              title="回收站为空"
+              description="删除的表单会进入回收站，30 天后自动清除"
+            />
+          )}
+
+          {!trashLoading && trashItems.length > 0 && (
+            <div className="flex flex-1 flex-col gap-3">
+              <div className="flex flex-col gap-2">
+                {trashItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="group flex items-center gap-4 rounded-xl border border-[var(--border)] bg-[var(--bg-card)] px-4 py-3 transition-colors hover:border-[var(--accent)]/30"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13px] font-medium text-[var(--text)]">{item.title || item.name}</div>
+                      <div className="mt-0.5 truncate text-[11px] text-[var(--text-3)]">{item.name}</div>
+                    </div>
+
+                    <div className="w-20 text-center">
+                      <span className="text-[12px] text-[var(--text-2)]">{item.response_count}</span>
+                      <span className="ml-0.5 text-[11px] text-[var(--text-3)]">回复</span>
+                    </div>
+
+                    <div className="w-36 text-right text-[11px] text-[var(--text-3)]">
+                      {fmtTime(item.deleted_at)}
+                    </div>
+
+                    <div className="w-24 text-center">
+                      <span className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                        item.days_left > 7 ? 'bg-emerald-900/50 text-emerald-400'
+                        : item.days_left > 0 ? 'bg-amber-900/50 text-amber-400'
+                        : 'bg-red-900/50 text-red-400'
+                      }`}>
+                        {item.days_left > 0 ? `${item.days_left} 天后清除` : '即将清除'}
+                      </span>
+                    </div>
+
+                    <div className="flex gap-1">
+                      <button
+                        onClick={() => handleRestore(item)}
+                        className="btn btn-ghost h-7 px-2 text-[11px] text-[var(--accent)]"
+                      >
+                        恢复
+                      </button>
+                      <button
+                        onClick={() => setPurgeTarget(item)}
+                        className="btn btn-ghost h-7 px-2 text-[11px] text-red-400 hover:text-red-300"
+                      >
+                        彻底删除
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {purgeTarget && (
+            <ConfirmDialog
+              title="彻底删除表单"
+              message={`确定要彻底删除表单「${purgeTarget.title || purgeTarget.name}」吗？此操作不可撤销，所有回复和分享将被永久删除。`}
+              onConfirm={handlePurge}
+              onClose={() => setPurgeTarget(null)}
+              danger
+            />
           )}
         </>
       )}
