@@ -25,6 +25,7 @@ from .routers import (
     flows,
     form_analytics,
     form_anomaly,
+    form_clone,
     form_data_api,
     form_ai,
     form_archive,
@@ -118,6 +119,8 @@ app.include_router(form_openapi.router)
 app.include_router(form_webhooks.router)
 # P10-1：AI 生成表单——必须先于 forms.router 注册，避免被 /api/forms/{form_id} 动态路由截胡
 app.include_router(form_ai.router)
+# P11-2：表单克隆——同 prefix 先注册先匹配，须在 forms.router 之前
+app.include_router(form_clone.router)
 app.include_router(forms.router)
 app.include_router(form_archive.router)
 app.include_router(form_qrcode.router)

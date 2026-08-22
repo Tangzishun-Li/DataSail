@@ -1737,6 +1737,9 @@ export const formsApi = {
     api<{ id: number; status: string; closed_at: string }>(`/api/forms/${id}/close`, { method: 'POST' }),
   reopen: (id: number) =>
     api<{ id: number; status: string }>(`/api/forms/${id}/reopen`, { method: 'POST' }),
+  /** P11-2：一键克隆表单（深拷贝 definition/settings/theme → 草稿副本；name 冲突 409） */
+  clone: (id: number, body?: { name?: string }) =>
+    api<{ id: number; name: string; title: string; status: string }>(`/api/forms/${id}/clone`, { method: 'POST', body: JSON.stringify(body || {}) }),
   createShare: (id: number, body?: { expires_at?: string; max_views?: number }) =>
     api<FormShareItem>(`/api/forms/${id}/share`, { method: 'POST', body: JSON.stringify(body || {}) }),
   listShares: (id: number) =>
