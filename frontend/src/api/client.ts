@@ -1883,6 +1883,38 @@ export const formsApi = {
     ),
 }
 
+/** P10-2：AI 回复分析（情感/关键词/分类；无 Key 时后端 501，前端据 aiApi.status 隐藏入口） */
+export interface FormAiSentiment {
+  positive: number
+  neutral: number
+  negative: number
+}
+
+export interface FormAiFieldAnalysis {
+  field_id: string
+  label: string
+  sentiment: FormAiSentiment
+  keywords: string[]
+  categories: string[]
+}
+
+export interface FormAiAnalysisResult {
+  field_analyses: FormAiFieldAnalysis[]
+  overall_summary: string
+  analyzed_count: number
+  skipped_fields: string[]
+}
+
+export const formResponseAiApi = {
+  analyze: (formId: number, body: { response_ids?: number[]; field_ids?: string[] }) =>
+    api<FormAiAnalysisResult>(`/api/forms/${formId}/responses/ai-analysis`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      // LLM 分析耗时较长，放宽超时
+      timeoutMs: 60000,
+    }),
+}
+
 /** P5-5：表单数据开放 API Key */
 export const formApiKeyApi = {
   list: (formId: number) => api<FormApiKeyItem[]>(`/api/forms/${formId}/apikeys`),

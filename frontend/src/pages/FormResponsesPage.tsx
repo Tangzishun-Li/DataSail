@@ -1,8 +1,9 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useParams, Link } from 'react-router-dom'
-import { formsApi, departmentsApi } from '../api/client'
+import { formsApi, departmentsApi, aiApi } from '../api/client'
 import { connectSse, type SseEvent } from '../lib/sse'
 import EmptyState from '../components/EmptyState'
+import FormAiAnalysisPanel from '../components/FormAiAnalysisPanel'
 import { fmtTime } from '../lib/time'
 import { toast } from '../lib/toast'
 import type { FormListItem, FormResponseItem, FormFieldStats, DepartmentNode } from '../types'
@@ -632,6 +633,9 @@ export default function FormResponsesPage() {
   const [editingResponse, setEditingResponse] = useState<FormResponseItem | null>(null)
   const [deletingResponse, setDeletingResponse] = useState<FormResponseItem | null>(null)
   const [showBatchDelete, setShowBatchDelete] = useState(false)
+  // P10-2: AI 分析入口（无 Key 隐藏；展开面板分析选中回复或最近 50 条）
+  const [aiEnabled, setAiEnabled] = useState(false)
+  const [showAiPanel, setShowAiPanel] = useState(false)
   // P5-2: filter state
   const [filters, setFilters] = useState<FilterState>({
     q: '',
@@ -678,6 +682,11 @@ export default function FormResponsesPage() {
   // 加载部门树（用于筛选下拉，P9-5）
   useEffect(() => {
     departmentsApi.list().then(setDepartments).catch(() => {})
+  }, [])
+
+  // P10-2: AI 可用性探测（无 Key 时隐藏「AI 分析」按钮）
+  useEffect(() => {
+    aiApi.status().then((s) => setAiEnabled(s.enabled)).catch(() => setAiEnabled(false))
   }, [])
 
   // P8-5: 下拉刷新状态（仅列表滚动置顶时启用，防与纵向滚动冲突）
@@ -880,6 +889,15 @@ export default function FormResponsesPage() {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          {form && aiEnabled && (
+            <button
+              onClick={() => setShowAiPanel((v) => !v)}
+              className="btn btn-ghost text-[12px]"
+              title={selectedIds.size > 0 ? `分析选中的 ${selectedIds.size} 条回复` : '分析最近 50 条回复'}
+            >
+              ✨ AI 分析
+            </button>
+          )}
           {form && (
             <a
               href={formsApi.exportCsvUrl(formId)}
@@ -909,6 +927,15 @@ export default function FormResponsesPage() {
           )}
         </div>
       </div>
+
+      {/* P10-2: AI 分析面板（选中回复则分析选中，否则最近 50 条） */}
+      {showAiPanel && (
+        <FormAiAnalysisPanel
+          formId={formId}
+          responseIds={Array.from(selectedIds)}
+          onClose={() => setShowAiPanel(false)}
+        />
+      )}
 
       {/* P5-2: Filter bar */}
       <FilterBar
