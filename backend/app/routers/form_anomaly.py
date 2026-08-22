@@ -382,7 +382,8 @@ def scan_anomalies(
     ai_used = False
     ai_results: dict[int, dict] = {}
     candidates = [by_id[a["response_id"]] for a in local_hits][:AI_MAX_CANDIDATES]
-    if candidates:
+    if candidates and getattr(settings, "ai_api_key", ""):
+        # 仅在有 Key 时才发起 AI 复核（无 Key 直接跳过，不产生注定失败的 LLM 调用）
         # 组装带答案预览的候选（供 LLM 判断内容质量）
         preview_map = {p["id"]: p["answers"] for p in payloads}
         enriched = [
