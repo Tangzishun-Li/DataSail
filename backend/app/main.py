@@ -24,6 +24,7 @@ from .routers import (
     files,
     flows,
     form_analytics,
+    form_anomaly,
     form_data_api,
     form_ai,
     form_archive,
@@ -110,6 +111,7 @@ app.include_router(webhooks.router)
 app.include_router(form_public.router)
 app.include_router(form_response_ai.router)  # P10-2：须在 forms.router 之前（同 prefix 路由先注册先匹配）
 app.include_router(form_analytics.router)
+app.include_router(form_anomaly.router)  # P10-4：异常回复检测（须在 forms.router 的 /{form_id} 通配之前）
 app.include_router(form_data_api.form_apikeys_router)
 app.include_router(form_data_api.form_open_data_router)
 app.include_router(form_openapi.router)
