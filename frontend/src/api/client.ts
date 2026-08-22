@@ -813,6 +813,57 @@ export const aiApi = {
     }),
 }
 
+/** P10-1：AI 生成表单（自然语言 → 表单 definition；复用 /api/ai/status 探测可用性） */
+export interface FormAiFieldsSummary {
+  type: string
+  label: string
+}
+
+export const formAiApi = {
+  aiGenerateForm: (
+    prompt: string,
+    title?: string,
+  ) =>
+    api<{
+      definition: {
+        description?: string
+        fields: Record<string, any>[]
+        layout: Record<string, any>
+      }
+      fields_summary: FormAiFieldsSummary[]
+      warnings?: string[] | null
+    }>('/api/forms/ai/generate', {
+      method: 'POST',
+      body: JSON.stringify({ prompt, form_title: title }),
+    }),
+
+  /** P10-3：按表单主题推荐字段；existing_fields 传编辑器已有字段（同 label 后端不再推荐）。
+   * degraded=true 表示 LLM 失败后的友好降级（suggested_fields 为空）。 */
+  suggestFields: (topic: string, existingFields?: { type: string; label: string }[]) =>
+    api<FormAiSuggestResponse>('/api/forms/ai/suggest-fields', {
+      method: 'POST',
+      body: JSON.stringify({
+        topic,
+        existing_fields: (existingFields || []).map((f) => ({ type: f.type, label: f.label })),
+      }),
+    }),
+}
+
+/** P10-3：智能推荐字段（按主题推荐；degraded=true 表示 LLM 失败后的友好降级） */
+export interface FormAiSuggestedField {
+  type: string
+  label: string
+  required: boolean
+  reason?: string
+  config?: Record<string, any>
+}
+
+export interface FormAiSuggestResponse {
+  suggested_fields: FormAiSuggestedField[]
+  tips?: string | null
+  degraded: boolean
+}
+
 export const flowApi = {
   /** H6：trash=1 拉回收站（软删除，deleted_at 倒序）；Run31-D：tag 可传单个或多个（后端多值 AND） */
   list: (archived = false, trash = false, tag?: string | string[]) => {
@@ -1832,6 +1883,85 @@ export const formsApi = {
     ),
 }
 
+/** P10-2：AI 回复分析（情感/关键词/分类；无 Key 时后端 501，前端据 aiApi.status 隐藏入口） */
+export interface FormAiSentiment {
+  positive: number
+  neutral: number
+  negative: number
+}
+
+export interface FormAiFieldAnalysis {
+  field_id: string
+  label: string
+  sentiment: FormAiSentiment
+  keywords: string[]
+  categories: string[]
+}
+
+export interface FormAiAnalysisResult {
+  field_analyses: FormAiFieldAnalysis[]
+  overall_summary: string
+  analyzed_count: number
+  skipped_fields: string[]
+}
+
+/** P10-5：AI 总结报告 — 本地统计 + LLM 叙事（narrative 可为 null 的降级结构） */
+export interface FormAiReportFieldStats {
+  type: string
+  label: string
+  total_answers: number
+  options?: string[]
+  top3: { value: string; count: number }[]
+  avg?: number
+  min?: number
+  max?: number
+}
+
+export interface FormAiReportStats {
+  total_responses: number
+  text_responses_count: number
+  daily_trend: Record<string, number>
+  fields: Record<string, FormAiReportFieldStats>
+}
+
+export interface FormAiReportNarrative {
+  title: string
+  summary: string
+  highlights: string[]
+  field_insights: { field_id: string; label: string; insight: string }[]
+  recommendations: string[]
+}
+
+export interface FormAiReportResult {
+  form_id: number
+  range_days: number
+  responses_in_window: number
+  stats: FormAiReportStats
+  narrative: FormAiReportNarrative | null
+  degraded: boolean
+  degraded_reason?: string
+  generated_at: string
+}
+
+export const formResponseAiApi = {
+  analyze: (formId: number, body: { response_ids?: number[]; field_ids?: string[] }) =>
+    api<FormAiAnalysisResult>(`/api/forms/${formId}/responses/ai-analysis`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      // LLM 分析耗时较长，放宽超时
+      timeoutMs: 60000,
+    }),
+
+  /** P10-5：AI 总结报告（本地统计 + LLM 叙事；days 缺省 30，范围 1..365） */
+  aiReport: (formId: number, body: { days?: number } = {}) =>
+    api<FormAiReportResult>(`/api/forms/${formId}/responses/ai-report`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      // LLM 叙事耗时较长，放宽超时
+      timeoutMs: 90000,
+    }),
+}
+
 /** P5-5：表单数据开放 API Key */
 export const formApiKeyApi = {
   list: (formId: number) => api<FormApiKeyItem[]>(`/api/forms/${formId}/apikeys`),
@@ -1977,6 +2107,27 @@ export const approvalApi = {
   reject: (approvalId: number, comment?: string) =>
     api<{ id: number; status: string; message: string }>(`/api/approvals/${approvalId}/reject`, {
       method: 'POST', body: JSON.stringify({ comment: comment || '' }),
+    }),
+}
+
+/** Phase 10-4 异常回复检测 API */
+export interface AnomalyItem {
+  response_id: number
+  score: number
+  reasons: string[]
+  method: string[]
+}
+
+export interface AnomalyScanResult {
+  anomalies: AnomalyItem[]
+  scanned_count: number
+  ai_enabled: boolean
+}
+
+export const formAnomalyApi = {
+  scan: (formId: number, body: { response_ids?: number[] } = {}) =>
+    api<AnomalyScanResult>(`/api/forms/${formId}/responses/anomalies`, {
+      method: 'POST', body: JSON.stringify(body), timeoutMs: 60000,
     }),
 }
 

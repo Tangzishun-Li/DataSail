@@ -24,12 +24,15 @@ from .routers import (
     files,
     flows,
     form_analytics,
+    form_anomaly,
     form_data_api,
+    form_ai,
     form_archive,
     form_approval,
     form_openapi,
     form_public,
     form_qrcode,
+    form_response_ai,
     form_templates,
     form_webhook_receive,
     form_webhooks,
@@ -106,11 +109,15 @@ app.include_router(stats.router)
 app.include_router(testcases.router)
 app.include_router(webhooks.router)
 app.include_router(form_public.router)
+app.include_router(form_response_ai.router)  # P10-2：须在 forms.router 之前（同 prefix 路由先注册先匹配）
 app.include_router(form_analytics.router)
+app.include_router(form_anomaly.router)  # P10-4：异常回复检测（须在 forms.router 的 /{form_id} 通配之前）
 app.include_router(form_data_api.form_apikeys_router)
 app.include_router(form_data_api.form_open_data_router)
 app.include_router(form_openapi.router)
 app.include_router(form_webhooks.router)
+# P10-1：AI 生成表单——必须先于 forms.router 注册，避免被 /api/forms/{form_id} 动态路由截胡
+app.include_router(form_ai.router)
 app.include_router(forms.router)
 app.include_router(form_archive.router)
 app.include_router(form_qrcode.router)

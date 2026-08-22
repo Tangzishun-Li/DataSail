@@ -1,7 +1,8 @@
 import { useEffect, useState, useCallback } from 'react'
 import { useParams, Link } from 'react-router-dom'
-import { formsApi } from '../api/client'
+import { aiApi, formsApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
+import FormAiReportDialog from '../components/FormAiReportDialog'
 import { toast } from '../lib/toast'
 import type {
   FormListItem,
@@ -173,6 +174,17 @@ export default function FormAnalyticsPage() {
   const [rangeDays, setRangeDays] = useState(30)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  // P10-5: AI 报告入口（无 Key 隐藏，复用 /api/ai/status 门控）
+  const [aiEnabled, setAiEnabled] = useState(false)
+  const [showAiReport, setShowAiReport] = useState(false)
+
+  // P10-5: AI 可用性探测（无 Key 时隐藏「AI 报告」按钮）
+  useEffect(() => {
+    aiApi
+      .status()
+      .then((s) => setAiEnabled(s.enabled))
+      .catch(() => setAiEnabled(false))
+  }, [])
 
   const loadTrends = useCallback(async () => {
     try {
@@ -276,8 +288,23 @@ export default function FormAnalyticsPage() {
           <button onClick={handleExport} className="btn btn-ghost text-[12px]">
             📥 导出报告
           </button>
+          {/* P10-5: AI 报告入口（无 Key 隐藏） */}
+          {aiEnabled && (
+            <button onClick={() => setShowAiReport(true)} className="btn btn-primary text-[12px]" title="AI 基于回复统计自动生成总结报告">
+              🤖 AI 报告
+            </button>
+          )}
         </div>
       </div>
+
+      {/* P10-5: AI 总结报告全屏弹窗 */}
+      {showAiReport && (
+        <FormAiReportDialog
+          formId={formId}
+          formTitle={form.title || form.name}
+          onClose={() => setShowAiReport(false)}
+        />
+      )}
 
       {/* Summary cards */}
       <div className="grid grid-cols-3 gap-3">
