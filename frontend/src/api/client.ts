@@ -836,6 +836,32 @@ export const formAiApi = {
       method: 'POST',
       body: JSON.stringify({ prompt, form_title: title }),
     }),
+
+  /** P10-3：按表单主题推荐字段；existing_fields 传编辑器已有字段（同 label 后端不再推荐）。
+   * degraded=true 表示 LLM 失败后的友好降级（suggested_fields 为空）。 */
+  suggestFields: (topic: string, existingFields?: { type: string; label: string }[]) =>
+    api<FormAiSuggestResponse>('/api/forms/ai/suggest-fields', {
+      method: 'POST',
+      body: JSON.stringify({
+        topic,
+        existing_fields: (existingFields || []).map((f) => ({ type: f.type, label: f.label })),
+      }),
+    }),
+}
+
+/** P10-3：智能推荐字段（按主题推荐；degraded=true 表示 LLM 失败后的友好降级） */
+export interface FormAiSuggestedField {
+  type: string
+  label: string
+  required: boolean
+  reason?: string
+  config?: Record<string, any>
+}
+
+export interface FormAiSuggestResponse {
+  suggested_fields: FormAiSuggestedField[]
+  tips?: string | null
+  degraded: boolean
 }
 
 export const flowApi = {
