@@ -25,6 +25,7 @@ from .routers import (
     flows,
     form_analytics,
     form_anomaly,
+    form_clone,
     form_data_api,
     form_ai,
     form_archive,
@@ -121,6 +122,8 @@ app.include_router(form_webhooks.router)
 app.include_router(form_ai.router)
 # P11-4：表单回收站——必须紧挨 forms.router 之前，否则 /api/forms/trash 被 /{form_id} 抢为 form_id="trash" 422
 app.include_router(form_trash.router)
+# P11-2：表单克隆——同 prefix 先注册先匹配，须在 forms.router 之前
+app.include_router(form_clone.router)
 app.include_router(forms.router)
 app.include_router(form_archive.router)
 app.include_router(form_qrcode.router)

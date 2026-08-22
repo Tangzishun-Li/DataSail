@@ -150,6 +150,10 @@ export default function FormsPage() {
   const [newTitle, setNewTitle] = useState('')
   const [creating, setCreating] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<FormListItem | null>(null)
+  // P11-2 表单克隆
+  const [cloneTarget, setCloneTarget] = useState<FormListItem | null>(null)
+  const [cloneName, setCloneName] = useState('')
+  const [cloning, setCloning] = useState(false)
   const [shareTarget, setShareTarget] = useState<FormListItem | null>(null)
   const [shareList, setShareList] = useState<{ id: number; token_prefix: string; expires_at: string | null; view_count: number }[]>([])
   const [shareLoading, setShareLoading] = useState(false)
@@ -284,6 +288,28 @@ export default function FormsPage() {
       load()
     } catch (e: any) {
       toast.error(e?.message || '删除失败')
+    }
+  }
+
+  // ── P11-2 表单克隆 ──
+  const openCloneDialog = (item: FormListItem) => {
+    setCloneTarget(item)
+    setCloneName(`${item.name} 的副本`)
+  }
+
+  const handleClone = async () => {
+    if (!cloneTarget) return
+    setCloning(true)
+    try {
+      const res = await formsApi.clone(cloneTarget.id, { name: cloneName.trim() || undefined })
+      toast.success(`已克隆为「${res.title}」（草稿）`)
+      setCloneTarget(null)
+      setCloneName('')
+      load()
+    } catch (e: any) {
+      toast.error(e?.message || '克隆失败')
+    } finally {
+      setCloning(false)
     }
   }
 
@@ -572,6 +598,7 @@ export default function FormsPage() {
                           ...(item.status === 'published' ? [{ key: 'close', label: '关闭', onClick: () => handleClose(item) }] : []),
                           ...(item.status === 'closed' ? [{ key: 'reopen', label: '重新打开', onClick: () => handleReopen(item) }] : []),
                           { key: 'share', label: '分享', onClick: () => handleShare(item) },
+                          { key: 'clone', label: '克隆', onClick: () => openCloneDialog(item) },
                           { key: 'responses', label: '查看回复', onClick: () => navigate(`/forms/${item.id}/responses`) },
                           { key: 'analytics', label: '分析', onClick: () => navigate(`/forms/${item.id}/analytics`) },
                           { key: 'delete', label: '删除', onClick: () => setDeleteTarget(item), danger: true },
@@ -682,6 +709,35 @@ export default function FormsPage() {
                     ))}
                   </div>
                 )}
+              </div>
+            </Modal>
+          )}
+
+          {/* P11-2 克隆表单弹窗 */}
+          {cloneTarget && (
+            <Modal title={`克隆表单 — ${cloneTarget.title || cloneTarget.name}`} onClose={() => setCloneTarget(null)}>
+              <div className="flex flex-col gap-4 p-5">
+                <div>
+                  <label className="mb-1 block text-[12px] text-[var(--text-2)]">新表单标识（英文，唯一）</label>
+                  <input
+                    type="text"
+                    placeholder={`${cloneTarget.name} 的副本`}
+                    value={cloneName}
+                    onChange={(e) => setCloneName(e.target.value)}
+                    className="input w-full text-[13px]"
+                  />
+                  <p className="mt-1 text-[11px] text-[var(--text-3)]">
+                    将深拷贝字段定义与设置，生成一份草稿副本；回复与分享链接不会被复制。
+                  </p>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button onClick={() => setCloneTarget(null)} className="btn btn-ghost text-[12px]">
+                    取消
+                  </button>
+                  <button onClick={handleClone} disabled={cloning} className="btn btn-primary text-[12px]">
+                    {cloning ? '克隆中...' : '克隆'}
+                  </button>
+                </div>
               </div>
             </Modal>
           )}
