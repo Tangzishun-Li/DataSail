@@ -1220,8 +1220,10 @@ export interface FormTemplateItem {
   icon: string
   field_count: number
   is_system: boolean
-  owner_id: number | null
-  created_at: string | null
+  owner_id?: number | null
+  created_at?: string | null
+  /** P11-1 模板市场：是否已发布。undefined 表示旧版模板无此字段。 */
+  is_public?: boolean
 }
 
 /** P5-4: 表单 Webhook 回调配置 */
@@ -1277,6 +1279,58 @@ export interface FormTemplateItem {
   icon: string
   field_count: number
   is_system: boolean
+}
+
+/* ── P11-1 Template Marketplace types ── */
+
+export interface MarketplaceTemplateItem {
+  id: number
+  name: string
+  description: string
+  icon: string
+  category: string
+  field_count: number
+  downloads: number
+  publisher_name: string | null
+  published_at: string | null
+}
+
+export interface MarketplaceListResponse {
+  items: MarketplaceTemplateItem[]
+}
+
+export interface TemplateDetailResponse {
+  id: number
+  name: string
+  description: string
+  icon: string
+  category: string
+  field_count: number
+  definition: { fields: any[]; layout: Record<string, any> }
+  settings: Record<string, any>
+  is_public: boolean
+  downloads: number
+  owner_id: number | null
+  created_at: string | null
+}
+
+export interface PublishTemplateResponse {
+  id: number
+  is_public: boolean
+  published_at: string | null
+}
+
+export interface InstallTemplateResponse {
+  id: number
+  name: string
+  description: string
+  category: string
+  icon: string
+  field_count: number
+  is_system: boolean
+  owner_id: number | null
+  created_at: string | null
+  downloads: number
 }
 
 /* ── P5-1 Analytics types ── */

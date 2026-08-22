@@ -354,6 +354,21 @@ export default function FormsPage() {
     }
   }
 
+  const handlePublishToggle = async (tpl: FormTemplateItem) => {
+    try {
+      if (tpl.is_public) {
+        await formTemplatesApi.unpublish(tpl.id)
+        toast.success('已下架')
+      } else {
+        await formTemplatesApi.publish(tpl.id)
+        toast.success('已发布到模板市场')
+      }
+      loadTemplates()
+    } catch (e: any) {
+      toast.error(e?.message || '操作失败')
+    }
+  }
+
   const openApplyDialog = (tpl: FormTemplateItem) => {
     setApplyTarget(tpl)
     setApplyName(`${tpl.name.replace(/\s+/g, '_').toLowerCase()}_v1`)
@@ -629,8 +644,8 @@ export default function FormsPage() {
       {/* ═══ 模板 Tab ═══ */}
       {tab === 'templates' && (
         <>
-          {/* 分类筛选 */}
-          <div className="flex items-center gap-3">
+          {/* 分类筛选 + 模板市场入口 */}
+          <div className="flex items-center justify-between">
             <div className="flex gap-1 rounded-lg bg-[var(--bg2)] p-0.5">
               {[
                 { key: '', label: '全部' },
@@ -650,6 +665,12 @@ export default function FormsPage() {
                 </button>
               ))}
             </div>
+            <button
+              onClick={() => navigate('/templates-market')}
+              className="btn btn-ghost text-[12px]"
+            >
+              🏪 模板市场
+            </button>
           </div>
 
           {/* 加载态 */}
@@ -699,6 +720,19 @@ export default function FormsPage() {
                     >
                       使用此模板
                     </button>
+                    {!tpl.is_system && tpl.category === 'custom' && (
+                      <button
+                        onClick={() => handlePublishToggle(tpl)}
+                        className={`btn h-7 flex-1 text-[12px] ${
+                          tpl.is_public
+                            ? 'btn-ghost text-amber-400'
+                            : 'btn-ghost text-emerald-400'
+                        }`}
+                        title={tpl.is_public ? '从市场下架' : '发布到模板市场'}
+                      >
+                        {tpl.is_public ? '下架' : '发布'}
+                      </button>
+                    )}
                     {!tpl.is_system && (
                       <button
                         onClick={() => setDeleteTplTarget(tpl)}

@@ -233,6 +233,13 @@ _MIGRATE_COLUMNS = {
     "form_responses": {"archived_at": "DATETIME", "deleted_at": "DATETIME", "client_nonce": "VARCHAR(64)", "department_id": "INTEGER"},
     # P7-1：表单 OpenAPI 文档开关（存量库补列 NULL = 启用，升级零行为变化）
     "forms": {"openapi_enabled": "BOOLEAN"},
+    # P11-1 模板市场：模板发布三列（存量库补列；默认 is_public=0/downloads=0/
+    # published_at NULL = 未发布，升级零行为变化；幂等 ALTER，跑两次不炸）
+    "form_templates": {
+        "is_public": "INTEGER NOT NULL DEFAULT 0",
+        "published_at": "DATETIME",
+        "downloads": "INTEGER NOT NULL DEFAULT 0",
+    },
 }
 
 

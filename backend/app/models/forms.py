@@ -237,6 +237,11 @@ class FormTemplate(Base):
         Integer, ForeignKey("users.id"), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+    # P11-1 模板市场：is_public=1 时进入 /marketplace 公开列表；
+    # published_at 记录发布时间；downloads 记录被安装次数（install 时 +1）。
+    is_public: Mapped[int] = mapped_column(Integer, default=0)  # 1=已发布到市场
+    published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    downloads: Mapped[int] = mapped_column(Integer, default=0)
 
     __table_args__ = (
         Index("idx_form_templates_category", "category"),

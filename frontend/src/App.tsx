@@ -54,6 +54,7 @@ const FormExternalMappingsPage = lazy(() => import('./pages/form/FormExternalMap
 const FormQrCodePage = lazy(() => import('./pages/form/FormQrCodePage'))
 const FormEmbedPreviewPage = lazy(() => import('./pages/form/FormEmbedPreviewPage'))
 const FormApprovalConfigPage = lazy(() => import('./pages/FormApprovalConfigPage'))
+const TemplateMarketPage = lazy(() => import('./pages/TemplateMarketPage'))
 const ApprovalQueuePage = lazy(() => import('./pages/ApprovalQueuePage'))
 const DepartmentStatsPage = lazy(() => import('./pages/DepartmentStatsPage'))
 
@@ -512,6 +513,7 @@ function Layout() {
             <Route path="/forms/qrcode" element={<LazyRoute fallback={<CanvasSkeleton />}><FormQrCodePage /></LazyRoute>} />
             <Route path="/forms/:id/departments" element={<LazyRoute fallback={<TableSkeleton />}><DepartmentStatsPage /></LazyRoute>} />
             <Route path="/forms/:id/approval" element={<LazyRoute fallback={<CanvasSkeleton />}><FormApprovalConfigPage /></LazyRoute>} />
+            <Route path="/templates-market" element={<LazyRoute fallback={<TableSkeleton />}><TemplateMarketPage /></LazyRoute>} />
             <Route path="/approvals" element={<LazyRoute fallback={<TableSkeleton />}><ApprovalQueuePage /></LazyRoute>} />
             <Route path="/monitor" element={<LazyRoute fallback={<CardListSkeleton />}><MonitorPage /></LazyRoute>} />
             <Route path="/users" element={<LazyRoute fallback={<TableSkeleton />}><UsersPage /></LazyRoute>} />

@@ -24,6 +24,11 @@ import type {
   ScheduleItem,
   FormListItem,
   FormTemplateItem,
+  MarketplaceTemplateItem,
+  MarketplaceListResponse,
+  TemplateDetailResponse,
+  PublishTemplateResponse,
+  InstallTemplateResponse,
   FormResponseItem,
   FormStatsResponse,
   AnalyticsTrendsResponse,
@@ -2019,6 +2024,25 @@ export const formTemplatesApi = {
       `/api/form-templates/${id}/apply`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
+  /* P11-1 模板市场 */
+  publish: (id: number, summary?: string) =>
+    api<PublishTemplateResponse>(`/api/form-templates/${id}/publish`, {
+      method: 'POST',
+      body: JSON.stringify({ summary: summary ?? null }),
+    }),
+  unpublish: (id: number) =>
+    api<{ id: number; is_public: boolean }>(`/api/form-templates/${id}/unpublish`, { method: 'POST' }),
+  marketplace: (params?: { q?: string; sort?: 'latest' | 'downloads' }) => {
+    const sp = new URLSearchParams()
+    if (params?.q) sp.set('q', params.q)
+    if (params?.sort) sp.set('sort', params.sort)
+    const qs = sp.toString()
+    return api<MarketplaceListResponse>(`/api/form-templates/marketplace${qs ? '?' + qs : ''}`)
+  },
+  detail: (id: number) =>
+    api<TemplateDetailResponse>(`/api/form-templates/${id}/detail`),
+  install: (id: number) =>
+    api<InstallTemplateResponse>(`/api/form-templates/${id}/install`, { method: 'POST' }),
 }
 
 /** Run65-P7-2 第三方表单 Webhook 接收 — 外部表单映射 API */
