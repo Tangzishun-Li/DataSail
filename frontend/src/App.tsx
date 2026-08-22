@@ -39,6 +39,7 @@ const UsersPage = lazy(() => import('./pages/UsersPage'))
 const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage'))
 const SSOConfigPage = lazy(() => import('./pages/SSOConfigPage'))
 const DocsPage = lazy(() => import('./pages/DocsPage'))
+const IronRulesPage = lazy(() => import('./pages/IronRules/IronRulesPage'))
 const SettingsPage = lazy(() => import('./pages/SettingsPage'))
 const FormFillPage = lazy(() => import('./pages/FormFillPage'))
 const FormsPage = lazy(() => import('./pages/FormsPage'))
@@ -232,6 +233,14 @@ const IconClipboard = (p: IconProps) => (
   </IconBase>
 )
 
+/* 铁律（Iron Rules）图标：盾牌 + 对勾 */
+const IconShield = (p: IconProps) => (
+  <IconBase {...p}>
+    <path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z" />
+    <path d="M9.2 11.8l1.9 1.9 3.7-3.9" />
+  </IconBase>
+)
+
 const NAV = [
   { to: '/dashboard', label: '工作台', icon: <IconHome /> },
   { to: '/flows', label: '流程', icon: <IconFlow /> },
@@ -242,6 +251,7 @@ const NAV = [
   { to: '/forms', label: '收集', icon: <IconClipboard /> },
   { to: '/monitor', label: '监控', icon: <IconActivity /> },
   { to: '/docs', label: '文档', icon: <IconBook /> },
+  { to: '/iron-docs', label: '铁律', icon: <IconShield /> },
 ]
 
 /* 当前登录用户 + 角色徽标（登录态提示；资料更新后经 ME_UPDATED_EVENT 即时刷新） */
@@ -524,6 +534,7 @@ function Layout() {
             <Route path="/sso-config" element={<LazyRoute fallback={<TableSkeleton />}><SSOConfigPage /></LazyRoute>} />
             <Route path="/settings" element={<LazyRoute fallback={<TableSkeleton />}><SettingsPage /></LazyRoute>} />
             <Route path="/docs" element={<LazyRoute fallback={<CardListSkeleton />}><DocsPage /></LazyRoute>} />
+            <Route path="/iron-docs" element={<LazyRoute fallback={<CardListSkeleton />}><IronRulesPage /></LazyRoute>} />
             {/* 未知路径兜底：404 页（只匹配 Layout 内未命中路由，不影响现有路由） */}
             <Route path="*" element={<NotFoundPage />} />
             </Routes>
