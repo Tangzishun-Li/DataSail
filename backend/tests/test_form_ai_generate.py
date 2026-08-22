@@ -255,3 +255,160 @@ def test_generate_form_prompt_required(client):
     token = _login(client)
     r = client.post("/api/forms/ai/generate", json={"prompt": ""}, headers=_auth(token))
     assert r.status_code == 422, r.text
+
+
+# =====================================================================
+# P10-3：智能推荐字段 POST /api/forms/ai/suggest-fields
+# =====================================================================
+
+def _suggestions_json(fields: list[dict], tips: str = "建议补充联系方式类字段") -> str:
+    return _completion(_json.dumps({"suggested_fields": fields, "tips": tips}, ensure_ascii=False))
+
+
+SUGGEST_VALID = [
+    {"type": "text", "label": "姓名", "required": True, "reason": "报名需要联系人姓名"},
+    {"type": "phone", "label": "手机号", "required": True, "reason": "方便短信通知"},
+    {
+        "type": "select",
+        "label": "部门",
+        "required": False,
+        "reason": "按部门统计",
+        "options": [
+            {"label": "研发部", "value": "研发部"},
+            {"label": "市场部", "value": "市场部"},
+            {"label": "财务部", "value": "财务部"},
+        ],
+    },
+]
+
+
+def test_suggest_fields_valid(client):
+    """正常推荐 → 200：返回 suggested_fields/tips/degraded=false；请求载荷正确。"""
+    _FakeClient.responses = [_FakeResponse(200, _suggestions_json(SUGGEST_VALID))]
+    token = _login(client)
+    r = client.post(
+        "/api/forms/ai/suggest-fields",
+        json={
+            "topic": "新员工入职登记表",
+            "existing_fields": [{"type": "text", "label": "姓名"}],
+        },
+        headers=_auth(token),
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["degraded"] is False
+    assert data["tips"] == "建议补充联系方式类字段"
+    fields = data["suggested_fields"]
+    # existing 同 label「姓名」被去重，只剩手机号 + 部门
+    assert [f["label"] for f in fields] == ["手机号", "部门"]
+    assert fields[0]["type"] == "phone" and fields[0]["required"] is True
+    assert fields[0]["reason"] == "方便短信通知"
+    # select 类带 options 且放在 config 里
+    assert fields[1]["config"]["options"][0] == {"label": "研发部", "value": "研发部"}
+    # 请求载荷：system prompt 含白名单约束、user msg 带主题和已有字段清单
+    call = _FakeClient.calls[-1]
+    assert call["url"] == "http://fake-ai/v1/chat/completions"
+    assert call["json"]["messages"][0]["role"] == "system"
+    assert call["json"]["messages"][0]["content"].count("只输出一个 JSON 对象") >= 1
+    user_msg = call["json"]["messages"][1]["content"]
+    assert "表单主题：新员工入职登记表" in user_msg
+    assert "姓名" in user_msg
+
+
+def test_suggest_fields_filters_unknown_type(client):
+    """非法 type / 缺 label 的条目被丢弃，合法条目保留——降级优于整体 422。"""
+    raw = [
+        {"type": "star_rating_widget", "label": "评分", "required": True},  # 非法 type → 丢
+        {"type": "text", "label": "", "required": False},                    # 空 label → 丢
+        {"type": "email", "label": "邮箱", "required": True, "reason": "发确认邮件"},
+        {"type": "not_a_type"},                                              # 非法且缺 label → 丢
+    ]
+    _FakeClient.responses = [_FakeResponse(200, _suggestions_json(raw))]
+    token = _login(client)
+    r = client.post("/api/forms/ai/suggest-fields", json={"topic": "活动报名"}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["degraded"] is False
+    labels = [f["label"] for f in data["suggested_fields"]]
+    assert labels == ["邮箱"]
+    assert data["suggested_fields"][0]["type"] == "email"
+
+
+def test_suggest_fields_select_requires_options(client):
+    """select 类缺 options（数量不在 3-6）→ 该条丢弃；非选项类剥掉多余 options 键。"""
+    raw = [
+        {"type": "radio", "label": "性别", "required": True},  # 无 options → 丢
+        {"type": "multiselect", "label": "兴趣", "options": [{"label": "a", "value": "a"}]},  # 只有 1 个 → 丢
+        {"type": "checkbox", "label": "设备", "options": [{"label": f"o{i}", "value": f"o{i}"} for i in range(7)]},  # 7 个 → 丢
+        {"type": "number", "label": "人数", "options": [{"label": "x", "value": "x"}], "required": False},  # 非 select 类 → options 剥掉
+        {
+            "type": "select",
+            "label": "城市",
+            "options": [{"label": "北京", "value": "北京"}, {"label": "上海", "value": "上海"}, {"label": "广州", "value": "广州"}],
+        },
+        {"type": "select", "label": "城市2", "options": [{"label": "北京", "value": "北京"}, {"label": "上海", "value": "上海"}]},  # 只有 2 个 → 丢
+    ]
+    _FakeClient.responses = [_FakeResponse(200, _suggestions_json(raw))]
+    token = _login(client)
+    r = client.post("/api/forms/ai/suggest-fields", json={"topic": "培训调研"}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    fields = r.json()["suggested_fields"]
+    assert [f["label"] for f in fields] == ["人数", "城市"]
+    by_label = {f["label"]: f for f in fields}
+    assert "config" not in by_label["人数"]          # 非选项类不带 config.options
+    assert len(by_label["城市"]["config"]["options"]) == 3
+
+
+def test_suggest_fields_dedup_and_cap12(client):
+    """existing_fields 同 label 去重 + LLM 输出内重复 label 去重 + 结果截断 ≤12 条。"""
+    raw = [{"type": "text", "label": f"字段{i:02d}", "required": False} for i in range(15)]
+    raw.append({"type": "text", "label": "字段00"})  # 输出内重复 label → 去重
+    raw.append({"type": "phone", "label": "已有A", "required": False})  # 与 existing 撞 label → 去重
+    _FakeClient.responses = [_FakeResponse(200, _suggestions_json(raw))]
+    token = _login(client)
+    r = client.post(
+        "/api/forms/ai/suggest-fields",
+        json={
+            "topic": "信息采集",
+            "existing_fields": [{"type": "textarea", "label": "已有A"}],
+        },
+        headers=_auth(token),
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    fields = data["suggested_fields"]
+    assert len(fields) <= 12
+    labels = [f["label"] for f in fields]
+    assert len(labels) == len(set(labels))      # 输出内无重复
+    assert "已有A" not in labels                # existing 去重生效
+
+
+def test_suggest_fields_unconfigured_501(client, monkeypatch):
+    """未配置 AI_API_KEY → 501（与 generate 同口径）。"""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "ai_api_key", "")
+    token = _login(client)
+    r = client.post("/api/forms/ai/suggest-fields", json={"topic": "满意度调查"}, headers=_auth(token))
+    assert r.status_code == 501, r.text
+    assert "AI 未配置" in r.json()["detail"]
+
+
+def test_suggest_fields_llm_failure_degrades_200(client):
+    """LLM 失败重试 1 次仍失败 → 200 友好降级 degraded=true，不抛 502/422。"""
+    _FakeClient.responses = [_FakeResponse(500, '{"error": "boom"}')]  # 耗尽后一直复用最后一条
+    token = _login(client)
+    r = client.post("/api/forms/ai/suggest-fields", json={"topic": "签到表"}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["degraded"] is True
+    assert data["suggested_fields"] == []
+    assert "不可用" in (data["tips"] or "")
+    assert len(_FakeClient.calls) == 2  # 重试了 1 次（共 2 次调用）
+
+
+def test_suggest_fields_topic_required(client):
+    """topic 为空串 → 422（pydantic min_length）。"""
+    token = _login(client)
+    r = client.post("/api/forms/ai/suggest-fields", json={"topic": ""}, headers=_auth(token))
+    assert r.status_code == 422, r.text

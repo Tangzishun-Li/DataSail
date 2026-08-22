@@ -1417,6 +1417,36 @@ export default function FormEditorPage() {
     [scheduleSave],
   )
 
+  // P10-3：追加 AI 推荐字段到当前表单末尾（不影响已有字段）
+  const addSuggestedFields = useCallback(
+    (suggested: { type: string; label: string; required?: boolean; config?: Record<string, any> }[]) => {
+      let firstNewId: string | null = null
+      setDefinition((prev) => {
+        const existingLabels = new Set(prev.fields.map((f) => f.label))
+        const newFields = suggested
+          .filter((f) => !existingLabels.has(f.label)) // 双保险：前端也按 label 去重
+          .map((f, i) => ({
+            id: genId(),
+            type: f.type,
+            label: f.label,
+            required: !!f.required,
+            config: f.config || {},
+            visible: true,
+            order: prev.fields.length + i,
+          }))
+        if (!newFields.length) return prev
+        firstNewId = newFields[0].id
+        return {
+          ...prev,
+          fields: [...prev.fields, ...newFields],
+        }
+      })
+      if (firstNewId) setSelectedFieldId(firstNewId)
+      setTimeout(scheduleSave, 0)
+    },
+    [scheduleSave],
+  )
+
   // 保存为模板
   const handleSaveAsTemplate = useCallback(async () => {
     if (!formId || !tplName.trim()) return
@@ -1852,12 +1882,14 @@ export default function FormEditorPage() {
         </Modal>
       )}
 
-      {/* P10-1 AI 生成表单弹窗 */}
+      {/* P10-1/P10-3 AI 表单助手弹窗 */}
       {aiDialogOpen && (
         <FormAiGenerateDialog
           formTitle={definition.title}
+          existingFields={definition.fields.map((f) => ({ type: f.type, label: f.label }))}
           onClose={() => setAiDialogOpen(false)}
           onApply={applyAiDefinition}
+          onAddFields={addSuggestedFields}
         />
       )}
     </div>
