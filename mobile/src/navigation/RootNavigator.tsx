@@ -24,6 +24,8 @@ import {resolveInitialAuthPhase} from './authGate';
 import {
   ROUTE_LOGIN,
   ROUTE_MAIN_TABS,
+  ROUTE_FORM_FILL,
+  ROUTE_FORM_SUCCESS,
   TAB_DASHBOARD,
   TAB_FLOWS,
   TAB_MONITOR,
@@ -31,6 +33,7 @@ import {
 } from './routeNames';
 import {LoginScreen} from '../screens/auth/LoginScreen';
 import {SettingsScreen} from '../screens/settings/SettingsScreen';
+import {PublicFormFlow} from '../screens/forms/PublicFormFlow';
 import {
   DashboardPlaceholder,
   FlowsPlaceholder,
@@ -45,10 +48,12 @@ export type AuthStackParamList = {
   [ROUTE_LOGIN]: undefined;
 };
 
-/** 根栈参数表 */
+/** 根栈参数表（D1：公开表单流两路由挂根栈，不在 MainTabs 内） */
 export type RootParamList = {
   Auth: undefined;
   [ROUTE_MAIN_TABS]: undefined;
+  [ROUTE_FORM_FILL]: {token: string};
+  [ROUTE_FORM_SUCCESS]: {token: string; responseId?: number};
 };
 
 /** 底部四 Tab 参数表 */
@@ -64,9 +69,17 @@ const AuthNav = createNativeStackNavigator<AuthStackParamList>();
 const Tabs = createBottomTabNavigator<MainTabParamList>();
 
 export interface RootNavigatorProps {
-  /** 测试注入：跳过真实 bootstrap（jest 环境无原生模块） */
-  initialPhase?: AuthPhase;
+  /** 测试注入：跳过真实 bootstrap（jest 环境无原生模块）；'form-flow'=公开表单流 */
+  initialPhase?: NavigatorPhase;
+  /**
+   * D1：公开表单流参数（initialPhase='form-flow' 时必填）。
+   * token 来自分享链接 /form/{token} 的深链/扫码入口。
+   */
+  initialFormToken?: string;
 }
+
+/** 公开表单流阶段（AuthPhase 扩展，见 authGate 注释） */
+export type NavigatorPhase = AuthPhase | 'form-flow';
 
 /* ---------------- 底部 Tab 元数据（首版文字符号图标，不引入图标库） ---------------- */
 
@@ -109,8 +122,11 @@ function tabScreenOptions({
 
 export function RootNavigator({
   initialPhase,
+  initialFormToken,
 }: RootNavigatorProps): React.JSX.Element {
-  const [phase, setPhase] = useState<AuthPhase>(initialPhase ?? 'booting');
+  const [phase, setPhase] = useState<NavigatorPhase>(
+    initialPhase ?? 'booting',
+  );
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -169,6 +185,26 @@ export function RootNavigator({
     <SettingsScreen onSignedOut={onSignedOut} />
   );
 
+  /**
+   * 公开表单流绑定（D1）：FormFill/FormSuccess 两路由共享一个 PublicFormFlow
+   * 实例语义——token 从路由参数取；「完成」在公开流里没有上级页面可退，
+   * 收尾动作交由启动入口（深链/扫码场景由入口页决定，首版回 AuthStack）。
+   * 路由参数经 route.params 透传（轨道文本 §4.3 params:{token}）。
+   */
+  const makePublicFormFlow =
+    (params: {token: string; responseId?: number} | undefined) =>
+    (): React.JSX.Element => (
+      <PublicFormFlow
+        token={params?.token ?? initialFormToken ?? ''}
+        onExit={() => setPhase('anonymous')}
+      />
+    );
+
+  /** 公开流路由参数（真实导航由 route.params 注入；测试/首版走 prop） */
+  const formFlowParams = initialFormToken
+    ? {token: initialFormToken}
+    : undefined;
+
   return (
     <NavigationContainer>
       <RootStack.Navigator screenOptions={{headerShown: false}}>
@@ -180,6 +216,19 @@ export function RootNavigator({
               </AuthNav.Navigator>
             )}
           </RootStack.Screen>
+        ) : phase === 'form-flow' ? (
+          /* D1：公开表单流（token 由深链/扫码入口注入 params；测试可走
+             initialParams。挂根栈独立路由，不在 MainTabs 四 Tab 内） */
+          <>
+            <RootStack.Screen
+              name={ROUTE_FORM_FILL}
+              component={makePublicFormFlow(formFlowParams)}
+            />
+            <RootStack.Screen
+              name={ROUTE_FORM_SUCCESS}
+              component={makePublicFormFlow(formFlowParams)}
+            />
+          </>
         ) : (
           <RootStack.Screen name={ROUTE_MAIN_TABS}>
             {(): React.JSX.Element => (

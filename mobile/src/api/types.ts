@@ -83,8 +83,107 @@ export interface TwoFAVerifyRequest {
 }
 
 /* ------------------------------------------------------------------ */
-/* 其余域占位：由 C1/B1/B2/D1 各自核对 routers 源码后补类型（轨道文本 §4.2） */
+/* 表单公开填答域（D1 卡补，轨道文本 §4.2）                              */
+/* 路由核对来源：backend/app/routers/form_public.py（prefix="/form"       */
+/* form_public.py:30 —— 注意公开域不带 /api 前缀）。                     */
+/* 字段形状蓝本：frontend/src/components/FormPreview.tsx FormField:22-36 */
+/* + 后端 _validate_field_answer 消费的 config 键（form_public.py:205-426）*/
 /* ------------------------------------------------------------------ */
+
+/** 单个选项。来源: form_public.py:260 opt.get("value", opt.get("label")) */
+export interface FormFieldOption {
+  label?: string;
+  value?: string;
+}
+
+/**
+ * 单字段条件显隐规则。
+ * 来源: form_public.py:428-477 _evaluate_conditions 的 cond 形状
+ * （field_id/operator/value；operator ∈ eq|neq|contains|gt|lt）。
+ */
+export interface FieldCondition {
+  field_id: string;
+  operator: 'eq' | 'neq' | 'contains' | 'gt' | 'lt';
+  value?: unknown;
+}
+
+/**
+ * 表单字段（公开定义）。type 为开放字符串：已知题型见 formLogic.KNOWN_FIELD_TYPES，
+ * 未知类型渲染降级为文本输入并标注「请在 Web 端填写」（路线图 D1 需求 2）。
+ */
+export interface PublicFormField {
+  id: string;
+  type: string;
+  label: string;
+  placeholder?: string;
+  required?: boolean;
+  /** 渲染顺序提示；移动端按数组原序渲染 */
+  order?: number;
+  config?: {
+    options?: FormFieldOption[];
+    min?: number;
+    max?: number;
+    max_length?: number;
+    pattern?: string;
+    min_select?: number;
+    max_select?: number;
+    min_check?: number;
+    max_check?: number;
+    levels?: string[];
+    format?: string;
+    schemes?: string[];
+    country?: string;
+    expression?: string;
+    accept?: string;
+    multiple?: boolean;
+    min_files?: number;
+    max_files?: number;
+    min_date?: string;
+    max_date?: string;
+    [key: string]: unknown;
+  };
+  visible?: boolean;
+  description?: string;
+  conditions?: FieldCondition[];
+  condition_logic?: 'and' | 'or';
+}
+
+/** GET /form/{token} 响应。来源: form_public.py:823-829 */
+export interface PublicFormDefinition {
+  title: string;
+  description: string;
+  fields: PublicFormField[];
+  layout: {
+    columns?: number;
+    submit_text?: string;
+    success_message?: string;
+    success_redirect?: string;
+    [key: string]: unknown;
+  };
+  /** P6-3 验证码开关。来源: form_public.py:828 */
+  require_captcha?: boolean;
+}
+
+/** 提交请求体。来源: form_public.py:45-52 ResponseSubmit */
+export interface ResponseSubmitRequest {
+  answers: Record<string, unknown>;
+  files?: Record<string, number[]>;
+  captcha_id?: string;
+  captcha_answer?: string;
+  department_id?: number;
+}
+
+/** POST /form/{token}/responses 成功响应。来源: form_public.py:62-66 + :998 */
+export interface ResponseCreated {
+  id: number;
+  created_at: string;
+}
+
+/** GET /form/{token}/captcha 响应。来源: form_public.py:1014-1015（SVG data URI） */
+export interface FormCaptcha {
+  captcha_id: string;
+  image: string;
+}
 
 // eslint-disable-next-line @typescript-eslint/no-namespace
 export namespace FlowTypes {/* C1 卡补：FlowSummary/FlowDetail/RunRecord */}
