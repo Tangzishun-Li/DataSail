@@ -31,11 +31,11 @@ import {
 } from './routeNames';
 import {LoginScreen} from '../screens/auth/LoginScreen';
 import {SettingsScreen} from '../screens/settings/SettingsScreen';
-import {
-  DashboardPlaceholder,
-  FlowsPlaceholder,
-  MonitorPlaceholder,
-} from '../screens/PlaceholderScreens';
+import {FlowsPlaceholder} from '../screens/PlaceholderScreens';
+/* B1 接线（卡内已报备的最小跨属主编辑）：工作台/监控占位屏换实屏 + 监控角标 */
+import {DashboardScreen} from '../screens/dashboard/DashboardScreen';
+import {MonitorScreen} from '../screens/monitor/MonitorScreen';
+import {MonitorTabBadge} from '../screens/monitor/MonitorTabBadge';
 import type {AuthPhase} from '../screens/auth/loginLogic';
 
 /* ---------------- 类型 ---------------- */
@@ -100,6 +100,8 @@ function tabScreenOptions({
         <Text style={[styles.tabGlyph, {color, fontSize: size * 0.8}]}>
           {meta.glyph}
         </Text>
+        {/* B1：监控 Tab 未读角标（只读展示，拉取失败静默隐藏） */}
+        {route.name === TAB_MONITOR ? <MonitorTabBadge /> : null}
       </View>
     ),
   };
@@ -186,12 +188,12 @@ export function RootNavigator({
               <Tabs.Navigator screenOptions={tabScreenOptions}>
                 <Tabs.Screen
                   name={TAB_DASHBOARD}
-                  component={DashboardPlaceholder}
+                  component={DashboardScreen}
                 />
                 <Tabs.Screen name={TAB_FLOWS} component={FlowsPlaceholder} />
                 <Tabs.Screen
                   name={TAB_MONITOR}
-                  component={MonitorPlaceholder}
+                  component={MonitorScreen}
                 />
                 <Tabs.Screen name={TAB_SETTINGS} component={SettingsBound} />
               </Tabs.Navigator>
