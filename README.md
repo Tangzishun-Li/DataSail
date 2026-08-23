@@ -6,7 +6,7 @@
 
 - 官网：`website/index.html`（随 Run16 落地）
 - 源码：[https://github.com/Tangzishun-Li/DataSail](https://github.com/Tangzishun-Li/DataSail)
-- 状态：开发迭代中 · 构建 ✅（pytest / tsc / vite build / Playwright 冒烟）· 版本 v1.4.0（统一版本口径见 docs/versioning.md）
+- 状态：开发迭代中 · 构建 ✅（pytest / tsc / vite build / Playwright 冒烟）· 版本 v1.4.1（统一版本口径见 docs/versioning.md）
 
 ## 功能矩阵
 

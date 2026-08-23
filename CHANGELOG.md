@@ -1,7 +1,16 @@
 # Changelog — DataSail 数帆
 
-> 版本号以 backend APP_VERSION 为单一来源（1.4.0），各端展示版本一律从后端读取，不在多处硬编码。
+> 版本号以 backend APP_VERSION 为单一来源（1.4.1），各端展示版本一律从后端读取，不在多处硬编码。
 > 变更记录按语义化版本组织（MAJOR.MINOR.PATCH），发布规范见 [docs/versioning.md](docs/versioning.md)。
+
+## [1.4.1] — 流程画布修复批次（便签底色 × 桌面拖放）
+
+> 2026-08-23 定档发布。对应 v1.4.0 之后合入 main 的两处流程编辑器根因修复。
+
+### Fixed
+
+- 便签节点纯黑底色：卡片容器误带硬编码深色底（bg-[#26262b]/95）盖掉 C9 预设色板 → 底色改取 NOTE_COLORS 同源配色（黄/粉/蓝/绿正常显示）
+- 桌面 App 节点库拖入画布失效：Tauri/wry 默认原生文件拖放处理器接管全部拖拽事件，HTML5 dataTransfer 无法到达 React Flow（浏览器正常、App 内拖不动）→ 主窗口 dragDropEnabled: false 关闭拦截
 
 ## [1.4.0] — P11 收集批次 × 铁律片段库 P1 × 桌面侧栏原型
 
