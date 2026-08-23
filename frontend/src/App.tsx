@@ -22,6 +22,7 @@ import CommandPalette from './components/CommandPalette'
 import type { PaletteNavItem } from './components/CommandPalette'
 import { nodeSearchActive } from './components/FlowCanvas'
 import { CardListSkeleton, CanvasSkeleton, TableSkeleton } from './components/Skeleton'
+import { useMediaQuery } from './lib/mobile'
 
 /* R2 路由级懒加载：每页独立 chunk（vite 按 import() 自动分包），首屏只下载当前页所需代码。
    各页面组件均为 default export；懒加载组件必须包在 <Suspense> 内（见下方 LazyRoute），否则白屏。 */
@@ -254,6 +255,128 @@ const NAV = [
   { to: '/iron-docs', label: '铁律', icon: <IconShield /> },
 ]
 
+/* M1 移动布局壳（<1024px）：汉堡按钮 → 左滑抽屉导航。
+   ≥1024px 桌面渲染路径一字不改（桌面零回归红线）；断点与 G1 窄窗口顶栏自适应衔接。 */
+function MobileNavDrawer({
+  open,
+  onClose,
+  navItems,
+  isAdmin,
+  onLogout,
+}: {
+  open: boolean
+  onClose: () => void
+  navItems: PaletteNavItem[]
+  isAdmin: boolean
+  onLogout: () => void
+}) {
+  return (
+    <>
+      {/* 遮罩：点按关闭 + 淡入淡出 */}
+      <div
+        className={`fixed inset-0 z-40 bg-black/45 transition-opacity duration-200 ${
+          open ? 'opacity-100' : 'pointer-events-none opacity-0'
+        }`}
+        onClick={onClose}
+        aria-hidden
+      />
+      {/* 左滑抽屉：全量 NAV + 管理员项 + 设置/登出；当前路由高亮 */}
+      <nav
+        className={`ds-mobile-drawer fixed inset-y-0 left-0 z-50 flex w-[280px] max-w-[85vw] flex-col border-r border-(--border) bg-(--bg1) shadow-xl transition-transform duration-200 ${
+          open ? 'translate-x-0' : '-translate-x-full'
+        }`}
+        aria-label="站内导航"
+        aria-hidden={!open}
+      >
+        {/* 抽屉头：品牌 + 关闭钮 */}
+        <div className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-(--border) px-4">
+          <Logo size={22} />
+          <span className="whitespace-nowrap text-[15px] font-bold tracking-wide text-(--text)">
+            DataSail <span className="font-normal text-(--text-3)">数帆</span>
+          </span>
+          <button
+            onClick={onClose}
+            className="-mr-2 ml-auto flex h-10 w-10 items-center justify-center rounded-full text-(--text-3) transition-colors hover:bg-(--bg3) hover:text-(--text)"
+            aria-label="关闭菜单"
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
+
+        {/* 导航列表：触控目标 ≥44px；激活项高亮 */}
+        <div className="min-h-0 flex-1 overflow-y-auto px-2 py-3">
+          {navItems.map((n) => (
+            <NavLink key={n.to} to={n.to} className={mobileDrawerLinkCls} onClick={onClose}>
+              {({ isActive }) => (
+                <>
+                  {n.icon}
+                  {n.label}
+                  {isActive && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />}
+                </>
+              )}
+            </NavLink>
+          ))}
+          {isAdmin && (
+            <>
+              <NavLink to="/users" className={mobileDrawerLinkCls} onClick={onClose}>
+                {({ isActive }) => (
+                  <>
+                    <IconUsers />
+                    用户管理
+                    {isActive && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />}
+                  </>
+                )}
+              </NavLink>
+              <NavLink to="/audit-logs" className={mobileDrawerLinkCls} onClick={onClose}>
+                {({ isActive }) => (
+                  <>
+                    <IconAudit />
+                    审计日志
+                    {isActive && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />}
+                  </>
+                )}
+              </NavLink>
+              <NavLink to="/sso-config" className={mobileDrawerLinkCls} onClick={onClose}>
+                {({ isActive }) => (
+                  <>
+                    <IconKey />
+                    SSO 配置
+                    {isActive && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />}
+                  </>
+                )}
+              </NavLink>
+            </>
+          )}
+        </div>
+
+        {/* 底部：设置 / 登出 */}
+        <div className="shrink-0 border-t border-(--border) px-2 py-2 pb-[max(env(safe-area-inset-bottom),8px)]">
+          <NavLink to="/settings" className={mobileDrawerLinkCls} onClick={onClose}>
+            {() => (
+              <>
+                <IconGear />
+                设置
+              </>
+            )}
+          </NavLink>
+          <button onClick={onLogout} className={`${mobileDrawerLinkCls} w-full`} type="button">
+            <IconLogout />
+            退出登录
+          </button>
+        </div>
+      </nav>
+    </>
+  )
+}
+
+/** 抽屉内链接样式：整行可点、高度 ≥44px、激活态 accent 底色 */
+const mobileDrawerLinkCls = ({ isActive }: { isActive: boolean }) =>
+  `flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2 text-[14px] font-medium transition-colors ${
+    isActive ? 'bg-(--accent-soft) text-(--text)' : 'text-(--text-2) hover:bg-(--bg3) hover:text-(--text)'
+  }`
+
 /* 当前登录用户 + 角色徽标（登录态提示；资料更新后经 ME_UPDATED_EVENT 即时刷新） */
 function UserChip() {
   const [me, setMeState] = useState(getMe())
@@ -352,6 +475,24 @@ function Layout() {
   // 问题10：进入流程编辑器后隐藏全局 TAB（沉浸式编辑，避免误点跳转丢失编辑内容）
   const inEditor = /^\/flows\/\d+/.test(location.pathname)
 
+  /* M1 移动布局壳：<1024px 时顶栏 tab 区与右侧操作区替换为汉堡钮 + 左滑抽屉；
+     ≥1024px 桌面 DOM 与交互保持 main 原样（isMobileNav=false 分支零改动）。 */
+  const isMobileNav = useMediaQuery('(max-width: 1023px)')
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  /* 抽屉打开锁 body scroll；路由跳转自动收起 */
+  useEffect(() => {
+    if (!drawerOpen) return
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = prev
+    }
+  }, [drawerOpen])
+  useEffect(() => {
+    setDrawerOpen(false)
+  }, [location.pathname])
+
+
   /* H1：⌘/Ctrl+K 全局唤起命令面板（编辑器内 F2/Ctrl+F 节点搜索开启期间让位——与
      nodeSearchActive 让位约定一致，两键互斥不冲突；开启时再按 ⌘K 即关闭） */
   useEffect(() => {
@@ -400,6 +541,34 @@ function Layout() {
     <div className="flex h-full flex-col">
       {/* 现代深色玻璃导航：毛玻璃 + 细边框，按 T1 令牌统一高度与间距 */}
       <header className="ds-glass relative z-20 flex h-[52px] shrink-0 items-center gap-1.5 border-b border-(--border) border-x-0 border-t-0 px-4 shadow-(--shadow-low)">
+        {isMobileNav ? (
+          /* M1：<1024px 顶栏 = 汉堡钮（inEditor 沉浸规则同样生效：编辑器内不显示入口）+ 品牌 + 铃铛 */
+          <>
+            {!inEditor && (
+              <button
+                onClick={() => setDrawerOpen(true)}
+                className="-ml-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-(--text) transition-colors hover:bg-(--bg3)"
+                aria-label="打开菜单"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden>
+                  <line x1="4" y1="6" x2="20" y2="6" />
+                  <line x1="4" y1="12" x2="20" y2="12" />
+                  <line x1="4" y1="18" x2="20" y2="18" />
+                </svg>
+              </button>
+            )}
+            <div className={`flex min-w-0 flex-1 items-center gap-2 ${inEditor ? '' : '-ml-1'}`}>
+              <Logo size={22} />
+              <span className="truncate text-[15px] font-bold tracking-wide text-(--text)">
+                DataSail <span className="font-normal text-(--text-3)">数帆</span>
+              </span>
+            </div>
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              <NotificationCenter />
+            </div>
+          </>
+        ) : (
+          <>
         <div className="mr-6 flex shrink-0 items-center gap-2.5">
           <Logo size={22} />
           <span className="whitespace-nowrap text-[15px] font-bold tracking-wide text-(--text)">
@@ -485,7 +654,22 @@ function Layout() {
             退出登录
           </button>
         </div>
+          </>
+        )}
       </header>
+      {/* M1：移动抽屉导航（<1024px 才可达——汉堡钮只在移动分支渲染；桌面不挂载）。
+          管理员项（users/audit-logs）由抽屉内部渲染（含桌面独有的 /sso-config），此处剔除避免重复 */}
+      {isMobileNav && (
+        <MobileNavDrawer
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          navItems={paletteNavItems.filter(
+            (n) => n.to !== '/settings' && n.to !== '/users' && n.to !== '/audit-logs',
+          )}
+          isAdmin={!!me?.is_admin}
+          onLogout={logout}
+        />
+      )}
       {aboutOpen && <AboutDialog onClose={() => setAboutOpen(false)} />}
       {/* H1：全局 ⌘K 命令面板（登录态任意页面；编辑器内节点搜索开启期间不弹出） */}
       {paletteOpen && <CommandPalette navItems={paletteNavItems} onClose={() => setPaletteOpen(false)} />}
