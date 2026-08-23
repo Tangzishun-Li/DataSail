@@ -9,7 +9,6 @@
 
 import React from 'react';
 import {
-  Pressable,
   StyleSheet,
   Text,
   TextInput,
@@ -19,10 +18,11 @@ import {
 import type {PublicFormField} from '../../../api/types';
 import {
   renderKindOf,
-  type AddressValue,
   type AnswerValue,
 } from '../formLogic';
-import {colors, radius, spacing, touch, type as typeToken} from '../../../theme';
+import {OptionRow} from './OptionRow';
+import {RatingStars} from './RatingStars';
+import {colors, radius, spacing, type as typeToken} from '../../../theme';
 
 export interface FieldRendererProps {
   field: PublicFormField;
@@ -94,42 +94,6 @@ function BaseInput(p: BaseInputProps): React.JSX.Element {
       accessibilityLabel={p.accessibilityLabel}
       testID={`field-input-${p.accessibilityLabel ?? ''}`}
     />
-  );
-}
-
-/** 单选/多选共用的可点选行（≥44dp 触控目标） */
-function OptionRow({
-  label,
-  selected,
-  multi,
-  disabled,
-  onToggle,
-}: {
-  label: string;
-  selected: boolean;
-  multi: boolean;
-  disabled: boolean;
-  onToggle: () => void;
-}): React.JSX.Element {
-  return (
-    <Pressable
-      onPress={onToggle}
-      disabled={disabled}
-      accessibilityRole={multi ? 'checkbox' : 'radio'}
-      accessibilityState={{checked: selected}}
-      testID="form-option-row"
-      style={({pressed}) => [
-        styles.optionRow,
-        selected && styles.optionRowSelected,
-        pressed && !disabled && styles.optionRowPressed,
-      ]}>
-      <View style={[styles.checkDot, selected && styles.checkDotOn]}>
-        {selected ? <Text style={styles.checkGlyph}>{multi ? '✓' : '●'}</Text> : null}
-      </View>
-      <Text style={[styles.optionLabel, selected && styles.optionLabelSel]}>
-        {label}
-      </Text>
-    </Pressable>
   );
 }
 
@@ -287,31 +251,17 @@ export function FormFieldRenderer(p: FieldRendererProps): React.JSX.Element | nu
       );
 
     case 'rating': {
-      const rMin = cfg.min !== undefined ? Number(cfg.min) : 1;
-      const rMax = cfg.max !== undefined ? Number(cfg.max) : 5;
       const current = typeof value === 'number' ? value : Number(value) || 0;
-      const stars = Array.from({length: rMax - rMin + 1}, (_, i) => rMin + i);
       return (
         <FieldShell field={field} error={error}>
-          <View style={styles.ratingRow}>
-            {stars.map(n => (
-              <Pressable
-                key={n}
-                onPress={() => onChange(n)}
-                disabled={locked}
-                accessibilityRole="button"
-                accessibilityLabel={`${field.label} ${n}`}
-                testID="form-rating-star"
-                style={styles.starBtn}>
-                <Text style={[styles.starIcon, n <= current && styles.starIconOn]}>
-                  ★
-                </Text>
-              </Pressable>
-            ))}
-            {current > 0 ? (
-              <Text style={styles.ratingNum}>{current}</Text>
-            ) : null}
-          </View>
+          <RatingStars
+            value={current}
+            min={cfg.min}
+            max={cfg.max}
+            disabled={locked}
+            label={field.label}
+            onChange={onChange}
+          />
         </FieldShell>
       );
     }
@@ -413,75 +363,5 @@ const styles = StyleSheet.create({
     ...typeToken.caption,
     color: colors.danger,
     marginTop: spacing.xs + 2,
-  },
-  optionRow: {
-    minHeight: touch.minTarget,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-    borderRadius: radius.button,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.card,
-    paddingHorizontal: spacing.md,
-    marginBottom: spacing.sm,
-  },
-  optionRowSelected: {
-    borderColor: colors.primary,
-    backgroundColor: colors.bg,
-  },
-  optionRowPressed: {
-    opacity: 0.85,
-  },
-  checkDot: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    borderWidth: 1.5,
-    borderColor: colors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  checkDotOn: {
-    borderColor: colors.primary,
-    backgroundColor: colors.primary,
-  },
-  checkGlyph: {
-    color: '#ffffff',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  optionLabel: {
-    ...typeToken.body,
-    color: colors.text,
-    flexShrink: 1,
-  },
-  optionLabelSel: {
-    color: colors.primary,
-    fontWeight: '600',
-  },
-  ratingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-    minHeight: touch.minTarget,
-  },
-  starBtn: {
-    width: 44,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  starIcon: {
-    fontSize: 30,
-    color: colors.border,
-  },
-  starIconOn: {
-    color: '#f59e0b',
-  },
-  ratingNum: {
-    ...typeToken.body,
-    color: colors.textSub,
-    marginLeft: spacing.sm,
   },
 });

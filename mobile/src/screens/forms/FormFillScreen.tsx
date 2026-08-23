@@ -33,12 +33,12 @@ import {
   buildSubmissionAnswers,
   initAnswers,
   makeNonce,
-  validateAll,
   visibleRenderableFields,
   renderKindOf,
   type AnswerMap,
   type ErrorMap,
 } from './formLogic';
+import {validateAll} from './formValidate';
 import {FormFieldRenderer} from './components/FormFieldRenderer';
 
 export interface FormFillScreenProps {

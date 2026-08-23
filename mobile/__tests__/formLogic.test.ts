@@ -10,10 +10,9 @@ import {
   isFieldVisible,
   makeNonce,
   renderKindOf,
-  validateAll,
-  validateField,
   visibleRenderableFields,
 } from '../src/screens/forms/formLogic';
+import {validateAll, validateField} from '../src/screens/forms/formValidate';
 import type {PublicFormField, PublicFormDefinition} from '../src/api/types';
 
 function f(p: Partial<PublicFormField> & {id: string}): PublicFormField {
