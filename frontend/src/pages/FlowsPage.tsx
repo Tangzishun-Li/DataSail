@@ -1017,7 +1017,7 @@ export default function FlowsPage() {
               </>
             }
           />
-          {/* 搜索横条：sticky 跟随页头（桌面搜索在筛选行内，此处独立渲染） */}
+          {/* 搜索横条：sticky 跟随页头（桌面搜索在筛选行内，此处独立渲染）；16px 防 iOS 聚焦缩放 */}
           <div className="sticky top-[52px] z-30 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--bg1)_88%,transparent)] px-3 py-2 backdrop-blur-xl">
             <input
               inputMode="search"
@@ -1025,7 +1025,8 @@ export default function FlowsPage() {
               placeholder="搜索流程…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              className="w-full text-base!"
+              style={{ fontSize: 16 }}
+              className="input w-full"
             />
           </div>
         </>

@@ -598,7 +598,7 @@ export default function ApiKeysPage() {
       {/* M3 手机形态：新建/编辑 Key 表单卡（单列、输入 16px 防缩放；桌面保持 sm:grid-cols-5 紧凑行） */}
       {isMobile ? (
         <form onSubmit={submit} className="card mb-4 flex flex-col gap-3 rounded-[14px] p-4">
-          <input className="input text-base!" placeholder="Key 名称（必填）" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
+          <input style={{ fontSize: 16 }} className="input" placeholder="Key 名称（必填）" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
           <div className="flex items-center gap-1.5" data-testid="run35d-scope-mode">
             {(['single', 'multi'] as const).map((m) => (
               <button
@@ -633,11 +633,12 @@ export default function ApiKeysPage() {
               optionLabels={{ ...Object.fromEntries(flows.map((f) => [String(f.id), `#${f.id} ${f.name}`])) }}
             />
           )}
-          <input className="input text-base!" type="number" min={1} inputMode="numeric" placeholder="每分钟限流" value={form.rate_limit_per_minute} onChange={(e) => setForm({ ...form, rate_limit_per_minute: Number(e.target.value) })} />
-          <input className="input text-base!" type="datetime-local" value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} />
+          <input style={{ fontSize: 16 }} className="input" type="number" min={1} inputMode="numeric" placeholder="每分钟限流" value={form.rate_limit_per_minute} onChange={(e) => setForm({ ...form, rate_limit_per_minute: Number(e.target.value) })} />
+          <input style={{ fontSize: 16 }} className="input" type="datetime-local" value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} />
           <input
             data-testid="run29e-allow-ips-input"
-            className="input text-base!"
+            style={{ fontSize: 16 }}
+            className="input"
             placeholder="来源 IP 白名单（逗号分隔，留空 = 不限）"
             value={form.allow_ips}
             onChange={(e) => setForm({ ...form, allow_ips: e.target.value })}

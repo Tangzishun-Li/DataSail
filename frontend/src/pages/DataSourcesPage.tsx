@@ -977,7 +977,8 @@ export default function DataSourcesPage() {
             <input
               data-testid="ds-search"
               inputMode="search"
-              className="min-w-0 flex-1 text-base!"
+              style={{ fontSize: 16 }}
+              className="input min-w-0 flex-1"
               placeholder="搜索数据源名称…"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
