@@ -1,12 +1,18 @@
 /**
- * A1 冒烟测试：App 壳可渲染且品牌文案为 DataSail。
+ * A3 单测：App 壳挂载导航后仍可渲染。
+ * 导航库由 jest.setup.js 的「最小行为模拟器」整体替换（Screen 的 children()/
+ * component 被真实调用，与真库语义一致），因此这里断言的是真实组件树：
+ *   - booting：品牌文案 + 检查登录状态提示
+ *   - anonymous：AuthStack 里的 Login 表单（服务器地址/用户名/密码/登录按钮）
  */
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import App from '../App';
+import {RootNavigator} from '../src/navigation/RootNavigator';
 
 type JsonNode = {
   children?: JsonNode[] | string[];
+  props?: {testID?: string; label?: string};
 } | null | undefined;
 
 function collectText(node: JsonNode | string | undefined, out: string[]): void {
@@ -22,13 +28,88 @@ function collectText(node: JsonNode | string | undefined, out: string[]): void {
   }
 }
 
-test('app shell renders and shows the DataSail brand text', async () => {
+function findTestId(
+  node: JsonNode,
+  testID: string,
+): JsonNode {
+  if (node == null || Array.isArray(node) === true) {
+    return null;
+  }
+  if (node.props?.testID === testID) {
+    return node;
+  }
+  if (Array.isArray(node.children)) {
+    for (const c of node.children as JsonNode[]) {
+      const hit = findTestId(c, testID);
+      if (hit) {
+        return hit;
+      }
+    }
+  }
+  return null;
+}
+
+async function textsOf(el: React.ReactElement): Promise<string[]> {
   let renderer!: ReactTestRenderer.ReactTestRenderer;
   await ReactTestRenderer.act(async () => {
-    renderer = ReactTestRenderer.create(<App />);
+    renderer = ReactTestRenderer.create(el);
   });
-
+  // 等异步 bootstrap（resolveInitialAuthPhase）落定，避免卸载时撞 act 警告
+  await ReactTestRenderer.act(async () => {
+    await new Promise<void>(res => setTimeout(res, 0));
+  });
   const texts: string[] = [];
   collectText(renderer.toJSON() as unknown as JsonNode, texts);
-  expect(texts).toContain('DataSail');
+  await ReactTestRenderer.act(async () => {
+    renderer.unmount();
+  });
+  return texts;
+}
+
+describe('App 壳（导航模拟器下的真实树）', () => {
+  it('默认启动渲染品牌文案；bootstrap 完成后落在登录表单（默认无 token）', async () => {
+    const texts = await textsOf(<App />);
+    expect(texts).toContain('DataSail');
+    // 默认 AsyncStorage 无 token → resolveInitialAuthPhase 落 anonymous → 登录表单
+    const joined = texts.join('\n');
+    expect(joined).toContain('服务器地址');
+    expect(joined).toContain('登 录');
+  });
+
+  it('anonymous 阶段经 RootNavigator 渲染出登录表单字段', async () => {
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(
+        <RootNavigator initialPhase="anonymous" />,
+      );
+    });
+    const texts: string[] = [];
+    collectText(renderer.toJSON() as unknown as JsonNode, texts);
+    const joined = texts.join('\n');
+    expect(joined).toContain('DataSail'); // 登录屏品牌区
+    expect(joined).toContain('服务器地址');
+    expect(joined).toContain('用户名');
+    expect(joined).toContain('密码');
+    expect(texts.some(t => t.includes('登'))).toBe(true); // 「登 录」按钮
+    renderer.unmount();
+  });
+
+  it('authenticated 阶段渲染底部四 Tab 占位屏（工作台/流程/监控）', async () => {
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(
+        <RootNavigator initialPhase="authenticated" />,
+      );
+    });
+    const texts: string[] = [];
+    collectText(renderer.toJSON() as unknown as JsonNode, texts);
+    const joined = texts.join('\n');
+    expect(joined).toContain('工作台');
+    expect(joined).toContain('流程');
+    expect(joined).toContain('监控');
+    expect(joined).toContain('我的');
+    // M1 接管说明可见
+    expect(joined).toContain('C1 卡');
+    renderer.unmount();
+  });
 });

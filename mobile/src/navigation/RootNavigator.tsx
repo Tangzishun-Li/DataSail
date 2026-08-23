@@ -1,0 +1,222 @@
+/**
+ * DataSail 移动端 — 导航壳（A3，架构 §3）
+ *
+ * 结构：
+ *   RootStack
+ *     ├─ Auth      → AuthStack ─── Login
+ *     └─ MainTabs  → 底部四 Tab：Dashboard | Flows | Monitor | Settings
+ *
+ * 登录态判定（架构 §3）：启动 getToken → me() 校验 → 有效进 MainTabs /
+ * 失效清 token 进 AuthStack；运行期任意请求 401 → authEvents 订阅回调切回 AuthStack。
+ * 路由名冻结：02-轨道文本.md §4.3（见 routeNames.ts）。
+ */
+
+import React, {useEffect, useRef, useState} from 'react';
+import {StyleSheet, Text, View} from 'react-native';
+import {NavigationContainer} from '@react-navigation/native';
+import {createNativeStackNavigator} from '@react-navigation/native-stack';
+import {createBottomTabNavigator} from '@react-navigation/bottom-tabs';
+
+import {authEvents} from '../api/client';
+import {EmptyState} from '../components/EmptyState';
+import {colors, spacing} from '../theme';
+import {resolveInitialAuthPhase} from './authGate';
+import {
+  ROUTE_LOGIN,
+  ROUTE_MAIN_TABS,
+  TAB_DASHBOARD,
+  TAB_FLOWS,
+  TAB_MONITOR,
+  TAB_SETTINGS,
+} from './routeNames';
+import {LoginScreen} from '../screens/auth/LoginScreen';
+import {SettingsScreen} from '../screens/settings/SettingsScreen';
+import {
+  DashboardPlaceholder,
+  FlowsPlaceholder,
+  MonitorPlaceholder,
+} from '../screens/PlaceholderScreens';
+import type {AuthPhase} from '../screens/auth/loginLogic';
+
+/* ---------------- 类型 ---------------- */
+
+/** AuthStack 参数表 */
+export type AuthStackParamList = {
+  [ROUTE_LOGIN]: undefined;
+};
+
+/** 根栈参数表 */
+export type RootParamList = {
+  Auth: undefined;
+  [ROUTE_MAIN_TABS]: undefined;
+};
+
+/** 底部四 Tab 参数表 */
+export type MainTabParamList = {
+  [TAB_DASHBOARD]: undefined;
+  [TAB_FLOWS]: undefined;
+  [TAB_MONITOR]: undefined;
+  [TAB_SETTINGS]: undefined;
+};
+
+const RootStack = createNativeStackNavigator<RootParamList>();
+const AuthNav = createNativeStackNavigator<AuthStackParamList>();
+const Tabs = createBottomTabNavigator<MainTabParamList>();
+
+export interface RootNavigatorProps {
+  /** 测试注入：跳过真实 bootstrap（jest 环境无原生模块） */
+  initialPhase?: AuthPhase;
+}
+
+/* ---------------- 底部 Tab 元数据（首版文字符号图标，不引入图标库） ---------------- */
+
+const TAB_META: Record<keyof MainTabParamList, {label: string; glyph: string}> =
+  {
+    [TAB_DASHBOARD]: {label: '工作台', glyph: '▦'},
+    [TAB_FLOWS]: {label: '流程', glyph: '❏'},
+    [TAB_MONITOR]: {label: '监控', glyph: '◉'},
+    [TAB_SETTINGS]: {label: '我的', glyph: '☺'},
+  };
+
+function tabScreenOptions({
+  route,
+}: {
+  route: {name: string};
+}): {
+  headerShown: boolean;
+  tabBarActiveTintColor: string;
+  tabBarInactiveTintColor: string;
+  tabBarLabel: string;
+  tabBarIcon: (p: {color: string; size: number}) => React.JSX.Element;
+} {
+  const meta = TAB_META[route.name as keyof MainTabParamList];
+  return {
+    headerShown: false,
+    tabBarActiveTintColor: colors.primary,
+    tabBarInactiveTintColor: colors.textSub,
+    tabBarLabel: meta.label,
+    tabBarIcon: ({color, size}) => (
+      <View style={styles.tabGlyphBox}>
+        <Text style={[styles.tabGlyph, {color, fontSize: size * 0.8}]}>
+          {meta.glyph}
+        </Text>
+      </View>
+    ),
+  };
+}
+
+/* ---------------- 主组件 ---------------- */
+
+export function RootNavigator({
+  initialPhase,
+}: RootNavigatorProps): React.JSX.Element {
+  const [phase, setPhase] = useState<AuthPhase>(initialPhase ?? 'booting');
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  // 启动分流：token 有无 + me() 校验（测试可注入跳过）
+  useEffect(() => {
+    if (initialPhase) {
+      setPhase(initialPhase);
+      return;
+    }
+    let alive = true;
+    resolveInitialAuthPhase().then(p => {
+      if (alive) {
+        setPhase(p);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [initialPhase]);
+
+  // 401 全局拦截（架构 §3）：清登录态回 AuthStack（Toast 提示由各屏 ErrorView 承担文案）
+  useEffect(() => {
+    if (phase !== 'authenticated') {
+      return;
+    }
+    const off = authEvents.onLogout(() => {
+      if (mounted.current) {
+        setPhase('anonymous');
+      }
+    });
+    return off;
+  }, [phase]);
+
+  if (phase === 'booting') {
+    return (
+      <View style={styles.bootBox}>
+        <EmptyState emoji="⏳" title="DataSail" hint="正在检查登录状态…" />
+      </View>
+    );
+  }
+
+  const onAuthenticated = () => setPhase('authenticated');
+  const onSignedOut = () => setPhase('anonymous');
+
+  // 每次渲染重建绑定组件：闭包捕获最新的 phase 切换回调
+  const LoginBound = (): React.JSX.Element => (
+    <LoginScreen onAuthenticated={onAuthenticated} />
+  );
+  const SettingsBound = (): React.JSX.Element => (
+    <SettingsScreen onSignedOut={onSignedOut} />
+  );
+
+  return (
+    <NavigationContainer>
+      <RootStack.Navigator screenOptions={{headerShown: false}}>
+        {phase === 'anonymous' ? (
+          <RootStack.Screen name="Auth">
+            {(): React.JSX.Element => (
+              <AuthNav.Navigator>
+                <AuthNav.Screen name={ROUTE_LOGIN} component={LoginBound} />
+              </AuthNav.Navigator>
+            )}
+          </RootStack.Screen>
+        ) : (
+          <RootStack.Screen name={ROUTE_MAIN_TABS}>
+            {(): React.JSX.Element => (
+              <Tabs.Navigator screenOptions={tabScreenOptions}>
+                <Tabs.Screen
+                  name={TAB_DASHBOARD}
+                  component={DashboardPlaceholder}
+                />
+                <Tabs.Screen name={TAB_FLOWS} component={FlowsPlaceholder} />
+                <Tabs.Screen
+                  name={TAB_MONITOR}
+                  component={MonitorPlaceholder}
+                />
+                <Tabs.Screen name={TAB_SETTINGS} component={SettingsBound} />
+              </Tabs.Navigator>
+            )}
+          </RootStack.Screen>
+        )}
+      </RootStack.Navigator>
+    </NavigationContainer>
+  );
+}
+
+const styles = StyleSheet.create({
+  bootBox: {
+    flex: 1,
+    backgroundColor: colors.bg,
+    justifyContent: 'center',
+    paddingVertical: spacing.xl * 2,
+  },
+  tabGlyphBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tabGlyph: {
+    fontWeight: '600',
+  },
+});
+
+export default RootNavigator;
