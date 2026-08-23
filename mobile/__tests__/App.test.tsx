@@ -94,7 +94,7 @@ describe('App 壳（导航模拟器下的真实树）', () => {
     renderer.unmount();
   });
 
-  it('authenticated 阶段渲染底部四 Tab 占位屏（工作台/流程/监控）', async () => {
+  it('authenticated 阶段渲染四 Tab：B1/C1 实屏（工作台宫格/监控 chips/流程域）+ 我的', async () => {
     let renderer!: ReactTestRenderer.ReactTestRenderer;
     await ReactTestRenderer.act(async () => {
       renderer = ReactTestRenderer.create(
@@ -104,12 +104,17 @@ describe('App 壳（导航模拟器下的真实树）', () => {
     const texts: string[] = [];
     collectText(renderer.toJSON() as unknown as JsonNode, texts);
     const joined = texts.join('\n');
-    expect(joined).toContain('工作台');
+    // 底部 Tab 标签
     expect(joined).toContain('流程');
-    expect(joined).toContain('监控');
     expect(joined).toContain('我的');
-    // M1 接管回归：流程 Tab 已由 C1 真实屏接管，占位文案不得再出现
+    // M1 接管回归：流程 Tab 已由 C1 真实屏接管，占位文案不得再出现（INTEG-M 合并双方断言）
     expect(joined).not.toContain('C1 卡');
+    // B1 已接管（2026-08-24）：工作台=统计宫格，监控=筛选 chips；
+    // 宫格数值/运行列表依赖后端数据，测试环境无后端 → 兜底「--」与空态可见
+    expect(joined).toContain('流程数');
+    expect(joined).toContain('待处理通知');
+    expect(joined).toContain('全部'); // 监控屏「全部」chip
+    expect(joined).toContain('--'); // 四宫格空数据兜底（B1 验收项）
     renderer.unmount();
   });
 });

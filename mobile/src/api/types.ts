@@ -126,12 +126,17 @@ export interface FlowDSL {
 }
 
 /**
- * 运行记录行。来源: backend/app/routers/runs.py:99-114 _row() 序列化字段全量。
+ * 运行记录行（唯一权威定义）。来源: backend/app/routers/runs.py:99-114 `_row()`
+ * 序列化字段全量（列表与详情共用该序列化）。
+ * INTEG-M 合并说明：C1 与 B1 各自落了同形状定义（RunRecord/RunRow），
+ * 此处合一为 RunRecord，B1 消费方（api/monitor.ts、monitor/dashboard 屏）走下方类型别名。
  * status ∈ ok/error/rate_limited/cancelled/running（runs.py:203,391-396 状态口径）。
+ * source ∈ open/debug/schedule/webhook/rerun/share（stats.py:28 SOURCE_ORDER）。
  */
 export interface RunRecord {
   id: number;
   flow_id: number | null;
+  /** W5：列表 join Flow 取名（runs.py:233-234）；无流程（孤儿运行）为空串 */
   flow_name: string;
   version: string | null;
   api_key_id: number | null;
@@ -142,8 +147,12 @@ export interface RunRecord {
   row_count: number | null;
   params_keys: string[];
   has_snapshot: boolean;
+  /** naive UTC ISO 串（无时区后缀），客户端用 parseServerTime 解析 */
   created_at: string | null;
 }
+
+/** B1 域消费别名（api/monitor.ts + monitor/dashboard 屏用名）。与 RunRecord 同一形状。 */
+export type RunRow = RunRecord;
 
 /** 运行历史列表分页响应。来源: backend/app/routers/runs.py:315-318 {"items","total"}。 */
 export interface RunListResponse {
@@ -164,4 +173,105 @@ export interface DebugRunResponse {
   node_status: Record<string, string> | null;
   node_errors: Record<string, unknown> | null;
   error: string | null;
+}
+
+/* ================================================================== */
+/* B1 域类型（工作台+监控）— 逐字段核对 backend 源码（轨道文本 §4.2）    */
+/* ================================================================== */
+
+/**
+ * 监控总览 summary 块。
+ * 来源: backend/app/routers/stats.py:164-171 —— runs/success/failed/rate_limited/
+ * success_rate(0~1)/avg_duration_ms；空窗口 success_rate=0。
+ */
+export interface StatsSummary {
+  runs: number;
+  success: number;
+  failed: number;
+  rate_limited: number;
+  success_rate: number;
+  avg_duration_ms: number;
+}
+
+/**
+ * 单日统计点（overview.daily）。
+ * 来源: backend/app/routers/stats.py:132-141 —— date 为 Asia/Shanghai 自然日 ISO；
+ * 无数据日期补零连续（stats.py:127-129）。
+ */
+export interface DailyStatPoint {
+  date: string;
+  runs: number;
+  success: number;
+  failed: number;
+  rate_limited: number;
+  avg_duration_ms: number;
+}
+
+/**
+ * Top 流程聚合行。
+ * 来源: backend/app/routers/stats.py:144-158 —— 按 (runs, failures) 降序截 Top 10；
+ * flow_name 缺失回退 `#<flow_id>`（stats.py:125）。
+ */
+export interface TopFlowStat {
+  flow_id: number;
+  flow_name: string;
+  runs: number;
+  failures: number;
+  /** 0~1，四位小数（stats.py:151） */
+  success_rate: number;
+  avg_duration_ms: number;
+}
+
+/**
+ * 来源分布行（Run58-E 状态细分）。
+ * 来源: backend/app/routers/stats.py:174-183 —— 固定顺序 SOURCE_ORDER
+ * （open/debug/schedule/webhook/rerun/share，stats.py:28）；running 计入 runs
+ * 不进成败桶（stats.py:87-94）。
+ */
+export interface SourceStat {
+  source: string;
+  runs: number;
+  ok: number;
+  failed: number;
+  rate_limited: number;
+}
+
+/**
+ * GET /api/stats/overview 响应。
+ * 来源: backend/app/routers/stats.py:41-184 stats_overview()；
+ * days 白名单 {1,7,14,30,90}（stats.py:31 ALLOWED_DAYS，越界 422）。
+ */
+export interface StatsOverview {
+  days: number;
+  window_start: string;
+  window_end: string;
+  summary: StatsSummary;
+  daily: DailyStatPoint[];
+  top_flows: TopFlowStat[];
+  sources: SourceStat[];
+}
+
+/**
+ * 站内通知行。
+ * 来源: backend/app/routers/notifications.py:64-74 `_row()` —— read 由
+ * read_at 非空推导（notifications.py:72）。
+ */
+export interface NotificationRow {
+  id: number;
+  kind: string;
+  title: string;
+  body: string;
+  flow_id: number | null;
+  schedule_id: number | null;
+  read: boolean;
+  created_at: string | null;
+}
+
+/**
+ * 通知列表响应（游标分页）。
+ * 来源: backend/app/routers/notifications.py:116-118 —— has_more 取 limit+1 判截断。
+ */
+export interface NotificationListResponse {
+  items: NotificationRow[];
+  has_more: boolean;
 }

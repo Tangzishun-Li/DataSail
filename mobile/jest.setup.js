@@ -45,6 +45,8 @@ const mockMakeNavigatorModule = () => {
 
 jest.mock('@react-navigation/native', () => ({
   NavigationContainer: props => (props ? props.children : null) ?? null,
+  // B1 追加（卡内报备的最小 mock 扩展）：Dashboard「全部›」跳监控 Tab 消费
+  useNavigation: () => ({navigate: jest.fn()}),
 }));
 jest.mock('@react-navigation/native-stack', () =>
   mockMakeNavigatorModule(),
