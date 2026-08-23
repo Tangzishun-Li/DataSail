@@ -67,6 +67,7 @@ import type {
   FlowStats,
   ScheduleImportResult,
 } from '../types'
+import { isIOSDevice } from '../lib/mobile'
 
 const TOKEN_KEY = 'datasail_token'
 
@@ -672,12 +673,7 @@ export const dataSourceApi = {
       throw new ApiError(res.status, detail)
     }
     const blob = await res.blob()
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'datasources.json'
-    a.click()
-    URL.revokeObjectURL(url)
+    await downloadFileCompat(blob, 'datasources.json')
   },
   /** 导入数据源定义 JSON（接受 export 形状或 {datasources:[...]}）：逐条重建、名称冲突加「（导入）」后缀、密码不落库 */
   importDatasources: (payload: unknown) =>
@@ -747,7 +743,7 @@ export const filesApi = {
       }
       throw new ApiError(res.status, detail)
     }
-    triggerBlobDownload(await res.blob(), filename)
+    await downloadFileCompat(await res.blob(), filename)
   },
   /** Run53-B：批量 zip 下载——POST ids → zip blob 触发浏览器下载；count/skipped 走响应头（body 是二进制没法带 JSON） */
   batchDownload: async (ids: number[]) => {
@@ -771,7 +767,7 @@ export const filesApi = {
     const blob = await res.blob()
     const count = Number(res.headers.get('x-download-count') ?? 0)
     const skipped = Number(res.headers.get('x-download-skipped') ?? 0)
-    triggerBlobDownload(blob, `files-${count}.zip`)
+    await downloadFileCompat(blob, `files-${count}.zip`)
     return { count, skipped }
   },
 }
@@ -784,6 +780,38 @@ export function triggerBlobDownload(blob: Blob, filename: string) {
   a.download = filename
   a.click()
   URL.revokeObjectURL(url)
+}
+
+/**
+ * M4 全站统一下载入口（下载兼容层，轨道 §四契约 / 架构 §P4 iOS 分级策略）：
+ * - 非 iOS：走现有 triggerBlobDownload 原路径（a[download]），行为与 main 完全一致；
+ * - iOS Safari 对 blob+a[download] 兼容差（打开新标签而非弹保存框）：
+ *   Web Share Level 2 可用时弹系统分享面板（可存到「文件」App / 转发），否则兜底 window.open 新标签。
+ * - 失败抛错由调用方 toast；分享面板点「取消」（AbortError）视为用户主动放弃，不报错。
+ * 注意：分享面板持有 file 引用期间不能 revoke objectURL，兜底路径同样交由浏览器会话结束回收。
+ */
+export async function downloadFileCompat(blob: Blob, filename: string): Promise<void> {
+  if (!isIOSDevice()) {
+    triggerBlobDownload(blob, filename)
+    return
+  }
+  const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' })
+  let canShare = false
+  try {
+    canShare = typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })
+  } catch {
+    canShare=false // 个别实现 canShare 抛错时按不支持处理
+  }
+  if (canShare) {
+    try {
+      await navigator.share({ files: [file] })
+      return
+    } catch (err) {
+      // 用户在分享面板点「取消」不是错误（AbortError）；其余异常继续走兜底而不是让下载直接失败
+      if ((err as DOMException)?.name === 'AbortError') return
+    }
+  }
+  window.open(URL.createObjectURL(blob), '_blank')
 }
 
 /** E4：AI 辅助生成流程（自然语言 → DSL，OpenAI 兼容接口；未配置时后端 501） */
@@ -939,12 +967,7 @@ export const flowApi = {
       throw new ApiError(res.status, detail)
     }
     const blob = await res.blob()
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `${name || 'flow'}.flow.json`
-    a.click()
-    URL.revokeObjectURL(url)
+    await downloadFileCompat(blob, `${name || 'flow'}.flow.json`)
   },
   /** 导入流程包：multipart 上传，返回 {flow, warnings, assets}；Run57-A：assets 为恢复的配套资产计数 */
   import: (file: File) => {
@@ -1019,12 +1042,7 @@ export const flowApi = {
       flows: parts,
     }
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `flows-batch-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.json`
-    a.click()
-    URL.revokeObjectURL(url)
+    await downloadFileCompat(blob, `flows-batch-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.json`)
   },
   /** 生成/替换只读分享链接（返回 token 明文，仅此一次；expiresDays: 1/7/30/90/365 或 null=长期有效，缺省后端 7 天；
    *  accessCode: 可选访问码 ≤32 字符，空白/缺省 = 不设，明文只发这一次、服务端只存 sha256；

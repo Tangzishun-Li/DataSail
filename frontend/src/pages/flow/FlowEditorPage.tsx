@@ -14,7 +14,7 @@ import TemplatePickerModal from '../../components/TemplatePickerModal'
 import type { TemplatePick } from '../../components/TemplatePickerModal'
 import VersionHistoryModal from '../../components/VersionHistoryModal'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../../components/ui'
-import { aiApi, ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, scheduleApi, testcaseApi, triggerBlobDownload, webhookApi } from '../../api/client'
+import { aiApi, ApiError, clearToken, dataSourceApi, downloadFileCompat, flowApi, openApiUrl, runsApi, scheduleApi, testcaseApi, webhookApi } from '../../api/client'
 import type { WebhookInfo, TestCaseRun } from '../../api/client'
 import RunDetailDrawer from '../../components/RunDetailDrawer'
 import AiExplainDialog from '../../components/AiExplainDialog'
@@ -5247,7 +5247,7 @@ function WebhookDialog({
       const res = await webhookApi.exportCsv(flowId)
       const rows = Number(res.headers.get('x-datasail-export-rows') ?? 0)
       const truncated = res.headers.get('x-datasail-export-truncated') === 'true'
-      triggerBlobDownload(await res.blob(), `webhook_deliveries_${flowId}.csv`)
+      await downloadFileCompat(await res.blob(), `webhook_deliveries_${flowId}.csv`)
       toast.success(truncated ? `已导出 ${rows} 条投递记录（超出上限已截断）` : `已导出 ${rows} 条投递记录`)
     } catch (e: any) {
       toast.error(e.message || '导出失败，请稍后再试')

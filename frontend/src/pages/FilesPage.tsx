@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { filesApi, getMe } from '../api/client'
 import EmptyState from '../components/EmptyState'
+import { ActionSheet } from '../components/ActionSheet'
+import { BatchActionBar } from '../components/BatchActionBar'
+import { CardGrid } from '../components/CardGrid'
+import { MobilePageHeader } from '../components/MobilePageHeader'
 import { CardListSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal } from '../components/ui'
+import { useIsMobile } from '../lib/mobile'
 import { StaggerRows } from '../lib/motion'
 import { toast } from '../lib/toast'
 import { fmtTime } from '../lib/time'
@@ -47,6 +52,29 @@ function RefBadge({ count }: { count: number }) {
     <span data-testid="file-ref-badge" data-refs={0} className="badge inline-flex shrink-0 items-center gap-1">
       <span className="h-1.5 w-1.5 rounded-full bg-[#3a3a41]" />
       未引用
+    </span>
+  )
+}
+
+/** M4 手机形态：扩展名三色类型图标（xlsx=绿 / csv=蓝 / xlsm=紫，沿用现有状态色 token 口径） */
+const FILE_ICON_STYLES: Record<string, { fg: string; bg: string; label: string }> = {
+  xlsx: { fg: '#4ade80', bg: 'color-mix(in srgb, #4ade80 14%, transparent)', label: 'XLSX' },
+  xls: { fg: '#4ade80', bg: 'color-mix(in srgb, #4ade80 14%, transparent)', label: 'XLS' },
+  csv: { fg: 'var(--text-info, #60a5fa)', bg: 'color-mix(in srgb, #60a5fa 14%, transparent)', label: 'CSV' },
+  xlsm: { fg: '#c084fc', bg: 'color-mix(in srgb, #c084fc 16%, transparent)', label: 'XLSM' },
+}
+function fileIconStyle(ext: string) {
+  return FILE_ICON_STYLES[ext] ?? { fg: 'var(--text-3)', bg: 'var(--bg-hover)', label: (ext.replace('.', '') || 'FILE').toUpperCase() }
+}
+function FileIcon({ name }: { name: string }) {
+  const s = fileIconStyle(extOf(name))
+  return (
+    <span
+      aria-hidden
+      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] text-[9px] font-bold tracking-wide"
+      style={{ color: s.fg, background: s.bg }}
+    >
+      {s.label.length > 4 ? s.label.slice(0, 4) : s.label}
     </span>
   )
 }
@@ -360,6 +388,265 @@ export default function FilesPage() {
     } finally {
       setBatchDownloading(false)
     }
+  }
+
+  /* ---------- M4 手机形态：卡片网格 + 点卡 ActionSheet + 勾选批量模式（架构 §6.4 信息架构） ---------- */
+  const isMobile = useIsMobile()
+  // 批量模式：页头「批量」进入；BatchActionBar ✕ / 「完成」退出并清空勾选
+  const [batchMode, setBatchMode] = useState(false)
+  // 点卡弹出的操作菜单（预览/下载/重命名/替换/删除——与桌面行内按钮同批 handler）
+  const [sheetFile, setSheetFile] = useState<FileAsset | null>(null)
+  // 替换上传走全局隐藏 input（ActionSheet 关闭后文件选择器仍需知道替换目标）
+  const [replaceReq, setReplaceReq] = useState<{ f: FileAsset } | null>(null)
+  const replaceInputRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (replaceReq) replaceInputRef.current?.click()
+  }, [replaceReq])
+
+  /** ActionSheet 动作表：与桌面表格行内按钮一一对应 */
+  const sheetActions = (f: FileAsset) => [
+    { label: '预览', onSelect: () => openPreview(f) },
+    { label: '下载', onSelect: () => downloadOne(f) },
+    {
+      label: '重命名',
+      onSelect: () => {
+        setRenaming(f)
+        setRenameValue(f.filename)
+      },
+    },
+    { label: `替换上传（${extOf(f.filename) || '同扩展名'}）`, disabled: replacingId !== null, onSelect: () => setReplaceReq({ f }) },
+    { label: '删除', danger: true, onSelect: () => confirmDelete(f) },
+  ]
+
+  /** 统计 chips 横滚条（手机）：文件数 / 总占用 / 无引用（管理员且有孤儿时 chip 可点直达清理确认） */
+  const statChips = (
+    <div data-testid="files-stat-chips" className="mb-3 flex gap-2 overflow-x-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <span className="flex shrink-0 items-baseline gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-card)] px-3 py-1.5">
+        <span data-testid="file-stats-count" className="tnum text-[15px] font-bold leading-none text-[var(--text)]">{stats ? stats.count : '-'}</span>
+        <span className="text-[11px] text-[var(--text-3)]">文件数</span>
+      </span>
+      <span className="flex shrink-0 items-baseline gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-card)] px-3 py-1.5">
+        <span data-testid="file-stats-bytes" className="tnum text-[15px] font-bold leading-none text-[var(--text)]">{stats ? fmtSize(stats.total_bytes) : '-'}</span>
+        <span className="text-[11px] text-[var(--text-3)]">总占用</span>
+      </span>
+      {isAdmin && stats && stats.orphan_count > 0 ? (
+        <button
+          type="button"
+          data-testid="files-mobile-cleanup-chip"
+          onClick={() => setConfirmCleanup(true)}
+          className="flex shrink-0 cursor-pointer items-baseline gap-1.5 rounded-full border border-[#f87171]/40 bg-[color-mix(in_srgb,#f87171_10%,transparent)] px-3 py-1.5"
+        >
+          <span data-testid="file-stats-orphans" className="tnum text-[15px] font-bold leading-none text-[#fca5a5]">{stats.orphan_count}</span>
+          <span className="text-[11px] text-[#fca5a5]">无引用 · 清理</span>
+        </button>
+      ) : (
+        <span className="flex shrink-0 items-baseline gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-card)] px-3 py-1.5">
+          <span data-testid="file-stats-orphans" className={'tnum text-[15px] font-bold leading-none ' + (stats && stats.orphan_count > 0 ? 'text-[#fca5a5]' : 'text-[var(--text)]')}>
+            {stats ? stats.orphan_count : '-'}
+          </span>
+          <span className="text-[11px] text-[var(--text-3)]">无引用</span>
+        </span>
+      )}
+    </div>
+  )
+
+  /** 文件卡（手机）：类型图标 + 文件名 + 大小/日期 + 引用徽标；批量模式点击=勾选，普通模式点击=操作菜单 */
+  const renderCard = (f: FileAsset) => {
+    const checked = selected.has(f.id)
+    return (
+      <button
+        key={f.id}
+        type="button"
+        data-testid={`file-card-${f.id}`}
+        aria-pressed={batchMode ? checked : undefined}
+        onClick={() => (batchMode ? toggleSelect(f.id) : setSheetFile(f))}
+        className="relative flex cursor-pointer flex-col gap-2 rounded-[14px] border border-[var(--border)] bg-[var(--bg-card)] p-3 text-left transition-colors duration-150 active:bg-[var(--bg-hover)] motion-reduce:transition-none"
+      >
+        {batchMode && (
+          <span
+            aria-hidden
+            className={
+              'absolute right-2 top-2 flex h-[22px] w-[22px] items-center justify-center rounded-full border ' +
+              (checked ? 'border-transparent bg-[var(--accent)]' : 'border-[var(--border-strong)]')
+            }
+          >
+            {checked && (
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+                <path d="M1.5 5L4 7.5L8.5 2.5" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            )}
+          </span>
+        )}
+        <div className="flex items-start gap-2.5 pr-1">
+          <FileIcon name={f.filename} />
+          <div className="min-w-0 flex-1 pt-0.5">
+            <div className="truncate font-mono text-[12px] leading-snug text-[var(--text)]" title={f.filename}>
+              {f.filename}
+            </div>
+            <div className="tnum mt-1 text-[11px] text-[var(--text-3)]">
+              {fmtSize(f.size)} · {fmtTime(f.created_at)}
+            </div>
+          </div>
+        </div>
+        <RefBadge count={f.ref_count ?? 0} />
+      </button>
+    )
+  }
+
+  const exitBatchMode = () => {
+    setBatchMode(false)
+    setSelected(new Set())
+  }
+
+  /* 手机形态（<768px）：页头 + 统计 chips 横滚 + 文件卡网格 + 点卡 ActionSheet + 勾选批量条（架构 §6.4）。
+     桌面渲染路径在下方原样保留——≥768px DOM 与 main 完全一致（P5 移动 DOM 仅手机视口挂载）。 */
+  if (isMobile) {
+    return (
+      <div className="mx-auto w-full px-3 pb-24 pt-2">
+        <MobilePageHeader
+          title="文件资产"
+          subtitle={batchMode ? `已选 ${selected.size} 个文件` : '上传入口在流程编辑器的 excel_source 节点'}
+          actions={
+            batchMode ? (
+              <button
+                type="button"
+                data-testid="files-mobile-batch-done"
+                onClick={exitBatchMode}
+                className="flex h-9 cursor-pointer items-center rounded-full bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] px-3.5 text-[12px] font-medium text-[var(--text-info)]"
+              >
+                完成
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="files-mobile-batch-btn"
+                disabled={items.length === 0}
+                onClick={() => setBatchMode(true)}
+                title="批量勾选后可打包下载 zip 或删除"
+                className="flex h-9 cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] px-3.5 text-[12px] text-[var(--text-2)] disabled:opacity-40"
+              >
+                ⇅ 批量
+              </button>
+            )
+          }
+        />
+
+        {statChips}
+
+        {/* Run49-A 同款搜索/排序（复用桌面 state 与 handler，仅布局收窄） */}
+        {(items.length > 0 || debouncedQuery.trim()) && (
+          <div className="mb-3 flex items-center gap-2">
+            <div className="relative min-w-0 flex-1">
+              <svg
+                aria-hidden="true"
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+                width="12"
+                height="12"
+                viewBox="0 0 16 16"
+                fill="none"
+              >
+                <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+                <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+              <input
+                data-testid="files-search-input"
+                className="input w-full pl-7 text-[16px]"
+                placeholder="搜索文件名…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') clearSearch()
+                }}
+              />
+              {query && (
+                <button
+                  type="button"
+                  data-testid="files-search-clear"
+                  onClick={clearSearch}
+                  title="清空搜索"
+                  aria-label="清空搜索"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                >
+                  <svg width="10" height="10" viewBox="0 0 9 9" fill="none">
+                    <path d="M2 2L7 7M7 2L2 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                  </svg>
+                </button>
+              )}
+            </div>
+            <FileSortBar sort={sort} onToggle={onSortToggle} />
+          </div>
+        )}
+
+        {loading && items.length === 0 ? (
+          <CardListSkeleton count={4} />
+        ) : loadError && items.length === 0 ? (
+          <LoadError message={`文件列表加载失败：${loadError}`} onRetry={load} />
+        ) : items.length === 0 ? (
+          debouncedQuery.trim() ? (
+            <EmptyState
+              dataTestId="file-search-empty"
+              title="没有找到匹配的文件"
+              description={`没有文件名包含「${debouncedQuery.trim()}」的文件，换个关键词试试。`}
+              action={
+                <button type="button" className="btn" onClick={clearSearch}>
+                  清空搜索
+                </button>
+              }
+            />
+          ) : (
+            <EmptyState
+              title="还没有文件资产"
+              description="在流程编辑器的 Excel/CSV 节点属性面板上传 .xlsx / .xlsm / .csv 文件后，会出现在这里。"
+            />
+          )
+        ) : (
+          <>
+            <CardGrid>{items.map(renderCard)}</CardGrid>
+            {/* M4：替换上传的全局隐藏 input（点卡 ActionSheet → 选择器；nonce 对象保证同文件可重复选择） */}
+            <input
+              ref={replaceInputRef}
+              type="file"
+              className="hidden"
+              data-testid={`file-replace-input-${replaceReq?.f.id ?? ''}`}
+              accept={replaceReq ? extOf(replaceReq.f.filename) : undefined}
+              onChange={(e) => {
+                const req = replaceReq
+                setReplaceReq(null)
+                if (req) onPickReplace(req.f, e)
+              }}
+            />
+          </>
+        )}
+
+        {sheetFile && (
+          <ActionSheet open onClose={() => setSheetFile(null)} title={sheetFile.filename} actions={sheetActions(sheetFile)} />
+        )}
+
+        {/* Run53-B/51-D：批量模式浮底操作条——下载 zip / 删除（删除走既有 ConfirmDialog 二次确认） */}
+        {batchMode && selected.size > 0 && (
+          <BatchActionBar count={selected.size} onClose={exitBatchMode}>
+            <button
+              data-testid="file-batch-download-btn"
+              className="btn btn-primary min-h-[36px] flex-1 px-3 py-1.5 text-[12px]"
+              disabled={batchDownloading}
+              onClick={downloadBatch}
+              title="批量下载勾选的文件（zip 打包，原文件名保存）"
+            >
+              {batchDownloading ? '打包中…' : '下载 zip'}
+            </button>
+            <button
+              data-testid="file-batch-delete-btn"
+              className="btn btn-danger min-h-[36px] flex-1 px-3 py-1.5 text-[12px]"
+              disabled={batchDeleting}
+              onClick={() => setConfirmBatch(true)}
+              title="批量删除勾选的文件（被流程引用的将跳过并提示）"
+            >
+              {batchDeleting ? '删除中…' : '删除'}
+            </button>
+          </BatchActionBar>
+        )}
+      </div>
+    )
   }
 
   return (
