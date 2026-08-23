@@ -525,12 +525,14 @@ function NoteCard({
     <div
       data-note-collapsed={collapsed ? 'true' : 'false'}
       data-node-disabled={disabled ? 'true' : undefined}
-      className={`ds-node-card relative rounded-[12px] border bg-[#26262b]/95 ${selected ? 'ds-node-select' : 'ds-node-enter'} ${
+      className={`ds-node-card relative rounded-[12px] border ${selected ? 'ds-node-select' : 'ds-node-enter'} ${
         data.leaving ? 'ds-node-leave' : ''
       }`}
       style={{
         width,
         height: collapsed ? NOTE_COLLAPSED_H : undefined,
+        // C9：底色来自预设色板（NOTE_COLORS），文字/边框同源配色；此前误用深色卡片底导致「纯黑便签」
+        backgroundColor: c.bg,
         // Run21-D：禁用便签半透明
         ...(disabled ? { opacity: 0.45 } : {}),
         ...(selected
