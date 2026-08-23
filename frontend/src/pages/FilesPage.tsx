@@ -498,6 +498,186 @@ export default function FilesPage() {
     setSelected(new Set())
   }
 
+  /* M4：共享弹层（预览/重命名/删除确认/清理确认/批量删除确认）——两种形态共用同一组 JSX。
+     必须在两个 return 之前定义，保证手机早退分支同样渲染这些弹层。 */
+  const overlays = (
+    <>
+      {/* 预览弹窗：前 5 行解析结果（与属性面板同款表格） */}
+      {previewFile && (
+        <Modal title={`预览：${previewFile.filename}`} width={640} onClose={() => setPreviewFile(null)}>
+          {preview ? (
+            <div>
+              <div className="mb-2 text-[11px] text-[var(--text-3)]">
+                前 {preview.records.length} 行 · 共 {preview.total} 行
+                {previewFile.sheet_names?.length ? ` · Sheet: ${previewFile.sheet_names[0]}` : ''}
+              </div>
+              <div className="overflow-x-auto rounded-md border border-[var(--border)]">
+                <table className="tbl !text-[10px]">
+                  <thead>
+                    <tr>
+                      {preview.schema.map((c) => (
+                        <th key={c.name}>{c.name}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {preview.records.map((r, i) => (
+                      <tr key={i}>
+                        {preview.schema.map((c) => (
+                          <td key={c.name} className="max-w-[90px] truncate font-mono">
+                            {r[c.name] === null || r[c.name] === undefined ? '' : String(r[c.name])}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : previewErr ? (
+            <div className="text-[12px] text-[#fca5a5]">{previewErr}</div>
+          ) : (
+            <TableSkeleton rows={4} cols={4} />
+          )}
+        </Modal>
+      )}
+
+      {/* Run50-B 重命名弹窗：内联编辑 + 重名提示（允许保存）；扩展名改动由后端 422 拦截 */}
+      {renaming && (
+        <Modal title={`重命名文件：${renaming.filename}`} width={440} onClose={() => setRenaming(null)}>
+          <div className="mb-2 text-[12px] text-[var(--text-3)]">
+            只改展示名，文件内容与引用它的流程均不受影响。扩展名须与原文件一致
+            （{extOf(renaming.filename) || '(原扩展名)'}）。
+          </div>
+          {(() => {
+            const dup = renameValue.trim() !== renaming.filename && items.some((x) => x.id !== renaming.id && x.filename === renameValue.trim())
+            return dup ? (
+              <div className="mb-2 rounded-md border border-[#fbbf24]/40 bg-[color-mix(in_srgb,#fbbf24_8%,transparent)] px-2.5 py-1.5 text-[11px] text-[#fbbf24]">
+                已有同名文件（重名允许，但列表上会难以区分，建议换个名字）
+              </div>
+            ) : null
+          })()}
+          <input
+            data-testid="file-rename-input"
+            className="input w-full"
+            value={renameValue}
+            autoFocus
+            onChange={(e) => setRenameValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') submitRename()
+              if (e.key === 'Escape') setRenaming(null)
+            }}
+            placeholder="输入新文件名"
+          />
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" className="btn px-3 py-1.5 text-[12px]" onClick={() => setRenaming(null)}>
+              取消
+            </button>
+            <button
+              type="button"
+              data-testid="file-rename-confirm"
+              className="btn btn-primary px-3 py-1.5 text-[12px]"
+              disabled={renameBusy || !renameValue.trim()}
+              onClick={submitRename}
+            >
+              {renameBusy ? '保存中…' : '保存'}
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {/* 删除确认：先查引用（O5），有引用时红色警示列出流程，显式确认后才强制删除 */}
+      {deleting && (
+        <ConfirmDialog
+          title="删除文件"
+          message={
+            refsLoading ? (
+              <div className="py-2">
+                <div className="mb-2 text-xs text-[var(--text-3)]">正在查询引用该文件的流程…</div>
+                <TableSkeleton rows={2} cols={3} />
+              </div>
+            ) : refs && refs.total > 0 ? (
+              <div>
+                <div className="mb-2 text-[12px] leading-relaxed text-[#fca5a5]">
+                  文件「{deleting.filename}」被 <b>{refs.total}</b> 个流程的 excel_source 节点引用，
+                  删除后这些流程将无法运行：
+                </div>
+                <ul className="max-h-40 space-y-1 overflow-y-auto">
+                  {refs.flows.map((f) => (
+                    <li
+                      key={f.id}
+                      className="code-chip block truncate rounded-md border border-[var(--border)] px-2 py-1 font-mono text-[12px] text-[#fca5a5]"
+                    >
+                      #{f.id} {f.name}
+                    </li>
+                  ))}
+                </ul>
+                <div className="mt-2 text-[11px] text-[var(--text-3)]">确认后将以「强制删除」执行（仅文件，流程与引用配置保留）。</div>
+              </div>
+            ) : (
+              <span>
+                删除文件「{deleting.filename}」？没有被任何流程引用，删除后不可恢复。
+              </span>
+            )
+          }
+          confirmText={refs && refs.total > 0 ? '强制删除' : '删除'}
+          danger
+          onConfirm={() => remove(deleting)}
+          onClose={() => {
+            setDeleting(null)
+            setRefs(null)
+          }}
+        />
+      )}
+
+      {/* Run48-E 批量清理二次确认：提示无引用文件数量，确认后清并刷新 */}
+      {confirmCleanup && stats && (
+        <ConfirmDialog
+          title="清理无引用文件"
+          message={
+            <span className="text-[12px] leading-relaxed text-[var(--text-2)]">
+              将批量删除 <b className="text-[#fca5a5]">{stats.orphan_count}</b> 个没有被任何流程引用的文件
+              {isAdmin ? '（全量：含所有用户的无引用文件）' : ''}，删除后不可恢复。
+            </span>
+          }
+          confirmText="确认清理"
+          danger
+          onConfirm={cleanup}
+          onClose={() => setConfirmCleanup(false)}
+        />
+      )}
+
+      {/* Run51-D 批量删除二次确认：列出将删文件名（前 5 个）+ 因引用被跳过的数量提示；
+       * 被引用文件默认跳过（不做 force），由用户对其单独走单删确认——结果明细见 toast */}
+      {confirmBatch && selectedItems.length > 0 && (
+        <ConfirmDialog
+          title={`批量删除文件（${selectedItems.length}）`}
+          message={
+            <span className="text-[12px] leading-relaxed text-[var(--text-2)]">
+              将删除 <b className="text-[#fca5a5]">{batchDeletable.length}</b> 个未被引用的文件：
+              {batchNames.map((n) => (
+                <span key={n} className="code-chip mx-0.5 inline-block truncate rounded-md border border-[var(--border)] px-1.5 py-0.5 font-mono text-[11px]">
+                  {n}
+                </span>
+              ))}
+              {batchDeletable.length > 5 && <span className="ml-1 text-[var(--text-3)]">等 {batchDeletable.length} 个</span>}
+              {batchSkippedRef > 0 && (
+                <span className="mt-1 block text-[#fbbf24]">
+                  另有 {batchSkippedRef} 个被流程引用的文件将被跳过（可在列表中对其单独确认删除）。
+                </span>
+              )}
+              ，删除后不可恢复。
+            </span>
+          }
+          confirmText="确认删除"
+          danger
+          onConfirm={batchDelete}
+          onClose={() => setConfirmBatch(false)}
+        />
+      )}
+    </>
+  )
+
   /* 手机形态（<768px）：页头 + 统计 chips 横滚 + 文件卡网格 + 点卡 ActionSheet + 勾选批量条（架构 §6.4）。
      桌面渲染路径在下方原样保留——≥768px DOM 与 main 完全一致（P5 移动 DOM 仅手机视口挂载）。 */
   if (isMobile) {
@@ -645,6 +825,9 @@ export default function FilesPage() {
             </button>
           </BatchActionBar>
         )}
+
+        {/* 共享弹层：手机形态同样渲染（与桌面同一组 JSX） */}
+        {overlays}
       </div>
     )
   }
@@ -898,179 +1081,8 @@ export default function FilesPage() {
         </div>
       )}
 
-      {/* 预览弹窗：前 5 行解析结果（与属性面板同款表格） */}
-      {previewFile && (
-        <Modal title={`预览：${previewFile.filename}`} width={640} onClose={() => setPreviewFile(null)}>
-          {preview ? (
-            <div>
-              <div className="mb-2 text-[11px] text-[var(--text-3)]">
-                前 {preview.records.length} 行 · 共 {preview.total} 行
-                {previewFile.sheet_names?.length ? ` · Sheet: ${previewFile.sheet_names[0]}` : ''}
-              </div>
-              <div className="overflow-x-auto rounded-md border border-[var(--border)]">
-                <table className="tbl !text-[10px]">
-                  <thead>
-                    <tr>
-                      {preview.schema.map((c) => (
-                        <th key={c.name}>{c.name}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {preview.records.map((r, i) => (
-                      <tr key={i}>
-                        {preview.schema.map((c) => (
-                          <td key={c.name} className="max-w-[90px] truncate font-mono">
-                            {r[c.name] === null || r[c.name] === undefined ? '' : String(r[c.name])}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          ) : previewErr ? (
-            <div className="text-[12px] text-[#fca5a5]">{previewErr}</div>
-          ) : (
-            <TableSkeleton rows={4} cols={4} />
-          )}
-        </Modal>
-      )}
-
-      {/* Run50-B 重命名弹窗：内联编辑 + 重名提示（允许保存）；扩展名改动由后端 422 拦截 */}
-      {renaming && (
-        <Modal title={`重命名文件：${renaming.filename}`} width={440} onClose={() => setRenaming(null)}>
-          <div className="mb-2 text-[12px] text-[var(--text-3)]">
-            只改展示名，文件内容与引用它的流程均不受影响。扩展名须与原文件一致
-            （{extOf(renaming.filename) || '(原扩展名)'}）。
-          </div>
-          {(() => {
-            const dup = renameValue.trim() !== renaming.filename && items.some((x) => x.id !== renaming.id && x.filename === renameValue.trim())
-            return dup ? (
-              <div className="mb-2 rounded-md border border-[#fbbf24]/40 bg-[color-mix(in_srgb,#fbbf24_8%,transparent)] px-2.5 py-1.5 text-[11px] text-[#fbbf24]">
-                已有同名文件（重名允许，但列表上会难以区分，建议换个名字）
-              </div>
-            ) : null
-          })()}
-          <input
-            data-testid="file-rename-input"
-            className="input w-full"
-            value={renameValue}
-            autoFocus
-            onChange={(e) => setRenameValue(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') submitRename()
-              if (e.key === 'Escape') setRenaming(null)
-            }}
-            placeholder="输入新文件名"
-          />
-          <div className="mt-4 flex justify-end gap-2">
-            <button type="button" className="btn px-3 py-1.5 text-[12px]" onClick={() => setRenaming(null)}>
-              取消
-            </button>
-            <button
-              type="button"
-              data-testid="file-rename-confirm"
-              className="btn btn-primary px-3 py-1.5 text-[12px]"
-              disabled={renameBusy || !renameValue.trim()}
-              onClick={submitRename}
-            >
-              {renameBusy ? '保存中…' : '保存'}
-            </button>
-          </div>
-        </Modal>
-      )}
-
-      {/* 删除确认：先查引用（O5），有引用时红色警示列出流程，显式确认后才强制删除 */}
-      {deleting && (
-        <ConfirmDialog
-          title="删除文件"
-          message={
-            refsLoading ? (
-              <div className="py-2">
-                <div className="mb-2 text-xs text-[var(--text-3)]">正在查询引用该文件的流程…</div>
-                <TableSkeleton rows={2} cols={3} />
-              </div>
-            ) : refs && refs.total > 0 ? (
-              <div>
-                <div className="mb-2 text-[12px] leading-relaxed text-[#fca5a5]">
-                  文件「{deleting.filename}」被 <b>{refs.total}</b> 个流程的 excel_source 节点引用，
-                  删除后这些流程将无法运行：
-                </div>
-                <ul className="max-h-40 space-y-1 overflow-y-auto">
-                  {refs.flows.map((f) => (
-                    <li
-                      key={f.id}
-                      className="code-chip block truncate rounded-md border border-[var(--border)] px-2 py-1 font-mono text-[12px] text-[#fca5a5]"
-                    >
-                      #{f.id} {f.name}
-                    </li>
-                  ))}
-                </ul>
-                <div className="mt-2 text-[11px] text-[var(--text-3)]">确认后将以「强制删除」执行（仅文件，流程与引用配置保留）。</div>
-              </div>
-            ) : (
-              <span>
-                删除文件「{deleting.filename}」？没有被任何流程引用，删除后不可恢复。
-              </span>
-            )
-          }
-          confirmText={refs && refs.total > 0 ? '强制删除' : '删除'}
-          danger
-          onConfirm={() => remove(deleting)}
-          onClose={() => {
-            setDeleting(null)
-            setRefs(null)
-          }}
-        />
-      )}
-
-      {/* Run48-E 批量清理二次确认：提示无引用文件数量，确认后清并刷新 */}
-      {confirmCleanup && stats && (
-        <ConfirmDialog
-          title="清理无引用文件"
-          message={
-            <span className="text-[12px] leading-relaxed text-[var(--text-2)]">
-              将批量删除 <b className="text-[#fca5a5]">{stats.orphan_count}</b> 个没有被任何流程引用的文件
-              {isAdmin ? '（全量：含所有用户的无引用文件）' : ''}，删除后不可恢复。
-            </span>
-          }
-          confirmText="确认清理"
-          danger
-          onConfirm={cleanup}
-          onClose={() => setConfirmCleanup(false)}
-        />
-      )}
-
-      {/* Run51-D 批量删除二次确认：列出将删文件名（前 5 个）+ 因引用被跳过的数量提示；
-       * 被引用文件默认跳过（不做 force），由用户对其单独走单删确认——结果明细见 toast */}
-      {confirmBatch && selectedItems.length > 0 && (
-        <ConfirmDialog
-          title={`批量删除文件（${selectedItems.length}）`}
-          message={
-            <span className="text-[12px] leading-relaxed text-[var(--text-2)]">
-              将删除 <b className="text-[#fca5a5]">{batchDeletable.length}</b> 个未被引用的文件：
-              {batchNames.map((n) => (
-                <span key={n} className="code-chip mx-0.5 inline-block truncate rounded-md border border-[var(--border)] px-1.5 py-0.5 font-mono text-[11px]">
-                  {n}
-                </span>
-              ))}
-              {batchDeletable.length > 5 && <span className="ml-1 text-[var(--text-3)]">等 {batchDeletable.length} 个</span>}
-              {batchSkippedRef > 0 && (
-                <span className="mt-1 block text-[#fbbf24]">
-                  另有 {batchSkippedRef} 个被流程引用的文件将被跳过（可在列表中对其单独确认删除）。
-                </span>
-              )}
-              ，删除后不可恢复。
-            </span>
-          }
-          confirmText="确认删除"
-          danger
-          onConfirm={batchDelete}
-          onClose={() => setConfirmBatch(false)}
-        />
-      )}
+      {/* 共享弹层：预览/重命名/删除确认/清理确认/批量删除确认——定义见上方 overlays，两种形态共用同一组 JSX，桌面 DOM 不变 */}
+      {overlays}
     </div>
   )
 }
