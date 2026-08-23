@@ -83,8 +83,85 @@ export interface TwoFAVerifyRequest {
 }
 
 /* ------------------------------------------------------------------ */
-/* 其余域占位：由 C1/B1/B2/D1 各自核对 routers 源码后补类型（轨道文本 §4.2） */
+/* 流程域（C1 卡补，轨道文本 §4.2）                                      */
 /* ------------------------------------------------------------------ */
 
-// eslint-disable-next-line @typescript-eslint/no-namespace
-export namespace FlowTypes {/* C1 卡补：FlowSummary/FlowDetail/RunRecord */}
+/**
+ * 流程列表/详情行。来源: backend/app/schemas/__init__.py:634-655（FlowOut 全字段）
+ * + routers/flows.py:194-246 list_flows()（last_run_* 由 N3 聚合回填，无运行 = null）。
+ */
+export interface FlowSummary {
+  id: number;
+  name: string;
+  description: string;
+  current_version: string;
+  archived: boolean;
+  starred: boolean;
+  /** 开放端口下架开关。schemas/__init__.py:642 */
+  open_disabled: boolean;
+  tags: string[];
+  /** 软删除回收站时间戳（null = 正常）。schemas/__init__.py:646 */
+  deleted_at: string | null;
+  owner_id: number | null;
+  created_at: string | null;
+  updated_at: string | null;
+  /** 节点数（Flow.node_count 属性推导，schemas/__init__.py:651）。 */
+  node_count: number;
+  last_run_id: number | null;
+  last_run_status: string | null;
+  last_run_at: string | null;
+}
+
+/** DSL 节点摘要所需字段。来源: frontend/src/types.ts:30-45 FlowNode + types.ts:893-915 NODE_META。 */
+export interface FlowNodeRef {
+  id: string;
+  type: string;
+  label: string;
+}
+
+/** 流程画布 DSL。来源: frontend/src/types.ts:64-66 FlowDSL（nodes/edges 为校验核心键）。 */
+export interface FlowDSL {
+  nodes: FlowNodeRef[];
+  edges: {id?: string; source: string; target: string}[];
+}
+
+/**
+ * 运行记录行。来源: backend/app/routers/runs.py:99-114 _row() 序列化字段全量。
+ * status ∈ ok/error/rate_limited/cancelled/running（runs.py:203,391-396 状态口径）。
+ */
+export interface RunRecord {
+  id: number;
+  flow_id: number | null;
+  flow_name: string;
+  version: string | null;
+  api_key_id: number | null;
+  source: string | null;
+  status: string;
+  duration_ms: number | null;
+  error: string | null;
+  row_count: number | null;
+  params_keys: string[];
+  has_snapshot: boolean;
+  created_at: string | null;
+}
+
+/** 运行历史列表分页响应。来源: backend/app/routers/runs.py:315-318 {"items","total"}。 */
+export interface RunListResponse {
+  items: RunRecord[];
+  total: number;
+}
+
+/**
+ * 触发运行响应。来源: backend/app/routers/flows.py:1038-1202 debug_run()
+ * —— POST /api/flows/{id}/debug-run 为同步执行；200 体含 error 字段
+ * （K2：执行失败不抛 400，error 非空即业务失败）；409 = 同流程并发互斥
+ * （flows.py:1049-1055「该流程正在运行中」）。
+ */
+export interface DebugRunResponse {
+  run_id: number;
+  output: unknown;
+  duration_ms: number | null;
+  node_status: Record<string, string> | null;
+  node_errors: Record<string, unknown> | null;
+  error: string | null;
+}

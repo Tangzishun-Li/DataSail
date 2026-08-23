@@ -108,8 +108,8 @@ describe('App 壳（导航模拟器下的真实树）', () => {
     expect(joined).toContain('流程');
     expect(joined).toContain('监控');
     expect(joined).toContain('我的');
-    // M1 接管说明可见
-    expect(joined).toContain('C1 卡');
+    // M1 接管回归：流程 Tab 已由 C1 真实屏接管，占位文案不得再出现
+    expect(joined).not.toContain('C1 卡');
     renderer.unmount();
   });
 });
