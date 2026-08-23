@@ -10,6 +10,10 @@ import { toast } from '../lib/toast'
 import { StaggerRows } from '../lib/motion'
 import { cronHumanOrNull } from '../lib/cronHuman'
 import { getSchedulesSort, getSchedulesView, setSchedulesSort, setSchedulesView } from '../lib/prefs'
+import { useIsMobile } from '../lib/mobile'
+import { MobilePageHeader } from '../components/MobilePageHeader'
+import { BatchActionBar } from '../components/BatchActionBar'
+import { ActionSheet, type Action } from '../components/ActionSheet'
 import type { SchedulesSortKey, SchedulesSortPref } from '../lib/prefs'
 import { fmtTime } from '../lib/time'
 import type { FlowRun, ScheduleCalendar, ScheduleImportResult, ScheduleItem, ScheduleRun, ScheduleStats } from '../types'
@@ -629,9 +633,172 @@ function CronCell({ cron, tz }: { cron: string; tz?: string }) {
   )
 }
 
+/* ================= M2 手机形态：调度卡列表 + ActionSheet（数据/筛选/排序逻辑完全复用） ================= */
+
+/* 状态徽标：启用绿 / 暂停灰 / 自动暂停红（Run30-F 连续失败达阈值）——与桌面状态列同色 token */
+function SchedStateBadge({ s }: { s: ScheduleItem }) {
+  const autoPaused = !s.enabled && (s.consecutive_failures ?? 0) > 0
+  const cls = s.enabled ? 'badge-green' : autoPaused ? 'badge-red' : ''
+  const label = s.enabled ? '启用' : autoPaused ? '自动暂停' : '暂停'
+  return (
+    <span
+      className={`badge shrink-0 whitespace-nowrap ${cls}`}
+      title={autoPaused ? `连续失败 ${s.consecutive_failures} 次（阈值 ${s.auto_pause_threshold ?? 5}）已自动暂停` : undefined}
+    >
+      {label}
+    </span>
+  )
+}
+
+/* 下次运行行：蓝色时间徽标 + ⏭ 已跳过标记（与桌面同款视觉，窄屏换行展示） */
+function NextRunLine({ s }: { s: ScheduleItem }) {
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      <span className="text-[10px] text-[var(--text-3)]">下次</span>
+      {s.next_run_at ? (
+        <span className="badge badge-blue flex items-center gap-1.5 whitespace-nowrap">
+          <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+            <circle cx="8" cy="8" r="6.2" />
+            <path d="M8 4.6V8l2.4 1.6" />
+          </svg>
+          {fmtTime(s.next_run_at)}
+          {s.skip_next_run && (
+            <span data-testid={`schedule-skipped-${s.id}`} className="flex items-center gap-0.5 text-[var(--text-warn)]" title="已设置跳过下一次运行">
+              <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <path d="m4 5 8 7-8 7V5Z" />
+                <path d="m13 5 8 7-8 7V5Z" />
+              </svg>
+              已跳过
+            </span>
+          )}
+        </span>
+      ) : (
+        <span className="text-[12px] text-[var(--text-3)]">—</span>
+      )}
+    </div>
+  )
+}
+
+/* 调度卡：名称+状态 / 流程·cron·中文描述 / 下次运行+上次运行徽标；点卡片出 ActionSheet */
+function ScheduleCard({
+  s,
+  checked,
+  selectMode,
+  onCheck,
+  onOpenActions,
+}: {
+  s: ScheduleItem
+  checked: boolean
+  selectMode: boolean
+  onCheck: () => void
+  onOpenActions: () => void
+}) {
+  const desc = cronHumanOrNull(s.cron)
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      aria-label={`定时任务「${s.name}」，打开操作菜单`}
+      onClick={onOpenActions}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') onOpenActions()
+      }}
+      data-testid="schedule-card"
+      className={`card card-hover relative flex cursor-pointer flex-col gap-1.5 rounded-[14px] p-3 pl-[18px] active:scale-[0.99] ${
+        checked ? 'ring-2 ring-(--accent)' : ''
+      }`}
+    >
+      {/* 左侧状态色条（沿用现有 token 色，不发明新色） */}
+      <span
+        aria-hidden
+        className={`absolute inset-y-2 left-0 w-[5px] rounded-full ${
+          s.enabled ? 'bg-[var(--ok)]' : (s.consecutive_failures ?? 0) > 0 ? 'bg-[var(--danger)]' : 'bg-[var(--border-strong)]'
+        }`}
+      />
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-2">
+          {selectMode && (
+            <span
+              role="checkbox"
+              aria-checked={checked}
+              aria-label={checked ? `取消选择「${s.name}」` : `选择「${s.name}」`}
+              onClick={(e) => {
+                e.stopPropagation()
+                onCheck()
+              }}
+              className={`flex h-[22px] w-[22px] shrink-0 cursor-pointer items-center justify-center rounded-[6px] border transition-all duration-150 ${
+                checked
+                  ? 'border-[var(--accent)] bg-[var(--accent)] shadow-[0_0_8px_color-mix(in_srgb,var(--accent)_40%,transparent)]'
+                  : 'border-[var(--border-strong)] bg-[var(--bg-panel)]'
+              }`}
+              data-testid={`schedule-check-${s.id}`}
+            >
+              {checked && (
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="white" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 8.5l3.2 3.2L13 4.5" />
+                </svg>
+              )}
+            </span>
+          )}
+          <span className="min-w-0 truncate text-[14px] font-semibold text-[var(--text)]">{s.name}</span>
+        </span>
+        <SchedStateBadge s={s} />
+      </div>
+      <div className="min-w-0 truncate text-[11px] text-[var(--text-3)]">
+        {s.flow_name}
+        <span className="font-mono"> #{s.flow_id} · {s.version}</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--text-2)]">
+        <code className="code-chip font-mono text-[var(--text-info)]" title={`${s.cron} · 按 ${s.tz || 'Asia/Shanghai'} 解释`}>
+          {s.cron}
+        </code>
+        {desc && <span className="truncate text-[var(--text-3)]">{desc}</span>}
+      </div>
+      <div className="mt-0.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border)] pt-1.5">
+        <NextRunLine s={s} />
+        <LastRunCell s={s} onOpen={() => {}} />
+      </div>
+    </div>
+  )
+}
+
+/* 卡片操作菜单动作表（与桌面操作列一一对应；危险项标红） */
+function scheduleCardActions(
+  s: ScheduleItem,
+  busy: { runningId: number | null; updatingId: number | null; skipBusyId: number | null },
+  handlers: {
+    runNow: () => void
+    openRuns: () => void
+    openHistory: () => void
+    duplicate: () => void
+    openEdit: () => void
+    remove: () => void
+    toggleSkipNext: () => void
+    updateVersion: () => void
+  }
+): Action[] {
+  const acts: Action[] = [
+    { label: busy.runningId === s.id ? '立即运行中…' : '立即运行', onSelect: handlers.runNow },
+    { label: '最近运行', onSelect: handlers.openRuns },
+    { label: '历史', onSelect: handlers.openHistory },
+  ]
+  if (s.enabled) acts.push({ label: busy.skipBusyId === s.id ? '处理中…' : s.skip_next_run ? '取消跳过' : '跳过下次', onSelect: handlers.toggleSkipNext })
+  if (s.flow_latest_version && versionNum(s.flow_latest_version) > versionNum(s.version))
+    acts.push({ label: busy.updatingId === s.id ? '更新中…' : `更新版本 ${s.version} → ${s.flow_latest_version}`, onSelect: handlers.updateVersion })
+  acts.push(
+    { label: '复制调度', onSelect: handlers.duplicate },
+    { label: '编辑', onSelect: handlers.openEdit },
+    { label: '删除', danger: true, onSelect: handlers.remove },
+  )
+  return acts
+}
+
 export default function SchedulesPage() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
+  /* M2：手机形态分叉（渲染层 only，数据/筛选/分页逻辑完全共享） */
+  const isMobile = useIsMobile()
+  const [sheetFor, setSheetFor] = useState<ScheduleItem | null>(null)
   const [items, setItems] = useState<ScheduleItem[]>([])
   const [flows, setFlows] = useState<any[]>([])
   const [versions, setVersions] = useState<{ version: string }[]>([])
@@ -694,6 +861,7 @@ export default function SchedulesPage() {
       return cmp * sign
     })
   }, [items, sort])
+
 
   // 表单（新建 / 编辑共用）
   const [editing, setEditing] = useState<ScheduleItem | null>(null)
@@ -1333,6 +1501,758 @@ export default function SchedulesPage() {
 
   const modal = editing === null ? '创建定时任务' : `编辑定时任务「${editing.name}」`
 
+  /* M2：列表视图共享空态——搜索/筛选无结果 vs 全局空（手机卡列与桌面表格渲染同一份，避免双写漂移） */
+  const listEmptyState = filtering ? (
+    /* Run23-A：搜索/筛选无结果——提示匹配范围 + 一键清除（区别于「还没有定时任务」全局空态） */
+    <EmptyState
+      bare
+      compact
+      dataTestId="schedule-empty-filtered"
+      title="没有匹配的定时任务"
+      description={`${
+        debouncedQuery.trim()
+          ? `没有名称或关联流程匹配「${debouncedQuery.trim()}」的定时任务`
+          : '当前状态下没有定时任务'
+      }${
+        statusFilter !== 'all'
+          ? `（筛选：${statusFilter === 'enabled' ? '启用' : '暂停'}）`
+          : ''
+      }，换个关键词或筛选条件试试。`}
+      action={
+        <button onClick={clearFilter} className="btn btn-primary" data-testid="btn-clear-filter">
+          清除搜索和筛选
+        </button>
+      }
+    />
+  ) : (
+    <EmptyState
+      bare
+      compact
+      dataTestId="schedule-empty"
+      title="还没有定时任务"
+      description="先发布一个流程，再新建定时任务，让它按 cron 周期自动跑起来并记录运行历史。"
+      action={
+        <button onClick={openCreate} className="btn btn-primary" data-testid="btn-create-schedule">
+          新建定时任务
+        </button>
+      }
+      secondaryAction={
+        publishedFlows.length === 0 ? (
+          <button onClick={() => navigate('/flows')} className="btn" data-testid="btn-go-publish">
+            去发布流程
+          </button>
+        ) : undefined
+      }
+    />
+  )
+
+
+  /* M2：列表主体条件渲染链（共享空态 → 加载骨架 → 错误 → 手机卡列 / 日历 / 桌面表格）。
+     手机与桌面两个页面外壳渲染同一份，数据/筛选/排序逻辑零复制。 */
+  const schedulesListBody = (
+    <>
+        {/* M2：手机列表视图空态（搜索/筛选无结果 vs 全局空）——与桌面表格内空态共用同一份变量 */}
+        {isMobile && view === 'list' && !loading && !(error && items.length === 0) && items.length === 0 && (
+          <div className="-mt-2">{listEmptyState}</div>
+        )}
+
+        {loading && items.length === 0 ? (
+          <TableSkeleton rows={7} cols={8} />
+        ) : error && items.length === 0 ? (
+          <LoadError message={`定时任务列表加载失败：${error}`} onRetry={load} />
+        ) : isMobile && view === 'list' ? (
+          /* ---------- M2 手机形态：调度卡列表（数据/排序/筛选与桌面完全共享；批量走浮底操作条） ---------- */
+          <>
+            {sortedItems.length > 0 && (
+              <div className="mb-2.5 flex items-center justify-between gap-2" data-testid="mobile-list-meta">
+                <span className="text-[11px] text-[var(--text-3)]">
+                  共 {sortedItems.length} 个任务{sort?.key ? ' · 已排序' : ''}
+                </span>
+                <button
+                  type="button"
+                  data-testid="mobile-batch-toggle"
+                  onClick={() => (selected.size > 0 ? setSelected(new Set()) : undefined)}
+                  className={`flex h-9 items-center gap-1 rounded-full border px-3 text-[12px] transition-colors ${
+                    selected.size > 0
+                      ? 'border-[var(--accent)]/50 bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] text-[var(--text-info)]'
+                      : 'border-[var(--border)] bg-[var(--bg2)] text-[var(--text-2)]'
+                  }`}
+                  aria-label={selected.size > 0 ? '取消批量模式' : '进入批量选择'}
+                  title={selected.size > 0 ? '取消批量选择' : '批量选择任务'}
+                >
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                    {selected.size > 0 ? (
+                      <path d="M3 8.5l3.2 3.2L13 4.5" />
+                    ) : (
+                      <>
+                        <rect x="2.5" y="4.5" width="7" height="9" rx="1.5" />
+                        <path d="M6 4.5V3.6A1.6 1.6 0 0 1 7.6 2H12.4A1.6 1.6 0 0 1 14 3.6v7.3a1.6 1.6 0 0 1-1.6 1.6H11" />
+                      </>
+                    )}
+                  </svg>
+                  {selected.size > 0 ? '退出选择' : '选择'}
+                </button>
+              </div>
+            )}
+            <div className="grid grid-cols-1 gap-3 pb-24">
+              {sortedItems.map((s) => (
+                <ScheduleCard
+                  key={s.id}
+                  s={s}
+                  checked={selected.has(s.id)}
+                  selectMode={selected.size > 0}
+                  onCheck={() => toggleOne(s.id)}
+                  onOpenActions={() => setSheetFor(s)}
+                />
+              ))}
+            </div>
+            {/* 批量浮底条：勾选 ≥1 项时出现（动作与桌面批量工具栏一致） */}
+            {selected.size > 0 && (
+              <BatchActionBar count={selected.size} onClose={() => setSelected(new Set())}>
+                <button
+                  onClick={batchRunNow}
+                  disabled={batchBusy}
+                  className="btn btn-primary min-h-9 flex-1 px-2 py-1.5 text-[12px]"
+                  data-testid="btn-batch-run-now"
+                >
+                  {batchBusy && batchRunProgress ? `${batchRunProgress.done}/${batchRunProgress.total}` : `执行 ${selected.size}`}
+                </button>
+                <button onClick={() => batchToggle(true)} disabled={batchBusy} className="btn btn-ok px-2.5 py-1.5 text-[12px]">
+                  启用
+                </button>
+                <button onClick={() => batchToggle(false)} disabled={batchBusy} className="btn px-2.5 py-1.5 text-[12px]">
+                  暂停
+                </button>
+                <button onClick={() => setBatchDeleteOpen(true)} disabled={batchBusy} className="btn btn-danger px-2.5 py-1.5 text-[12px]">
+                  删除
+                </button>
+              </BatchActionBar>
+            )}
+            {/* 卡片操作菜单：与桌面操作列一一对应 */}
+            <ActionSheet
+              open={sheetFor !== null}
+              onClose={() => setSheetFor(null)}
+              title={sheetFor?.name}
+              actions={
+                sheetFor
+                  ? scheduleCardActions(
+                      sheetFor,
+                      { runningId, updatingId, skipBusyId },
+                      {
+                        runNow: () => void runNow(sheetFor),
+                        openRuns: () => void openRuns(sheetFor),
+                        openHistory: () => setHistoryFor(sheetFor),
+                        duplicate: () => void duplicate(sheetFor),
+                        openEdit: () => openEdit(sheetFor),
+                        remove: () => setDeleting(sheetFor),
+                        toggleSkipNext: () => void toggleSkipNext(sheetFor),
+                        updateVersion: () => void updateVersion(sheetFor),
+                      }
+                    )
+                  : []
+              }
+            />
+          </>
+        ) : view === 'calendar' ? (
+          /* ---------- Run43-E：日历视图（月历网格） ---------- */
+          <>
+            {calError && <LoadError compact message={`日历数据加载失败：${calError}`} onRetry={loadCalendar} />}
+            {items.length === 0 ? (
+              filtering ? (
+                <EmptyState
+                  bare
+                  compact
+                  dataTestId="schedule-empty-filtered"
+                  title="没有匹配的定时任务"
+                  description={`${
+                    debouncedQuery.trim()
+                      ? `没有名称或关联流程匹配「${debouncedQuery.trim()}」的定时任务`
+                      : '当前状态下没有定时任务'
+                  }${
+                    statusFilter !== 'all'
+                      ? `（筛选：${statusFilter === 'enabled' ? '启用' : '暂停'}）`
+                      : ''
+                  }，换个关键词或筛选条件试试。`}
+                  action={
+                    <button onClick={clearFilter} className="btn btn-primary" data-testid="btn-clear-filter">
+                      清除搜索和筛选
+                    </button>
+                  }
+                />
+              ) : (
+                <EmptyState
+                  bare
+                  compact
+                  dataTestId="schedule-empty"
+                  title="还没有定时任务"
+                  description="先发布一个流程，再新建定时任务，让它按 cron 周期自动跑起来并记录运行历史。"
+                  action={
+                    <button onClick={openCreate} className="btn btn-primary" data-testid="btn-create-schedule">
+                      新建定时任务
+                    </button>
+                  }
+                  secondaryAction={
+                    publishedFlows.length === 0 ? (
+                      <button onClick={() => navigate('/flows')} className="btn" data-testid="btn-go-publish">
+                        去发布流程
+                      </button>
+                    ) : undefined
+                  }
+                />
+              )
+            ) : (
+              <div data-testid="schedule-calendar" className="card rounded-[14px] p-4">
+                {/* 月历头部：跨月箭头 + 月份 + 回到本月（非本月时出现） */}
+                <div className="mb-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="calendar-prev"
+                    onClick={() => calShiftMonth(-1)}
+                    title="上一月"
+                    aria-label="上一月"
+                    className="btn btn-ghost px-2 py-1"
+                  >
+                    ‹
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="calendar-next"
+                    onClick={() => calShiftMonth(1)}
+                    title="下一月"
+                    aria-label="下一月"
+                    className="btn btn-ghost px-2 py-1"
+                  >
+                    ›
+                  </button>
+                  <span data-testid="calendar-month" className="min-w-[104px] text-center text-[14px] font-semibold text-[var(--text)]">
+                    {calMonthLabel}
+                    {calIsCurrentMonth && <span className="ml-1 text-[10px] font-normal text-[var(--text-3)]">本月</span>}
+                  </span>
+                  {!calIsCurrentMonth && (
+                    <button
+                      type="button"
+                      data-testid="calendar-today"
+                      onClick={() => setCalMonth(calToday.slice(0, 7))}
+                      className="btn px-2 py-1 text-[11px]"
+                    >
+                      回到本月
+                    </button>
+                  )}
+                  {calLoading && <span className="text-[11px] text-[var(--text-3)]">加载中…</span>}
+                </div>
+                {/* 周列头（周一~周日，中文星期） */}
+                <div className="grid grid-cols-7 gap-1">
+                  {WEEKDAY_HEADERS.map((w) => (
+                    <div key={w} className="pb-1 text-center text-[11px] font-medium text-[var(--text-3)]">
+                      {w}
+                    </div>
+                  ))}
+                </div>
+                {/* 月历网格：每格 = 日号(+右上角失败红点) + 当日运行调度徽标 + 运行次数/成功率小字 + 下次运行落点 */}
+                <div className="grid grid-cols-7 gap-1">
+                  {calCells.map((date, idx) =>
+                    date === null ? (
+                      <div key={`pad-${idx}`} className="min-h-[92px] rounded-lg border border-transparent p-1.5" />
+                    ) : (
+                      <div
+                        key={date}
+                        data-testid={`calendar-day-${date}`}
+                        data-allfailed={calDayRunInfo(date)?.allFailed ? 'true' : undefined}
+                        title={calDayTitle(date)}
+                        className={`relative min-h-[92px] rounded-lg border p-1.5 ${
+                          calDayRunInfo(date)?.allFailed
+                            ? 'border-[var(--danger)]/40 bg-[var(--danger)]/[0.08]'
+                            : date === calToday
+                              ? 'border-[var(--accent)] bg-[var(--accent)]/[0.05] ring-1 ring-[var(--accent)]/30'
+                              : 'border-[var(--border)]'
+                        }`}
+                      >
+                        <div
+                          className={`text-[11px] tnum ${
+                            date === calToday ? 'font-semibold text-[var(--accent)]' : 'text-[var(--text-2)]'
+                          }`}
+                        >
+                          {Number(date.slice(8, 10))}
+                        </div>
+                        {(() => {
+                          const day = calDayData(date)
+                          const badges = calDayBadges(date)
+                          const nexts = calDayNextRuns(date)
+                          const failed = day ? Math.max(0, day.runs - day.success) : 0
+                          return (
+                            <>
+                              {/* Run57-D：日格右上角失败红点（failed>0 显示失败数徽标；全失败日格浅红底见外层 cell 类） */}
+                              {failed > 0 && (
+                                <span
+                                  data-testid={`calendar-day-failed-${date}`}
+                                  title={`${failed} 次失败运行`}
+                                  className="absolute right-1 top-1 z-10 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[var(--danger)] px-1 text-[10px] font-semibold leading-none text-white"
+                                >
+                                  {failed}
+                                </span>
+                              )}
+                              {/* 当日有运行的调度徽标（名称截断 + 颜色点复用 badge 样式；点击打开运行详情） */}
+                              {badges.length > 0 && (
+                                <div className="mt-1 flex flex-col gap-0.5">
+                                  {badges.slice(0, 3).map((s) => (
+                                    <button
+                                      key={s.id}
+                                      type="button"
+                                      data-testid={`calendar-badge-${s.id}`}
+                                      onClick={() => openCalendarBadge(s)}
+                                      title={`${s.name} · ${s.flow_name}（点击查看运行详情）`}
+                                      className="badge flex items-center gap-1 overflow-hidden whitespace-nowrap text-[10px] transition-colors hover:brightness-125"
+                                    >
+                                      <span
+                                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                        style={{ background: calendarDotColor(s.id) }}
+                                      />
+                                      <span className="truncate">{s.name}</span>
+                                    </button>
+                                  ))}
+                                  {badges.length > 3 && (
+                                    <div className="text-[10px] text-[var(--text-3)]">+{badges.length - 3} 个任务</div>
+                                  )}
+                                </div>
+                              )}
+                              {/* 当日运行次数 / 成功率小字（聚合数据来自 GET /api/schedules/calendar） */}
+                              {day && day.runs > 0 && (
+                                <div data-testid="calendar-day-stats" className="mt-1 text-[10px] tnum text-[var(--text-3)]">
+                                  {day.runs} 次 · 成功率 {Math.round((day.success / day.runs) * 100)}%
+                                </div>
+                              )}
+                              {/* 该月 next_run 落点（下次运行徽标） */}
+                              {nexts.map((n) => (
+                                <div
+                                  key={n.schedule_id}
+                                  data-testid={`calendar-next-${n.schedule_id}`}
+                                  title={`下次运行：${n.name}（${n.flow_name || `#${n.schedule_id}`}）`}
+                                  className="mt-0.5 flex items-center gap-1 overflow-hidden whitespace-nowrap text-[10px] text-[var(--text-info)]"
+                                >
+                                  <svg
+                                    width="8"
+                                    height="8"
+                                    viewBox="0 0 16 16"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="1.6"
+                                    strokeLinecap="round"
+                                    className="shrink-0"
+                                  >
+                                    <circle cx="8" cy="8" r="6.2" />
+                                    <path d="M8 4.6V8l2.4 1.6" />
+                                  </svg>
+                                  <span className="truncate">{n.name}</span>
+                                </div>
+                              ))}
+                            </>
+                          )
+                        })()}
+                      </div>
+                    ),
+                  )}
+                </div>
+                {/* 空月提示：该月既无运行也无 next_run 落点 */}
+                {!calLoading && calData && calData.days.length === 0 && calData.next_runs.length === 0 && (
+                  <div data-testid="calendar-empty" className="mt-4 rounded-lg border border-dashed border-[var(--border)] py-8 text-center">
+                    <div className="text-[13px] text-[var(--text-2)]">{calMonth} 没有运行记录，也没有调度计划落在本月</div>
+                    <div className="mt-1 text-[11px] text-[var(--text-3)]">切换其他月份可查看历史运行分布</div>
+                    {!calIsCurrentMonth && (
+                      <button
+                        type="button"
+                        onClick={() => setCalMonth(calToday.slice(0, 7))}
+                        className="btn btn-primary mt-3 px-3 py-1.5 text-[12px]"
+                      >
+                        回到本月
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="card overflow-x-auto rounded-[14px]">
+            {/* K3 批量工具栏：选中后出现（Run22-A 新增「立即执行」，空选择时不渲染即天然禁用）；M2 手机形态不渲染（走浮底操作条） */}
+            {selected.size > 0 && !isMobile && (
+              <div
+                data-testid="batch-toolbar"
+                className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] px-4 py-2.5"
+              >
+                <span className="text-[12px] text-[var(--text-2)]">
+                  已选 <span className="tnum font-medium text-[var(--text)]">{selected.size}</span> 项
+                </span>
+                <button
+                  onClick={batchRunNow}
+                  disabled={batchBusy}
+                  className="btn btn-primary px-2 py-1 text-[11px]"
+                  title="对选中的定时任务逐条串行立即执行一次（结果写入各自运行历史）"
+                  data-testid="btn-batch-run-now"
+                >
+                  {batchBusy && batchRunProgress
+                    ? `执行中 ${batchRunProgress.done}/${batchRunProgress.total}`
+                    : `立即执行 ${selected.size} 个`}
+                </button>
+                <button onClick={() => batchToggle(true)} disabled={batchBusy} className="btn btn-ok px-2 py-1 text-[11px]">
+                  批量启用
+                </button>
+                <button onClick={() => batchToggle(false)} disabled={batchBusy} className="btn px-2 py-1 text-[11px]">
+                  批量暂停
+                </button>
+                <button onClick={() => setBatchDeleteOpen(true)} disabled={batchBusy} className="btn btn-danger px-2 py-1 text-[11px]">
+                  批量删除
+                </button>
+                <button onClick={() => setSelected(new Set())} disabled={batchBusy} className="btn btn-ghost ml-auto px-2 py-1 text-[11px]">
+                  取消选择
+                </button>
+              </div>
+            )}
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th className="w-10">
+                    <RowCheck checked={allSelected} onChange={toggleAll} title={allSelected ? '取消全选' : '全选'} testId="schedule-check-all" />
+                  </th>
+                  {/* Run56-C：名称/下次运行/上次运行 三列可排序（点击 升序→降序→取消 循环；localStorage 持久化） */}
+                  <SortHeader col="name" label="名称" sort={sort} onToggle={onSortToggle} testId="schedule-sort-name" />
+                  <th>流程 / 版本</th>
+                  <th>cron</th>
+                  <th>失败重试</th>
+                  <SortHeader col="next_run_at" label="下次运行" sort={sort} onToggle={onSortToggle} testId="schedule-sort-next-run" />
+                  <SortHeader col="last_run_at" label="上次运行" sort={sort} onToggle={onSortToggle} testId="schedule-sort-last-run" />
+                  {/* Run59-D：近 7 天成功率统计（懒加载迷你徽标，悬浮明细 + 点击抽屉） */}
+                  <th data-testid="schedule-stats-header">近 7 天</th>
+                  <th>状态</th>
+                  {/* Run35-F：失败推送开关状态展示（编辑弹窗可切换；默认推送） */}
+                  <th>失败推送</th>
+                  <th className="text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody key={sortedItems.map((s) => s.id).join(',')}>
+                {/* Run33-F T3 行级联入场：key 随 id 集合变化，搜索/筛选后整组行重挂载重播 */}
+                <StaggerRows base={40}>
+                  {sortedItems.map((s) => (
+                  <tr key={s.id} className="odd:bg-white/[0.02]">
+                    <td>
+                      <RowCheck
+                        checked={selected.has(s.id)}
+                        onChange={() => toggleOne(s.id)}
+                        title={selected.has(s.id) ? `取消选择「${s.name}」` : `选择「${s.name}」`}
+                        testId={`schedule-check-${s.id}`}
+                      />
+                    </td>
+                    <td className="font-medium text-[var(--text)]">{s.name}</td>
+                    <td>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-medium text-[var(--text)]">{s.flow_name}</span>
+                        <span className="font-mono text-[11px] text-[var(--text-3)]">#{s.flow_id} · {s.version}</span>
+                      </div>
+                      {/* Run41-B：调度链下游箭头徽标（完成成功后自动触发该流程） */}
+                      {s.downstream_flow_id && (
+                        <div className="mt-1 flex items-center gap-1 text-[11px] text-[var(--text-2)]">
+                          <span className="text-[var(--text-3)]">完成后触发</span>
+                          <span
+                            data-testid={`schedule-downstream-${s.id}`}
+                            title={`运行成功后自动触发 #${s.downstream_flow_id} ${s.downstream_flow_name || ''}`}
+                            className="badge whitespace-nowrap text-[10px]"
+                          >
+                            → {s.downstream_flow_name || `#${s.downstream_flow_id}`}
+                          </span>
+                        </div>
+                      )}
+                      {/* N5：流程已有更新的已发布版本 → 提示一键更新 */}
+                      {s.flow_latest_version && versionNum(s.flow_latest_version) > versionNum(s.version) && (
+                        <div className="mt-1 flex items-center gap-1.5">
+                          <span className="badge badge-amber whitespace-nowrap">可更新 {s.version} → {s.flow_latest_version}</span>
+                          <button
+                            onClick={() => updateVersion(s)}
+                            disabled={updatingId === s.id}
+                            className="btn btn-primary px-2 py-0.5 text-[11px]"
+                          >
+                            {updatingId === s.id ? '更新中…' : '更新'}
+                          </button>
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <CronCell cron={s.cron} tz={s.tz} />
+                    </td>
+                    <td>
+                      {s.max_retries > 0 ? (
+                        <span className="badge badge-amber">
+                          最多 {s.max_retries} 次 · 间隔 {s.retry_delay_minutes} 分钟
+                          {s.retries_used > 0 && <span className="text-[var(--text-danger)]">（已用 {s.retries_used}）</span>}
+                        </span>
+                      ) : (
+                        <span className="text-[12px] text-[var(--text-3)]">不重试</span>
+                      )}
+                    </td>
+                    <td>
+                      {/* Run44-B：下次运行列——已设置跳过时 next_run 后跟 ⏭ 已跳过徽标
+                          （触发消费后自动消失）；行内「跳过下次/取消跳过」按钮（仅启用时
+                          有意义——停用任务不会触发，按钮隐藏） */}
+                      <div className="flex flex-col items-start gap-1">
+                        {s.next_run_at ? (
+                          <span className="badge badge-blue flex items-center gap-1.5 whitespace-nowrap">
+                            <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+                              <circle cx="8" cy="8" r="6.2" />
+                              <path d="M8 4.6V8l2.4 1.6" />
+                            </svg>
+                            {fmtTime(s.next_run_at)}
+                            {s.skip_next_run && (
+                              <span
+                                data-testid={`schedule-skipped-${s.id}`}
+                                className="flex items-center gap-0.5 text-[var(--text-warn)]"
+                                title="已设置跳过下一次运行：本次 cron 触发将被跳过（触发后自动恢复）"
+                              >
+                                <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                                  <path d="m4 5 8 7-8 7V5Z" />
+                                  <path d="m13 5 8 7-8 7V5Z" />
+                                </svg>
+                                已跳过
+                              </span>
+                            )}
+                          </span>
+                        ) : (
+                          <span className="text-[12px] text-[var(--text-3)]">—</span>
+                        )}
+                        {s.enabled && (
+                          <button
+                            type="button"
+                            data-testid={`btn-skip-next-${s.id}`}
+                            onClick={() => toggleSkipNext(s)}
+                            disabled={skipBusyId === s.id}
+                            title={s.skip_next_run ? '取消跳过下一次运行' : '跳过下一次 cron 触发（维护窗口/节假日用，触发后自动恢复）'}
+                            className="btn btn-ghost px-1.5 py-0.5 text-[10px]"
+                          >
+                            {skipBusyId === s.id ? '处理中…' : s.skip_next_run ? '取消跳过' : '跳过下次'}
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                    <td>
+                      <LastRunCell s={s} onOpen={(runId) => openRunDetail(s, runId)} />
+                    </td>
+                    <td>
+                      {/* Run59-D：近 7 天成功率迷你统计（懒加载；悬浮/点击加载，点击展开抽屉） */}
+                      <ScheduleStatsMini s={s} onOpen={(sid) => setStatsFor(items.find((i) => i.id === sid) ?? s)} />
+                    </td>
+                    <td>
+                      {/* Run30-F：连续失败达阈值自动暂停 → 「自动暂停」徽标（tooltip 显示
+                          失败次数与阈值）；Toggle 与徽标按钮仍照旧可手动恢复启用。
+                          Run32-F：下方并排成功率徽标（累计运行/成功），与熔断徽标并存不冲突 */}
+                      {(() => {
+                        const autoPaused = !s.enabled && (s.consecutive_failures ?? 0) > 0
+                        return (
+                          <div className="flex flex-col items-start gap-1.5">
+                            <div className="flex items-center gap-2">
+                              <Toggle checked={s.enabled} onChange={() => toggle(s)} title={s.enabled ? '暂停任务' : '启用任务'} />
+                              <button
+                                onClick={() => toggle(s)}
+                                data-testid={autoPaused ? 'schedule-auto-paused' : undefined}
+                                title={
+                                  autoPaused
+                                    ? `连续失败 ${s.consecutive_failures} 次（阈值 ${s.auto_pause_threshold ?? 5}）已自动暂停，请修复数据源/流程后手动启用`
+                                    : undefined
+                                }
+                                className={`badge cursor-pointer transition-colors ${s.enabled ? 'badge-green' : autoPaused ? 'badge-red' : ''}`}
+                              >
+                                {s.enabled ? '启用' : autoPaused ? '自动暂停' : '暂停'}
+                              </button>
+                            </div>
+                            <SuccessRateBadge s={s} />
+                          </div>
+                        )
+                      })()}
+                    </td>
+                    <td>
+                      {/* Run35-F：失败外部推送状态徽标（false = 仅站内通知；tooltip 说明） */}
+                      <span
+                        data-testid={`schedule-notify-${s.id}`}
+                        title={
+                          s.notify_on_failure
+                            ? '失败时推送到外部告警渠道（企业微信/钉钉/通用 Webhook），遵循全局配置'
+                            : '失败时仅站内通知，不推外部告警渠道（编辑弹窗可重新开启）'
+                        }
+                        className={`badge whitespace-nowrap ${s.notify_on_failure ? 'badge-green' : ''}`}
+                      >
+                        {s.notify_on_failure ? '推送' : '不推送'}
+                      </span>
+                    </td>
+                    <td className="text-right">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          onClick={() => runNow(s)}
+                          disabled={runningId === s.id}
+                          className="btn btn-ok px-2 py-1 text-[11px]"
+                          data-testid={`btn-run-now-${s.id}`}
+                        >
+                          {runningId === s.id ? '运行中…' : '立即运行'}
+                        </button>
+                        <button onClick={() => openRuns(s)} className="btn btn-ghost px-2 py-1 text-[11px]">
+                          最近运行
+                        </button>
+                        {/* Run22-E：运行历史下钻（全部记录 + 分页 + 详情） */}
+                        <button
+                          onClick={() => setHistoryFor(s)}
+                          className="btn btn-ghost px-2 py-1 text-[11px]"
+                          title="查看该任务全部运行记录（分页加载，可点开单次详情）"
+                        >
+                          历史
+                        </button>
+                        <button onClick={() => duplicate(s)} className="btn btn-ghost px-2 py-1 text-[11px]" title="复制调度（副本默认停用）">
+                          复制
+                        </button>
+                        <button onClick={() => openEdit(s)} className="btn btn-ghost px-2 py-1 text-[11px]">
+                          编辑
+                        </button>
+                        <button onClick={() => setDeleting(s)} className="btn btn-danger px-2 py-1 text-[11px]">
+                          删除
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+                </StaggerRows>
+                {/* M2：空态上移共享（手机卡列/桌面表格共用一份），表格内不再重复渲染 */}
+                {items.length === 0 && !isMobile && (
+                  <tr>
+                    <td colSpan={9}>{listEmptyState}</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+    </>
+  )
+
+  /* M2 手机形态：MobilePageHeader + 紧凑工具栏（新建主钮 / 视图与状态筛选沿用 Segmented、搜索全宽）。
+     导入 input 必须常驻 DOM（桌面/手机共用 ref），手机上由 ActionSheet 触发 click。 */
+  if (isMobile)
+    return (
+      <div className="pb-10" data-testid="schedules-page">
+        <input
+          ref={importInputRef}
+          type="file"
+          accept=".json,application/json"
+          className="hidden"
+          data-testid="schedules-import-input"
+          onChange={onImportFile}
+        />
+        <MobilePageHeader
+          title="定时任务"
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={onExport}
+                disabled={exporting}
+                className="flex h-9 items-center rounded-full px-3 text-[13px] text-[var(--text-2)] transition-colors active:bg-[var(--bg-hover)]"
+              >
+                {exporting ? '导出中…' : '导出'}
+              </button>
+              <button
+                type="button"
+                onClick={() => importInputRef.current?.click()}
+                disabled={importBusy}
+                className="flex h-9 items-center rounded-full px-2.5 text-[15px] text-[var(--text-2)] transition-colors active:bg-[var(--bg-hover)]"
+                aria-label="导入定时任务 JSON"
+                title="导入"
+              >
+                ↑
+              </button>
+              <button
+                onClick={openCreate}
+                className="btn btn-primary ml-1 flex h-9 min-h-9 items-center gap-1 rounded-full px-3.5 text-[13px]"
+                aria-label="新建定时任务"
+                data-testid="btn-create-schedule"
+              >
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden>
+                  <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                </svg>
+                新建
+              </button>
+            </>
+          }
+        />
+        <div className="mx-auto max-w-3xl px-3 pt-3">
+          {/* Run43-E：视图切换 + Run23-A：状态筛选（与桌面同款 Segmented，逻辑共享） */}
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <Segmented<'list' | 'calendar'>
+              value={view}
+              onChange={changeView}
+              testIdPrefix="schedule-view"
+              options={[
+                { value: 'list', label: '列表' },
+                { value: 'calendar', label: '日历' },
+              ]}
+            />
+            <Segmented<StatusFilter>
+              value={statusFilter}
+              onChange={setStatusFilter}
+              testIdPrefix="schedule-status"
+              options={[
+                { value: 'all', label: '全部' },
+                { value: 'enabled', label: '启用' },
+                { value: 'disabled', label: '暂停' },
+              ]}
+            />
+          </div>
+          {/* Run23-A：名称/流程名搜索（300ms 防抖服务端过滤；输入 ≥16px 防 iOS 缩放） */}
+          <div className="relative mb-3">
+            <svg
+              aria-hidden="true"
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+              width="13"
+              height="13"
+              viewBox="0 0 16 16"
+              fill="none"
+            >
+              <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+              <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+            <input
+              data-testid="schedule-search"
+              className="input h-11 w-full pl-8 text-[16px]"
+              placeholder="搜索任务名或流程名…"
+              aria-label="搜索任务名或流程名"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setQuery('')
+              }}
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                title="清空搜索"
+                aria-label="清空搜索"
+                className="absolute right-1.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center text-[var(--text-3)]"
+              >
+                <svg width="10" height="10" viewBox="0 0 9 9" fill="none">
+                  <path d="M2 2L7 7M7 2L2 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+              </button>
+            )}
+          </div>
+
+          {error && (
+            <div className="card mb-3 border-[var(--danger)]/40 p-3 text-[13px] text-[var(--text-danger)]">
+              {error}
+              <button className="float-right text-[11px] text-[var(--text-danger)]/60 hover:text-[var(--text-danger)]" onClick={() => setError('')}>
+                关闭
+              </button>
+            </div>
+          )}
+
+          {/* 列表主体：与桌面外壳共用同一份条件渲染 */}
+          {schedulesListBody}
+        </div>
+      </div>
+    )
+
   return (
     <div className="mx-auto max-w-6xl p-6">
       <div className="page-head">
@@ -1445,524 +2365,7 @@ export default function SchedulesPage() {
         </div>
       )}
 
-      {loading && items.length === 0 ? (
-        <TableSkeleton rows={7} cols={8} />
-      ) : error && items.length === 0 ? (
-        <LoadError message={`定时任务列表加载失败：${error}`} onRetry={load} />
-      ) : view === 'calendar' ? (
-        /* ---------- Run43-E：日历视图（月历网格） ---------- */
-        <>
-          {calError && <LoadError compact message={`日历数据加载失败：${calError}`} onRetry={loadCalendar} />}
-          {items.length === 0 ? (
-            filtering ? (
-              <EmptyState
-                bare
-                compact
-                dataTestId="schedule-empty-filtered"
-                title="没有匹配的定时任务"
-                description={`${
-                  debouncedQuery.trim()
-                    ? `没有名称或关联流程匹配「${debouncedQuery.trim()}」的定时任务`
-                    : '当前状态下没有定时任务'
-                }${
-                  statusFilter !== 'all'
-                    ? `（筛选：${statusFilter === 'enabled' ? '启用' : '暂停'}）`
-                    : ''
-                }，换个关键词或筛选条件试试。`}
-                action={
-                  <button onClick={clearFilter} className="btn btn-primary" data-testid="btn-clear-filter">
-                    清除搜索和筛选
-                  </button>
-                }
-              />
-            ) : (
-              <EmptyState
-                bare
-                compact
-                dataTestId="schedule-empty"
-                title="还没有定时任务"
-                description="先发布一个流程，再新建定时任务，让它按 cron 周期自动跑起来并记录运行历史。"
-                action={
-                  <button onClick={openCreate} className="btn btn-primary" data-testid="btn-create-schedule">
-                    新建定时任务
-                  </button>
-                }
-                secondaryAction={
-                  publishedFlows.length === 0 ? (
-                    <button onClick={() => navigate('/flows')} className="btn" data-testid="btn-go-publish">
-                      去发布流程
-                    </button>
-                  ) : undefined
-                }
-              />
-            )
-          ) : (
-            <div data-testid="schedule-calendar" className="card rounded-[14px] p-4">
-              {/* 月历头部：跨月箭头 + 月份 + 回到本月（非本月时出现） */}
-              <div className="mb-3 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  data-testid="calendar-prev"
-                  onClick={() => calShiftMonth(-1)}
-                  title="上一月"
-                  aria-label="上一月"
-                  className="btn btn-ghost px-2 py-1"
-                >
-                  ‹
-                </button>
-                <button
-                  type="button"
-                  data-testid="calendar-next"
-                  onClick={() => calShiftMonth(1)}
-                  title="下一月"
-                  aria-label="下一月"
-                  className="btn btn-ghost px-2 py-1"
-                >
-                  ›
-                </button>
-                <span data-testid="calendar-month" className="min-w-[104px] text-center text-[14px] font-semibold text-[var(--text)]">
-                  {calMonthLabel}
-                  {calIsCurrentMonth && <span className="ml-1 text-[10px] font-normal text-[var(--text-3)]">本月</span>}
-                </span>
-                {!calIsCurrentMonth && (
-                  <button
-                    type="button"
-                    data-testid="calendar-today"
-                    onClick={() => setCalMonth(calToday.slice(0, 7))}
-                    className="btn px-2 py-1 text-[11px]"
-                  >
-                    回到本月
-                  </button>
-                )}
-                {calLoading && <span className="text-[11px] text-[var(--text-3)]">加载中…</span>}
-              </div>
-              {/* 周列头（周一~周日，中文星期） */}
-              <div className="grid grid-cols-7 gap-1">
-                {WEEKDAY_HEADERS.map((w) => (
-                  <div key={w} className="pb-1 text-center text-[11px] font-medium text-[var(--text-3)]">
-                    {w}
-                  </div>
-                ))}
-              </div>
-              {/* 月历网格：每格 = 日号(+右上角失败红点) + 当日运行调度徽标 + 运行次数/成功率小字 + 下次运行落点 */}
-              <div className="grid grid-cols-7 gap-1">
-                {calCells.map((date, idx) =>
-                  date === null ? (
-                    <div key={`pad-${idx}`} className="min-h-[92px] rounded-lg border border-transparent p-1.5" />
-                  ) : (
-                    <div
-                      key={date}
-                      data-testid={`calendar-day-${date}`}
-                      data-allfailed={calDayRunInfo(date)?.allFailed ? 'true' : undefined}
-                      title={calDayTitle(date)}
-                      className={`relative min-h-[92px] rounded-lg border p-1.5 ${
-                        calDayRunInfo(date)?.allFailed
-                          ? 'border-[var(--danger)]/40 bg-[var(--danger)]/[0.08]'
-                          : date === calToday
-                            ? 'border-[var(--accent)] bg-[var(--accent)]/[0.05] ring-1 ring-[var(--accent)]/30'
-                            : 'border-[var(--border)]'
-                      }`}
-                    >
-                      <div
-                        className={`text-[11px] tnum ${
-                          date === calToday ? 'font-semibold text-[var(--accent)]' : 'text-[var(--text-2)]'
-                        }`}
-                      >
-                        {Number(date.slice(8, 10))}
-                      </div>
-                      {(() => {
-                        const day = calDayData(date)
-                        const badges = calDayBadges(date)
-                        const nexts = calDayNextRuns(date)
-                        const failed = day ? Math.max(0, day.runs - day.success) : 0
-                        return (
-                          <>
-                            {/* Run57-D：日格右上角失败红点（failed>0 显示失败数徽标；全失败日格浅红底见外层 cell 类） */}
-                            {failed > 0 && (
-                              <span
-                                data-testid={`calendar-day-failed-${date}`}
-                                title={`${failed} 次失败运行`}
-                                className="absolute right-1 top-1 z-10 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[var(--danger)] px-1 text-[10px] font-semibold leading-none text-white"
-                              >
-                                {failed}
-                              </span>
-                            )}
-                            {/* 当日有运行的调度徽标（名称截断 + 颜色点复用 badge 样式；点击打开运行详情） */}
-                            {badges.length > 0 && (
-                              <div className="mt-1 flex flex-col gap-0.5">
-                                {badges.slice(0, 3).map((s) => (
-                                  <button
-                                    key={s.id}
-                                    type="button"
-                                    data-testid={`calendar-badge-${s.id}`}
-                                    onClick={() => openCalendarBadge(s)}
-                                    title={`${s.name} · ${s.flow_name}（点击查看运行详情）`}
-                                    className="badge flex items-center gap-1 overflow-hidden whitespace-nowrap text-[10px] transition-colors hover:brightness-125"
-                                  >
-                                    <span
-                                      className="h-1.5 w-1.5 shrink-0 rounded-full"
-                                      style={{ background: calendarDotColor(s.id) }}
-                                    />
-                                    <span className="truncate">{s.name}</span>
-                                  </button>
-                                ))}
-                                {badges.length > 3 && (
-                                  <div className="text-[10px] text-[var(--text-3)]">+{badges.length - 3} 个任务</div>
-                                )}
-                              </div>
-                            )}
-                            {/* 当日运行次数 / 成功率小字（聚合数据来自 GET /api/schedules/calendar） */}
-                            {day && day.runs > 0 && (
-                              <div data-testid="calendar-day-stats" className="mt-1 text-[10px] tnum text-[var(--text-3)]">
-                                {day.runs} 次 · 成功率 {Math.round((day.success / day.runs) * 100)}%
-                              </div>
-                            )}
-                            {/* 该月 next_run 落点（下次运行徽标） */}
-                            {nexts.map((n) => (
-                              <div
-                                key={n.schedule_id}
-                                data-testid={`calendar-next-${n.schedule_id}`}
-                                title={`下次运行：${n.name}（${n.flow_name || `#${n.schedule_id}`}）`}
-                                className="mt-0.5 flex items-center gap-1 overflow-hidden whitespace-nowrap text-[10px] text-[var(--text-info)]"
-                              >
-                                <svg
-                                  width="8"
-                                  height="8"
-                                  viewBox="0 0 16 16"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  strokeWidth="1.6"
-                                  strokeLinecap="round"
-                                  className="shrink-0"
-                                >
-                                  <circle cx="8" cy="8" r="6.2" />
-                                  <path d="M8 4.6V8l2.4 1.6" />
-                                </svg>
-                                <span className="truncate">{n.name}</span>
-                              </div>
-                            ))}
-                          </>
-                        )
-                      })()}
-                    </div>
-                  ),
-                )}
-              </div>
-              {/* 空月提示：该月既无运行也无 next_run 落点 */}
-              {!calLoading && calData && calData.days.length === 0 && calData.next_runs.length === 0 && (
-                <div data-testid="calendar-empty" className="mt-4 rounded-lg border border-dashed border-[var(--border)] py-8 text-center">
-                  <div className="text-[13px] text-[var(--text-2)]">{calMonth} 没有运行记录，也没有调度计划落在本月</div>
-                  <div className="mt-1 text-[11px] text-[var(--text-3)]">切换其他月份可查看历史运行分布</div>
-                  {!calIsCurrentMonth && (
-                    <button
-                      type="button"
-                      onClick={() => setCalMonth(calToday.slice(0, 7))}
-                      className="btn btn-primary mt-3 px-3 py-1.5 text-[12px]"
-                    >
-                      回到本月
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </>
-      ) : (
-        <div className="card overflow-x-auto rounded-[14px]">
-          {/* K3 批量工具栏：选中后出现（Run22-A 新增「立即执行」，空选择时不渲染即天然禁用） */}
-          {selected.size > 0 && (
-            <div
-              data-testid="batch-toolbar"
-              className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] px-4 py-2.5"
-            >
-              <span className="text-[12px] text-[var(--text-2)]">
-                已选 <span className="tnum font-medium text-[var(--text)]">{selected.size}</span> 项
-              </span>
-              <button
-                onClick={batchRunNow}
-                disabled={batchBusy}
-                className="btn btn-primary px-2 py-1 text-[11px]"
-                title="对选中的定时任务逐条串行立即执行一次（结果写入各自运行历史）"
-                data-testid="btn-batch-run-now"
-              >
-                {batchBusy && batchRunProgress
-                  ? `执行中 ${batchRunProgress.done}/${batchRunProgress.total}`
-                  : `立即执行 ${selected.size} 个`}
-              </button>
-              <button onClick={() => batchToggle(true)} disabled={batchBusy} className="btn btn-ok px-2 py-1 text-[11px]">
-                批量启用
-              </button>
-              <button onClick={() => batchToggle(false)} disabled={batchBusy} className="btn px-2 py-1 text-[11px]">
-                批量暂停
-              </button>
-              <button onClick={() => setBatchDeleteOpen(true)} disabled={batchBusy} className="btn btn-danger px-2 py-1 text-[11px]">
-                批量删除
-              </button>
-              <button onClick={() => setSelected(new Set())} disabled={batchBusy} className="btn btn-ghost ml-auto px-2 py-1 text-[11px]">
-                取消选择
-              </button>
-            </div>
-          )}
-          <table className="tbl">
-            <thead>
-              <tr>
-                <th className="w-10">
-                  <RowCheck checked={allSelected} onChange={toggleAll} title={allSelected ? '取消全选' : '全选'} testId="schedule-check-all" />
-                </th>
-                {/* Run56-C：名称/下次运行/上次运行 三列可排序（点击 升序→降序→取消 循环；localStorage 持久化） */}
-                <SortHeader col="name" label="名称" sort={sort} onToggle={onSortToggle} testId="schedule-sort-name" />
-                <th>流程 / 版本</th>
-                <th>cron</th>
-                <th>失败重试</th>
-                <SortHeader col="next_run_at" label="下次运行" sort={sort} onToggle={onSortToggle} testId="schedule-sort-next-run" />
-                <SortHeader col="last_run_at" label="上次运行" sort={sort} onToggle={onSortToggle} testId="schedule-sort-last-run" />
-                {/* Run59-D：近 7 天成功率统计（懒加载迷你徽标，悬浮明细 + 点击抽屉） */}
-                <th data-testid="schedule-stats-header">近 7 天</th>
-                <th>状态</th>
-                {/* Run35-F：失败推送开关状态展示（编辑弹窗可切换；默认推送） */}
-                <th>失败推送</th>
-                <th className="text-right">操作</th>
-              </tr>
-            </thead>
-            <tbody key={sortedItems.map((s) => s.id).join(',')}>
-              {/* Run33-F T3 行级联入场：key 随 id 集合变化，搜索/筛选后整组行重挂载重播 */}
-              <StaggerRows base={40}>
-                {sortedItems.map((s) => (
-                <tr key={s.id} className="odd:bg-white/[0.02]">
-                  <td>
-                    <RowCheck
-                      checked={selected.has(s.id)}
-                      onChange={() => toggleOne(s.id)}
-                      title={selected.has(s.id) ? `取消选择「${s.name}」` : `选择「${s.name}」`}
-                      testId={`schedule-check-${s.id}`}
-                    />
-                  </td>
-                  <td className="font-medium text-[var(--text)]">{s.name}</td>
-                  <td>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-medium text-[var(--text)]">{s.flow_name}</span>
-                      <span className="font-mono text-[11px] text-[var(--text-3)]">#{s.flow_id} · {s.version}</span>
-                    </div>
-                    {/* Run41-B：调度链下游箭头徽标（完成成功后自动触发该流程） */}
-                    {s.downstream_flow_id && (
-                      <div className="mt-1 flex items-center gap-1 text-[11px] text-[var(--text-2)]">
-                        <span className="text-[var(--text-3)]">完成后触发</span>
-                        <span
-                          data-testid={`schedule-downstream-${s.id}`}
-                          title={`运行成功后自动触发 #${s.downstream_flow_id} ${s.downstream_flow_name || ''}`}
-                          className="badge whitespace-nowrap text-[10px]"
-                        >
-                          → {s.downstream_flow_name || `#${s.downstream_flow_id}`}
-                        </span>
-                      </div>
-                    )}
-                    {/* N5：流程已有更新的已发布版本 → 提示一键更新 */}
-                    {s.flow_latest_version && versionNum(s.flow_latest_version) > versionNum(s.version) && (
-                      <div className="mt-1 flex items-center gap-1.5">
-                        <span className="badge badge-amber whitespace-nowrap">可更新 {s.version} → {s.flow_latest_version}</span>
-                        <button
-                          onClick={() => updateVersion(s)}
-                          disabled={updatingId === s.id}
-                          className="btn btn-primary px-2 py-0.5 text-[11px]"
-                        >
-                          {updatingId === s.id ? '更新中…' : '更新'}
-                        </button>
-                      </div>
-                    )}
-                  </td>
-                  <td>
-                    <CronCell cron={s.cron} tz={s.tz} />
-                  </td>
-                  <td>
-                    {s.max_retries > 0 ? (
-                      <span className="badge badge-amber">
-                        最多 {s.max_retries} 次 · 间隔 {s.retry_delay_minutes} 分钟
-                        {s.retries_used > 0 && <span className="text-[var(--text-danger)]">（已用 {s.retries_used}）</span>}
-                      </span>
-                    ) : (
-                      <span className="text-[12px] text-[var(--text-3)]">不重试</span>
-                    )}
-                  </td>
-                  <td>
-                    {/* Run44-B：下次运行列——已设置跳过时 next_run 后跟 ⏭ 已跳过徽标
-                        （触发消费后自动消失）；行内「跳过下次/取消跳过」按钮（仅启用时
-                        有意义——停用任务不会触发，按钮隐藏） */}
-                    <div className="flex flex-col items-start gap-1">
-                      {s.next_run_at ? (
-                        <span className="badge badge-blue flex items-center gap-1.5 whitespace-nowrap">
-                          <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-                            <circle cx="8" cy="8" r="6.2" />
-                            <path d="M8 4.6V8l2.4 1.6" />
-                          </svg>
-                          {fmtTime(s.next_run_at)}
-                          {s.skip_next_run && (
-                            <span
-                              data-testid={`schedule-skipped-${s.id}`}
-                              className="flex items-center gap-0.5 text-[var(--text-warn)]"
-                              title="已设置跳过下一次运行：本次 cron 触发将被跳过（触发后自动恢复）"
-                            >
-                              <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                                <path d="m4 5 8 7-8 7V5Z" />
-                                <path d="m13 5 8 7-8 7V5Z" />
-                              </svg>
-                              已跳过
-                            </span>
-                          )}
-                        </span>
-                      ) : (
-                        <span className="text-[12px] text-[var(--text-3)]">—</span>
-                      )}
-                      {s.enabled && (
-                        <button
-                          type="button"
-                          data-testid={`btn-skip-next-${s.id}`}
-                          onClick={() => toggleSkipNext(s)}
-                          disabled={skipBusyId === s.id}
-                          title={s.skip_next_run ? '取消跳过下一次运行' : '跳过下一次 cron 触发（维护窗口/节假日用，触发后自动恢复）'}
-                          className="btn btn-ghost px-1.5 py-0.5 text-[10px]"
-                        >
-                          {skipBusyId === s.id ? '处理中…' : s.skip_next_run ? '取消跳过' : '跳过下次'}
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                  <td>
-                    <LastRunCell s={s} onOpen={(runId) => openRunDetail(s, runId)} />
-                  </td>
-                  <td>
-                    {/* Run59-D：近 7 天成功率迷你统计（懒加载；悬浮/点击加载，点击展开抽屉） */}
-                    <ScheduleStatsMini s={s} onOpen={(sid) => setStatsFor(items.find((i) => i.id === sid) ?? s)} />
-                  </td>
-                  <td>
-                    {/* Run30-F：连续失败达阈值自动暂停 → 「自动暂停」徽标（tooltip 显示
-                        失败次数与阈值）；Toggle 与徽标按钮仍照旧可手动恢复启用。
-                        Run32-F：下方并排成功率徽标（累计运行/成功），与熔断徽标并存不冲突 */}
-                    {(() => {
-                      const autoPaused = !s.enabled && (s.consecutive_failures ?? 0) > 0
-                      return (
-                        <div className="flex flex-col items-start gap-1.5">
-                          <div className="flex items-center gap-2">
-                            <Toggle checked={s.enabled} onChange={() => toggle(s)} title={s.enabled ? '暂停任务' : '启用任务'} />
-                            <button
-                              onClick={() => toggle(s)}
-                              data-testid={autoPaused ? 'schedule-auto-paused' : undefined}
-                              title={
-                                autoPaused
-                                  ? `连续失败 ${s.consecutive_failures} 次（阈值 ${s.auto_pause_threshold ?? 5}）已自动暂停，请修复数据源/流程后手动启用`
-                                  : undefined
-                              }
-                              className={`badge cursor-pointer transition-colors ${s.enabled ? 'badge-green' : autoPaused ? 'badge-red' : ''}`}
-                            >
-                              {s.enabled ? '启用' : autoPaused ? '自动暂停' : '暂停'}
-                            </button>
-                          </div>
-                          <SuccessRateBadge s={s} />
-                        </div>
-                      )
-                    })()}
-                  </td>
-                  <td>
-                    {/* Run35-F：失败外部推送状态徽标（false = 仅站内通知；tooltip 说明） */}
-                    <span
-                      data-testid={`schedule-notify-${s.id}`}
-                      title={
-                        s.notify_on_failure
-                          ? '失败时推送到外部告警渠道（企业微信/钉钉/通用 Webhook），遵循全局配置'
-                          : '失败时仅站内通知，不推外部告警渠道（编辑弹窗可重新开启）'
-                      }
-                      className={`badge whitespace-nowrap ${s.notify_on_failure ? 'badge-green' : ''}`}
-                    >
-                      {s.notify_on_failure ? '推送' : '不推送'}
-                    </span>
-                  </td>
-                  <td className="text-right">
-                    <div className="flex items-center justify-end gap-1.5">
-                      <button
-                        onClick={() => runNow(s)}
-                        disabled={runningId === s.id}
-                        className="btn btn-ok px-2 py-1 text-[11px]"
-                        data-testid={`btn-run-now-${s.id}`}
-                      >
-                        {runningId === s.id ? '运行中…' : '立即运行'}
-                      </button>
-                      <button onClick={() => openRuns(s)} className="btn btn-ghost px-2 py-1 text-[11px]">
-                        最近运行
-                      </button>
-                      {/* Run22-E：运行历史下钻（全部记录 + 分页 + 详情） */}
-                      <button
-                        onClick={() => setHistoryFor(s)}
-                        className="btn btn-ghost px-2 py-1 text-[11px]"
-                        title="查看该任务全部运行记录（分页加载，可点开单次详情）"
-                      >
-                        历史
-                      </button>
-                      <button onClick={() => duplicate(s)} className="btn btn-ghost px-2 py-1 text-[11px]" title="复制调度（副本默认停用）">
-                        复制
-                      </button>
-                      <button onClick={() => openEdit(s)} className="btn btn-ghost px-2 py-1 text-[11px]">
-                        编辑
-                      </button>
-                      <button onClick={() => setDeleting(s)} className="btn btn-danger px-2 py-1 text-[11px]">
-                        删除
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              </StaggerRows>
-              {items.length === 0 && (
-                <tr>
-                  <td colSpan={9}>
-                    {filtering ? (
-                      /* Run23-A：搜索/筛选无结果——提示匹配范围 + 一键清除（区别于「还没有定时任务」全局空态） */
-                      <EmptyState
-                        bare
-                        compact
-                        dataTestId="schedule-empty-filtered"
-                        title="没有匹配的定时任务"
-                        description={`${
-                          debouncedQuery.trim()
-                            ? `没有名称或关联流程匹配「${debouncedQuery.trim()}」的定时任务`
-                            : '当前状态下没有定时任务'
-                        }${
-                          statusFilter !== 'all'
-                            ? `（筛选：${statusFilter === 'enabled' ? '启用' : '暂停'}）`
-                            : ''
-                        }，换个关键词或筛选条件试试。`}
-                        action={
-                          <button onClick={clearFilter} className="btn btn-primary" data-testid="btn-clear-filter">
-                            清除搜索和筛选
-                          </button>
-                        }
-                      />
-                    ) : (
-                      <EmptyState
-                        bare
-                        compact
-                        dataTestId="schedule-empty"
-                        title="还没有定时任务"
-                        description="先发布一个流程，再新建定时任务，让它按 cron 周期自动跑起来并记录运行历史。"
-                        action={
-                          <button onClick={openCreate} className="btn btn-primary" data-testid="btn-create-schedule">
-                            新建定时任务
-                          </button>
-                        }
-                        secondaryAction={
-                          publishedFlows.length === 0 ? (
-                            <button onClick={() => navigate('/flows')} className="btn" data-testid="btn-go-publish">
-                              去发布流程
-                            </button>
-                          ) : undefined
-                        }
-                      />
-                    )}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {schedulesListBody}
 
       {/* 新建 / 编辑弹窗 */}
       {formOpen && (

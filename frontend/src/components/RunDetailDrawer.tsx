@@ -618,7 +618,7 @@ export default function RunDetailDrawer({
       data-testid="run-detail-drawer"
     >
       <div
-        className="ds-drawer-in motion-reduce:animate-none flex h-full w-[600px] max-w-[94vw] flex-col border-l border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_97%,transparent)] shadow-[-24px_0_60px_rgba(0,0,0,.5)] backdrop-blur-xl"
+        className="ds-drawer-in motion-reduce:animate-none flex h-full w-[600px] max-w-full flex-col border-l border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_97%,transparent)] shadow-[-24px_0_60px_rgba(0,0,0,.5)] backdrop-blur-xl sm:max-w-[94vw]"
         onMouseDown={(e) => e.stopPropagation()}
       >
         {/* 头部 */}
