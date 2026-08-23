@@ -3,6 +3,10 @@ import { useNavigate } from 'react-router-dom'
 import { formsApi, formTemplatesApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import { ConfirmDialog, Menu, Modal } from '../components/ui'
+import { ActionSheet, type Action } from '../components/ActionSheet'
+import { CardGrid } from '../components/CardGrid'
+import { MobilePageHeader } from '../components/MobilePageHeader'
+import { useIsMobile } from '../lib/mobile'
 import { toast } from '../lib/toast'
 import { fmtTime } from '../lib/time'
 import {
@@ -135,6 +139,9 @@ function StatusBadge({ status }: { status: string }) {
 
 export default function FormsPage() {
   const navigate = useNavigate()
+  // M5：手机形态开关（<768px 卡片网格 + ActionSheet；≥768px 桌面渲染路径零改动）
+  const isMobile = useIsMobile()
+  const [sheetItem, setSheetItem] = useState<FormListItem | null>(null)
   const [tab, setTab] = useState<'forms' | 'templates' | 'trash'>('forms')
 
   // ── Forms tab state ──
@@ -450,14 +457,30 @@ export default function FormsPage() {
   const totalPages = Math.ceil(total / PAGE_SIZE)
 
   return (
-    <div className="flex h-full flex-col gap-4 p-5">
-      {/* 顶栏：标题 + Tab + 新建按钮 */}
-      <div className="flex items-center justify-between">
+    <div className={`flex h-full flex-col gap-4 max-md:gap-3 ${isMobile ? 'max-md:p-0' : 'p-5'}`}>
+      {/* 手机页头（仅 <768px 挂载；桌面 DOM 零新增） */}
+      {isMobile && (
+        <MobilePageHeader
+          title={tab === 'forms' ? '表单管理' : tab === 'templates' ? '我的模板' : '回收站'}
+          subtitle="创建和管理数据收集表单"
+          actions={
+            tab === 'forms' ? (
+              <button onClick={() => setCreateOpen(true)} className="btn btn-primary text-[13px]">
+                + 新建
+              </button>
+            ) : undefined
+          }
+        />
+      )}
+      {/* 顶栏：标题 + Tab + 新建按钮（桌面原样；手机隐藏标题行，Tab 下移） */}
+      <div className="flex items-center justify-between max-md:flex-col max-md:items-stretch max-md:gap-2.5 max-md:px-3 max-md:pt-1">
         <div className="flex items-center gap-4">
-          <div>
-            <h1 className="text-[15px] font-semibold text-[var(--text)]">表单管理</h1>
-            <p className="mt-0.5 text-[12px] text-[var(--text-3)]">创建和管理数据收集表单</p>
-          </div>
+          {!isMobile && (
+            <div>
+              <h1 className="text-[15px] font-semibold text-[var(--text)]">表单管理</h1>
+              <p className="mt-0.5 text-[12px] text-[var(--text-3)]">创建和管理数据收集表单</p>
+            </div>
+          )}
           {/* Tab 切换 */}
           <div className="flex gap-1 rounded-lg bg-[var(--bg2)] p-0.5">
             {[
@@ -480,7 +503,7 @@ export default function FormsPage() {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          {tab === 'forms' && (
+          {tab === 'forms' && !isMobile && (
             <>
               <FormNotifyToggle />
               <button
@@ -503,14 +526,14 @@ export default function FormsPage() {
       {/* ═══ 表单 Tab ═══ */}
       {tab === 'forms' && (
         <>
-          {/* 状态筛选 + 搜索 */}
-          <div className="flex items-center gap-3">
-            <div className="flex gap-1 rounded-lg bg-[var(--bg2)] p-0.5">
+          {/* 状态筛选 + 搜索（手机：筛选横滚 + 搜索全宽两行） */}
+          <div className="flex items-center gap-3 max-md:flex-col max-md:items-stretch max-md:gap-2 max-md:px-3">
+            <div className="flex gap-1 rounded-lg bg-[var(--bg2)] p-0.5 max-md:overflow-x-auto">
               {STATUS_TABS.map((t) => (
                 <button
                   key={t.key}
                   onClick={() => { setStatusFilter(t.key); setPage(1) }}
-                  className={`rounded-md px-3 py-1 text-[12px] font-medium transition-colors ${
+                  className={`rounded-md px-3 py-1 text-[12px] font-medium whitespace-nowrap transition-colors ${
                     statusFilter === t.key
                       ? 'bg-[var(--accent)] text-white'
                       : 'text-[var(--text-2)] hover:text-[var(--text)]'
@@ -525,7 +548,7 @@ export default function FormsPage() {
               placeholder="搜索表单名称..."
               value={kwDraft}
               onChange={(e) => setKwDraft(e.target.value)}
-              className="input h-8 w-60 text-[12px]"
+              className="input h-8 w-60 text-[12px] max-md:h-10 max-md:w-full max-md:text-[16px]"
             />
           </div>
 
@@ -557,14 +580,60 @@ export default function FormsPage() {
             />
           )}
 
-          {/* 列表 */}
+          {/* 列表（桌面行卡原样；手机 = 表单卡网格 + 点卡 ActionSheet） */}
           {!loading && items.length > 0 && (
+            isMobile ? (
+              <div className="flex flex-1 flex-col gap-3 max-md:px-3">
+                <CardGrid>
+                  {items.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setSheetItem(item)}
+                      className="flex min-h-[88px] flex-col rounded-[14px] border border-[var(--border)] bg-[var(--bg-card)] p-3 text-left transition-colors active:border-[var(--accent)]/40"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="min-w-0 truncate text-[13px] font-medium text-[var(--text)]">
+                          {item.title || item.name}
+                        </span>
+                        <StatusBadge status={item.status} />
+                      </div>
+                      <span className="mt-1 truncate text-[11px] text-[var(--text-3)]">{item.name}</span>
+                      <span className="mt-auto pt-2 text-[11px] text-[var(--text-3)]">
+                        {item.response_count} 条回复 · {fmtTime(item.created_at)}
+                      </span>
+                    </button>
+                  ))}
+                </CardGrid>
+                {totalPages > 1 && (
+                  <div className="flex items-center justify-center gap-2 pb-2">
+                    <button
+                      disabled={page <= 1}
+                      onClick={() => setPage((p) => p - 1)}
+                      className="btn btn-ghost h-9 px-4 text-[13px] disabled:opacity-40"
+                    >
+                      上一页
+                    </button>
+                    <span className="text-[12px] text-[var(--text-3)]">
+                      {page} / {totalPages}
+                    </span>
+                    <button
+                      disabled={page >= totalPages}
+                      onClick={() => setPage((p) => p + 1)}
+                      className="btn btn-ghost h-9 px-4 text-[13px] disabled:opacity-40"
+                    >
+                      下一页
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
             <div className="flex flex-1 flex-col gap-3">
               <div className="flex flex-col gap-2">
                 {items.map((item) => (
                   <div
                     key={item.id}
-                    className="group flex items-center gap-4 rounded-xl border border-[var(--border)] bg-[var(--bg-card)] px-4 py-3 transition-colors hover:border-[var(--accent)]/30"
+                    className="group flex items-center gap-4 rounded-xl border border-[var(--border)] bg-[var(--bg-card)] px-4 py-3 transition-colors hover:border-[var(--accent)]/30 max-md:flex-wrap"
                   >
                     {/* 名称 */}
                     <div className="min-w-0 flex-1">
@@ -632,6 +701,7 @@ export default function FormsPage() {
                 </div>
               )}
             </div>
+            )
           )}
 
           {/* 新建表单弹窗 */}
@@ -741,14 +811,40 @@ export default function FormsPage() {
               </div>
             </Modal>
           )}
+
+          {/* 手机：表单卡操作菜单（编辑/发布/关闭/重开/分享/克隆/回复/分析/删除） */}
+          {isMobile && sheetItem && (
+            <ActionSheet
+              open
+              title={sheetItem.title || sheetItem.name}
+              onClose={() => setSheetItem(null)}
+              actions={
+                [
+                  { label: '编辑', onSelect: () => navigate(`/forms/${sheetItem.id}/edit`) },
+                  sheetItem.status === 'draft' ? { label: '发布', onSelect: () => handlePublish(sheetItem) } : null,
+                  sheetItem.status === 'published' ? { label: '关闭收集', onSelect: () => handleClose(sheetItem) } : null,
+                  sheetItem.status === 'closed' ? { label: '重新打开', onSelect: () => handleReopen(sheetItem) } : null,
+                  { label: '查看回复', onSelect: () => navigate(`/forms/${sheetItem.id}/responses`) },
+                  { label: '分析', onSelect: () => navigate(`/forms/${sheetItem.id}/analytics`) },
+                  { label: '分享管理', onSelect: () => handleShare(sheetItem) },
+                  { label: '克隆', onSelect: () => openCloneDialog(sheetItem) },
+                  {
+                    label: '删除',
+                    danger: true,
+                    onSelect: () => setDeleteTarget(sheetItem),
+                  },
+                ].filter((a): a is Action => a !== null)
+              }
+            />
+          )}
         </>
       )}
 
       {/* ═══ 模板 Tab ═══ */}
       {tab === 'templates' && (
         <>
-          {/* 分类筛选 + 模板市场入口 */}
-          <div className="flex items-center justify-between">
+          {/* 分类筛选 + 模板市场入口（手机换行堆叠） */}
+          <div className="flex items-center justify-between max-md:flex-col max-md:items-stretch max-md:gap-2 max-md:px-3">
             <div className="flex gap-1 rounded-lg bg-[var(--bg2)] p-0.5">
               {[
                 { key: '', label: '全部' },
@@ -758,7 +854,7 @@ export default function FormsPage() {
                 <button
                   key={t.key}
                   onClick={() => setTplCategoryFilter(t.key)}
-                  className={`rounded-md px-3 py-1 text-[12px] font-medium transition-colors ${
+                  className={`rounded-md px-3 py-1 text-[12px] font-medium whitespace-nowrap transition-colors ${
                     tplCategoryFilter === t.key
                       ? 'bg-[var(--accent)] text-white'
                       : 'text-[var(--text-2)] hover:text-[var(--text)]'
@@ -929,7 +1025,7 @@ export default function FormsPage() {
                 {trashItems.map((item) => (
                   <div
                     key={item.id}
-                    className="group flex items-center gap-4 rounded-xl border border-[var(--border)] bg-[var(--bg-card)] px-4 py-3 transition-colors hover:border-[var(--accent)]/30"
+                    className="group flex items-center gap-4 rounded-xl border border-[var(--border)] bg-[var(--bg-card)] px-4 py-3 transition-colors hover:border-[var(--accent)]/30 max-md:flex-wrap"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13px] font-medium text-[var(--text)]">{item.title || item.name}</div>
@@ -945,7 +1041,7 @@ export default function FormsPage() {
                       {fmtTime(item.deleted_at)}
                     </div>
 
-                    <div className="w-24 text-center">
+                    <div className="flex w-24 flex-col text-center max-md:mb-2 max-md:w-auto">
                       <span className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${
                         item.days_left > 7 ? 'bg-emerald-900/50 text-emerald-400'
                         : item.days_left > 0 ? 'bg-amber-900/50 text-amber-400'
@@ -955,16 +1051,16 @@ export default function FormsPage() {
                       </span>
                     </div>
 
-                    <div className="flex gap-1">
+                    <div className="flex gap-1 max-md:w-full max-md:justify-end">
                       <button
                         onClick={() => handleRestore(item)}
-                        className="btn btn-ghost h-7 px-2 text-[11px] text-[var(--accent)]"
+                        className="btn btn-ghost h-7 px-2 text-[11px] text-[var(--accent)] max-md:h-9 max-md:px-4 max-md:text-[13px]"
                       >
                         恢复
                       </button>
                       <button
                         onClick={() => setPurgeTarget(item)}
-                        className="btn btn-ghost h-7 px-2 text-[11px] text-red-400 hover:text-red-300"
+                        className="btn btn-ghost h-7 px-2 text-[11px] text-red-400 hover:text-red-300 max-md:h-9 max-md:px-4 max-md:text-[13px]"
                       >
                         彻底删除
                       </button>

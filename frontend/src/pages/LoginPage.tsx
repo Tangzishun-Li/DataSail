@@ -240,7 +240,7 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="relative flex h-full items-center justify-center overflow-hidden bg-(--bg0) px-4 py-10">
+    <div className="relative flex h-full items-center justify-center overflow-hidden bg-(--bg0) px-4 py-10 max-md:py-6">
       {/* ---- 背景层（纯 CSS：渐变 + 网格 + 流动光晕，无外部图片） ---- */}
       {/* 品牌顶部光带 */}
       <div className="pointer-events-none absolute inset-x-0 top-0 h-[320px] bg-[radial-gradient(60%_100%_at_50%_0%,rgba(59,130,246,0.16),transparent_70%)]" />
@@ -252,7 +252,7 @@ export default function LoginPage() {
       <div className="pointer-events-none absolute bottom-[24%] left-[7%] h-[200px] w-[200px] rounded-full bg-[radial-gradient(circle,rgba(34,211,238,0.14),transparent_65%)] blur-xl" />
 
       {/* ---- 玻璃登录卡片 ---- */}
-      <div className="ds-scale-in ds-glass relative w-[400px] max-w-[92vw] rounded-[20px] p-8 shadow-(--shadow-high)">
+      <div className="ds-scale-in ds-glass relative w-[400px] max-w-[92vw] rounded-[20px] p-8 shadow-(--shadow-high) max-md:max-w-[94vw] max-md:p-5">
         {/* 顶部高光线 */}
         <span className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-[#60a5fa]/60 to-transparent" />
 
@@ -273,7 +273,7 @@ export default function LoginPage() {
                 <div className="relative">
                   <FieldIcon d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-6.5 9.5a7.5 7.5 0 0 1 13 0" />
                   <input
-                    className="input h-10 rounded-lg pl-9"
+                    className="input h-10 rounded-lg pl-9 max-md:h-11 max-md:text-[16px]"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     autoFocus
@@ -287,7 +287,7 @@ export default function LoginPage() {
                   <FieldIcon d="M7 11V7a5 5 0 0 1 10 0v4M5 13a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6Z" />
                   <input
                     type="password"
-                    className="input h-10 rounded-lg pl-9"
+                    className="input h-10 rounded-lg pl-9 max-md:h-11 max-md:text-[16px]"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     autoComplete="current-password"
@@ -310,7 +310,7 @@ export default function LoginPage() {
                 <div className="relative">
                   <FieldIcon d="M9 11h6M9 15h4" />
                   <input
-                    className="input h-10 rounded-lg pl-9 text-center text-lg tracking-[0.5em]"
+                    className="input h-10 rounded-lg pl-9 text-center text-lg tracking-[0.5em] max-md:h-11 max-md:text-[16px]"
                     value={otpCode}
                     onChange={(e) => {
                       // Run42-B：恢复码含字母与连字符（如 ABCD-EFGH），放行字母/数字/连字符；
@@ -380,7 +380,7 @@ export default function LoginPage() {
                   </button>
                   <div className="flex items-center gap-3">
                     <input
-                      className="input h-10 w-full text-center font-mono text-base tracking-[0.4em]"
+                      className="input h-10 w-full text-center font-mono text-base tracking-[0.4em] max-md:h-11 max-md:text-[16px]"
                       value={bindCode}
                       onChange={(e) => setBindCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                       placeholder="6 位验证码"
@@ -440,7 +440,7 @@ export default function LoginPage() {
             <button
               type="submit"
               disabled={phase !== 'idle' && phase !== '2fa'}
-              className="btn btn-primary mt-1 h-10 w-full justify-center gap-2 text-[13px]"
+              className="btn btn-primary mt-1 h-10 w-full justify-center gap-2 text-[13px] max-md:h-11 max-md:text-[15px]"
             >
               {phase === 'loading' && <Spinner />}
               {phase === 'loading' ? '登录中…' : phase === 'success' ? '登录成功' : phase === '2fa' ? '验证并登录' : '登录'}
