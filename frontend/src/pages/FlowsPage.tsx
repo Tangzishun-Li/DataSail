@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ApiError, clearToken, flowApi, meApi, openApiUrl } from '../api/client'
+import { ActionSheet } from '../components/ActionSheet'
+import { BatchActionBar } from '../components/BatchActionBar'
+import { CardGrid } from '../components/CardGrid'
 import EmptyState from '../components/EmptyState'
 import FlowStatsDrawer from '../components/FlowStatsDrawer'
+import { MobilePageHeader } from '../components/MobilePageHeader'
 import ShareDialog from '../components/ShareDialog'
 import SharesDialog from '../components/SharesDialog'
 import { LoadError } from '../components/Skeleton'
@@ -10,6 +14,7 @@ import VersionHistoryModal from '../components/VersionHistoryModal'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { copyText } from '../lib/clipboard'
 import { flowSummary, formatTime } from '../lib/format'
+import { useMediaQuery } from '../lib/mobile'
 import { parseServerTime } from '../lib/time'
 import { Skeleton, Stagger, useCountUp } from '../lib/motion'
 import { getFlowsView, getPageSize, setFlowsView, type FlowsViewPref } from '../lib/prefs'
@@ -345,6 +350,12 @@ export default function FlowsPage() {
   /* S1 设置页偏好：列表每页条数（localStorage，翻页浏览） */
   const pageSize = getPageSize()
   const [page, setPage] = useState(1)
+
+  /* M3 移动形态：渲染层分叉开关（<768px 工具栏折叠双钮 + 卡网格 + ActionSheet；桌面渲染路径零改动）。
+     sheetFlow=点中的流程（ActionSheet 复用 menuItemsFor 单一数据源）；moreOpen=页头「更多」菜单 */
+  const isMobile = useMediaQuery('(max-width: 767px)')
+  const [sheetFlow, setSheetFlow] = useState<FlowItem | null>(null)
+  const [moreOpen, setMoreOpen] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -974,7 +985,51 @@ export default function FlowsPage() {
   const totalCount = useCountUp(flows.length, { duration: 600 })
 
   return (
-    <div className="mx-auto max-w-6xl p-6">
+    <div className="mx-auto max-w-6xl p-6 max-md:p-3">
+      {/* M3 双形态页头：手机 = sticky 页头 +「新建」主钮 + 更多菜单（导入/分享管理/通知订阅/从模板新建）；
+          桌面标题行与五按钮原样保留。隐藏 file input 两形态共用。 */}
+      {isMobile ? (
+        <>
+          <MobilePageHeader
+            title="流程"
+            subtitle="节点编排数据流，发布为开放 API"
+            actions={
+              <>
+                <button onClick={() => setCreating(!creating)} data-testid="flows-mobile-create" className="flex h-10 items-center gap-1 rounded-[10px] bg-[var(--accent)] px-3.5 text-[14px] font-medium text-white active:opacity-80">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
+                    <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                  </svg>
+                  新建
+                </button>
+                <button
+                  type="button"
+                  data-testid="flows-mobile-more"
+                  aria-label="更多操作"
+                  className="flex h-10 w-10 items-center justify-center rounded-[10px] text-[var(--text-2)] active:bg-[var(--bg-hover)]"
+                  onClick={() => setMoreOpen(true)}
+                >
+                  <svg width="16" height="16" viewBox="0 0 14 14" fill="currentColor" aria-hidden>
+                    <circle cx="7" cy="2.8" r="1.3" />
+                    <circle cx="7" cy="7" r="1.3" />
+                    <circle cx="7" cy="11.2" r="1.3" />
+                  </svg>
+                </button>
+              </>
+            }
+          />
+          {/* 搜索横条：sticky 跟随页头（桌面搜索在筛选行内，此处独立渲染） */}
+          <div className="sticky top-[52px] z-30 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--bg1)_88%,transparent)] px-3 py-2 backdrop-blur-xl">
+            <input
+              inputMode="search"
+              aria-label="搜索流程"
+              placeholder="搜索流程…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              className="w-full text-base!"
+            />
+          </div>
+        </>
+      ) : (
       <div className="mb-5 flex items-center justify-between">
         <div>
           <h1 className="text-lg font-bold text-[var(--text)]">流程</h1>
@@ -1047,9 +1102,10 @@ export default function FlowsPage() {
           </button>
         </div>
       </div>
+      )}
 
-      {/* 统计 + 筛选 + 搜索 */}
-      <div className="mb-4 flex flex-wrap items-center gap-3">
+      {/* 统计 + 筛选 + 搜索。M3：手机隐藏视图切换（强制卡片形态）与搜索框（已上移页头横条） */}
+      <div className="mb-4 flex flex-wrap items-center gap-3 max-md:mb-3">
         <div className="flex items-center gap-1.5">
           <span className="badge tnum">{totalCount} 个流程</span>
           <span className="badge badge-blue tnum">{publishedCount} 已发布</span>
@@ -1057,7 +1113,8 @@ export default function FlowsPage() {
           {archivedCount > 0 && <span className="badge tnum">{archivedCount} 已归档</span>}
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          {/* Run27-C：视图切换（卡片网格 / 表格列表），localStorage 持久化，刷新保持 */}
+          {/* Run27-C：视图切换（卡片网格 / 表格列表），localStorage 持久化，刷新保持；手机隐藏（恒卡片形态） */}
+          {!isMobile && (
           <Segmented<FlowsViewPref>
             value={view}
             onChange={changeView}
@@ -1067,6 +1124,7 @@ export default function FlowsPage() {
             ]}
             testIdPrefix="flows-view"
           />
+          )}
           <Segmented<Filter>
             value={filter}
             onChange={setFilter}
@@ -1080,7 +1138,7 @@ export default function FlowsPage() {
               { value: 'trash', label: '回收站' },
             ]}
           />
-          <div className="relative">
+          <div className="relative max-md:hidden">
             <svg
               aria-hidden="true"
               className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
@@ -1215,8 +1273,44 @@ export default function FlowsPage() {
         </div>
       )}
 
-      {/* K1：批量工具栏——有选中时出现：全选本页 / 已选计数 / 清空 / 批量删除 / 批量导出 DSL */}
-      {selected.size > 0 && (
+      {/* K1：批量操作。M3 手机 = 浮底 BatchActionBar（全选本页/打标签/导出/删除）；桌面工具栏原样保留 */}
+      {isMobile && selected.size > 0 && (
+        <BatchActionBar count={selected.size} onClose={clearSelection}>
+          <button
+            onClick={toggleSelectAllPage}
+            disabled={batchBusy}
+            className="btn min-h-[36px] shrink-0 px-2.5 text-[12px]"
+          >
+            {allPagedSelected ? '取消全选' : '全选本页'}
+          </button>
+          <button
+            onClick={() => {
+              setBatchTagInput('')
+              setBatchTagList([])
+              setBatchTagMode('add')
+              setBatchTagOpen(true)
+            }}
+            disabled={batchBusy}
+            data-testid="batch-tag-btn"
+            className="btn min-h-[36px] shrink-0 px-2.5 text-[12px]"
+          >
+            打标签
+          </button>
+          <button onClick={exportSelected} disabled={batchBusy} className="btn min-h-[36px] shrink-0 px-2.5 text-[12px]">
+            {batchBusy ? '处理中…' : '导出'}
+          </button>
+          <button
+            onClick={() => setBatchDeleting(true)}
+            disabled={batchBusy}
+            className="btn btn-primary min-h-[36px] shrink-0 bg-[var(--danger)]! px-2.5 text-[12px] hover:bg-[color-mix(in_srgb,var(--danger)_85%,black)]!"
+          >
+            删除
+          </button>
+        </BatchActionBar>
+      )}
+
+      {/* K1：批量工具栏（桌面）——有选中时出现：全选本页 / 已选计数 / 清空 / 批量删除 / 批量导出 DSL */}
+      {!isMobile && selected.size > 0 && (
         <div
           data-testid="batch-toolbar"
           className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent)_7%,transparent)] px-3 py-2"
@@ -1392,6 +1486,148 @@ export default function FlowsPage() {
             </button>
           }
         />
+      ) : isMobile ? (
+        /* M3 手机形态：流程卡网格（恒卡片，无视图切换）——名称/节点数摘要/最近运行/更新时间 + 运行入口（点卡）；
+           勾选进批量模式；回收站卡带恢复/彻底删除双钮；更多动作（导出/版本/分享/重命名/归档/删除）走 ActionSheet，
+           菜单项复用 menuItemsFor 单一数据源（轨道 §四「同一数据源、双形态渲染」）。 */
+        <CardGrid cols={1}>
+          {paged.map((f) =>
+            filter === 'trash' ? (
+              /* H6：回收站卡——不可打开，恢复 / 彻底删除 */
+              <div key={f.id} className="card flex flex-col rounded-[14px]! p-3.5 opacity-80" title="已删除的流程：可恢复或彻底删除">
+                <div className="flex items-center gap-2">
+                  <FlowCardIcon dimmed />
+                  <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-[var(--text)]">{f.name}</span>
+                  <span className="badge shrink-0">已删除</span>
+                </div>
+                <div className="mt-2 text-[11px] text-[var(--text-3)]">删除于 {formatTime(f.deleted_at)}</div>
+                <div className="mt-2.5 flex gap-2 border-t border-[var(--border)] pt-2.5">
+                  <button type="button" onClick={() => restore(f)} className="btn min-h-[40px] flex-1 text-[12px]" title="恢复到流程列表">
+                    恢复
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPermanentDeleting(f)}
+                    className="btn btn-danger min-h-[40px] flex-1 text-[12px]"
+                    title="彻底删除该流程及其全部关联数据，不可恢复"
+                  >
+                    彻底删除
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div
+                key={f.id}
+                onClick={() => (selected.size > 0 ? toggleSelect(f.id) : navigate(`/flows/${f.id}`))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    if (selected.size > 0) toggleSelect(f.id)
+                    else navigate(`/flows/${f.id}`)
+                  }
+                }}
+                role="link"
+                tabIndex={0}
+                data-testid={`flow-card-${f.id}`}
+                className={`group card card-hover flex cursor-pointer flex-col rounded-[14px]! p-3.5 ${
+                  f.archived ? 'opacity-70' : ''
+                } ${selected.has(f.id) ? 'border-[var(--accent)]! shadow-[0_0_0_1px_var(--accent)]' : ''}`}
+                title="打开流程"
+              >
+                <div className="flex items-start gap-2">
+                  {/* K1：多选勾选（与卡片导航互不干扰） */}
+                  <input
+                    type="checkbox"
+                    checked={selected.has(f.id)}
+                    onChange={() => toggleSelect(f.id)}
+                    onClick={(e) => e.stopPropagation()}
+                    aria-label={`选择 ${f.name}`}
+                    data-testid={`flow-check-${f.id}`}
+                    className="mt-1 h-5 w-5 shrink-0 cursor-pointer accent-[var(--accent)]"
+                  />
+                  <FlowCardIcon dimmed={f.archived} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <Link
+                        to={`/flows/${f.id}`}
+                        onClick={(e) => e.stopPropagation()}
+                        className="truncate text-[15px] font-semibold text-[var(--text)]"
+                      >
+                        {f.name}
+                      </Link>
+                      {/* F9：星标收藏（乐观切换 + 置顶） */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          toggleStar(f)
+                        }}
+                        disabled={starring.has(f.id)}
+                        title={f.starred ? '取消星标' : '星标收藏（列表置顶）'}
+                        aria-label={f.starred ? `取消星标 ${f.name}` : `星标 ${f.name}`}
+                        aria-pressed={f.starred}
+                        className={`shrink-0 p-1.5 text-base leading-none transition-all duration-150 motion-reduce:transition-none disabled:opacity-40 ${
+                          f.starred ? 'text-[var(--warn)]' : 'text-[var(--text-3)] opacity-60'
+                        }`}
+                      >
+                        {f.starred ? '★' : '☆'}
+                      </button>
+                    </div>
+                    {/* 状态徽标 + 版本（与桌面卡片同语义） */}
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <span className={`badge ${f.current_version ? 'badge-green' : ''}`}>
+                        {f.archived ? '已归档' : f.current_version ? f.current_version : '草稿'}
+                      </span>
+                      {(f.tags ?? []).length > 0 && (
+                        <span className="truncate text-[10px] text-[var(--text-3)]" data-testid={`flow-tags-${f.id}`}>
+                          {f.tags!.slice(0, 2).join(' · ')}
+                          {(f.tags ?? []).length > 2 ? ` +${f.tags!.length - 2}` : ''}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 line-clamp-1 text-xs leading-snug text-[var(--text-3)]">{flowSummary(f.description, f.node_count)}</p>
+                  </div>
+                </div>
+                {/* 底部信息行：最近运行（可点跳监控）+ 更新时间 + ⋯ 更多 */}
+                <div className="mt-2.5 flex items-center gap-2 border-t border-[var(--border)] pt-2 text-[11px] text-[var(--text-3)]">
+                  {f.last_run_at ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        navigate(`/monitor?flow_id=${f.id}`)
+                      }}
+                      title={`${runStatusLabel(f.last_run_status)} · ${formatTime(f.last_run_at)} — 点击查看运行历史`}
+                      data-testid={`flow-run-entry-${f.id}`}
+                      className="flex min-w-0 items-center gap-1.5 rounded px-0.5 py-0.5 text-[var(--text-2)] active:text-[var(--accent)]"
+                    >
+                      <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${runDotClass(f.last_run_status)}`} />
+                      <span className="truncate">{formatTime(f.last_run_at)}</span>
+                    </button>
+                  ) : (
+                    <span className="shrink-0">未运行</span>
+                  )}
+                  <span className="ml-auto shrink-0 tnum">更新 {formatTime(f.updated_at)}</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setSheetFlow(f)
+                    }}
+                    aria-label={`更多操作 ${f.name}`}
+                    data-testid={`flow-more-${f.id}`}
+                    className="-mr-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--text-3)] active:bg-[var(--bg-hover)]"
+                  >
+                    <svg width="15" height="15" viewBox="0 0 14 14" fill="currentColor" aria-hidden>
+                      <circle cx="7" cy="2.8" r="1.3" />
+                      <circle cx="7" cy="7" r="1.3" />
+                      <circle cx="7" cy="11.2" r="1.3" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            ),
+          )}
+        </CardGrid>
       ) : view === 'list' ? (
         /* Run27-C：表格列表视图——勾选 | 名称（星标/归档/草稿-已发布徽标）| 版本 | 上次运行（N3）| 更新时间 | 操作。
            行点击语义与卡片一致（K1）：有选中时切换勾选防误导航，无选中时打开流程；
@@ -1858,6 +2094,33 @@ export default function FlowsPage() {
           )}
         </Stagger>
       )}
+
+      {/* M3 手机页头「更多」菜单：导入 / 分享管理 / 通知订阅 / 从模板新建（桌面仍为顶栏平铺按钮） */}
+      {isMobile && (
+        <ActionSheet
+          open={moreOpen}
+          title="流程操作"
+          onClose={() => setMoreOpen(false)}
+          actions={[
+            { label: importing ? '导入中…' : '导入流程包', disabled: importing, onSelect: () => importRef.current?.click() },
+            { label: '分享管理', onSelect: () => setSharesOpen(true) },
+            { label: '通知订阅', disabled: subBusy, onSelect: openSubDialog },
+            { label: '从模板新建', onSelect: () => setPickerOpen(true) },
+          ]}
+        />
+      )}
+
+      {/* M3 手机流程卡「更多」ActionSheet：菜单项复用 menuItemsFor 单一数据源（与桌面 ⋮ 菜单零漂移） */}
+      <ActionSheet
+        open={!!sheetFlow}
+        title={sheetFlow?.name}
+        onClose={() => setSheetFlow(null)}
+        actions={
+          sheetFlow
+            ? menuItemsFor(sheetFlow).map((it) => ({ label: it.label, danger: it.danger, onSelect: it.onClick }))
+            : []
+        }
+      />
 
       {/* 从模板新建（C3：场景模板库） */}
       <TemplatePickerModal

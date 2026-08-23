@@ -2,11 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import { dataSourceApi } from '../api/client'
+import { ActionSheet } from '../components/ActionSheet'
+import { BatchActionBar } from '../components/BatchActionBar'
+import { CardGrid } from '../components/CardGrid'
 import EmptyState from '../components/EmptyState'
 import { cellCopyText } from '../components/ResultTable'
 import { CardListSkeleton, LoadError, TableSkeleton } from '../components/Skeleton'
+import { MobilePageHeader } from '../components/MobilePageHeader'
 import { ConfirmDialog, Modal, Select } from '../components/ui'
 import { copyText } from '../lib/clipboard'
+import { useMediaQuery } from '../lib/mobile'
 import { Stagger } from '../lib/motion'
 import { fmtTime, parseServerTime } from '../lib/time'
 import { toast } from '../lib/toast'
@@ -387,6 +392,12 @@ export default function DataSourcesPage() {
   const importFileRef = useRef<HTMLInputElement>(null)
   const [importPreview, setImportPreview] = useState<{ payload: any; count: number } | null>(null)
   const [importBusy, setImportBusy] = useState(false)
+
+  /* M3 移动形态：渲染层分叉开关（<768px 卡片网格 + ActionSheet；≥1024 桌面 DOM 零回归）。
+     sheetDs=点中的数据源（ActionSheet 承载桌面卡片底部的 6 个行内动作）；moreOpen=页头「更多」菜单 */
+  const isMobile = useMediaQuery('(max-width: 767px)')
+  const [sheetDs, setSheetDs] = useState<DataSource | null>(null)
+  const [moreOpen, setMoreOpen] = useState(false)
 
   /** Run42-D：打开「测试历史」弹窗并拉取最近 20 次（失败 400 不影响——历史端点独立于测试结果） */
   const openHistory = async (ds: DataSource) => {
@@ -944,8 +955,50 @@ export default function DataSourcesPage() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl p-6">
-      {/* 页面标题区：标题 + 说明 + 主操作（渐变按钮） */}
+    <div className="mx-auto max-w-6xl p-6 max-md:p-3">
+      {/* M3 双形态页头：手机 = sticky 页头 + 「新增」主钮 + 更多菜单（导入/导出/全部测试）；
+          桌面 page-head 原样保留。隐藏 file input 两形态共用（导入动作都要触发它）。 */}
+      {isMobile ? (
+        <>
+          <MobilePageHeader
+            title="数据源"
+            subtitle="连接外部业务库，供流程节点查询"
+            actions={
+              <button onClick={openCreate} data-testid="ds-mobile-create" className="flex h-10 items-center gap-1 rounded-[10px] bg-[var(--accent)] px-3.5 text-[14px] font-medium text-white active:opacity-80">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
+                  <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                </svg>
+                新增
+              </button>
+            }
+          />
+          {/* 次要操作横条：搜索 + 全部测试 + ⋯（导入 / 导出 / 全部测试收进 ActionSheet） */}
+          <div className="sticky top-[52px] z-30 flex items-center gap-2 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--bg1)_88%,transparent)] px-3 py-2 backdrop-blur-xl">
+            <input
+              data-testid="ds-search"
+              inputMode="search"
+              className="min-w-0 flex-1 text-base!"
+              placeholder="搜索数据源名称…"
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+            />
+            <button
+              type="button"
+              data-testid="ds-mobile-more"
+              aria-label="更多操作"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] text-[var(--text-2)] active:bg-[var(--bg-hover)]"
+              onClick={() => setMoreOpen(true)}
+            >
+              <svg width="16" height="16" viewBox="0 0 14 14" fill="currentColor" aria-hidden>
+                <circle cx="7" cy="2.8" r="1.3" />
+                <circle cx="7" cy="7" r="1.3" />
+                <circle cx="7" cy="11.2" r="1.3" />
+              </svg>
+            </button>
+          </div>
+        </>
+      ) : (
+      /* 页面标题区：标题 + 说明 + 主操作（渐变按钮） */
       <div className="page-head">
         <div>
           <h1 className="text-[20px] font-bold tracking-tight text-[var(--text)]">数据源</h1>
@@ -986,8 +1039,11 @@ export default function DataSourcesPage() {
           </button>
         </div>
       </div>
+      )}
 
-      {/* B23：名称搜索（300ms 防抖，大小写不敏感）；任一过滤生效时展示当前条件并可一键清除 */}
+      {/* B23：名称搜索（300ms 防抖，大小写不敏感）；任一过滤生效时展示当前条件并可一键清除。
+          M3：手机已在页头横条渲染搜索框，此处仅桌面。 */}
+      {!isMobile && (
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <div className="relative">
           <svg
@@ -1049,6 +1105,7 @@ export default function DataSourcesPage() {
           </div>
         )}
       </div>
+      )}
 
       {/* Run24-D：健康状态筛选 chip 组（全部 / 正常 / 连接失败 / 未测试）；与搜索、标签筛选 AND 叠加 */}
       {items.length > 0 && (
@@ -1184,6 +1241,98 @@ export default function DataSourcesPage() {
             </button>
           }
         />
+      ) : isMobile ? (
+        /* M3 手机形态：数据源卡网格（2 列）——点卡弹 ActionSheet 承载全部动作；勾选进批量模式（BatchActionBar 浮底）。
+           信息与桌面卡一致（状态/类型/连接信息/标签/脱敏），动作不再平铺行内按钮。 */
+        <>
+        {visibleSelected.length > 0 && (
+          <BatchActionBar count={visibleSelected.length} onClose={() => setSelected(new Set())}>
+            <button
+              onClick={() => setBatchDeleteOpen(true)}
+              disabled={batchBusy}
+              data-testid="btn-batch-delete-open"
+              className="min-h-[36px] flex-1 rounded-[10px] border border-[color-mix(in_srgb,var(--danger)_45%,transparent)] bg-[color-mix(in_srgb,var(--danger)_14%,transparent)] px-3 text-[13px] font-medium text-[var(--text-danger)] active:opacity-80"
+            >
+              删除
+            </button>
+          </BatchActionBar>
+        )}
+        <CardGrid cols={1}>
+          {sortedItems.map((ds) => (
+            <div
+              key={ds.id}
+              role="button"
+              tabIndex={0}
+              data-testid={`ds-card-${ds.id}`}
+              onClick={() => setSheetDs(ds)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') setSheetDs(ds)
+              }}
+              className={`card card-hover flex cursor-pointer flex-col p-3.5 ${
+                selected.has(ds.id) ? 'ring-1 ring-[var(--accent)]' : ''
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <RowCheck
+                  checked={selected.has(ds.id)}
+                  onChange={() => toggleOne(ds.id)}
+                  title={selected.has(ds.id) ? `取消选择「${ds.name}」` : `选择「${ds.name}」`}
+                  testId={`ds-check-${ds.id}`}
+                />
+                <StatusDot state={isTesting(ds.id) ? 'testing' : ds.last_test_ok === true ? 'ok' : ds.last_test_ok === false ? 'fail' : 'none'} />
+                <span className="truncate text-[15px] font-semibold text-[var(--text)]">{ds.name}</span>
+                <span className={`badge ds-fade-in ml-auto inline-flex shrink-0 items-center gap-1.5 ${DB_BADGE[ds.db_type] || ''}`}>
+                  <span className="h-1.5 w-1.5 rounded-full" style={{ background: DB_DOT[ds.db_type] || '#a1a1aa' }} />
+                  {DB_LABELS[ds.db_type] || ds.db_type}
+                </span>
+              </div>
+              <div className="mt-2 space-y-1 font-mono text-[11px] text-[var(--text-2)]">
+                {ds.db_type === 'sqlite' ? (
+                  <div className="truncate">file: {ds.options?.path || ds.database || '-'}</div>
+                ) : (
+                  <>
+                    <div className="truncate">
+                      {ds.host}:{ds.port}/{ds.database}
+                    </div>
+                    <div className="text-[var(--text-3)]">用户: {ds.username || '-'}</div>
+                  </>
+                )}
+              </div>
+              <div className="mt-2.5 flex items-center gap-2 border-t border-[var(--border)] pt-2 text-[11px] text-[var(--text-3)]">
+                <HealthBadge ds={ds} testing={isTesting(ds.id)} />
+                {(ds.tags ?? []).length > 0 && (
+                  <span className="ml-auto max-w-[50%] truncate" title={ds.tags!.join('、')}>
+                    {ds.tags!.slice(0, 2).join(' · ')}
+                    {(ds.tags ?? []).length > 2 ? ` +${ds.tags!.length - 2}` : ''}
+                  </span>
+                )}
+              </div>
+            </div>
+          ))}
+        </CardGrid>
+        {/* 点卡 ActionSheet：浏览 / 测试连接 / 测试历史 / 编辑 / 复制 / 删除（与桌面卡片底部按钮一一对应） */}
+        <ActionSheet
+          open={!!sheetDs}
+          title={sheetDs?.name}
+          onClose={() => setSheetDs(null)}
+          actions={
+            sheetDs
+              ? [
+                  { label: '浏览表结构', onSelect: () => openBrowse(sheetDs) },
+                  {
+                    label: isTesting(sheetDs.id) ? '测试中…' : '测试连接',
+                    disabled: batchTesting || isTesting(sheetDs.id),
+                    onSelect: () => test(sheetDs.id),
+                  },
+                  { label: '测试历史', onSelect: () => openHistory(sheetDs) },
+                  { label: '编辑', onSelect: () => openEdit(sheetDs) },
+                  { label: '复制为副本', onSelect: () => openDuplicate(sheetDs) },
+                  { label: '删除', danger: true, onSelect: () => confirmDelete(sheetDs) },
+                ]
+              : []
+          }
+        />
+        </>
       ) : (
         /* Run33-F T3 卡片级联入场：key 随 id 集合变化，筛选/搜索后整组卡片重挂载重播（参照 FlowsPage）。
            注意：此处是三元分支的表达式位置，必须用块注释（花括号包裹的 JSX 注释会被解析为空对象字面量）。 */
@@ -1445,6 +1594,20 @@ export default function DataSourcesPage() {
             </div>
           </form>
         </Modal>
+      )}
+
+      {/* M3 手机页头「更多」菜单：导入 / 导出 / 全部测试（桌面仍为顶栏平铺按钮） */}
+      {isMobile && (
+        <ActionSheet
+          open={moreOpen}
+          title="数据源操作"
+          onClose={() => setMoreOpen(false)}
+          actions={[
+            { label: batchTesting ? '测试中…' : '全部测试', disabled: batchTesting || testingIds.size > 0 || items.length === 0, onSelect: testAll },
+            { label: '导出定义 JSON', onSelect: doExportDatasources },
+            { label: '导入定义 JSON', onSelect: () => importFileRef.current?.click() },
+          ]}
+        />
       )}
 
       {/* 删除确认：列出引用该数据源的流程（B3），无引用保持现状文案 */}
