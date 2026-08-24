@@ -1,4 +1,5 @@
 {
   "name": "DataSail",
-  "displayName": "DataSail"
+  "displayName": "DataSail",
+  "scheme": "datasail"
 }

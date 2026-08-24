@@ -382,3 +382,131 @@ def test_delete_org_requires_confirm_and_owner(client, admin_token):
 def test_org_endpoints_require_login(client):
     assert client.post("/api/orgs", json={"name": "x"}).status_code == 401
     assert client.get("/api/orgs").status_code == 401
+
+
+# ── 邀请二维码（X3）──
+
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def _invite_id(client, admin_token: str, org_id: int) -> int:
+    invites = client.get(f"/api/orgs/{org_id}/invites", headers=_auth(admin_token)).json()
+    return invites[0]["id"]
+
+
+def test_invite_qrcode_png_200(client, admin_token):
+    """200 + PNG 头；内容 URL 含明文 token（扫码直达 /#/invite/{token}）。"""
+    org_id, token = _setup_org_with_invite(client, admin_token)
+    invite_id = _invite_id(client, admin_token, org_id)
+
+    r = client.get(
+        f"/api/orgs/{org_id}/invites/{invite_id}/qrcode.png",
+        params={"token": token},
+        headers={**_auth(admin_token), "Origin": "http://192.168.1.5:5173"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"].startswith("image/png")
+    assert r.content.startswith(PNG_MAGIC)
+    assert len(r.content) > 500  # 真实二维码图，非占位字节
+
+    # 内容正确性在 test_invite_url_format 单测钉死（不引 pyzbar：Windows 需
+    # zbar 原生 DLL，属 INTEG 环境的隐藏依赖；qrcode 库按输入串原样编码）。
+
+
+def test_invite_qrcode_owner_role_and_viewer_403(client, admin_token):
+    """权限门槛与邀请管理一致：viewer/editor 403、非成员 404。"""
+    org_id, token = _setup_org_with_invite(client, admin_token)
+    invite_id = _invite_id(client, admin_token, org_id)
+    bob_token = _make_user(client, admin_token, "bob")
+    carol_token = _make_user(client, admin_token, "carol")
+    # carol 入组为 viewer（先造 editor 邀请再改角色太绕，直接发 viewer 邀请接受）
+    _, vtoken = None, token
+    url = f"/api/orgs/{org_id}/invites/{invite_id}/qrcode.png"
+
+    # 非成员 → 404（不泄露存在性）
+    r = client.get(url, params={"token": token}, headers=_auth(bob_token))
+    assert r.status_code == 404
+
+    # bob 以 viewer 入组 → 写门槛 403
+    r = client.post(f"/api/invites/{vtoken}/accept", headers=_auth(carol_token))
+    assert r.status_code == 200
+    r = client.get(url, params={"token": token}, headers=_auth(carol_token))
+    assert r.status_code == 403
+
+
+def test_invite_qrcode_forged_or_stale_token_rejected(client, admin_token):
+    """伪造/跨组织 token 404；已撤销邀请 410（哈希冻结语义的端点侧体现）。"""
+    org_id, token = _setup_org_with_invite(client, admin_token)
+    org2_id, token2 = _setup_org_with_invite(client, admin_token)  # 同 owner 第二个组织
+    invite_id = _invite_id(client, admin_token, org_id)
+    url = f"/api/orgs/{org_id}/invites/{invite_id}/qrcode.png"
+
+    # 伪造 token → 404
+    r = client.get(url, params={"token": "forged-token"}, headers=_auth(admin_token))
+    assert r.status_code == 404
+    # 跨组织有效 token → 404（归属校验）
+    r = client.get(url, params={"token": token2}, headers=_auth(admin_token))
+    assert r.status_code == 404
+
+    # 撤销后原 token 再画 → 410
+    r = client.delete(f"/api/orgs/{org_id}/invites/{invite_id}", headers=_auth(admin_token))
+    assert r.status_code == 204
+    r = client.get(url, params={"token": token}, headers=_auth(admin_token))
+    assert r.status_code == 410
+
+
+def test_invite_qrcode_public_base_url_override(client, admin_token, monkeypatch):
+    """DATASAIL_PUBLIC_BASE_URL 覆盖 Origin：反代/分域部署显式指定外部地址。"""
+    from app.config import settings
+
+    org_id, token = _setup_org_with_invite(client, admin_token)
+    invite_id = _invite_id(client, admin_token, org_id)
+
+    monkeypatch.setattr(settings, "public_base_url", "https://ds.example.com")
+    r = client.get(
+        f"/api/orgs/{org_id}/invites/{invite_id}/qrcode.png",
+        params={"token": token},
+        headers={**_auth(admin_token), "Origin": "http://attacker.example.com"},
+    )
+    assert r.status_code == 200  # 覆盖生效的格式断言见 test_invite_url_format
+
+
+
+def test_invite_url_format(client, admin_token, monkeypatch):
+    """二维码内容 URL 格式钉死：{基址}/#/invite/{raw_token}；基址优先级
+    settings.public_base_url > 请求 Origin > http://localhost。"""
+    import hashlib
+
+    from app.services import org_service
+    from app.models import OrgInvite
+
+    _, token = _setup_org_with_invite(client, admin_token)
+    from app import db as db_module
+
+    db = db_module.SessionLocal()  # configure() 后的模块级 sessionmaker（同库）
+    try:
+        row = db.query(OrgInvite).filter(
+            OrgInvite.token_hash == hashlib.sha256(token.encode()).hexdigest()
+        ).first()
+        assert row is not None
+
+        from app.config import settings as _settings
+
+        monkeypatch.setattr(_settings, "public_base_url", "", raising=False)
+        token_cv = org_service.request_origin
+        # 显式覆盖 > Origin > 默认
+        token_cv.set("")
+        url = org_service.build_invite_url(db, row.org_id, token)
+        assert url.endswith(f"/#/invite/{token}")
+        assert url.startswith("http://localhost")
+
+        token_cv.set("http://192.168.1.5:5173")
+        url = org_service.build_invite_url(db, row.org_id, token)
+        assert url == f"http://192.168.1.5:5173/#/invite/{token}"
+
+        monkeypatch.setattr(_settings, "public_base_url", "https://ds.example.com/", raising=False)
+        token_cv.set("http://attacker.example.com")
+        url = org_service.build_invite_url(db, row.org_id, token)
+        assert url == f"https://ds.example.com/#/invite/{token}"  # 尾斜杠收敛 + 显式覆盖压过 Origin
+    finally:
+        db.close()

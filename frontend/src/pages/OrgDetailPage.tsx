@@ -8,6 +8,7 @@ import {
   INVITE_ROLE_OPTIONS,
   ORG_ROLES,
   ROLE_LABELS,
+  fetchInviteQrcodeBlob,
   orgsApi,
 } from '../api/orgs'
 import type { OrgInfo, OrgInviteItem, OrgMemberItem, OrgRole } from '../api/orgs'
@@ -193,9 +194,46 @@ function InvitesTab({ orgId, canManage }: { orgId: number; canManage: boolean })
   const [inviteHours, setInviteHours] = useState(168)
   const [creating, setCreating] = useState(false)
   /** 刚生成的链接（明文 token 只出现一次；离开页面/再生成即不可再取） */
-  const [createdLink, setCreatedLink] = useState<{ url: string; role: OrgRole } | null>(null)
+  const [createdLink, setCreatedLink] = useState<{ url: string; role: OrgRole; inviteId: number } | null>(null)
   const [copied, setCopied] = useState(false)
   const [revoking, setRevoking] = useState<OrgInviteItem | null>(null)
+  /** 二维码对象 URL（挂载后异步取图；离开页面 revoke 防内存泄漏） */
+  const [qrUrl, setQrUrl] = useState<string | null>(null)
+  const [qrFailed, setQrFailed] = useState(false)
+
+  useEffect(() => {
+    if (!createdLink) {
+      setQrUrl(null)
+      return
+    }
+    let alive = false
+    let objectUrl: string | null = null
+    setQrFailed(false)
+    fetchInviteQrcodeBlob(orgId, createdLink.inviteId, createdLink.url.split('/').pop() ?? '')
+      .then((blob) => {
+        if (!alive) return
+        objectUrl = URL.createObjectURL(blob)
+        setQrUrl(objectUrl)
+      })
+      .catch(() => {
+        // 二维码是增强展示，失败不打断邀请主流程（链接复制仍可用）
+        if (alive) setQrFailed(true)
+      })
+    alive = true
+    return () => {
+      alive = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [orgId, createdLink])
+
+  const downloadQrcode = () => {
+    if (!qrUrl || !createdLink) return
+    const a = document.createElement('a')
+    a.href = qrUrl
+    a.download = `invite-qrcode-${createdLink.inviteId}.png`
+    a.click()
+    toast.success('二维码已下载')
+  }
 
   const createInvite = async () => {
     if (creating) return
@@ -203,7 +241,7 @@ function InvitesTab({ orgId, canManage }: { orgId: number; canManage: boolean })
     setCopied(false)
     try {
       const r = await orgsApi.createInvite(orgId, inviteRole, inviteHours)
-      if (r.invite_url) setCreatedLink({ url: buildInviteUrl(r.invite_url), role: r.role })
+      if (r.invite_url) setCreatedLink({ url: buildInviteUrl(r.invite_url), role: r.role, inviteId: r.id })
       toast.success('邀请链接已生成（明文链接仅此一次展示）')
       await reload()
     } catch (err: any) {
@@ -282,7 +320,7 @@ function InvitesTab({ orgId, canManage }: { orgId: number; canManage: boolean })
         </p>
       </div>
 
-      {/* 新链接横幅：一次性展示 + 复制（与 ApiKeysPage 新 Key 同族交互） */}
+      {/* 新链接横幅：一次性展示 + 复制 + 二维码（X3：手机扫码直达，微信里比链接好发） */}
       {createdLink && (
         <div className="card ds-pop motion-reduce:animate-none rounded-[14px] border-[rgba(34,197,94,0.4)] p-4" data-testid="invite-created-banner">
           <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-[var(--text-ok)]">
@@ -291,7 +329,7 @@ function InvitesTab({ orgId, canManage }: { orgId: number; canManage: boolean })
             </svg>
             邀请链接已生成 · 入组角色「{roleLabel(createdLink.role)}」· 仅显示这一次
           </div>
-          <div className="flex items-start gap-2">
+          <div className="flex items-start gap-2 max-md:flex-col">
             <code className="block flex-1 break-all rounded-md bg-[var(--bg-inset)] p-2.5 font-mono text-[12px] text-[var(--text)]">
               {createdLink.url}
             </code>
@@ -299,6 +337,27 @@ function InvitesTab({ orgId, canManage }: { orgId: number; canManage: boolean })
               {copied ? '已复制 ✓' : '复制'}
             </button>
           </div>
+          {/* 二维码区：展示 + 下载；取图失败仅隐藏增强区（复制链接仍可用） */}
+          {!qrFailed && (
+            <div className="mt-3 flex items-center gap-4 rounded-lg bg-[var(--bg-inset)] p-3 max-md:flex-col" data-testid="invite-qrcode-block">
+              <div className="flex h-[148px] w-[148px] shrink-0 items-center justify-center overflow-hidden rounded-md bg-white p-1">
+                {qrUrl ? (
+                  <img src={qrUrl} alt="邀请二维码" className="h-full w-full object-contain" data-testid="invite-qrcode-img" />
+                ) : (
+                  <span className="text-[11px] text-neutral-500">二维码生成中…</span>
+                )}
+              </div>
+              <div className="flex min-w-0 flex-col gap-1.5">
+                <div className="text-[12px] font-medium text-[var(--text)]">手机扫码直接打开</div>
+                <p className="text-[11px] leading-relaxed text-(--text-3)">
+                  微信/相机扫码直达邀请页，接受后即入组。二维码与链接同源：链接被接受或撤销后立即失效。
+                </p>
+                <button onClick={downloadQrcode} disabled={!qrUrl} data-testid="invite-qrcode-download" className="btn mt-1 w-fit px-3 text-[11px] disabled:opacity-50">
+                  下载二维码
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
