@@ -69,6 +69,8 @@ const DepartmentStatsPage = lazy(() => import('./pages/DepartmentStatsPage'))
 /* P3-G：组织管理两页（OrgsPage 卡片网格 / OrgDetailPage 成员+邀请+设置 Tab） */
 const OrgsPage = lazy(() => import('./pages/OrgsPage'))
 const OrgDetailPage = lazy(() => import('./pages/OrgDetailPage'))
+/* X1：组织资源总览页（统计卡网格+分布条+最近改动流，一页看全组织） */
+const OrgOverviewPage = lazy(() => import('./pages/OrgOverviewPage'))
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -272,9 +274,20 @@ const IconChanges = (p: IconProps) => (
   </IconBase>
 )
 
+/* X1：总览图标（四宫格 dashboard，lucide layout-grid 同族） */
+const IconOverview = (p: IconProps) => (
+  <IconBase {...p}>
+    <rect x="3" y="3" width="7" height="7" rx="1.5" />
+    <rect x="14" y="3" width="7" height="7" rx="1.5" />
+    <rect x="3" y="14" width="7" height="7" rx="1.5" />
+    <rect x="14" y="14" width="7" height="7" rx="1.5" />
+  </IconBase>
+)
+
 const NAV = [
   { to: '/dashboard', label: '工作台', icon: <IconHome /> },
   { to: '/orgs', label: '组织', icon: <IconNetwork /> },
+  { to: '/org-overview', label: '总览', icon: <IconOverview /> },
   { to: '/flows', label: '流程', icon: <IconFlow /> },
   { to: '/datasources', label: '数据源', icon: <IconDatabase /> },
   { to: '/files', label: '文件资产', icon: <IconFile /> },
@@ -728,6 +741,8 @@ function Layout() {
               />
             <Route path="/orgs" element={<LazyRoute fallback={<CardListSkeleton />}><OrgsPage /></LazyRoute>} />
             <Route path="/orgs/:id" element={<LazyRoute fallback={<TableSkeleton />}><OrgDetailPage /></LazyRoute>} />
+            {/* X1：组织资源总览页（一页看全组织流程/数据源/表单/成员+最近改动流） */}
+            <Route path="/org-overview" element={<LazyRoute fallback={<CardListSkeleton />}><OrgOverviewPage /></LazyRoute>} />
             <Route path="/datasources" element={<LazyRoute fallback={<CardListSkeleton />}><DataSourcesPage /></LazyRoute>} />
             <Route path="/files" element={<LazyRoute fallback={<CardListSkeleton />}><FilesPage /></LazyRoute>} />
             <Route path="/apikeys" element={<LazyRoute fallback={<TableSkeleton />}><ApiKeysPage /></LazyRoute>} />
