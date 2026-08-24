@@ -32,6 +32,9 @@ jest.mock('../src/storage/secureStore', () => ({
     .fn()
     .mockResolvedValue('http://192.168.1.100:8000'),
   setBaseUrl: jest.fn().mockResolvedValue(undefined),
+  // orgspace P4-J：logout 现在连带清组织上下文，工厂补齐模块新面
+  getCurrentOrgId: jest.fn().mockResolvedValue(null),
+  setCurrentOrgId: jest.fn().mockResolvedValue(undefined),
 }));
 
 import {request} from '../src/api/client';

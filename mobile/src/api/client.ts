@@ -9,7 +9,7 @@
  *   - 网络错误区分「连不上」与「超时」；JSON 解析失败归 ApiError('server')
  */
 
-import {getBaseUrl, getToken} from '../storage/secureStore';
+import {getCurrentOrgId, getBaseUrl, getToken} from '../storage/secureStore';
 
 export type ApiErrorKind = 'network' | 'auth' | 'server' | 'client';
 
@@ -127,6 +127,14 @@ export async function request<T>(
     const token = await getToken();
     if (token) {
       headers.Authorization = `Bearer ${token}`;
+    }
+    // orgspace P4-J：统一注入 X-Org-Id 组织上下文头（storage 持久 current_org_id）。
+    // 缺省/个人空间不带该头（后端语义：无头=个人空间，存量行为完全不变）；
+    // 业务代码不感知——三域列表过滤、资源归属都由后端按此头裁决（00 文档 §7）。
+    // 与 Bearer 同生命周期：伪造 id 后端每次请求实查成员资格，统一 404。
+    const orgId = await getCurrentOrgId();
+    if (orgId !== null) {
+      headers['X-Org-Id'] = String(orgId);
     }
   }
 
