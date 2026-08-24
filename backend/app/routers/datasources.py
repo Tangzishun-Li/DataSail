@@ -90,9 +90,15 @@ def list_datasources(
 def create_datasource(
     body: DataSourceCreate,
     request: Request,
+    x_org_id: str = Header(default=""),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    # orgspace P2-F：带 X-Org-Id 头创建即落组织归属；不带头 NULL 个人空间存量不变
+    org_id = resolve_org_id(x_org_id, db, user)
+    from .flows import org_write_role_or_403
+
+    org_write_role_or_403(db, user, org_id)
     ds = DataSource(
         name=body.name,
         db_type=body.db_type,
@@ -105,6 +111,7 @@ def create_datasource(
         tags=body.tags,
         mask_fields=body.mask_fields,
         owner_id=user.id,
+        org_id=org_id,
     )
     db.add(ds)
     db.flush()
@@ -147,6 +154,8 @@ def duplicate_datasource(
         tags=list(ds.tags or []),
         mask_fields=list(ds.mask_fields or []),  # 脱敏配置属合规配置，一并复制
         owner_id=user.id,
+        # orgspace P2-F：副本继承源资源组织归属（组织内复制不逃逸到个人空间）
+        org_id=ds.org_id,
     )
     db.add(copy)
     db.flush()

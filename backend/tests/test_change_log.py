@@ -310,7 +310,7 @@ def test_datasource_crud_hooked(client, admin_token):
     )
     assert r.status_code == 201, r.text
     ds = r.json()
-    _set_resource_org("datasources", ds["id"], org_id)
+    # P2-F 起带头创建即落组织归属，无需再 ORM 补标
 
     r = client.patch(f"/api/datasources/{ds['id']}", json={"host": "10.0.0.8"}, headers=headers)
     assert r.status_code == 200, r.text
@@ -320,8 +320,8 @@ def test_datasource_crud_hooked(client, admin_token):
 
     items = _org_changes(client, admin_token, org_id, entity_type="datasource")
     by_action = {i["action"]: i for i in items}
-    # 划入组织前 create 属个人动作；归属后的 update/delete 落组织时间线
-    assert set(by_action) == {"update", "delete"}
+    # P2-F：带头 create 直接落组织时间线（不再有「先个人后划入」两段式）
+    assert set(by_action) == {"create", "update", "delete"}
     assert by_action["update"]["diff"]["host"] == ["", "10.0.0.8"]
 
 
@@ -416,7 +416,7 @@ def test_form_create_update_delete_hooked(client, admin_token):
     )
     assert r.status_code == 201, r.text
     form = r.json()
-    _set_resource_org("forms", form["id"], org_id)
+    # P2-F 起带头创建即落组织归属，无需再 ORM 补标
 
     r = client.put(
         f"/api/forms/{form['id']}",
@@ -430,8 +430,8 @@ def test_form_create_update_delete_hooked(client, admin_token):
 
     items = _org_changes(client, admin_token, org_id, entity_type="form")
     by_action = {i["action"]: i for i in items}
-    # 划入组织前 create 属个人动作；归属后的 update/delete 落组织时间线
-    assert set(by_action) == {"update", "delete"}
+    # P2-F：带头 create 直接落组织时间线（不再有「先个人后划入」两段式）
+    assert set(by_action) == {"create", "update", "delete"}
     upd = by_action["update"]
     assert upd["diff"]["title"] == ["满意度调查", "客户满意度调查"]
 

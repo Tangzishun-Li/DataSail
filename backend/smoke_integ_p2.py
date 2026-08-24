@@ -5,11 +5,13 @@ Pure stdlib (urllib) so it runs on any interpreter.
 Run: python smoke_integ_p2.py
 """
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:8210"
+# 端口可经 SMOKE_BASE 覆盖（默认沿用 INTEG 约定的 :8210；多 worktree 并行时避免撞车）
+BASE = os.environ.get("SMOKE_BASE", "http://127.0.0.1:8210")
 SUFFIX = sys.argv[1] if len(sys.argv) > 1 else "x"
 
 
@@ -76,29 +78,32 @@ ds_body = {"name": "", "db_type": "sqlite"}
 call("POST", "/api/datasources", token=t1, body={**ds_body, "name": "A-personal-ds-" + suffix}, expect=201)
 
 # --- org-scoped resources under X-Org-Id ------------------------------------
+# P2-F 起 create 直接吃 X-Org-Id 落归属——纯 API 路径闭环，不再需要 ORM 补标。
 H = {"X-Org-Id": str(org_id)}
 code, oflow = call("POST", "/api/flows", token=t1, headers=H,
                    body={**flow_body, "name": "ORG-flow-" + suffix}, expect=201)
 code, ods = call("POST", "/api/datasources", token=t1, headers=H,
                  body={**ds_body, "name": "ORG-ds-" + suffix}, expect=201)
 
-# --- org-tagging via ORM (merged contract: create 不吃头，归属落库由数据侧完成；
-#     与 tests/test_org_scope.py _set_org_id 夹具同一姿势) ----------------------
+# --- write-path org tagging assertions (P2-F ultimate acceptance) -------------
 import sys as _sys
 _sys.path.insert(0, ".")
 from app.db import SessionLocal
 from app import models
 
-def set_org(model_name, resource_id, oid):
+def get_org(model_name, resource_id):
+    """读库验证 create 响应背后的 org_id 落库（只读，不打标）。"""
     m = getattr(models, model_name)
     with SessionLocal() as db:
         row = db.get(m, resource_id)
         assert row is not None
-        row.org_id = oid
-        db.commit()
+        return row.org_id
 
-set_org("Flow", oflow["id"], org_id)
-set_org("DataSource", ods["id"], org_id)
+assert get_org("Flow", oflow["id"]) == org_id, \
+    f"ORG flow org_id != {org_id} (P2-F write path broken)"
+assert get_org("DataSource", ods["id"]) == org_id, \
+    f"ORG datasource org_id != {org_id} (P2-F write path broken)"
+print(f"PASS  X-Org-Id create lands org_id={org_id} in DB (flow+datasource)")
 
 # --- filtering assertions -----------------------------------------------------
 # 契约（test_org_list_unions_personal_space 冻结语义）：带头 = 组织集 ∪ 自己个人集；
@@ -133,7 +138,7 @@ rows = changes.get("items", changes.get("changes", changes)) if isinstance(chang
 if isinstance(rows, dict):
     rows = rows.get("items", [])
 summaries = [(r.get("entity_type"), r.get("action"), r.get("summary")) for r in rows]
-# 打标后的 PUT 落组织账本（org create/member permission_change 来自建组与邀请动作）
+# PUT 落组织账本（org create/member permission_change 来自建组与邀请动作）
 assert len(summaries) >= 3, f"expected >=3 org-scope change rows, got {len(summaries)}"
 kinds = {(r.get("entity_type"), r.get("action")) for r in rows}
 assert ("flow", "update") in kinds, f"missing flow update row: {kinds}"

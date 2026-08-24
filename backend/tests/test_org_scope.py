@@ -96,7 +96,11 @@ def _create_flow(client: TestClient, token: str, name: str, headers: dict | None
 
 
 def _set_org_id(model_name: str, resource_id: int, org_id: int | None):
-    """直接 ORM 落 org_id（P2-E 写路径未落地，本卡测试专用数据构造）。"""
+    """直接 ORM 落 org_id。
+
+    P2-F 已落地六路由写路径（create 吃 X-Org-Id），本夹具仅为存量回归用例
+    保留的快速数据构造——新用例请一律走纯 API 路径（见 test_org_write_path.py）。
+    """
     from app.db import SessionLocal
     from app import models
 

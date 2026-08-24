@@ -38,7 +38,7 @@ import copy as _copy
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -49,7 +49,8 @@ from ..engine.dsl import Flow as FlowModel
 from ..models import Flow, FlowTestCase, FlowTestCaseRun, User
 from ..notify import notify_testcase_failed
 from ..runner import build_engine, build_flow_model
-from .deps import get_current_user, get_owned_or_404  # P2-D：get_owned_or_404 已接组织读权
+# P2-F：resolve_org_id 供用例 create/duplicate 接 X-Org-Id 落组织归属（经流程级联语义）
+from .deps import get_current_user, get_owned_or_404, resolve_org_id
 
 router = APIRouter(tags=["testcases"])
 
@@ -213,10 +214,20 @@ def list_testcases(
 def create_testcase(
     flow_id: int,
     body: dict,
+    x_org_id: str = Header(default=""),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """保存用例：{name, params, expected?}。name 必填；expected 可选（空则仅记录实际结果）。"""
+    """保存用例：{name, params, expected?}。name 必填；expected 可选（空则仅记录实际结果）。
+
+    orgspace P2-F：用例随宿主流程走——带头创建时校验头并落 org_id
+    （伪造/非成员 404），不带头 NULL 个人空间存量不变。
+    """
+    # orgspace P2-F：先校验组织上下文（非法头 404 不泄露存在性）
+    org_id = resolve_org_id(x_org_id, db, user)
+    from .flows import org_write_role_or_403
+
+    org_write_role_or_403(db, user, org_id)
     flow = get_owned_or_404(db, Flow, flow_id, user)
     name = str(body.get("name") or "").strip()
     if not name:
@@ -230,6 +241,7 @@ def create_testcase(
         params=params or {},
         expected=body.get("expected"),
         owner_id=user.id,
+        org_id=org_id,
     )
     db.add(c)
     db.commit()
@@ -316,6 +328,8 @@ def duplicate_testcase(
         params=_copy.deepcopy(c.params or {}),
         expected=_copy.deepcopy(c.expected) if c.expected is not None else None,
         owner_id=user.id,
+        # orgspace P2-F：副本继承源用例组织归属（组织内复制不逃逸到个人空间）
+        org_id=c.org_id,
     )
     db.add(copy)
     db.flush()

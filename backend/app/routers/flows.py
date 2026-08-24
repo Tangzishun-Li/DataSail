@@ -370,12 +370,42 @@ def delete_all_tag(
     return {"removed": removed}
 
 
+def org_write_role_or_403(
+    db: Session, user: User, org_id: int | None
+) -> None:
+    """组织上下文写权守卫（orgspace P2-F）。
+
+    个人空间（org_id=None）不设限——存量行为完全不变；组织上下文中
+    viewer 只读（00 文档 §9 角色矩阵：viewer 调写接口必须 403），
+    owner/admin/editor 放行。deps.py 归 P1-C 所有，为免跨卡碰撞就地内联。
+    """
+    from ..models import OrgMember
+
+    if org_id is not None:
+        row = (
+            db.query(OrgMember.role)
+            .filter(OrgMember.org_id == org_id, OrgMember.user_id == user.id)
+            .first()
+        )
+        if row is not None and row[0] == "viewer":
+            raise HTTPException(status_code=403, detail="只读成员无权创建资源")
+
+
 @router.post("", response_model=FlowOut, status_code=201)
-def create_flow(body: FlowSave, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def create_flow(
+    body: FlowSave,
+    request: Request,
+    x_org_id: str = Header(default=""),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    # orgspace P2-F：带 X-Org-Id 头创建即落组织归属；不带头 NULL 个人空间存量不变
+    org_id = _resolve_org_id(x_org_id, db, user)
+    org_write_role_or_403(db, user, org_id)
     _dsl_to_flow(Flow(id=0, name=body.name), body.dsl, allow_empty=True, db=db, user=user)  # 先校验（允许空画布起步）
     # 边界：空/纯空白名称回退默认名，避免产生无名流程
     name = body.name.strip() or "未命名流程"
-    flow = Flow(name=name, description=body.description, dsl=body.dsl, tags=body.tags, owner_id=user.id)
+    flow = Flow(name=name, description=body.description, dsl=body.dsl, tags=body.tags, owner_id=user.id, org_id=org_id)
     db.add(flow)
     db.flush()
     record_change(db, actor=user, entity=flow, action="create", entity_type="flow")
@@ -790,6 +820,8 @@ def duplicate_flow(
         archived=False,
         tags=flow.tags,  # Run31-D：标签随副本携带（元数据复制，与描述一致）
         owner_id=user.id,
+        # orgspace P2-F：副本继承源资源组织归属（组织内复制不逃逸到个人空间）
+        org_id=flow.org_id,
     )
     db.add(copy)
     db.flush()
@@ -811,6 +843,8 @@ def duplicate_flow(
                 last_pass=None,
                 last_run_at=None,
                 owner_id=user.id,
+                # orgspace P2-F：附属资产随副本流程继承组织归属
+                org_id=copy.org_id,
             ))
         carried["testcases"] = len(cases)
     if include.include_webhook:
@@ -862,6 +896,8 @@ def duplicate_flow(
                 skip_next_run=False,
                 description=s.description or "",
                 owner_id=user.id,
+                # orgspace P2-F：调度直接按组织过滤，副本必须继承归属否则成员不可见
+                org_id=copy.org_id,
             ))
         carried["schedules"] = len(scheds)
     detail: dict[str, Any] = {"name": copy.name, "source_id": flow.id, **carried}

@@ -63,8 +63,12 @@ def _issue_key_record(
     rate_limit_per_minute: int,
     owner_id: int,
     allow_ips: list[str] | None = None,
+    org_id: int | None = None,
 ) -> tuple[ApiKey, str]:
-    """生成新密钥体并构造 ApiKey 记录（明文仅本次返回，落库只存 sha256 哈希）。"""
+    """生成新密钥体并构造 ApiKey 记录（明文仅本次返回，落库只存 sha256 哈希）。
+
+    orgspace P2-F：org_id 缺省 None（个人空间），组织上下文由调用方解析后传入。
+    """
     raw = generate_api_key()
     key_hash, key_prefix = _key_secret(raw)
     api_key = ApiKey(
@@ -77,6 +81,7 @@ def _issue_key_record(
         rate_limit_per_minute=rate_limit_per_minute,
         owner_id=owner_id,
         allow_ips=allow_ips if allow_ips is not None else [],
+        org_id=org_id,
     )
     db.add(api_key)
     db.flush()
@@ -241,7 +246,18 @@ def api_key_runs(
 
 
 @router.post("", response_model=ApiKeyCreated, status_code=201)
-def create_api_key(body: ApiKeyCreate, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def create_api_key(
+    body: ApiKeyCreate,
+    request: Request,
+    x_org_id: str = Header(default=""),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    # orgspace P2-F：带 X-Org-Id 头创建即落组织归属；不带头 NULL 个人空间存量不变
+    org_id = resolve_org_id(x_org_id, db, user)
+    from .flows import org_write_role_or_403
+
+    org_write_role_or_403(db, user, org_id)
     if body.flow_id is not None:
         # 绑定的流程必须在自己的可见范围内（管理员全量）
         get_owned_or_404(db, Flow, body.flow_id, user)
@@ -257,6 +273,7 @@ def create_api_key(body: ApiKeyCreate, request: Request, db: Session = Depends(g
         rate_limit_per_minute=body.rate_limit_per_minute,
         owner_id=user.id,
         allow_ips=body.allow_ips,
+        org_id=org_id,
     )
     # 只记名称/作用域，Key 明文绝不落审计
     write_audit(

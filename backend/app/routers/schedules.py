@@ -663,9 +663,15 @@ def _overwrite(body: dict | list) -> bool:
 def create_schedule(
     body: ScheduleCreate,
     request: Request,
+    x_org_id: str = Header(default=""),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    # orgspace P2-F：带 X-Org-Id 头创建即落组织归属；不带头 NULL 个人空间存量不变
+    org_id = resolve_org_id(x_org_id, db, user)
+    from .flows import org_write_role_or_403
+
+    org_write_role_or_403(db, user, org_id)
     flow = _check_flow_version(db, body.flow_id, body.version, user)
     _validate_cron_or_422(body.cron)
     tz = _validate_tz_or_422(body.tz)  # Run40-C：时区（zoneinfo 校验，非法 422）
@@ -688,6 +694,7 @@ def create_schedule(
         downstream_flow_id=body.downstream_flow_id,
         next_run_at=next_run_utc(body.cron, now_utc, tz=tz) if body.enabled else None,
         owner_id=user.id,
+        org_id=org_id,  # orgspace P2-F：组织上下文落库（不带头 NULL）
     )
     db.add(s)
     db.flush()
@@ -819,6 +826,8 @@ def duplicate_schedule(
         description=s.description or "",
         next_run_at=None,
         owner_id=user.id,
+        # orgspace P2-F：副本继承源任务组织归属（组织内复制不逃逸到个人空间）
+        org_id=s.org_id,
     )
     db.add(copy)
     db.flush()

@@ -481,10 +481,20 @@ def apply_template(
 @router.post("", status_code=201)
 def create_form(
     body: FormCreate,
+    x_org_id: str = Header(default=""),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
-    """POST /api/forms — 创建表单。"""
+    """POST /api/forms — 创建表单。
+
+    orgspace P2-F：带 X-Org-Id 头创建即落组织归属（伪造/非成员头
+    resolve_org_id 统一 404）；不带头 NULL 个人空间存量行为不变。
+    """
+    # orgspace P2-F：先解析组织上下文（非法头 404 不泄露存在性）
+    org_id = resolve_org_id(x_org_id, db, user)
+    from .flows import org_write_role_or_403
+
+    org_write_role_or_403(db, user, org_id)
     # name 唯一性
     if db.query(Form).filter(Form.name == body.name).first():
         raise HTTPException(409, f"表单名称 '{body.name}' 已存在")
@@ -498,6 +508,7 @@ def create_form(
         theme=body.theme,
         status="draft",
         owner_id=user.id,
+        org_id=org_id,
     )
     db.add(form)
     db.commit()
