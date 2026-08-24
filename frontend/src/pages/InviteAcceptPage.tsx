@@ -150,7 +150,10 @@ export default function InviteAcceptPage() {
           navigate(loginHref)
           return
         }
-        setAcceptError(detail || '接受失败，请稍后重试')
+        // 410 已撤销/已过期（预览端不暴露状态，accept 才判定）：切终态失败卡，不留死按钮
+        setAcceptError('')
+        setErrorMsg(detail || '接受失败，请稍后重试')
+        setPhase('error')
         return
       }
       const r = (await res.json()) as AcceptResult
