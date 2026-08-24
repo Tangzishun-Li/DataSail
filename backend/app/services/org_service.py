@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 
 from ..audit import RESOURCE_USER, write_audit
+from .org_events import emit_member_joined, emit_member_left
 from ..models import ChangeLog, Organization, OrgInvite, OrgMember, User
 
 # ── 冻结字面量 ──
@@ -230,6 +231,9 @@ def remove_member(
         summary=f"移除成员 {username}",
         detail={"target": target_user_id, "removed": True},
     )
+    # orgspace X2：离组广播（投递范围=X-Org-Id 订阅该组织的成员流；
+    # 事件无单一归属人，被移者本人不在组织订阅内故收不到）
+    emit_member_left(db, org_id=org_id, user_id=target_user_id, actor=None)
 
 
 # ── 邀请闭环 ──
@@ -361,6 +365,8 @@ def accept_invite(db: Session, *, raw_token: str, user: User) -> tuple[int, str]
         summary=f"{user.username} 以 {invite.role} 角色加入组织"
         + (f"「{org.name}」" if org else ""),
     )
+    # orgspace X2：入组广播（幂等分支不广播——成员关系无变化）
+    emit_member_joined(db, org_id=invite.org_id, user=user, role=invite.role)
     write_audit(
         db, user, "member_join", RESOURCE_USER,
         resource_id=user.id,
