@@ -16,11 +16,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 import httpx
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -29,7 +29,14 @@ from ..models import Flow, Form, FormResponse, FormShare, User, _now
 from ..models.forms import FormFile, FormTemplate
 from ..services.audit_service import get_logs as get_form_audit_logs
 from ..services.audit_service import log_action as log_form_audit
-from .deps import can_access, get_current_user, get_owned_or_404
+from ..services.change_log import diff_dicts, record_change
+from .deps import (
+    can_access,
+    get_current_user,
+    get_owned_or_404,
+    org_ids_of,
+    resolve_org_id,
+)
 from ..services.encryption_service import decrypt_dict_answers, mask_dict_answers
 
 router = APIRouter(prefix="/api/forms", tags=["forms"])
@@ -495,6 +502,7 @@ def create_form(
     db.add(form)
     db.commit()
     db.refresh(form)
+    record_change(db, actor=user, entity=form, action="create", entity_type="form")
     # P6-5: 审计日志
     log_form_audit(db, form_id=form.id, user_id=user.id, action="created",
                     detail={"name": form.name, "title": form.title},
@@ -515,10 +523,16 @@ def list_forms(
     q: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    x_org_id: str = Header(default=""),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
-    """GET /api/forms — 列表（分页、状态筛选、关键词搜索）。"""
+    """GET /api/forms — 列表（分页、状态筛选、关键词搜索）。
+
+    orgspace P2-D：带 X-Org-Id 头时返回「组织资源集 ∪ 个人资源集」；
+    不带头 = 个人空间存量行为不变。伪造/非成员头 404（resolve_org_id）。
+    """
+    org_id = resolve_org_id(x_org_id, db, user)
     query = db.query(Form)
     # P11-4：回收站中的表单不在常规列表可见
     query = query.filter(Form.deleted_at.is_(None))
@@ -526,9 +540,18 @@ def list_forms(
         query = query.filter(Form.status == status)
     if q:
         query = query.filter(Form.name.contains(q) | Form.title.contains(q))
-    # 归属隔离：管理员可见全部；普通用户仅见自己的
+    # 归属隔离：管理员可见全部；普通用户仅见自己的 + 组织上下文时并入组织资源
     if not user.is_admin:
-        query = query.filter(Form.owner_id == user.id)
+        if org_id is not None:
+            my_orgs = org_ids_of(db, user)
+            query = query.filter(
+                or_(
+                    Form.org_id.in_(my_orgs),
+                    and_(Form.org_id.is_(None), Form.owner_id == user.id),
+                )
+            )
+        else:
+            query = query.filter(Form.owner_id == user.id)
     total = query.count()
     items = query.order_by(Form.created_at.desc()).offset(
         (page - 1) * page_size
@@ -559,6 +582,14 @@ def update_form(
 ) -> dict:
     """PUT /api/forms/{id} — 更新表单定义。"""
     form = get_owned_or_404(db, Form, form_id, user)
+    # P2-E：字段级 diff 跟踪元数据关键字段（definition 大对象只记是否变更，§5 口径）
+    change_diff = diff_dicts(
+        {"name": form.name, "title": form.title,
+         "definition": "<changed>" if body.definition is not None else form.definition},
+        {"name": body.name if body.name is not None else form.name,
+         "title": body.title if body.title is not None else form.title,
+         "definition": "<changed>" if body.definition is not None else form.definition},
+    )
     if body.name is not None:
         dup = db.query(Form).filter(
             Form.name == body.name, Form.id != form_id
@@ -580,6 +611,11 @@ def update_form(
     form.updated_at = _now()
     db.commit()
     db.refresh(form)
+    record_change(
+        db, actor=user, entity=form, action="update", entity_type="form",
+        diff=change_diff or None,
+    )
+    db.commit()
     return _form_response(form, db)
 
 
@@ -601,6 +637,10 @@ def delete_form(
     form.deleted_at = now
     form.purge_at = now + timedelta(days=TRASH_RETENTION_DAYS)
     form.status = "closed"
+    record_change(
+        db, actor=user, entity=form, action="delete", entity_type="form",
+        summary=f"{user.nickname or user.username} 删除了 表单《{form.name}》（移入回收站）",
+    )
     # P6-5: 审计日志（action 由 deleted 改为 soft_deleted）
     log_form_audit(db, form_id=form.id, user_id=user.id, action="soft_deleted",
                     detail={"name": form.name, "purge_at": form.purge_at.isoformat()},
@@ -720,6 +760,7 @@ def create_share(
     db.add(share)
     db.commit()
     db.refresh(share)
+    record_change(db, actor=user, entity=form, action="share", entity_type="form")
     return {
         "id": share.id,
         "token": token,
@@ -774,6 +815,10 @@ def revoke_share(
     if not share:
         raise HTTPException(404, "分享链接不存在")
     share.is_active = 0
+    record_change(
+        db, actor=user, entity=form, action="share", entity_type="form",
+        summary=f"{user.nickname or user.username} 撤销了 表单《{form.name}》的一条分享链接",
+    )
     db.commit()
 
 

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { adminApi, authApi, backupApi, getMustChangePassword, meApi, notificationsApi, notifyMeUpdated, setMe, setMustChangePassword, settingsApi } from '../api/client'
+import { adminApi, api, authApi, backupApi, getMustChangePassword, meApi, notificationsApi, notifyMeUpdated, setMe, setMustChangePassword, settingsApi } from '../api/client'
 import type { AlertConfigState } from '../api/client'
 import { ConfirmDialog, Modal, Segmented, Toggle } from '../components/ui'
 import { SkeletonBlock } from '../components/Skeleton'
 import { toast } from '../lib/toast'
+import { fmtRelative, fmtTime } from '../lib/time'
 import type { BackupCodesStatus, PasswordPolicy, RetentionCleanupResult, RetentionSettings, RowChangeThresholdSettings, SecuritySettings, SessionSettings, UserRateLimitSettings } from '../types'
 import { passwordRuleText, validatePasswordPolicy } from '../lib/passwordPolicy'
 import {
@@ -41,7 +42,7 @@ import type { BackupExportPayload, BackupImportPreview, FlowVersionKeepSettings,
 /* 左分组导航（AFFiNE 借鉴 H5）：账号 / 外观 / 默认配置 / 通知 / 安全 / 数据备份 / 数据保留 / 告警推送；
    md 断点以下折叠为顶部横向 Segmented（复用 components/ui.tsx Segmented）。
    数据保留与告警推送为系统级配置，仅管理员展示（TABS 按 isAdmin 过滤渲染）。 */
-type Tab = 'account' | 'appearance' | 'prefs' | 'notify' | 'security' | 'backup' | 'retention' | 'alerts'
+type Tab = 'account' | 'appearance' | 'prefs' | 'notify' | 'security' | 'devices' | 'backup' | 'retention' | 'alerts'
 
 const TABS: { value: Tab; label: string; hint: string }[] = [
   { value: 'account', label: '账号', hint: '用户名、昵称与邮箱' },
@@ -49,6 +50,7 @@ const TABS: { value: Tab; label: string; hint: string }[] = [
   { value: 'prefs', label: '默认配置', hint: '列表分页与画布缩放' },
   { value: 'notify', label: '通知', hint: '站内通知类型与系统提醒' },
   { value: 'security', label: '安全', hint: '登录密码修改与会话时长' },
+  { value: 'devices', label: '我的设备', hint: '在线设备列表与单独下线（orgspace P3-I）' },
   { value: 'backup', label: '数据备份', hint: '全量导出 / 恢复导入' },
   { value: 'retention', label: '数据保留', hint: '运行记录 / 通知 / 审计 / 投递记录 / 测试日志 / 登录会话保留天数与版本保留数' },
   { value: 'alerts', label: '告警推送', hint: '失败事件外部 Webhook 通道' },
@@ -375,6 +377,56 @@ export default function SettingsPage() {
       toast.error(err.message || '解绑失败')
     } finally {
       setUnbinding(false)
+    }
+  }
+
+  /* ---------- 我的设备（orgspace P3-I）：GET/DELETE /api/me/devices ---------- */
+
+  /** 设备行形状：与 backend/app/routers/devices.py _device_out 逐字段对齐 */
+  interface MyDeviceItem {
+    id: number
+    ip: string
+    user_agent: string
+    device_type: string
+    browser: string
+    created_at: string | null
+    last_seen_at: string | null
+    current: boolean
+  }
+  const [devices, setDevices] = useState<MyDeviceItem[] | null>(null)
+  const [offliningId, setOffliningId] = useState<number | null>(null)
+
+  /** 进入我的设备 tab 时加载设备列表 */
+  useEffect(() => {
+    if (tab !== 'devices') return
+    let cancelled = false
+    api<{ devices: MyDeviceItem[] }>('/api/me/devices')
+      .then((out) => {
+        if (!cancelled) setDevices(out.devices)
+      })
+      .catch((err: any) => {
+        if (!cancelled) toast.error(`加载设备列表失败：${err.message}`)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [tab])
+
+  /** 单独下线一台设备：删会话行即 token 立即失效；当前设备自下线后由全局 401 兜底跳登录 */
+  const onDeviceOffline = async (d: MyDeviceItem) => {
+    setOffliningId(d.id)
+    try {
+      await api<{ ok: boolean }>(`/api/me/devices/${d.id}`, { method: 'DELETE' })
+      if (d.current) {
+        toast.success('当前设备已下线，请重新登录')
+        return // 401 兜底会跳回登录页
+      }
+      setDevices((prev) => (prev ? prev.filter((x) => x.id !== d.id) : prev))
+      toast.success(`${d.device_type} · ${d.browser} 已下线`)
+    } catch (err: any) {
+      toast.error(err.message || '下线失败')
+    } finally {
+      setOffliningId(null)
     }
   }
 
@@ -1918,6 +1970,57 @@ export default function SettingsPage() {
             </>
           )}
         </div>
+      {/* orgspace P3-I：我的设备（在线设备标签 + 单独下线） */}
+      {tab === 'devices' && (
+        <div className="grid gap-4">
+          <div className="card grid gap-3 p-5" data-testid="p3i-devices-card">
+            <div>
+              <div className="text-[13px] font-medium text-[var(--text)]">我的设备</div>
+              <div className="mt-0.5 text-xs text-[var(--text-3)]">
+                当前登录的全部在线设备（按最近活跃排序）；下线某台设备后，该设备登录状态立即失效
+              </div>
+            </div>
+            {devices === null ? (
+              <SkeletonBlock className="h-16 w-full" />
+            ) : devices.length === 0 ? (
+              <div className="text-xs text-[var(--text-3)]">暂无在线设备</div>
+            ) : (
+              <div className="grid gap-2">
+                {devices.map((d) => (
+                  <div
+                    key={d.id}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--bg-inset)]/40 px-3 py-2"
+                    data-testid={`p3i-device-${d.id}`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {d.current ? (
+                          <span className="rounded-full bg-blue-500/15 px-2 py-0.5 text-[11px] font-medium text-blue-400">当前设备</span>
+                        ) : null}
+                        <span className="truncate text-[13px] font-medium text-[var(--text)]">{d.device_type}</span>
+                        <span className="badge">{d.browser}</span>
+                      </div>
+                      <div className="mt-0.5 truncate text-[11px] text-[var(--text-3)]">
+                        最近活跃 {fmtRelative(d.last_seen_at)} · 登录于 {fmtTime(d.created_at)}
+                        {d.ip ? ` · ${d.ip}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn shrink-0 px-3 py-1 text-xs"
+                      onClick={() => onDeviceOffline(d)}
+                      disabled={offliningId === d.id}
+                      data-testid={`p3i-device-offline-${d.id}`}
+                    >
+                      {offliningId === d.id ? '下线中…' : d.current ? '下线本机' : '下线'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
       {tab === 'backup' && (
         <div className="grid gap-4">
           {/* 导出 */}
