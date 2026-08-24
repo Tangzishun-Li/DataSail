@@ -2,7 +2,7 @@
 // 实现核对基准：backend/app/routers/orgs.py（INTEG-P2 合并版，字段名逐一对齐 _org_out/_member_out/_invite_out/changes）。
 //
 // X-Org-Id 上下文由 api/client.ts 统一注入，业务代码不感知；本模块只负责类型 + 端点封装。
-import { api } from './client'
+import { ApiError, api, getApiBase, getCurrentOrgId, getToken } from './client'
 
 /* ---------------- 类型（与后端序列化形状一一对应） ---------------- */
 
@@ -87,6 +87,34 @@ export interface InvitePreview {
 }
 
 /* ---------------- 端点封装（路径/方法/权限对照 §6 表格） ---------------- */
+
+/**
+ * 邀请二维码 PNG → Blob（X3）。
+ *
+ * 不走 api()：它固定 res.json() 解析；本端点回 image/png。手写 fetch 对齐
+ * api() 的鉴权语义（Bearer + X-Org-Id 头），错误形状同样抛 ApiError(detail)。
+ */
+export async function fetchInviteQrcodeBlob(orgId: number, inviteId: number, token: string): Promise<Blob> {
+  const headers: Record<string, string> = {}
+  const token0 = getToken()
+  if (token0) headers['Authorization'] = `Bearer ${token0}`
+  const orgIdCtx = getCurrentOrgId()
+  if (orgIdCtx != null) headers['X-Org-Id'] = String(orgIdCtx)
+  const res = await fetch(
+    `${getApiBase()}/api/orgs/${orgId}/invites/${inviteId}/qrcode.png?token=${encodeURIComponent(token)}`,
+    { headers },
+  )
+  if (!res.ok) {
+    let detail = res.statusText
+    try {
+      detail = (await res.json()).detail || detail
+    } catch {
+      /* 非 JSON 错误体，用 statusText */
+    }
+    throw new ApiError(res.status, detail)
+  }
+  return res.blob()
+}
 
 export const orgsApi = {
   /** 登录即可建组，创建者自动成为 owner → 201 Org（含 my_role='owner'） */
