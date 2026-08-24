@@ -14,7 +14,7 @@
  * 卡片即入口（用户认可的卡片审美：白底圆角、名称+徽标+关键数字）。
  */
 
-import React, {useMemo} from 'react';
+import React, {useCallback, useMemo, useState} from 'react';
 import {
   FlatList,
   RefreshControl,
@@ -48,6 +48,7 @@ import {
   greetingOf,
 } from './dashboardLogic';
 import {runStatusLabel, runStatusTone, runTitleOf} from '../monitor/monitorLogic';
+import {OrgSwitcher} from './OrgSwitcher';
 
 /** 最近运行条数（路线图 B1 需求 2：5 条） */
 const RECENT_RUN_COUNT = 5;
@@ -55,13 +56,21 @@ const RECENT_RUN_COUNT = 5;
 export function DashboardScreen(): React.JSX.Element {
   const navigation = useNavigation<{navigate: (name: string) => void}>();
 
-  const overview = useApiQuery(() => getStatsOverview(), []);
-  const flows = useApiQuery(() => listFlowsForCount(), []);
+  // orgspace：四路查询的 deps 挂组织上下文——切组织后 contextTick 变化触发全量重拉，
+  // 新请求由 client.ts 统一带上新 X-Org-Id（后端按组织过滤，前端透传即可）
+  const [orgContext, setOrgContext] = useState(0);
+  const onContextChange = useCallback(() => setOrgContext(t => t + 1), []);
+
+  const overview = useApiQuery(() => getStatsOverview(), [orgContext]);
+  const flows = useApiQuery(() => listFlowsForCount(), [orgContext]);
   const recent = useApiQuery<RunRow[]>(
     () => listRuns({limit: RECENT_RUN_COUNT}).then(r => r.items),
-    [],
+    [orgContext],
   );
-  const unread = useApiQuery(() => getUnreadCount().then(r => r.count), []);
+  const unread = useApiQuery(
+    () => getUnreadCount().then(r => r.count),
+    [orgContext],
+  );
 
   // 问候/日期在渲染期计算即可，不进状态（避免定时器常驻）
   const now = new Date();
@@ -127,9 +136,12 @@ export function DashboardScreen(): React.JSX.Element {
         renderItem={renderRunRow}
         ListHeaderComponent={
           <View>
-            {/* 顶部问候 + 日期 */}
+            {/* 顶部问候 + 日期 + 组织切换器（orgspace P4-J） */}
             <View style={styles.heroBox}>
-              <Text style={styles.greeting}>{greeting}</Text>
+              <View style={styles.heroTopRow}>
+                <Text style={styles.greeting}>{greeting}</Text>
+                <OrgSwitcher onContextChange={onContextChange} />
+              </View>
               <Text style={styles.dateLine}>{dateLine}</Text>
             </View>
 
@@ -192,6 +204,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.xl,
     paddingBottom: spacing.md,
+  },
+  heroTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
   greeting: {
     ...typeToken.title,

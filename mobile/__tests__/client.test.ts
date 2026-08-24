@@ -21,6 +21,9 @@ jest.mock('../src/storage/secureStore', () => ({
   setToken: jest.fn<Promise<void>, [string | null]>().mockResolvedValue(undefined),
   getBaseUrl: jest.fn<Promise<string>, []>().mockResolvedValue('http://10.0.0.5:8000'),
   setBaseUrl: jest.fn<Promise<void>, [string]>().mockResolvedValue(undefined),
+  // orgspace P4-J：组织上下文注入面（request 内部现读；缺省 null=个人空间不带 X-Org-Id）
+  getCurrentOrgId: jest.fn<Promise<number | null>, []>().mockResolvedValue(null),
+  setCurrentOrgId: jest.fn<Promise<void>, [number | null]>().mockResolvedValue(undefined),
 }));
 
 // 重试退避真实等待 → 压成 0，测试提速且不改变调用次数

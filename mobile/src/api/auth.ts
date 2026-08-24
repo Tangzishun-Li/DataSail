@@ -16,7 +16,7 @@ import type {
   TokenResponse,
   UserOut,
 } from './types';
-import {setBaseUrl, setToken} from '../storage/secureStore';
+import {setBaseUrl, setToken, setCurrentOrgId} from '../storage/secureStore';
 
 /**
  * 登录。返回联合响应：TokenResponse（成功）| TwoFARequiredResponse（需 2FA 换发）。
@@ -60,6 +60,9 @@ export async function logout(): Promise<void> {
     // 后端不可达/token 已失效也照常清本地登录态
   }
   await setToken(null);
+  // orgspace：组织上下文随登录态一起清（防 A 账号选中组织泄漏进 B 账号的请求头，
+  // 对齐 Web clearCurrentOrgId 语义）
+  await setCurrentOrgId(null);
 }
 
 /** 当前用户信息。来源: auth.py:517 me() → UserOut */
