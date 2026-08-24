@@ -38,6 +38,15 @@ function roleDesc(role: string): string {
   return ROLE_META[role]?.desc ?? ''
 }
 
+/** 后端 expires_at 为无时区标记的 UTC isoformat；补 Z 按 UTC 解析（否则按本地时区偏 8 小时） */
+function parseUtcIso(s: string): number {
+  return Date.parse(/[zZ]|[+-]\d{2}:?\d{2}$/.test(s) ? s : `${s}Z`)
+}
+
+function fmtExpires(s: string): string {
+  return new Date(parseUtcIso(s)).toLocaleString('zh-CN', { hour12: false })
+}
+
 /* 品牌 Logo：渐变色块 + 双帆 + 波浪（与登录页同款缩小版） */
 function Logo({ size = 40 }: { size?: number }) {
   return (
@@ -93,7 +102,16 @@ export default function InviteAcceptPage() {
         setPhase('error')
         return
       }
-      setPreview((await res.json()) as InvitePreview)
+      const body = (await res.json()) as InvitePreview
+      // 后端预览对过期/撤销也返回 200（状态只在 accept 时执行）；过期可在前端按有效期直接判定，
+      // 与后端 resolve_invite 的惰性 expired 口径一致——避免用户面对必然失败的接受按钮。
+      if (parseUtcIso(body.expires_at) <= Date.now()) {
+        setPreview(null)
+        setErrorMsg('邀请已过期')
+        setPhase('error')
+        return
+      }
+      setPreview(body)
       setPhase('ready')
     } catch {
       setPreview(null)
@@ -228,7 +246,7 @@ export default function InviteAcceptPage() {
                 <div className="mt-1 flex items-center justify-between border-t border-[var(--border)] pt-2">
                   <span className="text-[var(--text-3)]">有效期至</span>
                   <span className="text-[var(--text-2)]" data-testid="invite-expires-at">
-                    {new Date(preview.expires_at).toLocaleString('zh-CN', { hour12: false })}
+                    {fmtExpires(preview.expires_at)}
                   </span>
                 </div>
               </div>
