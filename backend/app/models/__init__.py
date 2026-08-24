@@ -1,6 +1,7 @@
 """SQLAlchemy ORM 模型。"""
 from __future__ import annotations
 
+import sys
 from datetime import datetime, timezone
 from typing import Any
 
@@ -675,3 +676,17 @@ from .form_sync import FormSyncConfig, FormSyncLog  # noqa: E402, F401
 from .form_push_config import FormPushConfig  # noqa: E402, F401
 from .sso_config import SSOConfig  # noqa: E402, F401
 from .department import Department  # noqa: E402, F401  # Phase 9-5
+
+# ── orgspace P1-C：org 模型契约先行桥 ──
+# P1-A 的 models/org.py（organizations/org_members/org_invites/change_log）合入前，
+# deps 层按 00 文档 §5 冻结形状引用 Organization/OrgMember。此桥允许测试或
+# 过渡分支把影子实现挂到 app.models 命名空间；A 卡真模型落地后删除本段即可。
+Organization = getattr(sys.modules[__name__], "Organization", None)
+if Organization is None:
+    try:
+        from .org import ChangeLog as _ChangeLog  # noqa: F401
+        from .org import OrgInvite as _OrgInvite  # noqa: F401
+        from .org import OrgMember as OrgMember  # noqa: F401
+        from .org import Organization as Organization  # noqa: F401
+    except ImportError:
+        pass
