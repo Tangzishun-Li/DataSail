@@ -35,6 +35,7 @@ from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run
 from ..runlog import build_snapshot
 from ..security import verify_password
+from ..services.change_log import record_change
 from ..share import (
     hash_access_code,
     hash_token,
@@ -600,6 +601,14 @@ def run_shared_flow(
         result_snapshot=build_snapshot(result.output),
     )
     _audit_share_run(db, request, share, flow, version, status="success", duration_ms=duration_ms)
+    # P2-E：分享运行也记改动记录（§6 runs/share 也记）；匿名动作 actor=None →
+    # actor_id 落 0 哨兵，摘要按「有人」展示；org_id 显式取流程归属。
+    record_change(
+        db, actor=None, entity=flow, action="run", entity_type="flow",
+        summary=f"有人经分享链接运行了 流程《{flow.name}》（版本 {version}）",
+        org_id=getattr(flow, "org_id", None),
+    )
+    db.commit()
     # Run37-A 导出：format=csv|xlsx 且输出为记录列表 → 返回下载文件（校验/执行/审计与
     # JSON 路径完全一致；非表格输出忽略 format，回退标准 JSON 响应，与开放端口同语义）
     if fmt and records is not None:

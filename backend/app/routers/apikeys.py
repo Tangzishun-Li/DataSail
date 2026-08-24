@@ -25,6 +25,7 @@ from ..schemas import (
     ApiKeyUsageDaily,
 )
 from ..security import generate_api_key
+from ..services.change_log import diff_dicts, record_change
 from .deps import (
     can_access,
     get_current_user,
@@ -262,6 +263,7 @@ def create_api_key(body: ApiKeyCreate, request: Request, db: Session = Depends(g
         db, user, "create", "api_key", api_key.id,
         {"name": api_key.name, "flow_id": api_key.flow_id, "flow_ids": api_key.flow_ids}, ip=client_ip(request),
     )
+    record_change(db, actor=user, entity=api_key, action="create", entity_type="api_key")
     db.commit()
     db.refresh(api_key)
     return ApiKeyCreated(**ApiKeyOut.model_validate(api_key).model_dump(), key=raw)
@@ -309,12 +311,20 @@ def patch_api_key(
     api_key = get_owned_or_404(db, ApiKey, key_id, user)
     if enabled is not None:
         api_key.enabled = enabled
+        record_change(
+            db, actor=user, entity=api_key, action="update", entity_type="api_key",
+            summary=f"{user.nickname or user.username} {'启用' if enabled else '停用'}了 "
+                    f"API Key《{api_key.name}》",
+            diff={"enabled": [not enabled, enabled]},
+        )
         write_audit(
             db, user, "enable" if enabled else "disable", "api_key", api_key.id,
             {"name": api_key.name}, ip=client_ip(request),
         )
     if body is not None:
         updates = body.model_dump(exclude_unset=True)
+        # P2-E：字段级 diff（body 显式提交字段；密钥体不在此路径轮换）
+        change_diff = diff_dicts({k: getattr(api_key, k, None) for k in updates}, updates)
         if updates.get("flow_id") is not None:
             # 绑定的流程必须在自己的可见范围内（管理员全量）
             get_owned_or_404(db, Flow, updates["flow_id"], user)
@@ -323,6 +333,10 @@ def patch_api_key(
             _check_flow_ids_owned(db, updates["flow_ids"], user)
         for field, value in updates.items():
             setattr(api_key, field, value)
+        record_change(
+            db, actor=user, entity=api_key, action="update", entity_type="api_key",
+            diff=change_diff or None,
+        )
         # Run35-D：作用域变更（flow_id / flow_ids 任一显式提交）落审计，含白名单明细
         if "flow_id" in updates or "flow_ids" in updates:
             write_audit(
@@ -339,6 +353,7 @@ def patch_api_key(
 def delete_api_key(key_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     api_key = get_owned_or_404(db, ApiKey, key_id, user)
     name = api_key.name
+    record_change(db, actor=user, entity=api_key, action="delete", entity_type="api_key")
     db.delete(api_key)
     write_audit(db, user, "delete", "api_key", api_key.id, {"name": name}, ip=client_ip(request))
     db.commit()

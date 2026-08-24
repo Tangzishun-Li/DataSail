@@ -33,6 +33,7 @@ from ..schemas import (
     _validate_ds_options,
 )
 from ..security import encrypt_secret
+from ..services.change_log import diff_dicts, record_change
 from ..share import now_utc
 from .deps import (
     can_access,
@@ -107,6 +108,7 @@ def create_datasource(
     )
     db.add(ds)
     db.flush()
+    record_change(db, actor=user, entity=ds, action="create", entity_type="datasource")
     write_audit(
         db, user, "create", "datasource", ds.id,
         {"name": ds.name, "db_type": ds.db_type}, ip=client_ip(request),
@@ -184,6 +186,7 @@ def delete_datasource(
 ):
     ds = get_owned_or_404(db, DataSource, ds_id, user)
     name = ds.name
+    record_change(db, actor=user, entity=ds, action="delete", entity_type="datasource")
     db.delete(ds)
     write_audit(db, user, "delete", "datasource", ds.id, {"name": name}, ip=client_ip(request))
     db.commit()
@@ -446,6 +449,11 @@ def patch_datasource(
     """局部更新；password 留空/None = 保持原密码（不回显密文，也不允许清空为未知状态）。"""
     ds = get_owned_or_404(db, DataSource, ds_id, user)
     fields = body.model_dump(exclude_unset=True)
+    # P2-E：password 不入 diff（密文无意义），tags/mask_fields null 语义与下方一致
+    change_diff = diff_dicts(
+        {k: getattr(ds, k, None) for k in fields if k != "password"},
+        {k: v for k, v in fields.items() if k != "password"},
+    )
     if "password" in fields:
         if fields["password"]:
             ds.password_encrypted = encrypt_secret(fields["password"])
@@ -456,6 +464,10 @@ def patch_datasource(
         fields.pop("mask_fields")  # null = 不变（避免 JSON 列被置 NULL 破坏响应序列化）
     for key, value in fields.items():
         setattr(ds, key, value)
+    record_change(
+        db, actor=user, entity=ds, action="update", entity_type="datasource",
+        diff=change_diff or None,
+    )
     db.commit()
     db.refresh(ds)
     return ds
