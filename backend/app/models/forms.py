@@ -65,6 +65,9 @@ class Form(Base):
     owner_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("users.id"), nullable=True
     )
+    # orgspace P1-A 组织归属：NULL=个人空间（现状语义完全不变），非空=组织资源；
+    # 存量库由 db._MIGRATE_COLUMNS 幂等补列（同 _org_fk 约定）
+    org_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     linked_flow_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("flows.id"), nullable=True
     )
