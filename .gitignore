@@ -33,3 +33,5 @@ examples/ecommerce/ecommerce.db
 scripts/docs/screenshots/
 .venv
 .encryption_key
+frontend/tmp/
+backend/datasail.db*

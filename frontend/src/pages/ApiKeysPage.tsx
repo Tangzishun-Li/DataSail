@@ -1,10 +1,15 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { apiKeyApi, flowApi, openApiUrl } from '../api/client'
+import { ActionSheet } from '../components/ActionSheet'
+import { BatchActionBar } from '../components/BatchActionBar'
+import { CardGrid } from '../components/CardGrid'
 import EmptyState from '../components/EmptyState'
+import { MobilePageHeader } from '../components/MobilePageHeader'
 import { LoadError, TableSkeleton } from '../components/Skeleton'
 import { ConfirmDialog, Modal, MultiSelect, Select } from '../components/ui'
 import { copyText } from '../lib/clipboard'
+import { useMediaQuery } from '../lib/mobile'
 import { fmtTime, parseServerTime } from '../lib/time'
 import { toast } from '../lib/toast'
 import DebugDrawer from '../components/DebugDrawer'
@@ -222,6 +227,12 @@ export default function ApiKeysPage() {
   const [testing, setTesting] = useState<{ item: ApiKeyItem; plaintext: string } | null>(null)
   /** 刚创建 Key 的完整对象（banner「测试调用」按钮用；明文见 newKey） */
   const [createdItem, setCreatedItem] = useState<ApiKeyItem | null>(null)
+
+  /* M3 移动形态：渲染层分叉开关（<768px 卡列表 + ActionSheet；桌面表格零回归）。
+     sheetKey=点中的 Key（ActionSheet 承载桌面行内操作列的 6 个动作）；moreOpen=页头调试台菜单 */
+  const isMobile = useMediaQuery('(max-width: 767px)')
+  const [sheetKey, setSheetKey] = useState<ApiKeyItem | null>(null)
+  const [moreOpen, setMoreOpen] = useState(false)
 
   /** S3：按 expires_at 升序（即将到期/已过期排前），无过期时间排最后（后端列表接口不支持排序，前端排） */
   const sortedKeys = [...keys].sort((a, b) => {
@@ -486,8 +497,30 @@ export default function ApiKeysPage() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl p-6">
-      {/* 页面标题区：标题 + 说明 + 次要操作 */}
+    <div className="mx-auto max-w-6xl p-6 max-md:p-3">
+      {/* M3 双形态页头：手机 = sticky 页头（调试台入口收进「更多」菜单）；桌面 page-head 原样保留 */}
+      {isMobile ? (
+        <MobilePageHeader
+          title="API Key"
+          subtitle="开放端口调用凭据，与登录态完全隔离"
+          actions={
+            <button
+              type="button"
+              data-testid="apikey-mobile-more"
+              aria-label="更多操作"
+              className="flex h-10 w-10 items-center justify-center rounded-[10px] text-[var(--text-2)] active:bg-[var(--bg-hover)]"
+              onClick={() => setMoreOpen(true)}
+            >
+              <svg width="16" height="16" viewBox="0 0 14 14" fill="currentColor" aria-hidden>
+                <circle cx="7" cy="2.8" r="1.3" />
+                <circle cx="7" cy="7" r="1.3" />
+                <circle cx="7" cy="11.2" r="1.3" />
+              </svg>
+            </button>
+          }
+        />
+      ) : (
+      /* 页面标题区：标题 + 说明 + 次要操作 */
       <div className="page-head">
         <div>
           <h1 className="text-[20px] font-bold tracking-tight text-[var(--text)]">API Key</h1>
@@ -501,6 +534,7 @@ export default function ApiKeysPage() {
           打开调试台
         </button>
       </div>
+      )}
 
       {/* 新 Key 仅显示一次：绿色高亮 + 复制 + 勾选反馈 */}
       {/* S3：到期预警条（可关闭，sessionStorage 记住本次会话） */}
@@ -561,6 +595,66 @@ export default function ApiKeysPage() {
         </div>
       )}
 
+      {/* M3 手机形态：新建/编辑 Key 表单卡（单列、输入 16px 防缩放；桌面保持 sm:grid-cols-5 紧凑行） */}
+      {isMobile ? (
+        <form onSubmit={submit} className="card mb-4 flex flex-col gap-3 rounded-[14px] p-4">
+          <input style={{ fontSize: 16 }} className="input" placeholder="Key 名称（必填）" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
+          <div className="flex items-center gap-1.5" data-testid="run35d-scope-mode">
+            {(['single', 'multi'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setForm({ ...form, scope_mode: m })}
+                title={m === 'single' ? '绑定单个流程（旧行为）' : '绑定多个流程（白名单，只可调这些流程）'}
+                className={`min-h-[36px] rounded-md px-2.5 py-1 text-[12px] transition-colors ${
+                  form.scope_mode === m
+                    ? 'bg-[color-mix(in_srgb,var(--accent)_20%,transparent)] font-medium text-[var(--accent)]'
+                    : 'text-[var(--text-3)] active:bg-[var(--bg-hover)]'
+                }`}
+              >
+                {m === 'single' ? '单选（旧）' : '多选（白名单）'}
+              </button>
+            ))}
+          </div>
+          {form.scope_mode === 'single' ? (
+            <Select
+              value={form.flow_id}
+              options={['', ...flows.map((f) => String(f.id))]}
+              onChange={(v) => setForm({ ...form, flow_id: v })}
+              placeholder="不限流程（全部）"
+              optionLabels={{ ...Object.fromEntries(flows.map((f) => [String(f.id), `#${f.id} ${f.name}`])) }}
+            />
+          ) : (
+            <MultiSelect
+              value={form.flow_ids.map(String)}
+              options={flows.map((f) => String(f.id))}
+              onChange={(v) => setForm({ ...form, flow_ids: v.map(Number) })}
+              placeholder="不限流程（全部）"
+              optionLabels={{ ...Object.fromEntries(flows.map((f) => [String(f.id), `#${f.id} ${f.name}`])) }}
+            />
+          )}
+          <input style={{ fontSize: 16 }} className="input" type="number" min={1} inputMode="numeric" placeholder="每分钟限流" value={form.rate_limit_per_minute} onChange={(e) => setForm({ ...form, rate_limit_per_minute: Number(e.target.value) })} />
+          <input style={{ fontSize: 16 }} className="input" type="datetime-local" value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} />
+          <input
+            data-testid="run29e-allow-ips-input"
+            style={{ fontSize: 16 }}
+            className="input"
+            placeholder="来源 IP 白名单（逗号分隔，留空 = 不限）"
+            value={form.allow_ips}
+            onChange={(e) => setForm({ ...form, allow_ips: e.target.value })}
+          />
+          <div className="flex gap-2">
+            <button type="submit" className="btn btn-primary min-h-[40px] flex-1">
+              {editing ? '保存修改' : '创建 Key'}
+            </button>
+            {editing && (
+              <button type="button" onClick={cancelEdit} className="btn min-h-[40px] px-3">
+                取消
+              </button>
+            )}
+          </div>
+        </form>
+      ) : (
       <form onSubmit={submit} className="card mb-5 grid gap-3 rounded-[14px] p-4 sm:grid-cols-5">
         <input className="input" placeholder="Key 名称（必填）" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
         {/* Run35-D：作用域两态——单选（旧 flow_id）/ 多选（flow_ids 白名单） */}
@@ -621,6 +715,7 @@ export default function ApiKeysPage() {
           )}
         </div>
       </form>
+      )}
 
       {/* Run20-C：结果计数 + 名称搜索 + 状态筛选（仅在有 Key 时展示；预警条统计仍按全量计算） */}
       {keys.length > 0 && (
@@ -694,6 +789,133 @@ export default function ApiKeysPage() {
         <TableSkeleton rows={6} cols={8} />
       ) : loadError && keys.length === 0 ? (
         <LoadError message={`API Key 列表加载失败：${loadError}`} onRetry={load} />
+      ) : isMobile ? (
+        /* M3 手机形态：Key 卡列表（脱敏 key/作用域/过期）——点卡弹 ActionSheet；勾选进批量模式（浮底操作条）。
+           复制按钮触控化 40×40（轨道 §四 触控红线）。 */
+        <>
+        {visibleSelected.length > 0 && (
+          <BatchActionBar count={visibleSelected.length} onClose={() => setSelected(new Set())}>
+            <button onClick={() => batchToggle(true)} disabled={batchBusy} data-testid="btn-batch-enable" className="btn btn-ok min-h-[36px] flex-1 px-2 text-[12px]">启用</button>
+            <button onClick={() => batchToggle(false)} disabled={batchBusy} data-testid="btn-batch-disable" className="btn min-h-[36px] flex-1 px-2 text-[12px]">禁用</button>
+            <button onClick={confirmBatchDelete} disabled={batchBusy} data-testid="btn-batch-delete-open" className="btn min-h-[36px] flex-1 border-[color-mix(in_srgb,var(--danger)_45%,transparent)]! bg-[color-mix(in_srgb,var(--danger)_14%,transparent)]! px-2 text-[12px] text-[var(--text-danger)]!">删除</button>
+          </BatchActionBar>
+        )}
+        {keys.length === 0 ? (
+          <EmptyState
+            bare
+            compact
+            dataTestId="apikey-empty"
+            title="还没有 API Key"
+            description="先发布一个流程，再创建 Key 绑定开放端口；调用方凭 Key 即可访问，无需登录。"
+            action={
+              <button onClick={() => navigate('/flows')} className="btn btn-primary" data-testid="btn-go-flows">
+                去发布流程
+              </button>
+            }
+          />
+        ) : filteredKeys.length === 0 ? (
+          <EmptyState
+            bare
+            compact
+            title="没有匹配的 Key"
+            description="换个关键词或筛选条件试试"
+            action={
+              <button
+                onClick={() => {
+                  setQuery('')
+                  setFilterStatus('all')
+                }}
+                className="btn"
+              >
+                清空筛选
+              </button>
+            }
+          />
+        ) : (
+        <CardGrid cols={1}>
+          {filteredKeys.map((k) => {
+            const exp = expiryState(k)
+            return (
+              <div
+                key={k.id}
+                role="button"
+                tabIndex={0}
+                data-testid={`apikey-card-${k.id}`}
+                onClick={() => setSheetKey(k)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') setSheetKey(k)
+                }}
+                className={`card card-hover flex cursor-pointer flex-col p-3.5 ${
+                  exp.kind === 'soon' ? 'border-[color-mix(in_srgb,var(--warn)_40%,transparent)]' : exp.kind === 'expired' ? 'border-[color-mix(in_srgb,var(--danger)_35%,transparent)] opacity-80' : ''
+                } ${selected.has(k.id) ? 'ring-1 ring-[var(--accent)]' : ''}`}
+              >
+                <div className="flex items-center gap-2">
+                  <RowCheck
+                    checked={selected.has(k.id)}
+                    onChange={() => toggleOne(k.id)}
+                    title={selected.has(k.id) ? `取消选择「${k.name}」` : `选择「${k.name}」`}
+                    testId={`apikey-check-${k.id}`}
+                  />
+                  <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-[var(--text)]">{k.name}</span>
+                  <button onClick={(e) => { e.stopPropagation(); toggle(k) }} className={`badge shrink-0 cursor-pointer ${k.enabled ? 'badge-green' : ''}`}>
+                    {k.enabled ? '启用' : '禁用'}
+                  </button>
+                </div>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--text-2)]">{k.key_prefix}…</span>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      copyPrefix(k)
+                    }}
+                    title="复制前缀"
+                    aria-label={`复制 Key 前缀 ${k.name}`}
+                    data-testid={`apikey-copy-${k.id}`}
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-[var(--border)] bg-[var(--bg-card)] text-[var(--text-2)] active:bg-[var(--bg-hover)]"
+                  >
+                    {copiedId === k.id ? <IconCheck className="ds-check text-[var(--text-ok)]" /> : <IconCopy />}
+                  </button>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--border)] pt-2 text-[11px] text-[var(--text-2)]">
+                  <span className="max-w-full truncate" data-testid={`apikey-scope-${k.id}`}>{scopeChip(k, flows)}</span>
+                  {exp.kind === 'soon' && <span className="badge badge-amber ds-fade-in">{exp.days} 天后过期</span>}
+                  {exp.kind === 'expired' && <span className="badge badge-red ds-fade-in">已过期</span>}
+                  <span className={`ml-auto whitespace-nowrap ${exp.kind === 'expired' ? 'text-[var(--text-danger)]' : 'text-[var(--text-3)]'}`}>
+                    {k.expires_at ? fmtTime(k.expires_at) : '永久'}
+                  </span>
+                </div>
+              </div>
+            )
+          })}
+        </CardGrid>
+        )}
+        {/* 点卡 ActionSheet：与桌面行内操作列一一对应 */}
+        <ActionSheet
+          open={!!sheetKey}
+          title={sheetKey?.name}
+          onClose={() => setSheetKey(null)}
+          actions={
+            sheetKey
+              ? [
+                  {
+                    label: '测试调用',
+                    disabled: !scopeFlowId(sheetKey),
+                    onSelect: () => setTesting({ item: sheetKey, plaintext: '' }),
+                  },
+                  { label: '编辑', onSelect: () => startEdit(sheetKey) },
+                  { label: '调试', onSelect: () => setDebug({ open: true, flowId: scopeFlowId(sheetKey) }) },
+                  { label: '调用明细', onSelect: () => setRunsKey(sheetKey) },
+                  {
+                    label: '轮换',
+                    disabled: !sheetKey.enabled,
+                    onSelect: () => setRotating(sheetKey),
+                  },
+                  { label: '删除', danger: true, onSelect: () => confirmDelete(sheetKey) },
+                ]
+              : []
+          }
+        />
+        </>
       ) : (
         <div className="card ds-fade-in overflow-x-auto rounded-[14px]">
           {/* Run23-E 批量工具栏：勾选后出现（K3 同款；空选择不渲染即天然禁用） */}
@@ -1109,6 +1331,16 @@ export default function ApiKeysPage() {
           confirmText="轮换"
           onConfirm={() => rotate(rotating)}
           onClose={() => setRotating(null)}
+        />
+      )}
+
+      {/* M3 手机页头「更多」菜单：调试台（桌面仍为页头平铺按钮） */}
+      {isMobile && (
+        <ActionSheet
+          open={moreOpen}
+          title="API Key 操作"
+          onClose={() => setMoreOpen(false)}
+          actions={[{ label: '打开调试台', onSelect: () => setDebug({ open: true, flowId: null }) }]}
         />
       )}
 
