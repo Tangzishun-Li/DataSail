@@ -33,6 +33,7 @@ from ..services.org_service import (
     require_member,
     resolve_invite,
     revoke_invite,
+    transfer_org,
     update_member_role,
     update_org,
 )
@@ -85,6 +86,10 @@ class MemberRolePatch(BaseModel):
 class InviteCreate(BaseModel):
     role: str
     expires_hours: int = Field(default=168, ge=1, le=720)
+
+
+class TransferBody(BaseModel):
+    to_user_id: int
 
 
 def _org_out(db: Session, org: Organization, user: User) -> dict:
@@ -208,6 +213,28 @@ def remove_org(
     org = _svc(get_org_or_404, db, org_id)
     _svc(delete_org, db, org=org, operator=user, confirm=confirm)
     db.commit()
+
+
+@router.post("/{org_id}/transfer")
+def transfer_my_org(
+    org_id: int,
+    body: TransferBody,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """转让组织所有权（orgspace X5，§6 组织内交接场景）。
+
+    仅 owner 可发起；body {to_user_id} 目标须已是成员且 admin 及以上；
+    成功后原 owner 降 admin。双轨留痕在服务层完成，本层只管事务边界。
+    """
+    operator_member = _member_or_404(db, org_id, user)  # 非成员 404
+    org = _svc(get_org_or_404, db, org_id)
+    to_user = db.get(User, body.to_user_id)
+    if not to_user:
+        raise HTTPException(status_code=404, detail="目标用户不存在")
+    _svc(transfer_org, db, org=org, operator_member=operator_member, to_user=to_user)
+    db.commit()
+    return _org_out(db, org, user)
 
 
 # ── 成员管理 ──

@@ -17,7 +17,20 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 
 from ..audit import RESOURCE_USER, write_audit
-from ..models import ChangeLog, Organization, OrgInvite, OrgMember, User
+from ..models import (
+    ApiKey,
+    ChangeLog,
+    DataSource,
+    FileAsset,
+    Flow,
+    FlowSchedule,
+    FlowTestCase,
+    Form,
+    Organization,
+    OrgInvite,
+    OrgMember,
+    User,
+)
 
 # ── 冻结字面量 ──
 ROLES = ("owner", "admin", "editor", "viewer")
@@ -28,6 +41,24 @@ INVITE_STATUS_PENDING = "pending"
 INVITE_STATUS_ACCEPTED = "accepted"
 INVITE_STATUS_REVOKED = "revoked"
 INVITE_STATUS_EXPIRED = "expired"
+
+# 删除级联归还涉及的资源模型 → change_log entity_type（§5 字面量）与中文标签
+_ENTITY_TYPE_OF: dict[type, str] = {
+    Flow: "flow",
+    DataSource: "datasource",
+    Form: "form",
+    ApiKey: "api_key",
+    FlowSchedule: "schedule",
+    FlowTestCase: "testcase",
+}
+_ENTITY_LABELS_OF: dict[type, str] = {
+    Flow: "流程",
+    DataSource: "数据源",
+    Form: "表单",
+    ApiKey: "API Key",
+    FlowSchedule: "定时任务",
+    FlowTestCase: "测试用例",
+}
 
 
 class ServiceError(Exception):
@@ -145,21 +176,108 @@ def update_org(
     return org
 
 
-def delete_org(db: Session, *, org: Organization, operator: User, confirm: str) -> None:
-    """删除组织（仅 owner）：confirm 参数必须等于当前名称（二次确认）。
+def transfer_org(
+    db: Session, *, org: Organization, operator_member: OrgMember, to_user: User,
+) -> Organization:
+    """转让组织所有权（orgspace X5，仅 owner 发起）。
 
-    org_members/org_invites 靠 ORM cascade 清理；资源表 org_id 归还 NULL 的
-    动作在 P2-D 资源归属卡落地（本卡阶段尚无资源挂组织）。
+    语义（00 文档 §6「组织内交接」+ §4 owner 能力表）：
+    - 仅当前 owner 可发起；目标必须已是成员且角色 admin 及以上（403/400 拒绝，
+      不允许把组织交给 viewer/editor——受托人须有管理能力）;
+    - 成功后原 owner 降为 admin，组织永有主（与 update_member_role 的
+      「最后一个 owner 保护」闭环：owner 行只能经本通道流转）；
+    - 双轨留痕（§9）：change_log(permission_change, member 实体) +
+      audit_logs(org_permission_change)，经 _dual_log_permission 单点。
+    """
+    if operator_member.role != "owner":
+        raise ServiceError(403, "仅所有者可转让组织")
+    target_membership = get_membership(db, org.id, to_user.id)
+    if target_membership is None:
+        raise ServiceError(403, "目标用户必须是组织成员")
+    if target_membership.role not in MANAGE_ROLES:
+        raise ServiceError(400, "目标成员角色需为 admin 及以上")
+    if target_membership is operator_member:
+        raise ServiceError(400, "不能转让给自己")
+
+    old_owner_id = operator_member.user_id
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    target_membership.role = "owner"
+    target_membership.updated_at = now
+    operator_member.role = "admin"
+    operator_member.updated_at = now
+    _dual_log_permission(
+        db, org_id=org.id, operator_id=old_owner_id,
+        summary=(
+            f"把组织所有权转让给 {to_user.nickname or to_user.username}，"
+            f"自己降为 admin"
+        ),
+        detail={
+            "target": to_user.id,
+            "from": "admin",
+            "to": "owner",
+            "transfer_from": old_owner_id,
+            "transfer_to": to_user.id,
+        },
+    )
+    return org
+
+
+def delete_org(db: Session, *, org: Organization, operator: User, confirm: str) -> None:
+    """删除组织（仅 owner，路由层已先判 owner）：confirm 参数必须等于当前名称。
+
+    删除级联规则（00 文档 §9 冻结）：
+    - org_members / org_invites 随 ORM relationship cascade 清理；
+    - 六资源 + file_assets 七张资源表的 org_id 置回 NULL——资源不删数据，
+      归还给创建者个人空间（owner_id 原样保留）；change_log 对每个实体记
+      update(归属归还)，org_id 落 NULL（个人空间动作口径，全量化保留）；
+    - change_log 本身只增不改不删，历史行原样留存可追溯。
     """
     if confirm != org.name:
         raise ServiceError(400, "确认参数 confirm 必须等于组织名称")
     name, oid = org.name, org.id
+
+    # ── 资源归属归还（§9：置 NULL 回个人空间，不删数据）──
+    # 六类带 name 的资源 + file_assets（filename，无 name，单独循环拼摘要）
+    resource_models: list[type] = [
+        Flow, DataSource, Form, ApiKey, FlowSchedule, FlowTestCase,
+    ]
+    returned_counts: list[str] = []
+    for model in resource_models:
+        rows = db.query(model).filter(model.org_id == oid).all()
+        for row in rows:
+            row.org_id = None
+            record_change(
+                db, org_id=None, actor_id=operator.id,
+                entity_type=_ENTITY_TYPE_OF[model], entity_id=row.id,
+                action="update",
+                summary=f"组织「{name}」已删除，「{row.name}」归还创建者个人空间",
+            )
+        if rows:
+            returned_counts.append(f"{_ENTITY_LABELS_OF[model]}×{len(rows)}")
+    # file_assets 无 name 字段，摘要单独拼（其余六类统一走上面循环）
+    files = db.query(FileAsset).filter(FileAsset.org_id == oid).all()
+    for row in files:
+        row.org_id = None
+        record_change(
+            db, org_id=None, actor_id=row.owner_id if row.owner_id else operator.id,
+            entity_type="file", entity_id=row.id,
+            action="update",
+            summary=f"组织「{name}」已删除，文件《{row.filename}》归还创建者个人空间",
+        )
+    if files:
+        returned_counts.append(f"文件×{len(files)}")
+
     db.delete(org)
     db.flush()
+    extra = f"（{'/'.join(returned_counts)} 归还个人空间）" if returned_counts else ""
     record_change(
         db, org_id=None, actor_id=operator.id,
         entity_type="org", entity_id=oid, action="delete",
-        summary=f"删除组织「{name}」",
+        summary=f"删除组织「{name}」{extra}",
+    )
+    write_audit(
+        db, operator, "org_delete", RESOURCE_USER, resource_id=oid,
+        detail={"name": name, "returned": returned_counts},
     )
 
 
