@@ -378,11 +378,26 @@ def list_org_changes(
     if actor_id:
         q = q.filter(ChangeLog.actor_id == actor_id)
     rows = q.order_by(ChangeLog.id.desc()).limit(limit).all()
+    # P2-E：批量取操作者展示名（人话时间线直接可用；actor_id=0 匿名哨兵 → null）
+    actor_map = {
+        u.id: u
+        for u in db.query(User).filter(
+            User.id.in_([r.actor_id for r in rows if r.actor_id] or [0])
+        ).all()
+    }
     return {
         "items": [
             {
                 "id": r.id,
-                "actor_id": r.actor_id,
+                "actor_id": r.actor_id or None,
+                "actor_username": (
+                    actor_map[r.actor_id].username
+                    if r.actor_id and r.actor_id in actor_map else None
+                ),
+                "actor_nickname": (
+                    actor_map[r.actor_id].nickname
+                    if r.actor_id and r.actor_id in actor_map else None
+                ),
                 "entity_type": r.entity_type,
                 "entity_id": r.entity_id,
                 "action": r.action,

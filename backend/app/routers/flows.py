@@ -38,6 +38,7 @@ from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run, row_count
 from ..scheduler import DEFAULT_TZ
+from ..services.change_log import diff_dicts, record_change, resource_org_id
 from ..schemas import (
     BatchFlowDeleteRequest,
     BatchFlowTagsRequest,
@@ -355,6 +356,7 @@ def create_flow(body: FlowSave, request: Request, db: Session = Depends(get_db),
     flow = Flow(name=name, description=body.description, dsl=body.dsl, tags=body.tags, owner_id=user.id)
     db.add(flow)
     db.flush()
+    record_change(db, actor=user, entity=flow, action="create", entity_type="flow")
     write_audit(db, user, "create", "flow", flow.id, {"name": flow.name}, ip=client_ip(request))
     db.commit()
     db.refresh(flow)
@@ -500,10 +502,19 @@ def get_subflow_exclude(
 def update_flow(flow_id: int, body: FlowSave, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     flow = get_owned_or_404(db, Flow, flow_id, user)
     _dsl_to_flow(flow, body.dsl, allow_empty=True, db=db, user=user)  # 先校验（允许空画布保存，校验后置到发布/试运行）
+    # P2-E：字段级 diff 只跟踪元数据关键字段（DSL 大对象不入 diff，§5 口径）
+    change_diff = diff_dicts(
+        {"name": flow.name, "description": flow.description},
+        {"name": body.name, "description": body.description},
+    )
     flow.name = body.name
     flow.description = body.description
     flow.dsl = body.dsl
     flow.tags = body.tags
+    record_change(
+        db, actor=user, entity=flow, action="update", entity_type="flow",
+        diff=change_diff or None,
+    )
     write_audit(db, user, "update", "flow", flow.id, {"name": flow.name}, ip=client_ip(request))
     db.commit()
     db.refresh(flow)
@@ -517,6 +528,10 @@ def delete_flow(flow_id: int, request: Request, db: Session = Depends(get_db), u
     flow = get_owned_or_404(db, Flow, flow_id, user)
     name = flow.name
     flow.deleted_at = now_utc()
+    record_change(
+        db, actor=user, entity=flow, action="delete", entity_type="flow",
+        summary=f"{user.nickname or user.username} 删除了 流程《{name}》（移入回收站）",
+    )
     write_audit(
         db, user, "delete", "flow", flow.id,
         {"name": name, "soft": True}, ip=client_ip(request),
@@ -1171,6 +1186,14 @@ def debug_run(
         request_params_masked=request_params_snapshot(body.params),
         output_preview=build_output_preview(result.output),
     )
+    # P2-E：试运行也是一次「运行」动作，落改动记录（status=error 同记）
+    record_change(
+        db, actor=user, entity=flow, action="run", entity_type="flow",
+        summary=f"{user.nickname or user.username} 试运行了 流程《{flow.name}》"
+        f"（{'成功' if not result.error else '失败'}）",
+        org_id=resource_org_id(flow),
+    )
+    db.commit()  # record_run 已自行提交，改动记录行需单独落库（不改变原响应）
     # K2：执行失败不再抛 400——200 返回 error 原文 + 节点级状态（node_status/node_errors），
     # 前端据此给失败节点着色并露出「AI 分析」入口（Run13 节点着色因 400 一直是死代码，本处激活）。
     if result.error:
@@ -1697,6 +1720,12 @@ def share_flow(
          # Run52-C：只记布尔不记值（明文/哈希均不落审计）
          "password_set": password_hash is not None}, ip=client_ip(request),
     )
+    record_change(
+        db, actor=user, entity=flow, action="share", entity_type="flow",
+        summary=f"{user.nickname or user.username} 分享了 流程《{flow.name}》"
+        f"（{'重发' if renewed else '新链接'}，"
+        f"{'长期有效' if expires_at is None else str(expires_days) + ' 天有效'}）",
+    )
     db.commit()
     share = db.query(FlowShare).filter(FlowShare.flow_id == flow.id).one()
     return {
@@ -1786,7 +1815,15 @@ def edit_share(
 def revoke_share(flow_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """撤销分享：token 立即失效（幂等，无分享也返回 204）。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
+    had_share = flow.share is not None
     revoke_flow_share(db, flow, user, client_ip(request))
+    if had_share:
+        # P2-E：确有分享被撤销才记改动记录（revoke_flow_share 幂等语义保持）
+        record_change(
+            db, actor=user, entity=flow, action="share", entity_type="flow",
+            summary=f"{user.nickname or user.username} 撤销了 流程《{flow.name}》的分享链接",
+        )
+        db.commit()
 
 
 # ============ Run 13：字段字典自动提取 ============

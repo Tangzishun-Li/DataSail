@@ -43,6 +43,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
+from ..services.change_log import record_change
 from ..db import get_db
 from ..engine.dsl import Flow as FlowModel
 from ..models import Flow, FlowTestCase, FlowTestCaseRun, User
@@ -233,6 +234,11 @@ def create_testcase(
     db.add(c)
     db.commit()
     db.refresh(c)
+    record_change(
+        db, actor=user, entity=c, action="create", entity_type="testcase",
+        summary=f"{user.nickname or user.username} 在 流程《{flow.name}》 创建了 测试用例《{c.name}》",
+    )
+    db.commit()
     return _row(c)
 
 
@@ -255,6 +261,10 @@ def patch_testcase(
         c.params = body["params"] or {}
     if "expected" in body:
         c.expected = body["expected"]
+    record_change(
+        db, actor=user, entity=c, action="update", entity_type="testcase",
+        summary=f"{user.nickname or user.username} 更新了 测试用例《{c.name}》",
+    )
     db.commit()
     db.refresh(c)
     return _row(c)
@@ -265,6 +275,12 @@ def delete_testcase(
     case_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ):
     c = get_owned_or_404(db, FlowTestCase, case_id, user)
+    owner_flow = db.get(Flow, c.flow_id)
+    record_change(
+        db, actor=user, entity=c, action="delete", entity_type="testcase",
+        summary=f"{user.nickname or user.username} 删除了 测试用例《{c.name}》",
+        org_id=getattr(owner_flow, "org_id", None) if owner_flow is not None else None,
+    )
     db.delete(c)
     db.commit()
 

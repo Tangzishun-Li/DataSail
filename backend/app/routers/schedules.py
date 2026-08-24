@@ -29,10 +29,25 @@ from ..scheduler import (
     validate_tz,
 )
 from ..schemas import ScheduleCreate, ScheduleOut, SchedulePatch, ScheduleSkipPatch
+from ..services.change_log import record_change
 from ..settings_store import get_schedule_auto_pause_threshold
 from .deps import get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
+
+
+# P2-E：调度改动记录统一记到所属流程的 change_log 行上（org_id 取流程归属）——
+# 调度是流程的附属资产，组织时间线上挂在 flow 实体下更可读。
+def _record_schedule_change(
+    db: Session, *, actor: User, schedule, action: str,
+    summary: str | None = None, diff: dict | None = None,
+) -> None:
+    flow = db.get(Flow, schedule.flow_id)
+    record_change(
+        db, actor=actor, entity=schedule, action=action, entity_type="schedule",
+        summary=summary, diff=diff,
+        org_id=getattr(flow, "org_id", None) if flow is not None else None,
+    )
 
 
 def _row(
@@ -654,6 +669,7 @@ def create_schedule(
         },
         ip=client_ip(request),
     )
+    _record_schedule_change(db, actor=user, schedule=s, action="create")
     db.commit()
     db.refresh(s)
     return _row(
@@ -697,6 +713,7 @@ def patch_schedule(
         },
         ip=client_ip(request),
     )
+    _record_schedule_change(db, actor=user, schedule=s, action="update")
     db.commit()
     db.refresh(s)
     flow = db.get(Flow, s.flow_id)
@@ -790,6 +807,10 @@ def delete_schedule(
 ):
     s = get_owned_or_404(db, FlowSchedule, schedule_id, user)
     name = s.name
+    _record_schedule_change(
+        db, actor=user, schedule=s, action="delete",
+        summary=f"{user.nickname or user.username} 删除了 定时任务《{name}》",
+    )
     db.delete(s)
     write_audit(db, user, "delete", "schedule", s.id, {"name": name}, ip=client_ip(request))
     db.commit()
@@ -803,6 +824,9 @@ def run_schedule_now(
     s = get_owned_or_404(db, FlowSchedule, schedule_id, user)
     try:
         r = execute_schedule(db, s)
+        # P2-E：手动触发也是一次「运行」动作（execute_schedule 已自行提交）
+        _record_schedule_change(db, actor=user, schedule=s, action="run")
+        db.commit()
         return {"schedule_id": s.id, "ok": r["status"] == "ok", **r}
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=f"运行失败: {exc}") from exc
