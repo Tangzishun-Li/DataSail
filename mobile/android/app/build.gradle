@@ -84,6 +84,14 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName "1.0"
+        // Windows 下深层目录（如 .worktrees/<id> 的 CI worktree）会让 CMake 生成的
+        // 目标文件全路径超过 MAX_PATH 260 限制，ninja 直接报 "Filename longer than
+        // 260 characters"。让 CMake 改用缩短的对象命名规则规避。
+        externalNativeBuild {
+            cmake {
+                arguments += "-DCMAKE_OBJECT_PATH_MAX=240"
+            }
+        }
     }
     signingConfigs {
         debug {
