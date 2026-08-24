@@ -49,7 +49,7 @@ export function buildInviteUrl(inviteUrlPath: string): string {
 
 function MembersTab({ orgId, canManage }: { orgId: number; canManage: boolean }) {
   const me = getMe()
-  const { data: members, loading, error, reload } = useFetch(() => orgsApi.members(orgId), [orgId])
+  const { data: members, loading, error, reload } = useFetch(() => orgsApi.listMembers(orgId), [orgId])
   /** 待确认移除的成员（ConfirmDialog 数据源） */
   const [removing, setRemoving] = useState<OrgMemberItem | null>(null)
   /** 改角色失败回滚提示中（按 member id 记 busy，防并发连点） */
@@ -188,7 +188,7 @@ const INVITE_HOURS_OPTIONS = [
 ]
 
 function InvitesTab({ orgId, canManage }: { orgId: number; canManage: boolean }) {
-  const { data: invites, loading, error, reload } = useFetch(() => orgsApi.invites(orgId), [orgId])
+  const { data: invites, loading, error, reload } = useFetch(() => orgsApi.listInvites(orgId), [orgId])
   const [inviteRole, setInviteRole] = useState<'admin' | 'editor' | 'viewer'>('editor')
   const [inviteHours, setInviteHours] = useState(168)
   const [creating, setCreating] = useState(false)

@@ -5,83 +5,21 @@
  * + entity_type 徽标（与后端 _ENTITY_TYPES 冻结字面量对齐）+ 相对时间（lib/time
  * naive-UTC 口径）。筛选条：entity_type 下拉 + actor 下拉（从数据内聚合去重）。
  *
- * API 自建轻量 fetch 封装（本卡红线：不依赖 P3-F 的 client.ts/orgs.ts——INTEG-P3
- * 合并时如出现重复封装由收口卡统一到 orgs.ts；此处 token 取 localStorage 同键名）。
+ * API 统一走 ../api/orgs 的 orgsApi（INTEG-P3 收口：本卡原自建轻量 fetch 封装已并入
+ * P3-F 层——鉴权/超时/X-Org-Id 注入/错误解析均由 client.ts 全局承担，本页不感知）。
  * 组织选择：?org=<id> URL 参数优先 > localStorage 记忆 > 我参与的第一个组织；
  * 无任何组织时给空态引导。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { ApiError } from '../api/client'
+import { orgsApi } from '../api/orgs'
+import type { ChangeLogItem, Org } from '../api/orgs'
 import { fmtRelative } from '../lib/time'
 import { toast } from '../lib/toast'
 
-// ---------- 轻量 fetch 封装（自建，不依赖 ../api/client.ts） ----------
+// ---------- 类型（orgs.ts ChangeLogItem 同型；diff 后端为 JSON 列：null 或字段级对象） ----------
 
-const TOKEN_KEY = 'datasail_token' // 与 client.ts 同键（登录态单源）
-
-class ChangesApiError extends Error {
-  status: number
-  constructor(status: number, message: string) {
-    super(message)
-    this.status = status
-  }
-}
-
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers: Record<string, string> = { ...(init?.headers as Record<string, string>) }
-  if (!(init?.body instanceof FormData)) headers['Content-Type'] = 'application/json'
-  const token = localStorage.getItem(TOKEN_KEY)
-  if (token) headers['Authorization'] = `Bearer ${token}`
-  let res: Response
-  try {
-    res = await fetch(path, { ...init, headers })
-  } catch {
-    throw new ChangesApiError(0, '网络连接失败')
-  }
-  if (res.status === 401) {
-    // 登录态失效：与全局兜底同语义回登录页（hash router）
-    if (!window.location.hash.startsWith('#/login')) window.location.hash = '#/login'
-    throw new ChangesApiError(401, '登录态已失效')
-  }
-  if (!res.ok) {
-    let detail = res.statusText
-    try {
-      const data = await res.json()
-      detail = data.detail || detail
-    } catch {
-      /* ignore */
-    }
-    throw new ChangesApiError(res.status, res.status === 404 ? '组织不存在或你还不是成员' : detail || `请求失败(${res.status})`)
-  }
-  if (res.status === 204) return undefined as T
-  try {
-    return (await res.json()) as T
-  } catch {
-    throw new ChangesApiError(0, '网络连接失败')
-  }
-}
-
-// ---------- 类型（对照 INTEG-P2 分支 orgs.py changes 端点响应逐字段） ----------
-
-interface OrgSummary {
-  id: number
-  name: string
-  slug: string
-  description: string
-  my_role: string | null
-}
-
-interface ChangeItem {
-  id: number
-  actor_id: number | null
-  actor_username: string | null
-  actor_nickname: string | null
-  entity_type: string
-  entity_id: number
-  action: string
-  summary: string
-  diff: Record<string, unknown> | null
-  created_at: string | null
-}
+type ChangeItem = ChangeLogItem & { diff: { [key: string]: unknown } | null }
 
 /** entity_type 徽标配色（badge 类见 index.css；冻结字面量：flow/datasource/form/api_key/schedule/testcase/org/member） */
 const ENTITY_BADGE: Record<string, string> = {
@@ -146,7 +84,7 @@ export default function OrgChangesPage() {
     if (Number.isInteger(memo) && memo > 0) return memo
     return 0
   })
-  const [orgs, setOrgs] = useState<OrgSummary[] | null>(null)
+  const [orgs, setOrgs] = useState<Org[] | null>(null)
   const [items, setItems] = useState<ChangeItem[] | null>(null)
   const [error, setError] = useState('')
   /* 筛选：entity_type 固定集合下拉；actor 从当前数据聚合 */
@@ -155,12 +93,12 @@ export default function OrgChangesPage() {
 
   const loadOrgs = useCallback(async () => {
     try {
-      const out = await req<{ orgs: OrgSummary[] }>('/api/orgs')
+      const out = await orgsApi.list()
       setOrgs(out.orgs)
       if (out.orgs.length === 0) return
       setOrgId((cur) => (cur > 0 && out.orgs.some((o) => o.id === cur) ? cur : out.orgs[0].id))
     } catch (err: any) {
-      setError(err.message || '加载组织失败')
+      setError(err instanceof ApiError && err.status === 404 ? '组织不存在或你还不是成员' : err?.message || '加载组织失败')
     }
   }, [])
 
@@ -173,15 +111,16 @@ export default function OrgChangesPage() {
     let cancelled = false
     setItems(null)
     setError('')
-    req<{ items: ChangeItem[] }>(`/api/orgs/${orgId}/changes?limit=100`)
+    orgsApi
+      .listChanges(orgId, { limit: 100 })
       .then((out) => {
         if (!cancelled) {
-          setItems(out.items)
+          setItems(out.items as ChangeItem[])
           localStorage.setItem('datasail_changes_org', String(orgId))
         }
       })
       .catch((err: any) => {
-        if (!cancelled) setError(err.message || '加载改动记录失败')
+        if (!cancelled) setError(err?.message || '加载改动记录失败')
       })
     return () => {
       cancelled = true
