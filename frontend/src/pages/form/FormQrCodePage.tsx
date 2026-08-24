@@ -2,7 +2,7 @@
 // 路由：/forms/qrcode → FormQrCodePage
 // 功能：批量选择表单 → 配置尺寸/格式/布局 → 实时预览 → 下载 ZIP / 打印
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { formsApi, formApi, getApiBase, triggerBlobDownload } from '../../api/client'
+import { downloadFileCompat, formApi, formsApi, getApiBase } from '../../api/client'
 import type { FormListItem } from '../../types'
 import { Modal } from '../../components/ui'
 
@@ -62,7 +62,7 @@ export default function FormQrCodePage() {
         form_ids: selectedForms.map(f => f.id),
         size, format, layout,
       })
-      triggerBlobDownload(blob, 'form_qrcodes.zip')
+      await downloadFileCompat(blob, 'form_qrcodes.zip')
     } catch (e: any) {
       setError(e?.message || '下载失败')
     } finally {
