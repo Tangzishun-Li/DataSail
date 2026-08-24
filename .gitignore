@@ -29,6 +29,11 @@ examples/ecommerce/ecommerce.db
 # 系统
 .DS_Store
 .worktrees/
+
+# 安卓签名密钥与凭据（用户资产，绝不入库；模板见 app/keystore.example.properties）
+mobile/keystore.properties
+mobile/**/*.keystore
+mobile/**/*.jks
 # e2e 运行产物（截图不入库）
 scripts/docs/screenshots/
 .venv
