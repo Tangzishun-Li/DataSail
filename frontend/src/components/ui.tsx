@@ -40,7 +40,7 @@ const BTN_SECONDARY_CLS =
   'rounded-[10px] border border-[var(--border)] bg-[var(--bg-card)] px-3 py-1.5 text-[13px] text-[var(--text-2)] transition-colors duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text)] active:scale-[0.98] motion-reduce:transition-none'
 // 主按钮（确认 / 危险确认）
 const BTN_PRIMARY_CLS =
-  'rounded-[10px] bg-[var(--accent)] px-3 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-[color-mix(in_srgb,var(--accent)_85%,black)] active:scale-[0.98] motion-reduce:transition-none'
+  'rounded-[10px] bg-[var(--accent)] px-3 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-[color-mix(in_srgb,var(--accent)_85%,black)] active:scale-[0.98] motion-reduce:transition-none max-md:py-2.5 max-md:text-[15px]'
 
 function Chevron({ open }: { open: boolean }) {
   return (
@@ -381,6 +381,9 @@ export function Menu({
 }
 
 /* ---------- 模态框 ---------- */
+// M5 移动适配（架构 §6.3 / 轨道 §三）：props 零变化，仅渲染形态按视口分叉——
+// <768px：贴底 sheet（items-end + 顶部圆角 + 全宽 + 下滑手势关闭）；
+// ≥768px：现状桌面居中弹窗，DOM/样式路径一字不改（桌面零回归红线）。
 export function Modal({
   title,
   children,
@@ -409,20 +412,52 @@ export function Modal({
     document.addEventListener('keydown', esc)
     return () => document.removeEventListener('keydown', esc)
   }, [])
+  // 手机形态：贴底 sheet 下滑关闭手势。touchstart 记录起点，下拉超过 56px 松手即关；
+  // 拖动中 transform 实时跟随，松手未达阈值回弹（transition 归位）。纯内部状态，
+  // 不进 props 契约；≥768px 视口不绑定监听、无任何副作用。
+  const sheetRef = useRef<HTMLDivElement>(null)
+  const touch = useRef<{ startY: number; active: boolean }>({ startY: 0, active: false })
+  const [dragY, setDragY] = useState(0)
+  const onTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return
+    touch.current = { startY: e.touches[0].clientY, active: true }
+  }
+  const onTouchMove = (e: React.TouchEvent) => {
+    if (!touch.current.active) return
+    // 仅当面板自身已滚到顶部时才跟随下滑（内容可滚动时优先滚动，不抢手势）
+    const el = sheetRef.current
+    if (!el || el.scrollTop > 0) return
+    const dy = e.touches[0].clientY - touch.current.startY
+    if (dy > 0) setDragY(dy)
+  }
+  const onTouchEnd = () => {
+    if (!touch.current.active) return
+    touch.current.active = false
+    if (dragY > 56) onClose()
+    else setDragY(0)
+  }
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm max-md:items-end max-md:p-0 max-md:pb-[env(safe-area-inset-bottom)]"
       onMouseDown={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="ds-modal-in motion-reduce:animate-none flex max-h-[85vh] max-w-[calc(100vw-48px)] flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_97%,transparent)] shadow-[0_32px_80px_rgba(0,0,0,.7),0_4px_16px_rgba(0,0,0,.4),inset_0_1px_0_rgba(255,255,255,.05)] backdrop-blur-xl"
-        style={{ width }}
+        className={`flex flex-col overflow-hidden border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_97%,transparent)] shadow-[0_32px_80px_rgba(0,0,0,.7),0_4px_16px_rgba(0,0,0,.4),inset_0_1px_0_rgba(255,255,255,.05)] backdrop-blur-xl ds-modal-in motion-reduce:animate-none max-md:w-full! max-md:max-w-none! max-md:rounded-t-[20px] max-md:border-b-0 max-md:ds-sheet-in md:max-h-[85vh] md:max-w-[calc(100vw-48px)] md:rounded-xl`}
+        style={window.matchMedia('(min-width: 768px)').matches ? { width } : { transform: `translateY(${dragY}px)`, transition: dragY === 0 ? 'transform 200ms ease-out' : 'none' }}
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={stopKeyPropagation ? (e) => e.stopPropagation() : undefined}
+        ref={sheetRef}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={onTouchEnd}
       >
+        {/* 抓握条：手机 sheet 形态专属（桌面无此 DOM） */}
+        <div className="flex shrink-0 cursor-grab justify-center pt-2.5 pb-1 max-md:touch-none md:hidden">
+          <span className="h-1 w-9 rounded-full bg-[var(--border-strong)]" />
+        </div>
         {title && (
           <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
             <div className="text-[14px] font-semibold text-[var(--text)]">{title}</div>
@@ -438,7 +473,9 @@ export function Modal({
           </div>
         )}
         <div className="flex-1 overflow-y-auto px-4 py-3">{children}</div>
-        {footer && <div className="flex justify-end gap-2 border-t border-[var(--border)] px-4 py-3">{footer}</div>}
+        {footer && (
+          <div className="flex justify-end gap-2 border-t border-[var(--border)] px-4 py-3 max-md:flex-wrap">{footer}</div>
+        )}
       </div>
     </div>
   )

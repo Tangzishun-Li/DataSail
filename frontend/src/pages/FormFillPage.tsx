@@ -534,7 +534,7 @@ export default function FormFillPage() {
           </button>
         </div>
         <main className="flex flex-1 justify-center px-4 py-8 sm:px-6">
-          <div className="w-full max-w-2xl" {...swipeHandlers}>
+          <div className="w-full max-w-2xl max-md:max-w-[480px]" {...swipeHandlers}>
             <div style={swipeStyle}>
               <FormPreview
                 definition={formDef!}
@@ -592,8 +592,8 @@ export default function FormFillPage() {
       </header>
 
       {/* 表单主体 */}
-      <main className="flex flex-1 justify-center px-4 py-8 sm:px-6">
-        <div className="w-full max-w-2xl" {...swipeHandlers}>
+      <main className="flex flex-1 justify-center px-4 py-8 sm:px-6 max-md:px-3 max-md:py-4">
+        <div className="w-full max-w-2xl max-md:max-w-[480px]" {...swipeHandlers}>
           <div style={swipeStyle}>
             <FormPreview
               definition={formDef!}
@@ -635,7 +635,7 @@ export default function FormFillPage() {
                 type="text"
                 value={captchaAnswer}
                 onChange={(e) => setCaptchaAnswer(e.target.value)}
-                className="input h-8 w-full max-w-[200px] text-[12px]"
+                className="input h-8 w-full max-w-[200px] text-[12px] max-md:h-11 max-md:max-w-none max-md:text-[16px]"
                 placeholder="请输入验证码"
                 autoComplete="off"
               />
