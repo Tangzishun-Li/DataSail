@@ -13,9 +13,9 @@ import urllib.parse
 from collections import defaultdict
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
-from sqlalchemy import func
+from sqlalchemy import func, and_, or_
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
@@ -71,7 +71,13 @@ from ..share import (
     sanitize_for_share,
     validate_expires_days,
 )
-from .deps import can_access, get_current_user, get_owned_or_404
+from .deps import (
+    can_access,
+    get_current_user,
+    get_owned_or_404,
+    org_ids_of,
+    resolve_org_id as _resolve_org_id,
+)
 
 router = APIRouter(prefix="/api/flows", tags=["flows"])
 
@@ -196,6 +202,7 @@ def list_flows(
     archived: bool = False,
     trash: bool = False,
     tag: list[str] | None = Query(default=None),
+    x_org_id: str = Header(default=""),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -204,10 +211,25 @@ def list_flows(
     归档与删除语义互不干扰：归档是正常列表内的状态标记，删除进回收站（可恢复）。
     Run31-D：tag 可传多值（?tag=a&tag=b），AND 语义——流程须同时包含全部指定标签；
     单值即单选。过滤在应用层做（JSON 列无法跨 SQLite/PostgreSQL 可移植过滤）。
+
+    orgspace P2-D：带 X-Org-Id 头时返回「组织资源集 ∪ 个人资源集」（组织成员
+    共见共享流程，个人空间互不可见——00 文档 §5 归属判定规则）；不带头的存量
+    行为完全不变。伪造/非成员头由 _resolve_org_id 统一 404。
     """
+    org_id = _resolve_org_id(x_org_id, db, user)
     q = db.query(Flow)
     if not user.is_admin:
-        q = q.filter(Flow.owner_id == user.id)
+        if org_id is not None:
+            # 组织资源集 ∪ 个人空间：我所在组织的资源 + 我自己的无主属资源
+            my_orgs = org_ids_of(db, user)  # 含 header 组织（成员资格已验证）
+            q = q.filter(
+                or_(
+                    Flow.org_id.in_(my_orgs),
+                    and_(Flow.org_id.is_(None), Flow.owner_id == user.id),
+                )
+            )
+        else:
+            q = q.filter(Flow.owner_id == user.id)
     if trash:
         return q.filter(Flow.deleted_at.isnot(None)).order_by(Flow.deleted_at.desc(), Flow.id.desc()).all()
     q = q.filter(Flow.deleted_at.is_(None))
