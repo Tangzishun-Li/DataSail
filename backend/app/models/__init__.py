@@ -675,3 +675,6 @@ from .form_sync import FormSyncConfig, FormSyncLog  # noqa: E402, F401
 from .form_push_config import FormPushConfig  # noqa: E402, F401
 from .sso_config import SSOConfig  # noqa: E402, F401
 from .department import Department  # noqa: E402, F401  # Phase 9-5
+
+# ── orgspace P1：组织空间四表 ──
+from .org import ChangeLog, Organization, OrgInvite, OrgMember  # noqa: E402, F401
