@@ -126,12 +126,15 @@ _MIGRATE_COLUMNS = {
         "last_tested_at": "DATETIME",
         "last_test_ok": "BOOLEAN",
         "mask_fields": "JSON",
+        # orgspace P1-A 组织归属（NULL=个人空间，现状语义完全不变；非空=组织资源；
+        # 外键约束不随补列携带，SQLite ADD COLUMN 限制，引用完整性由应用层保证）
+        "org_id": "INTEGER",
     },
     # F9：流程星标收藏（列表置顶）
     # H6：软删除回收站（deleted_at 非空 = 已删除，存量库补列）
     # Run27-E：开放端口下架开关（存量库补列；默认 0 = 开放端口可用）
     # Run31-D：流程标签（存量库补列；JSON 列表，默认 NULL → FlowOut 序列化为 []）
-    "flows": {"owner_id": "INTEGER", "starred": "BOOLEAN NOT NULL DEFAULT 0", "deleted_at": "DATETIME", "open_disabled": "BOOLEAN NOT NULL DEFAULT 0", "tags": "JSON"},
+    "flows": {"owner_id": "INTEGER", "starred": "BOOLEAN NOT NULL DEFAULT 0", "deleted_at": "DATETIME", "open_disabled": "BOOLEAN NOT NULL DEFAULT 0", "tags": "JSON", "org_id": "INTEGER"},
     "api_keys": {
         "owner_id": "INTEGER",
         # H2 使用审计：存量库补列（空 = 从未使用）
@@ -141,6 +144,8 @@ _MIGRATE_COLUMNS = {
         "allow_ips": "JSON",
         # Run35-D 多流程白名单：存量库补列（NULL = 未设置，按 flow_id 旧字段语义兜底）
         "flow_ids": "JSON",
+        # orgspace P1-A 组织归属（NULL=个人空间；同上应用层保证外键）
+        "org_id": "INTEGER",
     },
     # Run 13：定时任务失败重试
     # Run30-F：连续失败熔断计数（存量库补列；默认 0 = 无失败，升级不误伤在跑任务）
@@ -160,6 +165,8 @@ _MIGRATE_COLUMNS = {
         "skip_next_run": "BOOLEAN NOT NULL DEFAULT 0",
         # Run46-C：调度备注（存量库补列；默认 '' = 无备注，升级零行为变化）
         "description": "VARCHAR(512) NOT NULL DEFAULT ''",
+        # orgspace P1-A 组织归属（NULL=个人空间；同上应用层保证外键）
+        "org_id": "INTEGER",
     },
     # L1（Run 19）：Webhook 投递签名密钥（Fernet 加密存储 + 展示前缀）
     # Run39-B：连续失败熔断计数（存量库补列；默认 0 = 无失败，升级不误伤存量 Webhook）
@@ -208,6 +215,8 @@ _MIGRATE_COLUMNS = {
         "last_run_at": "DATETIME",
         # Run58-B 来源运行 id（从运行详情「存为测试用例」生成时记录；NULL = 手工创建；幂等键）
         "source_run_id": "INTEGER",
+        # orgspace P1-A 组织归属（NULL=个人空间；同上应用层保证外键）
+        "org_id": "INTEGER",
     },
     # Run53-A 采纳实际输出为期望：运行历史补实际输出 records 列（存量库补列；
     # NULL = 旧历史无记录，accept-actual 返回 409 引导先运行一次）
@@ -225,7 +234,7 @@ _MIGRATE_COLUMNS = {
     # Run42-C 发布版本备注：存量库补列（NULL = 老版本无说明，前端显示「—」，行为不变）
     "flow_versions": {"note": "VARCHAR(500)"},
     # Run50-B：文件重命名 / 替换上传——替换时间（存量库补列 NULL = 从未替换过，行为不变）
-    "file_assets": {"updated_at": "DATETIME"},
+    "file_assets": {"updated_at": "DATETIME", "org_id": "INTEGER"},
     # P5-6：回复数据归档——归档时间标记（存量库补列 NULL = 未归档，查询默认排除）
     # P5-3 回复软删除：存量库补列（NULL = 未删除，升级零行为变化）
     # P8-2 离线填写幂等键：存量库补列（NULL = 非离线提交，升级零行为变化）
@@ -234,7 +243,7 @@ _MIGRATE_COLUMNS = {
     # P7-1：表单 OpenAPI 文档开关（存量库补列 NULL = 启用，升级零行为变化）
     # P7-1：表单 OpenAPI 文档开关（存量库补列 NULL = 启用，升级零行为变化）
     # P11-4 表单回收站：软删除标记 + 彻底删除时间点（存量库补列 NULL = 未删除，升级零行为变化）
-    "forms": {"openapi_enabled": "BOOLEAN", "deleted_at": "DATETIME", "purge_at": "DATETIME"},
+    "forms": {"openapi_enabled": "BOOLEAN", "deleted_at": "DATETIME", "purge_at": "DATETIME", "org_id": "INTEGER"},
     # P11-1 模板市场：模板发布三列（存量库补列；默认 is_public=0/downloads=0/
     # published_at NULL = 未发布，升级零行为变化；幂等 ALTER，跑两次不炸）
     "form_templates": {

@@ -44,6 +44,7 @@ from .routers import (
     meta,
     notifications,
     open as open_router,
+    orgs,
     runs,
     schedules,
     settings as settings_router,
@@ -134,6 +135,8 @@ app.include_router(form_templates.router)
 app.include_router(form_webhook_receive.router)
 app.include_router(form_approval.router)
 app.include_router(department.router)
+app.include_router(orgs.router)
+app.include_router(orgs.invites_router)
 app.include_router(sso.router)
 app.include_router(form_push.router)
 
