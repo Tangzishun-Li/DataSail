@@ -28,6 +28,8 @@ import { useMediaQuery } from './lib/mobile'
    各页面组件均为 default export；懒加载组件必须包在 <Suspense> 内（见下方 LazyRoute），否则白屏。 */
 const LoginPage = lazy(() => import('./pages/LoginPage'))
 const SharePage = lazy(() => import('./pages/SharePage'))
+/* orgspace P3-H：邀请落地页——公开路由（不要求登录），token 鉴权在后端 */
+const InviteAcceptPage = lazy(() => import('./pages/InviteAcceptPage'))
 const DashboardPage = lazy(() => import('./pages/DashboardPage'))
 const FlowsPage = lazy(() => import('./pages/FlowsPage'))
 const FlowEditorPage = lazy(() => import('./pages/flow/FlowEditorPage'))
@@ -743,6 +745,8 @@ function AppRoutes() {
           <Route path="/share/:token" element={<LazyRoute fallback={<CenteredSpinner />}><SharePage /></LazyRoute>} />
           {/* 表单填写页：公开路由（不要求登录），token 鉴权在后端 */}
           <Route path="/form/:token" element={<LazyRoute fallback={<CenteredSpinner />}><FormFillPage /></LazyRoute>} />
+          {/* orgspace P3-H 邀请落地页：公开路由（不要求登录），未登录先跳登录携 return_to 回本页接受入组 */}
+          <Route path="/invite/:token" element={<LazyRoute fallback={<CenteredSpinner />}><InviteAcceptPage /></LazyRoute>} />
           <Route
             path="/*"
             element={
