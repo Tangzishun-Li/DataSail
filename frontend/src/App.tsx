@@ -2,12 +2,14 @@ import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'rea
 import type { ReactElement, ReactNode } from 'react'
 import { HashRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 
-import { ME_UPDATED_EVENT, authApi, clearMe, clearToken, getMe, getToken, setMe } from './api/client'
+import { ME_UPDATED_EVENT, authApi, clearMe, clearToken, clearCurrentOrgId, getMe, getToken, setMe } from './api/client'
 import { ToastHost } from './components/Toast'
 import ErrorBoundary from './components/ErrorBoundary'
 import AboutDialog from './components/AboutDialog'
 import NotificationCenter from './components/NotificationCenter'
 import BackendStatus from './components/BackendStatus'
+/* orgspace P3-F：顶栏组织切换器（个人空间+我的组织+新建组织入口） */
+import OrgSwitcher from './components/OrgSwitcher'
 import NotFoundPage from './components/NotFoundPage'
 import { applyTheme, getThemePref } from './lib/theme'
 import { connectSse } from './lib/sse'
@@ -470,6 +472,8 @@ function Layout() {
     authApi.logout().catch(() => {})
     clearToken()
     clearMe()
+    // orgspace：组织上下文随登录态一起清（防串账号残留 X-Org-Id）
+    clearCurrentOrgId()
     navigate('/login')
   }
   // 问题10：进入流程编辑器后隐藏全局 TAB（沉浸式编辑，避免误点跳转丢失编辑内容）
@@ -638,6 +642,8 @@ function Layout() {
           </div>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-2">
+          {/* orgspace P3-F：组织切换器（个人空间/我的组织/新建；选中写 localStorage 并刷新数据） */}
+          <OrgSwitcher />
           {/* F7 站内通知：铃铛 + 未读红点（编辑器内同样可见） */}
           <NotificationCenter />
           <NavLink to="/settings" className={`${linkCls} flex items-center gap-1.5`} title="设置">
