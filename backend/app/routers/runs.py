@@ -45,6 +45,7 @@ from ..runlog import compare_snapshots
 from ..runner import build_engine, build_flow_model, record_run, row_count
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
+from ..services.change_log import record_change
 from .deps import get_current_user, get_owned_or_404
 from .testcases import _row as testcase_row
 
@@ -363,10 +364,17 @@ def cancel_run(
     r = _get_visible_run(db, user, run_id)
     if r.status != "running":
         raise HTTPException(status_code=409, detail="该运行已结束，无法取消")
+    flow = db.get(Flow, r.flow_id) if r.flow_id is not None else None
     from .. import cancellation
 
     cancellation.request(run_id)
     r.cancel_requested = True
+    record_change(
+        db, actor=user, entity=flow if flow is not None else None,
+        action="run", entity_type="flow", entity_id=r.flow_id or 0,
+        summary=f"{user.nickname or user.username} 取消了 流程《{flow.name if flow else run_id}》的一次运行",
+        org_id=getattr(flow, "org_id", None) if flow is not None else None,
+    )
     write_audit(
         db, user, "cancel", "run", r.id,
         {"flow_id": r.flow_id, "source": r.source, "status": r.status},
@@ -430,6 +438,14 @@ def delete_run(
     不存在返回 404（幂等：重复删除同一 id 返回 404 而非 204）。
     """
     r = _get_owned_run_or_403(db, user, run_id)
+    flow = db.get(Flow, r.flow_id) if r.flow_id is not None else None
+    record_change(
+        db, actor=user, entity=flow if flow is not None else None,
+        action="delete", entity_type="run", entity_id=r.id,
+        summary=f"{user.nickname or user.username} 删除了 流程《{flow.name if flow else run_id}》"
+                f"的一条运行记录",
+        org_id=getattr(flow, "org_id", None) if flow is not None else None,
+    )
     write_audit(
         db, user, "delete", "run", r.id,
         {"flow_id": r.flow_id, "source": r.source, "status": r.status},
@@ -605,6 +621,13 @@ def rerun_run(
         {"flow_id": flow.id, "version": version, "source": r.source},
         ip=client_ip(request),
     )
+    # P2-E：重跑也是一次「运行」动作（record_run 已自行提交，改动记录单独落库）
+    record_change(
+        db, actor=user, entity=flow, action="run", entity_type="flow",
+        summary=f"{user.nickname or user.username} 重跑了 流程《{flow.name}》"
+                f"（版本 {version}）",
+    )
+    db.commit()
     new_run = record_run(
         db,
         flow_id=flow.id,
