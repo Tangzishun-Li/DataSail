@@ -94,11 +94,99 @@ def require_admin(user: User = Depends(get_current_user)) -> User:
     return user
 
 
-def can_access(user: User, resource) -> bool:
-    """管理员可见全部；普通用户仅可见自己创建的资源。"""
+def can_access(user: User, resource, db: Session = None) -> bool:
+    """资源可见性判定（orgspace P1-C 扩展点，00 文档 §5 归属规则冻结）。
+
+    三分支：
+    1) 平台超管：可见全部（现状语义不变）；
+    2) 组织资源（resource.org_id 非空）：成员即可见（owner/admin/editor/viewer
+       四角色读权一致；写权由 can_write 二次收口）；
+    3) 个人空间（org_id 为空）：仅创建者本人可见（存量路径行为完全不变）。
+
+    org_id 属性按 00 文档 §5 契约先行读取（getattr 容缺）：P1-A 落地模型列前，
+    存量对象无该属性 → getattr 返回 None → 走个人空间原语义，零破坏。
+
+    db：成员资格查询会话。既有调用点（get_owned_or_404 等）不传 db 时按
+    个人空间旧口径继续判定——org 分支需要 db，None 即视为非成员（安全侧）。
+    """
     if user.is_admin:
         return True
+    org_id = getattr(resource, "org_id", None)
+    if org_id is not None:
+        return org_role(db, user.id, org_id) is not None
     return resource.owner_id is not None and resource.owner_id == user.id
+
+
+def can_write(user: User, resource, db: Session = None) -> bool:
+    """资源写权判定（orgspace P1-C 新增，与 can_access 同点扩展）。
+
+    组织资源（org_id 非空）：viewer 只读 → False，owner/admin/editor 可写；
+    个人空间（org_id 空）：仅创建者本人（存量语义）；超管恒 True。
+    db 供成员角色查询；契约先行期 resource 无 org_id 属性时走个人空间原语义。
+    """
+    if user.is_admin:
+        return True
+    org_id = getattr(resource, "org_id", None)
+    if org_id is not None:
+        role = org_role(db, user.id, org_id)
+        return role in ("owner", "admin", "editor")
+    return resource.owner_id is not None and resource.owner_id == user.id
+
+
+def org_role(
+    db: Session | None,
+    user_id: int,
+    org_id: int,
+) -> str | None:
+    """查用户在某组织内的成员角色（00 文档 §5：角色挂成员关系行而非用户上）。
+
+    返回 'owner'/'admin'/'editor'/'viewer' 或 None（非成员）。db=None 时
+    直接返回 None（无会话即无从校验，按非成员处理——不信任调用方自证）。
+    """
+    if db is None:
+        return None
+    from ..models import OrgMember
+
+    row = (
+        db.query(OrgMember.role)
+        .filter(OrgMember.org_id == org_id, OrgMember.user_id == user_id)
+        .first()
+    )
+    return row[0] if row else None
+
+
+def org_context(
+    x_org_id: str = Header(default=""),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> tuple[Any | None, str | None]:
+    """组织上下文依赖（X-Org-Id 请求头解析，00 文档 §7 关键决策冻结）。
+
+    - 头缺省/空 = 个人空间 → (None, None)，存量行为完全不变；
+    - 带头 = 必须是当前用户已入的组织，返回 (org, role)；
+      伪造 id / 非成员 / 组织不存在一律 404（不泄露存在性）;
+    - 非法格式（非正整数）同 404 口径。每次请求实查 org_members 表，
+      不信任前端缓存状态（§9 伪造防御）。
+
+    用法：def endpoint(ctx=Depends(org_context)): org, role = ctx
+    """
+    from ..models import Organization
+
+    raw = (x_org_id or "").strip()
+    if not raw:
+        return (None, None)
+    try:
+        org_id = int(raw)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="组织不存在")
+    if org_id <= 0 or str(org_id) != raw:
+        raise HTTPException(status_code=404, detail="组织不存在")
+    org = db.get(Organization, org_id)
+    role = org_role(db, user.id, org_id)
+    if org is None or role is None:
+        # 非成员与不存在统一 404——不区分「组织在但没资格」与「组织不在」
+        raise HTTPException(status_code=404, detail="组织不存在")
+    return (org, role)
 
 
 def get_owned_or_404(
