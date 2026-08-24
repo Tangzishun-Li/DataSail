@@ -11,15 +11,17 @@ org_context 符号（INTEG-P1 统一接线；deps.py 属主是 P1-C，本卡只�
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import Organization, OrgInvite, OrgMember, User
+from ..services import org_service
 from ..services.org_service import (
     ServiceError,
     accept_invite,
+    build_invite_qrcode_png,
     create_invite,
     create_org,
     delete_org,
@@ -31,6 +33,7 @@ from ..services.org_service import (
     remove_member,
     require_manage_role,
     require_member,
+    request_origin,
     resolve_invite,
     revoke_invite,
     update_member_role,
@@ -328,6 +331,37 @@ def delete_invite(
         raise HTTPException(status_code=404, detail="邀请不存在")
     _svc(revoke_invite, db, invite=invite, operator_member=operator)
     db.commit()
+
+
+@router.get("/{org_id}/invites/{invite_id}/qrcode.png")
+def get_invite_qrcode(
+    request: Request,
+    org_id: int,
+    invite_id: int,
+    token: str = Query(..., description="创建邀请响应返回的一次性明文 token"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> Response:
+    """邀请落地页 URL 的二维码 PNG（owner/admin）。
+
+    权限与列表端点同门槛（非成员 404 / viewer 403）。token 必须匹配该组织下
+    的 pending 邀请——§9「令牌仅存哈希」意味着库里无法事后取明文，历史/已失效
+    邀请不能补画二维码（410）；伪造 token 404。
+    """
+    request_origin.set(request.headers.get("origin", ""))
+    _require_manage(db, org_id, user)  # 404 / 403
+    invite = (
+        db.query(OrgInvite)
+        .filter(OrgInvite.id == invite_id, OrgInvite.org_id == org_id)
+        .first()
+    )
+    if not invite:
+        raise HTTPException(status_code=404, detail="邀请不存在")
+    try:
+        png = build_invite_qrcode_png(db, org_id=org_id, raw_token=token)
+    except ServiceError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message) from e
+    return Response(content=png, media_type="image/png")
 
 
 # ── 公开邀请预览 / 接受 ──

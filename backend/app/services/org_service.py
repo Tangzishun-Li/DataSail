@@ -12,12 +12,17 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
 from ..audit import RESOURCE_USER, write_audit
 from ..models import ChangeLog, Organization, OrgInvite, OrgMember, User
+
+# 请求级 Origin（X3 二维码基址推导用）：router 中间件写入，服务层读取；
+# 无请求上下文（脚本/测试直调）时为空串，build_invite_url 回退默认基址。
+request_origin: ContextVar[str] = ContextVar("request_origin", default="")
 
 # ── 冻结字面量 ──
 ROLES = ("owner", "admin", "editor", "viewer")
@@ -386,6 +391,59 @@ def _dual_log_permission(
     )
     write_audit(db, None, "org_permission_change", RESOURCE_USER,
                 resource_id=detail.get("target"), detail={"org_id": org_id, **detail})
+
+
+# ── 邀请二维码（X3）─────────────────────────────
+
+def build_invite_qrcode_png(db: Session, *, org_id: int, raw_token: str) -> bytes:
+    """生成邀请落地页 URL 的二维码 PNG（GET /api/orgs/{id}/invites/{iid}/qrcode.png）。
+
+    安全设计（§9 冻结「令牌仅存哈希」）的直接推论：库里查不到明文 token，
+    历史邀请无法事后补画二维码——所以本端点要求调用方出示创建响应里那次性的
+    raw_token，按 sha256 反查邀请行校验归属（org 匹配 + pending 状态）后才渲染。
+
+    内容 = 前端基址 + HashRouter 落地页路径 {base}/#/invite/{raw_token}；
+    基址取 settings.public_base_url（DATASAIL_PUBLIC_BASE_URL 可覆盖），留空时
+    由调用方传入请求自身 Origin 推导（同源部署零配置）。
+    """
+    invite = (
+        db.query(OrgInvite)
+        .filter(
+            OrgInvite.token_hash == _hash_token(raw_token),
+            OrgInvite.org_id == org_id,
+        )
+        .first()
+    )
+    if invite is None:
+        raise ServiceError(404, "邀请不存在或链接无效")
+    if effective_status(invite) != INVITE_STATUS_PENDING:
+        raise ServiceError(410, "邀请已失效，无法生成二维码")
+
+    # 延迟 import：qrcode/PIL 只在真正出图时加载（保持测试环境轻量）
+    import io
+
+    import qrcode
+
+    img = qrcode.make(build_invite_url(db, org_id, raw_token))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def build_invite_url(db: Session, org_id: int, raw_token: str) -> str:
+    """邀请落地页完整 URL：{前端基址}/#/invite/{token}（Web InviteAcceptPage 路由）。
+
+    基址解析顺序：settings.public_base_url（DATASAIL_PUBLIC_BASE_URL 显式覆盖）
+    → 请求 Origin（同源部署零配置，origin 为空时退回 http://localhost）。
+    """
+    from ..config import settings
+
+    base = (settings.public_base_url or "").rstrip("/")
+    if not base and request_origin.get():
+        base = request_origin.get().rstrip("/")
+    if not base:
+        base = "http://localhost"
+    return f"{base}/#/invite/{raw_token}"
 
 
 def record_change(
