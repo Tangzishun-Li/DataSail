@@ -104,6 +104,12 @@ export default function LoginPage() {
   const [binding, setBinding] = useState(false)
   const [firstRun, setFirstRun] = useState(false)
   const navigate = useNavigate()
+  // orgspace P3-H：邀请落地页等公开页跳登录携带 ?return_to=/invite/xxx——登录成功回跳原页。
+  // 只放行站内以 / 开头的路径（防 open redirect），默认仍回工作台。
+  const returnTo = (() => {
+    const raw = new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('return_to')
+    return raw && raw.startsWith('/') && !raw.startsWith('//') ? raw : ''
+  })()
 
   // 首次部署（系统尚无任何用户）时才提示默认账号；正常状态下不预填、不泄露凭据
   useEffect(() => {
@@ -123,8 +129,10 @@ export default function LoginPage() {
     // O4：登录响应带强制改密标志 → 本地缓存（设置页横幅刷新后仍显示），并跳转设置页安全 tab
     setMustChangePassword(!!r.must_change_password)
     setPhase('success')
-    // 成功过渡：短暂展示成功态再进入工作台；首登默认密码 → 强制引导到设置页安全 tab
-    window.setTimeout(() => navigate(r.must_change_password ? '/settings?tab=security' : '/dashboard'), 450)
+    // 成功过渡：短暂展示成功态再进入工作台；首登默认密码 → 强制引导到设置页安全 tab。
+    // orgspace P3-H：携 return_to 进入时回跳原页（强制改密优先级更高）。
+    const fallback = returnTo && !r.must_change_password ? returnTo : r.must_change_password ? '/settings?tab=security' : '/dashboard'
+    window.setTimeout(() => navigate(fallback), 450)
     return true
   }
 
