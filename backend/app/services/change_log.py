@@ -164,4 +164,15 @@ def record_change(
         diff=_json_safe(_copy.deepcopy(diff)) if diff is not None else None,
     )
     db.add(row)
+    # orgspace X2：组织内动作转发 SSE 组织广播（resource.changed）。放本模块
+    # 尾部而非六路由——P2-E 已挂 record_change 的写路径免费获得广播，且
+    # 个人空间动作（org_id NULL）照旧零广播。发射失败不影响落库（内部兜底）。
+    if row.org_id:
+        from .org_events import emit_resource_changed
+
+        emit_resource_changed(
+            db, org_id=row.org_id, entity_type=row.entity_type,
+            entity_id=row.entity_id, action=row.action,
+            summary=row.summary or "", actor=actor,
+        )
     return row
