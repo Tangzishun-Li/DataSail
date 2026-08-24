@@ -9,6 +9,19 @@ import { api } from './client'
 /** 角色字面量冻结：owner/admin/editor/viewer（全小写，01 轨道文本红线） */
 export type OrgRole = 'owner' | 'admin' | 'editor' | 'viewer'
 
+/** 邀请可选角色：owner 所有权不经邀请流转（后端 422 拒绝），下拉里不出现（P3-G） */
+export const INVITE_ROLE_OPTIONS: OrgRole[] = ['admin', 'editor', 'viewer']
+
+/** 角色全集与中文标签（P3-G 页面下拉/徽标用） */
+export const ORG_ROLES: OrgRole[] = ['owner', 'admin', 'editor', 'viewer']
+
+export const ROLE_LABELS: Record<OrgRole, string> = {
+  owner: '所有者',
+  admin: '管理员',
+  editor: '编辑者',
+  viewer: '只读',
+}
+
 /** 组织（GET /api/orgs 列表项不含 created_at；详情含——两处都按可选处理） */
 export interface Org {
   id: number
@@ -20,6 +33,12 @@ export interface Org {
   created_by: number
   created_at?: string | null
 }
+
+/** P3-G 别名：列表行口径（= Org，结构同型） */
+export type OrgSummary = Org
+
+/** P3-G 别名：详情口径（= Org，created_at 可选） */
+export type OrgInfo = Org
 
 /** 成员行（GET /api/orgs/{id}/members、PATCH 成员角色响应同构） */
 export interface OrgMemberItem {
@@ -107,7 +126,7 @@ export const orgsApi = {
   /* ---- 邀请管理（owner/admin）---- */
 
   /** 发邀请 → 201 含一次性 invite_url（相对路径 /invite/{token}） */
-  createInvite: (orgId: number, role: OrgRole, expiresHours = 168) =>
+  createInvite: (orgId: number, role: Exclude<OrgRole, 'owner'>, expiresHours = 168) =>
     api<OrgInviteItem>(`/api/orgs/${orgId}/invites`, {
       method: 'POST',
       body: JSON.stringify({ role, expires_hours: expiresHours }),

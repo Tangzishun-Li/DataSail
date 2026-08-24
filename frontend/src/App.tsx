@@ -1,3 +1,4 @@
+// orgspace P3-G：路由注册 + 侧边导航入口（本文件改动仅限本卡：两页面 lazy 路由 + NAV「组织」项）
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { HashRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
@@ -62,6 +63,9 @@ const FormApprovalConfigPage = lazy(() => import('./pages/FormApprovalConfigPage
 const TemplateMarketPage = lazy(() => import('./pages/TemplateMarketPage'))
 const ApprovalQueuePage = lazy(() => import('./pages/ApprovalQueuePage'))
 const DepartmentStatsPage = lazy(() => import('./pages/DepartmentStatsPage'))
+/* P3-G：组织管理两页（OrgsPage 卡片网格 / OrgDetailPage 成员+邀请+设置 Tab） */
+const OrgsPage = lazy(() => import('./pages/OrgsPage'))
+const OrgDetailPage = lazy(() => import('./pages/OrgDetailPage'))
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -244,8 +248,22 @@ const IconShield = (p: IconProps) => (
   </IconBase>
 )
 
+/* 组织（P3-G）图标：三层结构树（圆点 + 连线），与 lucide network 同族 */
+const IconNetwork = (p: IconProps) => (
+  <IconBase {...p}>
+    <rect x="9" y="2" width="6" height="6" rx="1.2" />
+    <rect x="2" y="16" width="6" height="6" rx="1.2" />
+    <rect x="16" y="16" width="6" height="6" rx="1.2" />
+    <line x1="12" y1="8" x2="12" y2="12" />
+    <line x1="5" y1="16" x2="5" y2="12" />
+    <line x1="19" y1="16" x2="19" y2="12" />
+    <line x1="5" y1="12" x2="19" y2="12" />
+  </IconBase>
+)
+
 const NAV = [
   { to: '/dashboard', label: '工作台', icon: <IconHome /> },
+  { to: '/orgs', label: '组织', icon: <IconNetwork /> },
   { to: '/flows', label: '流程', icon: <IconFlow /> },
   { to: '/datasources', label: '数据源', icon: <IconDatabase /> },
   { to: '/files', label: '文件资产', icon: <IconFile /> },
@@ -696,6 +714,8 @@ function Layout() {
                   </ErrorBoundary>
                 }
               />
+            <Route path="/orgs" element={<LazyRoute fallback={<CardListSkeleton />}><OrgsPage /></LazyRoute>} />
+            <Route path="/orgs/:id" element={<LazyRoute fallback={<TableSkeleton />}><OrgDetailPage /></LazyRoute>} />
             <Route path="/datasources" element={<LazyRoute fallback={<CardListSkeleton />}><DataSourcesPage /></LazyRoute>} />
             <Route path="/files" element={<LazyRoute fallback={<CardListSkeleton />}><FilesPage /></LazyRoute>} />
             <Route path="/apikeys" element={<LazyRoute fallback={<TableSkeleton />}><ApiKeysPage /></LazyRoute>} />
