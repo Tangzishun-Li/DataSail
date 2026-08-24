@@ -12,8 +12,8 @@ from statistics import mean
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
-from sqlalchemy import case, func, or_, select
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
@@ -30,7 +30,12 @@ from ..scheduler import (
 )
 from ..schemas import ScheduleCreate, ScheduleOut, SchedulePatch, ScheduleSkipPatch
 from ..settings_store import get_schedule_auto_pause_threshold
-from .deps import get_current_user, get_owned_or_404
+from .deps import (
+    get_current_user,
+    get_owned_or_404,
+    org_ids_of,
+    resolve_org_id,
+)
 
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
 
@@ -265,12 +270,27 @@ def list_schedules(
     user: User = Depends(get_current_user),
     keyword: str | None = Query(default=None, max_length=128),
     enabled: bool | None = Query(default=None),
+    x_org_id: str = Header(default=""),
 ):
     """调度列表。可选 keyword（匹配任务名或关联流程名，大小写不敏感）与 enabled（true/false）过滤，
-    不传时保持旧行为：管理员全部 / 普通用户本人全部。"""
+    不传时保持旧行为：管理员全部 / 普通用户本人全部。
+
+    orgspace P2-D：带 X-Org-Id 头时返回「组织资源集 ∪ 个人资源集」（组织内
+    交接场景：成员共见彼此的调度）；不带头存量行为不变。伪造/非成员头 404。
+    """
+    org_id = resolve_org_id(x_org_id, db, user)
     q = db.query(FlowSchedule)
     if not user.is_admin:
-        q = q.filter(FlowSchedule.owner_id == user.id)
+        if org_id is not None:
+            my_orgs = org_ids_of(db, user)
+            q = q.filter(
+                or_(
+                    FlowSchedule.org_id.in_(my_orgs),
+                    and_(FlowSchedule.org_id.is_(None), FlowSchedule.owner_id == user.id),
+                )
+            )
+        else:
+            q = q.filter(FlowSchedule.owner_id == user.id)
     if keyword and keyword.strip():
         kw = f"%{keyword.strip()}%"
         # 关联流程名走外连接（流程不存在/已删时 flow_name 为空，不参与匹配）
@@ -407,6 +427,7 @@ EXPORT_FILENAME = "schedules_export.json"
 
 @router.get("/export")
 def export_schedules(
+    x_org_id: str = Header(default=""),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -419,10 +440,21 @@ def export_schedules(
     - 可见范围与列表一致（管理员全部 / 普通用户本人）；Content-Disposition 提示
       下载文件名 schedules_export.json（前端直接下载）；
     - 导出无副作用（不写审计，与 Run45-C testcases 导出同口径）。
+    - orgspace P2-D：带 X-Org-Id 头时与列表同口径并入组织资源集；不带头不变。
     """
+    org_id = resolve_org_id(x_org_id, db, user)
     q = db.query(FlowSchedule)
     if not user.is_admin:
-        q = q.filter(FlowSchedule.owner_id == user.id)
+        if org_id is not None:
+            my_orgs = org_ids_of(db, user)
+            q = q.filter(
+                or_(
+                    FlowSchedule.org_id.in_(my_orgs),
+                    and_(FlowSchedule.org_id.is_(None), FlowSchedule.owner_id == user.id),
+                )
+            )
+        else:
+            q = q.filter(FlowSchedule.owner_id == user.id)
     scheds = q.order_by(FlowSchedule.id.asc()).all()
     payload = {
         "schema_version": 1,

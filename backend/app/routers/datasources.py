@@ -5,7 +5,7 @@ import json
 import re
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
@@ -34,7 +34,14 @@ from ..schemas import (
 )
 from ..security import encrypt_secret
 from ..share import now_utc
-from .deps import can_access, get_current_user, get_owned_or_404
+from .deps import (
+    can_access,
+    get_current_user,
+    get_owned_or_404,
+    org_ids_of,
+    resolve_org_id,
+)
+from sqlalchemy import and_, or_
 
 router = APIRouter(prefix="/api/datasources", tags=["datasources"])
 
@@ -57,11 +64,24 @@ def _dsl_references(dsl, ds_id: int) -> bool:
 
 @router.get("", response_model=list[DataSourceOut])
 def list_datasources(
+    x_org_id: str = Header(default=""),
     db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ):
+    """orgspace P2-D：带 X-Org-Id 头时返回「组织资源集 ∪ 个人资源集」；
+    不带头 = 个人空间存量行为不变。伪造/非成员头 404（resolve_org_id）。"""
+    org_id = resolve_org_id(x_org_id, db, user)
     q = db.query(DataSource)
     if not user.is_admin:
-        q = q.filter(DataSource.owner_id == user.id)
+        if org_id is not None:
+            my_orgs = org_ids_of(db, user)
+            q = q.filter(
+                or_(
+                    DataSource.org_id.in_(my_orgs),
+                    and_(DataSource.org_id.is_(None), DataSource.owner_id == user.id),
+                )
+            )
+        else:
+            q = q.filter(DataSource.owner_id == user.id)
     return q.order_by(DataSource.id).all()
 
 

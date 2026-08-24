@@ -16,11 +16,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 import httpx
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -29,7 +29,13 @@ from ..models import Flow, Form, FormResponse, FormShare, User, _now
 from ..models.forms import FormFile, FormTemplate
 from ..services.audit_service import get_logs as get_form_audit_logs
 from ..services.audit_service import log_action as log_form_audit
-from .deps import can_access, get_current_user, get_owned_or_404
+from .deps import (
+    can_access,
+    get_current_user,
+    get_owned_or_404,
+    org_ids_of,
+    resolve_org_id,
+)
 from ..services.encryption_service import decrypt_dict_answers, mask_dict_answers
 
 router = APIRouter(prefix="/api/forms", tags=["forms"])
@@ -515,10 +521,16 @@ def list_forms(
     q: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    x_org_id: str = Header(default=""),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
-    """GET /api/forms — 列表（分页、状态筛选、关键词搜索）。"""
+    """GET /api/forms — 列表（分页、状态筛选、关键词搜索）。
+
+    orgspace P2-D：带 X-Org-Id 头时返回「组织资源集 ∪ 个人资源集」；
+    不带头 = 个人空间存量行为不变。伪造/非成员头 404（resolve_org_id）。
+    """
+    org_id = resolve_org_id(x_org_id, db, user)
     query = db.query(Form)
     # P11-4：回收站中的表单不在常规列表可见
     query = query.filter(Form.deleted_at.is_(None))
@@ -526,9 +538,18 @@ def list_forms(
         query = query.filter(Form.status == status)
     if q:
         query = query.filter(Form.name.contains(q) | Form.title.contains(q))
-    # 归属隔离：管理员可见全部；普通用户仅见自己的
+    # 归属隔离：管理员可见全部；普通用户仅见自己的 + 组织上下文时并入组织资源
     if not user.is_admin:
-        query = query.filter(Form.owner_id == user.id)
+        if org_id is not None:
+            my_orgs = org_ids_of(db, user)
+            query = query.filter(
+                or_(
+                    Form.org_id.in_(my_orgs),
+                    and_(Form.org_id.is_(None), Form.owner_id == user.id),
+                )
+            )
+        else:
+            query = query.filter(Form.owner_id == user.id)
     total = query.count()
     items = query.order_by(Form.created_at.desc()).offset(
         (page - 1) * page_size

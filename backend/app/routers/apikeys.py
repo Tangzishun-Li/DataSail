@@ -6,8 +6,8 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import func
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
@@ -25,7 +25,13 @@ from ..schemas import (
     ApiKeyUsageDaily,
 )
 from ..security import generate_api_key
-from .deps import can_access, get_current_user, get_owned_or_404
+from .deps import (
+    can_access,
+    get_current_user,
+    get_owned_or_404,
+    org_ids_of,
+    resolve_org_id,
+)
 
 router = APIRouter(prefix="/api/apikeys", tags=["apikeys"])
 # Run23-E：批量操作按需求文档挂在 /api/keys 前缀（与 /api/apikeys 单条端点并存）
@@ -83,10 +89,26 @@ def _check_flow_ids_owned(db: Session, flow_ids: list[int], user: User) -> None:
 
 
 @router.get("", response_model=list[ApiKeyOut])
-def list_api_keys(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def list_api_keys(
+    x_org_id: str = Header(default=""),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """orgspace P2-D：带 X-Org-Id 头时返回「组织资源集 ∪ 个人资源集」
+    （场景 4：共享 API Key 给组织）；不带头存量行为不变。伪造/非成员头 404。"""
+    org_id = resolve_org_id(x_org_id, db, user)
     q = db.query(ApiKey)
     if not user.is_admin:
-        q = q.filter(ApiKey.owner_id == user.id)
+        if org_id is not None:
+            my_orgs = org_ids_of(db, user)
+            q = q.filter(
+                or_(
+                    ApiKey.org_id.in_(my_orgs),
+                    and_(ApiKey.org_id.is_(None), ApiKey.owner_id == user.id),
+                )
+            )
+        else:
+            q = q.filter(ApiKey.owner_id == user.id)
     return q.order_by(ApiKey.id.desc()).all()
 
 

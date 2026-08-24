@@ -48,7 +48,7 @@ from ..engine.dsl import Flow as FlowModel
 from ..models import Flow, FlowTestCase, FlowTestCaseRun, User
 from ..notify import notify_testcase_failed
 from ..runner import build_engine, build_flow_model
-from .deps import get_current_user, get_owned_or_404
+from .deps import get_current_user, get_owned_or_404  # P2-D：get_owned_or_404 已接组织读权
 
 router = APIRouter(tags=["testcases"])
 

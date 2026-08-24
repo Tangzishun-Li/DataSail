@@ -94,26 +94,45 @@ def require_admin(user: User = Depends(get_current_user)) -> User:
     return user
 
 
-def can_access(user: User, resource, db: Session = None) -> bool:
+def can_access(user: User, resource, db: Session = None, need: str | None = None) -> bool:
     """资源可见性判定（orgspace P1-C 扩展点，00 文档 §5 归属规则冻结）。
 
-    三分支：
+    四分支：
     1) 平台超管：可见全部（现状语义不变）；
     2) 组织资源（resource.org_id 非空）：成员即可见（owner/admin/editor/viewer
-       四角色读权一致；写权由 can_write 二次收口）；
-    3) 个人空间（org_id 为空）：仅创建者本人可见（存量路径行为完全不变）。
+       四角色读权一致；写/删权由 need="write"/"delete" 收口，viewer 拒绝）；
+    3) 个人空间（org_id 为空）：仅创建者本人可见（存量路径行为完全不变）；
+    4) need 判定：显式传 "read"/"write"/"delete" 按对应口径；缺省时按 db 是否
+       提供推断——传了 db 即组织感知读判定（P1-C 原语义，探针端点兼容），
+       未传 db 走个人空间旧口径（存量调用方零改动，不查成员关系）。
 
-    org_id 属性按 00 文档 §5 契约先行读取（getattr 容缺）：P1-A 落地模型列前，
-    存量对象无该属性 → getattr 返回 None → 走个人空间原语义，零破坏。
+    P2-D 读路径接线约定：六路由读端点传 db（need 缺省或 "read"）；写/删路径
+    必须显式传 need="write"/"delete"（viewer 拒绝），由 P2-E 落地。
 
-    db：成员资格查询会话。既有调用点（get_owned_or_404 等）不传 db 时按
-    个人空间旧口径继续判定——org 分支需要 db，None 即视为非成员（安全侧）。
+    org_id 属性按 00 文档 §5 契约先行读取（getattr 容缺）：模型无该属性 →
+    None → 走个人空间原语义，零破坏。
     """
     if user.is_admin:
         return True
+    if need is None:
+        need = "read" if db is not None else "legacy"
+    if need == "legacy":
+        # 存量兼容口径：不查组织成员关系，维持「仅本人资源」旧语义
+        return resource.owner_id is not None and resource.owner_id == user.id
     org_id = getattr(resource, "org_id", None)
     if org_id is not None:
-        return org_role(db, user.id, org_id) is not None
+        role = org_role(db, user.id, org_id)
+        if need == "read":
+            return role is not None
+        if need == "write":
+            return role in ("owner", "admin", "editor")
+        if need == "delete":
+            return role in ("owner", "admin") or (
+                role == "editor"
+                and resource.owner_id is not None
+                and resource.owner_id == user.id
+            )
+        return False
     return resource.owner_id is not None and resource.owner_id == user.id
 
 
@@ -123,14 +142,11 @@ def can_write(user: User, resource, db: Session = None) -> bool:
     组织资源（org_id 非空）：viewer 只读 → False，owner/admin/editor 可写；
     个人空间（org_id 空）：仅创建者本人（存量语义）；超管恒 True。
     db 供成员角色查询；契约先行期 resource 无 org_id 属性时走个人空间原语义。
+
+    P2-D 起与 can_access(need="write") 等价，保留为独立别名供 P2-E 写路径
+    挂钩使用（语义命名更直白）。
     """
-    if user.is_admin:
-        return True
-    org_id = getattr(resource, "org_id", None)
-    if org_id is not None:
-        role = org_role(db, user.id, org_id)
-        return role in ("owner", "admin", "editor")
-    return resource.owner_id is not None and resource.owner_id == user.id
+    return can_access(user, resource, db=db, need="write")
 
 
 def org_role(
@@ -200,13 +216,60 @@ def get_owned_or_404(
 
     include_deleted=False（默认）：带 deleted_at 字段的模型（H6 流程软删除），
     已软删除的资源同样 404——回收站之外的引用语义（详情/运行/分享/定时任务）一致。
+
+    orgspace P2-D：归属校验走 can_access(need="read", db=db)——组织资源
+    （org_id 非空）对全体成员可见（viewer 只读，写/删由 P2-E 收口），个人
+    空间资源仅创建者本人。get 详情类端点全部经由此函数，无需逐点改造。
     """
     resource = db.get(model, resource_id)
-    if not resource or not can_access(user, resource):
+    if not resource or not can_access(user, resource, db=db, need="read"):
         raise HTTPException(status_code=404, detail="资源不存在")
     if not include_deleted and getattr(resource, "deleted_at", None) is not None:
         raise HTTPException(status_code=404, detail="资源不存在")
     return resource
+
+
+def org_ids_of(db: Session, user: User) -> list[int]:
+    """用户已入组织 id 集合（orgspace P2-D 列表过滤辅助）。
+
+    空列表 = 用户未入任何组织，调用方据此跳过 OR 分支（IN () 空集在
+    SQLAlchemy 里恒 False，行为正确但显式短路更省一次查询拼接）。
+    """
+    from ..models import OrgMember
+
+    return [
+        row[0]
+        for row in db.query(OrgMember.org_id)
+        .filter(OrgMember.user_id == user.id)
+        .all()
+    ]
+
+
+def resolve_org_id(x_org_id: str, db: Session, user: User) -> int | None:
+    """X-Org-Id 头 → 组织 id 或 None（个人空间）。伪造/非成员/非法格式 404。
+
+    列表端点专用的 org_context 轻量版（org_context 返回完整组织对象+角色，
+    列表过滤只需要 id）。校验口径与 org_context 完全一致：非正整数/带前导零
+    等非法格式、组织不存在、非成员一律 404 不泄露存在性；每次请求实查
+    org_members 表，不信任前端缓存状态（00 文档 §9）。
+    """
+    raw = (x_org_id or "").strip()
+    if not raw:
+        return None
+    try:
+        org_id = int(raw)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="组织不存在")
+    if org_id <= 0 or str(org_id) != raw:
+        raise HTTPException(status_code=404, detail="组织不存在")
+    from ..models import Organization
+
+    if (
+        db.get(Organization, org_id) is None
+        or org_role(db, user.id, org_id) is None
+    ):
+        raise HTTPException(status_code=404, detail="组织不存在")
+    return org_id
 
 
 def resolve_api_key(
