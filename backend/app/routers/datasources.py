@@ -5,7 +5,7 @@ import json
 import re
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
@@ -33,8 +33,16 @@ from ..schemas import (
     _validate_ds_options,
 )
 from ..security import encrypt_secret
+from ..services.change_log import diff_dicts, record_change
 from ..share import now_utc
-from .deps import can_access, get_current_user, get_owned_or_404
+from .deps import (
+    can_access,
+    get_current_user,
+    get_owned_or_404,
+    org_ids_of,
+    resolve_org_id,
+)
+from sqlalchemy import and_, or_
 
 router = APIRouter(prefix="/api/datasources", tags=["datasources"])
 
@@ -57,11 +65,24 @@ def _dsl_references(dsl, ds_id: int) -> bool:
 
 @router.get("", response_model=list[DataSourceOut])
 def list_datasources(
+    x_org_id: str = Header(default=""),
     db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ):
+    """orgspace P2-D：带 X-Org-Id 头时返回「组织资源集 ∪ 个人资源集」；
+    不带头 = 个人空间存量行为不变。伪造/非成员头 404（resolve_org_id）。"""
+    org_id = resolve_org_id(x_org_id, db, user)
     q = db.query(DataSource)
     if not user.is_admin:
-        q = q.filter(DataSource.owner_id == user.id)
+        if org_id is not None:
+            my_orgs = org_ids_of(db, user)
+            q = q.filter(
+                or_(
+                    DataSource.org_id.in_(my_orgs),
+                    and_(DataSource.org_id.is_(None), DataSource.owner_id == user.id),
+                )
+            )
+        else:
+            q = q.filter(DataSource.owner_id == user.id)
     return q.order_by(DataSource.id).all()
 
 
@@ -87,6 +108,7 @@ def create_datasource(
     )
     db.add(ds)
     db.flush()
+    record_change(db, actor=user, entity=ds, action="create", entity_type="datasource")
     write_audit(
         db, user, "create", "datasource", ds.id,
         {"name": ds.name, "db_type": ds.db_type}, ip=client_ip(request),
@@ -164,6 +186,7 @@ def delete_datasource(
 ):
     ds = get_owned_or_404(db, DataSource, ds_id, user)
     name = ds.name
+    record_change(db, actor=user, entity=ds, action="delete", entity_type="datasource")
     db.delete(ds)
     write_audit(db, user, "delete", "datasource", ds.id, {"name": name}, ip=client_ip(request))
     db.commit()
@@ -426,6 +449,11 @@ def patch_datasource(
     """局部更新；password 留空/None = 保持原密码（不回显密文，也不允许清空为未知状态）。"""
     ds = get_owned_or_404(db, DataSource, ds_id, user)
     fields = body.model_dump(exclude_unset=True)
+    # P2-E：password 不入 diff（密文无意义），tags/mask_fields null 语义与下方一致
+    change_diff = diff_dicts(
+        {k: getattr(ds, k, None) for k in fields if k != "password"},
+        {k: v for k, v in fields.items() if k != "password"},
+    )
     if "password" in fields:
         if fields["password"]:
             ds.password_encrypted = encrypt_secret(fields["password"])
@@ -436,6 +464,10 @@ def patch_datasource(
         fields.pop("mask_fields")  # null = 不变（避免 JSON 列被置 NULL 破坏响应序列化）
     for key, value in fields.items():
         setattr(ds, key, value)
+    record_change(
+        db, actor=user, entity=ds, action="update", entity_type="datasource",
+        diff=change_diff or None,
+    )
     db.commit()
     db.refresh(ds)
     return ds
