@@ -41,6 +41,7 @@ const DataSourcesPage = lazy(() => import('./pages/DataSourcesPage'))
 const ApiKeysPage = lazy(() => import('./pages/ApiKeysPage'))
 const SchedulesPage = lazy(() => import('./pages/SchedulesPage'))
 const MonitorPage = lazy(() => import('./pages/MonitorPage'))
+const OrgChangesPage = lazy(() => import('./pages/OrgChangesPage'))
 const UsersPage = lazy(() => import('./pages/UsersPage'))
 const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage'))
 const SSOConfigPage = lazy(() => import('./pages/SSOConfigPage'))
@@ -263,6 +264,14 @@ const IconNetwork = (p: IconProps) => (
   </IconBase>
 )
 
+/* orgspace P3-I：改动记录图标（时间线节点） */
+const IconChanges = (p: IconProps) => (
+  <IconBase {...p}>
+    <path d="M12 8v4l2.5 2.5" />
+    <circle cx="12" cy="12" r="9" />
+  </IconBase>
+)
+
 const NAV = [
   { to: '/dashboard', label: '工作台', icon: <IconHome /> },
   { to: '/orgs', label: '组织', icon: <IconNetwork /> },
@@ -273,6 +282,7 @@ const NAV = [
   { to: '/schedules', label: '定时任务', icon: <IconClock /> },
   { to: '/forms', label: '收集', icon: <IconClipboard /> },
   { to: '/monitor', label: '监控', icon: <IconActivity /> },
+  { to: '/org-changes', label: '改动记录', icon: <IconChanges /> },
   { to: '/docs', label: '文档', icon: <IconBook /> },
   { to: '/iron-docs', label: '铁律', icon: <IconShield /> },
 ]
@@ -741,6 +751,8 @@ function Layout() {
             <Route path="/templates-market" element={<LazyRoute fallback={<TableSkeleton />}><TemplateMarketPage /></LazyRoute>} />
             <Route path="/approvals" element={<LazyRoute fallback={<TableSkeleton />}><ApprovalQueuePage /></LazyRoute>} />
             <Route path="/monitor" element={<LazyRoute fallback={<CardListSkeleton />}><MonitorPage /></LazyRoute>} />
+            {/* orgspace P3-I：组织改动记录时间线 */}
+            <Route path="/org-changes" element={<LazyRoute fallback={<CardListSkeleton />}><OrgChangesPage /></LazyRoute>} />
             <Route path="/users" element={<LazyRoute fallback={<TableSkeleton />}><UsersPage /></LazyRoute>} />
             <Route path="/audit-logs" element={<LazyRoute fallback={<TableSkeleton />}><AuditLogsPage /></LazyRoute>} />
             <Route path="/sso-config" element={<LazyRoute fallback={<TableSkeleton />}><SSOConfigPage /></LazyRoute>} />

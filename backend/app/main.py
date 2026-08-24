@@ -20,6 +20,7 @@ from .routers import (
     auth,
     backup,
     datasources,
+    devices,
     events,
     files,
     flows,
@@ -90,6 +91,7 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(me.router)
+app.include_router(devices.router)  # orgspace P3-I：GET/DELETE /api/me/devices（会话的设备视角）
 app.include_router(meta.router)
 app.include_router(backup.router)
 app.include_router(notifications.router)
