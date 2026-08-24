@@ -103,6 +103,16 @@ def _owner_fk() -> Mapped[int | None]:
     return mapped_column(ForeignKey("users.id"), nullable=True, index=True)
 
 
+def _org_fk() -> Mapped[int | None]:
+    """组织归属（orgspace P1-A）：NULL=个人空间（现状语义完全不变），非空=组织资源。
+
+    存量库由 db._MIGRATE_COLUMNS 幂等补列；SQLite ADD COLUMN 不携带外键约束
+    （同 downstream_flow_id 先例），引用完整性由应用层保证。不建 index——
+    组织资源列表走「org_id IN (成员组织集合)」查询，等 org_id 选择性上来再评估。
+    """
+    return mapped_column(Integer, nullable=True)
+
+
 class DataSource(Base):
     __tablename__ = "datasources"
 
@@ -123,6 +133,7 @@ class DataSource(Base):
     last_tested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_test_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     owner_id: Mapped[int | None] = _owner_fk()
+    org_id: Mapped[int | None] = _org_fk()  # orgspace P1-A 组织归属
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
     owner: Mapped[User | None] = relationship()
@@ -178,6 +189,7 @@ class Flow(Base):
     # 与 F4 数据源标签同构；存量库由 db._migrate_columns 补列，NULL 在 FlowOut 序列化为 []）
     tags: Mapped[list] = mapped_column(JSON, default=list)
     owner_id: Mapped[int | None] = _owner_fk()
+    org_id: Mapped[int | None] = _org_fk()  # orgspace P1-A 组织归属
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
 
@@ -284,6 +296,7 @@ class ApiKey(Base):
     #   非空 = 白名单（key 只能调这 N 个流程）；空且 flow_id 非空 = 兼容旧单流程；
     #   两者皆空 = 全部流程（None 旧语义）。flow_id 保留不迁移，存量数据不动。
     flow_ids: Mapped[list[int] | None] = mapped_column(JSON, nullable=True, default=list)
+    org_id: Mapped[int | None] = _org_fk()  # orgspace P1-A 组织归属
 
     flow: Mapped[Flow | None] = relationship(back_populates="api_keys")
     owner: Mapped[User | None] = relationship()
@@ -335,6 +348,7 @@ class FlowSchedule(Base):
     # 存量库由 db._migrate_columns 补列（NOT NULL DEFAULT ''，升级零行为变化）。
     description: Mapped[str] = mapped_column(String(512), default="")
     owner_id: Mapped[int | None] = _owner_fk()
+    org_id: Mapped[int | None] = _org_fk()  # orgspace P1-A 组织归属
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
 
@@ -358,6 +372,7 @@ class FileAsset(Base):
     size: Mapped[int] = mapped_column(Integer, default=0)
     sheet_names: Mapped[list] = mapped_column(JSON, default=list)  # xlsx 的 sheet 名列表
     owner_id: Mapped[int | None] = _owner_fk()
+    org_id: Mapped[int | None] = _org_fk()  # orgspace P1-A 组织归属
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     # Run50-B：重命名 / 替换上传时间（替换刷新内容时同步更新；存量库 NULL = 从未替换过）
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
@@ -388,6 +403,7 @@ class FlowTestCase(Base):
     last_pass: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     owner_id: Mapped[int | None] = _owner_fk()
+    org_id: Mapped[int | None] = _org_fk()  # orgspace P1-A 组织归属
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
 
@@ -675,3 +691,15 @@ from .form_sync import FormSyncConfig, FormSyncLog  # noqa: E402, F401
 from .form_push_config import FormPushConfig  # noqa: E402, F401
 from .sso_config import SSOConfig  # noqa: E402, F401
 from .department import Department  # noqa: E402, F401  # Phase 9-5
+
+# ── orgspace P1-A 组织空间四表 ──
+from .organize import (  # noqa: E402, F401
+    Organization,
+    OrgMember,
+    OrgInvite,
+    ChangeLog,
+    ORG_ROLES,
+    ASSIGNABLE_ROLES,
+    INVITE_STATUSES,
+    CHANGE_ACTIONS,
+)
