@@ -259,6 +259,12 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
   const token = tokenOverride ?? getToken()
   if (token) headers['Authorization'] = `Bearer ${token}`
 
+  // orgspace P3-F：统一注入 X-Org-Id 组织上下文头（localStorage.current_org_id）。
+  // 缺省/个人空间不带该头（后端语义：无头=个人空间，存量行为完全不变）；
+  // 业务代码不感知——列表过滤、资源归属都由后端按此头裁决。
+  const orgId = getCurrentOrgId()
+  if (orgId != null) headers['X-Org-Id'] = String(orgId)
+
   const { timeoutMs = DEFAULT_TIMEOUT_MS, signal: callerSignal, ...fetchInit } = options
   const method = (fetchInit.method ?? 'GET').toUpperCase()
   // GET 幂等请求失败默认重试 1 次（指数退避 500ms 起步）；非 GET 不重试
@@ -274,6 +280,8 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
         // 登录态失效（token 过期 / 账号被禁用）：清除并回到登录页
         clearToken()
         clearMe()
+        // orgspace：组织上下文随登录态一起清（防串账号残留 X-Org-Id）
+        clearCurrentOrgId()
         if (!window.location.hash.startsWith('#/login')) window.location.hash = '#/login'
       }
       if (!res.ok) {
@@ -347,6 +355,32 @@ export function setMe(me: MeInfo) {
 
 export function clearMe() {
   localStorage.removeItem(ME_KEY)
+}
+
+// ---------- 组织上下文（orgspace P3-F） ----------
+
+/** 当前组织 id 的 localStorage 键（orgspace 契约：api() 每次请求现读注入 X-Org-Id） */
+const CURRENT_ORG_KEY = 'current_org_id'
+
+/** 当前选中组织 id；null = 个人空间（不带 X-Org-Id 头，后端按个人空间裁决）。
+ *  脏值/非数字一律视为个人空间（localStorage 手改不产生伪造头——后端仍会校验成员资格）。 */
+export function getCurrentOrgId(): number | null {
+  const raw = localStorage.getItem(CURRENT_ORG_KEY)
+  if (!raw) return null
+  const n = Number(raw)
+  return Number.isInteger(n) && n > 0 ? n : null
+}
+
+/** 切换组织：写入后刷新页面数据（OrgSwitcher 负责 window.location.reload()，
+ *  让所有已挂载页面以新上下文重新拉取；与移动端「切组织=改存储+清缓存刷新」同语义）。 */
+export function setCurrentOrgId(orgId: number | null) {
+  if (orgId == null) localStorage.removeItem(CURRENT_ORG_KEY)
+  else localStorage.setItem(CURRENT_ORG_KEY, String(orgId))
+}
+
+/** 登出/切账号时清理组织上下文（防止 A 账号的选中组织泄漏进 B 账号的请求头） */
+export function clearCurrentOrgId() {
+  localStorage.removeItem(CURRENT_ORG_KEY)
 }
 
 /** O4：登录响应 TokenResponse（must_change_password=true 时前端强制引导首登改密） */

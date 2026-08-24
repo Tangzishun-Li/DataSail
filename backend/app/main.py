@@ -20,6 +20,7 @@ from .routers import (
     auth,
     backup,
     datasources,
+    devices,
     events,
     files,
     flows,
@@ -44,6 +45,7 @@ from .routers import (
     meta,
     notifications,
     open as open_router,
+    orgs,
     runs,
     schedules,
     settings as settings_router,
@@ -89,6 +91,7 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(me.router)
+app.include_router(devices.router)  # orgspace P3-I：GET/DELETE /api/me/devices（会话的设备视角）
 app.include_router(meta.router)
 app.include_router(backup.router)
 app.include_router(notifications.router)
@@ -134,6 +137,8 @@ app.include_router(form_templates.router)
 app.include_router(form_webhook_receive.router)
 app.include_router(form_approval.router)
 app.include_router(department.router)
+app.include_router(orgs.router)
+app.include_router(orgs.invites_router)
 app.include_router(sso.router)
 app.include_router(form_push.router)
 
