@@ -56,7 +56,7 @@ def test_meta_public_and_content(client):
     assert r.status_code == 200
     body = r.json()
     assert body["name"] == APP_NAME == "DataSail"
-    assert body["version"] == APP_VERSION == "1.4.1"
+    assert body["version"] == APP_VERSION == "1.5.0"
     assert body["environment"] == "test"
 
 
