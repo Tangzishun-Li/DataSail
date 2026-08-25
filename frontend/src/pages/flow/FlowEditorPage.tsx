@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { lazy, Suspense } from 'react'
 import type { ReactNode } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ReactFlowProvider } from '@xyflow/react'
+import { Background, BackgroundVariant, MarkerType, ReactFlow, ReactFlowProvider } from '@xyflow/react'
+import type { Edge as RFEdgeT, Node as RFNodeT, NodeProps } from '@xyflow/react'
 import FlowCanvas, { nodeSearchActive } from '../../components/FlowCanvas'
+import FlowNodeCard from '../../components/FlowNodeCard'
 import { clearFlowContext, commandPaletteActive, registerFlowContext } from '../../components/CommandPalette'
 import JsonEditor from '../../components/JsonEditor'
 import ShareDialog from '../../components/ShareDialog'
@@ -12,7 +14,7 @@ import TemplatePickerModal from '../../components/TemplatePickerModal'
 import type { TemplatePick } from '../../components/TemplatePickerModal'
 import VersionHistoryModal from '../../components/VersionHistoryModal'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../../components/ui'
-import { aiApi, ApiError, clearToken, dataSourceApi, flowApi, openApiUrl, runsApi, scheduleApi, testcaseApi, triggerBlobDownload, webhookApi } from '../../api/client'
+import { aiApi, ApiError, clearToken, dataSourceApi, downloadFileCompat, flowApi, openApiUrl, runsApi, scheduleApi, testcaseApi, webhookApi } from '../../api/client'
 import type { WebhookInfo, TestCaseRun } from '../../api/client'
 import RunDetailDrawer from '../../components/RunDetailDrawer'
 import AiExplainDialog from '../../components/AiExplainDialog'
@@ -30,6 +32,8 @@ import type { FlowTemplate } from '../../lib/templates'
 import { MY_TEMPLATE_CATEGORY, MY_TEMPLATE_LIMIT, collectRequiresFromDsl, saveMyTemplate } from '../../lib/myTemplates'
 import { NODE_META } from '../../types'
 import type { DebugResult, FlowDSL, FlowNode, FlowRun, RunDiff, RunDiffRow, StartParam, WebhookDelivery, WebhookDeliveryDetail, WebhookStats } from '../../types'
+import type { RFNodeData } from '../../lib/dsl'
+import { useIsMobile } from '../../lib/mobile'
 
 // 按需加载 ECharts：只有试运行结果是图表节点时才拉取（避免全量打包爆体积）
 const ChartView = lazy(() => import('../../components/ChartView'))
@@ -68,6 +72,41 @@ export default function FlowEditorPage() {
   const { id } = useParams<{ id: string }>()
   const flowId = Number(id)
   const navigate = useNavigate()
+  /* M1 移动只读阅览：手机视口（<768px）渲染 MobileFlowViewer——
+     编辑器全量 state/effect/弹窗一概不初始化（结构级禁写，非 CSS 隐藏） */
+  const isMobile = useIsMobile()
+
+  /* 移动加载状态：与桌面 load 同源 API，独立轻量状态（不触碰桌面任何逻辑） */
+  const [mobileState, setMobileState] = useState<{ name: string; version: string; dsl: FlowDSL | null; loading: boolean; error: string }>({
+    name: '',
+    version: '',
+    dsl: null,
+    loading: true,
+    error: '',
+  })
+  const mobileLoad = useCallback(() => {
+    if (!Number.isFinite(flowId) || flowId <= 0) return
+    setMobileState((s) => ({ ...s, loading: true, error: '' }))
+    Promise.all([flowApi.get(flowId), flowApi.getDsl(flowId).catch(() => null)])
+      .then(([flow, dsl]) => {
+        setMobileState({
+          name: flow.name || `流程 #${flowId}`,
+          version: flow.current_version || '',
+          dsl: (dsl ?? null) as FlowDSL | null,
+          loading: false,
+          error: '',
+        })
+      })
+      .catch((e: unknown) => {
+        const msg = e instanceof ApiError ? e.message : String(e)
+        setMobileState((s) => ({ ...s, loading: false, error: msg }))
+      })
+  }, [flowId])
+  useEffect(() => {
+    if (!isMobile) return // 桌面路径完全走原逻辑；移动 effect 仅在手机视口激活
+    mobileLoad()
+  }, [isMobile, mobileLoad])
+
   /** Run56-E：URL ?focus= 画布定位参数（运行详情「定位」按钮跳转而来） */
   const [searchParams, setSearchParams] = useSearchParams()
 
@@ -1376,6 +1415,21 @@ export default function FlowEditorPage() {
   }
 
   const hasDsl = dsl !== null
+
+  /* M1：手机视口 → 只读阅览模式替代渲染（桌面 return 路径一字未动） */
+  if (isMobile) {
+    return (
+      <MobileFlowViewer
+        flowId={flowId}
+        name={mobileState.name}
+        version={mobileState.version}
+        dsl={mobileState.dsl}
+        loading={mobileState.loading}
+        error={mobileState.error}
+        onRetry={mobileLoad}
+      />
+    )
+  }
 
   return (
     // 问题1：页面不再随侧栏高度滚动——编辑器内部各面板自己滚动，画布高度决定视口
@@ -2912,6 +2966,245 @@ export default function FlowEditorPage() {
         </Modal>
       )}
     </div>
+  )
+}
+
+/* ============ M1 移动只读阅览模式 ============ */
+/**
+ * 手机（<768px）访问流程编辑器时的替代渲染：只读画布 + 只读详情抽屉。
+ * 不加载 FlowCanvas/FlowEditorPage 的任何编辑态（功能区/调试面板/弹窗全部缺席），
+ * 保证「禁止任何写操作入口」红线在结构层面成立。
+ */
+function MobileFlowViewer({ name, version, dsl, loading, error, onRetry }: MobileFlowViewerProps) {
+  const navigate = useNavigate()
+  const backToFlows = () => navigate('/flows')
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg0)]">
+      {/* 顶部：返回 + 流程名 + 版本徽标（只读，无任何编辑入口） */}
+      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--border)] bg-[var(--bg1)] px-2">
+        <button onClick={backToFlows} className="btn btn-ghost -ml-1 shrink-0 px-2" title="返回流程列表">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+            <path d="M10 3L5 8l5 5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          返回
+        </button>
+        <span className="min-w-0 flex-1 truncate text-[14px] font-semibold text-[var(--text)]">{name || '流程'}</span>
+        {version ? (
+          <span className="badge shrink-0 badge-green">v{version.replace(/^v/, '')}</span>
+        ) : (
+          <span className="badge shrink-0">草稿</span>
+        )}
+      </div>
+
+      {loading ? (
+        <CanvasSkeleton />
+      ) : error ? (
+        <LoadError message={`流程加载失败：${error}`} onRetry={onRetry} />
+      ) : !dsl ? (
+        <LoadError message="流程内容为空" onRetry={onRetry} />
+      ) : (
+        <ReactFlowProvider>
+          <MobileFlowCanvas dsl={dsl} />
+        </ReactFlowProvider>
+      )}
+    </div>
+  )
+}
+
+/** MobileFlowViewer 的 props（flowId 保留给详情抽屉的上下文展示） */
+type MobileFlowViewerProps = {
+  flowId: number
+  name: string
+  version: string
+  dsl: FlowDSL | null
+  loading: boolean
+  error: string
+  onRetry: () => void
+}
+
+/**
+ * 只读画布：@xyflow/react v12 触控双指缩放/平移为原生能力，交互 props 全关即成阅览器。
+ * 节点点击 → MobileNodeSheet 只读详情；无任何拖拽/连线/选中/删除入口。
+ */
+function MobileFlowCanvas({ dsl }: { dsl: FlowDSL }) {
+  const [sheetNodeId, setSheetNodeId] = useState<string | null>(null)
+
+  /* DSL → React Flow 数据：mobileNodesFromDsl 与桌面 dslToRf 同款卡片呈现；只读视图不做位置记忆/写回 */
+  const nodes = useMemo(() => mobileNodesFromDsl(dsl), [dsl])
+  const edges = useMemo<RFEdgeT[]>(
+    () =>
+      dsl.edges.map((e) => ({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        ...(e.condition !== undefined
+          ? {
+              label: e.condition ? '是' : '否',
+              style: { stroke: e.condition ? '#10b981' : '#ef4444' },
+              labelStyle: { fill: '#ffffff', fontSize: 11, fontWeight: 600 } as const,
+              labelBgStyle: { fill: e.condition ? '#10b981' : '#ef4444' } as const,
+              labelBgPadding: [4, 7] as [number, number],
+              labelBgBorderRadius: 5,
+            }
+          : {}),
+        markerEnd: { type: MarkerType.ArrowClosed },
+      })),
+    [dsl],
+  )
+  useEffect(() => {
+    setSheetNodeId(null)
+  }, [dsl])
+
+  const sheetDslNode = sheetNodeId ? dsl.nodes.find((n) => n.id === sheetNodeId) ?? null : null
+
+  return (
+    <div className="relative min-w-0 flex-1">
+      <ReactFlow
+        nodes={nodes}
+        edges={edges}
+        onNodeClick={(_, node) => setSheetNodeId(node.id)}
+        /* 编辑交互全关（红线6）：不可拖动 / 不可连线 / 不可选中 */
+        nodesDraggable={false}
+        nodesConnectable={false}
+        elementsSelectable={false}
+        edgesReconnectable={false}
+        deleteKeyCode={null}
+        /* 触控阅览保留：双指缩放 + 单指平移 + 初始适应画布 */
+        panOnDrag
+        zoomOnPinch
+        zoomOnScroll={false}
+        zoomOnDoubleClick={false}
+        fitView
+        fitViewOptions={{ padding: 0.15, minZoom: 0.2, maxZoom: 1.5 }}
+        minZoom={0.2}
+        maxZoom={2.5}
+        nodeTypes={MOBILE_NODE_TYPES}
+        proOptions={{ hideAttribution: true }}
+      >
+        <Background id="ds-bg-mobile" variant={BackgroundVariant.Dots} gap={16} size={1} color="var(--canvas-dot)" />
+      </ReactFlow>
+
+      {/* 阅览提示 chip（自动消失，点击关闭） */}
+      <MobileViewHint />
+
+      {/* 节点只读详情抽屉（贴底，字段列表展示，无编辑入口） */}
+      {sheetDslNode && <MobileNodeSheet dslNode={sheetDslNode} onClose={() => setSheetNodeId(null)} />}
+    </div>
+  )
+}
+
+/** 只读画布节点渲染：与桌面同一张 FlowNodeCard（只读展示，无编辑回调） */
+const MOBILE_NODE_TYPES = {
+  flowNode: (props: NodeProps) => <FlowNodeCard id={props.id} data={props.data as RFNodeData} selected={false} />,
+}
+
+/* DSL → React Flow 只读视图数据（与 lib/dsl.ts dslToRf 同款呈现；不携带交互态） */
+function mobileNodesFromDsl(dsl: FlowDSL): RFNodeT[] {
+  return dsl.nodes.map((n, i) => ({
+    id: n.id,
+    type: 'flowNode',
+    position: n.position ?? { x: 120 + (i % 4) * 60, y: 80 + Math.floor(i / 4) * 60 },
+    draggable: false,
+    data: {
+      label: n.label || NODE_META[n.type].label,
+      nodeType: n.type,
+      config: n.config,
+      locked: undefined,
+      disabled: n.disabled === true || n.enabled === false ? true : undefined,
+      nodeNames: {},
+      datasourceName: undefined,
+      flowName: undefined,
+    } as RFNodeData,
+  }))
+}
+
+/* ---------- 阅览提示：3.5s 自动消失 ---------- */
+function MobileViewHint() {
+  const [visible, setVisible] = useState(true)
+  useEffect(() => {
+    if (!visible) return
+    const t = window.setTimeout(() => setVisible(false), 3500)
+    return () => window.clearTimeout(t)
+  }, [visible])
+  if (!visible) return null
+  return (
+    <button
+      onClick={() => setVisible(false)}
+      className="absolute left-1/2 top-2 z-10 -translate-x-1/2 rounded-full border border-[var(--border)] bg-[var(--bg1)]/90 px-3 py-1 text-[11px] text-[var(--text-3)] shadow-sm backdrop-blur"
+    >
+      双指缩放 · 拖动平移 · 点节点看详情
+    </button>
+  )
+}
+
+/* ---------- 只读节点详情抽屉：字段列表展示，无编辑入口 ---------- */
+function MobileNodeSheet({ dslNode, onClose }: { dslNode: FlowNode; onClose: () => void }) {
+  const meta = NODE_META[dslNode.type]
+
+  /* 展示字段：label 之外的可序列化配置，跳过空值与内部键 */
+  const fields = useMemo(() => {
+    const skip = new Set(['id', 'type', 'label', 'position', 'selected', 'dragging'])
+    const rows: { key: string; value: string }[] = []
+    const fmt = (v: unknown): string => {
+      if (v === null || v === undefined || v === '') return ''
+      if (typeof v === 'string') return v
+      if (typeof v === 'number' || typeof v === 'boolean') return String(v)
+      try {
+        return JSON.stringify(v, null, 1)
+      } catch {
+        return String(v)
+      }
+    }
+    for (const [k, v] of Object.entries(dslNode.config ?? {})) {
+      if (skip.has(k)) continue
+      const s = fmt(v)
+      if (!s.trim()) continue
+      rows.push({ key: k, value: s })
+    }
+    for (const [k, v] of Object.entries(dslNode)) {
+      if (skip.has(k) || k === 'config') continue
+      if (typeof v === 'object' && v !== null) continue // position 等结构字段不重复展示
+      const s = fmt(v)
+      if (!s.trim()) continue
+      rows.push({ key: k, value: s })
+    }
+    return rows
+  }, [dslNode])
+
+  return (
+    <>
+      {/* 遮罩：点按关闭 */}
+      <div className="fixed inset-0 z-40 bg-black/40" onClick={onClose} aria-hidden />
+      <div
+        className="fixed inset-x-0 bottom-0 z-50 max-h-[70vh] overflow-y-auto rounded-t-2xl border-t border-[var(--border)] bg-[var(--bg1)] pb-[max(env(safe-area-inset-bottom),12px)] shadow-2xl"
+        role="dialog"
+        aria-label={`节点详情：${dslNode.label}`}
+      >
+        <div className="sticky top-0 flex items-center gap-2 border-b border-[var(--border)] bg-[var(--bg1)] px-4 py-3">
+          <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: meta?.color ?? '#71717a' }} />
+          <span className="min-w-0 flex-1 truncate text-[14px] font-semibold text-[var(--text)]">{dslNode.label}</span>
+          <span className="shrink-0 rounded bg-[var(--bg-input)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-3)]">{meta?.label ?? dslNode.type}</span>
+          <button onClick={onClose} className="-mr-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--text-3)] transition-colors hover:bg-[var(--bg3)] hover:text-[var(--text)]" aria-label="关闭">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+              <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
+        <dl className="divide-y divide-[var(--border)] px-4">
+          {fields.length === 0 ? (
+            <div className="py-4 text-center text-[12px] text-[var(--text-3)]">该节点无可展示配置</div>
+          ) : (
+            fields.map((f) => (
+              <div key={f.key} className="flex items-start gap-3 py-2.5">
+                <dt className="w-24 shrink-0 pt-px text-[11px] font-medium text-[var(--text-3)]">{f.key}</dt>
+                <dd className="min-w-0 flex-1 whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-[var(--text)]">{f.value}</dd>
+              </div>
+            ))
+          )}
+        </dl>
+      </div>
+    </>
   )
 }
 
@@ -4954,7 +5247,7 @@ function WebhookDialog({
       const res = await webhookApi.exportCsv(flowId)
       const rows = Number(res.headers.get('x-datasail-export-rows') ?? 0)
       const truncated = res.headers.get('x-datasail-export-truncated') === 'true'
-      triggerBlobDownload(await res.blob(), `webhook_deliveries_${flowId}.csv`)
+      await downloadFileCompat(await res.blob(), `webhook_deliveries_${flowId}.csv`)
       toast.success(truncated ? `已导出 ${rows} 条投递记录（超出上限已截断）` : `已导出 ${rows} 条投递记录`)
     } catch (e: any) {
       toast.error(e.message || '导出失败，请稍后再试')

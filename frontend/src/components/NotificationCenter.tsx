@@ -695,7 +695,7 @@ export default function NotificationCenter() {
             data-testid="notification-drawer"
           >
           <div
-            className="ds-drawer-in motion-reduce:animate-none flex h-full w-[360px] max-w-[94vw] flex-col border-l border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_97%,transparent)] shadow-[-24px_0_60px_rgba(0,0,0,.5)] backdrop-blur-xl"
+            className="ds-drawer-in motion-reduce:animate-none flex h-full w-[360px] max-w-[94vw] flex-col border-l border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_97%,transparent)] shadow-[-24px_0_60px_rgba(0,0,0,.5)] backdrop-blur-xl max-md:border-l-0 max-md:w-full! max-md:max-w-none!"
             onMouseDown={(e) => e.stopPropagation()}
           >
             {/* 头部：标题 + 全部已读 + 关闭 */}
@@ -727,13 +727,13 @@ export default function NotificationCenter() {
             </div>
 
             {/* 筛选：全部 / 未读 / 定时任务失败 / 运行失败 / API Key 预警（pill 切换，
-                未读 tab 带总数徽标，类型 tab 带该类型未读角标） */}
-            <div className="flex items-center gap-1 border-b border-[var(--border)] px-4 py-2">
+                未读 tab 带总数徽标，类型 tab 带该类型未读角标；窄屏横向滚动） */}
+            <div className="flex items-center gap-1 border-b border-[var(--border)] px-4 py-2 max-md:overflow-x-auto">
               {TABS.map((t) => (
                 <button
                   key={t.id}
                   onClick={() => switchTab(t.id)}
-                  className={`rounded-full px-2.5 py-[3px] text-[11px] transition-colors ${
+                  className={`rounded-full px-2.5 py-[3px] text-[11px] whitespace-nowrap transition-colors ${
                     tab === t.id
                       ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
                       : 'text-[var(--text-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]'
@@ -777,7 +777,7 @@ export default function NotificationCenter() {
               </svg>
               <input
                 data-testid="notification-search"
-                className="input w-full pl-7 pr-7"
+                className="input w-full pl-7 pr-7 max-md:h-10 max-md:text-[16px]"
                 placeholder="搜索通知（如：失败 / API Key）"
                 aria-label="搜索通知"
                 value={searchInput}
@@ -860,7 +860,7 @@ export default function NotificationCenter() {
                           })
                         }
                       }}
-                      className={`group flex cursor-pointer gap-2.5 border-b border-[var(--border)] px-3.5 py-3 transition-colors hover:bg-[var(--bg-hover)] ${
+                      className={`group flex cursor-pointer gap-2.5 border-b border-[var(--border)] px-3.5 py-3 transition-colors hover:bg-[var(--bg-hover)] max-md:px-4 max-md:py-3.5 ${
                         n.read ? '' : 'bg-[color-mix(in_srgb,var(--accent-soft)_40%,transparent)]'
                       } ${isFresh ? 'ds-notif-in' : ''} ${isFlash ? 'ds-notif-flash' : ''}`}
                       data-testid="notification-item"
@@ -897,7 +897,7 @@ export default function NotificationCenter() {
                               setDeleteTarget(n)
                             }}
                             disabled={deleting}
-                            className="shrink-0 rounded-md p-1 text-[var(--text-3)] opacity-0 transition-opacity hover:bg-[var(--bg3)] hover:text-[var(--danger)] focus-visible:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
+                            className="shrink-0 rounded-md p-1 text-[var(--text-3)] opacity-0 transition-opacity hover:bg-[var(--bg3)] hover:text-[var(--danger)] focus-visible:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 max-md:pointer-events-auto max-md:opacity-60 max-md:p-2"
                             aria-label="删除通知"
                             title="删除通知"
                             data-testid="notification-delete"
@@ -936,7 +936,7 @@ export default function NotificationCenter() {
                   <button
                     onClick={loadMore}
                     disabled={loadingMore}
-                    className="m-3 w-[calc(100%-24px)] rounded-md border border-[var(--border)] bg-[var(--bg-hover)] py-1.5 text-[11px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg3)] hover:text-[var(--text)] disabled:cursor-wait disabled:opacity-60"
+                    className="m-3 w-[calc(100%-24px)] rounded-md border border-[var(--border)] bg-[var(--bg-hover)] py-1.5 text-[11px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg3)] hover:text-[var(--text)] disabled:cursor-wait disabled:opacity-60 max-md:mx-4 max-md:w-[calc(100%-32px)] max-md:py-2.5 max-md:text-[13px]"
                     data-testid="notification-load-more"
                   >
                     {loadingMore ? '加载中…' : '加载更早'}

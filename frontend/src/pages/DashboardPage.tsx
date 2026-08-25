@@ -4,6 +4,7 @@ import { apiKeyApi, dataSourceApi, flowApi, getApiBase, getMe, notificationsApi,
 import EmptyState from '../components/EmptyState'
 import { LoadError, SkeletonBlock } from '../components/Skeleton'
 import { useCountUp, useInView } from '../lib/motion'
+import { useIsMobile } from '../lib/mobile'
 import { fmtRelative, fmtRelativeShort, fmtTime, parseServerTime } from '../lib/time'
 import type { FlowRun, ScheduleItem } from '../types'
 
@@ -249,6 +250,8 @@ function SchedLastStatus({ s }: { s: ScheduleItem }) {
 export default function DashboardPage() {
   const navigate = useNavigate()
   const me = getMe()
+  /* M2：手机形态分叉（渲染层 only，数据加载/派生逻辑完全共享） */
+  const isMobile = useIsMobile()
   const [flows, setFlows] = useState<any[]>([])
   const [dss, setDss] = useState<any[]>([])
   const [keys, setKeys] = useState<any[]>([])
@@ -377,6 +380,287 @@ export default function DashboardPage() {
       })
       .slice(0, 5)
   }, [schedules])
+
+  /* M2 手机形态：欢迎卡压缩 + 统计卡 2 列（已有）+ 风险/调度/最近运行/最近流程单列卡片化 */
+  if (isMobile)
+    return (
+      <div className="pb-10" data-testid="dashboard-page">
+        <div className="mx-auto max-w-3xl px-3 pt-3">
+          {/* 欢迎区（压缩：问候+时钟一行，新建流程主钮全宽） */}
+          <div className="card relative overflow-hidden rounded-[16px]! border-(--border-strong)/60! p-4">
+            <div className="pointer-events-none absolute -right-16 -top-24 h-56 w-56 rounded-full bg-[var(--accent)]/15 blur-3xl" aria-hidden />
+            <div className="pointer-events-none absolute -bottom-24 right-24 h-48 w-48 rounded-full bg-[#8b5cf6]/15 blur-3xl" aria-hidden />
+            <div className="relative flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[16px] font-bold text-[var(--text)]">
+                  {greeting(now.getHours())}，{me?.nickname || me?.username || '朋友'}
+                </div>
+                <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-3)]">
+                  <span>
+                    {now.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' })}
+                  </span>
+                  <span className="tnum font-mono">
+                    {pad2(now.getHours())}:{pad2(now.getMinutes())}:{pad2(now.getSeconds())}
+                  </span>
+                </div>
+              </div>
+              <button
+                onClick={() => navigate('/flows?new=1')}
+                className="btn btn-primary h-9 shrink-0 gap-1 rounded-full px-3.5 text-[13px]"
+                data-testid="btn-new-flow"
+                aria-label="新建流程"
+              >
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden>
+                  <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                </svg>
+                新建
+              </button>
+            </div>
+          </div>
+
+          {/* 健康提示条 */}
+          {(backend === 'down' || todayFail > 0) && (
+            <div className="mt-3 space-y-2">
+              {backend === 'down' && (
+                <div className="flex items-center gap-2 rounded-xl border border-[var(--danger)]/30 bg-[var(--danger)]/10 px-3 py-2 text-[12px] text-[var(--text-danger)]" data-testid="banner-backend-down">
+                  后端未连接 — 数据可能无法加载
+                </div>
+              )}
+              {todayFail > 0 && (
+                <div className="flex items-center gap-2 rounded-xl border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-3 py-2 text-[12px] text-[var(--text-warn)]" data-testid="banner-today-failed">
+                  今日有 {todayFail} 次运行失败{todayLimit > 0 ? `、${todayLimit} 次限流` : ''} — 建议前往监控页查看
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 统计卡：2 列（复用桌面 StatCard，网格本身已是 grid-cols-2） */}
+          <div className="mt-3 grid grid-cols-2 gap-3" data-testid="stat-cards">
+            {loading ? (
+              Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="card rounded-[14px] p-4">
+                  <SkeletonBlock className="h-3 w-12" />
+                  <SkeletonBlock className="mt-2.5 h-7 w-16" />
+                  <SkeletonBlock className="mt-2 h-3 w-20" />
+                </div>
+              ))
+            ) : (
+              <>
+                <StatCard label="流程" target={flows.length} sub={`${publishedCount} 已发布`} icon={<IcFlow />} gradient="from-[#3b82f6] to-[#8b5cf6]" tone="blue" />
+                <StatCard label="数据源" target={dss.length} sub="数据库 / 文件接入" icon={<IcDatabase />} gradient="from-[#22d3ee] to-[#3b82f6]" tone="blue" />
+                <StatCard label="API Key" target={keys.length} sub="开放端口调用凭证" icon={<IcKey />} gradient="from-[#f59e0b] to-[#f43f5e]" tone="amber" />
+                <StatCard label="今日运行" target={todayTotal} sub={`成功 ${todayOk} · 失败 ${todayFail}${todayLimit ? ` · 限流 ${todayLimit}` : ''}`} icon={<IcActivity />} gradient="from-[#22c55e] to-[#14b8a6]" tone="green" />
+              </>
+            )}
+          </div>
+
+          {/* Run28-A 待办与风险：单列卡（复用桌面 RiskCard） */}
+          <section className="card mt-3 rounded-[14px]! p-3" data-testid="risk-block">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h2 className="text-[13px] font-semibold text-[var(--text)]">待办与风险</h2>
+              {!loading && riskTotal > 0 && (
+                <span className="text-[11px] text-[var(--text-3)]" data-testid="run28a-risk-total">共 {riskTotal} 项</span>
+              )}
+            </div>
+            {loading ? (
+              <div className="space-y-2">
+                {Array.from({ length: 2 }).map((_, i) => (
+                  <div key={i} className="flex items-center gap-3 rounded-[10px] border border-[var(--border)] bg-[var(--bg2)]/60 px-3 py-2.5">
+                    <SkeletonBlock className="h-8 w-8 shrink-0 rounded-[9px]" />
+                    <div className="min-w-0 flex-1">
+                      <SkeletonBlock className="h-2.5 w-14" />
+                      <SkeletonBlock className="mt-1.5 h-5 w-8" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : riskTotal === 0 ? (
+              <div className="flex items-center gap-2.5 rounded-[10px] border border-dashed border-[var(--border)] bg-[var(--bg2)]/40 px-3 py-2.5 text-[12px] text-[var(--text-3)]" data-testid="run28a-risk-ok">
+                一切正常 — 没有待办的风险项
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-2" data-testid="risk-cards">
+                {unread > 0 && (
+                  <RiskCard testid="run28a-risk-unread" label="未读通知" count={unread} sub="打开通知中心" tone="blue" icon={<IcBell />} ariaLabel={`未读通知 ${unread} 条，打开通知中心`} onClick={() => window.dispatchEvent(new CustomEvent('datasail:open-notification-center'))} />
+                )}
+                {expiringKeys > 0 && (
+                  <RiskCard testid="run28a-risk-key" label="7 天内到期 Key" count={expiringKeys} sub="前往 API Key 管理" tone="amber" icon={<IcKey />} ariaLabel={`${expiringKeys} 个 API Key 将在 7 天内到期，前往 API Key 管理`} onClick={() => navigate('/apikeys')} />
+                )}
+                {failedDss > 0 && (
+                  <RiskCard testid="run28a-risk-datasource" label="连接失败数据源" count={failedDss} sub="前往数据源管理" tone="red" icon={<IcDatabase />} ariaLabel={`${failedDss} 个数据源连接失败，前往数据源管理`} onClick={() => navigate('/datasources')} />
+                )}
+                {todayFail > 0 && (
+                  <RiskCard testid="run28a-risk-runs" label="今日失败运行" count={todayFail} sub="前往监控查看" tone="red" icon={<IcAlert />} ariaLabel={`今日有 ${todayFail} 次失败运行，前往监控查看`} onClick={() => navigate('/monitor?status=error')} />
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* 定时任务：统计横排 chips + 最近 3 条紧凑卡 */}
+          <section className="card mt-3 rounded-[14px]! p-3" data-testid="sched-block">
+            <CardHeader title="定时任务" onMore={() => navigate('/schedules')} />
+            {loading ? (
+              <div className="space-y-1.5">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <div key={i} className="flex items-center gap-3 px-1 py-2">
+                    <SkeletonBlock className="h-5 w-12 shrink-0" />
+                    <SkeletonBlock className="h-3 flex-1" />
+                  </div>
+                ))}
+              </div>
+            ) : schedules.length === 0 ? (
+              <EmptyState
+                bare
+                compact
+                title="还没有定时任务"
+                description="发布流程后新建定时任务，按 cron 周期自动执行"
+                action={
+                  <button onClick={() => navigate('/schedules?new=1')} className="btn btn-primary px-4 text-[12px]">
+                    新建定时任务
+                  </button>
+                }
+              />
+            ) : (
+              <>
+                <div className="flex flex-wrap gap-2" data-testid="sched-stats">
+                  <span className="badge badge-green" data-testid="sched-stat-enabled">启用 {enabledSchedules}</span>
+                  <span className="badge badge-blue" data-testid="sched-stat-today">今日触发 {scheduleToday}</span>
+                  {failedSchedules > 0 && (
+                    <span className="badge badge-red" data-testid="sched-stat-failed">最近失败 {failedSchedules}</span>
+                  )}
+                </div>
+                <div className="mt-1.5 space-y-0.5">
+                  {recentSchedules.slice(0, 3).map((sc) => (
+                    <button
+                      key={sc.id}
+                      onClick={() => navigate('/schedules')}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-1.5 py-2 text-left transition-colors active:bg-(--bg3)"
+                      data-testid="sched-row"
+                    >
+                      <span className={`badge shrink-0 ${sc.enabled ? 'badge-green' : ''}`}>{sc.enabled ? '启用' : '暂停'}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[12px] font-medium text-[var(--text)]">{sc.name}</span>
+                        <span className="block truncate text-[10px] text-[var(--text-3)]">{sc.flow_name} · <span className="font-mono">{sc.cron}</span></span>
+                      </span>
+                      <SchedLastStatus s={sc} />
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* 最近运行：紧凑卡行（状态徽章+名称+来源+时间），点击跳监控 */}
+          <section className="card mt-3 rounded-[14px]! p-3" data-testid="recent-runs">
+            <CardHeader title="最近运行" onMore={() => navigate('/monitor')} />
+            {loading ? (
+              <div className="space-y-1.5">
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <div key={i} className="flex items-center gap-3 px-1 py-2">
+                    <SkeletonBlock className="h-5 w-14 shrink-0" />
+                    <SkeletonBlock className="h-3 flex-1" />
+                    <SkeletonBlock className="h-3 w-14" />
+                  </div>
+                ))}
+              </div>
+            ) : runs.length === 0 ? (
+              <EmptyState
+                bare
+                compact
+                title="还没有运行记录"
+                description="流程试运行、定时任务或开放端口调用后，运行记录会出现在这里"
+                action={
+                  <button onClick={() => navigate('/monitor')} className="btn px-4 text-[12px]">
+                    去监控看看
+                  </button>
+                }
+              />
+            ) : (
+              <div className="space-y-0.5">
+                {runs.map((r) => (
+                  <button
+                    key={r.id}
+                    onClick={() => navigate('/monitor')}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-1.5 py-2 text-left transition-colors active:bg-(--bg3)"
+                    title={`运行 #${r.id} · ${STATUS_LABEL[r.status] ?? r.status}`}
+                  >
+                    <StatusBadge status={r.status} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[12px] font-medium text-[var(--text)]">
+                        {r.flow_name || (r.flow_id ? `流程 #${r.flow_id}` : '未知流程')}
+                      </span>
+                      <span className="block truncate text-[10px] text-[var(--text-3)]">
+                        {SOURCE_LABEL[r.source] ?? r.source}
+                        {r.row_count != null ? ` · ${r.row_count} 行` : ` · ${fmtMs(r.duration_ms)}`}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-[10px] text-[var(--text-3)]">{fmtRelative(r.created_at)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* 最近流程：卡行（图标+名称+发布状态），点击进编辑器（手机=只读阅览） */}
+          <section className="card mt-3 rounded-[14px]! p-3" data-testid="recent-flows">
+            <CardHeader title="最近流程" onMore={() => navigate('/flows')} />
+            {loading ? (
+              <div className="space-y-1.5">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <div key={i} className="flex items-center gap-3 px-1 py-2">
+                    <SkeletonBlock className="h-8 w-8 shrink-0 rounded-lg" />
+                    <SkeletonBlock className="h-3 flex-1" />
+                  </div>
+                ))}
+              </div>
+            ) : recentFlows.length === 0 ? (
+              <EmptyState
+                bare
+                compact
+                title="还没有流程"
+                description="点击上方「新建」开始编排你的第一条数据流"
+                action={
+                  <button onClick={() => navigate('/flows?new=1')} className="btn btn-primary px-4 text-[12px]">
+                    新建流程
+                  </button>
+                }
+              />
+            ) : (
+              <div className="space-y-0.5">
+                {recentFlows.map((f) => (
+                  <button
+                    key={f.id}
+                    onClick={() => navigate(`/flows/${f.id}`)}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-1.5 py-2 text-left transition-colors active:bg-(--bg3)"
+                    title={`打开流程：${f.name}`}
+                  >
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[linear-gradient(135deg,var(--accent)_0%,#8b5cf6_100%)] shadow-[0_2px_8px_rgba(59,130,246,0.3)]">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
+                        <circle cx="4" cy="4" r="1.8" stroke="white" strokeWidth="1.4" />
+                        <rect x="9.4" y="2.6" width="4.6" height="3.4" rx="1.1" stroke="white" strokeWidth="1.3" />
+                        <path d="M5.8 4h3.6M4 5.8v4.4a1.8 1.8 0 001.8 1.8h3.6" stroke="white" strokeWidth="1.3" strokeLinecap="round" />
+                        <circle cx="9.4" cy="12" r="1.8" stroke="white" strokeWidth="1.4" />
+                      </svg>
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[12px] font-medium text-[var(--text)]">{f.name}</span>
+                      <span className="block text-[10px] text-[var(--text-3)]">更新于 {fmtRelative(f.updated_at)}</span>
+                    </span>
+                    {f.current_version ? (
+                      <span className="badge badge-blue shrink-0">已发布</span>
+                    ) : (
+                      <span className="badge shrink-0">草稿</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {!loading && loadError && <LoadError compact message={`部分数据加载失败：${loadError}`} onRetry={load} />}
+        </div>
+      </div>
+    )
 
   return (
     <div className="mx-auto max-w-6xl p-6" data-testid="dashboard-page">

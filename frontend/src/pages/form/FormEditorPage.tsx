@@ -3,6 +3,8 @@
 // 功能：@dnd-kit 字段拖拽排序 + 属性面板 + 实时预览
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
+import { useIsMobile } from '../../lib/mobile'
+import EditorGuidePage from '../EditorGuidePage'
 import {
   DndContext,
   closestCenter,
@@ -1173,7 +1175,15 @@ function ConditionsEditor({
 
 /* ── 主编辑器页面 ── */
 
+/* M1：手机视口 → 引导页（表单设计器为桌面专属；桌面渲染路径零改动）。
+   分支放在无 hooks 的包装组件，保证 FormEditorDesktop 的 hook 顺序不受视口切换影响。 */
 export default function FormEditorPage() {
+  const isMobileFormEditor = useIsMobile()
+  if (isMobileFormEditor) return <EditorGuidePage />
+  return <FormEditorDesktop />
+}
+
+function FormEditorDesktop() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const formId = Number(id)

@@ -1,7 +1,7 @@
 {
   "name": "datasail-desktop",
   "private": true,
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "DataSail 数帆桌面客户端（Tauri 2 壳，加载 frontend 构建产物）",
   "type": "module",
   "scripts": {

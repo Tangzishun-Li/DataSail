@@ -1,0 +1,17 @@
+pluginManagement { includeBuild("../node_modules/@react-native/gradle-plugin") }
+plugins { id("com.facebook.react.settings") }
+extensions.configure(com.facebook.react.ReactSettingsExtension){ ex -> ex.autolinkLibrariesFromCommand() }
+
+// 阿里云镜像加速（国内网络直连 google/mavenCentral 慢；镜像在前，官方源兜底）
+pluginManagement.repositories {
+    maven { url = uri("https://maven.aliyun.com/repository/google") }
+    maven { url = uri("https://maven.aliyun.com/repository/central") }
+    maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
+    google()
+    mavenCentral()
+    gradlePluginPortal()
+}
+
+rootProject.name = 'DataSail'
+include ':app'
+includeBuild('../node_modules/@react-native/gradle-plugin')

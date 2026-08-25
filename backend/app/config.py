@@ -13,7 +13,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 # 应用元信息（版本号唯一来源：前端 /api/meta、main.py FastAPI version 均从这里读）
 APP_NAME = "DataSail"
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.5.0"
 
 
 class Settings(BaseSettings):
@@ -98,6 +98,11 @@ class Settings(BaseSettings):
     # DB 认领超时（秒）：claimed_at 超过该时长视为孤儿锁（进程崩溃残留），
     # 启动回收与认领强占均以此为阈值。环境变量 DATASAIL_MULTI_INSTANCE_LOCK_TIMEOUT_SECONDS
     multi_instance_lock_timeout_seconds: int = Field(default=600, ge=1)
+
+    # orgspace X3：邀请二维码内容的前端基址（扫码后浏览器直达 {base}/#/invite/{token}）。
+    # 留空 = 用请求自身的 Origin 推导（同源部署零配置）；反向代理/前后端分域部署时
+    # 显式设置完整外部地址（如 https://ds.example.com）。环境变量 DATASAIL_PUBLIC_BASE_URL
+    public_base_url: str = ""
 
     class Config:
         env_prefix = "DATASAIL_"
