@@ -1,7 +1,32 @@
 # Changelog — DataSail 数帆
 
-> 版本号以 backend APP_VERSION 为单一来源（1.3.2），各端展示版本一律从后端读取，不在多处硬编码。
+> 版本号以 backend APP_VERSION 为单一来源（1.4.0），各端展示版本一律从后端读取，不在多处硬编码。
 > 变更记录按语义化版本组织（MAJOR.MINOR.PATCH），发布规范见 [docs/versioning.md](docs/versioning.md)。
+
+## [1.4.0] — orgspace 多端互联 · 组织空间（2026-08-25）
+
+> 本轮主题：从「单人工具」升级为「组织协作平台」。20 张看板卡（P1-P4 四 Phase + X 特色波次）连夜迭代收官。
+> 回归全绿：pytest 五批 154 绿 + tsc/vite build + jest 283/283 + 三端联调冒烟（X4 E2E 脚本 35/35）。
+
+### Added
+
+- **组织空间**：创建组织、四角色体系（owner/admin/editor/viewer，角色挂成员关系行）、成员管理、邀请链接闭环（生成/预览/接受/撤销，令牌仅存哈希）
+- **多端互联**：`X-Org-Id` 请求头承载组织上下文；Web / 桌面(Tauri WebView 自动继承) / 手机(RN 切组织器) 三端同一后端同一 API
+- **数据归属**：七张资源表补 `org_id` 列——NULL=个人空间（存量行为零变化），组织资源成员共享
+- **改动记录**：change_log 全量留痕（谁在何时改了什么），人话摘要+字段级 diff，时间线页面按实体/操作者筛选
+- **邀请二维码 + RN 深链**：`datasail://invite/{token}` 扫码直达手机端入组
+- **SSE 组织事件广播**：member.joined/left、resource.changed 实时推送，NotificationCenter 免费接收
+- **组织资源总览页**：一页看全组织流程/数据源/表单分布与最近改动
+- **转让/删除闭环**：owner 转让降级保护、删除组织资源归还创建者个人空间
+- **我的设备**：设置页查看多端会话设备标签，单独下线任意一端
+- E2E 冒烟脚本 `scripts/e2e_orgspace.py`（35 断言，INTEG 门禁复用）
+
+### Security
+
+- 越权硬门槛全覆盖：viewer 写 403、非成员 404、伪组织头 404（pytest 断言固化）
+- 邀请令牌 sha256 存储、权限变更 audit_logs+change_log 双轨审计
+
+---
 
 ## [1.3.2] — Run53~Run54 批次（用例回归闭环 × 资产与查数体验 × 分享治理）
 
