@@ -24,6 +24,7 @@ import CommandPalette from './components/CommandPalette'
 import type { PaletteNavItem } from './components/CommandPalette'
 import { nodeSearchActive } from './components/FlowCanvas'
 import { CardListSkeleton, CanvasSkeleton, TableSkeleton } from './components/Skeleton'
+import AboutDialog from './components/AboutDialog'
 import { useMediaQuery } from './lib/mobile'
 
 /* R2 路由级懒加载：每页独立 chunk（vite 按 import() 自动分包），首屏只下载当前页所需代码。
@@ -508,14 +509,7 @@ function Layout() {
 
   /* H1：全局 ⌘K 命令面板开关（Layout 内注册 = 登录后任意页面可用；编辑器内同样生效） */
   const [paletteOpen, setPaletteOpen] = useState(false)
-  /* 侧栏导航（原型）：点击品牌名触发，包含全部导航项 */
-  const [sidebarOpen, setSidebarOpen] = useState(false)
-  const toggleSidebar = () => setSidebarOpen((v) => !v)
-  const closeSidebar = () => setSidebarOpen(false)
-  /* 侧栏导航切换后自动关闭 */
-  useEffect(() => {
-    closeSidebar()
-  }, [location.pathname])
+  const [aboutOpen, setAboutOpen] = useState(false)
   const logout = () => {
     // 先向后端留登出审计痕迹（尽力而为，失败也照常清理本地登录态）
     authApi.logout().catch(() => {})
@@ -623,7 +617,7 @@ function Layout() {
         ) : (
           <>
         <div className="mr-6 flex shrink-0 items-center gap-2.5">
-          <button onClick={toggleSidebar} className="flex items-center gap-2.5 cursor-pointer" title="展开导航侧栏">
+          <button onClick={() => setDrawerOpen((v) => !v)} className="flex items-center gap-2.5 cursor-pointer" title="展开导航侧栏">
             <Logo size={22} />
             <span className="whitespace-nowrap text-[15px] font-bold tracking-wide text-(--text)">
               DataSail <span className="font-normal text-(--text-3)">数帆</span>
