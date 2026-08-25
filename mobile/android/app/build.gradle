@@ -82,8 +82,8 @@ android {
         applicationId "com.datasail.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode 2
+        versionName "1.4.0"
         // Windows 下深层目录（如 .worktrees/<id> 的 CI worktree）会让 CMake 生成的
         // 目标文件全路径超过 MAX_PATH 260 限制，ninja 直接报 "Filename longer than
         // 260 characters"。让 CMake 改用缩短的对象命名规则规避。
