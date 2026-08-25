@@ -721,6 +721,12 @@ def patch_flow(
     """列表页局部操作：重命名 / 改描述 / 归档 / 取消归档。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
     changed: list[str] = []
+    change_diff = diff_dicts(
+        {"name": flow.name, "description": flow.description, "archived": flow.archived},
+        {"name": body.name if body.name is not None else flow.name,
+         "description": body.description if body.description is not None else flow.description,
+         "archived": body.archived if body.archived is not None else flow.archived},
+    )
     if body.name is not None:
         flow.name = body.name.strip() or flow.name
         changed.append("name")
@@ -750,6 +756,11 @@ def patch_flow(
         )
         if disabled:
             audit_detail["note"] = f"归档自动停用 {disabled} 个调度"
+    # P2-E：列表页局部更新同样落改动记录（与 PUT/DELETE 同口径，INTEG-FINAL 冒烟补齐）
+    record_change(
+        db, actor=user, entity=flow, action="update", entity_type="flow",
+        diff=change_diff or None,
+    )
     write_audit(
         db, user, "update", "flow", flow.id,
         audit_detail,

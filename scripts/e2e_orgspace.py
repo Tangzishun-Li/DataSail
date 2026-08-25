@@ -133,17 +133,27 @@ def cleanup_users(admin_token: str, usernames: list[str]) -> None:
             api(f"/api/users/{uid}", "DELETE", token=admin_token)
 
 
-def cleanup_changelogs_via_sqlite() -> None:
-    """兜底：changes 无删除端点（§9 只增不改不删），有 meta_db 时按本次组织名直删。"""
+def cleanup_changelogs_via_sqlite(org_id: int | None = None) -> None:
+    """兜底：changes 无删除端点（§9 只增不改不删），有 meta_db 时按本次痕迹直删。
+
+    注意不能按 organizations 表反查：删除闭环测试成功后组织行已级联清空，
+    按名查不到导致兜底静默失效（INTEG-FINAL 实测抓到）。口径：
+    - org_id 直删：覆盖组织内全部留痕（含改名对照《x》、转让等无戳摘要）；
+    - STAMP/组织名/测试用户名摘要直删：覆盖删除后「归还个人空间」的 NULL 行；
+    - 软删流程残壳一并清出。
+    """
+    global test_usernames
     if not META_DB or not os.path.exists(META_DB):
         return
     try:
         conn = sqlite3.connect(META_DB)
-        row = conn.execute(
-            "SELECT id FROM organizations WHERE name LIKE ?", (f"%{STAMP}",)
-        ).fetchone()
-        if row:
-            conn.execute("DELETE FROM change_log WHERE org_id = ?", (row[0],))
+        likes = [f"%{STAMP}%", f"%{ORG_NAME}%"] + [f"%{u}%" for u in test_usernames]
+        where = " OR ".join(["org_id = ?"] + ["summary LIKE ?"] * len(likes))
+        conn.execute(f"DELETE FROM change_log WHERE {where}", (org_id, *likes))
+        conn.execute(
+            "DELETE FROM flows WHERE name LIKE ? AND deleted_at IS NOT NULL",
+            (f"%{STAMP}%",),
+        )
         conn.commit()
         conn.close()
     except sqlite3.Error:
@@ -151,7 +161,7 @@ def cleanup_changelogs_via_sqlite() -> None:
 
 
 def main() -> int:
-    global API, META_DB
+    global API, META_DB, test_usernames
     parser = argparse.ArgumentParser(description="orgspace X4 三端 E2E 冒烟（纯 API）")
     parser.add_argument("base", nargs="?", default=os.environ.get("E2E_API", API),
                         help="后端地址，默认 http://127.0.0.1:8000")
@@ -166,7 +176,7 @@ def main() -> int:
     personal_flow_id = None
     org_id = None
     invite_ids: list[int] = []
-    test_usernames: list[str] = []
+    test_usernames = []
 
     try:
         # ---------- 起服前提 ----------
@@ -388,6 +398,7 @@ def main() -> int:
                     check("transfer 转让 owner→editor", False, f"HTTP {code}")
 
         # ---------- 清理测试数据 ----------
+        cleanup_org_id = org_id  # 删除前留档：组织内 change_log 行靠它直删
         if flow_id:
             api(f"/api/flows/{flow_id}", "DELETE", token=editor_tok, headers=h_org)
         if personal_flow_id:
@@ -400,7 +411,7 @@ def main() -> int:
             check("删除组织 204（级联清测试数据）", code == 204, f"HTTP {code}")
             code, gone = api(f"/api/orgs/{org_id}", token=admin_token)
             check("删除后组织不可达 404", code == 404, f"HTTP {code}")
-        cleanup_changelogs_via_sqlite()
+        cleanup_changelogs_via_sqlite(cleanup_org_id)
 
     finally:
         if admin_token and test_usernames:
