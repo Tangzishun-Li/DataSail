@@ -15,9 +15,16 @@
 - run.completed / run.failed / run.cancelled：record_run 写终态后发布
   （status=ok → completed；cancelled → cancelled；其余含 rate_limited → failed）
 - notification.created：notify.create_notification 写入后发布
+- form_response.created：表单回复提交后发布
 
-可见性：事件按 user_id 投递；管理员额外可见全部运行事件（与 /api/runs
-全量可见口径一致），通知仍仅本人（管理员也不例外，与 /api/notifications 一致）。
+组织事件（orgspace X2）：member.joined / member.left / resource.changed，
+经 publish_org_event 发布、按 data.org_id 匹配订阅者的组织集合投递
+（非成员收不到；平台超管不隐式获得组织内角色，§4 冻结）。发射统一走
+services/org_events.py 封装，业务层不得直接调 publish_org_event。
+
+可见性：事件按 user_id 投递；管理员额外可见全部运行事件和表单回复事件
+（与 /api/runs 全量可见口径一致），通知仍仅本人（管理员也不例外，与
+/api/notifications 一致）；组织事件只看组织成员关系，超管例外仅限运行/表单回复。
 """
 from __future__ import annotations
 
@@ -104,10 +111,28 @@ def unsubscribe(sub_id: int) -> None:
         _subscribers.pop(sub_id, None)
 
 
-def _visible(event: dict, user_id: int, is_admin: bool) -> bool:
-    """事件对当前用户是否可见：本人事件全可见；管理员额外可见全部运行事件和表单回复事件。"""
+# 组织事件前缀：按 data.org_id 匹配订阅者组织集合投递（orgspace X2）
+_ORG_EVENT_PREFIXES = ("member.", "resource.")
+
+
+def _visible(
+    event: dict,
+    user_id: int,
+    is_admin: bool,
+    user_org_ids: list[int] | None = None,
+) -> bool:
+    """事件对当前用户是否可见：本人事件全可见；管理员额外可见全部运行事件和表单回复事件。
+
+    组织事件（member.* / resource.*，orgspace X2）：按订阅用户的组织成员关系
+    判定——data.org_id ∈ 我的组织集合才可见；组织边界优先于超管例外
+    （平台超管不隐式获得组织内角色，00 文档 §4 冻结），本人事件除外
+    （自己被移出组织等动作仍能收到回执）。user_org_ids 缺省视为空集，
+    与「未带 X-Org-Id 的旧订阅者收不到组织事件」的口径一致。
+    """
     if event["user_id"] == user_id:
         return True
+    if event["type"].startswith(_ORG_EVENT_PREFIXES):
+        return event["data"].get("org_id") in set(user_org_ids or [])
     if is_admin:
         # 管理员可见全部运行事件 + 全部表单回复事件
         return event["type"].startswith("run.") or event["type"].startswith("form_response.")
@@ -115,14 +140,38 @@ def _visible(event: dict, user_id: int, is_admin: bool) -> bool:
 
 
 def replay_after(
-    last_id: int | None, *, cutoff: int, user_id: int, is_admin: bool
+    last_id: int | None,
+    *,
+    cutoff: int,
+    user_id: int,
+    is_admin: bool,
+    user_org_ids: list[int] | None = None,
 ) -> list[dict]:
-    """从环形缓冲取 last_id 之后（<= cutoff）的可见事件，按 seq 升序。"""
+    """从环形缓冲取 last_id 之后（<= cutoff）的可见事件，按 seq 升序。
+
+    组织事件同样按 user_org_ids 过滤（与实时投递同口径，断线补发不越权）。
+    """
     with _lock:
         events = [
             e for e in _buffer if e["seq"] > (last_id or 0) and e["seq"] <= cutoff
         ]
-    return [e for e in events if _visible(e, user_id, is_admin)]
+    return [
+        e for e in events if _visible(e, user_id, is_admin, user_org_ids=user_org_ids)
+    ]
+
+
+def publish_org_event(event_type: str, *, org_id: int, data: dict) -> int | None:
+    """发布一条组织广播事件（orgspace X2）。
+
+    语义：data.org_id 标记归属；user_id=None 表示无单一归属人——投递范围由
+    各 SSE 连接的订阅组织集合过滤（非成员收不到），而非逐份复制到每个成员。
+    事件仍进全局环形缓冲，断线重连的 replay 按同一组织口径补发。
+
+    仅限 services/org_events.py 封装调用；业务层直接调用属于绕过封装。
+    线程安全、从不抛异常（复用 publish 的锁内路径与兜底）。
+    """
+    payload = {"org_id": int(org_id), **(data or {})}
+    return publish(event_type, user_id=None, data=payload)
 
 
 def format_sse(event: dict) -> str:

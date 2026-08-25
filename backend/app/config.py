@@ -99,6 +99,11 @@ class Settings(BaseSettings):
     # 启动回收与认领强占均以此为阈值。环境变量 DATASAIL_MULTI_INSTANCE_LOCK_TIMEOUT_SECONDS
     multi_instance_lock_timeout_seconds: int = Field(default=600, ge=1)
 
+    # orgspace X3：邀请二维码内容的前端基址（扫码后浏览器直达 {base}/#/invite/{token}）。
+    # 留空 = 用请求自身的 Origin 推导（同源部署零配置）；反向代理/前后端分域部署时
+    # 显式设置完整外部地址（如 https://ds.example.com）。环境变量 DATASAIL_PUBLIC_BASE_URL
+    public_base_url: str = ""
+
     class Config:
         env_prefix = "DATASAIL_"
         env_file = ".env"

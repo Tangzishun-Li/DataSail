@@ -6,8 +6,8 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import func
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
@@ -25,7 +25,14 @@ from ..schemas import (
     ApiKeyUsageDaily,
 )
 from ..security import generate_api_key
-from .deps import can_access, get_current_user, get_owned_or_404
+from ..services.change_log import diff_dicts, record_change
+from .deps import (
+    can_access,
+    get_current_user,
+    get_owned_or_404,
+    org_ids_of,
+    resolve_org_id,
+)
 
 router = APIRouter(prefix="/api/apikeys", tags=["apikeys"])
 # Run23-E：批量操作按需求文档挂在 /api/keys 前缀（与 /api/apikeys 单条端点并存）
@@ -56,8 +63,12 @@ def _issue_key_record(
     rate_limit_per_minute: int,
     owner_id: int,
     allow_ips: list[str] | None = None,
+    org_id: int | None = None,
 ) -> tuple[ApiKey, str]:
-    """生成新密钥体并构造 ApiKey 记录（明文仅本次返回，落库只存 sha256 哈希）。"""
+    """生成新密钥体并构造 ApiKey 记录（明文仅本次返回，落库只存 sha256 哈希）。
+
+    orgspace P2-F：org_id 缺省 None（个人空间），组织上下文由调用方解析后传入。
+    """
     raw = generate_api_key()
     key_hash, key_prefix = _key_secret(raw)
     api_key = ApiKey(
@@ -70,6 +81,7 @@ def _issue_key_record(
         rate_limit_per_minute=rate_limit_per_minute,
         owner_id=owner_id,
         allow_ips=allow_ips if allow_ips is not None else [],
+        org_id=org_id,
     )
     db.add(api_key)
     db.flush()
@@ -83,10 +95,26 @@ def _check_flow_ids_owned(db: Session, flow_ids: list[int], user: User) -> None:
 
 
 @router.get("", response_model=list[ApiKeyOut])
-def list_api_keys(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def list_api_keys(
+    x_org_id: str = Header(default=""),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """orgspace P2-D：带 X-Org-Id 头时返回「组织资源集 ∪ 个人资源集」
+    （场景 4：共享 API Key 给组织）；不带头存量行为不变。伪造/非成员头 404。"""
+    org_id = resolve_org_id(x_org_id, db, user)
     q = db.query(ApiKey)
     if not user.is_admin:
-        q = q.filter(ApiKey.owner_id == user.id)
+        if org_id is not None:
+            my_orgs = org_ids_of(db, user)
+            q = q.filter(
+                or_(
+                    ApiKey.org_id.in_(my_orgs),
+                    and_(ApiKey.org_id.is_(None), ApiKey.owner_id == user.id),
+                )
+            )
+        else:
+            q = q.filter(ApiKey.owner_id == user.id)
     return q.order_by(ApiKey.id.desc()).all()
 
 
@@ -218,7 +246,18 @@ def api_key_runs(
 
 
 @router.post("", response_model=ApiKeyCreated, status_code=201)
-def create_api_key(body: ApiKeyCreate, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def create_api_key(
+    body: ApiKeyCreate,
+    request: Request,
+    x_org_id: str = Header(default=""),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    # orgspace P2-F：带 X-Org-Id 头创建即落组织归属；不带头 NULL 个人空间存量不变
+    org_id = resolve_org_id(x_org_id, db, user)
+    from .flows import org_write_role_or_403
+
+    org_write_role_or_403(db, user, org_id)
     if body.flow_id is not None:
         # 绑定的流程必须在自己的可见范围内（管理员全量）
         get_owned_or_404(db, Flow, body.flow_id, user)
@@ -234,12 +273,14 @@ def create_api_key(body: ApiKeyCreate, request: Request, db: Session = Depends(g
         rate_limit_per_minute=body.rate_limit_per_minute,
         owner_id=user.id,
         allow_ips=body.allow_ips,
+        org_id=org_id,
     )
     # 只记名称/作用域，Key 明文绝不落审计
     write_audit(
         db, user, "create", "api_key", api_key.id,
         {"name": api_key.name, "flow_id": api_key.flow_id, "flow_ids": api_key.flow_ids}, ip=client_ip(request),
     )
+    record_change(db, actor=user, entity=api_key, action="create", entity_type="api_key")
     db.commit()
     db.refresh(api_key)
     return ApiKeyCreated(**ApiKeyOut.model_validate(api_key).model_dump(), key=raw)
@@ -287,12 +328,20 @@ def patch_api_key(
     api_key = get_owned_or_404(db, ApiKey, key_id, user)
     if enabled is not None:
         api_key.enabled = enabled
+        record_change(
+            db, actor=user, entity=api_key, action="update", entity_type="api_key",
+            summary=f"{user.nickname or user.username} {'启用' if enabled else '停用'}了 "
+                    f"API Key《{api_key.name}》",
+            diff={"enabled": [not enabled, enabled]},
+        )
         write_audit(
             db, user, "enable" if enabled else "disable", "api_key", api_key.id,
             {"name": api_key.name}, ip=client_ip(request),
         )
     if body is not None:
         updates = body.model_dump(exclude_unset=True)
+        # P2-E：字段级 diff（body 显式提交字段；密钥体不在此路径轮换）
+        change_diff = diff_dicts({k: getattr(api_key, k, None) for k in updates}, updates)
         if updates.get("flow_id") is not None:
             # 绑定的流程必须在自己的可见范围内（管理员全量）
             get_owned_or_404(db, Flow, updates["flow_id"], user)
@@ -301,6 +350,10 @@ def patch_api_key(
             _check_flow_ids_owned(db, updates["flow_ids"], user)
         for field, value in updates.items():
             setattr(api_key, field, value)
+        record_change(
+            db, actor=user, entity=api_key, action="update", entity_type="api_key",
+            diff=change_diff or None,
+        )
         # Run35-D：作用域变更（flow_id / flow_ids 任一显式提交）落审计，含白名单明细
         if "flow_id" in updates or "flow_ids" in updates:
             write_audit(
@@ -317,6 +370,7 @@ def patch_api_key(
 def delete_api_key(key_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     api_key = get_owned_or_404(db, ApiKey, key_id, user)
     name = api_key.name
+    record_change(db, actor=user, entity=api_key, action="delete", entity_type="api_key")
     db.delete(api_key)
     write_audit(db, user, "delete", "api_key", api_key.id, {"name": name}, ip=client_ip(request))
     db.commit()

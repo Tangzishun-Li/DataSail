@@ -1,13 +1,16 @@
+// orgspace P3-G：路由注册 + 侧边导航入口（本文件改动仅限本卡：两页面 lazy 路由 + NAV「组织」项）
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { HashRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 
-import { ME_UPDATED_EVENT, authApi, clearMe, clearToken, getMe, getToken, setMe } from './api/client'
+import { ME_UPDATED_EVENT, authApi, clearMe, clearToken, clearCurrentOrgId, getMe, getToken, setMe } from './api/client'
 import { ToastHost } from './components/Toast'
 import ErrorBoundary from './components/ErrorBoundary'
 import AboutDialog from './components/AboutDialog'
 import NotificationCenter from './components/NotificationCenter'
 import BackendStatus from './components/BackendStatus'
+/* orgspace P3-F：顶栏组织切换器（个人空间+我的组织+新建组织入口） */
+import OrgSwitcher from './components/OrgSwitcher'
 import NotFoundPage from './components/NotFoundPage'
 import { applyTheme, getThemePref } from './lib/theme'
 import { connectSse } from './lib/sse'
@@ -28,6 +31,8 @@ import { useMediaQuery } from './lib/mobile'
    各页面组件均为 default export；懒加载组件必须包在 <Suspense> 内（见下方 LazyRoute），否则白屏。 */
 const LoginPage = lazy(() => import('./pages/LoginPage'))
 const SharePage = lazy(() => import('./pages/SharePage'))
+/* orgspace P3-H：邀请落地页——公开路由（不要求登录），token 鉴权在后端 */
+const InviteAcceptPage = lazy(() => import('./pages/InviteAcceptPage'))
 const DashboardPage = lazy(() => import('./pages/DashboardPage'))
 const FlowsPage = lazy(() => import('./pages/FlowsPage'))
 const FlowEditorPage = lazy(() => import('./pages/flow/FlowEditorPage'))
@@ -36,6 +41,7 @@ const DataSourcesPage = lazy(() => import('./pages/DataSourcesPage'))
 const ApiKeysPage = lazy(() => import('./pages/ApiKeysPage'))
 const SchedulesPage = lazy(() => import('./pages/SchedulesPage'))
 const MonitorPage = lazy(() => import('./pages/MonitorPage'))
+const OrgChangesPage = lazy(() => import('./pages/OrgChangesPage'))
 const UsersPage = lazy(() => import('./pages/UsersPage'))
 const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage'))
 const SSOConfigPage = lazy(() => import('./pages/SSOConfigPage'))
@@ -60,6 +66,11 @@ const FormApprovalConfigPage = lazy(() => import('./pages/FormApprovalConfigPage
 const TemplateMarketPage = lazy(() => import('./pages/TemplateMarketPage'))
 const ApprovalQueuePage = lazy(() => import('./pages/ApprovalQueuePage'))
 const DepartmentStatsPage = lazy(() => import('./pages/DepartmentStatsPage'))
+/* P3-G：组织管理两页（OrgsPage 卡片网格 / OrgDetailPage 成员+邀请+设置 Tab） */
+const OrgsPage = lazy(() => import('./pages/OrgsPage'))
+const OrgDetailPage = lazy(() => import('./pages/OrgDetailPage'))
+/* X1：组织资源总览页（统计卡网格+分布条+最近改动流，一页看全组织） */
+const OrgOverviewPage = lazy(() => import('./pages/OrgOverviewPage'))
 
 function RequireAuth({ children }: { children: ReactElement }) {
   if (!getToken()) return <Navigate to="/login" replace />
@@ -242,8 +253,41 @@ const IconShield = (p: IconProps) => (
   </IconBase>
 )
 
+/* 组织（P3-G）图标：三层结构树（圆点 + 连线），与 lucide network 同族 */
+const IconNetwork = (p: IconProps) => (
+  <IconBase {...p}>
+    <rect x="9" y="2" width="6" height="6" rx="1.2" />
+    <rect x="2" y="16" width="6" height="6" rx="1.2" />
+    <rect x="16" y="16" width="6" height="6" rx="1.2" />
+    <line x1="12" y1="8" x2="12" y2="12" />
+    <line x1="5" y1="16" x2="5" y2="12" />
+    <line x1="19" y1="16" x2="19" y2="12" />
+    <line x1="5" y1="12" x2="19" y2="12" />
+  </IconBase>
+)
+
+/* orgspace P3-I：改动记录图标（时间线节点） */
+const IconChanges = (p: IconProps) => (
+  <IconBase {...p}>
+    <path d="M12 8v4l2.5 2.5" />
+    <circle cx="12" cy="12" r="9" />
+  </IconBase>
+)
+
+/* X1：总览图标（四宫格 dashboard，lucide layout-grid 同族） */
+const IconOverview = (p: IconProps) => (
+  <IconBase {...p}>
+    <rect x="3" y="3" width="7" height="7" rx="1.5" />
+    <rect x="14" y="3" width="7" height="7" rx="1.5" />
+    <rect x="3" y="14" width="7" height="7" rx="1.5" />
+    <rect x="14" y="14" width="7" height="7" rx="1.5" />
+  </IconBase>
+)
+
 const NAV = [
   { to: '/dashboard', label: '工作台', icon: <IconHome /> },
+  { to: '/orgs', label: '组织', icon: <IconNetwork /> },
+  { to: '/org-overview', label: '总览', icon: <IconOverview /> },
   { to: '/flows', label: '流程', icon: <IconFlow /> },
   { to: '/datasources', label: '数据源', icon: <IconDatabase /> },
   { to: '/files', label: '文件资产', icon: <IconFile /> },
@@ -251,6 +295,7 @@ const NAV = [
   { to: '/schedules', label: '定时任务', icon: <IconClock /> },
   { to: '/forms', label: '收集', icon: <IconClipboard /> },
   { to: '/monitor', label: '监控', icon: <IconActivity /> },
+  { to: '/org-changes', label: '改动记录', icon: <IconChanges /> },
   { to: '/docs', label: '文档', icon: <IconBook /> },
   { to: '/iron-docs', label: '铁律', icon: <IconShield /> },
 ]
@@ -470,6 +515,8 @@ function Layout() {
     authApi.logout().catch(() => {})
     clearToken()
     clearMe()
+    // orgspace：组织上下文随登录态一起清（防串账号残留 X-Org-Id）
+    clearCurrentOrgId()
     navigate('/login')
   }
   // 问题10：进入流程编辑器后隐藏全局 TAB（沉浸式编辑，避免误点跳转丢失编辑内容）
@@ -638,6 +685,8 @@ function Layout() {
           </div>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-2">
+          {/* orgspace P3-F：组织切换器（个人空间/我的组织/新建；选中写 localStorage 并刷新数据） */}
+          <OrgSwitcher />
           {/* F7 站内通知：铃铛 + 未读红点（编辑器内同样可见） */}
           <NotificationCenter />
           <NavLink to="/settings" className={`${linkCls} flex items-center gap-1.5`} title="设置">
@@ -690,6 +739,10 @@ function Layout() {
                   </ErrorBoundary>
                 }
               />
+            <Route path="/orgs" element={<LazyRoute fallback={<CardListSkeleton />}><OrgsPage /></LazyRoute>} />
+            <Route path="/orgs/:id" element={<LazyRoute fallback={<TableSkeleton />}><OrgDetailPage /></LazyRoute>} />
+            {/* X1：组织资源总览页（一页看全组织流程/数据源/表单/成员+最近改动流） */}
+            <Route path="/org-overview" element={<LazyRoute fallback={<CardListSkeleton />}><OrgOverviewPage /></LazyRoute>} />
             <Route path="/datasources" element={<LazyRoute fallback={<CardListSkeleton />}><DataSourcesPage /></LazyRoute>} />
             <Route path="/files" element={<LazyRoute fallback={<CardListSkeleton />}><FilesPage /></LazyRoute>} />
             <Route path="/apikeys" element={<LazyRoute fallback={<TableSkeleton />}><ApiKeysPage /></LazyRoute>} />
@@ -713,6 +766,8 @@ function Layout() {
             <Route path="/templates-market" element={<LazyRoute fallback={<TableSkeleton />}><TemplateMarketPage /></LazyRoute>} />
             <Route path="/approvals" element={<LazyRoute fallback={<TableSkeleton />}><ApprovalQueuePage /></LazyRoute>} />
             <Route path="/monitor" element={<LazyRoute fallback={<CardListSkeleton />}><MonitorPage /></LazyRoute>} />
+            {/* orgspace P3-I：组织改动记录时间线 */}
+            <Route path="/org-changes" element={<LazyRoute fallback={<CardListSkeleton />}><OrgChangesPage /></LazyRoute>} />
             <Route path="/users" element={<LazyRoute fallback={<TableSkeleton />}><UsersPage /></LazyRoute>} />
             <Route path="/audit-logs" element={<LazyRoute fallback={<TableSkeleton />}><AuditLogsPage /></LazyRoute>} />
             <Route path="/sso-config" element={<LazyRoute fallback={<TableSkeleton />}><SSOConfigPage /></LazyRoute>} />
@@ -743,6 +798,8 @@ function AppRoutes() {
           <Route path="/share/:token" element={<LazyRoute fallback={<CenteredSpinner />}><SharePage /></LazyRoute>} />
           {/* 表单填写页：公开路由（不要求登录），token 鉴权在后端 */}
           <Route path="/form/:token" element={<LazyRoute fallback={<CenteredSpinner />}><FormFillPage /></LazyRoute>} />
+          {/* orgspace P3-H 邀请落地页：公开路由（不要求登录），未登录先跳登录携 return_to 回本页接受入组 */}
+          <Route path="/invite/:token" element={<LazyRoute fallback={<CenteredSpinner />}><InviteAcceptPage /></LazyRoute>} />
           <Route
             path="/*"
             element={

@@ -22,6 +22,14 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent-filter>
+        <!-- X3：datasail://invite/{token} 深链入口（扫码唤起 App 直达邀请接受屏；
+             BROWSABLE+DEFAULT 必需，singleTask 已由 launchMode 保证热启动复用） -->
+        <intent-filter>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="datasail" />
+        </intent-filter>
       </activity>
     </application>
 </manifest>

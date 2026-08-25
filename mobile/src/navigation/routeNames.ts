@@ -24,3 +24,6 @@ export const ROUTE_FLOW_DETAIL = 'FlowDetail'; // params: {flowId: string}
 export const ROUTE_FLOW_RUN = 'FlowRun'; // params: {flowId: string}
 export const ROUTE_FORM_FILL = 'FormFill'; // params: {token: string}
 export const ROUTE_FORM_SUCCESS = 'FormSuccess'; // params: {token: string}
+
+/** X3：组织邀请接受屏（根栈独立路由，深链 datasail://invite/{token} 挂载） */
+export const ROUTE_INVITE_ACCEPT = 'InviteAccept'; // params: {token: string}

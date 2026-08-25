@@ -26,6 +26,7 @@ import {
   ROUTE_MAIN_TABS,
   ROUTE_FORM_FILL,
   ROUTE_FORM_SUCCESS,
+  ROUTE_INVITE_ACCEPT,
   TAB_DASHBOARD,
   TAB_FLOWS,
   TAB_MONITOR,
@@ -41,6 +42,8 @@ import {MonitorScreen} from '../screens/monitor/MonitorScreen';
 import {MonitorTabBadge} from '../screens/monitor/MonitorTabBadge';
 /* D1 接线：公开表单流两路由挂根栈（冷启动深链 /form/{token}） */
 import {PublicFormFlow} from '../screens/forms/PublicFormFlow';
+/* X3 接线：组织邀请接受屏挂根栈（冷启动深链 datasail://invite/{token}） */
+import {InviteAcceptScreen} from '../screens/invites/InviteAcceptScreen';
 import type {AuthPhase} from '../screens/auth/loginLogic';
 
 /* ---------------- 类型 ---------------- */
@@ -50,12 +53,14 @@ export type AuthStackParamList = {
   [ROUTE_LOGIN]: undefined;
 };
 
-/** 根栈参数表（D1：公开表单流两路由挂根栈，不在 MainTabs 内） */
+/** 根栈参数表（D1：公开表单流两路由挂根栈，不在 MainTabs 内；X3：邀请接受屏同） */
 export type RootParamList = {
   Auth: undefined;
   [ROUTE_MAIN_TABS]: undefined;
   [ROUTE_FORM_FILL]: {token: string};
   [ROUTE_FORM_SUCCESS]: {token: string; responseId?: number};
+  /** X3：深链 datasail://invite/{token} 的接受屏 */
+  [ROUTE_INVITE_ACCEPT]: {token: string};
 };
 
 /** 底部四 Tab 参数表 */
@@ -78,10 +83,12 @@ export interface RootNavigatorProps {
    * token 来自分享链接 /form/{token} 的深链/扫码入口。
    */
   initialFormToken?: string;
+  /** X3：组织邀请流参数（initialPhase='invite-flow' 时必填）；token 来自 datasail://invite/{token} */
+  initialInviteToken?: string;
 }
 
 /** 公开表单流阶段（AuthPhase 扩展，见 authGate 注释） */
-export type NavigatorPhase = AuthPhase | 'form-flow';
+export type NavigatorPhase = AuthPhase | 'form-flow' | 'invite-flow';
 
 /* ---------------- 底部 Tab 元数据（首版文字符号图标，不引入图标库） ---------------- */
 
@@ -127,6 +134,7 @@ function tabScreenOptions({
 export function RootNavigator({
   initialPhase,
   initialFormToken,
+  initialInviteToken,
 }: RootNavigatorProps): React.JSX.Element {
   const [phase, setPhase] = useState<NavigatorPhase>(
     initialPhase ?? 'booting',
@@ -209,6 +217,25 @@ export function RootNavigator({
     ? {token: initialFormToken}
     : undefined;
 
+  /**
+   * 邀请接受屏绑定（X3）：datasail://invite/{token} 唤起后挂根栈独立路由。
+   * 已登录 → 屏内一键接受，onAccepted 进主界面；未登录 → onGoLogin 切
+   * AuthStack（登录完成由既有 LoginScreen 回调接管，回主界面后组织已生效）。
+   */
+  const makeInviteAccept =
+    (params: {token: string} | undefined) =>
+    (): React.JSX.Element => (
+      <InviteAcceptScreen
+        token={params?.token ?? initialInviteToken ?? ''}
+        onAccepted={onAuthenticated}
+        onGoLogin={onSignedOut}
+      />
+    );
+
+  const inviteFlowParams = initialInviteToken
+    ? {token: initialInviteToken}
+    : undefined;
+
   return (
     <NavigationContainer>
       <RootStack.Navigator screenOptions={{headerShown: false}}>
@@ -233,6 +260,12 @@ export function RootNavigator({
               component={makePublicFormFlow(formFlowParams)}
             />
           </>
+        ) : phase === 'invite-flow' ? (
+          /* X3：组织邀请流（datasail://invite/{token} 冷启动挂载，同公开流口径） */
+          <RootStack.Screen
+            name={ROUTE_INVITE_ACCEPT}
+            component={makeInviteAccept(inviteFlowParams)}
+          />
         ) : (
           <RootStack.Screen name={ROUTE_MAIN_TABS}>
             {(): React.JSX.Element => (

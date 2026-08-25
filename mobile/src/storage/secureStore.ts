@@ -58,3 +58,48 @@ export async function setBaseUrl(u: string): Promise<void> {
     }
   }
 }
+
+/* ---------------- 组织上下文持久化（orgspace P4-J） ---------------- */
+
+/**
+ * 当前组织 id 的 AsyncStorage 键（与 Web 端 localStorage.current_org_id 同名同义，
+ * 契约来源：frontend/src/api/client.ts CURRENT_ORG_KEY）。
+ * client.request() 每次请求现读注入 X-Org-Id；切组织 = 改这里 + 刷新（00 文档 §7）。
+ */
+const CURRENT_ORG_KEY = 'current_org_id';
+
+/**
+ * 冻结签名：getCurrentOrgId(): Promise<number | null>
+ *
+ * 当前选中组织 id；null = 个人空间（不带 X-Org-Id 头，后端按个人空间裁决）。
+ * 脏值/非正整数一律视为个人空间——本地手改存储不产生伪造头
+ * （后端每次请求仍实查 org_members 校验成员资格，00 文档 §9）。
+ */
+export async function getCurrentOrgId(): Promise<number | null> {
+  try {
+    const raw = await AsyncStorage.getItem(CURRENT_ORG_KEY);
+    if (!raw) {
+      return null;
+    }
+    const n = Number(raw);
+    return Number.isInteger(n) && n > 0 ? n : null;
+  } catch {
+    // 存储层异常不阻断业务：按个人空间处理（与 getToken 同兜底哲学）
+    return null;
+  }
+}
+
+/** 切换组织上下文：null = 回到个人空间并清除存储（语义对齐 setCurrentOrgId）。 */
+export async function setCurrentOrgId(orgId: number | null): Promise<void> {
+  try {
+    if (orgId === null) {
+      await AsyncStorage.removeItem(CURRENT_ORG_KEY);
+    } else {
+      await AsyncStorage.setItem(CURRENT_ORG_KEY, String(orgId));
+    }
+  } catch (e) {
+    if (__DEV__) {
+      console.warn('[secureStore] setCurrentOrgId failed', e);
+    }
+  }
+}
