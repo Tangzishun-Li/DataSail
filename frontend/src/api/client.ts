@@ -76,20 +76,54 @@ const TOKEN_KEY = 'datasail_token'
 // 3. 默认：同源相对路径（nginx / vite dev 代理）
 let apiBase = (import.meta.env.VITE_API_BASE as string | undefined) ?? ''
 
+/** Run47：取 Tauri invoke 函数（非桌面端返回 null）。 */
+function getTauriInvoke(): ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>) | null {
+  return (
+    (window as unknown as {
+      __TAURI__?: { core?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }
+    }).__TAURI__?.core?.invoke ?? null
+  )
+}
+
+/**
+ * Run47-A：桌面端后端自愈失败原因（ensure_backend 出错时记录）。
+ * 后续网络错误提示会附带该原因，避免「只说连不上不说为什么」。
+ */
+let desktopBootstrapError = ''
+/**
+ * Run47-B：中央 API 是否走 Rust 直连通道（api_fetch）。
+ * WKWebView 的原生 fetch 走 macOS 系统代理，Clash 切换节点瞬间会劫持发往
+ * 127.0.0.1 的请求造成瞬态「网络连接失败」；Rust 侧 ureq 不读系统代理。
+ * 仅当请求无外部取消信号时启用（带 signal 的调用方回退原生 fetch）。
+ */
+let desktopChannel = false
+
 const apiReady: Promise<void> = (async () => {
   try {
-    const tauri = (
-      window as unknown as { __TAURI__?: { core?: { invoke?: (cmd: string) => Promise<string> } } }
-    ).__TAURI__
-    if (tauri?.core?.invoke) {
-      const base = await tauri.core.invoke('get_api_base')
-      if (base) apiBase = base.replace(/\/+$/, '')
+    const invoke = getTauriInvoke()
+    if (invoke) {
+      const base = await invoke('get_api_base')
+      if (typeof base === 'string' && base) apiBase = base.replace(/\/+$/, '')
+      desktopChannel = true
+      // 本机后端自愈：没跑就拉起 backend/.venv 并等健康检查通过（远端地址由 Rust 侧直接放行）
+      try {
+        await invoke('ensure_backend')
+      } catch (err) {
+        desktopBootstrapError = typeof err === 'string' ? err : '后端自动启动失败'
+      }
     }
   } catch {
     /* 非 Tauri 环境：保持默认地址 */
   }
 })()
 export { apiReady }
+
+/** 统一的网络失败文案：带上实际请求地址与自愈失败原因（Run47）。 */
+function networkFailMessage(): string {
+  const where = apiBase || window.location.origin
+  const hint = desktopBootstrapError ? `（后端自启失败：${desktopBootstrapError}）` : ''
+  return `无法连接后端 ${where}${hint}`
+}
 
 export function getApiBase(): string {
   return apiBase
@@ -218,7 +252,72 @@ function isRetryable(err: unknown): boolean {
   return err instanceof ApiError && (err.kind === 'timeout' || err.kind === 'network' || err.status >= 500)
 }
 
-/** 单次请求：内部超时控制器与调用方取消信号合并。超时抛 kind='timeout'；网络失败抛 kind='network'。 */
+/** Run47-B：把各类 Headers 形态拍平成 [k, v] 二元组（供 Rust 通道）。 */
+function flattenHeaders(headers: HeadersInit | undefined): string[][] {
+  if (!headers) return []
+  if (headers instanceof Headers) return [...headers.entries()]
+  if (Array.isArray(headers)) return headers.map(([k, v]) => [k, v])
+  return Object.entries(headers as Record<string, string>)
+}
+
+/** Run47-B：base64 → 字节（Rust 通道的二进制响应体）。 */
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return bytes
+}
+
+/**
+ * Run47-B：经 Rust api_fetch 直连执行单次请求并重建标准 Response。
+ * 错误映射：__TIMEOUT__ → kind='timeout'；其余传输错误 → kind='network'
+ * （文案带实际后端地址与自愈原因）。
+ */
+async function rustFetch(
+  invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>,
+  init: RequestInit,
+  path: string,
+  timedOutFlag: () => boolean,
+  isAborted: () => boolean,
+): Promise<Response> {
+  try {
+    const raw = await invoke('api_fetch', {
+      method: init.method ?? 'GET',
+      path,
+      headers: flattenHeaders(init.headers),
+      body: typeof init.body === 'string' ? init.body : undefined,
+    })
+    if (isAborted()) throw new DOMException('The operation was aborted.', 'AbortError')
+    const r = raw as {
+      status: number
+      contentType?: string | null
+      bodyText?: string | null
+      bodyBase64?: string | null
+    }
+    // 让 Response.json()/text() 在 status 204 等空体场景保持原生行为
+    if (r.status === 204 || r.status === 205 || r.status === 304) {
+      return new Response(null, { status: r.status })
+    }
+    // 两个分支都是精确长度的新建 buffer，视图即全量数据，直接以 buffer 作 BodyInit
+    const bytes = r.bodyBase64 != null ? base64ToBytes(r.bodyBase64) : new TextEncoder().encode(r.bodyText ?? '')
+    const res = new Response(bytes.buffer as ArrayBuffer, {
+      status: r.status,
+      headers: r.contentType ? { 'Content-Type': r.contentType } : {},
+    })
+    return res
+  } catch (err) {
+    if (isAborted()) throw err
+    if (timedOutFlag()) throw new ApiError(0, '请求超时，请稍后重试', 'timeout')
+    const msg = typeof err === 'string' ? err : ''
+    if (msg === '__TIMEOUT__') throw new ApiError(0, '请求超时，请稍后重试', 'timeout')
+    if (msg === '__NETWORK__') throw new ApiError(0, networkFailMessage(), 'network')
+    if (!msg.startsWith('__')) throw new ApiError(0, msg, 'http')
+    throw new ApiError(0, networkFailMessage(), 'network')
+  }
+}
+
+/** 单次请求：内部超时控制器与调用方取消信号合并。超时抛 kind='timeout'；网络失败抛 kind='network'。
+ *  Run47-B：桌面端且无外部取消信号、body 为空或字符串（非 FormData）时走 Rust 直连。 */
 async function fetchOnce(url: string, init: RequestInit, timeoutMs: number, callerSignal?: AbortSignal): Promise<Response> {
   const controller = new AbortController()
   const onCallerAbort = () => controller.abort()
@@ -234,12 +333,19 @@ async function fetchOnce(url: string, init: RequestInit, timeoutMs: number, call
       controller.abort()
     }, timeoutMs)
   }
+  const isAborted = () => callerSignal?.aborted === true
   try {
+    const invoke = getTauriInvoke()
+    const bodyChannelSafe = init.body == null || typeof init.body === 'string'
+    const path = apiBase && url.startsWith(apiBase) ? url.slice(apiBase.length) : ''
+    if (desktopChannel && invoke && !callerSignal && bodyChannelSafe && path.startsWith('/')) {
+      return await rustFetch(invoke, init, path, () => timedOut, isAborted)
+    }
     return await fetch(url, { ...init, signal: controller.signal })
   } catch (err) {
     // 调用方主动取消：原样抛（DOMException AbortError），调用方自行处理
-    if (callerSignal?.aborted) throw err
-    throw new ApiError(0, timedOut ? '请求超时，请稍后重试' : '网络连接失败', timedOut ? 'timeout' : 'network')
+    if (isAborted()) throw err
+    throw new ApiError(0, timedOut ? '请求超时，请稍后重试' : networkFailMessage(), timedOut ? 'timeout' : 'network')
   } finally {
     if (timer) clearTimeout(timer)
     if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort)
@@ -298,7 +404,7 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
         return (await res.json()) as T
       } catch {
         // 响应体读取中断（网络在响应中途断开）
-        throw new ApiError(0, '网络连接失败', 'network')
+        throw new ApiError(0, networkFailMessage(), 'network')
       }
     } catch (err) {
       lastErr = err
