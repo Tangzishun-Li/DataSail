@@ -28,6 +28,27 @@ interface FormOption {
   fields: { id: string; label: string }[]
 }
 
+// 表单列表单页最多 100 条。分批保留映射需要的字段，避免较早创建的表单无法选中。
+async function loadFormOptions(): Promise<FormOption[]> {
+  const options = new Map<number, FormOption>()
+  const size = 100
+  let pages = 1
+  for (let page = 1; page <= pages; page++) {
+    const { items, total } = await formsApi.list({ page, page_size: size })
+    if (page === 1) pages = Math.ceil(total / size)
+    for (const f of items) {
+      options.set(f.id, {
+        id: f.id,
+        name: f.name,
+        title: f.title,
+        fields: (f.definition?.fields || []).map((d: { id: string; label: string }) => ({ id: d.id, label: d.label })),
+      })
+    }
+    if (items.length < size) break
+  }
+  return [...options.values()]
+}
+
 export default function FormExternalMappingsPage() {
   const navigate = useNavigate()
   const [items, setItems] = useState<ExternalFormMappingItem[]>([])
@@ -54,19 +75,12 @@ export default function FormExternalMappingsPage() {
     try {
       const [mappings, formList] = await Promise.all([
         formWebhookApi.listMappings(),
-        formsApi.list({ page_size: 200 }),
+        loadFormOptions(),
       ])
       setItems(mappings.items)
-      setForms(
-        formList.items.map((f) => ({
-          id: f.id,
-          name: f.name,
-          title: f.title,
-          fields: (f.definition?.fields || []).map((d: any) => ({ id: d.id, label: d.label })),
-        })),
-      )
+      setForms(formList)
     } catch (e: any) {
-      setError(e?.message || '加载失败')
+      setError(e?.message && !e.message.includes('[object Object]') ? e.message : '外部映射或表单列表加载失败，请稍后重试。')
     } finally {
       setLoading(false)
     }
