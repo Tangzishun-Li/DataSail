@@ -35,3 +35,12 @@ scripts/docs/screenshots/
 .encryption_key
 frontend/tmp/
 backend/datasail.db*
+
+# Local uploads, runtime files and newly built packages
+backend/uploads/
+dist/release/DataSail/
+dist/release/*.exe
+dist/release/*.msi
+dist/release/*.apk
+dist/release/*.zip
+dist/release/SHA256SUMS.txt

@@ -18,7 +18,7 @@ import logging.handlers
 import os
 from pathlib import Path
 
-from .config import BASE_DIR
+from .config import DATA_DIR
 
 _LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 _DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -39,7 +39,7 @@ def _env_int(name: str, default: int) -> int:
 
 def setup_logging() -> Path:
     """配置根 logger（console + 轮转文件双写），返回日志文件路径。可重复调用。"""
-    log_dir = Path(os.environ.get("DATASAIL_LOG_DIR", "") or (BASE_DIR / "logs"))
+    log_dir = Path(os.environ.get("DATASAIL_LOG_DIR", "") or (DATA_DIR / "logs"))
     max_bytes = _env_int("DATASAIL_LOG_MAX_BYTES", _DEFAULT_MAX_BYTES)
     backup_count = _env_int("DATASAIL_LOG_BACKUP_COUNT", _DEFAULT_BACKUP_COUNT)
 

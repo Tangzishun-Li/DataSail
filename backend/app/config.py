@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 from pydantic import Field
@@ -10,6 +11,9 @@ from pydantic_settings import BaseSettings
 logger = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+# The portable launcher keeps the database, keys and uploads together on disk.
+DATA_DIR = Path(os.getenv("DATASAIL_DATA_DIR") or BASE_DIR)
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 # 应用元信息（版本号唯一来源：前端 /api/meta、main.py FastAPI version 均从这里读）
 APP_NAME = "DataSail"
@@ -25,7 +29,7 @@ class Settings(BaseSettings):
     # 发布流程见 docs/update.md。
     update_url: str = ""
     # 元数据库：默认 SQLite（本地/测试），生产用 PostgreSQL
-    database_url: str = f"sqlite:///{BASE_DIR}/datasail.db"
+    database_url: str = f"sqlite:///{DATA_DIR}/datasail.db"
     # Fernet 密钥（加密数据源密码）。留空则自动生成并持久化到 .secret_key
     secret_key: str = ""
     # JWT
@@ -112,7 +116,7 @@ class Settings(BaseSettings):
 settings = Settings()
 
 # Fernet 密钥持久化
-_SECRET_FILE = BASE_DIR / ".secret_key"
+_SECRET_FILE = DATA_DIR / ".secret_key"
 
 
 def get_fernet_key() -> bytes:

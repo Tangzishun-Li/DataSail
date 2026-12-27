@@ -14,6 +14,8 @@ _redis_client: redis.Redis | None = None
 
 def _get_redis() -> redis.Redis | None:
     global _redis_client
+    if not settings.redis_url:
+        return None  # 本地预览和测试可明确使用进程内计数，无需每次请求都探测 Redis。
     if _redis_client is not None:
         return _redis_client
     try:

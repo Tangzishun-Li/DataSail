@@ -16,14 +16,14 @@ import json
 import logging
 import os
 import secrets
-from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from ..config import DATA_DIR
+
 logger = logging.getLogger(__name__)
 
-_BASE_DIR = Path(__file__).resolve().parent.parent.parent  # backend/
-_KEY_FILE = _BASE_DIR / ".encryption_key"
+_KEY_FILE = DATA_DIR / ".encryption_key"
 _NONCE_SIZE = 12  # 96-bit nonce for AES-GCM
 _TAG_SIZE = 16    # 128-bit authentication tag (included in ciphertext by AESGCM)
 
