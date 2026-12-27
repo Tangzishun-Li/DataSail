@@ -3,6 +3,8 @@
 - POST /api/files：multipart 上传 .xlsx/.xlsm/.csv（上限 10MB），解析 sheet 名后落库
 - GET  /api/files/{id}/preview：返回前 N 行解析结果（属性面板预览）
 - POST /api/files/{id}/prepare：按原始行号预览和映射列，返回可修正的单元格问题
+- POST /api/files/{id}/replacement-preview：只读核对表头、工作表与直接引用。确认替换时
+  带上表单字段 expected_revision，文件、候选内容或直接引用已变化时返回 409。
 - GET  /api/files/{id}/refs：删除前引用查询（O5，仿数据源 refs 先例）——
   扫描可见流程 DSL，找 excel_source 节点 config.file_id 命中，返回 {total, flows:[{id,name}]}
 - DELETE /api/files/{id}：有引用时 409 拦截（detail 列出引用流程）；
@@ -34,22 +36,25 @@
 """
 from __future__ import annotations
 
+import hmac
 import json
 import mimetypes
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
+from sqlalchemy import String, Text, and_, case, cast, func, literal, or_, select, true, union_all
+from sqlalchemy.orm import Session, defer
 
 from ..audit import RESOURCE_FILE, client_ip, write_audit
 from ..db import get_db
 from ..engine.dsl import ImportSpec
 from ..engine.nodes import EXCEL_EXTENSIONS, parse_excel_bytes
 from ..engine.nodes.file_import import PreparedFile, prepare_file
-from ..models import FileAsset, Flow, User
+from ..models import FileAsset, Flow, FlowVersion, OrgMember, User, _reusable_file_node
 from ..schemas import FileRename
+from ..services.file_replacement import FileReference, replacement_preview, replacement_revision
 from .deps import can_access, get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/files", tags=["files"])
@@ -70,57 +75,148 @@ def _row(a: FileAsset) -> dict:
     }
 
 
-def _find_file_refs(db: Session, user: User, file_id: int) -> list[Flow]:
-    """扫描可见流程 DSL，返回引用该文件的流程（excel_source 节点 config.file_id 命中）。
-
-    与数据源 refs 同构：管理员扫描全部流程，普通用户仅自己创建的流程；
-    已归档流程同样计入（归档不代表永久弃用，删除后恢复即失效）。
-    兼容字符串/数字两种存法（导入文件可能把 id 写成字符串）。
-    """
-    q = db.query(Flow)
+def _file_asset(
+    db: Session, user: User, file_id: int, *, need: str = "read", content: bool = False,
+) -> FileAsset:
+    """元数据操作不取二进制。组织角色由现有资源权限规则判定。"""
+    q = db.query(FileAsset).filter(FileAsset.id == file_id)
     if not user.is_admin:
-        q = q.filter(Flow.owner_id == user.id)
-    return [
-        flow
-        for flow in q.order_by(Flow.id).all()
-        if any(
-            node.get("type") == "excel_source"
-            and str((node.get("config") or {}).get("file_id")) == str(file_id)
-            for node in (flow.dsl or {}).get("nodes", [])
+        memberships = db.query(OrgMember.org_id).filter(OrgMember.user_id == user.id)
+        if need == "write":
+            memberships = memberships.filter(OrgMember.role.in_(("owner", "admin", "editor")))
+        # 在读取原文件内容前就限制范围，避免越权请求加载其他账号的文件。
+        q = q.filter(or_(
+            and_(FileAsset.org_id.is_(None), FileAsset.owner_id == user.id),
+            FileAsset.org_id.in_(memberships),
+        ))
+    if not content:
+        q = q.options(defer(FileAsset.content))
+    asset = q.one_or_none()
+    if asset is None or not can_access(user, asset, db=db, need=need):
+        raise HTTPException(status_code=404, detail="资源不存在")
+    return asset
+
+
+def _visible_flows(user: User):
+    """归档和回收站中的流程也可恢复。可见性与编辑权限分开判定。"""
+    q = select(Flow.id, Flow.name, Flow.current_version).select_from(Flow)
+    editable = and_(Flow.deleted_at.is_(None), Flow.archived.is_(False))
+    if not user.is_admin:
+        q = q.outerjoin(
+            OrgMember, and_(OrgMember.org_id == Flow.org_id, OrgMember.user_id == user.id),
+        ).filter(or_(
+            and_(Flow.org_id.is_(None), Flow.owner_id == user.id),
+            OrgMember.id.is_not(None),
+        ))
+        editable = and_(editable, or_(
+            Flow.org_id.is_(None), OrgMember.role.in_(("owner", "admin", "editor")),
+        ))
+    return q.add_columns(editable.label("editable")).cte("visible_flows")
+
+
+def _reference_query(db: Session, user: User, file_id: int | None = None):
+    """版本地址仍能调用任一保留版本。统计在数据库内去重，详情仅取匹配的文件节点。"""
+    visible = _visible_flows(user)
+    drafts = select(
+        Flow.id.label("flow_id"), literal(0).label("version_id"),
+        literal(None, String).label("version"), Flow.dsl.label("dsl"),
+    ).select_from(Flow).join(visible, visible.c.id == Flow.id)
+    versions = select(
+        FlowVersion.flow_id, FlowVersion.id, FlowVersion.version, FlowVersion.dsl,
+    ).select_from(FlowVersion).join(visible, visible.c.id == FlowVersion.flow_id)
+    definitions = union_all(drafts, versions).subquery("definitions")
+    dialect = db.get_bind().dialect.name
+    if dialect == "sqlite":
+        nodes = func.json_each(definitions.c.dsl, "$.nodes").table_valued("key", "type", "value")
+        # 无效的旧节点元素跳过，避免把普通字符串再次当成 JSON 解析。
+        node = case((nodes.c.type == "object", nodes.c.value), else_="{}")
+        position = nodes.c.key
+        kind = func.json_extract(node, "$.type")
+        raw_id = func.json_extract(node, "$.config.file_id")
+    elif dialect == "postgresql":
+        array = func.json_extract_path(definitions.c.dsl, "nodes")
+        array = case((func.json_typeof(array) == "array", array), else_=func.json_build_array())
+        nodes = func.json_array_elements(array).table_valued("value", with_ordinality="ordinality")
+        node = nodes.c.value
+        position = nodes.c.ordinality
+        kind = func.json_extract_path_text(node, "type")
+        raw_id = func.json_extract_path_text(node, "config", "file_id")
+    else:
+        raise HTTPException(status_code=503, detail="当前数据库暂时无法核对文件引用，操作已取消")
+
+    # 兼容数字和字符串编号。避免在 PostgreSQL 中直接把存量的非数字字段强转为整数。
+    key = func.ltrim(func.trim(cast(raw_id, String)), "+0")
+    source = definitions.join(nodes, true())
+    conditions = (kind == "excel_source", raw_id.is_not(None))
+    if file_id is None:
+        return (
+            select(key, func.count(definitions.c.flow_id.distinct()))
+            .select_from(source).where(*conditions).group_by(key)
         )
-    ]
+    return (
+        select(
+            visible.c.id, visible.c.name, visible.c.current_version, visible.c.editable,
+            definitions.c.version, cast(node, Text),
+        )
+        .select_from(source.join(visible, visible.c.id == definitions.c.flow_id))
+        .where(*conditions, key == str(file_id))
+        .order_by(visible.c.id, definitions.c.version_id.desc(), position)
+    )
+
+
+def _find_file_refs(db: Session, user: User, file_id: int) -> list[FileReference]:
+    refs: dict[int, FileReference] = {}
+    rows = db.execute(_reference_query(db, user, file_id).execution_options(yield_per=100))
+    for fid, name, current, editable, version, raw in rows:
+        if fid not in refs:
+            refs[fid] = FileReference(fid, name)
+        ref = refs[fid]
+        node = json.loads(raw)
+        if version is None:
+            ref.draft.append(node)
+            if editable and _reusable_file_node(node):
+                ref.can_reuse = True
+        else:
+            ref.published.setdefault(version, []).append(node)
+            if version == current:
+                ref.published_version = version
+    return list(refs.values())
 
 
 def _file_ref_counts(db: Session, user: User) -> dict[int, int]:
-    """一次扫描可见流程 DSL，统计每个文件被多少个流程引用（列表引用数徽标）。"""
-    q = db.query(Flow)
-    if not user.is_admin:
-        q = q.filter(Flow.owner_id == user.id)
+    """同一流程的多个节点、草稿和所有仍保留的发布版本只计一次。"""
     counts: dict[int, int] = {}
-    for flow in q.all():
-        seen: set[int] = set()
-        for node in (flow.dsl or {}).get("nodes", []):
-            if node.get("type") != "excel_source":
-                continue
-            raw = (node.get("config") or {}).get("file_id")
-            if raw is None:
-                continue
-            try:
-                fid = int(raw)
-            except (TypeError, ValueError):
-                continue
-            if fid not in seen:
-                seen.add(fid)
-                counts[fid] = counts.get(fid, 0) + 1
+    for key, count in db.execute(_reference_query(db, user)):
+        if key and key.isascii() and key.isdecimal() and len(key) <= 19:
+            counts[int(key)] = count
     return counts
 
 
-def _visible(db: Session, user: User):
+def _visible(db: Session, user: User, *, deleting: bool = False):
     """可见文件查询（Run48-E）：管理员全量，普通用户仅自己的——列表/统计/清理统一口径。"""
     q = db.query(FileAsset)
     if not user.is_admin:
-        q = q.filter(FileAsset.owner_id == user.id)
+        memberships = db.query(OrgMember.org_id).filter(OrgMember.user_id == user.id)
+        if deleting:
+            memberships = memberships.filter(OrgMember.role.in_(("owner", "admin", "editor")))
+        q = q.filter(
+            FileAsset.owner_id == user.id,
+            or_(FileAsset.org_id.is_(None), FileAsset.org_id.in_(memberships)),
+        )
     return q
+
+
+def _batch_assets(db: Session, user: User, ids: list[int], *, download: bool):
+    """批量读取有权限的条目。未授权文件仅判断是否存在，不加载或透出文件名和内容。"""
+    q = _visible(db, user, deleting=not download).filter(FileAsset.id.in_(ids))
+    if not download:
+        q = q.options(defer(FileAsset.content))
+    assets = {asset.id: asset for asset in q}
+    missing = set(ids) - assets.keys()
+    forbidden = {
+        key for (key,) in db.query(FileAsset.id).filter(FileAsset.id.in_(missing))
+    } if missing and not user.is_admin else set()
+    return assets, forbidden
 
 
 def _like_pattern(s: str) -> str:
@@ -165,18 +261,36 @@ def list_files(
     ),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    include_stats: bool = False,
+    include_refs: bool = True,
 ):
     """文件列表（Run49-A 搜索 + 排序）。归属隔离沿 _visible 口径不变：
     keyword 只过滤当前用户可见的文件，sort 只在可见集内生效。"""
     q = _visible(db, user)
     if keyword is not None and keyword.strip():
         q = q.filter(FileAsset.filename.ilike(_like_pattern(keyword.strip()), escape="\\"))
-    assets = q.order_by(*_files_order_by(sort, order)).all()
-    counts = _file_ref_counts(db, user)
+    assets = q.options(defer(FileAsset.content)).order_by(*_files_order_by(sort, order), FileAsset.id.desc()).all()
     rows = [_row(a) for a in assets]
+    # 导入向导只需要文件元数据。资产页则一次取回列表和统计，不重复解析每个版本。
+    if not include_refs and not include_stats:
+        return rows
+    inventory = assets
+    if include_stats and keyword and keyword.strip():
+        inventory = _visible(db, user).with_entities(FileAsset.id, FileAsset.size).all()
+    counts = _file_ref_counts(db, user) if inventory else {}
     for row in rows:
         row["ref_count"] = counts.get(row["id"], 0)
+    if include_stats:
+        return {"items": rows, "stats": _inventory_stats(inventory, counts)}
     return rows
+
+
+def _inventory_stats(rows, counts: dict[int, int]) -> dict[str, int]:
+    return {
+        "count": len(rows),
+        "total_bytes": sum(r.size for r in rows),
+        "orphan_count": sum(1 for r in rows if not counts.get(r.id)),
+    }
 
 
 @router.get("/stats")
@@ -189,12 +303,8 @@ def file_stats(db: Session = Depends(get_db), user: User = Depends(get_current_u
     统计本身不能成为新的内存开销）。
     """
     rows = _visible(db, user).with_entities(FileAsset.id, FileAsset.size).all()
-    counts = _file_ref_counts(db, user)
-    return {
-        "count": len(rows),
-        "total_bytes": sum(r.size for r in rows),
-        "orphan_count": sum(1 for r in rows if counts.get(r.id, 0) == 0),
-    }
+    counts = _file_ref_counts(db, user) if rows else {}
+    return _inventory_stats(rows, counts)
 
 
 @router.post("/cleanup-orphans")
@@ -216,15 +326,15 @@ def cleanup_orphans(
     """
     if all_users and not user.is_admin:
         raise HTTPException(status_code=403, detail="需要管理员权限")
-    q = _visible(db, user)
+    q = _visible(db, user, deleting=True)
     if not all_users:
         q = q.filter(FileAsset.owner_id == user.id)
-    rows = q.with_entities(FileAsset.id, FileAsset.size).all()
-    counts = _file_ref_counts(db, user)
+    rows = q.with_entities(FileAsset.id).all()
+    counts = _file_ref_counts(db, user) if rows else {}
     orphan_ids = [r.id for r in rows if counts.get(r.id, 0) == 0]
     deleted = 0
     if orphan_ids:
-        deleted = db.query(FileAsset).filter(FileAsset.id.in_(orphan_ids)).delete(synchronize_session=False)
+        deleted = q.filter(FileAsset.id.in_(orphan_ids)).delete(synchronize_session=False)
     write_audit(
         db,
         user,
@@ -268,22 +378,17 @@ def batch_delete_files(
         raise HTTPException(status_code=422, detail="ids 不能为空")
     if len(body.ids) > 100:
         raise HTTPException(status_code=422, detail="一次最多删除 100 个文件")
-    seen: set[int] = set()
+    assets, forbidden = _batch_assets(db, user, body.ids, download=False)
+    counts = _file_ref_counts(db, user) if assets and not body.force else {}
     doomed: list[FileAsset] = []
     skipped: list[dict[str, Any]] = []
-    for file_id in body.ids:
-        if file_id in seen:  # 同一请求内重复 id 只处理一次
-            continue
-        seen.add(file_id)
-        asset = db.get(FileAsset, file_id)
+    for file_id in dict.fromkeys(body.ids):
+        asset = assets.get(file_id)
         if asset is None:
-            skipped.append({"id": file_id, "filename": None, "reason": "not_found"})
+            reason = "forbidden" if file_id in forbidden else "not_found"
+            skipped.append({"id": file_id, "filename": None, "reason": reason})
             continue
-        if not can_access(user, asset):
-            skipped.append({"id": file_id, "filename": asset.filename, "reason": "forbidden"})
-            continue
-        refs = _find_file_refs(db, user, file_id)
-        if refs and not body.force:
+        if counts.get(file_id):
             skipped.append({"id": file_id, "filename": asset.filename, "reason": "referenced"})
             continue
         doomed.append(asset)
@@ -381,19 +486,14 @@ def batch_download_files(
         raise HTTPException(status_code=422, detail="ids 不能为空")
     if len(body.ids) > 100:
         raise HTTPException(status_code=422, detail="一次最多下载 100 个文件")
-    seen: set[int] = set()
+    assets, forbidden = _batch_assets(db, user, body.ids, download=True)
     entries: list[FileAsset] = []
     skipped: list[dict[str, Any]] = []
-    for file_id in body.ids:
-        if file_id in seen:  # 同一请求内重复 id 只处理一次
-            continue
-        seen.add(file_id)
-        asset = db.get(FileAsset, file_id)
+    for file_id in dict.fromkeys(body.ids):
+        asset = assets.get(file_id)
         if asset is None:
-            skipped.append({"id": file_id, "filename": None, "reason": "not_found"})
-            continue
-        if not can_access(user, asset):
-            skipped.append({"id": file_id, "filename": asset.filename, "reason": "forbidden"})
+            reason = "forbidden" if file_id in forbidden else "not_found"
+            skipped.append({"id": file_id, "filename": None, "reason": reason})
             continue
         if not asset.content:
             skipped.append({"id": file_id, "filename": asset.filename, "reason": "missing"})
@@ -450,7 +550,7 @@ async def upload_file(
             status_code=422,
             detail=f"仅支持 {', '.join(EXCEL_EXTENSIONS)} 文件，收到: {filename or '(无名文件)'}",
         )
-    content = await file.read()
+    content = await file.read(MAX_FILE_SIZE + 1)
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(status_code=422, detail="文件超过 10MB 上限")
     if not content:
@@ -467,7 +567,7 @@ async def upload_file(
     )
     db.add(asset)
     db.commit()
-    db.refresh(asset)
+    db.refresh(asset, attribute_names=["created_at", "updated_at"])
     return _row(asset)
 
 
@@ -517,7 +617,7 @@ def rename_file(
     - 允许重名（同目录下出现同名文件由前端弹窗提示，不阻断）；
     - 审计 action=rename，detail 带 old_name/new_name（不涉及敏感内容）。
     """
-    asset = get_owned_or_404(db, FileAsset, file_id, user)
+    asset = _file_asset(db, user, file_id, need="write")
     new_name = body.filename.strip()
     if not new_name:
         raise HTTPException(status_code=422, detail="文件名不能为空")
@@ -540,28 +640,12 @@ def rename_file(
         ip=client_ip(request),
     )
     db.commit()
-    db.refresh(asset)
+    db.refresh(asset, attribute_names=["updated_at"])
     return _row(asset)
 
 
-@router.post("/{file_id}/replace")
-async def replace_file(
-    file_id: int,
-    request: Request,
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    """替换上传（Run50-B）：用新内容覆盖旧文件，文件 id 不变。
-
-    - 扩展名须与原文件一致（同 rename 口径：换后缀改变解析行为，422 拦截）；
-    - 大小上限与解析校验复用上传逻辑（_validate_and_parse）；
-    - 更新 content/size/content_type/sheet_names/updated_at，created_at/owner 不变；
-    - id 不变 → 引用它的 excel_source 节点无需改动，下次运行自动用新数据
-      （每日新增订单的 CSV 更新场景：不再需要删了重传、流程节点重选文件）；
-    - 审计 action=replace，detail 带 filename/old_size/new_size。
-    """
-    asset = get_owned_or_404(db, FileAsset, file_id, user)
+def _read_replacement(asset: FileAsset, file: UploadFile) -> tuple[dict, bytes]:
+    """预览与实际覆盖共用校验。同步路由在线程池读取和解析，避免阻塞事件循环。"""
     filename = (file.filename or "").strip()
     old_ext = _ext_of(asset.filename)
     new_ext = _ext_of(filename)
@@ -570,30 +654,93 @@ async def replace_file(
             status_code=422,
             detail=f"替换文件扩展名须与原名一致（{old_ext}），收到: {filename or '(无名文件)'}",
         )
-    content = await file.read()
+    content = file.file.read(MAX_FILE_SIZE + 1)
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(status_code=422, detail="文件超过 10MB 上限")
     if not content:
         raise HTTPException(status_code=422, detail="文件内容为空")
-    sheet_names = _validate_and_parse(filename, content)
+    try:
+        sheet_names = _validate_and_parse(filename, content)
+    except HTTPException as exc:
+        # 第三方解析器的底层错误可能带有原始数据。
+        raise HTTPException(status_code=422, detail="文件解析失败，请检查格式或重新另存后再试") from exc
+    return {
+        "filename": filename, "content_type": file.content_type or "",
+        "size": len(content), "sheet_names": sheet_names,
+    }, content
 
-    old_size = asset.size
-    asset.content = content
-    asset.content_type = file.content_type or ""
-    asset.size = len(content)
-    asset.sheet_names = sheet_names
+
+@router.post("/{file_id}/replacement-preview")
+def preview_replacement(
+    file_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """核对替换影响，不持久化上传内容，也不修改草稿、版本或文件资产。"""
+    asset = _file_asset(db, user, file_id, need="write", content=True)
+    incoming, content = _read_replacement(asset, file)
+    refs = _find_file_refs(db, user, file_id)
+    return replacement_preview(_row(asset), asset.content, incoming, content, refs)
+
+
+@router.post("/{file_id}/replace")
+def replace_file(
+    file_id: int,
+    request: Request,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    expected_revision: Annotated[str | None, Form(max_length=128)] = None,
+):
+    """覆盖内容并保留文件 ID、名称和归属。旧客户端可继续只上传 file。"""
+    asset = _file_asset(db, user, file_id, need="write", content=expected_revision is not None)
+    incoming, content = _read_replacement(asset, file)
+    current = _row(asset)
+    original = asset.content if expected_revision is not None else None
+    # 文件可能在解析时被改名、删除或替换。条件更新与审计在同一事务内完成。
+    target = db.query(FileAsset).filter(
+        FileAsset.id == file_id, FileAsset.owner_id == asset.owner_id,
+        FileAsset.org_id == asset.org_id, FileAsset.filename == asset.filename,
+        FileAsset.created_at == asset.created_at, FileAsset.updated_at == asset.updated_at,
+    )
+    if asset.org_id is not None and not user.is_admin:
+        target = target.filter(FileAsset.org_id.in_(
+            db.query(OrgMember.org_id).filter(
+                OrgMember.user_id == user.id, OrgMember.role.in_(("owner", "admin", "editor")),
+            )
+        ))
+    if expected_revision is not None:
+        target = target.filter(FileAsset.content == original)
+    updated = target.update({
+        FileAsset.content: content, FileAsset.content_type: incoming["content_type"],
+        FileAsset.size: incoming["size"], FileAsset.sheet_names: incoming["sheet_names"],
+    }, synchronize_session=False)
+    if updated != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="原文件已变化，请刷新列表并重新核对")
+
+    if expected_revision is not None:
+        # 已取得文件写锁。按旧快照与当前引用复核，出现冲突则回滚，不写替换审计。
+        refs = _find_file_refs(db, user, file_id)
+        actual = replacement_revision(current, original or b"", incoming, content, refs)
+        if not hmac.compare_digest(expected_revision.encode(), actual.encode()):
+            db.rollback()
+            raise HTTPException(status_code=409, detail="文件或引用流程已变化，请重新核对后再替换")
+
     write_audit(
         db,
         user,
         "replace",
         RESOURCE_FILE,
         asset.id,
-        {"filename": asset.filename, "old_size": old_size, "new_size": len(content)},
+        {"filename": asset.filename, "old_size": current["size"], "new_size": len(content)},
         ip=client_ip(request),
     )
+    db.refresh(asset, attribute_names=["content_type", "size", "sheet_names", "updated_at"])
+    result = _row(asset)
     db.commit()
-    db.refresh(asset)
-    return _row(asset)
+    return result
 
 
 class PrepareFileRequest(BaseModel):
@@ -650,11 +797,11 @@ def file_refs(
 ):
     """删除前引用查询：扫描可见流程的 DSL，返回引用该文件的流程列表。
 
-    与数据源 refs（B3）同构——管理员扫描全部流程；普通用户仅自己创建的流程；
-    已归档流程同样计入（归档不代表永久弃用，删除后恢复即失效）。
+    管理员扫描全部流程，普通用户仅自己的个人流程及所在组织的可见流程。
+    按流程去重计入可恢复草稿和所有仍保留的发布版本。
     """
-    get_owned_or_404(db, FileAsset, file_id, user)
-    refs = [{"id": f.id, "name": f.name} for f in _find_file_refs(db, user, file_id)]
+    _file_asset(db, user, file_id)
+    refs = [ref.summary() for ref in _find_file_refs(db, user, file_id)]
     return {"total": len(refs), "flows": refs}
 
 
@@ -703,9 +850,9 @@ def delete_file(
 ):
     """删除文件。被 excel_source 节点引用时默认 409 拦截（detail 列出引用流程）；
     前端弹窗显式确认后带 ?force=true 强制删除——引用它的流程运行时才会报错。"""
-    asset = get_owned_or_404(db, FileAsset, file_id, user)
-    refs = _find_file_refs(db, user, file_id)
-    if refs and not force:
+    asset = _file_asset(db, user, file_id, need="delete")
+    refs = [] if force else _find_file_refs(db, user, file_id)
+    if refs:
         names = "、".join(f"「{f.name}」" for f in refs)
         raise HTTPException(
             status_code=409,

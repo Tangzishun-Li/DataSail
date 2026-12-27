@@ -1,4 +1,4 @@
-import type { FlowDSL } from '../types'
+import type { FlowDSL, FlowNode } from '../types'
 import { bindTemplateDatasource, getTemplate, SALES_CSV } from './templates'
 
 export type ImportMode = 'sales' | 'custom'
@@ -35,9 +35,12 @@ export interface ImportConfig {
   import_spec: ImportSpec
 }
 
+export type LegacyImportConfig = Omit<ImportConfig, 'import_spec'> & { import_spec?: undefined }
+
 export interface PreparedFile {
   sheet: string
   revision: string
+  header_row?: number | null
   headers: string[]
   total: number
   skipped: number
@@ -49,6 +52,40 @@ export interface PreparedFile {
 }
 
 const salesFields = SALES_CSV[0]
+
+/** 仅文件库中的有表头文件可按列名换表。没有映射的旧节点在用户明确应用后才升级。 */
+export function getReusableFileConfig(node: FlowNode): ImportConfig | LegacyImportConfig | null {
+  if (node.type !== 'excel_source') return null
+  const cfg = node.config
+  if (!cfg || !Number.isSafeInteger(cfg.file_id) || cfg.file_id <= 0 || cfg.has_header === false) return null
+  const base: LegacyImportConfig = {
+    file_id: cfg.file_id,
+    filename: cfg.filename || `文件 #${cfg.file_id}`,
+    sheet: cfg.sheet || '',
+    sheet_names: cfg.sheet_names,
+    has_header: true,
+    encoding: cfg.encoding || 'auto',
+  }
+  const spec = cfg.import_spec
+  if (spec == null) return base
+  // 已有映射若损坏，保留原编辑入口，不把它当作从未映射的文件。
+  if (!['custom', 'sales'].includes(spec.mode) || !Array.isArray(spec.columns) || !spec.columns.length ||
+      spec.columns.length > 512 || !Array.isArray(spec.fixes ?? [])) return null
+  const columns: ImportColumn[] = []
+  for (const col of spec.columns) {
+    if (!Number.isSafeInteger(col?.index) || col.index < 0 || typeof col.source !== 'string' ||
+        typeof col.target !== 'string' || !['auto', 'text', 'number'].includes(col.kind ?? 'auto')) return null
+    columns.push({ ...col, kind: col.kind ?? 'auto' })
+  }
+  if (spec.mode === 'sales' && (columns.length !== salesFields.length ||
+      !salesFields.every(field => columns.some(col => col.target === field)))) return null
+  for (const fix of spec.fixes ?? []) {
+    if (!Number.isSafeInteger(fix?.row) || fix.row < 1 || !Number.isSafeInteger(fix.index) ||
+        fix.index < 0 || typeof fix.value !== 'string') return null
+  }
+  return { ...base, import_spec: { mode: spec.mode, columns, fixes: spec.fixes ?? [], revision: spec.revision ?? '' } }
+}
+
 const aliases: Record<(typeof salesFields)[number], string[]> = {
   商品: [
     '品名', '商品名称', '商品名', '产品名称', '产品名', '产品', '货品名称', '货品',
@@ -100,8 +137,9 @@ function uniqueIndices(names: string[]): Map<string, number> {
 }
 
 /** 原位置只在同一版本内可信。跨版本时仅按非空且唯一的原列名复用映射。 */
-function remap(headers: string[], previous: ImportColumn[], sameRevision: boolean): ImportColumn[] {
+function remap(headers: string[], previous: ImportColumn[], sameRevision: boolean, previousHeaders?: string[]): ImportColumn[] {
   const indices = uniqueIndices(headers)
+  const prior = uniqueIndices(previousHeaders ?? previous.map(column => column.source))
   const used = new Set<number>()
   const columns = previous.map(column => {
     const { index, source } = column
@@ -110,7 +148,7 @@ function remap(headers: string[], previous: ImportColumn[], sameRevision: boolea
     return { ...column }
   })
   for (const column of columns) {
-    if (column.index !== -1 || !column.source) continue
+    if (column.index !== -1 || !column.source || (!sameRevision && prior.get(column.source) === -1)) continue
     const index = indices.get(column.source) ?? -1
     if (index >= 0 && !used.has(index)) {
       column.index = index
@@ -120,8 +158,8 @@ function remap(headers: string[], previous: ImportColumn[], sameRevision: boolea
   return columns
 }
 
-export function suggestColumns(headers: string[], mode: ImportMode, previous?: ImportColumn[], sameRevision = true): ImportColumn[] {
-  if (mode === 'custom') return previous ? remap(headers, previous, sameRevision) : defaultColumns(headers)
+export function suggestColumns(headers: string[], mode: ImportMode, previous?: ImportColumn[], sameRevision = true, previousHeaders?: string[]): ImportColumn[] {
+  if (mode === 'custom') return previous ? remap(headers, previous, sameRevision, previousHeaders) : defaultColumns(headers)
 
   // 先为手工选择保留列，再为尚未对应的目标字段查找同义词。
   const columns = remap(headers, salesFields.map<ImportColumn>(target => {
@@ -132,15 +170,13 @@ export function suggestColumns(headers: string[], mode: ImportMode, previous?: I
       target,
       kind: target === '商品' ? 'text' : 'number',
     }
-  }), sameRevision)
-  const sources = uniqueIndices(headers)
+  }), sameRevision, previousHeaders)
   const indices = uniqueIndices(headers.map(salesKey))
   const used = new Set(columns.map(column => column.index))
   salesFields.forEach((target, i) => {
     if (columns[i].index !== -1) return
-    // 换表后不能用另一个同义列代替用户原先选中的空表头或重名列。
-    const prior = previous?.find(column => column.target === target)
-    if (prior && (!prior.source || sources.get(prior.source) === -1)) return
+    // 已选过的列缺失或改名时须手动指定。同义词只用于尚未绑定的字段。
+    if (previous?.some(column => column.target === target)) return
     for (const key of [target, ...aliases[target]]) {
       const index = indices.get(key) ?? -1
       if (index < 0 || used.has(index)) continue

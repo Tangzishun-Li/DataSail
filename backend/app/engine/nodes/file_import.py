@@ -34,6 +34,7 @@ class PreparedFile:
     issues: list[dict[str, Any]] = field(default_factory=list)
     issue_count: int = 0
     warnings: list[str] = field(default_factory=list)
+    header_row: int | None = None
 
 
 # Run 38-B：CSV 字节流编码（Windows Excel 另存 CSV 常见 GBK/GB18030）。
@@ -226,8 +227,9 @@ def _scan(
     records: list[dict[str, Any]] | None,
 ) -> None:
     iterator = iter(rows)
-    for _, row in iterator:
+    for line, row in iterator:
         if _nonempty(row):
+            report.header_row = line
             report.headers = [_text(cell).strip() for cell in row]
             break
     else:

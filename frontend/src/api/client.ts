@@ -9,6 +9,7 @@ import type {
   FileAsset,
   FileBatchDeleteResult,
   FileRefs,
+  FileReplacementPreview,
   FileStats,
   Flow,
   FlowDSL,
@@ -69,6 +70,7 @@ import type {
 } from '../types'
 import type { ImportSpec, PreparedFile } from '../lib/fileImport'
 import { isIOSDevice } from '../lib/mobile'
+import { parseServerTime } from '../lib/time'
 
 const TOKEN_KEY = 'datasail_token'
 
@@ -235,6 +237,41 @@ export interface ApiOptions extends RequestInit {
 /** 错误分类：timeout=超时 / network=网络断 / http=服务端返回非 2xx */
 export type ApiErrorKind = 'timeout' | 'network' | 'http'
 
+// 服务端校验可能同时返回多项错误。只展示字段位置和提示，保留原响应给特定界面处理。
+const FIELD_LABELS: Record<string, string> = {
+  file: '文件', filename: '文件名', sheet: '工作表', encoding: '编码', import_spec: '字段映射',
+  columns: '字段', source: '源列', target: '目标列', type: '类型', index: '列位置',
+  name: '名称', description: '描述', start_date: '开始日期', end_date: '结束日期',
+  q: '搜索词', nodes: '节点', config: '配置', params: '参数', password: '密码', username: '用户名',
+}
+
+function apiErrorMessage(status: number, detail: unknown): string {
+  const fallback = status >= 500 ? `服务异常（${status}）` : `请求失败（${status}）`
+  if (typeof detail === 'string') return detail.trim() || fallback
+  if (Array.isArray(detail)) {
+    const issues = detail.slice(0, 3).map((item) => {
+      if (typeof item === 'string') return item
+      if (!item || typeof item !== 'object') return ''
+      const path = (Array.isArray(item.loc) ? item.loc : [])
+        .filter((key: unknown) => typeof key === 'number' || (typeof key === 'string' && !['body', 'path', 'query'].includes(key)))
+        .map((key: number | string) => typeof key === 'number' ? `第 ${key + 1} 项` : FIELD_LABELS[key] ?? key)
+        .join(' › ')
+      const message = item.type === 'missing' ? '请填写此项'
+        : item.type === 'int_parsing' ? '请输入整数'
+        : item.type === 'float_parsing' ? '请输入数字'
+        : item.type === 'string_too_long' && Number.isSafeInteger(item.ctx?.max_length) ? `最多 ${item.ctx.max_length} 个字符`
+        : typeof item.msg === 'string' ? item.msg.replace(/^Value error, /, '') : '请检查填写内容'
+      return path ? `${path} · ${message}` : message
+    }).filter(Boolean)
+    if (issues.length) return issues.join('；') + (detail.length > 3 ? `（共 ${detail.length} 项）` : '')
+  }
+  if (detail && typeof detail === 'object') {
+    const { message, error, msg } = detail as Record<string, unknown>
+    for (const text of [message, error, msg]) if (typeof text === 'string' && text.trim()) return text
+  }
+  return fallback
+}
+
 /** 网络/超时/HTTP 错误统一携带友好中文 message（页面 toast.error(err.message) 即展示统一提示） */
 export class ApiError extends Error {
   status: number
@@ -242,8 +279,8 @@ export class ApiError extends Error {
   /** Run45-D：原始响应体（detail 之外的前端识别字段，如 403 2fa_required 的
    *  code/temp_token；无 body 时 undefined） */
   body?: unknown
-  constructor(status: number, message: string, kind: ApiErrorKind = 'http') {
-    super(message)
+  constructor(status: number, message: unknown, kind: ApiErrorKind = 'http') {
+    super(apiErrorMessage(status, message))
     this.status = status
     this.kind = kind
   }
@@ -392,18 +429,13 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
         if (!window.location.hash.startsWith('#/login')) window.location.hash = '#/login'
       }
       if (!res.ok) {
-        let detail = res.statusText
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 响应体形状未知，按原始风格取 detail
-        let data: any = null
+        let data: unknown = null
         try {
           data = await res.json()
-          detail = data.detail || JSON.stringify(data)
         } catch {
           /* ignore */
         }
-        // 统一提示：无有效服务端 detail 时给友好中文（5xx「服务异常(500)」/ 4xx「请求失败(404)」），有 detail 优先展示
-        const generic = !detail || detail === res.statusText
-        const message = generic ? (res.status >= 500 ? `服务异常(${res.status})` : `请求失败(${res.status})`) : detail
+        const message = data && typeof data === 'object' && 'detail' in data ? data.detail : data
         // Run45-D：错误携带原始响应体（登录页识别 403 2fa_required 的 code/temp_token）
         const err = new ApiError(res.status, message)
         err.body = data
@@ -766,7 +798,21 @@ export const usersApi = {
   },
 }
 
+// 独立部署时可能先更新前端。只有旧端点不存在或把静态路径当作编号解析时才回退。
+async function withListFallback<T>(path: string, legacy: () => Promise<T>): Promise<T> {
+  try {
+    return await api<T>(path)
+  } catch (err) {
+    if (err instanceof ApiError && [404, 405, 422].includes(err.status)) return legacy()
+    throw err
+  }
+}
+
 export const dataSourceApi = {
+  summary: () => withListFallback('/api/datasources/summary', async () => {
+    const all = await api<DataSource[]>('/api/datasources')
+    return { total: all.length, failed: all.filter(row => row.last_test_ok === false).length }
+  }),
   list: () => api<DataSource[]>('/api/datasources'),
   create: (body: any) => api('/api/datasources', { method: 'POST', body: JSON.stringify(body) }),
   patch: (id: number, body: any) => api(`/api/datasources/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
@@ -824,6 +870,15 @@ export const dataSourceApi = {
     ),
 }
 
+type FileListOptions = { keyword?: string; sort?: 'filename' | 'created_at' | 'size'; order?: 'asc' | 'desc' }
+function fileListParams(params?: FileListOptions) {
+  const qs = new URLSearchParams()
+  if (params?.keyword) qs.set('keyword', params.keyword)
+  if (params?.sort) qs.set('sort', params.sort)
+  if (params?.order) qs.set('order', params.order)
+  return qs
+}
+
 /** Run 13：Excel/CSV 文件资产（excel_source 节点数据来源） */
 export const filesApi = {
   upload: (file: File) => {
@@ -849,26 +904,38 @@ export const filesApi = {
       timeoutMs: 60000,
       signal,
     }),
-  list: (params?: { keyword?: string; sort?: 'filename' | 'created_at' | 'size'; order?: 'asc' | 'desc' }) => {
-    const qs = new URLSearchParams()
-    if (params?.keyword) qs.set('keyword', params.keyword)
-    if (params?.sort) qs.set('sort', params.sort)
-    if (params?.order) qs.set('order', params.order)
+  list: (params?: FileListOptions & { includeRefs?: boolean }) => {
+    const qs = fileListParams(params)
+    if (params?.includeRefs === false) qs.set('include_refs', 'false')
     const q = qs.toString()
     return api<FileAsset[]>(`/api/files${q ? `?${q}` : ''}`)
   },
-  /** O5：删除前引用查询（扫描可见流程 DSL 的 excel_source config.file_id） */
+  inventory: async (params: FileListOptions) => {
+    const qs = fileListParams(params)
+    qs.set('include_stats', 'true')
+    const result = await api<{ items: FileAsset[]; stats: FileStats } | FileAsset[]>(`/api/files?${qs}`)
+    // 兼容仍将列表和统计分开返回的旧服务器。
+    return Array.isArray(result) ? { items: result, stats: await api<FileStats>('/api/files/stats') } : result
+  },
+  /** 删除前查询直接引用文件的可见流程（草稿和所有保留的发布版本按流程去重）。 */
   refs: (id: number) => api<FileRefs>(`/api/files/${id}/refs`),
   /** O5：force=true 为弹窗显式确认后的强制删除（有引用时默认 409 拦截） */
   remove: (id: number, force = false) => api(`/api/files/${id}${force ? '?force=true' : ''}`, { method: 'DELETE' }),
   /** Run50-B：重命名（扩展名须与原文件一致，后端 422 拦截；允许重名、前端提示） */
   rename: (id: number, filename: string) =>
     api<FileAsset>(`/api/files/${id}`, { method: 'PATCH', body: JSON.stringify({ filename }) }),
-  /** Run50-B：替换上传（multipart 覆盖；扩展名须一致，文件 id 不变→引用流程无需改动） */
-  replace: (id: number, file: File) => {
+  replacementPreview: (id: number, file: File, signal?: AbortSignal) => {
     const fd = new FormData()
     fd.append('file', file)
-    return api<FileAsset>(`/api/files/${id}/replace`, { method: 'POST', body: fd })
+    return api<FileReplacementPreview>(`/api/files/${id}/replacement-preview`, {
+      method: 'POST', body: fd, signal, timeoutMs: 60000,
+    })
+  },
+  replace: (id: number, file: File, expectedRevision: string) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('expected_revision', expectedRevision)
+    return api<FileAsset>(`/api/files/${id}/replace`, { method: 'POST', body: fd, timeoutMs: 60000 })
   },
   /** Run48-E：存储统计（文件数 / 总占用 / 无引用数；归属隔离：普通用户仅自己的文件） */
   stats: () => api<FileStats>('/api/files/stats'),
@@ -1050,7 +1117,33 @@ export interface FormAiSuggestResponse {
   degraded: boolean
 }
 
+export type FlowChoice = Pick<Flow, 'id' | 'name'> &
+  Partial<Pick<Flow, 'updated_at' | 'current_version' | 'tags' | 'description'>>
+
+type EditorState = {
+  flow: Flow
+  dsl: FlowDSL
+  versions: { version: string; created_at: string | null; note?: string | null }[]
+}
+
 export const flowApi = {
+  editor: async (id: number): Promise<EditorState> => {
+    try {
+      return await api<EditorState>(`/api/flows/${id}/editor`)
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.status !== 404) throw err
+      // 连接旧版独立后端时沿用原接口。
+      const flow = await api<Flow>(`/api/flows/${id}`)
+      const [dsl, versions] = await Promise.all([
+        api<FlowDSL>(`/api/flows/${id}/dsl`),
+        api<EditorState['versions']>(`/api/flows/${id}/versions`),
+      ])
+      return { flow, dsl, versions }
+    }
+  },
+  choices: (search = false) => withListFallback(
+    `/api/flows/choices${search ? '?search=true' : ''}`, () => api<FlowChoice[]>('/api/flows'),
+  ),
   /** H6：trash=1 拉回收站（软删除，deleted_at 倒序）；Run31-D：tag 可传单个或多个（后端多值 AND） */
   list: (archived = false, trash = false, tag?: string | string[]) => {
     const p = new URLSearchParams()
@@ -1455,6 +1548,17 @@ export const webhookApi = {
 }
 
 export const apiKeyApi = {
+  choices: () => withListFallback('/api/apikeys/choices', async () =>
+    (await api<ApiKeyItem[]>('/api/apikeys')).map(({ id, name }) => ({ id, name }))),
+  summary: () => withListFallback('/api/apikeys/summary', async () => {
+    const all = await api<ApiKeyItem[]>('/api/apikeys')
+    const now = Date.now()
+    const expiring = all.filter(key => {
+      const expires = parseServerTime(key.expires_at)?.getTime() ?? 0
+      return key.enabled && expires >= now && expires <= now + 7 * 86400000
+    }).length
+    return { total: all.length, expiring }
+  }),
   list: () => api<ApiKeyItem[]>('/api/apikeys'),
   create: (body: any) => api('/api/apikeys', { method: 'POST', body: JSON.stringify(body) }),
   remove: (id: number) => api(`/api/apikeys/${id}`, { method: 'DELETE' }),
@@ -1494,11 +1598,16 @@ export const openApiApi = {
   doc: (flowId: number, version: string) => api<any>(`/api/open/${flowId}/${version}/openapi.json`),
 }
 
+export interface RunDateRange {
+  startDate: string
+  endDate: string
+}
+
 export const runsApi = {
   /** W5：运行历史列表。days=近 N 天窗口（与监控页一致）；导出用 limit+offset 循环拉全量。
    *  Run22-E：scheduleId=只看某定时任务的运行（后端强制 source=schedule）。
    *  Run28-E：q=关键词（error 文本或流程名 ILIKE，大小写不敏感）。
-   *  Run31-C：sort=排序字段白名单（id/duration_ms/row_count/status/created_at），
+   *  Run31-C：sort=排序字段白名单（id/duration_ms/row_count/status/created_at/flow_name），
    *  order=asc|desc（默认 id desc；非法值后端 422）。 */
   list: (opts: {
     flowId?: number
@@ -1507,11 +1616,13 @@ export const runsApi = {
     limit?: number
     offset?: number
     days?: number
+    dateRange?: RunDateRange
+    status?: string
     source?: string
     q?: string
     /** Run58-D：节点钻取——只看某节点 label 失败（status=error）的运行（后端过滤 status∈error/rate_limited 且 node_outputs 内该节点失败） */
     nodeLabel?: string
-    sort?: 'id' | 'duration_ms' | 'row_count' | 'status' | 'created_at'
+    sort?: 'id' | 'duration_ms' | 'row_count' | 'status' | 'created_at' | 'flow_name'
     order?: 'asc' | 'desc'
   } = {}) => {
     const p = new URLSearchParams()
@@ -1520,7 +1631,11 @@ export const runsApi = {
     if (opts.apiKeyId) p.set('api_key_id', String(opts.apiKeyId))
     if (opts.limit) p.set('limit', String(opts.limit))
     if (opts.offset) p.set('offset', String(opts.offset))
-    if (opts.days) p.set('days', String(opts.days))
+    if (opts.dateRange) {
+      p.set('start_date', opts.dateRange.startDate)
+      p.set('end_date', opts.dateRange.endDate)
+    } else if (opts.days) p.set('days', String(opts.days))
+    if (opts.status) p.set('status', opts.status)
     if (opts.source) p.set('source', opts.source)
     if (opts.q) p.set('q', opts.q)
     if (opts.nodeLabel) p.set('node_label', opts.nodeLabel)
@@ -1531,7 +1646,7 @@ export const runsApi = {
   },
   get: (id: number) => api<FlowRun>(`/api/runs/${id}`),
   /** 两次运行结果对比（D2）：against 为对比对象（上一次运行 id） */
-  diff: (id: number, against: number) => api<RunDiff>(`/api/runs/${id}/diff?against=${against}`),
+  diff: (id: number, against?: number) => api<RunDiff>(`/api/runs/${id}/diff${against === undefined ? '' : `?against=${against}`}`),
   /** L2：取消运行中的流程执行（协作式；已终态 409，返回 {run_id, status: cancelling|cancelled}） */
   cancel: (id: number) => api<{ run_id: number; status: string; immediate: boolean }>(`/api/runs/${id}/cancel`, { method: 'POST' }),
   /** H1：删除单条运行记录（本人流程的运行；他人 403） */
@@ -1645,7 +1760,26 @@ export interface NotifyTestResult {
   note?: string
 }
 
+export type ScheduleSummary = {
+  total: number
+  enabled: number
+  failed: number
+  items: Pick<ScheduleItem, 'id' | 'name' | 'cron' | 'flow_name' | 'enabled' | 'last_status' | 'last_run_at' | 'next_run_at'>[]
+}
+
 export const scheduleApi = {
+  summary: () => withListFallback<ScheduleSummary>('/api/schedules/summary', async () => {
+    const all = await api<ScheduleItem[]>('/api/schedules')
+    const time = (iso: string | null) => parseServerTime(iso)?.getTime() ?? Number.MAX_SAFE_INTEGER
+    return {
+      total: all.length,
+      enabled: all.filter(s => s.enabled).length,
+      failed: all.filter(s => s.last_status === 'error').length,
+      items: all.sort((a, b) => Number(b.enabled) - Number(a.enabled)
+        || time(a.next_run_at) - time(b.next_run_at)
+        || (b.updated_at ?? '').localeCompare(a.updated_at ?? '')).slice(0, 5),
+    }
+  }),
   /** Run23-A：列表搜索（keyword 匹配任务名/关联流程名，大小写不敏感）+ 启用状态筛选（省略=全部） */
   list: (opts: { keyword?: string; enabled?: boolean } = {}) => {
     const p = new URLSearchParams()
@@ -1696,15 +1830,19 @@ export const scheduleApi = {
     api<ScheduleImportResult>('/api/schedules/import', { method: 'POST', body: JSON.stringify(payload) }),
 }
 
+function statsParams(days: number, range?: RunDateRange) {
+  return new URLSearchParams(range
+    ? { start_date: range.startDate, end_date: range.endDate }
+    : { days: String(days) })
+}
+
 export const statsApi = {
-  overview: (days = 7) => api<StatsOverview>(`/api/stats/overview?days=${days}`),
-  trend: (days = 7) => api<StatsTrendItem[]>(`/api/stats/trend?days=${days}`),
-  // Run29-B：失败原因聚合（error 文本分组 Top；days 7|30，limit 默认 10）
-  errors: (days = 7, limit = 10) => api<StatsErrorItem[]>(`/api/stats/errors?days=${days}&limit=${limit}`),
-  // Run57-B：节点失败分布（node_outputs 跨运行聚合 Top10；days 7|30）
-  nodeFailures: (days = 7) => api<StatsNodeFailureItem[]>(`/api/stats/node-failures?days=${days}`),
-  // Run59-E：运行耗时分布直方图（6 档耗时区间；days 7|30）
-  durationDistribution: (days = 7) => api<{ days: number; window_start: string; window_end: string; total: number; buckets: DurationBucket[] }>(`/api/stats/duration-distribution?days=${days}`),
+  overview: (days = 7, range?: RunDateRange) => api<StatsOverview>(`/api/stats/overview?${statsParams(days, range)}`),
+  trend: (days = 7, range?: RunDateRange) => api<StatsTrendItem[]>(`/api/stats/trend?${statsParams(days, range)}`),
+  errors: (days = 7, limit = 10, range?: RunDateRange) => api<StatsErrorItem[]>(`/api/stats/errors?${statsParams(days, range)}&limit=${limit}`),
+  nodeFailures: (days = 7, range?: RunDateRange) => api<StatsNodeFailureItem[]>(`/api/stats/node-failures?${statsParams(days, range)}`),
+  durationDistribution: (days = 7, range?: RunDateRange) =>
+    api<{ days: number; window_start: string; window_end: string; total: number; buckets: DurationBucket[] }>(`/api/stats/duration-distribution?${statsParams(days, range)}`),
 }
 
 // ---------- Run65 表单收集模块（P1-7 分享机制） ----------

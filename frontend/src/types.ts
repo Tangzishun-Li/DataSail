@@ -103,6 +103,8 @@ export interface Flow {
   updated_at: string | null
   /** AFFiNE-M1：节点数（后端由 DSL 实时推导；旧后端可能缺失） */
   node_count?: number
+  /** 草稿中有可通过导入向导换表的节点。 */
+  can_reuse_file?: boolean
   /** N3：最近一次运行聚合（流程列表「最近运行」列；无运行 = null） */
   last_run_id?: number | null
   last_run_status?: string | null
@@ -199,14 +201,44 @@ export interface FileAsset {
   created_at: string | null
   /** Run50-B：重命名/替换时间（存量库 NULL = 从未替换过；替换上传后刷新） */
   updated_at?: string | null
-  /** O5：引用该文件的流程数（excel_source 节点 config.file_id 命中；列表接口返回，上传响应为 0） */
+  /** 可见草稿或任一保留的发布版本直接引用该文件的流程数，按流程去重。 */
   ref_count?: number
+}
+
+/** 一个流程占一项。published_version 仅在最新发布版命中时有值。 */
+export interface FileFlowReference {
+  id: number
+  name: string
+  draft: boolean
+  can_reuse: boolean
+  published_version: string | null
+  /** 包含最新发布版在内的所有命中版本，按发布时间从新到旧排列。 */
+  published_versions: string[]
+}
+
+/** 只读替换预览。revision 与选定的两个文件及直接引用绑定，仅供本轮确认时回传。 */
+export interface FileReplacementPreview {
+  revision: string
+  current: FileAsset
+  incoming: Pick<FileAsset, 'filename' | 'size' | 'content_type' | 'sheet_names'>
+  added_sheets: string[]
+  removed_sheets: string[]
+  sheets: {
+    name: string
+    old_columns: string[]
+    new_columns: string[]
+    added_columns: string[]
+    removed_columns: string[]
+    warnings: string[]
+  }[]
+  flows: (FileFlowReference & { risks: string[] })[]
+  warnings: string[]
 }
 
 /** O5：文件被引用的流程列表（GET /api/files/{id}/refs 响应） */
 export interface FileRefs {
   total: number
-  flows: { id: number; name: string }[]
+  flows: FileFlowReference[]
 }
 
 /** Run48-E：文件存储统计（GET /api/files/stats 响应，归属隔离：普通用户仅自己的文件） */
@@ -783,6 +815,7 @@ export interface StatsDaily {
   date: string
   runs: number
   success: number
+  cancelled?: number
   failed: number
   rate_limited: number
   avg_duration_ms: number
@@ -792,6 +825,9 @@ export interface StatsTopFlow {
   flow_id: number
   flow_name: string
   runs: number
+  success?: number
+  cancelled?: number
+  rate_limited?: number
   failures: number
   success_rate: number
   avg_duration_ms: number
@@ -803,6 +839,8 @@ export interface StatsSource {
   source: 'open' | 'debug' | 'schedule' | 'webhook' | 'rerun' | 'share'
   runs: number
   ok: number
+  cancelled?: number
+  running?: number
   failed: number
   rate_limited: number
 }
@@ -815,6 +853,8 @@ export interface StatsOverview {
     runs: number
     success: number
     failed: number
+    cancelled?: number
+    running?: number
     rate_limited: number
     success_rate: number
     avg_duration_ms: number
@@ -829,6 +869,7 @@ export interface StatsTrendItem {
   date: string
   runs: number
   success: number
+  cancelled?: number
   failed: number
   avg_ms: number
 }
