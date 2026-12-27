@@ -13,7 +13,6 @@ import json
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -23,6 +22,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
+from ..config import DATA_DIR
 from ..db import get_db
 from ..export import XLSX_MEDIA_TYPE, cell_value, records_to_xlsx
 from ..models import Flow, Form, FormResponse, FormShare, User, _now
@@ -1011,7 +1011,7 @@ def list_responses(
         limit = page_size
 
     total = query.count()
-    items = query.order_by(FormResponse.created_at.desc()).offset(_offset).limit(limit).all()
+    items = query.order_by(FormResponse.created_at.desc(), FormResponse.id.desc()).offset(_offset).limit(limit).all()
 
     # 敏感字段处理（Run65 P6-4）：admin 解密，非 admin 遮蔽
     fields_def = (form.definition or {}).get("fields", [])
@@ -1474,7 +1474,7 @@ def upload_signature(
         raise HTTPException(400, "签名数据解码失败")
 
     # 存储
-    sig_dir = Path(f"uploads/signatures/{form_id}")
+    sig_dir = DATA_DIR / "uploads" / "signatures" / str(form_id)
     sig_dir.mkdir(parents=True, exist_ok=True)
     timestamp = int(datetime.now(timezone.utc).timestamp())
     filename = f"{body.field_id}_{timestamp}.{img_format if img_format != 'jpg' else 'jpeg'}"

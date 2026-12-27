@@ -11,7 +11,6 @@ import operator
 import re
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form as FastAPIForm, HTTPException, Request, Response as FastAPIResponse, UploadFile
@@ -19,6 +18,7 @@ from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from ..config import DATA_DIR
 from ..db import get_db
 from ..events import publish_form_response
 from ..models.forms import Form, FormFile, FormResponse, FormShare
@@ -33,7 +33,7 @@ router = APIRouter(prefix="/form", tags=["form-public"])
 
 _MAX_UPLOAD_SIZE_MB = 10
 _MAX_UPLOAD_SIZE_BYTES = _MAX_UPLOAD_SIZE_MB * 1024 * 1024
-_UPLOAD_DIR = Path("/tmp/datasail/form_uploads")
+_UPLOAD_DIR = DATA_DIR / "uploads" / "forms"
 ALLOWED_MIME_PREFIXES = ("image/", "application/pdf", "text/", "application/msword",
                           "application/vnd.openxmlformats-", "application/vnd.ms-excel",
                           "application/vnd.ms-powerpoint")

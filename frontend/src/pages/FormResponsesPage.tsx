@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
+import { useEffect, useEffectEvent, useState, useCallback, useRef, useMemo } from 'react'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import { formsApi, departmentsApi, aiApi, formAnomalyApi, type AnomalyItem } from '../api/client'
 import { connectSse, type SseEvent } from '../lib/sse'
@@ -15,6 +15,12 @@ import {
 } from '../lib/pullToRefresh'
 
 const PAGE_SIZE = 20
+const statusOptions = [
+  { value: 'submitted', label: '已提交' },
+  { value: 'approved', label: '已通过' },
+  { value: 'rejected', label: '已拒绝' },
+  { value: 'pending_approval', label: '待审批' },
+]
 
 // ---------------------------------------------------------------------------
 // Debounce hook
@@ -47,19 +53,12 @@ interface FilterState {
 }
 
 function FilterBar({ form, filters, onFiltersChange, totalCount }: FilterBarProps) {
-  const fields = form?.definition?.fields || []
+  const fields = form?.definition?.fields
   // 只展示 select/radio 类型的字段作为筛选项
   const filterableFields = useMemo(
-    () => fields.filter((f) => f.type === 'select' || f.type === 'radio'),
+    () => (fields ?? []).filter((f) => f.type === 'select' || f.type === 'radio'),
     [fields],
   )
-
-  const statusOptions = [
-    { value: 'submitted', label: '已提交' },
-    { value: 'approved', label: '已通过' },
-    { value: 'rejected', label: '已拒绝' },
-    { value: 'pending_approval', label: '待审批' },
-  ]
 
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-card)] p-4">
@@ -306,35 +305,28 @@ function FieldStatsCard({ field }: { field: FormFieldStats }) {
 // Collapsible stats panel
 // ---------------------------------------------------------------------------
 
-function ResponseStatsPanel({ formId }: { formId: number }) {
+function ResponseStatsPanel({ formId, total }: { formId: number; total: number }) {
   const [statsData, setStatsData] = useState<FormFieldStats[]>([])
   const [loading, setLoading] = useState(false)
   const [expanded, setExpanded] = useState(false)
 
-  const loadStats = useCallback(async () => {
-    if (statsData.length > 0 || loading) return
+  useEffect(() => {
+    if (!expanded) return
+    let active = true
     setLoading(true)
-    try {
-      const res = await formsApi.getStats(formId)
-      setStatsData(res.fields || [])
-    } catch {
-      // Silently fail — stats are optional
-    } finally {
-      setLoading(false)
-    }
-  }, [formId, statsData.length, loading])
-
-  const toggle = () => {
-    if (!expanded) loadStats()
-    setExpanded((v) => !v)
-  }
+    formsApi.getStats(formId)
+      .then(res => { if (active) setStatsData(res.fields || []) })
+      .catch(() => { if (active) setStatsData([]) })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [expanded, formId, total])
 
   const visibleFields = statsData.filter((f) => (f.stats.answered ?? 0) > 0)
 
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-card)]">
       <button
-        onClick={toggle}
+        onClick={() => setExpanded(v => !v)}
         className="flex w-full items-center justify-between px-4 py-3 text-left"
       >
         <div className="flex items-center gap-2">
@@ -627,8 +619,7 @@ export default function FormResponsesPage() {
   const [sseConnected, setSseConnected] = useState(false)
   const [departments, setDepartments] = useState<DepartmentNode[]>([])
   const [deptFilter, setDeptFilter] = useState<number | ''>('')
-  const responsesRef = useRef(responses)
-  responsesRef.current = responses
+  const lastRequest = useRef(0)
 
   // P5-3: selection / edit / delete state
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
@@ -653,9 +644,12 @@ export default function FormResponsesPage() {
   const prevDebouncedQ = useRef(debouncedQ)
   const prevFilters = useRef(filters)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError('')
+  const load = useCallback(async (background = false) => {
+    const request = ++lastRequest.current
+    if (!background) {
+      setLoading(true)
+      setError('')
+    }
     try {
       const [formRes, respRes] = await Promise.all([
         formsApi.get(formId),
@@ -671,14 +665,20 @@ export default function FormResponsesPage() {
           department_id: deptFilter !== '' ? (deptFilter as number) : undefined,
         }),
       ])
+      if (request !== lastRequest.current) return
+      setError('')
       setForm(formRes)
       setResponses(respRes.items)
-      setTotal(respRes.meta?.total_count ?? respRes.total)
-      setSelectedIds(new Set()) // reset selection on page change
+      const nextTotal = respRes.meta?.total_count ?? respRes.total
+      setTotal(nextTotal)
+      setSelectedIds(prev => background
+        ? new Set(respRes.items.filter(item => prev.has(item.id)).map(item => item.id))
+        : new Set())
+      return nextTotal
     } catch (e: any) {
-      setError(e?.message || '加载失败')
+      if (request === lastRequest.current && !background) setError(e?.message || '加载失败')
     } finally {
-      setLoading(false)
+      if (request === lastRequest.current) setLoading(false)
     }
   }, [formId, page, debouncedQ, filters.status, filters.dateFrom, filters.dateTo, filters.fieldFilters, deptFilter])
 
@@ -770,35 +770,35 @@ export default function FormResponsesPage() {
     }
   }, [debouncedQ, filters])
 
-  // SSE 实时推送：新回复到达时自动 prepend 到列表
+  // SSE 首次连接也会重放历史。合并同一批事件，让服务端按当前筛选和分页计算总数。
+  const refreshIfMissing = useEffectEvent(async (ids: Set<number>) => {
+    for (const response of responses) ids.delete(response.id)
+    if (!ids.size) return
+    const background = !!form && !loading
+    const count = await load(background)
+    if (background && count !== undefined && count > total) toast.success('收到新回复')
+  })
   useEffect(() => {
     if (!formId) return
+    const pending = new Set<number>()
+    let timer: ReturnType<typeof setTimeout> | undefined
     const disconnect = connectSse((event: SseEvent) => {
-      if (event.type !== 'form_response.created') return
-      const d = event.data
-      if (d.form_id !== formId) return
-
-      const newResp: FormResponseItem = {
-        id: d.response_id,
-        answers: d.answers || {},
-        files: null,
-        status: d.status || 'submitted',
-        created_at: d.created_at || event.created_at,
-      }
-
-      if (page === 1) {
-        setResponses((prev) => {
-          if (prev.some((r) => r.id === newResp.id)) return prev
-          return [newResp, ...prev].slice(0, PAGE_SIZE)
-        })
-      }
-      setTotal((prev) => prev + 1)
-      toast.success('收到新回复')
+      if (event.type !== 'form_response.created' || event.data.form_id !== formId) return
+      pending.add(event.data.response_id)
+      if (timer !== undefined) return
+      timer = setTimeout(() => {
+        timer = undefined
+        void refreshIfMissing(pending)
+        pending.clear()
+      }, 150)
     }, {
       onStatusChange: (status) => setSseConnected(status === 'open'),
     })
-    return disconnect
-  }, [formId, page])
+    return () => {
+      clearTimeout(timer)
+      disconnect()
+    }
+  }, [formId])
 
   // Selection helpers
   const toggleSelect = (id: number) => {
@@ -1000,7 +1000,7 @@ export default function FormResponsesPage() {
       )}
 
       {/* Stats panel (collapsible) */}
-      {total > 0 && <ResponseStatsPanel formId={formId} />}
+      {total > 0 && <ResponseStatsPanel formId={formId} total={total} />}
 
       {/* 部门筛选 + 部门统计入口 */}
       <div className="flex items-center gap-3">
@@ -1091,7 +1091,7 @@ export default function FormResponsesPage() {
                       {r.status === 'pending_approval' && (
                         <span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
                       )}
-                      {r.status || '—'}
+                      {statusOptions.find((opt) => opt.value === r.status)?.label ?? (r.status || '—')}
                     </span>
                     {r.department_id && (
                       <span className="text-[11px] text-[var(--accent)]">

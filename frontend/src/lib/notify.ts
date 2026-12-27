@@ -10,6 +10,7 @@
 //   → 本模块 shouldNotifyFormResponse 门控 → showFormResponseNotification 弹窗。
 // 与 NotificationCenter 的 notification.created 互不干扰：表单回复不写 notifications
 // 表（后端零改动），本模块只消费 SSE 的 form_response.created 事件。
+import { formsApi } from '../api/client'
 import type { SseEvent } from './sse'
 import { systemNotifyPermission, type SystemNotifyPermission } from './notifyPrefs'
 
@@ -170,7 +171,6 @@ async function fetchFormMeta(
     return { title: m.title, fields: m.fields }
   }
   try {
-    const { formsApi } = await import('../api/client')
     const form = await formsApi.get(formId)
     const fields = (form?.definition?.fields ?? []).map((f) => ({ id: f.id, label: f.label }))
     const meta = { title: form?.title ?? null, fields }

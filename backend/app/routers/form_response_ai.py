@@ -136,7 +136,7 @@ def ai_analyze_responses(
         by_id = {r.id: r for r in responses}
         responses = [by_id[i] for i in dict.fromkeys(body.response_ids) if i in by_id]
     else:
-        responses = query.order_by(FormResponse.created_at.desc()).limit(DEFAULT_RECENT).all()
+        responses = query.order_by(FormResponse.created_at.desc(), FormResponse.id.desc()).limit(DEFAULT_RECENT).all()
 
     analyzed_count = len(responses)
 
@@ -554,7 +554,7 @@ def ai_generate_report(
             FormResponse.archived_at.is_(None),
             FormResponse.created_at >= cutoff,
         )
-        .order_by(FormResponse.created_at.desc())
+        .order_by(FormResponse.created_at.desc(), FormResponse.id.desc())
     )
     total_in_window = query.count()
     responses = query.limit(MAX_REPORT_RESPONSES).all()
