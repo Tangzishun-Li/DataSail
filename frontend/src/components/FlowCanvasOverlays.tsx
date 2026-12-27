@@ -57,7 +57,10 @@ export function CustomControls({
       if (inside) {
         setCollapsed(false)
       } else {
-        leaveTimer.current = window.setTimeout(() => setCollapsed(true), 2000)
+        leaveTimer.current = window.setTimeout(() => {
+          // 键盘仍在操作缩放按钮时保留焦点，不让计时器移除当前按钮。
+          if (!rootRef.current?.querySelector(':focus-visible')) setCollapsed(true)
+        }, 2000)
       }
     }
     window.addEventListener('mousemove', onMove)
@@ -81,6 +84,7 @@ export function CustomControls({
         onClick={(e) => {
           e.stopPropagation()
           setCollapsed(false)
+          if (e.detail === 0) requestAnimationFrame(() => rootRef.current?.querySelector('button')?.focus())
         }}
         title={`缩放控件（当前 ${Math.round(zoomPct)}%）· 悬停展开`}
         aria-label="展开缩放控件"
@@ -92,6 +96,13 @@ export function CustomControls({
   return (
     <div
       ref={setRootRef}
+      onBlur={e => {
+        if (!autoCollapse || pointerInside.current || e.currentTarget.contains(e.relatedTarget)) return
+        clearTimer()
+        leaveTimer.current = window.setTimeout(() => {
+          if (!rootRef.current?.contains(document.activeElement)) setCollapsed(true)
+        }, 2000)
+      }}
       className="ds-pop motion-reduce:animate-none absolute bottom-3 left-3 z-10 flex flex-col overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--canvas-hud-bg)] shadow-[var(--shadow-md)] backdrop-blur"
       style={popStyle}
     >

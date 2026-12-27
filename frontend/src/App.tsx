@@ -10,7 +10,7 @@ import BackendStatus from './components/BackendStatus'
 /* orgspace P3-F：顶栏组织切换器（个人空间+我的组织+新建组织入口） */
 import OrgSwitcher from './components/OrgSwitcher'
 import NotFoundPage from './components/NotFoundPage'
-import { applyTheme, getThemePref } from './lib/theme'
+import { applyThemeAndNotify, getThemePref, THEME_KEY } from './lib/theme'
 import { connectSse } from './lib/sse'
 import {
   getFormResponseNotifyEnabled,
@@ -21,7 +21,7 @@ import {
 } from './lib/notify'
 import CommandPalette from './components/CommandPalette'
 import type { PaletteNavItem } from './components/CommandPalette'
-import { nodeSearchActive } from './components/FlowCanvas'
+import { nodeSearchActive, searchShortcut } from './lib/shortcuts'
 import { CardListSkeleton, CanvasSkeleton, TableSkeleton } from './components/Skeleton'
 import AboutDialog from './components/AboutDialog'
 import { useMediaQuery } from './lib/mobile'
@@ -443,8 +443,8 @@ function NavDrawer({
               <circle cx="10.5" cy="10.5" r="6.5" />
               <path d="M16 16l5 5" />
             </IconBase>
-            搜索流程或页面
-            <kbd aria-hidden className="ml-auto hidden text-[11px] lg:inline">Ctrl K / ⌘ K</kbd>
+            搜索流程、页面和操作
+            <kbd aria-hidden className="ml-auto hidden text-[11px] lg:inline">{searchShortcut}</kbd>
           </button>
           <div className="divide-y divide-(--border-soft)">
             {sections.map((section) => <DrawerSection key={section.title} section={section} onClose={onClose} />)}
@@ -594,7 +594,7 @@ function Layout() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k') return
-      if (nodeSearchActive.current) return
+      if (e.isComposing || e.repeat || nodeSearchActive.current) return
       e.preventDefault()
       setDrawerOpen(false)
       setPaletteOpen((v) => !v)
@@ -613,8 +613,27 @@ function Layout() {
   ], [sections])
   const linkCls = ({ isActive }: { isActive: boolean }) =>
     `group relative shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-[6px] text-[13px] font-medium transition-[background-color,color] duration-150 ${
-      isActive ? 'bg-(--accent-soft) text-(--text)' : 'text-(--text-2) hover:bg-(--bg3) hover:text-(--text)'
+      isActive ? 'bg-(--accent-soft) text-(--text-info)' : 'text-(--text-2) hover:bg-(--bg3) hover:text-(--text)'
     }`
+
+  const searchButton = (
+    <button
+      type="button"
+      aria-label="搜索流程、页面和操作"
+      title={`搜索流程、页面和操作（${searchShortcut}）`}
+      aria-haspopup="dialog"
+      aria-expanded={paletteOpen}
+      onClick={() => setPaletteOpen(true)}
+      className="inline-flex h-10 w-10 shrink-0 items-center justify-center gap-2 rounded-lg text-(--text-2) hover:bg-(--bg3) hover:text-(--text) lg:h-8 lg:w-8 min-[1460px]:w-auto min-[1460px]:border min-[1460px]:border-(--border) min-[1460px]:bg-(--bg0) min-[1460px]:px-2.5"
+    >
+      <IconBase className="h-4 w-4">
+        <circle cx="10.5" cy="10.5" r="6.5" />
+        <path d="m16 16 5 5" />
+      </IconBase>
+      <span className="hidden text-[13px] min-[1460px]:inline">搜索</span>
+      <kbd aria-hidden className="hidden min-[1460px]:inline">{searchShortcut}</kbd>
+    </button>
+  )
 
   return (
     <div className="flex h-full flex-col">
@@ -645,6 +664,7 @@ function Layout() {
               </span>
             </div>
             <div className="ml-auto flex shrink-0 items-center gap-1">
+              {searchButton}
               {!inEditor && <OrgSwitcher />}
               <NotificationCenter />
             </div>
@@ -687,7 +707,8 @@ function Layout() {
             </button>
           </nav>
         )}
-        <div className="ml-auto flex shrink-0 items-center gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-1 xl:gap-1.5">
+          {searchButton}
           {/* orgspace P3-F：组织切换器（个人空间/我的组织/新建；选中写 localStorage 并刷新数据） */}
           <OrgSwitcher />
           {/* F7 站内通知：铃铛 + 未读红点（编辑器内同样可见） */}
@@ -816,14 +837,17 @@ export default function App() {
   // 主题三档（H5）：启动应用时应用一次，并监听系统主题实时切换（跟随系统档）；
   // 跨标签页 storage 事件同步其它标签页的切换。持久化与写 DOM 都在 lib/theme。
   useEffect(() => {
-    const apply = () => applyTheme(getThemePref())
+    const apply = () => applyThemeAndNotify(getThemePref())
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null || e.key === THEME_KEY) apply()
+    }
     apply()
     const mq = window.matchMedia('(prefers-color-scheme: dark)')
     mq.addEventListener('change', apply)
-    window.addEventListener('storage', apply)
+    window.addEventListener('storage', onStorage)
     return () => {
       mq.removeEventListener('change', apply)
-      window.removeEventListener('storage', apply)
+      window.removeEventListener('storage', onStorage)
     }
   }, [])
 

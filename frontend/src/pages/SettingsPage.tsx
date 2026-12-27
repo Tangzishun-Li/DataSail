@@ -36,7 +36,7 @@ import {
   setPageSize,
 } from '../lib/prefs'
 import type { CanvasBackgroundPref, CanvasZoomPref, PageSizePref } from '../lib/prefs'
-import { THEME_OPTIONS, applyThemeAndNotify, getThemePref, setThemePref } from '../lib/theme'
+import { THEME_CHANGE_EVENT, THEME_OPTIONS, applyThemeAndNotify, getThemePref, setThemePref } from '../lib/theme'
 import type { ThemePref } from '../lib/theme'
 import type { BackupExportPayload, BackupImportPreview, FlowVersionKeepSettings, TotpSetup, UserSessionItem } from '../types'
 
@@ -235,6 +235,12 @@ export default function SettingsPage() {
 
   /* ---------- 外观：亮/暗主题三档（localStorage，立即生效） ---------- */
   const [theme, setThemeState] = useState<ThemePref>(getThemePref)
+
+  useEffect(() => {
+    const sync = (event: Event) => setThemeState((event as CustomEvent<ThemePref>).detail ?? getThemePref())
+    window.addEventListener(THEME_CHANGE_EVENT, sync)
+    return () => window.removeEventListener(THEME_CHANGE_EVENT, sync)
+  }, [])
 
   const onTheme = (v: ThemePref) => {
     setThemePref(v)

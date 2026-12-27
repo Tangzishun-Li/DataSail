@@ -384,8 +384,11 @@ export function Menu({
 // M5 移动适配（架构 §6.3 / 轨道 §三）：props 零变化，仅渲染形态按视口分叉——
 // <768px：贴底 sheet（items-end + 顶部圆角 + 全宽 + 下滑手势关闭）；
 // ≥768px：现状桌面居中弹窗，DOM/样式路径一字不改（桌面零回归红线）。
+const modalStack: HTMLDivElement[] = []
+
 export function Modal({
   title,
+  ariaLabel,
   children,
   footer,
   onClose,
@@ -394,6 +397,7 @@ export function Modal({
 }: {
   /** 缺省时不渲染标题栏（H1：命令面板等无标题模态直接复用本组件） */
   title?: string
+  ariaLabel?: string
   children: ReactNode
   footer?: ReactNode
   onClose: () => void
@@ -403,19 +407,33 @@ export function Modal({
 }) {
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
+  const sheetRef = useRef<HTMLDivElement>(null)
   // 只注册一次（挂载时）：onClose 用 ref 取最新值，避免父组件高频重渲染时
   // effect 反复注销/注册导致监听器在事件派发中途被移除（Escape 偶发失灵）
   useEffect(() => {
+    const dialog = sheetRef.current
+    if (!dialog) return
+    const previousFocus = document.activeElement
+    modalStack.push(dialog)
     const esc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCloseRef.current()
+      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented || e.repeat) return
+      if (modalStack.at(-1) !== dialog) return
+      e.preventDefault()
+      onCloseRef.current()
     }
     document.addEventListener('keydown', esc)
-    return () => document.removeEventListener('keydown', esc)
+    return () => {
+      document.removeEventListener('keydown', esc)
+      const idx = modalStack.indexOf(dialog)
+      if (idx >= 0) modalStack.splice(idx, 1)
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected &&
+          (!modalStack.length || modalStack.at(-1)?.contains(previousFocus)) &&
+          (document.activeElement === document.body || dialog.contains(document.activeElement))) {
+        previousFocus.focus({ preventScroll: true })
+      }
+    }
   }, [])
-  // 手机形态：贴底 sheet 下滑关闭手势。touchstart 记录起点，下拉超过 56px 松手即关；
-  // 拖动中 transform 实时跟随，松手未达阈值回弹（transition 归位）。纯内部状态，
-  // 不进 props 契约；≥768px 视口不绑定监听、无任何副作用。
-  const sheetRef = useRef<HTMLDivElement>(null)
+  // 只从手机抓握条开始拖动，避免在长表格中回滚时误关整个向导。
   const touch = useRef<{ startY: number; active: boolean }>({ startY: 0, active: false })
   const [dragY, setDragY] = useState(0)
   const onTouchStart = (e: React.TouchEvent) => {
@@ -424,46 +442,52 @@ export function Modal({
   }
   const onTouchMove = (e: React.TouchEvent) => {
     if (!touch.current.active) return
-    // 仅当面板自身已滚到顶部时才跟随下滑（内容可滚动时优先滚动，不抢手势）
-    const el = sheetRef.current
-    if (!el || el.scrollTop > 0) return
     const dy = e.touches[0].clientY - touch.current.startY
-    if (dy > 0) setDragY(dy)
+    setDragY(Math.max(0, dy))
   }
   const onTouchEnd = () => {
     if (!touch.current.active) return
     touch.current.active = false
     if (dragY > 56) onClose()
-    else setDragY(0)
+    setDragY(0)
   }
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm max-md:items-end max-md:p-0 max-md:pb-[env(safe-area-inset-bottom)]"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px] max-md:items-end max-md:p-0 max-md:pb-[env(safe-area-inset-bottom)]"
       onMouseDown={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={title}
-        className={`flex flex-col overflow-hidden border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-panel)_97%,transparent)] shadow-[0_32px_80px_rgba(0,0,0,.7),0_4px_16px_rgba(0,0,0,.4),inset_0_1px_0_rgba(255,255,255,.05)] backdrop-blur-xl ds-modal-in motion-reduce:animate-none max-md:w-full! max-md:max-w-none! max-md:rounded-t-[20px] max-md:border-b-0 max-md:ds-sheet-in md:max-h-[85vh] md:max-w-[calc(100vw-48px)] md:rounded-xl`}
-        style={window.matchMedia('(min-width: 768px)').matches ? { width } : { transform: `translateY(${dragY}px)`, transition: dragY === 0 ? 'transform 200ms ease-out' : 'none' }}
+        aria-label={ariaLabel ?? title}
+        className="ds-modal-in flex max-h-[92dvh] flex-col overflow-hidden border border-(--border) bg-(--bg-panel) shadow-(--shadow-high) motion-reduce:animate-none max-md:w-full! max-md:max-w-none! max-md:rounded-t-[20px] max-md:border-b-0 max-md:ds-sheet-in md:max-h-[85dvh] md:max-w-[calc(100vw-48px)] md:rounded-xl"
+        style={{ width, transform: dragY ? `translateY(${dragY}px)` : undefined, transition: dragY ? 'none' : 'transform 200ms ease-out' }}
         onMouseDown={(e) => e.stopPropagation()}
-        onKeyDown={stopKeyPropagation ? (e) => e.stopPropagation() : undefined}
+        onKeyDown={stopKeyPropagation ? (e) => {
+          e.stopPropagation()
+          if (e.key === 'Escape' && !e.nativeEvent.isComposing && !e.defaultPrevented && !e.repeat) {
+            e.preventDefault()
+            onCloseRef.current()
+          }
+        } : undefined}
         ref={sheetRef}
-        onTouchStart={onTouchStart}
-        onTouchMove={onTouchMove}
-        onTouchEnd={onTouchEnd}
       >
-        {/* 抓握条：手机 sheet 形态专属（桌面无此 DOM） */}
-        <div className="flex shrink-0 cursor-grab justify-center pt-2.5 pb-1 max-md:touch-none md:hidden">
+        <div
+          className="flex shrink-0 cursor-grab touch-none justify-center py-2.5 md:hidden"
+          onTouchStart={onTouchStart}
+          onTouchMove={onTouchMove}
+          onTouchEnd={onTouchEnd}
+          onTouchCancel={() => { touch.current.active = false; setDragY(0) }}
+        >
           <span className="h-1 w-9 rounded-full bg-[var(--border-strong)]" />
         </div>
         {title && (
-          <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
-            <div className="text-[14px] font-semibold text-[var(--text)]">{title}</div>
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-(--border) px-4 py-2">
+            <div className="min-w-0 truncate text-[15px] font-semibold text-(--text)" title={title}>{title}</div>
             <button
+              type="button"
               onClick={onClose}
-              className="rounded-md p-1 text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] active:scale-90"
+              className="-mr-2 grid h-9 w-9 shrink-0 place-items-center rounded-md text-(--text-3) transition-colors hover:bg-(--bg-hover) hover:text-(--text) active:scale-95"
               title="关闭"
             >
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
@@ -472,9 +496,9 @@ export function Modal({
             </button>
           </div>
         )}
-        <div className="flex-1 overflow-y-auto px-4 py-3">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3">{children}</div>
         {footer && (
-          <div className="flex justify-end gap-2 border-t border-[var(--border)] px-4 py-3 max-md:flex-wrap">{footer}</div>
+          <div className="flex shrink-0 justify-end gap-2 border-t border-(--border) px-4 py-3 max-md:flex-wrap">{footer}</div>
         )}
       </div>
     </div>
@@ -486,6 +510,7 @@ export function ConfirmDialog({
   title,
   message,
   confirmText = '确认',
+  confirmDisabled = false,
   danger = false,
   extraText,
   onExtra,
@@ -495,6 +520,7 @@ export function ConfirmDialog({
   title: string
   message: ReactNode
   confirmText?: string
+  confirmDisabled?: boolean
   danger?: boolean
   /** 可选第三按钮（如「保存并离开」），点击后不自动关闭，由调用方自行处理 */
   extraText?: string
@@ -518,6 +544,7 @@ export function ConfirmDialog({
             </button>
           )}
           <button
+            disabled={confirmDisabled}
             onClick={() => {
               onConfirm()
               onClose()

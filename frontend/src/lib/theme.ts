@@ -11,7 +11,7 @@ export const THEME_OPTIONS: { value: ThemePref; label: string }[] = [
   { value: 'dark', label: '暗' },
 ]
 
-const THEME_KEY = 'datasail:pref:theme'
+export const THEME_KEY = 'datasail:pref:theme'
 
 /** 读取偏好（非法值 / 不可用回退跟随系统） */
 export function getThemePref(): ThemePref {
@@ -48,5 +48,5 @@ export const THEME_CHANGE_EVENT = 'datasail:themechange'
 /** 应用偏好并广播主题变化事件（设置页切换时调用） */
 export function applyThemeAndNotify(pref: ThemePref) {
   applyTheme(pref)
-  window.dispatchEvent(new CustomEvent(THEME_CHANGE_EVENT))
+  window.dispatchEvent(new CustomEvent(THEME_CHANGE_EVENT, { detail: pref }))
 }

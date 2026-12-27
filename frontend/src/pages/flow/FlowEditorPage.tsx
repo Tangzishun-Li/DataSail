@@ -13,6 +13,8 @@ import { CanvasSkeleton, LoadError, SkeletonBlock, TableSkeleton } from '../../c
 import TemplatePickerModal from '../../components/TemplatePickerModal'
 import type { TemplatePick } from '../../components/TemplatePickerModal'
 import VersionHistoryModal from '../../components/VersionHistoryModal'
+import ReuseFileDialog, { ReuseFileContext, reusableFileNodes, type ReuseRequest } from '../../components/ReuseFileDialog'
+import type { ImportConfig } from '../../lib/fileImport'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../../components/ui'
 import { aiApi, ApiError, clearToken, dataSourceApi, downloadFileCompat, flowApi, openApiUrl, runsApi, scheduleApi, testcaseApi, webhookApi } from '../../api/client'
 import type { WebhookInfo, TestCaseRun } from '../../api/client'
@@ -71,42 +73,14 @@ const presetStorageKey = (flowId: number) => `ds_params_preset_${flowId}`
 
 export default function FlowEditorPage() {
   const { id } = useParams<{ id: string }>()
-  const flowId = Number(id)
-  const navigate = useNavigate()
-  /* M1 移动只读阅览：手机视口（<768px）渲染 MobileFlowViewer——
-     编辑器全量 state/effect/弹窗一概不初始化（结构级禁写，非 CSS 隐藏） */
-  const isMobile = useIsMobile()
+  // 直接从另一条流程跳来时，不能把上一条草稿或尚未确认的文件选择带到新流程。
+  return <FlowEditor key={id} flowId={Number(id)} />
+}
 
-  /* 移动加载状态：与桌面 load 同源 API，独立轻量状态（不触碰桌面任何逻辑） */
-  const [mobileState, setMobileState] = useState<{ name: string; version: string; dsl: FlowDSL | null; loading: boolean; error: string }>({
-    name: '',
-    version: '',
-    dsl: null,
-    loading: true,
-    error: '',
-  })
-  const mobileLoad = useCallback(() => {
-    if (!Number.isFinite(flowId) || flowId <= 0) return
-    setMobileState((s) => ({ ...s, loading: true, error: '' }))
-    Promise.all([flowApi.get(flowId), flowApi.getDsl(flowId).catch(() => null)])
-      .then(([flow, dsl]) => {
-        setMobileState({
-          name: flow.name || `流程 #${flowId}`,
-          version: flow.current_version || '',
-          dsl: (dsl ?? null) as FlowDSL | null,
-          loading: false,
-          error: '',
-        })
-      })
-      .catch((e: unknown) => {
-        const msg = e instanceof ApiError ? e.message : String(e)
-        setMobileState((s) => ({ ...s, loading: false, error: msg }))
-      })
-  }, [flowId])
-  useEffect(() => {
-    if (!isMobile) return // 桌面路径完全走原逻辑；移动 effect 仅在手机视口激活
-    mobileLoad()
-  }, [isMobile, mobileLoad])
+function FlowEditor({ flowId }: { flowId: number }) {
+  const navigate = useNavigate()
+  // 手机与桌面共享一份草稿。手机画布保持只读，换表仍通过独立向导显式确认。
+  const isMobile = useIsMobile()
 
   /** Run56-E：URL ?focus= 画布定位参数（运行详情「定位」按钮跳转而来） */
   const [searchParams, setSearchParams] = useSearchParams()
@@ -122,6 +96,8 @@ export default function FlowEditorPage() {
   const [tags, setTags] = useState<string[]>([])
   const [tagInput, setTagInput] = useState('')
   const [dsl, setDsl] = useState<FlowDSL | null>(null)
+  const [reuseRequest, setReuseRequest] = useState<ReuseRequest | null>(null)
+  const fileNodes = useMemo(() => reusableFileNodes(dsl?.nodes ?? []), [dsl])
   const [version, setVersion] = useState('')
   const [versions, setVersions] = useState<{ version: string; created_at: string | null }[]>([])
   const [mode, setMode] = useState<EditorMode>('visual')
@@ -284,13 +260,13 @@ export default function FlowEditorPage() {
     setLoadError('')
     setDebug(null)
     try {
-      const flow = await flowApi.get(flowId)
+      const { flow, dsl: loaded, versions: summaries } = await flowApi.editor(flowId)
       setName(flow.name)
       setDescription(flow.description)
       setTags(flow.tags ?? [])
       setVersion(flow.current_version)
       setOpenDisabled(!!flow.open_disabled)
-      let d = await flowApi.getDsl(flowId)
+      let d = loaded
       // 自动化生成/JSON 导入的流程可能没有位置或全部叠放 → 自动布局（不重叠、有条理）
       if (needsLayout(d)) {
         d = applyLayout(d)
@@ -305,17 +281,11 @@ export default function FlowEditorPage() {
       savedRef.current = JSON.stringify({ name: flow.name, description: flow.description, dsl: d, fieldNotes: notes, tags: flow.tags ?? [] })
       dirtyRef.current = false
       setLastSavedAt(Date.now()) // T7：加载成功视为与服务器同步，状态徽章显示「已保存」
-      const vs = await flowApi.versions(flowId)
-      setVersions(vs ?? [])
-      // 数据源列表（节点卡片显示名称用）
-      dataSourceApi
-        .list()
-        .then((list) => setDatasources((list ?? []).map((ds: any) => ({ id: ds.id, name: ds.name }))))
-        .catch(() => setDatasources([]))
+      setVersions(summaries)
       // B5：流程列表（子流程节点卡片显示引用流程名 + 属性面板下拉候选）
       flowApi
-        .list()
-        .then((list) => setFlows((list ?? []).map((f: any) => ({ id: f.id, name: f.name }))))
+        .choices()
+        .then(setFlows)
         .catch(() => setFlows([]))
     } catch (err: any) {
       toast.error(err.message)
@@ -369,6 +339,30 @@ export default function FlowEditorPage() {
     setSearchParams(next, { replace: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, setSearchParams])
+
+  // 地址只提出换表请求。等草稿准备好再打开向导，文件与节点都必须经用户确认。
+  useEffect(() => {
+    if (!dsl || searchParams.get('reuse') !== 'file' || searchParams.get('testcases') === '1') return
+    const raw = searchParams.get('asset')
+    const source = searchParams.get('source')
+    const assetId = raw && /^[1-9]\d*$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : undefined
+    const next = new URLSearchParams(searchParams)
+    next.delete('reuse')
+    next.delete('asset')
+    next.delete('source')
+    setSearchParams(next, { replace: true })
+    if (mode !== 'visual') {
+      toast.info('请先将 JSON 应用回画布，再选择「换表复用」。')
+      return
+    }
+    if (raw != null && !assetId) toast.info('文件编号无效，请手动选择表格。')
+    const matches = source ? fileNodes.filter(({ config }) => String(config.file_id) === source) : []
+    if (source && !matches.length) {
+      toast.info('该草稿已不再使用所选文件。请先核对当前节点，再选择换表。')
+      return
+    }
+    setReuseRequest({ assetId, sourceId: matches[0]?.config.file_id })
+  }, [dsl, mode, searchParams, setSearchParams, fileNodes])
 
   /* P1-1：数据源列表（画布卡片上把「数据源 #5」换成数据源名称） */
   useEffect(() => {
@@ -562,19 +556,23 @@ export default function FlowEditorPage() {
   /* ---------- 保存 / 发布 / 试运行 ---------- */
 
   const save = useCallback(
-    async (opts?: { silent?: boolean }) => {
+    async (opts?: { silent?: boolean; nextDsl?: FlowDSL }) => {
       if (!dsl || versionWriteRef.current) return
       pendingSaves.current += 1
       setSaving(true) // M13：请求发出瞬间亮「保存中…」（成功/失败回调后熄灭）
       try {
-        await flowApi.update(flowId, { name, description, tags, dsl: { ...dsl, field_notes: fieldNotes } })
-        savedRef.current = snapshot()
+        const draft = opts?.nextDsl ?? dsl
+        await flowApi.update(flowId, { name, description, tags, dsl: { ...draft, field_notes: fieldNotes } })
+        savedRef.current = opts?.nextDsl
+          ? JSON.stringify({ name, description, dsl: draft, fieldNotes, tags })
+          : snapshot()
         dirtyRef.current = false
         setSaveEpoch((e) => e + 1) // 强制重渲染刷新「未保存」标记
         setLastSavedAt(Date.now()) // T7：刷新「已保存 HH:MM」徽章时间
         if (!opts?.silent) flash(true, '已保存')
       } catch (err: any) {
-        flash(false, `保存失败：${err.message}`)
+        // 换表向导会在预览页显示保存错误，保留已选文件与字段映射。
+        if (!opts?.nextDsl) flash(false, `保存失败：${err.message}`)
         throw err
       } finally {
         pendingSaves.current -= 1
@@ -657,7 +655,7 @@ export default function FlowEditorPage() {
   // F3：dirty 期间每次内容变化都重置 9s 定时器（停止编辑后才真正落库，中文输入法 composition 天然不打断）；
   // 手动/自动保存成功后 dirty=false → key 置空 → 清理未触发的定时器；组件卸载同理，不会在离开后落库
   // 比较期间固定已保存草稿。取消或失败后关闭版本历史，原本的未保存改动会继续自动保存。
-  const autoSaveKey = dirty && !versionsOpen ? snapshot() : ''
+  const autoSaveKey = dirty && !versionsOpen && !reuseRequest ? snapshot() : ''
   useEffect(() => {
     if (!autoSaveKey) return
     clearAutoSaveTimer()
@@ -1492,20 +1490,63 @@ export default function FlowEditorPage() {
   }
 
   const hasDsl = dsl !== null
+  const openReuse = (nodeId?: string) => {
+    if (mode !== 'visual') {
+      toast.info('请先将 JSON 应用回画布，再选择「换表复用」。')
+      return
+    }
+    if (versionsOpen || versionWriting || publishing || running) {
+      toast.info('请先结束版本操作或试运行，再换表。')
+      return
+    }
+    setReuseRequest({ nodeId })
+  }
 
-  /* M1：手机视口 → 只读阅览模式替代渲染（桌面 return 路径一字未动） */
+  const applyReplacement = async (node: FlowNode, config: ImportConfig) => {
+    if (!dsl || !dsl.nodes.includes(node) || mode !== 'visual') {
+      throw new Error('草稿已改变，请返回画布重新选择要换表的节点。')
+    }
+    if (pendingSaves.current || runningRef.current || publishing || versionsOpen || versionWriteRef.current) {
+      throw new Error('请等保存、试运行或版本操作结束，再应用新表。')
+    }
+    // 只替换一个节点的文件与映射。连线、分组、锁定状态及其他配置保持原样。
+    const next = {
+      ...dsl, field_notes: fieldNotes,
+      nodes: dsl.nodes.map(n => n.id === node.id ? { ...n, config: { ...n.config, ...config } } : n),
+    }
+    await save({ silent: true, nextDsl: next })
+    setDsl(next)
+    setRibbonTab('run')
+    toast.success('新表已保存到草稿，已发布版本不变。请试运行查看结果。')
+  }
+  const reuseDialog = reuseRequest && dsl && (
+    <ReuseFileDialog files={reuseRequest.sourceId
+      ? fileNodes.filter(({ config }) => config.file_id === reuseRequest.sourceId)
+      : fileNodes} request={reuseRequest}
+      onApply={applyReplacement} onClose={() => setReuseRequest(null)} />
+  )
+  const reuseTool = (
+    <RibbonTool icon={RIBBON_ICONS.reuse} label="换表复用" hint="保留后续处理步骤"
+      disabled={running || publishing || versionWriting} onClick={() => openReuse()} />
+  )
+
+  /* 手机只开放换表向导与受限手动预览，画布仍然只读。 */
   if (isMobile) {
     return (
+      <>
       <MobileFlowViewer
-        key={flowId}
         flowId={flowId}
-        name={mobileState.name}
-        version={mobileState.version}
-        dsl={mobileState.dsl}
-        loading={mobileState.loading}
-        error={mobileState.error}
-        onRetry={mobileLoad}
+        name={name}
+        version={version}
+        dsl={dsl}
+        loading={!dsl && !loadError}
+        error={dsl ? '' : loadError}
+        onRetry={load}
+        onReuse={fileNodes.length ? () => openReuse() : undefined}
+        draftPending={dirty || saving}
       />
+      {reuseDialog}
+      </>
     )
   }
 
@@ -1515,6 +1556,7 @@ export default function FlowEditorPage() {
     <div
       className={`${fullscreen ? 'fixed inset-0 z-50 ' : ''}flex h-full flex-col overflow-hidden bg-[var(--bg0)]`}
     >
+      {reuseDialog}
       {/* 标题栏（问题10：沉浸式编辑——不再有跳转用的顶部 TAB，只保留返回/名称/版本）——Run25-B：全屏时隐藏 */}
       {!fullscreen && (
       <div className="ds-panel-head flex h-10 shrink-0 items-center gap-2 border-b border-transparent bg-[var(--bg1)] px-3">
@@ -1807,6 +1849,7 @@ export default function FlowEditorPage() {
             <>
               <RibbonGroup>
                 <RibbonTool icon={RIBBON_ICONS.play} label={running ? '运行中…' : '试运行'} hint="Ctrl/⌘+Enter" primary onClick={() => runDebug()} testid="run-debug" />
+                {fileNodes.length > 0 && reuseTool}
                 <RibbonTool icon={RIBBON_ICONS.publish} label={publishing ? '发布中…' : '发布'} hint="Ctrl/⌘+Shift+S" disabled={publishing} onClick={publish} testid="publish" />
                 {/* F1：手动体检入口（试运行/发布前也会自动体检） */}
                 <RibbonTool icon={RIBBON_ICONS.health} label="体检" hint="发布前检查：孤立节点/缺配置/未连线/引用失效" onClick={openHealthPanel} />
@@ -1866,6 +1909,7 @@ export default function FlowEditorPage() {
           {ribbonTab === 'data' && (
             <>
               <RibbonGroup>
+                {reuseTool}
                 <RibbonTool icon={RIBBON_ICONS.book} label="字段字典" hint={`${Object.keys(fieldNotes).length} 条`} onClick={openFieldNotes} />
                 <RibbonTool icon={RIBBON_ICONS.db} label="数据源管理" onClick={() => navigate('/datasources')} />
               </RibbonGroup>
@@ -1983,7 +2027,7 @@ export default function FlowEditorPage() {
       {searchParams.get('from') === 'import' && dsl?.nodes.some(node => node.config?.import_spec) && !fullscreen && !debug && !running && (
         <div className="flex shrink-0 items-center gap-3 border-b border-(--border) bg-(--accent-soft) px-4 py-2 text-xs text-(--text)">
           <span className="font-semibold text-(--text-info)">已从表格创建草稿</span>
-          <span className="min-w-0 flex-1 leading-5">点「试运行」查看结果并下载 CSV。需要换表或修改字段时，点画布上的「文件数据」。</span>
+          <span className="min-w-0 flex-1 leading-5">点「试运行」查看结果并下载 CSV。「换表复用」可更换文件，保留后续处理步骤。</span>
           <button className="btn btn-ghost text-xs" onClick={dismissImportHint}>知道了</button>
         </div>
       )}
@@ -2013,6 +2057,7 @@ export default function FlowEditorPage() {
         <div className="min-w-0 flex-1">
           {hasDsl ? (
             mode === 'visual' ? (
+              <ReuseFileContext.Provider value={openReuse}>
               <ReactFlowProvider>
                 <FlowCanvas
                   dsl={dsl}
@@ -2035,6 +2080,7 @@ export default function FlowEditorPage() {
                   liveCurrentNode={liveCurrentNode}
                 />
               </ReactFlowProvider>
+              </ReuseFileContext.Provider>
             ) : (
               /* JSON 双轨：专业模式直接编辑 DSL */
               <div className="m-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--bg1)] shadow-[var(--shadow-md)]">
@@ -3071,21 +3117,20 @@ export default function FlowEditorPage() {
   )
 }
 
-/* ============ M1 移动只读阅览模式 ============ */
-/**
- * 手机（<768px）访问流程编辑器时的替代渲染：只读画布 + 只读详情抽屉。
- * 不加载 FlowCanvas/FlowEditorPage 的任何编辑态（功能区/调试面板/弹窗全部缺席），
- * 保证「禁止任何写操作入口」红线在结构层面成立。
- */
-function MobileFlowViewer({ flowId, name, version, dsl, loading, error, onRetry }: MobileFlowViewerProps) {
+/* 手机沿用只读画布和详情抽屉，独立向导仅可换表，其他编辑及发布操作保留在电脑端。 */
+function MobileFlowViewer({ flowId, name, version, dsl, loading, error, onRetry, onReuse, draftPending }: MobileFlowViewerProps) {
   const [result, setResult] = useState<DebugResult | null>(null)
   const [running, setRunning] = useState(false)
   const [runError, setRunError] = useState('')
-  // 仅对向导生成的表格流程开放手动运行。手机不写回画布，也不触发其他类型的节点。
+  useEffect(() => {
+    setResult(null)
+    setRunError('')
+  }, [dsl])
+  // 仅对向导生成的表格流程开放手动运行，不触发其他类型的节点。
   const canPreview = dsl?.nodes.some(n => n.type === 'excel_source' && n.config?.import_spec)
     && dsl.nodes.every(n => n.type === 'excel_source' || n.type === 'output' || n.type === 'transform')
   async function previewTable() {
-    if (!canPreview || running) return
+    if (!canPreview || running || draftPending) return
     setRunning(true)
     setRunError('')
     try {
@@ -3119,13 +3164,20 @@ function MobileFlowViewer({ flowId, name, version, dsl, loading, error, onRetry 
         )}
       </div>
 
-      {canPreview && !loading && !error && (
+      {(canPreview || onReuse) && !loading && !error && (
         <div className="border-b border-(--border) bg-(--bg1) p-3 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="min-w-0 text-(--text-2)">编辑或发布请在电脑端打开</span>
-            <button className="btn btn-primary shrink-0" disabled={running} onClick={previewTable}>
-              {running ? '正在运行…' : '查看结果'}
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="min-w-24 flex-1 leading-5 text-(--text-2)">
+              {draftPending ? '请等草稿保存后再操作' : canPreview ? '发布请用电脑端' : '试运行及发布请用电脑端'}
+            </span>
+            {onReuse && (
+              <button type="button" className="btn shrink-0 py-2" disabled={running || draftPending} onClick={onReuse}>换表复用</button>
+            )}
+            {canPreview && (
+              <button type="button" className="btn btn-primary shrink-0 py-2" disabled={running || draftPending} onClick={previewTable}>
+                {running ? '正在运行…' : '试运行'}
+              </button>
+            )}
           </div>
           {runError && <p role="alert" className="mt-2 break-words leading-relaxed text-(--text-danger)">{runError}</p>}
         </div>
@@ -3155,6 +3207,8 @@ type MobileFlowViewerProps = {
   loading: boolean
   error: string
   onRetry: () => void
+  onReuse?: () => void
+  draftPending: boolean
 }
 
 /**
@@ -4014,6 +4068,7 @@ const RIBBON_ICONS: Record<string, ReactNode> = {
   copy: <RI d="M5 5h9v9H5z M2 11V2h9" />,
   export: <RI d="M8 2v8 M5 7l3 3 3-3 M2 13h12" />,
   import: <RI d="M8 2v8 M5 7l3-3 3 3 M2 13h12" />,
+  reuse: <RI d="M2 3h9l-2-2m2 2L9 5 M14 13H5l2 2m-2-2 2-2 M2 6v6h1 M14 10V4h-1" />,
   image: <RI d="M2 3h12v10H2z M4.5 10.5l2.5-3 2.5 3 M10.5 10.5l-1-1.5-1.5 1.5 M11 6.5h.01" />,
   share: <RI d="M6 5h7v7 M13 5L5 13 M11 9a2 2 0 11-3 3" />,
   archive: <RI d="M2 4h12v9H2z M2 4l1-2h10l1 2 M6 8h4" />,

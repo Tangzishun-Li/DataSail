@@ -1,19 +1,34 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { filesApi, flowApi } from '../api/client'
 import { buildImportFlow, suggestColumns, suggestName } from '../lib/fileImport'
-import type { ImportColumn, ImportConfig, ImportFix, ImportMode, PreparedFile } from '../lib/fileImport'
+import type { ImportColumn, ImportConfig, ImportFix, ImportMode, LegacyImportConfig, PreparedFile } from '../lib/fileImport'
 import type { FileAsset } from '../types'
 import { FileDetails, FilePicker, SourceBar } from './import/FileStep'
 import Mapping, { mappingIssue } from './import/Mapping'
 import { cellKey, Icon } from './import/Parts'
 import Preview from './import/Preview'
+import ReplacementSummary, { type OriginalTable } from './import/ReplacementSummary'
 
-interface Props {
+export interface ImportFlowDialogProps {
   onClose: () => void
   initialFile?: FileAsset
-  initialConfig?: ImportConfig
-  onApply?: (config: ImportConfig) => void
+  initialSheet?: string
+  initialEncoding?: string
+  initialConfig?: ImportConfig | LegacyImportConfig
+  chooseReplacement?: boolean
+  replacementAssetId?: number
+  onApply?: (config: ImportConfig) => void | Promise<void>
+}
+
+interface TableDraft {
+  key: string
+  headers: string[]
+  mode: ImportMode
+  mappings: Partial<Record<ImportMode, ImportColumn[]>>
+  fixes: ImportFix[]
+  originals: Record<string, string>
+  edits: Record<string, string>
 }
 
 const steps = ['选择文件', '映射字段', '预览数据']
@@ -22,7 +37,9 @@ function failure(error: unknown) {
   return error instanceof Error ? error.message : '无法读取数据，请稍后再试。'
 }
 
-export default function ImportFlowDialog({ onClose, initialFile, initialConfig, onApply }: Props) {
+export default function ImportFlowDialog({
+  onClose, initialFile, initialSheet, initialEncoding, initialConfig, chooseReplacement, replacementAssetId, onApply,
+}: ImportFlowDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
@@ -38,6 +55,7 @@ export default function ImportFlowDialog({ onClose, initialFile, initialConfig, 
   const [sheet, setSheet] = useState('')
   const [encoding, setEncoding] = useState('auto')
   const [raw, setRaw] = useState<PreparedFile | null>(null)
+  const [originalTable, setOriginalTable] = useState<OriginalTable>()
   const [result, setResult] = useState<PreparedFile | null>(null)
   const [mode, setMode] = useState<ImportMode>(saved?.mode ?? 'custom')
   const preferredMode = useRef(saved?.mode)
@@ -50,12 +68,16 @@ export default function ImportFlowDialog({ onClose, initialFile, initialConfig, 
   const [fixes, setFixes] = useState<ImportFix[]>(saved?.fixes ?? [])
   const [originals, setOriginals] = useState<Record<string, string>>({})
   const [edits, setEdits] = useState<Record<string, string>>({})
-  const revision = useRef(saved?.revision)
+  // 草稿只留在本次弹窗中。相同内容的独立资产也不能共用单元格修正。
+  const drafts = useRef(new Map<string, TableDraft>())
+  const activeTable = useRef<TableDraft | null>(null)
+  const lastSelection = useRef(new Map<number, { sheet: string; encoding: string }>())
   const columns = mappings[mode] ?? []
+  const outputColumns = useMemo(() => columns.map(col => ({ ...col, target: col.target.trim() })), [columns])
   const flowName = name ?? suggestName(file?.filename ?? '', mode)
   const visible = !picking && !!file
   const fixing = step === 2 && !!result?.issue_count
-  const title = onApply ? '调整表格映射' : '从表格创建流程'
+  const title = onApply ? (chooseReplacement || picking || replacementAssetId !== undefined ? '更换流程表格' : '调整表格映射') : '从表格创建流程'
   const canProceed = step === 0 ? visible && !!raw?.total
     : step === 1 ? !mappingIssue(columns)
       : fixing ? result!.issues.some(issue => edits[cellKey(issue)]?.trim()) : !!result && (!!onApply || !!flowName.trim())
@@ -87,34 +109,67 @@ export default function ImportFlowDialog({ onClose, initialFile, initialConfig, 
     }
   }
 
-  async function read(asset: FileAsset, selectedSheet = '', codec = 'auto') {
+  async function read(asset: FileAsset, selectedSheet = '', codec = 'auto', openPicker = false) {
+    if (file && raw) {
+      const draft = {
+        key: `${file.id}:${raw.revision}`, headers: raw.headers,
+        mode, mappings, fixes, originals, edits,
+      }
+      drafts.current.set(draft.key, draft)
+      activeTable.current = draft
+    }
     setFile(asset)
     setSheet(selectedSheet)
     setEncoding(codec)
     setRaw(null)
     setResult(null)
-    setPicking(false)
+    setPicking(openPicker)
+    setNotice('')
     go(0)
     setBusy('正在读取…')
     try {
       const data = await filesApi.prepare(asset.id, { sheet: selectedSheet, encoding: codec })
       setSheet(data.sheet)
       setRaw(data)
-      // 用户还在挑选工作表时，不把第一张工作表的自动推断当成已确认的映射。
-      const sameRevision = revision.current === data.revision
-      const priorSales = mappings.sales?.filter(column => selectedSales.current.has(column.target))
-      const sales = suggestColumns(data.headers, 'sales', priorSales, sameRevision)
-      const custom = suggestColumns(data.headers, 'custom', customConfirmed.current ? mappings.custom : undefined, sameRevision).slice(0, 512)
-      if (!onApply && !preferredMode.current) setMode(sales.filter(c => c.index >= 0).length >= 2 ? 'sales' : 'custom')
-      setMappings({ sales, custom })
-      // 行号只有在同一个文件版本、工作表和编码下才能复用。
-      if (!sameRevision) {
-        setNotice(fixes.length || Object.keys(edits).length ? '表格来源已更改，已移除旧的单元格修正。请重新确认。' : '')
-        setFixes([])
-        setOriginals({})
-        setEdits({})
+      const key = `${asset.id}:${data.revision}`
+      const previous = activeTable.current
+      const restored = drafts.current.get(key)
+      const isOriginal = !!initialConfig && asset.id === initialConfig.file_id && (saved
+        ? saved.revision === data.revision
+        : (!initialConfig.sheet || initialConfig.sheet === data.sheet) && initialConfig.encoding === codec)
+      if (isOriginal) {
+        setOriginalTable({
+          headers: data.headers, headerRow: data.header_row, sheet: data.sheet, total: data.total,
+          revision: data.revision, columns: saved?.columns ?? suggestColumns(data.headers, 'custom'),
+        })
       }
-      revision.current = data.revision
+      // 用户还在挑选工作表时，不把第一张工作表的自动推断当成已确认的映射。
+      const sameRevision = previous ? previous.key === key : isOriginal
+      const prior = previous?.mappings ?? mappings
+      const priorSales = prior.sales?.filter(column => selectedSales.current.has(column.target))
+      const sales = suggestColumns(data.headers, 'sales', priorSales, sameRevision, previous?.headers)
+      const custom = suggestColumns(data.headers, 'custom', customConfirmed.current ? prior.custom : undefined, sameRevision, previous?.headers)
+      if (initialConfig && !saved) customConfirmed.current = true
+      const next: TableDraft = restored ?? {
+        key, headers: data.headers,
+        mode: !onApply && !preferredMode.current ? (sales.filter(c => c.index >= 0).length >= 2 ? 'sales' : 'custom') : mode,
+        mappings: { sales, custom: initialConfig ? custom : custom.slice(0, 512) },
+        fixes: sameRevision ? fixes : [],
+        edits: {}, originals: {},
+      }
+      if (restored && !sameRevision) {
+        setNotice('已恢复这张表在本次操作中的字段选择和输入。')
+      } else if (!sameRevision && previous && (previous.fixes.length || Object.keys(previous.edits).length)) {
+        setNotice('上一张表的修正和输入已暂存。关闭窗口前切回同一版本即可恢复。')
+      }
+      lastSelection.current.set(asset.id, { sheet: data.sheet, encoding: codec })
+      drafts.current.set(key, next)
+      activeTable.current = next
+      setMode(next.mode)
+      setMappings(next.mappings)
+      setFixes(next.fixes)
+      setOriginals(next.originals)
+      setEdits(next.edits)
     } catch (err) {
       setError(failure(err))
     } finally {
@@ -123,21 +178,39 @@ export default function ImportFlowDialog({ onClose, initialFile, initialConfig, 
   }
 
   function choose(asset: FileAsset) {
-    const preferred = sheet || initialConfig?.sheet || ''
-    return read(asset, asset.sheet_names.includes(preferred) ? preferred : asset.sheet_names[0] || '')
+    const last = lastSelection.current.get(asset.id)
+    const preferred = last?.sheet || sheet || initialConfig?.sheet || ''
+    return read(asset, asset.sheet_names.includes(preferred) ? preferred : asset.sheet_names[0] || '', last?.encoding ?? 'auto')
   }
 
   // 以当前文件库为准，原节点指向的文件可能已更名、被替换或移除。
   useEffect(() => {
     let active = true
-    filesApi.list().then(list => {
+    filesApi.list({ includeRefs: false }).then(async list => {
       if (!active) return
       setAssets(current => current ? [...current, ...list.filter(f => !current.some(v => v.id === f.id))] : list)
       if (!initialConfig && !initialFile) return
       const asset = list.find(item => item.id === (initialFile?.id ?? initialConfig?.file_id))
+      const replacement = initialConfig && list.find(item => item.id === replacementAssetId)
+      const pickingNew = !!initialConfig && (chooseReplacement || replacementAssetId !== undefined)
       if (asset) {
-        void read(asset, initialConfig?.sheet || asset.sheet_names[0] || '', initialConfig?.encoding || 'auto')
-      } else {
+        const preferred = initialConfig?.sheet || initialSheet
+        const sheetName = preferred && asset.sheet_names.includes(preferred) ? preferred : asset.sheet_names[0] || ''
+        await read(asset, sheetName, initialConfig?.encoding || initialEncoding || 'auto', pickingNew)
+        if (active && preferred && !asset.sheet_names.includes(preferred)) {
+          setNotice(`原工作表「${preferred}」已不存在，请重新核对当前工作表。`)
+        }
+        if (!active) return
+      }
+      // 只从当前账号可见的文件库解析 URL 携带的资产，预选永远停在核对页。
+      if (replacement) {
+        if (asset?.id === replacement.id) setPicking(false)
+        else await choose(replacement)
+      } else if (initialConfig && replacementAssetId !== undefined) {
+        setError('无法从当前文件库选择指定的新表，请上传文件或手动选择。')
+        setPicking(true)
+        setBusy('')
+      } else if (!asset) {
         setError('找不到原文件，请重新选择。原来的字段映射会尽量保留。')
         setPicking(true)
         setBusy('')
@@ -145,7 +218,7 @@ export default function ImportFlowDialog({ onClose, initialFile, initialConfig, 
     }).catch(err => {
       if (!active) return
       setListError(failure(err))
-      if (initialFile) void read(initialFile, initialConfig?.sheet || '', initialConfig?.encoding || 'auto')
+      if (initialFile) void read(initialFile, initialConfig?.sheet || initialSheet || '', initialConfig?.encoding || initialEncoding || 'auto')
       else if (initialConfig) { setBusy(''); setPicking(true) }
     })
     return () => { active = false }
@@ -177,7 +250,7 @@ export default function ImportFlowDialog({ onClose, initialFile, initialConfig, 
       sheet, encoding, has_header: true,
       import_spec: {
         mode, revision: raw!.revision,
-        columns: columns.map(col => ({ ...col, target: col.target.trim() })),
+        columns: outputColumns,
         fixes: changes.filter(item => selected.has(item.index)),
       },
     }
@@ -202,7 +275,7 @@ export default function ImportFlowDialog({ onClose, initialFile, initialConfig, 
     setError('')
     try {
       const data = await filesApi.prepare(file!.id, { sheet, encoding, import_spec: config([...changes.values()]).import_spec })
-      if (data.revision !== revision.current) {
+      if (data.revision !== raw?.revision) {
         setError('文件已更新，请返回选择文件，重新读取后再继续。')
         return
       }
@@ -240,7 +313,7 @@ export default function ImportFlowDialog({ onClose, initialFile, initialConfig, 
     try {
       const imported = config()
       if (onApply) {
-        onApply(imported)
+        await onApply(imported)
         onClose()
       } else {
         const flow = await flowApi.create({
@@ -294,13 +367,15 @@ export default function ImportFlowDialog({ onClose, initialFile, initialConfig, 
         <button aria-label="关闭" className="btn btn-ghost p-1.5" onClick={onClose} disabled={!!busy}><Icon name="close" size={18} /></button>
       </header>
       <div ref={body} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 outline-none md:p-6">
-        <fieldset disabled={!!busy} className="min-w-0 space-y-5">
-          {picking && <FilePicker assets={assets} loadError={listError} onChoose={choose} onUpload={upload} />}
+        <fieldset disabled={!!busy} className="min-w-0 space-y-4">
+          {picking && <FilePicker assets={assets} loadError={listError} onChoose={choose} onUpload={upload} original={initialConfig} />}
           {visible && <>
             <SourceBar file={file!} data={raw} sheet={sheet} encoding={encoding}
               onRead={step === 0 ? (s, enc) => read(file!, s, enc) : undefined}
               onReplace={() => { go(0); setPicking(true) }} />
-            {step === 0 && notice && <p role="status" className="text-(--text-warn)">{notice}</p>}
+            {initialConfig && raw && <ReplacementSummary initial={initialConfig} original={originalTable} current={config()}
+              data={raw} compact={step !== 0} />}
+            {step === 0 && notice && <p role="status" className="text-xs text-(--text-info)">{notice}</p>}
             {(step === 2 ? result : raw)?.warnings.map((warning, i) => <p role="status" key={i} className="text-(--text-warn)">{warning}</p>)}
             {step === 0 && raw && <FileDetails data={raw} mode={mode} editing={!!onApply} onMode={value => {
               preferredMode.current = value
@@ -310,6 +385,12 @@ export default function ImportFlowDialog({ onClose, initialFile, initialConfig, 
               onChange={updated => { rememberSelection(updated); setMappings({ ...mappings, [mode]: updated }); setError('') }} />}
             {step === 2 && result && <Preview config={config()} result={result} edits={edits} originals={originals}
               onEdit={(key, value) => setEdits(current => ({ ...current, [key]: value }))} onUndo={preview} />}
+            {step === 2 && onApply && !fixing && (
+              <p className="rounded-lg bg-(--accent-soft) px-3 py-2 text-xs leading-5 text-(--text-info)">
+                {chooseReplacement ? '应用时会一并保存当前草稿中的其他修改。' : '映射将应用到当前节点。'}
+                原文件和已发布的主流程版本不变。其他流程若调用此子流程，保存后会读到新草稿。
+              </p>
+            )}
             {step === 2 && !fixing && !onApply && (
               <label className="flex flex-wrap items-center gap-3 font-medium">
                 流程名称
@@ -325,9 +406,9 @@ export default function ImportFlowDialog({ onClose, initialFile, initialConfig, 
       </div>}
       <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-(--border) px-4 py-3 pb-[max(12px,env(safe-area-inset-bottom))] md:px-6">
         <span className="mr-auto text-xs text-(--text-2)" role="status">
-          {busy || (visible && <span className="max-sm:hidden">只保存映射和修正，原文件不变</span>)}
+          {busy || (visible && <span className="max-sm:hidden">{onApply ? '仅更新当前节点，原文件和后续步骤不变' : '只保存映射和修正，原文件不变'}</span>)}
         </span>
-        <button className="btn py-2" disabled={!!busy} onClick={back}>{step > 0 || (picking && file) ? '上一步' : '取消'}</button>
+        <button className="btn py-2" disabled={!!busy} onClick={back}>{picking && file ? '返回当前表' : step > 0 ? '上一步' : '取消'}</button>
         {visible && <button className="btn btn-primary px-4 py-2" disabled={!!busy || !canProceed} onClick={proceed}>
           {action}{step < 2 && <Icon name="arrow" size={15} />}
         </button>}

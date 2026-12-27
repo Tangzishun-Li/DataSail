@@ -36,6 +36,7 @@ export default function Mapping({ data, mode, columns, onChange }: {
   onChange: (columns: ImportColumn[]) => void
 }) {
   const [offset, setOffset] = useState(0)
+  const [swapNotice, setSwapNotice] = useState('')
   const problemRow = useRef<HTMLDivElement>(null)
   const first = Math.min(offset, Math.max(0, Math.floor((columns.length - 1) / pageSize) * pageSize))
   const custom = mode === 'custom'
@@ -56,11 +57,16 @@ export default function Mapping({ data, mode, columns, onChange }: {
   }
 
   function update(position: number, patch: Partial<ImportColumn>) {
+    setSwapNotice('')
     onChange(columns.map((item, i) => i === position ? { ...item, ...patch } : item))
   }
 
   function assign(position: number, index: number) {
     const previous = columns[position]
+    const other = columns.find((item, i) => i !== position && item.index === index)
+    setSwapNotice(other && previous.index >= 0
+      ? `已交换两列。「${previous.target}」改用 ${letter(index)} 列，「${other.target}」改用 ${letter(previous.index)} 列。`
+      : '')
     onChange(columns.map((item, i) => {
       if (i === position) return { ...item, index, source: data.headers[index] }
       if (item.index === index) return { ...item, index: previous.index, source: previous.index < 0 ? item.source : previous.source }
@@ -69,6 +75,7 @@ export default function Mapping({ data, mode, columns, onChange }: {
   }
 
   function add(indices: number[]) {
+    setSwapNotice('')
     const defaults = suggestColumns(data.headers, 'custom')
     const extra = indices.slice(0, maxColumns - columns.length).map(i => defaults[i])
     setOffset(Math.floor(columns.length / pageSize) * pageSize)
@@ -89,10 +96,11 @@ export default function Mapping({ data, mode, columns, onChange }: {
                 <button className="btn" onClick={() => add(remaining)}>{columns.length + remaining.length > maxColumns ? '补至 512 列' : '全选'}</button>
               </>
             )}
-            {!!columns.length && <button className="btn btn-ghost" onClick={() => { setOffset(0); onChange([]) }}>清空选择</button>}
+            {!!columns.length && <button className="btn btn-ghost" onClick={() => { setOffset(0); setSwapNotice(''); onChange([]) }}>清空选择</button>}
           </div>
         ) : <span className="text-xs text-(--text-2)">销量 × 单价，按商品汇总</span>}
       </div>
+      {swapNotice && <p role="status" className="mb-2 break-words text-xs text-(--text-info)">{swapNotice}</p>}
       {issue && (
         <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-(--warn-soft) px-3 py-2 text-(--text-warn)">
           <p role="alert" className="min-w-0 flex-1 break-words">{issue.message}</p>
@@ -126,7 +134,7 @@ export default function Mapping({ data, mode, columns, onChange }: {
                     placeholder="流程字段名" onChange={e => update(pos, { target: e.target.value })} />
                   <Choice label={`${target}的数据类型`} value={kind} options={Object.keys(kinds)} optionLabels={kinds}
                     onChange={(kind: ImportColumn['kind']) => update(pos, { kind })} />
-                  <button className="btn btn-ghost p-1.5" aria-label={`移除${target}`} title="移除这列" onClick={() => onChange(columns.filter((_, i) => i !== pos))}>
+                  <button className="btn btn-ghost p-1.5" aria-label={`移除${target}`} title="移除这列" onClick={() => { setSwapNotice(''); onChange(columns.filter((_, i) => i !== pos)) }}>
                     <Icon name="close" />
                   </button>
                 </>

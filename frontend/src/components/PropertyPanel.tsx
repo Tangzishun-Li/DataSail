@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Edge, Node } from '@xyflow/react'
 import { dataSourceApi, filesApi, flowApi } from '../api/client'
@@ -15,7 +15,8 @@ import { Modal, MultiSelect, Segmented, Select, Toggle } from './ui'
 import { Skeleton } from '../lib/motion'
 import { NodeIcon, nodeAccent } from './FlowNodeCard'
 import { ImportOverlay } from './ImportEntry'
-import type { ImportConfig } from '../lib/fileImport'
+import { ReuseFileContext } from './ReuseFileDialog'
+import { getReusableFileConfig, type ImportConfig } from '../lib/fileImport'
 
 interface Props {
   nodes: Node[]
@@ -2138,7 +2139,7 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
 
           {nodeType === 'csv_source' && <CsvSourceEditor cfg={cfg} patchCfg={patchCfg} />}
 
-          {nodeType === 'excel_source' && <ExcelSourceEditor key={node?.id} cfg={cfg} patchCfg={patchCfg} />}
+          {nodeType === 'excel_source' && node && <ExcelSourceEditor key={node.id} nodeId={node.id} cfg={cfg} patchCfg={patchCfg} />}
 
           {nodeType === 'form_source' && <FormSourceEditor cfg={cfg} patchCfg={patchCfg} />}
 
@@ -4242,8 +4243,9 @@ function CsvSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg
 
 /* ---------- Excel/CSV 文件数据节点（Run 13） ---------- */
 
-function ExcelSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void }) {
+function ExcelSourceEditor({ nodeId, cfg, patchCfg }: { nodeId: string; cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void }) {
   const fileRef = useRef<HTMLInputElement>(null)
+  const onReuse = useContext(ReuseFileContext)
   const [editingImport, setEditingImport] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadErr, setUploadErr] = useState('')
@@ -4252,6 +4254,13 @@ function ExcelSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchC
 
   const fileId = cfg.file_id ?? null
   const sheet = cfg.sheet ?? ''
+  const reusable = onReuse && getReusableFileConfig({ id: nodeId, type: 'excel_source', config: cfg, label: '' })
+  const reuseButton = onReuse && reusable && (
+    <button type="button" className="btn w-full justify-center gap-2" disabled={uploading} onClick={() => onReuse(nodeId)}
+      title="只更换此节点使用的表格，保留后续步骤，原文件不变">
+      换表复用
+    </button>
+  )
 
   if (cfg.import_spec && Array.isArray(cfg.import_spec.columns)) {
     const config = cfg as ImportConfig
@@ -4273,12 +4282,15 @@ function ExcelSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchC
             ))}
           </div>
         </Field>
-        <button type="button" className="btn btn-primary w-full justify-center" onClick={() => setEditingImport(true)}>
-          调整映射与修正
-        </button>
+        <div className="flex flex-wrap items-center gap-2 [&>button]:flex-1 [&>button]:whitespace-nowrap">
+          <button type="button" className="btn btn-primary justify-center" onClick={() => setEditingImport(true)}>
+            调整映射与修正
+          </button>
+          {reuseButton}
+        </div>
         <p className="text-xs leading-5 text-(--text-2)">
           {!!fixes?.length && `已修正 ${fixes.length} 个单元格。`}
-          可以在这里换一张表，保留后续节点。修正只保存在流程里，原文件保持不变。
+          映射和修正只保存在流程中。换表复用会保存草稿，保留后续节点和共享原文件。
         </p>
         {editingImport && (
           <ImportOverlay
@@ -4343,7 +4355,8 @@ function ExcelSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchC
           }}
         />
         <div className="flex gap-1.5">
-          <button onClick={() => fileRef.current?.click()} disabled={uploading} className="btn flex-1 justify-center !text-[11px]">
+          <button onClick={() => fileRef.current?.click()} disabled={uploading} className="btn flex-1 justify-center !text-[11px]"
+            title={reusable ? '直接上传并使用新文件。若要先对照原表头，请选择下方的「换表复用」。' : undefined}>
             {uploading ? '上传中…' : cfg.filename ? '更换文件' : '上传文件'}
           </button>
           {fileId && (
@@ -4366,6 +4379,12 @@ function ExcelSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchC
           </div>
         )}
         <div className="mt-1 hint">支持 .xlsx / .xlsm / .csv，单个文件最多 10 MB。</div>
+        {reusable && (
+          <div className="mt-2 space-y-1.5">
+            {reuseButton}
+            <p className="hint">按原表头匹配新表，确认映射后保存草稿。共享原文件不变。</p>
+          </div>
+        )}
         <button type="button" className="btn mt-2 w-full justify-center" disabled={uploading} onClick={() => setEditingImport(true)}>
           选择文件并映射字段
         </button>

@@ -5,7 +5,8 @@ import { ActionSheet } from '../components/ActionSheet'
 import { BatchActionBar } from '../components/BatchActionBar'
 import { CardGrid } from '../components/CardGrid'
 import EmptyState from '../components/EmptyState'
-import ImportEntry from '../components/ImportEntry'
+import ImportEntry, { ImportOverlay } from '../components/ImportEntry'
+import { FlowActions, FlowScopeSwitch, inFlowScope, type FlowScope } from './flow/FlowShortcuts'
 import FlowStatsDrawer from '../components/FlowStatsDrawer'
 import { MobilePageHeader } from '../components/MobilePageHeader'
 import ShareDialog from '../components/ShareDialog'
@@ -17,7 +18,7 @@ import { copyText } from '../lib/clipboard'
 import { flowSummary, formatTime } from '../lib/format'
 import { useMediaQuery } from '../lib/mobile'
 import { parseServerTime } from '../lib/time'
-import { Skeleton, Stagger, useCountUp } from '../lib/motion'
+import { Skeleton, Stagger } from '../lib/motion'
 import { getFlowsView, getPageSize, setFlowsView, type FlowsViewPref } from '../lib/prefs'
 import { toast } from '../lib/toast'
 import { bindTemplateDatasource, getTemplate } from '../lib/templates'
@@ -148,20 +149,20 @@ function FlowSortBar({ sort, onToggle }: { sort: FlowSortState; onToggle: (k: Fl
 }
 
 
-/** 流程卡片图标：统一品牌渐变（accent → violet）小方片 + 流程线框 */
+/** 流程卡片图标 */
 function FlowCardIcon({ dimmed }: { dimmed?: boolean }) {
   return (
     <div
       aria-hidden="true"
-      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[linear-gradient(135deg,var(--accent)_0%,#8b5cf6_100%)] shadow-[0_2px_10px_rgba(59,130,246,0.35)] transition-opacity duration-200 ${
+      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-(--accent-soft) text-(--text-info) transition-opacity duration-200 ${
         dimmed ? 'opacity-50' : ''
       } motion-reduce:transition-none`}
     >
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-        <circle cx="4" cy="4" r="1.8" stroke="white" strokeWidth="1.4" />
-        <rect x="9.4" y="2.6" width="4.6" height="3.4" rx="1.1" stroke="white" strokeWidth="1.3" />
-        <path d="M5.8 4h3.6M4 5.8v4.4a1.8 1.8 0 001.8 1.8h3.6" stroke="white" strokeWidth="1.3" strokeLinecap="round" />
-        <circle cx="9.4" cy="12" r="1.8" stroke="white" strokeWidth="1.4" />
+        <circle cx="4" cy="4" r="1.8" stroke="currentColor" strokeWidth="1.4" />
+        <rect x="9.4" y="2.6" width="4.6" height="3.4" rx="1.1" stroke="currentColor" strokeWidth="1.3" />
+        <path d="M5.8 4h3.6M4 5.8v4.4a1.8 1.8 0 001.8 1.8h3.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+        <circle cx="9.4" cy="12" r="1.8" stroke="currentColor" strokeWidth="1.4" />
       </svg>
     </div>
   )
@@ -170,7 +171,7 @@ function FlowCardIcon({ dimmed }: { dimmed?: boolean }) {
 /** 加载骨架屏（T3 <Skeleton> shimmer）：与新版卡片布局对齐 */
 function FlowsGridSkeleton({ count = 6 }: { count?: number }) {
   return (
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" data-testid="skeleton" role="status" aria-busy="true" aria-label="加载中">
+    <div className="grid gap-3 md:grid-cols-[repeat(auto-fill,minmax(min(100%,315px),1fr))]" data-testid="skeleton" role="status" aria-busy="true" aria-label="加载中">
       {Array.from({ length: count }).map((_, i) => (
         <div key={i} className="card rounded-[14px]! p-4">
           <div className="flex items-start gap-3">
@@ -249,13 +250,18 @@ export default function FlowsPage() {
   const [loadError, setLoadError] = useState('')
   const [msg, setMsg] = useState('')
   const [creating, setCreating] = useState(false)
+  const [importTable, setImportTable] = useState(false)
+  const [expandedFilters, setExpandedFilters] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [name, setName] = useState('')
   const [template, setTemplate] = useState<CreateTemplate>('blank')
   const [busy, setBusy] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
-  /** Run35-E：流程列表排序（纯前端内存态；点击循环 升序→降序→取消，null=未排序恢复默认=星标置顶+原顺序） */
+  // 三个在用视图共用一次列表请求。仅切换到归档、回收站时重取数据。
+  const collection = filter === 'archived' || filter === 'trash' ? filter : 'active'
+  const requestId = useRef(0)
+  /** 自定义排序保留星标置顶，未指定时按最近编辑倒序。 */
   const [sort, setSort] = useState<FlowSortState>(null)
   const onFlowSortToggle = (key: FlowSortKey) => {
     setSort((s) => {
@@ -354,43 +360,60 @@ export default function FlowsPage() {
   /* M3 移动形态：渲染层分叉开关（<768px 工具栏折叠双钮 + 卡网格 + ActionSheet；桌面渲染路径零改动）。
      sheetFlow=点中的流程（ActionSheet 复用 menuItemsFor 单一数据源）；moreOpen=页头「更多」菜单 */
   const isMobile = useMediaQuery('(max-width: 767px)')
+  const narrowTable = useMediaQuery('(max-width: 1279px)')
   const [sheetFlow, setSheetFlow] = useState<FlowItem | null>(null)
   const [moreOpen, setMoreOpen] = useState(false)
 
   const load = useCallback(async () => {
+    const id = ++requestId.current
     setLoading(true)
     setLoadError('')
     try {
-      // H6：回收站视图走 trash=1（软删除，deleted_at 倒序）
-      setFlows(await flowApi.list(filter === 'archived', filter === 'trash'))
+      const items = await flowApi.list(collection === 'archived', collection === 'trash')
+      if (id === requestId.current) setFlows(items)
     } catch (err: any) {
-      toast.error(err.message)
-      setLoadError(err.message)
-      setError(err.message)
+      if (id !== requestId.current) return
+      setLoadError(err.message || '暂时无法获取流程')
       if (err instanceof ApiError && err.status === 401) {
         clearToken()
         navigate('/login')
       }
     } finally {
-      setLoading(false)
+      if (id === requestId.current) setLoading(false)
     }
-  }, [filter, navigate])
+  }, [collection, navigate])
 
   useEffect(() => {
+    setFlows([])
     load()
+    return () => { requestId.current += 1 }
   }, [load])
 
-  /* F8 工作台「新建流程」→ /flows?new=1：自动打开新建弹窗（处理完即清参数，避免刷新重复弹） */
   const location = useLocation()
-  const [searchParams] = useSearchParams()
-  const handledNewRef = useRef(false)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const show = searchParams.get('show')
+  const scope: FlowScope = collection === 'active' && (show === 'reusable' || show === 'starred') ? show : 'all'
+  const changeScope = (value: FlowScope) => {
+    const params = new URLSearchParams(searchParams)
+    if (value === 'all') params.delete('show')
+    else params.set('show', value)
+    setSearchParams(params, { replace: true })
+  }
+  // 快捷命令只消费当前导航一次，同时出现时优先打开表格向导。
+  const handledAction = useRef<string | null>(null)
   useEffect(() => {
-    if (searchParams.get('new') === '1' && !handledNewRef.current) {
-      handledNewRef.current = true
-      setCreating(true)
-      navigate(location.pathname, { replace: true })
-    }
-  }, [searchParams, location.pathname, navigate])
+    const table = searchParams.get('import') === 'table'
+    const create = searchParams.get('new') === '1'
+    if ((!table && !create) || handledAction.current === location.key) return
+    handledAction.current = location.key
+    setPickerOpen(false)
+    setCreating(!table)
+    setImportTable(table)
+    const params = new URLSearchParams(searchParams)
+    if (table) params.delete('import')
+    if (create) params.delete('new')
+    setSearchParams(params, { replace: true })
+  }, [searchParams, location.key, setSearchParams])
 
   const createFlow = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -662,16 +685,18 @@ export default function FlowsPage() {
     { key: 'delete', label: '删除…', danger: true, onClick: () => setDeleting(f) },
   ]
 
-  /** 搜索 + 已发布/草稿筛选的中间集——状态筛选/标签聚合/排序都在其后叠加（保证标签聚合与状态计数反映搜索收窄） */
-  const searched = useMemo(() => {
+  // 先应用发布状态和搜索，快捷筛选的计数随关键词一起更新。
+  const matches = useMemo(() => {
     const q = debouncedQuery.trim().toLowerCase()
     return flows.filter((f) => {
       if (filter === 'published' && !f.current_version) return false
       if (filter === 'draft' && f.current_version) return false
       if (!q) return true
-      return f.name.toLowerCase().includes(q) || (f.description || '').toLowerCase().includes(q)
+      return f.name.toLowerCase().includes(q) || (f.description || '').toLowerCase().includes(q) ||
+        (f.tags ?? []).some((tag) => tag.toLowerCase().includes(q))
     })
   }, [flows, debouncedQuery, filter])
+  const searched = useMemo(() => matches.filter((f) => inFlowScope(f, scope)), [matches, scope])
 
   /** Run56-B：上次运行状态筛选——客户端基于 last_run_status 过滤（后端 list 已返回）；「从未运行」= 无任何运行记录；回收站忽略 */
   const statusFiltered = useMemo(() => {
@@ -684,8 +709,7 @@ export default function FlowsPage() {
   const filtered = useMemo(() => {
     // H6：回收站保持服务端 deleted_at 倒序（星标/更新时间语义不适用）
     if (filter === 'trash') return statusFiltered
-    // F9：星标置顶 + Run35-E 排序——星标组恒排前，组内按所选维度排序；未激活时保持默认
-    // （星标内 updated_at 倒序、未星标原顺序）；Array.sort 稳定 → 等值保持原顺序
+    // 星标置顶，默认按最近编辑倒序，时间相同保留后端顺序。
     return [...statusFiltered].sort((a, b) => {
       if (a.starred !== b.starred) return a.starred ? -1 : 1
       if (sort) {
@@ -704,8 +728,7 @@ export default function FlowsPage() {
             : String(va).localeCompare(String(vb), 'zh-CN')
         return cmp * sign
       }
-      if (a.starred) return (b.updated_at || '').localeCompare(a.updated_at || '')
-      return 0
+      return (b.updated_at || '').localeCompare(a.updated_at || '')
     })
   }, [statusFiltered, filter, sort])
 
@@ -715,7 +738,7 @@ export default function FlowsPage() {
     for (const f of searched) {
       const s = f.last_run_status
       if (s === 'ok' || s === 'error' || s === 'rate_limited' || s === 'cancelled') counts[s] += 1
-      else counts.never += 1
+      else if (s == null) counts.never += 1
     }
     return counts
   }, [searched])
@@ -748,7 +771,7 @@ export default function FlowsPage() {
   const totalPages = Math.max(1, Math.ceil(visible.length / pageSize))
   useEffect(() => {
     setPage(1)
-  }, [query, filter, tagFilter, runFilter])
+  }, [query, filter, scope, tagFilter, runFilter, sort])
   useEffect(() => {
     if (page > totalPages) setPage(totalPages)
   }, [page, totalPages])
@@ -985,12 +1008,21 @@ export default function FlowsPage() {
   }
 
   const publishedCount = flows.filter((f) => f.current_version).length
-  const archivedCount = flows.filter((f) => f.archived).length
-  /** T3 useCountUp：流程总数 0→N 滚动（prefers-reduced-motion 时直出终值） */
-  const totalCount = useCountUp(flows.length, { duration: 600 })
+  const clearFilters = () => {
+    setQuery('')
+    setDebouncedQuery('')
+    setTagFilter(new Set())
+    setRunFilter('all')
+    if (collection === 'active') {
+      setFilter('all')
+      if (scope !== 'all') changeScope('all')
+    }
+  }
+  const extraFilterCount = tagFilter.size + Number(runFilter !== 'all') + Number(Boolean(sort))
 
   return (
     <div className="mx-auto max-w-6xl p-6 max-md:p-3">
+      {importTable && <ImportOverlay onClose={() => setImportTable(false)} />}
       {/* 流程包和表格分开导入。文件选择器在桌面和移动端共用。 */}
       <input
         ref={importRef}
@@ -1006,7 +1038,7 @@ export default function FlowsPage() {
         <>
           <MobilePageHeader
             title="流程"
-            subtitle="节点编排数据流，发布为开放 API"
+            subtitle={loading ? '正在加载…' : loadError ? undefined : `${flows.length} 个流程`}
             actions={
               <>
                 <ImportEntry compact />
@@ -1037,7 +1069,7 @@ export default function FlowsPage() {
             <input
               inputMode="search"
               aria-label="搜索流程"
-              placeholder="搜索流程…"
+              placeholder="搜索名称、描述或标签"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               style={{ fontSize: 16 }}
@@ -1048,15 +1080,19 @@ export default function FlowsPage() {
       ) : (
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold text-[var(--text)]">流程</h1>
-          <p className="mt-0.5 text-xs text-[var(--text-3)]">从表格或数据库出发，在画布上处理数据并发布 API</p>
+          <h1 className="text-lg font-bold text-(--text)">流程</h1>
+          <p className="mt-1 text-xs text-(--text-2)" aria-live="polite">
+            {loading ? '正在加载流程…' : loadError ? '流程列表加载失败' : collection === 'active'
+              ? `${flows.length} 个流程 · ${publishedCount} 已发布 · ${flows.length - publishedCount} 草稿`
+              : `${collection === 'trash' ? '回收站' : '已归档'} · ${flows.length} 个流程`}
+          </p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <Menu
             label="更多操作"
             width={186}
             items={[
-              { key: 'package', label: importing ? '正在导入…' : '导入流程包 (.json)', disabled: importing, onClick: () => importRef.current?.click() },
+              { key: 'package', label: importing ? '正在导入…' : '导入JSON 流程包', disabled: importing, onClick: () => importRef.current?.click() },
               { key: 'shares', label: '分享管理', onClick: () => setSharesOpen(true) },
               { key: 'notify', label: subCount ? `通知订阅 (${subCount})` : '通知订阅', disabled: subBusy, onClick: openSubDialog },
             ]}
@@ -1078,40 +1114,29 @@ export default function FlowsPage() {
       </div>
       )}
 
-      {/* 统计 + 筛选 + 搜索。M3：手机隐藏视图切换（强制卡片形态）与搜索框（已上移页头横条） */}
-      <div className="mb-4 flex flex-wrap items-center gap-3 max-md:mb-3">
-        <div className="flex items-center gap-1.5">
-          <span className="badge tnum">{totalCount} 个流程</span>
-          <span className="badge badge-blue tnum">{publishedCount} 已发布</span>
-          <span className="badge badge-amber tnum">{flows.length - publishedCount} 草稿</span>
-          {archivedCount > 0 && <span className="badge tnum">{archivedCount} 已归档</span>}
-        </div>
-        <div className="ml-auto flex flex-wrap items-center gap-2">
-          {/* Run27-C：视图切换（卡片网格 / 表格列表），localStorage 持久化，刷新保持；手机隐藏（恒卡片形态） */}
-          {!isMobile && (
-          <Segmented<FlowsViewPref>
-            value={view}
-            onChange={changeView}
-            options={[
-              { value: 'card', label: '卡片' },
-              { value: 'list', label: '列表' },
-            ]}
-            testIdPrefix="flows-view"
-          />
-          )}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 max-md:mt-2">
+        <div className="min-w-0 overflow-x-auto">
           <Segmented<Filter>
             value={filter}
-            onChange={setFilter}
+            onChange={(value) => {
+              if (value === 'trash' || value === 'archived') {
+                if (scope !== 'all') changeScope('all')
+                setTagFilter(new Set())
+                setRunFilter('all')
+              }
+              setFilter(value)
+            }}
             testIdPrefix="flows-filter"
             options={[
               { value: 'all', label: '全部' },
               { value: 'published', label: '已发布' },
               { value: 'draft', label: '草稿' },
-              { value: 'archived', label: `归档${archivedCount ? ` ${archivedCount}` : ''}` },
-              // H6：回收站（软删除可恢复）
+              { value: 'archived', label: '归档' },
               { value: 'trash', label: '回收站' },
             ]}
           />
+        </div>
+        <div className="ml-auto flex flex-wrap items-center gap-2 max-md:hidden">
           <div className="relative max-md:hidden">
             <svg
               aria-hidden="true"
@@ -1125,8 +1150,9 @@ export default function FlowsPage() {
               <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
             </svg>
             <input
-              className={`input w-44 pl-7 ${query ? 'pr-7' : ''}`}
-              placeholder="搜索流程…"
+              className={`input w-52 pl-7! ${query ? 'pr-7' : ''}`}
+              aria-label="搜索流程"
+              placeholder="名称、描述或标签"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -1144,15 +1170,50 @@ export default function FlowsPage() {
               </button>
             )}
           </div>
+          {!isMobile && (
+          <Segmented<FlowsViewPref>
+            value={view}
+            onChange={changeView}
+            options={[
+              { value: 'card', label: '卡片' },
+              { value: 'list', label: '列表' },
+            ]}
+            testIdPrefix="flows-view"
+          />
+          )}
         </div>
       </div>
 
-      {/* Run35-E：排序条——三态循环（升序→降序→取消）；回收站保持服务端删除时间序，不展示 */}
-      {filter !== 'trash' && <FlowSortBar sort={sort} onToggle={onFlowSortToggle} />}
-
+      {filter !== 'trash' && flows.length > 0 && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-(--border)">
+          {collection === 'active' && (
+            <FlowScopeSwitch flows={matches} scope={scope} onChange={changeScope} firstLabel="全部流程" />
+          )}
+          <div className="ml-auto flex min-h-9 items-center gap-3 text-xs text-(--text-2)">
+            {visible.length !== flows.length && <span aria-live="polite">找到 {visible.length} 个</span>}
+            {(query || tagFilter.size > 0 || runFilter !== 'all' || scope !== 'all') && (
+              <button type="button" onClick={clearFilters} className="hover:text-(--text)">清除筛选</button>
+            )}
+            <button
+              type="button"
+              aria-expanded={expandedFilters}
+              onClick={() => setExpandedFilters((open) => !open)}
+              className="inline-flex items-center gap-1 py-2 hover:text-(--text)"
+            >
+              排序与筛选{extraFilterCount > 0 && ` (${extraFilterCount})`}
+              <svg aria-hidden width="12" height="12" viewBox="0 0 16 16" className={expandedFilters ? 'rotate-180' : ''}>
+                <path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      )}
+      {filter !== 'trash' && expandedFilters && (
+        <FlowSortBar sort={sort} onToggle={onFlowSortToggle} />
+      )}
       {/* Run56-B：上次运行状态筛选条——状态选项 + 计数（基于搜索后集合）；「全部」一键清除；与搜索/标签/排序/星标 AND 叠加；
           回收站不展示（行内无运行状态）；计数为 0 的选项隐藏（已选中的保留可点掉） */}
-      {filter !== 'trash' && (
+      {filter !== 'trash' && expandedFilters && (
         <div className="mb-4 flex flex-wrap items-center gap-1.5" data-testid="flow-run-filter-bar">
           <span className="mr-0.5 text-[11px] text-[var(--text-3)]">上次运行</span>
           <button
@@ -1178,7 +1239,7 @@ export default function FlowsPage() {
               <button
                 key={value}
                 type="button"
-                onClick={() => setRunFilter(value)}
+                onClick={() => setRunFilter(active ? 'all' : value)}
                 data-testid={`flow-run-filter-${value}`}
                 aria-pressed={active}
                 title={active ? `取消「${label}」筛选` : `只看上次运行「${label}」的流程`}
@@ -1197,7 +1258,7 @@ export default function FlowsPage() {
       )}
 
       {/* Run31-D：标签筛选条——从当前可见流程聚合（含计数），「全部」清空；与搜索/视图切换/星标并存 */}
-      {filter !== 'trash' && barTags.length > 0 && (
+      {filter !== 'trash' && expandedFilters && barTags.length > 0 && (
         <div className="mb-4 flex flex-wrap items-center gap-1.5" data-testid="flow-tag-filter-bar">
           <span className="mr-0.5 text-[11px] text-[var(--text-3)]">标签</span>
           <button
@@ -1392,10 +1453,11 @@ export default function FlowsPage() {
         </div>
       )}
 
+      {loadError && flows.length > 0 && <LoadError compact message={`刷新失败，仍显示上次加载的流程。${loadError}`} onRetry={load} />}
       {loading && flows.length === 0 ? (
-        view === 'list' ? <FlowsListSkeleton count={8} /> : <FlowsGridSkeleton count={6} />
+        !isMobile && view === 'list' ? <FlowsListSkeleton count={6} /> : <FlowsGridSkeleton count={isMobile ? 3 : 6} />
       ) : loadError && flows.length === 0 ? (
-        <LoadError message={`流程列表加载失败：${loadError}`} onRetry={load} />
+        <LoadError message={`流程列表加载失败，${loadError}`} onRetry={load} />
       ) : flows.length === 0 ? (
         filter === 'trash' ? (
           <EmptyState title="回收站是空的" description="删除的流程会先移入回收站，可随时恢复；彻底删除后不可找回" />
@@ -1424,38 +1486,27 @@ export default function FlowsPage() {
           <EmptyState
             dataTestId="flows-empty"
             title="还没有流程"
-            description="选择自己的表格，也可以从模板或空白流程开始。"
-            action={
-              <button onClick={() => setPickerOpen(true)} className="btn btn-primary" data-testid="btn-create-from-template">
-                从模板新建
-              </button>
-            }
+            description="导入 Excel 或 CSV，选好字段并保存流程。下次可以直接换表复用。"
+            action={<ImportEntry />}
             secondaryAction={
-              <button onClick={() => setCreating(true)} className="btn" data-testid="btn-create-flow">
-                新建流程
-              </button>
+              <div className="flex flex-wrap justify-center gap-2">
+                <button onClick={() => setPickerOpen(true)} className="btn" data-testid="btn-create-from-template">从模板新建</button>
+                <button onClick={() => setCreating(true)} className="btn" data-testid="btn-create-flow">新建流程</button>
+              </div>
             }
           />
         )
       ) : visible.length === 0 ? (
         <EmptyState
-          title="没有匹配的流程"
-          description={
-            tagFilter.size > 0
-              ? '当前标签筛选下没有流程：换一批标签，或清除标签筛选试试'
-              : runFilter !== 'all'
-                ? '当前「上次运行」筛选下没有流程：换个状态，或清除筛选试试'
-                : '换个关键词，或切换筛选条件试试'
-          }
+          title={scope === 'reusable' ? '没有符合条件的可换表流程' : scope === 'starred' ? '没有符合条件的星标流程' : '没有匹配的流程'}
+          description={scope === 'reusable'
+            ? '可换表流程需要包含支持替换的文件来源。可以清除筛选，或导入新表格。'
+            : scope === 'starred'
+              ? '点击流程名旁的星标，把常用流程放到这里。'
+              : '试试其他关键词，或清除已有筛选条件。'}
+          secondaryAction={scope === 'reusable' ? <ImportEntry /> : undefined}
           action={
-            <button
-              onClick={() => {
-                setQuery('')
-                setTagFilter(new Set())
-                setRunFilter('all')
-              }}
-              className="btn"
-            >
+            <button onClick={clearFilters} className="btn">
               清除搜索与筛选
             </button>
           }
@@ -1494,7 +1545,7 @@ export default function FlowsPage() {
                 key={f.id}
                 onClick={() => (selected.size > 0 ? toggleSelect(f.id) : navigate(`/flows/${f.id}`))}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (e.target === e.currentTarget && e.key === 'Enter') {
                     if (selected.size > 0) toggleSelect(f.id)
                     else navigate(`/flows/${f.id}`)
                   }
@@ -1561,7 +1612,12 @@ export default function FlowsPage() {
                     <p className="mt-1 line-clamp-1 text-xs leading-snug text-[var(--text-3)]">{flowSummary(f.description, f.node_count)}</p>
                   </div>
                 </div>
-                {/* 底部信息行：最近运行（可点跳监控）+ 更新时间 + ⋯ 更多 */}
+                {selected.size === 0 && (
+                  <div className="mt-2 flex justify-end">
+                    <FlowActions flow={f} mobile />
+                  </div>
+                )}
+                {/* 运行记录和更新时间 */}
                 <div className="mt-2.5 flex items-center gap-2 border-t border-[var(--border)] pt-2 text-[11px] text-[var(--text-3)]">
                   {f.last_run_at ? (
                     <button
@@ -1606,8 +1662,8 @@ export default function FlowsPage() {
         /* Run27-C：表格列表视图——勾选 | 名称（星标/归档/草稿-已发布徽标）| 版本 | 上次运行（N3）| 更新时间 | 操作。
            行点击语义与卡片一致（K1）：有选中时切换勾选防误导航，无选中时打开流程；
            行内交互（勾选/星标/上次运行/操作）均 stopPropagation 互不干扰。 */
-        <div className="card overflow-x-clip rounded-[14px]! p-0" data-testid="flows-list">
-          <table className="tbl">
+        <div className="card rounded-[14px]! p-0 max-xl:overflow-x-auto" data-testid="flows-list">
+          <table className="tbl min-w-[865px] table-fixed">
             <thead>
               <tr>
                 <th className="w-10">
@@ -1627,7 +1683,7 @@ export default function FlowsPage() {
                 <th className="w-20">版本</th>
                 <th className="w-52">上次运行</th>
                 <th className="w-36">更新时间</th>
-                <th className="w-44 text-right">操作</th>
+                <th className="w-52 text-right">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -1799,30 +1855,20 @@ export default function FlowsPage() {
                     </td>
                     <td>
                       <div className="flex items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            navigate(`/flows/${f.id}`)
-                          }}
-                          className="btn px-2 py-1 text-[11px]"
-                          title="打开流程编辑器"
-                          data-testid={`flow-open-${f.id}`}
-                        >
-                          编辑
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setSharing(f)
-                          }}
-                          className="btn px-2 py-1 text-[11px]"
-                          title="管理分享链接"
-                        >
-                          分享
-                        </button>
-                        <Menu items={menuItemsFor(f)} />
+                        {selected.size === 0 && <FlowActions flow={f} />}
+                        {narrowTable ? (
+                          <button
+                            type="button"
+                            className="btn min-h-8 shrink-0 px-2!"
+                            aria-label={`更多操作 · ${f.name}`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setSheetFlow(f)
+                            }}
+                          >
+                            ⋯
+                          </button>
+                        ) : <Menu items={menuItemsFor(f)} />}
                       </div>
                     </td>
                   </tr>
@@ -1841,7 +1887,7 @@ export default function FlowsPage() {
           key={flows.map((f) => f.id).join(',')}
           delay={30}
           variant="slide-up"
-          className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 [&>div:has(.ds-pop)]:z-20"
+          className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,315px),1fr))] gap-3 [&>div:has(.ds-pop)]:z-20"
         >
           {paged.map((f) =>
             filter === 'trash' ? (
@@ -1892,7 +1938,7 @@ export default function FlowsPage() {
               key={f.id}
               onClick={() => (selected.size > 0 ? toggleSelect(f.id) : navigate(`/flows/${f.id}`))}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
+                if (e.target === e.currentTarget && e.key === 'Enter') {
                   if (selected.size > 0) toggleSelect(f.id)
                   else navigate(`/flows/${f.id}`)
                 }
@@ -1916,7 +1962,6 @@ export default function FlowsPage() {
                   data-testid={`flow-check-${f.id}`}
                   className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[var(--accent)]"
                 />
-                <FlowCardIcon dimmed={f.archived} />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
                     <Link
@@ -1957,8 +2002,7 @@ export default function FlowsPage() {
                           {f.archived ? '已归档' : f.current_version ? f.current_version : '草稿'}
                         </span>
                       </span>
-                      {/* 行内操作：hover / 键盘聚焦时才淡入 */}
-                      <div className="flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none">
+                      <div className="flex items-center gap-1">
                         {/* H3（A3-2）：⋮ 单入口拆出独立「复制」钮——一键复制为副本免进菜单 */}
                         <button
                           type="button"
@@ -2039,10 +2083,9 @@ export default function FlowsPage() {
                       统计
                     </button>
                   </div>
-                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--text-3)]">
-                    <span className="truncate" title={`创建 ${f.created_at ?? '—'} · 更新 ${f.updated_at ?? '—'}`}>
-                      创建 {formatTime(f.created_at)} · 更新 {formatTime(f.updated_at)}
-
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-(--text-3)">
+                    <span className="truncate" title={`创建 ${formatTime(f.created_at)} · 更新 ${formatTime(f.updated_at)}`}>
+                      更新 {formatTime(f.updated_at)}
                     </span>
                     {f.current_version && !f.archived && (
                       <button
@@ -2053,7 +2096,7 @@ export default function FlowsPage() {
                         className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] transition-all duration-150 motion-reduce:transition-none ${
                           copiedId === f.id
                             ? 'border-[color-mix(in_srgb,var(--ok)_40%,transparent)] bg-[var(--ok-soft)] text-[var(--text-ok)] opacity-100'
-                            : 'border-[var(--border)] bg-[var(--bg2)] text-[var(--text-3)] opacity-0 hover:text-[var(--text)] group-hover:opacity-100 focus-visible:opacity-100'
+                            : 'border-[var(--border)] bg-[var(--bg2)] text-[var(--text-3)] hover:text-[var(--text)]'
                         }`}
                         title="复制开放端口调用地址"
                       >
@@ -2063,6 +2106,11 @@ export default function FlowsPage() {
                   </div>
                 </div>
               </div>
+              {selected.size === 0 && (
+                <div className="mt-auto flex justify-end pt-3">
+                  <FlowActions flow={f} />
+                </div>
+              )}
             </div>
             )
           )}
@@ -2076,7 +2124,7 @@ export default function FlowsPage() {
           title="流程操作"
           onClose={() => setMoreOpen(false)}
           actions={[
-            { label: importing ? '导入中…' : '导入流程包', disabled: importing, onSelect: () => importRef.current?.click() },
+            { label: importing ? '正在导入…' : '导入 JSON 流程包', disabled: importing, onSelect: () => importRef.current?.click() },
             { label: '分享管理', onSelect: () => setSharesOpen(true) },
             { label: '通知订阅', disabled: subBusy, onSelect: openSubDialog },
             { label: '从模板新建', onSelect: () => setPickerOpen(true) },

@@ -1,14 +1,16 @@
 // H1：全局 ⌘K 命令面板（AFFiNE 借鉴）——搜索节点 / 跳转页面 / 执行命令一个输入框搞定
 // 复用 components/ui.tsx Modal（title 缺省时无标题栏）+ index.css 令牌样式与 kbd（index.css:231）
 // 交互：输入即过滤（按 流程/节点/导航/命令 四段分组）· ↑↓ 选择 · Enter 执行 · Esc 关闭 · 焦点自动落入输入框
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { Modal } from './ui'
-import { NODE_META, type Flow } from '../types'
+import { NODE_META } from '../types'
 import { toast } from '../lib/toast'
-import { flowApi } from '../api/client'
+import { flowApi, getCurrentOrgId, getMe, type FlowChoice } from '../api/client'
 import { formatTime } from '../lib/format'
+import { applyThemeAndNotify, setThemePref } from '../lib/theme'
+import { publishShortcut, searchShortcut } from '../lib/shortcuts'
 
 /* ---------- 编辑器内让位标志（与 FlowCanvas.nodeSearchActive 同一约定） ----------
  * 面板开启期间 FlowEditorPage 的页面级快捷键（Ctrl+S 保存等）让位；
@@ -39,31 +41,31 @@ export function clearFlowContext(flowId: number) {
 
 /* ---------- 「打开流程」检索：懒加载一次 + 30s 缓存（避免每次弹面板都请求） ---------- */
 const FLOW_LIST_CACHE_TTL = 30_000
-let flowListCache: { flows: Flow[]; at: number } | null = null
+let flowListCache: { scope: string; flows: FlowChoice[]; at: number } | null = null
+
+function currentScope() {
+  const me = getMe()
+  return me ? `${me.id}:${Number(me.is_admin)}:${getCurrentOrgId() ?? 'personal'}` : ''
+}
 
 /* 本地最近打开（localStorage，最多 5 条，按时间倒序去重；不可用时静默降级） */
-interface RecentFlow {
-  id: number
-  name: string
-  at: number
-}
-const RECENT_FLOWS_KEY = 'datasail:recentFlows'
 const RECENT_FLOWS_MAX = 5
 
-function loadRecentFlows(): RecentFlow[] {
+function loadRecentFlows(scope: string): number[] {
   try {
-    const raw = localStorage.getItem(RECENT_FLOWS_KEY)
+    const raw = scope && localStorage.getItem(`datasail:recentFlows:${scope}`)
     if (!raw) return []
     const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.slice(0, RECENT_FLOWS_MAX) : []
+    return Array.isArray(parsed) ? parsed.filter(Number.isSafeInteger).slice(0, RECENT_FLOWS_MAX) : []
   } catch {
     return []
   }
 }
 
-function saveRecentFlows(recents: RecentFlow[]) {
+function saveRecentFlows(scope: string, recents: number[]) {
   try {
-    localStorage.setItem(RECENT_FLOWS_KEY, JSON.stringify(recents.slice(0, RECENT_FLOWS_MAX)))
+    // 名称始终以本次可见列表为准，浏览器只按账号和空间记住顺序。
+    if (scope) localStorage.setItem(`datasail:recentFlows:${scope}`, JSON.stringify(recents.slice(0, RECENT_FLOWS_MAX)))
   } catch {
     /* localStorage 不可用（隐私模式等）时静默降级 */
   }
@@ -89,7 +91,7 @@ interface CmdEntry {
   run: () => void
 }
 
-const SECTION_ORDER: Section[] = ['节点', '流程', '导航', '命令']
+const SECTION_ORDER: Section[] = ['节点', '命令', '流程', '导航']
 
 export default function CommandPalette({
   navItems,
@@ -104,6 +106,8 @@ export default function CommandPalette({
   const [sel, setSel] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const resultsId = useId()
+  const scope = currentScope()
 
   const inEditor = /^\/flows\/\d+/.test(location.pathname)
 
@@ -122,20 +126,24 @@ export default function CommandPalette({
   }, [])
 
   /* 「打开流程」数据：面板打开即懒加载一次（30s 缓存，避免每次弹面板都请求）；失败静默降级为无结果 */
-  const [flows, setFlows] = useState<Flow[] | null>(null)
+  const [flows, setFlows] = useState<FlowChoice[] | null>(null)
   const [flowsFailed, setFlowsFailed] = useState(false)
-  const [recents, setRecents] = useState<RecentFlow[]>(() => loadRecentFlows())
+  const recents = useMemo(() => loadRecentFlows(scope), [scope])
+  const [reload, setReload] = useState(0)
   useEffect(() => {
-    if (flowListCache && Date.now() - flowListCache.at < FLOW_LIST_CACHE_TTL) {
+    if (scope && flowListCache?.scope === scope && Date.now() - flowListCache.at < FLOW_LIST_CACHE_TTL) {
       setFlows(flowListCache.flows)
       return
     }
+    flowListCache = null
+    setFlows(null)
+    setFlowsFailed(false)
     let alive = true
     flowApi
-      .list()
+      .choices(true)
       .then((data) => {
-        if (!alive) return
-        flowListCache = { flows: data, at: Date.now() }
+        if (!alive || currentScope() !== scope) return
+        flowListCache = { scope, flows: data, at: Date.now() }
         setFlows(data)
       })
       .catch(() => {
@@ -146,7 +154,7 @@ export default function CommandPalette({
     return () => {
       alive = false
     }
-  }, [])
+  }, [scope, reload])
 
   const close = () => {
     commandPaletteActive.current = false
@@ -156,22 +164,18 @@ export default function CommandPalette({
   const q = query.trim().toLowerCase()
 
   /** 打开流程：写入本地最近打开（去重置顶、最多 5 条）后跳转编辑器 */
-  const openFlow = (f: Flow) => {
-    const next = [{ id: f.id, name: f.name, at: Date.now() }, ...recents.filter((r) => r.id !== f.id)].slice(
-      0,
-      RECENT_FLOWS_MAX
-    )
-    saveRecentFlows(next)
-    setRecents(next)
+  const openFlow = (f: FlowChoice) => {
+    if (scope !== currentScope()) return
+    saveRecentFlows(scope, [f.id, ...recents.filter((id) => id !== f.id)])
     navigate(`/flows/${f.id}`)
   }
-  const flowEntry = (f: Flow, recent = false): CmdEntry => ({
+  const flowEntry = (f: FlowChoice, recent = false): CmdEntry => ({
     id: `flow-${f.id}`,
     section: '流程',
     label: f.name,
-    sub: `#${f.id} · 更新于 ${formatTime(f.updated_at)}`,
+    sub: `#${f.id} · ${f.current_version || '草稿'} · ${formatTime(f.updated_at)}`,
     kbd: recent ? '最近' : '↵',
-    hay: `${f.name} ${f.id}`,
+    hay: `${f.name} #${f.id} ${(f.tags ?? []).join(' ')} ${f.description || ''}`,
     run: () => openFlow(f),
   })
 
@@ -199,13 +203,11 @@ export default function CommandPalette({
     if (flows) {
       const sorted = [...flows].sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))
       if (q) {
-        for (const f of sorted) {
-          if (f.name.toLowerCase().includes(q) || String(f.id).includes(q)) list.push(flowEntry(f))
-        }
+        for (const f of sorted) list.push(flowEntry(f))
       } else {
         const seen = new Set<number>()
         for (const r of recents) {
-          const f = sorted.find((x) => x.id === r.id)
+          const f = sorted.find((x) => x.id === r)
           if (f && !seen.has(f.id)) {
             seen.add(f.id)
             list.push(flowEntry(f, true))
@@ -232,6 +234,22 @@ export default function CommandPalette({
     }
     list.push(
       {
+        id: 'cmd-import-table',
+        section: '命令',
+        label: '导入 Excel / CSV',
+        sub: '从本机或文件资产选择表格，映射字段并建立流程',
+        hay: '导入表格 上传文件 数据 xlsx xlsm excel csv 映射字段',
+        run: () => navigate('/flows?import=table'),
+      },
+      {
+        id: 'cmd-reuse-table',
+        section: '命令',
+        label: '换表复用',
+        sub: '选择已有流程，用新表更新草稿',
+        hay: '换表复用 更换表格 换文件 复用流程 日报 更新表格',
+        run: () => navigate('/flows?show=reusable'),
+      },
+      {
         id: 'cmd-new-flow',
         section: '命令',
         label: '新建流程',
@@ -253,7 +271,7 @@ export default function CommandPalette({
               id: 'cmd-publish',
               section: '命令' as Section,
               label: '发布当前流程',
-              kbd: '⌘⇧S',
+              kbd: publishShortcut,
               hay: '发布 上线 publish 流程',
               run: () => window.dispatchEvent(new Event('datasail:publish')),
             },
@@ -262,21 +280,43 @@ export default function CommandPalette({
       {
         id: 'cmd-theme',
         section: '命令',
-        label: '切换明暗主题',
+        label: document.documentElement.dataset.theme === 'dark' ? '切换到浅色主题' : '切换到深色主题',
         kbd: '↵',
-        hay: '主题 明暗 亮色 深色 切换 外观',
-        run: () => toast.info('明暗主题切换将在 H5 主题与设置页落地后开放（当前为占位命令）'),
+        hay: '主题 明暗 亮色 浅色 深色 暗色 夜间 切换 外观 theme',
+        run: () => {
+          const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'
+          setThemePref(next)
+          applyThemeAndNotify(next)
+          toast.success(next === 'dark' ? '已切换到深色主题' : '已切换到浅色主题')
+        },
+      },
+      {
+        id: 'cmd-theme-system',
+        section: '命令',
+        label: '主题跟随系统',
+        hay: '跟随系统 自动 主题 外观 theme',
+        run: () => {
+          setThemePref('system')
+          applyThemeAndNotify('system')
+          toast.success('主题已跟随系统')
+        },
       }
     )
     return list
-  }, [inEditor, navItems, navigate, flows, recents, q])
+  }, [inEditor, navItems, navigate, flows, recents, q, scope])
 
   /* 输入即过滤（命中 label / 类型 / 路径 / 关键字） */
   const filtered = useMemo(
-    () => (q ? entries.filter((e) => e.hay.toLowerCase().includes(q)) : entries),
+    () => {
+      const words = q.split(/\s+/)
+      return entries.filter((e) => {
+        const text = `${e.label} ${e.hay}`.toLowerCase()
+        return words.every((word) => text.includes(word))
+      })
+    },
     [entries, q]
   )
-  /* 按 节点 → 导航 → 命令 分组，空组隐藏 */
+  /* 按显示顺序分组，键盘与鼠标共用同一套索引。 */
   const groups = useMemo(() => {
     const g: { section: Section; items: CmdEntry[] }[] = []
     for (const s of SECTION_ORDER) {
@@ -285,6 +325,7 @@ export default function CommandPalette({
     }
     return g
   }, [filtered])
+  const choices = useMemo(() => groups.flatMap((g) => g.items), [groups])
   /* 平铺行（header/item 交错），供选中索引定位 */
   const rows = useMemo(() => {
     const r: ({ kind: 'header'; section: Section } | { kind: 'item'; entry: CmdEntry; idx: number })[] = []
@@ -308,7 +349,8 @@ export default function CommandPalette({
   }
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    const n = filtered.length
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
+    const n = choices.length
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       setSel((i) => (n ? (i + 1) % n : 0))
@@ -317,7 +359,7 @@ export default function CommandPalette({
       setSel((i) => (n ? (i - 1 + n) % n : 0))
     } else if (e.key === 'Enter') {
       e.preventDefault()
-      const item = filtered[sel]
+      const item = choices[sel]
       if (item) run(item)
     }
     // Escape 关闭由 Modal 的全局 Esc 监听兜底（输入框内同样生效），此处不重复处理
@@ -325,7 +367,7 @@ export default function CommandPalette({
 
   const fc = flowContext.current
   return (
-    <Modal width={640} onClose={onClose}>
+    <Modal width={640} ariaLabel="搜索与快捷操作" onClose={onClose}>
       {/* 搜索行：大输入框 + ⌘K 提示（复用 Modal/Input 令牌样式） */}
       <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-1 pb-3">
         <svg
@@ -347,18 +389,24 @@ export default function CommandPalette({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={onKeyDown}
-          placeholder="搜索流程、节点、跳转页面、执行命令…"
+          placeholder={inEditor ? '搜索节点、流程或操作…' : '搜索流程、页面或操作…'}
+          role="combobox"
+          aria-expanded
+          aria-autocomplete="list"
+          aria-controls={resultsId}
+          aria-activedescendant={choices[sel] ? `${resultsId}-${sel}` : undefined}
           aria-label="命令面板搜索"
           data-testid="cmd-palette-input"
           className="min-w-0 flex-1 bg-transparent text-[14px] text-[var(--text)] outline-none placeholder:text-[var(--text-3)]"
         />
-        <kbd>⌘K</kbd>
+        <kbd className="hidden md:inline">{searchShortcut}</kbd>
+        <button type="button" className="btn btn-ghost md:hidden" onClick={close}>取消</button>
       </div>
       {/* 结果列表：ds-pop 入场 + max-h 内滚动 */}
-      <div ref={listRef} className="ds-pop -mx-1 max-h-[380px] overflow-y-auto px-1 motion-reduce:animate-none">
-        {rows.length === 0 && (
+      <div id={resultsId} role="listbox" aria-label="搜索结果" ref={listRef} className="ds-pop -mx-1 max-h-[min(420px,55dvh)] overflow-y-auto px-1 motion-reduce:animate-none">
+        {rows.length === 0 && flows !== null && !flowsFailed && (
           <div className="px-3 py-10 text-center text-[12px] text-[var(--text-3)]">
-            无匹配结果 · 试试「流程」「监控」「新建」
+            没找到匹配项。可以输入流程名、标签或「换表」试试。
           </div>
         )}
         {rows.map((r) =>
@@ -376,6 +424,9 @@ export default function CommandPalette({
           ) : (
             <button
               key={r.entry.id}
+              id={`${resultsId}-${r.idx}`}
+              role="option"
+              aria-selected={r.idx === sel}
               type="button"
               data-testid="cmd-palette-item"
               data-active={r.idx === sel}
@@ -384,7 +435,7 @@ export default function CommandPalette({
               className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors duration-75 ${
                 r.idx === sel
                   ? 'bg-[color-mix(in_srgb,var(--accent)_14%,transparent)]'
-                  : 'hover:bg-[color-mix(in_srgb,white_4%,transparent)]'
+                  : 'hover:bg-(--bg2)'
               }`}
             >
               {r.entry.icon && <span className="shrink-0 text-[var(--text-3)]">{r.entry.icon}</span>}
@@ -402,15 +453,18 @@ export default function CommandPalette({
             </button>
           )
         )}
-        {flowsFailed && (
-          <div className="px-3 py-2.5 text-center text-[12px] text-[var(--text-3)]">流程加载失败</div>
-        )}
+      </div>
+      {flowsFailed && (
+        <div className="flex items-center justify-between gap-2 pt-2 text-[12px] text-(--text-danger)">
+          流程未能加载，其他操作仍可使用。
+          <button type="button" className="btn" onClick={() => setReload((i) => i + 1)}>重试</button>
+        </div>
+      )}
         {!flowsFailed && flows === null && (
           <div className="px-3 py-2.5 text-center text-[12px] text-[var(--text-3)]">加载流程中…</div>
         )}
-      </div>
       {/* 底部快捷键提示 */}
-      <div className="mt-3 flex items-center gap-3 border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--text-3)]">
+      <div className="mt-3 hidden items-center gap-3 border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--text-3)] md:flex">
         <span className="flex items-center gap-1">
           <kbd>↑</kbd>
           <kbd>↓</kbd>
@@ -424,7 +478,7 @@ export default function CommandPalette({
           <kbd>Esc</kbd>
           关闭
         </span>
-        <span className="ml-auto">{inEditor ? '⌘K 与 F2 节点搜索互斥' : '任意页面 ⌘K 唤起'}</span>
+        <span className="ml-auto">{inEditor ? 'F2 在画布内查找节点' : '可按流程名、编号或标签搜索'}</span>
       </div>
     </Modal>
   )

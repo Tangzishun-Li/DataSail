@@ -39,6 +39,7 @@ import type { DebugResult, FlowDSL, FlowGroup } from '../types'
 import { NODE_META, NOTE_COLORS } from '../types'
 import type { NodeType } from '../types'
 import { bumpNodeUsage } from '../lib/nodeUsage'
+import { nodeSearchActive } from '../lib/shortcuts'
 
 // M4：nodeTypes 在组件内 useMemo 构建（需向 FlowNodeCard 注入 onToggleCollapse 回调），
 // 不再用模块级常量。
@@ -47,7 +48,7 @@ import { bumpNodeUsage } from '../lib/nodeUsage'
  * FlowEditorPage 的页面级快捷键（Ctrl+S 保存等）在搜索开启期间让位：
  * 搜索浮层内焦点在 INPUT 上时画布级快捷键本就让位（INPUT 守卫），
  * 但页面级 Ctrl+S 无目标守卫，需显式检查本标志。 */
-export const nodeSearchActive = { current: false }
+export { nodeSearchActive }
 
 /* ---------- Run33-D：画布左右面板开合动画 ----------
  * 三态机 open → closing → closed：

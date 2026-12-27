@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import type { FileInfoTab, ImportAsset } from '../components/FileInfoDialog'
 import { filesApi, getMe } from '../api/client'
 import EmptyState from '../components/EmptyState'
+import FileReplacementDialog, { FileReferenceLine } from '../components/FileReplacementDialog'
 import { ImportOverlay } from '../components/ImportEntry'
 import { ActionSheet } from '../components/ActionSheet'
 import { BatchActionBar } from '../components/BatchActionBar'
@@ -27,31 +29,26 @@ function extOf(name: string): string {
   return i >= 0 ? name.slice(i).toLowerCase() : ''
 }
 
-/** 预览数据（GET /api/files/{id}/preview 响应） */
-interface PreviewData {
-  schema: { name: string; type: string }[]
-  records: any[]
-  total: number
-}
+const FileInfoDialog = lazy(() => import('../components/FileInfoDialog'))
 
-/** 引用数徽标：>0 红色警示（删除会被拦截），=0 灰色「未引用」 */
+/** 同一流程的草稿和多个发布版本引用时只计一次。 */
 function RefBadge({ count }: { count: number }) {
   if (count > 0) {
     return (
       <span
         data-testid="file-ref-badge"
         data-refs={count}
-        title={`被 ${count} 个流程引用，删除需显式确认`}
-        className="badge badge-red inline-flex shrink-0 items-center gap-1"
+        title="按流程去重，统计可见草稿和所有保留的发布版本的直接引用"
+        className="badge badge-blue inline-flex shrink-0 items-center gap-1 whitespace-nowrap"
       >
-        <span className="h-1.5 w-1.5 rounded-full bg-[#f87171]" />
-        被 {count} 个流程引用
+        <span className="h-1.5 w-1.5 rounded-full bg-current" />
+        {count} 个流程引用
       </span>
     )
   }
   return (
-    <span data-testid="file-ref-badge" data-refs={0} className="badge inline-flex shrink-0 items-center gap-1">
-      <span className="h-1.5 w-1.5 rounded-full bg-[#3a3a41]" />
+    <span data-testid="file-ref-badge" data-refs={0} title="未发现可见草稿或保留的发布版本直接引用" className="badge inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+      <span className="h-1.5 w-1.5 rounded-full bg-current opacity-60" />
       未引用
     </span>
   )
@@ -65,7 +62,7 @@ const FILE_ICON_STYLES: Record<string, { fg: string; bg: string; label: string }
   xlsm: { fg: '#c084fc', bg: 'color-mix(in srgb, #c084fc 16%, transparent)', label: 'XLSM' },
 }
 function fileIconStyle(ext: string) {
-  return FILE_ICON_STYLES[ext] ?? { fg: 'var(--text-3)', bg: 'var(--bg-hover)', label: (ext.replace('.', '') || 'FILE').toUpperCase() }
+  return FILE_ICON_STYLES[ext.slice(1)] ?? { fg: 'var(--text-3)', bg: 'var(--bg-hover)', label: (ext.slice(1) || 'FILE').toUpperCase() }
 }
 function FileIcon({ name }: { name: string }) {
   const s = fileIconStyle(extOf(name))
@@ -138,15 +135,13 @@ function FileSortBar({ sort, onToggle }: { sort: FileSortState; onToggle: (k: Fi
 
 /** Run48-E 文件资产治理页：统计条 + 批量清理无引用文件 + 列表（预览/删除保护）。 */
 export default function FilesPage() {
-  const [importFile, setImportFile] = useState<FileAsset | 'new' | null>(null)
+  const [importFile, setImportFile] = useState<ImportAsset | 'new' | null>(null)
   const [items, setItems] = useState<FileAsset[]>([])
   const [stats, setStats] = useState<FileStats | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
-  // 预览弹窗
-  const [previewFile, setPreviewFile] = useState<FileAsset | null>(null)
-  const [preview, setPreview] = useState<PreviewData | null>(null)
-  const [previewErr, setPreviewErr] = useState('')
+  const [info, setInfo] = useState<{ file: FileAsset; tab: FileInfoTab } | null>(null)
+  const refsRequest = useRef(0)
   // 删除确认（先查引用，仿数据源 B3 先例）
   const [deleting, setDeleting] = useState<FileAsset | null>(null)
   const [refs, setRefs] = useState<FileRefs | null>(null)
@@ -155,7 +150,10 @@ export default function FilesPage() {
   const [renaming, setRenaming] = useState<FileAsset | null>(null)
   const [renameValue, setRenameValue] = useState('')
   const [renameBusy, setRenameBusy] = useState(false)
-  const [replacingId, setReplacingId] = useState<number | null>(null)
+  const [replacement, setReplacement] = useState<{ asset: FileAsset; file: File; sequence: number } | null>(null)
+  const replacementSequence = useRef(0)
+  const replaceTarget = useRef<FileAsset | null>(null)
+  const replaceInputRef = useRef<HTMLInputElement>(null)
   // Run48-E：批量清理无引用文件（管理员清全量，与统计条口径一致）
   const [isAdmin] = useState(() => getMe()?.is_admin ?? false)
   const [confirmCleanup, setConfirmCleanup] = useState(false)
@@ -188,52 +186,45 @@ export default function FilesPage() {
     setDebouncedQuery('')
   }
 
+  const loadSequence = useRef(0)
   const load = useCallback(async () => {
+    const request = ++loadSequence.current
     setLoading(true)
     setLoadError('')
     try {
-      const [list, st] = await Promise.all([
-        filesApi.list({
-          ...(debouncedQuery.trim() ? { keyword: debouncedQuery.trim() } : {}),
-          ...(sort ? { sort: sort.key, order: sort.dir } : {}),
-        }),
-        filesApi.stats(),
-      ])
+      const { items: list, stats: st } = await filesApi.inventory({
+        ...(debouncedQuery.trim() ? { keyword: debouncedQuery.trim() } : {}),
+        ...(sort ? { sort: sort.key, order: sort.dir } : {}),
+      })
+      if (request !== loadSequence.current) return
       setItems(list)
       setStats(st)
       // Run51-D：列表重载后清空勾选（删除/清理/搜索/排序都会让旧选中失效）
       setSelected(new Set())
     } catch (err: any) {
-      setLoadError(err.message)
+      if (request === loadSequence.current) setLoadError(err.message)
     } finally {
-      setLoading(false)
+      if (request === loadSequence.current) setLoading(false)
     }
   }, [debouncedQuery, sort])
   useEffect(() => {
     load()
   }, [load])
 
-  const openPreview = async (f: FileAsset) => {
-    setPreviewFile(f)
-    setPreview(null)
-    setPreviewErr('')
-    try {
-      setPreview(await filesApi.preview(f.id, f.sheet_names?.[0] ?? '', true))
-    } catch (err: any) {
-      setPreviewErr(err.message || '预览失败')
-    }
-  }
+  const openPreview = (file: FileAsset, tab: FileInfoTab = 'table') => setInfo({ file, tab })
 
   const confirmDelete = async (f: FileAsset) => {
+    const request = ++refsRequest.current
     setDeleting(f)
     setRefs(null)
     setRefsLoading(true)
     try {
-      setRefs(await filesApi.refs(f.id))
+      const data = await filesApi.refs(f.id)
+      if (request === refsRequest.current) setRefs(data)
     } catch {
-      setRefs(null) // 查询失败则退化为现状文案，不阻断删除
+      // 无法确认时不会携带强删参数，服务端依然检查引用。
     } finally {
-      setRefsLoading(false)
+      if (request === refsRequest.current) setRefsLoading(false)
     }
   }
 
@@ -273,27 +264,26 @@ export default function FilesPage() {
     }
   }
 
-  /** Run50-B：替换上传——仅同扩展名（选择器 accept 已限定，这里双保险）；
-   * 成功 toast + 列表刷新；若预览弹窗正开着该文件则刷新预览显示新内容 */
-  const onPickReplace = async (f: FileAsset, e: React.ChangeEvent<HTMLInputElement>) => {
+  // 与手机操作菜单共享选择器，同步点击以保留浏览器要求的用户手势。
+  const chooseReplacement = (asset: FileAsset) => {
+    const input = replaceInputRef.current
+    if (!input) return
+    replaceTarget.current = asset
+    input.accept = extOf(asset.filename)
+    input.click()
+  }
+
+  const onPickReplace = (f: FileAsset, e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     e.target.value = '' // 清空以便重复选择同一文件
     if (!file) return
     if (extOf(file.name) !== extOf(f.filename)) {
+      setReplacement(null)
       toast.error(`替换文件扩展名须与原名一致（${extOf(f.filename) || '(原扩展名)'}）`)
       return
     }
-    setReplacingId(f.id)
-    try {
-      const updated = await filesApi.replace(f.id, file)
-      toast.success(`已替换文件「${updated.filename}」（${fmtSize(updated.size)}）`)
-      load()
-      if (previewFile?.id === f.id) openPreview(updated) // 预览弹窗展示新内容
-    } catch (err: any) {
-      toast.error(`替换失败：${err.message}`)
-    } finally {
-      setReplacingId(null)
-    }
+    // 即使文件同名同大小，也不能复用上一次的预览、确认状态或 revision。
+    setReplacement({ asset: f, file, sequence: ++replacementSequence.current })
   }
 
   /** Run48-E：批量清理无引用文件（管理员清全量——统计条口径也是全量） */
@@ -398,17 +388,11 @@ export default function FilesPage() {
   const [batchMode, setBatchMode] = useState(false)
   // 点卡弹出的操作菜单（预览/下载/重命名/替换/删除——与桌面行内按钮同批 handler）
   const [sheetFile, setSheetFile] = useState<FileAsset | null>(null)
-  // 替换上传走全局隐藏 input（ActionSheet 关闭后文件选择器仍需知道替换目标）
-  const [replaceReq, setReplaceReq] = useState<{ f: FileAsset } | null>(null)
-  const replaceInputRef = useRef<HTMLInputElement>(null)
-  useEffect(() => {
-    if (replaceReq) replaceInputRef.current?.click()
-  }, [replaceReq])
-
   /** ActionSheet 动作表：与桌面表格行内按钮一一对应 */
   const sheetActions = (f: FileAsset) => [
     { label: '生成流程', onSelect: () => setImportFile(f) },
-    { label: '预览', onSelect: () => openPreview(f) },
+    { label: '预览表格', onSelect: () => openPreview(f) },
+    { label: '查看流程引用', onSelect: () => openPreview(f, 'refs') },
     { label: '下载', onSelect: () => downloadOne(f) },
     {
       label: '重命名',
@@ -417,7 +401,7 @@ export default function FilesPage() {
         setRenameValue(f.filename)
       },
     },
-    { label: `替换上传（${extOf(f.filename) || '同扩展名'}）`, disabled: replacingId !== null, onSelect: () => setReplaceReq({ f }) },
+    { label: '替换文件 · 先核对差异', onSelect: () => chooseReplacement(f) },
     { label: '删除', danger: true, onSelect: () => confirmDelete(f) },
   ]
 
@@ -486,10 +470,11 @@ export default function FilesPage() {
             <div className="truncate font-mono text-[12px] leading-snug text-[var(--text)]" title={f.filename}>
               {f.filename}
             </div>
-            <div className="tnum mt-1 text-[11px] text-[var(--text-3)]">
-              {fmtSize(f.size)} · {fmtTime(f.created_at)}
-            </div>
+            <div className="tnum mt-1 text-[11px] text-[var(--text-3)]">#{f.id} · {fmtSize(f.size)}</div>
           </div>
+        </div>
+        <div className="tnum text-[11px] text-[var(--text-3)]">
+          {f.updated_at && fmtTime(f.updated_at) !== fmtTime(f.created_at) ? '更新于' : '上传于'} {fmtTime(f.updated_at ?? f.created_at)}
         </div>
         <RefBadge count={f.ref_count ?? 0} />
       </button>
@@ -504,57 +489,50 @@ export default function FilesPage() {
   /* M4：共享弹层（预览/重命名/删除确认/清理确认/批量删除确认）——两种形态共用同一组 JSX。
      必须在两个 return 之前定义，保证手机早退分支同样渲染这些弹层。 */
   const overlays = (
-    <>
+    <Fragment key="file-dialogs">
+      <input
+        ref={replaceInputRef}
+        type="file"
+        className="hidden"
+        aria-label="选择同格式文件进行核对"
+        onChange={(e) => {
+          if (replaceTarget.current) onPickReplace(replaceTarget.current, e)
+          replaceTarget.current = null
+        }}
+      />
+      {replacement && (
+        <FileReplacementDialog
+          key={replacement.sequence}
+          asset={replacement.asset}
+          file={replacement.file}
+          onChoose={() => chooseReplacement(replacement.asset)}
+          onDownload={downloadOne}
+          onRefresh={() => void load()}
+          onClose={() => setReplacement(null)}
+          onCreateFlow={(asset) => {
+            setReplacement(null)
+            setImportFile(asset)
+          }}
+        />
+      )}
       {importFile && (
         <ImportOverlay
           initialFile={importFile === 'new' ? undefined : importFile}
+          initialSheet={importFile === 'new' ? undefined : importFile.preferredSheet}
+          initialEncoding={importFile === 'new' ? undefined : importFile.preferredEncoding}
           onClose={() => {
             setImportFile(null)
             void load()
           }}
         />
       )}
-      {/* 预览弹窗：前 5 行解析结果（与属性面板同款表格） */}
-      {previewFile && (
-        <Modal title={`预览：${previewFile.filename}`} width={640} onClose={() => setPreviewFile(null)}>
-          {preview ? (
-            <div>
-              <div className="mb-2 text-[11px] text-[var(--text-3)]">
-                前 {preview.records.length} 行 · 共 {preview.total} 行
-                {previewFile.sheet_names?.length ? ` · Sheet: ${previewFile.sheet_names[0]}` : ''}
-              </div>
-              <div className="overflow-x-auto rounded-md border border-[var(--border)]">
-                <table className="tbl !text-[10px]">
-                  <thead>
-                    <tr>
-                      {preview.schema.map((c) => (
-                        <th key={c.name}>{c.name}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {preview.records.map((r, i) => (
-                      <tr key={i}>
-                        {preview.schema.map((c) => (
-                          <td key={c.name} className="max-w-[90px] truncate font-mono">
-                            {r[c.name] === null || r[c.name] === undefined ? '' : String(r[c.name])}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          ) : previewErr ? (
-            <div className="text-[12px] text-[#fca5a5]">{previewErr}</div>
-          ) : (
-            <TableSkeleton rows={4} cols={4} />
-          )}
-        </Modal>
+      {info && (
+        <Suspense fallback={<Modal title="文件详情" onClose={() => setInfo(null)}><TableSkeleton rows={3} cols={3} /></Modal>}>
+          <FileInfoDialog key={info.file.id} file={info.file} initialTab={info.tab} onClose={() => setInfo(null)}
+            onDownload={downloadOne} onImport={(asset) => { setInfo(null); setImportFile(asset) }} />
+        </Suspense>
       )}
 
-      {/* Run50-B 重命名弹窗：内联编辑 + 重名提示（允许保存）；扩展名改动由后端 422 拦截 */}
       {renaming && (
         <Modal title={`重命名文件：${renaming.filename}`} width={440} onClose={() => setRenaming(null)}>
           <div className="mb-2 text-[12px] text-[var(--text-3)]">
@@ -610,32 +588,31 @@ export default function FilesPage() {
               </div>
             ) : refs && refs.total > 0 ? (
               <div>
-                <div className="mb-2 text-[12px] leading-relaxed text-[#fca5a5]">
-                  文件「{deleting.filename}」被 <b>{refs.total}</b> 个流程的 excel_source 节点引用，
-                  删除后这些流程将无法运行：
+                <div className="mb-2 text-[12px] leading-relaxed text-[var(--text-danger)]">
+                  以下 <b>{refs.total}</b> 个流程的草稿或保留的发布版本直接引用「{deleting.filename}」。
+                  删除可能导致流程和已发布接口运行失败，包括按版本号调用的历史接口。
                 </div>
                 <ul className="max-h-40 space-y-1 overflow-y-auto">
                   {refs.flows.map((f) => (
-                    <li
-                      key={f.id}
-                      className="code-chip block truncate rounded-md border border-[var(--border)] px-2 py-1 font-mono text-[12px] text-[#fca5a5]"
-                    >
-                      #{f.id} {f.name}
+                    <li key={f.id} className="rounded-md border border-[var(--border)] px-2 py-1.5 text-[12px]">
+                      <FileReferenceLine flow={f} />
                     </li>
                   ))}
                 </ul>
                 <div className="mt-2 text-[11px] text-[var(--text-3)]">确认后将以「强制删除」执行（仅文件，流程与引用配置保留）。</div>
               </div>
+            ) : refs ? (
+              <span>未发现可见草稿或保留的发布版本直接引用「{deleting.filename}」。确定删除此文件？删除后不可恢复。</span>
             ) : (
-              <span>
-                删除文件「{deleting.filename}」？没有被任何流程引用，删除后不可恢复。
-              </span>
+              <span>暂未查到「{deleting.filename}」的引用情况。提交删除时会再次核对，有引用时会阻止删除。</span>
             )
           }
           confirmText={refs && refs.total > 0 ? '强制删除' : '删除'}
           danger
-          onConfirm={() => remove(deleting)}
+          confirmDisabled={refsLoading}
+          onConfirm={() => { if (!refsLoading) void remove(deleting) }}
           onClose={() => {
+            refsRequest.current++
             setDeleting(null)
             setRefs(null)
           }}
@@ -648,7 +625,7 @@ export default function FilesPage() {
           title="清理无引用文件"
           message={
             <span className="text-[12px] leading-relaxed text-[var(--text-2)]">
-              将批量删除 <b className="text-[#fca5a5]">{stats.orphan_count}</b> 个没有被任何流程引用的文件
+              将批量删除 <b className="text-[var(--text-danger)]">{stats.orphan_count}</b> 个未被可见草稿或保留的发布版本直接引用的文件
               {isAdmin ? '（全量：含所有用户的无引用文件）' : ''}，删除后不可恢复。
             </span>
           }
@@ -687,11 +664,22 @@ export default function FilesPage() {
           onClose={() => setConfirmBatch(false)}
         />
       )}
-    </>
+    </Fragment>
   )
 
-  /* 手机形态（<768px）：页头 + 统计 chips 横滚 + 文件卡网格 + 点卡 ActionSheet + 勾选批量条（架构 §6.4）。
-     桌面渲染路径在下方原样保留——≥768px DOM 与 main 完全一致（P5 移动 DOM 仅手机视口挂载）。 */
+  const listNotice = (
+    <div className="mb-3 text-[11px] leading-relaxed text-[var(--text-3)]">
+      统计可见草稿和所有保留的发布版本对文件的直接引用。同一流程只计一次。
+      {loadError && items.length > 0 && (
+        <div role="alert" className="mt-2 rounded-md bg-[var(--warn-soft)] p-2 text-[var(--text-warn)]">
+          列表未刷新，当前仍显示上次加载的文件。
+          <button type="button" className="ml-1 underline" onClick={load}>重新加载</button>
+        </div>
+      )}
+    </div>
+  )
+
+  /* 两种布局共享带固定 key 的弹层，切换窗口宽度时保留当前核对和提交状态。 */
   if (isMobile) {
     return (
       <div className="mx-auto w-full px-3 pb-24 pt-2">
@@ -727,6 +715,7 @@ export default function FilesPage() {
         />
 
         {statChips}
+        {listNotice}
 
         {/* Run49-A 同款搜索/排序（复用桌面 state 与 handler，仅布局收窄） */}
         {(items.length > 0 || debouncedQuery.trim()) && (
@@ -797,19 +786,6 @@ export default function FilesPage() {
         ) : (
           <>
             <CardGrid>{items.map(renderCard)}</CardGrid>
-            {/* M4：替换上传的全局隐藏 input（点卡 ActionSheet → 选择器；nonce 对象保证同文件可重复选择） */}
-            <input
-              ref={replaceInputRef}
-              type="file"
-              className="hidden"
-              data-testid={`file-replace-input-${replaceReq?.f.id ?? ''}`}
-              accept={replaceReq ? extOf(replaceReq.f.filename) : undefined}
-              onChange={(e) => {
-                const req = replaceReq
-                setReplaceReq(null)
-                if (req) onPickReplace(req.f, e)
-              }}
-            />
           </>
         )}
 
@@ -853,7 +829,7 @@ export default function FilesPage() {
         <div>
           <h1 className="text-[20px] font-bold tracking-tight text-[var(--text)]">文件资产</h1>
           <p className="mt-1 max-w-2xl text-[12px] leading-relaxed text-[var(--text-3)]">
-            选一个文件生成流程，或导入新表格。替换原文件会影响所有引用它的流程和已发布接口。
+            从文件生成流程，或导入新表格。替换前可核对工作表、列和流程引用，也可以另存为新文件。
           </p>
         </div>
         <button className="btn btn-primary shrink-0" onClick={() => setImportFile('new')}>导入 Excel / CSV</button>
@@ -911,13 +887,14 @@ export default function FilesPage() {
             className="btn btn-danger px-3 py-1.5 text-[12px]"
             disabled={!stats || stats.orphan_count === 0 || cleaning}
             onClick={() => setConfirmCleanup(true)}
-            title={stats && stats.orphan_count === 0 ? '没有无引用文件' : '批量删除没有被任何流程引用的文件'}
+            title={stats && stats.orphan_count === 0 ? '没有无引用文件' : '清理未被可见草稿或保留的发布版本直接引用的文件'}
           >
             清理无引用文件{stats && stats.orphan_count > 0 ? `（${stats.orphan_count}）` : ''}
           </button>
         </div>
       </div>
 
+      {listNotice}
       {/* Run49-A：搜索框（≥1 字 300ms 防抖，Esc/清空即时复原）+ 排序条（三键三态循环，与搜索叠加） */}
       {(items.length > 0 || debouncedQuery.trim()) && (
         <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -1032,12 +1009,22 @@ export default function FilesPage() {
                     </div>
                   </td>
                   <td className="tnum whitespace-nowrap text-[12px] text-[var(--text-2)]">{fmtSize(f.size)}</td>
-                  <td className="tnum text-[12px] text-[var(--text-2)]">{f.sheet_names?.length ?? 1}</td>
+                  <td className="tnum text-[12px] text-[var(--text-2)]" title={f.sheet_names?.join('、')}>
+                    {f.sheet_names?.length || '—'}
+                  </td>
                   <td className="whitespace-nowrap text-[12px] text-[var(--text-2)]" title={f.created_at ?? undefined}>
                     {fmtTime(f.created_at)}
+                    {f.updated_at && fmtTime(f.updated_at) !== fmtTime(f.created_at) && (
+                      <div className="mt-0.5 text-[11px] text-[var(--text-3)]">更新于 {fmtTime(f.updated_at)}</div>
+                    )}
                   </td>
                   <td>
-                    <RefBadge count={f.ref_count ?? 0} />
+                    <button type="button" onClick={() => openPreview(f, 'refs')}
+                      aria-label={`查看「${f.filename}」的流程引用`}
+                      className="group inline-flex min-h-8 items-center gap-1 rounded-md hover:underline">
+                      <RefBadge count={f.ref_count ?? 0} />
+                      <span aria-hidden className="text-(--text-3) group-hover:text-(--text-info)">›</span>
+                    </button>
                   </td>
                   <td>
                     <div className="flex flex-wrap justify-end gap-1.5">
@@ -1068,16 +1055,17 @@ export default function FilesPage() {
                         重命名
                       </button>
                       <label
-                        className={`btn cursor-pointer px-2.5 py-1 text-[11px] ${replacingId === f.id ? 'opacity-50' : ''}`}
-                        title={`替换上传（仅 ${extOf(f.filename) || '同扩展名'} 文件；文件 id 不变，引用它的流程无需改动）`}
+                        className="btn cursor-pointer px-2.5 py-1 text-[11px] focus-within:ring-2 focus-within:ring-[var(--accent)]"
+                        title={`选择 ${extOf(f.filename)} 文件核对差异，确认后才会覆盖原文件`}
                       >
-                        {replacingId === f.id ? '替换中…' : '替换'}
+                        替换文件…
                         <input
                           type="file"
-                          className="hidden"
+                          className="sr-only"
+                          aria-label={`替换「${f.filename}」，先核对差异`}
                           data-testid={`file-replace-input-${f.id}`}
                           accept={extOf(f.filename)}
-                          disabled={replacingId !== null}
+                          disabled={replacement !== null}
                           onChange={(e) => onPickReplace(f, e)}
                         />
                       </label>
@@ -1098,7 +1086,7 @@ export default function FilesPage() {
         </div>
       )}
 
-      {/* 共享弹层：预览/重命名/删除确认/清理确认/批量删除确认——定义见上方 overlays，两种形态共用同一组 JSX，桌面 DOM 不变 */}
+      {/* 操作弹层与手机布局共用 */}
       {overlays}
     </div>
   )
