@@ -61,6 +61,15 @@ LEFT JOIN (SELECT product_id, SUM(qty) AS qty, SUM(qty * unit_cost) AS amount FR
 LEFT JOIN (SELECT product_id, SUM(qty) AS qty, SUM(qty * unit_price) AS amount FROM sale_out GROUP BY product_id) so_sum
     ON so_sum.product_id = p.id`
 
+// The first-run preview and the executable template use the same rows.
+export const SALES_CSV = [
+  ['商品', '销量', '单价'],
+  ['苹果', 120, 3.5],
+  ['香蕉', 80, 2],
+  ['苹果', 60, 3.5],
+  ['香蕉', 150, 2],
+] as const
+
 /* ---------- 场景模板 ---------- */
 
 export const FLOW_TEMPLATES: FlowTemplate[] = [
@@ -603,10 +612,10 @@ WHERE status = 'PAID' AND order_month = '{{month}}'`,
   {
     key: 'csv-quick-analysis',
     name: 'CSV 快速分析',
-    description: '粘贴 CSV 即可分析：计算每件商品销售额并汇总，无需任何数据库。',
+    description: '用 4 行水果订单计算销售额，再按商品汇总。可直接试运行，也可粘贴自己的 CSV。',
     tags: ['CSV', '示例'],
     category: '快速上手',
-    demo: false,
+    demo: true,
     requires: [],
     field_notes: {},
     dsl: {
@@ -616,15 +625,15 @@ WHERE status = 'PAID' AND order_month = '{{month}}'`,
           type: 'csv_source',
           label: 'CSV 数据',
           config: {
-            csv_text: '商品,销量,单价\n苹果,120,3.5\n香蕉,80,2\n苹果,60,3.5\n香蕉,150,2\n',
+            csv_text: SALES_CSV.map((row) => row.join(',')).join('\n') + '\n',
             delimiter: ',',
             has_header: true,
           },
           position: pos(60, 120),
         },
-        { id: 'n2', type: 'transform', label: '数据转换', config: { operation: 'compute', expressions: [{ as: '销售额', expr: '销量 * 单价' }] }, position: pos(340, 120) },
-        { id: 'n3', type: 'transform', label: '数据转换', config: { operation: 'aggregate', group_by: ['商品'], aggregations: [{ field: '销售额', func: 'sum', as: '总销售额' }] }, position: pos(340, 300) },
-        { id: 'n4', type: 'output', label: '输出', config: { fields: [] }, position: pos(680, 200) },
+        { id: 'n2', type: 'transform', label: '计算销售额', config: { operation: 'compute', expressions: [{ as: '销售额', expr: '销量 * 单价' }] }, position: pos(340, 120) },
+        { id: 'n3', type: 'transform', label: '按商品汇总', config: { operation: 'aggregate', group_by: ['商品'], aggregations: [{ field: '销售额', func: 'sum', as: '总销售额' }] }, position: pos(620, 120) },
+        { id: 'n4', type: 'output', label: '销售汇总表', config: { fields: [] }, position: pos(900, 120) },
       ],
       edges: [
         { id: 'e1', source: 'n1', target: 'n2' },

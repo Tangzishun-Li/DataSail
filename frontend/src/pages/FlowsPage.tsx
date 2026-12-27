@@ -20,7 +20,6 @@ import { Skeleton, Stagger, useCountUp } from '../lib/motion'
 import { getFlowsView, getPageSize, setFlowsView, type FlowsViewPref } from '../lib/prefs'
 import { toast } from '../lib/toast'
 import { bindTemplateDatasource, getTemplate } from '../lib/templates'
-import { getAllTemplates } from '../lib/myTemplates'
 import TemplatePickerModal from '../components/TemplatePickerModal'
 import type { TemplatePick } from '../components/TemplatePickerModal'
 import type { Flow, FlowDSL, ImportPreview } from '../types'
@@ -320,8 +319,6 @@ export default function FlowsPage() {
   const [deleting, setDeleting] = useState<FlowItem | null>(null)
   /** H6：回收站「彻底删除」二次确认（不可恢复） */
   const [permanentDeleting, setPermanentDeleting] = useState<FlowItem | null>(null)
-  const [templateOpen, setTemplateOpen] = useState(false)
-  const [tplBusy, setTplBusy] = useState(false)
   const [sharing, setSharing] = useState<FlowItem | null>(null)
   /** H5：分享管理一览（全部活跃分享 + 过期倒计时 + 一键撤销） */
   const [sharesOpen, setSharesOpen] = useState(false)
@@ -410,28 +407,6 @@ export default function FlowsPage() {
     }
   }
 
-  /* ---------- Run 12：从模板库创建流程（旧模板弹窗） ---------- */
-
-  const createWithDsl = async (flowName: string, dsl: FlowDSL, description = '') => {
-    setTplBusy(true)
-    try {
-      const flow = await flowApi.create({ name: flowName, description, dsl })
-      setTemplateOpen(false)
-      navigate(`/flows/${flow.id}`)
-    } catch (err: any) {
-      toast.error(`创建失败：${err.message}`)
-    } finally {
-      setTplBusy(false)
-    }
-  }
-
-  const createFromLegacyTemplate = (key: string) => {
-    const tpl = getAllTemplates().find((t) => t.key === key)
-    if (!tpl) return
-    // 深拷贝，避免多个流程共享同一对象引用
-    createWithDsl(tpl.name, JSON.parse(JSON.stringify(tpl.dsl)), tpl.description)
-  }
-
   /** C3：从场景模板新建（模板 DSL 深拷贝 + 绑定所选数据源） */
   const createFromTemplate = async (pick: TemplatePick) => {
     setBusy(true)
@@ -445,7 +420,7 @@ export default function FlowsPage() {
       setPickerOpen(false)
       navigate(`/flows/${flow.id}`)
     } catch (err: any) {
-      setError(`从模板创建失败：${err.message}`)
+      toast.error(`从模板创建失败：${err.message}`)
     } finally {
       setBusy(false)
     }
@@ -1451,9 +1426,9 @@ export default function FlowsPage() {
           <EmptyState
             dataTestId="flows-empty"
             title="还没有流程"
-            description="从模板一键生成骨架，或从空白开始拖入节点编排；发布后即可开放为 API 端口。"
+            description="选择「快速上手」里的 CSV 示例试运行，或新建空白流程。"
             action={
-              <button onClick={() => setTemplateOpen(true)} className="btn btn-primary" data-testid="btn-create-from-template">
+              <button onClick={() => setPickerOpen(true)} className="btn btn-primary" data-testid="btn-create-from-template">
                 从模板新建
               </button>
             }
@@ -2634,34 +2609,6 @@ export default function FlowsPage() {
                 清空（恢复全收）
               </button>
             </div>
-          </div>
-        </Modal>
-      )}
-
-      {/* 模板库（Run 12） */}
-      {templateOpen && (
-        <Modal
-          title="从模板新建流程"
-          width={640}
-          onClose={() => setTemplateOpen(false)}
-          footer={
-            <button onClick={() => setTemplateOpen(false)} className="btn">
-              取消
-            </button>
-          }
-        >
-          <div className="grid gap-3 sm:grid-cols-2">
-            {getAllTemplates().map((tpl) => (
-              <button
-                key={tpl.key}
-                onClick={() => createFromLegacyTemplate(tpl.key)}
-                disabled={tplBusy}
-                className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] p-3 text-left transition-colors hover:border-[color-mix(in_srgb,var(--accent)_50%,transparent)] hover:bg-[var(--bg3)] disabled:opacity-50"
-              >
-                <div className="text-[13px] font-semibold text-[var(--text)]">{tpl.name}</div>
-                <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-3)]">{tpl.description}</div>
-              </button>
-            ))}
           </div>
         </Modal>
       )}

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { apiKeyApi, dataSourceApi, flowApi, getApiBase, getMe, notificationsApi, runsApi, scheduleApi, statsApi } from '../api/client'
+import { apiKeyApi, dataSourceApi, flowApi, getApiBase, getCurrentOrgId, getMe, notificationsApi, runsApi, scheduleApi, statsApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
+import FirstFlow from '../components/FirstFlow'
 import { LoadError, SkeletonBlock } from '../components/Skeleton'
 import { useCountUp, useInView } from '../lib/motion'
 import { useIsMobile } from '../lib/mobile'
@@ -380,6 +381,12 @@ export default function DashboardPage() {
       })
       .slice(0, 5)
   }, [schedules])
+
+  // 只在空的个人空间提供示例。加载失败、组织空间和已有运行记录的工作台保留原有视图。
+  if (!loading && !loadError && backend === 'ok' && getCurrentOrgId() === null &&
+      !flows.length && !dss.length && !keys.length && !schedules.length && !runs.length && !riskTotal) {
+    return <FirstFlow />
+  }
 
   /* M2 手机形态：欢迎卡压缩 + 统计卡 2 列（已有）+ 风险/调度/最近运行/最近流程单列卡片化 */
   if (isMobile)

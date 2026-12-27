@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { adminApi, api, authApi, backupApi, getMustChangePassword, meApi, notificationsApi, notifyMeUpdated, setMe, setMustChangePassword, settingsApi } from '../api/client'
 import type { AlertConfigState } from '../api/client'
 import { ConfirmDialog, Modal, Segmented, Toggle } from '../components/ui'
@@ -51,7 +51,7 @@ const TABS: { value: Tab; label: string; hint: string }[] = [
   { value: 'prefs', label: '默认配置', hint: '列表分页与画布缩放' },
   { value: 'notify', label: '通知', hint: '站内通知类型与系统提醒' },
   { value: 'security', label: '安全', hint: '登录密码修改与会话时长' },
-  { value: 'devices', label: '我的设备', hint: '在线设备列表与单独下线（orgspace P3-I）' },
+  { value: 'devices', label: '我的设备', hint: '在线设备与会话管理' },
   { value: 'backup', label: '数据备份', hint: '全量导出 / 恢复导入' },
   { value: 'retention', label: '数据保留', hint: '运行记录 / 通知 / 审计 / 投递记录 / 测试日志 / 登录会话保留天数与版本保留数' },
   { value: 'alerts', label: '告警推送', hint: '失败事件外部 Webhook 通道' },
@@ -138,6 +138,7 @@ function fmtErr(err: any): string[] {
 }
 
 export default function SettingsPage() {
+  const navigate = useNavigate()
   // O4：登录页首登改密引导跳转 /settings?tab=security，这里读取 URL 参数落位 tab；
   // tab 切换同步回 URL（replace，不产生历史记录）
   const [searchParams, setSearchParams] = useSearchParams()
@@ -284,7 +285,8 @@ export default function SettingsPage() {
       // O4：改密成功 → 清除本地强制改密缓存，常驻横幅即时消失（后端标志已同步清零）
       setMustChangePassword(false)
       setMustChange(false)
-      toast.success('密码已修改，请使用新密码登录')
+      toast.success('密码已修改，当前设备保持登录')
+      if (mustChange) navigate('/dashboard', { replace: true })
     } catch (err: any) {
       toast.error(err.message || '修改失败')
     } finally {
@@ -1124,7 +1126,7 @@ export default function SettingsPage() {
     <div className="mx-auto max-w-4xl p-6">
       <h1 className="text-lg font-bold text-[var(--text)]">设置</h1>
       <p className="mb-5 mt-0.5 text-xs text-[var(--text-3)]">
-        管理个人资料、外观主题、默认配置与登录密码。修改密码后无需重新登录，现有会话保持有效。
+        管理个人资料、外观、通知和登录方式。
       </p>
 
       <div className="flex items-start gap-6">
@@ -1150,22 +1152,6 @@ export default function SettingsPage() {
             </button>
           ))}
         </nav>
-
-      {/* O4：强制改密常驻横幅（首登默认密码时显示，改密成功后消失） */}
-      {mustChange && (
-        <div
-          role="alert"
-          data-testid="banner-must-change-password"
-          className="mb-5 flex items-center gap-2 rounded-xl border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-4 py-2.5 text-[12px] text-[#fcd34d]"
-        >
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" className="shrink-0" aria-hidden>
-            <path d="M8 2.2 1.6 13.4h12.8L8 2.2zM8 6.6v3.2M8 11.4v.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          <span>
-            首次登录请修改默认密码，完成修改后本提示自动消失
-          </span>
-        </div>
-      )}
 
         <div className="min-w-0 flex-1">
           {/* 顶部横向 Segmented（md 以下折叠态） */}
@@ -1456,6 +1442,75 @@ export default function SettingsPage() {
           {tab === 'security' && (
             <>
               <div className="grid gap-4">
+              <form onSubmit={changePassword} className="card grid gap-4 p-5" data-testid="run46d-change-password-form">
+                {mustChange && (
+                  <div role="alert" data-testid="banner-must-change-password" className="rounded-lg bg-(--accent-soft) p-3 text-sm text-(--text)">
+                    首次登录请修改初始密码。保存后将进入工作台，可以直接试用 CSV 示例。
+                  </div>
+                )}
+                <div>
+                  <label htmlFor="current-password" className="label mb-1.5 block">当前密码</label>
+                  <input
+                    className="input"
+                    type="password"
+                    id="current-password"
+                    value={oldPwd}
+                    onChange={(e) => setOldPwd(e.target.value)}
+                    placeholder="请输入当前密码"
+                    autoComplete="current-password"
+                  />
+                </div>
+                <div>
+                  {/* Run46-D：规则提示随当前生效策略动态渲染（默认 8 位；复杂要求开启时叠加说明） */}
+                  <label htmlFor="new-password" className="label mb-1.5 block">新密码（{passwordRuleText(passwordPolicy)}）</label>
+                  <input
+                    className="input"
+                    type="password"
+                    id="new-password"
+                    value={newPwd}
+                    onChange={(e) => setNewPwd(e.target.value)}
+                    placeholder="设置新密码"
+                    minLength={6}
+                    autoComplete="new-password"
+                    data-testid="run46d-new-password"
+                  />
+                  {newPwdError && (
+                    <div className="mt-1 text-xs text-red-400" role="alert" data-testid="run46d-new-password-error">
+                      {newPwdError}
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <label htmlFor="confirm-password" className="label mb-1.5 block">确认新密码</label>
+                  <input
+                    className="input"
+                    type="password"
+                    id="confirm-password"
+                    value={confirmPwd}
+                    onChange={(e) => setConfirmPwd(e.target.value)}
+                    placeholder="再次输入新密码"
+                    minLength={6}
+                    autoComplete="new-password"
+                  />
+                  {confirmError && (
+                    <div className="mt-1 text-xs text-red-400" role="alert">
+                      {confirmError}
+                    </div>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  {/* Run46-D：策略不满足 / 两次不一致时禁用提交（红字即时提示） */}
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={changing || !!newPwdError || !!confirmError}
+                    data-testid="run46d-change-password-submit"
+                  >
+                    {changing ? '修改中…' : '修改密码'}
+                  </button>
+                  <span className="text-xs text-[var(--text-3)]">其他设备将退出登录</span>
+                </div>
+              </form>
               {/* Run28-D：登录会话时长（系统级安全策略，仅管理员；改动只影响之后签发的 token） */}
               {isAdmin && (
                 <div className="card grid gap-3 p-5" data-testid="run28d-session-ttl-card">
@@ -1569,67 +1624,6 @@ export default function SettingsPage() {
                   {savingUserRateLimit && <span className="text-xs text-[var(--text-3)]">保存中…</span>}
                 </div>
               )}
-              <form onSubmit={changePassword} className="card grid gap-4 p-5" data-testid="run46d-change-password-form">
-                <div>
-                  <span className="label mb-1.5 block">当前密码</span>
-                  <input
-                    className="input"
-                    type="password"
-                    value={oldPwd}
-                    onChange={(e) => setOldPwd(e.target.value)}
-                    placeholder="请输入当前密码"
-                    autoComplete="current-password"
-                  />
-                </div>
-                <div>
-                  {/* Run46-D：规则提示随当前生效策略动态渲染（默认 8 位；复杂要求开启时叠加说明） */}
-                  <span className="label mb-1.5 block">新密码（{passwordRuleText(passwordPolicy)}）</span>
-                  <input
-                    className="input"
-                    type="password"
-                    value={newPwd}
-                    onChange={(e) => setNewPwd(e.target.value)}
-                    placeholder="设置新密码"
-                    minLength={6}
-                    autoComplete="new-password"
-                    data-testid="run46d-new-password"
-                  />
-                  {newPwdError && (
-                    <div className="mt-1 text-xs text-red-400" role="alert" data-testid="run46d-new-password-error">
-                      {newPwdError}
-                    </div>
-                  )}
-                </div>
-                <div>
-                  <span className="label mb-1.5 block">确认新密码</span>
-                  <input
-                    className="input"
-                    type="password"
-                    value={confirmPwd}
-                    onChange={(e) => setConfirmPwd(e.target.value)}
-                    placeholder="再次输入新密码"
-                    minLength={6}
-                    autoComplete="new-password"
-                  />
-                  {confirmError && (
-                    <div className="mt-1 text-xs text-red-400" role="alert">
-                      {confirmError}
-                    </div>
-                  )}
-                </div>
-                <div className="flex items-center gap-3">
-                  {/* Run46-D：策略不满足 / 两次不一致时禁用提交（红字即时提示） */}
-                  <button
-                    type="submit"
-                    className="btn btn-primary"
-                    disabled={changing || !!newPwdError || !!confirmError}
-                    data-testid="run46d-change-password-submit"
-                  >
-                    {changing ? '修改中…' : '修改密码'}
-                  </button>
-                  <span className="text-xs text-[var(--text-3)]">修改成功后当前登录不失效</span>
-                </div>
-              </form>
               {/* Run45-D：强制全员 2FA 策略（系统级安全策略，仅管理员；保存即生效） */}
               {isAdmin && (
                 <div className="card grid gap-3 p-5" data-testid="run45d-require-2fa-card">
@@ -1866,7 +1860,7 @@ export default function SettingsPage() {
                 <div>
                   <div className="text-[13px] font-medium text-[var(--text)]">活跃设备</div>
                   <div className="mt-0.5 text-xs text-[var(--text-3)]">
-                    当前登录的会话列表；下线设备后其登录状态立即失效（需重新登录）。登出、修改密码不影响其它设备
+                    当前登录的会话列表；下线设备后其登录状态立即失效（需重新登录）。修改密码会让其他设备退出登录
                   </div>
                 </div>
                 {sessions === null ? (

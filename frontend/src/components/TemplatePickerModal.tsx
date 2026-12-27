@@ -94,7 +94,7 @@ export default function TemplatePickerModal({
   const canCreate = nameOk && (!needsDs || dsBound || skipDs)
 
   const submit = () => {
-    if (!canCreate || !tpl) return
+    if (busy || !canCreate || !tpl) return
     // Run52-D：真正使用模板时使用次数 +1（驱动「常用优先」排序）
     bumpTemplateUsage(tpl.key)
     onPick({ tpl, dsId: needsDs && !skipDs ? (dsId === '' ? null : Number(dsId)) : null, name: name.trim() })
@@ -479,7 +479,7 @@ export default function TemplatePickerModal({
                 </div>
               )}
               {dsError && <div className="mt-1.5 text-[11px] text-[var(--text-danger)]">{dsError}</div>}
-              {datasources.length > 0 && needsDs && (
+              {needsDs && (
                 <label className="mt-2 flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-2)] hover:text-[var(--text)]">
                   <input
                     type="checkbox"
