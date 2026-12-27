@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Edge, Node } from '@xyflow/react'
 import { dataSourceApi, filesApi, flowApi } from '../api/client'
@@ -14,6 +14,8 @@ import { toast } from '../lib/toast'
 import { Modal, MultiSelect, Segmented, Select, Toggle } from './ui'
 import { Skeleton } from '../lib/motion'
 import { NodeIcon, nodeAccent } from './FlowNodeCard'
+import { ImportOverlay } from './ImportEntry'
+import type { ImportConfig } from '../lib/fileImport'
 
 interface Props {
   nodes: Node[]
@@ -2136,7 +2138,7 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
 
           {nodeType === 'csv_source' && <CsvSourceEditor cfg={cfg} patchCfg={patchCfg} />}
 
-          {nodeType === 'excel_source' && <ExcelSourceEditor cfg={cfg} patchCfg={patchCfg} />}
+          {nodeType === 'excel_source' && <ExcelSourceEditor key={node?.id} cfg={cfg} patchCfg={patchCfg} />}
 
           {nodeType === 'form_source' && <FormSourceEditor cfg={cfg} patchCfg={patchCfg} />}
 
@@ -2229,7 +2231,7 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
           )}
 
           {nodeType === 'transform' && (
-            <TransformEditor cfg={cfg} patchCfg={patchCfg} nodeId={node!.id} edges={edges} schemasByNode={schemasByNode} />
+            <TransformEditor cfg={cfg} patchCfg={patchCfg} nodeId={node!.id} edges={edges} schemasByNode={schemasByNode} aggregateFields={upstreamFields} />
           )}
 
           {nodeType === 'window' && (
@@ -2611,7 +2613,21 @@ const AGG_FUNC_LABELS: Record<string, string> = {
 }
 
 /* Run60-A：聚合节点表格式配置面板（字段 / 函数 / 别名 + 函数专属参数） */
-function AggregatePanel({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void }) {
+function AggregatePanel({ cfg, patchCfg, fields, sample }: {
+  cfg: Record<string, any>
+  patchCfg: (p: Record<string, any>) => void
+  fields: string[]
+  sample: { name: string; type: string }[]
+}) {
+  const listId = useId()
+  const columns = [...new Set(fields.filter((name) => typeof name === 'string' && name.trim()))]
+  const types = new Map(sample.map((c) => [c.name, c.type] as const))
+  const sampled = columns.filter((name) => types.has(name)).length
+  const source = sampled === 0 ? '根据上游配置推断' : sampled === columns.length ? '来自上游最近一次试运行' : '来自上游试运行和配置推断'
+  const groups: string[] = cfg.group_by ?? []
+  const available = columns.filter((name) => name === name.trim() && !name.includes(',') && !groups.includes(name))
+  // 输入中保留末尾的逗号，配置仍只保存非空分组字段。
+  const [groupDraft, setGroupDraft] = useState<string | null>(null)
   const aggs = (cfg.aggregations ?? []) as Array<Record<string, any>>
   const setAgg = (i: number, p: Record<string, any>) => {
     const next = aggs.map((a, idx) => (idx === i ? { ...a, ...p } : a))
@@ -2621,12 +2637,38 @@ function AggregatePanel({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg:
   const removeAgg = (i: number) => patchCfg({ aggregations: aggs.filter((_, idx) => idx !== i) })
   return (
     <div className="space-y-2">
-      <Input
-        label="分组字段（逗号分隔，留空=全表单组）"
-        value={(cfg.group_by || []).join(',')}
-        onChange={(v) => patchCfg({ group_by: v.split(',').map((s: string) => s.trim()).filter(Boolean) })}
-        mono
-      />
+      <div className="hint">
+        {columns.length ? `${columns.length} 列${source}，也可手填。` : '暂无上游字段，可手填或试运行后选择。'}
+      </div>
+      <datalist id={listId}>
+        {columns.map((name) => (
+          <option key={name} value={name} label={types.get(name) ? `${name} · ${types.get(name)}` : name} />
+        ))}
+      </datalist>
+      <Field label="分组字段（逗号分隔，留空则汇总全表）">
+        <div className="flex items-center gap-1.5">
+          <input
+            aria-label="分组字段"
+            className="input min-w-0 flex-1 font-mono text-xs"
+            placeholder="全表汇总"
+            value={groupDraft ?? groups.join(',')}
+            onChange={(e) => {
+              const raw = e.target.value
+              setGroupDraft(raw)
+              patchCfg({ group_by: raw.split(',').map((s) => s.trim()).filter(Boolean) })
+            }}
+            onBlur={() => setGroupDraft(null)}
+          />
+          {available.length > 0 && (
+            <Select
+              value=""
+              options={available}
+              placeholder="添加分组列"
+              onChange={(name) => patchCfg({ group_by: [...groups, name] })}
+            />
+          )}
+        </div>
+      </Field>
       <div>
         <div className="mb-1.5 flex items-center justify-between">
           <span className="label !mb-0">聚合项</span>
@@ -2639,7 +2681,9 @@ function AggregatePanel({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg:
               <div className="flex items-center gap-1.5">
                 <input
                   className="input min-w-0 flex-1 font-mono text-xs"
-                  placeholder="字段名"
+                  aria-label={`聚合字段 ${i + 1}`}
+                  list={columns.length ? listId : undefined}
+                  placeholder={columns.length ? '选择或输入字段' : '字段名'}
                   value={a.field ?? ''}
                   onChange={(e) => setAgg(i, { field: e.target.value })}
                 />
@@ -2688,6 +2732,7 @@ function AggregatePanel({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg:
                     <div key={j} className="flex items-center gap-1.5">
                       <input
                         className="input min-w-0 flex-1 font-mono text-xs"
+                        list={columns.length ? listId : undefined}
                         placeholder="排序字段"
                         value={s.field ?? ''}
                         onChange={(e) => {
@@ -2739,12 +2784,14 @@ function TransformEditor({
   nodeId,
   edges,
   schemasByNode,
+  aggregateFields,
 }: {
   cfg: Record<string, any>
   patchCfg: (p: Record<string, any>) => void
   nodeId?: string
   edges?: Edge[]
   schemasByNode?: Record<string, { name: string; type: string }[]>
+  aggregateFields: string[]
 }) {
   const op = cfg.operation ?? 'filter'
 
@@ -2795,7 +2842,13 @@ function TransformEditor({
       )}
 
       {op === 'aggregate' && (
-        <AggregatePanel cfg={cfg} patchCfg={patchCfg} />
+        <AggregatePanel
+          key={nodeId}
+          cfg={cfg}
+          patchCfg={patchCfg}
+          fields={aggregateFields}
+          sample={(edges ?? []).filter((e) => e.target === nodeId).flatMap((e) => schemasByNode?.[e.source] ?? [])}
+        />
       )}
 
       {op === 'dedup' && (
@@ -4191,6 +4244,7 @@ function CsvSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg
 
 function ExcelSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p: Record<string, any>) => void }) {
   const fileRef = useRef<HTMLInputElement>(null)
+  const [editingImport, setEditingImport] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadErr, setUploadErr] = useState('')
   const [preview, setPreview] = useState<{ schema: { name: string; type: string }[]; records: any[]; total: number } | null>(null)
@@ -4198,6 +4252,47 @@ function ExcelSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchC
 
   const fileId = cfg.file_id ?? null
   const sheet = cfg.sheet ?? ''
+
+  if (cfg.import_spec && Array.isArray(cfg.import_spec.columns)) {
+    const config = cfg as ImportConfig
+    const { columns, fixes } = config.import_spec
+    return (
+      <div className="space-y-4">
+        <Field label="原始文件">
+          <p className="break-all text-xs text-(--text)">{config.filename}</p>
+          {sheet && <p className="mt-1 text-xs text-(--text-2)">{sheet}</p>}
+        </Field>
+        <Field label={`字段映射 · ${columns.length} 列`}>
+          <div className="max-h-52 overflow-y-auto rounded-lg border border-(--border) bg-(--bg1)">
+            {columns.map((column) => (
+              <div key={column.index} className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-(--border) px-2.5 py-2 text-xs last:border-0">
+                <span className="truncate text-(--text-2)" title={column.source}>{column.source || `第 ${column.index + 1} 列`}</span>
+                <span aria-hidden="true" className="text-(--text-3)">→</span>
+                <span className="truncate text-(--text-info)" title={column.target}>{column.target}</span>
+              </div>
+            ))}
+          </div>
+        </Field>
+        <button type="button" className="btn btn-primary w-full justify-center" onClick={() => setEditingImport(true)}>
+          调整映射与修正
+        </button>
+        <p className="text-xs leading-5 text-(--text-2)">
+          {!!fixes?.length && `已修正 ${fixes.length} 个单元格。`}
+          可以在这里换一张表，保留后续节点。修正只保存在流程里，原文件保持不变。
+        </p>
+        {editingImport && (
+          <ImportOverlay
+            initialConfig={config}
+            onClose={() => setEditingImport(false)}
+            onApply={(next) => {
+              patchCfg(next)
+              toast.success('文件映射已更新，请重新试运行查看结果')
+            }}
+          />
+        )}
+      </div>
+    )
+  }
 
   const doUpload = async (f: File) => {
     setUploading(true)
@@ -4270,7 +4365,16 @@ function ExcelSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchC
             {cfg.filename}
           </div>
         )}
-        <div className="mt-1 hint">支持 .xlsx / .xlsm / .csv，上限 10MB；上传后即校验可解析。</div>
+        <div className="mt-1 hint">支持 .xlsx / .xlsm / .csv，单个文件最多 10 MB。</div>
+        <button type="button" className="btn mt-2 w-full justify-center" disabled={uploading} onClick={() => setEditingImport(true)}>
+          选择文件并映射字段
+        </button>
+        {editingImport && (
+          <ImportOverlay
+            onClose={() => setEditingImport(false)}
+            onApply={(next) => patchCfg(next)}
+          />
+        )}
       </Field>
 
       <EncodingSelect

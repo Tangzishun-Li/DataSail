@@ -83,6 +83,16 @@ def _json_bytes(obj: Any) -> int:
         return MAX_NODE_OUTPUTS_JSON_BYTES + 1
 
 
+def node_preview(result: Any, nid: str, records: list[dict]) -> dict:
+    """调试与运行记录共用展示副本。输出帧已打码，其他帧只在此处对命中列打码。"""
+    columns = getattr(result, "node_masks", {}).get(nid, [])
+    if columns and nid not in getattr(result, "masked_frames", ()):
+        from .engine.nodes.outputs import apply_mask
+
+        records = apply_mask(records, set(columns))
+    return {"records": records, "_masked_columns": columns}
+
+
 def node_outputs_snapshot(result: Any) -> dict | None:
     """RunResult → 节点级输出摘要（M4：全量运行落库，用于定位失败节点）。
 
@@ -100,7 +110,7 @@ def node_outputs_snapshot(result: Any) -> dict | None:
     snapshot: dict[str, Any] = {
         nid: {
             "schema": [c.model_dump() for c in df.schema],
-            "records": df.records[:NODE_PREVIEW_ROWS],
+            **node_preview(result, nid, df.records[:NODE_PREVIEW_ROWS]),
             "row_count": len(df.records),
             "cached": bool(getattr(result, "node_cached", {}).get(nid, False)),
             "_truncated": df.truncated,

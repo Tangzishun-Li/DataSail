@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { apiKeyApi, dataSourceApi, flowApi, getApiBase, getCurrentOrgId, getMe, notificationsApi, runsApi, scheduleApi, statsApi } from '../api/client'
 import EmptyState from '../components/EmptyState'
 import FirstFlow from '../components/FirstFlow'
+import ImportEntry from '../components/ImportEntry'
 import { LoadError, SkeletonBlock } from '../components/Skeleton'
 import { useCountUp, useInView } from '../lib/motion'
 import { useIsMobile } from '../lib/mobile'
@@ -423,6 +424,7 @@ export default function DashboardPage() {
                 新建
               </button>
             </div>
+            <ImportEntry className="relative mt-4 min-h-10 w-full justify-center" />
           </div>
 
           {/* 健康提示条 */}
@@ -689,16 +691,12 @@ export default function DashboardPage() {
               </span>
             </div>
           </div>
-          <button
-            onClick={() => navigate('/flows?new=1')}
-            className="btn btn-primary gap-1.5 px-4"
-            data-testid="btn-new-flow"
-          >
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
-              <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-            </svg>
-            新建流程
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button onClick={() => navigate('/flows?new=1')} className="btn" data-testid="btn-new-flow">
+              新建流程
+            </button>
+            <ImportEntry />
+          </div>
         </div>
       </div>
 

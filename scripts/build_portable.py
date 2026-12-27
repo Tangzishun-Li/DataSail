@@ -38,7 +38,9 @@ def copy_python(destination: Path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--use-built-web", action="store_true", help="Reuse an already tested frontend/dist")
+    parser.add_argument("--use-built-web", action="store_true", help="Reuse an existing frontend/dist")
+    parser.add_argument("--output-dir", type=Path, default=RELEASE,
+                        help="Write to a separate folder to keep previous packages intact")
     args = parser.parse_args()
     if sys.platform != "win32" or sys.maxsize < 2**32:
         parser.error("Run on 64-bit Windows with uv, Python 3.12+ and npm")
@@ -48,9 +50,10 @@ def main():
     if not (WEB / "dist" / "index.html").is_file():
         parser.error("Missing frontend/dist/index.html")
 
-    RELEASE.mkdir(parents=True, exist_ok=True)
+    release = args.output_dir.resolve()
+    release.mkdir(parents=True, exist_ok=True)
     name = f"DataSail-{VERSION}-windows-x64-portable"
-    with TemporaryDirectory(dir=RELEASE) as tmp:
+    with TemporaryDirectory(dir=release) as tmp:
         base = Path(tmp)
         stage = base / "DataSail"
         stage.mkdir()
@@ -70,6 +73,7 @@ def main():
             shutil.copy2(path, target)
         shutil.copytree(WEB / "dist", stage / "frontend" / "dist")
         shutil.copy2(ROOT / "LICENSE", stage)
+        shutil.copy2(ROOT / "examples" / "quickstart" / "store-orders.csv", stage)
         for file in ("launch.py", "Run-DataSail.cmd", "使用说明.txt"):
             shutil.copy2(ROOT / "scripts" / "portable" / file, stage)
         run(python / "python.exe", "-I", "-B", "launch.py", "--help", cwd=stage)
@@ -79,7 +83,7 @@ def main():
             bad = package.testzip()
             if bad:
                 raise RuntimeError(f"Corrupt ZIP member: {bad}")
-        output = RELEASE / archive.name
+        output = release / archive.name
         archive.replace(output)
         print(f"Built {output} ({output.stat().st_size / 1024**2:.1f} MiB)")
 

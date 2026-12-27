@@ -37,6 +37,7 @@ import { useIsMobile } from '../../lib/mobile'
 
 // 按需加载 ECharts：只有试运行结果是图表节点时才拉取（避免全量打包爆体积）
 const ChartView = lazy(() => import('../../components/ChartView'))
+const NodeInspector = lazy(() => import('../../components/NodeInspector'))
 
 // T3 动效库：Skeleton 骨架屏（运行结果面板加载态）、motionClasses 入场类
 import { Skeleton } from '../../lib/motion'
@@ -110,6 +111,11 @@ export default function FlowEditorPage() {
   /** Run56-E：URL ?focus= 画布定位参数（运行详情「定位」按钮跳转而来） */
   const [searchParams, setSearchParams] = useSearchParams()
 
+  const dismissImportHint = () => {
+    const next = new URLSearchParams(searchParams)
+    next.delete('from')
+    setSearchParams(next, { replace: true })
+  }
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   /** Run31-D：流程标签（chips 编辑：回车/逗号添加、× 删除、去重/trim/空过滤），随保存落库 */
@@ -121,7 +127,8 @@ export default function FlowEditorPage() {
   const [mode, setMode] = useState<EditorMode>('visual')
   const [jsonText, setJsonText] = useState('')
   const [jsonError, setJsonError] = useState('')
-  const [debug, setDebug] = useState<DebugResult | null>(null)
+  // 保存发起运行时的画布，后续编辑不能把旧结果接到新的上游节点上。
+  const [debug, setDebug] = useState<(DebugResult & { graph: FlowDSL }) | null>(null)
   const [running, setRunning] = useState(false)
   /* ---------- Run33-E：试运行执行中画布反馈 ----------
    * running 期间经 SSE（/api/events）接收引擎逐节点进度：
@@ -221,9 +228,12 @@ export default function FlowEditorPage() {
   const [healthAction, setHealthAction] = useState<'run' | 'publish' | null>(null)
   /** F1：手动体检通过（未发现问题 ✓）弹窗 */
   const [healthPass, setHealthPass] = useState(false)
-  /* ---------- C4：版本历史弹窗（对比 diff / 预览旧 DSL / 一键回滚为新草稿） ---------- */
+  /* ---------- 版本历史：对比、预览、仅恢复草稿或回滚并发布 ---------- */
   const [versionsOpen, setVersionsOpen] = useState(false)
   const [rollbackConfirm, setRollbackConfirm] = useState<string | null>(null)
+  const [versionWriting, setVersionWriting] = useState(false)
+  const versionWriteRef = useRef(false)
+  const pendingSaves = useRef(0)
   /* ---------- Run42-C：发布/回滚确认弹窗（版本说明可选，落 FlowVersion.note） ---------- */
   const [publishConfirm, setPublishConfirm] = useState(false)
   const [publishNote, setPublishNote] = useState('')
@@ -251,7 +261,6 @@ export default function FlowEditorPage() {
   const dirtyRef = useRef(false)
   /** 保存完成时 +1：强制重渲染刷新「未保存」标记（savedRef 是 ref，不会自行触发渲染） */
   const [saveEpoch, setSaveEpoch] = useState(0)
-  void saveEpoch // 仅作渲染触发信号（值本身无意义）
   /** T7：最近一次成功保存/加载的时间戳（顶部「已保存 HH:MM」状态徽章） */
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null)
   /** M13：保存请求进行中（AFFiNE 式「保存中…」瞬态反馈；请求发出→成功/失败回调之间为 true，纯展示层） */
@@ -265,13 +274,15 @@ export default function FlowEditorPage() {
   const dirty = dsl !== null && snapshot() !== savedRef.current
 
   useEffect(() => {
+    // 保存请求返回时可能已经有新的改动，即使 dirty 一直为 true 也要重新同步。
     dirtyRef.current = dirty
-  }, [dirty])
+  }, [dirty, saveEpoch])
 
   const flash = (ok: boolean, text: string) => (ok ? toast.success(text) : toast.error(text))
 
   const load = useCallback(async () => {
     setLoadError('')
+    setDebug(null)
     try {
       const flow = await flowApi.get(flowId)
       setName(flow.name)
@@ -552,7 +563,8 @@ export default function FlowEditorPage() {
 
   const save = useCallback(
     async (opts?: { silent?: boolean }) => {
-      if (!dsl) return
+      if (!dsl || versionWriteRef.current) return
+      pendingSaves.current += 1
       setSaving(true) // M13：请求发出瞬间亮「保存中…」（成功/失败回调后熄灭）
       try {
         await flowApi.update(flowId, { name, description, tags, dsl: { ...dsl, field_notes: fieldNotes } })
@@ -565,7 +577,8 @@ export default function FlowEditorPage() {
         flash(false, `保存失败：${err.message}`)
         throw err
       } finally {
-        setSaving(false)
+        pendingSaves.current -= 1
+        setSaving(pendingSaves.current > 0)
       }
     },
     [dsl, flowId, name, description, tags, fieldNotes, snapshot]
@@ -643,7 +656,8 @@ export default function FlowEditorPage() {
 
   // F3：dirty 期间每次内容变化都重置 9s 定时器（停止编辑后才真正落库，中文输入法 composition 天然不打断）；
   // 手动/自动保存成功后 dirty=false → key 置空 → 清理未触发的定时器；组件卸载同理，不会在离开后落库
-  const autoSaveKey = dirty ? snapshot() : ''
+  // 比较期间固定已保存草稿。取消或失败后关闭版本历史，原本的未保存改动会继续自动保存。
+  const autoSaveKey = dirty && !versionsOpen ? snapshot() : ''
   useEffect(() => {
     if (!autoSaveKey) return
     clearAutoSaveTimer()
@@ -681,12 +695,12 @@ export default function FlowEditorPage() {
       if (nodeSearchActive.current || commandPaletteActive.current || resultFullscreenActive.current) return
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && !e.shiftKey) {
         e.preventDefault()
-        save()
+        if (!versionsOpen) save()
       }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [save])
+  }, [save, versionsOpen])
 
   /* Run25-B：全屏模式 Esc 退出。让位约定与既有快捷键一致——节点搜索/命令面板开启时先关浮层（再按一次才退出）；
      Run27-D：结果全屏浮层开启时由浮层自身处理 Esc，此处同样让位；
@@ -748,7 +762,7 @@ export default function FlowEditorPage() {
 
   /** B1 体检：有错误 → 弹「体检结果」面板并中断；仅警告 → toast 提示不阻断；无问题 → 直接放行 */
   const checkOrProceed = (action: 'run' | 'publish', proceed: () => void) => {
-    if (!dsl) return
+    if (!dsl || versionsOpen || versionWriteRef.current) return
     const issues = checkFlowHealth(dsl, new Set(datasources.map((ds) => ds.id)))
     const errors = issues.filter((i) => i.severity === 'error')
     if (errors.length) {
@@ -792,46 +806,109 @@ export default function FlowEditorPage() {
     else if (action === 'publish') setPublishConfirm(true)
   }
 
-  /* ---------- C4：版本历史（对比 diff / 预览旧 DSL + 一键回滚为新草稿） ---------- */
+  /* ---------- 版本历史 ---------- */
 
   const openVersions = () => {
+    if (pendingSaves.current || runningRef.current || publishing || versionWriteRef.current) {
+      toast.info('请等保存、试运行或发布完成后再打开版本历史')
+      return
+    }
+    clearAutoSaveTimer()
     setVersionsOpen(true)
   }
 
-  /** 一键回滚：服务端用历史版本 DSL 替换当前草稿（不覆盖历史版本；重新发布才生成新版本） */
+  const draftWarning = versionsOpen && (dirty || (mode === 'json' && jsonText !== JSON.stringify(dsl, null, 2)))
+    ? '版本对比只读取已保存草稿。恢复或回滚会替换未保存的流程改动和未应用的 JSON。'
+    : undefined
+
+  const beginVersionWrite = () => {
+    if (pendingSaves.current || runningRef.current || publishing || versionWriteRef.current) {
+      throw new Error('当前有操作正在进行，请稍后重试')
+    }
+    clearAutoSaveTimer()
+    versionWriteRef.current = true
+    setVersionWriting(true)
+  }
+
+  const endVersionWrite = () => {
+    versionWriteRef.current = false
+    setVersionWriting(false)
+  }
+
+  const prepareVersion = (raw: FlowDSL) => {
+    if (!Array.isArray(raw?.nodes) || !Array.isArray(raw?.edges)) throw new Error('历史版本的流程定义不完整')
+    const layoutApplied = needsLayout(raw)
+    const d = layoutApplied ? applyLayout(raw) : raw
+    return { dsl: { ...d, field_notes: d.field_notes ?? {} }, layoutApplied }
+  }
+
+  // 只在服务器确认写入后切换画布。旧版缺少字段字典时，不能把当前草稿的备注混入历史版本。
+  const applyVersion = (prepared: ReturnType<typeof prepareVersion>, saved = true) => {
+    const d = prepared.dsl
+    const notes = d.field_notes
+    savedRef.current = saved ? JSON.stringify({ name, description, dsl: d, fieldNotes: notes, tags }) : ''
+    dirtyRef.current = !saved
+    if (saved) setLastSavedAt(Date.now())
+    setFieldNotes(notes)
+    setDsl(d)
+    setMode('visual')
+    setJsonText('')
+    setJsonError('')
+    setPublishInfo(null)
+    setDebug(null)
+    setParamErrors([])
+    if (prepared.layoutApplied) setLayoutEpoch((e) => e + 1)
+    setFocusEpoch((e) => e + 1)
+    setVersionsOpen(false)
+  }
+
+  const restoreDraft = async (v: string) => {
+    beginVersionWrite()
+    try {
+      const prepared = prepareVersion(await flowApi.versionDsl(flowId, v))
+      const flow = await flowApi.update(flowId, { name, description, tags, dsl: prepared.dsl })
+      applyVersion(prepared)
+      setVersion(flow.current_version)
+      flash(true, `已将 ${v} 恢复到草稿，未发布新版本`)
+    } finally {
+      endVersionWrite()
+    }
+  }
+
+  /** 回滚同时替换当前草稿并生成新的已发布版本。 */
   const doRollback = async () => {
     const v = rollbackConfirm
     setRollbackConfirm(null)
     if (!v) return
     try {
+      beginVersionWrite()
+    } catch (err: any) {
+      flash(false, err.message)
+      return
+    }
+    try {
       const r = await flowApi.rollback(flowId, v, rollbackNote.trim() || undefined)
-      let d: FlowDSL = r.dsl
-      // 与 load() 一致：恢复字段字典；缺位置/叠放的旧 DSL 自动整理布局
-      const notes = d.field_notes ?? fieldNotesRef.current
-      let layoutApplied = false
-      if (needsLayout(d)) {
-        d = applyLayout(d)
-        setLayoutEpoch((e) => e + 1)
-        layoutApplied = true
+      const prepared = prepareVersion(r.dsl)
+      setVersion(r.version)
+      void flowApi.versions(flowId).then((vs) => setVersions(vs ?? [])).catch(() => {
+        toast.error('版本列表未能刷新，重新打开流程即可查看')
+      })
+      if (prepared.layoutApplied || dirty) {
+        // 回滚接口已发布原始历史版本。后续只保存编辑器补齐的布局及本地流程元数据。
+        try {
+          await flowApi.update(flowId, { name, description, tags, dsl: prepared.dsl })
+        } catch (err: any) {
+          applyVersion(prepared, false)
+          flash(false, `已发布 ${r.version}，但草稿的布局或基本信息尚未保存：${err.message}`)
+          return
+        }
       }
-      d = { ...d, field_notes: notes }
-      setFieldNotes(notes)
-      setDsl(d)
-      setMode('visual') // 回滚后回画布继续编辑
-      setVersionsOpen(false)
-      if (layoutApplied) {
-        // 布局是编辑器侧产物：静默落库，保证草稿与画布一致（不误报「未保存」）
-        await flowApi.update(flowId, { name, description, tags, dsl: d })
-      }
-      // 服务端已写草稿：编辑器与之一致，不算未保存
-      savedRef.current = JSON.stringify({ name, description, dsl: d, fieldNotes: notes, tags })
-      dirtyRef.current = false
-      flash(
-        true,
-        `已回滚：${v} 的 DSL 已替换为当前草稿。检查后保存并重新发布将生成新版本，旧版本 URL 不受影响。`
-      )
+      applyVersion(prepared)
+      flash(true, `已恢复 ${v} 的内容，并发布为 ${r.version}。`)
     } catch (err: any) {
       flash(false, `回滚失败：${err.message}`)
+    } finally {
+      endVersionWrite()
     }
   }
 
@@ -886,6 +963,7 @@ export default function FlowEditorPage() {
 
   /** C7：override 供「预设一键回填后立即运行」使用——直接以预设参数运行，不依赖尚未生效的 setState */
   const doRunDebug = async (override?: Record<string, any>) => {
+    if (!dsl) return
     let params: Record<string, any>
     if (override !== undefined) {
       params = override
@@ -952,7 +1030,8 @@ export default function FlowEditorPage() {
       // K2：执行失败不再抛 400——200 返回 error 原文 + 节点级状态；仍 toast 失败
       //（保留既有「试运行失败」反馈），同时把 debug 上画布：失败节点着色 + 「AI 分析」入口
       if (r?.error) flash(false, `试运行失败：${r.error}`)
-      setDebug(r)
+      setDebug({ ...r, graph: dsl })
+      if (searchParams.get('from') === 'import') dismissImportHint()
     } catch (err: any) {
       flash(false, `试运行失败：${err.message}`)
     } finally {
@@ -1418,6 +1497,7 @@ export default function FlowEditorPage() {
   if (isMobile) {
     return (
       <MobileFlowViewer
+        key={flowId}
         flowId={flowId}
         name={mobileState.name}
         version={mobileState.version}
@@ -1454,14 +1534,14 @@ export default function FlowEditorPage() {
         {/* 版本标签：自然迭代（v1 → v2 …），再次发布即迭代新版本 */}
         {version ? (
           <div className="flex items-center gap-1.5">
-            <span className="badge badge-green" title="最新发布版本；再次点击发布将迭代为下一版本，旧版本 URL 不受影响">
-              已发布 · {version}
+            <span className="badge badge-green" title="画布编辑的是草稿。发布后生成新版本，旧版本的调用地址保留。">
+              最新发布 · {version}
             </span>
             {versions.length > 0 && (
               <button
                 onClick={openVersions}
                 className="flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg2)] px-2.5 py-1 text-[11px] text-[var(--text-2)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text)]"
-                title="版本历史：任意两版 DSL 对比、预览旧版本、一键回滚为新草稿（不覆盖历史版本 URL）"
+                title="对比版本、恢复到草稿或回滚并发布"
               >
                 <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
                   <path
@@ -1498,20 +1578,20 @@ export default function FlowEditorPage() {
             title="正在保存修改…"
           >
             <i className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#a1a1aa]" />
-            保存中…
+            草稿保存中…
           </span>
         ) : dirty ? (
           <span className="ml-1 inline-flex items-center gap-1.5 rounded-md border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-2 py-0.5 text-[10px] font-medium text-[var(--text-warn)]" title="有未保存的修改">
             <i className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--warn)]" />
-            未保存
+            草稿未保存
           </span>
         ) : lastSavedAt ? (
           <span
             className="ml-1 inline-flex items-center gap-1.5 rounded-md border border-[var(--ok)]/30 bg-[var(--ok)]/10 px-2 py-0.5 text-[10px] font-medium text-[var(--text-ok)]"
-            title="当前修改已全部保存"
+            title="草稿已保存。发布后才会生成新版本。"
           >
             <i className="ds-pulse-dot !h-1.5 !w-1.5" />
-            已保存{' '}
+            草稿已保存{' '}
             {new Date(lastSavedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}
           </span>
         ) : null}
@@ -1900,6 +1980,13 @@ export default function FlowEditorPage() {
         </div>
       )}
 
+      {searchParams.get('from') === 'import' && dsl?.nodes.some(node => node.config?.import_spec) && !fullscreen && !debug && !running && (
+        <div className="flex shrink-0 items-center gap-3 border-b border-(--border) bg-(--accent-soft) px-4 py-2 text-xs text-(--text)">
+          <span className="font-semibold text-(--text-info)">已从表格创建草稿</span>
+          <span className="min-w-0 flex-1 leading-5">点「试运行」查看结果并下载 CSV。需要换表或修改字段时，点画布上的「文件数据」。</span>
+          <button className="btn btn-ghost text-xs" onClick={dismissImportHint}>知道了</button>
+        </div>
+      )}
       <div className="relative flex min-h-0 flex-1">
         {/* Run25-B：全屏模式悬浮「退出全屏」按钮（Esc 同效；画布左上角，不遮挡节点） */}
         {fullscreen && (
@@ -1982,9 +2069,18 @@ export default function FlowEditorPage() {
             debug={debug}
             onClose={() => setDebug(null)}
             fieldNotes={fieldNotes}
-            nodes={dsl?.nodes ?? []}
+            dsl={debug.graph}
+            current={dsl}
             openDisabled={openDisabled}
-            onSelectNode={(id) => window.dispatchEvent(new CustomEvent('datasail:select-node', { detail: { id } }))}
+            onSelectNode={(id) => {
+              if (!dsl?.nodes.some(n => n.id === id)) {
+                toast.error('当前草稿已没有这个节点，仍可查看上次运行的结果。')
+              } else if (mode === 'json') {
+                toast.info('请先切回可视化编辑，再定位到画布。')
+              } else {
+                window.dispatchEvent(new CustomEvent('datasail:select-node', { detail: { id } }))
+              }
+            }}
           />
         )}
       </div>
@@ -2265,14 +2361,21 @@ export default function FlowEditorPage() {
         </Modal>
       )}
 
-      {/* C4：版本历史弹窗——对比 diff / 预览旧 DSL / 一键回滚为新草稿（融合两张 C4 卡） */}
+      {/* 对比、预览及两种恢复方式共享同一个版本入口 */}
       {versionsOpen && (
         <VersionHistoryModal
+          key={flowId}
           flowId={flowId}
+          flowName={name}
           versions={versions}
           currentVersion={version}
           openDisabled={openDisabled}
-          onClose={() => setVersionsOpen(false)}
+          draftWarning={draftWarning}
+          writeBlocked={versionWriting ? '正在更新版本，请稍候…' : undefined}
+          onRestoreDraft={restoreDraft}
+          onClose={() => {
+            if (!rollbackConfirm && !versionWriteRef.current) setVersionsOpen(false)
+          }}
           onRollback={(v) => setRollbackConfirm(v)}
         />
       )}
@@ -2284,7 +2387,7 @@ export default function FlowEditorPage() {
           message={
             <div className="space-y-2">
               <p>
-                将当前画布内容发布为新版本，不影响旧版本 URL；历史版本仍可在「版本历史」中查看/对比/回滚。
+                发布后可通过新版本地址调用。版本保存流程定义，引用的文件和数据库内容仍会随数据源更新。
               </p>
               <input
                 autoFocus
@@ -2315,15 +2418,16 @@ export default function FlowEditorPage() {
         />
       )}
 
-      {/* C4：回滚确认（一键回滚为新草稿；Run42-C 起版本说明可选，缺省服务端自动「回滚至 vX」） */}
+      {/* C4：回滚确认（回滚并立即发布；Run42-C 起版本说明可选，缺省服务端自动「回滚至 vX」） */}
       {rollbackConfirm && (
         <ConfirmDialog
-          title="回滚为新版本？"
+          title="回滚并立即发布？"
           message={
             <div className="space-y-2">
               <p>
-                将 {rollbackConfirm} 的 DSL 替换为当前草稿（替换现有画布内容，未保存的修改会丢失）。历史版本 {rollbackConfirm} 不会被覆盖；保存后重新发布将生成新版本。
+                将用 {rollbackConfirm} 的流程定义覆盖当前草稿，并立即发布为新版本。尚未发布的流程改动和未应用的 JSON 会被替换。
               </p>
+              <p className="text-xs text-[var(--text-3)]">只想先编辑时，请取消并选择「恢复到草稿」。</p>
               <input
                 data-testid="run42c-rollback-note"
                 className="input w-full"
@@ -2334,7 +2438,7 @@ export default function FlowEditorPage() {
               />
             </div>
           }
-          confirmText="回滚为新版本"
+          confirmText="回滚并发布"
           onConfirm={() => {
             setRollbackConfirm(null)
             doRollback()
@@ -2973,7 +3077,27 @@ export default function FlowEditorPage() {
  * 不加载 FlowCanvas/FlowEditorPage 的任何编辑态（功能区/调试面板/弹窗全部缺席），
  * 保证「禁止任何写操作入口」红线在结构层面成立。
  */
-function MobileFlowViewer({ name, version, dsl, loading, error, onRetry }: MobileFlowViewerProps) {
+function MobileFlowViewer({ flowId, name, version, dsl, loading, error, onRetry }: MobileFlowViewerProps) {
+  const [result, setResult] = useState<DebugResult | null>(null)
+  const [running, setRunning] = useState(false)
+  const [runError, setRunError] = useState('')
+  // 仅对向导生成的表格流程开放手动运行。手机不写回画布，也不触发其他类型的节点。
+  const canPreview = dsl?.nodes.some(n => n.type === 'excel_source' && n.config?.import_spec)
+    && dsl.nodes.every(n => n.type === 'excel_source' || n.type === 'output' || n.type === 'transform')
+  async function previewTable() {
+    if (!canPreview || running) return
+    setRunning(true)
+    setRunError('')
+    try {
+      const next = await flowApi.debugRun(flowId, {})
+      if (next.error) setRunError(next.error)
+      else setResult(next)
+    } catch (e) {
+      setRunError(e instanceof Error ? e.message : '暂时无法读取数据')
+    } finally {
+      setRunning(false)
+    }
+  }
   const navigate = useNavigate()
   const backToFlows = () => navigate('/flows')
 
@@ -2995,6 +3119,18 @@ function MobileFlowViewer({ name, version, dsl, loading, error, onRetry }: Mobil
         )}
       </div>
 
+      {canPreview && !loading && !error && (
+        <div className="border-b border-(--border) bg-(--bg1) p-3 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 text-(--text-2)">编辑或发布请在电脑端打开</span>
+            <button className="btn btn-primary shrink-0" disabled={running} onClick={previewTable}>
+              {running ? '正在运行…' : '查看结果'}
+            </button>
+          </div>
+          {runError && <p role="alert" className="mt-2 break-words leading-relaxed text-(--text-danger)">{runError}</p>}
+        </div>
+      )}
+      {result && <ResultFullscreen debug={result} onClose={() => setResult(null)} onExportCsv={exportDebugCsv} />}
       {loading ? (
         <CanvasSkeleton />
       ) : error ? (
@@ -3288,15 +3424,16 @@ function DebugPanel({
   debug,
   onClose,
   fieldNotes,
-  nodes,
+  dsl,
+  current,
   openDisabled,
   onSelectNode,
 }: {
   debug: DebugResult
   onClose: () => void
   fieldNotes?: Record<string, string>
-  /** P1-2：画布节点（把中间输出的裸 id 换成显示名 + 类型色点） */
-  nodes: FlowNode[]
+  dsl: FlowDSL
+  current: FlowDSL | null
   /** Run27-E：开放端口已下架时调试台提示（试运行本身不受影响） */
   openDisabled?: boolean
   /** P1-2：点击节点输出 → 画布选中并居中该节点 */
@@ -3304,13 +3441,26 @@ function DebugPanel({
 }) {
   // Run27-D：结果全屏浮层开关（浮层 portal 到 body，复用 ResultTable；Esc/右上「退出」关闭）
   const [fsOpen, setFsOpen] = useState(false)
+  const [inspectId, setInspectId] = useState<string | null>(null)
+  const nodes = dsl.nodes
+  const changed = useMemo(() => {
+    if (!current || current === dsl) return false
+    // 只关心计算逻辑；平移、布局和编辑字段说明无需重新运行。
+    const logic = (flow: FlowDSL) => JSON.stringify([
+      flow.nodes.map(n => [n.id, n.type, n.config, !!n.disabled]),
+      flow.edges.map(e => [e.source, e.target, e.condition]),
+    ])
+    return logic(current) !== logic(dsl)
+  }, [current, dsl])
   // 稳定引用：debug 不变时 records 数组引用不变（否则 useMemo 每次渲染都会重算）
   const output = useMemo(() => debug.output?.records ?? [], [debug])
   // T7：节点级失败数（node_status 标记 error 的节点）——面板头部状态着色
-  const nodeErrors = useMemo(
-    () => Object.values(debug.node_status ?? {}).filter((s) => s === 'error').length,
-    [debug]
-  )
+  const failedNodes = nodes.filter(n => debug.node_status?.[n.id] === 'error')
+  const nodeErrors = failedNodes.length
+  const available = nodes.filter(n => debug.node_outputs?.[n.id] && !debug.node_outputs[n.id].skipped)
+  const preferred = failedNodes[0] ??
+    available.find(n => n.type === 'transform' && n.config?.operation === 'aggregate') ??
+    available.find(n => n.type === 'transform') ?? available[available.length - 1]
   // P1-2：nodeId → { 显示名, 类型 }；缺失的节点回退「未知节点」，绝不把内部 id 摆到可见文本
   const nodeMeta = useMemo(() => {
     const m: Record<string, { label: string; type: string }> = {}
@@ -3332,29 +3482,13 @@ function DebugPanel({
     // 新的试运行结果到达时复位，避免旧结果的展开/分页残留
     setExpanded(false)
     setRowLimit(20)
+    setInspectId(null)
   }, [debug])
   const truncated = allCols.length > 8 || output.length > 20
   const cols = expanded ? allCols : allCols.slice(0, 8)
   const visibleRows = expanded ? output.slice(0, rowLimit) : output.slice(0, 20)
 
-  /* Run 13：输出 CSV 下载（前端生成，含 BOM 方便 Excel 打开中文） */
-  const downloadCsv = () => {
-    if (!output.length) return
-    const names = new Set<string>()
-    for (const r of output) for (const k of Object.keys(r)) names.add(k)
-    const header = [...names]
-    const lines = [header.join(',')]
-    for (const r of output) {
-      lines.push(header.map((h) => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(','))
-    }
-    const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `datasail-output-${Date.now()}.csv`
-    a.click()
-    URL.revokeObjectURL(url)
-  }
+  const downloadCsv = () => exportDebugCsv(output, allCols)
 
   return (
     <>
@@ -3365,7 +3499,9 @@ function DebugPanel({
       <div className="flex items-center justify-between border-b border-[var(--border)] bg-[rgba(255,255,255,0.02)] px-4 py-2.5">
         <span className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text)]">
           试运行结果
-          {debug.error || nodeErrors > 0 ? (
+          {debug.status === 'cancelled' ? (
+            <span className="badge">已取消</span>
+          ) : debug.error || nodeErrors > 0 ? (
             <span
               className="inline-flex items-center gap-1 rounded-md border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-danger)]"
               title={debug.error || `${nodeErrors} 个节点执行失败，详见各节点中间输出`}
@@ -3404,10 +3540,25 @@ function DebugPanel({
         </div>
       </div>
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
-        <div className="text-[11px] text-[var(--text-3)]">
-          耗时 {debug.duration_ms} ms · 输出 {debug.output?.count ?? debug.output?.records.length ?? 0} 条
-          {debug.output?.chart ? ' · 图表节点输出' : ''}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-3)]">
+          <span>
+            耗时 {debug.duration_ms} ms · 输出 {debug.output?.count ?? debug.output?.records.length ?? 0} 条
+            {debug.output?.chart ? ' · 图表节点输出' : ''}
+          </span>
+          {preferred && (
+            <button className="btn btn-primary gap-1.5 px-2.5 py-1 text-xs" onClick={() => setInspectId(preferred.id)}
+              title="并排查看上游数据和当前节点的结果">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden>
+                <rect x="1.5" y="2" width="13" height="12" rx="2" />
+                <path d="M8 2v12M2 5.5h12" />
+              </svg>
+              节点对照
+            </button>
+          )}
         </div>
+        {changed && <p className="rounded-md border border-[var(--border)] bg-[var(--bg2)] px-3 py-2 text-xs text-[var(--text-2)]">
+          草稿已改动。下方结果和节点对照保留上次运行时的内容，重新试运行即可更新。
+        </p>}
 
         {/* Run27-E：开放端口已下架 → 调试台提示（试运行是站内调试路径，不受下架影响） */}
         {openDisabled && (
@@ -3417,12 +3568,29 @@ function DebugPanel({
         )}
 
         {/* K2：试运行执行失败 → 面板内错误原文（失败节点旁另有「AI 分析」入口） */}
-        {debug.error && (
+        {(debug.error || nodeErrors > 0) && (
           <div
-            className="rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 text-xs leading-relaxed text-[#fca5a5]"
+            className="break-words rounded-md border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-2 text-xs leading-relaxed text-[var(--text-danger)]"
             data-testid="debug-panel-error"
           >
-            错误：{debug.error}
+            {debug.error && <div>{debug.error}</div>}
+            {failedNodes.map(n => {
+              const error = debug.node_errors?.[n.id]
+              const file = n.type === 'excel_source' && n.config?.import_spec
+              return (
+                <div key={n.id} className="mt-2">
+                  <strong>{nodeMeta[n.id].label}</strong>
+                  {error && !debug.error?.includes(error) && <div>{error}</div>}
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button className="btn text-xs" onClick={() => {
+                      if (file && current?.nodes.some(node => node.id === n.id)) onClose()
+                      onSelectNode(n.id)
+                    }}>{file ? '定位并调整映射与修正' : '定位到画布'}</button>
+                    <button className="btn text-xs" onClick={() => setInspectId(n.id)}>查看节点输入</button>
+                  </div>
+                </div>
+              )
+            })}
           </div>
         )}
 
@@ -3597,6 +3765,15 @@ function DebugPanel({
                     <span className="ml-auto shrink-0 whitespace-nowrap text-[var(--text-3)]">
                       {df.records.length} 行 · {df.schema.length} 字段
                     </span>
+                    {meta && (
+                      <button
+                        className="shrink-0 rounded border border-[var(--border)] bg-[var(--bg3)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)] hover:text-[var(--text)]"
+                        title={`对照「${meta.label}」的输入和输出`}
+                        onClick={e => { e.preventDefault(); e.stopPropagation(); setInspectId(nid) }}
+                      >
+                        对照
+                      </button>
+                    )}
                     <button
                       onClick={(e) => {
                         e.preventDefault()
@@ -3631,7 +3808,18 @@ function DebugPanel({
       </div>
     </div>
       {/* Run27-D：全屏查看浮层（portal 到 body，fixed inset-0 z-50；数据沿用面板同一 debug 对象，不重新拉取） */}
-      {fsOpen && <ResultFullscreen debug={debug} fieldNotes={fieldNotes} onClose={() => setFsOpen(false)} />}
+      {fsOpen && <ResultFullscreen debug={debug} onExportCsv={exportDebugCsv} fieldNotes={fieldNotes} onClose={() => setFsOpen(false)} />}
+      {inspectId && (
+        <Suspense fallback={<div className="fixed bottom-6 right-6 z-50 rounded-lg bg-[var(--bg2)] px-4 py-2 text-xs" role="status">正在打开节点对照…</div>}>
+          <NodeInspector
+            debug={debug}
+            dsl={dsl}
+            nodeId={inspectId}
+            onSelectNode={id => { setInspectId(id); onSelectNode(id) }}
+            onClose={() => setInspectId(null)}
+          />
+        </Suspense>
+      )}
     </>
   )
 }
@@ -3715,6 +3903,10 @@ function downloadFile(name: string, mime: string, content: BlobPart) {
   a.click()
   a.remove()
   window.setTimeout(() => URL.revokeObjectURL(url), 2000)
+}
+
+function exportDebugCsv(rows: any[], columns: string[]) {
+  exportCsv(rows, columns, `试运行输出_${stamp()}.csv`)
 }
 
 /** 导出 CSV：BOM 让 Excel 正确识别 UTF-8 中文；含逗号/引号/换行的字段按 RFC4180 转义 */

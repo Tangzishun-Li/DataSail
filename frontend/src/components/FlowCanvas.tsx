@@ -22,7 +22,8 @@ import { capsuleClass } from './EmptyState'
 import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
 import { resultFullscreenActive } from './ResultFullscreen'
-import { conditionEdgeProps, convertNodeConfig, convertNodeLabel, dslToRf, newId, nodeDefaults, rfToDsl } from '../lib/dsl'
+import { conditionEdgeProps, convertNodeConfig, convertNodeLabel, dslToRf, newId, rfToDsl } from '../lib/dsl'
+import { PALETTE_STEP_MIME, paletteNodeData } from '../lib/paletteSteps'
 import type { RFNodeData } from '../lib/dsl'
 import { NODE_SIZE, applyLayout, layoutSubgraph, needsLayout } from '../lib/layout'
 import {
@@ -2608,7 +2609,7 @@ export default function FlowCanvas({
     (e: React.DragEvent) => {
       e.preventDefault()
       const type = e.dataTransfer.getData('application/datasail-node') as NodeType
-      if (!type || !(type in NODE_META)) return
+      if (!Object.hasOwn(NODE_META, type)) return
       // 与 NodePalette 拖放一致：节点中心对准落点 + 16px 网格对齐
       const p = screenToFlowPosition({ x: e.clientX, y: e.clientY })
       const size = NODE_SIZE[type] ?? { w: 190, h: 80 }
@@ -2619,7 +2620,7 @@ export default function FlowCanvas({
           x: Math.round((p.x - size.w / 2) / 16) * 16,
           y: Math.round((p.y - size.h / 2) / 16) * 16,
         },
-        data: { label: NODE_META[type].label, nodeType: type, config: nodeDefaults(type) },
+        data: paletteNodeData(type, e.dataTransfer.getData(PALETTE_STEP_MIME)),
       }
       window.dispatchEvent(new CustomEvent('datasail:add-node', { detail: node }))
     },

@@ -1,6 +1,5 @@
-// 版本历史弹窗（C4 融合版）：发布版本列表 + 任意两版 DSL 对比（新增绿/删除红/修改黄）+ 旧 DSL 只读预览 + 一键回滚为新草稿
-// 本组件合并两张 C4 卡片能力：① 查看旧 DSL 预览 + 回滚为新草稿（t_60fedb1d）② DSL diff 高亮对比 + 回滚（t_da341fbd）
-import { useEffect, useMemo, useState } from 'react'
+// 版本历史共用入口。恢复只写草稿，回滚则立即生成新发布版本。
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { flowApi, openApiUrl } from '../api/client'
 import type { DslDiffEdge, DslDiffNode, DslDiffResult, FlowDSL, NodeType } from '../types'
@@ -125,17 +124,25 @@ type Tab = 'diff' | 'preview'
 
 export default function VersionHistoryModal({
   flowId,
+  flowName,
   versions,
   currentVersion,
   openDisabled,
+  draftWarning,
+  writeBlocked,
+  onRestoreDraft,
   onClose,
   onRollback,
 }: {
   flowId: number
+  flowName: string
   versions: VersionItem[]
   currentVersion: string
   /** Run27-E：开放端口已下架时顶部提示（版本历史/回滚不受下架影响，仅对外端口停用） */
   openDisabled?: boolean
+  draftWarning?: string
+  writeBlocked?: string
+  onRestoreDraft: (version: string) => Promise<void>
   onClose: () => void
   onRollback: (version: string) => void
 }) {
@@ -151,12 +158,22 @@ export default function VersionHistoryModal({
   const [previewDsl, setPreviewDsl] = useState<FlowDSL | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewError, setPreviewError] = useState('')
+  const [restoreTarget, setRestoreTarget] = useState<VersionItem | null>(null)
+  const [restoring, setRestoring] = useState(false)
+  const [restoreError, setRestoreError] = useState('')
+  const diffRequest = useRef(0)
+  const previewRequest = useRef(0)
 
-  const latest = versions[versions.length - 1]?.version ?? ''
-  const options = useMemo(() => ['current', ...versions.map((v) => v.version)], [versions])
+  // 服务端按字符串排序，v10 之后不能依靠数组末项判断当前发布版本。
+  const ordered = useMemo(
+    () => [...versions].sort((a, b) => b.version.localeCompare(a.version, 'en', { numeric: true })),
+    [versions]
+  )
+  const latest = ordered.find((v) => v.version === currentVersion)?.version ?? ordered[0]?.version ?? ''
+  const options = useMemo(() => ['current', ...ordered.map((v) => v.version)], [ordered])
   const optionLabels = useMemo(
     () => ({
-      current: '当前草稿',
+      current: '已保存草稿',
       ...Object.fromEntries(
         versions.map((v) => [v.version, `${v.version} · ${fmtTime(v.created_at, '')}`])
       ),
@@ -166,41 +183,49 @@ export default function VersionHistoryModal({
 
   const load = async (a: string, b: string) => {
     if (!a || !b) return
+    const id = ++diffRequest.current
     setLoading(true)
     setError('')
     setDiff(null)
     try {
-      setDiff(await flowApi.diffVersion(flowId, b, a))
+      const result = await flowApi.diffVersion(flowId, b, a)
+      if (id === diffRequest.current) setDiff(result)
     } catch (err: any) {
-      setError(err.message || '对比失败')
+      if (id === diffRequest.current) setError(err.message || '对比失败')
     } finally {
-      setLoading(false)
+      if (id === diffRequest.current) setLoading(false)
     }
   }
 
   const loadPreview = async (v: string) => {
+    const id = ++previewRequest.current
     setSelectedVersion(v)
     setPreviewDsl(null)
     setPreviewLoading(true)
     setPreviewError('')
     try {
-      setPreviewDsl(await flowApi.versionDsl(flowId, v))
+      const result = await flowApi.versionDsl(flowId, v)
+      if (id === previewRequest.current) setPreviewDsl(result)
     } catch (err: any) {
-      setPreviewError(err.message || '加载失败')
+      if (id === previewRequest.current) setPreviewError(err.message || '加载失败')
     } finally {
-      setPreviewLoading(false)
+      if (id === previewRequest.current) setPreviewLoading(false)
     }
   }
 
-  // 打开默认：当前草稿 vs 最新版本
+  // 列表入口先开弹窗再取版本，因此也要响应首批版本到达及回滚后的版本切换。
   useEffect(() => {
-    if (latest) load('current', latest)
+    if (!latest) return
+    setFrom('current')
+    setTo(latest)
+    void load('current', latest)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [flowId])
+  }, [flowId, latest])
 
   /** 左列点击：diff tab 下与最新版对比；preview tab 下预览该版本 DSL */
-  const selectVersion = (v: string) => {
-    if (tab === 'preview') {
+  const selectVersion = (v: string, targetTab = tab) => {
+    setTab(targetTab)
+    if (targetTab === 'preview') {
       loadPreview(v)
       return
     }
@@ -223,9 +248,78 @@ export default function VersionHistoryModal({
 
   const s = diff?.summary
   const totalChanges = s ? s.nodes_added + s.nodes_removed + s.nodes_modified + s.edges_added + s.edges_removed + s.edges_modified : 0
+  const comparedVersion = to === 'current' || (to === latest && from !== 'current') ? from : to
+  const highlightedVersion = tab === 'preview' ? selectedVersion : comparedVersion
+
+  if (restoreTarget) {
+    const target = restoreTarget
+    const cancel = () => {
+      if (!restoring) setRestoreTarget(null)
+    }
+    const compareDraft = () => {
+      setRestoreTarget(null)
+      setTab('diff')
+      setFrom('current')
+      setTo(target.version)
+      void load('current', target.version)
+    }
+    const confirm = async () => {
+      if (restoring || writeBlocked) return
+      setRestoring(true)
+      setRestoreError('')
+      try {
+        await onRestoreDraft(target.version)
+        onClose()
+      } catch (err: any) {
+        setRestoreError(err.message || '恢复失败，请稍后再试')
+      } finally {
+        setRestoring(false)
+      }
+    }
+    return (
+      <Modal
+        title={`将 ${target.version} 恢复到草稿？`}
+        width={460}
+        onClose={cancel}
+        footer={
+          <>
+            <button className="btn mr-auto" disabled={restoring} onClick={compareDraft}>先对比草稿</button>
+            <button className="btn" disabled={restoring} onClick={cancel}>取消</button>
+            <button className="btn btn-primary" disabled={restoring || !!writeBlocked} onClick={confirm}>
+              {restoring ? '正在恢复…' : '确认恢复到草稿'}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-[13px] leading-relaxed text-[var(--text-2)]">
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--bg2)] px-3 py-2">
+            <div className="break-words font-medium text-[var(--text)]">{flowName} · {target.version}</div>
+            {target.note && <div className="mt-1 break-words text-xs">{target.note}</div>}
+          </div>
+          <p>
+            这会覆盖并保存当前草稿的流程定义和字段备注。流程名称、描述和标签会保留。
+            如需保留当前改动，请先保存草稿，再另存为副本。
+          </p>
+          {draftWarning && <p className="text-[var(--text-warn)]">{draftWarning}</p>}
+          <p className="text-[var(--text-ok)]">不会发布新版本。已发布版本及其 API 地址保持不变。</p>
+          <p className="text-xs text-[var(--text-warn)]">若其他流程将它作为子流程调用，下次运行会读取恢复后的草稿。</p>
+          {writeBlocked && !restoring && <p role="status">{writeBlocked}</p>}
+          {restoreError && <p role="alert" className="break-words text-[var(--text-danger)]">{restoreError}</p>}
+        </div>
+      </Modal>
+    )
+  }
 
   return (
-    <Modal title={`版本历史（${versions.length}）`} width={960} onClose={onClose}>
+    <Modal title={`版本历史（${versions.length}）`} width={1000} onClose={writeBlocked ? () => {} : onClose}>
+      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-2)]">
+        <span className="badge badge-blue">恢复到草稿</span>
+        <span>仅替换草稿，保留已发布版本和调用地址</span>
+        <span className="text-[var(--text-warn)]">回滚并发布会同时生成新的发布版本</span>
+      </div>
+      {(draftWarning || writeBlocked) && (
+        <div role="status" className="mb-3 text-xs text-[var(--text-warn)]">{writeBlocked || draftWarning}</div>
+      )}
       {/* Run27-E：开放端口已下架 → 版本历史提示（各历史版本 URL 同样停用，恢复后立即可用） */}
       {openDisabled && (
         <div className="mb-3 rounded-md border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-warn)]">
@@ -239,19 +333,20 @@ export default function VersionHistoryModal({
             已发布版本
           </div>
           <div className="min-h-0 flex-1 divide-y divide-[#26262b] overflow-y-auto">
-            {versions.map((v) => (
+            {ordered.map((v) => (
               <div
                 key={v.version}
                 data-version={v.version}
                 className={`cursor-pointer px-3 py-2 transition-colors ${
-                  selectedVersion === v.version || to === v.version ? 'bg-[var(--accent)]/10' : 'hover:bg-[var(--bg2)]'
+                  highlightedVersion === v.version
+                    ? 'bg-[var(--accent)]/10' : 'hover:bg-[var(--bg2)]'
                 }`}
                 onClick={() => selectVersion(v.version)}
                 title="点击查看该版本（对比或预览）"
               >
                 <div className="flex items-center gap-1.5">
                   <span className="font-mono text-[12px] font-semibold text-[var(--text)]">{v.version}</span>
-                  {v.version === currentVersion && <span className="badge badge-green !py-0 !text-[9px]">当前</span>}
+                  {v.version === currentVersion && <span className="badge badge-green !py-0 !text-[9px]">当前发布</span>}
                   {v.version === latest && v.version !== currentVersion && (
                     <span className="badge badge-blue !py-0 !text-[9px]">最新</span>
                   )}
@@ -272,33 +367,22 @@ export default function VersionHistoryModal({
                   <button
                     onClick={(e) => {
                       e.stopPropagation()
-                      selectVersion(v.version)
+                      selectVersion(v.version, 'diff')
                     }}
                     className="rounded border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-1.5 py-0.5 text-[10px] text-[var(--text-info)] transition-colors hover:bg-[var(--accent)]/20"
-                    title={`对比 ${v.version} 与${latest === v.version ? '当前草稿' : `最新版本 ${latest}`}`}
+                    title={`对比 ${v.version} 与${latest === v.version ? '已保存草稿' : `最新版本 ${latest}`}`}
                   >
                     对比
                   </button>
                   <button
                     onClick={(e) => {
                       e.stopPropagation()
-                      setTab('preview')
-                      loadPreview(v.version)
+                      selectVersion(v.version, 'preview')
                     }}
                     className="rounded border border-[var(--border)] bg-[var(--bg-input)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)] transition-colors hover:text-[var(--text)]"
                     title={`预览 ${v.version} 的完整 DSL（只读）`}
                   >
                     预览
-                  </button>
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      onRollback(v.version)
-                    }}
-                    className="rounded border border-[var(--warn)]/40 bg-[var(--warn)]/10 px-1.5 py-0.5 text-[10px] text-[var(--text-warn)] transition-colors hover:bg-[var(--warn)]/20"
-                    title={`用 ${v.version} 的流程定义替换当前内容并发布为新版本（历史版本保留）`}
-                  >
-                    回滚
                   </button>
                   <button
                     onClick={(e) => {
@@ -309,6 +393,31 @@ export default function VersionHistoryModal({
                     title={`复制 ${v.version} 的开放端口调用地址`}
                   >
                     {copied === v.version ? '已复制 ✓' : '复制地址'}
+                  </button>
+                </div>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <button
+                    disabled={!!writeBlocked}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setRestoreError('')
+                      setRestoreTarget(v)
+                    }}
+                    className="rounded-md border border-[var(--accent)]/40 bg-[var(--accent)]/10 py-1 text-[11px] font-medium text-[var(--text-info)] transition-colors hover:bg-[var(--accent)]/20 disabled:opacity-50"
+                    title={`用 ${v.version} 覆盖当前草稿，不发布`}
+                  >
+                    恢复到草稿
+                  </button>
+                  <button
+                    disabled={!!writeBlocked}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onRollback(v.version)
+                    }}
+                    className="rounded-md border border-[var(--warn)]/40 bg-[var(--warn)]/10 py-1 text-[11px] text-[var(--text-warn)] transition-colors hover:bg-[var(--warn)]/20 disabled:opacity-50"
+                    title={`用 ${v.version} 的流程定义替换当前草稿并立即发布为新版本`}
+                  >
+                    回滚并发布
                   </button>
                 </div>
               </div>
@@ -323,8 +432,7 @@ export default function VersionHistoryModal({
             onChange={(t) => {
               setTab(t)
               if (t === 'preview' && !selectedVersion) {
-                const target = versions.find((v) => v.version === currentVersion) ?? versions[versions.length - 1]
-                if (target) loadPreview(target.version)
+                if (latest) loadPreview(latest)
               }
             }}
             options={[
@@ -364,9 +472,9 @@ export default function VersionHistoryModal({
                 <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-[11px] text-[var(--text-2)]">
-                      <span className="font-mono text-[var(--text)]">{diff.from_version === 'current' ? '当前草稿' : diff.from_version}</span>
+                      <span className="font-mono text-[var(--text)]">{diff.from_version === 'current' ? '已保存草稿' : diff.from_version}</span>
                       {'  →  '}
-                      <span className="font-mono text-[var(--text)]">{diff.to_version === 'current' ? '当前草稿' : diff.to_version}</span>
+                      <span className="font-mono text-[var(--text)]">{diff.to_version === 'current' ? '已保存草稿' : diff.to_version}</span>
                     </span>
                     {s && (
                       <span className="flex flex-wrap gap-1">
@@ -376,7 +484,7 @@ export default function VersionHistoryModal({
                         {s.edges_added > 0 && <SummaryChip color={C.green}>+{s.edges_added} 边</SummaryChip>}
                         {s.edges_removed > 0 && <SummaryChip color={C.red}>-{s.edges_removed} 边</SummaryChip>}
                         {s.edges_modified > 0 && <SummaryChip color={C.amber}>{s.edges_modified} 处边修改</SummaryChip>}
-                        {totalChanges === 0 && <SummaryChip color={C.gray}>两版完全一致</SummaryChip>}
+                        {totalChanges === 0 && <SummaryChip color={C.gray}>节点和连线无差异</SummaryChip>}
                       </span>
                     )}
                   </div>

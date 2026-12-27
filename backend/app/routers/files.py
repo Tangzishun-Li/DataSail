@@ -2,6 +2,7 @@
 
 - POST /api/files：multipart 上传 .xlsx/.xlsm/.csv（上限 10MB），解析 sheet 名后落库
 - GET  /api/files/{id}/preview：返回前 N 行解析结果（属性面板预览）
+- POST /api/files/{id}/prepare：按原始行号预览和映射列，返回可修正的单元格问题
 - GET  /api/files/{id}/refs：删除前引用查询（O5，仿数据源 refs 先例）——
   扫描可见流程 DSL，找 excel_source 节点 config.file_id 命中，返回 {total, flows:[{id,name}]}
 - DELETE /api/files/{id}：有引用时 409 拦截（detail 列出引用流程）；
@@ -44,7 +45,9 @@ from sqlalchemy.orm import Session
 
 from ..audit import RESOURCE_FILE, client_ip, write_audit
 from ..db import get_db
+from ..engine.dsl import ImportSpec
 from ..engine.nodes import EXCEL_EXTENSIONS, parse_excel_bytes
+from ..engine.nodes.file_import import PreparedFile, prepare_file
 from ..models import FileAsset, Flow, User
 from ..schemas import FileRename
 from .deps import can_access, get_current_user, get_owned_or_404
@@ -591,6 +594,27 @@ async def replace_file(
     db.commit()
     db.refresh(asset)
     return _row(asset)
+
+
+class PrepareFileRequest(BaseModel):
+    sheet: str = ""
+    encoding: str = "auto"
+    import_spec: ImportSpec | None = None
+
+
+@router.post("/{file_id}/prepare")
+def prepare_import(
+    file_id: int,
+    body: PrepareFileRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> PreparedFile:
+    """读取原始表头和样本。提交映射时预览修正后的值，不修改文件资产。"""
+    asset = get_owned_or_404(db, FileAsset, file_id, user)
+    try:
+        return prepare_file(asset.content, asset.filename, body.sheet, body.encoding, body.import_spec)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/{file_id}/preview")

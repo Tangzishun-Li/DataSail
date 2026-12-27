@@ -621,6 +621,30 @@ class CsvSourceConfig(BaseModel):
     encoding: str = "auto"
 
 
+class ImportColumn(BaseModel):
+    """原表列号从 0 开始，列名用于重新导入后识别顺序变化。"""
+
+    index: int = Field(ge=0, strict=True)
+    source: str
+    target: str
+    kind: Literal["auto", "text", "number"] = "auto"
+
+
+class ImportFix(BaseModel):
+    """行号为原文件行号（从 1 开始，包含表头和空行）。"""
+
+    row: int = Field(ge=1, strict=True)
+    index: int = Field(ge=0, strict=True)
+    value: str = Field(max_length=32767)
+
+
+class ImportSpec(BaseModel):
+    mode: Literal["sales", "custom"]
+    columns: list[ImportColumn]
+    fixes: list[ImportFix] = Field(default_factory=list)
+    revision: str = ""
+
+
 class ExcelSourceConfig(BaseModel):
     """Excel/CSV 文件数据节点（Run 13）：引用上传的文件资产，解析成数据帧。
 
@@ -638,6 +662,8 @@ class ExcelSourceConfig(BaseModel):
     has_header: bool = True
     # 文件编码：auto / utf-8 / gbk / gb18030 / latin-1（仅 .csv 生效，xlsx 忽略）
     encoding: str = "auto"
+    # 仅导入向导创建的节点携带列映射和修正。原文件始终保留原值。
+    import_spec: ImportSpec | None = None
 
 
 class NoteConfig(BaseModel):
@@ -853,6 +879,9 @@ class RunResult(BaseModel):
     outputs: dict[str, Any] = Field(default_factory=dict)
     # node_id -> 该节点的输出 DataFrame（debug run 用；禁用节点 = 空帧）
     node_outputs: dict[str, DataFrame] = Field(default_factory=dict)
+    # 在节点执行时记录命中列。展示和落库时打码，不修改计算用的输入或缓存。
+    node_masks: dict[str, list[str]] = Field(default_factory=dict, exclude=True)
+    masked_frames: set[str] = Field(default_factory=set, exclude=True)
     # Run32-B：node_id -> 参数渲染后的最终 SQL（含参数真实值，仅展示用，敏感——
     # 落库后仅 owner/管理员可见，见 routers/runs.py get_run；不参与执行路径）
     node_sqls: dict[str, str] = Field(default_factory=dict)

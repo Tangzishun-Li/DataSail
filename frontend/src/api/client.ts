@@ -67,6 +67,7 @@ import type {
   FlowStats,
   ScheduleImportResult,
 } from '../types'
+import type { ImportSpec, PreparedFile } from '../lib/fileImport'
 import { isIOSDevice } from '../lib/mobile'
 
 const TOKEN_KEY = 'datasail_token'
@@ -837,6 +838,17 @@ export const filesApi = {
     api<{ schema: { name: string; type: string }[]; records: any[]; total: number }>(
       `/api/files/${id}/preview?rows=5&sheet=${encodeURIComponent(sheet)}&has_header=${hasHeader}&encoding=${encodeURIComponent(encoding)}`
     ),
+  prepare: (
+    id: number,
+    body: { sheet: string; encoding: string; import_spec?: ImportSpec | null },
+    signal?: AbortSignal,
+  ) =>
+    api<PreparedFile>(`/api/files/${id}/prepare`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      timeoutMs: 60000,
+      signal,
+    }),
   list: (params?: { keyword?: string; sort?: 'filename' | 'created_at' | 'size'; order?: 'asc' | 'desc' }) => {
     const qs = new URLSearchParams()
     if (params?.keyword) qs.set('keyword', params.keyword)
@@ -1083,7 +1095,7 @@ export const flowApi = {
   /** C4：版本对比——diff 从 against（默认 current 草稿）到 version 的 DSL 变更 */
   diffVersion: (id: number, version: string, against = 'current') =>
     api(`/api/flows/${id}/versions/${encodeURIComponent(version)}/diff?against=${encodeURIComponent(against)}`),
-  /** C4：一键回滚——用历史版本 DSL 替换当前草稿，返回新草稿内容（不覆盖历史版本） */
+  /** 回滚并发布会用历史版本的 DSL 覆盖当前草稿，并立即发布新版本。 */
   rollback: (id: number, version: string, note?: string) =>
     api(`/api/flows/${id}/rollback/${encodeURIComponent(version)}`, {
       method: 'POST',

@@ -44,3 +44,5 @@ dist/release/*.msi
 dist/release/*.apk
 dist/release/*.zip
 dist/release/SHA256SUMS.txt
+dist/release/p0/
+dist/release/p1/

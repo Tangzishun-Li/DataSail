@@ -35,7 +35,7 @@ from ..models import (
     _now,
 )
 from ..run_snapshot import output_preview as build_output_preview
-from ..run_snapshot import request_params_snapshot
+from ..run_snapshot import node_preview, request_params_snapshot
 from ..runner import build_engine, build_flow_model, record_run, row_count
 from ..scheduler import DEFAULT_TZ
 from ..services.change_log import diff_dicts, record_change, resource_org_id
@@ -1026,11 +1026,7 @@ def list_versions(flow_id: int, db: Session = Depends(get_db), user: User = Depe
 
 @router.get("/{flow_id}/versions/{version}/dsl")
 def get_version_dsl(flow_id: int, version: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """取任意历史版本的 DSL（只读）：版本历史弹窗预览 / 一键回滚为当前草稿用。
-
-    回滚语义在前端：复制旧 DSL 为当前草稿（不覆盖历史版本），
-    生成新版本需再次发布（publish 会写新 FlowVersion）。
-    """
+    """读取历史流程定义用于预览。单独的 rollback 接口会替换草稿并立即发布。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
     for v in flow.versions:
         if v.version == version:
@@ -1189,7 +1185,7 @@ def debug_run(
     node_outputs = {
         nid: {
             "schema": [c.model_dump() for c in df.schema],
-            "records": df.records,
+            **node_preview(result, nid, df.records),
             # E3：该节点本次是否命中结果缓存（试运行面板「缓存命中」徽标）
             "cached": result.node_cached.get(nid, False),
             # W1：结果被 max_rows 截断时标记 + 提示文案（试运行面板可见）

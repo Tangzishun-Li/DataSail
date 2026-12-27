@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { flowApi } from '../api/client'
 import { bindTemplateDatasource, getTemplate, SALES_CSV } from '../lib/templates'
 import { toast } from '../lib/toast'
+import ImportEntry from './ImportEntry'
 
 /** A fresh personal workspace can run this example without connecting a database. */
 export default function FirstFlow() {
@@ -30,19 +31,20 @@ export default function FirstFlow() {
   return (
     <div className="mx-auto max-w-5xl px-4 py-6 md:px-8 md:py-12" data-testid="dashboard-page">
       <h1 className="mb-5 text-xl font-bold">工作台</h1>
-      <section className="card grid items-center gap-7 overflow-hidden rounded-2xl! p-6 md:grid-cols-[1.3fr_1fr] md:p-10">
+      <section className="card grid items-center gap-7 overflow-hidden rounded-2xl! p-6 md:grid-cols-[1.15fr_1fr] md:p-10">
         <div>
           <span className="badge badge-blue">第一个流程</span>
-          <h2 className="mt-4 text-xl font-bold leading-snug md:text-2xl">用四行订单计算销售额</h2>
+          <h2 className="mt-4 text-xl font-bold leading-snug md:text-2xl">从一张表开始</h2>
           <p className="mt-3 max-w-md text-[14px] leading-6 text-(--text-2)">
-            创建示例草稿，点「试运行」查看每种水果的销售额。<br />数据已填好，无需连接数据库。
+            选出需要的列，整理成可重复使用的流程。<br />可以直接带上你的文件，或用四行订单算一遍销售额。
           </p>
-          <div className="mt-6 flex flex-wrap gap-3">
-            <button className="btn btn-primary" onClick={createExample} disabled={busy}>
+          <div className="mt-6 flex flex-wrap gap-2.5">
+            <ImportEntry className="min-h-10" />
+            <button className="btn min-h-10" onClick={createExample} disabled={busy}>
               {busy ? '正在创建…' : '创建 CSV 示例'}
             </button>
-            <Link className="btn" to="/flows?new=1" data-testid="btn-new-flow">新建流程</Link>
           </div>
+          <div className="mt-3 text-xs text-(--text-2)">支持 .xlsx、.xlsm 和 .csv，单个文件最多 10 MB。</div>
         </div>
         <div className="overflow-hidden rounded-xl border border-(--border) bg-(--bg1)">
           <table className="w-full text-right text-sm tabular-nums">
@@ -61,8 +63,9 @@ export default function FirstFlow() {
         </div>
       </section>
       <nav aria-label="更多起点" className="mt-5 flex flex-wrap gap-x-6 gap-y-3 px-1 text-sm text-(--text-info)">
+        <Link className="hover:underline" to="/flows?new=1" data-testid="btn-new-flow">新建空白流程</Link>
         <Link className="hover:underline" to="/datasources">连接数据库</Link>
-        <Link className="hover:underline" to="/files">上传文件</Link>
+        <Link className="hover:underline" to="/files">已有文件</Link>
         <Link className="hover:underline" to="/forms">收集表单</Link>
       </nav>
     </div>

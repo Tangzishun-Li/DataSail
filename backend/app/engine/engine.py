@@ -272,6 +272,7 @@ class Engine:
                             masked_frame.truncated = merged.truncated
                             masked_frame.warning = merged.warning
                             out = masked_frame
+                            result.masked_frames.add(node.id)
                     elif node.type == "chart":
                         # 图表节点（输出类）：引擎侧聚合，最终输出含 chart 配置 JSON；
                         # 节点自身输出帧 = 聚合后的数据帧（供 debug 面板/节点下方渲染）
@@ -293,6 +294,10 @@ class Engine:
 
                     frames[node.id] = out
                     result.node_outputs[node.id] = out
+                    if masked_columns:
+                        result.node_masks[node.id] = sorted(
+                            c.name for c in out.schema if c.name in masked_columns
+                        )
                     result.node_status[node.id] = "ok"
                     self._emit_node(
                         "done", node.id, status="ok",

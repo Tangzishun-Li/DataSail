@@ -5,6 +5,7 @@ import { ActionSheet } from '../components/ActionSheet'
 import { BatchActionBar } from '../components/BatchActionBar'
 import { CardGrid } from '../components/CardGrid'
 import EmptyState from '../components/EmptyState'
+import ImportEntry from '../components/ImportEntry'
 import FlowStatsDrawer from '../components/FlowStatsDrawer'
 import { MobilePageHeader } from '../components/MobilePageHeader'
 import ShareDialog from '../components/ShareDialog'
@@ -327,6 +328,8 @@ export default function FlowsPage() {
   /** Run44-D：流程统计抽屉（打开时才拉取 /stats，列表页无逐行请求） */
   const [statsFlow, setStatsFlow] = useState<FlowItem | null>(null)
   const [flowVersions, setFlowVersions] = useState<{ version: string; created_at: string | null; note?: string | null }[]>([])
+  const versionRequest = useRef(0)
+  const [versionWriting, setVersionWriting] = useState(false)
   /** X2：回滚二次确认（仿删除确认弹窗样式） */
   const [rollbackTarget, setRollbackTarget] = useState<{ flow: FlowItem; version: string } | null>(null)
   /* Run42-C：回滚确认弹窗的可选版本说明（缺省服务端自动「回滚至 vX」） */
@@ -532,13 +535,33 @@ export default function FlowsPage() {
   /* ---------- X2：版本历史（列表卡片菜单入口）——打开弹窗拉版本列表 ---------- */
 
   const openVersions = async (f: FlowItem) => {
+    const request = ++versionRequest.current
     setVersionsFlow(f)
     setFlowVersions([])
     try {
       const vs = await flowApi.versions(f.id)
-      setFlowVersions(Array.isArray(vs) ? vs : [])
+      if (request === versionRequest.current) setFlowVersions(Array.isArray(vs) ? vs : [])
     } catch (err: any) {
-      toast.error(`版本历史加载失败：${err.message}`)
+      if (request === versionRequest.current) toast.error(`版本历史加载失败：${err.message}`)
+    }
+  }
+
+  const restoreDraft = async (target: FlowItem, version: string) => {
+    if (versionWriting) throw new Error('版本更新中，请稍后重试')
+    setVersionWriting(true)
+    try {
+      // PUT 会一并写入名称、描述和标签。使用最新元数据，避免把旧列表的值写回去。
+      const [dsl, flow] = await Promise.all([flowApi.versionDsl(target.id, version), flowApi.get(target.id)])
+      if (!Array.isArray(dsl?.nodes) || !Array.isArray(dsl?.edges)) throw new Error('历史版本的流程定义不完整')
+      if (flow.current_version !== target.current_version || (target.updated_at && flow.updated_at !== target.updated_at)) {
+        void load()
+        throw new Error('流程已有新改动，请关闭版本历史后重新打开并核对草稿。')
+      }
+      await flowApi.update(flow.id, { name: flow.name, description: flow.description, tags: flow.tags ?? [], dsl })
+      toast.success(`已将「${flow.name}」的 ${version} 恢复到草稿，未发布新版本`)
+      void load()
+    } finally {
+      setVersionWriting(false)
     }
   }
 
@@ -546,17 +569,24 @@ export default function FlowsPage() {
   const doRollback = async () => {
     const t = rollbackTarget
     setRollbackTarget(null)
-    if (!t) return
+    if (!t || versionWriting) return
+    setVersionWriting(true)
     try {
       const r = await flowApi.rollback(t.flow.id, t.version, rollbackNote.trim() || undefined)
       toast.success(`已回滚到 ${t.version} 并发布为新版本 ${r.version}`)
-      // 刷新弹窗内版本列表（current_version 标记随新版本移动）+ 列表卡片徽标
-      const vs = await flowApi.versions(t.flow.id)
-      setFlowVersions(Array.isArray(vs) ? vs : [])
-      setVersionsFlow((prev) => (prev && prev.id === t.flow.id ? { ...prev, current_version: r.current_version } : prev))
-      load()
+      void load()
+      try {
+        const [vs, flow] = await Promise.all([flowApi.versions(t.flow.id), flowApi.get(t.flow.id)])
+        setFlowVersions(Array.isArray(vs) ? vs : [])
+        setVersionsFlow(flow)
+      } catch {
+        setVersionsFlow(null)
+        toast.error('已发布新版本，但版本列表未能刷新。请重新打开版本历史。')
+      }
     } catch (err: any) {
       toast.error(`回滚失败：${err.message}`)
+    } finally {
+      setVersionWriting(false)
     }
   }
 
@@ -961,8 +991,17 @@ export default function FlowsPage() {
 
   return (
     <div className="mx-auto max-w-6xl p-6 max-md:p-3">
-      {/* M3 双形态页头：手机 = sticky 页头 +「新建」主钮 + 更多菜单（导入/分享管理/通知订阅/从模板新建）；
-          桌面标题行与五按钮原样保留。隐藏 file input 两形态共用。 */}
+      {/* 流程包和表格分开导入。文件选择器在桌面和移动端共用。 */}
+      <input
+        ref={importRef}
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0]
+          if (f) onImportFile(f)
+        }}
+      />
       {isMobile ? (
         <>
           <MobilePageHeader
@@ -970,6 +1009,7 @@ export default function FlowsPage() {
             subtitle="节点编排数据流，发布为开放 API"
             actions={
               <>
+                <ImportEntry compact />
                 <button onClick={() => setCreating(!creating)} data-testid="flows-mobile-create" className="flex h-10 items-center gap-1 rounded-[10px] bg-[var(--accent)] px-3.5 text-[14px] font-medium text-white active:opacity-80">
                   <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
                     <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
@@ -1006,76 +1046,34 @@ export default function FlowsPage() {
           </div>
         </>
       ) : (
-      <div className="mb-5 flex items-center justify-between">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-bold text-[var(--text)]">流程</h1>
-          <p className="mt-0.5 text-xs text-[var(--text-3)]">用节点编排数据流：查询、转换、分支、输出，一键发布为开放 API</p>
+          <p className="mt-0.5 text-xs text-[var(--text-3)]">从表格或数据库出发，在画布上处理数据并发布 API</p>
         </div>
-        <div className="flex items-center gap-2">
-          {/* 导入流程包（.flow.json）：跨环境迁移 / 复用他人分享 */}
-          <input
-            ref={importRef}
-            type="file"
-            accept=".json,application/json"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0]
-              if (f) onImportFile(f)
-            }}
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Menu
+            label="更多操作"
+            width={186}
+            items={[
+              { key: 'package', label: importing ? '正在导入…' : '导入流程包 (.json)', disabled: importing, onClick: () => importRef.current?.click() },
+              { key: 'shares', label: '分享管理', onClick: () => setSharesOpen(true) },
+              { key: 'notify', label: subCount ? `通知订阅 (${subCount})` : '通知订阅', disabled: subBusy, onClick: openSubDialog },
+            ]}
           />
-          <button onClick={() => importRef.current?.click()} disabled={importing} className="btn" title="导入 .flow.json 流程包（跨环境迁移 / 复用分享）">
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-              <path d="M8 2v8M5 7l3 3 3-3M2 13h12" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            {importing ? '导入中…' : '导入'}
-          </button>
-          {/* H5：全部活跃分享一览（过期倒计时 + 一键撤销） */}
-          <button onClick={() => setSharesOpen(true)} className="btn" title="查看全部活跃分享链接（含过期倒计时，可一键撤销）">
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-              <path
-                d="M6.5 9.5 9.5 6.5M7 11.2 5.8 12.4a2.6 2.6 0 0 1-3.7-3.7L4.2 6.6a2.6 2.6 0 0 1 3.7 0M9 4.8 10.2 3.6a2.6 2.6 0 0 1 3.7 3.7L11.8 9.4a2.6 2.6 0 0 1-3.7 0"
-                stroke="currentColor"
-                strokeWidth="1.3"
-                strokeLinecap="round"
-              />
-            </svg>
-            分享管理
-          </button>
-          {/* Run41-F：通知按流程订阅——弹窗多选要收通知的流程（空 = 全收）；角标显示订阅数 */}
-          <button
-            onClick={openSubDialog}
-            disabled={subBusy}
-            data-testid="notify-sub-btn"
-            className="btn"
-            title="只接收选中流程的失败通知；不选任何流程 = 接收全部（默认）"
-          >
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-              <path
-                d="M8 2a5 5 0 0 0-5 5v3l-1.2 1.6c-.3.4 0 1 .5 1h11.4c.5 0 .8-.6.5-1L13 10V7a5 5 0 0 0-5-5ZM6.5 13.5a1.6 1.6 0 0 0 3 0"
-                stroke="currentColor"
-                strokeWidth="1.4"
-                strokeLinecap="round"
-              />
-            </svg>
-            通知订阅
-            {subCount > 0 && (
-              <span className="tnum rounded-full bg-[var(--accent)]/15 px-1.5 text-[10px] font-semibold text-[var(--accent)]">
-                {subCount}
-              </span>
-            )}
-          </button>
           <button onClick={() => setPickerOpen(true)} className="btn" title="从场景模板库新建流程">
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
               <path d="M2 3h12v10H2z M2 6h12" stroke="currentColor" strokeWidth="1.4" />
             </svg>
             从模板新建
           </button>
-          <button onClick={() => setCreating(!creating)} className="btn btn-primary">
+          <button onClick={() => setCreating(!creating)} className="btn">
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
               <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
             </svg>
             新建流程
           </button>
+          <ImportEntry />
         </div>
       </div>
       )}
@@ -1426,7 +1424,7 @@ export default function FlowsPage() {
           <EmptyState
             dataTestId="flows-empty"
             title="还没有流程"
-            description="选择「快速上手」里的 CSV 示例试运行，或新建空白流程。"
+            description="选择自己的表格，也可以从模板或空白流程开始。"
             action={
               <button onClick={() => setPickerOpen(true)} className="btn btn-primary" data-testid="btn-create-from-template">
                 从模板新建
@@ -2616,10 +2614,19 @@ export default function FlowsPage() {
       {/* X2：版本历史弹窗——版本列表 + 当前版本标记 + diff 对比 + 每行回滚（复用编辑器同款弹窗） */}
       {versionsFlow && (
         <VersionHistoryModal
+          key={versionsFlow.id}
           flowId={versionsFlow.id}
+          flowName={versionsFlow.name}
           versions={flowVersions}
           currentVersion={versionsFlow.current_version}
-          onClose={() => setVersionsFlow(null)}
+          openDisabled={versionsFlow.open_disabled}
+          writeBlocked={versionWriting ? '正在更新版本，请稍候…' : undefined}
+          onRestoreDraft={(v) => restoreDraft(versionsFlow, v)}
+          onClose={() => {
+            if (rollbackTarget) return
+            versionRequest.current += 1
+            setVersionsFlow(null)
+          }}
           onRollback={(v) => setRollbackTarget({ flow: versionsFlow, version: v })}
         />
       )}
@@ -2628,11 +2635,11 @@ export default function FlowsPage() {
           Run42-C：版本说明可选，缺省服务端自动「回滚至 vX」 */}
       {rollbackTarget && (
         <ConfirmDialog
-          title="回滚到此版本？"
+          title="回滚并立即发布？"
           message={
             <div className="space-y-2">
               <p>
-                将流程「{rollbackTarget.flow.name}」回滚到 {rollbackTarget.version}？回滚会用该版本的流程定义覆盖当前内容，并立即发布为新版本（历史版本原样保留，可随时再回滚）。
+                将流程「{rollbackTarget.flow.name}」回滚到 {rollbackTarget.version}？回滚会用该版本的流程定义覆盖当前内容，并立即发布为新版本，尚未发布的改动会被替换。
               </p>
               <input
                 data-testid="run42c-rollback-note"

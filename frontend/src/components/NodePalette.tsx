@@ -3,10 +3,12 @@ import { useReactFlow } from '@xyflow/react'
 import type { NodeCategory, NodeType } from '../types'
 import { NODE_CATEGORY_LABEL, NODE_META } from '../types'
 import { NODE_ICONS, DEFAULT_ICON } from './FlowNodeCard'
-import { newId, nodeDefaults } from '../lib/dsl'
+import { newId } from '../lib/dsl'
 import { NODE_SIZE } from '../lib/layout'
 import type { NodeUsage } from '../lib/nodeUsage'
 import { clearNodeUsage, readNodeUsage, sortByNodeUsage } from '../lib/nodeUsage'
+import { PALETTE_STEP_MIME, paletteNodeData, searchPalette } from '../lib/paletteSteps'
+import type { PaletteStepId } from '../lib/paletteSteps'
 
 const ORDER: NodeCategory[] = ['input', 'process', 'output']
 
@@ -17,6 +19,15 @@ const CATEGORY_COLOR: Record<NodeCategory, string> = {
   output: '#a78bfa',
 }
 
+const STEP_ICONS: Record<PaletteStepId, string> = {
+  filter: 'M2 3h12L9.5 8v4l-3 1.5V8Z',
+  map: 'M2 3h5M2 8h3M2 13h5M7 8h7M11 5l3 3-3 3',
+  compute: 'M2 6h9M12 2h-1Q8 2 7 8T3 14H2M10 10l4 4M14 10l-4 4',
+  aggregate: 'M3 3h10M3 7h6M3 11h6M11 10h3M11 13h3',
+  dedup: 'M4 11H2V2h9v2M5 5h9v9H5ZM7.5 9.5l1.5 1.5 3-3',
+  sort: 'M4 2v12M1.5 11.5 4 14l2.5-2.5M8 3h6M8 7h4M8 11h2',
+}
+
 // 点击添加时的级联偏移：避免新节点完全叠在旧节点上
 let clickCounter = 0
 const CASCADE_STEP = 28
@@ -25,13 +36,14 @@ const CASCADE_WRAP = 6
 export default function NodePalette() {
   const { screenToFlowPosition, getNodes } = useReactFlow()
   const [query, setQuery] = useState('')
+  const [stepsOpen, setStepsOpen] = useState(true)
+  const listRef = useRef<HTMLDivElement>(null)
   const lastClickPos = useRef<{ x: number; y: number } | null>(null)
   const [usage, setUsage] = useState<NodeUsage>(readNodeUsage)
-  /** 拖拽中的节点类型：源卡片半透明 + 底部画布提示 */
-  const [dragging, setDragging] = useState<NodeType | null>(null)
+  const [dragging, setDragging] = useState<NodeType | PaletteStepId | null>(null)
 
   const addNode = useCallback(
-    (type: NodeType, screenPos?: { x: number; y: number }) => {
+    (type: NodeType, screenPos?: { x: number; y: number }, stepId?: string) => {
       let position: { x: number; y: number }
       if (screenPos) {
         // 拖放：节点中心对准鼠标位置
@@ -75,11 +87,7 @@ export default function NodePalette() {
         id: newId(),
         type: 'flowNode',
         position,
-        data: {
-          label: NODE_META[type].label,
-          nodeType: type,
-          config: nodeDefaults(type),
-        },
+        data: paletteNodeData(type, stepId),
       }
       window.dispatchEvent(new CustomEvent('datasail:add-node', { detail: node }))
       // 使用计数统一在画布侧 'datasail:add-node' 回调递增（点击/拖放三路都经过），
@@ -95,10 +103,11 @@ export default function NodePalette() {
     return () => window.removeEventListener('datasail:node-usage-changed', onUsageChanged)
   }, [])
 
-  const onDragStart = (event: React.DragEvent, type: NodeType) => {
+  const onDragStart = (event: React.DragEvent, type: NodeType, stepId?: PaletteStepId) => {
     event.dataTransfer.setData('application/datasail-node', type)
+    if (stepId) event.dataTransfer.setData(PALETTE_STEP_MIME, stepId)
     event.dataTransfer.effectAllowed = 'move'
-    setDragging(type)
+    setDragging(stepId ?? type)
   }
 
   const onDrop = useCallback(
@@ -106,8 +115,8 @@ export default function NodePalette() {
       event.preventDefault()
       setDragging(null)
       const type = event.dataTransfer.getData('application/datasail-node') as NodeType
-      if (!type) return
-      addNode(type, { x: event.clientX, y: event.clientY })
+      if (!Object.hasOwn(NODE_META, type)) return
+      addNode(type, { x: event.clientX, y: event.clientY }, event.dataTransfer.getData(PALETTE_STEP_MIME))
     },
     [addNode]
   )
@@ -117,17 +126,17 @@ export default function NodePalette() {
     setUsage({})
   }, [])
 
-  const groups = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    const g: Record<NodeCategory, NodeType[]> = { input: [], process: [], output: [] }
-    for (const [type, meta] of Object.entries(NODE_META) as [NodeType, (typeof NODE_META)[NodeType]][]) {
-      if (q && !meta.label.toLowerCase().includes(q) && !meta.description.toLowerCase().includes(q)) continue
-      g[meta.category].push(type)
-    }
-    // Run53-E：组内按「使用次数」降序置顶高频节点（无记录保持原序；跨分组不重排）
-    for (const cat of ORDER) g[cat] = sortByNodeUsage(g[cat])
-    return g
+  const { groups, steps, operation } = useMemo(() => {
+    const results = searchPalette(query)
+    for (const cat of ORDER) results.groups[cat] = sortByNodeUsage(results.groups[cat])
+    return results
   }, [query, usage])
+
+  const searching = Boolean(query.trim())
+  const search = (value: string) => {
+    setQuery(value)
+    if (listRef.current) listRef.current.scrollTop = 0
+  }
 
   return (
     <div
@@ -173,14 +182,59 @@ export default function NodePalette() {
             <path d="M7.8 7.8L10.2 10.2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
           </svg>
           <input
+            type="search"
             className="input pl-8"
-            placeholder="搜索节点…"
+            aria-label="搜索节点或步骤"
+            placeholder="搜索节点或步骤…"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => search(e.target.value)}
           />
         </div>
       </div>
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+      <div ref={listRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+        {steps.length > 0 && (
+          <div>
+            {searching ? (
+              <div className="mb-1.5 px-1 text-[11px] font-semibold text-[var(--text-2)]">匹配的步骤</div>
+            ) : (
+              <button
+                type="button"
+                aria-expanded={stepsOpen}
+                onClick={() => setStepsOpen((open) => !open)}
+                className="flex w-full items-center justify-between px-1 text-[11px] font-semibold text-[var(--text-2)] hover:text-[var(--text)]"
+              >
+                常用步骤
+                <svg aria-hidden width="12" height="12" viewBox="0 0 12 12" className={stepsOpen ? '' : '-rotate-90'}>
+                  <path d="m3 4.5 3 3 3-3" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.3" />
+                </svg>
+              </button>
+            )}
+            {(searching || stepsOpen) && (
+              <div className={searching ? 'space-y-1.5' : 'mt-1.5 grid grid-cols-2 gap-1.5'}>
+                {steps.map((step) => (
+                  <button
+                    key={step.id}
+                    type="button"
+                    draggable
+                    onDragStart={(e) => onDragStart(e, 'transform', step.id)}
+                    onDragEnd={() => setDragging(null)}
+                    onClick={() => addNode('transform', undefined, step.id)}
+                    title={`添加「${step.label}」步骤，${step.hint}`}
+                    className={`flex w-full min-w-0 cursor-grab select-none items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg2)] px-2 py-1.5 text-left text-[12px] font-medium text-[var(--text)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] active:cursor-grabbing ${dragging === step.id ? 'opacity-40' : ''}`}
+                  >
+                    <svg aria-hidden width="14" height="14" viewBox="0 0 16 16" fill="none" className="shrink-0 text-[var(--text-info)]">
+                      <path d={STEP_ICONS[step.id]} stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                    <span>
+                      {step.label}
+                      {searching && <span className="mt-0.5 block text-[11px] font-normal leading-snug text-[var(--text-3)]">{step.hint}</span>}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {ORDER.map((cat) => {
           const types = groups[cat]
           if (types.length === 0) return null
@@ -215,14 +269,15 @@ export default function NodePalette() {
                   // 从「普通」跨入「常用」时更换 key 重挂载，播放上浮入场动画
                   const itemKey = `${type}:${floated ? 'floated' : 'plain'}`
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={itemKey}
                       data-node-type={type}
                       draggable
                       onDragStart={(e) => onDragStart(e, type)}
                       onDragEnd={() => setDragging(null)}
                       onClick={() => addNode(type)}
-                      className={`card card-hover relative cursor-grab select-none overflow-hidden px-3 py-2 active:cursor-grabbing motion-reduce:transition-none ${
+                      className={`card card-hover relative block w-full cursor-grab select-none overflow-hidden px-3 py-2 text-left active:cursor-grabbing motion-reduce:transition-none ${
                         floated ? 'ds-slide-up' : ''
                       } ${
                         dragging
@@ -238,7 +293,7 @@ export default function NodePalette() {
                         className="absolute inset-y-0 left-0 w-[3px]"
                         style={{ background: meta.color, opacity: 0.72 }}
                       />
-                      <div className="flex items-center gap-2">
+                      <span className="flex items-center gap-2">
                         {/* 节点库条目 14px 线性 SVG 图标（与画布节点卡片同源，随节点类型色渲染；无对应图标的类型用默认方块占位） */}
                         <span
                           className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[7px]"
@@ -281,16 +336,18 @@ export default function NodePalette() {
                             常用
                           </span>
                         )}
-                      </div>
-                      <div className="mt-0.5 pl-6 text-[11px] leading-snug text-[var(--text-3)]">{meta.description}</div>
-                    </div>
+                      </span>
+                      <span className="mt-0.5 block pl-6 text-[11px] leading-snug text-[var(--text-3)]">
+                        {type === 'transform' && operation ? `添加后，在「操作」里选择「${operation}」` : meta.description}
+                      </span>
+                    </button>
                   )
                 })}
               </div>
             </div>
           )
         })}
-        {query && !ORDER.some((c) => groups[c].length) && (
+        {searching && !steps.length && !ORDER.some((c) => groups[c].length) && (
           <div className="flex flex-col items-center gap-2 px-3 py-8 text-center">
             <span className="flex h-9 w-9 items-center justify-center rounded-full border border-dashed border-[var(--border)] text-[var(--text-3)]">
               <svg width="14" height="14" viewBox="0 0 12 12" fill="none">
@@ -298,8 +355,15 @@ export default function NodePalette() {
                 <path d="M7.8 7.8L10.2 10.2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
               </svg>
             </span>
-            <div className="text-xs text-[var(--text-3)]">未找到匹配的节点</div>
-            <div className="text-[10px] text-[var(--text-3)]">试试类型名或描述，如「查询」「转换」</div>
+            <div className="text-xs text-[var(--text-3)]">未找到匹配的节点或步骤</div>
+            <div className="flex flex-wrap justify-center gap-2">
+              {['导入 Excel', '计算一列', '按列分组'].map((example) => (
+                <button key={example} type="button" onClick={() => search(example)} className="rounded bg-[var(--accent-soft)] px-2 py-1 text-[11px] text-[var(--text-info)]">
+                  {example}
+                </button>
+              ))}
+            </div>
+            <button type="button" onClick={() => search('')} className="text-[11px] text-[var(--text-2)] underline">查看全部节点</button>
           </div>
         )}
       </div>

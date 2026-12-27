@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { filesApi, getMe } from '../api/client'
 import EmptyState from '../components/EmptyState'
+import { ImportOverlay } from '../components/ImportEntry'
 import { ActionSheet } from '../components/ActionSheet'
 import { BatchActionBar } from '../components/BatchActionBar'
 import { CardGrid } from '../components/CardGrid'
@@ -137,6 +138,7 @@ function FileSortBar({ sort, onToggle }: { sort: FileSortState; onToggle: (k: Fi
 
 /** Run48-E 文件资产治理页：统计条 + 批量清理无引用文件 + 列表（预览/删除保护）。 */
 export default function FilesPage() {
+  const [importFile, setImportFile] = useState<FileAsset | 'new' | null>(null)
   const [items, setItems] = useState<FileAsset[]>([])
   const [stats, setStats] = useState<FileStats | null>(null)
   const [loading, setLoading] = useState(true)
@@ -405,6 +407,7 @@ export default function FilesPage() {
 
   /** ActionSheet 动作表：与桌面表格行内按钮一一对应 */
   const sheetActions = (f: FileAsset) => [
+    { label: '生成流程', onSelect: () => setImportFile(f) },
     { label: '预览', onSelect: () => openPreview(f) },
     { label: '下载', onSelect: () => downloadOne(f) },
     {
@@ -502,6 +505,15 @@ export default function FilesPage() {
      必须在两个 return 之前定义，保证手机早退分支同样渲染这些弹层。 */
   const overlays = (
     <>
+      {importFile && (
+        <ImportOverlay
+          initialFile={importFile === 'new' ? undefined : importFile}
+          onClose={() => {
+            setImportFile(null)
+            void load()
+          }}
+        />
+      )}
       {/* 预览弹窗：前 5 行解析结果（与属性面板同款表格） */}
       {previewFile && (
         <Modal title={`预览：${previewFile.filename}`} width={640} onClose={() => setPreviewFile(null)}>
@@ -685,7 +697,7 @@ export default function FilesPage() {
       <div className="mx-auto w-full px-3 pb-24 pt-2">
         <MobilePageHeader
           title="文件资产"
-          subtitle={batchMode ? `已选 ${selected.size} 个文件` : '上传入口在流程编辑器的 excel_source 节点'}
+          subtitle={batchMode ? `已选 ${selected.size} 个文件` : '选择文件，生成流程'}
           actions={
             batchMode ? (
               <button
@@ -697,6 +709,8 @@ export default function FilesPage() {
                 完成
               </button>
             ) : (
+              <>
+              <button type="button" className="btn btn-primary" onClick={() => setImportFile('new')}>导入表格</button>
               <button
                 type="button"
                 data-testid="files-mobile-batch-btn"
@@ -707,6 +721,7 @@ export default function FilesPage() {
               >
                 ⇅ 批量
               </button>
+              </>
             )
           }
         />
@@ -776,7 +791,7 @@ export default function FilesPage() {
           ) : (
             <EmptyState
               title="还没有文件资产"
-              description="在流程编辑器的 Excel/CSV 节点属性面板上传 .xlsx / .xlsm / .csv 文件后，会出现在这里。"
+              description="点「导入表格」选取 Excel 或 CSV，再选择需要的列。"
             />
           )
         ) : (
@@ -838,11 +853,10 @@ export default function FilesPage() {
         <div>
           <h1 className="text-[20px] font-bold tracking-tight text-[var(--text)]">文件资产</h1>
           <p className="mt-1 max-w-2xl text-[12px] leading-relaxed text-[var(--text-3)]">
-            Excel/CSV 文件统一管理：上传入口在流程编辑器的 excel_source 节点属性面板，本页可预览、下载、重命名、替换与删除。
-            数据内容更新（如每日新增订单）直接「替换」上传即可——文件 id 不变，引用它的流程无需改动、下次运行自动用新数据。
-            被流程引用的文件删除前需显式确认（引用它的流程运行时将报错）。
+            选一个文件生成流程，或导入新表格。替换原文件会影响所有引用它的流程和已发布接口。
           </p>
         </div>
+        <button className="btn btn-primary shrink-0" onClick={() => setImportFile('new')}>导入 Excel / CSV</button>
       </div>
 
       {/* Run48-E 统计条：文件数 / 总占用 / 无引用数 + 批量清理按钮（有孤儿才可点） */}
@@ -967,7 +981,7 @@ export default function FilesPage() {
         ) : (
           <EmptyState
             title="还没有文件资产"
-            description="在流程编辑器的 Excel/CSV 节点属性面板上传 .xlsx / .xlsm / .csv 文件后，会出现在这里。"
+            description="点「导入 Excel / CSV」选择自己的表格。上传后可在这里复用文件，创建不同的流程。"
           />
         )
       ) : (
@@ -989,7 +1003,7 @@ export default function FilesPage() {
                 </th>
                 <th>文件名</th>
                 <th>大小</th>
-                <th>Sheet 数</th>
+                <th>工作表</th>
                 <th>上传时间</th>
                 <th>引用</th>
                 <th className="text-right">操作</th>
@@ -1026,7 +1040,10 @@ export default function FilesPage() {
                     <RefBadge count={f.ref_count ?? 0} />
                   </td>
                   <td>
-                    <div className="flex justify-end gap-2">
+                    <div className="flex flex-wrap justify-end gap-1.5">
+                      <button onClick={() => setImportFile(f)} className="btn btn-primary whitespace-nowrap px-2.5 py-1 text-[11px]">
+                        生成流程
+                      </button>
                       {/* Run53-B：单文件下载——直连 download 端点，浏览器保存原始上传名；失败 toast */}
                       <button
                         onClick={() => downloadOne(f)}

@@ -341,6 +341,8 @@ export interface ApiKeyRunList {
 export interface NodeOutputFrame {
   schema: { name: string; type: string }[]
   records: any[]
+  /** 服务端已在展示副本中打码的字段。旧版本的帧可能缺失此信息。 */
+  _masked_columns?: string[]
   /** M4：该节点实际总行数（全量运行落库的是摘要，records 仅预览前 N 行） */
   row_count?: number
   /** M4：该节点执行状态（非试运行路径落库时携带，失败节点用红色标记；Run32-C 增 skipped） */
@@ -385,6 +387,7 @@ export interface DebugResult {
   node_outputs: Record<string, NodeOutputFrame>
   /** Run 13：node_id -> ok/error/skipped（着色：绿/红/灰；Run32-C：skipped=禁用跳过） */
   node_status?: Record<string, 'ok' | 'error' | 'skipped'>
+  status?: 'ok' | 'error' | 'cancelled'
   node_errors?: Record<string, string>
   /** Run 13：node_id -> 耗时 ms（运行详情瀑布） */
   node_durations?: Record<string, number>

@@ -22,10 +22,12 @@ export default function ResultFullscreen({
   debug,
   fieldNotes,
   onClose,
+  onExportCsv,
 }: {
   debug: DebugResult
   fieldNotes?: Record<string, string>
   onClose: () => void
+  onExportCsv?: (rows: any[], columns: string[]) => void
 }) {
   const output = useMemo(() => debug.output?.records ?? [], [debug])
   const allCols = useMemo(() => {
@@ -95,10 +97,10 @@ export default function ResultFullscreen({
       aria-label="试运行结果全屏查看"
     >
       {/* 头部：标题 + 状态 + 统计 + 退出 */}
-      <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--bg1)] px-4 py-2.5">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--border)] bg-[var(--bg1)] px-3 py-2.5">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
           <span className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text)]">
-            试运行结果 · 全屏
+            试运行结果
             {debug.error ? (
               <span className="inline-flex items-center gap-1 rounded-md border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-danger)]">
                 <i className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--danger)]" />
@@ -117,6 +119,11 @@ export default function ResultFullscreen({
             {debug.output?.chart ? ' · 图表节点输出' : ''}
           </span>
         </div>
+        {!!output.length && onExportCsv && (
+          <button className="btn btn-primary shrink-0 text-xs" onClick={() => onExportCsv(output, allCols)}>
+            下载 CSV
+          </button>
+        )}
         <button
           data-testid="debug-fullscreen-exit"
           onClick={onClose}
@@ -124,7 +131,7 @@ export default function ResultFullscreen({
           title="退出全屏 (Esc)"
         >
           退出
-          <kbd className="ml-1 rounded border border-[var(--border-strong)] bg-[var(--bg3)] px-1 text-[9px] leading-[14px] text-[var(--text-3)]">
+          <kbd className="ml-1 rounded border border-[var(--border-strong)] bg-[var(--bg3)] px-1 text-[9px] leading-[14px] text-[var(--text-3)] max-md:hidden">
             Esc
           </kbd>
         </button>
