@@ -7,6 +7,15 @@ DataSail 服务端（`backend/`）与前端静态站（`frontend/`）均可构�
 > 2026-08-09 已在 macOS (Apple Silicon) + Docker Desktop 上实测通过全部 4 种组合，
 > 结果见文末「验证记录」。
 
+## 从仓库根目录启动
+
+1. 首次部署把 `.env.example` 复制为 `.env`。填写独立的 `DATASAIL_SECRET_KEY`、`DATASAIL_JWT_SECRET` 和管理员密码。下方的密钥持久化一节给出了生成方法。
+2. 执行 `docker compose config --quiet` 检查配置，再执行 `docker compose up -d --build`。
+3. 用 `docker compose ps` 查看服务。浏览器打开 [本机 8080 端口](http://127.0.0.1:8080/)，按 [README](../README.md) 试运行 CSV 示例。需要调度时确认 worker 和 Redis 也在运行。
+4. 停止服务可以执行 `docker compose down`。保留 `pgdata`、`appdata` 和 `.env` 的备份。`appdata` 存放数据密钥和表单附件，`applogs` 单独存放日志。
+
+> **旧部署升级**　重建前先备份数据库和密钥。若一直没有配置 `DATASAIL_SECRET_KEY`，先保留旧容器的 `/app/.secret_key`，沿用其中的值。将原有的 `/app/.encryption_key`、`/app/uploads` 和 `/tmp/datasail/form_uploads` 一并备份。如有历史附件，还需保留旧记录引用的路径。新版不会自动迁移旧容器中的文件。
+
 ## 1. 前置条件
 
 - **Docker Desktop**（macOS/Windows）或 Docker Engine ≥ 20.10（Linux）
@@ -63,7 +72,7 @@ docker buildx build --platform linux/arm64 -t datasail/frontend:test-arm64 ./fro
 ```
 
 > `--platform linux/arm64` 在本机为 amd64 时会走 QEMU 模拟，首次构建约 5-15 分钟；
-> 后续构建命中 BuildKit 缓存会快很多。依赖已用 `--only-binary=:all:` 强制 wheel
+> 后续构建命中 BuildKit 缓存会快很多。依赖已用 `uv sync --no-build` 要求 wheel
 > 安装，arm64 下不会触发源码编译，速度与稳定性都有保障。
 
 ### 构建产物与验证
@@ -87,7 +96,7 @@ docker run --rm -d -p 8080:80 --add-host backend:host-gateway \
 
 ```bash
 docker buildx build --platform linux/amd64,linux/arm64 \
-  -t ghcr.io/<org>/datasail-backend:0.1.0 ./backend --push
+  -t ghcr.io/<org>/datasail-backend:<version> ./backend --push
 ```
 
 拉取时 Docker 会自动按运行平台选择对应架构的层，无需在 compose 里写 `platform:`。
@@ -100,18 +109,18 @@ echo <PAT> | docker login ghcr.io -u <github用户名> --password-stdin
 
 # 推送双架构镜像
 docker buildx build --platform linux/amd64,linux/arm64 \
-  -t ghcr.io/<org>/datasail-backend:0.1.0 \
+  -t ghcr.io/<org>/datasail-backend:<version> \
   -t ghcr.io/<org>/datasail-backend:latest ./backend --push
 
 docker buildx build --platform linux/amd64,linux/arm64 \
-  -t ghcr.io/<org>/datasail-frontend:0.1.0 \
+  -t ghcr.io/<org>/datasail-frontend:<version> \
   -t ghcr.io/<org>/datasail-frontend:latest ./frontend --push
 ```
 
 拉取：
 
 ```bash
-docker pull ghcr.io/<org>/datasail-backend:0.1.0
+docker pull ghcr.io/<org>/datasail-backend:<version>
 ```
 
 ## 5. NAS（飞牛OS）部署提示
@@ -123,10 +132,8 @@ docker pull ghcr.io/<org>/datasail-backend:0.1.0
 2. **导入编排**：飞牛 Docker → 编排/Compose → 导入仓库根目录的 `docker-compose.yml`。
    该文件 5 个 service（postgres / redis / backend / worker / frontend，其中 backend
    与 worker 共用 backend 镜像）均无 `platform:` 硬编码，双架构通用。
-3. **数据持久化**：确认 `docker-compose.yml` 中 postgres/redis 数据卷挂载到 NAS
-   存储池路径（飞牛界面可改卷位置），容器重建不丢数据。
-4. **端口映射**：默认前端 80、后端 8000。如与 NAS 其他服务冲突，在界面调整
-   host 端口即可，无需改代码。
+3. 把 Compose 的 `pgdata`、`appdata` 和 `applogs` 卷放在持久存储上。备份时同时保留 `.env`。
+4. 通过 NAS 的 8080 端口访问前端。后端的 8000 端口仅供容器网络内的服务使用。若 8080 已被占用，调整 `frontend.ports` 的主机端口。
 5. **自建镜像时**：在 NAS 上执行第 2 节命令（需在 NAS 上安装 buildx/QEMU），或
    在开发机 `--push` 到 ghcr.io 后在飞牛界面直接拉取，推荐后者。
 6. **数据保留策略（Q2）**：后端每日自动清理早于保留窗口的运行历史与过期分享
@@ -180,59 +187,22 @@ docker compose exec worker celery -A app.tasks.celery_app inspect ping   # 进�
 `docker compose ps` 中 worker 显示 `unhealthy` 时，配合 `docker compose logs worker`
 排查；显示 `Restarting` 说明容器反复拉起失败，查看日志定位启动报错。
 
-## 6. 密钥持久化（P0 必读）
+## 6. 密钥持久化
 
-数据源密码用 **Fernet 密钥**加密后存入元数据库（`backend/app/config.py` 的
-`DATASAIL_SECRET_KEY`）。密钥取值优先级：`DATASAIL_SECRET_KEY` 环境变量 →
-`backend/.secret_key` 文件 → 首次启动自动生成并写入该文件。
+首次部署可以用以下两条命令分别生成 Fernet 密钥和 JWT 签名密钥。在 `.env` 中填写相应的值。不要把生成结果提交到版本库。已有部署继续使用原来的 Fernet 密钥。
 
-**不配置 `DATASAIL_SECRET_KEY` 的后果（生产 Docker 部署必然踩坑）：**
-
-1. **密钥丢失**：自动生成的密钥只落在容器可写层（容器内 `/app/.secret_key`），
-   `docker compose up --force-recreate` 或升级镜像重建容器后密钥被丢弃 → 所有
-   已保存的数据源密码**永久不可解密**，用户必须全部重填；
-2. **双密钥撕扯**：backend 与 worker 是**两个独立容器**，未配置时各自自动生成一把
-   随机密钥 → backend 加密保存的密码，worker 用自己的密钥解密必然失败 → 所有
-   定时任务/调度执行（Celery）全挂。
-
-**正确配置（部署前必做）：**
-
-```bash
-# 1. 生成一把 Fernet 密钥（任一本机 Python 环境，需已安装 cryptography）
-python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-# 输出示例：P9vQ8X...（44 字符 base64，保存好，丢失 = 密码不可恢复）
-
-# 2. 写入 compose 同目录的 .env（docker-compose.yml 会自动读取）
-echo 'DATASAIL_SECRET_KEY=<上一步输出>' >> .env
-
-# 3. 验证两服务注入同一把密钥（无需起容器）
-docker compose config | grep DATASAIL_SECRET_KEY
+```sh
+uv run --directory backend --locked python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+uv run --directory backend --locked python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-`docker-compose.yml` 中 backend 与 worker 均已声明
-`DATASAIL_SECRET_KEY: ${DATASAIL_SECRET_KEY:-}`，.env 配置后两个容器自动注入
-同一把密钥。生产环境（`environment=production` 或使用 PostgreSQL）未配置时，
-后端启动会打印醒目警告日志提示。
+- `DATASAIL_SECRET_KEY` 用于读取已保存的数据源密码。API 与调度服务需要使用相同的值。未指定时，程序会在数据目录生成 `.secret_key`。
+- `DATASAIL_JWT_SECRET` 用于登录会话。更换后需要重新登录。
+- `.encryption_key` 用于加密表单字段。备份数据时请包含隐藏文件。
 
-> **与 `DATASAIL_JWT_SECRET` 的区别**：JWT_SECRET 只用于签发/校验登录令牌，
-> 丢失后用户重新登录即可，可随时轮换；而 `DATASAIL_SECRET_KEY` 用于**加密存量数据**
-> （数据源密码），一旦丢失所有已加密密码永久不可解，**必须持久化且不可轮换**
-> （轮换需全部数据源密码重填）。密钥请放入密码管理器或私有仓库备份。
+## 7. 镜像依赖
 
-## 7. 镜像内容说明（依赖修复记录）
-
-
-`backend/Dockerfile` 的 `pip install` 与 `pyproject.toml dependencies` 保持一致，
-并显式加了 `--only-binary=:all:`。历史上镜像曾漏装两个运行时依赖（已修复并注释）：
-
-- **croniter**：`app/scheduler.py` 模块级导入（celery beat 周期调度），漏装会
-  `ModuleNotFoundError`
-- **httpx**：`app/routers/ai.py` 模块级导入（AI 辅助生成网关），漏装会导致
-  `import app.main` 直接失败
-
-`--only-binary=:all:` 的作用：强制仅安装预编译 wheel，arm64 交叉构建时不会退化为
-源码编译（psycopg[binary]、cryptography、pydantic-core 等均有 cp312 双架构
-manylinux wheel）；若某包缺 arm64 wheel 会在此显式报错而非构建出坏镜像。
+`backend/Dockerfile` 读取 `backend/pyproject.toml` 和 `backend/uv.lock`，通过 `uv sync --locked --no-dev --no-install-project --no-build` 只安装有预编译包的运行时依赖。新增后端依赖时同步更新锁文件。如果目标架构缺少 wheel，构建会明确失败。前端镜像用 `npm ci` 安装 `frontend/package-lock.json` 中的版本。
 
 ## 8. 验证记录（2026-08-09）
 
@@ -256,7 +226,7 @@ docker run --rm datasail/frontend:test-amd64 nginx -v
 > 备注：镜像 ID 由构建内容决定。若重建时 RUN 步骤的代理环境变量（HTTP(S)_PROXY
 > build-arg）不同，层内容会变化，ID 也会不同，属正常现象。
 
-## 8. 告警推送配置（Q1）
+## 9. 告警推送配置（Q1）
 
 定时任务执行失败、开放端口运行失败、API Key 即将过期三类事件，除站内通知外，
 可同步推送到外部通道（值班人手机实时收警报）。通道由环境变量或管理端
