@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import (
-    Boolean, DateTime, ForeignKey, Integer, JSON, LargeBinary, String, Text,
+    Boolean, DateTime, ForeignKey, Index, Integer, JSON, LargeBinary, String, Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -169,6 +169,47 @@ class DataSourceTestLog(Base):
     datasource: Mapped[DataSource] = relationship(back_populates="test_logs")
 
 
+def _reusable_file_node(node: Any) -> bool:
+    """与前端 getReusableFileConfig 一致。仅判断草稿配置，不读取文件或代替文件权限检查。"""
+    if not isinstance(node, dict) or node.get("type") != "excel_source":
+        return False
+    cfg = node.get("config")
+    if not isinstance(cfg, dict) or cfg.get("has_header") is False:
+        return False
+
+    def valid_index(value: Any, minimum: int = 0) -> bool:
+        # bool 也是 Python int，但不是前端 Number.isSafeInteger 接受的文件编号。
+        return type(value) is int and minimum <= value <= 2**53 - 1
+
+    if not valid_index(cfg.get("file_id"), 1):
+        return False
+    spec = cfg.get("import_spec")
+    if spec is None:
+        return True  # 旧文件节点保留首次设置映射的入口
+    if not isinstance(spec, dict) or spec.get("mode") not in ("custom", "sales"):
+        return False
+    columns = spec.get("columns")
+    if not isinstance(columns, list) or not 1 <= len(columns) <= 512:
+        return False
+    for col in columns:
+        if (
+            not isinstance(col, dict) or not valid_index(col.get("index"))
+            or not isinstance(col.get("source"), str) or not isinstance(col.get("target"), str)
+            or col.get("kind") not in (None, "auto", "text", "number")
+        ):
+            return False
+    if spec["mode"] == "sales" and (
+        len(columns) != 3 or {col["target"] for col in columns} != {"商品", "销量", "单价"}
+    ):
+        return False
+    fixes = spec.get("fixes")
+    return fixes is None or (isinstance(fixes, list) and all(
+        isinstance(fix, dict) and valid_index(fix.get("row"), 1)
+        and valid_index(fix.get("index")) and isinstance(fix.get("value"), str)
+        for fix in fixes
+    ))
+
+
 class Flow(Base):
     __tablename__ = "flows"
 
@@ -200,6 +241,12 @@ class Flow(Base):
     @property
     def node_count(self) -> int:
         return len((self.dsl or {}).get("nodes") or [])
+
+    @property
+    def can_reuse_file(self) -> bool:
+        if self.archived or self.deleted_at is not None:
+            return False
+        return any(_reusable_file_node(node) for node in (self.dsl or {}).get("nodes") or [])
 
     versions: Mapped[list["FlowVersion"]] = relationship(
         back_populates="flow", cascade="all, delete-orphan"
@@ -587,6 +634,12 @@ class FlowRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
 
     flow: Mapped[Flow | None] = relationship(back_populates="runs")
+
+
+# 监控页按状态和时间窗口查失败记录，节点钻取还要按同一时刻的 id 排序。
+RUN_STATUS_INDEX = Index("ix_flow_runs_status_created_id", FlowRun.status, FlowRun.created_at, FlowRun.id)
+# SQLite 的现有 flow_id 索引已用 rowid（即 id）打破平局，避免重复建索引。
+Index("ix_flow_runs_flow_latest", FlowRun.flow_id, FlowRun.id).ddl_if(dialect="postgresql")
 
 
 class FlowRunLock(Base):

@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response
 from sqlalchemy import and_, case, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from ..audit import client_ip, write_audit
 from ..db import get_db
@@ -137,7 +137,9 @@ def _latest_run_map(db: Session, schedule_ids: list[int]) -> dict[int, FlowRun]:
         )
         .group_by(FlowRun.schedule_id)
     )
-    rows = db.scalars(select(FlowRun).where(FlowRun.id.in_(latest_ids))).all()
+    rows = db.scalars(select(FlowRun).options(load_only(
+        FlowRun.id, FlowRun.schedule_id, FlowRun.created_at, FlowRun.duration_ms, FlowRun.status,
+    )).where(FlowRun.id.in_(latest_ids))).all()
     return {r.schedule_id: r for r in rows if r.schedule_id is not None}
 
 
@@ -279,6 +281,73 @@ def _apply_patch(s: FlowSchedule, body: SchedulePatch) -> None:
         s.next_run_at = None
 
 
+def _visible_schedules(db: Session, user: User, x_org_id: str):
+    org_id = resolve_org_id(x_org_id, db, user)
+    q = db.query(FlowSchedule)
+    if not user.is_admin:
+        if org_id is not None:
+            my_orgs = org_ids_of(db, user)
+            q = q.filter(
+                or_(
+                    FlowSchedule.org_id.in_(my_orgs),
+                    and_(FlowSchedule.org_id.is_(None), FlowSchedule.owner_id == user.id),
+                )
+            )
+        else:
+            q = q.filter(FlowSchedule.owner_id == user.id)
+    return q
+
+
+@router.get("/summary")
+def schedule_summary(
+    x_org_id: str = Header(default=""), db: Session = Depends(get_db), user: User = Depends(get_current_user),
+):
+    """只返回工作台要展示的五项及总体计数。不加载调度参数、流程定义和运行快照。"""
+    visible = _visible_schedules(db, user, x_org_id)
+    latest = (
+        select(FlowRun.schedule_id, func.max(FlowRun.id).label("run_id"))
+        .where(
+            FlowRun.source == "schedule",
+            FlowRun.schedule_id.in_(visible.with_entities(FlowSchedule.id).statement),
+        )
+        .group_by(FlowRun.schedule_id)
+        .subquery()
+    )
+    # 先对全部可见任务计算统计，再取启用优先、下次触发时间最近的五项。
+    rows = (
+        visible.outerjoin(latest, latest.c.schedule_id == FlowSchedule.id)
+        .outerjoin(FlowRun, FlowRun.id == latest.c.run_id)
+        .outerjoin(Flow, Flow.id == FlowSchedule.flow_id)
+        .with_entities(
+            FlowSchedule.id, FlowSchedule.name, FlowSchedule.cron, FlowSchedule.enabled,
+            FlowSchedule.next_run_at, Flow.name.label("flow_name"),
+            FlowRun.status.label("last_status"), FlowRun.created_at.label("last_run_at"),
+            func.count(FlowSchedule.id).over().label("total"),
+            func.count(case((FlowSchedule.enabled.is_(True), 1))).over().label("active"),
+            func.count(case((FlowRun.status == "error", 1))).over().label("failed"),
+        )
+        .order_by(
+            FlowSchedule.enabled.desc(), FlowSchedule.next_run_at.asc().nulls_last(),
+            FlowSchedule.updated_at.desc(), FlowSchedule.id.desc(),
+        )
+        .limit(5)
+        .all()
+    )
+    return {
+        "total": rows[0].total if rows else 0,
+        "enabled": rows[0].active if rows else 0,
+        "failed": rows[0].failed if rows else 0,
+        "items": [
+            {
+                "id": row.id, "name": row.name, "enabled": row.enabled, "cron": row.cron,
+                "flow_name": row.flow_name or "", "next_run_at": row.next_run_at,
+                "last_status": row.last_status, "last_run_at": row.last_run_at,
+            }
+            for row in rows
+        ],
+    }
+
+
 @router.get("")
 def list_schedules(
     db: Session = Depends(get_db),
@@ -293,19 +362,7 @@ def list_schedules(
     orgspace P2-D：带 X-Org-Id 头时返回「组织资源集 ∪ 个人资源集」（组织内
     交接场景：成员共见彼此的调度）；不带头存量行为不变。伪造/非成员头 404。
     """
-    org_id = resolve_org_id(x_org_id, db, user)
-    q = db.query(FlowSchedule)
-    if not user.is_admin:
-        if org_id is not None:
-            my_orgs = org_ids_of(db, user)
-            q = q.filter(
-                or_(
-                    FlowSchedule.org_id.in_(my_orgs),
-                    and_(FlowSchedule.org_id.is_(None), FlowSchedule.owner_id == user.id),
-                )
-            )
-        else:
-            q = q.filter(FlowSchedule.owner_id == user.id)
+    q = _visible_schedules(db, user, x_org_id)
     if keyword and keyword.strip():
         kw = f"%{keyword.strip()}%"
         # 关联流程名走外连接（流程不存在/已删时 flow_name 为空，不参与匹配）
@@ -315,13 +372,13 @@ def list_schedules(
     if enabled is not None:
         q = q.filter(FlowSchedule.enabled == enabled)
     items = q.order_by(FlowSchedule.id.desc()).all()
-    flows = db.query(Flow).filter(Flow.id.in_([s.flow_id for s in items])).all() if items else []
+    flows = db.query(Flow.id, Flow.name, Flow.current_version).filter(Flow.id.in_({s.flow_id for s in items})).all() if items else []
     flow_names = {f.id: f.name for f in flows}
     flow_latest = {f.id: f.current_version for f in flows}
     # Run41-B：链下游流程名（一次性批量查，列表箭头徽标用）
     downstream_ids = {s.downstream_flow_id for s in items if s.downstream_flow_id}
     downstream_names = (
-        {f.id: f.name for f in db.query(Flow).filter(Flow.id.in_(downstream_ids)).all()}
+        {f.id: f.name for f in db.query(Flow.id, Flow.name).filter(Flow.id.in_(downstream_ids)).all()}
         if downstream_ids
         else {}
     )
@@ -413,7 +470,7 @@ def schedule_calendar(
 
     flow_ids = {s.flow_id for s in scheds}
     flow_names = (
-        {f.id: f.name for f in db.query(Flow).filter(Flow.id.in_(flow_ids)).all()} if flow_ids else {}
+        {f.id: f.name for f in db.query(Flow.id, Flow.name).filter(Flow.id.in_(flow_ids)).all()} if flow_ids else {}
     )
     next_runs = []
     for s in scheds:

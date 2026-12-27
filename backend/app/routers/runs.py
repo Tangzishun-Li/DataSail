@@ -7,7 +7,7 @@ Run28-E：列表接口新增 q 关键词——error 文本 / 流程名 ILIKE 模
 （大小写不敏感，% _ 转义按字面量，与 flow_id/source/status/days 叠加）。
 
 Run31-C：列表接口新增 sort + order 参数——sort 白名单 id / duration_ms /
-row_count / status / created_at（默认 id），order ∈ {asc, desc}（默认 desc），
+row_count / status / created_at / flow_name（默认 id），order ∈ {asc, desc}（默认 desc），
 非法值 422；duration_ms/row_count 为 NULL 时排最后（见 _runs_order_by）。
 
 I4：单次运行结果导出（GET /api/runs/{run_id}/export?format=csv|json|xlsx）——
@@ -29,13 +29,12 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import case, or_
-from sqlalchemy.orm import Session
+from sqlalchemy import Text, case, cast, func, or_
+from sqlalchemy.orm import Session, contains_eager, defer, load_only
 
 from ..audit import client_ip, write_audit
 from ..db import get_db
@@ -46,14 +45,13 @@ from ..runner import build_engine, build_flow_model, record_run, row_count
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..services.change_log import record_change
+from ..services.run_queries import node_metadata, run_window, visible_runs
 from .deps import get_current_user, get_owned_or_404
 from .testcases import _row as testcase_row
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
 
 logger = logging.getLogger(__name__)
-
-SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
 class CleanupBody(BaseModel):
@@ -97,7 +95,7 @@ class RerunBody(BaseModel):
     params: dict | None = None
 
 
-def _row(r: FlowRun, flow_name: str | None = None) -> dict:
+def _row(r: FlowRun, flow_name: str | None = None, *, has_snapshot: bool | None = None) -> dict:
     return {
         "id": r.id,
         "flow_id": r.flow_id,
@@ -110,26 +108,30 @@ def _row(r: FlowRun, flow_name: str | None = None) -> dict:
         "error": r.error,
         "row_count": r.row_count,
         "params_keys": r.params_keys or [],
-        "has_snapshot": r.result_snapshot is not None,
+        "has_snapshot": (r.result_snapshot is not None) if has_snapshot is None else has_snapshot,
         "created_at": r.created_at.isoformat() if r.created_at else None,
     }
+
+
+def _has_snapshot():
+    # SQLAlchemy 的 JSON 默认把 None 存为 JSON null，旧记录也可能为 SQL NULL。
+    # 直接 IS NOT NULL 会误报快照可用。这里只返回布尔值，不把整张结果表传回 Python。
+    return func.coalesce(cast(FlowRun.result_snapshot, Text) != "null", False)
+
+
+def _history_rows(query) -> list[dict]:
+    rows = query.options(load_only(
+        FlowRun.id, FlowRun.flow_id, FlowRun.version, FlowRun.api_key_id, FlowRun.source,
+        FlowRun.status, FlowRun.duration_ms, FlowRun.error, FlowRun.row_count,
+        FlowRun.params_keys, FlowRun.created_at,
+    )).add_columns(func.coalesce(Flow.name, ""), _has_snapshot())
+    return [_row(r, name, has_snapshot=present) for r, name, present in rows]
 
 
 def _like_pattern(s: str) -> str:
     """ILIKE 模糊模式：转义 LIKE 通配符 % _ 与转义符本身（escape='\\'），按字面量匹配。"""
     escaped = s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
-
-
-def _window_start_naive(days: int) -> datetime:
-    """近 N 天（含今天）窗口的 UTC naive 起点，与 stats 的 Asia/Shanghai 自然日口径一致。"""
-    today_sh = datetime.now(SHANGHAI).date()
-    start = today_sh - timedelta(days=days - 1)
-    return (
-        datetime(start.year, start.month, start.day, tzinfo=SHANGHAI)
-        .astimezone(timezone.utc)
-        .replace(tzinfo=None)
-    )
 
 
 # Run31-C：运行历史列表排序白名单（sort 参数），非法值由 FastAPI Literal 校验返回 422
@@ -139,6 +141,7 @@ _SORT_COLUMNS: dict[str, Any] = {
     "row_count": FlowRun.row_count,
     "status": FlowRun.status,
     "created_at": FlowRun.created_at,
+    "flow_name": Flow.name,
 }
 
 
@@ -149,36 +152,53 @@ def _runs_order_by(sort: str | None, order: str | None) -> tuple[Any, ...]:
     「是否 NULL」升序（非 NULL=0 在前，NULL=1 在后），再按列值排序，
     SQLite 在 asc/desc 两个方向行为一致（NULL 始终最后）。
     """
+    def direction(column):
+        return column.asc() if order == "asc" else column.desc()
+
     col = _SORT_COLUMNS[sort or "id"]
-    expr = col.desc() if order != "asc" else col.asc()
+    expr = direction(col)
+    # 追加唯一键使相同名称、时间和状态的记录翻页顺序稳定。
+    if sort == "flow_name":
+        return expr, direction(Flow.id), direction(FlowRun.id)
     if col is FlowRun.duration_ms or col is FlowRun.row_count:
-        return (case((col.is_(None), 1), else_=0).asc(), expr)
-    return (expr,)
+        return case((col.is_(None), 1), else_=0).asc(), expr, direction(FlowRun.id)
+    return (expr,) if col is FlowRun.id else (expr, direction(FlowRun.id))
 
 
-def _get_visible_run(db: Session, user: User, run_id: int) -> FlowRun:
-    r = db.get(FlowRun, run_id)
+def _run_query(db: Session, user: User, run_id: int):
+    return visible_runs(db, user).filter(FlowRun.id == run_id).options(
+        contains_eager(FlowRun.flow).load_only(Flow.id, Flow.name, Flow.owner_id, Flow.org_id, Flow.current_version)
+    )
+
+
+def _get_visible_run(db: Session, user: User, run_id: int, *columns) -> FlowRun:
+    query = _run_query(db, user, run_id)
+    if columns:
+        query = query.options(load_only(FlowRun.id, FlowRun.flow_id, *columns))
+    r = query.first()
     if not r:
         raise HTTPException(status_code=404, detail="运行记录不存在")
-    if not user.is_admin:
-        if r.flow_id is None:
-            raise HTTPException(status_code=404, detail="运行记录不存在")
-        flow = db.get(Flow, r.flow_id)
-        if not flow or flow.owner_id != user.id:
-            raise HTTPException(status_code=404, detail="运行记录不存在")
     return r
+
+
+def _deletion_rows(db: Session):
+    """仅加载归属判断和审计所需的字段。保留不存在与无权限的区分，由调用方逐条判断。"""
+    return db.query(FlowRun).outerjoin(Flow, Flow.id == FlowRun.flow_id).options(
+        load_only(FlowRun.id, FlowRun.flow_id, FlowRun.source, FlowRun.status),
+        contains_eager(FlowRun.flow).load_only(Flow.id, Flow.name, Flow.owner_id, Flow.org_id),
+    )
 
 
 def _get_owned_run_or_403(db: Session, user: User, run_id: int) -> FlowRun:
     """删除用校验：不存在 404；他人流程的运行 403（写操作明确拒绝，与读接口
     的「统一 404 不泄露存在性」区分，便于前端提示无权删除）。"""
-    r = db.get(FlowRun, run_id)
+    r = _deletion_rows(db).filter(FlowRun.id == run_id).first()
     if not r:
         raise HTTPException(status_code=404, detail="运行记录不存在")
     if not user.is_admin:
         if r.flow_id is None:
             raise HTTPException(status_code=403, detail="无权删除该运行记录")
-        flow = db.get(Flow, r.flow_id)
+        flow = r.flow
         if not flow or flow.owner_id != user.id:
             raise HTTPException(status_code=403, detail="无权删除该运行记录")
     return r
@@ -200,10 +220,10 @@ def list_runs(
         description="Run51-C：只看某 API Key 的开放端口调用（api_key_id 非空即 Key 鉴权的 open 运行；"
         "归属校验——非本人 Key 404 防越权枚举，沿用 get_owned_or_404；传此参数不强制 source）",
     ),
-    source: str | None = Query(default=None, description="open / debug / schedule / webhook"),
-    status: str | None = Query(default=None, description="ok / error / rate_limited"),
+    source: str | None = Query(default=None, description="open / debug / schedule / webhook / rerun / share"),
+    status: str | None = Query(default=None, description="ok / error / rate_limited / running / cancelled"),
     days: int | None = Query(
-        default=None, ge=1, le=90, description="近 N 天窗口（Asia/Shanghai 自然日含今天，与监控页一致）"
+        default=None, description="近 1 到 90 天，按上海自然日含今天。指定起止日期时忽略。"
     ),
     q: str | None = Query(
         default=None,
@@ -211,9 +231,9 @@ def list_runs(
         description="Run28-E 关键词：error 文本或流程名 ILIKE 模糊匹配（%q%，大小写不敏感；"
         "% / _ / \\ 自动转义按字面量匹配；空串/纯空白等同不传）",
     ),
-    sort: Literal["id", "duration_ms", "row_count", "status", "created_at"] | None = Query(
+    sort: Literal["id", "duration_ms", "row_count", "status", "created_at", "flow_name"] | None = Query(
         default=None,
-        description="Run31-C 排序字段白名单：id / duration_ms / row_count / status / created_at（默认 id）",
+        description="排序字段：id / duration_ms / row_count / status / created_at / flow_name（默认 id）",
     ),
     order: Literal["asc", "desc"] | None = Query(
         default=None,
@@ -230,11 +250,12 @@ def list_runs(
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    start_date: str | None = None,
+    end_date: str | None = None,
 ):
+    """分页列出可见运行。自定义起止日为上海日期 YYYY-MM-DD，含首尾最多 90 天。"""
     # 与 stats 一致：join 一次取出流程名，避免逐行懒加载（N+1）
-    query = db.query(FlowRun, Flow.name).outerjoin(Flow, Flow.id == FlowRun.flow_id)
-    if not user.is_admin:
-        query = query.filter(Flow.owner_id == user.id)
+    query = visible_runs(db, user)
     if flow_id is not None:
         query = query.filter(FlowRun.flow_id == flow_id)
     # Run22-E：调度运行历史下钻——schedule_id 全局唯一，即便调用方未传 source
@@ -254,8 +275,8 @@ def list_runs(
         query = query.filter(FlowRun.source == source)
     if status:
         query = query.filter(FlowRun.status == status)
-    if days is not None:
-        query = query.filter(FlowRun.created_at >= _window_start_naive(days))
+    if days is not None or start_date is not None or end_date is not None:
+        _, _, query = run_window(query, days, start_date, end_date)
     # Run28-E：关键词——error 文本或流程名 ILIKE 模糊匹配（%q%，大小写不敏感），
     # 与 flow_id/source/status/days 全部 AND 叠加；空串/纯空白等同不传。
     if q is not None and q.strip():
@@ -283,49 +304,53 @@ def list_runs(
             FlowRun.status.in_(["error", "rate_limited"]),
             FlowRun.node_outputs.isnot(None),
         )
-        # 按 SQL 排序取回全部候选，Python 侧过滤后重新分页（顺序保持 SQL 排序）
-        candidates = query.order_by(*_runs_order_by(sort, order)).all()
-        # 流程当前 DSL 缓存：flow_id → {node_id: label}（与 stats.py 同口径）
-        dsl_cache: dict[int, dict[str, str]] = {}
-        matched: list[tuple[FlowRun, str | None]] = []
-        for r, rname in candidates:
+        # 失败运行的节点输出可能很大。逐批扫描匹配，只缓存本页 id，仍返回精确总数。
+        dsl_cache = node_metadata(db, query)
+        candidates = (
+            query.with_entities(FlowRun.id, FlowRun.flow_id, FlowRun.node_outputs)
+            .order_by(*_runs_order_by(sort, order))
+            .yield_per(8)
+        )
+        page_ids: list[int] = []
+        total = 0
+        for r in candidates:
             no = r.node_outputs
             if not isinstance(no, dict) or not no:
                 continue
-            if r.flow_id is not None and r.flow_id not in dsl_cache:
-                meta: dict[str, str] = {}
-                if r.flow is not None and isinstance(r.flow.dsl, dict):
-                    for n in r.flow.dsl.get("nodes", []):
-                        if isinstance(n, dict) and n.get("id"):
-                            meta[str(n["id"])] = str(n.get("label") or n["id"])
-                dsl_cache[r.flow_id] = meta
-            meta = dsl_cache.get(r.flow_id, {}) if r.flow_id is not None else {}
+            meta = dsl_cache.get(r.flow_id, {})
             hit = False
             for nid, entry in no.items():
                 if nid.startswith("__") or not isinstance(entry, dict):
                     continue  # 顶层标记键 / 非 dict 条目跳过
                 if entry.get("status") != "error":
                     continue  # 无 status（M4 前降级形态）或未失败的节点不命中
-                if meta.get(nid, nid) == nl:
+                if meta.get(nid, (nid, ""))[0] == nl:
                     hit = True
                     break
             if hit:
-                matched.append((r, rname))
-        total = len(matched)
-        items = matched[offset : offset + limit]
-        return {"items": [_row(r, name) for r, name in items], "total": total}
-    total = query.count()
-    items = query.order_by(*_runs_order_by(sort, order)).offset(offset).limit(limit).all()
-    return {"items": [_row(r, name) for r, name in items], "total": total}
+                if offset <= total < offset + limit:
+                    page_ids.append(r.id)
+                total += 1
+        if not page_ids:
+            return {"items": [], "total": total}
+        page = _history_rows(query.filter(FlowRun.id.in_(page_ids)))
+        by_id = {row["id"]: row for row in page}
+        return {"items": [by_id[i] for i in page_ids if i in by_id], "total": total}
+    total = query.with_entities(func.count(FlowRun.id)).scalar()
+    page = query.order_by(*_runs_order_by(sort, order)).offset(offset).limit(limit)
+    return {"items": _history_rows(page), "total": total}
 
 
 @router.get("/{run_id}")
 def get_run(run_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    r = _get_visible_run(db, user, run_id)
-    row = _row(r)
+    result = _run_query(db, user, run_id).options(defer(FlowRun.result_snapshot)).add_columns(_has_snapshot()).first()
+    if result is None:
+        raise HTTPException(status_code=404, detail="运行记录不存在")
+    r, present = result
+    row = _row(r, has_snapshot=present)
     row["node_outputs"] = r.node_outputs
     # Run32-B：节点最终 SQL 回显（参数渲染后，含参数真实值——敏感数据，仅
-    # owner/管理员可见：get_run 的 _get_visible_run 归属校验已保证；老数据
+    # owner/管理员可见：_run_query 的归属校验已保证；老数据
     # 该列为 NULL 时前端不展示任何节点 SQL，不报错）
     row["node_sqls"] = r.node_sqls
     # Run 13 运行详情页：完整入参 + 节点耗时瀑布 + 输出记录
@@ -361,7 +386,10 @@ def cancel_run(
     - 残留 running 行（进程重启中断、无活跃执行器）直接落终态 cancelled，
       避免监控页出现永远「运行中」的死行。
     """
-    r = _get_visible_run(db, user, run_id)
+    r = _get_visible_run(
+        db, user, run_id, FlowRun.status, FlowRun.source, FlowRun.version, FlowRun.created_at,
+        FlowRun.row_count, FlowRun.duration_ms, FlowRun.error, FlowRun.cancel_requested,
+    )
     if r.status != "running":
         raise HTTPException(status_code=409, detail="该运行已结束，无法取消")
     flow = db.get(Flow, r.flow_id) if r.flow_id is not None else None
@@ -404,7 +432,7 @@ def cancel_run(
 @router.get("/{run_id}/diff")
 def diff_run(
     run_id: int,
-    against: int = Query(description="对比对象：上一次运行 id"),
+    against: int | None = Query(default=None, description="对比运行 id，省略时取同一流程上一条有结果快照的运行"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -412,8 +440,22 @@ def diff_run(
 
     对比上限 1 万行（快照完整时按主键或全字段配对）；超出或快照缺失仅给汇总。
     """
-    cur = _get_visible_run(db, user, run_id)
-    prev = _get_visible_run(db, user, against)
+    cur = _get_visible_run(db, user, run_id, FlowRun.result_snapshot)
+    if against is None:
+        if cur.flow_id is None or cur.flow is None:
+            raise HTTPException(status_code=422, detail="该运行未关联可用流程，无法查找上一次运行")
+        # 独立于列表的筛选、排序和当前页。必须在当前用户可见范围内匹配同一流程。
+        prev = (
+            visible_runs(db, user)
+            .filter(FlowRun.flow_id == cur.flow_id, FlowRun.id < cur.id, _has_snapshot())
+            .options(load_only(FlowRun.id, FlowRun.flow_id, FlowRun.result_snapshot))
+            .order_by(FlowRun.id.desc())
+            .first()
+        )
+        if prev is None:
+            raise HTTPException(status_code=404, detail="该流程没有比本次更早且带结果快照的运行记录")
+    else:
+        prev = _get_visible_run(db, user, against, FlowRun.result_snapshot)
     if cur.flow_id != prev.flow_id:
         raise HTTPException(status_code=422, detail="只能对比同一流程的两次运行记录")
     if cur.flow_id is None or prev.flow_id is None:
@@ -438,7 +480,7 @@ def delete_run(
     不存在返回 404（幂等：重复删除同一 id 返回 404 而非 204）。
     """
     r = _get_owned_run_or_403(db, user, run_id)
-    flow = db.get(Flow, r.flow_id) if r.flow_id is not None else None
+    flow = r.flow
     record_change(
         db, actor=user, entity=flow if flow is not None else None,
         action="delete", entity_type="run", entity_id=r.id,
@@ -454,6 +496,17 @@ def delete_run(
     db.delete(r)
     db.commit()
     logger.info("run deleted run_id=%s flow_id=%s user=%s", run_id, r.flow_id, user.username)
+
+
+def _batch_candidates(db: Session, ids: list[int]):
+    # 保持调用方顺序和去重语义，限制每批参数数量，兼容 SQLite 变量上限。
+    unique = list(dict.fromkeys(ids))
+    for start in range(0, len(unique), 500):
+        chunk = unique[start:start + 500]
+        rows = _deletion_rows(db).filter(FlowRun.id.in_(chunk))
+        by_id = {r.id: r for r in rows}
+        for run_id in chunk:
+            yield run_id, by_id.get(run_id)
 
 
 @router.post("/batch-delete")
@@ -477,14 +530,9 @@ def batch_delete_runs(
     if body.ids is not None:
         if not body.ids:
             raise HTTPException(status_code=422, detail="ids 不能为空")
-        seen: set[int] = set()
         deleted = 0
         skipped: list[dict[str, Any]] = []
-        for run_id in body.ids:
-            if run_id in seen:  # 同一请求内重复 id 只处理一次
-                continue
-            seen.add(run_id)
-            r = db.get(FlowRun, run_id)
+        for run_id, r in _batch_candidates(db, body.ids):
             if r is None:
                 skipped.append({"id": run_id, "reason": "not_found"})
                 continue
@@ -492,7 +540,7 @@ def batch_delete_runs(
                 if r.flow_id is None:
                     skipped.append({"id": run_id, "reason": "forbidden"})
                     continue
-                flow = db.get(Flow, r.flow_id)
+                flow = r.flow
                 if flow is None or flow.owner_id != user.id:
                     skipped.append({"id": run_id, "reason": "forbidden"})
                     continue
@@ -518,7 +566,7 @@ def batch_delete_runs(
     if body.filter and body.filter.older_than_days is not None:
         cutoff = datetime.now(timezone.utc) - timedelta(days=body.filter.older_than_days)
         q = q.filter(FlowRun.created_at < cutoff.replace(tzinfo=None))
-    victims = q.all()
+    victims = q.options(load_only(FlowRun.id, FlowRun.flow_id)).all()
     for r in victims:
         db.delete(r)
     write_audit(
@@ -566,7 +614,7 @@ def rerun_run(
       仅 DSL 无法构建时 422 带错误；
     - 以 source='rerun' 落一条新运行，返回新运行对象。
     """
-    r = _get_visible_run(db, user, run_id)
+    r = _get_visible_run(db, user, run_id, FlowRun.version, FlowRun.params, FlowRun.request_params_masked)
     if r.flow_id is None:
         raise HTTPException(status_code=409, detail="该运行未关联流程，无法重新运行")
     flow = db.get(Flow, r.flow_id)
@@ -694,7 +742,9 @@ def create_testcase_from_run(
       不重复建行）；审计仅首次创建落一条（action=create / resource=testcase，
       detail 注明确源 run_id + flow_id + case_name，不含参数/期望值）。
     """
-    r = _get_visible_run(db, user, run_id)
+    r = _get_visible_run(
+        db, user, run_id, FlowRun.status, FlowRun.row_count, FlowRun.params, FlowRun.request_params_masked,
+    )
     if r.status != "ok":
         raise HTTPException(
             status_code=422,
@@ -761,8 +811,12 @@ def cleanup_runs(
         q = q.filter(FlowRun.flow_id == body.flow_id)
     if body.before is not None:
         q = q.filter(FlowRun.created_at < _to_utc_naive(body.before))
-    rows = q.order_by(FlowRun.id.desc()).all()
-    victims = rows[body.keep_recent:]
+    victims = (
+        q.options(load_only(FlowRun.id, FlowRun.flow_id))
+        .order_by(FlowRun.id.desc())
+        .offset(body.keep_recent)
+        .all()
+    )
     for r in victims:
         db.delete(r)
     write_audit(
@@ -842,7 +896,7 @@ def export_run(
     """
     if fmt not in ("csv", "json", "xlsx"):
         raise HTTPException(status_code=422, detail="format 仅支持 csv / json / xlsx")
-    r = _get_visible_run(db, user, run_id)
+    r = _get_visible_run(db, user, run_id, FlowRun.source, FlowRun.status, FlowRun.created_at, FlowRun.result_snapshot)
     snap = r.result_snapshot
     if not snap:
         raise HTTPException(status_code=404, detail="该运行无结果快照，无法导出")

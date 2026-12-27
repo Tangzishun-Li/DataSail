@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, case, func, or_
 from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
@@ -94,14 +94,7 @@ def _check_flow_ids_owned(db: Session, flow_ids: list[int], user: User) -> None:
         get_owned_or_404(db, Flow, fid, user)
 
 
-@router.get("", response_model=list[ApiKeyOut])
-def list_api_keys(
-    x_org_id: str = Header(default=""),
-    db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    """orgspace P2-D：带 X-Org-Id 头时返回「组织资源集 ∪ 个人资源集」
-    （场景 4：共享 API Key 给组织）；不带头存量行为不变。伪造/非成员头 404。"""
+def _visible_keys(db: Session, user: User, x_org_id: str):
     org_id = resolve_org_id(x_org_id, db, user)
     q = db.query(ApiKey)
     if not user.is_admin:
@@ -115,6 +108,39 @@ def list_api_keys(
             )
         else:
             q = q.filter(ApiKey.owner_id == user.id)
+    return q
+
+
+@router.get("/summary")
+def key_summary(
+    x_org_id: str = Header(default=""), db: Session = Depends(get_db), user: User = Depends(get_current_user),
+):
+    """到期提醒按服务端当前时间计算，只统计尚有效且已启用的 Key。"""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    expiring = and_(ApiKey.enabled.is_(True), ApiKey.expires_at.between(now, now + timedelta(days=7)))
+    total, soon = _visible_keys(db, user, x_org_id).with_entities(
+        func.count(ApiKey.id), func.count(case((expiring, 1))),
+    ).one()
+    return {"total": total, "expiring": soon}
+
+
+@router.get("/choices")
+def key_choices(
+    x_org_id: str = Header(default=""), db: Session = Depends(get_db), user: User = Depends(get_current_user),
+):
+    rows = _visible_keys(db, user, x_org_id).with_entities(ApiKey.id, ApiKey.name).order_by(ApiKey.id.desc())
+    return [{"id": key_id, "name": name} for key_id, name in rows]
+
+
+@router.get("", response_model=list[ApiKeyOut])
+def list_api_keys(
+    x_org_id: str = Header(default=""),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """orgspace P2-D：带 X-Org-Id 头时返回「组织资源集 ∪ 个人资源集」
+    （场景 4：共享 API Key 给组织）；不带头存量行为不变。伪造/非成员头 404。"""
+    q = _visible_keys(db, user, x_org_id)
     return q.order_by(ApiKey.id.desc()).all()
 
 

@@ -42,7 +42,7 @@ from .deps import (
     org_ids_of,
     resolve_org_id,
 )
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, case, func, or_
 
 router = APIRouter(prefix="/api/datasources", tags=["datasources"])
 
@@ -63,13 +63,7 @@ def _dsl_references(dsl, ds_id: int) -> bool:
     return False
 
 
-@router.get("", response_model=list[DataSourceOut])
-def list_datasources(
-    x_org_id: str = Header(default=""),
-    db: Session = Depends(get_db), user: User = Depends(get_current_user)
-):
-    """orgspace P2-D：带 X-Org-Id 头时返回「组织资源集 ∪ 个人资源集」；
-    不带头 = 个人空间存量行为不变。伪造/非成员头 404（resolve_org_id）。"""
+def _visible_sources(db: Session, user: User, x_org_id: str):
     org_id = resolve_org_id(x_org_id, db, user)
     q = db.query(DataSource)
     if not user.is_admin:
@@ -83,6 +77,28 @@ def list_datasources(
             )
         else:
             q = q.filter(DataSource.owner_id == user.id)
+    return q
+
+
+@router.get("/summary")
+def source_summary(
+    x_org_id: str = Header(default=""), db: Session = Depends(get_db), user: User = Depends(get_current_user),
+):
+    """工作台只需要数量和最近连接失败数，不读取库地址、用户名或连接配置。"""
+    total, failed = _visible_sources(db, user, x_org_id).with_entities(
+        func.count(DataSource.id), func.count(case((DataSource.last_test_ok.is_(False), 1))),
+    ).one()
+    return {"total": total, "failed": failed}
+
+
+@router.get("", response_model=list[DataSourceOut])
+def list_datasources(
+    x_org_id: str = Header(default=""),
+    db: Session = Depends(get_db), user: User = Depends(get_current_user)
+):
+    """orgspace P2-D：带 X-Org-Id 头时返回「组织资源集 ∪ 个人资源集」；
+    不带头 = 个人空间存量行为不变。伪造/非成员头 404（resolve_org_id）。"""
+    q = _visible_sources(db, user, x_org_id)
     return q.order_by(DataSource.id).all()
 
 

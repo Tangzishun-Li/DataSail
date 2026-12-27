@@ -15,8 +15,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
-from sqlalchemy import func, and_, or_
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy.orm import Session, load_only
 
 from ..audit import client_ip, write_audit
 from ..db import get_db
@@ -198,6 +198,40 @@ def _publish_version(
     return version
 
 
+def _visible_flow_list(db: Session, user: User, x_org_id: str):
+    """完整列表和快捷查找使用同一组空间及账户权限。"""
+    org_id = _resolve_org_id(x_org_id, db, user)
+    q = db.query(Flow).select_from(Flow)
+    if not user.is_admin:
+        if org_id is not None:
+            # 组织资源集 ∪ 个人空间：我所在组织的资源 + 我自己的无主属资源
+            my_orgs = org_ids_of(db, user)  # 含 header 组织（成员资格已验证）
+            q = q.filter(
+                or_(
+                    Flow.org_id.in_(my_orgs),
+                    and_(Flow.org_id.is_(None), Flow.owner_id == user.id),
+                )
+            )
+        else:
+            q = q.filter(Flow.owner_id == user.id)
+    return q
+
+
+@router.get("/choices")
+def flow_choices(
+    search: bool = False,
+    x_org_id: str = Header(default=""),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """监控筛选和子流程选项只读编号与名字。命令面板另取搜索字段，均不读取流程定义。"""
+    q = _visible_flow_list(db, user, x_org_id).filter(Flow.deleted_at.is_(None), Flow.archived.is_(False))
+    columns = [Flow.id, Flow.name]
+    if search:
+        columns.extend((Flow.updated_at, Flow.current_version, Flow.tags, Flow.description))
+    return [dict(row._mapping) for row in q.with_entities(*columns).order_by(Flow.id.desc()).yield_per(128)]
+
+
 @router.get("", response_model=list[FlowOut])
 def list_flows(
     archived: bool = False,
@@ -217,22 +251,10 @@ def list_flows(
     共见共享流程，个人空间互不可见——00 文档 §5 归属判定规则）；不带头的存量
     行为完全不变。伪造/非成员头由 _resolve_org_id 统一 404。
     """
-    org_id = _resolve_org_id(x_org_id, db, user)
-    q = db.query(Flow)
-    if not user.is_admin:
-        if org_id is not None:
-            # 组织资源集 ∪ 个人空间：我所在组织的资源 + 我自己的无主属资源
-            my_orgs = org_ids_of(db, user)  # 含 header 组织（成员资格已验证）
-            q = q.filter(
-                or_(
-                    Flow.org_id.in_(my_orgs),
-                    and_(Flow.org_id.is_(None), Flow.owner_id == user.id),
-                )
-            )
-        else:
-            q = q.filter(Flow.owner_id == user.id)
+    q = _visible_flow_list(db, user, x_org_id)
     if trash:
-        return q.filter(Flow.deleted_at.isnot(None)).order_by(Flow.deleted_at.desc(), Flow.id.desc()).all()
+        deleted = q.filter(Flow.deleted_at.isnot(None)).order_by(Flow.deleted_at.desc(), Flow.id.desc())
+        return [FlowOut.model_validate(flow) for flow in deleted.yield_per(32)]
     q = q.filter(Flow.deleted_at.is_(None))
     # M7：归档筛选修复——原逻辑 archived=true 时不过滤（返回全部），导致归档 tab 与全部 tab 同列表，
     # 空态 action 不可达；现按参数双向过滤（false=排除归档 / true=仅归档）
@@ -240,32 +262,32 @@ def list_flows(
         q = q.filter(Flow.archived.is_(True))
     else:
         q = q.filter(Flow.archived.is_(False))
-    flows = q.order_by(Flow.id.desc()).all()
-    if tag:
-        wanted = [t for t in tag if t.strip()]
-        if wanted:
-            flows = [f for f in flows if all(t in (f.tags or []) for t in wanted)]
-    if flows:
-        # N3：最近一次运行聚合——group by flow_id 取 max(id) 再回查该行（共 2 次查询，避免 N+1）。
-        # 以 max(id) 而非 max(created_at) 判定「最近」：id 自增单调，同秒多运行也稳定。
-        max_ids = dict(
-            db.query(FlowRun.flow_id, func.max(FlowRun.id))
-            .filter(FlowRun.flow_id.in_([f.id for f in flows]))
-            .group_by(FlowRun.flow_id)
-            .all()
-        )
-        if max_ids:
-            latest = {
-                r.flow_id: r
-                for r in db.query(FlowRun)
-                .filter(FlowRun.id.in_(list(max_ids.values())))
-                .all()
-            }
-            for f in flows:
-                run = latest.get(f.id)
-                f.last_run_id = run.id if run else None
-                f.last_run_status = run.status if run else None
-                f.last_run_at = run.created_at if run else None
+    # 仍按最大 id 取最近一次。以可见流程为起点查一条索引记录，避免把大批 id
+    # 拼进 IN，也不再为状态徽章读取参数、快照、SQL 或节点输出。
+    latest_id = (
+        select(FlowRun.id)
+        .where(FlowRun.flow_id == Flow.id)
+        .order_by(FlowRun.id.desc())
+        .limit(1)
+        .correlate(Flow)
+        .scalar_subquery()
+    )
+    rows = (
+        q.add_columns(FlowRun.id, FlowRun.status, FlowRun.created_at)
+        .outerjoin(FlowRun, FlowRun.id == latest_id)
+        .order_by(Flow.id.desc())
+    )
+    wanted = [t for t in (tag or []) if t.strip()]
+    flows = []
+    # 节点计数和可复用文件标志需读 DSL，分批转成不带 DSL 的响应，避免把全部草稿保留到请求结束。
+    for flow, run_id, status, created_at in rows.yield_per(32):
+        if wanted and not all(t in (flow.tags or []) for t in wanted):
+            continue
+        item = FlowOut.model_validate(flow)
+        item.last_run_id = run_id
+        item.last_run_status = status
+        item.last_run_at = created_at
+        flows.append(item)
     return flows
 
 
@@ -273,7 +295,7 @@ def _tag_scope_flows(db: Session, user: User):
     """Run44-E 标签管理作用域：当前用户可见的流程（软删除一律排除；归档仍可见——标签
     管理是全量清理，归档流程的标签同样参与聚合/重命名/删除）。与 list_flows 的
     归属口径一致：管理员全量，普通用户仅自己的。"""
-    q = db.query(Flow).filter(Flow.deleted_at.is_(None))
+    q = db.query(Flow).options(load_only(Flow.id, Flow.tags)).filter(Flow.deleted_at.is_(None))
     if not user.is_admin:
         q = q.filter(Flow.owner_id == user.id)
     return q
@@ -288,7 +310,7 @@ def list_all_tags(db: Session = Depends(get_db), user: User = Depends(get_curren
     - 按 count 降序，同数按标签名升序（稳定可预期）。
     """
     counts: dict[str, int] = {}
-    for f in _tag_scope_flows(db, user).all():
+    for f in _tag_scope_flows(db, user).yield_per(256):
         for t in f.tags or []:
             counts[t] = counts.get(t, 0) + 1
     items = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
@@ -427,6 +449,17 @@ def get_flow_dsl(flow_id: int, db: Session = Depends(get_db), user: User = Depen
     return flow.dsl
 
 
+@router.get("/{flow_id}/editor")
+def editor_state(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """一次读取编辑所需的草稿和基本信息，版本列表只带摘要。"""
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    return {
+        "flow": FlowOut.model_validate(flow),
+        "dsl": flow.dsl,
+        "versions": _version_summaries(db, flow.id),
+    }
+
+
 @router.get("/{flow_id}/stats")
 def get_flow_stats(
     flow_id: int,
@@ -454,27 +487,25 @@ def get_flow_stats(
     精确过滤；归属隔离沿用 get_owned_or_404（越权/不存在/已删除统一 404，
     不泄露存在性）；无运行返回全零结构 + 空 recent。
 
-    实现：3 个索引查询（flow_id 有索引）——状态计数 GROUP BY / 平均耗时 AVG /
-    最近 N 次按 id 倒序，不做全表行级拉取。
+    状态和平均耗时共用一次聚合，最近 N 次运行单独按 id 倒序查询。
     """
     flow = get_owned_or_404(db, Flow, flow_id, user)
     conds: list = [FlowRun.source == source] if source else []
     base = db.query(FlowRun).filter(FlowRun.flow_id == flow.id, *conds)
 
-    # 1) 状态计数（GROUP BY，单查询）
-    counts = dict(
-        db.query(FlowRun.status, func.count(FlowRun.id))
-        .filter(FlowRun.flow_id == flow.id, *conds)
-        .group_by(FlowRun.status)
-        .all()
-    )
-    # 2) 平均耗时（仅终态；running 不计入，同 /overview）
-    avg_duration = (
-        db.query(func.avg(FlowRun.duration_ms))
-        .filter(FlowRun.flow_id == flow.id, FlowRun.status != "running", *conds)
-        .scalar()
-    )
-    # 3) 最近 N 次状态序列（id 倒序 = 时间倒序，最新在前）
+    def status_count(status: str):
+        return func.count(case((FlowRun.status == status, 1)))
+
+    total, success, limited, running, cancelled, avg_duration = base.with_entities(
+        func.count(FlowRun.id),
+        status_count("ok"),
+        status_count("rate_limited"),
+        status_count("running"),
+        status_count("cancelled"),
+        func.avg(case((FlowRun.status != "running", FlowRun.duration_ms))),
+    ).one()
+    # 取消及其他未知状态都归入失败，保持与总览一致。
+    failed = total - success - limited - running
     recent_rows = (
         base.order_by(FlowRun.id.desc())
         .with_entities(FlowRun.id, FlowRun.status, FlowRun.duration_ms, FlowRun.source, FlowRun.created_at)
@@ -482,20 +513,13 @@ def get_flow_stats(
         .all()
     )
 
-    total = sum(counts.values())
-    success = counts.get("ok", 0)
-    failed = counts.get("error", 0) + counts.get("cancelled", 0)
-    # 未知/异常状态（如有脏数据）同样归入 failed，与 /overview 的 else 分支一致
-    for status, n in counts.items():
-        if status not in ("ok", "error", "cancelled", "rate_limited", "running"):
-            failed += n
     return {
         "flow_id": flow.id,
         "total": total,
         "success": success,
         "failed": failed,
-        "rate_limited": counts.get("rate_limited", 0),
-        "cancelled": counts.get("cancelled", 0),
+        "rate_limited": limited,
+        "cancelled": cancelled,
         "success_rate": round(success / total, 4) if total else 0,
         "avg_duration_ms": round(avg_duration) if avg_duration is not None else 0,
         "recent": [
@@ -525,11 +549,11 @@ def get_subflow_exclude(
     软删除流程不参与；仅统计当前用户可见的流程。
     """
     get_owned_or_404(db, Flow, flow_id, user)
-    q = db.query(Flow).filter(Flow.deleted_at.is_(None))
+    q = db.query(Flow.id, Flow.name, Flow.dsl).filter(Flow.deleted_at.is_(None))
     if not user.is_admin:
         q = q.filter(Flow.owner_id == user.id)
     reverse: dict[int, list[int]] = defaultdict(list)  # 目标流程 id -> 引用它的流程 id
-    for row in q.all():
+    for row in q.yield_per(32):
         try:
             f = build_flow_model(row.id, row.name, row.dsl or {}, allow_empty=True)
         except Exception:  # noqa: BLE001 — 脏 DSL 流程不参与图构建
@@ -1014,13 +1038,22 @@ def open_enable(flow_id: int, request: Request, db: Session = Depends(get_db), u
 def list_versions(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """版本列表：Run42-C 起每条含 note（发布备注，NULL = 无说明）。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
+    return _version_summaries(db, flow.id)
+
+
+def _version_summaries(db: Session, flow_id: int):
+    versions = (
+        db.query(FlowVersion.version, FlowVersion.created_at, FlowVersion.note)
+        .filter(FlowVersion.flow_id == flow_id)
+        .order_by(FlowVersion.version)
+    )
     return [
         {
             "version": v.version,
             "created_at": v.created_at.isoformat() if v.created_at else None,
             "note": v.note,
         }
-        for v in sorted(flow.versions, key=lambda x: x.version)
+        for v in versions
     ]
 
 
@@ -1028,19 +1061,21 @@ def list_versions(flow_id: int, db: Session = Depends(get_db), user: User = Depe
 def get_version_dsl(flow_id: int, version: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """读取历史流程定义用于预览。单独的 rollback 接口会替换草稿并立即发布。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
-    for v in flow.versions:
-        if v.version == version:
-            return v.dsl
-    raise HTTPException(status_code=404, detail=f"版本 {version} 不存在")
+    return _published_dsl(db, flow.id, version)
 
 
 def _load_version_dsl(db: Session, flow: Flow, version: str) -> dict:
     """取某个版本的 DSL：'current' = 当前草稿，其余为已发布版本号。"""
     if version == "current":
         return flow.dsl
+    return _published_dsl(db, flow.id, version)
+
+
+def _published_dsl(db: Session, flow_id: int, version: str) -> dict:
+    """只取指定版本，避免预览一次就反序列化所有历史版本。"""
     row = (
-        db.query(FlowVersion)
-        .filter(FlowVersion.flow_id == flow.id, FlowVersion.version == version)
+        db.query(FlowVersion.dsl)
+        .filter(FlowVersion.flow_id == flow_id, FlowVersion.version == version)
         .first()
     )
     if not row:

@@ -649,6 +649,8 @@ class FlowOut(BaseModel):
     updated_at: datetime | None = None
     # M1：列表自动摘要「N 个节点」由 Flow.node_count 属性推导（无存储字段）
     node_count: int = 0
+    # 文件复用入口只依据草稿配置，打开文件时仍由文件接口校验可见性。
+    can_reuse_file: bool = False
     # N3：最近一次运行聚合（流程列表「最近运行」列；无运行 = None，向后兼容）
     last_run_id: int | None = None
     last_run_status: str | None = None

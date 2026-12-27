@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.schema import CreateIndex
 
 from .config import settings
 
@@ -286,6 +287,17 @@ def _migrate_columns() -> None:
             for col, ddl in cols.items():
                 if col not in existing:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
+        # 新表随 create_all 建索引。旧 PostgreSQL 库由部署方按需在线建索引，
+        # 不让多个应用进程在启动时抢锁，具体操作见 docs/database-indexes.md。
+        if engine.dialect.name == "sqlite" and "flow_runs" in tables:
+            from .models import RUN_STATUS_INDEX
+
+            exists = conn.scalar(
+                text("SELECT 1 FROM sqlite_master WHERE type='index' AND name=:name"),
+                {"name": RUN_STATUS_INDEX.name},
+            )
+            if not exists and set(RUN_STATUS_INDEX.columns.keys()) <= _existing_columns(conn, "flow_runs"):
+                conn.execute(CreateIndex(RUN_STATUS_INDEX, if_not_exists=True))
 
 
 def _backfill_owners(db) -> None:

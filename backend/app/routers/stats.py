@@ -9,20 +9,19 @@ Run59-E：新增 /duration-distribution 运行耗时分布直方图（6 档耗�
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, datetime, timedelta, timezone
-from statistics import mean
-from zoneinfo import ZoneInfo
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import Flow, FlowRun, User
+from ..services.run_queries import SHANGHAI, midnight_utc, node_metadata, run_window, visible_runs
 from .deps import get_current_user
 
 router = APIRouter(prefix="/api/stats", tags=["stats"])
-
-SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 # 来源展示顺序（固定，便于前端渲染）
 SOURCE_ORDER = ["open", "debug", "schedule", "webhook", "rerun", "share"]
@@ -38,148 +37,163 @@ def _day_bucket(dt: datetime) -> date:
     return dt.astimezone(SHANGHAI).date()
 
 
+def _window(db: Session, user: User, days: int, start_date: str | None = None, end_date: str | None = None):
+    return run_window(visible_runs(db, user), days, start_date, end_date, allowed_days=ALLOWED_DAYS)
+
+
+def _day_groups(db: Session, query, window_start: date, days: int, *, by_flow: bool = False):
+    """按日与状态分组，只传计数和总毫秒。总览同时按来源和流程分组。"""
+    if db.get_bind().dialect.name == "postgresql":
+        day = func.date(func.timezone("Asia/Shanghai", func.timezone("UTC", FlowRun.created_at)))
+    elif any(
+        datetime.combine(window_start + timedelta(days=i), time.min, SHANGHAI).utcoffset() != timedelta(hours=8)
+        for i in range(days + 1)
+    ):
+        # SQLite 没有时区数据库，涉及夏令时的历史区间逐日取真实 UTC 边界。
+        day = case(*(
+            (FlowRun.created_at < midnight_utc(window_start + timedelta(days=i + 1)),
+             (window_start + timedelta(days=i)).isoformat())
+            for i in range(days)
+        ))
+    else:
+        # SQLite 日期函数会将微秒舍入到毫秒，先截到整秒，避免午夜前的记录进位到次日。
+        day = func.date(func.substr(FlowRun.created_at, 1, 19), "+8 hours")
+    dimensions = [FlowRun.status]
+    extra = []
+    if by_flow:
+        dimensions.extend([FlowRun.flow_id, FlowRun.source])
+        extra.append(func.max(Flow.name).label("flow_name"))
+    rows = (
+        query.with_entities(
+            day.label("run_day"), *dimensions, *extra,
+            func.count(FlowRun.id).label("runs"),
+            func.sum(FlowRun.duration_ms).label("duration_sum"),
+        )
+        .group_by("run_day", *dimensions)
+        .yield_per(256)
+    )
+    for row in rows:
+        day_value = date.fromisoformat(row.run_day) if isinstance(row.run_day, str) else row.run_day
+        yield day_value, row
+
+
+@dataclass(slots=True)
+class _Totals:
+    runs: int = 0
+    success: int = 0
+    failed: int = 0
+    cancelled: int = 0
+    rate_limited: int = 0
+    duration_sum: int = 0
+    duration_count: int = 0
+
+    def add(self, row) -> None:
+        self.runs += row.runs
+        if row.status == "running":
+            return
+        if row.status == "ok":
+            self.success += row.runs
+        elif row.status == "rate_limited":
+            self.rate_limited += row.runs
+        else:
+            self.failed += row.runs
+            if row.status == "cancelled":
+                self.cancelled += row.runs
+        self.duration_sum += row.duration_sum or 0
+        self.duration_count += row.runs
+
+    @property
+    def avg_ms(self) -> int:
+        # 只在合计后舍入一次，避免对每日均值再取平均。旧记录的空耗时仍按零处理。
+        return round(self.duration_sum / self.duration_count) if self.duration_count else 0
+
+    @property
+    def success_rate(self) -> float:
+        return round(self.success / self.runs, 4) if self.runs else 0
+
+
 @router.get("/overview")
 def stats_overview(
-    days: int = Query(default=7, ge=1, le=90, description="统计窗口（近 N 天，含今天；仅支持 1/7/14/30/90，其余 422）"),
+    days: int = Query(default=7, description="预设 1/7/14/30/90 天，含今天。成对指定起止日期时忽略。"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    start_date: str | None = None,
+    end_date: str | None = None,
 ):
-    """监控页总览：summary + 按天序列 + Top 流程 + 来源分布。
-
-    F6：days 白名单 {1,7,14,30,90}（越界由 Query 校验 422，白名单外在此 422）。
-    归属隔离：普通用户只统计自己流程的运行；管理员全量。
-    """
-    if days not in ALLOWED_DAYS:
-        raise HTTPException(
-            status_code=422,
-            detail=f"days 仅支持 {'/'.join(map(str, ALLOWED_DAYS))}（收到 {days}）",
-        )
-    now_utc = datetime.now(timezone.utc)
-    today_sh = _day_bucket(now_utc)
-    window_start = today_sh - timedelta(days=days - 1)
-    # SQLite 列存 naive UTC；取 UTC 口径的宽松下限，避免 tz 比较
-    start_naive = now_utc.replace(tzinfo=None) - timedelta(days=days)
-
-    q = (
-        db.query(FlowRun, Flow.name)
-        .outerjoin(Flow, Flow.id == FlowRun.flow_id)
-        .filter(FlowRun.created_at >= start_naive)
-    )
-    if not user.is_admin:
-        q = q.filter(Flow.owner_id == user.id)
-    rows = q.all()
-
-    # 按上海自然日分桶（同时收集 summary / top flows / sources 所需中间态）
-    daily: dict[date, dict] = {}
-    flow_agg: dict[int, dict] = defaultdict(lambda: {"runs": 0, "ok": 0, "failures": 0, "rate_limited": 0, "durations": []})
-    # Run58-E：来源×状态二次统计——每来源聚合 {runs, ok, failed, rate_limited}，
-    # 供监控页「来源分布」迷你卡渲染状态混色（ok 绿/失败红/限流黄）。
-    # running 态计入 runs（与 total 口径一致：不结束不参与成败/限流桶）。
-    source_agg: dict[str, dict] = defaultdict(lambda: {"runs": 0, "ok": 0, "failures": 0, "rate_limited": 0})
-    total = {"runs": 0, "ok": 0, "failures": 0, "rate_limited": 0, "durations": []}
-
-    for run, flow_name in rows:
-        d = _day_bucket(run.created_at)
-        if d < window_start or d > today_sh:
-            continue  # 窗口边界外的（含未来脏数据）不计入
-        src = run.source or "open"
-        src_agg = source_agg[src]
-        if run.status == "running":
-            # L2：运行中——计入 total.runs（监控页空态与「今日运行」依赖 total，
-            # 否则运行中的首条记录会让页面误判为「还没有运行记录」而隐藏全部表格），
-            # 但不进成功/失败/限流桶、不进平均耗时与按天图表（未终态不参与统计，
-            # 完成后再由 record_run 落终态聚合）
-            total["runs"] += 1
-            src_agg["runs"] += 1
+    """监控页总览。自定义起止日为上海日期 YYYY-MM-DD，含首尾最多 90 天。"""
+    window_start, window_end, query = _window(db, user, days, start_date, end_date)
+    days = (window_end - window_start).days + 1
+    total = _Totals()
+    daily = defaultdict(_Totals)
+    flows = defaultdict(_Totals)
+    flow_names = {}
+    sources = defaultdict(_Totals)
+    for day, row in _day_groups(db, query, window_start, days, by_flow=True):
+        total.add(row)
+        sources[row.source or "open"].add(row)
+        # 保留原口径，进行中的运行只计入总量和来源，暂不进入日图、流程排名和耗时。
+        if row.status == "running":
             continue
-        b = daily.setdefault(d, {"runs": 0, "ok": 0, "failures": 0, "rate_limited": 0, "durations": []})
-        b["runs"] += 1
-        total["runs"] += 1
-        src_agg["runs"] += 1
-        dur = run.duration_ms or 0
-        if run.status == "ok":
-            b["ok"] += 1
-            total["ok"] += 1
-            src_agg["ok"] += 1
-        elif run.status == "rate_limited":
-            b["rate_limited"] += 1
-            total["rate_limited"] += 1
-            src_agg["rate_limited"] += 1
-        else:
-            b["failures"] += 1
-            total["failures"] += 1
-            src_agg["failures"] += 1
-        b["durations"].append(dur)
-        total["durations"].append(dur)
+        daily[day].add(row)
+        if row.flow_id is not None:
+            flows[row.flow_id].add(row)
+            flow_names[row.flow_id] = row.flow_name or f"#{row.flow_id}"
 
-        if run.flow_id is not None:
-            fa = flow_agg[run.flow_id]
-            fa["runs"] += 1
-            fa["durations"].append(dur)
-            if run.status == "ok":
-                fa["ok"] += 1
-            elif run.status == "rate_limited":
-                fa["rate_limited"] += 1
-            else:
-                fa["failures"] += 1
-            fa["flow_name"] = flow_name or f"#{run.flow_id}"
-
-    # 按天序列：补齐无数据日期，保证连续
     daily_list = []
     for i in range(days):
-        d = window_start + timedelta(days=i)
-        b = daily.get(d, {"runs": 0, "ok": 0, "failures": 0, "rate_limited": 0, "durations": []})
-        daily_list.append(
-            {
-                "date": d.isoformat(),
-                "runs": b["runs"],
-                "success": b["ok"],
-                "failed": b["failures"],
-                "rate_limited": b["rate_limited"],
-                "avg_duration_ms": round(mean(b["durations"])) if b["durations"] else 0,
-            }
-        )
-
-    runs_total = total["runs"]
-    top_flows = sorted(
-        (
-            {
-                "flow_id": fid,
-                "flow_name": fa["flow_name"],
-                "runs": fa["runs"],
-                "failures": fa["failures"],
-                "success_rate": round(fa["ok"] / fa["runs"], 4) if fa["runs"] else 0,
-                "avg_duration_ms": round(mean(fa["durations"])) if fa["durations"] else 0,
-            }
-            for fid, fa in flow_agg.items()
-        ),
-        key=lambda x: (x["runs"], x["failures"]),
-        reverse=True,
-    )[:10]
-
+        day = window_start + timedelta(days=i)
+        bucket = daily[day]
+        daily_list.append({
+            "date": day.isoformat(),
+            "runs": bucket.runs,
+            "success": bucket.success,
+            "failed": bucket.failed,
+            "cancelled": bucket.cancelled,
+            "rate_limited": bucket.rate_limited,
+            "avg_duration_ms": bucket.avg_ms,
+        })
+    top = sorted(flows.items(), key=lambda pair: (pair[1].runs, pair[1].failed), reverse=True)[:10]
     return {
         "days": days,
         "window_start": window_start.isoformat(),
-        "window_end": today_sh.isoformat(),
+        "window_end": window_end.isoformat(),
         "summary": {
-            "runs": runs_total,
-            "success": total["ok"],
-            "failed": total["failures"],
-            "rate_limited": total["rate_limited"],
-            "success_rate": round(total["ok"] / runs_total, 4) if runs_total else 0,
-            "avg_duration_ms": round(mean(total["durations"])) if total["durations"] else 0,
+            "runs": total.runs,
+            "success": total.success,
+            "failed": total.failed,
+            # 保留旧版 failed 的口径，另给出可直接对应筛选项的状态数。
+            "cancelled": total.cancelled,
+            "running": total.runs - total.duration_count,
+            "rate_limited": total.rate_limited,
+            "success_rate": total.success_rate,
+            "avg_duration_ms": total.avg_ms,
         },
         "daily": daily_list,
-        "top_flows": top_flows,
+        "top_flows": [
+            {
+                "flow_id": fid,
+                "flow_name": flow_names[fid],
+                "runs": bucket.runs,
+                "failures": bucket.failed,
+                "success": bucket.success,
+                "cancelled": bucket.cancelled,
+                "rate_limited": bucket.rate_limited,
+                "success_rate": bucket.success_rate,
+                "avg_duration_ms": bucket.avg_ms,
+            }
+            for fid, bucket in top
+        ],
         "sources": [
             {
-                "source": s,
-                "runs": source_agg[s]["runs"],
-                "ok": source_agg[s]["ok"],
-                "failed": source_agg[s]["failures"],
-                "rate_limited": source_agg[s]["rate_limited"],
+                "source": source,
+                "runs": sources[source].runs,
+                "ok": sources[source].success,
+                "failed": sources[source].failed,
+                "cancelled": sources[source].cancelled,
+                "running": sources[source].runs - sources[source].duration_count,
+                "rate_limited": sources[source].rate_limited,
             }
-            for s in SOURCE_ORDER
+            for source in SOURCE_ORDER
         ],
     }
 
@@ -190,6 +204,8 @@ def stats_errors(
     limit: int = Query(default=10, ge=1, le=50, description="返回的错误分组条数上限"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    start_date: str | None = None,
+    end_date: str | None = None,
 ):
     """监控页「失败原因 Top」：按 error 文本分组统计失败运行。
 
@@ -199,54 +215,44 @@ def stats_errors(
     响应中的 error 截断为 ≤120 字符展示摘要（前端点击时取前 40 字符作关键词，
     是完整文本的前缀，ILIKE 必命中）。
     """
-    if days not in ALLOWED_DAYS:
-        raise HTTPException(
-            status_code=422,
-            detail=f"days 仅支持 {'/'.join(map(str, ALLOWED_DAYS))}（收到 {days}）",
+    _, _, query = _window(db, user, days, start_date, end_date)
+    failures = query.filter(FlowRun.status == "error", FlowRun.error.isnot(None), FlowRun.error != "")
+    count = func.count(FlowRun.id)
+    latest = func.max(FlowRun.created_at)
+    # 先按完整错误文本取 Top，再仅为入榜错误收集相关流程。两层都沿用同一可见范围。
+    top = (
+        failures.with_entities(
+            FlowRun.error.label("message"), count.label("hits"), latest.label("latest_at"),
         )
-    now_utc = datetime.now(timezone.utc)
-    today_sh = _day_bucket(now_utc)
-    window_start = today_sh - timedelta(days=days - 1)
-    # SQLite 列存 naive UTC；取 UTC 口径的宽松下限，避免 tz 比较
-    start_naive = now_utc.replace(tzinfo=None) - timedelta(days=days)
-
-    q = (
-        db.query(FlowRun, Flow.name)
-        .outerjoin(Flow, Flow.id == FlowRun.flow_id)
-        .filter(FlowRun.created_at >= start_naive)
-        .filter(FlowRun.status == "error")
-        # 空/Null error 无聚合意义（如运行中断未留文案），跳过
-        .filter(FlowRun.error.isnot(None), FlowRun.error != "")
+        .group_by(FlowRun.error)
+        .order_by(count.desc(), latest.desc(), FlowRun.error)
+        .limit(limit)
+        .subquery()
     )
-    if not user.is_admin:
-        q = q.filter(Flow.owner_id == user.id)
-    rows = q.order_by(FlowRun.created_at.desc()).all()
-
-    # 分组键为完整 error 文本；首见即最近（created_at 降序），latest_at 直接取首见时间
-    groups: dict[str, dict] = {}
-    for run, flow_name in rows:
-        d = _day_bucket(run.created_at)
-        if d < window_start or d > today_sh:
-            continue  # 窗口边界外的（含未来脏数据）不计入
-        g = groups.get(run.error)
-        if g is None:
-            g = {
-                "error": run.error[:120],  # 截断展示摘要（分组键仍为完整文本）
-                "count": 0,
-                "latest_at": run.created_at.isoformat() if run.created_at else None,
+    rows = (
+        failures.join(top, top.c.message == FlowRun.error)
+        .with_entities(top.c.message, top.c.hits, top.c.latest_at, FlowRun.flow_id, func.max(Flow.name))
+        .group_by(top.c.message, top.c.hits, top.c.latest_at, FlowRun.flow_id)
+        .order_by(top.c.hits.desc(), top.c.latest_at.desc(), top.c.message, latest.desc())
+        .yield_per(128)
+    )
+    groups = {}
+    for message, hits, latest_at, flow_id, flow_name in rows:
+        if message not in groups:
+            groups[message] = {
+                "error": message[:120],
+                "count": hits,
+                "latest_at": latest_at.isoformat() if latest_at else None,
                 "flow_ids": [],
                 "flow_names": [],
             }
-            groups[run.error] = g
-        g["count"] += 1
-        if run.flow_id is not None and run.flow_id not in g["flow_ids"]:
-            g["flow_ids"].append(run.flow_id)
-        name = flow_name or (f"#{run.flow_id}" if run.flow_id else "")
-        if name and name not in g["flow_names"] and len(g["flow_names"]) < 3:
-            g["flow_names"].append(name)
-
-    # count 降序，并列按最近时间倒序（ISO 串字典序即时间序）
-    return sorted(groups.values(), key=lambda g: (g["count"], g["latest_at"] or ""), reverse=True)[:limit]
+        group = groups[message]
+        if flow_id is not None:
+            group["flow_ids"].append(flow_id)
+        name = flow_name or (f"#{flow_id}" if flow_id else "")
+        if name and name not in group["flow_names"] and len(group["flow_names"]) < 3:
+            group["flow_names"].append(name)
+    return list(groups.values())
 
 
 @router.get("/trend")
@@ -254,61 +260,32 @@ def stats_trend(
     days: int = Query(default=7, ge=1, le=90, description="趋势窗口（近 N 天，含今天；仅支持 1/7/14/30/90，其余 422）"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    start_date: str | None = None,
+    end_date: str | None = None,
 ):
     """监控页「运行趋势」迷你柱状图数据：按天 [{date, runs, success, failed, avg_ms}]。
 
-    J4：与 /overview 同窗口（ALLOWED_DAYS 白名单）、同归属隔离、同状态口径
-    （rate_limited 计入 runs 但不计 success/failed，保证 success_rate = success/runs
-    与总览一致）；量小直接按行聚合，复用 _day_bucket 做上海自然日分桶。
+    与总览日图一致，仅统计已结束的运行。限流计入运行量，单独展示。
     """
-    if days not in ALLOWED_DAYS:
-        raise HTTPException(
-            status_code=422,
-            detail=f"days 仅支持 {'/'.join(map(str, ALLOWED_DAYS))}（收到 {days}）",
-        )
-    now_utc = datetime.now(timezone.utc)
-    today_sh = _day_bucket(now_utc)
-    window_start = today_sh - timedelta(days=days - 1)
-    # SQLite 列存 naive UTC；取 UTC 口径的宽松下限，避免 tz 比较
-    start_naive = now_utc.replace(tzinfo=None) - timedelta(days=days)
-
-    q = (
-        db.query(FlowRun)
-        .outerjoin(Flow, Flow.id == FlowRun.flow_id)
-        .filter(FlowRun.created_at >= start_naive)
-    )
-    if not user.is_admin:
-        q = q.filter(Flow.owner_id == user.id)
-    rows = q.all()
-
-    # 按上海自然日分桶（runs/success/failed/durations），rate_limited 只计入 runs
-    daily: dict[date, dict] = {}
-    for run in rows:
-        d = _day_bucket(run.created_at)
-        if d < window_start or d > today_sh:
-            continue  # 窗口边界外的（含未来脏数据）不计入
-        b = daily.setdefault(d, {"runs": 0, "success": 0, "failed": 0, "durations": []})
-        b["runs"] += 1
-        if run.status == "ok":
-            b["success"] += 1
-        elif run.status != "rate_limited":
-            b["failed"] += 1
-        b["durations"].append(run.duration_ms or 0)
-
-    # 补齐无数据日期，保证连续序列
+    window_start, window_end, query = _window(db, user, days, start_date, end_date)
+    days = (window_end - window_start).days + 1
+    daily = defaultdict(_Totals)
+    for day, row in _day_groups(db, query, window_start, days):
+        # 前端用 runs - success - failed 表示限流，运行中不能被算作失败或限流。
+        if row.status != "running":
+            daily[day].add(row)
     result = []
     for i in range(days):
-        d = window_start + timedelta(days=i)
-        b = daily.get(d, {"runs": 0, "success": 0, "failed": 0, "durations": []})
-        result.append(
-            {
-                "date": d.isoformat(),
-                "runs": b["runs"],
-                "success": b["success"],
-                "failed": b["failed"],
-                "avg_ms": round(mean(b["durations"])) if b["durations"] else 0,
-            }
-        )
+        day = window_start + timedelta(days=i)
+        bucket = daily[day]
+        result.append({
+            "date": day.isoformat(),
+            "runs": bucket.runs,
+            "success": bucket.success,
+            "failed": bucket.failed,
+            "cancelled": bucket.cancelled,
+            "avg_ms": bucket.avg_ms,
+        })
     return result
 
 
@@ -317,6 +294,8 @@ def stats_node_failures(
     days: int = Query(default=7, ge=1, le=90, description="统计窗口（近 N 天，含今天；仅支持 1/7/14/30/90，其余 422）"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    start_date: str | None = None,
+    end_date: str | None = None,
 ):
     """监控页「节点失败分布」Top：跨运行聚合失败节点（node_outputs，M4 摘要）。
 
@@ -338,34 +317,14 @@ def stats_node_failures(
     运行」钻取用，与 list_runs node_label 过滤（runs.py）共享同一 label 解析
     路径（流程当前 DSL；节点已删除/改名则退回 node_id）。
     """
-    if days not in ALLOWED_DAYS:
-        raise HTTPException(
-            status_code=422,
-            detail=f"days 仅支持 {'/'.join(map(str, ALLOWED_DAYS))}（收到 {days}）",
-        )
-    now_utc = datetime.now(timezone.utc)
-    today_sh = _day_bucket(now_utc)
-    window_start = today_sh - timedelta(days=days - 1)
-    # SQLite 列存 naive UTC；取 UTC 口径的宽松下限，避免 tz 比较
-    start_naive = now_utc.replace(tzinfo=None) - timedelta(days=days)
-
-    q = (
-        db.query(FlowRun, Flow)
-        .outerjoin(Flow, Flow.id == FlowRun.flow_id)
-        .filter(FlowRun.created_at >= start_naive)
-        .filter(FlowRun.status == "error")
-        # 老记录无 node_outputs（M4 之前）无节点维度信息，跳过
-        .filter(FlowRun.node_outputs.isnot(None))
-        # Run58-D：按创建时间倒序（同秒按 id 倒序）——聚合本身顺序无关，
-        # 但 sample_run_ids 取「最近 3 个失败运行」依赖稳定倒序
+    _, _, query = _window(db, user, days, start_date, end_date)
+    failures_query = query.filter(FlowRun.status == "error", FlowRun.node_outputs.isnot(None))
+    dsl_cache = node_metadata(db, failures_query)
+    rows = (
+        failures_query.with_entities(FlowRun.id, FlowRun.flow_id, FlowRun.node_outputs)
         .order_by(FlowRun.created_at.desc(), FlowRun.id.desc())
+        .yield_per(8)
     )
-    if not user.is_admin:
-        q = q.filter(Flow.owner_id == user.id)
-    rows = q.all()
-
-    # 每流程节点 id → (label, type) 映射（当前 DSL；与 RunDetailDrawer 同口径）
-    dsl_cache: dict[int, dict[str, tuple[str, str]]] = {}
 
     # 聚合键 = (label, type)；同 label 跨流程合并。先全量收集再出榜，保证
     # 「成功出现在先、失败在后」的运行也能计入 runs_containing（顺序无关）。
@@ -375,21 +334,12 @@ def stats_node_failures(
     # Run58-D：该 label 失败的最近运行 id（rows 已按 created_at 倒序 → 首见即最近，
     # 前 3 个去重运行即「最近 3 个失败运行」；单次运行经 seen_run 去重只计一次）
     sample_run_ids: dict[tuple[str, str], list[int]] = defaultdict(list)
-    for run, flow in rows:
-        d = _day_bucket(run.created_at)
-        if d < window_start or d > today_sh:
-            continue  # 窗口边界外的（含未来脏数据）不计入
+    for run in rows:
         no = run.node_outputs
         if not isinstance(no, dict) or not no:
-            continue  # 空 dict / 非 dict（脏数据）跳过
+            continue
         fid = run.flow_id
-        if fid is not None and fid not in dsl_cache:
-            meta: dict[str, tuple[str, str]] = {}
-            for n in ((flow.dsl or {}).get("nodes") or []) if flow is not None else []:
-                if isinstance(n, dict) and n.get("id"):
-                    meta[n["id"]] = (str(n.get("label") or n["id"]), str(n.get("type") or ""))
-            dsl_cache[fid] = meta
-        meta = dsl_cache.get(fid, {}) if fid is not None else {}
+        meta = dsl_cache.get(fid, {})
         seen_run: set[tuple[str, str]] = set()
         for nid, entry in no.items():
             if nid.startswith("__") or not isinstance(entry, dict):
@@ -443,6 +393,8 @@ def stats_duration_distribution(
     days: int = Query(default=7, ge=1, le=90, description="统计窗口（近 N 天，含今天；仅支持 1/7/14/30/90，其余 422）"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    start_date: str | None = None,
+    end_date: str | None = None,
 ):
     """监控页「运行耗时分布」直方图数据：{buckets: [{range, count, pct}, ...]}。
 
@@ -451,38 +403,20 @@ def stats_duration_distribution(
     （无终态耗时）不参与。分桶为左闭右开 [min_ms, max_ms)，最后一档 30m+ 无上限。
     空窗口/全跳过时返回六档 count=0 pct=0（补零连续，前端可直接渲染空态）。
     """
-    if days not in ALLOWED_DAYS:
-        raise HTTPException(
-            status_code=422,
-            detail=f"days 仅支持 {'/'.join(map(str, ALLOWED_DAYS))}（收到 {days}）",
-        )
-    now_utc = datetime.now(timezone.utc)
-    today_sh = _day_bucket(now_utc)
-    window_start = today_sh - timedelta(days=days - 1)
-    # SQLite 列存 naive UTC；取 UTC 口径的宽松下限，避免 tz 比较
-    start_naive = now_utc.replace(tzinfo=None) - timedelta(days=days)
-
-    q = (
-        db.query(FlowRun)
-        .outerjoin(Flow, Flow.id == FlowRun.flow_id)
-        .filter(FlowRun.created_at >= start_naive)
-        # NULL/0 跳过（试运行可能无完整计时）；只有有耗时的运行才进直方图
-        .filter(FlowRun.duration_ms.isnot(None), FlowRun.duration_ms > 0)
+    window_start, window_end, query = _window(db, user, days, start_date, end_date)
+    days = (window_end - window_start).days + 1
+    bucket = case(
+        *((FlowRun.duration_ms < b["max_ms"], i) for i, b in enumerate(DURATION_BUCKETS) if b["max_ms"] is not None),
+        else_=len(DURATION_BUCKETS) - 1,
+    ).label("bucket_id")
+    rows = (
+        query.with_entities(bucket, func.count(FlowRun.id))
+        .filter(FlowRun.duration_ms > 0, FlowRun.status != "running")
+        .group_by("bucket_id")
     )
-    if not user.is_admin:
-        q = q.filter(Flow.owner_id == user.id)
-    rows = q.all()
-
     counts = [0] * len(DURATION_BUCKETS)
-    for run in rows:
-        d = _day_bucket(run.created_at)
-        if d < window_start or d > today_sh:
-            continue  # 窗口边界外的（含未来脏数据）不计入
-        ms = run.duration_ms or 0
-        for i, b in enumerate(DURATION_BUCKETS):
-            if b["min_ms"] <= ms < (b["max_ms"] if b["max_ms"] is not None else float("inf")):
-                counts[i] += 1
-                break
+    for index, count in rows:
+        counts[index] = count
 
     total = sum(counts)
     buckets = [
@@ -493,5 +427,5 @@ def stats_duration_distribution(
         }
         for i, b in enumerate(DURATION_BUCKETS)
     ]
-    return {"days": days, "window_start": window_start.isoformat(), "window_end": today_sh.isoformat(), "total": total, "buckets": buckets}
+    return {"days": days, "window_start": window_start.isoformat(), "window_end": window_end.isoformat(), "total": total, "buckets": buckets}
 
