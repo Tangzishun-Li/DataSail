@@ -526,7 +526,7 @@ export default function ApiKeysPage() {
           <h1 className="text-[20px] font-bold tracking-tight text-[var(--text)]">API Key</h1>
           <p className="mt-1 max-w-2xl text-[12px] leading-relaxed text-[var(--text-3)]">
             调用开放端口 <code className="font-mono text-[var(--text-2)]">POST /api/open/&#123;flow_id&#125;/&#123;version&#125;</code>，请求头
-            <code className="font-mono text-[var(--text-2)]"> Authorization: Bearer *** Key&gt;</code>。Key 与登录态完全隔离，调用方无需账号。
+            <code className="font-mono text-[var(--text-2)]">X-API-Key: &lt;你的 Key&gt;</code>。Key 与登录态完全隔离，调用方无需账号。
             每行「调试」打开在线调试台（openapi.json 驱动参数表单，真实调用开放端口）。
           </p>
         </div>
@@ -605,14 +605,14 @@ export default function ApiKeysPage() {
                 key={m}
                 type="button"
                 onClick={() => setForm({ ...form, scope_mode: m })}
-                title={m === 'single' ? '绑定单个流程（旧行为）' : '绑定多个流程（白名单，只可调这些流程）'}
+                title={m === 'single' ? '绑定单个流程' : '绑定多个流程（白名单，只可调这些流程）'}
                 className={`min-h-[36px] rounded-md px-2.5 py-1 text-[12px] transition-colors ${
                   form.scope_mode === m
                     ? 'bg-[color-mix(in_srgb,var(--accent)_20%,transparent)] font-medium text-[var(--accent)]'
                     : 'text-[var(--text-3)] active:bg-[var(--bg-hover)]'
                 }`}
               >
-                {m === 'single' ? '单选（旧）' : '多选（白名单）'}
+                {m === 'single' ? '单个流程' : '多个流程'}
               </button>
             ))}
           </div>
@@ -622,7 +622,7 @@ export default function ApiKeysPage() {
               options={['', ...flows.map((f) => String(f.id))]}
               onChange={(v) => setForm({ ...form, flow_id: v })}
               placeholder="不限流程（全部）"
-              optionLabels={{ ...Object.fromEntries(flows.map((f) => [String(f.id), `#${f.id} ${f.name}`])) }}
+              optionLabels={{ '': '不限流程（全部）', ...Object.fromEntries(flows.map((f) => [String(f.id), `#${f.id} ${f.name}`])) }}
             />
           ) : (
             <MultiSelect
@@ -665,14 +665,14 @@ export default function ApiKeysPage() {
                 key={m}
                 type="button"
                 onClick={() => setForm({ ...form, scope_mode: m })}
-                title={m === 'single' ? '绑定单个流程（旧行为）' : '绑定多个流程（白名单，只可调这些流程）'}
+                title={m === 'single' ? '绑定单个流程' : '绑定多个流程（白名单，只可调这些流程）'}
                 className={`rounded-md px-2 py-1 text-[11px] transition-colors ${
                   form.scope_mode === m
                     ? 'bg-[color-mix(in_srgb,var(--accent)_20%,transparent)] font-medium text-[var(--accent)]'
                     : 'text-[var(--text-3)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
-                {m === 'single' ? '单选（旧）' : '多选（白名单）'}
+                {m === 'single' ? '单个流程' : '多个流程'}
               </button>
             ))}
           </div>
@@ -682,7 +682,7 @@ export default function ApiKeysPage() {
               options={['', ...flows.map((f) => String(f.id))]}
               onChange={(v) => setForm({ ...form, flow_id: v })}
               placeholder="不限流程（全部）"
-              optionLabels={{ ...Object.fromEntries(flows.map((f) => [String(f.id), `#${f.id} ${f.name}`])) }}
+              optionLabels={{ '': '不限流程（全部）', ...Object.fromEntries(flows.map((f) => [String(f.id), `#${f.id} ${f.name}`])) }}
             />
           ) : (
             <MultiSelect

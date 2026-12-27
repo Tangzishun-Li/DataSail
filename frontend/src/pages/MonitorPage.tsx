@@ -2170,6 +2170,36 @@ export default function MonitorPage() {
   /* M2：桌面/手机共享主体（统计卡+图表卡+最近运行+历史列表）——两个页面外壳渲染同一份 */
   const monitorSharedBody = (
     <>
+      {focusFlowId && (
+        <div className="card mb-3 mt-3 flex flex-wrap items-center gap-2 border-[var(--accent)]/40 p-3 text-[12px]">
+          <span className="font-medium text-[var(--text-info)]">正在查看流程 #{focusFlowId} 的运行趋势</span>
+          {focusedFlow && <span className="text-[var(--text-2)]">· {focusedFlow.flow_name}</span>}
+          <button
+            onClick={() => {
+              setSearchParams({})
+              setFlowFilter('')
+              setSourceFilter('')
+              setKeyFilter('')
+            }}
+            className="ml-auto rounded-md border border-[var(--border)] bg-[var(--bg2)] px-2.5 py-1 text-[11px] text-[var(--text)]"
+          >
+            清除聚焦
+          </button>
+        </div>
+      )}
+
+      {error && (
+        <div className="card mb-3 border-[var(--danger)]/40 p-3 text-[13px] text-[var(--text-danger)]">
+          {error}
+          <button className="float-right text-[11px] text-[var(--text-danger)]/60" onClick={() => setError('')}>
+            关闭
+          </button>
+          <button className="float-right mr-3 rounded border border-[var(--danger)]/40 px-1.5 py-0.5 text-[11px]" onClick={load}>
+            重试
+          </button>
+        </div>
+      )}
+
       {data && s && (
         <>
           {/* 总览卡片 */}
@@ -2770,8 +2800,7 @@ export default function MonitorPage() {
 
   /* M2 手机形态：MobilePageHeader（刷新/导出/清理进页头动作区）+ 紧凑筛选区。
      统计卡/图表卡/最近运行/历史列表由共享 JSX 承载（isMobile 分叉仅渲染层）。 */
-  if (isMobile)
-    return (
+  const mobileLayout = isMobile && (
       <div className="pb-10" data-testid="monitor-page">
         <MobilePageHeader
           title="运行监控"
@@ -2890,36 +2919,6 @@ export default function MonitorPage() {
             )}
           </div>
 
-          {focusFlowId && (
-            <div className="card mb-3 mt-3 flex flex-wrap items-center gap-2 border-[var(--accent)]/40 p-3 text-[12px]">
-              <span className="font-medium text-[var(--text-info)]">正在查看流程 #{focusFlowId} 的运行趋势</span>
-              {focusedFlow && <span className="text-[var(--text-2)]">· {focusedFlow.flow_name}</span>}
-              <button
-                onClick={() => {
-                  setSearchParams({})
-                  setFlowFilter('')
-                  setSourceFilter('')
-                  setKeyFilter('')
-                }}
-                className="ml-auto rounded-md border border-[var(--border)] bg-[var(--bg2)] px-2.5 py-1 text-[11px] text-[var(--text)]"
-              >
-                清除聚焦
-              </button>
-            </div>
-          )}
-
-          {error && (
-            <div className="card mb-3 border-[var(--danger)]/40 p-3 text-[13px] text-[var(--text-danger)]">
-              {error}
-              <button className="float-right text-[11px] text-[var(--text-danger)]/60" onClick={() => setError('')}>
-                关闭
-              </button>
-              <button className="float-right mr-3 rounded border border-[var(--danger)]/40 px-1.5 py-0.5 text-[11px]" onClick={load}>
-                重试
-              </button>
-            </div>
-          )}
-
           {monitorSharedBody}
 
           {/* Run21-E 手机批量条：勾选 ≥1 条时浮底（动作与桌面批量工具条一致） */}
@@ -2944,6 +2943,12 @@ export default function MonitorPage() {
             </BatchActionBar>
           )}
         </div>
+      </div>
+  )
+
+  // 表格和手机卡片触发同一组操作，弹窗不能只挂载在某一种布局内。
+  const dialogs = (
+    <>
         {/* 运行详情弹窗 */}
         {detail && (
           <RunDetailDialog
@@ -3239,12 +3244,14 @@ export default function MonitorPage() {
               </div>
             )}
           </Modal>
-        )}      </div>
-    )
+        )}
+    </>
+  )
 
+  if (isMobile) return <>{mobileLayout}{dialogs}</>
 
   return (
-      <div className="mx-auto max-w-6xl p-6">
+      <div className="mx-auto max-w-6xl p-6" data-testid="monitor-page">
         <div className="page-head">
           <div>
             <h1 className="text-lg font-bold text-[var(--text)]">运行监控</h1>
@@ -3283,8 +3290,7 @@ export default function MonitorPage() {
         </div>
 
         {monitorSharedBody}
-
-
+        {dialogs}
       </div>
   )
 }
