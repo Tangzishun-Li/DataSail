@@ -8,72 +8,21 @@ from __future__ import annotations
 import argparse
 import csv
 import io
-import logging
-import os
 import re
 import secrets
-import socket
-import sys
 import tempfile
-import threading
-import time
-from contextlib import chdir, contextmanager
 from pathlib import Path
 
-import uvicorn
-from cryptography.fernet import Fernet
 from playwright.sync_api import Page, expect, sync_playwright
+
+if __package__:
+    from .demo_workspace import preview
+else:
+    from demo_workspace import preview
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "docs" / "assets"
 EXPECTED = [{"商品": "苹果", "总销售额": 630}, {"商品": "香蕉", "总销售额": 460}]
-
-
-@contextmanager
-def preview(directory: Path, password: str):
-    """Only serve a new loopback instance. Never seed the developer's running API."""
-    sys.path.insert(0, str(ROOT / "backend"))
-    for key in list(os.environ):
-        if key.startswith(("DATASAIL_", "AI_")) or key == "ENCRYPTION_KEY":
-            del os.environ[key]
-    os.environ.update(
-        DATASAIL_ENVIRONMENT="test",
-        DATASAIL_DATABASE_URL=f"sqlite:///{directory.as_posix()}/demo.db",
-        DATASAIL_LOG_DIR=str(directory / "logs"),
-        DATASAIL_DATA_DIR=str(directory),
-        DATASAIL_JWT_SECRET=secrets.token_urlsafe(32),
-        DATASAIL_SECRET_KEY=Fernet.generate_key().decode(),
-        DATASAIL_ADMIN_USERNAME="demo",
-        DATASAIL_ADMIN_PASSWORD=password,
-        DATASAIL_REDIS_URL="",
-    )
-    # Settings reads .env relative to the current directory.
-    with chdir(directory), socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
-        from app import db
-        from app.preview import app
-
-        server = uvicorn.Server(uvicorn.Config(
-            app, log_config=None, log_level="warning", access_log=False, timeout_graceful_shutdown=3,
-        ))
-        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-        thread.start()
-        try:
-            deadline = time.monotonic() + 30
-            while not server.started:
-                if not thread.is_alive() or time.monotonic() > deadline:
-                    raise RuntimeError("Preview server did not start")
-                time.sleep(0.05)
-            yield origin
-        finally:
-            server.should_exit = True
-            thread.join(timeout=8)
-            if thread.is_alive():
-                raise RuntimeError("Preview server did not stop")
-            # Release SQLite and log handles before removing the temp folder on Windows.
-            db.engine.dispose()
-            logging.shutdown()
 
 
 def login(page: Page, origin: str, password: str, username: str) -> str:
@@ -298,7 +247,7 @@ def main():
     args = parser.parse_args()
     password = secrets.token_urlsafe(18) + "aB1!"
     with tempfile.TemporaryDirectory(prefix="datasail-demo-") as tmp:
-        with preview(Path(tmp), password) as origin, sync_playwright() as pw:
+        with preview(Path(tmp), password, environment="test") as origin, sync_playwright() as pw:
             browser = pw.chromium.launch(args=["--no-proxy-server"])
             try:
                 page = browser.new_page(

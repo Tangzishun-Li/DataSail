@@ -1,421 +1,129 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>DataSail 数帆 — 面向数据库处理的低代码数据流平台</title>
-<meta name="description" content="DataSail 数帆：面向数据库处理的低代码数据流平台。可视化画布编排数据流，连接 MySQL/PostgreSQL/SQLite，一键发布为带鉴权限流的 REST API，支持定时任务与监控。macOS 桌面端与 Docker 一键部署。">
-<style>
-  :root {
-    --bg: #1e1e22;
-    --bg-soft: #25252a;
-    --bg-card: #2a2a30;
-    --border: #333338;
-    --text: #e4e4e7;
-    --text-dim: #a1a1aa;
-    --accent: #3b82f6;
-    --accent-hover: #2563eb;
-    --accent-soft: rgba(59, 130, 246, .12);
-    --ok: #22c55e;
-    --radius: 12px;
-  }
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  html { scroll-behavior: smooth; }
-  body {
-    background: var(--bg);
-    color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
-    line-height: 1.7;
-    -webkit-font-smoothing: antialiased;
-  }
-  a { color: var(--accent); text-decoration: none; }
-  a:hover { color: #93c5fd; }
-
-  /* ---- 顶栏 ---- */
-  header {
-    position: sticky; top: 0; z-index: 50;
-    background: rgba(30, 30, 34, .92);
-    backdrop-filter: blur(8px);
-    border-bottom: 1px solid var(--border);
-  }
-  .nav {
-    max-width: 1080px; margin: 0 auto; padding: 0 24px;
-    height: 60px; display: flex; align-items: center; gap: 28px;
-  }
-  .nav .logo { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; color: var(--text); }
-  .nav .logo svg { display: block; }
-  .nav .logo .zh { color: var(--text-dim); font-weight: 400; font-size: 14px; }
-  .nav nav { margin-left: auto; display: flex; gap: 22px; font-size: 14px; color: var(--text-dim); }
-  .nav nav a { color: var(--text-dim); }
-  .nav nav a:hover { color: var(--text); }
-
-  /* ---- Hero ---- */
-  .hero {
-    max-width: 1080px; margin: 0 auto; padding: 88px 24px 72px;
-    text-align: center;
-  }
-  .hero .badge {
-    display: inline-block; padding: 4px 14px; border-radius: 999px;
-    background: var(--accent-soft); color: #93c5fd;
-    border: 1px solid rgba(59, 130, 246, .35);
-    font-size: 13px; margin-bottom: 22px;
-  }
-  .hero h1 { font-size: 44px; font-weight: 800; letter-spacing: .5px; line-height: 1.25; }
-  .hero h1 .accent { color: var(--accent); }
-  .hero .sub {
-    max-width: 640px; margin: 18px auto 0; color: var(--text-dim); font-size: 17px;
-  }
-  .hero .cta { margin-top: 36px; display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
-  .btn {
-    display: inline-block; padding: 11px 28px; border-radius: 8px;
-    font-size: 15px; font-weight: 600; transition: all .15s ease;
-  }
-  .btn-primary { background: var(--accent); color: #fff; }
-  .btn-primary:hover { background: var(--accent-hover); color: #fff; }
-  .btn-ghost { border: 1px solid var(--border); color: var(--text); }
-  .btn-ghost:hover { border-color: var(--accent); color: #93c5fd; }
-  .hero .hint { margin-top: 22px; font-size: 13px; color: #71717a; }
-  .hero .hint code { color: var(--text-dim); }
-
-  /* ---- 区块通用 ---- */
-  section { max-width: 1080px; margin: 0 auto; padding: 64px 24px; }
-  .sec-title { text-align: center; margin-bottom: 44px; }
-  .sec-title h2 { font-size: 30px; font-weight: 700; }
-  .sec-title p { color: var(--text-dim); margin-top: 8px; font-size: 15px; }
-
-  /* ---- 下载区 ---- */
-  .dl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
-  .dl-card {
-    background: var(--bg-card); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 30px 30px 28px;
-    text-align: center; display: flex; flex-direction: column; align-items: center;
-    transition: transform .15s ease, border-color .15s ease;
-  }
-  .dl-card:hover { transform: translateY(-3px); border-color: rgba(59, 130, 246, .5); }
-  .dl-card .icon {
-    width: 52px; height: 52px; border-radius: 14px;
-    background: var(--accent-soft); display: flex; align-items: center; justify-content: center;
-    margin-bottom: 16px; font-size: 26px;
-  }
-  .dl-card h3 { font-size: 19px; font-weight: 700; }
-  .dl-card .desc { color: var(--text-dim); font-size: 14px; margin-top: 8px; max-width: 380px; }
-  .dl-card .btn { margin-top: 20px; }
-  .dl-meta {
-    margin-top: 14px; font-size: 13px; color: var(--text-dim);
-    background: var(--bg-soft); border: 1px solid var(--border);
-    border-radius: 8px; padding: 8px 14px;
-  }
-  .dl-meta b { color: var(--text); }
-  .dl-note { margin-top: 20px; text-align: center; font-size: 13px; color: #71717a; }
-
-  /* ---- 核心能力四宫格 ---- */
-  .grid4 {
-    display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px;
-  }
-  .card {
-    background: var(--bg-card); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 26px 26px 24px;
-    transition: transform .15s ease, border-color .15s ease;
-  }
-  .card:hover { transform: translateY(-3px); border-color: rgba(59, 130, 246, .5); }
-  .card .icon {
-    width: 42px; height: 42px; border-radius: 10px;
-    background: var(--accent-soft); display: flex; align-items: center; justify-content: center;
-    margin-bottom: 16px; font-size: 20px;
-  }
-  .card h3 { font-size: 17px; font-weight: 600; margin-bottom: 8px; }
-  .card p { color: var(--text-dim); font-size: 14px; }
-  .card .tags { margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
-  .tag {
-    font-size: 12px; padding: 2px 10px; border-radius: 999px;
-    background: var(--bg-soft); border: 1px solid var(--border); color: var(--text-dim);
-  }
-
-  /* ---- 截图区 ---- */
-  .shots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
-  .shot {
-    background: var(--bg-card); border: 1px solid var(--border);
-    border-radius: var(--radius); overflow: hidden;
-  }
-  .shot img { width: 100%; display: block; border-bottom: 1px solid var(--border); }
-  .shot figcaption { padding: 12px 16px; font-size: 13px; color: var(--text-dim); }
-  .shot figcaption b { color: var(--text); font-weight: 600; }
-
-  /* ---- 快速开始 ---- */
-  .quick { display: grid; grid-template-columns: 1.1fr 1fr; gap: 26px; align-items: start; }
-  .codebox {
-    background: #17171b; border: 1px solid var(--border); border-radius: var(--radius);
-    padding: 20px 22px; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 13.5px;
-    line-height: 2; overflow-x: auto; color: #d4d4d8;
-  }
-  .codebox .cm { color: #71717a; }
-  .codebox .hl { color: #93c5fd; }
-  .quick ul { list-style: none; display: flex; flex-direction: column; gap: 14px; }
-  .quick li { display: flex; gap: 12px; color: var(--text-dim); font-size: 14px; }
-  .quick li .dot { flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--accent-soft); color: #93c5fd; font-size: 12px; display: flex; align-items: center; justify-content: center; margin-top: 2px; }
-  .quick li b { color: var(--text); }
-
-  /* ---- 桌面端快速上手 ---- */
-  .sub-h { font-size: 20px; font-weight: 700; margin: 52px 0 20px; }
-  .sub-h .bar { display: inline-block; width: 4px; height: 18px; border-radius: 2px; background: var(--accent); margin-right: 10px; vertical-align: -2px; }
-  .steps { list-style: none; counter-reset: step; display: flex; flex-direction: column; gap: 12px; max-width: 860px; margin: 0 auto; }
-  .steps li { counter-increment: step; display: flex; gap: 12px; color: var(--text-dim); font-size: 14px; }
-  .steps li::before {
-    content: counter(step); flex-shrink: 0;
-    width: 22px; height: 22px; border-radius: 50%;
-    background: var(--accent-soft); color: #93c5fd; font-size: 12px;
-    display: flex; align-items: center; justify-content: center; margin-top: 2px;
-  }
-  .steps li b { color: var(--text); }
-  .steps li code { color: #93c5fd; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; }
-
-  /* ---- FAQ ---- */
-  .faq { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
-  details {
-    background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
-    padding: 16px 20px; cursor: pointer;
-  }
-  details summary { font-weight: 600; font-size: 15px; list-style: none; display: flex; align-items: center; gap: 10px; }
-  details summary::before { content: "+"; color: var(--accent); font-weight: 700; }
-  details[open] summary::before { content: "−"; }
-  details .ans { margin-top: 12px; color: var(--text-dim); font-size: 14px; }
-
-  /* ---- 页脚 ---- */
-  footer { border-top: 1px solid var(--border); padding: 36px 24px 44px; text-align: center; color: #71717a; font-size: 13px; }
-  footer .links { display: flex; gap: 22px; justify-content: center; margin-bottom: 14px; flex-wrap: wrap; }
-  footer .ver { display: inline-block; padding: 2px 12px; border: 1px solid var(--border); border-radius: 999px; font-size: 12px; color: var(--text-dim); margin-bottom: 14px; }
-
-  /* ---- 滚动淡入 ---- */
-  .fade { opacity: 0; transform: translateY(16px); transition: opacity .5s ease, transform .5s ease; }
-  .fade.in { opacity: 1; transform: none; }
-
-  @media (max-width: 860px) {
-    .grid4, .shots, .quick, .dl-grid { grid-template-columns: 1fr; }
-    .hero h1 { font-size: 32px; }
-    .nav nav { display: none; }
-  }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f7f9fc">
+  <title>DataSail 数帆 · 把每天的表格处理保存成流程</title>
+  <meta name="description" content="用 DataSail 导入 Excel、CSV 和数据库数据，在画布上核对每一步，从汇总查看明细，下载 CSV 或发布 API。">
+  <link rel="stylesheet" href="site.css">
+  <script defer src="site.js"></script>
 </head>
-<body>
-
-<header>
-  <div class="nav">
-    <a class="logo" href="#top">
-      <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
-        <path d="M3 17 L9 7 L14 13 L21 4" stroke="#3b82f6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-        <path d="M3 21 L21 21" stroke="#3b82f6" stroke-width="2" stroke-linecap="round" opacity="0.5"/>
-      </svg>
-      DataSail <span class="zh">数帆</span>
-    </a>
-    <nav>
-      <a href="#download">下载</a>
-      <a href="#features">核心能力</a>
-      <a href="#screenshots">界面截图</a>
-      <a href="#start">快速开始</a>
-      <a href="#faq">FAQ</a>
-      <a href="https://github.com/Tangzishun-Li/DataSail" target="_blank" rel="noopener">GitHub</a>
-    </nav>
-  </div>
-</header>
-
-<!-- ============ Hero ============ -->
-<div class="hero" id="top">
-  <div class="badge">开源 · 自托管 · 面向数据库的轻量数据平台</div>
-  <h1>面向数据库处理的<br><span class="accent">低代码数据流平台</span></h1>
-  <p class="sub">
-    像搭积木一样编排「查询 → 过滤 → 聚合 → 转换 → 输出」数据流，
-    连接你的业务数据库，一键发布为带鉴权、限流、版本管理的 REST API —— 不需要写胶水代码。
-  </p>
-  <div class="cta">
-    <a class="btn btn-primary" href="#download">立即下载</a>
-    <a class="btn btn-ghost" href="#start">快速开始</a>
-    <a class="btn btn-ghost" href="#features">了解核心能力</a>
-  </div>
-  <div class="hint">本地预览：<code>python3 -m http.server</code> · 快速开始详见 <a href="../README.md">README</a></div>
-</div>
-
-<!-- ============ 下载 ============ -->
-<section id="download" class="fade">
-  <div class="sec-title">
-    <h2>下载</h2>
-    <p>正式发行版 v1.2.0 · 免费开源（MIT License）· macOS / Windows / Linux 全平台</p>
-  </div>
-  <div class="dl-grid">
-    <div class="dl-card">
-      <div class="icon">🍎</div>
-      <h3>macOS 桌面端</h3>
-      <p class="desc">Tauri 2 原生桌面 App，与 Web 版完全同源；下载安装后即可连接本地或远端后端。</p>
-      <a class="btn btn-primary" href="https://github.com/Tangzishun-Li/DataSail/releases/latest" target="_blank" rel="noopener">下载 .dmg 安装包</a>
-      <div class="dl-meta">当前版本 <b>v1.2.0</b> · 系统要求 <b>macOS 13+</b> · 芯片 <b>Apple Silicon（aarch64）</b></div>
+<body id="top">
+  <a class="skip" href="#main">跳到正文</a>
+  <header>
+    <div class="wrap nav">
+      <a class="logo" href="#top" aria-label="DataSail 数帆，回到首页">
+        <svg width="34" height="34" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+          <defs><linearGradient id="sail" x1="4" y1="2" x2="44" y2="46" gradientUnits="userSpaceOnUse"><stop stop-color="#60a5fa"/><stop offset=".45" stop-color="#3b82f6"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient></defs>
+          <rect x="1" y="1" width="46" height="46" rx="13" fill="url(#sail)"/>
+          <path d="M14.5 36.5 23.5 11.5 32.5 36.5Z" fill="#fff" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>
+          <path d="M23.5 11.5 30.5 24.5 23.5 24.5Z" fill="white" opacity=".5"/>
+          <path d="M11 41.5c3.6-2.6 7.4-2.6 11 0s7.4 2.6 11 0" stroke="white" opacity=".85" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        DataSail <span>数帆</span>
+      </a>
+      <nav aria-label="页面导航">
+        <a href="#example">订单示例</a><a href="#features">功能导览</a><a href="#start">快速开始</a><a href="#faq">常见问题</a>
+      </nav>
+      <a class="repo" href="https://github.com/Tangzishun-Li/DataSail">GitHub <span aria-hidden="true">↗</span></a>
     </div>
-    <div class="dl-card">
-      <div class="icon">🐳</div>
-      <h3>或 Docker 部署</h3>
-      <p class="desc">一条命令拉起 PostgreSQL + Redis + 后端 + Worker + 前端全栈，服务器 / NAS 上即可运行。</p>
-      <a class="btn btn-ghost" href="#start">查看 Docker Compose 指引</a>
-      <div class="dl-meta">镜像支持 <b>amd64 / arm64</b> 双架构 · 飞牛 NAS 友好</div>
-    </div>
-  </div>
-  <p class="dl-note">Windows（.msi / .exe）与 Linux（.deb / .AppImage）安装包见 <a href="https://github.com/Tangzishun-Li/DataSail/releases" target="_blank" rel="noopener">GitHub Releases</a>；完整变更记录见 <a href="../CHANGELOG.md">CHANGELOG</a>，版本规范见 <a href="../docs/versioning.md">docs/versioning.md</a>。</p>
-</section>
+  </header>
+  <main id="main">
+    <section class="hero">
+      <div class="wrap lead">
+        <div class="intro">
+          <div class="eyebrow"><i></i>开源 · 本地运行 · MIT</div>
+          <h1>把日常表格处理，<br><em>变成可复用的流程。</em></h1>
+          <p>导入 Excel、CSV 或数据库查询，在画布上整理字段、计算和汇总。每一步都能看到结果，下一次直接运行流程。</p>
+          <div class="actions">
+            <a class="primary" href="#start">在本机开始 <span aria-hidden="true">→</span></a>
+            <a class="plain" href="../examples/quickstart/store-orders.csv" download="store-orders.csv">下载示例订单 <span aria-hidden="true">↓</span></a>
+          </div>
+        </div>
+        <figure class="film" id="screenshots">
+          <div class="window"><span class="lights" aria-hidden="true"><b></b><b></b><b></b></span> 青禾门店 · 商品销售汇总 <span class="duration">00:21</span></div>
+          <div class="player">
+          <video controls muted playsinline preload="metadata" poster="../docs/assets/canvas-flow-editor.png" aria-label="从上传订单到查看苹果销售明细的实录" aria-describedby="film-caption" width="1360" height="810">
+            <source src="../docs/assets/datasail-import.mp4" type="video/mp4">
+            <source src="../docs/assets/datasail-import.webm" type="video/webm">
+            <a href="../docs/assets/datasail-import.mp4">下载演示视频</a>
+          </video>
+          <button id="watch" type="button" hidden><svg aria-hidden="true" width="13" height="14" viewBox="0 0 13 14"><path fill="currentColor" d="M1 1v12L12 7Z"/></svg>播放演示</button>
+        </div>
+          <figcaption id="film-caption">实际操作录屏，含映射字段、修正件数和查看两笔明细。<a download href="../docs/assets/datasail-import.mp4">保存视频 ↓</a></figcaption>
+        </figure>
+      </div>
+    </section>
 
-<!-- ============ 核心能力 ============ -->
-<section id="features" class="fade">
-  <div class="sec-title">
-    <h2>核心能力</h2>
-    <p>从数据源到开放 API，一条数据流的完整生命周期</p>
-  </div>
-  <div class="grid4">
-    <div class="card">
-      <div class="icon">🧩</div>
-      <h3>可视化画布编排</h3>
-      <p>React Flow 画布拖拽编排：查询、过滤、聚合、去重、排序、连接、分支、脚本、输出等 13 种节点，实时试运行查看每个节点的中间结果。</p>
-      <div class="tags"><span class="tag">试运行中间输出</span><span class="tag">撤销 / 重做</span><span class="tag">自动布局</span><span class="tag">模板库</span></div>
-    </div>
-    <div class="card">
-      <div class="icon">🗄️</div>
-      <h3>数据库连接</h3>
-      <p>连接 MySQL / PostgreSQL / SQLite 业务库，密码 Fernet 加密存储；SQL 经只读校验，参数一律绑定变量，杜绝注入。</p>
-      <div class="tags"><span class="tag">MySQL</span><span class="tag">PostgreSQL</span><span class="tag">SQLite</span><span class="tag">SQL 只读</span></div>
-    </div>
-    <div class="card">
-      <div class="icon">🔌</div>
-      <h3>一键发布 REST API</h3>
-      <p>流程发布即生成带版本的开放数据端口，URL 永不失效；独立 API Key 鉴权体系：绑定流程作用域、过期时间、每分钟限流。</p>
-      <div class="tags"><span class="tag">API Key</span><span class="tag">版本管理</span><span class="tag">限流</span><span class="tag">CSV 导出</span></div>
-    </div>
-    <div class="card">
-      <div class="icon">⏱️</div>
-      <h3>定时任务与监控</h3>
-      <p>Cron 周期执行已发布流程（支持 {{today}}/{{yesterday}} 占位符做增量同步），运行历史与监控图表追踪每次调用的状态、耗时与行数。</p>
-      <div class="tags"><span class="tag">Cron 调度</span><span class="tag">运行历史</span><span class="tag">监控图表</span></div>
-    </div>
-  </div>
-</section>
+    <section id="example" class="wrap section">
+      <div class="mark">01　门店日报</div>
+      <h2>苹果的 <em>630 元</em>，从哪儿来？</h2>
+      <p class="sub">湖滨店和南山店交来四笔订单。选择下面的步骤，查看两笔苹果订单如何汇成同一个数字。</p>
+      <div class="walk">
+        <div class="steps" aria-label="示例步骤">
+          <a href="../docs/assets/tour/import-sheet.png" data-step="1" data-short="选表"><span>01</span><div><strong>选择订单表</strong><small>先看原始表头和样本，选择销售汇总。</small></div></a>
+          <a href="../docs/assets/tour/import-mapping.png" data-step="2" data-short="映射"><span>02</span><div><strong>对应三个字段</strong><small>品名、件数、成交价对应商品、销量、单价。</small></div></a>
+          <a href="../docs/assets/tour/import-fix.png" data-step="3" data-short="修正"><span>03</span><div><strong>修正第 4 行的件数</strong><small>把 C4 的「待确认」改为 60，保留原文件。</small></div></a>
+          <a href="../docs/assets/tour/node-inspector.png" data-step="4" data-short="汇总"><span>04</span><div><strong>对照四笔订单和两行汇总</strong><small>计算销量 × 单价，再按商品求和。</small></div></a>
+          <a href="../docs/assets/tour/order-detail.png" data-step="5" data-short="明细" aria-current="step"><span>05</span><div><strong>点 630 查看同组明细</strong><small>湖滨店 420 元，加上南山店 210 元。</small></div></a>
+        </div>
+        <figure id="stage">
+          <a class="zoom" href="../docs/assets/tour/order-detail.png"><img id="scene" width="2040" height="1215" loading="lazy" alt="两笔苹果订单 420 元与 210 元，合计 630 元" src="../docs/assets/tour/order-detail.png"></a>
+          <figcaption><span id="caption" aria-live="polite">05 / 05　点 630 查看同组明细</span><a id="original" href="../docs/assets/tour/order-detail.png">查看原图 ↗</a></figcaption>
+        </figure>
+      </div>
+    </section>
 
-<!-- ============ 界面截图 ============ -->
-<section id="screenshots" class="fade">
-  <div class="sec-title">
-    <h2>界面截图</h2>
-    <p>深色主题 · 与产品实际界面一致（E2E 实拍）</p>
-  </div>
-  <div class="shots">
-    <figure class="shot">
-      <img src="../docs/screenshots/run11_editor.png" alt="可视化画布编排：拖拽节点、试运行查看中间结果" loading="lazy">
-      <figcaption><b>可视化画布</b> — 拖拽编排数据流，试运行逐节点查看中间结果</figcaption>
-    </figure>
-    <figure class="shot">
-      <img src="../docs/screenshots/run9-schedules.png" alt="定时任务管理页面" loading="lazy">
-      <figcaption><b>定时任务</b> — Cron 周期执行、立即运行、暂停恢复，结果入运行历史</figcaption>
-    </figure>
-    <figure class="shot">
-      <img src="../docs/screenshots/run10-monitor.png" alt="运行监控图表页面" loading="lazy">
-      <figcaption><b>运行监控</b> — 近 7/30 天运行量、成功率、耗时与 Top 流程统计</figcaption>
-    </figure>
-  </div>
-</section>
+    <section id="features" class="band">
+      <div class="wrap section">
+        <div class="mark">02　流程与协作</div>
+        <div class="split"><h2>从一份日报，到团队共用。</h2><a href="https://github.com/Tangzishun-Li/DataSail/blob/main/docs/showcase.md">浏览全部 54 张截图 ↗</a></div>
+        <div class="features">
+          <article><a class="zoom" href="../docs/assets/tour/canvas.png"><img src="../docs/assets/tour/canvas.png" loading="lazy" width="2040" height="1215" alt="节点库和可视化流程画布"></a>
+            <h3>在画布上整理步骤</h3><p>直接拖入计算或分组步骤，从上游字段中选择要处理的列。展开任意节点，核对它的输入和输出。</p></article>
+          <article><a class="zoom" href="../docs/assets/tour/versions.png"><img src="../docs/assets/tour/versions.png" loading="lazy" width="2040" height="1215" alt="版本历史与草稿对比"></a>
+            <h3>发布前先比较草稿</h3><p>选中历史版本，先看差异，再决定恢复为草稿，还是立即回滚并发布新版本。</p></article>
+          <article><a class="zoom" href="../docs/assets/tour/run-details.png"><img src="../docs/assets/tour/run-details.png" loading="lazy" width="2040" height="1215" alt="监控中的接口调用记录"></a>
+            <h3>让报表直接取数</h3><p>下载 CSV，或向已发布的接口发起带密钥的请求。通过监控查看来源、耗时和输出。</p></article>
+          <article><a class="zoom" href="../docs/assets/forms.png"><img src="../docs/assets/forms.png" loading="lazy" width="2040" height="1215" alt="门店补货登记回复与统计图表"></a>
+            <h3>用表单收集补货需求</h3><p>门店在手机上填写商品、数量和送达时间。团队可以在电脑上看回复、做统计、导出表格。</p></article>
+        </div>
+      </div>
+    </section>
 
-<!-- ============ 快速开始 ============ -->
-<section id="start" class="fade">
-  <div class="sec-title">
-    <h2>快速开始</h2>
-    <p>Docker Compose 一条命令拉起全栈，默认账号 admin / admin123</p>
-  </div>
-  <div class="quick">
-    <div class="codebox">
-      <span class="cm"># 1. 准备环境变量</span><br>
-      cp .env.example .env<br><br>
-      <span class="cm"># 2. 构建并启动（PostgreSQL + Redis + 后端 + Worker + 前端）</span><br>
-      docker compose up --build<br><br>
-      <span class="cm"># 3. 打开前端</span><br>
-      浏览器访问 <span class="hl">http://localhost:8080</span><br>
-      <span class="cm"># 默认账号 admin / admin123</span>
-    </div>
-    <ul>
-      <li><span class="dot">✓</span><span><b>无构建门槛</b>：无需 Node / Python 环境，Docker 即可完整运行（Celery worker 内置 beat，定时任务开箱即用）。</span></li>
-      <li><span class="dot">✓</span><span><b>桌面客户端</b>：同一前端打包为 macOS App（Tauri 2），<code>bash scripts/open-desktop.sh</code> 一键启动。</span></li>
-      <li><span class="dot">✓</span><span><b>进销存 Demo</b>：<code>examples/inventory</code> 一键搭建演示流程，验证平台全链路。</span></li>
-      <li><span class="dot">✓</span><span><b>完整文档</b>：DSL 定义、节点类型、开放端口调用方式见 <a href="../README.md">README.md</a> 与 <a href="../docs/design.md">docs/design.md</a>。</span></li>
-    </ul>
-  </div>
-
-  <h3 class="sub-h"><span class="bar"></span>桌面端快速上手</h3>
-  <ol class="steps">
-    <li><span><b>下载安装</b>：从 <a href="https://github.com/Tangzishun-Li/DataSail/releases/latest" target="_blank" rel="noopener">GitHub Releases</a> 下载最新 <code>.dmg</code>，双击安装并启动 <code>DataSail.app</code>（如提示未验证开发者，可在「系统设置 → 隐私与安全性」中允许打开）。</span></li>
-    <li><span><b>连接后端</b>：桌面端默认连接本地后端 <code>http://127.0.0.1:8000</code>（未运行时自动拉起）；后端部署在服务器 / NAS 上时，可用环境变量 <code>DATASAIL_API_BASE</code> 覆盖为远端 API 地址。</span></li>
-    <li><span><b>登录</b>：默认账号 <code>admin / admin123</code>，建议登录后立即修改密码。</span></li>
-    <li><span><b>创建数据流</b>：从模板或空画布开始，拖拽编排「查询 → 过滤 → 聚合 → 转换 → 输出」节点。</span></li>
-    <li><span><b>试运行</b>：执行试运行，逐节点查看中间结果，确认数据符合预期。</span></li>
-    <li><span><b>发布</b>：一键发布为带鉴权与限流的 REST API，复制调用地址与 API Key 即可对接业务系统。</span></li>
-  </ol>
-</section>
-
-<!-- ============ FAQ ============ -->
-<section id="faq" class="fade">
-  <div class="sec-title">
-    <h2>常见问题</h2>
-    <p>关于安全、部署、更新与数据存储的七个高频问题</p>
-  </div>
-  <div class="faq">
-    <details open>
-      <summary>我的数据库连接信息安全吗？</summary>
-      <div class="ans">数据库密码使用 Fernet 对称加密落库；登录采用 JWT（支持禁用账号、旧 token 立即失效）；数据源、流程、API Key、运行历史等资源均按 owner 隔离，普通用户仅可见自己的资源，越权访问统一返回 404。</div>
-    </details>
-    <details>
-      <summary>SQL 会被执行写操作吗？</summary>
-      <div class="ans">不会。所有 SQL 经过 sqlparse 解析校验，只允许单条 SELECT，DDL / DML / 多语句 / 危险函数一律拦截，保存与执行双重校验；流程参数使用绑定变量注入，杜绝拼接注入。</div>
-    </details>
-    <details>
-      <summary>支持哪些部署形态？</summary>
-      <div class="ans">Docker Compose 一键部署（推荐，含 PostgreSQL + Redis + 后端 + Worker + 前端）；也支持本地开发模式（Python 3.12 后端 + Node 22+ 前端）；后端可部署在服务器 / NAS 上，前端与桌面端通过 API Base 配置远程连接。</div>
-    </details>
-    <details>
-      <summary>有桌面客户端吗？</summary>
-      <div class="ans">有。macOS 桌面 App 基于 Tauri 2，与 Web 版共用同一套前端与 API；从 <a href="https://github.com/Tangzishun-Li/DataSail/releases/latest" target="_blank" rel="noopener">GitHub Releases</a> 下载 <code>.dmg</code> 即可安装，也支持配置 API Base 直连远端后端。</div>
-    </details>
-    <details>
-      <summary>桌面端如何更新到新版本？</summary>
-      <div class="ans">打开 App 顶部导航「关于」弹窗点击「检查更新」，会向后端查询最新版本号（后端需配置 <code>DATASAIL_UPDATE_URL</code> 更新源，未配置时提示「未配置更新源」）；发现新版本后，前往 <a href="https://github.com/Tangzishun-Li/DataSail/releases/latest" target="_blank" rel="noopener">GitHub Releases</a> 下载最新 <code>.dmg</code> 覆盖安装即可，业务数据不受影响。更新机制详见 <a href="../docs/update.md">docs/update.md</a>。</div>
-    </details>
-    <details>
-      <summary>数据存在哪里？</summary>
-      <div class="ans">本地运行模式默认使用 SQLite（<code>backend/datasail.db</code>，可用 <code>DATASAIL_DATABASE_URL</code> 切换）；Docker Compose 部署使用 PostgreSQL 16，数据持久化在 <code>pgdata</code> 卷中（重建容器 / 升级镜像不丢失）；也可以连接自建的外部 PostgreSQL。业务库连接信息存储在平台数据库内，密码经 Fernet 加密。</div>
-    </details>
-    <details>
-      <summary>Docker 部署如何更新到新版本？</summary>
-      <div class="ans">拉取最新代码后重新执行 <code>docker compose up --build</code> 重建镜像即可；业务数据保存在 PostgreSQL 卷（pgdata）中不受影响，重大升级前建议先备份该卷。版本历史与规划见 <a href="../CHANGELOG.md">CHANGELOG.md</a> 与 <a href="../docs/roadmap.md">docs/roadmap.md</a>。</div>
-    </details>
-  </div>
-</section>
-
-<!-- ============ 页脚 ============ -->
-<footer>
-  <div class="links">
-    <a href="https://github.com/Tangzishun-Li/DataSail" target="_blank" rel="noopener">GitHub</a>
-    <a href="../README.md">README</a>
-    <a href="../CHANGELOG.md">更新日志</a>
-    <a href="../docs/versioning.md">版本规范</a>
-    <a href="../docs/roadmap.md">路线图</a>
-  </div>
-  <span class="ver">v1.2.0</span><br>
-  © 2026 DataSail 数帆 · 面向数据库处理的低代码数据流平台
-</footer>
-
-<script>
-  // 滚动淡入（无依赖，IntersectionObserver）
-  (function () {
-    var els = document.querySelectorAll('.fade');
-    if (!('IntersectionObserver' in window)) {
-      els.forEach(function (el) { el.classList.add('in'); });
-      return;
-    }
-    var io = new IntersectionObserver(function (entries) {
-      entries.forEach(function (e) {
-        if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); }
-      });
-    }, { threshold: 0.08 });
-    els.forEach(function (el) { io.observe(el); });
-  })();
-</script>
+    <section id="start" class="wrap section">
+      <div id="download" class="mark">03　本机启动</div>
+      <h2>先用四笔订单跑一遍。</h2>
+      <div class="setup">
+        <div>
+          <p>准备 Git、Node.js 22.18 或更新版本、npm 和 <a href="https://docs.astral.sh/uv/">uv</a>。把启动命令复制到终端运行，打开 <a href="http://127.0.0.1:8000/">本机工作台</a>。默认使用 SQLite。</p>
+          <p>新数据库使用 <code>admin</code> 和初始密码 <code>admin123</code> 登录，按提示更新密码，再导入上面的示例文件。</p>
+          <div class="links"><a href="https://github.com/Tangzishun-Li/DataSail/blob/main/docs/build-windows.md">Windows 便携版 ↗</a><a href="https://github.com/Tangzishun-Li/DataSail/blob/main/docs/build-docker.md">团队部署 ↗</a><a href="https://github.com/Tangzishun-Li/DataSail/blob/main/docs/build-desktop.md">桌面客户端 ↗</a></div>
+        </div>
+        <div class="terminal">
+          <div><span>终端</span><button type="button" id="copy" hidden>复制命令</button></div>
+          <pre tabindex="0"><code id="commands">git clone https://github.com/Tangzishun-Li/DataSail.git
+cd DataSail
+npm ci --prefix frontend
+npm run build --prefix frontend
+uv run --directory backend --locked --python 3.12 uvicorn app.preview:app --host 127.0.0.1 --port 8000</code></pre>
+        </div>
+      </div>
+    </section>
+    <section id="faq" class="wrap section">
+      <div class="mark">04　常见问题</div>
+      <h2>开始之前</h2>
+      <details><summary>我只有自己的 Excel，也能使用吗？</summary><p>可以。选「自由选列」后保留需要的字段。表头在第一个非空行，文件上限 10 MB。也可以用 CSV，或到「数据源」连接数据库。</p></details>
+      <details><summary>修正订单是否会修改原始表格？</summary><p>修正保存在当前流程，原文件保持不变。换表后需要重新确认旧修正。替换原文件会影响其他引用它的流程。</p></details>
+      <details><summary>修改草稿会影响已发布的接口吗？</summary><p>已发布的主流程定义随版本固定。数据源、文件和引用的子流程仍按运行时读取。恢复子流程草稿可能改变父流程的输出。历史版本也受保留上限约束。<a href="https://github.com/Tangzishun-Li/DataSail/blob/main/docs/research/p1-versions.md">了解版本边界</a></p></details>
+      <details><summary>本机体验和团队部署怎样选择？</summary><p>本机体验默认只监听自己的电脑。需要多人使用或定时任务时，请先看 <a href="https://github.com/Tangzishun-Li/DataSail/blob/main/docs/build-docker.md">Docker 部署指南</a>，配置存储、密钥、调度和备份。</p></details>
+    </section>
+  </main>
+  <footer><div class="wrap split"><strong>DataSail 数帆</strong><div class="links"><a href="https://github.com/Tangzishun-Li/DataSail/blob/main/docs/renewal-plan.txt">翻新计划</a><a href="https://github.com/Tangzishun-Li/DataSail/blob/main/CONTRIBUTING.md">参与开发</a><a href="https://github.com/Tangzishun-Li/DataSail/blob/main/LICENSE">MIT License</a><a href="#top">回到顶部 ↑</a></div></div></footer>
+  <dialog id="viewer" aria-label="界面原图">
+    <div><span id="description"></span><button type="button" aria-label="关闭原图">关闭 ×</button></div>
+    <img alt="">
+  </dialog>
 </body>
 </html>
