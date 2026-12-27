@@ -1,6 +1,6 @@
 // M1 设备模式走查（零依赖：Node 原生 WebSocket + CDP 直连本地 Edge headless）。
 // 前置：vite dev @5199 + backend @8000 已就绪；Edge 以 --remote-debugging-port=9223 启动。
-// 用法：node research/m1_walkthrough.mjs
+// 用法：node docs/archive/mobile/m1_walkthrough.mjs
 import { writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 

@@ -1,25 +1,18 @@
 # 接手 DataSail
 
-先在本地跑一遍 [四行订单示例](../README.md#跑通示例)。这条路径覆盖建流程、运行、发布和查结果。动手改之前，先找出用户卡在哪一步。选题见 [翻新计划](renewal-plan.txt)，提交前看 [贡献指南和 PR 示例](../CONTRIBUTING.md)。
-
-## 当前能直接验证的场景
-
-| 想确认什么 | 在界面上怎么做 | 应该看到什么 |
-| --- | --- | --- |
-| 新用户能开始吗 | 首登改密，点「创建 CSV 示例」 | 进入个人草稿，四个节点从左到右排列 |
-| 能改自己的数据吗 | 试运行后把首笔苹果销量从 120 改成 100，再试运行 | 苹果从 630 变成 560，香蕉仍为 460 |
-| 能交付给另一个程序吗 | 发布，创建只绑定该流程的 Key，分别请求 JSON 和 CSV | 两种输出与发布时的结果一致 |
-| 怎么查一次调用 | 监控 → 最近运行 → 点一条「开放端口」记录 | 有响应预览、耗时和各节点输出 |
-| 老账号能找到示例吗 | 流程 → 从模板新建 → 搜索 CSV | 可以命名、创建和试运行第二条流程 |
-| 回复会重复吗 | 在另一个窗口提交一张表单，刷新回复页 | 列表只多一条，统计图与回复数一致 |
+先选一个用户要完成的动作，再从下表找代码。当前方向见 [翻新计划](renewal-plan.txt)、[编辑器方案](editor-plan.md) 和 [功能分区](feature-map.md)。协作与交付按 [开发约定](../AGENTS.md) 执行。
 
 ## 代码从哪里读
 
 | 用户动作 | Web 入口 | 后端入口 |
 | --- | --- | --- |
 | 登录和切换页面 | [导航与路由](../frontend/src/App.tsx)、[设置](../frontend/src/pages/SettingsPage.tsx) | [登录](../backend/app/routers/auth.py) |
+| 管理文件和数据源 | [文件](../frontend/src/pages/FilesPage.tsx)、[数据源](../frontend/src/pages/DataSourcesPage.tsx) | [文件接口](../backend/app/routers/files.py)、[数据源接口](../backend/app/routers/datasources.py) |
+| 导入表格、映射字段、修改错误值 | [导入窗口](../frontend/src/components/ImportFlowDialog.tsx)、[映射规则](../frontend/src/lib/fileImport.ts)、[预览与修正](../frontend/src/components/import/Preview.tsx) | [文件预览接口](../backend/app/routers/files.py)、[导入与转换](../backend/app/engine/nodes/file_import.py) |
 | 创建示例或模板 | [空工作台](../frontend/src/components/FirstFlow.tsx)、[模板数据](../frontend/src/lib/templates.ts)、[模板选择](../frontend/src/components/TemplatePickerModal.tsx) | [流程接口](../backend/app/routers/flows.py) |
 | 拖节点、试运行 | [流程编辑器](../frontend/src/pages/flow/FlowEditorPage.tsx)、[画布](../frontend/src/components/FlowCanvas.tsx)、[属性](../frontend/src/components/PropertyPanel.tsx) | [流程结构](../backend/app/engine/dsl.py)、[执行引擎](../backend/app/engine/engine.py) |
+| 找步骤、看汇总明细 | [节点库](../frontend/src/components/NodePalette.tsx)、[快捷步骤](../frontend/src/lib/paletteSteps.ts)、[节点对照](../frontend/src/components/NodeInspector.tsx) | [计算规则](../backend/app/engine/nodes/transforms.py)、[运行快照](../backend/app/run_snapshot.py) |
+| 比较版本、恢复草稿 | [版本历史](../frontend/src/components/VersionHistoryModal.tsx)、[流程列表](../frontend/src/pages/FlowsPage.tsx) | [保存与发布](../backend/app/routers/flows.py)、[版本差异](../backend/app/engine/diff.py) |
 | 发布、调用、排查 | [API Key](../frontend/src/pages/ApiKeysPage.tsx)、[监控](../frontend/src/pages/MonitorPage.tsx) | [开放接口](../backend/app/routers/open.py)、[运行器](../backend/app/runner.py) |
 | 收集和统计 | [回复页](../frontend/src/pages/FormResponsesPage.tsx) | [公开填写](../backend/app/routers/form_public.py)、[管理接口](../backend/app/routers/forms.py) |
 
@@ -27,11 +20,15 @@ Web 和桌面端共用 [请求客户端](../frontend/src/api/client.ts)。[桌�
 
 ## 改代码时怎么运行
 
-以下命令都从仓库根目录执行。快速体验用 [单端口预览](../README.md#在本机启动)。需要热更新时，关掉占用 8000 的预览，在两个终端分别启动开发服务。
+只想用一下 DataSail，可以按 [单端口预览](../README.md#在本机启动) 启动。改代码需要热更新时，先关掉占用 8000 端口的预览，再从仓库根目录打开两个终端。
+
+第一个终端启动后端，uv 会准备 Python 3.12 和所需依赖。
 
 ```sh
 uv run --directory backend --python 3.12 --locked uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
+
+第二个终端启动前端。使用 Node.js 22.18 或更新版本，仅首次安装或锁文件变动后需要执行第一行。
 
 ```sh
 npm ci --prefix frontend
@@ -42,33 +39,19 @@ npm run dev --prefix frontend
 
 - **存储**　默认数据目录是 `backend/`。需要独立的本地实例时，在启动进程前将 `DATASAIL_DATA_DIR` 设为新的绝对路径。显式配置的 `DATASAIL_DATABASE_URL` 优先。数据库、密钥和上传文件要一起备份。
 - **调度**　`app.preview` 默认使用进程内限流。开发服务如无需 Redis，可在 `backend/.env` 写一行 `DATASAIL_REDIS_URL=`。需要定时调度或多进程协作时看 [Compose 部署](build-docker.md)。
-- **依赖**　Python 依赖写在 [pyproject.toml](../backend/pyproject.toml)，修改后执行 `uv lock --directory backend` 并核对锁文件。前端、桌面和移动端各有自己的 `package-lock.json`。从空目录构建用 `npm ci`。
+- **依赖**　Python 依赖写在 [pyproject.toml](../backend/pyproject.toml)，修改后执行 `uv lock --directory backend`。前端、桌面和移动端各有自己的 `package-lock.json`。
 
-## 只维护一条可重复的上手检查
+## 遇到报错时
 
-```sh
-npm run build --prefix frontend
-uv run --directory backend --locked --group screenshots python -m playwright install chromium --only-shell
-uv run --directory backend --locked --group screenshots python ../scripts/screenshot_readme.py --check
-```
+本轮翻新默认不写、不跑测试。旧的 `scripts/e2e_run*` 等脚本保留在仓库里，日常开发不运行。构建、部署或使用时实际遇到错误，再从报错位置处理。
 
-[检查脚本](../scripts/screenshot_readme.py) 会在随机本机端口启动临时服务，使用全新 SQLite 和演示账户。无需启动常用工作区。脚本在浏览器里创建草稿、发布和创建 Key，核对实际 HTTP 响应，再检查监控、组织和表单。首次运行需要安装 Chromium，截图机器需要能显示中文的字体。
+- **启动或构建失败**　找到出错终端里的第一条具体错误，修正后只重跑失败的命令。
+- **页面或接口报错**　从页面提示和对应的后端日志定位请求。流程运行失败时，可在「监控 → 最近运行」打开那次记录，查看节点输出。
 
-去掉最后一行的 `--check` 可重新生成 [五张 README 截图](assets/)。脚本在整条路径通过后才写图。提交前打开图片，确认没有遮挡、口令、密钥或真实业务数据。
+## 提交与恢复
 
-### 按改动选择补充验证
+按 [脚本导航](../scripts/README.md) 找构建和取景工具。重拍示例请用 [产品图册中的命令](showcase.md#重新取景)。旧版方案和报告有 [归档索引](archive/README.md)。只看主线、找回历史分支或了解合并策略，请读 [仓库指南](repository-guide.md)。
 
-| 改动 | 可以运行的检查 |
-| --- | --- |
-| 画布或 Web 交互 | `npm run test:layout --prefix frontend`、`npm run lint --prefix frontend`，再走上面的浏览器检查 |
-| 后端 | `uv run --directory backend --locked python -m pytest -q -ra`。真实 SQL Server 集成测试需要独立的 `MSSQL_TEST_DSN` |
-| Windows | [构建并验收便携包及 Tauri 安装包](build-windows.md) |
-| 移动端 | `npm ci --prefix mobile` 后运行 `npm run gate --prefix mobile`。ARM64 试用包在 `mobile/android` 执行 `.\gradlew.bat assembleRelease -PreactNativeArchitectures=arm64-v8a`，使用项目的调试签名 |
+一个改动围绕一个用户问题，方便独立撤销。按 [PR 模板](../.github/pull_request_template.md) 简述问题和变化，[表单计数的例子](../CONTRIBUTING.md#一份-pr-描述示例) 可供参考。数据库、运行日志、密钥、本机配置和构建产物留在本地。
 
-旧的 `scripts/e2e_run*`、[路线图](roadmap.md) 和 [设计文档](design.md) 保留历史上下文。旧脚本可能依赖固定端口、账号或已有数据。定位某项历史行为时再读相应脚本。
-
-## 提交前复查
-
-1. 从 [翻新计划](renewal-plan.txt) 或问题报告中选取一个可独立验收的场景。记录原始操作，改完用相同输入对照检查。涉及可视化流程时，把输出值和行数一起核对。
-2. 确认 `git diff --cached --stat` 只包含这次需要的文件。排除数据库、运行日志、密钥、本地配置和构建产物。
-3. 用 [PR 模板](../.github/pull_request_template.md) 记录操作步骤、预期值、实测值和没有试过的情况。可参考 [表单计数的完整例子](../CONTRIBUTING.md#一份-pr-描述示例)。
+改动涉及数据位置或部署配置时，先备份原数据和配置，写明如何切回旧版。撤销代码不会自动恢复数据。具体操作见 [Windows 构建指南](build-windows.md) 和 [Docker 部署说明](build-docker.md)。

@@ -13,7 +13,9 @@
 
 - 端口已被占用时，在解压后的 `DataSail` 目录运行 `.\Run-DataSail.cmd --port 8001`。同一份数据只开一个实例。
 - 想配合桌面端使用，先在解压目录运行 `.\Run-DataSail.cmd --no-browser`，再启动桌面端。
-- 服务只绑定本机地址。默认在解压目录下的 `data` 保存数据库、密钥、附件和日志。升级前先停服，备份整个 `data` 文件夹，包括隐藏文件。解压新版到新目录，再复制 `data` 过去。分发时只使用未运行过的原始压缩包。
+- 服务只绑定本机地址。数据库、密钥、附件和日志默认保存在解压目录下的 `data` 中。
+
+便携包里有一份 `store-orders.csv`。在工作台导入它，按 [示例步骤](../README.md#跑通示例) 修正 C4 并查看销售汇总。
 
 ### 从源码生成
 
@@ -23,7 +25,9 @@
 uv run --no-project --python 3.12 python scripts/build_portable.py
 ```
 
-[打包脚本](../scripts/build_portable.py) 默认执行 `npm ci`、前端生产构建和后端锁文件导出。它从 uv 安装独立 Python 3.12 到项目构建缓存，按哈希安装运行时依赖。后端只复制 `app` 下的 Python 源码。若刚按 [开发指南](development.md) 验证过 `frontend/dist`，可以加 `--use-built-web` 复用同一份前端。
+[打包脚本](../scripts/build_portable.py) 默认执行 `npm ci`、前端生产构建和后端锁文件导出。它从 uv 安装独立 Python 3.12 到项目构建缓存，按哈希安装运行时依赖。后端只复制 `app` 下的 Python 源码。若已为当前代码构建好 `frontend/dist`，可在命令末尾加 `--use-built-web`，省去重复构建。
+
+需要保留上一份压缩包时，可加 `--output-dir dist/release/p1`。脚本会检查启动器参数和 ZIP 完整性。通过这两项只说明启动器可以读取参数、文件能正常解压，实际体验和未覆盖范围请另行说明。
 
 ## Tauri 桌面客户端
 
@@ -35,10 +39,10 @@ uv run --no-project --python 3.12 python scripts/build_portable.py
 
 [构建脚本](../scripts/build-desktop.ps1) 使用锁文件安装前端与桌面依赖，让 Tauri 编译一次前端，生成两种安装包。MinGW 构建会同时打包 `WebView2Loader.dll`。当前 NSIS 配置为整机安装，可能请求管理员权限。
 
-Windows 客户端需要能访问已启动的后端。可以按上面的方法启动体验包，也可以在仓库内运行 [README 的预览命令](../README.md#在本机启动)。如果使用已有服务，先确认服务地址和账号。`GET /api/health` 应返回 `status` 为 `ok`、`app` 为 `DataSail`。
+Windows 客户端需要能访问已启动的后端。可以按上面的方法启动体验包，也可以在仓库内运行 [README 的预览命令](../README.md#在本机启动)。如果使用已有服务，请填入对应的服务地址，使用原账号登录。
 
-## 怎么验收
+## 分发与升级
 
-1. 把 ZIP 解压到全新目录。确认第一次启动才出现 `data`，且浏览器可以打开。
-2. 跑 [订单示例](../README.md#跑通示例)，发布后核对 JSON 和 CSV，再关闭并重启服务。确认已保存的流程仍在。
-3. 在已经启动本机后端的环境中，可以从 `desktop\src-tauri` 执行 `cargo test --locked --release` 复查客户端请求通道。正式交付安装包前，还应在目标机器上分别验证安装、登录、调用和卸载。
+- **对外分发**　使用打包脚本生成的原始 ZIP 或安装器。不要分享已运行过的便携版目录，其中包含本机数据和密钥。分发桌面客户端时，注明需要单独的后端。
+- **升级便携版**　先停止服务，备份整个 `data` 文件夹，包括隐藏文件。保留旧目录，把新版解压到新目录，再复制一份 `data` 过去。
+- **切回旧版**　停止新版服务，保留新版数据，回到旧目录使用升级前的数据启动。升级后新增的数据不会自动同步回旧版。

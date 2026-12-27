@@ -1,6 +1,6 @@
 // INTEG-M 全站走查：六分支合并后 main 冒烟（零依赖：Node 原生 WebSocket + CDP 直连本地 Edge headless）。
 // 前置：vite dev @5213（main 合并树）+ backend @8000 已就绪；Edge 以 --remote-debugging-port=9228 启动。
-// 用法：node research/integ_m_walkthrough.mjs
+// 用法：node docs/archive/mobile/integ_m_walkthrough.mjs
 import { writeFileSync, mkdirSync } from 'node:fs'
 
 const BASE = 'http://127.0.0.1:5213'

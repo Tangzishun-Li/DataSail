@@ -1,6 +1,6 @@
 // M2 设备模式走查（零依赖：Node 原生 WebSocket + CDP 直连本地 Edge headless）。
 // 前置：vite dev @5211 + backend @8000 已就绪；Edge 以 --remote-debugging-port=9225 启动。
-// 用法：node research/m2_walkthrough.mjs
+// 用法：node docs/archive/mobile/m2_walkthrough.mjs
 import { writeFileSync, mkdirSync } from 'node:fs'
 
 const BASE = 'http://127.0.0.1:5211'

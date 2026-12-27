@@ -1,7 +1,7 @@
 // M5 设备模式走查（零依赖：Node 原生 WebSocket + CDP 直连本地 Edge headless）。
 // 前置：vite dev @5195（VITE_PROXY_TARGET=http://127.0.0.1:8014）+ backend @8014 已就绪；
 //       Edge 以 --remote-debugging-port=9227 启动。
-// 用法：node research/m5_walkthrough.mjs
+// 用法：node docs/archive/mobile/m5_walkthrough.mjs
 import { writeFileSync, mkdirSync } from 'node:fs'
 
 const BASE = 'http://127.0.0.1:5195'
@@ -389,10 +389,10 @@ await evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape
 await send('Target.closeTarget', { targetId }).catch(() => {})
 ws.close()
 console.log(failures === 0 ? '\n全部通过 ✓' : `\n${failures} 项失败 ✗`)
-try { writeFileSync('research/m5_last_run.log', LOG.join('') + (failures === 0 ? '\n全部通过 ✓\n' : `\n${failures} 项失败 ✗\n`)) } catch {}
+try { writeFileSync(new URL('m5_last_run.log', import.meta.url), LOG.join('') + (failures === 0 ? '\n全部通过 ✓\n' : `\n${failures} 项失败 ✗\n`)) } catch {}
 process.exit(failures === 0 ? 0 : 1)
 })().catch((e) => {
   console.error('FATAL', e?.message || e)
-  try { writeFileSync('research/m5_last_run.log', LOG.join('') + '\nFATAL ' + (e?.message || e) + '\n') } catch {}
+  try { writeFileSync(new URL('m5_last_run.log', import.meta.url), LOG.join('') + '\nFATAL ' + (e?.message || e) + '\n') } catch {}
   process.exit(1)
 })
