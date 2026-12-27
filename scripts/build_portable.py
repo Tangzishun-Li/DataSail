@@ -73,7 +73,8 @@ def main():
             shutil.copy2(path, target)
         shutil.copytree(WEB / "dist", stage / "frontend" / "dist")
         shutil.copy2(ROOT / "LICENSE", stage)
-        shutil.copy2(ROOT / "examples" / "quickstart" / "store-orders.csv", stage)
+        for file in ("store-orders.csv", "store-orders-next.csv"):
+            shutil.copy2(ROOT / "examples" / "quickstart" / file, stage)
         for file in ("launch.py", "Run-DataSail.cmd", "使用说明.txt"):
             shutil.copy2(ROOT / "scripts" / "portable" / file, stage)
         run(python / "python.exe", "-I", "-B", "launch.py", "--help", cwd=stage)

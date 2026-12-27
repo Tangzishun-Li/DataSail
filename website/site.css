@@ -63,8 +63,8 @@ h1 { font-size: clamp(30px, 3.8vw, 51px); margin: 22px 0; letter-spacing: -.055e
 .duration { font: 12px var(--mono); justify-self: end; }
 .film video { aspect-ratio: 1360 / 810; object-fit: contain; background: #ecf0f9; }
 .player { position: relative; }
-#watch:not([hidden]) { display: inline-flex; align-items: center; gap: 10px; position: absolute; bottom: 11%; left: 50%; transform: translateX(-50%); padding: 10px 20px; font-size: 14px; font-weight: 600; color: white; border: 0; border-radius: 50px; background: #172e52; box-shadow: 0 5px 15px #14315b35; white-space: nowrap; }
-#watch:hover { background: var(--blue); }
+.watch:not([hidden]) { display: inline-flex; align-items: center; gap: 10px; position: absolute; bottom: 11%; left: 50%; transform: translateX(-50%); padding: 10px 20px; font-size: 14px; font-weight: 600; color: white; border: 0; border-radius: 50px; background: #172e52; box-shadow: 0 5px 15px #14315b35; white-space: nowrap; }
+.watch:hover { background: var(--blue); }
 figcaption { gap: 12px; color: var(--muted); font-size: 13px; padding-top: 13px; }
 .film figcaption { border-top: 1px solid var(--stroke); padding: 11px 16px; font-size: 12px; }
 figcaption a { white-space: nowrap; }
@@ -88,6 +88,11 @@ figcaption a { white-space: nowrap; }
 .split { gap: 18px; flex-wrap: wrap; }
 .split a,.links a { font-size: 15px; font-weight: 550; }
 .features { margin-top: 42px; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 48px 36px; }
+.reuse { display: grid; align-items: center; grid-template-columns: .83fr 1.25fr; gap: 6%; border-top: 1px solid var(--stroke); }
+.next-day { min-width: 0; }
+.revenue { display: flex; gap: clamp(24px,4vw,62px); margin: 24px 0; padding-block: 16px; border-block: 1px solid var(--stroke); }
+.revenue dt { color: var(--muted); font-size: 14px; }
+.revenue dd { margin: 0; font-size: 26px; font-weight: 670; line-height: 1.45; font-variant-numeric: tabular-nums; }
 article h3 { margin: 20px 0 8px; }
 article p { max-width: 32em; }
 .setup { display: grid; grid-template-columns: 1fr 1.25fr; gap: 5%; margin-top: 30px; }
@@ -117,7 +122,8 @@ dialog>div { gap: 16px; padding: 10px 16px; font-size: 14px; }
 dialog button { white-space: nowrap; }
 dialog img { width: auto; max-width: 100%; max-height: calc(96vh - 64px); margin: auto; object-fit: contain; }
 @media (max-width: 960px) {
-  .lead,.setup { grid-template-columns: minmax(0,1fr); gap: 38px; }
+  .lead,.setup,.reuse { grid-template-columns: minmax(0,1fr); gap: 38px; }
+  .reuse br { display: none; }
   .lead { padding-block: 55px; }
   h1 { font-size: clamp(32px,6.5vw,54px); }
   .intro p { max-width: 34em; }

@@ -2,13 +2,13 @@
 
 从门店订单开始，沿着导入、修正、汇总和发布看一遍 DataSail。所有画面均取自本地运行的 Web 版，账号、门店和订单均为虚构。点任一缩略图可以打开原图。
 
-[查看录屏 MP4](assets/datasail-import.mp4) · [查看动图 GIF](assets/datasail-import.gif) · [下载示例表格](../examples/quickstart/store-orders.csv) · [使用说明](../README.md)
+[首日导入 MP4](assets/datasail-import.mp4) · [次日换表 MP4](assets/datasail-reuse.mp4) · [首日订单](../examples/quickstart/store-orders.csv) · [次日订单](../examples/quickstart/store-orders-next.csv) · [使用说明](../README.md)
 
 ![从上传 Excel 到点击苹果汇总值查看两笔销售明细的实际操作](assets/datasail-import.gif)
 
 ## 取景目录
 
-[开始工作（7）](#开始工作) · [把自己的订单送进画布（5）](#把自己的订单送进画布) · [在画布上追到明细（7）](#在画布上追到明细) · [发布与运行（4）](#发布与运行) · [收集门店补货需求（8）](#收集门店补货需求) · [审批、归档与集成（8）](#审批归档与集成) · [团队、帮助与管理（10）](#团队帮助与管理) · [手机宽度的网页（5）](#手机宽度的网页)
+[开始工作（8）](#开始工作) · [把自己的订单送进画布（5）](#把自己的订单送进画布) · [在画布上追到明细（7）](#在画布上追到明细) · [第二天换表（8）](#第二天换表) · [发布与运行（5）](#发布与运行) · [收集门店补货需求（8）](#收集门店补货需求) · [审批、归档与集成（8）](#审批归档与集成) · [团队、帮助与管理（10）](#团队帮助与管理) · [手机宽度的网页（5）](#手机宽度的网页)
 
 ## 开始工作
 
@@ -26,7 +26,9 @@
 | --- | --- |
 | [![文件资产](assets/tour/files.png)](assets/tour/files.png) | [![流程列表](assets/tour/flows.png)](assets/tour/flows.png) |
 
-[数据源 · 打开原图](assets/tour/sources.png)
+| 数据源 | 用搜索定位操作 |
+| --- | --- |
+| [![数据源](assets/tour/sources.png)](assets/tour/sources.png) | [![搜索换表复用](assets/tour/search.png)](assets/tour/search.png) |
 
 ## 把自己的订单送进画布
 
@@ -60,6 +62,26 @@
 
 [恢复到草稿前的确认 · 打开原图](assets/tour/restore-draft.png)
 
+## 第二天换表
+
+昨天的表已经给发布版本使用。今天的表换了列顺序，还把「件数」改成了「实销件数」。从文件资产先看有哪些引用，选 **另存为新文件**，在指定流程的草稿中换表。仍保留原文件和发布版本的主流程定义。[观看完整操作](assets/datasail-reuse.mp4) · [下载动图](assets/datasail-reuse.gif)
+
+| 切换工作表，查看原行号 | 核对草稿与发布版本的直接引用 |
+| --- | --- |
+| [![原始销售明细](assets/tour/file-preview.png)](assets/tour/file-preview.png) | [![草稿和 v1 都引用这张表](assets/tour/file-refs.png)](assets/tour/file-refs.png) |
+
+| 先核对替换影响 | 另存一份，进入指定草稿 |
+| --- | --- |
+| [![原表和次日表的差异](assets/tour/replace-file.png)](assets/tour/replace-file.png) | [![另存后选择流程](assets/tour/save-copy.png)](assets/tour/save-copy.png) |
+
+| 沿用两列，标出待指定的销量 | 把销量指向实销件数 |
+| --- | --- |
+| [![换表影响与列位置变化](assets/tour/replace-sheet.png)](assets/tour/replace-sheet.png) | [![补齐销量的对应关系](assets/tour/replace-mapping.png)](assets/tour/replace-mapping.png) |
+
+| 核对五笔订单 | 试运行得到三种商品的销售额 |
+| --- | --- |
+| [![次日源表预览](assets/tour/replace-preview.png)](assets/tour/replace-preview.png) | [![苹果 700 元、香蕉 474 元、甜橙 88 元](assets/tour/replace-result.png)](assets/tour/replace-result.png) |
+
 ## 发布与运行
 
 版本历史保留恢复和立即发布两条路径。外部程序使用 API Key 请求已发布版本，监控可以定位一次具体调用。
@@ -71,6 +93,8 @@
 | 运行监控 | 调用详情 |
 | --- | --- |
 | [![运行监控](assets/monitor.png)](assets/monitor.png) | [![调用详情](assets/tour/run-details.png)](assets/tour/run-details.png) |
+
+[自定义日期与图表联动 · 打开原图](assets/tour/monitor-window.png)　按上海时间选择起止日期，运行历史和导出也会使用这个范围。各张图表可以单独切换到近 7 天或 30 天。
 
 ## 收集门店补货需求
 
@@ -150,7 +174,7 @@
 
 ## 素材规格
 
-网页原图共 54 张。桌面宽度 49 张，分辨率 2040 × 1215。手机宽度 5 张，分辨率 585 × 1245。录屏约 21 秒，MP4 保留 1360 × 810 画面，GIF 适合放在仓库首页。网站首图可用 [流程结果](assets/canvas-flow-editor.png) 或 [分组明细](assets/tour/order-detail.png)。
+网页原图共 64 张。桌面宽度 59 张，分辨率 2040 × 1215。手机宽度 5 张，分辨率 585 × 1245。首次导入约 21 秒，次日换表约 20 秒。MP4 保留 1360 × 810 画面，GIF 适合嵌入项目介绍。网站首图可用 [流程结果](assets/canvas-flow-editor.png)、[分组明细](assets/tour/order-detail.png) 或 [换表影响](assets/tour/replace-sheet.png)。
 
 ## 重新取景
 
@@ -160,9 +184,12 @@
 npm run build --prefix frontend
 uv run --directory backend --locked --python 3.12 --group screenshots playwright install chromium
 uv run --directory backend --locked --python 3.12 --group screenshots python ../scripts/capture_showcase.py
+uv run --directory backend --locked --python 3.12 --group screenshots python ../scripts/capture_reuse.py
 ```
 
 [录制脚本](../scripts/capture_showcase.py) 在临时目录启动只监听本机的后端，用虚构的演示账号和 [订单 CSV](../examples/quickstart/store-orders.csv) 生成工作簿。截图和 WebM 默认输出到 `.build.local/showcase/`。只录导入与节点对照可以加 `--clip-only`。切换到演示工作台后才开始录屏，登录和创建密钥不进入视频。
+
+[换表脚本](../scripts/capture_reuse.py) 把虚构的次日订单写成第二份工作簿，演示另存、重新指定销量、预览和试运行。原始视频与截图写入 `.build.local/reuse-media/`。加 `--gallery-only` 可只更新页面截图。重新剪辑时按当次视频的实际时间去掉开头空帧和加载等待。
 
 需要 MP4 和 GIF 时，使用本机已有的 FFmpeg，在输出目录执行以下命令。
 

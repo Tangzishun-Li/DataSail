@@ -42,6 +42,12 @@ def workbook():
             "buffer": data.getvalue()}
 
 
+def fit_canvas(page: Page):
+    """画布左下角控件可自动收起。先移入控件区域再选择适应画布。"""
+    page.locator(".ds-zoom-controls").locator("button:visible").first.hover()
+    page.get_by_role("button", name="适应画布", exact=True).click()
+
+
 def shoot(page: Page, name: str, out: Path, pause=500):
     page.mouse.move(3, 3)
     page.wait_for_timeout(pause)
@@ -94,12 +100,12 @@ def import_story(page: Page, origin: str, out: Path):
     flow_id = int(page.url.split("?")[0].rsplit("/", 1)[1])
     page.get_by_role("checkbox", name="不再提示").click()
     page.get_by_role("button", name="知道了", exact=True).click()
-    page.get_by_role("button", name="适应画布", exact=True).click()
+    fit_canvas(page)
     shoot(page, "canvas", out, 1200)
     page.get_by_role("button", name="收起节点库").click()
     page.get_by_test_id("run-debug").click()
     page.get_by_test_id("debug-panel").wait_for()
-    page.get_by_role("button", name="适应画布", exact=True).click()
+    fit_canvas(page)
     shoot(page, "canvas-flow-editor", out, 1550)
     page.get_by_role("button", name="节点对照", exact=True).click()
     page.get_by_role("dialog", name="节点输入输出对照").wait_for()

@@ -7,13 +7,16 @@
 | 用户动作 | Web 入口 | 后端入口 |
 | --- | --- | --- |
 | 登录和切换页面 | [导航与路由](../frontend/src/App.tsx)、[设置](../frontend/src/pages/SettingsPage.tsx) | [登录](../backend/app/routers/auth.py) |
+| 从工作台继续处理 | [工作台](../frontend/src/pages/DashboardPage.tsx)、[流程快捷操作](../frontend/src/pages/flow/FlowShortcuts.tsx)、[搜索](../frontend/src/components/CommandPalette.tsx) | [流程和编辑器数据](../backend/app/routers/flows.py)、[调度摘要](../backend/app/routers/schedules.py) |
 | 管理文件和数据源 | [文件](../frontend/src/pages/FilesPage.tsx)、[数据源](../frontend/src/pages/DataSourcesPage.tsx) | [文件接口](../backend/app/routers/files.py)、[数据源接口](../backend/app/routers/datasources.py) |
+| 换表与核对引用 | [表格预览](../frontend/src/components/FileInfoDialog.tsx)、[换一个节点](../frontend/src/components/ReuseFileDialog.tsx)、[替换文件](../frontend/src/components/FileReplacementDialog.tsx) | [工作表与表头差异](../backend/app/services/file_replacement.py)、[直接引用和条件更新](../backend/app/routers/files.py) |
 | 导入表格、映射字段、修改错误值 | [导入窗口](../frontend/src/components/ImportFlowDialog.tsx)、[映射规则](../frontend/src/lib/fileImport.ts)、[预览与修正](../frontend/src/components/import/Preview.tsx) | [文件预览接口](../backend/app/routers/files.py)、[导入与转换](../backend/app/engine/nodes/file_import.py) |
 | 创建示例或模板 | [空工作台](../frontend/src/components/FirstFlow.tsx)、[模板数据](../frontend/src/lib/templates.ts)、[模板选择](../frontend/src/components/TemplatePickerModal.tsx) | [流程接口](../backend/app/routers/flows.py) |
 | 拖节点、试运行 | [流程编辑器](../frontend/src/pages/flow/FlowEditorPage.tsx)、[画布](../frontend/src/components/FlowCanvas.tsx)、[属性](../frontend/src/components/PropertyPanel.tsx) | [流程结构](../backend/app/engine/dsl.py)、[执行引擎](../backend/app/engine/engine.py) |
 | 找步骤、看汇总明细 | [节点库](../frontend/src/components/NodePalette.tsx)、[快捷步骤](../frontend/src/lib/paletteSteps.ts)、[节点对照](../frontend/src/components/NodeInspector.tsx) | [计算规则](../backend/app/engine/nodes/transforms.py)、[运行快照](../backend/app/run_snapshot.py) |
 | 比较版本、恢复草稿 | [版本历史](../frontend/src/components/VersionHistoryModal.tsx)、[流程列表](../frontend/src/pages/FlowsPage.tsx) | [保存与发布](../backend/app/routers/flows.py)、[版本差异](../backend/app/engine/diff.py) |
 | 发布、调用、排查 | [API Key](../frontend/src/pages/ApiKeysPage.tsx)、[监控](../frontend/src/pages/MonitorPage.tsx) | [开放接口](../backend/app/routers/open.py)、[运行器](../backend/app/runner.py) |
+| 查运行历史和耗时 | [运行详情](../frontend/src/components/RunDetailDrawer.tsx)、[状态和来源](../frontend/src/lib/runLabels.ts) | [日期与访问范围](../backend/app/services/run_queries.py)、[历史](../backend/app/routers/runs.py)、[统计](../backend/app/routers/stats.py) |
 | 收集和统计 | [回复页](../frontend/src/pages/FormResponsesPage.tsx) | [公开填写](../backend/app/routers/form_public.py)、[管理接口](../backend/app/routers/forms.py) |
 
 Web 和桌面端共用 [请求客户端](../frontend/src/api/client.ts)。[桌面端](../desktop/src-tauri/src/lib.rs) 负责加载构建后的 Web 界面和连接后端。[移动端](../mobile/src) 是独立的 React Native 项目。
@@ -38,6 +41,7 @@ npm run dev --prefix frontend
 打开 [本地开发页](http://localhost:5173/)。Vite 把 `/api`、`/form`、`/share` 代理到后端。前端使用哈希路由，例如 `/#/flows`。后端接口可以在 [接口文档](http://127.0.0.1:8000/docs) 查找。
 
 - **存储**　默认数据目录是 `backend/`。需要独立的本地实例时，在启动进程前将 `DATASAIL_DATA_DIR` 设为新的绝对路径。显式配置的 `DATASAIL_DATABASE_URL` 优先。数据库、密钥和上传文件要一起备份。
+- **数据库升级**　先读 [运行索引、预留空间和回退](database-indexes.md)。SQLite 老库首次启动会补索引，已有 PostgreSQL 库按需单独维护。连接和文件的复用范围见 [单次运行资源](../backend/app/run_sources.py)。
 - **调度**　`app.preview` 默认使用进程内限流。开发服务如无需 Redis，可在 `backend/.env` 写一行 `DATASAIL_REDIS_URL=`。需要定时调度或多进程协作时看 [Compose 部署](build-docker.md)。
 - **依赖**　Python 依赖写在 [pyproject.toml](../backend/pyproject.toml)，修改后执行 `uv lock --directory backend`。前端、桌面和移动端各有自己的 `package-lock.json`。
 

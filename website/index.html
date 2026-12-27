@@ -24,7 +24,7 @@
         DataSail <span>数帆</span>
       </a>
       <nav aria-label="页面导航">
-        <a href="#example">订单示例</a><a href="#features">功能导览</a><a href="#start">快速开始</a><a href="#faq">常见问题</a>
+        <a href="#example">订单示例</a><a href="#reuse">次日换表</a><a href="#features">功能导览</a><a href="#start">快速开始</a><a href="#faq">常见问题</a>
       </nav>
       <a class="repo" href="https://github.com/Tangzishun-Li/DataSail">GitHub <span aria-hidden="true">↗</span></a>
     </div>
@@ -49,7 +49,7 @@
             <source src="../docs/assets/datasail-import.webm" type="video/webm">
             <a href="../docs/assets/datasail-import.mp4">下载演示视频</a>
           </video>
-          <button id="watch" type="button" hidden><svg aria-hidden="true" width="13" height="14" viewBox="0 0 13 14"><path fill="currentColor" d="M1 1v12L12 7Z"/></svg>播放演示</button>
+          <button class="watch" data-gif="../docs/assets/datasail-import.gif" type="button" hidden><svg aria-hidden="true" width="13" height="14" viewBox="0 0 13 14"><path fill="currentColor" d="M1 1v12L12 7Z"/></svg>播放演示</button>
         </div>
           <figcaption id="film-caption">实际操作录屏，含映射字段、修正件数和查看两笔明细。<a download href="../docs/assets/datasail-import.mp4">保存视频 ↓</a></figcaption>
         </figure>
@@ -75,10 +75,38 @@
       </div>
     </section>
 
+    <section id="reuse" class="wrap section reuse">
+      <div class="next-day">
+        <div class="mark">02　次日换表</div>
+        <h2>换一张表，<br>沿用昨天的<em>流程。</em></h2>
+        <p class="sub">新表把「件数」改成了「实销件数」，单价也换了位置。先核对引用，另存新表，再把销量指向 D 列。五笔订单沿用原来的计算和分组。</p>
+        <dl class="revenue" aria-label="次日销售额">
+          <div><dt>苹果</dt><dd>¥700</dd></div>
+          <div><dt>香蕉</dt><dd>¥474</dd></div>
+          <div><dt>甜橙</dt><dd>¥88</dd></div>
+        </dl>
+        <div class="links">
+          <a href="../examples/quickstart/store-orders-next.csv" download="store-orders-next.csv">下载次日订单 ↓</a>
+          <a href="../docs/assets/tour/replace-result.png">查看汇总原图 ↗</a>
+        </div>
+      </div>
+      <figure class="film">
+        <div class="window"><span class="lights" aria-hidden="true"><b></b><b></b><b></b></span> 青禾门店 · 次日订单 <span class="duration">00:20</span></div>
+        <div class="player">
+          <video controls muted playsinline preload="none" poster="../docs/assets/tour/replace-sheet.png" aria-label="核对两份订单、重新指定销量并试运行的实录" aria-describedby="reuse-caption" width="1360" height="810">
+            <source src="../docs/assets/datasail-reuse.mp4" type="video/mp4">
+            <a href="../docs/assets/datasail-reuse.mp4">下载次日换表实录</a>
+          </video>
+          <button class="watch" data-gif="../docs/assets/datasail-reuse.gif" type="button" hidden><svg aria-hidden="true" width="13" height="14" viewBox="0 0 13 14"><path fill="currentColor" d="M1 1v12L12 7Z"/></svg>观看换表</button>
+        </div>
+        <figcaption id="reuse-caption">保留原文件，更新指定流程的草稿。<a download href="../docs/assets/datasail-reuse.mp4">保存视频 ↓</a></figcaption>
+      </figure>
+    </section>
+
     <section id="features" class="band">
       <div class="wrap section">
-        <div class="mark">02　流程与协作</div>
-        <div class="split"><h2>从一份日报，到团队共用。</h2><a href="https://github.com/Tangzishun-Li/DataSail/blob/main/docs/showcase.md">浏览全部 54 张截图 ↗</a></div>
+        <div class="mark">03　流程与协作</div>
+        <div class="split"><h2>从一份日报，到团队共用。</h2><a href="https://github.com/Tangzishun-Li/DataSail/blob/main/docs/showcase.md">浏览全部 64 张截图 ↗</a></div>
         <div class="features">
           <article><a class="zoom" href="../docs/assets/tour/canvas.png"><img src="../docs/assets/tour/canvas.png" loading="lazy" width="2040" height="1215" alt="节点库和可视化流程画布"></a>
             <h3>在画布上整理步骤</h3><p>直接拖入计算或分组步骤，从上游字段中选择要处理的列。展开任意节点，核对它的输入和输出。</p></article>
@@ -93,7 +121,7 @@
     </section>
 
     <section id="start" class="wrap section">
-      <div id="download" class="mark">03　本机启动</div>
+      <div id="download" class="mark">04　本机启动</div>
       <h2>先用四笔订单跑一遍。</h2>
       <div class="setup">
         <div>
@@ -112,7 +140,7 @@ uv run --directory backend --locked --python 3.12 uvicorn app.preview:app --host
       </div>
     </section>
     <section id="faq" class="wrap section">
-      <div class="mark">04　常见问题</div>
+      <div class="mark">05　常见问题</div>
       <h2>开始之前</h2>
       <details><summary>我只有自己的 Excel，也能使用吗？</summary><p>可以。选「自由选列」后保留需要的字段。表头在第一个非空行，文件上限 10 MB。也可以用 CSV，或到「数据源」连接数据库。</p></details>
       <details><summary>修正订单是否会修改原始表格？</summary><p>修正保存在当前流程，原文件保持不变。换表后需要重新确认旧修正。替换原文件会影响其他引用它的流程。</p></details>

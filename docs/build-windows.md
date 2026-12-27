@@ -15,7 +15,7 @@
 - 想配合桌面端使用，先在解压目录运行 `.\Run-DataSail.cmd --no-browser`，再启动桌面端。
 - 服务只绑定本机地址。数据库、密钥、附件和日志默认保存在解压目录下的 `data` 中。
 
-便携包里有一份 `store-orders.csv`。在工作台导入它，按 [示例步骤](../README.md#跑通示例) 修正 C4 并查看销售汇总。
+便携包里有两天的示例订单。在工作台导入 `store-orders.csv`，按 [示例步骤](../README.md#跑通示例) 修正 C4 并查看销售汇总。再用 [换表复用](../README.md#第二天换一张表) 处理 `store-orders-next.csv`。
 
 ### 从源码生成
 

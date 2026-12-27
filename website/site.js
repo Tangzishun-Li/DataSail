@@ -1,22 +1,26 @@
 (() => {
-  const player = document.querySelector('video')
-  const watch = document.getElementById('watch')
-  player.controls = false
-  watch.hidden = false
-  watch.addEventListener('click', async () => {
-    player.controls = true
-    watch.hidden = true
-    try {
-      await player.play()
-      player.focus()
-    } catch {
-      player.controls = false
-      watch.hidden = false
-      watch.textContent = '查看动图 ↗'
-      watch.onclick = () => { window.location.href = '../docs/assets/datasail-import.gif' }
-    }
-  }, { once: true })
-  player.addEventListener('ended', () => { player.controls = true })
+  const players = [...document.querySelectorAll('.player video')]
+  for (const player of players) {
+    const watch = player.parentElement.querySelector('.watch')
+    player.controls = false
+    watch.hidden = false
+    player.addEventListener('play', () => {
+      for (const other of players) if (player !== other) other.pause()
+    })
+    watch.addEventListener('click', async () => {
+      player.controls = true
+      watch.hidden = true
+      try {
+        await player.play()
+        player.focus()
+      } catch {
+        player.controls = false
+        watch.hidden = false
+        watch.textContent = '查看动图 ↗'
+        watch.onclick = () => { window.location.href = watch.dataset.gif }
+      }
+    }, { once: true })
+  }
   const steps = [...document.querySelectorAll('[data-step]')]
   const scene = document.getElementById('scene')
   const caption = document.getElementById('caption')
