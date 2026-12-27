@@ -385,7 +385,7 @@ export default function OrgOverviewPage() {
           )}
           {/* 统计口径诚实标注 */}
           <p className="mt-3 border-t border-[var(--border)] pt-2 text-[11px] leading-relaxed text-[var(--text-3)]">
-            口径说明：以上统计与各列表页所见一致——组织共享资源 ∪ 你的个人资源（随顶栏组织上下文切换）；分布条取样自最近 {changes?.length ?? 0} 条改动。
+            资源数包含当前组织共享的资源和你的个人资源。上图按最近 {changes?.length ?? 0} 条改动统计。
           </p>
         </div>
 

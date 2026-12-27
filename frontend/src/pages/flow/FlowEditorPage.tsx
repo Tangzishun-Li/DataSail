@@ -237,7 +237,7 @@ export default function FlowEditorPage() {
   const [runDetailLoading, setRunDetailLoading] = useState(false)
   const [runDetailError, setRunDetailError] = useState('')
   /* ---------- E4：AI 辅助生成（自然语言 → DSL 预览 → 上画布） ---------- */
-  /** null=探测中/失败（按钮照常显示，点击时报错）；false=未配置（隐藏按钮 + toast 原因） */
+  /** null=探测中/失败（按钮照常显示，点击时报错），false=未配置（隐藏入口） */
   const [aiEnabled, setAiEnabled] = useState<boolean | null>(null)
   const [aiOpen, setAiOpen] = useState(false)
   /** 上画布前有未保存修改 → 先确认再替换 */
@@ -367,7 +367,7 @@ export default function FlowEditorPage() {
       .catch(() => setDatasources([]))
   }, [])
 
-  /* E4：AI 生成可用性探测——未配置 Key 时隐藏按钮并 toast 原因（后端 501 的同一提示） */
+  /* AI 是可选项，打开画布时只根据配置决定是否显示入口。 */
   useEffect(() => {
     let alive = true
     aiApi
@@ -375,7 +375,6 @@ export default function FlowEditorPage() {
       .then((s) => {
         if (!alive) return
         setAiEnabled(s.enabled)
-        if (!s.enabled && s.reason) flash(false, s.reason)
       })
       .catch(() => {
         if (alive) setAiEnabled(null) // 探测失败：按钮照常显示，点击时由请求给出真实错误
@@ -383,7 +382,6 @@ export default function FlowEditorPage() {
     return () => {
       alive = false
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   /* ---------- E4：AI 生成结果上画布 ---------- */

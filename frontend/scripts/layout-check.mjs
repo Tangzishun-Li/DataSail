@@ -2,13 +2,7 @@
 //   cd frontend && npm run test:layout
 // 断言：零重叠 / 列内最小间距 / 边方向左→右 / 超高分层并排折行 / 高低混排 / 幂等
 // fixture = examples/ecommerce 真实 19 节点思维链（从 datasail.db 导出，仅保留布局所需字段）
-import { execSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
-
-const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-execSync('npx esbuild src/lib/layout.ts --bundle --format=esm --outfile=/tmp/ds_layout.mjs', { cwd: root, stdio: 'pipe' })
-const { autoLayout, needsLayout, NODE_SIZE, layoutSubgraph } = await import('/tmp/ds_layout.mjs')
+import { autoLayout, needsLayout, NODE_SIZE, layoutSubgraph } from '../src/lib/layout.ts'
 
 const FIXTURE = {
   nodes: [

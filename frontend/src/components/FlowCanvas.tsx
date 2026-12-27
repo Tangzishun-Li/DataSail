@@ -8,6 +8,7 @@ import {
   useEdgesState,
   useNodesState,
   useReactFlow,
+  useStore,
   useViewport,
   ViewportPortal,
 } from '@xyflow/react'
@@ -633,7 +634,11 @@ export default function FlowCanvas({
   const [selected, setSelected] = useState<{ kind: 'node' | 'edge' | 'group'; id: string } | null>(null)
   /* Run33-D：左右面板开合三态机（open/closing/closed，含宽度过渡与内容渐隐；isOpen 供功能区开关态） */
   const palette = useSidePanel(true)
-  const panel = useSidePanel(true)
+  // 结果占据右侧空间时先收起空属性栏，保留用户在编辑时的面板状态。
+  const showingResult = !!runResult && !immersive
+  const editorPanel = useSidePanel(true)
+  const resultPanel = useSidePanel(false)
+  const panel = showingResult ? resultPanel : editorPanel
   const paletteOpen = palette.isOpen
   const panelOpen = panel.isOpen
   /* 稳定引用（useCallback 恒等），供事件监听 effect 的依赖数组使用 */
@@ -680,8 +685,35 @@ export default function FlowCanvas({
   }, [searchOpen])
   /* Run 13：快捷键面板（Ctrl+/） */
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
-  const { getZoom, screenToFlowPosition, setCenter, setViewport, fitView, zoomIn, zoomOut, zoomTo, flowToScreenPosition } = useReactFlow()
+  const { getViewport, getZoom, screenToFlowPosition, setCenter, setViewport, fitView, zoomIn, zoomOut, zoomTo, flowToScreenPosition } = useReactFlow()
   const viewport = useViewport()
+  const resultCanvasWidth = useStore((state) => showingResult ? state.width : 0)
+
+  useEffect(() => {
+    if (showingResult && selected) openPanel()
+  }, [showingResult, selected, openPanel])
+
+  // 等结果面板完成布局再适配。关闭面板时恢复之前的视口，用户主动平移或缩放则保留新视口。
+  const beforeResult = useRef<Viewport | null>(null)
+  const movedDuringResult = useRef(false)
+  useEffect(() => {
+    if (!showingResult) {
+      if (beforeResult.current && !movedDuringResult.current) {
+        void setViewport(beforeResult.current, { duration: 0 })
+      }
+      beforeResult.current = null
+      movedDuringResult.current = false
+      return
+    }
+    const zoom = getCanvasZoom()
+    if (!resultCanvasWidth || selected || zoom === '50' || zoom === '100') return
+    const frame = requestAnimationFrame(() => {
+      if (movedDuringResult.current) return
+      beforeResult.current ??= getViewport()
+      void fitView({ minZoom: FIT_MIN_ZOOM, maxZoom: 1, padding: FIT_PADDING, duration: 0 })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [showingResult, resultCanvasWidth, selected, fitView, setViewport, getViewport])
 
   /* C6：最近一次试运行结果缓存的节点 schema（node_id → 字段列表），供属性面板 transform 字段选择器使用 */
   const schemasByNode = useMemo(() => {
@@ -2782,7 +2814,8 @@ export default function FlowCanvas({
           }}
           onMove={(_e, vp) => syncZoomPct(vp.zoom)}
           onMoveEnd={(_e, vp) => {
-            onMoveEnd(_e, vp)
+            if (showingResult && _e) movedDuringResult.current = true
+            if (!showingResult || movedDuringResult.current) onMoveEnd(_e, vp)
             syncZoomPct(vp.zoom)
           }}
           /* P1-4：节点库拖拽入画布（此前 drop 只在节点库自身生效） */

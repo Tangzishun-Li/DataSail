@@ -286,8 +286,6 @@ const IconOverview = (p: IconProps) => (
 
 const NAV = [
   { to: '/dashboard', label: '工作台', icon: <IconHome /> },
-  { to: '/orgs', label: '组织', icon: <IconNetwork /> },
-  { to: '/org-overview', label: '总览', icon: <IconOverview /> },
   { to: '/flows', label: '流程', icon: <IconFlow /> },
   { to: '/datasources', label: '数据源', icon: <IconDatabase /> },
   { to: '/files', label: '文件资产', icon: <IconFile /> },
@@ -295,26 +293,46 @@ const NAV = [
   { to: '/schedules', label: '定时任务', icon: <IconClock /> },
   { to: '/forms', label: '收集', icon: <IconClipboard /> },
   { to: '/monitor', label: '监控', icon: <IconActivity /> },
+  { to: '/orgs', label: '组织', icon: <IconNetwork /> },
+  { to: '/org-overview', label: '总览', icon: <IconOverview /> },
   { to: '/org-changes', label: '改动记录', icon: <IconChanges /> },
   { to: '/docs', label: '文档', icon: <IconBook /> },
   { to: '/iron-docs', label: '铁律', icon: <IconShield /> },
 ]
 
-/* M1 移动布局壳（<1024px）：汉堡按钮 → 左滑抽屉导航。
-   ≥1024px 桌面渲染路径一字不改（桌面零回归红线）；断点与 G1 窄窗口顶栏自适应衔接。 */
-function MobileNavDrawer({
+// Keep the full list available in the drawer, including when the desktop header is narrow.
+// The thresholds follow the space left after the logo, organization switcher and user controls.
+const topNavVisibility: Record<string, string> = {
+  '/dashboard': 'hidden @min-[180px]:flex',
+  '/flows': 'hidden @min-[260px]:flex',
+  '/datasources': 'hidden @min-[360px]:flex',
+  '/monitor': 'hidden @min-[440px]:flex',
+  '/forms': 'hidden @min-[520px]:flex',
+  '/apikeys': 'hidden @min-[620px]:flex',
+  '/schedules': 'hidden @min-[730px]:flex',
+  '/files': 'hidden @min-[850px]:flex',
+}
+
+function NavDrawer({
   open,
   onClose,
   navItems,
-  isAdmin,
   onLogout,
 }: {
   open: boolean
   onClose: () => void
   navItems: PaletteNavItem[]
-  isAdmin: boolean
   onLogout: () => void
 }) {
+  const closeButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const trigger = document.activeElement
+    closeButton.current?.focus()
+    return () => {
+      if (trigger instanceof HTMLElement) trigger.focus()
+    }
+  }, [open])
   return (
     <>
       {/* 遮罩：点按关闭 + 淡入淡出 */}
@@ -327,11 +345,14 @@ function MobileNavDrawer({
       />
       {/* 左滑抽屉：全量 NAV + 管理员项 + 设置/登出；当前路由高亮 */}
       <nav
-        className={`ds-mobile-drawer fixed inset-y-0 left-0 z-50 flex w-[280px] max-w-[85vw] flex-col border-r border-(--border) bg-(--bg1) shadow-xl transition-transform duration-200 ${
-          open ? 'translate-x-0' : '-translate-x-full'
+        className={`ds-mobile-drawer fixed inset-y-0 left-0 z-50 flex w-[280px] max-w-[85vw] flex-col border-r border-(--border) bg-(--bg1) transition-transform duration-200 ${
+          open ? 'translate-x-0 shadow-xl' : '-translate-x-full'
         }`}
+        id="ds-nav-drawer"
         aria-label="站内导航"
         aria-hidden={!open}
+        inert={!open}
+        onKeyDown={(event) => { if (event.key === 'Escape') onClose() }}
       >
         {/* 抽屉头：品牌 + 关闭钮 */}
         <div className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-(--border) px-4">
@@ -342,6 +363,7 @@ function MobileNavDrawer({
           <button
             onClick={onClose}
             className="-mr-2 ml-auto flex h-10 w-10 items-center justify-center rounded-full text-(--text-3) transition-colors hover:bg-(--bg3) hover:text-(--text)"
+            ref={closeButton}
             aria-label="关闭菜单"
           >
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
@@ -363,37 +385,6 @@ function MobileNavDrawer({
               )}
             </NavLink>
           ))}
-          {isAdmin && (
-            <>
-              <NavLink to="/users" className={mobileDrawerLinkCls} onClick={onClose}>
-                {({ isActive }) => (
-                  <>
-                    <IconUsers />
-                    用户管理
-                    {isActive && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />}
-                  </>
-                )}
-              </NavLink>
-              <NavLink to="/audit-logs" className={mobileDrawerLinkCls} onClick={onClose}>
-                {({ isActive }) => (
-                  <>
-                    <IconAudit />
-                    审计日志
-                    {isActive && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />}
-                  </>
-                )}
-              </NavLink>
-              <NavLink to="/sso-config" className={mobileDrawerLinkCls} onClick={onClose}>
-                {({ isActive }) => (
-                  <>
-                    <IconKey />
-                    SSO 配置
-                    {isActive && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />}
-                  </>
-                )}
-              </NavLink>
-            </>
-          )}
         </div>
 
         {/* 底部：设置 / 登出 */}
@@ -522,8 +513,6 @@ function Layout() {
   // 问题10：进入流程编辑器后隐藏全局 TAB（沉浸式编辑，避免误点跳转丢失编辑内容）
   const inEditor = /^\/flows\/\d+/.test(location.pathname)
 
-  /* M1 移动布局壳：<1024px 时顶栏 tab 区与右侧操作区替换为汉堡钮 + 左滑抽屉；
-     ≥1024px 桌面 DOM 与交互保持 main 原样（isMobileNav=false 分支零改动）。 */
   const isMobileNav = useMediaQuery('(max-width: 1023px)')
   const [drawerOpen, setDrawerOpen] = useState(false)
   /* 抽屉打开锁 body scroll；路由跳转自动收起 */
@@ -559,30 +548,15 @@ function Layout() {
     if (me?.is_admin) {
       items.push({ to: '/users', label: '用户管理', icon: <IconUsers /> })
       items.push({ to: '/audit-logs', label: '审计日志', icon: <IconAudit /> })
+      items.push({ to: '/sso-config', label: 'SSO 配置', icon: <IconKey /> })
     }
     items.push({ to: '/settings', label: '设置', icon: <IconGear /> })
     return items
   }, [me?.is_admin])
   const linkCls = ({ isActive }: { isActive: boolean }) =>
-    `group relative flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-[6px] text-[13px] font-medium transition-[background-color,color] duration-150 ${
+    `group relative shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-[6px] text-[13px] font-medium transition-[background-color,color] duration-150 ${
       isActive ? 'bg-(--accent-soft) text-(--text)' : 'text-(--text-2) hover:bg-(--bg3) hover:text-(--text)'
     }`
-
-  /* G1 窄窗口顶栏自适应：导航区横向滚动（滚轮纵向滚动转横向；仅在有溢出时生效，
-     触控板原生横向手势与宽窗口均不受影响）。logo 与右侧操作区固定不动。 */
-  const navRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const el = navRef.current
-    if (!el) return
-    const onWheel = (e: WheelEvent) => {
-      if (el.scrollWidth > el.clientWidth && e.deltaY !== 0) {
-        e.preventDefault()
-        el.scrollLeft += e.deltaY
-      }
-    }
-    el.addEventListener('wheel', onWheel, { passive: false })
-    return () => el.removeEventListener('wheel', onWheel)
-  }, [])
 
   return (
     <div className="flex h-full flex-col">
@@ -596,6 +570,8 @@ function Layout() {
                 onClick={() => setDrawerOpen(true)}
                 className="-ml-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-(--text) transition-colors hover:bg-(--bg3)"
                 aria-label="打开菜单"
+                aria-expanded={drawerOpen}
+                aria-controls="ds-nav-drawer"
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden>
                   <line x1="4" y1="6" x2="20" y2="6" />
@@ -617,81 +593,46 @@ function Layout() {
         ) : (
           <>
         <div className="mr-6 flex shrink-0 items-center gap-2.5">
-          <button onClick={() => setDrawerOpen((v) => !v)} className="flex items-center gap-2.5 cursor-pointer" title="展开导航侧栏">
+          <button
+            disabled={inEditor}
+            onClick={() => setDrawerOpen(true)}
+            className="flex items-center gap-2.5 enabled:cursor-pointer"
+            title={inEditor ? undefined : '展开导航侧栏'}
+            aria-expanded={drawerOpen}
+          >
             <Logo size={22} />
             <span className="whitespace-nowrap text-[15px] font-bold tracking-wide text-(--text)">
               DataSail <span className="font-normal text-(--text-3)">数帆</span>
             </span>
           </button>
         </div>
-        {/* G1 导航区：flex-1 min-w-0 允许收缩，窄窗口横向滚动（no-scrollbar 隐藏滚动条）；logo 与右侧操作区固定 */}
         {!inEditor && (
-          <div ref={navRef} className="ds-topnav no-scrollbar flex h-full min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
-            {NAV.map((n) => (
-              <NavLink key={n.to} to={n.to} className={linkCls}>
-                {({ isActive }) => (
-                  <>
-                    <span className="transition-transform duration-150 group-hover:scale-110">{n.icon}</span>
-                    {n.label}
-                    {/* 激活指示条：底部渐变短线 */}
-                    {isActive && (
-                      <span className="absolute -bottom-[9px] left-1/2 h-[2px] w-6 -translate-x-1/2 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />
-                    )}
-                  </>
-                )}
+          <nav aria-label="常用功能" className="ds-topnav @container flex h-full min-w-0 flex-1 items-center gap-1">
+            {NAV.filter((n) => topNavVisibility[n.to]).map((n) => (
+              <NavLink key={n.to} to={n.to} className={(state) => `${linkCls(state)} ${topNavVisibility[n.to]}`}>
+                {n.icon}
+                {n.label}
               </NavLink>
             ))}
-            {me?.is_admin && (
-              <>
-                <NavLink to="/users" className={linkCls}>
-                  {({ isActive }) => (
-                    <>
-                      <span className="transition-transform duration-150 group-hover:scale-110">
-                        <IconUsers />
-                      </span>
-                      用户管理
-                      {isActive && (
-                        <span className="absolute -bottom-[9px] left-1/2 h-[2px] w-6 -translate-x-1/2 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />
-                      )}
-                    </>
-                  )}
-                </NavLink>
-                <NavLink to="/audit-logs" className={linkCls}>
-                  {({ isActive }) => (
-                    <>
-                      <span className="transition-transform duration-150 group-hover:scale-110">
-                        <IconAudit />
-                      </span>
-                      审计日志
-                      {isActive && (
-                        <span className="absolute -bottom-[9px] left-1/2 h-[2px] w-6 -translate-x-1/2 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />
-                      )}
-                    </>
-                  )}
-                </NavLink>
-                <NavLink to="/sso-config" className={linkCls}>
-                  {({ isActive }) => (
-                    <>
-                      <span className="transition-transform duration-150 group-hover:scale-110">
-                        <IconKey />
-                      </span>
-                      SSO 配置
-                      {isActive && (
-                        <span className="absolute -bottom-[9px] left-1/2 h-[2px] w-6 -translate-x-1/2 rounded-full bg-gradient-to-r from-[#60a5fa] to-[#a78bfa]" />
-                      )}
-                    </>
-                  )}
-                </NavLink>
-              </>
-            )}
-          </div>
+            <button
+              className="btn btn-ghost gap-1.5 text-[13px]"
+              aria-expanded={drawerOpen}
+              aria-controls="ds-nav-drawer"
+              onClick={() => setDrawerOpen(true)}
+            >
+              全部导航
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden>
+                <path d="m3 6 5 5 5-5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </button>
+          </nav>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {/* orgspace P3-F：组织切换器（个人空间/我的组织/新建；选中写 localStorage 并刷新数据） */}
           <OrgSwitcher />
           {/* F7 站内通知：铃铛 + 未读红点（编辑器内同样可见） */}
           <NotificationCenter />
-          <NavLink to="/settings" className={`${linkCls} flex items-center gap-1.5`} title="设置">
+          <NavLink to="/settings" className={(state) => `flex ${linkCls(state)}`} title="设置">
             <IconGear className="h-[13px] w-[13px]" />
             设置
           </NavLink>
@@ -705,16 +646,11 @@ function Layout() {
           </>
         )}
       </header>
-      {/* M1：移动抽屉导航（<1024px 才可达——汉堡钮只在移动分支渲染；桌面不挂载）。
-          管理员项（users/audit-logs）由抽屉内部渲染（含桌面独有的 /sso-config），此处剔除避免重复 */}
-      {isMobileNav && (
-        <MobileNavDrawer
+      {!inEditor && (
+        <NavDrawer
           open={drawerOpen}
           onClose={() => setDrawerOpen(false)}
-          navItems={paletteNavItems.filter(
-            (n) => n.to !== '/settings' && n.to !== '/users' && n.to !== '/audit-logs',
-          )}
-          isAdmin={!!me?.is_admin}
+          navItems={paletteNavItems.filter((item) => item.to !== '/settings')}
           onLogout={logout}
         />
       )}
