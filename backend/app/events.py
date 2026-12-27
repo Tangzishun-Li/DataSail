@@ -36,6 +36,8 @@ from collections import deque
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy.orm import load_only
+
 from .models import Flow, FlowRun, Notification
 
 logger = logging.getLogger(__name__)
@@ -204,7 +206,7 @@ def publish_run(db, run: FlowRun) -> int | None:
     owner_id = None
     flow_name = ""
     if run.flow_id is not None:
-        flow = db.get(Flow, run.flow_id)
+        flow = db.get(Flow, run.flow_id, options=[load_only(Flow.owner_id, Flow.name)])
         if flow is not None:
             owner_id = flow.owner_id
             flow_name = flow.name

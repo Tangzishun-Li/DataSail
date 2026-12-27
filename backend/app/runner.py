@@ -32,7 +32,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .datasource import build_engine_map
 from .engine.dsl import Edge, Flow as FlowModel, FlowGroup, Node
 from .engine.engine import Engine
 from .engine.sqlguard import validate_readonly_sql
@@ -42,7 +41,8 @@ from .engine.validator import (
     validate_notify_node, validate_sql_source_node, validate_subflow_node,
     validate_transform_node, validate_window_node,
 )
-from .models import DataSource, FileAsset, Flow, FlowRun, FlowRunLock
+from .models import Flow, FlowRun, FlowRunLock
+from .run_sources import RunSources
 from .runlog import build_snapshot
 
 # ---------------------------------------------------------------------------
@@ -292,30 +292,8 @@ def build_engine(db: Session, user: Any = None, cancel_check: Callable[[], bool]
     的出站请求合并携带（用户头覆盖节点同名配置头）；Webhook 投递专用，其余
     调用方（调试/调度/开放端口）不传即零行为变化。
     """
-    q = db.query(DataSource)
-    if user is not None and not user.is_admin:
-        q = q.filter(DataSource.owner_id == user.id)
-    ds_rows = q.all()
-    engine_map = build_engine_map(ds_rows)
-    # Run40-E 数据源级脱敏：datasource_id -> mask_fields 模式列表（精确列名/glob），
-    # 引擎在输出层统一打码（计算链保持原始值）
-    mask_map: dict[int, list[str]] = {ds.id: ds.mask_fields or [] for ds in ds_rows}
-
-    def provider(ds_id: int):
-        # P1-4：模板骨架的「数据查询」节点数据源为空 → 给出可读提示，而不是 #None 报错
-        if ds_id is None:
-            raise RuntimeError("数据源未配置：请在「数据查询」节点的属性面板中选择数据源后重试")
-        if ds_id not in engine_map:
-            raise RuntimeError(f"数据源 #{ds_id} 不存在或无权访问，请先到「数据源」页创建/检查")
-        return engine_map[ds_id]
-
-    def file_provider(file_id: int):
-        asset = db.get(FileAsset, file_id)
-        if asset is None:
-            raise RuntimeError(f"文件 #{file_id} 不存在")
-        if user is not None and not user.is_admin and asset.owner_id != user.id:
-            raise RuntimeError(f"文件 #{file_id} 不存在或无权访问")
-        return asset.content
+    owner_id = user.id if user is not None and not user.is_admin else None
+    sources = RunSources(db, owner_id)
 
     def flow_provider(flow_id: int) -> FlowModel | None:
         """B5 子流程目标加载：仅解析未删除且当前用户可见的流程（None = 不可见）。
@@ -323,10 +301,11 @@ def build_engine(db: Session, user: Any = None, cancel_check: Callable[[], bool]
         user=None（开放端口/定时任务）时全量可见；软删除流程视为不存在（H6）。
         DSL 解析失败也视为不可用（None），由引擎给出可读报错。
         """
-        row = db.get(Flow, flow_id)
-        if row is None or row.deleted_at is not None:
-            return None
-        if user is not None and not user.is_admin and row.owner_id != user.id:
+        query = db.query(Flow.id, Flow.name, Flow.dsl).filter(Flow.id == flow_id, Flow.deleted_at.is_(None))
+        if owner_id is not None:
+            query = query.filter(Flow.owner_id == owner_id)
+        row = query.one_or_none()
+        if row is None:
             return None
         try:
             return build_flow_model(row.id, row.name, row.dsl or {}, allow_empty=True)
@@ -334,12 +313,13 @@ def build_engine(db: Session, user: Any = None, cancel_check: Callable[[], bool]
             return None
 
     return Engine(
-        connection_provider=provider,
-        file_provider=file_provider,
+        connection_provider=sources.connection,
+        file_provider=sources.file,
+        source_scope=sources,
         flow_provider=flow_provider,
         cancel_check=cancel_check,
         on_node_event=on_node_event,
-        mask_provider=lambda ds_id: mask_map.get(ds_id) or [],
+        mask_provider=sources.masks,
         delivery_headers=delivery_headers,
         db_session=db,
     )

@@ -733,7 +733,10 @@ def execute_form_source(
     from ...models.forms import FormResponse  # 延迟导入避免循环
 
     params = params or {}
-    q = db.query(FormResponse).filter(
+    columns = [FormResponse.answers]
+    if cfg.include_metadata:
+        columns.extend((FormResponse.id, FormResponse.created_at, FormResponse.respondent_ip))
+    q = db.query(*columns).filter(
         FormResponse.form_id == cfg.form_id, FormResponse.deleted_at.is_(None)
     )
 
@@ -756,11 +759,9 @@ def execute_form_source(
         if cfg.limit > 0:
             q = q.limit(cfg.limit)
 
-    rows = q.all()
-
-    # ── 展平 answers JSON → 扁平行 ──
+    # 按批读取，不为全部回复保留 ORM 对象。过滤仍能使用投影前的字段。
     flat_records: list[dict[str, Any]] = []
-    for resp in rows:
+    for resp in q.yield_per(500):
         rec: dict[str, Any] = {}
         # answers 展开：{field_id: value} → 每个 field_id 一列
         answers = resp.answers or {}
@@ -771,26 +772,14 @@ def execute_form_source(
             rec["_submitted_at"] = resp.created_at.isoformat() if resp.created_at else ""
             rec["_response_id"] = resp.id
             rec["_ip"] = resp.respondent_ip or ""
-        flat_records.append(rec)
-
-    # ── filter 表达式过滤 ──
-    if cfg.filter:
-        filtered: list[dict[str, Any]] = []
-        for rec in flat_records:
+        if cfg.filter:
             try:
-                if safe_eval(cfg.filter, rec):
-                    filtered.append(rec)
+                if not safe_eval(cfg.filter, rec):
+                    continue
             except Exception:
                 # filter 表达式求值失败（变量不存在/类型错误）→ 保留该行
-                filtered.append(rec)
-        flat_records = filtered
-
-    # ── fields 投影 ──
-    if cfg.fields:
-        projected: list[dict[str, Any]] = []
-        for rec in flat_records:
-            projected.append({f: rec.get(f) for f in cfg.fields})
-        flat_records = projected
+                pass
+        flat_records.append({f: rec.get(f) for f in cfg.fields} if cfg.fields else rec)
 
     if not flat_records:
         return DataFrame.empty()

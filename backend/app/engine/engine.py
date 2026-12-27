@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import fnmatch
 import time
-from typing import Any, Callable, cast
+from collections.abc import Iterable
+from typing import Any, Callable, Protocol, cast
 
 from .cache import ResultCache, cache_key, result_cache
 from .dsl import (
@@ -22,6 +23,14 @@ from .nodes import (
     execute_validate, execute_window, render_sql_final,
 )
 from .validator import incoming_edges, outgoing_edges, validate
+
+
+class SourceScope(Protocol):
+    """宿主提供的单次运行资源。引擎独立使用时无需数据库依赖。"""
+
+    def prepare(self, nodes: Iterable[Node]) -> None: ...
+    def require_source(self, ds_id: int | None) -> object: ...
+    def close(self) -> None: ...
 
 
 class Engine:
@@ -49,6 +58,7 @@ class Engine:
         # Run65-P1-5：表单数据源节点需要 DB session 直接查询 form_responses 表。
         # 由 runner.build_engine 注入；测试可注入内存 mock。
         db_session: Any = None,
+        source_scope: SourceScope | None = None,
     ):
         self.connection_provider = connection_provider
         self.file_provider = file_provider
@@ -73,6 +83,8 @@ class Engine:
         self.delivery_headers = delivery_headers
         # Run65-P1-5：表单数据源节点直接访问 DB session（查询 form_responses 表）。
         self.db_session = db_session
+        self.source_scope = source_scope
+        self._run_depth = 0
 
     def _emit_node(self, kind: str, node_id: str, status: str | None = None, duration_ms: int = 0) -> None:
         """触发逐节点进度回调（异常不外抛——进度上报故障不得影响执行主流程）。"""
@@ -114,9 +126,12 @@ class Engine:
             return result
         if flow.id is not None:
             self._subflow_stack.append(flow.id)
+        self._run_depth += 1
         try:
             ordered = validate(flow)
             frames: dict[str, DataFrame] = dict(seed_frames or {})
+            if self.source_scope is not None:
+                self.source_scope.prepare(n for n in ordered if not n.disabled and n.id not in frames)
             # 分支路由槽：<target_id>:in -> DataFrame（同目标多分支边自动 concat）
             routes: dict[str, DataFrame] = {}
             # 参数上下文：开始节点输出（含默认值/类型转换），供表达式求值引用
@@ -171,15 +186,12 @@ class Engine:
                     elif node.type == "sql_source":
                         # 参数以「开始」节点解析结果为准（含默认值与类型转换）
                         effective_params = param_ctx if param_ctx else params
-                        out = self._run_sql_source(
-                            node.id, SqlSourceConfig(**node.config), effective_params, result
-                        )
+                        sql_config = SqlSourceConfig(**node.config)
+                        out = self._run_sql_source(node.id, sql_config, effective_params, result)
                         # Run40-E：把数据源 mask_fields（精确列名/glob）解析为
                         # 帧上实际命中的列名，累计到输出层脱敏集合（缓存命中帧
                         # 同样按当前 schema 解析，mask 配置变更即时生效）
-                        masked_columns |= self._resolve_mask_columns(
-                            SqlSourceConfig(**node.config).datasource_id, out
-                        )
+                        masked_columns |= self._resolve_mask_columns(sql_config.datasource_id, out)
                     elif node.type == "http_source":
                         effective_params = param_ctx if param_ctx else params
                         out = execute_http_source(
@@ -339,6 +351,9 @@ class Engine:
             # B5：退出本流程执行链（子流程防环栈与 run() 进入时压栈成对）
             if flow.id is not None:
                 self._subflow_stack.pop()
+            self._run_depth -= 1
+            if self._run_depth == 0 and self.source_scope is not None:
+                self.source_scope.close()
 
     def run_or_raise(self, flow: Flow, params: dict[str, Any] | None = None) -> RunResult:
         result = self.run(flow, params)
@@ -388,6 +403,9 @@ class Engine:
         if cfg.mock_rows > 0:
             result.node_mocked[node_id] = True
         if cfg.cache_ttl > 0:
+            # 读缓存与真正执行 SQL 时的可见范围一致。
+            if cfg.mock_rows == 0 and self.source_scope is not None:
+                self.source_scope.require_source(cfg.datasource_id)
             key = cache_key(result.flow_id, node_id, cfg.model_dump(), params)
             hit = self.cache.get(key)
             if hit is not None:
