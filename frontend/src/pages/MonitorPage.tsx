@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { aiApi, apiKeyApi, flowApi, runsApi, statsApi } from '../api/client'
+import { aiApi, apiKeyApi, flowApi, runsApi, statsApi, type RunDateRange } from '../api/client'
 import AiOptimizeDialog from '../components/AiOptimizeDialog'
 import EmptyState from '../components/EmptyState'
 import RunDetailDrawer from '../components/RunDetailDrawer'
@@ -13,6 +13,7 @@ import { MobilePageHeader } from '../components/MobilePageHeader'
 import { BatchActionBar } from '../components/BatchActionBar'
 import { connectSse } from '../lib/sse'
 import { fmtTime, parseServerTime } from '../lib/time'
+import { SOURCE_LABEL, SOURCE_BADGE, STATUS_LABEL } from '../lib/runLabels'
 import { toast } from '../lib/toast'
 import type { DurationBucket, FlowRun, RunDiff, RunDiffRow, StatsErrorItem, StatsNodeFailureItem, StatsOverview, StatsTrendItem } from '../types'
 
@@ -21,35 +22,10 @@ const C = {
   ok: '#22c55e',
   fail: '#ef4444',
   limit: '#f59e0b',
+  cancel: '#8b5cf6',
+  running: '#3b82f6',
   dur: '#3b82f6',
   barBg: '#232327',
-}
-
-const SOURCE_LABEL: Record<string, string> = {
-  open: '开放端口',
-  debug: '试运行',
-  schedule: '定时任务',
-  webhook: 'Webhook',
-  rerun: '重新运行',
-  // Run35-B：分享链接参数化运行（source=share，监控页可查/可取消）
-  share: '分享运行',
-}
-
-const SOURCE_BADGE: Record<string, string> = {
-  open: 'badge-blue',
-  debug: '',
-  schedule: 'badge-violet',
-  webhook: 'badge-amber',
-  rerun: 'badge-blue',
-  share: 'badge-blue',
-}
-
-const STATUS_LABEL: Record<string, string> = {
-  ok: '成功',
-  error: '失败',
-  rate_limited: '限流',
-  running: '运行中',
-  cancelled: '已取消',
 }
 
 /** Run21-E：可批量重跑行 = 失败态（error/rate_limited 与后端 run.failed 口径一致）；
@@ -172,8 +148,8 @@ const fmtPct = (r: number) => `${(r * 100).toFixed(1)}%`
 const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms} ms`)
 const fmtDay = (iso: string) => iso.slice(5) // MM-DD
 
-/* ---------- Run20-F 运行历史表头排序（纯前端，作用于 filteredRuns 全量后再分页；
- * 排序按钮组件 Run31-C 起抽为共用 components/SortHeader.tsx，MonitorPage 与 RunHistoryDrawer 共用） ---------- */
+/* 排序和筛选在服务端完成，分页和导出复用同一组参数。 */
+const SORT_COLUMNS = { time: 'created_at', flow: 'flow_name', duration: 'duration_ms', rows: 'row_count' } as const
 type SortKey = 'time' | 'flow' | 'duration' | 'rows'
 
 /* ---------- 统计卡小图标（内联 SVG，零依赖） ---------- */
@@ -240,7 +216,7 @@ function StatCard({
         <div className="min-w-0">
           <div className="text-[11px] text-[var(--text-3)]">{label}</div>
           <div className={`tnum mt-1 text-[26px] font-bold leading-none tracking-tight ${color}`}>{format(v)}</div>
-          <div className="mt-1.5 truncate text-[11px] text-[var(--text-3)]">{sub}</div>
+          <div className="mt-1.5 text-[11px] text-[var(--text-3)]">{sub}</div>
         </div>
         <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-gradient-to-br ${gradient}`}>{icon}</div>
       </div>
@@ -248,25 +224,59 @@ function StatCard({
   )
 }
 
-/* 按天堆叠柱状图：成功(绿)/失败(红)/限流(黄) */
+// failed 为兼容早期客户端包含取消，展示时统一拆开。
+function statusParts(row: { runs: number; failed: number; success: number; cancelled?: number; running?: number }) {
+  const cancel = row.cancelled ?? 0
+  const running = row.running ?? 0
+  return {
+    ok: row.success,
+    fail: row.failed - cancel,
+    limit: row.runs - row.success - row.failed - running,
+    cancel,
+    running,
+  }
+}
+type RunParts = ReturnType<typeof statusParts>
+const partLabels = { ok: '成功', fail: '失败', limit: '限流', cancel: '已取消', running: '运行中' }
+const partKeys = Object.keys(partLabels) as (keyof RunParts)[]
+
+function statusText(parts: RunParts) {
+  return partKeys.filter(key => key === 'ok' || key === 'fail' || parts[key] > 0)
+    .map(key => `${partLabels[key]} ${parts[key]}`).join(' · ')
+}
+
+function StatusLegend({ cancelled, running, limited = true }: { cancelled?: number; running?: number; limited?: boolean }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-(--text-3)">
+      {partKeys.filter(key => key === 'cancel' ? cancelled : key === 'running' ? running : key === 'limit' ? limited : true).map(key => (
+        <span key={key} className="flex items-center gap-1">
+          <i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C[key] }} />{partLabels[key]}
+        </span>
+      ))}
+    </div>
+  )
+}
+
+function StatusSegments({ parts }: { parts: RunParts }) {
+  return <>{partKeys.map(key => parts[key] > 0 && (
+    <div key={key} style={{ flex: parts[key], background: C[key] }} />
+  ))}</>
+}
+
 function DailyRunsChart({ daily }: { daily: StatsOverview['daily'] }) {
   const max = Math.max(1, ...daily.map((d) => d.runs))
-  const step = daily.length > 15 ? 2 : 1
+  const step = Math.ceil(daily.length / 9)
   return (
-    <div className="flex h-40 items-end gap-[3px]">
+    <div className="flex h-40 items-end gap-[2px] pb-5">
       {daily.map((d, i) => {
         const h = d.runs === 0 ? 0 : Math.max(4, Math.round((d.runs / max) * 100))
-        const hOk = d.runs === 0 ? 0 : Math.round((d.success / d.runs) * h)
-        const hFail = d.runs === 0 ? 0 : Math.round((d.failed / d.runs) * h)
-        const hLimit = d.runs === 0 ? 0 : Math.round((d.rate_limited / d.runs) * h)
+        const parts = statusParts(d)
         return (
-          <div key={d.date} className="flex min-w-0 flex-1 flex-col items-center justify-end" title={`${d.date}\n运行 ${d.runs} · 成功 ${d.success} · 失败 ${d.failed} · 限流 ${d.rate_limited}`}>
-            <div className="flex w-full flex-col-reverse overflow-hidden rounded-[2px] bg-transparent" style={{ height: `${h}%` }}>
-              {hLimit > 0 && <div style={{ height: `${hLimit}%`, background: C.limit }} />}
-              {hFail > 0 && <div style={{ height: `${hFail}%`, background: C.fail }} />}
-              {hOk > 0 && <div style={{ height: `${hOk}%`, background: C.ok }} />}
+          <div key={d.date} className="relative flex h-full min-w-0 flex-1 flex-col items-center justify-end" title={`${d.date}\n运行 ${d.runs} · ${statusText(parts)}`}>
+            <div className="flex w-full max-w-12 flex-col overflow-hidden rounded-[2px]" style={{ height: `${h}%` }}>
+              <StatusSegments parts={parts} />
             </div>
-            {i % step === 0 && <div className="mt-1 truncate text-[9px] text-[var(--text-3)]">{fmtDay(d.date)}</div>}
+            {i % step === 0 && <div className="absolute -bottom-4 whitespace-nowrap text-[9px] text-(--text-3)">{fmtDay(d.date)}</div>}
           </div>
         )
       })}
@@ -277,15 +287,15 @@ function DailyRunsChart({ daily }: { daily: StatsOverview['daily'] }) {
 /* 按天平均耗时柱状图 */
 function DailyDurationChart({ daily }: { daily: StatsOverview['daily'] }) {
   const max = Math.max(1, ...daily.map((d) => d.avg_duration_ms))
-  const step = daily.length > 15 ? 2 : 1
+  const step = Math.ceil(daily.length / 9)
   return (
-    <div className="flex h-40 items-end gap-[3px]">
+    <div className="flex h-40 items-end gap-[2px] pb-5">
       {daily.map((d, i) => {
         const h = d.runs === 0 ? 0 : Math.max(4, Math.round((d.avg_duration_ms / max) * 100))
         return (
-          <div key={d.date} className="flex min-w-0 flex-1 flex-col items-center justify-end" title={`${d.date}\n平均 ${fmtMs(d.avg_duration_ms)}（${d.runs} 次运行）`}>
-            <div className="w-full rounded-[2px] bg-[var(--accent)]/80" style={{ height: `${h}%` }} />
-            {i % step === 0 && <div className="mt-1 truncate text-[9px] text-[var(--text-3)]">{fmtDay(d.date)}</div>}
+          <div key={d.date} className="relative flex h-full min-w-0 flex-1 flex-col items-center justify-end" title={`${d.date}\n平均 ${fmtMs(d.avg_duration_ms)}（${d.runs} 次运行）`}>
+            <div className="w-full max-w-12 rounded-[2px] bg-[var(--accent)]/80" style={{ height: `${h}%` }} />
+            {i % step === 0 && <div className="absolute -bottom-4 whitespace-nowrap text-[9px] text-(--text-3)">{fmtDay(d.date)}</div>}
           </div>
         )
       })}
@@ -293,7 +303,7 @@ function DailyDurationChart({ daily }: { daily: StatsOverview['daily'] }) {
   )
 }
 
-/* ---------- J4：运行趋势卡片 —— 近 7/30 天迷你柱状图（SVG 自绘，零第三方依赖） ---------- */
+/* ---------- J4：运行趋势卡片 —— 按日迷你柱状图（SVG 自绘，零第三方依赖） ---------- */
 
 /* SVG 迷你柱状图：成功(绿)/失败(红)/限流(黄·余量) 堆叠，悬停 <title> 显示 日期/次数/成功率/平均耗时 */
 function TrendBarChart({ items }: { items: StatsTrendItem[] }) {
@@ -301,7 +311,7 @@ function TrendBarChart({ items }: { items: StatsTrendItem[] }) {
   if (total === 0) {
     return (
       <div className="py-10 text-center text-[13px] text-[var(--text-3)]">
-        该窗口内还没有运行记录。去「流程」页试运行，或发布后调用开放端口，趋势会实时出现在这里。
+        该窗口内还没有已结束的运行。任务结束后，趋势图会自动更新。
       </div>
     )
   }
@@ -313,7 +323,7 @@ function TrendBarChart({ items }: { items: StatsTrendItem[] }) {
   const max = Math.max(1, ...items.map((d) => d.runs))
   const slot = W / items.length
   const barW = Math.min(30, slot * 0.62)
-  const labelStep = items.length > 14 ? 5 : 1
+  const labelStep = Math.ceil(items.length / 12)
   return (
     <svg
       viewBox={`0 0 ${W} ${H}`}
@@ -339,25 +349,23 @@ function TrendBarChart({ items }: { items: StatsTrendItem[] }) {
       {items.map((d, i) => {
         const x = i * slot + (slot - barW) / 2
         const h = d.runs === 0 ? 0 : Math.max(3, (d.runs / max) * plotH)
-        const okH = d.runs === 0 ? 0 : (d.success / d.runs) * h
-        const failH = d.runs === 0 ? 0 : (d.failed / d.runs) * h
-        const limitH = d.runs === 0 ? 0 : h - okH - failH
+        const parts = statusParts(d)
         const rate = d.runs ? (d.success / d.runs) * 100 : 0
-        const limitN = d.runs - d.success - d.failed
+        let y = padTop + plotH - h
         return (
           <g key={d.date}>
             {/* 悬停详情：日期/次数/成功率/平均耗时 */}
-            <title>{`${d.date}\n运行 ${d.runs} 次 · 成功 ${d.success} · 失败 ${d.failed}${limitN > 0 ? ` · 限流 ${limitN}` : ''}\n成功率 ${rate.toFixed(1)}% · 平均 ${fmtMs(d.avg_ms)}`}</title>
-            {/* 空日占位轨道 */}
-            {d.runs === 0 && <rect x={x} y={padTop} width={barW} height={plotH} rx={2} fill="var(--bg2)" opacity={0.55} />}
-            {/* 堆叠：失败(底) → 限流(中) → 成功(顶)；段高 <1px 时舍弃（浮点余量，避免亚像素色条） */}
-            {failH >= 1 && <rect x={x} y={padTop + plotH - failH} width={barW} height={failH} rx={1} fill={C.fail} />}
-            {limitH >= 1 && <rect x={x} y={padTop + plotH - failH - limitH} width={barW} height={limitH} rx={1} fill={C.limit} />}
-            {okH >= 1 && (
-              <rect x={x} y={padTop + plotH - failH - limitH - okH} width={barW} height={okH} rx={2} fill={C.ok} />
-            )}
+            <title>{`${d.date}\n运行 ${d.runs} 次 · ${statusText(parts)}\n成功率 ${rate.toFixed(1)}% · 平均 ${fmtMs(d.avg_ms)}`}</title>
+            {d.runs === 0 ? (
+              <rect x={x} y={padTop} width={barW} height={plotH} rx={2} fill="var(--bg2)" opacity={0.55} />
+            ) : partKeys.map(key => {
+              const height = (parts[key] / d.runs) * h
+              const top = y
+              y += height
+              return height > 0 && <rect key={key} x={x} y={top} width={barW} height={height} rx={1} fill={C[key]} />
+            })}
             {i % labelStep === 0 && (
-              <text x={x + barW / 2} y={H - 6} textAnchor="middle" fontSize={9} className="fill-[var(--text-3)]">
+              <text x={Math.max(14, Math.min(W - 14, x + barW / 2))} y={H - 6} textAnchor="middle" fontSize={9} className="fill-[var(--text-3)]">
                 {fmtDay(d.date)}
               </text>
             )}
@@ -368,16 +376,82 @@ function TrendBarChart({ items }: { items: StatsTrendItem[] }) {
   )
 }
 
-/* 运行趋势卡片：头部 SegmentedControl（近 7 天 / 近 30 天，与 F6 一致）+ 迷你柱状图 + 窗口合计 */
+type ChartPeriod = 'window' | '7' | '30'
+
+function PeriodPicker({ value, onChange, testIdPrefix }: {
+  value: ChartPeriod
+  onChange: (value: ChartPeriod) => void
+  testIdPrefix?: string
+}) {
+  return (
+    <Segmented
+      value={value}
+      options={[
+        { value: 'window', label: '随总览' },
+        { value: '7', label: '近 7 天' },
+        { value: '30', label: '近 30 天' },
+      ]}
+      onChange={onChange}
+      testIdPrefix={testIdPrefix}
+    />
+  )
+}
+
+const queryErrors = (days: number, range?: RunDateRange) => statsApi.errors(days, 10, range)
+
+// 默认跟随总览。也可独立切换做对比，切换时丢弃上一时间段的响应。
+function usePeriodChart<T>(
+  query: (days: number, range?: RunDateRange) => Promise<T>,
+  window: { days: number; dateRange?: RunDateRange },
+  fromOverview = false,
+) {
+  const [period, setPeriod] = useState<ChartPeriod>('window')
+  const [result, setResult] = useState<T | null>(null)
+  const [failed, setFailed] = useState(false)
+  const sequence = useRef(0)
+  const days = period === 'window' ? window.days : Number(period)
+  const range = period === 'window' ? window.dateRange : undefined
+  const skip = fromOverview && period === 'window'
+  const reload = useCallback(async () => {
+    if (skip) return
+    const request = ++sequence.current
+    try {
+      const next = await query(days, range)
+      if (sequence.current !== request) return
+      setFailed(false)
+      setResult(next)
+    } catch {
+      if (sequence.current !== request) return
+      setFailed(true)
+      setResult(null)
+    }
+  }, [query, days, range, skip])
+  useEffect(() => {
+    setFailed(false)
+    setResult(null)
+    void reload()
+    return () => { sequence.current++ }
+  }, [reload])
+  const problem = failed && !skip ? (
+    <div className="py-6 text-center text-xs text-(--text-2)" role="alert">
+      此图表加载失败 <button type="button" onClick={reload} className="ml-2 text-(--text-info) hover:underline">重试</button>
+    </div>
+  ) : null
+  return { period, setPeriod, result, reload, problem }
+}
+
 function TrendCard({
   days,
   onDaysChange,
-  items,
+  problem,
+  items: input,
 }: {
-  days: '7' | '30'
-  onDaysChange: (d: '7' | '30') => void
-  items: StatsTrendItem[]
+  days: ChartPeriod
+  onDaysChange: (d: ChartPeriod) => void
+  problem: ReactNode
+  items: StatsTrendItem[] | null
 }) {
+  const items = input ?? []
   const totalRuns = items.reduce((s, d) => s + d.runs, 0)
   const ok = items.reduce((s, d) => s + d.success, 0)
   const hasLimit = items.some((d) => d.runs - d.success - d.failed > 0)
@@ -388,25 +462,14 @@ function TrendCard({
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="text-[13px] font-medium text-[var(--text)]">运行趋势</div>
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-3 text-[10px] text-[var(--text-3)]">
-            <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.ok }} />成功</span>
-            <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.fail }} />失败</span>
-            {hasLimit && <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.limit }} />限流</span>}
-          </div>
-          <Segmented
-            value={days}
-            options={[
-              { value: '7', label: '近 7 天' },
-              { value: '30', label: '近 30 天' },
-            ]}
-            onChange={onDaysChange}
-          />
+          <StatusLegend cancelled={items.find(d => d.cancelled)?.cancelled} limited={hasLimit} />
+          <PeriodPicker value={days} onChange={onDaysChange} />
         </div>
       </div>
-      <TrendBarChart items={items} />
+      {problem ?? (input === null ? <SkeletonBlock className="mt-4 h-36 w-full" /> : <TrendBarChart items={items} />)}
       {totalRuns > 0 && (
         <div className="mt-2 text-right text-[10px] text-[var(--text-3)]">
-          窗口合计 <span className="tnum font-medium text-[var(--text-2)]">{totalRuns}</span> 次 · 成功率{' '}
+          已结束 <span className="tnum font-medium text-[var(--text-2)]">{totalRuns}</span> 次 · 成功率{' '}
           <span className="tnum font-medium text-[var(--text-2)]">{fmtPct(ok / totalRuns)}</span> · 平均耗时{' '}
           <span className="tnum font-medium text-[var(--text-2)]">{fmtMs(avgMs)}</span>
         </div>
@@ -420,12 +483,14 @@ function TrendCard({
 function ErrorTopCard({
   days,
   onDaysChange,
+  problem,
   items,
   activeError,
   onToggle,
 }: {
-  days: '7' | '30'
-  onDaysChange: (d: '7' | '30') => void
+  days: ChartPeriod
+  onDaysChange: (d: ChartPeriod) => void
+  problem: ReactNode
   items: StatsErrorItem[] | null
   /** 当前联动选中的完整错误文本（null = 未联动） */
   activeError: string | null
@@ -433,20 +498,12 @@ function ErrorTopCard({
 }) {
   const max = Math.max(1, ...(items ?? []).map((e) => e.count))
   return (
-    <div className="card mt-4 p-4" data-testid="run29b-error-top">
+    <div className="card mt-4 min-w-0 p-4" data-testid="run29b-error-top">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="text-[13px] font-medium text-[var(--text)]">失败原因 Top</div>
-        <Segmented
-          value={days}
-          options={[
-            { value: '7', label: '近 7 天' },
-            { value: '30', label: '近 30 天' },
-          ]}
-          onChange={onDaysChange}
-          testIdPrefix="run29b-days"
-        />
+        <div className="text-[13px] font-medium text-[var(--text)]">常见失败原因</div>
+        <PeriodPicker value={days} onChange={onDaysChange} testIdPrefix="run29b-days" />
       </div>
-      {items === null ? (
+      {problem ?? (items === null ? (
         <div className="space-y-2">
           {[0, 1, 2].map((i) => (
             <SkeletonBlock key={i} className="h-8 w-full" />
@@ -454,7 +511,7 @@ function ErrorTopCard({
         </div>
       ) : items.length === 0 ? (
         <div className="py-8 text-center text-[12px] text-[var(--text-3)]" data-testid="run29b-empty">
-          近 {days} 天无失败运行
+          选定时间内没有失败运行
         </div>
       ) : (
         <div className="space-y-1.5">
@@ -472,7 +529,7 @@ function ErrorTopCard({
                   active ? 'bg-[var(--accent)]/10 ring-1 ring-[#3b82f6]/60' : 'hover:bg-[var(--bg-hover)]'
                 }`}
               >
-                <div className="w-44 shrink-0 truncate text-[12px] text-[var(--text)] max-md:w-36 max-sm:w-28" title={e.error}>
+                <div className="min-w-0 flex-1 truncate text-xs text-(--text-info)" title={e.error}>
                   {e.error}
                 </div>
                 <div className="flex h-3.5 flex-1 overflow-hidden rounded-[3px] bg-[var(--bg2)]" title={`${e.error}：${e.count} 次`}>
@@ -481,50 +538,38 @@ function ErrorTopCard({
                 <div className="w-14 shrink-0 text-right text-[11px] font-medium text-[var(--text)]">
                   <span className="tnum">{e.count} 次</span>
                 </div>
-                <div className="w-28 shrink-0 text-right font-mono text-[10px] text-[var(--text-3)] max-md:hidden">{fmtTime(e.latest_at)}</div>
+                <div className="shrink-0 text-right font-mono text-[10px] text-(--text-3) max-md:hidden">{fmtTime(e.latest_at)}</div>
               </button>
             )
           })}
         </div>
-      )}
+      ))}
     </div>
   )
 }
 
-/* ---------- Run57-B：节点失败分布 —— node_outputs 跨运行聚合 Top10（失败节点 label） ---------- */
-/* 横向条形（失败次数宽度比例）+ 失败次数 + 失败率徽章 + 涉及流程数；
- * 独立 7/30 天 Segmented（与趋势卡/失败原因卡同款每卡独立窗口，互不联动）；
- * 空态「窗口内无失败节点」。
- * Run58-D：每行 hover 出现「查看失败运行」按钮 → onViewRuns(label) 钻取该节点
- * 失败运行列表（预置 node_label 过滤）。整行不设点击（避免与失败率徽章 hover
- * 提示的既有交互冲突），按钮独立触发并对行事件 stopPropagation。 */
+/* 通过节点名称定位失败运行。 */
 function NodeFailuresCard({
   days,
   onDaysChange,
+  problem,
   items,
   onViewRuns,
 }: {
-  days: '7' | '30'
-  onDaysChange: (d: '7' | '30') => void
+  days: ChartPeriod
+  onDaysChange: (d: ChartPeriod) => void
+  problem: ReactNode
   items: StatsNodeFailureItem[] | null
   onViewRuns: (label: string) => void
 }) {
   const max = Math.max(1, ...(items ?? []).map((e) => e.failures))
   return (
-    <div className="card mt-4 p-4" data-testid="run57b-node-failures">
+    <div className="card mt-4 min-w-0 p-4" data-testid="run57b-node-failures">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="text-[13px] font-medium text-[var(--text)]">节点失败分布</div>
-        <Segmented
-          value={days}
-          options={[
-            { value: '7', label: '近 7 天' },
-            { value: '30', label: '近 30 天' },
-          ]}
-          onChange={onDaysChange}
-          testIdPrefix="run57b-days"
-        />
+        <PeriodPicker value={days} onChange={onDaysChange} testIdPrefix="run57b-days" />
       </div>
-      {items === null ? (
+      {problem ?? (items === null ? (
         <div className="space-y-2">
           {[0, 1, 2].map((i) => (
             <SkeletonBlock key={i} className="h-8 w-full" />
@@ -543,9 +588,9 @@ function NodeFailuresCard({
                 key={`${e.label}-${e.type}-${i}`}
                 data-testid={`run57b-item-${i}`}
                 title={`${e.label}${e.type ? `（${e.type}）` : ''}：失败 ${e.failures} 次 / 出现在 ${e.runs_containing} 次失败运行，涉及 ${e.flow_count} 个流程`}
-                className="group flex items-center gap-3 rounded-md px-1.5 py-1.5 transition-colors hover:bg-[var(--bg-hover)]"
+                className="flex items-center gap-2 rounded-md px-1.5 py-1.5 transition-colors hover:bg-[var(--bg-hover)]"
               >
-                <div className="w-44 shrink-0 truncate text-[12px] text-[var(--text)] max-md:w-36 max-sm:w-28" title={e.label}>
+                <div className="min-w-0 flex-1 truncate text-xs text-(--text)" title={e.label}>
                   {e.label}
                 </div>
                 <div className="flex h-3.5 flex-1 overflow-hidden rounded-[3px] bg-[var(--bg2)]" title={`${e.label}：失败 ${e.failures} 次`}>
@@ -560,7 +605,6 @@ function NodeFailuresCard({
                 <div className="w-12 shrink-0 text-right text-[11px] text-[var(--text-3)] max-sm:hidden" title="该节点失败涉及的流程数">
                   <span className="tnum">{e.flow_count}</span> 流程
                 </div>
-                {/* Run58-D：hover 出现「查看失败运行」——预置 node_label 过滤直达失败运行列表 */}
                 <button
                   type="button"
                   data-testid={`run58d-view-${i}`}
@@ -568,7 +612,7 @@ function NodeFailuresCard({
                     ev.stopPropagation()
                     onViewRuns(e.label)
                   }}
-                  className="shrink-0 rounded px-2 py-0.5 text-[11px] text-[var(--accent)] opacity-100 transition-opacity hover:bg-[var(--accent)]/10 md:opacity-0 md:group-hover:opacity-100"
+                  className="shrink-0 rounded px-1.5 py-1 text-[11px] text-(--text-info) hover:bg-[var(--accent)]/10"
                   title={`查看节点「${e.label}」的失败运行（最近示例：#${(e.sample_run_ids ?? []).join(' #') || '—'}）`}
                 >
                   查看失败运行
@@ -577,25 +621,23 @@ function NodeFailuresCard({
             )
           })}
         </div>
-      )}
+      ))}
     </div>
   )
 }
 
-/* ---------- Run59-E：耗时分布 —— 6 档耗时区间横向柱状图（0-1s/1-5s/5-30s/30s-5m/5m-30m/30m+） ----------
- * 独立 7/30 天 Segmented（与趋势卡/失败原因卡/节点失败卡同款每卡独立窗口，互不联动）；
- * 每档一行：柱长=占比，柱内数字=次数+百分比；30s+（30s-5m/5m-30m/30m+）档标红
- * （性能警示色，与 C.fail 同色系——超过 30 秒即可能拖慢下游调用方）。
- * 空窗口（total=0）→ 空态文案「该窗口内无有效耗时记录」。 */
+/* 耗时分布与总览同步，可独立与最近 7 / 30 天对比。 */
 const DURATION_WARN_RANGES = new Set(['30s-5m', '5m-30m', '30m+'])
 
 function DurationDistributionCard({
   days,
   onDaysChange,
+  problem,
   data,
 }: {
-  days: '7' | '30'
-  onDaysChange: (d: '7' | '30') => void
+  days: ChartPeriod
+  onDaysChange: (d: ChartPeriod) => void
+  problem: ReactNode
   data: { total: number; buckets: DurationBucket[] } | null
 }) {
   const max = Math.max(1, ...(data?.buckets ?? []).map((b) => b.count))
@@ -603,17 +645,9 @@ function DurationDistributionCard({
     <div className="card mt-4 p-4" data-testid="duration-dist-card">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="text-[13px] font-medium text-[var(--text)]">耗时分布</div>
-        <Segmented
-          value={days}
-          options={[
-            { value: '7', label: '近 7 天' },
-            { value: '30', label: '近 30 天' },
-          ]}
-          onChange={onDaysChange}
-          testIdPrefix="duration-dist-days"
-        />
+        <PeriodPicker value={days} onChange={onDaysChange} testIdPrefix="duration-dist-days" />
       </div>
-      {data === null ? (
+      {problem ?? (data === null ? (
         <div className="space-y-2">
           {[0, 1, 2].map((i) => (
             <SkeletonBlock key={i} className="h-8 w-full" />
@@ -660,42 +694,34 @@ function DurationDistributionCard({
             )
           })}
         </div>
-      )}
+      ))}
     </div>
   )
 }
 
 /* Top 流程横向条形图：绿=成功次数，红=失败次数；highlightId 高亮指定流程（来自 /monitor?flow_id=N 跳转） */
-function TopFlowsChart({ flows, highlightId }: { flows: StatsOverview['top_flows']; highlightId?: number }) {
+function TopFlowsChart({ flows, highlightId, onPick }: { flows: StatsOverview['top_flows']; highlightId?: number; onPick: (id: number) => void }) {
   const max = Math.max(1, ...flows.map((f) => f.runs))
-  const highlightRef = useRef<HTMLDivElement | null>(null)
-  useEffect(() => {
-    if (highlightId && highlightRef.current) {
-      highlightRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    }
-  }, [highlightId])
   if (flows.length === 0) {
     return <div className="py-10 text-center text-[13px] text-[var(--text-3)]">窗口内还没有任何运行记录。去「流程」页试运行，或发布后调用开放端口吧。</div>
   }
   return (
     <div className="space-y-3">
       {flows.map((f) => {
-        const ok = f.runs - f.failures
+        const parts = statusParts({ ...f, failed: f.failures, success: f.success ?? Math.round(f.success_rate * f.runs) })
         const highlighted = f.flow_id === highlightId
         return (
           <div
             key={f.flow_id}
-            ref={highlighted ? highlightRef : undefined}
             className={`flex items-center gap-3 rounded-md px-1.5 py-1 transition-colors ${
               highlighted ? 'bg-[var(--accent)]/10 ring-1 ring-[#3b82f6]/60' : ''
             }`}
           >
-            <div className="w-44 shrink-0 truncate text-[12px] text-[var(--text)] max-md:w-36 max-sm:w-28" title={`${f.flow_name}（ID #${f.flow_id}）`}>
+            <button type="button" onClick={() => onPick(f.flow_id)} className="w-44 shrink-0 truncate text-left text-xs text-(--text-info) hover:underline max-md:w-36 max-sm:w-28" title={`查看「${f.flow_name}」的运行历史`}>
               {f.flow_name}
-            </div>
-            <div className="flex h-4 flex-1 overflow-hidden rounded-[3px] bg-[var(--bg2)]" title={`${f.flow_name}：${f.runs} 次（失败 ${f.failures}）`}>
-              <div style={{ width: `${(ok / max) * 100}%`, background: C.ok }} />
-              {f.failures > 0 && <div style={{ width: `${(f.failures / max) * 100}%`, background: C.fail }} />}
+            </button>
+            <div className="flex h-4 flex-1 overflow-hidden rounded-[3px] bg-[var(--bg2)]" title={`${f.flow_name} · ${f.runs} 次 · ${statusText(parts)}`}>
+              <div className="flex" style={{ width: `${(f.runs / max) * 100}%` }}><StatusSegments parts={parts} /></div>
             </div>
             <div className="w-28 shrink-0 text-right text-[11px] text-[var(--text-2)] max-md:hidden">
               <span className="font-medium text-[var(--text)]">{f.runs} 次</span> · 成功率 {fmtPct(f.success_rate)}
@@ -711,14 +737,8 @@ function TopFlowsChart({ flows, highlightId }: { flows: StatsOverview['top_flows
   )
 }
 
-/* ---------- Run58-E：来源分布 —— 每来源横向条形（次数 + 占比 + 状态混色） ----------
- * 复用 /overview sources 数据（stats.py 已扩展 {runs, ok, failed, rate_limited}）：
- * sources 无独立端点，卡随 F6 统计窗口（windowDays，页面顶部 RangeSwitcher）联动，
- * 不新增请求（与趋势/失败原因 Top/节点失败各卡独立 7|30 Segmented 的差异在于——
- * 那些卡有独立端点可自管窗口，本卡数据已在 /overview 载荷内，注释留痕）。
- * 条长 = 该来源占窗口总次数比例；条内左→右 = 失败(红)→限流(黄)→成功(绿) 状态构成，
- * 与 DailyRunsChart 同色系（ok 绿/失败红/限流黄）；悬停 title 给次数 + 状态明细。 */
-function SourcesChart({ sources }: { sources: StatsOverview['sources'] }) {
+/* 来源分布复用总览数据，颜色与趋势图一致。 */
+function SourcesChart({ sources, onPick }: { sources: StatsOverview['sources']; onPick: (value: string) => void }) {
   const total = sources.reduce((s, x) => s + x.runs, 0)
   if (total === 0) {
     return (
@@ -733,9 +753,7 @@ function SourcesChart({ sources }: { sources: StatsOverview['sources'] }) {
         .filter((s) => s.runs > 0)
         .map((s) => {
           const pct = s.runs / total
-          const okPct = (s.ok / s.runs) * 100
-          const failPct = (s.failed / s.runs) * 100
-          const limitPct = (s.rate_limited / s.runs) * 100
+          const parts = statusParts({ ...s, success: s.ok, running: s.running ?? (s.runs - s.ok - s.failed - s.rate_limited) })
           const label = SOURCE_LABEL[s.source] ?? s.source
           return (
             <div
@@ -743,17 +761,15 @@ function SourcesChart({ sources }: { sources: StatsOverview['sources'] }) {
               data-testid={`run58e-source-${s.source}`}
               className="flex items-center gap-3 rounded-md px-1.5 py-1.5 transition-colors hover:bg-[var(--bg-hover)]"
             >
-              <div className="w-20 shrink-0 truncate text-[12px] text-[var(--text)]" title={label}>
+              <button type="button" className="w-20 shrink-0 truncate text-left text-xs text-(--text-info) hover:underline" title={`查看「${label}」的运行历史`} onClick={() => onPick(s.source)}>
                 {label}
-              </div>
+              </button>
               <div
                 className="flex h-3.5 flex-1 overflow-hidden rounded-[3px] bg-[var(--bg2)]"
-                title={`${label}：${s.runs} 次 · 成功 ${s.ok} · 失败 ${s.failed} · 限流 ${s.rate_limited}`}
+                title={`${label} · ${s.runs} 次 · ${statusText(parts)}`}
               >
                 <div className="flex h-full min-w-[2px] overflow-hidden rounded-[3px]" style={{ width: `${pct * 100}%` }}>
-                  {failPct > 0 && <div style={{ width: `${failPct}%`, background: C.fail }} />}
-                  {limitPct > 0 && <div style={{ width: `${limitPct}%`, background: C.limit }} />}
-                  {okPct > 0 && <div style={{ width: `${okPct}%`, background: C.ok }} />}
+                  <StatusSegments parts={parts} />
                 </div>
               </div>
               <div className="w-24 shrink-0 text-right text-[11px] text-[var(--text-2)] max-md:w-16">
@@ -766,10 +782,10 @@ function SourcesChart({ sources }: { sources: StatsOverview['sources'] }) {
   )
 }
 
-/* ---------- F6：统计窗口切换（近 7 天 / 近 30 天 / 自定义，与 stats/overview?days=N 白名单一致） ---------- */
-const ALLOWED_DAYS = [1, 7, 14, 30, 90]
-
-const toDateInput = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+// 上海自然日，和服务端日期边界一致，避免客户端时区或夏令时影响选择范围。
+function shanghaiDate(offsetDays = 0) {
+  return new Date(Date.now() + (8 + offsetDays * 24) * 3600000).toISOString().slice(0, 10)
+}
 
 function RangeSwitcher({
   rangeMode,
@@ -780,10 +796,10 @@ function RangeSwitcher({
   onEndChange,
   onApply,
 }: {
-  rangeMode: '7' | '30' | 'custom'
+  rangeMode: '1' | '7' | '30' | 'custom'
   customStart: string
   customEnd: string
-  onRangeChange: (v: '7' | '30' | 'custom') => void
+  onRangeChange: (v: '1' | '7' | '30' | 'custom') => void
   onStartChange: (v: string) => void
   onEndChange: (v: string) => void
   onApply: () => void
@@ -793,6 +809,7 @@ function RangeSwitcher({
       <Segmented
         value={rangeMode}
         options={[
+          { value: '1', label: '今天' },
           { value: '7', label: '近 7 天' },
           { value: '30', label: '近 30 天' },
           { value: 'custom', label: '自定义' },
@@ -804,20 +821,20 @@ function RangeSwitcher({
         <div className="flex flex-wrap items-center gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--bg-panel)] p-1">
           <input
             type="date"
-            className="input !w-[132px] !px-2 !py-0.5 !text-[11px]"
+            className="input !w-[138px] !px-2 !py-1 !text-[12px]"
             value={customStart}
             max={customEnd || undefined}
             onChange={(e) => onStartChange(e.target.value)}
-            title="开始日期（含）"
+            title="开始日期（含）" aria-label="开始日期"
           />
           <span className="text-[11px] text-[var(--text-3)]">至</span>
           <input
             type="date"
-            className="input !w-[132px] !px-2 !py-0.5 !text-[11px]"
+            className="input !w-[138px] !px-2 !py-1 !text-[12px]"
             value={customEnd}
             min={customStart || undefined}
             onChange={(e) => onEndChange(e.target.value)}
-            title="结束日期（含）"
+            title="结束日期（含）" aria-label="结束日期"
           />
           <button type="button" onClick={onApply} className="btn btn-primary px-2.5 !py-1 !text-[11px]">
             应用
@@ -1257,88 +1274,33 @@ export default function MonitorPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   /* M2：手机形态分叉（渲染层 only，数据/筛选/排序/分页逻辑完全共享） */
   const isMobile = useIsMobile()
-  // F6：统计窗口 —— 预设 7/30 天，或自定义日期区间（应用后换算成 days 白名单值）
-  const [rangeMode, setRangeMode] = useState<'7' | '30' | 'custom'>('7')
-  const [windowDays, setWindowDays] = useState(7)
-  const [customStart, setCustomStart] = useState('')
-  const [customEnd, setCustomEnd] = useState('')
+  // 自定义日期在点「应用」后生效。输入阶段不会改变已应用的查询。
+  const initialDays = searchParams.get('days') === '1' ? '1' : searchParams.get('days') === '30' ? '30' : '7'
+  const [initialWindow] = useState(() => {
+    const startDate = searchParams.get('start_date') ?? ''
+    const endDate = searchParams.get('end_date') ?? ''
+    const valid = (date: string) => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date
+    const days = (Date.parse(endDate) - Date.parse(startDate)) / 86400000 + 1
+    return valid(startDate) && valid(endDate) && days >= 1 && days <= 90 ? { days, range: { startDate, endDate } } : undefined
+  })
+  const [rangeMode, setRangeMode] = useState<'1' | '7' | '30' | 'custom'>(initialWindow ? 'custom' : initialDays)
+  const [windowDays, setWindowDays] = useState(initialWindow?.days ?? Number(initialDays))
+  const [dateRange, setDateRange] = useState<RunDateRange | undefined>(initialWindow?.range)
+  const windowParams = useMemo(() => ({ days: windowDays, dateRange }), [windowDays, dateRange])
+  const windowLabel = dateRange ? `${dateRange.startDate} 至 ${dateRange.endDate}` : windowDays === 1 ? '今天' : `近 ${windowDays} 天`
+  const [customStart, setCustomStart] = useState(initialWindow?.range.startDate ?? '')
+  const [customEnd, setCustomEnd] = useState(initialWindow?.range.endDate ?? '')
   const [data, setData] = useState<StatsOverview | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
 
-  // J4：运行趋势 —— 独立 7/30 天迷你窗口（与统计窗口解耦），ref 保证 loadTrend 稳定可被 SSE 刷新复用
-  const [trendDays, setTrendDays] = useState<'7' | '30'>('7')
-  const [trend, setTrend] = useState<StatsTrendItem[] | null>(null)
-  const trendDaysRef = useRef<'7' | '30'>('7')
-  useEffect(() => {
-    trendDaysRef.current = trendDays
-  }, [trendDays])
-  const loadTrend = useCallback(async () => {
-    try {
-      const t = await statsApi.trend(Number(trendDaysRef.current))
-      setTrend(t)
-    } catch {
-      // 趋势卡片拉取失败不影响主统计，保留上次数据
-    }
-  }, [])
-  useEffect(() => {
-    loadTrend()
-  }, [loadTrend, trendDays])
-
-  // Run29-B：失败原因 Top —— 独立 7/30 天窗口（与趋势卡同款），SSE 刷新复用 ref 保持 loadErrorTop 稳定
-  const [errTopDays, setErrTopDays] = useState<'7' | '30'>('7')
-  const [errTop, setErrTop] = useState<StatsErrorItem[] | null>(null)
-  const errTopDaysRef = useRef<'7' | '30'>('7')
-  useEffect(() => {
-    errTopDaysRef.current = errTopDays
-  }, [errTopDays])
-  const loadErrorTop = useCallback(async () => {
-    try {
-      setErrTop(await statsApi.errors(Number(errTopDaysRef.current), 10))
-    } catch {
-      // 失败原因拉取失败不影响主统计，保留上次数据
-    }
-  }, [])
-  useEffect(() => {
-    loadErrorTop()
-  }, [loadErrorTop, errTopDays])
-
-  // Run57-B：节点失败分布 —— 独立 7/30 天窗口（与趋势卡/失败原因卡同款），SSE 刷新复用 ref 保持 loadNodeFailures 稳定
-  const [nodeFailDays, setNodeFailDays] = useState<'7' | '30'>('7')
-  const [nodeFailures, setNodeFailures] = useState<StatsNodeFailureItem[] | null>(null)
-  const nodeFailDaysRef = useRef<'7' | '30'>('7')
-  useEffect(() => {
-    nodeFailDaysRef.current = nodeFailDays
-  }, [nodeFailDays])
-  const loadNodeFailures = useCallback(async () => {
-    try {
-      setNodeFailures(await statsApi.nodeFailures(Number(nodeFailDaysRef.current)))
-    } catch {
-      // 节点失败分布拉取失败不影响主统计，保留上次数据
-    }
-  }, [])
-  useEffect(() => {
-    loadNodeFailures()
-  }, [loadNodeFailures, nodeFailDays])
-
-  // Run59-E：耗时分布 —— 独立 7/30 天窗口（与趋势卡/失败原因卡/节点失败卡同款），
-  // SSE 刷新复用 ref 保持 loadDurationDist 稳定
-  const [durationDistDays, setDurationDistDays] = useState<'7' | '30'>('7')
-  const [durationDist, setDurationDist] = useState<{ total: number; buckets: DurationBucket[] } | null>(null)
-  const durationDistDaysRef = useRef<'7' | '30'>('7')
-  useEffect(() => {
-    durationDistDaysRef.current = durationDistDays
-  }, [durationDistDays])
-  const loadDurationDist = useCallback(async () => {
-    try {
-      setDurationDist(await statsApi.durationDistribution(Number(durationDistDaysRef.current)))
-    } catch {
-      // 耗时分布拉取失败不影响主统计，保留上次数据
-    }
-  }, [])
-  useEffect(() => {
-    loadDurationDist()
-  }, [loadDurationDist, durationDistDays])
+  const { period: trendDays, setPeriod: setTrendDays, result: customTrend, reload: loadTrend, problem: trendError } = usePeriodChart(statsApi.trend, windowParams, true)
+  const trend = useMemo(() => trendDays === 'window'
+    ? data?.daily.map(d => ({ ...d, avg_ms: d.avg_duration_ms })) ?? null
+    : customTrend, [data, trendDays, customTrend])
+  const { period: errTopDays, setPeriod: setErrTopDays, result: errTop, reload: loadErrorTop, problem: errProblem } = usePeriodChart(queryErrors, windowParams)
+  const { period: nodeFailDays, setPeriod: setNodeFailDays, result: nodeFailures, reload: loadNodeFailures, problem: nodeProblem } = usePeriodChart(statsApi.nodeFailures, windowParams)
+  const { period: durationDistDays, setPeriod: setDurationDistDays, result: durationDist, reload: loadDurationDist, problem: durationProblem } = usePeriodChart(statsApi.durationDistribution, windowParams)
 
   // 运行历史表格
   const [runs, setRuns] = useState<FlowRun[] | null>(null)
@@ -1367,24 +1329,15 @@ export default function MonitorPage() {
   // Run51-C：API Key 筛选——选项来自本人 Key 列表（name + id），空列表时隐藏控件
   const [keys, setKeys] = useState<{ id: number; name: string }[]>([])
   const [keyFilter, setKeyFilter] = useState('')
-  const [statusFilter, setStatusFilter] = useState('')
-  const [sourceFilter, setSourceFilter] = useState('')
-  const [flowFilter, setFlowFilter] = useState('')
-  // Run58-D：节点钻取过滤——「节点失败分布」行「查看失败运行」→ 预置 node_label。
-  // 本过滤作用在「列表数据源」层（loadRuns 传 node_label 给后端），不在 filteredRuns
-  // 前端筛选项里——列表行不含 node_outputs 无法前端匹配，复用后端 list_runs?
-  // node_label（status∈error/rate_limited 且该节点失败）。ref 双份保持 loadRuns
-  // 稳定（SSE 刷新复用不重建），配合 changeNodeDrill 显式重拉。
-  const [nodeDrill, setNodeDrillState] = useState('')
-  const nodeDrillRef = useRef('')
-  useEffect(() => {
-    nodeDrillRef.current = nodeDrill
-  }, [nodeDrill])
-  /** 切入当节点：设 state+ref 并显式重拉列表（数据源层过滤）；URL ?node= 同步。 */
+  const [statusFilter, setStatusFilter] = useState(() => ['ok', 'error', 'rate_limited', 'running', 'cancelled'].includes(searchParams.get('status') ?? '') ? searchParams.get('status')! : '')
+  const [sourceFilter, setSourceFilter] = useState(() => Object.keys(SOURCE_LABEL).includes(searchParams.get('source') ?? '') ? searchParams.get('source')! : '')
+  const [flowFilter, setFlowFilter] = useState(() => /^[1-9][0-9]*$/.test(searchParams.get('flow_id') ?? '') ? searchParams.get('flow_id')! : '')
+  const [nodeDrill, setNodeDrillState] = useState(() => {
+    const label = searchParams.get('node')
+    return label && label.length <= 128 ? label : ''
+  })
   const changeNodeDrill = (v: string) => {
-    nodeDrillRef.current = v
     setNodeDrillState(v)
-    loadRuns()
     if (v !== focusNode) {
       const sp = new URLSearchParams(searchParams)
       if (v) sp.set('node', v)
@@ -1404,27 +1357,12 @@ export default function MonitorPage() {
   // Run29-B：点击失败原因行 → 关键词框设为该错误摘要（前 40 字符）并滚动到列表区；再点取消。
   // 联动选中态以完整 error 文本为键；关键词被手动修改（与摘要不一致）即视为用户接管，取消高亮。
   const [activeErrFilter, setActiveErrFilter] = useState<string | null>(null)
-  const toggleErrorFilter = useCallback(
-    (e: StatsErrorItem) => {
-      const kw = e.error.slice(0, 40)
-      if (activeErrFilter === e.error) {
-        setActiveErrFilter(null)
-        setKeyword('')
-      } else {
-        setActiveErrFilter(e.error)
-        setKeyword(kw)
-        // 滚动到运行历史筛选区（关键词输入框处，等效用户手动输入）
-        document.querySelector('[data-testid="run28e-keyword"]')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      }
-    },
-    [activeErrFilter]
-  )
   useEffect(() => {
     if (activeErrFilter && keyword !== activeErrFilter.slice(0, 40)) {
       setActiveErrFilter(null)
     }
   }, [keyword, activeErrFilter])
-  const [page, setPage] = useState(1)
+  const [paging, setPaging] = useState({ key: '', page: 1 })
   // Run20-F：运行历史表头排序（默认时间倒序=现状；随组件挂载重置，不持久化）
   const [sortKey, setSortKey] = useState<SortKey>('time')
   const [sortDir, setSortDir] = useState<SortDir>('desc')
@@ -1480,7 +1418,7 @@ export default function MonitorPage() {
   // Run27-B：批量删除——确认弹窗列出影响面（选中行快照），执行后按 {deleted, skipped} 精确反馈
   const [batchDeleteTargets, setBatchDeleteTargets] = useState<FlowRun[] | null>(null)
   const [batchDeleting, setBatchDeleting] = useState(false)
-  // Run27-B：条件清理（筛选后「清理筛选结果」）——仅 status 筛选生效时出现
+  // Run27-B：条件清理（筛选后「按状态清理全部历史」）——仅 status 筛选生效时出现
   const [filterClearing, setFilterClearing] = useState(false)
   const [filterClearOpen, setFilterClearOpen] = useState(false)
 
@@ -1505,7 +1443,7 @@ export default function MonitorPage() {
   // M2：来源过滤参数（WebhookDialog「查看调用记录」携带 source=webhook，与 flow_id 组合直达）
   const focusSource = useMemo(() => {
     const v = searchParams.get('source')
-    return v && ['open', 'debug', 'schedule', 'webhook'].includes(v) ? v : ''
+    return v && Object.keys(SOURCE_LABEL).includes(v) ? v : ''
   }, [searchParams])
 
   // Run28-A：状态过滤参数（工作台「今日失败运行」卡片携带 status=error 直达失败筛选）
@@ -1531,11 +1469,8 @@ export default function MonitorPage() {
   useEffect(() => {
     if (focusStatus) setStatusFilter(focusStatus)
   }, [focusStatus])
-  // Run58-D：?node= 预置节点过滤（本卡过滤在「列表数据源」层：changeNodeDrill 同步
-  // ref + state + 显式重拉 + URL；URL 预置时 v===focusNode 跳过 URL 写入保留原地址）
   useEffect(() => {
-    if (focusNode) changeNodeDrill(focusNode)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (focusNode) setNodeDrillState(focusNode)
   }, [focusNode])
 
   /** 手动改流程筛选：状态为准并清除 URL 里的 flow_id，避免 banner 与筛选不一致 */
@@ -1573,36 +1508,87 @@ export default function MonitorPage() {
     setKeyFilter(v)
   }
 
+  const hasFilters = !!(flowFilter || statusFilter || sourceFilter || keyFilter || debouncedKeyword.trim() || nodeDrill)
+  const filters = useMemo(() => ({
+    ...windowParams,
+    flowId: Number(flowFilter) || undefined,
+    apiKeyId: Number(keyFilter) || undefined,
+    status: statusFilter || undefined,
+    source: sourceFilter || undefined,
+    q: debouncedKeyword.trim() || undefined,
+    nodeLabel: nodeDrill || undefined,
+    sort: SORT_COLUMNS[sortKey],
+    order: sortDir,
+  }), [windowParams, flowFilter, keyFilter, statusFilter, sourceFilter, debouncedKeyword, nodeDrill, sortKey, sortDir])
+  const filterKey = JSON.stringify(filters)
+  const page = paging.key === filterKey ? paging.page : 1
+  const setPage = useCallback((n: number) => setPaging({ key: filterKey, page: n }), [filterKey])
+  const resetFilters = () => {
+    setFlowFilter('')
+    setStatusFilter('')
+    setSourceFilter('')
+    setKeyFilter('')
+    setKeyword('')
+    setDebouncedKeyword('')
+    setNodeDrillState('')
+    setActiveErrFilter(null)
+    const next = new URLSearchParams(searchParams)
+    for (const key of ['flow_id', 'source', 'status', 'node']) next.delete(key)
+    setSearchParams(next, { replace: true })
+  }
+
+  // 总览的最近 20 条与默认历史首页相同。只合并当前请求，不跨窗口或跨登录缓存记录。
+  const firstPage = useMemo(() => {
+    let pending: ReturnType<typeof runsApi.list> | undefined
+    return () => {
+      pending ??= runsApi.list({ ...windowParams, sort: 'created_at', order: 'desc', limit: PAGE_SIZE })
+        .finally(() => { pending = undefined })
+      return pending
+    }
+  }, [windowParams])
+  const listRequest = useRef(0)
   const loadRuns = useCallback(async () => {
+    const request = ++listRequest.current
     setRunsLoading(true)
     setRunsError('')
     try {
-      // Run58-D：节点钻取激活时传 node_label（数据源层过滤——列表前端过滤无法匹配
-      // node_outputs，故复用后端 list_runs node_label 参数；无 node 过滤时行为不变）
-      const r = await runsApi.list({ limit: 500, nodeLabel: nodeDrillRef.current || undefined })
+      const r = page === 1 && !hasFilters && sortKey === 'time' && sortDir === 'desc'
+        ? await firstPage()
+        : await runsApi.list({ ...filters, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE })
+      if (request !== listRequest.current) return
+      const last = Math.max(1, Math.ceil(r.total / PAGE_SIZE))
+      if (page > last) {
+        setPage(last)
+        return
+      }
       setRuns(r.items)
-      setRunsTotal(r.total ?? r.items.length)
+      setRunsTotal(r.total)
+      setSelectedIds((ids) => ids.size
+        ? new Set(r.items.filter((r) => ids.has(r.id)).map((r) => r.id))
+        : ids)
     } catch (e: any) {
-      setRunsError(e.message || '加载失败')
+      if (request === listRequest.current) setRunsError(e.message || '运行历史加载失败')
     } finally {
-      setRunsLoading(false)
+      if (request === listRequest.current) setRunsLoading(false)
     }
-  }, [])
+  }, [filters, firstPage, hasFilters, page, setPage, sortDir, sortKey])
 
+  const overviewRequest = useRef(0)
   const load = useCallback(async () => {
-    try {
-      setError('')
-      setRecentError('')
-      const [d, runs] = await Promise.all([statsApi.overview(windowDays), runsApi.list({ limit: 20 })])
-      setData(d)
-      setRecent(runs.items ?? [])
-    } catch (e: any) {
-      // F6：非法 days 后端 422 → 明确提示（正常路径已被前端校验拦截，此为兜底）
-      setError(e?.status === 422 ? '统计窗口参数不合法：仅支持 1 / 7 / 14 / 30 / 90 天，请调整日期范围。' : e.message)
-    } finally {
-      setLoading(false)
-    }
-  }, [windowDays])
+    const request = ++overviewRequest.current
+    setError('')
+    setRecentError('')
+    // 其中一个接口失败时仍保留另一个可用区域。
+    const [overview, history] = await Promise.allSettled([
+      statsApi.overview(windowDays, dateRange), firstPage(),
+    ])
+    if (request !== overviewRequest.current) return
+    if (overview.status === 'fulfilled') setData(overview.value)
+    else setError(overview.reason?.message || '统计加载失败')
+    if (history.status === 'fulfilled') setRecent(history.value.items)
+    else setRecentError(history.reason?.message || '最近运行加载失败')
+    setLoading(false)
+  }, [windowDays, dateRange, firstPage])
 
   /** W5：导出当前筛选窗口（近 7/30 天或自定义）的运行记录为 CSV。循环拉全量，上限 10000 条。 */
   const [exporting, setExporting] = useState(false)
@@ -1611,19 +1597,21 @@ export default function MonitorPage() {
     setExporting(true)
     try {
       const rows: FlowRun[] = []
+      let total = 0
       let offset = 0
       for (;;) {
-        const page = await runsApi.list({ limit: EXPORT_PAGE, offset, days: windowDays })
+        const page = await runsApi.list({ ...filters, limit: EXPORT_PAGE, offset })
+        total = page.total
         const items = (page.items ?? []) as FlowRun[]
         rows.push(...items)
-        if (items.length < EXPORT_PAGE || rows.length >= EXPORT_MAX_ROWS) break
+        if (items.length < EXPORT_PAGE || rows.length >= Math.min(total, EXPORT_MAX_ROWS)) break
         offset += EXPORT_PAGE
       }
       if (rows.length === 0) {
         toast.info('无数据可导出')
         return
       }
-      const truncated = rows.length > EXPORT_MAX_ROWS
+      const truncated = total > EXPORT_MAX_ROWS
       const csv = buildCsv(rows.slice(0, EXPORT_MAX_ROWS))
       const now = new Date()
       const filename = `runs_${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}_${pad2(now.getHours())}${pad2(now.getMinutes())}.csv`
@@ -1643,53 +1631,44 @@ export default function MonitorPage() {
     } finally {
       setExporting(false)
     }
-  }, [windowDays, exporting])
+  }, [filters, exporting])
 
-  /** F6：切换窗口 —— 预设直接改天数；自定义首次进入预填「近 7 天」日期便于微调。 */
-  const handleRangeChange = useCallback(
-    (v: '7' | '30' | 'custom') => {
-      setRangeMode(v)
-      if (v === '7') setWindowDays(7)
-      else if (v === '30') setWindowDays(30)
-      else if (!customStart || !customEnd) {
-        const end = new Date()
-        const start = new Date()
-        start.setDate(start.getDate() - 6)
-        setCustomStart(toDateInput(start))
-        setCustomEnd(toDateInput(end))
-      }
-    },
-    [customStart, customEnd]
-  )
+  const handleRangeChange = (v: '1' | '7' | '30' | 'custom') => {
+    setRangeMode(v)
+    if (v !== 'custom') {
+      const next = new URLSearchParams(searchParams)
+      next.set('days', v)
+      next.delete('start_date')
+      next.delete('end_date')
+      setSearchParams(next, { replace: true })
+      setWindowDays(Number(v))
+      setDateRange(undefined)
+    } else if (!customStart || !customEnd) {
+      setCustomStart(shanghaiDate(1 - windowDays))
+      setCustomEnd(shanghaiDate())
+    }
+  }
 
-  /** F6：应用自定义日期区间 → 换算成 days 白名单值（1/7/14/30/90，上限 90 天）。 */
-  const applyCustom = useCallback(() => {
-    if (!customStart || !customEnd) {
-      toast.error('请先选择开始和结束日期')
+  const applyCustom = () => {
+    const start = Date.parse(customStart)
+    const end = Date.parse(customEnd)
+    if (!customStart || !customEnd || !Number.isFinite(start) || !Number.isFinite(end)) {
+      toast.error('请选择开始和结束日期')
       return
     }
-    const s = new Date(`${customStart}T00:00:00`)
-    const e = new Date(`${customEnd}T00:00:00`)
-    if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) {
-      toast.error('日期格式无效')
+    const n = (end - start) / 86400000 + 1
+    if (n < 1 || n > 90) {
+      toast.error(n < 1 ? '结束日期不能早于开始日期' : '每次最多可查看连续 90 天')
       return
     }
-    if (e < s) {
-      toast.error('结束日期不能早于开始日期')
-      return
-    }
-    const n = Math.round((e.getTime() - s.getTime()) / 86400000) + 1
-    if (n > 90) {
-      toast.error(`自定义范围最多 90 天（当前 ${n} 天），请缩短日期区间`)
-      return
-    }
-    if (!ALLOWED_DAYS.includes(n)) {
-      toast.error(`仅支持 ${ALLOWED_DAYS.join(' / ')} 天窗口（当前 ${n} 天），请调整日期`)
-      return
-    }
+    const next = new URLSearchParams(searchParams)
+    next.delete('days')
+    next.set('start_date', customStart)
+    next.set('end_date', customEnd)
+    setSearchParams(next, { replace: true })
+    setDateRange({ startDate: customStart, endDate: customEnd })
     setWindowDays(n)
-    toast.success(`已应用自定义范围 ${customStart} ~ ${customEnd}（${n} 天）`)
-  }, [customStart, customEnd])
+  }
 
   // I1 SSE：运行完成/失败事件即时触发刷新（免 30s 轮询）；SSE 断开时降级轮询兜底
   const [sseLive, setSseLive] = useState(false)
@@ -1704,64 +1683,98 @@ export default function MonitorPage() {
 
   useEffect(() => {
     setLoading(true)
-    load()
-    loadRuns()
+    setData(null)
+    setRecent(null)
+    void load()
+    return () => { overviewRequest.current++ }
+  }, [load])
+
+  useEffect(() => {
+    setRuns(null)
+    setRunsTotal(0)
+    setSelectedIds(new Set())
+    void loadRuns()
+    return () => { listRequest.current++ }
+  }, [loadRuns])
+
+  // 翻一页或输入关键词无需重建推送连接，也不影响其余图表。
+  const refreshRef = useRef(refresh)
+  useEffect(() => { refreshRef.current = refresh }, [refresh])
+  useEffect(() => {
+    let scheduled: number | undefined
     const dispose = connectSse(
       (e) => {
-        // L2：run.started（开始执行）/ run.cancelled（被取消）同样即时刷新
-        if (
-          e.type === 'run.completed' ||
-          e.type === 'run.failed' ||
-          e.type === 'run.started' ||
-          e.type === 'run.cancelled'
-        )
-          refresh()
+        if (!['run.started', 'run.completed', 'run.failed', 'run.cancelled'].includes(e.type)) return
+        if (scheduled !== undefined) return
+        scheduled = window.setTimeout(() => {
+          scheduled = undefined
+          refreshRef.current()
+        }, 450)
       },
       { onStatusChange: (s) => setSseLive(s === 'open') },
     )
-    return dispose
-  }, [load, loadRuns, refresh])
+    return () => {
+      window.clearTimeout(scheduled)
+      dispose()
+    }
+  }, [])
 
-  // 降级轮询：仅 SSE 断开/重连中时每 30s 兜底刷新（连接正常时不启动，避免双刷）
   useEffect(() => {
     if (sseLive) return
-    const t = setInterval(refresh, 30000)
-    return () => clearInterval(t)
-  }, [sseLive, refresh])
+    const t = window.setInterval(() => refreshRef.current(), 30000)
+    return () => window.clearInterval(t)
+  }, [sseLive])
 
   // 流程名映射（运行历史表格展示用）
   useEffect(() => {
     flowApi
-      .list()
-      .then((f: any[]) => setFlows(f.map((x) => ({ id: x.id, name: x.name }))))
+      .choices()
+      .then(setFlows)
       .catch(() => {})
   }, [])
 
   // Run51-C：Key 列表（运行历史按 Key 筛选下拉选项；空列表 = 无 Key，控件隐藏）
   useEffect(() => {
-    apiKeyApi
-      .list()
-      .then((ks) => setKeys(ks.map((k) => ({ id: k.id, name: k.name }))))
+    apiKeyApi.choices()
+      .then(setKeys)
       .catch(() => {})
   }, [])
 
   /** S2：打开单次运行详情抽屉（先用列表摘要渲染，再拉完整快照） */
-  const openRunDetail = useCallback(async (r: FlowRun) => {
+  const openRunDetail = useCallback(async (r: FlowRun | number) => {
     const reqId = ++runDetailReqRef.current
     setRunDetailLoading(true)
     setRunDetailError('')
-    setRunDetail(r)
+    setRunDetail(typeof r === 'number' ? null : r)
     try {
-      const full = await runsApi.get(r.id)
+      const full = await runsApi.get(typeof r === 'number' ? r : r.id)
       if (runDetailReqRef.current !== reqId) return // 已关闭/已被新请求取代：丢弃过期响应
       setRunDetail(full)
     } catch (e: any) {
       if (runDetailReqRef.current !== reqId) return
-      setRunDetailError(e.message || '加载失败')
+      if (typeof r === 'number') toast.error(e.message || '无法打开该次运行')
+      else setRunDetailError(e.message || '加载失败')
     } finally {
       if (runDetailReqRef.current === reqId) setRunDetailLoading(false)
     }
   }, [])
+
+  // 工作台点开某一条运行时按编号直接读取，不能依赖当前日期或首屏列表是否包含该行。
+  const handledRunLink = useRef('')
+  useEffect(() => {
+    const raw = searchParams.get('run_id')
+    if (raw === null) {
+      handledRunLink.current = ''
+      return
+    }
+    if (handledRunLink.current === raw) return
+    handledRunLink.current = raw
+    const next = new URLSearchParams(searchParams)
+    next.delete('run_id')
+    setSearchParams(next, { replace: true })
+    if (/^[1-9][0-9]*$/.test(raw) && Number.isSafeInteger(Number(raw))) void openRunDetail(Number(raw))
+    else toast.error('运行编号无效，请从工作台重新打开')
+  }, [searchParams, setSearchParams, openRunDetail])
 
   const s = useMemo(() => data?.summary, [data])
   const navigate = useNavigate()
@@ -1770,84 +1783,9 @@ export default function MonitorPage() {
     [focusFlowId, data]
   )
 
-  // 统计窗口起点（与 stats overview 的 window_start 对齐，运行历史按此过滤）
-  // window_start 是后端按 Asia/Shanghai 自然日算出的 naive 日期，前端按「本地日期
-  // 零点」解析即与用户日历一致（此处非服务端时刻串，不走 parseServerTime）。
-  const windowStartMs = useMemo(() => {
-    if (!data?.window_start) return 0
-    const d = new Date(`${data.window_start}T00:00:00`)
-    return Number.isFinite(d.getTime()) ? d.getTime() : 0
-  }, [data])
-
-  const filteredRuns = useMemo(() => {
-    if (!runs) return []
-    // Run28-E：关键词——error 文本或流程名，大小写不敏感（与后端 q 参数口径一致；防抖值生效）
-    const kw = debouncedKeyword.trim().toLowerCase()
-    return runs.filter((r) => {
-      if (kw && !(r.error || '').toLowerCase().includes(kw) && !(r.flow_name || '').toLowerCase().includes(kw)) return false
-      if (statusFilter && r.status !== statusFilter) return false
-      if (sourceFilter && r.source !== sourceFilter) return false
-      if (flowFilter && String(r.flow_id) !== flowFilter) return false
-      // Run51-C：api_key_id 非空即 Key 鉴权的 open 运行——选中某 Key 后仅保留该 Key 触发的调用
-      if (keyFilter && r.api_key_id !== Number(keyFilter)) return false
-      // r.created_at 为服务端 naive UTC 时刻串，须按 UTC 解析后再与本地零点比较
-      if (windowStartMs && r.created_at) {
-        const t = parseServerTime(r.created_at)
-        if (t && t.getTime() < windowStartMs) return false
-      }
-      return true
-    })
-  }, [runs, debouncedKeyword, statusFilter, sourceFilter, flowFilter, keyFilter, windowStartMs])
-
-  // Run20-F：排序作用于筛选后的全量数据，再分页（时间按 created_at、流程按名称、耗时/行数按数值）
-  const sortedRuns = useMemo(() => {
-    const arr = [...filteredRuns]
-    const dir = sortDir === 'asc' ? 1 : -1
-    arr.sort((a, b) => {
-      let cmp = 0
-      switch (sortKey) {
-        case 'time': {
-          const ta = parseServerTime(a.created_at)?.getTime() ?? 0
-          const tb = parseServerTime(b.created_at)?.getTime() ?? 0
-          cmp = ta - tb
-          break
-        }
-        case 'flow': {
-          const na = a.flow_name ?? ''
-          const nb = b.flow_name ?? ''
-          cmp = na.localeCompare(nb, 'zh') || (a.flow_id ?? 0) - (b.flow_id ?? 0)
-          break
-        }
-        case 'duration':
-          // Run31-C：NULL 恒排最后（不受方向影响），与后端 sort=duration_ms 兜底口径一致
-          {
-            const da = a.duration_ms
-            const db = b.duration_ms
-            const na = da == null
-            const nb = db == null
-            if (na || nb) return na && nb ? 0 : na ? 1 : -1
-            cmp = da - db
-          }
-          break
-        case 'rows':
-          {
-            const ra = a.row_count
-            const rb = b.row_count
-            const na = ra == null
-            const nb = rb == null
-            if (na || nb) return na && nb ? 0 : na ? 1 : -1
-            cmp = ra - rb
-          }
-          break
-      }
-      return cmp * dir
-    })
-    return arr
-  }, [filteredRuns, sortKey, sortDir])
-
-  const totalPages = Math.max(1, Math.ceil(sortedRuns.length / PAGE_SIZE))
+  const totalPages = Math.max(1, Math.ceil(runsTotal / PAGE_SIZE))
   const safePage = Math.min(page, totalPages)
-  const pageItems = useMemo(() => sortedRuns.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE), [sortedRuns, safePage])
+  const pageItems = useMemo(() => runs ?? [], [runs])
 
   // Run21-E：当前页多选（不做跨页记忆——翻页/改筛选/改排序即清空选中）
   const pageAllSelected = pageItems.length > 0 && selectedIds.size === pageItems.length
@@ -1865,14 +1803,6 @@ export default function MonitorPage() {
     () => pageItems.filter((r) => selectedIds.has(r.id) && isRerunnable(r)).length,
     [pageItems, selectedIds]
   )
-
-  useEffect(() => {
-    setSelectedIds(new Set())
-  }, [page, statusFilter, sourceFilter, flowFilter, keyFilter, debouncedKeyword, windowDays, sortKey, sortDir])
-
-  useEffect(() => {
-    setPage(1)
-  }, [statusFilter, sourceFilter, flowFilter, keyFilter, debouncedKeyword, windowDays, sortKey, sortDir])
 
   const flowNameMap = useMemo(() => new Map(flows.map((f) => [f.id, f.name])), [flows])
 
@@ -1898,18 +1828,12 @@ export default function MonitorPage() {
   }
 
   const openDiff = async (run: FlowRun) => {
-    const prev = runs?.find((r) => r.id < run.id && r.has_snapshot)
     setDiffFor(run)
     setDiff(null)
     setDiffError('')
     setDiffLoading(true)
-    if (!prev) {
-      setDiffError('没有更早的、带有结果快照的运行可对比')
-      setDiffLoading(false)
-      return
-    }
     try {
-      const d = await runsApi.diff(run.id, prev.id)
+      const d = await runsApi.diff(run.id)
       setDiff(d)
     } catch (e: any) {
       setDiffError(e.message || '对比失败')
@@ -2054,15 +1978,13 @@ export default function MonitorPage() {
       toast.success(`已删除 ${r.deleted} 条运行记录${skippedText}`)
       setBatchDeleteTargets(null)
       setSelectedIds(new Set())
-      loadRuns()
-      load()
-      loadTrend()
+      refresh()
     } catch (e: any) {
       toast.error(`批量删除失败：${e.message || '网络错误'}`)
     } finally {
       setBatchDeleting(false)
     }
-  }, [batchDeleteTargets, batchDeleting, loadRuns, load, loadTrend])
+  }, [batchDeleteTargets, batchDeleting, refresh])
 
   /** Run27-B：条件清理——按当前状态筛选删除全部历史（全量，不受本页/窗口限制），确认后执行 */
   const doFilterClear = useCallback(async () => {
@@ -2073,15 +1995,13 @@ export default function MonitorPage() {
       toast.success(r.deleted > 0 ? `已清理 ${r.deleted} 条「${STATUS_LABEL[statusFilter] ?? statusFilter}」运行记录` : '没有符合筛选条件的运行记录')
       setFilterClearOpen(false)
       setSelectedIds(new Set())
-      loadRuns()
-      load()
-      loadTrend()
+      refresh()
     } catch (e: any) {
       toast.error(`清理失败：${e.message || '网络错误'}`)
     } finally {
       setFilterClearing(false)
     }
-  }, [statusFilter, filterClearing, loadRuns, load, loadTrend])
+  }, [statusFilter, filterClearing, refresh])
 
   /** H1：删除单条运行记录（确认弹窗 → 调接口 → 刷新列表与统计） */
   const doDeleteRun = useCallback(async () => {
@@ -2091,15 +2011,13 @@ export default function MonitorPage() {
       await runsApi.remove(deletingRun.id)
       toast.success(`已删除运行记录 #${deletingRun.id}`)
       setDeletingRun(null)
-      loadRuns()
-      load()
-      loadTrend()
+      refresh()
     } catch (e: any) {
       toast.error(e.status === 403 ? '无权删除该运行记录' : `删除失败：${e.message}`)
     } finally {
       setDeleting(false)
     }
-  }, [deletingRun, loadRuns, load, loadTrend])
+  }, [deletingRun, refresh])
 
   /** H1：批量清理运行历史——保留最近 N 条（可选早于某日期），二次确认后执行并展示删除数量 */
   const doCleanup = useCallback(async () => {
@@ -2116,71 +2034,75 @@ export default function MonitorPage() {
       toast.success(deleted > 0 ? `已清理 ${deleted} 条运行记录` : '没有需要清理的运行记录')
       setCleanupOpen(false)
       setCleanupStep('form')
-      loadRuns()
-      load()
-      loadTrend()
+      refresh()
     } catch (e: any) {
       toast.error(`清理失败：${e.message}`)
     } finally {
       setCleaning(false)
     }
-  }, [cleanupKeep, cleanupBefore, loadRuns, load, loadTrend])
+  }, [cleanupKeep, cleanupBefore, refresh])
 
-  // D4：监控页无数据 → 引导去试运行
-  if (data && s && s.runs === 0) {
-    return (
-      <div className="mx-auto max-w-6xl p-6">
-        <div className="page-head">
-          <div>
-            <h1 className="text-lg font-bold text-[var(--text)]">运行监控</h1>
-            <p className="mb-0 mt-0.5 text-xs text-[var(--text-3)]">
-              聚合运行历史（开放端口 / 试运行 / 定时任务），按 Asia/Shanghai 自然日统计；每 30 秒自动刷新。
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <button onClick={exportCsv} className="btn btn-ghost px-3" disabled={exporting || loading}>
-              {exporting ? '导出中…' : '导出 CSV'}
-            </button>
-            <RangeSwitcher
-              rangeMode={rangeMode}
-              customStart={customStart}
-              customEnd={customEnd}
-              onRangeChange={handleRangeChange}
-              onStartChange={setCustomStart}
-              onEndChange={setCustomEnd}
-              onApply={applyCustom}
-            />
-          </div>
-        </div>
-        <div className="mt-4">
-          <EmptyState
-            title="还没有运行记录"
-            description="去「流程」页点「试运行」跑一次，或发布流程后调用开放端口，统计图表会实时出现在这里。"
-            action={
-              <button onClick={() => navigate('/flows')} className="btn btn-primary">
-                去试运行
-              </button>
-            }
-          />
-        </div>
-      </div>
-    )
+  const historyRef = useRef<HTMLDivElement>(null)
+  const jumpToHistory = () => historyRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+
+  const initialDrill = useRef(['flow_id', 'source', 'node', 'status'].some((key) => searchParams.has(key)))
+  // 图表展示整个可见范围。钻取时同步到该图实际日期，清除与这组运行无关的旧筛选。
+  const showChartRuns = ({ flowId, source, node, error, period = 'window' }: {
+    flowId?: number; source?: string; node?: string; error?: string; period?: ChartPeriod
+  }) => {
+    const next = new URLSearchParams(searchParams)
+    for (const key of ['status', 'source', 'node', 'flow_id']) next.delete(key)
+    if (period !== 'window') {
+      next.set('days', period)
+      next.delete('start_date')
+      next.delete('end_date')
+      setWindowDays(Number(period))
+      setDateRange(undefined)
+      setRangeMode(period)
+    }
+    if (flowId) next.set('flow_id', String(flowId))
+    if (source) next.set('source', source)
+    if (node) next.set('node', node)
+    if (node || error) next.set('status', 'error')
+    setFlowFilter(flowId ? String(flowId) : '')
+    setSourceFilter(source ?? '')
+    setStatusFilter(node || error ? 'error' : '')
+    setNodeDrillState(node ?? '')
+    setKeyFilter('')
+    setKeyword(error?.slice(0, 40) ?? '')
+    setDebouncedKeyword(error?.slice(0, 40) ?? '')
+    setActiveErrFilter(error ?? null)
+    setPaging({ key: '', page: 1 })
+    setSearchParams(next, { replace: true })
+    // 切换日期时上方的总览会重新加载，等它占位稳定后再滚动。
+    if (period !== 'window' && (dateRange || Number(period) !== windowDays)) initialDrill.current = true
+    else requestAnimationFrame(jumpToHistory)
   }
+
+  useEffect(() => {
+    if (!initialDrill.current || !hasFilters || loading || runsLoading || !historyRef.current) return
+    if (data && (data.days !== windowDays || (dateRange && data.window_start !== dateRange.startDate))) return
+    initialDrill.current = false
+    historyRef.current.scrollIntoView({ block: 'start' })
+  }, [loading, runsLoading, hasFilters, data, windowDays, dateRange])
 
   /* M2：桌面/手机共享主体（统计卡+图表卡+最近运行+历史列表）——两个页面外壳渲染同一份 */
   const monitorSharedBody = (
     <>
+      {rangeMode === 'custom' && (
+        <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-(--text-2)">
+          <span>当前统计、运行历史及导出 · {windowLabel}（上海时间）</span>
+          {(dateRange?.startDate !== customStart || dateRange?.endDate !== customEnd) && (
+            <span className="text-(--text-warn)">新日期尚未应用</span>
+          )}
+        </div>
+      )}
       {focusFlowId && (
         <div className="card mb-3 mt-3 flex flex-wrap items-center gap-2 border-[var(--accent)]/40 p-3 text-[12px]">
-          <span className="font-medium text-[var(--text-info)]">正在查看流程 #{focusFlowId} 的运行趋势</span>
+          <span className="font-medium text-[var(--text-info)]">运行历史已筛选流程 #{focusFlowId}，总览统计包含全部可见流程</span>
           {focusedFlow && <span className="text-[var(--text-2)]">· {focusedFlow.flow_name}</span>}
           <button
-            onClick={() => {
-              setSearchParams({})
-              setFlowFilter('')
-              setSourceFilter('')
-              setKeyFilter('')
-            }}
+            onClick={() => changeFlowFilter('')}
             className="ml-auto rounded-md border border-[var(--border)] bg-[var(--bg2)] px-2.5 py-1 text-[11px] text-[var(--text)]"
           >
             清除聚焦
@@ -2208,7 +2130,12 @@ export default function MonitorPage() {
                 label="总运行次数"
                 target={s.runs}
                 format={(v) => String(Math.round(v))}
-                sub={`成功 ${s.success} · 失败 ${s.failed}`}
+                sub={[
+                  s.rate_limited ? `限流 ${s.rate_limited}` : '',
+                  `成功 ${s.success}`, `失败 ${s.failed - (s.cancelled ?? 0)}`,
+                  s.cancelled ? `已取消 ${s.cancelled}` : '',
+                  s.running ? `运行中 ${s.running}` : '',
+                ].filter(Boolean).join(' · ')}
                 icon={<IcActivity />}
                 gradient="from-[#3b82f6]/30 to-[#1d4ed8]/10 text-[var(--text-info)]"
               />
@@ -2226,7 +2153,7 @@ export default function MonitorPage() {
                 label="平均耗时"
                 target={s.avg_duration_ms}
                 format={(v) => fmtMs(Math.round(v))}
-                sub="窗口内全部运行均值"
+                sub="已结束运行的平均用时"
                 icon={<IcClock />}
                 gradient="from-[#8b5cf6]/30 to-[#6d28d9]/10 text-[var(--text-violet)]"
                 tone="blue"
@@ -2242,44 +2169,36 @@ export default function MonitorPage() {
               />
             </div>
 
-            {/* J4：运行趋势（近 7/30 天 SVG 迷你柱状图，独立窗口；删除/清理运行后随刷新同步减少） */}
-            {trend === null ? (
-              <div className="card mt-4 p-4">
-                <SkeletonBlock className="h-3.5 w-24" />
-                <SkeletonBlock className="mt-4 h-36 w-full" />
-              </div>
-            ) : (
-              <TrendCard days={trendDays} onDaysChange={setTrendDays} items={trend} />
-            )}
+            <TrendCard days={trendDays} onDaysChange={setTrendDays} items={trend} problem={trendError} />
 
-            {/* Run29-B：失败原因 Top（error 文本分组聚合；点击行联动关键词筛选，再点取消） */}
-            <ErrorTopCard
-              days={errTopDays}
-              onDaysChange={setErrTopDays}
-              items={errTop}
-              activeError={activeErrFilter}
-              onToggle={toggleErrorFilter}
-            />
-
-            {/* Run57-B：节点失败分布（node_outputs 跨运行聚合 Top10；独立 7/30 天窗口，与趋势卡同款不联动）
-                Run58-D：行内「查看失败运行」→ 预置 node_label 过滤直达失败运行列表 + 滚动定位 */}
-            <NodeFailuresCard
-              days={nodeFailDays}
-              onDaysChange={setNodeFailDays}
-              items={nodeFailures}
-              onViewRuns={(label) => {
-                changeNodeDrill(label)
-                // 滚动到运行历史筛选区（提示条处；等效用户手动筛选后聚焦列表）
-                document
-                  .querySelector('[data-testid="run58d-node-banner"]')
-                  ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-              }}
-            />
-
-            {/* Run59-E：耗时分布（6 档耗时区间横向柱状图；独立 7/30 天窗口，与其余卡不联动；
-                30s+ 档标红警示，柱内数字=次数+百分比） */}
+            <div className="grid grid-cols-1 gap-x-4 xl:grid-cols-2">
+              <ErrorTopCard
+                days={errTopDays}
+                problem={errProblem}
+                onDaysChange={setErrTopDays}
+                items={errTop}
+                activeError={activeErrFilter}
+                onToggle={item => {
+                  if (activeErrFilter === item.error) {
+                    setKeyword('')
+                    setDebouncedKeyword('')
+                    setActiveErrFilter(null)
+                  } else {
+                    showChartRuns({ error: item.error, period: errTopDays })
+                  }
+                }}
+              />
+              <NodeFailuresCard
+                days={nodeFailDays}
+                problem={nodeProblem}
+                onDaysChange={setNodeFailDays}
+                items={nodeFailures}
+                onViewRuns={node => showChartRuns({ node, period: nodeFailDays })}
+              />
+            </div>
             <DurationDistributionCard
               days={durationDistDays}
+              problem={durationProblem}
               onDaysChange={setDurationDistDays}
               data={durationDist}
             />
@@ -2289,11 +2208,7 @@ export default function MonitorPage() {
               <div className="card p-4">
                 <div className="mb-3 flex items-center justify-between">
                   <div className="text-[13px] font-medium text-[var(--text)]">按天运行量</div>
-                  <div className="flex items-center gap-3 text-[10px] text-[var(--text-3)]">
-                    <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.ok }} />成功</span>
-                    <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.fail }} />失败</span>
-                    <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.limit }} />限流</span>
-                  </div>
+                  <StatusLegend cancelled={s.cancelled} />
                 </div>
                 <DailyRunsChart daily={data.daily} />
               </div>
@@ -2307,13 +2222,10 @@ export default function MonitorPage() {
               {/* Top 流程 */}
               <div className="card p-4">
                 <div className="mb-3 flex items-center justify-between">
-                  <div className="text-[13px] font-medium text-[var(--text)]">Top 流程（调用量 / 失败数）</div>
-                  <div className="flex items-center gap-3 text-[10px] text-[var(--text-3)]">
-                    <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.ok }} />成功</span>
-                    <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.fail }} />失败</span>
-                  </div>
+                  <div className="text-[13px] font-medium text-[var(--text)]">运行最多的流程</div>
+                  <StatusLegend cancelled={s.cancelled} />
                 </div>
-                <TopFlowsChart flows={data.top_flows} highlightId={focusFlowId} />
+                <TopFlowsChart flows={data.top_flows} highlightId={Number(flowFilter)} onPick={id => showChartRuns({ flowId: id })} />
               </div>
 
               {/* Run58-E：来源分布——每来源次数 + 占比 + 状态混色（ok 绿/失败红/限流黄），
@@ -2321,13 +2233,9 @@ export default function MonitorPage() {
               <div className="card p-4" data-testid="run58e-source-card">
                 <div className="mb-3 flex items-center justify-between">
                   <div className="text-[13px] font-medium text-[var(--text)]">来源分布</div>
-                  <div className="flex items-center gap-3 text-[10px] text-[var(--text-3)]">
-                    <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.ok }} />成功</span>
-                    <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.fail }} />失败</span>
-                    <span className="flex items-center gap-1"><i className="inline-block h-2 w-2 rounded-[2px]" style={{ background: C.limit }} />限流</span>
-                  </div>
+                  <StatusLegend cancelled={s.cancelled} running={s.running} />
                 </div>
-                <SourcesChart sources={data.sources} />
+                <SourcesChart sources={data.sources} onPick={source => showChartRuns({ source })} />
               </div>
             </div>
 
@@ -2405,7 +2313,7 @@ export default function MonitorPage() {
             </div>
 
             <div className="mt-3 text-right text-[10px] text-[var(--text-3)]">
-              统计窗口：{data.window_start} ~ {data.window_end}
+              上海时间 · {data.window_start} 至 {data.window_end}
             </div>
           </>
       )}
@@ -2414,9 +2322,14 @@ export default function MonitorPage() {
       <div className={`card mt-4 overflow-clip rounded-[14px] ${motionClasses.slideUp}`}>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
           <div>
-            <div className="text-[13px] font-medium text-[var(--text)]">运行历史</div>
+            <div ref={historyRef} className="flex scroll-mt-5 items-center gap-3 text-[14px] font-semibold text-(--text)">
+              运行历史
+              {hasFilters && (
+                <button type="button" className="text-[12px] font-medium text-(--text-info) hover:underline" onClick={resetFilters}>清除筛选</button>
+              )}
+            </div>
             <div className="mt-0.5 text-[11px] text-[var(--text-3)]">
-              共 {runsTotal} 条{runsTotal > 500 && ' · 仅展示最近 500 条'}，与上方统计窗口（{windowDays} 天）对齐
+              {runsLoading ? '正在获取记录…' : `共 ${runsTotal} 条`} · {windowLabel} · 上海时间
             </div>
           </div>
           {/* Run58-D：节点钻取提示条——「查看失败运行」切入后显示当前 node_label 过滤 + 清除按钮
@@ -2451,8 +2364,8 @@ export default function MonitorPage() {
             <div className="w-32">
               <Select
                 value={sourceFilter}
-                options={['', 'open', 'debug', 'schedule', 'webhook']}
-                optionLabels={{ '': '全部来源', open: '开放端口', debug: '试运行', schedule: '定时任务', webhook: 'Webhook' }}
+                options={['', ...Object.keys(SOURCE_LABEL)]}
+                optionLabels={{ '': '全部来源', ...SOURCE_LABEL }}
                 onChange={(v) => changeSourceFilter(String(v))}
               />
             </div>
@@ -2494,6 +2407,7 @@ export default function MonitorPage() {
                 data-testid="run28e-keyword"
                 className={`input w-44 pl-7 ${keyword ? 'pr-7' : ''}`}
                 placeholder="关键词（错误信息/流程名）…"
+                maxLength={128}
                 value={keyword}
                 onChange={(e) => setKeyword(e.target.value)}
               />
@@ -2521,7 +2435,7 @@ export default function MonitorPage() {
                 title={`删除全部「${STATUS_LABEL[statusFilter] ?? statusFilter}」状态的运行记录（全量历史，不受当前窗口/分页限制，不可恢复）`}
                 data-testid="btn-clear-filter"
               >
-                清理筛选结果
+                按状态清理全部历史
               </button>
             )}
           </div>
@@ -2574,24 +2488,21 @@ export default function MonitorPage() {
           <div className="p-4">
             <LoadError compact message={`运行历史加载失败：${runsError}`} onRetry={loadRuns} />
           </div>
-        ) : filteredRuns.length === 0 ? (
+        ) : pageItems.length === 0 ? (
           <div className="p-4">
             <EmptyState
               bare
               compact
               title="没有符合条件的运行记录"
               description={
-                runs?.length
-                  ? '试试放宽筛选条件，或切换到「近 30 天」窗口。'
+                hasFilters
+                  ? '可以清除筛选条件，或查看其他日期。'
                   : '窗口内还没有运行记录。去「流程」页试运行，或发布后调用开放端口，记录会出现在这里。'
               }
               action={
-                runs?.length ? (
+                hasFilters ? (
                   <button
-                    onClick={() => {
-                      setFlowFilter('')
-                      setRangeMode('7')
-                    }}
+                    onClick={resetFilters}
                     className="btn"
                   >
                     清除筛选
@@ -2619,7 +2530,7 @@ export default function MonitorPage() {
             ))}
             <div className="mt-3 flex items-center justify-between gap-2 px-1">
               <span className="text-[11px] text-[var(--text-3)]">
-                共 {filteredRuns.length} 条 · 第 {safePage} / {totalPages} 页
+                共 {runsTotal} 条 · 第 {safePage} / {totalPages} 页
               </span>
               <Pager page={safePage} totalPages={totalPages} onPage={setPage} />
             </div>
@@ -2786,7 +2697,7 @@ export default function MonitorPage() {
               </table>
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] px-4 py-2.5">
                 <span className="text-[11px] text-[var(--text-3)]">
-                  共 {filteredRuns.length} 条 · 第 {safePage} / {totalPages} 页
+                  共 {runsTotal} 条 · 第 {safePage} / {totalPages} 页
                 </span>
                 <Pager page={safePage} totalPages={totalPages} onPage={setPage} />
               </div>
@@ -2815,7 +2726,7 @@ export default function MonitorPage() {
               </button>
               <button
                 onClick={exportCsv}
-                disabled={exporting || loading}
+                disabled={exporting || loading || keyword !== debouncedKeyword}
                 className="flex h-9 items-center rounded-full px-2.5 text-[15px] text-[var(--text-2)] transition-colors active:bg-[var(--bg-hover)]"
                 aria-label="导出 CSV"
                 title="导出 CSV"
@@ -2861,8 +2772,8 @@ export default function MonitorPage() {
             <div className="w-[112px]">
               <Select
                 value={sourceFilter}
-                options={['', 'open', 'debug', 'schedule', 'webhook']}
-                optionLabels={{ '': '全部来源', open: '开放端口', debug: '试运行', schedule: '定时任务', webhook: 'Webhook' }}
+                options={['', ...Object.keys(SOURCE_LABEL)]}
+                optionLabels={{ '': '全部来源', ...SOURCE_LABEL }}
                 onChange={(v) => changeSourceFilter(String(v))}
               />
             </div>
@@ -2881,7 +2792,7 @@ export default function MonitorPage() {
                 className="btn h-9 px-2.5 text-[11px] !border-[var(--danger)]/50 !text-[var(--danger)]"
                 data-testid="btn-clear-filter"
               >
-                清理筛选结果
+                按状态清理全部历史
               </button>
             )}
           </div>
@@ -2901,6 +2812,7 @@ export default function MonitorPage() {
               data-testid="run28e-keyword"
               className="input h-11 w-full pl-8 pr-9 text-[16px]"
               placeholder="关键词（错误信息/流程名）…"
+              maxLength={128}
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
             />
@@ -2994,6 +2906,11 @@ export default function MonitorPage() {
         )}
 
         {/* S2：单次运行详情抽屉（右侧滑出，遮罩点击/Esc 关闭；L5 重跑成功后刷新列表） */}
+        {runDetailLoading && !runDetail && (
+          <Modal title="运行详情" onClose={() => { runDetailReqRef.current++; setRunDetailLoading(false) }}>
+            <div className="py-4 text-sm text-(--text-2)" role="status">正在读取该次运行的详情…</div>
+          </Modal>
+        )}
         {runDetail && (
           <RunDetailDrawer
             run={runDetail}
@@ -3003,11 +2920,13 @@ export default function MonitorPage() {
             onClose={() => {
               // Run44-A：先使在途 openRunDetail 请求失效（Esc/遮罩关闭时响应可能尚未落地）
               runDetailReqRef.current++
+              setRunDetailLoading(false)
               setRunDetail(null)
             }}
             onCancelled={() => {
               // L2：抽屉里取消成功后关闭抽屉并刷新（SSE/轮询双路径兜底）
               runDetailReqRef.current++
+              setRunDetailLoading(false)
               setRunDetail(null)
               refresh()
             }}
@@ -3164,14 +3083,14 @@ export default function MonitorPage() {
         {/* Run27-B：条件清理确认弹窗——按当前状态筛选删除全部历史 */}
         {filterClearOpen && statusFilter && (
           <ConfirmDialog
-            title="清理筛选结果"
+            title="按状态清理全部历史"
             danger
             confirmText="确认清理"
             message={
               <>
                 将删除全部「<span className="font-medium">{STATUS_LABEL[statusFilter] ?? statusFilter}</span>」
-                状态的运行记录（全量历史，不受当前窗口 / 分页限制），
-                此操作不可恢复，运行详情 / 结果快照 / 节点输出将一并删除。
+                状态的历史运行。<strong>日期、流程、来源、Key、节点和关键词都不会限制删除范围。</strong>
+                运行详情、快照和节点输出也会永久删除。只清理部分记录时，请取消并勾选对应行。
               </>
             }
             onConfirm={doFilterClear}
@@ -3256,15 +3175,16 @@ export default function MonitorPage() {
           <div>
             <h1 className="text-lg font-bold text-[var(--text)]">运行监控</h1>
             <p className="mb-0 mt-0.5 text-xs text-[var(--text-3)]">
-              聚合运行历史（开放端口 / 试运行 / 定时任务），按 Asia/Shanghai 自然日统计；每 30 秒自动刷新。
+              {windowLabel} · 上海时间 · {sseLive ? '实时更新' : '每 30 秒刷新'}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className="btn" onClick={jumpToHistory}>查看运行历史</button>
             <button onClick={refresh} className="btn btn-ghost px-3" disabled={loading}>
               {loading ? '刷新中…' : '刷新'}
             </button>
-            <button onClick={exportCsv} className="btn btn-ghost px-3" disabled={exporting || loading}>
-              {exporting ? '导出中…' : '导出 CSV'}
+            <button onClick={exportCsv} className="btn btn-ghost px-3" disabled={exporting || loading || keyword !== debouncedKeyword}>
+              {exporting ? '导出中…' : hasFilters ? '导出筛选结果' : '导出 CSV'}
             </button>
             <button
               onClick={() => {

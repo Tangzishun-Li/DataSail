@@ -1,3 +1,4 @@
+import { SOURCE_LABEL } from '../lib/runLabels'
 import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import EmptyState from './EmptyState'
@@ -26,14 +27,6 @@ import { ConfirmDialog, Menu, Modal } from './ui'
  * L5：运行有参数快照时提供「重新运行」——确认弹窗预览参数（脱敏），
  *   调 POST /api/runs/{id}/rerun 以最新已发布版本重跑，toast 新运行 id 并通知列表刷新。
  */
-const SOURCE_LABEL: Record<string, string> = {
-  open: '开放端口',
-  debug: '试运行',
-  schedule: '定时任务',
-  webhook: 'Webhook',
-  rerun: '重新运行',
-}
-
 const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms} ms`)
 
 function StatusBadge({ status }: { status: FlowRun['status'] }) {
