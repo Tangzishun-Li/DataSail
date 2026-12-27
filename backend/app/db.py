@@ -38,7 +38,10 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False
 def configure(url: str | None = None):
     """运行时切换元数据库（测试用）。重建 engine 与 SessionLocal。"""
     global engine, SessionLocal
-    engine = build_engine(url)
+    # 先建立新引擎，再释放旧连接池占用的 SQLite 文件句柄。
+    next_engine = build_engine(url)
+    engine.dispose()
+    engine = next_engine
     SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 

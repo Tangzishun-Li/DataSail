@@ -115,28 +115,20 @@ def test_duplicate_password_not_copied(client, meta_db_path):
     assert row[1] is None and row[2] is None  # 副本默认未测试
 
 
-def test_duplicate_health_state_not_copied(client):
+def test_duplicate_health_state_not_copied(client, tmp_path):
     """源数据源测试过（健康状态落库）→ 副本仍为未测试。"""
     token = _login(client)
-    db_path = "/tmp/run31f_test_health.db"
-    conn = sqlite3.connect(db_path)
-    conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
-    conn.commit()
+    db_path = str(tmp_path / "health.db")
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
     conn.close()
-    try:
-        ds = _create(client, token, name="健康库", db_type="sqlite", options={"path": db_path})
-        r = client.post(f"/api/datasources/{ds['id']}/test", headers=_auth(token))
-        assert r.status_code == 200, r.text
+    ds = _create(client, token, name="健康库", db_type="sqlite", options={"path": db_path})
+    r = client.post(f"/api/datasources/{ds['id']}/test", headers=_auth(token))
+    assert r.status_code == 200, r.text
 
-        copy = _dup(client, token, ds["id"]).json()
-        assert copy["last_tested_at"] is None
-        assert copy["last_test_ok"] is None
-    finally:
-        import os
-
-        for p in (db_path, db_path + "-wal", db_path + "-shm"):
-            if os.path.exists(p):
-                os.remove(p)
+    copy = _dup(client, token, ds["id"]).json()
+    assert copy["last_tested_at"] is None
+    assert copy["last_test_ok"] is None
 
 
 def test_duplicate_name_override(client):

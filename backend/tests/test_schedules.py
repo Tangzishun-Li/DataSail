@@ -800,8 +800,8 @@ def _month_ym(dt=None) -> str:
 
 def _shift_month(ym: str, delta: int) -> str:
     y, m = int(ym[:4]), int(ym[5:7])
-    d = datetime(y, m + delta, 1)
-    return f"{d.year:04d}-{d.month:02d}"
+    year_delta, month = divmod(m - 1 + delta, 12)
+    return f"{y + year_delta:04d}-{month + 1:02d}"
 
 
 def test_calendar_aggregates_month_only_and_success_count(client, external_db):

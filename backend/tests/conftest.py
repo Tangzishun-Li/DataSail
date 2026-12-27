@@ -8,9 +8,12 @@ import tempfile
 import pytest
 from sqlalchemy import create_engine
 
-# W11：测试期日志落盘重定向到临时目录（setup_logging 在 app.main 导入时执行），
-# 避免测试运行污染仓库 backend/logs/。个别测试可再覆盖该环境变量并重配。
-os.environ.setdefault("DATASAIL_LOG_DIR", tempfile.mkdtemp(prefix="datasail-test-logs-"))
+# 集成测试只使用临时目录和内存限流，避免读写正在开发的工作区及 Redis。
+_test_data = tempfile.TemporaryDirectory(prefix="datasail-tests-", ignore_cleanup_errors=True)
+os.environ["DATASAIL_DATA_DIR"] = _test_data.name
+os.environ["DATASAIL_DATABASE_URL"] = f"sqlite:///{_test_data.name}/tests.db"
+os.environ["DATASAIL_LOG_DIR"] = os.path.join(_test_data.name, "logs")
+os.environ["DATASAIL_REDIS_URL"] = ""
 
 from app.engine import Engine
 

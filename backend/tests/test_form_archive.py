@@ -6,7 +6,8 @@
 from __future__ import annotations
 
 import json
-import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -90,10 +91,13 @@ def _create_response(client, form_id, share_token=None, answers=None):
         db.commit()
 
 
+def _cutoff():
+    """Keep the boundary between today's replies and the 30/60-day-old fixtures."""
+    return (datetime.now(timezone.utc) - timedelta(days=10)).date().isoformat()
+
+
 def _create_old_response(client, form_id, days_ago=60):
     """创建一个 N 天前的回复。"""
-    from datetime import datetime, timezone, timedelta
-
     from app.db import SessionLocal
     from app.models.forms import FormResponse
 
@@ -125,7 +129,7 @@ def test_archive_responses(client):
     # 归档 10 天前的数据
     r = client.post(
         f"/api/forms/{form_id}/archive",
-        json={"date_before": "2026-08-01"},
+        json={"date_before": _cutoff()},
         headers=headers,
     )
     assert r.status_code == 200, r.text
@@ -146,7 +150,7 @@ def test_archive_excludes_from_responses(client):
     # 归档旧数据
     r = client.post(
         f"/api/forms/{form_id}/archive",
-        json={"date_before": "2026-08-01"},
+        json={"date_before": _cutoff()},
         headers=headers,
     )
     assert r.status_code == 200
@@ -168,7 +172,7 @@ def test_archive_file_format(client):
 
     r = client.post(
         f"/api/forms/{form_id}/archive",
-        json={"date_before": "2026-08-01"},
+        json={"date_before": _cutoff()},
         headers=headers,
     )
     assert r.status_code == 200
@@ -193,7 +197,7 @@ def test_list_archives(client):
     # 先归档
     client.post(
         f"/api/forms/{form_id}/archive",
-        json={"date_before": "2026-08-01"},
+        json={"date_before": _cutoff()},
         headers=headers,
     )
 
@@ -215,10 +219,10 @@ def test_delete_archive(client):
     # 归档
     r = client.post(
         f"/api/forms/{form_id}/archive",
-        json={"date_before": "2026-08-01"},
+        json={"date_before": _cutoff()},
         headers=headers,
     )
-    filename = r.json()["file_path"].split("/")[-1]
+    filename = Path(r.json()["file_path"]).name
 
     # 删除
     r = client.delete(f"/api/forms/{form_id}/archives/{filename}", headers=headers)
@@ -239,7 +243,7 @@ def test_archive_with_cleanup(client):
 
     r = client.post(
         f"/api/forms/{form_id}/archive",
-        json={"date_before": "2026-08-01", "cleanup": True},
+        json={"date_before": _cutoff(), "cleanup": True},
         headers=headers,
     )
     assert r.status_code == 200
@@ -263,7 +267,7 @@ def test_archive_no_old_data(client):
 
     r = client.post(
         f"/api/forms/{form_id}/archive",
-        json={"date_before": "2026-08-01"},
+        json={"date_before": _cutoff()},
         headers=headers,
     )
     assert r.status_code == 200

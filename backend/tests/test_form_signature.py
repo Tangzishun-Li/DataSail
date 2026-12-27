@@ -4,20 +4,18 @@
   - signature 必填校验（空值拒绝）
   - signature 格式校验（非 data URL 拒绝）
   - signature 文件存储测试
-使用 TestClient + 内存 SQLite。
+使用 TestClient 和独立的临时 SQLite 文件。
 """
 from __future__ import annotations
 
 import base64
-import os
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from app.db import Base, get_db
+from app import db as db_module
 from app.main import app
 from app.models.forms import Form, FormFile, FormResponse, FormShare
 from app.share import hash_token, make_share_token
@@ -34,37 +32,25 @@ _MINIMAL_PNG_DATA_URL = f"data:image/png;base64,{_MINIMAL_PNG_B64}"
 
 
 @pytest.fixture()
-def db_session(tmp_path):
-    """创建临时 SQLite 数据库 + Session。"""
-    engine = create_engine(
-        f"sqlite:///{tmp_path}/test_form_signature.db",
-        connect_args={"check_same_thread": False},
-    )
-    from app import models  # noqa: F401
-
-    Base.metadata.create_all(bind=engine)
-    with Session(engine) as session:
+def db_session(tmp_path, monkeypatch):
+    """初始化独立数据库和管理员，签名文件也只写到本测试的临时目录。"""
+    monkeypatch.setattr("app.routers.forms.DATA_DIR", tmp_path)
+    db_module.configure(f"sqlite:///{tmp_path / 'test_form_signature.db'}")
+    db_module.init_db()
+    with db_module.SessionLocal() as session:
         yield session
+    db_module.engine.dispose()
 
 
 @pytest.fixture()
 def client(db_session: Session):
-    """创建 TestClient 并覆盖数据库依赖。"""
-    def _override_get_db():
-        yield db_session
-
-    app.dependency_overrides[get_db] = _override_get_db
-    with TestClient(app) as c:
-        yield c
-    app.dependency_overrides.clear()
+    return TestClient(app)
 
 
 def _login(client: TestClient) -> str:
-    """以 admin 登录获取 token。"""
     r = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
-    if r.status_code == 200:
-        return r.json()["access_token"]
-    return ""
+    assert r.status_code == 200, r.text
+    return r.json()["access_token"]
 
 
 def _auth(token: str) -> dict:
@@ -223,8 +209,6 @@ class TestSignatureUpload:
     def test_upload_signature_png(self, db_session: Session, client: TestClient):
         """上传 PNG 签名图片。"""
         token = _login(client)
-        if not token:
-            pytest.skip("无法登录")
 
         # 创建表单（通过 API）
         headers = _auth(token)
@@ -233,12 +217,11 @@ class TestSignatureUpload:
             json={
                 "name": "sig_upload_test",
                 "title": "签名上传测试",
-                "definition": {"fields": [], "layout": {}},
+                "definition": {"fields": [{"id": "f_sig", "type": "signature", "label": "签名"}]},
             },
             headers=headers,
         )
-        if r.status_code != 201:
-            pytest.skip(f"创建表单失败: {r.status_code}")
+        assert r.status_code == 201, r.text
         form_id = r.json()["id"]
 
         resp = client.post(
@@ -251,6 +234,7 @@ class TestSignatureUpload:
         assert "file_id" in data
         assert data["field_id"] == "f_sig"
         assert "file_path" in data
+        assert Path(data["file_path"]).read_bytes() == _MINIMAL_PNG
 
         # 验证 form_files 记录
         file_rec = db_session.query(FormFile).filter(FormFile.id == data["file_id"]).first()
@@ -261,8 +245,6 @@ class TestSignatureUpload:
     def test_upload_signature_invalid_format(self, db_session: Session, client: TestClient):
         """上传非法格式应被拒绝。"""
         token = _login(client)
-        if not token:
-            pytest.skip("无法登录")
 
         headers = _auth(token)
         r = client.post(
@@ -270,12 +252,11 @@ class TestSignatureUpload:
             json={
                 "name": "sig_upload_bad_test",
                 "title": "签名非法格式测试",
-                "definition": {"fields": [], "layout": {}},
+                "definition": {"fields": [{"id": "f_sig", "type": "signature", "label": "签名"}]},
             },
             headers=headers,
         )
-        if r.status_code != 201:
-            pytest.skip(f"创建表单失败: {r.status_code}")
+        assert r.status_code == 201, r.text
         form_id = r.json()["id"]
 
         resp = client.post(
@@ -289,8 +270,6 @@ class TestSignatureUpload:
     def test_upload_signature_form_not_found(self, db_session: Session, client: TestClient):
         """表单不存在应返回 404。"""
         token = _login(client)
-        if not token:
-            pytest.skip("无法登录")
 
         resp = client.post(
             "/api/forms/99999/upload-signature",

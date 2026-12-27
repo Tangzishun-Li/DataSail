@@ -16,7 +16,7 @@ from unittest.mock import patch, MagicMock
 
 import pytest
 from sqlalchemy import create_engine
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.db import Base
 
@@ -31,8 +31,11 @@ def db(tmp_path):
     from app import models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
-    with Session(engine) as session:
-        yield session
+    try:
+        with Session(engine) as session:
+            yield session
+    finally:
+        engine.dispose()
 
 
 @pytest.fixture()
@@ -592,165 +595,113 @@ def test_field_mapping_applied_in_sync(db, sample_form):
 
 # ── 调度器 ──
 
-import tempfile
-from contextlib import contextmanager
-from pathlib import Path
+@pytest.fixture()
+def tick_sessions(db, monkeypatch):
+    """Use the test engine for the scheduler without reconfiguring the global database."""
+    factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+    monkeypatch.setattr("app.db.SessionLocal", factory)
+    return factory
 
 
-def _setup_tick_db(tmp_path: Path):
-    """为 tick 测试创建独立数据库并配置 app.db。"""
-    from app import db as db_module
-    url = f"sqlite:///{tmp_path}/test_tick_form_sync.db"
-    db_module.configure(url)
-    from app import models  # noqa: F401
-    db_module.Base.metadata.create_all(bind=db_module.engine)
-    # 保存原始 SessionLocal 引用（避免 patch 后递归）
-    db_module._orig_session_local = db_module.SessionLocal
-    return db_module
-
-
-def _make_tick_session(db_module):
-    """创建 tick 测试用的 session context manager。"""
-    original = db_module._orig_session_local
-    @contextmanager
-    def _session_ctx():
-        with original() as db:
-            yield db
-    return _session_ctx
-
-
-def test_tick_form_sync_no_configs():
+def test_tick_form_sync_no_configs(tick_sessions):
     """无同步配置时 tick 不执行。"""
-    import tempfile
-    from contextlib import contextmanager
-    from pathlib import Path
+    from app.scheduler import tick_form_sync
 
-    with tempfile.TemporaryDirectory() as tmp:
-        db_module = _setup_tick_db(Path(tmp))
-        from app.scheduler import tick_form_sync
-        from unittest.mock import patch
-
-        with patch("app.db.SessionLocal", _make_tick_session(db_module)):
-            result = tick_form_sync()
-        assert result == {"executed": []}
+    result = tick_form_sync()
+    assert result == {"executed": []}
 
 
-def test_tick_form_sync_due():
+def test_tick_form_sync_due(tick_sessions):
     """到期同步配置被执行。"""
-    import tempfile
-    from contextlib import contextmanager
-    from pathlib import Path
-    from unittest.mock import patch, MagicMock
+    from app.models.form_sync import FormSyncConfig
+    from app.models.forms import Form, FormResponse, _now
 
-    with tempfile.TemporaryDirectory() as tmp:
-        db_module = _setup_tick_db(Path(tmp))
+    with tick_sessions() as db:
+        form = Form(name="tick_test", title="T", definition={"fields": [], "layout": {}})
+        db.add(form)
+        db.commit()
+        db.refresh(form)
 
-        from app.models.form_sync import FormSyncConfig, FormSyncLog
-        from app.models.forms import Form, FormResponse, _now
+        r1 = FormResponse(form_id=form.id, answers={"name": "A"}, created_at=_now())
+        db.add(r1)
+        db.commit()
 
-        with db_module.SessionLocal() as db:
-            form = Form(name="tick_test", title="T", definition={"fields": [], "layout": {}})
-            db.add(form)
-            db.commit()
-            db.refresh(form)
+        cfg = FormSyncConfig(
+            form_id=form.id,
+            platform="feishu",
+            config_json={"app_token": "t", "table_id": "t", "app_id": "a", "app_secret": "s"},
+            sync_interval_minutes=15,
+            enabled=1,
+            last_synced_at=None,
+        )
+        db.add(cfg)
+        db.commit()
 
-            r1 = FormResponse(form_id=form.id, answers={"name": "A"}, created_at=_now())
-            db.add(r1)
-            db.commit()
+    from app.scheduler import tick_form_sync
 
-            cfg = FormSyncConfig(
-                form_id=form.id,
-                platform="feishu",
-                config_json={"app_token": "t", "table_id": "t", "app_id": "a", "app_secret": "s"},
-                sync_interval_minutes=15,
-                enabled=1,
-                last_synced_at=None,
-            )
-            db.add(cfg)
-            db.commit()
+    with patch("app.services.form_sync_service.FeishuSyncer.sync") as mock:
+        mock.return_value = MagicMock(success=True, record_count=1, error=None, duration_ms=100)
+        result = tick_form_sync()
 
-        from app.scheduler import tick_form_sync
-
-        with patch("app.db.SessionLocal", _make_tick_session(db_module)):
-            with patch("app.services.form_sync_service.FeishuSyncer.sync") as mock:
-                mock.return_value = MagicMock(success=True, record_count=1, error=None, duration_ms=100)
-                result = tick_form_sync()
-
-        assert len(result["executed"]) == 1
-        assert result["executed"][0]["form_id"] == form.id
-        assert result["executed"][0]["status"] == "success"
+    assert len(result["executed"]) == 1
+    assert result["executed"][0]["form_id"] == form.id
+    assert result["executed"][0]["status"] == "success"
 
 
-def test_tick_form_sync_not_due():
+def test_tick_form_sync_not_due(tick_sessions):
     """未到期同步配置不执行。"""
-    import tempfile
-    from contextlib import contextmanager
-    from pathlib import Path
+    from app.models.form_sync import FormSyncConfig, _now
+    from app.models.forms import Form
 
-    with tempfile.TemporaryDirectory() as tmp:
-        db_module = _setup_tick_db(Path(tmp))
+    with tick_sessions() as db:
+        form = Form(name="tick_test2", title="T", definition={"fields": [], "layout": {}})
+        db.add(form)
+        db.commit()
+        db.refresh(form)
 
-        from app.models.form_sync import FormSyncConfig, _now
-        from app.models.forms import Form
+        cfg = FormSyncConfig(
+            form_id=form.id,
+            platform="feishu",
+            config_json={},
+            sync_interval_minutes=15,
+            enabled=1,
+            last_synced_at=_now(),
+        )
+        db.add(cfg)
+        db.commit()
 
-        with db_module.SessionLocal() as db:
-            form = Form(name="tick_test2", title="T", definition={"fields": [], "layout": {}})
-            db.add(form)
-            db.commit()
-            db.refresh(form)
+    from app.scheduler import tick_form_sync
 
-            cfg = FormSyncConfig(
-                form_id=form.id,
-                platform="feishu",
-                config_json={},
-                sync_interval_minutes=15,
-                enabled=1,
-                last_synced_at=_now(),
-            )
-            db.add(cfg)
-            db.commit()
+    result = tick_form_sync()
 
-        from app.scheduler import tick_form_sync
-
-        with patch("app.db.SessionLocal", _make_tick_session(db_module)):
-            result = tick_form_sync()
-
-        assert result == {"executed": []}
+    assert result == {"executed": []}
 
 
-def test_tick_form_sync_disabled():
+def test_tick_form_sync_disabled(tick_sessions):
     """disabled 配置不执行。"""
-    import tempfile
-    from contextlib import contextmanager
-    from pathlib import Path
+    from app.models.form_sync import FormSyncConfig
+    from app.models.forms import Form
 
-    with tempfile.TemporaryDirectory() as tmp:
-        db_module = _setup_tick_db(Path(tmp))
+    with tick_sessions() as db:
+        form = Form(name="tick_test3", title="T", definition={"fields": [], "layout": {}})
+        db.add(form)
+        db.commit()
+        db.refresh(form)
 
-        from app.models.form_sync import FormSyncConfig
-        from app.models.forms import Form
+        cfg = FormSyncConfig(
+            form_id=form.id,
+            platform="feishu",
+            config_json={},
+            enabled=0,
+        )
+        db.add(cfg)
+        db.commit()
 
-        with db_module.SessionLocal() as db:
-            form = Form(name="tick_test3", title="T", definition={"fields": [], "layout": {}})
-            db.add(form)
-            db.commit()
-            db.refresh(form)
+    from app.scheduler import tick_form_sync
 
-            cfg = FormSyncConfig(
-                form_id=form.id,
-                platform="feishu",
-                config_json={},
-                enabled=0,
-            )
-            db.add(cfg)
-            db.commit()
+    result = tick_form_sync()
 
-        from app.scheduler import tick_form_sync
-
-        with patch("app.db.SessionLocal", _make_tick_session(db_module)):
-            result = tick_form_sync()
-
-        assert result == {"executed": []}
+    assert result == {"executed": []}
 
 
 # ── 平台校验 ──

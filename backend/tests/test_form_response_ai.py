@@ -19,6 +19,8 @@ P10-5 追加（ai-report 总结报告）：
 """
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
@@ -316,6 +318,9 @@ def test_ai_analysis_default_recent_50(client, auth_token, db_session):
     form = _seed_form(db)
     for i in range(55):
         _add_responses(db, form.id, [{"f_text": f"反馈{i}"}])
+    # 同一时刻写入时也必须能稳定取到最新 50 条。
+    db.query(FormResponse).filter_by(form_id=form.id).update({"created_at": datetime(2026, 1, 1)})
+    db.commit()
     _FakeClient.responses = [_FakeResponse(200, _completion(_json_dumps(AI_OK)))]
     r = client.post(
         f"/api/forms/{form.id}/responses/ai-analysis",
