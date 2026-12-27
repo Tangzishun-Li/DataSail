@@ -61,12 +61,27 @@ async function textsOf(el: React.ReactElement): Promise<string[]> {
   const texts: string[] = [];
   collectText(renderer.toJSON() as unknown as JsonNode, texts);
   await ReactTestRenderer.act(async () => {
-    renderer.unmount();
+    await ReactTestRenderer.act(async () => {
+      renderer.unmount();
+    });
   });
   return texts;
 }
 
 describe('App 壳（导航模拟器下的真实树）', () => {
+  // 此处验证的是无数据时的界面。使用确定的空响应，避免在组件卸载后继续重试真实服务器。
+  const originalFetch = globalThis.fetch;
+  beforeEach(() => {
+    globalThis.fetch = jest.fn(async () => ({
+      ok: false,
+      status: 404,
+      json: async () => ({detail: '暂无数据'}),
+    })) as unknown as typeof fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
   it('默认启动渲染品牌文案；bootstrap 完成后落在登录表单（默认无 token）', async () => {
     const texts = await textsOf(<App />);
     expect(texts).toContain('DataSail');
@@ -91,7 +106,9 @@ describe('App 壳（导航模拟器下的真实树）', () => {
     expect(joined).toContain('用户名');
     expect(joined).toContain('密码');
     expect(texts.some(t => t.includes('登'))).toBe(true); // 「登 录」按钮
-    renderer.unmount();
+    await ReactTestRenderer.act(async () => {
+      renderer.unmount();
+    });
   });
 
   it('authenticated 阶段渲染四 Tab：B1/C1 实屏（工作台宫格/监控 chips/流程域）+ 我的', async () => {
@@ -115,6 +132,8 @@ describe('App 壳（导航模拟器下的真实树）', () => {
     expect(joined).toContain('待处理通知');
     expect(joined).toContain('全部'); // 监控屏「全部」chip
     expect(joined).toContain('--'); // 四宫格空数据兜底（B1 验收项）
-    renderer.unmount();
+    await ReactTestRenderer.act(async () => {
+      renderer.unmount();
+    });
   });
 });

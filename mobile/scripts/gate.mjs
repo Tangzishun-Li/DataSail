@@ -1,28 +1,19 @@
 #!/usr/bin/env node
-/**
- * DataSail mobile 统一验收门禁（轨道文本 §五）：
- *   1) npx tsc --noEmit     类型零错误
- *   2) npx jest --silent    单测全绿
- * 任一步非零退出 → 整体 exit 1。后续所有执行卡与 INTEG 的统一入口。
- */
+// Check the locked local TypeScript and Jest installations on every platform.
 import {spawnSync} from 'node:child_process';
+import {createRequire} from 'node:module';
 import process from 'node:process';
 
-const steps = [
-  {name: 'tsc --noEmit', cmd: 'npx', args: ['tsc', '--noEmit']},
-  {name: 'jest --silent', cmd: 'npx', args: ['jest', '--silent']},
-];
-
-for (const step of steps) {
-  console.log(`[gate] > ${step.name}`);
-  const res = spawnSync(step.cmd, step.args, {
+const require = createRequire(import.meta.url);
+for (const [entry, ...args] of [
+  ['typescript/bin/tsc', '--noEmit'],
+  ['jest/bin/jest', '--silent', '--runInBand'],
+]) {
+  console.log(`[gate] > ${entry} ${args.join(' ')}`);
+  const result = spawnSync(process.execPath, [require.resolve(entry), ...args], {
     stdio: 'inherit',
-    shell: process.platform === 'win32',
   });
-  if (res.status !== 0) {
-    console.error(`[gate] FAIL ${step.name} (exit ${res.status})`);
-    process.exit(1);
-  }
+  if (result.error) throw result.error;
+  if (result.status !== 0) process.exit(result.status ?? 1);
 }
-
 console.log('[gate] PASS');
