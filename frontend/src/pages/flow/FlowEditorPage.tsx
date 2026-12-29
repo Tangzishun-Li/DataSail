@@ -12,12 +12,13 @@ import ShareDialog from '../../components/ShareDialog'
 import { CanvasSkeleton, LoadError, SkeletonBlock, TableSkeleton } from '../../components/Skeleton'
 import TemplatePickerModal from '../../components/TemplatePickerModal'
 import type { TemplatePick } from '../../components/TemplatePickerModal'
+import PublishReviewDialog from '../../components/PublishReviewDialog'
 import VersionHistoryModal from '../../components/VersionHistoryModal'
 import ReuseFileDialog, { ReuseFileContext, reusableFileNodes, type ReuseRequest } from '../../components/ReuseFileDialog'
 import { HistoricalIssueDialog, NodeIssueDetails, type IssueReview } from '../../components/NodeIssueDetails'
 import type { ImportConfig, SourceCell } from '../../lib/fileImport'
 import { ConfirmDialog, Modal, Segmented, Select, Toggle } from '../../components/ui'
-import { aiApi, ApiError, clearToken, dataSourceApi, downloadFileCompat, flowApi, openApiUrl, runsApi, scheduleApi, testcaseApi, webhookApi } from '../../api/client'
+import { aiApi, ApiError, clearToken, dataSourceApi, downloadFileCompat, flowApi, openApiUrl, runsApi, testcaseApi, webhookApi } from '../../api/client'
 import type { WebhookInfo, TestCaseRun } from '../../api/client'
 import RunDetailDrawer from '../../components/RunDetailDrawer'
 import AiExplainDialog from '../../components/AiExplainDialog'
@@ -225,10 +226,7 @@ function FlowEditor({ flowId }: { flowId: number }) {
   const [versionWriting, setVersionWriting] = useState(false)
   const versionWriteRef = useRef(false)
   const pendingSaves = useRef(0)
-  /* ---------- Run42-C：发布/回滚确认弹窗（版本说明可选，落 FlowVersion.note） ---------- */
-  const [publishConfirm, setPublishConfirm] = useState(false)
-  const [publishNote, setPublishNote] = useState('')
-  const [rollbackNote, setRollbackNote] = useState('')
+  const [publishConfirm, setPublishConfirm] = useState<{ draft?: FlowDSL; content: string } | null>(null)
   const fieldNotesRef = useRef(fieldNotes)
   fieldNotesRef.current = fieldNotes
   /* ---------- Run 13：测试用例集 / Webhook / 运行详情 ---------- */
@@ -695,7 +693,7 @@ function FlowEditor({ flowId }: { flowId: number }) {
   // F3：dirty 期间每次内容变化都重置 9s 定时器（停止编辑后才真正落库，中文输入法 composition 天然不打断）；
   // 手动/自动保存成功后 dirty=false → key 置空 → 清理未触发的定时器；组件卸载同理，不会在离开后落库
   // 比较期间固定已保存草稿。取消或失败后关闭版本历史，原本的未保存改动会继续自动保存。
-  const autoSaveKey = canWrite && !conflict && dirty && !versionsOpen && !reuseRequest ? snapshot() : ''
+  const autoSaveKey = canWrite && !conflict && dirty && !versionsOpen && !publishConfirm && !reuseRequest ? snapshot() : ''
   useEffect(() => {
     if (!autoSaveKey) return
     clearAutoSaveTimer()
@@ -756,28 +754,28 @@ function FlowEditor({ flowId }: { flowId: number }) {
     return () => window.removeEventListener('keydown', handler)
   }, [fullscreen])
 
-  const doPublish = async () => {
+  const doPublish = async (note?: string, expectedPlan?: string) => {
+    if (!publishConfirm || publishConfirm.content !== snapshot()) {
+      throw new Error('画布已有变化，请关闭预览，重新核对后再发布')
+    }
+    if (pendingSaves.current || runningRef.current || versionWriteRef.current || publishing) {
+      throw new Error('当前操作尚未完成，请稍后再试')
+    }
+    if (!canWrite || conflict) throw new Error('草稿已变化或当前账号无法发布，请重新打开流程')
     setPublishing(true)
     try {
-      // 运行前自动保存（用户要求：运行前提前保存）
-      await ensureSaved()
-      const r = await flowApi.publish(flowId, publishNote.trim() || undefined, revision.current)
-      setVersion(r.version)
-      setPublishInfo(r)
-      const vs = await flowApi.versions(flowId)
-      setVersions(vs ?? [])
-      flash(true, `已发布 ${r.version}（不影响旧版本 URL）`)
-      // N5：发布后检查是否有定时任务仍绑定旧版本 → 提示可到定时任务页更新
-      try {
-        const scheds = await scheduleApi.list()
-        const stale = scheds.filter((s) => s.flow_id === flowId && s.version !== r.version).length
-        if (stale > 0) toast.info(`仍有 ${stale} 个定时任务使用旧版本，可到定时任务页更新`)
-      } catch {
-        // 提示非关键，失败静默
-      }
-    } catch (err: any) {
+      if (dirtyRef.current) await save({ silent: true })
+      const result = await flowApi.publish(flowId, note, revision.current, expectedPlan)
+      setPublishConfirm(null)
+      setVersion(result.version)
+      setPublishInfo(result)
+      flash(true, `已发布 ${result.version}`)
+      void flowApi.versions(flowId).then((vs) => setVersions(vs ?? [])).catch(() => {
+        toast.error(`已发布 ${result.version}，版本列表未能刷新，请重新打开流程`)
+      })
+    } catch (err) {
       handleDraftWriteError(err)
-      flash(false, `发布失败：${err.message}`)
+      throw err
     } finally {
       setPublishing(false)
     }
@@ -801,7 +799,7 @@ function FlowEditor({ flowId }: { flowId: number }) {
 
   /** B1 体检：有错误 → 弹「体检结果」面板并中断；仅警告 → toast 提示不阻断；无问题 → 直接放行 */
   const checkOrProceed = (action: 'run' | 'publish', proceed: () => void) => {
-    if (!dsl || versionsOpen || versionWriteRef.current) return
+    if (!dsl || versionsOpen || publishConfirm || versionWriteRef.current) return
     const issues = checkFlowHealth(dsl, new Set(datasources.map((ds) => ds.id)))
     const errors = issues.filter((i) => i.severity === 'error')
     if (errors.length) {
@@ -833,10 +831,23 @@ function FlowEditor({ flowId }: { flowId: number }) {
     setHealthAction(null)
   }
 
-  /** Run42-C：发布前先弹确认框（版本说明可选）；体检有错误仍先拦截 */
+  const previewPublish = () => {
+    if (!dsl || publishConfirm || !canWrite || conflict || versionsOpen || reuseRequest) return
+    if (pendingSaves.current || runningRef.current || publishing || versionWriteRef.current) {
+      toast.info('请等当前操作完成后再打开发布预览')
+      return
+    }
+    if (mode === 'json' && jsonText !== JSON.stringify(dsl, null, 2)) {
+      toast.error('JSON 改动尚未应用，请先应用再发布')
+      return
+    }
+    clearAutoSaveTimer()
+    setPublishConfirm({ draft: dirty ? { ...dsl, field_notes: fieldNotes } : undefined, content: snapshot() })
+  }
+
   const publish = () => {
-    if (!canWrite || conflict || publishing || versionWriteRef.current) return
-    checkOrProceed('publish', () => setPublishConfirm(true))
+    if (!canWrite || conflict || publishing || publishConfirm || versionWriteRef.current) return
+    checkOrProceed('publish', previewPublish)
   }
 
   /** 体检面板「忽略并继续」：按用户意图强制放行 */
@@ -845,12 +856,13 @@ function FlowEditor({ flowId }: { flowId: number }) {
     setHealthIssues(null)
     setHealthAction(null)
     if (action === 'run') doRunDebug()
-    else if (action === 'publish') setPublishConfirm(true)
+    else if (action === 'publish') previewPublish()
   }
 
   /* ---------- 版本历史 ---------- */
 
   const openVersions = () => {
+    if (publishConfirm) return
     if (pendingSaves.current || runningRef.current || publishing || versionWriteRef.current) {
       toast.info('请等保存、试运行或发布完成后再打开版本历史')
       return
@@ -924,18 +936,13 @@ function FlowEditor({ flowId }: { flowId: number }) {
   }
 
   /** 回滚同时替换当前草稿并生成新的已发布版本。 */
-  const doRollback = async () => {
+  const doRollback = async (note?: string, expectedPlan?: string) => {
     const v = rollbackConfirm
-    setRollbackConfirm(null)
-    if (!v) return
+    if (!v || conflict) throw new Error('草稿已变化，请重新核对版本')
+    beginVersionWrite()
     try {
-      beginVersionWrite()
-    } catch (err: any) {
-      flash(false, err.message)
-      return
-    }
-    try {
-      const r = await flowApi.rollback(flowId, v, rollbackNote.trim() || undefined, revision.current)
+      const r = await flowApi.rollback(flowId, v, note, revision.current, expectedPlan)
+      setRollbackConfirm(null)
       revision.current = r.draft_revision
       setConflict(false)
       const prepared = prepareVersion(r.dsl)
@@ -959,7 +966,7 @@ function FlowEditor({ flowId }: { flowId: number }) {
       flash(true, `已恢复 ${v} 的内容，并发布为 ${r.version}。`)
     } catch (err: any) {
       handleDraftWriteError(err)
-      flash(false, `回滚失败：${err.message}`)
+      throw err
     } finally {
       endVersionWrite()
     }
@@ -1319,7 +1326,7 @@ function FlowEditor({ flowId }: { flowId: number }) {
     if (!dsl || dsl.nodes.length === 0) return
     const safeName = (name || '流程').replace(/[\\/:*?"<>|]/g, '_')
     try {
-      const r = await exportFlowImage(dsl, { title: name || '未命名流程', version, filename: `${safeName}_流程图` })
+      const r = await exportFlowImage(dsl, { title: name || '未命名流程', version, flows, filename: `${safeName}_流程图` })
       if (!r.svg) {
         flash(false, '画布为空，无法导出图片')
       } else if (r.png) {
@@ -2276,7 +2283,7 @@ function FlowEditor({ flowId }: { flowId: number }) {
                 >
                   复制
                 </button>
-                <span className="shrink-0 text-[var(--text-3)]">支持 GET · 分页(?page&page_size) · 大结果用 stream=1（超 1 万行截断，配合 CSV 导出全量） · CSV 导出(Accept: text/csv) · 图表(?format=chart)，详见「文档」</span>
+                <GuideLink topic="publish-call" title="查看接口调用指南" className="btn btn-ghost shrink-0">调用指南</GuideLink>
                 <button
                   onClick={() => setOpenDisableConfirm(true)}
                   disabled={openToggling}
@@ -2514,73 +2521,27 @@ function FlowEditor({ flowId }: { flowId: number }) {
         />
       )}
 
-      {/* Run42-C：发布确认（版本说明可选，落 FlowVersion.note → 版本历史可读） */}
       {publishConfirm && (
-        <ConfirmDialog
-          title="发布新版本？"
-          message={
-            <div className="space-y-2">
-              <p>
-                发布后可通过新版本地址调用。版本保存流程定义，引用的文件和数据库内容仍会随数据源更新。
-              </p>
-              <input
-                autoFocus
-                data-testid="run42c-publish-note"
-                className="input w-full"
-                placeholder="版本说明（可选），如：新增城市筛选规则"
-                maxLength={500}
-                value={publishNote}
-                onChange={(e) => setPublishNote(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    setPublishConfirm(false)
-                    doPublish()
-                  }
-                }}
-              />
-            </div>
-          }
-          confirmText="发布"
-          onConfirm={() => {
-            setPublishConfirm(false)
-            doPublish()
-          }}
-          onClose={() => {
-            setPublishConfirm(false)
-            setPublishNote('')
-          }}
+        <PublishReviewDialog
+          flowId={flowId}
+          flowName={name}
+          stagedDraft={publishConfirm.draft}
+          expectedRevision={revision.current}
+          onPreviewError={handleDraftWriteError}
+          onConfirm={doPublish}
+          onClose={() => setPublishConfirm(null)}
         />
       )}
 
-      {/* C4：回滚确认（回滚并立即发布；Run42-C 起版本说明可选，缺省服务端自动「回滚至 vX」） */}
       {rollbackConfirm && (
-        <ConfirmDialog
-          title="回滚并立即发布？"
-          message={
-            <div className="space-y-2">
-              <p>
-                将用 {rollbackConfirm} 的流程定义覆盖当前草稿，并立即发布为新版本。尚未发布的流程改动和未应用的 JSON 会被替换。
-              </p>
-              <p className="text-xs text-[var(--text-3)]">只想先编辑时，请取消并选择「恢复到草稿」。</p>
-              <input
-                data-testid="run42c-rollback-note"
-                className="input w-full"
-                placeholder="版本说明（可选），不填默认「回滚至 vX」"
-                maxLength={500}
-                value={rollbackNote}
-                onChange={(e) => setRollbackNote(e.target.value)}
-              />
-            </div>
-          }
-          confirmText="回滚并发布"
-          onConfirm={() => {
-            setRollbackConfirm(null)
-            doRollback()
-          }}
-          onClose={() => {
-            setRollbackConfirm(null)
-            setRollbackNote('')
-          }}
+        <PublishReviewDialog
+          flowId={flowId}
+          flowName={name}
+          sourceVersion={rollbackConfirm}
+          expectedRevision={revision.current}
+          onPreviewError={handleDraftWriteError}
+          onConfirm={doRollback}
+          onClose={() => setRollbackConfirm(null)}
         />
       )}
 
@@ -2588,9 +2549,6 @@ function FlowEditor({ flowId }: { flowId: number }) {
       {runsOpen && (
         <Modal title="调用记录" width={720} onClose={() => setRunsOpen(false)}>
           <div className="space-y-2">
-            <p className="text-xs text-[var(--text-3)]">
-              最近 50 次：开放端口调用（open）与试运行（debug）都会记录在这里。点击行查看单次详情：脱敏参数与响应预览（敏感键只显示 ******）。
-            </p>
             {runsError ? (
               <LoadError compact message={`调用记录加载失败：${runsError}`} onRetry={openRuns} />
             ) : runs === null ? (

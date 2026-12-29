@@ -147,7 +147,7 @@ function nodeSize(n: FlowNode): { w: number; h: number } {
 }
 
 /** 节点摘要行（纯字符串；与画布卡片正文同源） */
-function nodeSummary(n: FlowNode): string[] {
+function nodeSummary(n: FlowNode, flowName?: string): string[] {
   const cfg = n.config || {}
   switch (n.type) {
     case 'start':
@@ -193,7 +193,11 @@ function nodeSummary(n: FlowNode): string[] {
     case 'validate':
       return [`${(cfg.rules || []).length} 条规则 · ${cfg.mode === 'rows' ? '异常行' : '校验报告'}`]
     case 'subflow':
-      return [cfg.target_flow_id != null ? `引用流程 #${cfg.target_flow_id}` : '未选择流程']
+      if (cfg.target_flow_id == null) return ['未选择流程']
+      return [
+        flowName || `流程 #${cfg.target_flow_id}`,
+        cfg.target_version ? `固定 ${cfg.target_version}` : '跟随草稿',
+      ]
     case 'output':
       return [`${(cfg.fields || []).length ? `${(cfg.fields || []).length} 个输出字段` : '输出全部字段'}`]
     default:
@@ -203,7 +207,7 @@ function nodeSummary(n: FlowNode): string[] {
 
 /* ---------- 各元素 SVG 片段 ---------- */
 
-function nodeSvg(n: FlowNode, x: number, y: number, w: number, h: number): string {
+function nodeSvg(n: FlowNode, x: number, y: number, w: number, h: number, flowName?: string): string {
   const meta = NODE_META[n.type]
   const label = n.label || meta.label
 
@@ -235,7 +239,7 @@ function nodeSvg(n: FlowNode, x: number, y: number, w: number, h: number): strin
   parts.push(iconSvg(n.type, x + 10, y + 8, accent))
   parts.push(`<text x="${x + 42}" y="${y + 25}" font-size="13" font-weight="600" fill="${TEXT}">${esc(fit(label, w - 100, 13))}</text>`)
   parts.push(`<text x="${x + w - 10}" y="${y + 25}" font-size="10" fill="${TEXT_3}" text-anchor="end">${esc(meta.label)}</text>`)
-  nodeSummary(n)
+  nodeSummary(n, flowName)
     .slice(0, maxLines)
     .forEach((ln, i) => {
       parts.push(`<text x="${x + 12}" y="${y + headerH + 16 + i * 15}" font-size="11" fill="${TEXT_2}">${esc(fit(ln, w - 24, 11))}</text>`)
@@ -325,6 +329,8 @@ export interface FlowSvgOptions {
   title: string
   /** 当前版本号（右下角水印） */
   version?: string
+  /** 可见的子流程名称，不把显示名写入节点配置。 */
+  flows?: { id: number; name: string }[]
 }
 
 /** 空画布 / 全部节点被折叠分组隐藏时返回 null */
@@ -415,7 +421,11 @@ export function buildFlowSvg(dsl: FlowDSL, opts: FlowSvgOptions): string | null 
     if (!visibleIds.has(e.source) || !visibleIds.has(e.target)) continue
     parts.push(edgeSvg(e, byId))
   }
-  for (const p of placed) parts.push(nodeSvg(p.n, p.x, p.y, p.w, p.h))
+  const flowNames = new Map(opts.flows?.map(f => [f.id, f.name] as const))
+  for (const p of placed) {
+    const flowName = p.n.type === 'subflow' ? flowNames.get(Number(p.n.config?.target_flow_id)) : undefined
+    parts.push(nodeSvg(p.n, p.x, p.y, p.w, p.h, flowName))
+  }
   // 标题 + 版本水印
   parts.push(`<text x="${x0}" y="${y0 + 30}" font-size="17" font-weight="700" fill="${TEXT}">${esc(fit(opts.title || '未命名流程', W - 200, 17))}</text>`)
   parts.push(`<text x="${x0 + W}" y="${y0 + H - 20}" font-size="11" fill="${TEXT_3}" text-anchor="end">DataSail${opts.version ? ` · v${esc(opts.version)}` : ''}</text>`)

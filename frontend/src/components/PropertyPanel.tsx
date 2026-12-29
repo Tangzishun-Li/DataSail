@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Edge, Node } from '@xyflow/react'
-import { dataSourceApi, filesApi, flowApi } from '../api/client'
+import { ApiError, dataSourceApi, filesApi, flowApi, type VersionOptions } from '../api/client'
 import { NODE_META, NOTE_COLORS, NOTE_FONT_SIZES, NOTE_ICONS, NOTE_WIDTH_DEFAULT, clampNoteWidth } from '../types'
 import type { StartParam, TableSchema } from '../types'
 import type { RFNodeData } from '../lib/dsl'
@@ -36,7 +36,7 @@ interface Props extends NodeReviewProps {
   upstreamFields?: string[]
   /** C6：最近一次试运行结果缓存的各节点 schema（node_id → 字段列表），供 transform 字段选择器取上游字段 */
   schemasByNode?: Record<string, { name: string; type: string }[]>
-  /** B5：当前流程 id（子流程属性面板排除自身 / 已构成环的流程） */
+  /** 子流程不能引用自身，其他流程需区分草稿与发布版本的依赖。 */
   flowId?: number
   /** B5：流程列表（子流程属性面板下拉候选） */
   flows?: { id: number; name: string }[]
@@ -1888,12 +1888,6 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
   const cfg = useMemo(() => data?.config || {}, [data?.config])
   const [datasources, setDatasources] = useState<{ id: number; name: string; db_type: string; tags?: string[] }[]>([])
   const [datasourcesLoading, setDatasourcesLoading] = useState(true)
-  /* B5 子流程：流程列表（下拉候选）+ 引用黑名单（引用即成环，含自身） */
-  const [flows, setFlows] = useState<{ id: number; name: string }[]>([])
-  const [flowsLoading, setFlowsLoading] = useState(true)
-  const [subflowExclude, setSubflowExclude] = useState<Set<number>>(new Set())
-  // 父组件（FlowCanvas）已注入流程列表时优先用注入值，否则自取兜底
-  const flowsList = flowsProp ?? flows
 
   useEffect(() => {
     let alive = true
@@ -1913,41 +1907,6 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
       alive = false
     }
   }, [])
-
-  useEffect(() => {
-    let alive = true
-    flowApi
-      .list()
-      .then((list) => {
-        if (alive) setFlows((list ?? []).map((f) => ({ id: f.id, name: f.name })))
-      })
-      .catch(() => {
-        if (alive) setFlows([])
-      })
-      .finally(() => {
-        if (alive) setFlowsLoading(false)
-      })
-    return () => {
-      alive = false
-    }
-  }, [])
-
-  // B5：当前流程的反向可达集（引用这些流程会成环）——只有打开已有流程时才有意义
-  useEffect(() => {
-    if (!flowId) return
-    let alive = true
-    flowApi
-      .subflowExclude(flowId)
-      .then((r) => {
-        if (alive) setSubflowExclude(new Set(r.excluded ?? []))
-      })
-      .catch(() => {
-        if (alive) setSubflowExclude(new Set([flowId]))
-      })
-    return () => {
-      alive = false
-    }
-  }, [flowId])
 
   const patchCfg = (patch: Record<string, any>) => {
     if (node) onUpdateNode(node.id, { config: { ...cfg, ...patch } })
@@ -2218,7 +2177,7 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
           )}
 
           {nodeType === 'subflow' && (
-            <SubflowEditor cfg={cfg} patchCfg={patchCfg} flows={flowsList} flowsLoading={flowsLoading} exclude={subflowExclude} />
+            <SubflowEditor key={`${flowId}-${node.id}`} cfg={cfg} patchCfg={patchCfg} flows={flowsProp} flowId={flowId} />
           )}
 
           {nodeType === 'branch' && (
@@ -3748,45 +3707,173 @@ function SubflowEditor({
   cfg,
   patchCfg,
   flows,
-  flowsLoading,
-  exclude,
+  flowId,
 }: {
   cfg: Record<string, any>
   patchCfg: (p: Record<string, any>) => void
-  flows: { id: number; name: string }[]
-  flowsLoading: boolean
-  /** 引用即成环的流程 id 集合（含当前流程自身）——后端 subflow-exclude 计算 */
-  exclude: Set<number>
+  flows: Props['flows']
+  flowId: Props['flowId']
 }) {
-  const target = cfg.target_flow_id ?? null
-  const options = flows.filter((f) => !exclude.has(f.id))
-  const optionLabels: Record<string, string> = {}
-  for (const f of options) optionLabels[f.id] = f.name
+  const target = Number(cfg.target_flow_id) || null
+  const pinned = cfg.target_version ? String(cfg.target_version) : undefined
+  const [fallback, setFallback] = useState<Props['flows']>()
+  const [excluded, setExcluded] = useState<Set<number>>()
+  const [failed, setFailed] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const [pending, setPending] = useState<{ id: number; from: number | null; version?: string }>()
+  const needsChoices = !flows?.length
+
+  // 仅打开子流程参数时查依赖，编辑器已有候选时复用，避免额外下载完整流程。
+  useEffect(() => {
+    let alive = true
+    setFailed(false)
+    Promise.all([
+      needsChoices ? flowApi.choices() : undefined,
+      flowId ? flowApi.subflowExclude(flowId).catch(err => {
+        // 未提供依赖查询的旧版服务仍由保存接口做最终防环校验。
+        if (err instanceof ApiError && err.status === 404) return { excluded: [flowId] }
+        throw err
+      }) : { excluded: [] },
+    ]).then(([choices, result]) => {
+      if (!alive) return
+      setFallback(choices)
+      setExcluded(new Set(result.excluded))
+    }).catch(() => {
+      if (alive) setFailed(true)
+    })
+    return () => { alive = false }
+  }, [flowId, needsChoices, retry])
+
+  const choices = ((needsChoices ? fallback : flows) ?? []).filter(f => f.id !== flowId)
+  const labels: Record<number, string> = {}
+  for (const f of choices) labels[f.id] = f.name + (excluded?.has(f.id) ? ' · 仅固定版本' : '')
+  // 撤销、恢复草稿等操作改变原始绑定后，过期的异步结果不能再提交到当前节点。
+  const candidate = pending && pending.from === target && pending.version === pinned
+    ? choices.find(f => f.id === pending.id) : undefined
+  useEffect(() => {
+    if (pending && !candidate) setPending(undefined)
+  }, [pending, candidate])
+  const selected = candidate?.id ?? target
+  const loading = !excluded && !failed
+  const bind = (id: number, version?: string) => {
+    setPending(undefined)
+    if (id !== target || pinned !== version) patchCfg({ target_flow_id: id, target_version: version })
+  }
+
   return (
     <>
-      <SelectField
-        label="目标流程"
-        value={target}
-        options={options.map((f) => f.id)}
-        optionLabels={optionLabels}
-        onChange={(v) => patchCfg({ target_flow_id: v === '' || v == null ? null : Number(v) })}
-        placeholder={flowsLoading ? '加载中…' : '选择要引用的流程…'}
-      />
-      <div className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] px-3 py-2 text-[11px] leading-relaxed text-[var(--text-2)]">
-        <div className="mb-1 flex items-center gap-1 font-medium text-[var(--text)]">
-          <svg width="11" height="11" viewBox="0 0 14 14" fill="none" className="shrink-0 text-[var(--text-3)]">
-            <rect x="2" y="2" width="10" height="10" rx="1.6" stroke="currentColor" strokeWidth="1.3" />
-            <rect x="5" y="5" width="5.5" height="5.5" rx="1" stroke="currentColor" strokeWidth="1.3" />
-          </svg>
-          子流程 = 活引用
+      <Field label="目标流程">
+        <Select
+          value={selected}
+          options={choices.map(f => f.id)}
+          optionLabels={labels}
+          disabled={loading || failed || !choices.length}
+          onChange={(id: number) => setPending(id === target ? undefined : { id, from: target, version: pinned })}
+          placeholder={target ? `流程 #${target}`
+            : loading ? '正在加载流程…' : choices.length ? '选择目标流程' : '无可用流程'}
+        />
+      </Field>
+      {failed && (
+        <button type="button" className="btn w-full" onClick={() => setRetry(n => n + 1)}>流程列表加载失败，重试</button>
+      )}
+      {candidate && (
+        <div className="flex items-center gap-2 text-sm">
+          <span className="min-w-0 flex-1 truncate">
+            {target ? `当前 ${choices.find(f => f.id === target)?.name || `流程 #${target}`} · ${pinned || '跟随草稿'}` : '尚未绑定'}
+          </span>
+          <button type="button" className="btn btn-ghost" onClick={() => setPending(undefined)}>取消</button>
         </div>
-        <ul className="list-disc space-y-0.5 pl-4 text-[var(--text-3)]">
-          <li>执行被引用流程，其输出帧作为本节点输出（改动自动生效）</li>
-          <li>被引用流程建议包含「输出」节点以确定返回字段</li>
-          <li>引用会构成环的流程（含当前流程）已从下拉中排除</li>
-        </ul>
-      </div>
+      )}
+      {selected && (selected === flowId ? (
+        <div role="alert" className="text-sm text-[var(--text-warn)]">流程不能引用自身</div>
+      ) : (
+        <SubflowVersionField
+          key={selected}
+          target={selected}
+          pending={!!candidate}
+          pinned={candidate ? undefined : pinned}
+          autoFollow={!!candidate && !pinned}
+          allowDraft={excluded && !excluded.has(selected)}
+          onChange={version => bind(selected, version)}
+        />
+      ))}
     </>
+  )
+}
+
+function SubflowVersionField({ target, pending, pinned, autoFollow, allowDraft, onChange }: {
+  target: number
+  pending: boolean
+  pinned?: string
+  autoFollow: boolean
+  allowDraft?: boolean
+  onChange: (version?: string) => void
+}) {
+  const [options, setOptions] = useState<VersionOptions>()
+  const [error, setError] = useState('')
+  const [retry, setRetry] = useState(0)
+  useEffect(() => {
+    let alive = true
+    flowApi.versionOptions(target).then(value => {
+      if (alive) setOptions(value)
+    }).catch(err => {
+      if (alive) setError(err instanceof ApiError && [403, 404].includes(err.status)
+        ? '流程不存在或无权访问' : '版本加载失败')
+    })
+    return () => { alive = false }
+  }, [target, retry])
+
+  // 旧服务没有 can_bind。保留原有配置，绝不把失效或无法核实的固定版本自动改成草稿。
+  const versions = options?.can_bind === true ? options.versions : []
+  const canFollow = allowDraft && options?.can_bind !== false
+  // 普通选择延续直接跟随草稿的操作。草稿会成环或原来已固定时，须先明确选定新版本。
+  useEffect(() => {
+    if (autoFollow && options && canFollow) onChange(undefined)
+  }, [autoFollow, options, canFollow, onChange])
+
+  const choices = [...(canFollow ? ['draft'] : []), ...versions.map(v => v.version)]
+  const labels: Record<string, string> = { draft: '跟随草稿' }
+  for (const v of versions) {
+    const latest = v.version === options?.current_version ? ' · 最新' : ''
+    labels[v.version] = `固定 ${v.version}${latest}${v.note ? ` · ${v.note}` : ''}`
+  }
+  const value = pending ? null : pinned || 'draft'
+  const current = pinned ? `固定 ${pinned}` : '跟随草稿'
+  const status = options?.can_bind === false ? '无权引用该流程'
+    : options && options.can_bind !== true ? '服务不支持固定版本'
+    : options && pinned && !choices.includes(pinned) ? '版本已失效'
+    : options && allowDraft === false && !pending && !pinned ? '跟随此草稿会形成循环引用'
+    : options && !versions.length ? '暂无发布版本'
+    : ''
+  if (canFollow && !pinned && !versions.length && status) labels.draft += ` · ${status}`
+  const loading = !options && !error
+  return (
+    <Field label="引用版本">
+      <div className="flex items-center gap-1">
+        <div className="min-w-0 flex-1">
+          <Select
+            value={value}
+            options={choices}
+            optionLabels={labels}
+            disabled={!options || !choices.length || (choices.length === 1 && choices[0] === value)}
+            placeholder={pending ? loading ? '正在读取版本…' : canFollow ? '选择引用版本' : '选择固定版本' : current}
+            onChange={(version: string) => onChange(version === 'draft' ? undefined : version)}
+          />
+        </div>
+        <button
+          type="button" className="btn btn-ghost shrink-0" title="刷新发布版本" aria-label="刷新发布版本"
+          disabled={loading}
+          onClick={() => { setError(''); setOptions(undefined); setRetry(n => n + 1) }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={loading ? 'motion-safe:animate-spin' : ''}>
+            <path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7" />
+          </svg>
+        </button>
+      </div>
+      {(error || (status && (pinned || allowDraft === false || options?.can_bind === false))) && (
+        <div role="alert" className="mt-2 text-sm text-[var(--text-warn)]">{error || status}</div>
+      )}
+    </Field>
   )
 }
 

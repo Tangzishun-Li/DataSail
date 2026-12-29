@@ -23,7 +23,7 @@ from .nodes import (
     execute_sql_source, execute_start, execute_transform, execute_union,
     execute_validate, execute_window, render_sql_final,
 )
-from .validator import incoming_edges, outgoing_edges, validate
+from .validator import FlowResolver, incoming_edges, outgoing_edges, resolve_subflow, validate
 
 
 class SourceScope(Protocol):
@@ -47,7 +47,7 @@ class Engine:
         file_provider: FileProvider | Callable[[int], bytes] | None = None,
         cache: ResultCache | None = None,
         cancel_check: Callable[[], bool] | None = None,
-        flow_provider: Callable[[int], Flow | None] | None = None,
+        flow_provider: FlowResolver | None = None,
         on_node_event: Callable[[str, dict[str, Any]], None] | None = None,
         # Run40-E 数据源级脱敏：datasource_id -> mask_fields 模式列表（精确列名/glob）。
         # None = 未配置脱敏（不注入即零开销）。输出层打码在 engine.run 内解析。
@@ -73,6 +73,7 @@ class Engine:
         self.flow_provider = flow_provider
         # B5 子流程防环：当前执行链上的 flow id 栈（run() 进入时压栈、退出时弹栈）。
         self._subflow_stack: list[int] = []
+        self._inside_pin = False
         # Run33-E：逐节点进度回调（kind='started' / 'done'，payload 含 node_id/status/
         # duration_ms）。试运行 debug-run 用它向 SSE 事件总线发布节点级进度；
         # 其他调用方（调度/开放端口/Webhook）不注入即为 None，零开销。
@@ -263,7 +264,7 @@ class Engine:
                         # 推送失败只 warning 不阻断（execute_notify 内部容错）
                         out = execute_notify(NotifyConfig(**node.config), _merge_inputs(inputs))
                     elif node.type == "subflow":
-                        # B5 子流程：活引用目标流程执行，输出帧作为本节点输出透传；
+                        # B5 子流程：按指定发布版本或当前草稿执行，输出帧作为本节点输出透传；
                         # 参数上下文沿用父流程解析结果（无入边时子流程独立运行）
                         out = self._run_subflow(
                             SubflowConfig(**node.config),
@@ -452,10 +453,14 @@ class Engine:
         """
         if self.flow_provider is None:
             raise RuntimeError("子流程节点需要 flow_provider（当前环境未注入）")
-        target = self.flow_provider(cfg.target_flow_id)
+        # 固定版本的后续调用即便跟随草稿，也须在根流程的授权范围内执行。
+        root_id = self._subflow_stack[0] if self._subflow_stack else 0
+        pinned = self._inside_pin or bool(cfg.target_version)
+        target = resolve_subflow(self.flow_provider, cfg, root_id if pinned else None)
         if target is None:
+            version = f" 的版本 {cfg.target_version}" if cfg.target_version else ""
             raise RuntimeError(
-                f"子流程引用的目标流程 #{cfg.target_flow_id} 不存在或已删除"
+                f"子流程引用的目标流程 #{cfg.target_flow_id}{version} 不存在、已删除或无权访问"
             )
         seed: dict[str, DataFrame] | None = None
         if input_frame.schema or input_frame.records:
@@ -464,7 +469,12 @@ class Engine:
             start_id = next((n.id for n in target.nodes if n.type == "start"), None)
             if start_id is not None:
                 seed = {start_id: input_frame}
-        sub_result = self.run(target, params=params, seed_frames=seed)
+        previous = self._inside_pin
+        self._inside_pin = pinned
+        try:
+            sub_result = self.run(target, params=params, seed_frames=seed)
+        finally:
+            self._inside_pin = previous
         if sub_result.cancelled:
             raise RunCancelled(sub_result.error or "运行已取消")
         if sub_result.error:

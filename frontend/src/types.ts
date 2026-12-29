@@ -216,7 +216,33 @@ export interface FileFlowReference {
   published_versions: string[]
 }
 
-/** 只读替换预览。revision 与选定的两个文件及直接引用绑定，仅供本轮确认时回传。 */
+export interface FileUsageStep {
+  flow_id: number
+  name: string
+  /** null 表示草稿。 */
+  version: string | null
+}
+
+export interface FileImpact {
+  /** 从直接引用文件的流程到调用它的上层流程，每条路径指向一个实际版本。 */
+  parents: { path: FileUsageStep[]; available: boolean }[]
+  endpoints: (FileUsageStep & {
+    version: string
+    state: 'active' | 'disabled' | 'archived' | 'deleted'
+  })[]
+  schedules: {
+    id: number
+    name: string
+    flow_id: number
+    flow_name: string
+    version: string
+    enabled: boolean
+    via: 'direct' | 'downstream'
+  }[]
+  truncated: boolean
+}
+
+/** 只读替换预览。revision 仅供本轮确认时回传。 */
 export interface FileReplacementPreview {
   revision: string
   current: FileAsset
@@ -232,6 +258,7 @@ export interface FileReplacementPreview {
     warnings: string[]
   }[]
   flows: (FileFlowReference & { risks: string[] })[]
+  impact?: FileImpact
   warnings: string[]
 }
 
@@ -239,6 +266,9 @@ export interface FileReplacementPreview {
 export interface FileRefs {
   total: number
   flows: FileFlowReference[]
+  current?: FileAsset
+  impact?: FileImpact
+  revision?: string
 }
 
 /** Run48-E：文件存储统计（GET /api/files/stats 响应，归属隔离：普通用户仅自己的文件） */
@@ -455,6 +485,8 @@ export interface FlowRun {
   row_count: number
   params_keys: string[]
   has_snapshot: boolean
+  export_info?: { row_count: number; exported_rows: number; truncated: boolean }
+  rerun_version?: string | null
   created_at: string | null
   /** Run 13 运行详情：完整入参 / 出参 / 节点耗时 */
   params?: Record<string, any> | null
@@ -565,6 +597,7 @@ export interface DslDiffNode {
   label: string
   config?: Record<string, any>
   changes?: DslDiffChange[]
+  output_columns?: { before: string[] | null; after: string[] | null }
 }
 
 export interface DslDiffEdge {
@@ -961,7 +994,7 @@ export const NODE_META: Record<NodeType, NodeMeta> = {
   validate: { label: '数据校验', color: '#f43f5e', category: 'process', description: '按规则校验数据质量（非空/类型/范围/枚举/正则）' },
 
   window: { label: '窗口函数', color: '#f97316', category: 'process', description: 'row_number/rank/lag 分区排序（over 语义）：分组 TopN、环比对比' },
-  subflow: { label: '子流程', color: '#8b5cf6', category: 'process', description: '引用另一个流程执行（活引用）：改动自动生效，输出其输出帧' },
+  subflow: { label: '子流程', color: '#8b5cf6', category: 'process', description: '调用另一个流程并接收结果，可跟随草稿或固定已发布版本' },
   notify: { label: '消息推送', color: '#eab308', category: 'process', description: '按消息模板把上游数据逐条推送到企微/钉钉/通用 Webhook' },
   output: { label: '输出', color: '#a78bfa', category: 'output', description: 'JSON 响应（字段裁剪/重命名）' },
   note: { label: '便签', color: '#facc15', category: 'process', description: '画布注释（纯备注，不参与数据流执行）' },

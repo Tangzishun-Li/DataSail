@@ -1,8 +1,9 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { FileInfoTab, ImportAsset } from '../components/FileInfoDialog'
-import { filesApi, getMe } from '../api/client'
+import { ApiError, filesApi, getMe } from '../api/client'
 import EmptyState from '../components/EmptyState'
-import FileReplacementDialog, { FileReferenceLine } from '../components/FileReplacementDialog'
+import FileReplacementDialog from '../components/FileReplacementDialog'
+import FileUsageImpact from '../components/FileUsageImpact'
 import { ImportOverlay } from '../components/ImportEntry'
 import { ActionSheet } from '../components/ActionSheet'
 import { BatchActionBar } from '../components/BatchActionBar'
@@ -42,14 +43,14 @@ function RefBadge({ count }: { count: number }) {
         className="badge badge-blue inline-flex shrink-0 items-center gap-1 whitespace-nowrap"
       >
         <span className="h-1.5 w-1.5 rounded-full bg-current" />
-        {count} 个流程引用
+        {count} 个流程直接引用
       </span>
     )
   }
   return (
     <span data-testid="file-ref-badge" data-refs={0} title="未发现可见草稿或保留的发布版本直接引用" className="badge inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
       <span className="h-1.5 w-1.5 rounded-full bg-current opacity-60" />
-      未引用
+      无直接引用
     </span>
   )
 }
@@ -133,6 +134,106 @@ function FileSortBar({ sort, onToggle }: { sort: FileSortState; onToggle: (k: Fi
   )
 }
 
+function DeleteFileDialog({ file, onClose, onRefresh }: {
+  file: FileAsset
+  onClose: () => void
+  onRefresh: () => void
+}) {
+  const [refs, setRefs] = useState<FileRefs | null>(null)
+  const [error, setError] = useState('')
+  const [conflict, setConflict] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const submitting = useRef(false)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    const controller = new AbortController()
+    void filesApi.refs(file.id, controller.signal).then(data => {
+      if (controller.signal.aborted) return
+      if (data.current && data.current.id !== file.id) throw new Error('文件信息不一致，请重新核对。')
+      setRefs(data)
+    }).catch((err: unknown) => {
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : '暂时无法核对引用')
+    })
+    return () => {
+      mounted.current = false
+      controller.abort()
+    }
+  }, [file.id, attempt])
+
+  const current = refs?.current ?? file
+  const force = !!refs && refs.total > 0
+  const close = () => { if (!submitting.current) onClose() }
+  const retry = () => {
+    setError('')
+    setRefs(null)
+    setAttempt(value => value + 1)
+  }
+  const remove = async () => {
+    if (submitting.current || !refs) return
+    submitting.current = true
+    setBusy(true)
+    try {
+      await filesApi.remove(file.id, force, refs.revision)
+      if (!mounted.current) return
+      toast.success(force ? `已强制删除文件「${current.filename}」（引用它的流程运行时将报错）` : `已删除文件「${current.filename}」`)
+      onClose()
+    } catch (err: unknown) {
+      if (!mounted.current) return
+      if (err instanceof ApiError && err.status === 409) {
+        // 只刷新影响清单，禁止沿用旧确认自动重发 DELETE。
+        setConflict(true)
+        retry()
+      } else {
+        const uncertain = !(err instanceof ApiError) || err.kind !== 'http' || err.status >= 500
+        toast.error(uncertain ? '无法确认删除结果，请核对文件列表。' : `删除失败：${err.message}`)
+        onClose()
+      }
+    } finally {
+      submitting.current = false
+      if (mounted.current) {
+        setBusy(false)
+        onRefresh()
+      }
+    }
+  }
+  return (
+    <Modal title="删除文件" width={680} onClose={close} footer={
+      <>
+        <button type="button" className="btn" disabled={busy} onClick={close}>取消</button>
+        <button type="button" className="btn btn-danger" disabled={!refs || busy} onClick={remove}>
+          {busy ? '删除中…' : force ? '强制删除' : '删除'}
+        </button>
+      </>
+    }>
+      <div className="space-y-3 text-[13px] leading-relaxed text-(--text-2) [overflow-wrap:anywhere]">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <span className="mr-auto font-semibold text-(--text)">{current.filename} · #{current.id}</span>
+          <span className="tnum">{fmtSize(current.size)}</span>
+          {current.updated_at && <span>更新于 {fmtTime(current.updated_at)}</span>}
+        </div>
+        {conflict && <p role="alert" className="rounded-lg bg-(--warn-soft) p-3 text-(--text-warn)">文件或引用已变化，本次删除已取消。请重新核对。</p>}
+        {error ? <LoadError compact message={error} onRetry={retry} /> : !refs ? (
+          <div role="status">
+            正在核对引用…
+            <TableSkeleton rows={2} cols={3} />
+          </div>
+        ) : (
+          <>
+            <p className="text-(--text-danger)">
+              删除后不可恢复。
+              {force && <>流程和引用配置将保留，相关流程、定时任务和 API 可能运行失败，包括按版本号调用的历史接口。</>}
+            </p>
+            <FileUsageImpact flows={refs.flows} impact={refs.impact} busy={busy} />
+          </>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
 /** Run48-E 文件资产治理页：统计条 + 批量清理无引用文件 + 列表（预览/删除保护）。 */
 export default function FilesPage() {
   const [importFile, setImportFile] = useState<ImportAsset | 'new' | null>(null)
@@ -141,11 +242,7 @@ export default function FilesPage() {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [info, setInfo] = useState<{ file: FileAsset; tab: FileInfoTab } | null>(null)
-  const refsRequest = useRef(0)
-  // 删除确认（先查引用，仿数据源 B3 先例）
   const [deleting, setDeleting] = useState<FileAsset | null>(null)
-  const [refs, setRefs] = useState<FileRefs | null>(null)
-  const [refsLoading, setRefsLoading] = useState(false)
   // Run50-B：重命名（弹窗内联编辑；允许重名，弹窗内提示）与替换上传（文件选择器，仅同扩展名）
   const [renaming, setRenaming] = useState<FileAsset | null>(null)
   const [renameValue, setRenameValue] = useState('')
@@ -212,36 +309,6 @@ export default function FilesPage() {
   }, [load])
 
   const openPreview = (file: FileAsset, tab: FileInfoTab = 'table') => setInfo({ file, tab })
-
-  const confirmDelete = async (f: FileAsset) => {
-    const request = ++refsRequest.current
-    setDeleting(f)
-    setRefs(null)
-    setRefsLoading(true)
-    try {
-      const data = await filesApi.refs(f.id)
-      if (request === refsRequest.current) setRefs(data)
-    } catch {
-      // 无法确认时不会携带强删参数，服务端依然检查引用。
-    } finally {
-      if (request === refsRequest.current) setRefsLoading(false)
-    }
-  }
-
-  const remove = async (f: FileAsset) => {
-    // 有引用时必须经过上方弹窗显式确认（红色警示 + 列出流程）才带 force 强删
-    const force = !!refs && refs.total > 0
-    try {
-      await filesApi.remove(f.id, force)
-      setDeleting(null)
-      setRefs(null)
-      toast.success(force ? `已强制删除文件「${f.filename}」（引用它的流程运行时将报错）` : `已删除文件「${f.filename}」`)
-      load()
-    } catch (err: any) {
-      // 竞态兜底：确认后引用新增导致 409，detail 已含引用流程名
-      toast.error(`删除失败：${err.message}`)
-    }
-  }
 
   /** Run50-B：重命名弹窗提交——扩展名由后端校验（改后缀 422），重名允许（弹窗已提示） */
   const submitRename = async () => {
@@ -402,7 +469,7 @@ export default function FilesPage() {
       },
     },
     { label: '替换文件 · 先核对差异', onSelect: () => chooseReplacement(f) },
-    { label: '删除', danger: true, onSelect: () => confirmDelete(f) },
+    { label: '删除', danger: true, onSelect: () => setDeleting(f) },
   ]
 
   /** 统计 chips 横滚条（手机）：文件数 / 总占用 / 无引用（管理员且有孤儿时 chip 可点直达清理确认） */
@@ -576,47 +643,8 @@ export default function FilesPage() {
         </Modal>
       )}
 
-      {/* 删除确认：先查引用（O5），有引用时红色警示列出流程，显式确认后才强制删除 */}
       {deleting && (
-        <ConfirmDialog
-          title="删除文件"
-          message={
-            refsLoading ? (
-              <div className="py-2">
-                <div className="mb-2 text-xs text-[var(--text-3)]">正在查询引用该文件的流程…</div>
-                <TableSkeleton rows={2} cols={3} />
-              </div>
-            ) : refs && refs.total > 0 ? (
-              <div>
-                <div className="mb-2 text-[12px] leading-relaxed text-[var(--text-danger)]">
-                  以下 <b>{refs.total}</b> 个流程的草稿或保留的发布版本直接引用「{deleting.filename}」。
-                  删除可能导致流程和已发布接口运行失败，包括按版本号调用的历史接口。
-                </div>
-                <ul className="max-h-40 space-y-1 overflow-y-auto">
-                  {refs.flows.map((f) => (
-                    <li key={f.id} className="rounded-md border border-[var(--border)] px-2 py-1.5 text-[12px]">
-                      <FileReferenceLine flow={f} />
-                    </li>
-                  ))}
-                </ul>
-                <div className="mt-2 text-[11px] text-[var(--text-3)]">确认后将以「强制删除」执行（仅文件，流程与引用配置保留）。</div>
-              </div>
-            ) : refs ? (
-              <span>未发现可见草稿或保留的发布版本直接引用「{deleting.filename}」。确定删除此文件？删除后不可恢复。</span>
-            ) : (
-              <span>暂未查到「{deleting.filename}」的引用情况。提交删除时会再次核对，有引用时会阻止删除。</span>
-            )
-          }
-          confirmText={refs && refs.total > 0 ? '强制删除' : '删除'}
-          danger
-          confirmDisabled={refsLoading}
-          onConfirm={() => { if (!refsLoading) void remove(deleting) }}
-          onClose={() => {
-            refsRequest.current++
-            setDeleting(null)
-            setRefs(null)
-          }}
-        />
+        <DeleteFileDialog key={deleting.id} file={deleting} onClose={() => setDeleting(null)} onRefresh={load} />
       )}
 
       {/* Run48-E 批量清理二次确认：提示无引用文件数量，确认后清并刷新 */}
@@ -667,15 +695,10 @@ export default function FilesPage() {
     </Fragment>
   )
 
-  const listNotice = (
-    <div className="mb-3 text-[11px] leading-relaxed text-[var(--text-3)]">
-      统计可见草稿和所有保留的发布版本对文件的直接引用。同一流程只计一次。
-      {loadError && items.length > 0 && (
-        <div role="alert" className="mt-2 rounded-md bg-[var(--warn-soft)] p-2 text-[var(--text-warn)]">
-          列表未刷新，当前仍显示上次加载的文件。
-          <button type="button" className="ml-1 underline" onClick={load}>重新加载</button>
-        </div>
-      )}
+  const listNotice = loadError && items.length > 0 && (
+    <div role="alert" className="mb-3 rounded-md bg-(--warn-soft) p-2 text-[13px] text-(--text-warn)">
+      列表未刷新，当前仍显示上次加载的文件。
+      <button type="button" className="ml-1 underline" onClick={load}>重新加载</button>
     </div>
   )
 
@@ -977,7 +1000,7 @@ export default function FilesPage() {
                 <th>大小</th>
                 <th>工作表</th>
                 <th>上传时间</th>
-                <th>引用</th>
+                <th>直接引用</th>
                 <th className="text-right">操作</th>
               </tr>
             </thead>
@@ -1065,7 +1088,7 @@ export default function FilesPage() {
                         />
                       </label>
                       <button
-                        onClick={() => confirmDelete(f)}
+                        onClick={() => setDeleting(f)}
                         data-testid="file-delete-btn"
                         className="btn btn-danger px-2.5 py-1 text-[11px]"
                       >

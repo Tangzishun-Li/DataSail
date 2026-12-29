@@ -720,15 +720,17 @@ function NodeSummary({ data }: { data: RFNodeData }) {
           {(cfg.rules || []).length} 条规则 · {cfg.mode === 'rows' ? '异常行' : '校验报告'}
         </div>
       )
-    case 'subflow':
+    case 'subflow': {
+      if (cfg.target_flow_id == null) return <div className="text-xs text-[var(--text-3)]">未选择流程</div>
+      const name = data.flowName || `流程 #${cfg.target_flow_id}`
+      const binding = cfg.target_version ? `固定 ${cfg.target_version}` : '跟随草稿'
       return (
-        <div
-          className="text-[11px] text-[var(--text-2)]"
-          title={cfg.target_flow_id != null ? `流程 #${cfg.target_flow_id}` : undefined}
-        >
-          {cfg.target_flow_id != null ? data.flowName || `流程 #${cfg.target_flow_id}` : '未选择流程'}
+        <div className="flex items-center gap-2 text-xs text-[var(--text-2)]" title={`${name} · ${binding}`}>
+          <span className="min-w-0 flex-1 truncate">{name}</span>
+          <span className={`badge shrink-0 ${cfg.target_version ? 'badge-blue' : ''}`}>{binding}</span>
         </div>
       )
+    }
     case 'output':
       return <div className="text-[11px] text-[var(--text-3)]">{(cfg.fields || []).length ? `${(cfg.fields || []).length} 个输出字段` : '输出全部字段'}</div>
     default:

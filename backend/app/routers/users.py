@@ -43,6 +43,7 @@ from ..schemas import (
     UserTransferRequest,
 )
 from ..security import hash_password
+from ..services.flow_links import flow_delete_blockers, lock_deletion_flows
 from ..settings_store import validate_password
 from .deps import require_admin
 
@@ -629,7 +630,11 @@ def delete_user(
       audit_logs 审计日志（user_id 置空，username 冗余在 detail 仍可追溯）。
     生产 PostgreSQL 开启外键约束：必须先断子表引用再删父行，否则 IntegrityError。
     """
-    target = db.get(User, user_id)
+    # 先稳定账号归属，避免核查后又有新流程转入该账号。
+    query = db.query(User).filter(User.id == user_id)
+    if db.get_bind().dialect.name == "sqlite":
+        query.update({User.is_active: User.is_active}, synchronize_session=False)
+    target = query.with_for_update().populate_existing().first()
     if not target:
         raise HTTPException(status_code=404, detail="用户不存在")
     if target.id == admin.id:
@@ -641,6 +646,16 @@ def delete_user(
 
     # ---- 收集该用户拥有的资源 id（审计计数；随后一并删除） ----
     flow_ids = [row[0] for row in db.query(Flow.id).filter(Flow.owner_id == user_id).all()]
+    owned = lock_deletion_flows(db, set(flow_ids))
+    if len(owned) != len(flow_ids) or any(flow.owner_id != user_id for flow in owned.values()):
+        raise HTTPException(status_code=409, detail="流程归属已变化，请刷新用户资源后重试。")
+    blocked = flow_delete_blockers(db, admin, set(owned))
+    if blocked:
+        fid = next(iter(blocked))
+        raise HTTPException(
+            status_code=409,
+            detail=f"用户未删除，流程「{owned[fid].name}」仍被使用。{blocked[fid]}也可先转移该用户的资源。",
+        )
     api_key_ids = [row[0] for row in db.query(ApiKey.id).filter(ApiKey.owner_id == user_id).all()]
     schedule_ids = [row[0] for row in db.query(FlowSchedule.id).filter(FlowSchedule.owner_id == user_id).all()]
     cascade = {
@@ -716,7 +731,7 @@ def delete_user(
 
     # ---- 级联删除流程（ORM 级联：versions/shares/webhook+deliveries/testcases/schedules/
     #      api_keys；runs 已断链故不随删，运行历史保留） ----
-    for flow in db.query(Flow).filter(Flow.owner_id == user_id).all():
+    for flow in owned.values():
         db.delete(flow)
 
     # ---- 审计 + 删除用户（同一事务，随业务一起 commit） ----

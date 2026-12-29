@@ -87,6 +87,7 @@ app.add_middleware(
     allow_credentials=_cors_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-DataSail-Export-Meta", "X-DataSail-Export-Rows", "X-DataSail-Export-Truncated"],
 )
 
 app.include_router(auth.router)

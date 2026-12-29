@@ -9,7 +9,7 @@ import { useIsMobile } from '../lib/mobile'
 import { fmtRelative, fmtRelativeShort, fmtTime } from '../lib/time'
 import { SOURCE_LABEL, STATUS_LABEL } from '../lib/runLabels'
 import type { Flow, FlowRun, StatsOverview } from '../types'
-import { FlowActions, FlowScopeSwitch, inFlowScope, type FlowScope } from './flow/FlowShortcuts'
+import { FlowActions, FlowScopeSwitch, inFlowScope, lastRunPath, mayReadRuns, type FlowScope } from './flow/FlowShortcuts'
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
 
@@ -92,7 +92,7 @@ function WorkspaceHeader() {
 function Metric({ label, value, sub, icon, to }: {
   label: string
   value: number | null
-  sub: string
+  sub?: string
   icon: ReactNode
   to: string
 }) {
@@ -101,7 +101,7 @@ function Metric({ label, value, sub, icon, to }: {
       <span className="flex items-center gap-1.5 text-xs text-(--text-2)">{icon}{label}</span>
       <span className="mt-1 flex flex-wrap items-baseline gap-x-2">
         <span className="text-lg font-semibold tabular-nums">{value ?? '—'}</span>
-        <span className="truncate text-[11px] text-(--text-3)">{value == null ? '暂不可用' : sub}</span>
+        {(value == null || sub) && <span className="truncate text-xs text-(--text-3)">{value == null ? '暂不可用' : sub}</span>}
       </span>
     </Link>
   )
@@ -114,6 +114,7 @@ function RecentFlows({ flows, loading, error, retry, mobile }: {
   retry: () => void
   mobile: boolean
 }) {
+  const me = getMe()
   const [scope, setScope] = useState<FlowScope>('all')
   const recent = useMemo(() => flows.filter((flow) => inFlowScope(flow, scope))
     .sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))
@@ -161,8 +162,10 @@ function RecentFlows({ flows, loading, error, retry, mobile }: {
                   {f.current_version ? `已发布 ${f.current_version}` : '草稿'} · 更新于 {fmtRelative(f.updated_at)}
                 </span>
               </Link>
-              {f.last_run_at ? (
-                <Link className="hidden items-center gap-2 text-xs text-(--text-2) hover:text-(--text) md:flex" to={`/monitor?flow_id=${f.id}`}>
+              {f.last_run_at && !mayReadRuns(f, me) ? (
+                <span className="hidden md:inline"><StatusBadge status={f.last_run_status || ''} /></span>
+              ) : f.last_run_at ? (
+                <Link className="hidden items-center gap-2 text-xs text-(--text-2) hover:text-(--text) md:flex" to={lastRunPath(f)}>
                   上次运行 <StatusBadge status={f.last_run_status || ''} />
                 </Link>
               ) : <span className="hidden text-xs text-(--text-3) md:inline">尚未运行</span>}
@@ -196,13 +199,11 @@ function SchedStat({
   testid,
   label,
   value,
-  sub,
   tone,
 }: {
   testid: string
   label: string
   value: number | string
-  sub: string
   tone?: 'green' | 'red' | 'amber' | 'blue'
 }) {
   const color =
@@ -217,9 +218,8 @@ function SchedStat({
             : 'text-[var(--text)]'
   return (
     <div className="rounded-[10px] border border-[var(--border)] bg-[var(--bg2)]/60 px-3 py-2" data-testid={testid}>
-      <div className="text-[10px] text-[var(--text-3)]">{label}</div>
+      <div className="text-xs text-[var(--text-2)]">{label}</div>
       <div className={`tnum text-[20px] font-bold leading-tight ${color}`}>{value}</div>
-      <div className="truncate text-[10px] text-[var(--text-3)]">{sub}</div>
     </div>
   )
 }
@@ -235,12 +235,11 @@ const SCHED_STATUS_META: Record<string, { label: string; cls: string }> = {
 
 /* ================= Run28-A 待办与风险区块：未读通知 / 到期 Key / 失败数据源 / 今日失败运行 ================= */
 
-/* 风险项小卡片：图标 + 计数 + 说明，整卡可点直达对应管理页 */
+/* 风险项小卡片：图标 + 计数，整卡可点直达对应管理页 */
 function RiskCard({
   testid,
   label,
   count,
-  sub,
   tone,
   icon,
   ariaLabel,
@@ -249,7 +248,6 @@ function RiskCard({
   testid: string
   label: string
   count: number
-  sub: string
   tone: 'red' | 'amber' | 'blue'
   icon: ReactNode
   ariaLabel: string
@@ -272,9 +270,8 @@ function RiskCard({
     >
       <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] ${iconBg}`}>{icon}</span>
       <span className="min-w-0 flex-1">
-        <span className="block text-[10px] text-[var(--text-3)]">{label}</span>
+        <span className="block text-xs text-[var(--text-2)]">{label}</span>
         <span className={`tnum block text-[18px] font-bold leading-tight ${color}`}>{count}</span>
-        <span className="block truncate text-[10px] text-[var(--text-3)]">{sub}</span>
       </span>
     </button>
   )
@@ -424,8 +421,8 @@ export default function DashboardPage() {
         ) : (
           <>
             <Metric label="流程" value={flowError || flowLoading ? null : flows.length} sub={`${publishedCount} 已发布`} icon={<IcFlow />} to="/flows" />
-            <Metric label="数据源" value={missing.includes('数据源') ? null : dss.total} sub="管理连接" icon={<IcDatabase />} to="/datasources" />
-            <Metric label="API Key" value={missing.includes('API Key') ? null : keys.total} sub="管理调用凭证" icon={<IcKey />} to="/apikeys" />
+            <Metric label="数据源" value={missing.includes('数据源') ? null : dss.total} sub={dss.failed ? `${dss.failed} 连接失败` : undefined} icon={<IcDatabase />} to="/datasources" />
+            <Metric label="API Key" value={missing.includes('API Key') ? null : keys.total} sub={keys.expiring ? `${keys.expiring} 即将到期` : undefined} icon={<IcKey />} to="/apikeys" />
             <Metric label="今日运行" value={overview?.summary.runs ?? null} sub={[
               `成功 ${todayOk}`, `失败 ${todayFail}`,
               todayLimit ? `限流 ${todayLimit}` : '',
@@ -450,7 +447,6 @@ export default function DashboardPage() {
                 testid="run28a-risk-unread"
                 label="未读通知"
                 count={unread}
-                sub="打开通知中心"
                 tone="blue"
                 icon={<IcBell />}
                 ariaLabel={`未读通知 ${unread} 条，打开通知中心`}
@@ -462,7 +458,6 @@ export default function DashboardPage() {
                 testid="run28a-risk-key"
                 label="7 天内到期 Key"
                 count={expiringKeys}
-                sub="前往 API Key 管理"
                 tone="amber"
                 icon={<IcKey />}
                 ariaLabel={`${expiringKeys} 个 API Key 将在 7 天内到期，前往 API Key 管理`}
@@ -474,7 +469,6 @@ export default function DashboardPage() {
                 testid="run28a-risk-datasource"
                 label="连接失败数据源"
                 count={failedDss}
-                sub="前往数据源管理"
                 tone="red"
                 icon={<IcDatabase />}
                 ariaLabel={`${failedDss} 个数据源连接失败，前往数据源管理`}
@@ -486,7 +480,6 @@ export default function DashboardPage() {
                 testid="run28a-risk-runs"
                 label="今日失败运行"
                 count={todayFail}
-                sub="前往监控查看"
                 tone="red"
                 icon={<IcAlert />}
                 ariaLabel={`今日有 ${todayFail} 次失败运行，前往监控查看`}
@@ -531,7 +524,7 @@ export default function DashboardPage() {
               {runs.map((r) => (
                 <button
                   key={r.id}
-                  onClick={() => navigate(`/monitor?run_id=${r.id}`)}
+                  onClick={() => navigate(`/monitor?run_id=${r.id}${r.flow_id ? `&flow_id=${r.flow_id}` : ''}`)}
                   className="flex w-full items-center gap-2.5 rounded-lg px-1.5 py-2 text-left transition-colors hover:bg-(--bg3) active:bg-(--bg3)"
                   title={`运行 #${r.id} · ${STATUS_LABEL[r.status] ?? r.status}`}
                 >
@@ -581,15 +574,15 @@ export default function DashboardPage() {
           ) : (
             <>
               <div className="grid grid-cols-3 gap-2" data-testid="sched-stats">
-                <SchedStat testid="sched-stat-enabled" label="启用" value={enabledSchedules} sub="个定时任务" tone="green" />
-                <SchedStat testid="sched-stat-today" label="今日触发" value={overview ? scheduleToday : '—'} sub="次（定时来源）" tone="blue" />
-                <SchedStat testid="sched-stat-failed" label="最近失败" value={failedSchedules} sub="个调度上次运行失败" tone="red" />
+                <SchedStat testid="sched-stat-enabled" label="启用" value={enabledSchedules} tone="green" />
+                <SchedStat testid="sched-stat-today" label="今日触发" value={overview ? scheduleToday : '—'} tone="blue" />
+                <SchedStat testid="sched-stat-failed" label="最近失败" value={failedSchedules} tone="red" />
               </div>
               <div className="mt-2 space-y-0.5">
                 {recentSchedules.map((s) => (
                   <button
                     key={s.id}
-                    onClick={() => navigate('/schedules')}
+                    onClick={() => navigate(`/schedules?schedule_id=${s.id}`)}
                     className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-(--bg3)"
                     title={`定时任务：${s.name}`}
                     data-testid="sched-row"

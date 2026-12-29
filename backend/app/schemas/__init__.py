@@ -680,14 +680,21 @@ class DebugRunRequest(BaseModel):
 
 
 # Run42-C 发布版本备注：发布/回滚请求体可选 note（500 字符内；超长 → 422）
+class PublishPreviewRequest(BaseModel):
+    # 预览不保存草稿。未保存的画布可带上实际准备写入的 DSL。
+    dsl: dict[str, Any] | None = None
+    source_version: str | None = Field(default=None, min_length=1, max_length=16)
+    expected_revision: str | None = Field(default=None, max_length=64)
+
+
 class PublishRequest(BaseModel):
     note: str | None = Field(default=None, max_length=500)
     expected_revision: str | None = Field(default=None, max_length=64)
+    expected_plan: str | None = Field(default=None, min_length=64, max_length=64)
 
 
-class RollbackRequest(BaseModel):
-    note: str | None = Field(default=None, max_length=500)
-    expected_revision: str | None = Field(default=None, max_length=64)
+class RollbackRequest(PublishRequest):
+    pass
 
 
 # Run49-C：流程复制携带项——测试用例 / Webhook / 定时任务，默认全 false 保持旧行为

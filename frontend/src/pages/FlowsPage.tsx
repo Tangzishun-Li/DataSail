@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { ApiError, clearToken, flowApi, meApi, openApiUrl } from '../api/client'
+import { ApiError, clearToken, flowApi, getMe, meApi, openApiUrl } from '../api/client'
 import { ActionSheet } from '../components/ActionSheet'
 import { BatchActionBar } from '../components/BatchActionBar'
 import { CardGrid } from '../components/CardGrid'
 import EmptyState from '../components/EmptyState'
 import ImportEntry, { ImportOverlay } from '../components/ImportEntry'
-import { FlowActions, FlowScopeSwitch, inFlowScope, type FlowScope } from './flow/FlowShortcuts'
+import { FlowActions, FlowScopeSwitch, inFlowScope, lastRunPath, mayReadRuns, type FlowScope } from './flow/FlowShortcuts'
 import FlowStatsDrawer from '../components/FlowStatsDrawer'
 import { MobilePageHeader } from '../components/MobilePageHeader'
 import ShareDialog from '../components/ShareDialog'
 import SharesDialog from '../components/SharesDialog'
 import { LoadError } from '../components/Skeleton'
+import PublishReviewDialog from '../components/PublishReviewDialog'
 import VersionHistoryModal from '../components/VersionHistoryModal'
 import { ConfirmDialog, Menu, Modal, Segmented } from '../components/ui'
 import { copyText } from '../lib/clipboard'
@@ -47,8 +48,7 @@ function templateDsl(key: CreateTemplate): FlowDSL {
   }
 }
 
-/** 流程列表项 = Flow 去掉 owner_id（复用 types.ts 单一类型，防字段漂移） */
-type FlowItem = Omit<Flow, 'owner_id'>
+type FlowItem = Flow
 
 /** N3：最近运行状态徽标颜色——ok 绿 / error 红 / rate_limited 黄 / cancelled 灰 / 未知灰 */
 function runDotClass(status: string | null | undefined): string {
@@ -243,6 +243,7 @@ function FlowsListSkeleton({ count = 5 }: { count?: number }) {
 }
 
 export default function FlowsPage() {
+  const me = getMe()
   const [flows, setFlows] = useState<FlowItem[]>([])
   const [error, setError] = useState('')
   /** D2：列表加载态 / 加载失败态（与操作类 error 分离，失败可一键重试） */
@@ -330,16 +331,13 @@ export default function FlowsPage() {
   /** H5：分享管理一览（全部活跃分享 + 过期倒计时 + 一键撤销） */
   const [sharesOpen, setSharesOpen] = useState(false)
   /** X2：版本历史弹窗（流程卡菜单入口）——版本列表 + 当前版本标记 + diff 对比 + 一键回滚 */
-  const [versionsFlow, setVersionsFlow] = useState<FlowItem | null>(null)
+  const [versionsFlow, setVersionsFlow] = useState<(FlowItem & { revision?: string; readOnly: boolean }) | null>(null)
   /** Run44-D：流程统计抽屉（打开时才拉取 /stats，列表页无逐行请求） */
   const [statsFlow, setStatsFlow] = useState<FlowItem | null>(null)
   const [flowVersions, setFlowVersions] = useState<{ version: string; created_at: string | null; note?: string | null }[]>([])
   const versionRequest = useRef(0)
   const [versionWriting, setVersionWriting] = useState(false)
-  /** X2：回滚二次确认（仿删除确认弹窗样式） */
-  const [rollbackTarget, setRollbackTarget] = useState<{ flow: FlowItem; version: string } | null>(null)
-  /* Run42-C：回滚确认弹窗的可选版本说明（缺省服务端自动「回滚至 vX」） */
-  const [rollbackNote, setRollbackNote] = useState('')
+  const [rollbackTarget, setRollbackTarget] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
   const importRef = useRef<HTMLInputElement>(null)
   /** Run41-F 通知按流程订阅：弹窗（流程列表多选 + 保存）；按钮角标显示当前订阅数 */
@@ -560,55 +558,63 @@ export default function FlowsPage() {
 
   const openVersions = async (f: FlowItem) => {
     const request = ++versionRequest.current
-    setVersionsFlow(f)
+    setVersionsFlow({ ...f, readOnly: true })
     setFlowVersions([])
     try {
-      const vs = await flowApi.versions(f.id)
-      if (request === versionRequest.current) setFlowVersions(Array.isArray(vs) ? vs : [])
+      const state = await flowApi.editor(f.id)
+      if (request !== versionRequest.current) return
+      setVersionsFlow({ ...state.flow, revision: state.draft_revision, readOnly: state.can_write === false })
+      setFlowVersions(state.versions ?? [])
     } catch (err: any) {
-      if (request === versionRequest.current) toast.error(`版本历史加载失败：${err.message}`)
+      if (request !== versionRequest.current) return
+      setVersionsFlow(null)
+      toast.error(`版本历史加载失败：${err.message}`)
     }
   }
 
-  const restoreDraft = async (target: FlowItem, version: string) => {
-    if (versionWriting) throw new Error('版本更新中，请稍后重试')
+  const restoreDraft = async (target: NonNullable<typeof versionsFlow>, version: string) => {
+    if (target.readOnly || versionWriting) throw new Error('当前无法修改版本')
     setVersionWriting(true)
     try {
-      // PUT 会一并写入名称、描述和标签。使用最新元数据，避免把旧列表的值写回去。
-      const [dsl, flow] = await Promise.all([flowApi.versionDsl(target.id, version), flowApi.get(target.id)])
+      const dsl = await flowApi.versionDsl(target.id, version)
       if (!Array.isArray(dsl?.nodes) || !Array.isArray(dsl?.edges)) throw new Error('历史版本的流程定义不完整')
-      if (flow.current_version !== target.current_version || (target.updated_at && flow.updated_at !== target.updated_at)) {
-        void load()
-        throw new Error('流程已有新改动，请关闭版本历史后重新打开并核对草稿。')
+      // 旧服务没有草稿摘要，保留原有的更新时刻校验。
+      if (!target.revision) {
+        const flow = await flowApi.get(target.id)
+        if (flow.current_version !== target.current_version || (target.updated_at && flow.updated_at !== target.updated_at)) {
+          void load()
+          throw new Error('流程已有新改动，请关闭版本历史后重新打开并核对草稿。')
+        }
       }
-      await flowApi.update(flow.id, { name: flow.name, description: flow.description, tags: flow.tags ?? [], dsl })
-      toast.success(`已将「${flow.name}」的 ${version} 恢复到草稿，未发布新版本`)
+      await flowApi.update(target.id, {
+        name: target.name, description: target.description, tags: target.tags ?? [], dsl, expected_revision: target.revision,
+      })
+      toast.success(`已将「${target.name}」的 ${version} 恢复到草稿，未发布新版本`)
       void load()
     } finally {
       setVersionWriting(false)
     }
   }
 
-  /** X2：一键回滚并发布——调 POST /rollback/{version}，成功后 toast + 刷新版本列表与流程列表 */
-  const doRollback = async () => {
-    const t = rollbackTarget
-    setRollbackTarget(null)
-    if (!t || versionWriting) return
+  const doRollback = async (note?: string, expectedPlan?: string) => {
+    if (!versionsFlow || versionsFlow.readOnly || !rollbackTarget || versionWriting) throw new Error('当前无法修改版本')
+    const request = ++versionRequest.current
     setVersionWriting(true)
     try {
-      const r = await flowApi.rollback(t.flow.id, t.version, rollbackNote.trim() || undefined)
-      toast.success(`已回滚到 ${t.version} 并发布为新版本 ${r.version}`)
+      const result = await flowApi.rollback(versionsFlow.id, rollbackTarget, note, versionsFlow.revision, expectedPlan)
+      setRollbackTarget(null)
+      toast.success(`已回滚到 ${rollbackTarget} 并发布为新版本 ${result.version}`)
       void load()
       try {
-        const [vs, flow] = await Promise.all([flowApi.versions(t.flow.id), flowApi.get(t.flow.id)])
-        setFlowVersions(Array.isArray(vs) ? vs : [])
-        setVersionsFlow(flow)
+        const state = await flowApi.editor(versionsFlow.id)
+        if (request !== versionRequest.current) return
+        setFlowVersions(state.versions ?? [])
+        setVersionsFlow({ ...state.flow, revision: state.draft_revision, readOnly: state.can_write === false })
       } catch {
+        if (request !== versionRequest.current) return
         setVersionsFlow(null)
         toast.error('已发布新版本，但版本列表未能刷新。请重新打开版本历史。')
       }
-    } catch (err: any) {
-      toast.error(`回滚失败：${err.message}`)
     } finally {
       setVersionWriting(false)
     }
@@ -816,9 +822,14 @@ export default function FlowsPage() {
     setBatchBusy(true)
     try {
       const r = await flowApi.batchDelete(ids)
-      const skippedNames = r.skipped.map((s) => flows.find((f) => f.id === s.id)?.name ?? `#${s.id}`)
-      const suffix = skippedNames.length ? `，${skippedNames.length} 项跳过（${skippedNames.join('、')}）` : ''
-      toast.success(`已删除 ${r.deleted} 个流程${suffix}`)
+      const skippedNames = r.skipped.slice(0, 3).map((s) => flows.find((f) => f.id === s.id)?.name ?? `#${s.id}`)
+      const blocked = r.skipped.find((s) => s.reason === 'pinned_version')
+      if (r.skipped.length) {
+        const reason = blocked ? `。${blocked.message || '请先解除固定的子流程版本引用'}` : ''
+        toast.info(`已删除 ${r.deleted} 个流程，跳过 ${r.skipped.length} 项（${skippedNames.join('、')}${r.skipped.length > 3 ? '等' : ''}）${reason}`)
+      } else {
+        toast.success(`已删除 ${r.deleted} 个流程`)
+      }
       clearSelection()
       load()
     } catch (err: any) {
@@ -1621,9 +1632,10 @@ export default function FlowsPage() {
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation()
-                        navigate(`/monitor?flow_id=${f.id}`)
+                        navigate(lastRunPath(f))
                       }}
-                      title={`${runStatusLabel(f.last_run_status)} · ${formatTime(f.last_run_at)} — 点击查看运行历史`}
+                      disabled={!mayReadRuns(f, me)}
+                      title={`${runStatusLabel(f.last_run_status)} · ${formatTime(f.last_run_at)}`}
                       data-testid={`flow-run-entry-${f.id}`}
                       className="flex min-w-0 items-center gap-1.5 rounded px-0.5 py-0.5 text-[var(--text-2)] active:text-[var(--accent)]"
                     >
@@ -1819,9 +1831,10 @@ export default function FlowsPage() {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation()
-                              navigate(`/monitor?flow_id=${f.id}`)
+                              navigate(lastRunPath(f))
                             }}
-                            title={`${runStatusLabel(f.last_run_status)} · ${formatTime(f.last_run_at)} — 点击查看运行历史`}
+                            disabled={!mayReadRuns(f, me)}
+                            title={`${runStatusLabel(f.last_run_status)} · ${formatTime(f.last_run_at)}`}
                             className="flex items-center gap-1.5 rounded px-1 py-0.5 text-[12px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
                           >
                             <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${runDotClass(f.last_run_status)}`} />
@@ -2049,9 +2062,10 @@ export default function FlowsPage() {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation()
-                          navigate(`/monitor?flow_id=${f.id}`)
+                          navigate(lastRunPath(f))
                         }}
-                        title={`${runStatusLabel(f.last_run_status)} · ${formatTime(f.last_run_at)} — 点击查看运行历史`}
+                        disabled={!mayReadRuns(f, me)}
+                        title={`${runStatusLabel(f.last_run_status)} · ${formatTime(f.last_run_at)}`}
                         className="flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
                       >
                         <span className="text-[var(--text-3)]">最近运行</span>
@@ -2666,6 +2680,7 @@ export default function FlowsPage() {
           versions={flowVersions}
           currentVersion={versionsFlow.current_version}
           openDisabled={versionsFlow.open_disabled}
+          readOnly={versionsFlow.readOnly}
           writeBlocked={versionWriting ? '正在更新版本，请稍候…' : undefined}
           onRestoreDraft={(v) => restoreDraft(versionsFlow, v)}
           onClose={() => {
@@ -2673,39 +2688,18 @@ export default function FlowsPage() {
             versionRequest.current += 1
             setVersionsFlow(null)
           }}
-          onRollback={(v) => setRollbackTarget({ flow: versionsFlow, version: v })}
+          onRollback={setRollbackTarget}
         />
       )}
 
-      {/* X2：回滚二次确认（仿删除确认样式）——回滚 = 覆盖当前 DSL 并发布 vN+1，历史版本保留；
-          Run42-C：版本说明可选，缺省服务端自动「回滚至 vX」 */}
-      {rollbackTarget && (
-        <ConfirmDialog
-          title="回滚并立即发布？"
-          message={
-            <div className="space-y-2">
-              <p>
-                将流程「{rollbackTarget.flow.name}」回滚到 {rollbackTarget.version}？回滚会用该版本的流程定义覆盖当前内容，并立即发布为新版本，尚未发布的改动会被替换。
-              </p>
-              <input
-                data-testid="run42c-rollback-note"
-                className="input w-full"
-                placeholder="版本说明（可选），不填默认「回滚至 vX」"
-                maxLength={500}
-                value={rollbackNote}
-                onChange={(e) => setRollbackNote(e.target.value)}
-              />
-            </div>
-          }
-          confirmText="回滚并发布"
-          onConfirm={() => {
-            setRollbackTarget(null)
-            doRollback()
-          }}
-          onClose={() => {
-            setRollbackTarget(null)
-            setRollbackNote('')
-          }}
+      {rollbackTarget && versionsFlow && (
+        <PublishReviewDialog
+          flowId={versionsFlow.id}
+          flowName={versionsFlow.name}
+          sourceVersion={rollbackTarget}
+          expectedRevision={versionsFlow.revision}
+          onConfirm={doRollback}
+          onClose={() => setRollbackTarget(null)}
         />
       )}
 

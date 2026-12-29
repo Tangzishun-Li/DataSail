@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy as _copy
 import logging
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Any
 
@@ -20,13 +21,16 @@ from sqlalchemy.orm import Session
 
 from ..audit import client_ip, write_audit
 from ..db import get_db
+from ..engine.dsl import Flow as FlowModel, SubflowConfig
+from ..engine.validator import DslValidationError, check_subflow_cycles
 from ..models import DataSource, Flow, FlowSchedule, FlowVersion, User
 from ..runner import build_flow_model
 from ..scheduler import next_run_utc, validate_cron, validate_tz
 from ..schemas import BackupImportRequest
 from ..security import decrypt_secret
+from ..services.flow_links import external_pins
 from ..share import now_utc, sanitize_for_import
-from .deps import get_current_user
+from .deps import can_write, get_current_user
 
 router = APIRouter(prefix="/api/backup", tags=["backup"])
 
@@ -178,10 +182,16 @@ def _plan_flows(flows_data: list, errors: list[dict]) -> tuple[list[dict], dict[
     """逐条校验流程项（DSL 完整性 + 版本历史），返回计划与 old flow_id → 版本号集合。"""
     plans: list[dict] = []
     version_sets: dict[int, set[str]] = {}
+    definitions: dict[tuple[int, str | None], FlowModel] = {}
+    linked: list[tuple[str, FlowModel, str]] = []
 
-    def check_dsl(name: str, dsl: Any, where: str, tag: str) -> bool:
+    def check_dsl(source: int, name: str, dsl: Any, where: str, version: str | None = None) -> bool:
+        tag = f"版本 {version} " if version else ""
         try:
-            build_flow_model(0, name, dsl, allow_empty=True)
+            model = build_flow_model(source, name, dsl, allow_empty=True)
+            definitions[source, version] = model
+            if any(n.type == "subflow" for n in model.nodes):
+                linked.append((where, model, tag))
             return True
         except Exception as exc:  # noqa: BLE001 —— 与 B10 导入一致，统一转 422
             errors.append({"item": where, "error": f"流程「{name}」{tag}DSL 校验失败: {exc}"})
@@ -197,7 +207,13 @@ def _plan_flows(flows_data: list, errors: list[dict]) -> tuple[list[dict], dict[
         if not isinstance(dsl, dict) or not isinstance(dsl.get("nodes"), list):
             errors.append({"item": where, "error": f"流程「{name}」缺少 DSL（nodes/edges）"})
             continue
-        if not check_dsl(name, dsl, where, ""):
+        old_id = item.get("id")
+        if old_id is not None and (type(old_id) is not int or old_id <= 0 or old_id in version_sets):
+            errors.append({"item": where, "error": f"流程「{name}」原编号无效或重复，无法确定子流程指向"})
+            continue
+        # 旧备份允许没有编号的独立流程。临时编号不与真实引用冲突。
+        source = old_id if old_id is not None else -(i + 1)
+        if not check_dsl(source, name, dsl, where):
             continue
         versions: list[dict] = []
         seen: set[str] = set()
@@ -216,15 +232,14 @@ def _plan_flows(flows_data: list, errors: list[dict]) -> tuple[list[dict], dict[
                 errors.append({"item": where, "error": f"流程「{name}」版本历史存在重复版本号 {vname}"})
                 version_ok = False
                 break
-            if not check_dsl(name, v["dsl"], where, f"版本 {vname} "):
+            if not check_dsl(source, name, v["dsl"], where, vname):
                 version_ok = False
                 break
             seen.add(vname)
             versions.append({"version": vname, "dsl": v["dsl"]})
         if not version_ok:
             continue
-        old_id = item.get("id")
-        if isinstance(old_id, int):
+        if old_id is not None:
             version_sets[old_id] = seen
         plans.append({
             "kind": "flow", "where": where, "name": name,
@@ -234,9 +249,19 @@ def _plan_flows(flows_data: list, errors: list[dict]) -> tuple[list[dict], dict[
             "archived": bool(item.get("archived", False)),
             "starred": bool(item.get("starred", False)),
             "versions": versions,
-            "old_id": old_id if isinstance(old_id, int) else None,
+            "old_id": old_id,
             "action": "create", "existing": None, "row": None,
         })
+    if not errors:
+        # 仅在本包内按原编号解析。不能用当前实例碰巧同号的资源补齐缺失目标。
+        def resolve(flow_id: int, version: str | None = None) -> FlowModel | None:
+            return definitions.get((flow_id, version))
+
+        for where, model, tag in linked:
+            try:
+                check_subflow_cycles(model, resolve)
+            except (DslValidationError, RecursionError) as exc:
+                errors.append({"item": where, "error": f"流程「{model.name}」{tag}备份内子流程引用无效，{exc}"})
     return plans, version_sets
 
 
@@ -362,14 +387,19 @@ def _mark_conflicts(plans: list[dict], db: Session, user: User, model, mode: str
             claimed[p["name"]] = p
 
 
-def _remap_ds_refs(dsl: dict, id_map: dict[int, int]) -> tuple[dict, list[dict]]:
-    """备份恢复专用：DSL 中 sql_source 的 datasource_id 按 old→new 重映射。
+def _remap_ds_refs(
+    dsl: dict, id_map: dict[int, int], flow_map: dict[int, int] | None = None,
+) -> tuple[dict, list[dict]]:
+    """备份恢复专用：重映射数据源和子流程编号，保留子流程的指定发布版本。
 
     备份中不存在的数据源引用 → 置空并提示（与 B10 导入的「不可见引用」处理一致）。
     """
     out = _copy.deepcopy(dsl)
     warnings: list[dict] = []
     for node in out.get("nodes", []):
+        if node.get("type") == "subflow" and flow_map is not None:
+            target = SubflowConfig(**node["config"]).target_flow_id
+            node["config"]["target_flow_id"] = flow_map[target]
         if node.get("type") != "sql_source":
             continue
         cfg = node.setdefault("config", {})
@@ -385,6 +415,108 @@ def _remap_ds_refs(dsl: dict, id_map: dict[int, int]) -> tuple[dict, list[dict]]
                 "message": f"数据源 #{ds_id} 不在备份中，已重置为空，请在导入后重新选择",
             })
     return out, warnings
+
+
+def _guard_overwrite(
+    db: Session, user: User, flows: list[dict], sources: list[dict], schedules: list[dict],
+    *, dry_run: bool,
+) -> None:
+    """只保护恢复批次外的固定调用。原样保留被引用的版本时允许覆盖。"""
+    names = Counter(p["name"] for p in flows)
+    links = [
+        (plan, SubflowConfig(**node["config"]))
+        for plan in flows for definition in [plan, *plan["versions"]]
+        for node in definition["dsl"].get("nodes", []) if node["type"] == "subflow"
+    ]
+    if len(names) != len(flows):
+        # 同名覆盖会把两个原编号合成一个，可能把原来的正常调用变成自引用。
+        linked = {p["flow_old_id"] for p in schedules}
+        linked.update(cfg.target_flow_id for _, cfg in links)
+        if any(p["old_id"] in linked and names[p["name"]] > 1 for p in flows):
+            raise HTTPException(status_code=409, detail="备份中被引用的流程存在重名，请先区分流程名称再覆盖。")
+    targets = {
+        p["existing"].id: p for p in flows if isinstance(p["existing"], Flow)
+    }
+    if not targets:
+        return
+    ids = sorted(targets)
+    replacing: set[int] = set()
+    for plan in schedules:
+        task = plan["existing"]
+        if isinstance(task, FlowSchedule):
+            if not can_write(user, task, db=db):
+                raise HTTPException(status_code=403, detail="没有覆盖同名定时任务的权限。")
+            replacing.add(task.id)
+    bindings: dict[int, set[str]] = {}
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start + 500]
+        if not dry_run:
+            # 与发布、绑定调度和固定版本引用使用同一目标锁，等锁后重新核对权限。
+            query = db.query(Flow).filter(Flow.id.in_(batch))
+            if db.get_bind().dialect.name == "sqlite":
+                query.update({Flow.updated_at: Flow.updated_at}, synchronize_session=False)
+            current = query.order_by(Flow.id).with_for_update(key_share=True).populate_existing().all()
+            if len(current) != len(batch) or any(f.name != targets[f.id]["name"] for f in current):
+                raise HTTPException(status_code=409, detail="要覆盖的流程已变化，请重新预览备份。")
+        for fid in batch:
+            if not can_write(user, targets[fid]["existing"], db=db):
+                raise HTTPException(status_code=403, detail="没有覆盖同名流程的权限。")
+        if not dry_run and db.get_bind().dialect.name != "sqlite":
+            # 调度绑定持有版本行的共享锁，需等其写入后再读外部绑定。
+            db.query(FlowVersion.id).filter(FlowVersion.flow_id.in_(batch)).order_by(
+                FlowVersion.id
+            ).with_for_update().all()
+        tasks = db.query(FlowSchedule.id, FlowSchedule.flow_id, FlowSchedule.version).filter(
+            FlowSchedule.flow_id.in_(batch)
+        )
+        for task in tasks:
+            if task.id not in replacing:
+                bindings.setdefault(task.flow_id, set()).add(task.version)
+    by_old_id = {p["old_id"]: p["existing"] for p in flows if p["old_id"] is not None}
+    for parent, cfg in links:
+        target = by_old_id[cfg.target_flow_id]
+        if isinstance(target, Flow) and target.deleted_at is not None:
+            raise HTTPException(status_code=409, detail="被引用的同名流程在回收站中，请先恢复后再覆盖。")
+        source = parent["existing"]
+        # 管理员可覆盖不同用户的同名流程，恢复后仍须按实际根流程的归属执行。
+        if cfg.target_version and isinstance(source, Flow) and not (
+            source.owner and source.owner.is_active
+            and (source.owner.is_admin or source.owner_id == getattr(target, "owner_id", user.id))
+        ):
+            raise HTTPException(status_code=409, detail="覆盖后流程所有者无权使用固定子流程，请先核对流程归属。")
+    for fid, versions in external_pins(db, set(ids)).items():
+        bindings.setdefault(fid, set()).update(versions)
+    if not bindings:
+        return
+
+    def predicted_ids(plans: list[dict]) -> dict[int, int]:
+        # 新建的依赖不会与原 ID 相同。用负数占位，预览不写库。
+        return {
+            p["old_id"]: getattr(p["existing"], "id", -1)
+            for p in plans if p["old_id"] is not None
+        }
+
+    flow_map = predicted_ids(flows)
+    ds_map = predicted_ids(sources)
+    for fid, protected in bindings.items():
+        plan = targets[fid]
+        incoming = {v["version"]: v["dsl"] for v in plan["versions"]}
+        retained = db.query(FlowVersion.version, FlowVersion.dsl).filter(FlowVersion.flow_id == fid)
+        for version, previous in retained:
+            if version not in protected:
+                continue
+            if version in incoming:
+                sanitized, _ = sanitize_for_import(incoming[version])
+                restored, _ = _remap_ds_refs(sanitized, ds_map, flow_map)
+                if restored == previous:
+                    continue
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"流程「{plan['name']}」的 {version} 仍被备份之外的子流程或定时任务引用。"
+                    "请保留该版本的原定义，或先调整引用再覆盖。"
+                ),
+            )
 
 
 def _apply_datasources(plans: list[dict], db: Session, user: User) -> tuple[dict[int, int], int, int]:
@@ -428,45 +560,51 @@ def _apply_flows(
     覆盖时重建版本历史（旧版本行删除）；版本历史随流程一并恢复。"""
     flow_map: dict[int, int] = {}
     created = overwritten = 0
+    # 先分配全部编号，父流程先于子流程出现时也能恢复草稿和每个历史版本。
     for p in plans:
-        dsl, scrub_warn = sanitize_for_import(p["dsl"])
-        dsl, remap_warn = _remap_ds_refs(dsl, ds_id_map)
-        for w in scrub_warn + remap_warn:
-            warnings.append({"item": p["where"], "message": w.get("message", str(w))})
-        versions: list[dict] = []
-        for v in p["versions"]:
-            vdsl, _ = sanitize_for_import(v["dsl"])
-            vdsl, _ = _remap_ds_refs(vdsl, ds_id_map)
-            versions.append({"version": v["version"], "dsl": vdsl})
-        restored = {v["version"] for v in versions}
-        current = p["current_version"] if p["current_version"] in restored else ""
         if p["action"] == "create":
-            row = Flow(
-                name=p["name"], description=p["description"], dsl=dsl,
-                current_version=current, archived=p["archived"],
-                starred=p["starred"], owner_id=user.id,
-            )
+            row = Flow(name=p["name"], dsl={"nodes": [], "edges": []}, owner_id=user.id)
             db.add(row)
-            db.flush()
             created += 1
         else:
             target = p["existing"]
             row = target["row"] if isinstance(target, dict) else target
-            row.name = p["name"]
-            row.description = p["description"]
-            row.dsl = dsl
-            row.current_version = current
-            row.archived = p["archived"]
-            row.starred = p["starred"]
-            for old_v in list(row.versions):
-                db.delete(old_v)
-            db.flush()
             overwritten += 1
-        for v in versions:
-            db.add(FlowVersion(flow_id=row.id, version=v["version"], dsl=v["dsl"]))
         p["row"] = row
+    db.flush()
+    for p in plans:
         if p["old_id"] is not None:
-            flow_map[p["old_id"]] = row.id
+            flow_map[p["old_id"]] = p["row"].id
+
+    for p in plans:
+        dsl, scrub_warn = sanitize_for_import(p["dsl"])
+        dsl, remap_warn = _remap_ds_refs(dsl, ds_id_map, flow_map)
+        for w in scrub_warn + remap_warn:
+            warnings.append({"item": p["where"], "message": w.get("message", str(w))})
+        versions: dict[str, dict] = {}
+        for v in p["versions"]:
+            vdsl, _ = sanitize_for_import(v["dsl"])
+            vdsl, _ = _remap_ds_refs(vdsl, ds_id_map, flow_map)
+            versions[v["version"]] = vdsl
+        current = p["current_version"] if p["current_version"] in versions else ""
+        row = p["row"]
+        row.name = p["name"]
+        row.description = p["description"]
+        row.dsl = dsl
+        row.current_version = current
+        row.archived = p["archived"]
+        row.starred = p["starred"]
+        if p["action"] == "overwrite":
+            db.flush()
+            for previous in db.query(FlowVersion).filter_by(flow_id=row.id):
+                if previous.version in versions and versions[previous.version] == previous.dsl:
+                    # 未改动的快照保留其原始发布时间和备注，已导出的流程包仍可核验。
+                    versions.pop(previous.version)
+                else:
+                    db.delete(previous)
+            db.flush()
+        for version, definition in versions.items():
+            db.add(FlowVersion(flow_id=row.id, version=version, dsl=definition))
     return flow_map, created, overwritten
 
 
@@ -585,6 +723,8 @@ def import_backup(
     _mark_conflicts(flow_plans, db, user, Flow, body.mode)
     _mark_conflicts(ds_plans, db, user, DataSource, body.mode)
     _mark_conflicts(sched_plans, db, user, FlowSchedule, body.mode)
+    if body.mode == "overwrite":
+        _guard_overwrite(db, user, flow_plans, ds_plans, sched_plans, dry_run=body.dry_run)
 
     if body.dry_run:
         return {

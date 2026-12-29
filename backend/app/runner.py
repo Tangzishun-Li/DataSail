@@ -30,20 +30,22 @@ from typing import Any, Callable, Iterator
 
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 from sqlalchemy.orm.attributes import set_committed_value
 
 from .config import settings
-from .engine.dsl import Edge, Flow as FlowModel, FlowGroup, Node
+from .engine.dsl import (
+    Edge, ExcelSourceConfig, Flow as FlowModel, FlowGroup, FormSourceConfig, Node, SqlSourceConfig,
+)
 from .engine.engine import Engine
-from .engine.sqlguard import validate_readonly_sql
+from .engine.sqlguard import SqlGuardError, validate_readonly_sql
 from .engine.validator import (
-    DslValidationError, FlowResolver, _check_script_node, check_subflow_cycles,
+    DslValidationError, FlowResolver, ScopedFlowResolver, _check_script_node, check_subflow_cycles,
     topological_order, validate, validate_groups, validate_join_node,
     validate_notify_node, validate_sql_source_node, validate_subflow_node,
     validate_transform_node, validate_window_node,
 )
-from .models import Flow, FlowRun, FlowRunLock
+from .models import DataSource, FileAsset, Flow, FlowRun, FlowRunLock, FlowVersion, Form, OrgMember, User
 from .run_sources import RunSources
 from .runlog import build_snapshot
 
@@ -274,11 +276,99 @@ def build_flow_model(
     # B5 子流程：配置形状必查（target_flow_id 必填/为整数）；提供 resolver 时
     # 追加目标存在性 + 引用链防环（自引用/多层环保存即 422）
     subflow_nodes = [n for n in f.nodes if n.type == "subflow"]
-    for n in subflow_nodes:
-        validate_subflow_node(n, flow_resolver)
-    if subflow_nodes and flow_resolver is not None:
+    if subflow_nodes and flow_resolver is not None and f.id is not None:
         check_subflow_cycles(f, flow_resolver)
+    else:
+        for n in subflow_nodes:
+            validate_subflow_node(n, flow_resolver)
     return f
+
+
+def _pinned_sources_allowed(db: Session, flow: FlowModel, owner_id: int | None) -> bool:
+    """在后台读取文件、表单或命中 SQL 缓存前，一次核对本层启用节点的资产归属。"""
+    required: dict[type, set[int]] = {DataSource: set(), FileAsset: set(), Form: set()}
+    for node in flow.nodes:
+        if node.disabled:
+            continue
+        if node.type == "sql_source":
+            model, key = DataSource, SqlSourceConfig(**node.config).datasource_id
+        elif node.type == "excel_source":
+            model, key = FileAsset, ExcelSourceConfig(**node.config).file_id
+        elif node.type == "form_source":
+            model, key = Form, FormSourceConfig(**node.config).form_id
+        else:
+            continue
+        if key is not None:
+            if not 0 < key <= 2**63 - 1:
+                return False
+            required[model].add(key)
+    for model, keys in required.items():
+        if not keys:
+            continue
+        query = select(model.id)
+        if owner_id is not None:
+            orgs = select(OrgMember.org_id).where(OrgMember.user_id == owner_id)
+            query = query.where(model.owner_id == owner_id, or_(model.org_id.is_(None), model.org_id.in_(orgs)))
+        if model is Form:
+            query = query.where(Form.deleted_at.is_(None))
+        ids = list(keys)
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            if len(db.scalars(query.where(model.id.in_(batch))).all()) != len(batch):
+                return False
+    return True
+
+
+def make_flow_resolver(db: Session, user: Any = None) -> ScopedFlowResolver:
+    """保存和执行共用一个解析器。固定版本只读发布快照，缺失时不改读草稿。"""
+    owner_id = user.id if user is not None and not user.is_admin else None
+
+    def lookup(flow_id: int, version: str | None, scope_id: int | None) -> FlowModel | None:
+        pinned = bool(version) or scope_id is not None
+        definition = FlowVersion.dsl if version else Flow.dsl
+        query = db.query(Flow.id, Flow.name, definition).select_from(Flow).filter(
+            Flow.id == flow_id, Flow.deleted_at.is_(None)
+        )
+        if version:
+            query = query.join(FlowVersion, FlowVersion.flow_id == Flow.id).filter(
+                FlowVersion.version == version
+            )
+        # 编辑者和试运行者仍须本人拥有目标或为管理员，组织写权不扩大此范围。
+        if owner_id is not None:
+            query = query.filter(Flow.owner_id == owner_id)
+        if scope_id:
+            # 固定引用及其后续链还须在根流程所有者的权限内。后台运行也核验此主体。
+            root = aliased(Flow)
+            memberships = select(OrgMember.org_id).where(OrgMember.user_id == root.owner_id).correlate(root)
+            query = query.join(root, root.id == scope_id).join(User, User.id == root.owner_id).filter(
+                root.deleted_at.is_(None), User.is_active.is_(True),
+                or_(User.is_admin.is_(True), Flow.owner_id == root.owner_id),
+                or_(User.is_admin.is_(True), root.org_id.is_(None), root.org_id.in_(memberships)),
+            )
+        elif user is None and pinned:
+            # 新建、复制和导入时根流程尚无编号，只有明确的登录用户能作为所有者。
+            return None
+        if pinned:
+            author = aliased(User)
+            membership = select(OrgMember.org_id).where(OrgMember.user_id == Flow.owner_id).correlate(Flow)
+            query = query.join(author, author.id == Flow.owner_id).add_columns(
+                Flow.owner_id, author.is_admin.label("owner_admin"),
+            ).filter(
+                author.is_active.is_(True),
+                or_(author.is_admin.is_(True), Flow.org_id.is_(None), Flow.org_id.in_(membership)),
+            )
+        row = query.one_or_none()
+        if row is None:
+            return None
+        try:
+            flow = build_flow_model(row.id, row.name, row.dsl or {}, allow_empty=not version)
+            if pinned and not _pinned_sources_allowed(db, flow, None if row.owner_admin else row.owner_id):
+                return None
+            return flow
+        except (AttributeError, TypeError, ValueError, DslValidationError, SqlGuardError):
+            return None
+
+    return ScopedFlowResolver(lookup)
 
 
 def build_engine(db: Session, user: Any = None, cancel_check: Callable[[], bool] | None = None,
@@ -297,28 +387,11 @@ def build_engine(db: Session, user: Any = None, cancel_check: Callable[[], bool]
     owner_id = user.id if user is not None and not user.is_admin else None
     sources = RunSources(db, owner_id)
 
-    def flow_provider(flow_id: int) -> FlowModel | None:
-        """B5 子流程目标加载：仅解析未删除且当前用户可见的流程（None = 不可见）。
-
-        user=None（开放端口/定时任务）时全量可见；软删除流程视为不存在（H6）。
-        DSL 解析失败也视为不可用（None），由引擎给出可读报错。
-        """
-        query = db.query(Flow.id, Flow.name, Flow.dsl).filter(Flow.id == flow_id, Flow.deleted_at.is_(None))
-        if owner_id is not None:
-            query = query.filter(Flow.owner_id == owner_id)
-        row = query.one_or_none()
-        if row is None:
-            return None
-        try:
-            return build_flow_model(row.id, row.name, row.dsl or {}, allow_empty=True)
-        except Exception:  # noqa: BLE001 — 脏 DSL 视为不可解析
-            return None
-
     return Engine(
         connection_provider=sources.connection,
         file_provider=sources.file,
         source_scope=sources,
-        flow_provider=flow_provider,
+        flow_provider=make_flow_resolver(db, user),
         cancel_check=cancel_check,
         on_node_event=on_node_event,
         mask_provider=sources.masks,

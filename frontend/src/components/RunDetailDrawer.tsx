@@ -1,10 +1,10 @@
 import { SOURCE_LABEL } from '../lib/runLabels'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import EmptyState from './EmptyState'
 import { LoadError, SkeletonBlock } from './Skeleton'
 import ResultTable from './ResultTable'
-import { aiApi, ApiError, flowApi, runsApi } from '../api/client'
+import { aiApi, ApiError, downloadFileCompat, flowApi, runsApi } from '../api/client'
 import { fmtTime } from '../lib/time'
 import { cellAddress } from '../lib/cellAddress'
 
@@ -26,7 +26,7 @@ import { ConfirmDialog, Menu, Modal } from './ui'
  *
  * L2：running 行提供「取消运行」入口（确认弹窗 → POST cancel → onCancelled 刷新）；
  * L5：运行有参数快照时提供「重新运行」——确认弹窗预览参数（脱敏），
- *   调 POST /api/runs/{id}/rerun 以最新已发布版本重跑，toast 新运行 id 并通知列表刷新。
+ *   调 POST /api/runs/{id}/rerun，优先使用原发布版本。确认时核对当次实际版本。
  */
 const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms} ms`)
 
@@ -419,10 +419,11 @@ export default function RunDetailDrawer({
     navigate(`/flows/${run.flow_id}`)
   }
 
-  // Esc 关闭：用 capture 阶段监听，避免与 Modal 等 bubble 监听器同处一个派发队列时
-  // 被 React 的同步 flush（先注册者 setState 触发重渲染 → 中途移除后注册者监听器）吞掉。
+  // 下载或重跑的确认框优先消费 Esc，取消后仍留在本次运行。
+  const drawerRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const esc = (e: KeyboardEvent) => {
+      if (e.isComposing || e.repeat || drawerRef.current?.querySelector('[aria-modal="true"]')) return
       if (e.key === 'Escape') onClose()
     }
     document.addEventListener('keydown', esc, true)
@@ -496,13 +497,14 @@ export default function RunDetailDrawer({
       toast.error('复制失败：浏览器未授予剪贴板权限')
     }
   }
-  // L5：有参数快照（脱敏快照 / 完整入参任一非空）才提供「重新运行」；
-  // 无参数运行与历史数据（has_detail=false）不显示。预览一律用脱敏快照，敏感值不进确认弹窗。
+  // 无参流程也能重跑，确认框只展示脱敏快照。
   const hasParamsSnapshot =
     !!run &&
     ((params && Object.keys(params).length > 0) ||
       (run.params && Object.keys(run.params).length > 0))
-  const rerunPreview = params && Object.keys(params).length > 0 ? params : run?.params ?? {}
+  const rerunPreview = params && Object.keys(params).length > 0
+    ? params : Object.fromEntries(Object.keys(run?.params ?? {}).map(key => [key, '******']))
+  const showRerun = !!run && run.status !== 'running' && (run.rerun_version !== undefined || hasParamsSnapshot)
   const preview = run?.output_preview
   const previewTotal = typeof preview?.total === 'number' ? preview.total : null
   const durations = run?.node_durations ?? {}
@@ -511,28 +513,27 @@ export default function RunDetailDrawer({
   const output = run?.output
   const hasFullOutput = output !== undefined && output !== null
 
-  // I4 导出：blob 下载 run_{id}.{ext}；快照截断时按响应头提示「结果过大仅导出预览」。
-  // Run37-E：两按钮收敛为「导出全量」格式下拉（CSV/Excel/JSON），xlsx 文件名/类型跟随格式。
-  // Run55-E：与预览表工具条「导出当前 N 行」（前端筛选/排序/列显隐所见即所导）并存，互不影响。
+  // 历史快照的导出范围与当前表格筛选、分页无关。
   const [exporting, setExporting] = useState<'csv' | 'json' | 'xlsx' | null>(null)
+  const [partialExport, setPartialExport] = useState<{ id: number; fmt: 'csv' | 'json' | 'xlsx' } | null>(null)
+  const exportInfo = run?.export_info
   const exportLabel: Record<'csv' | 'json' | 'xlsx', string> = { csv: 'CSV', xlsx: 'Excel', json: 'JSON' }
-  const doExport = async (fmt: 'csv' | 'json' | 'xlsx') => {
-    if (!run) return
+  const doExport = async (fmt: 'csv' | 'json' | 'xlsx', confirmed = false) => {
+    if (!run || exporting) return
+    if (exportInfo?.truncated && !confirmed) {
+      setPartialExport({ id: run.id, fmt })
+      return
+    }
     setExporting(fmt)
     try {
       const res = await runsApi.exportRun(run.id, fmt)
-      const meta = parseExportMeta(res.headers.get('X-DataSail-Export-Meta'))
+      const meta = parseExportMeta(res.headers.get('X-DataSail-Export-Meta')) ?? exportInfo
       const blob = await res.blob()
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `run_${run.id}.${fmt}`
-      a.click()
-      URL.revokeObjectURL(url)
+      await downloadFileCompat(blob, `run_${run.id}${meta?.truncated ? '_preview' : ''}.${fmt}`)
       if (meta?.truncated) {
         toast.info(`结果过大（共 ${meta.row_count} 行），仅导出前 ${meta.exported_rows} 行预览`)
       } else {
-        toast.success(`已导出 ${meta?.exported_rows ?? run.row_count} 行${exportLabel[fmt] ? ` ${exportLabel[fmt]}` : ''}`)
+        toast.success(meta?.exported_rows == null ? `已导出 ${exportLabel[fmt]}` : `已导出 ${meta.exported_rows} 行 ${exportLabel[fmt]}`)
       }
     } catch (e) {
       toast.error(`导出失败：${e instanceof ApiError ? e.message : '网络错误'}`)
@@ -562,15 +563,18 @@ export default function RunDetailDrawer({
   }
 
   // L5：一键重跑——确认弹窗预览参数（脱敏），成功后 toast 新运行 id + 通知列表刷新
-  const [confirmRerun, setConfirmRerun] = useState(false)
+  const [confirmRerun, setConfirmRerun] = useState<number | null>(null)
   const [rerunning, setRerunning] = useState(false)
   const doRerun = async () => {
-    if (!run || rerunning) return
+    if (!run || rerunning || run.rerun_version === null || error || loading) return
     setRerunning(true)
     try {
-      const nr = await runsApi.rerun(run.id)
-      toast.success(`已创建新运行 #${nr.id}，以最新已发布版本 ${nr.version} 执行中`)
-      setConfirmRerun(false)
+      const nr = await runsApi.rerun(run.id, undefined, run.rerun_version || undefined)
+      const caption = `运行 #${nr.id} · ${nr.version}`
+      if (nr.status === 'error' || nr.status === 'rate_limited') toast.error(`${caption} 失败`)
+      else if (nr.status === 'cancelled') toast.info(`${caption} 已取消`)
+      else toast.success(`${caption} · ${nr.row_count} 行`)
+      setConfirmRerun(null)
       onRerun?.()
     } catch (e) {
       toast.error(`重新运行失败：${e instanceof ApiError ? e.message : '网络错误'}`)
@@ -626,8 +630,9 @@ export default function RunDetailDrawer({
 
   return (
     <div
+      ref={drawerRef}
       className="fixed inset-0 z-[100] flex justify-end bg-black/60 backdrop-blur-sm"
-      onMouseDown={onClose}
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}
       data-testid="run-detail-drawer"
     >
       <div
@@ -762,22 +767,24 @@ export default function RunDetailDrawer({
                     </div>
                   )}
 
-                  {/* L5 重新运行 + I4 导出全量（各自按快照条件显示；重跑以最新已发布版本执行） */}
-                  {(hasParamsSnapshot || run.has_snapshot) && (
+                  {/* 按当前运行可用的版本和快照展示操作 */}
+                  {!error && (showRerun || run.has_snapshot) && (
                     <div className="flex items-center justify-end gap-2">
-                      {hasParamsSnapshot && (
+                      {showRerun && (
                         <button
                           data-testid="run-rerun"
-                          onClick={() => setConfirmRerun(true)}
+                          disabled={run.rerun_version === null || rerunning}
+                          title={run.rerun_version === null ? '没有可用的发布版本' : undefined}
+                          onClick={() => setConfirmRerun(run.id)}
                           className="btn btn-ghost px-2.5 py-1 text-[11px]"
                         >
-                          ↻ 重新运行
+                          {run.rerun_version === null ? '无可用发布版' : '↻ 重新运行'}
                         </button>
                       )}
                       {run.has_snapshot && (
                         <Menu
                           testId="run-export-btn"
-                          label={exporting ? '导出中…' : '导出全量'}
+                          label={exporting ? '导出中…' : exportInfo ? `导出${exportInfo.truncated ? '预览' : '结果'} · ${exportInfo.exported_rows.toLocaleString()} 行` : '导出结果'}
                           disabled={exporting !== null}
                           width={128}
                           items={[
@@ -1024,24 +1031,36 @@ export default function RunDetailDrawer({
         />
       )}
 
+      {partialExport && run && partialExport.id === run.id && exportInfo?.truncated && (
+        <ConfirmDialog
+          title={`导出 ${exportLabel[partialExport.fmt]} 预览`}
+          message={`本次输出共 ${exportInfo.row_count.toLocaleString()} 行，历史记录只保留前 ${exportInfo.exported_rows.toLocaleString()} 行。`}
+          confirmText={`导出前 ${exportInfo.exported_rows.toLocaleString()} 行`}
+          onConfirm={() => void doExport(partialExport.fmt, true)}
+          onClose={() => setPartialExport(null)}
+        />
+      )}
       {/* L5：重新运行确认弹窗（流程名 + 参数预览 JSON，脱敏快照） */}
-      {confirmRerun && run && (
+      {run && confirmRerun === run.id && (
         <ConfirmDialog
           title="重新运行"
           confirmText={rerunning ? '运行中…' : '重新运行'}
           message={
             <div className="space-y-2">
               <div>
-                将使用该运行的参数快照，以 <span className="font-semibold text-[var(--text)]">{run.flow_name || `流程 #${run.flow_id ?? '—'}`}</span>{' '}
-                的<b>最新已发布版本</b>重新执行，参数预览：
+                <b>{run.flow_name || `流程 #${run.flow_id ?? '—'}`} · {run.rerun_version || '可用发布版本'}</b>
+                {run.rerun_version && run.rerun_version !== run.version && (
+                  <div className="mt-2 text-(--text-warn)">{run.version === 'draft' ? '原记录来自草稿' : '原发布版本已不可用'}，将使用当前发布版。</div>
+                )}
+                <div className="mt-2">重新执行时，写入和通知可能再次发生。</div>
               </div>
-              <pre className="max-h-48 overflow-auto rounded-md border border-[var(--border)] bg-[var(--bg0)] p-2 font-mono text-[10px] leading-relaxed text-[#d4d4d8]">
+              {hasParamsSnapshot && <pre className="max-h-48 overflow-auto rounded-md border border-(--border) bg-(--bg0) p-2 font-mono text-sm leading-relaxed text-(--text)">
                 {JSON.stringify(rerunPreview, null, 2)}
-              </pre>
+              </pre>}
             </div>
           }
           onConfirm={doRerun}
-          onClose={() => setConfirmRerun(false)}
+          onClose={() => setConfirmRerun(null)}
         />
       )}
     </div>

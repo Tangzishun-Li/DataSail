@@ -15,6 +15,30 @@ from typing import Any
 _MISSING = object()  # 字段不存在标记（区别于值为 None）
 
 
+def node_enabled(node: dict) -> bool:
+    """跟随 Node 的旧 enabled 兼容逻辑。发布影响和版本对比使用相同状态。"""
+    if "disabled" not in node:
+        return bool(node.get("enabled", True))
+    return str(node["disabled"]).lower() not in {"true", "1", "on", "yes", "t", "y"}
+
+
+def output_names(node: dict) -> list[str] | None:
+    """按最终列名和次序比较。透传全部字段或无法静态判断时不猜测列名。"""
+    config = node.get("config")
+    fields = config.get("fields") if isinstance(config, dict) else None
+    if not fields or not isinstance(fields, list):
+        return None
+    names = {}
+    for field in fields:
+        if not isinstance(field, dict):
+            return None
+        name = field.get("as", field.get("as_")) or field.get("field")
+        if not isinstance(name, str) or not name:
+            return None
+        names[name] = None
+    return list(names)
+
+
 def diff_dsl(from_dsl: dict, to_dsl: dict) -> dict:
     """对比两个 DSL。
 
@@ -50,14 +74,15 @@ def diff_dsl(from_dsl: dict, to_dsl: dict) -> dict:
             continue
         changes = _field_changes(_node_fields(a_nodes[k]), _node_fields(b))
         if changes:
-            modified.append(
-                {
-                    "id": k,
-                    "type": b.get("type", ""),
-                    "label": b.get("label", ""),
-                    "changes": changes,
-                }
-            )
+            item = {
+                "id": k, "type": b.get("type", ""),
+                "label": b.get("label", ""), "changes": changes,
+            }
+            if a_nodes[k].get("type") == b.get("type") == "output":
+                before, after = output_names(a_nodes[k]), output_names(b)
+                if before != after:
+                    item["output_columns"] = {"before": before, "after": after}
+            modified.append(item)
 
     # 边
     e_added = [_edge_view(b_edges[k]) for k in b_edges if k not in a_edges]
@@ -106,10 +131,11 @@ def _edge_view(edge: dict) -> dict:
 
 
 def _node_fields(node: dict) -> dict:
-    """参与 diff 的字段：type / label / config（剔除 position 画布噪声）。"""
+    """比较业务配置和实际启用状态，忽略画布位置。"""
     return {
         "type": node.get("type", ""),
         "label": node.get("label", ""),
+        "enabled": node_enabled(node),
         "config": node.get("config", {}),
     }
 

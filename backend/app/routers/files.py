@@ -4,12 +4,11 @@
 - GET  /api/files/{id}/preview：返回前 N 行解析结果（属性面板预览）
 - POST /api/files/{id}/prepare：按原始行号预览和映射列，返回可修正的单元格问题
 - POST /api/files/{id}/issues.csv：导出同一映射下的全部或筛选后的问题，不受预览分页限制
-- POST /api/files/{id}/replacement-preview：只读核对表头、工作表与直接引用。确认替换时
-  带上表单字段 expected_revision，文件、候选内容或直接引用已变化时返回 409。
-- GET  /api/files/{id}/refs：删除前引用查询（O5，仿数据源 refs 先例）——
-  扫描可见流程 DSL，找 excel_source 节点 config.file_id 命中，返回 {total, flows:[{id,name}]}
+- POST /api/files/{id}/replacement-preview：只读核对表头、工作表与使用范围。确认替换时
+  带上表单字段 expected_revision，文件、候选内容或可见使用范围已变化时返回 409。
+- GET  /api/files/{id}/refs：返回当前文件元数据、直接引用、可见上层流程、接口、定时任务和 revision
 - DELETE /api/files/{id}：有引用时 409 拦截（detail 列出引用流程）；
-  前端弹窗显式确认后带 ?force=true 强制删除（引用它的流程运行时才会报错）
+  显式确认后可带 force=true 强制删除，携带 expected_revision 时再次核对文件与使用范围
 - GET  /api/files/stats：存储统计（Run48-E）——{count, total_bytes, orphan_count}，
   orphan = 引用计数 0 的文件数；归属隔离与列表一致（普通用户仅自己，管理员全量）
 - POST /api/files/cleanup-orphans：批量删除引用计数 0 的文件（Run48-E 资产膨胀控制）——
@@ -46,7 +45,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import String, Text, and_, case, cast, func, literal, or_, select, true, union_all
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, defer
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
@@ -57,9 +56,10 @@ from ..engine.dsl import ImportSpec
 from ..engine.nodes import EXCEL_EXTENSIONS, parse_excel_bytes
 from ..engine.nodes.file_import import FileRevisionError, IssueQuery, IssueSink, PreparedFile, prepare_file
 from ..engine.nodes.sources import validate_csv_upload
-from ..models import FileAsset, Flow, FlowVersion, OrgMember, User, _reusable_file_node
+from ..models import FileAsset, OrgMember, User, _reusable_file_node
 from ..schemas import FileRename
-from ..services.file_replacement import FileReference, replacement_preview, replacement_revision
+from ..services.file_replacement import FileReference, reference_revision, replacement_preview, replacement_revision
+from ..services.flow_links import definition_nodes, file_impact, visible_flows
 from ..services.import_issues import IssueCsv
 from .deps import can_access, get_current_user, get_owned_or_404
 
@@ -103,79 +103,34 @@ def _file_asset(
     return asset
 
 
-def _visible_flows(user: User):
-    """归档和回收站中的流程也可恢复。可见性与编辑权限分开判定。"""
-    q = select(Flow.id, Flow.name, Flow.current_version).select_from(Flow)
-    editable = and_(Flow.deleted_at.is_(None), Flow.archived.is_(False))
-    if not user.is_admin:
-        q = q.outerjoin(
-            OrgMember, and_(OrgMember.org_id == Flow.org_id, OrgMember.user_id == user.id),
-        ).filter(or_(
-            and_(Flow.org_id.is_(None), Flow.owner_id == user.id),
-            OrgMember.id.is_not(None),
-        ))
-        editable = and_(editable, or_(
-            Flow.org_id.is_(None), OrgMember.role.in_(("owner", "admin", "editor")),
-        ))
-    return q.add_columns(editable.label("editable")).cte("visible_flows")
-
-
 def _reference_query(db: Session, user: User, file_id: int | None = None):
     """版本地址仍能调用任一保留版本。统计在数据库内去重，详情仅取匹配的文件节点。"""
-    visible = _visible_flows(user)
-    drafts = select(
-        Flow.id.label("flow_id"), literal(0).label("version_id"),
-        literal(None, String).label("version"), Flow.dsl.label("dsl"),
-    ).select_from(Flow).join(visible, visible.c.id == Flow.id)
-    versions = select(
-        FlowVersion.flow_id, FlowVersion.id, FlowVersion.version, FlowVersion.dsl,
-    ).select_from(FlowVersion).join(visible, visible.c.id == FlowVersion.flow_id)
-    definitions = union_all(drafts, versions).subquery("definitions")
-    dialect = db.get_bind().dialect.name
-    if dialect == "sqlite":
-        nodes = func.json_each(definitions.c.dsl, "$.nodes").table_valued("key", "type", "value")
-        # 无效的旧节点元素跳过，避免把普通字符串再次当成 JSON 解析。
-        node = case((nodes.c.type == "object", nodes.c.value), else_="{}")
-        position = nodes.c.key
-        kind = func.json_extract(node, "$.type")
-        raw_id = func.json_extract(node, "$.config.file_id")
-    elif dialect == "postgresql":
-        array = func.json_extract_path(definitions.c.dsl, "nodes")
-        array = case((func.json_typeof(array) == "array", array), else_=func.json_build_array())
-        nodes = func.json_array_elements(array).table_valued("value", with_ordinality="ordinality")
-        node = nodes.c.value
-        position = nodes.c.ordinality
-        kind = func.json_extract_path_text(node, "type")
-        raw_id = func.json_extract_path_text(node, "config", "file_id")
-    else:
-        raise HTTPException(status_code=503, detail="当前数据库暂时无法核对文件引用，操作已取消")
-
-    # 兼容数字和字符串编号。避免在 PostgreSQL 中直接把存量的非数字字段强转为整数。
-    key = func.ltrim(func.trim(cast(raw_id, String)), "+0")
-    source = definitions.join(nodes, true())
-    conditions = (kind == "excel_source", raw_id.is_not(None))
+    visible = visible_flows(user)
+    nodes = definition_nodes(db, visible, only_files=True)
+    n = nodes.c
+    conditions = (n.kind == "excel_source", n.file_id.is_not(None))
     if file_id is None:
         return (
-            select(key, func.count(definitions.c.flow_id.distinct()))
-            .select_from(source).where(*conditions).group_by(key)
+            select(n.file_id, func.count(n.flow_id.distinct()))
+            .select_from(nodes).where(*conditions).group_by(n.file_id)
         )
     return (
         select(
             visible.c.id, visible.c.name, visible.c.current_version, visible.c.editable,
-            definitions.c.version, cast(node, Text),
+            visible.c.state, n.version, n.node,
         )
-        .select_from(source.join(visible, visible.c.id == definitions.c.flow_id))
-        .where(*conditions, key == str(file_id))
-        .order_by(visible.c.id, definitions.c.version_id.desc(), position)
+        .select_from(nodes.join(visible, visible.c.id == n.flow_id))
+        .where(*conditions, n.file_id == str(file_id))
+        .order_by(visible.c.id, n.version_id.desc(), n.position)
     )
 
 
 def _find_file_refs(db: Session, user: User, file_id: int) -> list[FileReference]:
     refs: dict[int, FileReference] = {}
     rows = db.execute(_reference_query(db, user, file_id).execution_options(yield_per=100))
-    for fid, name, current, editable, version, raw in rows:
+    for fid, name, current, editable, state, version, raw in rows:
         if fid not in refs:
-            refs[fid] = FileReference(fid, name)
+            refs[fid] = FileReference(fid, name, state=state)
         ref = refs[fid]
         node = json.loads(raw)
         if version is None:
@@ -690,7 +645,22 @@ def preview_replacement(
     asset = _file_asset(db, user, file_id, need="write", content=True)
     incoming, content = _read_replacement(asset, file)
     refs = _find_file_refs(db, user, file_id)
-    return replacement_preview(_row(asset), asset.content, incoming, content, refs)
+    return replacement_preview(_row(asset), asset.content, incoming, content, refs, file_impact(db, user, refs))
+
+
+def _file_target(db: Session, user: User, asset: FileAsset, *, deleting: bool = False):
+    """写入时再次核对所见文件和组织权限。editor 只能删除自己的文件。"""
+    target = db.query(FileAsset).filter(
+        FileAsset.id == asset.id, FileAsset.owner_id == asset.owner_id,
+        FileAsset.org_id == asset.org_id, FileAsset.filename == asset.filename,
+        FileAsset.created_at == asset.created_at, FileAsset.updated_at == asset.updated_at,
+    )
+    if asset.org_id is not None and not user.is_admin:
+        roles = ("owner", "admin") if deleting and asset.owner_id != user.id else ("owner", "admin", "editor")
+        target = target.filter(FileAsset.org_id.in_(
+            db.query(OrgMember.org_id).filter(OrgMember.user_id == user.id, OrgMember.role.in_(roles))
+        ))
+    return target
 
 
 @router.post("/{file_id}/replace")
@@ -708,17 +678,7 @@ def replace_file(
     current = _row(asset)
     original = asset.content if expected_revision is not None else None
     # 文件可能在解析时被改名、删除或替换。条件更新与审计在同一事务内完成。
-    target = db.query(FileAsset).filter(
-        FileAsset.id == file_id, FileAsset.owner_id == asset.owner_id,
-        FileAsset.org_id == asset.org_id, FileAsset.filename == asset.filename,
-        FileAsset.created_at == asset.created_at, FileAsset.updated_at == asset.updated_at,
-    )
-    if asset.org_id is not None and not user.is_admin:
-        target = target.filter(FileAsset.org_id.in_(
-            db.query(OrgMember.org_id).filter(
-                OrgMember.user_id == user.id, OrgMember.role.in_(("owner", "admin", "editor")),
-            )
-        ))
+    target = _file_target(db, user, asset)
     if expected_revision is not None:
         target = target.filter(FileAsset.content == original)
     updated = target.update({
@@ -732,10 +692,10 @@ def replace_file(
     if expected_revision is not None:
         # 已取得文件写锁。按旧快照与当前引用复核，出现冲突则回滚，不写替换审计。
         refs = _find_file_refs(db, user, file_id)
-        actual = replacement_revision(current, original or b"", incoming, content, refs)
+        actual = replacement_revision(current, original or b"", incoming, content, refs, file_impact(db, user, refs))
         if not hmac.compare_digest(expected_revision.encode(), actual.encode()):
             db.rollback()
-            raise HTTPException(status_code=409, detail="文件或引用流程已变化，请重新核对后再替换")
+            raise HTTPException(status_code=409, detail="文件或使用范围已变化，请重新核对后再替换")
 
     write_audit(
         db,
@@ -862,9 +822,13 @@ def file_refs(
     管理员扫描全部流程，普通用户仅自己的个人流程及所在组织的可见流程。
     按流程去重计入可恢复草稿和所有仍保留的发布版本。
     """
-    _file_asset(db, user, file_id)
-    refs = [ref.summary() for ref in _find_file_refs(db, user, file_id)]
-    return {"total": len(refs), "flows": refs}
+    current = _row(_file_asset(db, user, file_id))
+    refs = _find_file_refs(db, user, file_id)
+    impact = file_impact(db, user, refs)
+    return {
+        "current": current, "total": len(refs), "flows": [ref.summary() for ref in refs],
+        "impact": impact.data, "revision": reference_revision(current, refs, impact),
+    }
 
 
 @router.get("/{file_id}/download")
@@ -909,17 +873,32 @@ def delete_file(
     force: bool = Query(default=False, description="有引用时是否强制删除"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    expected_revision: Annotated[str | None, Query(max_length=128)] = None,
 ):
     """删除文件。被 excel_source 节点引用时默认 409 拦截（detail 列出引用流程）；
     前端弹窗显式确认后带 ?force=true 强制删除——引用它的流程运行时才会报错。"""
     asset = _file_asset(db, user, file_id, need="delete")
-    refs = [] if force else _find_file_refs(db, user, file_id)
-    if refs:
+    if expected_revision is not None:
+        # 与替换共用条件写锁，保留原时间戳。旧客户端仍可省略 revision。
+        target = _file_target(db, user, asset, deleting=True)
+        claimed = target.update({FileAsset.updated_at: FileAsset.updated_at}, synchronize_session=False)
+        if claimed != 1:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="原文件已变化，请刷新列表并重新核对")
+    refs = _find_file_refs(db, user, file_id) if not force or expected_revision is not None else []
+    if expected_revision is not None:
+        actual = reference_revision(_row(asset), refs, file_impact(db, user, refs))
+        if not hmac.compare_digest(expected_revision.encode(), actual.encode()):
+            db.rollback()
+            raise HTTPException(status_code=409, detail="文件或使用范围已变化，请重新核对后再删除")
+    if refs and not force:
         names = "、".join(f"「{f.name}」" for f in refs)
+        filename = asset.filename
+        db.rollback()
         raise HTTPException(
             status_code=409,
             detail=(
-                f"文件「{asset.filename}」被 {len(refs)} 个流程引用（{names}），"
+                f"文件「{filename}」被 {len(refs)} 个流程引用（{names}），"
                 "删除后这些流程将无法运行。请先解除引用，或确认强制删除。"
             ),
         )

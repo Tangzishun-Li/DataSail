@@ -2190,9 +2190,9 @@ export default function SettingsPage() {
                   <div className="h-px bg-[var(--border)]" />
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <div className="text-[13px] font-medium text-[var(--text)]">流程版本保留数</div>
+                      <div className="text-[13px] font-medium text-[var(--text)]">保留最近发布的版本数</div>
                       <div className="mt-0.5 text-xs text-[var(--text-3)]">
-                        每流程最多保留的已发布版本行数（flow_versions）；超限在下次发布 / 回滚发布时自动删除最旧版本
+                        下次发布或回滚时清理超出范围的版本。固定引用及待重试投递使用的版本额外保留。
                       </div>
                     </div>
                     <div className="flex items-center gap-2">

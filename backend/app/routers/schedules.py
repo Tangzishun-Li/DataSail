@@ -156,20 +156,30 @@ def _run_summary(
     return latest, stats
 
 
+def _bindable_version(db: Session, flow_id: int, version: str) -> bool:
+    """任务保存前取得版本读锁，避免在检查后、落库前被并发发布清理。"""
+    if db.get_bind().dialect.name == "sqlite":
+        # SQLite 没有行级锁，先取得事务写锁再查询。
+        db.query(Flow).filter(Flow.id == flow_id).update(
+            {Flow.updated_at: Flow.updated_at}, synchronize_session=False,
+        )
+    return (
+        db.query(FlowVersion.id)
+        .filter(FlowVersion.flow_id == flow_id, FlowVersion.version == version)
+        .with_for_update(read=True)
+        .first()
+    ) is not None
+
+
 def _check_flow_version(db: Session, flow_id: int, version: str, user: User) -> Flow:
     """流程必须存在、可见（归属校验）、未归档，且版本必须已发布。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
     if flow.archived:
         raise HTTPException(status_code=400, detail="已归档的流程不能配置定时任务")
-    v = (
-        db.query(FlowVersion)
-        .filter(FlowVersion.flow_id == flow_id, FlowVersion.version == version)
-        .first()
-    )
-    if not v:
+    if not _bindable_version(db, flow_id, version):
         raise HTTPException(
             status_code=400,
-            detail=f"版本 {version} 未发布（先在流程编辑器中发布）",
+            detail=f"版本 {version} 不可用，请重新选择已发布版本",
         )
     return flow
 
@@ -649,6 +659,10 @@ def import_schedules(
             )
             continue
         if existing is None:
+            if not _bindable_version(db, flow.id, flow.current_version):
+                failed += 1
+                details.append({"name": name, "status": "failed", "reason": "流程的当前发布版不可用"})
+                continue
             row = FlowSchedule(
                 name=name,
                 flow_id=flow.id,
@@ -850,6 +864,8 @@ def duplicate_schedule(
     get_owned_or_404 校验（越权/不存在统一 404，与 flows duplicate 一致）。
     """
     s = get_owned_or_404(db, FlowSchedule, schedule_id, user)
+    if not _bindable_version(db, s.flow_id, s.version):
+        raise HTTPException(status_code=409, detail="原定时任务的版本不可用，请先修改绑定版本")
     suffix = "（副本）"
     name = s.name[: 128 - len(suffix)] + suffix if len(s.name) > 128 - len(suffix) else s.name + suffix
     copy = FlowSchedule(

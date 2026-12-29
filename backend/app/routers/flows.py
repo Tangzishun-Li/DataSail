@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session, load_only
 from ..audit import client_ip, write_audit
 from ..db import get_db
 from ..engine.diff import diff_dsl
-from ..engine.dsl import Flow as FlowModel
+from ..engine.dsl import Flow as FlowModel, SubflowConfig
 from ..models import (
     DataSource,
     Flow,
@@ -36,7 +36,7 @@ from ..models import (
 )
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import node_preview, request_params_snapshot
-from ..runner import build_engine, build_flow_model, record_run, row_count
+from ..runner import build_engine, build_flow_model, make_flow_resolver, record_run, row_count
 from ..scheduler import DEFAULT_TZ
 from ..services.change_log import diff_dicts, record_change, resource_org_id
 from ..schemas import (
@@ -50,6 +50,7 @@ from ..schemas import (
     FlowUpdate,
     FlowTagDeleteRequest,
     FlowTagRenameRequest,
+    PublishPreviewRequest,
     PublishRequest,
     RollbackRequest,
     SavedDraft,
@@ -59,7 +60,8 @@ from ..schemas import (
     _norm_tags,
 )
 from ..security import encrypt_secret, hash_password
-from ..settings_store import get_flow_version_keep_count
+from ..services.flow_links import _target_number, definition_nodes, flow_delete_blockers, lock_deletion_flows
+from ..services.publication import build_publish_plan, recent_open_calls
 from ..share import (
     SHARE_DEFAULT_DAYS,
     default_expiry,
@@ -88,18 +90,17 @@ router = APIRouter(prefix="/api/flows", tags=["flows"])
 logger = logging.getLogger(__name__)
 
 
-def _next_version(current: str) -> str:
-    n = int(current.lstrip("v").split(".")[0]) if current else 0
-    return f"v{n + 1}"
-
-
 def _dsl_to_flow(
     flow: Flow,
     dsl: dict,
     allow_empty: bool = False,
     db: Session | None = None,
     user: User | None = None,
+    *,
+    lock_pins: bool = False,
 ) -> FlowModel:
+    if lock_pins and db is not None and user is not None:
+        _lock_pinned_targets(db, user, dsl)
     try:
         return build_flow_model(
             flow.id,
@@ -113,25 +114,37 @@ def _dsl_to_flow(
 
 
 def _make_flow_resolver(db: Session, user: User):
-    """B5 子流程目标解析器：仅解析当前用户可见（本人或管理员）且未删除的流程。
+    return make_flow_resolver(db, user)
 
-    目标不存在 / 已软删除（H6）/ 无权访问一律返回 None → 上层 422「不存在或无权访问」
-    （与全站统一 404 不泄露存在性的口径一致）。嵌套流程用 allow_empty=True 解析
-    （不递归校验其子流程引用，防解析器自递归）。
-    """
 
-    def resolve(flow_id: int) -> FlowModel | None:
-        row = db.get(Flow, flow_id)
-        if row is None or row.deleted_at is not None:
-            return None
-        if not user.is_admin and row.owner_id != user.id:
-            return None
+def _pinned_refs(dsl: dict) -> set[tuple[int, str]]:
+    targets: set[tuple[int, str]] = set()
+    nodes = dsl.get("nodes") if isinstance(dsl, dict) else None
+    if not isinstance(nodes, list):
+        return targets
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("type") != "subflow":
+            continue
         try:
-            return build_flow_model(row.id, row.name, row.dsl or {}, allow_empty=True)
-        except Exception:  # noqa: BLE001 — 脏 DSL 视为不可引用
-            return None
+            cfg = SubflowConfig.model_validate(node.get("config"))
+        except ValueError:
+            continue  # 由后续 DSL 校验给出带节点名的错误
+        if cfg.target_version:
+            targets.add((cfg.target_flow_id, cfg.target_version))
+    return targets
 
-    return resolve
+
+def _lock_pinned_targets(db: Session, user: User, dsl: dict) -> None:
+    """持久化直接引用前先锁目标，再读快照校验，避免并发清理刚引用的版本。"""
+    ids = sorted({target for target, _ in _pinned_refs(dsl)})
+    for start in range(0, len(ids), 500):
+        query = db.query(Flow).filter(Flow.id.in_(ids[start:start + 500]), Flow.deleted_at.is_(None))
+        if not user.is_admin:
+            query = query.filter(Flow.owner_id == user.id)
+        if db.get_bind().dialect.name == "sqlite":
+            query.update({Flow.updated_at: Flow.updated_at}, synchronize_session=False)
+        else:
+            query.with_entities(Flow.id).order_by(Flow.id).with_for_update(read=True).all()
 
 
 def _require_nodes(dsl: dict, action: str) -> None:
@@ -140,64 +153,45 @@ def _require_nodes(dsl: dict, action: str) -> None:
         raise HTTPException(status_code=422, detail=f"流程至少需要一个节点才能{action}")
 
 
-def _trim_versions(db: Session, flow_id: int, keep_count: int) -> int:
-    """版本表有界（Run47-D）：删除该流程超出 keep_count 的最旧版本行，返回删除数。
-
-    按 id 降序保留最新 keep_count 行——id 自增单调即发布先后顺序；version 是
-    字符串（字典序会错排 v10 < v2），故不按 version 排序。发布与回滚发布共用本
-    函数（都在 _publish_version 内调用）；存量库超限流程在下次发布时自动收敛到
-    上限内（懒性治理，无迁移脚本）；当前版本永不删除（最新行必在保留集内）。
-    """
-    if keep_count < 1:
-        return 0
-    keep_ids = [
-        row[0]
-        for row in db.query(FlowVersion.id)
-        .filter(FlowVersion.flow_id == flow_id)
-        .order_by(FlowVersion.id.desc())
-        .limit(keep_count)
-    ]
-    if not keep_ids:
-        return 0
-    deleted = (
-        db.query(FlowVersion)
-        .filter(FlowVersion.flow_id == flow_id, ~FlowVersion.id.in_(keep_ids))
-        .delete(synchronize_session=False)
-    )
-    if deleted:
-        logger.info("flow_versions trimmed flow_id=%s keep_count=%s deleted=%s", flow_id, keep_count, deleted)
-    return deleted
-
-
 def _publish_version(
     db: Session,
     flow: Flow,
     user: User,
     request: Request,
-    action: str = "publish",
-    extra: dict | None = None,
-    note: str | None = None,
+    body: PublishRequest | None,
+    *,
+    source_version: str | None = None,
 ) -> str:
-    """发布当前 flow.dsl 为新版本：写 FlowVersion 行 + 递增 current_version + 审计。
+    """调用方已在当前事务锁住流程。按界面确认的计划一次性发布和清理。"""
+    target = _published_dsl(db, flow.id, source_version) if source_version else flow.dsl
+    _require_nodes(target, "发布")
+    _dsl_to_flow(flow, target, db=db, user=user, lock_pins=True)
+    plan = build_publish_plan(db, flow, user, target, source_version=source_version, lock=True)
+    if body and body.expected_plan is not None and plan["plan_revision"] != body.expected_plan:
+        raise HTTPException(status_code=412, detail="发布内容、关联任务、版本保留范围或近期使用的接口已变化，请刷新发布预览后再确认。")
 
-    publish 与 rollback（X2「回滚并发布 vN+1」）共用同一实现，避免两处重复。
-    返回新版本号；审计 detail 默认 {name, version}，extra 会合并进去（如 from_version）。
-    Run42-C：note 为发布版本备注（可空），落 FlowVersion.note 并合并进审计 detail。
-    Run47-D：发布后按 flow_version_keep_count（默认 50，最小 10）同步裁剪最旧版本，
-    版本表有界；存量超限流程随本次发布自动收敛。
-    """
-    _require_nodes(flow.dsl, "发布")
-    version = _next_version(flow.current_version)
-    db.add(FlowVersion(flow_id=flow.id, version=version, dsl=flow.dsl, note=note or None))
-    db.flush()  # autoflush=False：先落新版本行，裁剪统计才包含它（Run47-D）
-    flow.current_version = version
-    _trim_versions(db, flow.id, get_flow_version_keep_count(db))
+    version = plan["next_version"]
+    note = body.note if body else None
     detail = {"name": flow.name, "version": version}
+    if source_version:
+        note = note or f"回滚至 {source_version}"
+        flow.dsl = _copy.deepcopy(target)
+        detail["from_version"] = source_version
+    db.add(FlowVersion(flow_id=flow.id, version=version, dsl=flow.dsl, note=note or None))
+    flow.current_version = version
+    db.flush()
+    # 只删除本次确认的版本。分批避免旧备份溢出 SQLite 的绑定参数上限。
+    obsolete = plan["trim_versions"]
+    for offset in range(0, len(obsolete), 400):
+        db.query(FlowVersion).filter(
+            FlowVersion.flow_id == flow.id,
+            FlowVersion.version.in_(obsolete[offset:offset + 400]),
+        ).delete(synchronize_session=False)
+    if obsolete:
+        detail["trimmed"] = len(obsolete)
     if note:
         detail["note"] = note
-    if extra:
-        detail.update(extra)
-    write_audit(db, user, action, "flow", flow.id, detail, ip=client_ip(request))
+    write_audit(db, user, "rollback" if source_version else "publish", "flow", flow.id, detail, ip=client_ip(request))
     return version
 
 
@@ -427,7 +421,7 @@ def create_flow(
     # orgspace P2-F：带 X-Org-Id 头创建即落组织归属；不带头 NULL 个人空间存量不变
     org_id = _resolve_org_id(x_org_id, db, user)
     org_write_role_or_403(db, user, org_id)
-    _dsl_to_flow(Flow(id=0, name=body.name), body.dsl, allow_empty=True, db=db, user=user)  # 先校验（允许空画布起步）
+    _dsl_to_flow(Flow(id=0, name=body.name, owner_id=user.id), body.dsl, allow_empty=True, db=db, user=user, lock_pins=True)  # 先校验（允许空画布起步）
     # 边界：空/纯空白名称回退默认名，避免产生无名流程
     name = body.name.strip() or "未命名流程"
     flow = Flow(name=name, description=body.description, dsl=body.dsl, tags=body.tags, owner_id=user.id, org_id=org_id)
@@ -459,23 +453,26 @@ def _draft_revision(flow: Flow) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def _guard_draft(db: Session, user: User, flow: Flow, expected: str | None) -> None:
+def _check_revision(db: Session, user: User, flow: Flow, expected: str | None) -> None:
     if not can_write(user, flow, db=db):
         raise HTTPException(status_code=403, detail="当前账号只有此流程的查看权限")
-    if expected is None:  # 兼容未发送草稿版本的旧客户端
-        return
-    conflict = "草稿已在其他位置更新。本次未覆盖，请先保留当前修改，再重新打开流程核对。"
-    if expected != _draft_revision(flow):
-        raise HTTPException(status_code=409, detail=conflict)
-    # 将读取、比对到真正写入之间的竞态交给数据库裁决。条件更新在同一事务内
-    # 锁定本行，不提前提交，也不把一次无内容改动的保存计为新版本。
+    if expected is not None and expected != _draft_revision(flow):
+        raise HTTPException(status_code=409, detail="草稿已在其他位置更新。本次未覆盖，请先保留当前修改，再重新打开流程核对。")
+
+
+def _guard_draft(db: Session, user: User, flow: Flow, expected: str | None) -> None:
+    _check_revision(db, user, flow, expected)
+    # 即使是旧客户端也要串行分配发布版本号。SQLite 和 PostgreSQL 均在本事务内
+    # 取得写锁，随后重读内容，避免等待期间另一窗口只改过已发布版本或归属。
     claimed = (
         db.query(Flow)
-        .filter(Flow.id == flow.id, Flow.updated_at == flow.updated_at, Flow.deleted_at.is_(None))
+        .filter(Flow.id == flow.id, Flow.deleted_at.is_(None))
         .update({Flow.updated_at: Flow.updated_at}, synchronize_session=False)
     )
     if not claimed:
-        raise HTTPException(status_code=409, detail=conflict)
+        raise HTTPException(status_code=409, detail="流程已被移除，本次操作未保存。")
+    db.refresh(flow)
+    _check_revision(db, user, flow, expected)
 
 
 @router.get("/{flow_id}/editor")
@@ -572,44 +569,40 @@ def get_subflow_exclude(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """B5 子流程引用黑名单：引用这些流程会构成环（含当前流程自身）。
-
-    计算口径 = 反向可达集：沿「谁引用了谁」从当前流程反向 BFS——任何能（直接或
-    间接）引用到当前流程的流程 X，被当前流程引用都会成环（X→…→当前→X）。
-    前端属性面板下拉据此禁用选项；保存校验（422）仍是最终防线。
-    软删除流程不参与；仅统计当前用户可见的流程。
-    """
+    """计算哪些候选流程的草稿会调用到当前流程，包括经由固定版本的调用。"""
     get_owned_or_404(db, Flow, flow_id, user)
-    q = db.query(Flow.id, Flow.name, Flow.dsl).filter(Flow.deleted_at.is_(None))
+    allowed = select(Flow.id).where(Flow.deleted_at.is_(None))
     if not user.is_admin:
-        q = q.filter(Flow.owner_id == user.id)
-    reverse: dict[int, list[int]] = defaultdict(list)  # 目标流程 id -> 引用它的流程 id
-    for row in q.yield_per(32):
-        try:
-            f = build_flow_model(row.id, row.name, row.dsl or {}, allow_empty=True)
-        except Exception:  # noqa: BLE001 — 脏 DSL 流程不参与图构建
+        allowed = allowed.where(Flow.owner_id == user.id)
+    nodes = definition_nodes(db, allowed.cte("allowed"), only_subflows=True).c
+    links = select(nodes.flow_id, nodes.version, nodes.target_id, nodes.target_version).where(
+        nodes.kind == "subflow", nodes.target_id.is_not(None),
+    )
+    reverse = defaultdict(set)
+    queue = [(flow_id, "")]
+    for source_id, source_version, raw_id, fixed in db.execute(links.execution_options(yield_per=256)):
+        target = _target_number(raw_id)
+        if target is None or (fixed is not None and not isinstance(fixed, str)):
             continue
-        for n in f.nodes:
-            if n.type == "subflow":
-                target = n.config.get("target_flow_id")
-                if isinstance(target, int):
-                    reverse[target].append(row.id)
-    excluded = {flow_id}
-    queue = [flow_id]
+        child = (target, fixed or "")
+        reverse[child].add((source_id, source_version or ""))
+        # 执行栈不允许同一个流程以不同版本重入，根流程的任意版本均是终点。
+        if target == flow_id:
+            queue.append(child)
+    seen = set(queue)
     while queue:
-        cur = queue.pop()
-        for src in reverse.get(cur, []):
-            if src not in excluded:
-                excluded.add(src)
-                queue.append(src)
-    return {"excluded": sorted(excluded)}
+        for caller in reverse.get(queue.pop(), ()):
+            if caller not in seen:
+                seen.add(caller)
+                queue.append(caller)
+    return {"excluded": sorted(fid for fid, version in seen if not version)}
 
 
 @router.put("/{flow_id}", response_model=SavedDraft)
 def update_flow(flow_id: int, body: FlowUpdate, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     flow = get_owned_or_404(db, Flow, flow_id, user)
-    _dsl_to_flow(flow, body.dsl, allow_empty=True, db=db, user=user)  # 先校验（允许空画布保存，校验后置到发布/试运行）
     _guard_draft(db, user, flow, body.expected_revision)
+    _dsl_to_flow(flow, body.dsl, allow_empty=True, db=db, user=user, lock_pins=True)
     # P2-E：字段级 diff 只跟踪元数据关键字段（DSL 大对象不入 diff，§5 口径）
     change_diff = diff_dicts(
         {"name": flow.name, "description": flow.description},
@@ -671,8 +664,16 @@ def restore_flow(flow_id: int, request: Request, db: Session = Depends(get_db), 
 def permanent_delete_flow(flow_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """H6 彻底删除（仅回收站内）：物理删行，级联版本/运行/API Key/定时任务等，不可恢复。"""
     flow = get_owned_or_404(db, Flow, flow_id, user, include_deleted=True)
+    if not can_access(user, flow, db=db, need="delete"):
+        raise HTTPException(status_code=403, detail="没有彻底删除此流程的权限")
+    flow = lock_deletion_flows(db, {flow_id}).get(flow_id)
+    if flow is None or not can_access(user, flow, db=db, need="delete"):
+        raise HTTPException(status_code=404, detail="资源不存在")
     if flow.deleted_at is None:
         raise HTTPException(status_code=400, detail="流程未删除，请先移入回收站")
+    blocked = flow_delete_blockers(db, user, {flow_id})
+    if flow_id in blocked:
+        raise HTTPException(status_code=409, detail=blocked[flow_id])
     name = flow.name
     db.delete(flow)
     write_audit(
@@ -692,20 +693,40 @@ def batch_delete_flows(
 ):
     """K1 批量删除流程：逐条校验归属（管理员全量 / 普通用户仅自己的），
     越权或不存在跳过不报错，返回 {deleted, skipped} 供前端精确反馈。"""
-    seen: set[int] = set()
+    def may_delete(flow: Flow) -> bool:
+        # 保留原批量接口的所有者限制，组织资源还要满足当前成员的删除权限。
+        return can_access(user, flow) and can_access(user, flow, db=db, need="delete")
+
+    ids = list(dict.fromkeys(body.ids))
+    denied = dict.fromkeys(ids, "not_found")
+    candidates: set[int] = set()
+    for start in range(0, len(ids), 500):
+        rows = db.query(Flow).options(load_only(Flow.id, Flow.owner_id, Flow.org_id)).filter(
+            Flow.id.in_(ids[start:start + 500])
+        )
+        for flow in rows:
+            if not may_delete(flow):
+                denied[flow.id] = "forbidden"
+                continue
+            denied.pop(flow.id)
+            candidates.add(flow.id)
+    locked = lock_deletion_flows(db, candidates)
+    for flow_id in candidates:
+        if flow_id not in locked:
+            denied[flow_id] = "not_found"
+        elif not may_delete(locked[flow_id]):
+            denied[flow_id] = "forbidden"
+    blocked = flow_delete_blockers(db, user, candidates.difference(denied))
     deleted = 0
     skipped: list[dict[str, Any]] = []
-    for flow_id in body.ids:
-        if flow_id in seen:  # 同一请求内重复 id 只处理一次
+    for flow_id in ids:
+        if flow_id in denied:
+            skipped.append({"id": flow_id, "reason": denied[flow_id]})
             continue
-        seen.add(flow_id)
-        flow = db.get(Flow, flow_id)
-        if flow is None:
-            skipped.append({"id": flow_id, "reason": "not_found"})
+        if flow_id in blocked:
+            skipped.append({"id": flow_id, "reason": "pinned_version", "message": blocked[flow_id]})
             continue
-        if not can_access(user, flow):
-            skipped.append({"id": flow_id, "reason": "forbidden"})
-            continue
+        flow = locked[flow_id]
         name = flow.name
         db.delete(flow)
         write_audit(db, user, "delete", "flow", flow_id, {"name": name, "batch": True}, ip=client_ip(request))
@@ -881,6 +902,11 @@ def duplicate_flow(
     """
     flow = get_owned_or_404(db, Flow, flow_id, user)
     dsl = _regen_ids(flow.dsl)
+    if any(n.get("type") == "subflow" for n in dsl.get("nodes", [])):
+        _dsl_to_flow(
+            Flow(id=0, name=flow.name, owner_id=user.id), dsl,
+            allow_empty=True, db=db, user=user, lock_pins=True,
+        )
     copy = Flow(
         name=f"{flow.name}（副本）",
         description=flow.description,
@@ -1011,6 +1037,27 @@ def _regen_ids(dsl: dict) -> dict:
     return d
 
 
+@router.post("/{flow_id}/publish-preview")
+def preview_publication(
+    flow_id: int,
+    body: PublishPreviewRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """按当前可见范围预览，既不保存传入的画布，也不触发流程。"""
+    flow = get_owned_or_404(db, Flow, flow_id, user)
+    _check_revision(db, user, flow, body.expected_revision)
+    if body.source_version and body.dsl is not None:
+        raise HTTPException(status_code=422, detail="回滚预览只能选择一个已发布版本")
+    if body.source_version:
+        target = _published_dsl(db, flow_id, body.source_version)
+    else:
+        target = flow.dsl if body.dsl is None else body.dsl
+    _require_nodes(target, "发布")
+    _dsl_to_flow(flow, target, db=db, user=user)
+    return build_publish_plan(db, flow, user, target, source_version=body.source_version)
+
+
 @router.post("/{flow_id}/publish")
 def publish_flow(
     flow_id: int,
@@ -1022,7 +1069,7 @@ def publish_flow(
     """Run42-C：发布可带可选版本备注 note（缺省 null = 无说明）。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
     _guard_draft(db, user, flow, body.expected_revision if body else None)
-    version = _publish_version(db, flow, user, request, note=body.note if body else None)
+    version = _publish_version(db, flow, user, request, body)
     db.commit()
     logger.info("flow published flow_id=%s version=%s user=%s", flow.id, version, user.username)
     return {"flow_id": flow.id, "version": version, "url": f"/api/open/{flow.id}/{version}"}
@@ -1075,11 +1122,43 @@ def list_versions(flow_id: int, db: Session = Depends(get_db), user: User = Depe
     return _version_summaries(db, flow.id)
 
 
+@router.get("/{flow_id}/version-usage")
+def version_usage(
+    flow_id: int, days: int = Query(30, ge=1, le=90),
+    db: Session = Depends(get_db), user: User = Depends(get_current_user),
+):
+    """仅在查看接口调用时聚合，常规编辑和切换版本不读取运行表。"""
+    flow = db.query(Flow).options(load_only(
+        Flow.id, Flow.owner_id, Flow.org_id,
+    )).filter(Flow.id == flow_id, Flow.deleted_at.is_(None)).one_or_none()
+    if not flow or not can_access(user, flow, db=db):
+        raise HTTPException(status_code=404, detail="资源不存在")
+    usage = recent_open_calls(db, flow, user, days)
+    if usage is None:
+        raise HTTPException(status_code=403, detail="只有流程所有者或管理员可查看运行历史")
+    return usage
+
+
+@router.get("/{flow_id}/version-options")
+def version_options(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """供定时任务和子流程选择版本，仅取版本摘要，不读取草稿或历史 DSL。"""
+    flow = db.query(Flow).options(load_only(
+        Flow.id, Flow.owner_id, Flow.org_id, Flow.current_version,
+    )).filter(Flow.id == flow_id, Flow.deleted_at.is_(None)).one_or_none()
+    if not flow or not can_access(user, flow, db=db):
+        raise HTTPException(status_code=404, detail="资源不存在")
+    return {
+        "current_version": flow.current_version,
+        "can_bind": user.is_admin or flow.owner_id == user.id,
+        "versions": _version_summaries(db, flow_id),
+    }
+
+
 def _version_summaries(db: Session, flow_id: int):
     versions = (
         db.query(FlowVersion.version, FlowVersion.created_at, FlowVersion.note)
         .filter(FlowVersion.flow_id == flow_id)
-        .order_by(FlowVersion.version)
+        .order_by(func.length(FlowVersion.version), FlowVersion.version)
     )
     return [
         {
@@ -1146,32 +1225,13 @@ def rollback_flow(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """X2 一键回滚并发布：用历史版本 DSL 覆盖当前 DSL，并按 _next_version 递增发布。
-
-    语义=「回滚并发布 vN+1」：回滚后 current_version 指向新版本号（如回滚到 v1 后
-    current_version 变 v3），与手动 publish 同一条审计路径（action=rollback 写审计）。
-    历史版本本身不被覆盖/删除，旧版本 URL 不受影响。
-
-    Run42-C：可带可选版本备注 note；缺省自动生成「回滚至 vX」文案（版本历史可读）。
-    失败场景均带中文错误：流程不存在/非归属/已删除 → 404「资源不存在」；
-    版本不存在 → 404「版本 {version} 不存在」。
-    """
+    """回滚用指定版本替换草稿并创建一个新版本，沿用正常发布的版本保护规则。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
     _guard_draft(db, user, flow, body.expected_revision if body else None)
-    dsl = _copy.deepcopy(_load_version_dsl(db, flow, version))
-    # X2 契约：回滚出的新版本 DSL 与目标版本逐字节一致（不注入 field_notes）；
-    # B5 兼容：带 db/user 让子流程引用在回滚校验中可解析。
-    _dsl_to_flow(flow, dsl, db=db, user=user)  # 校验：发布过的版本必然合法，防手改库的脏数据
-    flow.dsl = dsl
-    note = body.note if body else None
-    if not note:
-        note = f"回滚至 {version}"
-    new_version = _publish_version(
-        db, flow, user, request,
-        action="rollback", extra={"from_version": version}, note=note,
-    )
+    new_version = _publish_version(db, flow, user, request, body, source_version=version)
     # 只返回本次事务写入的内容。提交后再查询可能已经读到另一窗口的修改。
     restored_revision = _draft_revision(flow)
+    dsl = flow.dsl
     db.commit()
     logger.info(
         "flow rolled back flow_id=%s from=%s version=%s user=%s",
@@ -1393,6 +1453,27 @@ def _safe_filename(name: str) -> str:
     return re.sub(r"[^\w\u4e00-\u9fff.-]+", "_", name).strip("._") or "flow"
 
 
+def _subflow_bindings(db: Session, user: User, pins: set[tuple[int, str]]) -> dict[str, str]:
+    """流程包不含子流程历史。用归属和创建时间辨别同号异物，访问权另行验证。"""
+    bindings: dict[str, str] = {}
+    refs = sorted(pins)
+    for start in range(0, len(refs), 250):
+        query = db.query(
+            Flow.id, Flow.owner_id, Flow.created_at, FlowVersion.version,
+            FlowVersion.created_at.label("published_at"),
+        ).select_from(Flow).join(FlowVersion, FlowVersion.flow_id == Flow.id).filter(
+            Flow.deleted_at.is_(None),
+            or_(*(and_(Flow.id == fid, FlowVersion.version == ver) for fid, ver in refs[start:start + 250])),
+        )
+        if not user.is_admin:
+            query = query.filter(Flow.owner_id == user.id)
+        for row in query:
+            key = f"{row.id}:{row.version}"
+            identity = f"{key}:{row.owner_id}:{row.created_at}:{row.published_at}"
+            bindings[key] = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return bindings
+
+
 @router.get("/{flow_id}/export")
 def export_flow(
     flow_id: int,
@@ -1432,6 +1513,9 @@ def export_flow(
             ],
         },
     }
+    pins = _pinned_refs(flow.dsl)
+    if pins:
+        payload["flow"]["subflow_bindings"] = _subflow_bindings(db, user, pins)
     asset_counts: dict[str, Any] = {"testcases": 0, "webhook": False, "schedules": 0}
     if include_assets:
         cases = (
@@ -1716,11 +1800,11 @@ def _parse_import_payload(raw: bytes) -> dict:
 
 
 def _prepare_import(
-    data: dict, db: Session, user: User
+    data: dict, db: Session, user: User, *, lock_pins: bool = False,
 ) -> tuple[str, str, dict, list[str], list[dict], dict]:
     """导入管线 1-4 步（Run38-D 提取，preview/import 共用，杜绝两处漂移）：
     解析 → 敏感键擦除 → 数据源引用重映射 → DSL 完整性校验 → 重名后缀预测。
-    零副作用（仅只读查询），返回 (最终名, description, dsl, tags, warnings, 原始dsl)。"""
+    预览只读。正式导入时锁定引用的目标，返回 (最终名, description, dsl, tags, warnings, 原始dsl)。"""
     name, description, dsl, tags = _extract_import_package(data)
     orig_dsl = dsl
     # 1) 敏感键擦除（防凭据随导入文件进入系统）
@@ -1730,7 +1814,34 @@ def _prepare_import(
     dsl, ds_warnings = remap_datasource_refs(dsl, visible)
     warnings.extend(ds_warnings)
     # 3) DSL 完整性校验（拓扑/环/join 引用 + SQL 只读）
-    _dsl_to_flow(Flow(id=0, name=name), dsl)
+    model = _dsl_to_flow(
+        Flow(id=0, name=name, owner_id=user.id), dsl, db=db, user=user, lock_pins=lock_pins,
+    )
+    pins = _pinned_refs(dsl)
+    if pins:
+        package = data["flow"] if data.get("format") == EXPORT_FORMAT else {}
+        original = package.get("subflow_bindings")
+        local = _subflow_bindings(db, user, pins)
+        if not isinstance(original, dict) or len(local) != len(pins) or any(
+            original.get(key) != digest for key, digest in local.items()
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "无法确认固定子流程与当前实例的版本一致，已停止导入。"
+                    "请在编辑器中重新选择本地子流程和版本，或从原实例导出包含子流程的完整备份。"
+                ),
+            )
+    for node in model.nodes:
+        if node.type == "subflow":
+            cfg = SubflowConfig(**node.config)
+            warnings.append({
+                "node_id": node.id,
+                "message": (
+                    f"子流程将连接本地流程 #{cfg.target_flow_id}（{cfg.target_version or '草稿'}）。"
+                    "跨实例迁移请使用包含子流程的完整备份。"
+                ),
+            })
     # 4) 名称冲突自动加后缀（只读查询，预览即预测最终名）
     name = _unique_import_name(db, user, name)
     return name, description, dsl, tags, warnings, orig_dsl
@@ -1783,7 +1894,7 @@ async def import_flow(
     """
     data = _parse_import_payload(await file.read())
 
-    name, description, dsl, tags, warnings, _ = _prepare_import(data, db, user)
+    name, description, dsl, tags, warnings, _ = _prepare_import(data, db, user, lock_pins=True)
 
     flow = Flow(name=name, description=description, dsl=dsl, tags=tags, owner_id=user.id)
     db.add(flow)

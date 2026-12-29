@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { aiApi, apiKeyApi, flowApi, runsApi, statsApi, type RunDateRange } from '../api/client'
+import { aiApi, ApiError, apiKeyApi, flowApi, getCurrentOrgId, getToken, runsApi, statsApi, type RunDateRange } from '../api/client'
 import AiOptimizeDialog from '../components/AiOptimizeDialog'
 import EmptyState from '../components/EmptyState'
 import RunDetailDrawer from '../components/RunDetailDrawer'
@@ -28,27 +28,269 @@ const C = {
   barBg: '#232327',
 }
 
-/** Run21-E：可批量重跑行 = 失败态（error/rate_limited 与后端 run.failed 口径一致）；
- *  成功/运行中/已取消行 checkbox 禁用，批量重跑时自动跳过并在 toast 说明原因 */
+/** 批量选择同时用于删除，重跑只处理其中失败、限流的记录。 */
 const isRerunnable = (r: FlowRun) => r.status === 'error' || r.status === 'rate_limited'
 
 /** Run57-E：失败原因列文案——仅 error/rate_limited 行取 error 首行（按换行截取，
  *  cell 用 truncate 视觉截断约 40 字符 + title 悬浮全文）；error 为空与非失败行一律灰「—」。 */
 const errorFirstLine = (r: FlowRun) => (r.error || '').split(/\r?\n/)[0]
 
-/* Run28-C：重跑参数 JSON 即时校验（复用 Run26-E SchedulesPage validateParamsJson 同款口径）：
- *  空串/{} 视为合法（等价无参数，走原快照）；必须是 JSON 对象（数组/标量报「必须是 JSON 对象」）。
- *  返回错误信息，null = 合法。 */
-function validateRerunParamsJson(v: string): string | null {
-  const t = v.trim()
-  if (!t) return null
+type RerunSelection = { batch: boolean; rows: FlowRun[]; skipped: FlowRun[] }
+type RerunCheck = {
+  targets: { run: FlowRun; version?: string | null }[]
+  original?: string
+  incomplete?: boolean
+  legacy?: boolean
+}
+type RerunResult = { status: string; id?: number; version?: string; rowCount?: number; message?: string }
+
+/** 只展示脱敏快照。保留原参数时不回传预览，修改时不能把打码值当真实参数发送。 */
+function rerunParams(text: string, original?: string): { params?: Record<string, unknown>; error?: string } {
+  if (!text.trim() || text === original) return {}
   try {
-    const parsed = JSON.parse(t)
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return '必须是 JSON 对象'
-    return null
-  } catch (e: any) {
-    return e?.message ?? 'JSON 语法错误'
+    const parsed = JSON.parse(text)
+    if (typeof parsed !== 'object' || !parsed || Array.isArray(parsed)) return { error: '参数必须是 JSON 对象' }
+    if (JSON.stringify(parsed, null, 2) === original) return {}
+    if (JSON.stringify(parsed).includes('"******"') || parsed.__truncated__) {
+      return { error: '新参数含脱敏占位符或截断标记，请补全参数或恢复原参数。' }
+    }
+    return { params: parsed }
+  } catch {
+    return { error: '参数 JSON 格式有误' }
   }
+}
+
+function checkedVersion(value: unknown) {
+  if (value === null) return null
+  if (typeof value !== 'string' || !value.trim()) throw new Error('未收到完整的重跑版本，请重新核对。')
+  return value
+}
+
+async function checkReruns({ batch, rows }: RerunSelection): Promise<RerunCheck> {
+  if (!batch) {
+    const detail = await runsApi.get(rows[0].id)
+    if (detail.id !== rows[0].id || detail.flow_id !== rows[0].flow_id || detail.version !== rows[0].version) {
+      throw new Error('运行记录已变化，请刷新列表。')
+    }
+    if (detail.status === 'running') throw new Error('该记录仍在运行，暂时无法重跑。')
+    const legacy = detail.rerun_version === undefined
+    const version = legacy ? undefined : checkedVersion(detail.rerun_version)
+    const masked = detail.request_params_masked
+    const incomplete = !!masked?.__truncated__ || (!masked && !!detail.params_keys?.length)
+    const original = incomplete ? '' : JSON.stringify(masked ?? {}, null, 2)
+    return { targets: [{ run: rows[0], version }], original, incomplete, legacy }
+  }
+  const ids = rows.map(row => row.id)
+  let checked: Awaited<ReturnType<typeof runsApi.rerunTargets>>
+  try {
+    checked = await runsApi.rerunTargets(ids)
+  } catch (error) {
+    if (error instanceof ApiError && error.kind === 'http' && [404, 405].includes(error.status)) {
+      return { targets: rows.map(run => ({ run })), legacy: true }
+    }
+    throw error
+  }
+  if (!Array.isArray(checked)) throw new Error('无法核对重跑版本，请重新加载。')
+  const versions = new Map(checked.map(row => [row.id, checkedVersion(row.rerun_version)] as const))
+  const missing = ids.filter(id => !versions.has(id))
+  if (missing.length) throw new Error(`运行 ${missing.map(id => '#' + id).join('、')} 不存在或无权访问，本批未执行。`)
+  if (checked.length !== ids.length) throw new Error('版本清单与选择的运行不一致，本批未执行。')
+  return { targets: rows.map(run => ({ run, version: versions.get(run.id) })) }
+}
+
+function RerunVersion({ run, version }: RerunCheck['targets'][number]) {
+  const from = run.version === 'draft' ? '草稿' : run.version || '未记录版本'
+  if (version === null) return <span className="badge badge-red">{from} · 无可用发布版</span>
+  if (version === undefined) return <span className="badge badge-amber">原记录 · {from}</span>
+  if (version === run.version) return <span className="badge badge-blue">原发布版 {version}</span>
+  return (
+    <span className="badge badge-amber">
+      {run.version && run.version !== 'draft' ? `${from} 已不可用` : from} → 当前发布版 {version}
+    </span>
+  )
+}
+
+function RerunDialog({ selection, onClose, onFinish }: {
+  selection: RerunSelection
+  onClose: () => void
+  onFinish: () => void
+}) {
+  const { batch, rows, skipped } = selection
+  const [check, setCheck] = useState<RerunCheck | null>(null)
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [results, setResults] = useState<RerunResult[]>([])
+  const request = useRef<Promise<RerunCheck> | null>(null)
+  const mounted = useRef(true)
+  const submitting = useRef(false)
+  const [sameScope] = useState(() => {
+    const token = getToken()
+    const org = getCurrentOrgId()
+    return () => token === getToken() && org === getCurrentOrgId()
+  })
+
+  // 选择在打开时固定。SSE 刷新、切换布局、关闭后再打开都不会复用另一批的核对结果。
+  useEffect(() => {
+    mounted.current = true
+    let active = true
+    request.current ??= checkReruns(selection)
+    void request.current.then(plan => {
+      if (!active) return
+      if (!sameScope()) throw new Error('当前账号或空间已变化，请重新打开。')
+      setCheck(plan)
+      setText(plan.original ?? '')
+    }).catch((err: unknown) => {
+      if (active) setError(err instanceof Error ? err.message : '暂时无法核对重跑版本')
+    })
+    return () => { active = false; mounted.current = false }
+  }, [selection, attempt, sameScope])
+
+  const input = useMemo(() => rerunParams(text, check?.original), [text, check])
+  const unavailable = check?.targets.some(target => target.version === null)
+  const done = !busy && results.length > 0
+  const disabled = !check || unavailable || !!input.error || busy || done
+  const close = () => { if (!submitting.current) onClose() }
+  const submit = async () => {
+    if (!check || disabled || submitting.current) return
+    submitting.current = true
+    setBusy(true)
+    const outcomes: RerunResult[] = []
+    for (const { run, version } of check.targets) {
+      if (!mounted.current) return
+      if (!sameScope()) {
+        outcomes.push({ status: '未执行', message: '账号或空间已变化，已停止重跑。' })
+        break
+      }
+      try {
+        const result = await runsApi.rerun(run.id, input.params, version ?? undefined)
+        if (!mounted.current) return
+        if (!sameScope()) {
+          outcomes.push({ status: '结果待核对', message: '账号或空间已变化，已停止后续重跑。' })
+          break
+        }
+        if (!result.status || !Number.isSafeInteger(result.id)) {
+          outcomes.push({ status: '结果待核对', message: '未收到完整的重跑结果，请先核对运行历史。' })
+          break
+        }
+        outcomes.push({ status: result.status, id: result.id, version: result.version, rowCount: result.row_count })
+      } catch (err) {
+        if (!mounted.current) return
+        if (!(err instanceof ApiError) || err.kind !== 'http' || err.status >= 500) {
+          outcomes.push({ status: '结果待核对', message: '无法确认执行结果，请先核对运行历史，避免重复写入。' })
+          break
+        }
+        outcomes.push({ status: '未执行', message: err.status === 412 ? '版本已变化，请重新核对。' : err.message })
+        if ([401, 403, 412].includes(err.status)) break
+      }
+      setResults([...outcomes])
+    }
+    while (outcomes.length < rows.length) outcomes.push({ status: '未执行' })
+    setResults(outcomes)
+    submitting.current = false
+    setBusy(false)
+    onFinish()
+  }
+  const counts = new Map<string, number>()
+  for (const item of results) counts.set(item.status, (counts.get(item.status) ?? 0) + 1)
+  const label = batch ? `确认重跑 ${rows.length} 条` : input.params ? '重跑（新参数）' : '重跑（原参数）'
+  return (
+    <Modal
+      title={batch ? '批量重跑' : `重跑 #${rows[0].id}`}
+      width={600}
+      onClose={close}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={close} disabled={busy} data-testid="run28c-cancel">{done ? '完成' : '取消'}</button>
+          {!done && <button type="button" className="btn btn-primary" disabled={disabled} onClick={submit} data-testid="run28c-confirm">
+            {busy ? `重跑中 ${results.length}/${rows.length}` : label}
+          </button>}
+        </>
+      }
+    >
+      <div className="space-y-3 text-[13px] text-(--text-2) [overflow-wrap:anywhere]">
+        {error ? <LoadError compact message={error} onRetry={() => {
+          request.current = null
+          setError('')
+          setAttempt(n => n + 1)
+        }} /> : !check ? (
+          <div role="status" data-testid="run28c-params-loading">正在核对重跑版本…</div>
+        ) : (
+          <>
+            {done ? (
+              <p role="status" className="font-medium text-(--text)">
+                {Array.from(counts, ([status, count]) => `${STATUS_LABEL[status] ?? status} ${count}`).join(' · ')}
+              </p>
+            ) : (
+              <div className="space-y-1 rounded-lg bg-(--warn-soft) p-3 text-(--text-warn)">
+                {unavailable ? <p role="alert">缺少可用发布版，无法执行{batch ? '本批' : ''}重跑。</p> : (
+                  <>
+                    {check.legacy && <p>旧服务无法核对重跑版本，草稿或缺失的版本可能改用当前发布版。</p>}
+                    <p>重新执行可能再次写入数据或发送通知。</p>
+                  </>
+                )}
+              </div>
+            )}
+            {batch && (
+              <div className="flex flex-wrap justify-between gap-2">
+                <span>原参数 · {rows.length} 条</span>
+                {!!skipped.length && (
+                  <details>
+                    <summary className="cursor-pointer">跳过 {skipped.length} 条</summary>
+                    {skipped.map(run => <div key={run.id}>#{run.id} · {STATUS_LABEL[run.status] ?? run.status}</div>)}
+                  </details>
+                )}
+              </div>
+            )}
+            <ul className="divide-y divide-(--border) rounded-lg border border-(--border)">
+              {check.targets.map((target, i) => {
+                const { run } = target
+                const result = results[i]
+                return (
+                  <li key={run.id} className="space-y-1 px-3 py-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-(--text)">{run.flow_name || `流程 #${run.flow_id ?? '—'}`} · #{run.id}</span>
+                      <RerunVersion {...target} />
+                    </div>
+                    {result ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {result.id != null && <span>新运行 #{result.id} · {result.version}</span>}
+                        <StatusBadge status={result.status} />
+                        {result.status === 'ok' && result.rowCount != null && <span>{result.rowCount} 行</span>}
+                        {result.message && <span className="text-(--text-danger)">{result.message}</span>}
+                      </div>
+                    ) : busy && i === results.length && <p role="status">正在重跑…</p>}
+                  </li>
+                )
+              })}
+            </ul>
+            {!batch && !done && !unavailable && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="rerun-params" data-testid="run28c-params-ok">{input.params ? '新参数' : '原参数（脱敏）'}</label>
+                  {text !== check.original && <button type="button" className="btn" disabled={busy} onClick={() => setText(check.original ?? '')}>恢复原参数</button>}
+                </div>
+                {check.incomplete && <p className="text-(--text-warn)">原参数预览不完整，填写新参数将替换全部原参数。</p>}
+                <textarea
+                  id="rerun-params"
+                  data-testid="run28c-params-input"
+                  className={`input h-40 w-full resize-y font-mono text-[13px] ${input.error ? 'input-danger' : ''}`}
+                  value={text}
+                  onChange={event => setText(event.target.value)}
+                  aria-invalid={!!input.error}
+                  disabled={busy}
+                  spellCheck={false}
+                  placeholder="{}"
+                />
+                {input.error && <p role="alert" data-testid="run28c-params-error" className="text-(--text-danger)">{input.error}</p>}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </Modal>
+  )
 }
 
 /* ---------- Run21-E 批量重跑：行首选择框（遵循全站「无原生 checkbox」约定自绘，对齐 K3） ---------- */
@@ -1402,18 +1644,8 @@ export default function MonitorPage() {
   const [cancellingRun, setCancellingRun] = useState<FlowRun | null>(null)
   const [cancelling, setCancelling] = useState(false)
 
-  // X1：运行行「重跑」（复用入参快照 + 当时版本 DSL）；Run28-C 起点击弹「重跑 #id」参数编辑弹窗
-  const [rerunningId, setRerunningId] = useState<number | null>(null)
-  // Run28-C：重跑参数编辑弹窗状态——目标行 / JSON 原文 / 该行原快照对象（判「未修改」用） / 详情加载中
-  const [rerunTarget, setRerunTarget] = useState<FlowRun | null>(null)
-  const [rerunParamsText, setRerunParamsText] = useState('')
-  const [rerunOriginalParams, setRerunOriginalParams] = useState<Record<string, any> | null>(null)
-  const [rerunParamsLoading, setRerunParamsLoading] = useState(false)
-
-  // Run21-E：批量重跑失败运行（当前页多选；仅 error/rate_limited 可重跑，其余行 checkbox 禁用）
+  const [rerunSelection, setRerunSelection] = useState<RerunSelection | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
-  const [batchRerunning, setBatchRerunning] = useState(false)
-  const [batchRerunProgress, setBatchRerunProgress] = useState<{ done: number; total: number } | null>(null)
 
   // Run27-B：批量删除——确认弹窗列出影响面（选中行快照），执行后按 {deleted, skipped} 精确反馈
   const [batchDeleteTargets, setBatchDeleteTargets] = useState<FlowRun[] | null>(null)
@@ -1798,11 +2030,12 @@ export default function MonitorPage() {
       else next.add(id)
       return next
     })
-  // 批量重跑按钮计数：仅统计选中的可重跑行（不可重跑行会在执行时跳过并 toast 说明原因）
-  const rerunnableSelected = useMemo(
-    () => pageItems.filter((r) => selectedIds.has(r.id) && isRerunnable(r)).length,
-    [pageItems, selectedIds]
-  )
+  const selectedRuns = useMemo(() => pageItems.filter(r => selectedIds.has(r.id)), [pageItems, selectedIds])
+  const rerunnable = selectedRuns.filter(isRerunnable)
+  const openBatchRerun = () => {
+    if (!rerunnable.length || rerunSelection || batchDeleting) return
+    setRerunSelection({ batch: true, rows: rerunnable, skipped: selectedRuns.filter(r => !isRerunnable(r)) })
+  }
 
   const flowNameMap = useMemo(() => new Map(flows.map((f) => [f.id, f.name])), [flows])
 
@@ -1865,107 +2098,6 @@ export default function MonitorPage() {
       setCancelling(false)
     }
   }, [cancellingRun, cancelling, loadRuns, load])
-
-  // Run28-C：重跑弹窗派生——JSON 即时校验错误 / 与原文是否一致（决定按钮文案与是否传 params）
-  const rerunJsonError = useMemo(() => validateRerunParamsJson(rerunParamsText), [rerunParamsText])
-  const rerunJsonInvalid = rerunJsonError !== null
-  const rerunUnchanged = useMemo(() => {
-    if (rerunParamsLoading) return true
-    const t = rerunParamsText.trim()
-    if (!t) return true
-    if (rerunOriginalParams === null) return false
-    try {
-      return JSON.stringify(JSON.parse(t)) === JSON.stringify(rerunOriginalParams)
-    } catch {
-      return false
-    }
-  }, [rerunParamsText, rerunOriginalParams, rerunParamsLoading])
-
-  /** Run28-C：行内「重跑」→ 弹参数编辑弹窗（拉取该行详情预填 JSON 快照；无快照则空对象） */
-  const openRerunDialog = useCallback(
-    async (r: FlowRun) => {
-      if (rerunningId !== null) return
-      setRerunTarget(r)
-      setRerunParamsText('{}')
-      setRerunOriginalParams(null)
-      setRerunParamsLoading(true)
-      try {
-        const full = await runsApi.get(r.id)
-        const p = full.params && typeof full.params === 'object' ? full.params : {}
-        setRerunOriginalParams(p)
-        setRerunParamsText(JSON.stringify(p, null, 2))
-      } catch {
-        // 详情拉取失败（如已被并发删除）：空对象兜底，仍允许按原快照重跑
-        setRerunOriginalParams({})
-        setRerunParamsText('{}')
-      } finally {
-        setRerunParamsLoading(false)
-      }
-    },
-    [rerunningId]
-  )
-
-  /** X1 + Run28-C：重跑执行——JSON 空/未修改 → 不传 params 走原快照逻辑；修改且合法 → 覆盖快照执行 */
-  const doRerunConfirm = useCallback(async () => {
-    if (!rerunTarget || rerunningId !== null || rerunJsonInvalid) return
-    const t = rerunParamsText.trim()
-    let params: Record<string, unknown> | undefined
-    if (t && !rerunUnchanged) params = JSON.parse(t) as Record<string, unknown>
-    setRerunningId(rerunTarget.id)
-    try {
-      const nr = await runsApi.rerun(rerunTarget.id, params)
-      if (nr.status === 'ok') {
-        toast.success(`重跑成功：新运行 #${nr.id}（${nr.row_count} 行）`)
-      } else {
-        toast.success(`重跑完成：新运行 #${nr.id} 状态「${STATUS_LABEL[nr.status] ?? nr.status}」`)
-      }
-      setRerunTarget(null)
-      loadRuns()
-      load()
-    } catch (e: any) {
-      toast.error(`重跑失败：${e.message || '网络错误'}`)
-      loadRuns()
-      load()
-    } finally {
-      setRerunningId(null)
-    }
-  }, [rerunTarget, rerunningId, rerunJsonInvalid, rerunParamsText, rerunUnchanged, loadRuns, load])
-
-  /** Run21-E：批量重跑——逐条串行调用 rerun（防并发打爆），仅对可重跑行生效：
-   *  不可重跑行自动跳过并在 toast 说明原因；进度反馈「重跑中 i/N」；结束刷新列表。 */
-  const doBatchRerun = useCallback(async () => {
-    if (batchRerunning) return
-    const targets = pageItems.filter((r) => selectedIds.has(r.id))
-    const rerunnable = targets.filter(isRerunnable)
-    const skipped = targets.filter((r) => !isRerunnable(r))
-    if (rerunnable.length === 0) {
-      toast.info('所选行均不可重跑，未执行')
-      return
-    }
-    setBatchRerunning(true)
-    let ok = 0
-    const errors: string[] = []
-    for (let i = 0; i < rerunnable.length; i++) {
-      setBatchRerunProgress({ done: i + 1, total: rerunnable.length })
-      try {
-        await runsApi.rerun(rerunnable[i].id)
-        ok++
-      } catch (e: any) {
-        errors.push(`#${rerunnable[i].id} ${e.message || '网络错误'}`)
-      }
-    }
-    setBatchRerunning(false)
-    setBatchRerunProgress(null)
-    setSelectedIds(new Set())
-    loadRuns()
-    load()
-    if (ok > 0) toast.success(`重跑 ${ok} 条成功`)
-    if (errors.length > 0) toast.error(`重跑失败 ${errors.length} 条：${errors[0]}`)
-    if (skipped.length > 0) {
-      const reasons = skipped.map((r) => `#${r.id}（${STATUS_LABEL[r.status] ?? r.status}）`).join('、')
-      toast.info(`跳过 ${skipped.length} 条不可重跑：${reasons}`)
-    }
-  }, [batchRerunning, pageItems, selectedIds, loadRuns, load])
 
   /** Run27-B：批量删除选中运行（确认弹窗 → POST /api/runs/batch-delete → 按 {deleted, skipped} 精确反馈）。
    *  后端逐条校验归属：越权/不存在自动跳过；结束后清空选中并刷新列表与统计。 */
@@ -2446,23 +2578,20 @@ export default function MonitorPage() {
           >
             <span className="text-[12px] text-[var(--text-2)]">
               已选 <span className="tnum font-medium text-[var(--accent)]">{selectedIds.size}</span> 条
-              {rerunnableSelected < selectedIds.size && (
-                <span className="ml-1.5 text-[11px] text-[var(--text-3)]">（可重跑 {rerunnableSelected} 条，其余自动跳过）</span>
-              )}
             </span>
             <button
-              onClick={doBatchRerun}
-              disabled={batchRerunning || rerunnableSelected === 0}
+              onClick={openBatchRerun}
+              disabled={!!rerunSelection || batchDeleting || !rerunnable.length}
               className="btn btn-primary px-2.5 py-1 text-[11px]"
-              title="逐条串行重跑选中的失败运行（复用各自入参快照 + 当时版本 DSL）；不可重跑行自动跳过"
+              title="核对所选失败和限流记录的重跑版本"
               data-testid="btn-batch-rerun"
             >
-              {batchRerunning && batchRerunProgress ? `重跑中 ${batchRerunProgress.done}/${batchRerunProgress.total}` : `重跑 ${rerunnableSelected} 条`}
+              重跑 {rerunnable.length} 条
             </button>
             {/* Run27-B：批量删除——确认弹窗列出影响面（状态构成 + 明细列表），防误删 */}
             <button
               onClick={() => setBatchDeleteTargets(pageItems.filter((r) => selectedIds.has(r.id)))}
-              disabled={batchDeleting}
+              disabled={batchDeleting || !!rerunSelection}
               className="btn px-2.5 py-1 text-[11px] !border-[var(--danger)]/50 !text-[var(--danger)] hover:!bg-[var(--danger-soft)]"
               title="删除选中的运行记录（不可恢复，含结果快照 / 节点输出）"
               data-testid="btn-batch-delete"
@@ -2471,7 +2600,7 @@ export default function MonitorPage() {
             </button>
             <button
               onClick={() => setSelectedIds(new Set())}
-              disabled={batchRerunning || batchDeleting}
+              disabled={!!rerunSelection || batchDeleting}
               className="btn btn-ghost ml-auto px-2.5 py-1 text-[11px]"
             >
               取消选择
@@ -2613,10 +2742,10 @@ export default function MonitorPage() {
                           <button
                             onClick={(e) => {
                               e.stopPropagation()
-                              openRerunDialog(r)
+                              setRerunSelection({ batch: false, rows: [r], skipped: [] })
                             }}
-                            disabled={rerunningId !== null}
-                            title="重跑该运行：可先编辑入参（复用该运行存储的入参快照与当时版本 DSL；失败行红色强调）"
+                            disabled={!!rerunSelection || batchDeleting || r.status === 'running'}
+                            title={r.status === 'running' ? '该记录仍在运行' : '核对版本和参数后重跑'}
                             className={`btn btn-ghost px-2 py-1 text-[11px] ${
                               r.status === 'error'
                                 ? 'text-[var(--danger)] hover:bg-[var(--danger-soft)]'
@@ -2834,16 +2963,16 @@ export default function MonitorPage() {
           {selectedIds.size > 0 && (
             <BatchActionBar count={selectedIds.size} onClose={() => setSelectedIds(new Set())}>
               <button
-                onClick={doBatchRerun}
-                disabled={batchRerunning || rerunnableSelected === 0}
+                onClick={openBatchRerun}
+                disabled={!!rerunSelection || batchDeleting || !rerunnable.length}
                 className="btn btn-primary min-h-9 flex-1 px-2 py-1.5 text-[12px]"
                 data-testid="btn-batch-rerun"
               >
-                {batchRerunning && batchRerunProgress ? `${batchRerunProgress.done}/${batchRerunProgress.total}` : `重跑 ${rerunnableSelected}`}
+                重跑 {rerunnable.length}
               </button>
               <button
                 onClick={() => setBatchDeleteTargets(pageItems.filter((r) => selectedIds.has(r.id)))}
-                disabled={batchDeleting}
+                disabled={batchDeleting || !!rerunSelection}
                 className="btn btn-danger px-2.5 py-1.5 text-[12px]"
                 data-testid="btn-batch-delete"
               >
@@ -2931,78 +3060,15 @@ export default function MonitorPage() {
           />
         )}
 
-        {/* Run28-C：行内重跑参数编辑弹窗——JSON 预填该行入参快照（无快照=空对象），
-            实时校验（非法红框+禁用确认）；空/未修改 → 「重跑（原参数）」不传 params 走 X1 原逻辑；
-            修改且合法 → 「重跑（新参数）」以新参数执行。 */}
-        {rerunTarget && (
-          <Modal
-            title={`重跑 #${rerunTarget.id}`}
-            width={480}
-            onClose={() => {
-              if (rerunningId === null) setRerunTarget(null)
+        {rerunSelection && (
+          <RerunDialog
+            selection={rerunSelection}
+            onClose={() => setRerunSelection(null)}
+            onFinish={() => {
+              if (rerunSelection.batch) setSelectedIds(new Set())
+              refreshRef.current()
             }}
-          >
-            <div className="space-y-3">
-              <div className="text-[12px] leading-relaxed text-[var(--text-2)]">
-                以该运行存储的入参快照与当时版本 DSL 重新执行，可先修改参数：
-                留空或未修改将复用原快照；修改后将按新参数执行。
-              </div>
-              <div>
-                <div className="label mb-1.5">参数（JSON）</div>
-                {rerunParamsLoading ? (
-                  <div
-                    data-testid="run28c-params-loading"
-                    className="h-40 w-full animate-pulse rounded-md border border-[var(--border)] bg-[var(--bg2)]"
-                  />
-                ) : (
-                  <textarea
-                    data-testid="run28c-params-input"
-                    className={`input h-40 w-full resize-y font-mono text-[12px] ${rerunJsonInvalid ? 'input-danger' : ''}`}
-                    value={rerunParamsText}
-                    onChange={(e) => setRerunParamsText(e.target.value)}
-                    spellCheck={false}
-                    placeholder="{}"
-                  />
-                )}
-                {rerunJsonInvalid ? (
-                  <div data-testid="run28c-params-error" className="mt-1 text-[11px] text-[var(--text-danger)]">
-                    ✕ 参数 JSON：{rerunJsonError}
-                  </div>
-                ) : (
-                  <div
-                    data-testid="run28c-params-ok"
-                    className={`mt-1 text-[11px] ${rerunUnchanged ? 'text-[var(--text-3)]' : 'text-[var(--text-ok)]'}`}
-                  >
-                    {rerunUnchanged ? '将复用原入参快照' : '✓ 将以新参数执行'}
-                  </div>
-                )}
-              </div>
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                className="btn btn-ghost px-3 py-1.5 text-[12px]"
-                onClick={() => {
-                  if (rerunningId === null) setRerunTarget(null)
-                }}
-                disabled={rerunningId !== null}
-                data-testid="run28c-cancel"
-              >
-                取消
-              </button>
-              <button
-                className="btn btn-primary px-3 py-1.5 text-[12px]"
-                onClick={doRerunConfirm}
-                disabled={rerunJsonInvalid || rerunParamsLoading || rerunningId !== null}
-                data-testid="run28c-confirm"
-              >
-                {rerunningId === rerunTarget.id
-                  ? '重跑中…'
-                  : rerunUnchanged
-                    ? '重跑（原参数）'
-                    : '重跑（新参数）'}
-              </button>
-            </div>
-          </Modal>
+          />
         )}
 
         {/* L2：取消运行确认弹窗（防误触；取消是协作式的，结果不落快照） */}
@@ -3164,9 +3230,7 @@ export default function MonitorPage() {
     </>
   )
 
-  if (isMobile) return <>{mobileLayout}{dialogs}</>
-
-  return (
+  const desktopLayout = !isMobile && (
       <div className="mx-auto max-w-6xl p-6" data-testid="monitor-page">
         <div className="page-head">
           <div>
@@ -3207,7 +3271,9 @@ export default function MonitorPage() {
         </div>
 
         {monitorSharedBody}
-        {dialogs}
       </div>
   )
+
+  // 弹窗与布局保持同级，切换屏幕宽度时保留核对结果和进行中的批量提交。
+  return <>{isMobile ? mobileLayout : desktopLayout}{dialogs}</>
 }

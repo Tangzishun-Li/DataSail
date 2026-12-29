@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict, deque
+from dataclasses import dataclass
 from typing import Callable
 
 from pydantic import ValidationError
@@ -309,7 +310,42 @@ def _check_script_node(n: Node) -> None:
 
 # ---------- B5 子流程节点 ----------
 
-FlowResolver = Callable[[int], "Flow | None"]
+FlowResolver = Callable[..., "Flow | None"]
+
+
+@dataclass(frozen=True)
+class ScopedFlowResolver:
+    """宿主按目标、版本和根流程主体解析。执行器不接触账户或数据库。"""
+
+    lookup: Callable[[int, str | None, int | None], Flow | None]
+
+    def __call__(self, flow_id: int, version: str | None = None) -> Flow | None:
+        return self.lookup(flow_id, version or None, None)
+
+
+def resolve_subflow(
+    resolver: FlowResolver, cfg: SubflowConfig, scope_id: int | None = None,
+) -> Flow | None:
+    """老的内存解析器只接收流程编号。指定版本后，绝不重试草稿。"""
+    if isinstance(resolver, ScopedFlowResolver):
+        return resolver.lookup(cfg.target_flow_id, cfg.target_version or None, scope_id)
+    if cfg.target_version:
+        return resolver(cfg.target_flow_id, cfg.target_version)
+    return resolver(cfg.target_flow_id)
+
+
+def _subflow_config(n: Node) -> SubflowConfig:
+    try:
+        return SubflowConfig(**n.config)
+    except ValidationError as exc:
+        raise DslValidationError(f"子流程节点「{n.label or n.id}」配置非法: {exc}") from exc
+
+
+def _missing_subflow(n: Node, cfg: SubflowConfig) -> DslValidationError:
+    version = f" 的版本 {cfg.target_version}" if cfg.target_version else ""
+    return DslValidationError(
+        f"子流程节点「{n.label or n.id}」引用的目标流程 #{cfg.target_flow_id}{version} 不存在或无权访问"
+    )
 
 
 def validate_subflow_node(n: Node, resolve_flow: FlowResolver | None = None) -> None:
@@ -319,48 +355,47 @@ def validate_subflow_node(n: Node, resolve_flow: FlowResolver | None = None) -> 
     目标不存在 / 已软删除 / 无权访问一律视为「不存在」（与全站 404 不泄露一致）。
     resolver 为空时只做配置形状校验（引擎运行期再兜底报错）。
     """
-    label = n.label or n.id
-    try:
-        cfg = SubflowConfig(**n.config)
-    except ValidationError as exc:
-        raise DslValidationError(f"子流程节点「{label}」配置非法: {exc}") from exc
-    except ValueError as exc:
-        raise DslValidationError(f"子流程节点「{label}」配置非法: {exc}") from exc
-    if resolve_flow is not None:
-        target = resolve_flow(cfg.target_flow_id)
-        if target is None:
-            raise DslValidationError(
-                f"子流程节点「{label}」引用的目标流程 #{cfg.target_flow_id} 不存在或无权访问"
-            )
+    cfg = _subflow_config(n)
+    if resolve_flow is not None and resolve_subflow(resolve_flow, cfg) is None:
+        raise _missing_subflow(n, cfg)
 
 
 def check_subflow_cycles(flow: Flow, resolve_flow: FlowResolver) -> None:
-    """DFS 检测子流程引用链环（跨流程）：A→B→A 在保存时即 422。
+    """按实际版本展开依赖，沿同一路径不能重复调用同一流程的任何版本。"""
+    loaded: dict[tuple[int, str | None, bool], Flow | None] = {}
+    done: dict[tuple[int, str | None, bool], set[int]] = {}
+    stack: list[int] = []
 
-    以 flow 为根，沿每个 subflow 节点的 target_flow_id 递归展开；
-    栈上出现重复 flow id = 环（含自引用）；已完成的节点剪枝防指数爆炸。
-    目标流程不存在时跳过（存在性由各流程自己的保存校验负责）。
-    """
-    done: set[int] = set()
-
-    def dfs(current: Flow, stack: list[int]) -> None:
+    def dfs(current: Flow, version: str | None, pinned: bool) -> set[int]:
         if current.id is None:
-            return
-        if current.id in done:
-            return
+            return set()
         if current.id in stack:
             chain = " → ".join(str(x) for x in [*stack, current.id])
             raise DslValidationError(f"子流程引用存在循环: 流程 #{chain}")
+        # 例如先访问 C → B(v1)，再访问 B(草稿) → C，不能跳过第二次 C 的下游。
+        key = (current.id, version, pinned)
+        if key in done and done[key].isdisjoint(stack):
+            return done[key]
         stack.append(current.id)
+        reached = {current.id}
         for n in current.nodes:
-            if n.type == "subflow":
-                target_id = (n.config or {}).get("target_flow_id")
-                if isinstance(target_id, int):
-                    sub = resolve_flow(target_id)
-                    if sub is not None:
-                        dfs(sub, stack)
+            if n.type != "subflow":
+                continue
+            cfg = _subflow_config(n)
+            fixed = pinned or bool(cfg.target_version)
+            ref = (cfg.target_flow_id, cfg.target_version or None, fixed)
+            if ref not in loaded:
+                loaded[ref] = resolve_subflow(resolve_flow, cfg, flow.id if fixed else None)
+            sub = loaded[ref]
+            if sub is None:
+                # 原有间接草稿引用可能已失效。固定版本路径须在保存时完整核对。
+                if len(stack) == 1 or fixed:
+                    raise _missing_subflow(n, cfg)
+                continue
+            reached.update(dfs(sub, cfg.target_version or None, fixed))
         stack.pop()
-        done.add(current.id)
+        done[key] = reached
+        return reached
 
     if flow.id is not None:
-        dfs(flow, [])
+        dfs(flow, None, False)

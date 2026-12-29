@@ -963,10 +963,16 @@ export const filesApi = {
     // 兼容仍将列表和统计分开返回的旧服务器。
     return Array.isArray(result) ? { items: result, stats: await api<FileStats>('/api/files/stats') } : result
   },
-  /** 删除前查询直接引用文件的可见流程（草稿和所有保留的发布版本按流程去重）。 */
-  refs: (id: number) => api<FileRefs>(`/api/files/${id}/refs`),
+  /** total 按直接引用的流程去重，其他可见影响由新服务端在 impact 中返回。 */
+  refs: (id: number, signal?: AbortSignal) => api<FileRefs>(`/api/files/${id}/refs`, { signal }),
   /** O5：force=true 为弹窗显式确认后的强制删除（有引用时默认 409 拦截） */
-  remove: (id: number, force = false) => api(`/api/files/${id}${force ? '?force=true' : ''}`, { method: 'DELETE' }),
+  remove: (id: number, force = false, expectedRevision?: string) => {
+    const params = new URLSearchParams()
+    if (force) params.set('force', 'true')
+    if (expectedRevision) params.set('expected_revision', expectedRevision)
+    const query = params.toString()
+    return api(`/api/files/${id}${query ? `?${query}` : ''}`, { method: 'DELETE' })
+  },
   /** Run50-B：重命名（扩展名须与原文件一致，后端 422 拦截；允许重名、前端提示） */
   rename: (id: number, filename: string) =>
     api<FileAsset>(`/api/files/${id}`, { method: 'PATCH', body: JSON.stringify({ filename }) }),
@@ -1174,7 +1180,70 @@ type EditorState = {
   versions: { version: string; created_at: string | null; note?: string | null }[]
 }
 
+export type VersionOptions = {
+  current_version: string
+  versions: EditorState['versions']
+  can_bind?: boolean
+}
+
+export type VersionCall = {
+  version: string
+  total: number
+  successful: number
+  last_at: string
+  last_id: number
+  status: string
+  duration_ms: number
+  row_count: number
+}
+
+export type PublishPlan = {
+  current_version: string | null
+  next_version: string
+  source_version: string | null
+  keep_count: number
+  protected_versions: { version: string; reasons: string[] }[]
+  trim_versions: string[]
+  trim_calls?: VersionCall[] | null
+  changes: {
+    added: string[]
+    removed: string[]
+    modified: string[]
+    edges_added: number
+    edges_removed: number
+    edges_modified: number
+    outputs_added: string[]
+    outputs_removed: string[]
+    outputs_dynamic: boolean
+  }
+  schedules: { id: number; name: string; version: string; enabled: boolean }[]
+  downstream_schedules: { id: number; name: string; enabled: boolean }[]
+  share_active: boolean
+  webhook_enabled: boolean
+  open_disabled: boolean
+  archived: boolean
+  subflows: { node_id: string; label: string; target_version: string | null }[]
+  plan_revision: string
+}
+
 export const flowApi = {
+  versionUsage: (id: number, days: number) =>
+    api<VersionCall[]>(`/api/flows/${id}/version-usage?days=${days}`),
+  versionOptions: async (id: number): Promise<VersionOptions> => {
+    let data: VersionOptions
+    try {
+      data = await api<VersionOptions>(`/api/flows/${id}/version-options`)
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.status !== 404) throw err
+      // 旧服务仍可选定时任务版本，未声明 can_bind 时禁用子流程固定版本。
+      const [flow, versions] = await Promise.all([
+        api<Flow>(`/api/flows/${id}`), api<EditorState['versions']>(`/api/flows/${id}/versions`),
+      ])
+      data = { current_version: flow.current_version, versions }
+    }
+    data.versions.sort((a, b) => b.version.localeCompare(a.version, 'en', { numeric: true }))
+    return data
+  },
   editor: async (id: number): Promise<EditorState> => {
     try {
       return await api<EditorState>(`/api/flows/${id}/editor`)
@@ -1225,8 +1294,10 @@ export const flowApi = {
   /** Run49-C：复制流程可携带配套资产（测试用例/Webhook/定时任务，默认全 false 保持旧行为） */
   duplicate: (id: number, body?: { include_testcases?: boolean; include_webhook?: boolean; include_schedules?: boolean }) =>
     api<Flow>(`/api/flows/${id}/duplicate`, { method: 'POST', body: JSON.stringify(body ?? {}) }),
-  publish: (id: number, note?: string, expected_revision?: string) =>
-    api(`/api/flows/${id}/publish`, { method: 'POST', body: JSON.stringify({ note: note ?? null, expected_revision }) }),
+  publishPreview: (id: number, body: { dsl?: FlowDSL; source_version?: string; expected_revision?: string }) =>
+    api<PublishPlan>(`/api/flows/${id}/publish-preview`, { method: 'POST', body: JSON.stringify(body) }),
+  publish: (id: number, note?: string, expected_revision?: string, expected_plan?: string) =>
+    api(`/api/flows/${id}/publish`, { method: 'POST', body: JSON.stringify({ note: note ?? null, expected_revision, expected_plan }) }),
   /** Run27-E：下架开放端口（触发路径 409）／恢复开放（原 URL 立即可用），均返回 Flow */
   openDisable: (id: number) => api<Flow>(`/api/flows/${id}/open-disable`, { method: 'POST' }),
   openEnable: (id: number) => api<Flow>(`/api/flows/${id}/open-enable`, { method: 'POST' }),
@@ -1237,10 +1308,10 @@ export const flowApi = {
   diffVersion: (id: number, version: string, against = 'current') =>
     api(`/api/flows/${id}/versions/${encodeURIComponent(version)}/diff?against=${encodeURIComponent(against)}`),
   /** 回滚并发布会用历史版本的 DSL 覆盖当前草稿，并立即发布新版本。 */
-  rollback: (id: number, version: string, note?: string, expected_revision?: string) =>
+  rollback: (id: number, version: string, note?: string, expected_revision?: string, expected_plan?: string) =>
     api(`/api/flows/${id}/rollback/${encodeURIComponent(version)}`, {
       method: 'POST',
-      body: JSON.stringify({ note: note ?? null, expected_revision }),
+      body: JSON.stringify({ note: note ?? null, expected_revision, expected_plan }),
     }),
   debugRun: (id: number, params: any, expected_revision?: string) =>
     api(`/api/flows/${id}/debug-run`, { method: 'POST', body: JSON.stringify({ params, expected_revision }) }),
@@ -1283,7 +1354,7 @@ export const flowApi = {
   },
   /** K1 批量删除：逐条校验归属，越权/不存在跳过，返回 {deleted, skipped} */
   batchDelete: (ids: number[]) =>
-    api<{ deleted: number; skipped: { id: number; reason: string }[] }>('/api/flows/batch-delete', {
+    api<{ deleted: number; skipped: { id: number; reason: string; message?: string }[] }>('/api/flows/batch-delete', {
       method: 'POST',
       body: JSON.stringify({ ids }),
     }),
@@ -1705,12 +1776,16 @@ export const runsApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  /** L5：一键重跑——复用该运行的入参快照，以最新已发布版本重新执行，返回新运行对象。
+  rerunTargets: (ids: number[]) =>
+    api<{ id: number; rerun_version: string | null }[]>('/api/runs/rerun-targets', {
+      method: 'POST', body: JSON.stringify({ ids }),
+    }),
+  /** 优先使用原发布版本，缺失时使用最新发布版。确认后若版本变化，重新核对。
    *  Run28-C：可选 params——传 JSON 对象则后端覆盖入参快照执行；缺省/undefined 不传 body，走原快照逻辑。 */
-  rerun: (id: number, params?: Record<string, unknown>) =>
+  rerun: (id: number, params?: Record<string, unknown>, expected_version?: string) =>
     api<FlowRun>(`/api/runs/${id}/rerun`, {
       method: 'POST',
-      body: params === undefined ? undefined : JSON.stringify({ params }),
+      body: params === undefined && expected_version === undefined ? undefined : JSON.stringify({ params, expected_version }),
     }),
   /** Run58-B：成功运行一键存为测试用例——POST /api/runs/{id}/testcase，可选 name
    * （缺省「从运行 #id 生成」）。params/期望由后端从运行快照生成，不接受前端传参；

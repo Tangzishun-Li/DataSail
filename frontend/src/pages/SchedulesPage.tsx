@@ -802,6 +802,9 @@ export default function SchedulesPage() {
   const [items, setItems] = useState<ScheduleItem[]>([])
   const [flows, setFlows] = useState<any[]>([])
   const [versions, setVersions] = useState<{ version: string }[]>([])
+  const versionRequest = useRef(0)
+  const [versionLoading, setVersionLoading] = useState(false)
+  const [versionError, setVersionError] = useState('')
   const [saving, setSaving] = useState(false)
   /** D2：列表加载态 / 加载失败态 */
   const [loading, setLoading] = useState(true)
@@ -1119,20 +1122,44 @@ export default function SchedulesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, navigate])
 
-  const loadVersions = async (flowId: string) => {
-    if (!flowId) {
-      setVersions([])
-      return
+  // 只从用户可见的任务中定位，地址中不携带参数、名称或运行数据。
+  useEffect(() => {
+    const id = searchParams.get('schedule_id')
+    if (!id || loading || error) return
+    const schedule = items.find(s => String(s.id) === id)
+    if (schedule) setHistoryFor(schedule)
+    else toast.info('当前列表中没有这项任务')
+    const next = new URLSearchParams(searchParams)
+    next.delete('schedule_id')
+    navigate({ search: next.toString() }, { replace: true })
+  }, [items, loading, error, navigate, searchParams])
+
+  const loadVersions = async (flowId: string, original = '') => {
+    const request = ++versionRequest.current
+    setVersions([])
+    setVersionError('')
+    setVersionLoading(Boolean(flowId))
+    if (!flowId) return
+    try {
+      const options = await flowApi.versionOptions(Number(flowId))
+      if (request !== versionRequest.current) return
+      const vs = options.versions
+      setVersions(vs)
+      // 编辑时始终保留原绑定。已清理的版本须显式重选，绝不静默换版。
+      const version = original || options.current_version || vs[0]?.version || ''
+      setForm(f => f.flow_id === flowId ? { ...f, version } : f)
+      if (!vs.length) setVersionError('没有可用的发布版本')
+    } catch (err: any) {
+      if (request === versionRequest.current) setVersionError(err.message || '版本加载失败')
+    } finally {
+      if (request === versionRequest.current) setVersionLoading(false)
     }
-    const vs = await flowApi.versions(Number(flowId))
-    setVersions(vs)
-    if (vs.length > 0 && !form.version) setForm((f) => ({ ...f, version: vs[0].version }))
   }
 
   const openCreate = () => {
     setEditing(null)
     setForm({ name: '', flow_id: '', version: '', cron: '0 9 * * *', tz: 'Asia/Shanghai', params: '{}', enabled: true, notify_on_failure: true, max_retries: 0, retry_delay_minutes: 5, downstream_flow_id: '', description: '' })
-    setVersions([])
+    void loadVersions('')
     setFormOpen(true)
   }
 
@@ -1152,12 +1179,15 @@ export default function SchedulesPage() {
       downstream_flow_id: s.downstream_flow_id ? String(s.downstream_flow_id) : '',
       description: s.description ?? '',
     })
-    loadVersions(String(s.flow_id))
+    void loadVersions(String(s.flow_id), s.version)
     setFormOpen(true)
   }
 
   const closeForm = () => {
-    if (!saving) setFormOpen(false)
+    if (!saving) {
+      versionRequest.current += 1
+      setFormOpen(false)
+    }
   }
 
   const parseParams = (): Record<string, any> | null => {
@@ -1171,15 +1201,17 @@ export default function SchedulesPage() {
     }
   }
 
+  const versionAvailable = versions.some(v => v.version === form.version)
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (saving || versionLoading || versionError) return
     const params = parseParams()
     if (!params) return
     if (!form.flow_id) {
       toast.error('请选择流程')
       return
     }
-    if (!form.version) {
+    if (!versionAvailable) {
       toast.error('请选择版本（流程需先发布）')
       return
     }
@@ -1195,7 +1227,6 @@ export default function SchedulesPage() {
     try {
       const body = {
         name: form.name,
-        flow_id: Number(form.flow_id),
         version: form.version,
         cron: form.cron,
         tz: form.tz.trim(),
@@ -1213,7 +1244,7 @@ export default function SchedulesPage() {
         await scheduleApi.patch(editing.id, body)
         toast.success(`已更新「${form.name}」`)
       } else {
-        await scheduleApi.create(body)
+        await scheduleApi.create({ ...body, flow_id: Number(form.flow_id) })
         toast.success(`已创建定时任务「${form.name}」`)
       }
       setFormOpen(false)
@@ -2378,7 +2409,7 @@ export default function SchedulesPage() {
               <button onClick={closeForm} className="btn-dialog">
                 取消
               </button>
-              <button onClick={submit} disabled={saving || cronInvalid || paramsInvalid || tzInvalid} className="btn-dialog btn-dialog-primary">
+              <button onClick={submit} disabled={saving || versionLoading || !versionAvailable || cronInvalid || paramsInvalid || tzInvalid} className="btn-dialog btn-dialog-primary">
                 {saving ? '保存中…' : editing ? '保存修改' : '创建'}
               </button>
             </>
@@ -2395,7 +2426,7 @@ export default function SchedulesPage() {
                 autoFocus
                 onKeyDown={(e) => {
                   // A4：弹窗内 Enter = 提交（与审计批次行为一致）
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                     e.preventDefault()
                     void submit(e)
                   }
@@ -2417,31 +2448,40 @@ export default function SchedulesPage() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="label">流程（需已发布）</label>
-                <Select
+                <label className="label">关联流程</label>
+                {editing ? (
+                  <div className="input truncate" title={editing.flow_name}>{editing.flow_name || `流程 #${editing.flow_id}`}</div>
+                ) : <Select
                   value={form.flow_id}
+                  disabled={saving}
                   options={publishedFlows.map((f) => String(f.id))}
                   optionLabels={Object.fromEntries(publishedFlows.map((f) => [String(f.id), `#${f.id} ${f.name}`]))}
                   placeholder={publishedFlows.length === 0 ? '（没有已发布流程）' : '选择流程…'}
                   onChange={(v) => {
                     // Run41-B：换流程时清空下游选择（下游语义相对当前流程，防旧选择不再合法）
                     setForm({ ...form, flow_id: v, version: '', downstream_flow_id: '' })
-                    loadVersions(v)
+                    void loadVersions(v)
                   }}
-                />
-                {publishedFlows.length === 0 && (
-                  <div className="mt-1 text-[11px] text-[var(--text-warn)]">先去「流程」页发布一个流程版本</div>
-                )}
+                />}
               </div>
               <div>
                 <label className="label">版本</label>
                 <Select
                   value={form.version}
                   options={versions.map((v) => v.version)}
-                  placeholder={form.flow_id ? '选择版本…' : '先选流程'}
+                  placeholder={versionLoading ? '读取版本中…' : form.flow_id ? '选择版本…' : '先选流程'}
+                  disabled={versionLoading || !versions.length || saving}
                   onChange={(v) => setForm({ ...form, version: v })}
                   mono
                 />
+                {versionError ? (
+                  <div role="alert" className="mt-1 flex flex-wrap items-center gap-2 text-sm text-(--text-danger)">
+                    {versionError}
+                    <button className="btn" onClick={() => void loadVersions(form.flow_id, form.version)}>重试</button>
+                  </div>
+                ) : form.version && !versionLoading && !versionAvailable && (
+                  <div role="alert" className="mt-1 text-sm text-(--text-warn)">{form.version} 已不可用，请重新选择版本</div>
+                )}
               </div>
             </div>
             {/* Run41-B：调度链——完成后触发下游流程（数据链 A 产出 → B 消费）。

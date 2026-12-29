@@ -6,12 +6,15 @@ import io
 import json
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..engine.dsl import ExcelSourceConfig
 from ..engine.nodes.file_import import (
     PreparedFile, _bind_columns, _nonempty, _open_rows, _sheet_rows, _text,
 )
+
+if TYPE_CHECKING:
+    from .flow_links import FileImpact
 
 
 @dataclass
@@ -22,6 +25,7 @@ class FileReference:
     published_version: str | None = None
     published: dict[str, list[dict]] = field(default_factory=dict)
     can_reuse: bool = False
+    state: str = "active"
 
     def summary(self) -> dict:
         """所有命中版本按发布时间倒序。当前发布版未命中时，仍要展示保留的旧版。"""
@@ -39,23 +43,34 @@ class FileReference:
                 yield version, node
 
 
-def replacement_revision(
-    current: dict, original: bytes, incoming: dict, replacement: bytes, refs: list[FileReference],
-) -> str:
-    """相同大小、同名的上传也要区分。只绑定直接引用节点，不受无关画布编辑影响。"""
+def reference_revision(current: dict, refs: list[FileReference], impact: FileImpact) -> str:
+    """删除和替换都核对元数据、直接引用节点、可见调用路径和调度，不加载无关节点。"""
     digest = hashlib.sha256()
-    digest.update(hashlib.sha256(original).digest())
-    digest.update(hashlib.sha256(replacement).digest())
+
     def add(value: Any):
         digest.update(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode())
         digest.update(b"\0")
 
     add(current)
-    add(incoming)
+    add(impact.revision)
     for ref in refs:
         add(ref.summary())
+        add(ref.state)
         for version, node in ref.nodes():
             add([version, node])
+    return digest.hexdigest()
+
+
+def replacement_revision(
+    current: dict, original: bytes, incoming: dict, replacement: bytes, refs: list[FileReference],
+    impact: FileImpact,
+) -> str:
+    """替换时额外绑定两份文件内容，区分同名同大小的不同上传。"""
+    digest = hashlib.sha256()
+    digest.update(reference_revision(current, refs, impact).encode())
+    digest.update(hashlib.sha256(original).digest())
+    digest.update(hashlib.sha256(replacement).digest())
+    digest.update(json.dumps(incoming, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode())
     return digest.hexdigest()
 
 
@@ -184,6 +199,7 @@ def _node_risks(
 
 def replacement_preview(
     current: dict, original: bytes, incoming: dict, replacement: bytes, refs: list[FileReference],
+    impact: FileImpact,
 ) -> dict[str, Any]:
     old = _headers(current, original)
     new = _headers(incoming, replacement)
@@ -227,7 +243,8 @@ def replacement_preview(
         risks = [f"{'、'.join(dict.fromkeys(versions))} · {msg}" for msg, versions in affected.items()]
         flows.append({**ref.summary(), "risks": risks})
     return {
-        "revision": replacement_revision(current, original, incoming, replacement, refs),
+        "revision": replacement_revision(current, original, incoming, replacement, refs, impact),
+        "impact": impact.data,
         "current": current, "incoming": incoming,
         "added_sheets": [name for name in new if name not in old],
         "removed_sheets": [name for name in old if name not in new],

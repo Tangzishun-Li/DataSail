@@ -725,15 +725,28 @@ class FormSourceConfig(BaseModel):
     since_time: str = ""  # ISO 格式时间戳（mode="since" 时生效）
 
 class SubflowConfig(BaseModel):
-    """子流程节点（B5）：按 id 活引用另一个流程，把该流程的输出帧作为本节点输出。
+    """不指定版本时沿用原来的草稿引用。固定版本只读取指定的发布定义。"""
 
-    target_flow_id 指向流程库中的流程（跨流程引用，不是画布内节点）；
-    子流程内部改动自动生效（活引用，区别于模板库的静态拷贝）。
-    防环在保存/运行两处把关：validator 保存时 DFS 校验引用链（422），
-    引擎运行期维护执行栈兜底（流程被删改/绕过保存校验时仍不无限递归）。
-    """
+    target_flow_id: int = Field(..., gt=0, le=2**63 - 1, description="被引用的目标流程 id")
+    target_version: str | None = Field(
+        default=None, max_length=16, pattern=r"^(?:v[0-9]+(?:\.[0-9]+)*)?$",
+        description="发布版本号，如 v2。留空时跟随草稿。",
+    )
 
-    target_flow_id: int = Field(..., description="被引用的目标流程 id（必填）")
+    @model_validator(mode="before")
+    @classmethod
+    def _check_flow_id(cls, data):
+        # 旧客户端会发送字符串编号，布尔值不能被隐式转成流程 #1。
+        if isinstance(data, dict):
+            raw_id = data.get("target_flow_id")
+            if isinstance(raw_id, bool) or (data.get("target_version") and isinstance(raw_id, float)):
+                raise ValueError("目标流程编号须为正整数")
+            if data.get("target_version") and isinstance(raw_id, str):
+                # 固定引用必须能由数据库的版本清理保护查询无损识别。
+                digits = raw_id.strip(" ").removeprefix("+")
+                if not digits.isascii() or not digits.isdigit():
+                    raise ValueError("固定版本的目标流程编号须为正整数")
+        return data
 
 
 class ChartSeries(BaseModel):

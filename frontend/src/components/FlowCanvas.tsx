@@ -648,6 +648,14 @@ export default function FlowCanvas({
   const onExplainErrorProp = onExplainError ?? null
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
+  // 名称只参与渲染。候选异步到达、切换目标或撤销时按当前 id 解析，保留选区和撤销栈。
+  const flowNames = useMemo(() => new Map(flows.map(f => [f.id, f.name] as const)), [flows])
+  const canvasNodes = useMemo(() => nodes.map(n => {
+    const data = n.data as RFNodeData
+    if (data.nodeType !== 'subflow') return n
+    const flowName = flowNames.get(Number(data.config?.target_flow_id))
+    return data.flowName === flowName ? n : { ...n, data: { ...data, flowName } }
+  }), [nodes, flowNames])
   const [selected, setSelected] = useState<{ kind: 'node' | 'edge' | 'group'; id: string } | null>(null)
   /* Run33-D：左右面板开合三态机（open/closing/closed，含宽度过渡与内容渐隐；isOpen 供功能区开关态） */
   // 调试结果、节点属性和节点库不应同时挤占小屏画布。关闭结果后还原编辑时的开合状态。
@@ -2804,7 +2812,7 @@ export default function FlowCanvas({
       >
         <ReactFlow
           onPaneClick={onPaneClick}
-          nodes={nodes}
+          nodes={canvasNodes}
           edges={edges}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}

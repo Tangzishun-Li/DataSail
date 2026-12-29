@@ -28,12 +28,12 @@ import io
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import Text, case, cast, func, or_
+from sqlalchemy import Text, case, cast, func, literal, or_, select
 from sqlalchemy.orm import Session, contains_eager, defer, load_only
 
 from ..audit import client_ip, write_audit
@@ -93,6 +93,7 @@ class RerunBody(BaseModel):
     """
 
     params: dict | None = None
+    expected_version: str | None = Field(default=None, max_length=16)
 
 
 def _row(r: FlowRun, flow_name: str | None = None, *, has_snapshot: bool | None = None) -> dict:
@@ -167,7 +168,9 @@ def _runs_order_by(sort: str | None, order: str | None) -> tuple[Any, ...]:
 
 def _run_query(db: Session, user: User, run_id: int):
     return visible_runs(db, user).filter(FlowRun.id == run_id).options(
-        contains_eager(FlowRun.flow).load_only(Flow.id, Flow.name, Flow.owner_id, Flow.org_id, Flow.current_version)
+        contains_eager(FlowRun.flow).load_only(
+            Flow.id, Flow.name, Flow.owner_id, Flow.org_id, Flow.current_version, Flow.deleted_at,
+        )
     )
 
 
@@ -323,13 +326,68 @@ def list_runs(
     return {"items": _history_rows(page), "total": total}
 
 
+def _snapshot_shape(db: Session):
+    """只在运行详情投影实际可导出的行数，避免把整份快照再传一次。"""
+    snap = FlowRun.result_snapshot
+    dialect = db.get_bind().dialect.name
+    if dialect == "sqlite":
+        obj = case((func.json_valid(snap) == 1, snap), else_="{}")
+        return (func.json_array_length(obj, "$.rows"), func.json_extract(obj, "$.complete"),
+                func.json_extract(obj, "$.row_count"))
+    if dialect == "postgresql":
+        rows = func.json_extract_path(snap, "rows")
+        return (case((func.json_typeof(rows) == "array", func.json_array_length(rows))),
+                func.json_extract_path_text(snap, "complete"), func.json_extract_path_text(snap, "row_count"))
+    return literal(None), literal(None), literal(None)
+
+
+def _rerun_target():
+    # 两次精确匹配可使用版本唯一索引，优先使用当时版本。
+    def lookup(version):
+        return (
+            select(FlowVersion.version)
+            .where(FlowVersion.flow_id == Flow.id, Flow.deleted_at.is_(None), FlowVersion.version == version)
+            .correlate(Flow, FlowRun).scalar_subquery()
+        )
+    return func.coalesce(lookup(FlowRun.version), lookup(Flow.current_version))
+
+
+class RerunTargets(BaseModel):
+    ids: list[Annotated[int, Field(ge=1, le=2**63 - 1)]] = Field(min_length=1, max_length=500)
+
+
+@router.post("/rerun-targets")
+def rerun_targets(body: RerunTargets, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """在一次查询中核对所选运行的版本，不读取参数、结果或 DSL。"""
+    rows = visible_runs(db, user).with_entities(FlowRun.id, _rerun_target()).filter(
+        FlowRun.id.in_(body.ids),
+    )
+    return [{"id": rid, "rerun_version": version} for rid, version in rows]
+
+
+def _export_range(saved: int, total: Any, complete: Any, row_count: int) -> dict:
+    """历史记录可能缺少元数据。让详情、导出文件和响应头共用同一个判断。"""
+    raw = str(total)
+    count = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 18 else (row_count or 0)
+    return {
+        "row_count": max(count, saved),
+        "exported_rows": saved,
+        "truncated": str(complete).lower() in {"0", "false"} or saved < count,
+    }
+
+
 @router.get("/{run_id}")
 def get_run(run_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    result = _run_query(db, user, run_id).options(defer(FlowRun.result_snapshot)).add_columns(_has_snapshot()).first()
+    result = _run_query(db, user, run_id).options(defer(FlowRun.result_snapshot)).add_columns(
+        _has_snapshot(), *_snapshot_shape(db), _rerun_target(),
+    ).first()
     if result is None:
         raise HTTPException(status_code=404, detail="运行记录不存在")
-    r, present = result
+    r, present, saved_rows, complete, total, target = result
     row = _row(r, has_snapshot=present)
+    row["rerun_version"] = target
+    if present and isinstance(saved_rows, int):
+        row["export_info"] = _export_range(saved_rows, total, complete, r.row_count)
     row["node_outputs"] = r.node_outputs
     # Run32-B：节点最终 SQL 回显（参数渲染后，含参数真实值——敏感数据，仅
     # owner/管理员可见：_run_query 的归属校验已保证；老数据
@@ -612,7 +670,7 @@ def rerun_run(
     if r.flow_id is None:
         raise HTTPException(status_code=409, detail="该运行未关联流程，无法重新运行")
     flow = db.get(Flow, r.flow_id)
-    if flow is None:
+    if flow is None or flow.deleted_at is not None:
         raise HTTPException(status_code=409, detail="流程已删除，无法重新运行")
     # X1：版本快照优先——存储的 version 仍是已发布版本则完整复现当时 DSL；
     # 否则（draft/历史脏版本/版本已不存在）回退最新已发布版本
@@ -635,6 +693,8 @@ def rerun_run(
         )
         if version_row is None:
             raise HTTPException(status_code=400, detail="已发布版本不存在，无法重新运行")
+    if body and body.expected_version is not None and version != body.expected_version:
+        raise HTTPException(status_code=412, detail="可用版本已变化，请重新打开运行详情核对版本。")
     params = r.params if r.params is not None else (r.request_params_masked or {})
     # Run28-C：显式传 JSON 对象则覆盖入参快照（null/缺省保持原快照语义；非法非对象 Pydantic 已 422）
     if body is not None and body.params is not None:
@@ -866,10 +926,8 @@ def _export_meta(r: FlowRun, snap: dict) -> dict:
         "source": r.source,
         "status": r.status,
         "created_at": r.created_at.isoformat() if r.created_at else None,
-        "row_count": snap.get("row_count", len(rows)),
-        "exported_rows": len(rows),
-        "columns": snap.get("columns", []),
-        "truncated": not snap.get("complete", True),
+        **_export_range(len(rows), snap.get("row_count"), snap.get("complete"), r.row_count),
+        "columns": snap.get("columns") or [],
         "col_stats": snap.get("col_stats"),
     }
 
@@ -890,23 +948,34 @@ def export_run(
     """
     if fmt not in ("csv", "json", "xlsx"):
         raise HTTPException(status_code=422, detail="format 仅支持 csv / json / xlsx")
-    r = _get_visible_run(db, user, run_id, FlowRun.source, FlowRun.status, FlowRun.created_at, FlowRun.result_snapshot)
+    r = _get_visible_run(
+        db, user, run_id, FlowRun.source, FlowRun.status, FlowRun.created_at, FlowRun.result_snapshot, FlowRun.row_count,
+    )
     snap = r.result_snapshot
     if not snap:
         raise HTTPException(status_code=404, detail="该运行无结果快照，无法导出")
     meta = _export_meta(r, snap)
+    # 宽表的列统计可能超过代理的响应头限制。JSON 正文保留完整统计。
+    counts = {key: meta[key] for key in ("row_count", "exported_rows", "truncated")}
+    header = json.dumps(counts if fmt == "json" or len(meta["columns"]) > 30 else meta, ensure_ascii=True)
+    if len(header) > 4096:
+        header = json.dumps(counts)
+    suffix = "_preview" if meta["truncated"] else ""
     if fmt == "json":
         return JSONResponse(
             content={"records": snap.get("rows") or [], "meta": meta},
-            headers={"Content-Disposition": f'attachment; filename="run_{r.id}.json"'},
+            headers={
+                "Content-Disposition": f'attachment; filename="run_{r.id}{suffix}.json"',
+                "X-DataSail-Export-Meta": header,
+            },
         )
     if fmt == "xlsx":
         return Response(
             content=snapshot_to_xlsx(snap),
             media_type=XLSX_MEDIA_TYPE,
             headers={
-                "Content-Disposition": f'attachment; filename="flow_{r.flow_id if r.flow_id is not None else 0}_{r.id}.xlsx"',
-                "X-DataSail-Export-Meta": json.dumps(meta, ensure_ascii=True),
+                "Content-Disposition": f'attachment; filename="flow_{r.flow_id if r.flow_id is not None else 0}_{r.id}{suffix}.xlsx"',
+                "X-DataSail-Export-Meta": header,
             },
         )
     body = "\ufeff" + _snapshot_to_csv(snap)
@@ -914,7 +983,7 @@ def export_run(
         content=body,
         media_type="text/csv; charset=utf-8",
         headers={
-            "Content-Disposition": f'attachment; filename="run_{r.id}.csv"',
-            "X-DataSail-Export-Meta": json.dumps(meta, ensure_ascii=True),
+            "Content-Disposition": f'attachment; filename="run_{r.id}{suffix}.csv"',
+            "X-DataSail-Export-Meta": header,
         },
     )

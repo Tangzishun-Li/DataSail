@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ApiError, filesApi } from '../api/client'
 import { toast } from '../lib/toast'
-import type { FileAsset, FileFlowReference, FileReplacementPreview } from '../types'
+import type { FileAsset, FileReplacementPreview } from '../types'
+import FileUsageImpact from './FileUsageImpact'
 import { Modal } from './ui'
 
 type Props = {
@@ -86,50 +87,22 @@ function SheetComparison({ sheet, expanded }: { sheet: Sheet; expanded: boolean 
   )
 }
 
-/** 最新发布版可能已换过表，不能将第一个仍引用原文件的历史版本标为最新。 */
-export function FileReferenceLine({ flow }: { flow: FileFlowReference }) {
-  const history = (flow.published_versions ?? []).filter((version) => version !== flow.published_version)
-  return (
-    <div className="flex flex-wrap items-center gap-1.5 [overflow-wrap:anywhere]">
-      <span className="font-medium text-[var(--text)]">{flow.name}</span>
-      <span className="mr-auto text-[var(--text-3)]">#{flow.id}</span>
-      {flow.draft && <span className="badge badge-blue">草稿</span>}
-      {flow.published_version && <span className="badge badge-amber">最新发布 {flow.published_version}</span>}
-      {history.length > 3 ? (
-        <details className="max-w-full text-[var(--text-warn)]">
-          <summary className="cursor-pointer rounded-md bg-[var(--warn-soft)] px-2 py-1">历史版本 · {history.length} 个</summary>
-          <p className="mt-1">{history.join('、')}</p>
-        </details>
-      ) : history.length > 0 && <span className="badge badge-amber">历史版本 {history.join('、')}</span>}
-    </div>
-  )
-}
-
-function Impact({ report }: { report: FileReplacementPreview }) {
+function Impact({ report, busy }: { report: FileReplacementPreview; busy: boolean }) {
   const published = report.flows.reduce((sum, flow) => sum + (flow.published_versions?.length ?? (flow.published_version ? 1 : 0)), 0)
   return (
     <>
       <section>
         <div className="mb-2 flex flex-wrap items-center gap-2">
-          <h3 className="text-[13px] font-semibold text-[var(--text)]">直接引用 · {report.flows.length} 个流程</h3>
-          {published > 0 && <span className="badge badge-amber">涉及 {published} 个发布版本</span>}
+          <h3 className="text-[13px] font-semibold text-[var(--text)]">覆盖影响</h3>
+          {published > 0 && <span className="badge badge-amber">{published} 个发布版本直接引用</span>}
         </div>
-        {report.flows.length ? (
-          <ul className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)]">
-            {report.flows.map((flow) => (
-              <li key={flow.id} className="px-3 py-2">
-                <FileReferenceLine flow={flow} />
-                <Messages items={flow.risks} />
-              </li>
-            ))}
-          </ul>
-        ) : <p>未发现可见草稿或保留的发布版本直接引用此文件。</p>}
-        <p className="mt-1.5 text-[11px] text-[var(--text-3)]">
-          核对范围包括可见草稿和所有保留的发布版本。仅检查直接引用，不检查间接引用或逐行数据。
-        </p>
+        <FileUsageImpact flows={report.flows} impact={report.impact} busy={busy} />
       </section>
       <section>
-        <h3 className="mb-2 text-[13px] font-semibold text-[var(--text)]">工作表和列</h3>
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <h3 className="font-semibold text-(--text)">工作表和列</h3>
+          <span className="badge">未逐行检查数据</span>
+        </div>
         {!!report.removed_sheets.length && (
           <p className="mb-1.5 text-[var(--text-danger)]">移除工作表 · {report.removed_sheets.join('、')}</p>
         )}
@@ -162,8 +135,8 @@ function CopySaved({ copy, report }: { copy: FileAsset; report: FileReplacementP
       </div>
       {drafts.length > 0 && (
         <>
-          <p>打开草稿核对字段并确认。若有多个文件来源，请先选择要换表的节点。此操作不会改动已发布版本。</p>
-          <ul className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)]">
+          <h3 className="font-semibold text-(--text)">可换表的草稿 · {drafts.length}</h3>
+          <ul className="max-h-64 divide-y divide-[var(--border)] overflow-y-auto rounded-lg border border-[var(--border)]">
             {drafts.map((flow) => (
               <li key={flow.id}>
                 <Link
@@ -211,7 +184,7 @@ export default function FileReplacementDialog({ asset, file, onChoose, onDownloa
   }, [asset.id, file, attempt])
 
   const requiresAck = !!report && (
-    report.flows.length > 0 || report.removed_sheets.length > 0 || report.warnings.length > 0 ||
+    report.flows.length > 0 || report.impact?.truncated || report.removed_sheets.length > 0 || report.warnings.length > 0 ||
     report.sheets.some((sheet) => sheet.removed_columns.length || sheet.warnings.length)
   )
   const current = report?.current ?? asset
@@ -240,7 +213,7 @@ export default function FileReplacementDialog({ asset, file, onChoose, onDownloa
       setReport(null)
       setAcknowledged(false)
       setProblem({
-        title: conflict ? '文件或直接引用有变化，请重新核对' : uncertain ? '暂时无法确认保存结果' : '文件未保存',
+        title: conflict ? '文件或引用有变化，请重新核对' : uncertain ? '暂时无法确认保存结果' : '文件未保存',
         message: error instanceof Error ? error.message : '请求中断，请检查网络。',
         uncertain,
       })
@@ -263,7 +236,7 @@ export default function FileReplacementDialog({ asset, file, onChoose, onDownloa
             onChange={(event) => setAcknowledged(event.target.checked)}
             className="mt-0.5 shrink-0"
           />
-          我已核对影响。覆盖后，引用此文件的草稿和已发布接口都会读取新内容，包括按版本号调用的历史接口。
+          我已核对影响。覆盖后，相关草稿、定时任务和 API 都会读取新内容，包括按版本号调用的历史接口。
         </label>
       )}
       <div className="flex flex-wrap items-center justify-end gap-2">
@@ -299,8 +272,7 @@ export default function FileReplacementDialog({ asset, file, onChoose, onDownloa
   return (
     <Modal title={copy ? '已另存为新文件' : '替换文件前核对'} width={680} onClose={close} footer={footer}>
       <div
-        className="space-y-4 text-[12px] leading-relaxed text-[var(--text-2)] [overflow-wrap:anywhere] max-md:max-h-[calc(100dvh-15rem-env(safe-area-inset-bottom))] max-md:overflow-y-auto max-md:overscroll-contain"
-        onTouchStart={(event) => event.stopPropagation()}
+        className="space-y-4 text-[13px] leading-relaxed text-[var(--text-2)] [overflow-wrap:anywhere]"
       >
         {copy && report ? <CopySaved copy={copy} report={report} /> : (
           <>
@@ -338,7 +310,7 @@ export default function FileReplacementDialog({ asset, file, onChoose, onDownloa
                   <p>覆盖会保留原文件名和编号，替换原内容。另存会创建独立文件，现有流程继续使用原件。</p>
                   <Messages items={report.warnings} />
                 </div>
-                <Impact report={report} />
+                <Impact report={report} busy={!!saving} />
               </>
             ) : <p role="status" className="py-4 text-center">正在核对工作表、列和流程引用，原文件尚未改动…</p>}
           </>

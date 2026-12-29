@@ -1,8 +1,20 @@
 import { Link } from 'react-router-dom'
+import type { MeInfo } from '../../api/client'
 import type { Flow } from '../../types'
 
 type FlowSummary = Pick<Flow, 'id' | 'name' | 'archived' | 'deleted_at' | 'can_reuse_file' | 'starred'>
 export type FlowScope = 'all' | 'reusable' | 'starred'
+
+// 共享的流程摘要可见时，运行快照仍受流程所有者权限约束。
+export function mayReadRuns(flow: Flow, me: MeInfo | null) {
+  return !!me && (me.is_admin || flow.owner_id === me.id)
+}
+
+export function lastRunPath(flow: Flow) {
+  const query = new URLSearchParams({ flow_id: String(flow.id) })
+  if (flow.last_run_id) query.set('run_id', String(flow.last_run_id))
+  return `/monitor?${query}`
+}
 
 // 列表响应已包含复用资格。旧服务没返回标记时仍可打开编辑器。
 export function canReuseFile(flow: FlowSummary) {
