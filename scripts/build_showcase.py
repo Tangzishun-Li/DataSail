@@ -45,8 +45,9 @@ def handbook(site: str) -> dict[str, Path | str]:
     page = re.sub(r'<a id="home"[^>]*>.*?</a>', target, page)
     entries: dict[str, Path | str] = {
         "index.html": page, "guide.css": GUIDE / "guide.css", "guide.js": GUIDE / "guide.js",
+        "stock.css": GUIDE / "stock.css", "stock.js": GUIDE / "stock.js",
     }
-    # 显式枚举指南里使用的 WebP 和四份公开样表，避免复制运行目录或无关文件。
+    # 显式枚举指南里使用的 WebP 和公开样表，避免复制运行目录或无关文件。
     for name in (*images(), *TABLES):
         source = GUIDE / "media" / name
         if name in TABLES and source.read_bytes() != (ROOT / "examples" / "quickstart" / name).read_bytes():

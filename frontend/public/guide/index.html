@@ -7,6 +7,8 @@
   <meta name="description" content="DataSail 图文指南。从第一张订单表开始，学习映射字段、批量修正、定位原表、处理数据、发布流程和监控任务。附真实界面和可下载的示例表。">
   <title>DataSail 图文指南</title>
   <link rel="stylesheet" href="guide.css">
+  <link rel="stylesheet" href="stock.css">
+  <script defer src="stock.js"></script>
   <script defer src="guide.js"></script>
 </head>
 <body>
@@ -64,6 +66,7 @@
       <div class="group">
         <h2>快速开始</h2>
         <a href="#quickstart"><svg><use href="#i-start"/></svg>第一张订单表</a>
+        <a href="#inventory"><svg><use href="#i-table"/></svg>门店补货清单</a>
         <a href="#install"><svg><use href="#i-download"/></svg>安装与启动</a>
       </div>
       <div class="group">
@@ -145,6 +148,39 @@
         </section>
       </article>
 
+      <article id="inventory">
+        <h1>从库存表生成补货清单</h1>
+        <p class="lead">两家店卖同样的三种水果。把每种水果补到 20 件，哪些店需要进货？用同一张样表试试不同的标准。</p>
+        <div class="downloads">
+          <a download href="media/store-inventory.csv"><svg><use href="#i-download"/></svg>下载库存样表</a>
+          <a href="#inventory-map">在软件里操作 <svg><use href="#i-arrow"/></svg></a>
+        </div>
+        <section id="inventory-try">
+          <h2>调整补货线</h2>
+          <p>拖动补货线，蓝色代表现有库存，橙色代表缺口。补货线为 20 时，南山店的苹果正好有 20 件，香蕉只有 5 件，需要补 15 件。</p>
+          <div data-stock-lab hidden></div>
+          <p>选 <b>全部</b>，两店合计补 35 件。将补货线降到 10，南山店的香蕉还差 5 件，湖滨店的甜橙差 2 件，其他商品都够了。<b>导出补货单</b> 会按所选门店和当前补货线生成 CSV。</p>
+        </section>
+        <section id="inventory-map">
+          <h2>映射自己的库存表</h2>
+          <ol>
+            <li>在工作台点 <b>导入 Excel / CSV</b>。选择本机文件或点 <b>使用库存样表</b>。像其他上传文件一样，样表会保存到当前文件库。</li>
+            <li>选 <b>库存预警 → 映射字段</b>。把「品名」对到商品，把「现存量」对到当前库存。跨店补货时保留门店，货号映射为文本类型的 SKU。</li>
+            <li>填写正整数补货线，点 <b>预览数据</b>。库存有空值或非数字时，先核对原表，再<a href="#batch">修正错误</a>。</li>
+          </ol>
+          <figure><img loading="lazy" src="media/inventory-map.webp" alt="映射商品和当前库存，保留门店与货号，补货线为 20"></figure>
+          <p>每一行单独计算。若同一门店的同一商品有多批库存，先按门店和货号汇总库存，再算缺口，避免重复补货。</p>
+        </section>
+        <section id="inventory-result">
+          <h2>核对清单并复用</h2>
+          <p>向导会统计整张表的缺口，列出补货量最大的前 8 行。样表应有 3 行，按数量排列为南山店香蕉 15、湖滨店甜橙 12、湖滨店苹果 8。</p>
+          <figure><img loading="lazy" src="media/inventory-preview.webp" alt="样表缺口按补货量降序排列，三行共 35 件"></figure>
+          <p>点 <b>创建并打开 → 试运行</b>。流程会计算补货量、滤掉零缺口，再按补货量降序排列。确认结果后就可以导出，或让其他同事通过<a href="#forms">补货登记表</a>反馈实际需求。</p>
+          <figure><img loading="lazy" src="media/inventory-flow.webp" alt="库存表经计算、筛选和排序后输出补货清单的五个节点"></figure>
+          <p>下次从 <b>可换表</b> 打开流程，<a href="#replace">换成新库存表</a>。原来的补货线保留在 <b>计算补货量</b> 节点。需要调整时，打开这个节点，修改「补货线」对应的数字，重新试运行。</p>
+        </section>
+      </article>
+
       <article id="install">
         <h1>安装与启动</h1>
         <p class="lead">本机体验可以直接用便携包。内置示例、表格导入和图文指南都能在本地使用。</p>
@@ -185,7 +221,7 @@ uv run --directory backend --locked --python 3.12 uvicorn app.preview:app --host
         </section>
         <section id="import-columns">
           <h2>决定输出字段与类型</h2>
-          <p><b>销售汇总</b> 自动搭好计算与分组。<b>自由选列</b> 适合客户名单、库存和对账单，可以选择保留哪些列、重命名和指定类型。</p>
+          <p><b>销售汇总</b> 自动搭好计算与分组。<a href="#inventory">库存预警</a> 根据当前库存和补货线生成清单。整理客户名单和对账单时，选 <b>自由选列</b>，可以保留指定列、重命名和调整类型。</p>
           <table>
             <thead><tr><th>原表</th><th>流程字段</th><th>类型</th><th>选择依据</th></tr></thead>
             <tbody>
@@ -309,7 +345,15 @@ uv run --directory backend --locked --python 3.12 uvicorn app.preview:app --host
           <h2>先处理共用文件</h2>
           <p>在 <b>文件资产</b> 点引用数量，展开自己有权查看的草稿和保留版本。只改一个流程时，选 <b>另存为新文件 → 在草稿中换文件</b>，给它独立的文件编号。</p>
           <figure><img loading="lazy" src="media/file-refs.webp" alt="一个文件同时被草稿和已发布版本直接引用"></figure>
-          <aside><strong>覆盖会影响使用中的接口</strong><p>覆盖原文件会沿用原编号。引用这个编号的草稿、发布版本和定时任务下次运行时都可能读到新数据。引用列表仅反映可见的直接引用，操作前请与使用方确认。</p></aside>
+          <aside><strong>覆盖会影响使用中的接口</strong><p>覆盖原文件会沿用原编号。引用这个编号的草稿、发布版本和定时任务下次运行时都可能读到新数据。</p></aside>
+        </section>
+        <section id="replace-impact">
+          <h2>查看谁还会读到这份文件</h2>
+          <p>假如库存表由「门店补货」读取，「采购日报」又调用了「门店补货」，更换库存表就有可能改变采购日报。先在文件详情中查看 <b>上层流程</b>，沿路径核对每一层使用的版本。</p>
+          <figure><img loading="lazy" src="media/file-impact.webp" alt="文件详情按版本展示调用本流程的上层流程、定时任务和 API 地址"></figure>
+          <p>打开 <b>定时任务</b> 核对绑定版本和后续触发的流程。在 <b>API 地址</b> 可以复制开放地址交给使用方核对，复制本身不会运行流程。</p>
+          <figure><img loading="lazy" src="media/file-schedule.webp" alt="采购早报固定使用采购日报 v1，可以从此处直接打开该任务"></figure>
+          <p>清单只列出你可以查看的关联，每个上层版本展示一条最短路径。列表过长或跨越权限范围时，需同其他负责人确认。若覆盖或删除前提示范围变化，重新核对后再决定。</p>
         </section>
       </article>
 
@@ -421,9 +465,40 @@ WHERE quantity &gt; 0</code></pre>
               <tr><td>回滚并发布</td><td>覆盖草稿并生成新的发布版本。</td></tr>
             </tbody>
           </table>
-          <figure><img loading="lazy" src="media/versions.webp" alt="流程的版本历史和可用操作"></figure>
+          <p>在 <b>版本历史 → 版本对比</b> 中选两个版本。下面的例子对比采购日报 v1 和 v2，输出从「商品、补货量」变为「门店、商品、补货量」。查看原始字段路径时，展开 <b>配置明细</b>。移动节点和修改字段字典不会算作处理规则变化。</p>
+          <figure><img loading="lazy" src="media/versions.webp" alt="采购日报的版本对比标出新增的门店列和调整前后的列顺序"></figure>
           <p>两个人同时编辑时，如果另一人先保存了新草稿，编辑器会暂停当前保存、试运行或发布。点 <b>草稿已变更 · 查看最新</b>，在新标签页对照差异。先保留本页的修改，再决定怎样合并。只读成员可以查看有权访问的原表，无法把修正写回草稿。</p>
-          <aside><strong>版本固定主流程的定义</strong><p>数据库和文件在运行时读取。<a href="#replace-shared">覆盖原文件</a>会影响引用它的旧版本。子流程节点目前读取目标流程的草稿，修改子流程前请核对父流程。</p></aside>
+          <aside><strong>版本保存流程定义</strong><p>数据库和文件在运行时读取。<a href="#replace-shared">覆盖原文件</a>会影响引用它的旧版本。子流程是否跟随草稿取决于该节点选择的版本。</p></aside>
+        </section>
+        <section id="publish-subflow">
+          <h2>让采购日报使用指定的补货规则</h2>
+          <p>先发布<a href="#inventory">门店补货</a>，得到 v1。在「采购日报」的子流程节点选中它，然后选择 <b>跟随草稿</b> 或 <b>固定 v1</b>。</p>
+          <figure><img loading="lazy" src="media/subflow-version.webp" alt="子流程节点选中门店补货，使用版本固定为 v1"></figure>
+          <p>如果明天把补货线从 20 改到 25，跟随草稿的日报会在保存后读到新规则。固定 v1 的日报仍使用原来的 20。想切换到 25，先把补货流程发布为 v2，再在日报里选择 v2。对已发布的日报，还要发布新版日报并更新使用方。</p>
+          <p>固定只作用于这一层定义。被引用流程里的下一层子流程仍按各自的设置执行。旧节点默认跟随草稿。若固定版本不可用，先找回对应流程或重新选定版本，系统不会自动改读草稿。</p>
+        </section>
+        <section id="publish-review">
+          <h2>核对发布和回滚的影响</h2>
+          <p>在画布点 <b>发布</b>。预览会把准备发布的内容与上次发布相比。点开新增、调整和移除的数量，核对节点名称。全列输出、多出口或图表要结合实际运行结果检查字段。</p>
+          <figure><img loading="lazy" src="media/publish-review.webp" alt="发布预览同时列出节点、输出字段、仍绑定旧版本的定时任务和子流程版本"></figure>
+          <table><thead><tr><th>使用方式</th><th>发布 v2 后</th></tr></thead>
+            <tbody>
+              <tr><td>开放接口</td><td>v1 地址仍指向 v1，使用 v2 需换地址。下架的接口仍下架。</td></tr>
+              <tr><td>定时任务</td><td>直接绑定 v1 的任务保持 v1。其他任务把本流程作为下游时，调用最新发布版。</td></tr>
+              <tr><td>分享运行、Webhook</td><td>满足访问条件时，接下来的运行使用 v2。</td></tr>
+              <tr><td>回滚并发布</td><td>例如从 v2 回到 v1 的内容，会替换草稿并新建 v3。只想继续编辑时选「恢复到草稿」。</td></tr>
+            </tbody>
+          </table>
+          <p>确认前可填写版本说明。预览本身不会保存画布。确认发布时会先保存未保存的修改。如果草稿已被别人改过，先核对最新草稿。若只有发布影响发生变化，刷新预览再确认。</p>
+          <aside><strong>清理前先迁移使用旧地址的调用方</strong><p>发布或回滚时，系统默认保留最近 50 版。仍被定时任务、固定子流程和待重试 Webhook 投递引用的版本会额外保留，暂停的任务和留存的历史定义也算。其他旧版本会列在待清理清单里。外部调用方可能仍在使用旧地址，清理后这些地址将失效。</p></aside>
+        </section>
+        <section id="publish-usage">
+          <h2>旧地址最近还有人用吗？</h2>
+          <p>采购日报 v2 已经上线。先到 <b>版本历史 → 接口调用</b>，选近 7、30 或 90 天，再选 v1。点最近一次调用的时间，查看运行号、状态、耗时和行数。在浏览器里还能另开运行详情，保留正在编辑的草稿。</p>
+          <figure><img loading="lazy" src="media/version-usage.webp" alt="采购日报两个版本各有一次开放接口调用，展开最近的 v2 记录可查看状态和行数"></figure>
+          <p>图中 v1 和 v2 都有成功调用。先把旧程序的地址改到 v2，核对新增的门店列，再和调用方确认旧地址已经停用。要回到全部版本，点筛选项上的 ×。</p>
+          <p>流程所有者和管理员能查看保留下来的开放接口运行记录。时段按上海自然日计算。定时任务、试运行和重跑单独记在<a href="#monitor">监控</a>里。</p>
+          <aside><strong>没有记录也可能有人在用</strong><p>低频任务可能超出时间范围，历史记录也可能已清理。发布预览会列出待清理版本中近 30 天有调用的地址。记录只用于判断迁移风险，无法自动保留这些版本。</p></aside>
         </section>
         <section id="publish-key">
           <h2>取得调用地址和密钥</h2>
@@ -439,7 +514,7 @@ WHERE quantity &gt; 0</code></pre>
           <pre><code>$headers = @{ 'X-API-Key' = $env:FLOW_KEY }
 $result = Invoke-RestMethod -Uri $env:FLOW_URL -Method Post -Headers $headers -ContentType 'application/json' -Body '{}'
 $result.result.records</code></pre>
-          <p>切换版本时，把新地址交给调用方并核对<a href="#monitor">开放接口运行记录</a>。历史版本可能受保留数量限制，清理前确认旧地址和定时任务都已迁移。</p>
+          <p>切换版本时，把新地址交给调用方并核对<a href="#monitor">开放接口运行记录</a>。分页、CSV 和图表响应的参数见应用内的接口文档。</p>
         </section>
       </article>
 
@@ -454,14 +529,19 @@ $result.result.records</code></pre>
         </section>
         <section id="monitor-detail">
           <h2>检查一次失败</h2>
-          <p>打开详情，核对提交时间、状态、用时和可见参数。展开 <b>节点结果</b>，从最先报错的节点往上看。若定位按钮带有 C4 这样的坐标，打开画布后可进一步<a href="#errors-open">查看原表</a>。</p>
+          <p>从工作台点 <b>上次运行</b>，或在流程列表点运行状态，直接进入那一次的详情。核对提交时间、状态、用时和可见参数。展开 <b>节点结果</b>，从最先报错的节点往上看。若定位按钮带有 C4 这样的坐标，打开画布后可进一步<a href="#errors-open">查看原表</a>。</p>
           <figure><img loading="lazy" src="media/run-location.webp" alt="运行详情中失败节点的错误和原表坐标"></figure>
-          <p>历史快照有容量限制。某些大结果只保留节点行数、字段或摘要。只看到预览时，请勿把画面中的行数当作完整输出。</p>
+        </section>
+        <section id="monitor-export">
+          <h2>判断能下载多少行</h2>
+          <p>导出菜单显示本次历史记录实际保存的行数。最多 10,000 行的表格结果通常能完整保留，更大的结果只保留前 100 行预览。例如流程输出 12,000 行时，选择 CSV、Excel 或 JSON 都只能从历史记录下载这 100 行。预览文件名带有 <code>_preview</code>。</p>
+          <p>若需要完整数据，先核对原表、发布版本和写入风险，再选择适合的导出方式。重新运行会读取当时可用的数据，结果可能与历史记录不同。</p>
         </section>
         <section id="monitor-rerun">
           <h2>取消或重新运行</h2>
           <p>运行中可从详情发起取消。执行器在处理步骤之间或分批读取时检查取消请求，已发出的外部操作可能仍需等待结束。取消不会撤回已经完成的外部写入。</p>
-          <p><b>重新运行</b> 会利用已保存的参数快照执行最新发布版本。要看修改中的草稿，请回画布点 <b>试运行</b>。涉及写入或发送通知时先确认重复执行的影响。</p>
+          <p><b>重新运行</b> 优先使用原发布版本。原版已清理或记录来自草稿时，会显示准备使用的当前发布版。要看修改中的草稿，请回画布点 <b>试运行</b>。</p>
+          <p>在历史列表中点 <b>重跑</b> 可以修改这次的参数。未改动时使用原参数。批量操作只处理当前页选中的失败和限流记录，按确认的版本逐条执行。写入和通知可能重复发生，网络中断时先查看新记录，再决定是否继续。</p>
         </section>
       </article>
 
@@ -471,7 +551,7 @@ $result.result.records</code></pre>
         <section id="schedules-create">
           <h2>指定版本和时间</h2>
           <ol>
-            <li>进入 <b>定时任务</b>，新建任务。选择已发布的流程及版本，使用能够区分门店和时段的任务名称。</li>
+            <li>进入 <b>定时任务</b>，新建任务。选择流程后默认选中当前发布版。给任务起一个能区分门店和时段的名称。</li>
             <li>选择运行时区。上海时间每天早上八点可用 <code>Asia/Shanghai</code> 和 <code>0 8 * * *</code>。检查下次执行时间和运行参数。</li>
             <li>确认后启用。可用 <b>跳过下次</b> 临时略过一次，也能暂停任务。手动 <b>立即运行</b> 会真实执行流程。</li>
           </ol>
@@ -480,7 +560,8 @@ $result.result.records</code></pre>
         <section id="schedules-history">
           <h2>区分同一流程的多个任务</h2>
           <p>例如同一流程分别在上午和晚上运行。点早班任务的 <b>历史</b>，只看属于早班的记录。旧数据如果没有记录任务编号，请去 <b>监控 → 运行历史</b> 按流程和日期查找。</p>
-          <p>发布新版本后，请核对每个定时任务使用的版本。连续失败触发自动暂停时，先处理失败原因，再手动启用。调度进程意外退出后，请核查当次历史，再决定是否补跑。</p>
+          <p>点工作台里的任务即可查看该任务。修改时间或备注时会沿用原先选择的版本。如果原版本已不可用，请明确选择新版本。要改用其他流程，请为它新建任务。</p>
+          <p>连续失败触发自动暂停时，先处理失败原因，再手动启用。调度进程意外退出后，请核查当次历史，再决定是否补跑。</p>
         </section>
       </article>
 
@@ -512,6 +593,7 @@ $result.result.records</code></pre>
             <li><a href="media/store-orders-issues.csv" download>多处异常订单</a>　只改两笔未标价的苹果</li>
             <li><a href="media/store-orders-zero.csv" download>零销量订单</a>　从计算失败回到原表</li>
             <li><a href="media/store-orders-next.csv" download>次日订单</a>　指定新列并复用昨天的计算</li>
+            <li><a href="media/store-inventory.csv" download>门店库存</a>　算出两家店共需补货 35 件</li>
           </ul>
         </section>
       </article>

@@ -2,17 +2,17 @@
 
 从门店订单开始，沿着导入、修正、汇总和发布看一遍 DataSail。所有画面均取自本地运行的 Web 版，账号、门店和订单均为虚构。点任一缩略图可以打开原图。
 
-[首日导入 MP4](assets/datasail-import.mp4) · [次日换表 MP4](assets/datasail-reuse.mp4) · [定位错误 MP4](assets/datasail-repair.mp4) · [首日订单](../examples/quickstart/store-orders.csv) · [次日订单](../examples/quickstart/store-orders-next.csv) · [使用说明](../README.md)
+[首日导入 MP4](assets/datasail-import.mp4) · [次日换表 MP4](assets/datasail-reuse.mp4) · [定位错误 MP4](assets/datasail-repair.mp4) · [库存预警 MP4](assets/datasail-inventory.mp4) · [首日订单](../examples/quickstart/store-orders.csv) · [次日订单](../examples/quickstart/store-orders-next.csv) · [使用说明](../README.md)
 
 ![从上传 Excel 到点击苹果汇总值查看两笔销售明细的实际操作](assets/datasail-import.gif)
 
 ## 取景目录
 
-[项目介绍与图文指南（5）](#项目介绍与图文指南) · [开始工作（8）](#开始工作) · [把自己的订单送进画布（5）](#把自己的订单送进画布) · [原表定位与批量修正（7）](#原表定位与批量修正) · [在画布上追到明细（9）](#在画布上追到明细) · [第二天换表（8）](#第二天换表) · [发布与运行（5）](#发布与运行) · [收集门店补货需求（8）](#收集门店补货需求) · [审批、归档与集成（8）](#审批归档与集成) · [团队、帮助与管理（10）](#团队帮助与管理) · [手机宽度的网页（5）](#手机宽度的网页)
+[项目介绍与图文指南（5）](#项目介绍与图文指南) · [门店补货与采购日报（12）](#门店补货与采购日报) · [开始工作（8）](#开始工作) · [把自己的订单送进画布（5）](#把自己的订单送进画布) · [原表定位与批量修正（7）](#原表定位与批量修正) · [在画布上追到明细（9）](#在画布上追到明细) · [第二天换表（8）](#第二天换表) · [发布与运行（5）](#发布与运行) · [收集门店补货需求（8）](#收集门店补货需求) · [审批、归档与集成（8）](#审批归档与集成) · [团队、帮助与管理（10）](#团队帮助与管理) · [手机宽度的网页（5）](#手机宽度的网页)
 
 ## 项目介绍与图文指南
 
-从介绍页的苹果销售额展开两笔订单。把首笔苹果从 120 件调到 100 件，苹果合计就从 630 变为 560 元。切到次日或重置后可以继续试。点 **产品文档** 进入 13 章图文指南，搜索「原表」，切换排序，观察行号与单元格地址。
+从介绍页的苹果销售额展开两笔订单。把首笔苹果从 120 件调到 100 件，苹果合计就从 630 变为 560 元。切到次日或重置后可以继续试。点 **产品文档** 进入 14 章图文指南，搜索「原表」，切换排序，观察行号与单元格地址。
 
 [![项目介绍页可编辑销量、查看分组和导出汇总](assets/tour/showcase.png)](assets/tour/showcase.png)
 
@@ -25,6 +25,38 @@
 | [![深色模式下从报错定位原表](assets/tour/guide-trace.png)](assets/tour/guide-trace.png) | [打开手机版原图](assets/tour/mobile-guide.png) |
 
 源码和素材包里均可用浏览器打开 [指南首页](../frontend/public/guide/index.html)。服务启动后也可点击工作台顶栏的书本图标。
+
+## 门店补货与采购日报
+
+下载[库存样表](../examples/quickstart/store-inventory.csv)，或在文件选择窗口点「使用库存样表」。保留门店和 SKU，指定商品和当前库存，补货线设为 20。两家店的三条缺口合计 35 件。
+
+[![库存预警操作实录，从选择样表到运行五个节点](assets/datasail-inventory.gif)](assets/datasail-inventory.mp4)
+
+| 可交互的介绍页 | 补货教程 · [手机版](assets/tour/mobile-inventory.png) |
+| --- | --- |
+| [![按门店切换和导出](assets/tour/showcase-inventory.png)](assets/tour/showcase-inventory.png) | [![图文指南中的补货练习](assets/tour/guide-inventory.png)](assets/tour/guide-inventory.png) |
+
+| 选择处理方式 | 原表映射与补货线 |
+| --- | --- |
+| [![读取六条库存](assets/tour/inventory-sheet.png)](assets/tour/inventory-sheet.png) | [![保留门店和 SKU](assets/tour/inventory-map.png)](assets/tour/inventory-map.png) |
+
+| 预览缺口与原行号 | 生成流程并运行 |
+| --- | --- |
+| [![补货量分别为 15、12、8](assets/tour/inventory-preview.png)](assets/tour/inventory-preview.png) | [![五个节点和三行补货数据](assets/tour/inventory-flow.png)](assets/tour/inventory-flow.png) |
+
+把「门店补货」发布为 v1，供「采购日报」引用。日报的草稿比 v1 多输出一列门店，早报任务仍绑定日报 v1。在文件详情里还可以看出替换库存表会影响哪一层。演示里的定时任务保持暂停。
+
+| 日报固定补货规则 v1 | 发布前核对变化 |
+| --- | --- |
+| [![引用版本](assets/tour/subflow-version.png)](assets/tour/subflow-version.png) | [![新增门店字段，展示任务和子流程版本](assets/tour/publish-review.png)](assets/tour/publish-review.png) |
+
+| 从库存表追到日报 | 找到关联的定时任务 |
+| --- | --- |
+| [![上层流程及其版本](assets/tour/file-impact.png)](assets/tour/file-impact.png) | [![采购早报使用日报 v1](assets/tour/file-schedule.png)](assets/tour/file-schedule.png) |
+
+[![采购日报 v1、v2 的开放接口调用记录和最近一次运行](assets/tour/version-usage.png)](assets/tour/version-usage.png)
+
+打开「版本历史 → 接口调用」。图中的两个版本都还有成功记录，清理旧版本前需要先确认旧地址的使用方。
 
 ## 开始工作
 
@@ -212,7 +244,7 @@
 
 ## 素材规格
 
-图册共 78 张 PNG，含 69 张桌面全景（2040 × 1215）、6 张手机宽度页面（585 × 1245）和 3 张批量修正窗口特写。首次导入、次日换表各约 22 秒，原表定位约 19 秒。MP4 保留 1360 × 810 画面，GIF 适合嵌入项目介绍。产品指南另用 25 张 WebP，步骤图聚焦下载到的 CSV，工作簿实录展示 Excel 选表。
+图册共 90 张 PNG，含 74 张桌面页面、7 张手机宽度页面和 9 张窗口特写。首次导入、次日换表各约 22 秒，原表定位约 19 秒，库存预警约 16 秒。MP4 保留 1360 × 810 画面，GIF 适合嵌入项目介绍。产品指南另用 33 张 WebP，步骤图聚焦可下载的 CSV，工作簿实录展示 Excel 选表。
 
 ## 重新取景
 
@@ -224,11 +256,14 @@ uv run --directory backend --locked --python 3.12 --group screenshots playwright
 uv run --directory backend --locked --python 3.12 --group screenshots python ../scripts/capture_showcase.py
 uv run --directory backend --locked --python 3.12 --group screenshots python ../scripts/capture_reuse.py --with-import-clip
 uv run --directory backend --locked --python 3.12 --group screenshots python ../scripts/capture_guide.py --scenes first batch repair history
+uv run --directory backend --locked --python 3.12 --group screenshots python ../scripts/capture_daily.py
 ```
 
 [录制脚本](../scripts/capture_showcase.py) 在临时目录启动只监听本机的后端，用虚构的演示账号和 [订单 CSV](../examples/quickstart/store-orders.csv) 生成工作簿。截图和 WebM 默认输出到 `.build.local/showcase/`。只录导入与节点对照可以加 `--clip-only`。切换到演示工作台后才开始录屏，登录和创建密钥不进入视频。
 
 [换表脚本](../scripts/capture_reuse.py) 把虚构的次日订单写成第二份工作簿，演示另存、重新指定销量、预览和试运行。原始视频与截图写入 `.build.local/reuse-media/`。加 `--gallery-only` 可只更新页面截图。重新剪辑时按当次视频的实际时间去掉开头空帧和加载等待。
+
+[库存和版本取景](../scripts/capture_daily.py) 使用库存样表生成实际流程，再在临时库里创建引用它的采购日报和暂停的早报任务。图解中的两条调用记录来自该演示账号分别读取 v1、v2 的采购清单。素材在 `.build.local/daily-product/`，选取新的 PNG 前请核对画面。加 `--pages-only` 可以单独拍摄介绍页和图文指南。
 
 [指南取景](../scripts/capture_guide.py) 使用公开的多处异常和零销量订单，原图及录屏放在 `.build.local/guide-product/`。先把选定的公开原图复制到 `docs/assets/` 或 `docs/assets/tour/`，再用支持 WebP 的 FFmpeg 更新指南。最后只重拍静态指南和介绍页。
 

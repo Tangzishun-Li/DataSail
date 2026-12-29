@@ -200,6 +200,13 @@ figcaption a { white-space: nowrap; }
 .reuse { display: grid; align-items: center; grid-template-columns: .83fr 1.25fr; gap: 6%; border-top: 1px solid var(--stroke); }
 .next-day { min-width: 0; }
 .next-day .links { display: grid; grid-template-columns: repeat(2,max-content); }
+.stock-stage { min-width: 0; }
+#stock-switch { display: inline-flex; flex-wrap: wrap; padding: 4px; gap: 3px; margin: 24px 0; background: #edf2fb; border-radius: 11px; }
+#stock-switch button { font-size: 15px; font-weight: 600; padding: 9px 13px; border: none; background: transparent; color: var(--muted); border-radius: 8px; }
+#stock-switch button[aria-pressed="true"] { color: var(--blue); background: white; box-shadow: 0 1px 5px #315c941f; }
+#inventory .links .zoom { border: 0; border-radius: 0; background: transparent; }
+.review-shot { aspect-ratio: 1360 / 810; display: grid; place-items: center; background: linear-gradient(140deg, #e8f0ff, #e0ecfc); }
+.review-shot img { height: 92%; width: auto; max-width: 95%; min-height: 0; border-radius: 10px; box-shadow: 0 12px 22px #15366a12; }
 .revenue { display: flex; gap: clamp(24px,4vw,62px); margin: 24px 0; padding-block: 16px; border-block: 1px solid var(--stroke); }
 .revenue dt { color: var(--muted); font-size: 14px; }
 .revenue dd { margin: 0; font-size: 26px; font-weight: 670; line-height: 1.45; font-variant-numeric: tabular-nums; }
@@ -232,13 +239,15 @@ dialog>div { gap: 16px; padding: 10px 16px; font-size: 14px; }
 dialog button { white-space: nowrap; }
 dialog img { width: auto; max-width: 100%; max-height: calc(96vh - 64px); margin: auto; object-fit: contain; }
 @media (min-width: 961px) {
+  .stock-stage { display: grid; align-items: center; min-height: 520px; }
   #repair { grid-template-columns: 1.25fr .88fr; }
   #repair .film { grid-area: 1/1; }
   #repair .next-day { grid-area: 1/2; }
 }
 @media (min-width: 961px) and (max-width: 1080px) {
-  nav { gap: 14px; }
+  nav { gap: 12px; }
   .nav,.nav-tools { gap: 12px; }
+  .logo span { display: none; }
 }
 @media (max-width: 960px) {
   nav { display: none; }

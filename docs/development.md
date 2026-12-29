@@ -11,6 +11,8 @@
 | 管理文件和数据源 | [文件](../frontend/src/pages/FilesPage.tsx)、[数据源](../frontend/src/pages/DataSourcesPage.tsx) | [文件接口](../backend/app/routers/files.py)、[数据源接口](../backend/app/routers/datasources.py) |
 | 换表与核对引用 | [表格预览](../frontend/src/components/FileInfoDialog.tsx)、[换一个节点](../frontend/src/components/ReuseFileDialog.tsx)、[替换文件](../frontend/src/components/FileReplacementDialog.tsx) | [工作表与表头差异](../backend/app/services/file_replacement.py)、[直接引用和条件更新](../backend/app/routers/files.py) |
 | 导入表格、映射字段、修改错误值 | [导入窗口](../frontend/src/components/ImportFlowDialog.tsx)、[映射规则](../frontend/src/lib/fileImport.ts)、[预览与修正](../frontend/src/components/import/Preview.tsx) | [文件预览接口](../backend/app/routers/files.py)、[导入与转换](../backend/app/engine/nodes/file_import.py) |
+| 库存表生成补货清单 | [导入模式和五个节点](../frontend/src/lib/fileImport.ts)、[样表演示](../frontend/public/guide/stock.js) | [校验和统计](../backend/app/engine/nodes/file_import.py)、[导入约定](../backend/app/engine/dsl.py) |
+| 文件影响和覆盖 | [引用清单](../frontend/src/components/FileUsageImpact.tsx) | [可见调用路径](../backend/app/services/flow_links.py)、[替换核对](../backend/app/services/file_replacement.py) |
 | 批量修正与下载问题 | [批量编辑](../frontend/src/components/import/BatchEditor.tsx)、[筛选和撤销](../frontend/src/components/import/review.ts) | [校验和预览](../backend/app/engine/nodes/file_import.py)、[CSV 问题清单](../backend/app/services/import_issues.py) |
 | 从报错回到单元格 | [相关单元格](../frontend/src/components/NodeIssueDetails.tsx)、[原表窗口](../frontend/src/components/ReuseFileDialog.tsx) | [反查文件行列](../backend/app/engine/lineage.py)、[试运行](../backend/app/routers/flows.py) |
 | 创建示例或模板 | [空工作台](../frontend/src/components/FirstFlow.tsx)、[模板数据](../frontend/src/lib/templates.ts)、[模板选择](../frontend/src/components/TemplatePickerModal.tsx) | [流程接口](../backend/app/routers/flows.py) |
@@ -18,6 +20,9 @@
 | 看输入、调参数、看输出 | [节点面板](../frontend/src/components/NodeDataPanel.tsx)、[规则表单](../frontend/src/components/TransformRules.tsx) | [转换](../backend/app/engine/nodes/transforms.py)、[合并](../backend/app/engine/nodes/joins.py) |
 | 找步骤、看汇总明细 | [节点库](../frontend/src/components/NodePalette.tsx)、[快捷步骤](../frontend/src/lib/paletteSteps.ts)、[节点对照](../frontend/src/components/NodeInspector.tsx) | [计算规则](../backend/app/engine/nodes/transforms.py)、[运行快照](../backend/app/run_snapshot.py) |
 | 比较版本、恢复草稿 | [版本历史](../frontend/src/components/VersionHistoryModal.tsx)、[流程列表](../frontend/src/pages/FlowsPage.tsx) | [保存与发布](../backend/app/routers/flows.py)、[版本差异](../backend/app/engine/diff.py) |
+| 查旧接口是否还在用 | [各版调用](../frontend/src/components/VersionActivity.tsx) | [按版本聚合](../backend/app/services/publication.py)、[可见范围与时间窗口](../backend/app/services/run_queries.py) |
+| 发布预览与清理 | [影响预览](../frontend/src/components/PublishReviewDialog.tsx) | [发布计划](../backend/app/services/publication.py)、[发布事务](../backend/app/routers/flows.py) |
+| 固定子流程版本 | [子流程配置](../frontend/src/components/PropertyPanel.tsx) | [运行时解析](../backend/app/runner.py)、[引用校验](../backend/app/engine/validator.py)、[备份恢复](../backend/app/routers/backup.py) |
 | 发布、调用、排查 | [API Key](../frontend/src/pages/ApiKeysPage.tsx)、[监控](../frontend/src/pages/MonitorPage.tsx) | [开放接口](../backend/app/routers/open.py)、[运行器](../backend/app/runner.py) |
 | 查运行历史和耗时 | [运行详情](../frontend/src/components/RunDetailDrawer.tsx)、[状态和来源](../frontend/src/lib/runLabels.ts) | [日期与访问范围](../backend/app/services/run_queries.py)、[历史](../backend/app/routers/runs.py)、[统计](../backend/app/routers/stats.py) |
 | 预约和取消任务 | [任务](../frontend/src/pages/SchedulesPage.tsx)、[运行详情](../frontend/src/components/RunDetailDrawer.tsx) | [任务接口](../backend/app/routers/schedules.py)、[到期认领](../backend/app/scheduler.py)、[执行与取消](../backend/app/runner.py) |

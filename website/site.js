@@ -260,6 +260,30 @@
       }
     }, { once: true })
   }
+  const lab = byId('stock-example')
+  const recording = byId('stock-video')
+  if (!lab.hidden) {
+    const swap = byId('stock-switch')
+    const buttons = swap.querySelectorAll('button')
+    swap.hidden = false
+    recording.hidden = true
+    for (const button of buttons) {
+      button.addEventListener('click', () => {
+        const video = button.getAttribute('aria-controls') === recording.id
+        for (const option of buttons) option.setAttribute('aria-pressed', String(option === button))
+        lab.hidden = video
+        recording.hidden = !video
+        const player = recording.querySelector('video')
+        if (!video) {
+          player.pause()
+        } else if (!player.controls) {
+          recording.querySelector('.watch').click()
+        } else {
+          player.play().catch(() => { player.controls = true })
+        }
+      })
+    }
+  }
   const steps = [...document.querySelectorAll('[data-step]')]
   const scene = document.getElementById('scene')
   const caption = document.getElementById('caption')
@@ -300,7 +324,7 @@
         e.preventDefault()
         const image = viewer.querySelector('img')
         image.src = link.href
-        image.alt = link.querySelector('img').alt
+        image.alt = link.dataset.caption || link.querySelector('img')?.alt || link.textContent.trim()
         document.getElementById('description').textContent = image.alt
         viewer.showModal()
       })
