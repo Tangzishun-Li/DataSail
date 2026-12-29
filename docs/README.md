@@ -3,6 +3,7 @@
 | 想做的事 | 从这里开始 |
 | --- | --- |
 | 第一次处理自己的 Excel 或 CSV | [启动与示例](../README.md#跑通示例) · [示例订单](../examples/quickstart/store-orders.csv) |
+| 边看边操作 | [打开本机图文指南](http://127.0.0.1:8000/guide/index.html) · [离线使用和打包](../website/README.md) · [查错与批量修正](../README.md#查错与批量修正) |
 | 查找页面、查看实录 | [功能入口](feature-map.md) · [界面图册](showcase.md) · [静态介绍页](../website/README.md) |
 | 本机使用或给团队部署 | [Windows 便携包](build-windows.md) · [桌面客户端](build-desktop.md) · [Linux](build-linux.md) · [Docker](build-docker.md) |
 | 看最近在做什么 | [翻新计划](renewal-plan.txt) · [编辑器方案](editor-plan.md) · [调研资料](research/) · [变更记录](../CHANGELOG.md) |

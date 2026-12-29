@@ -151,6 +151,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / ".build.local" / "reuse-media")
     parser.add_argument("--gallery-only", action="store_true", help="只更新页面截图，保留已有换表视频")
+    parser.add_argument("--with-import-clip", action="store_true", help="在同一个演示空间连续录制首日导入和次日换表")
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -165,7 +166,20 @@ def main():
                 page = studio.new_page()
                 page.set_default_timeout(16000)
                 password = login(page, origin, password, out)
-                flow_id = import_story(page, origin, out)
+                if args.with_import_clip:
+                    first = browser.new_context(
+                        storage_state=studio.storage_state(), **view,
+                        record_video_dir=folder, record_video_size=DESKTOP,
+                    )
+                    story = first.new_page()
+                    story.set_default_timeout(16000)
+                    try:
+                        flow_id = import_story(story, origin, out)
+                    finally:
+                        first.close()
+                    story.video.save_as(out / "datasail-import.webm")
+                else:
+                    flow_id = import_story(page, origin, out)
                 prepare_studio(origin, password, flow_id)
                 page.reload()
                 gallery(page, origin, out)

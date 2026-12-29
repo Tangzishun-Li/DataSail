@@ -98,8 +98,6 @@ def import_story(page: Page, origin: str, out: Path):
     footer.get_by_text("创建并打开").click()
     page.wait_for_url(re.compile(r"/flows/\d+"))
     flow_id = int(page.url.split("?")[0].rsplit("/", 1)[1])
-    page.get_by_role("checkbox", name="不再提示").click()
-    page.get_by_role("button", name="知道了", exact=True).click()
     fit_canvas(page)
     shoot(page, "canvas", out, 1200)
     page.get_by_role("button", name="收起节点库").click()
@@ -107,7 +105,7 @@ def import_story(page: Page, origin: str, out: Path):
     page.get_by_test_id("debug-panel").wait_for()
     fit_canvas(page)
     shoot(page, "canvas-flow-editor", out, 1550)
-    page.get_by_role("button", name="节点对照", exact=True).click()
+    page.get_by_test_id("debug-panel").get_by_role("button", name="节点对照", exact=True).click()
     page.get_by_role("dialog", name="节点输入输出对照").wait_for()
     shoot(page, "node-inspector", out, 1450)
     page.get_by_role("button", name="查看「总销售额 630」的分组明细", exact=True).click()
@@ -195,10 +193,6 @@ def catalog(page: Page, origin: str, password: str, flow_id: int, out: Path):
     page.goto(f"{origin}/#/flows/{flow_id}")
     versions = page.get_by_role("button", name=re.compile(r"版本历史 \("))
     versions.wait_for()
-    reminder = page.get_by_role("checkbox", name="不再提示")
-    if reminder.is_visible():
-        reminder.click()
-    # “知道了” belongs to the import hand-off, not a reopened editor.
     search = page.get_by_label("搜索节点或步骤")
     if search.is_visible():
         search.fill("按列分组")

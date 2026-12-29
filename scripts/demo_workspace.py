@@ -1,6 +1,7 @@
 """Serve the production Web build with an isolated local workspace for screen recording."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import secrets
@@ -43,9 +44,19 @@ def preview(directory: Path, password: str, *, environment: str = "demo"):
         from app.preview import app
 
         server = uvicorn.Server(uvicorn.Config(
-            app, log_config=None, log_level="warning", access_log=False, timeout_graceful_shutdown=3,
+            app, log_config=None, log_level="warning", access_log=False, timeout_graceful_shutdown=8,
         ))
-        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+
+        def serve():
+            if sys.platform == "win32":
+                # 仅演示用的 HTTP 线程。录屏切换页面会中止进度流，Windows 的
+                # Proactor 在关闭这类套接字时可能再次调用 shutdown 并报 10054。
+                with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+                    runner.run(server.serve(sockets=[sock]))
+            else:
+                server.run(sockets=[sock])
+
+        thread = threading.Thread(target=serve, daemon=True)
         thread.start()
         try:
             deadline = time.monotonic() + 30
@@ -56,7 +67,7 @@ def preview(directory: Path, password: str, *, environment: str = "demo"):
             yield origin
         finally:
             server.should_exit = True
-            thread.join(timeout=8)
+            thread.join(timeout=12)
             if thread.is_alive():
                 raise RuntimeError("Preview server did not stop")
             # Release SQLite and log handles before removing the temp folder on Windows.

@@ -8,8 +8,9 @@
 | 构建桌面客户端 | [Windows](build-desktop.ps1) · [Shell](build-desktop.sh) | 客户端需要独立的后端，详见 [桌面构建](../docs/build-desktop.md) |
 | 使用容器 | [build-docker.sh](build-docker.sh) | 先看 [部署和迁移](../docs/build-docker.md) |
 | 录制产品界面 | [capture_showcase.py](capture_showcase.py) · [演示环境](demo_workspace.py) | 在临时工作区中录制，操作见 [产品图册](../docs/showcase.md) |
-| 录制次日换表 | [capture_reuse.py](capture_reuse.py) | 用两天的虚构订单取景。只补拍工作台、监控和文件页面可加 `--gallery-only` |
-| 打包静态介绍页与图册 | [build_showcase.py](build_showcase.py) | 单独打包公开图片、视频、网页和示例，见 [介绍页说明](../website/README.md) |
+| 录制次日换表 | [capture_reuse.py](capture_reuse.py) | 用两天的虚构订单取景。加 `--with-import-clip` 连续录制两天，或加 `--gallery-only` 只补拍工作台、监控和文件页面 |
+| 录制定位错误与批量修正 | [capture_guide.py](capture_guide.py) · [准备指南图片](prepare_guide.py) | 选择场景，用公开样表取景。指南的压缩图、四份订单与录制命令见[图册](../docs/showcase.md#重新取景) |
+| 打包介绍页、离线指南和图册 | [build_showcase.py](build_showcase.py) | 独立打包三份公开资料，见 [介绍页说明](../website/README.md) |
 
 ## 旧脚本为什么还在
 
