@@ -658,7 +658,7 @@ class ImportFix(BaseModel):
 
 
 class ImportSpec(BaseModel):
-    mode: Literal["sales", "custom"]
+    mode: Literal["sales", "inventory", "custom"]
     columns: list[ImportColumn]
     fixes: list[ImportFix] = Field(default_factory=list)
     revision: str = ""

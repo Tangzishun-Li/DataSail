@@ -38,6 +38,7 @@ export default function TemplatePickerModal({
   busy = false,
   onClose,
   onPick,
+  onImport,
 }: {
   open: boolean
   mode: 'create' | 'apply'
@@ -45,6 +46,7 @@ export default function TemplatePickerModal({
   busy?: boolean
   onClose: () => void
   onPick: (pick: TemplatePick) => void
+  onImport?: (mode: 'sales' | 'inventory') => void
 }) {
   const CATS = [...TEMPLATE_CATEGORIES, MY_TEMPLATE_CATEGORY]
   const [cat, setCat] = useState<string>(TEMPLATE_CATEGORIES[0])
@@ -312,6 +314,13 @@ export default function TemplatePickerModal({
         )}
       </div>
 
+      {mode === 'create' && onImport && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <span className="mr-1 text-sm font-medium">Excel / CSV</span>
+          <button className="btn" type="button" disabled={busy} onClick={() => onImport('sales')}>销售汇总</button>
+          <button className="btn" type="button" disabled={busy} onClick={() => onImport('inventory')}>库存预警</button>
+        </div>
+      )}
       <div className="flex gap-4">
         {/* 左：分类 */}
         <div className="w-28 shrink-0 space-y-1">

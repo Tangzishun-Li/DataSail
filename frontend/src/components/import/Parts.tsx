@@ -9,6 +9,7 @@ const paths = {
   upload: 'M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
   table: 'M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM3 9h18M3 15h18M10 9v12',
   sales: 'M4 20h16M6 16v-4m6 4V4m6 12V8',
+  inventory: 'm12 2 9 5v10l-9 5-9-5V7l9-5ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5',
   arrow: 'M4 12h16m-6-6 6 6-6 6',
   check: 'm4 12 5 5L20 6',
   close: 'M6 6l12 12M6 18 18 6',
@@ -43,12 +44,13 @@ export function cellKey({ row, index }: Pick<ImportFix, 'row' | 'index'>) {
   return `${row}-${index}`
 }
 
-export function SheetPreview({ headers, rows, sources, highlights = [], label, focusIndex }: {
+export function SheetPreview({ headers, rows, sources, highlights = [], label, focusIndex, computed = false }: {
   headers: string[]
   rows: PreparedFile['preview']
   sources?: number[]
   highlights?: string[]
   focusIndex?: number
+  computed?: boolean
   label: string
 }) {
   const marked = new Set(highlights)
@@ -68,7 +70,7 @@ export function SheetPreview({ headers, rows, sources, highlights = [], label, f
             <th scope="col" className="w-16 px-3 py-2 text-right text-xs font-normal">原行号</th>
             {headers.map((name, i) => (
               <th key={i} scope="col" className="max-w-56 truncate px-4 py-2 font-medium" title={name}>
-                <span className="mr-2 font-mono font-normal text-(--text-2)">{columnLetter(sources?.[i] ?? i)}</span>
+                {!computed && <span className="mr-2 font-mono font-normal text-(--text-2)">{columnLetter(sources?.[i] ?? i)}</span>}
                 {name || '无列名'}
               </th>
             ))}
@@ -80,7 +82,7 @@ export function SheetPreview({ headers, rows, sources, highlights = [], label, f
               <th scope="row" className="border-r border-(--border-soft) px-3 py-1.5 text-right text-xs font-normal text-(--text-2)">{row}</th>
               {headers.map((_, i) => (
                 <td key={i} title={String(values[i] ?? '')} aria-current={focusIndex === i || undefined}
-                  className={`max-w-56 truncate px-4 py-1.5 ${focusIndex === i
+                  className={`max-w-56 truncate px-4 py-1.5 ${computed && i === headers.length - 1 ? 'font-semibold text-(--text-info)' : focusIndex === i
                     ? 'bg-(--accent-soft) font-semibold text-(--text-info) ring-2 ring-inset ring-(--accent)'
                     : marked.has(cellKey({ row, index: i })) ? 'bg-(--ok-soft) font-medium text-(--text-ok)' : ''}`}>
                   {values[i] == null || values[i] === '' ? <span className="text-(--text-3)">—</span> : String(values[i])}

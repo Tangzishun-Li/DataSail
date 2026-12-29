@@ -4,6 +4,7 @@ from __future__ import annotations
 import codecs
 import csv
 import hashlib
+import heapq
 import io
 import json
 import re
@@ -11,6 +12,7 @@ from collections.abc import Callable, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, time
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,6 +27,7 @@ _SAMPLE_ROWS = 8
 _ISSUE_LIMIT = 50
 _MAX_BATCH_BYTES = 10 * 1024 * 1024
 _SALES = {"商品": "text", "销量": "number", "单价": "number"}
+_INVENTORY = {"商品": "text", "当前库存": "number", "门店": "text", "SKU": "text"}
 _NUMBER = re.compile(r"[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 _PRECISION_NOTE = "流程中的数字最多保留 6 位小数，如需完整保留原文请改用文本"
 
@@ -80,6 +83,8 @@ class IssueQuery(BaseModel):
     issue_limit: int = Field(default=_ISSUE_LIMIT, ge=1, le=200, strict=True)
     focus: FocusCell | None = None
     batch: BatchCorrection | None = None
+    # 仅新建流程时预览补货量。保存后以画布上的计算节点为准。
+    inventory_threshold: int | None = Field(default=None, gt=0, le=2**53 - 1, strict=True)
 
     def expected_revision(self, spec: ImportSpec | None, *, exporting: bool) -> str | None:
         # 普通映射仍可按列名适配新版文件。指定原始位置、分页或导出时严格核对版本。
@@ -94,6 +99,14 @@ class IssueQuery(BaseModel):
         if not expected or (source is not None and source != expected):
             raise FileRevisionError()
         return expected
+
+
+@dataclass
+class InventoryPreview:
+    threshold: int
+    count: int
+    quantity: str
+    rows: list[dict[str, Any]]
 
 
 @dataclass
@@ -115,6 +128,7 @@ class PreparedFile:
     focus: dict[str, Any] | None = None
     focus_context: list[dict[str, Any]] = field(default_factory=list)
     batch: dict[str, Any] | None = None
+    inventory: InventoryPreview | None = None
 
 
 IssueSink = Callable[[PreparedFile, ImportColumn, dict[str, Any]], None]
@@ -275,6 +289,10 @@ def _bind_columns(report: PreparedFile, spec: ImportSpec) -> list[ImportColumn]:
 
     if spec.mode == "sales" and targets != _SALES:
         raise ValueError("销售汇总需要商品（文本）、销量（数字）、单价（数字）三列")
+    if spec.mode == "inventory" and (
+        not {"商品", "当前库存"} <= targets.keys() or not targets.items() <= _INVENTORY.items()
+    ):
+        raise ValueError("库存预警需要商品（文本）、当前库存（数字），可保留门店和 SKU（文本）")
     return bound
 
 
@@ -290,10 +308,10 @@ def _nonempty(row: Sequence[Any]) -> bool:
     return any(v is not None and (not isinstance(v, str) or v.strip()) for v in row)
 
 
-def _convert(value: Any, column: ImportColumn, sales: bool) -> Any:
+def _convert(value: Any, column: ImportColumn, required: bool) -> Any:
     text = _text(value).strip()
     if not text:
-        if sales or column.kind == "number":
+        if required or column.kind == "number":
             raise _CellIssue("empty", "不能为空")
         return None
     if column.kind == "text":
@@ -327,7 +345,7 @@ class _IssueReview:
     """一次扫描完成修正模拟、全表分类和分页。下载时直接逐条交给 CSV 写入器。"""
 
     def __init__(
-        self, report: PreparedFile, columns: list[ImportColumn], sales: bool,
+        self, report: PreparedFile, columns: list[ImportColumn], required: bool,
         query: IssueQuery, sink: IssueSink | None,
     ):
         self.report = report
@@ -341,7 +359,7 @@ class _IssueReview:
         if column is None:
             raise ValueError("批量修正需要选择已映射的原列")
         try:
-            self.converted = _convert(batch.replacement, column, sales)
+            self.converted = _convert(batch.replacement, column, required)
         except _CellIssue as exc:
             raise ValueError(f"「{column.target}」的替换值{exc}") from exc
         report.batch = {"count": 0, "rows": [], "sample": [], "replacement": batch.replacement}
@@ -433,8 +451,15 @@ def _scan(
     focus = query.focus
     if focus and focus.index >= len(headers):
         raise ValueError(f"找不到原表第 {focus.index + 1} 列，请重新选择列")
-    sales = spec is not None and spec.mode == "sales"
-    review = _IssueReview(report, columns, sales, query, issue_sink)
+    required = spec is not None and spec.mode in ("sales", "inventory")
+    review = _IssueReview(report, columns, required, query, issue_sink)
+    threshold = query.inventory_threshold if (
+        spec and spec.mode == "inventory" and records is None and issue_sink is None and not query.batch
+    ) else None
+    # 与新建流程的计算、筛选及稳定排序一致。统计整表，内存中只保留缺口最大的几行。
+    low_stock: list[tuple[int | float, int, list[Any]]] = []
+    shortage_count = 0
+    quantity = Decimal(0)
 
     for line, row in iterator:
         if not _nonempty(row):
@@ -477,7 +502,7 @@ def _scan(
             if focused and report.focus is not None:
                 report.focus["current"] = _text(value)
             try:
-                converted = _convert(value, col, sales)
+                converted = _convert(value, col, required)
             except _CellIssue as exc:
                 if records is not None:
                     detail = f"原表第 {line} 行第 {col.index + 1} 列「{col.target}」{exc}，请在文件节点修正"
@@ -490,12 +515,21 @@ def _scan(
             if issue_sink is not None:
                 continue
             cleaned = clean_value(converted)
-            if sample or records is not None:
+            if sample or records is not None or threshold is not None:
                 result[col.target] = cleaned
             if cleaned != converted and _PRECISION_NOTE not in report.warnings:
                 report.warnings.append(_PRECISION_NOTE)
         if sample:
             report.preview.append({"row": line, "values": list(result.values())})
+        if threshold is not None and not report.issue_count and result["当前库存"] < threshold:
+            shortage = clean_value(threshold - result["当前库存"])
+            shortage_count += 1
+            quantity += Decimal(str(shortage))
+            item = (shortage, -line, [*result.values(), threshold, shortage])
+            if len(low_stock) < _SAMPLE_ROWS:
+                heapq.heappush(low_stock, item)
+            else:
+                heapq.heappushpop(low_stock, item)
         if records is not None:
             records.append(result)
 
@@ -506,6 +540,11 @@ def _scan(
         raise ValueError("表头下没有可用数据，请确认所选工作表或文件")
     if focus and report.focus is None:
         raise ValueError(f"找不到原表第 {focus.row} 行的数据，请重新定位")
+    if threshold is not None and not report.issue_count:
+        report.inventory = InventoryPreview(
+            threshold=threshold, count=shortage_count, quantity=format(quantity, "f"),
+            rows=[{"row": -line, "values": values} for _, line, values in sorted(low_stock, reverse=True)],
+        )
 
 
 def prepare_file(

@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import type { ImportColumn, ImportMode, PreparedFile } from '../../lib/fileImport'
-import { suggestColumns } from '../../lib/fileImport'
+import { inventoryOptions, suggestColumns } from '../../lib/fileImport'
 import { Choice, Icon, letter } from './Parts'
 
 const kinds = { auto: '自动识别', text: '文本', number: '数字' }
@@ -29,14 +29,16 @@ export function mappingIssue(columns: ImportColumn[]) {
   return firstProblem(columns)?.message ?? ''
 }
 
-export default function Mapping({ data, mode, columns, onChange }: {
+export default function Mapping({ data, mode, columns, onChange, threshold }: {
   data: PreparedFile
   mode: ImportMode
   columns: ImportColumn[]
   onChange: (columns: ImportColumn[]) => void
+  threshold?: { value: string; invalid: boolean; onChange: (value: string) => void }
 }) {
   const [offset, setOffset] = useState(0)
   const [swapNotice, setSwapNotice] = useState('')
+  const omitted = useRef(new Map<string, ImportColumn>())
   const problemRow = useRef<HTMLDivElement>(null)
   const first = Math.min(offset, Math.max(0, Math.floor((columns.length - 1) / pageSize) * pageSize))
   const custom = mode === 'custom'
@@ -82,10 +84,44 @@ export default function Mapping({ data, mode, columns, onChange }: {
     onChange([...columns, ...extra])
   }
 
+  function toggleInventoryField(target: (typeof inventoryOptions)[number], enabled: boolean) {
+    setSwapNotice('')
+    if (!enabled) {
+      const current = columns.find(col => col.target === target)
+      if (current) omitted.current.set(target, current)
+      return onChange(columns.filter(col => col.target !== target))
+    }
+    const suggested = omitted.current.get(target) ?? suggestColumns(data.headers, 'inventory').find(col => col.target === target)
+    const field: ImportColumn = suggested && !used.has(suggested.index)
+      ? suggested : { index: -1, source: '', target, kind: 'text' }
+    const updated = [...columns]
+    const position = target === 'SKU' && columns[0]?.target === '门店' ? 1 : 0
+    updated.splice(position, 0, field)
+    onChange(updated)
+  }
+
   return (
     <section>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-[15px] font-semibold">{custom ? `保留 ${columns.length} 列` : '销售汇总'}</h3>
+        <h3 className="text-[15px] font-semibold">{custom ? `保留 ${columns.length} 列` : mode === 'inventory' ? '库存预警' : '销售汇总'}</h3>
+        {mode === 'inventory' && (
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            {inventoryOptions.map(field => (
+              <label key={field} className="flex cursor-pointer items-center gap-2">
+                <input type="checkbox" className="size-4 accent-(--accent)" checked={columns.some(col => col.target === field)}
+                  onChange={event => toggleInventoryField(field, event.target.checked)} />
+                保留{field === 'SKU' ? ' SKU' : field}
+              </label>
+            ))}
+            {threshold && <label className="flex items-center gap-2 font-medium whitespace-nowrap">
+              补货线
+              <input className={`input max-w-28 tabular-nums ${threshold.invalid ? 'input-danger' : ''}`} inputMode="numeric"
+                value={threshold.value} aria-invalid={threshold.invalid}
+                aria-describedby={threshold.invalid ? 'inventory-threshold-error' : undefined}
+                onChange={event => threshold.onChange(event.target.value)} />
+            </label>}
+          </div>
+        )}
         {custom ? (
           <div className="flex max-w-full flex-wrap items-center gap-2">
             {!!remaining.length && columns.length < maxColumns && (
@@ -100,6 +136,9 @@ export default function Mapping({ data, mode, columns, onChange }: {
           </div>
         ) : null}
       </div>
+      {threshold?.invalid && <p id="inventory-threshold-error" role="alert" className="mb-3 text-(--text-danger)">
+        {Number(threshold.value) > Number.MAX_SAFE_INTEGER ? '补货线数值过大，请核对数量。' : '补货线需要填写大于 0 的整数。'}
+      </p>}
       {swapNotice && <p role="status" className="mb-2 break-words text-(--text-info)">{swapNotice}</p>}
       {issue && (
         <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-(--warn-soft) px-3 py-2 text-(--text-warn)">

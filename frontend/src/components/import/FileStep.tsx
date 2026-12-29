@@ -13,11 +13,12 @@ function FileBadge({ file }: { file: FileAsset }) {
   )
 }
 
-export function FilePicker({ assets, loadError, onChoose, onUpload, original }: {
+export function FilePicker({ assets, loadError, onChoose, onUpload, onInventorySample, original }: {
   assets: FileAsset[] | null
   loadError: string
   onChoose: (file: FileAsset) => void
   onUpload: (files: FileList | null) => void
+  onInventorySample?: () => void
   original?: ImportConfig | LegacyImportConfig
 }) {
   const input = useRef<HTMLInputElement>(null)
@@ -49,6 +50,11 @@ export function FilePicker({ assets, loadError, onChoose, onUpload, original }: 
         <span className="pointer-events-none text-[16px] font-semibold"><span className="text-(--text-info)">选择文件</span><span className="max-md:hidden">，或拖到这里</span></span>
         <span className="pointer-events-none text-(--text-2)">上传至文件库 · CSV / XLSX / XLSM · 最大 10 MB</span>
       </button>
+      {onInventorySample && (
+        <button type="button" className="btn" onClick={onInventorySample} title="将库存样表上传到文件库">
+          <Icon name="inventory" />使用库存样表
+        </button>
+      )}
       {loadError && <p className="text-(--text-warn)" role="alert">{loadError}</p>}
       {!assets && !loadError && <p role="status">正在读取文件库…</p>}
       {assets && assets.length > 0 && (
@@ -113,6 +119,7 @@ export function SourceBar({ file, data, sheet, encoding, onRead, onReplace }: {
 
 const modes = [
   { mode: 'sales', title: '销售汇总', copy: '销量乘以单价，再按商品汇总销售额', icon: 'sales' },
+  { mode: 'inventory', title: '库存预警', copy: '按行计算库存缺口，生成补货清单', icon: 'inventory' },
   { mode: 'custom', title: '自由选列', copy: '选择保留哪些列，调整列名和数据类型', icon: 'table' },
 ] as const
 
@@ -125,13 +132,13 @@ export function FileDetails({ data, mode, editing, onMode }: {
   if (!data.total) return <p className="text-(--text-warn)">表头下没有数据，请更换文件或工作表。</p>
   return (
     <>
-      {!editing && <div className="grid grid-cols-2 gap-2 sm:gap-3" role="group" aria-label="选择处理方式">
+      {!editing && <div className="grid grid-cols-3 gap-2 sm:gap-3" role="group" aria-label="选择处理方式">
           {modes.map(item => (
             <button key={item.mode} aria-pressed={mode === item.mode} aria-label={item.title} title={item.copy} onClick={() => onMode(item.mode)}
-              className={`flex items-center gap-2 rounded-xl border px-2 py-3 text-left transition-colors sm:gap-3 sm:px-3 ${mode === item.mode ? 'border-(--accent) bg-(--accent-soft)' : 'border-(--border) hover:bg-(--bg2)'}`}>
+              className={`relative flex flex-col items-center gap-2 rounded-xl border px-1 py-3 text-left transition-colors sm:flex-row sm:gap-3 sm:px-3 ${mode === item.mode ? 'border-(--accent) bg-(--accent-soft)' : 'border-(--border) hover:bg-(--bg2)'}`}>
               <span className={mode === item.mode ? 'text-(--text-info)' : 'text-(--text-2)'}><Icon name={item.icon} size={22} /></span>
               <span className="flex-1 text-[14px] font-semibold">{item.title}</span>
-              {mode === item.mode && <span className="rounded-full bg-(--accent-active) p-0.5 text-white"><Icon name="check" size={13} /></span>}
+              {mode === item.mode && <span className="rounded-full bg-(--accent-active) p-0.5 text-white max-sm:absolute max-sm:top-1 max-sm:right-1"><Icon name="check" size={13} /></span>}
             </button>
           ))}
         </div>}

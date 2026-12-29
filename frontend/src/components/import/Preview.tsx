@@ -24,7 +24,7 @@ export default function Preview({
   config, result, edits, originals, page, canRestore, onEdit, onReset, onReview, onBatch, onDownload,
 }: Props) {
   const { columns, fixes } = config.import_spec
-  const { issues, issue_count, issue_groups, headers, preview, focus } = result
+  const { issues, issue_count, issue_groups, headers, preview, inventory, focus } = result
   const { filter, offset } = page
   const filtered = filter.index !== undefined || !!filter.code || filter.value !== undefined
   const count = result.issue_filtered ?? issue_count
@@ -156,6 +156,24 @@ export default function Preview({
           <summary className="mb-2 cursor-pointer font-medium">映射后预览 · {result.total.toLocaleString()} 行</summary>
           {sample}
         </details>
+      ) : inventory ? (
+        <section className="space-y-3">
+          <h3 role="status" className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[15px] font-semibold">
+            <span className="inline-flex items-center gap-2">
+              <Icon name="inventory" size={19} />
+              {inventory.count ? `需补货 ${inventory.count.toLocaleString()} 行` : '全部达标，无需补货'}
+            </span>
+            {inventory.count > 0 && <span className="text-(--text-info)">补货量合计 {inventory.quantity}</span>}
+            <span className="text-sm font-normal text-(--text-2)">补货线 {inventory.threshold}</span>
+            {inventory.count > inventory.rows.length && <span className="text-sm font-normal text-(--text-2)">缺口最大的 {inventory.rows.length} 行</span>}
+          </h3>
+          {inventory.count > 0 && <SheetPreview label="补货清单" computed rows={inventory.rows}
+            headers={[...columns.map(col => col.target), '补货线', '补货量']} />}
+          <details open={!inventory.count}>
+            <summary className="mb-2 cursor-pointer font-medium">映射后预览 · 全表 {result.total.toLocaleString()} 行</summary>
+            {sample}
+          </details>
+        </section>
       ) : (
         <section>
           <h3 role="status" className="mb-3 flex flex-wrap items-center gap-2 text-[15px] font-semibold">

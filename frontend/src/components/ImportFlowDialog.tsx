@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ApiError, filesApi, flowApi } from '../api/client'
-import { buildImportFlow, suggestColumns, suggestName } from '../lib/fileImport'
+import { buildImportFlow, defaultInventoryThreshold, inventoryOptions, suggestColumns, suggestName, validInventoryThreshold } from '../lib/fileImport'
 import type { BatchRequest, ImportColumn, ImportConfig, ImportFix, ImportMode, LegacyImportConfig, PreparedFile, SourceCell } from '../lib/fileImport'
 import type { FileAsset } from '../types'
 import { FileDetails, FilePicker, SourceBar } from './import/FileStep'
@@ -17,6 +17,7 @@ import ReplacementSummary, { type OriginalTable } from './import/ReplacementSumm
 
 export interface ImportFlowDialogProps {
   onClose: () => void
+  initialMode?: ImportMode
   initialFile?: FileAsset
   initialSheet?: string
   initialEncoding?: string
@@ -45,8 +46,15 @@ function failure(error: unknown) {
   return error instanceof Error ? error.message : '无法读取数据，请稍后再试。'
 }
 
+async function inventorySample() {
+  const response = await fetch('./guide/media/store-inventory.csv')
+  const text = response.ok ? await response.text() : ''
+  if (!/^门店,货号,品名,现存量\r?\n/.test(text)) throw new Error('无法读取库存样表，请重新打开后再试。')
+  return new File([text], 'store-inventory.csv', { type: 'text/csv' })
+}
+
 export default function ImportFlowDialog({
-  onClose, initialFile, initialSheet, initialEncoding, initialConfig, focusCell, readOnly, chooseReplacement, replacementAssetId, onApply,
+  onClose, initialMode, initialFile, initialSheet, initialEncoding, initialConfig, focusCell, readOnly, chooseReplacement, replacementAssetId, onApply,
 }: ImportFlowDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null)
   const body = useRef<HTMLDivElement>(null)
@@ -65,10 +73,19 @@ export default function ImportFlowDialog({
   const [raw, setRaw] = useState<PreparedFile | null>(null)
   const [originalTable, setOriginalTable] = useState<OriginalTable>()
   const [result, setResult] = useState<PreparedFile | null>(null)
-  const [mode, setMode] = useState<ImportMode>(saved?.mode ?? 'custom')
-  const preferredMode = useRef(saved?.mode)
+  const openingMode = saved?.mode ?? (onApply ? 'custom' : initialMode)
+  const preferredMode = useRef<ImportMode | undefined>(openingMode)
+  const [mode, setMode] = useState<ImportMode>(openingMode ?? 'custom')
+  const [threshold, setThreshold] = useState(String(defaultInventoryThreshold))
+  const inventoryThreshold = mode === 'inventory' && !onApply
+    ? (/^\d+$/.test(threshold.trim()) ? Number(threshold) : NaN) : undefined
+  const invalidThreshold = inventoryThreshold !== undefined && !validInventoryThreshold(inventoryThreshold)
   const customConfirmed = useRef(saved?.mode === 'custom')
-  const selectedSales = useRef(new Set(saved?.mode === 'sales' ? saved.columns.map(column => column.target) : []))
+  const inventoryConfirmed = useRef(saved?.mode === 'inventory')
+  const selectedFields = useRef({
+    sales: new Set(saved?.mode === 'sales' ? saved.columns.map(column => column.target) : []),
+    inventory: new Set(saved?.mode === 'inventory' ? saved.columns.map(column => column.target) : []),
+  })
   const [mappings, setMappings] = useState<Partial<Record<ImportMode, ImportColumn[]>>>(
     saved ? { [saved.mode]: saved.columns } : {}
   )
@@ -104,7 +121,7 @@ export default function ImportFlowDialog({
   const title = focusCell ? '定位原表' : onApply ? (chooseReplacement || picking || replacementAssetId !== undefined ? '更换流程表格' : '调整表格映射') : '从表格创建流程'
   const canProceed = batch ? !!batch.rule.replacement.trim() && (!batch.preview || !!batch.preview.count)
     : step === 0 ? visible && !!raw?.total
-    : step === 1 ? !mappingIssue(columns)
+    : step === 1 ? !mappingIssue(columns) && !invalidThreshold
       : fixing ? Object.values(edits).some(value => value.trim()) : !!result && (!!onApply || !!flowName.trim()) && hasCellChanges
 
   useLayoutEffect(() => {
@@ -166,9 +183,10 @@ export default function ImportFlowDialog({
       customConfirmed.current = true
       return
     }
+    if (mode === 'inventory') inventoryConfirmed.current = true
     // 区分主动选择的无名列和从未匹配过的字段，后者换表后仍可自动推荐。
     for (const column of selection) {
-      if (column.index >= 0) selectedSales.current.add(column.target)
+      if (column.index >= 0) selectedFields.current[mode].add(column.target)
     }
   }
 
@@ -214,16 +232,25 @@ export default function ImportFlowDialog({
       // 用户还在挑选工作表时，不把第一张工作表的自动推断当成已确认的映射。
       const sameRevision = previous ? previous.key === key : isOriginal
       const prior = previous?.mappings ?? mappings
-      const priorSales = prior.sales?.filter(column => selectedSales.current.has(column.target))
+      const priorSales = prior.sales?.filter(column => selectedFields.current.sales.has(column.target))
+      const priorInventory = inventoryConfirmed.current ? prior.inventory?.filter(column =>
+        selectedFields.current.inventory.has(column.target) || inventoryOptions.some(field => field === column.target)
+      ) : undefined
       const sales = suggestColumns(data.headers, 'sales', priorSales, sameRevision, previous?.headers)
+      const inventory = suggestColumns(data.headers, 'inventory', priorInventory, sameRevision, previous?.headers)
       const custom = suggestColumns(data.headers, 'custom', customConfirmed.current ? prior.custom : undefined, sameRevision, previous?.headers)
       if (initialConfig && !saved) customConfirmed.current = true
-      const next: TableDraft = restored ?? {
-        key, headers: data.headers,
-        mode: !onApply && !preferredMode.current ? (sales.filter(c => c.index >= 0).length >= 2 ? 'sales' : 'custom') : mode,
-        mappings: { sales, custom: initialConfig ? custom : custom.slice(0, 512) },
-        fixes: sameRevision ? fixes : [],
-        edits: {}, originals: {},
+      const salesCount = sales.filter(col => col.index >= 0).length
+      const inferred = salesCount === sales.length ? 'sales' : inventory.every(col => col.index >= 0) ? 'inventory'
+        : salesCount >= 2 ? 'sales' : 'custom'
+      const next: TableDraft = {
+        ...(restored ?? {
+          key, headers: data.headers,
+          mappings: { sales, inventory, custom: initialConfig ? custom : custom.slice(0, 512) },
+          fixes: sameRevision ? fixes : [],
+          edits: {}, originals: {},
+        }),
+        mode: preferredMode.current ?? restored?.mode ?? inferred,
       }
       if (restored && !sameRevision) {
         setNotice('已恢复这张表在本次操作中的字段选择和输入。')
@@ -298,17 +325,18 @@ export default function ImportFlowDialog({
     return () => { active = false; download.current?.abort() }
   }, [])
 
-  async function upload(files: FileList | null) {
-    if (!files?.length || busy) return
-    const input = files[0]
-    if (files.length !== 1) return setError('一次请选择一份表格。')
-    if (!/\.(csv|xlsx|xlsm)$/i.test(input.name)) return setError('请选择 CSV、XLSX 或 XLSM 文件。')
-    if (!input.size) return setError('文件为空，请选择有数据的表格。')
-    if (input.size > 10 * 1024 * 1024) return setError('文件超过 10 MB，请精简后再上传。')
-    setBusy('正在上传…')
+  async function upload(files: FileList | null | 'inventory') {
+    if (busy || !files?.length) return
+    if (files !== 'inventory' && files.length !== 1) return setError('一次请选择一份表格。')
+    setBusy(files === 'inventory' ? '正在读取库存样表…' : '正在上传…')
     setError('')
     try {
+      const input = files === 'inventory' ? await inventorySample() : files[0]
+      if (!/\.(csv|xlsx|xlsm)$/i.test(input.name)) throw new Error('请选择 CSV、XLSX 或 XLSM 文件。')
+      if (!input.size) throw new Error('文件为空，请选择有数据的表格。')
+      if (input.size > 10 * 1024 * 1024) throw new Error('文件超过 10 MB，请精简后再上传。')
       const asset = await filesApi.upload(input)
+      if (files === 'inventory') preferredMode.current = 'inventory'
       setAssets(list => [asset, ...(list ?? []).filter(f => f.id !== asset.id)])
       await choose(asset)
     } catch (err) {
@@ -373,6 +401,7 @@ export default function ImportFlowDialog({
     const focus = focusCell && { row: focusCell.row, index: focusCell.index, revision: focusCell.revision }
     const data = await filesApi.prepare(file!.id, {
       sheet, encoding, import_spec: config(changes).import_spec, focus, batch: rule,
+      inventory_threshold: inventoryThreshold,
       issue_filter: query.filter, issue_offset: query.offset, issue_limit: issuePageSize,
     })
     if (data.revision !== raw?.revision || data.sheet !== sheet || (focusCell && !cellMatches(data, focusCell))) {
@@ -454,10 +483,12 @@ export default function ImportFlowDialog({
         await onApply(imported)
         onClose()
       } else {
+        const purpose = mode === 'sales' ? '按商品汇总销售额' : mode === 'inventory'
+          ? '按行计算补货量，按缺口从大到小列出需补货的商品' : `保留 ${columns.length} 个字段`
         const flow = await flowApi.create({
           name: flowName.trim(),
-          description: `从 ${imported.filename}${sheet ? ` 的「${sheet}」` : ''} 读取数据，${mode === 'sales' ? '按商品汇总销售额' : `保留 ${columns.length} 个字段`}。`,
-          dsl: buildImportFlow(imported),
+          description: `从 ${imported.filename}${sheet ? ` 的「${sheet}」` : ''} 读取数据，${purpose}。`,
+          dsl: buildImportFlow(imported, inventoryThreshold),
         })
         onClose()
         navigate(`/flows/${flow.id}?from=import`)
@@ -514,7 +545,8 @@ export default function ImportFlowDialog({
       <div ref={body} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 outline-none md:p-6">
         {focusCell && !result && !busy && <p role="alert">{error}</p>}
         <fieldset disabled={!!busy || stale} className="min-w-0 space-y-4">
-          {picking && <FilePicker assets={assets} loadError={listError} onChoose={choose} onUpload={upload} original={initialConfig} />}
+          {picking && <FilePicker assets={assets} loadError={listError} onChoose={choose} onUpload={upload} original={initialConfig}
+            onInventorySample={!file && !initialConfig && !onApply && (!initialMode || initialMode === 'inventory') ? () => upload('inventory') : undefined} />}
           {visible && <>
             <SourceBar file={file!} data={raw} sheet={sheet} encoding={encoding}
               onRead={step === 0 && !focusCell ? (s, enc) => read(file!, s, enc) : undefined}
@@ -529,6 +561,7 @@ export default function ImportFlowDialog({
               setMode(value)
             }} />}
             {step === 1 && raw && <Mapping data={raw} mode={mode} columns={columns}
+              threshold={inventoryThreshold !== undefined ? { value: threshold, invalid: invalidThreshold, onChange: setThreshold } : undefined}
               onChange={updated => { rememberSelection(updated); setMappings({ ...mappings, [mode]: updated }); setError('') }} />}
             {step === 2 && result && (batch
               ? <BatchEditor columns={outputColumns} groups={result.issue_groups ?? []} batch={batch} onChange={editBatch} />
@@ -537,7 +570,8 @@ export default function ImportFlowDialog({
                   onBatch={editBatch} onDownload={exportIssues} />)}
             {step === 2 && onApply && !fixing && (
               <p className="rounded-lg bg-(--accent-soft) px-3 py-2 leading-5 text-(--text-info)">
-                {focusCell && !saved && '此节点将启用字段映射。'}保存整个草稿，原文件和已发布版本保持不变。调用此子流程的流程会读到新草稿。
+                {focusCell && !saved && '此节点将启用字段映射。'}{(chooseReplacement || focusCell) && '本次将保存整个草稿。'}
+                原文件和已发布版本保持不变。仅跟随草稿的调用方会读到保存后的改动。
               </p>
             )}
             {step === 2 && !fixing && !onApply && (

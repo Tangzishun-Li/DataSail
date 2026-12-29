@@ -1,7 +1,7 @@
 import type { FlowDSL, FlowNode } from '../types'
 import { bindTemplateDatasource, getTemplate, SALES_CSV } from './templates'
 
-export type ImportMode = 'sales' | 'custom'
+export type ImportMode = 'sales' | 'inventory' | 'custom'
 
 /** index 是从 0 开始的原文件列号。-1 表示仍需用户选列。 */
 export interface ImportColumn {
@@ -73,6 +73,7 @@ export interface PrepareRequest {
   issue_limit?: number
   focus?: Pick<SourceCell, 'row' | 'index' | 'revision'>
   batch?: BatchRequest
+  inventory_threshold?: number
 }
 
 export interface PreparedFile {
@@ -84,6 +85,12 @@ export interface PreparedFile {
   skipped: number
   sample: { row: number; values: string[] }[]
   preview: { row: number; values: (string | number | boolean | null)[] }[]
+  inventory?: {
+    threshold: number
+    count: number
+    quantity: string
+    rows: PreparedFile['preview']
+  } | null
   issues: ImportIssue[]
   issue_count: number
   issue_groups?: IssueGroup[]
@@ -96,6 +103,13 @@ export interface PreparedFile {
 }
 
 const salesFields = SALES_CSV[0]
+export const inventoryOptions = ['门店', 'SKU'] as const
+const inventoryFields = [...inventoryOptions, '商品', '当前库存'] as const
+type FixedField = (typeof salesFields | typeof inventoryFields)[number]
+
+function fieldKind(target: string): ImportColumn['kind'] {
+  return target === '商品' || target === '门店' || target === 'SKU' ? 'text' : 'number'
+}
 
 /** 仅文件库中的有表头文件可按列名换表。没有映射的旧节点在用户明确应用后才升级。 */
 export function getReusableFileConfig(node: FlowNode): ImportConfig | LegacyImportConfig | null {
@@ -113,7 +127,7 @@ export function getReusableFileConfig(node: FlowNode): ImportConfig | LegacyImpo
   const spec = cfg.import_spec
   if (spec == null) return base
   // 已有映射若损坏，保留原编辑入口，不把它当作从未映射的文件。
-  if (!['custom', 'sales'].includes(spec.mode) || !Array.isArray(spec.columns) || !spec.columns.length ||
+  if (!['custom', 'sales', 'inventory'].includes(spec.mode) || !Array.isArray(spec.columns) || !spec.columns.length ||
       spec.columns.length > 512 || !Array.isArray(spec.fixes ?? [])) return null
   const columns: ImportColumn[] = []
   for (const col of spec.columns) {
@@ -123,6 +137,11 @@ export function getReusableFileConfig(node: FlowNode): ImportConfig | LegacyImpo
   }
   if (spec.mode === 'sales' && (columns.length !== salesFields.length ||
       !salesFields.every(field => columns.some(col => col.target === field)))) return null
+  if (spec.mode === 'inventory') {
+    const fields = new Set(columns.map(col => col.target))
+    if (fields.size !== columns.length || !fields.has('商品') || !fields.has('当前库存') ||
+        columns.some(col => !inventoryFields.some(field => field === col.target) || col.kind !== fieldKind(col.target))) return null
+  }
   for (const fix of spec.fixes ?? []) {
     if (!Number.isSafeInteger(fix?.row) || fix.row < 1 || !Number.isSafeInteger(fix.index) ||
         fix.index < 0 || typeof fix.value !== 'string') return null
@@ -130,7 +149,7 @@ export function getReusableFileConfig(node: FlowNode): ImportConfig | LegacyImpo
   return { ...base, import_spec: { mode: spec.mode, columns, fixes: spec.fixes ?? [], revision: spec.revision ?? '' } }
 }
 
-const aliases: Record<(typeof salesFields)[number], string[]> = {
+const aliases: Record<FixedField, string[]> = {
   商品: [
     '品名', '商品名称', '商品名', '产品名称', '产品名', '产品', '货品名称', '货品',
     '物品名称', '名称', 'productname', 'product', 'itemname', 'item', 'goodsname', 'goods',
@@ -143,10 +162,16 @@ const aliases: Record<(typeof salesFields)[number], string[]> = {
     '成交价', '成交单价', '销售单价', '商品单价', '销售价', '售价', '价格',
     'unitprice', 'price', 'saleprice', 'sellingprice', 'priceperunit',
   ],
+  当前库存: [
+    '现存量', '库存', '库存量', '可用库存', '库存数量', '库存数', '现有库存', '结存数量',
+    'stock', 'onhand', 'stockonhand', 'qtyonhand', 'currentstock', 'stockqty', 'inventory', 'availableqty',
+  ],
+  门店: ['门店名称', '门店名', '店铺', '店铺名称', '仓库', '仓库名称', 'store', 'storename', 'warehouse'],
+  SKU: ['货号', '商品编号', '商品编码', '产品编码', '物料编码', 'skucode', 'itemcode', 'productcode'],
 }
 
 // 仅匹配完整的列名，避免把「销售金额」当成单价，或把「商品编号」当成品名。
-function salesKey(name: string): string {
+function fieldKey(name: string): string {
   return name.normalize('NFKC').toLowerCase()
     .replace(/[\s_.-]/g, '')
     .replace(/\((?:元|元\/件|元\/个|件|个|箱|份|人民币|rmb|cny|¥)\)$/, '')
@@ -206,22 +231,23 @@ export function suggestColumns(headers: string[], mode: ImportMode, previous?: I
   if (mode === 'custom') return previous ? remap(headers, previous, sameRevision, previousHeaders) : defaultColumns(headers)
 
   // 先为手工选择保留列，再为尚未对应的目标字段查找同义词。
-  const columns = remap(headers, salesFields.map<ImportColumn>(target => {
+  const fields: readonly FixedField[] = mode === 'inventory' ? inventoryFields : salesFields
+  const columns = remap(headers, fields.map<ImportColumn>(target => {
     const prior = previous?.find(column => column.target === target)
     return {
       index: prior?.index ?? -1,
       source: prior?.source ?? '',
       target,
-      kind: target === '商品' ? 'text' : 'number',
+      kind: fieldKind(target),
     }
   }), sameRevision, previousHeaders)
-  const indices = uniqueIndices(headers.map(salesKey))
+  const indices = uniqueIndices(headers.map(fieldKey))
   const used = new Set(columns.map(column => column.index))
-  salesFields.forEach((target, i) => {
+  fields.forEach((target, i) => {
     if (columns[i].index !== -1) return
     // 已选过的列缺失或改名时须手动指定。同义词只用于尚未绑定的字段。
     if (previous?.some(column => column.target === target)) return
-    for (const key of [target, ...aliases[target]]) {
+    for (const key of [fieldKey(target), ...aliases[target]]) {
       const index = indices.get(key) ?? -1
       if (index < 0 || used.has(index)) continue
       columns[i] = { ...columns[i], index, source: headers[index] }
@@ -229,17 +255,56 @@ export function suggestColumns(headers: string[], mode: ImportMode, previous?: I
       break
     }
   })
+  // 初次导入只勾选可识别的附加字段。换表时保留上次的选择，缺列交给用户确认。
+  if (mode === 'inventory') return columns.filter(column =>
+    !inventoryOptions.some(field => field === column.target) ||
+    (previous ? previous.some(prior => prior.target === column.target) : column.index >= 0)
+  )
   return columns
 }
 
 export function suggestName(filename: string, mode: ImportMode): string {
   const stem = filename.replace(/^.*[\\/]/, '').replace(/\.(csv|xlsx|xlsm)$/i, '').trim()
-  return limitedName(stem || '新文件', mode === 'sales' ? ' · 销售汇总' : ' · 数据整理')
+  const suffix = { sales: '销售汇总', inventory: '库存预警', custom: '数据整理' }
+  return limitedName(stem || '新文件', ` · ${suffix[mode]}`)
+}
+
+export const defaultInventoryThreshold = 20
+
+export function validInventoryThreshold(value: number): boolean {
+  return Number.isSafeInteger(value) && value > 0
+}
+
+/** 输入已映射成「商品」「当前库存」等字段。补货线只在计算节点保存，换表不会重置。 */
+export function buildInventoryFlow(input: FlowNode, threshold = defaultInventoryThreshold): FlowDSL {
+  if (!validInventoryThreshold(threshold)) throw new Error('补货线需要填写正整数。')
+  const { x, y } = input.position ?? { x: 60, y: 120 }
+  const nodes: FlowNode[] = [
+    { ...input, position: { x, y } },
+    {
+      id: `${input.id}_need`, type: 'transform', label: '计算补货量', position: { x: x + 280, y },
+      config: {
+        operation: 'compute',
+        expressions: [{ as: '补货线', expr: String(threshold) }, { as: '补货量', expr: 'max(补货线 - 当前库存, 0)' }],
+      },
+    },
+    {
+      id: `${input.id}_low`, type: 'transform', label: '筛选待补货商品', position: { x: x + 560, y },
+      config: { operation: 'filter', rules: [{ field: '补货量', op: 'gt', value: 0 }] },
+    },
+    {
+      id: `${input.id}_sort`, type: 'transform', label: '按补货量降序', position: { x: x + 840, y },
+      config: { operation: 'sort', sort_by: [{ field: '补货量', order: 'desc' }] },
+    },
+    { id: `${input.id}_out`, type: 'output', label: '补货清单', config: { fields: [] }, position: { x: x + 1120, y } },
+  ]
+  return { nodes, edges: nodes.slice(1).map((node, i) => ({ id: `e${i + 1}`, source: nodes[i].id, target: node.id })) }
 }
 
 /** 仅保存文件引用及映射。销售流程沿用模板的计算、汇总和输出节点，不带示例订单。 */
-export function buildImportFlow(config: ImportConfig): FlowDSL {
+export function buildImportFlow(config: ImportConfig, threshold = defaultInventoryThreshold): FlowDSL {
   const source = { type: 'excel_source' as const, label: '文件数据', config }
+  if (config.import_spec.mode === 'inventory') return buildInventoryFlow({ id: 'n1', ...source, label: '库存表' }, threshold)
   if (config.import_spec.mode === 'sales') {
     const template = getTemplate('csv-quick-analysis')
     if (!template) throw new Error('找不到销售汇总模板')

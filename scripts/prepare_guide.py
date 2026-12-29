@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT / "frontend" / "public" / "guide"
-TABLES = ("store-orders.csv", "store-orders-issues.csv", "store-orders-zero.csv", "store-orders-next.csv")
+TABLES = ("store-orders.csv", "store-orders-issues.csv", "store-orders-zero.csv", "store-orders-next.csv", "store-inventory.csv")
 
 
 def images() -> list[str]:

@@ -186,7 +186,7 @@ def _reusable_file_node(node: Any) -> bool:
     spec = cfg.get("import_spec")
     if spec is None:
         return True  # 旧文件节点保留首次设置映射的入口
-    if not isinstance(spec, dict) or spec.get("mode") not in ("custom", "sales"):
+    if not isinstance(spec, dict) or spec.get("mode") not in ("custom", "sales", "inventory"):
         return False
     columns = spec.get("columns")
     if not isinstance(columns, list) or not 1 <= len(columns) <= 512:
@@ -202,6 +202,13 @@ def _reusable_file_node(node: Any) -> bool:
         len(columns) != 3 or {col["target"] for col in columns} != {"商品", "销量", "单价"}
     ):
         return False
+    if spec["mode"] == "inventory":
+        targets = {col["target"]: col.get("kind") for col in columns}
+        if len(targets) != len(columns) or not {"商品", "当前库存"} <= targets.keys():
+            return False
+        expected = {"商品": "text", "当前库存": "number", "门店": "text", "SKU": "text"}
+        if not targets.items() <= expected.items():
+            return False
     fixes = spec.get("fixes")
     return fixes is None or (isinstance(fixes, list) and all(
         isinstance(fix, dict) and valid_index(fix.get("row"), 1)

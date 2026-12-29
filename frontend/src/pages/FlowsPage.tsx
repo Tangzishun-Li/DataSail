@@ -250,7 +250,7 @@ export default function FlowsPage() {
   const [loadError, setLoadError] = useState('')
   const [msg, setMsg] = useState('')
   const [creating, setCreating] = useState(false)
-  const [importTable, setImportTable] = useState(false)
+  const [importTable, setImportTable] = useState<'sales' | 'inventory' | 'table' | null>(null)
   const [expandedFilters, setExpandedFilters] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [name, setName] = useState('')
@@ -402,7 +402,8 @@ export default function FlowsPage() {
   // 快捷命令只消费当前导航一次，同时出现时优先打开表格向导。
   const handledAction = useRef<string | null>(null)
   useEffect(() => {
-    const table = searchParams.get('import') === 'table'
+    const action = searchParams.get('import')
+    const table = action === 'table' || action === 'inventory' || action === 'sales' ? action : null
     const create = searchParams.get('new') === '1'
     if ((!table && !create) || handledAction.current === location.key) return
     handledAction.current = location.key
@@ -1022,7 +1023,7 @@ export default function FlowsPage() {
 
   return (
     <div className="mx-auto max-w-6xl p-6 max-md:p-3">
-      {importTable && <ImportOverlay onClose={() => setImportTable(false)} />}
+      {importTable && <ImportOverlay initialMode={importTable === 'table' ? undefined : importTable} onClose={() => setImportTable(null)} />}
       {/* 流程包和表格分开导入。文件选择器在桌面和移动端共用。 */}
       <input
         ref={importRef}
@@ -2147,6 +2148,7 @@ export default function FlowsPage() {
         busy={busy}
         onClose={() => setPickerOpen(false)}
         onPick={createFromTemplate}
+        onImport={(mode) => { setPickerOpen(false); setImportTable(mode) }}
       />
 
       {/* S1 分页：仅当超过每页条数时显示（条数来自设置页偏好） */}
