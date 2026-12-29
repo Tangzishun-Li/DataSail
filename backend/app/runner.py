@@ -25,11 +25,13 @@ import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 from typing import Any, Callable, Iterator
 
-from sqlalchemy import delete, or_, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import delete, or_, select, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from .config import settings
 from .engine.dsl import Edge, Flow as FlowModel, FlowGroup, Node
@@ -334,15 +336,36 @@ def row_count(output: Any) -> int:
     return 0
 
 
-def build_cancel_check(run_id: int) -> Callable[[], bool]:
-    """生成引擎取消检查闭包：查询进程内取消登记表（L2）。
-
-    与 POST /api/runs/{id}/cancel 的内存登记成对；落库 cancel_requested
-    为双保险（审计/残留行识别），引擎侧只读内存集合（零 DB 开销、跨线程安全）。
-    """
+def build_cancel_check(run_id: int, *, background: bool = False) -> Callable[[], bool]:
+    """本进程即时检查。后台任务和多实例还在执行检查点限频读取持久取消标记。"""
     from . import cancellation
 
-    return lambda: cancellation.is_requested(run_id)
+    if not background and not settings.multi_instance_lock:
+        return lambda: cancellation.is_requested(run_id)
+
+    from .db import SessionLocal
+
+    # SQL 读取可能在独立线程中运行，不能复用执行器的 Session 或它的旧事务快照。
+    flag = select(FlowRun.cancel_requested).where(FlowRun.id == run_id)
+    next_poll = monotonic() + 1
+
+    def check() -> bool:
+        nonlocal next_poll
+        if cancellation.is_requested(run_id):
+            return True
+        now = monotonic()
+        if now < next_poll:
+            return False
+        next_poll = now + 1
+        try:
+            with SessionLocal() as reader:
+                return bool(reader.scalar(flag))
+        except SQLAlchemyError:
+            # 短暂断连不把正常运行判定为取消，后续检查点仍可重试。
+            logger.warning("cancel flag unavailable run_id=%s", run_id, exc_info=True)
+            return False
+
+    return check
 
 
 def start_run(
@@ -352,6 +375,7 @@ def start_run(
     version: str,
     source: str,
     api_key_id: int | None = None,
+    schedule_id: int | None = None,
     params_keys: list[str] | None = None,
     params: dict | None = None,
 ) -> FlowRun:
@@ -364,6 +388,7 @@ def start_run(
         flow_id=flow_id,
         version=version,
         api_key_id=api_key_id,
+        schedule_id=schedule_id,
         source=source,
         status="running",
         params_keys=params_keys or [],
@@ -375,6 +400,36 @@ def start_run(
 
     publish_run(db, run)
     return run
+
+
+def settle_run(db: Session, run: FlowRun, *, error: bool, cancelled: bool) -> bool:
+    """认领最终状态，返回是否应走取消分支。与随后 record_run 的详情一起提交。
+
+    引擎最后一次检查和写入之间仍可能收到取消。与取消端点竞争同一条 running 行，
+    并用开始时间区分清理历史后 SQLite 可能复用的编号。此处不依赖 Session 内的旧状态。
+    """
+    status = "cancelled" if cancelled else ("error" if error else "ok")
+    current = db.query(FlowRun).filter(
+        FlowRun.id == run.id, FlowRun.flow_id == run.flow_id, FlowRun.created_at == run.created_at,
+    )
+    pending = current.filter(FlowRun.status == "running")
+    if not cancelled:
+        pending = pending.filter(FlowRun.cancel_requested.is_not(True))
+    claimed = pending.update({FlowRun.status: status}, synchronize_session=False)
+    if not claimed:
+        # 本地执行时取消端点只写请求标记；其他进程也可能已将该运行标为 cancelled。
+        accepted = current.filter(or_(
+            (FlowRun.status == "running") & FlowRun.cancel_requested.is_(True),
+            FlowRun.status == "cancelled",
+        )).update({FlowRun.status: "cancelled"}, synchronize_session=False)
+        if not accepted:
+            # 记录已被清理或由另一个执行器结算，禁止按旧 id 盲写详情。
+            from fastapi import HTTPException
+
+            raise HTTPException(status_code=409, detail="运行已结束或记录已清理")
+        status = "cancelled"
+    set_committed_value(run, "status", status)
+    return status == "cancelled"
 
 
 def record_run(
@@ -412,6 +467,13 @@ def record_run(
         result_snapshot = build_snapshot(output)
     if run is None:
         run = FlowRun(flow_id=flow_id, version=version, api_key_id=api_key_id)
+    elif run.status == "running":
+        # 兼容直接调用 record_run 的执行器。需要按终态决定响应、告警或重试的入口先认领。
+        if settle_run(db, run, error=status == "error", cancelled=status == "cancelled"):
+            if status != "cancelled":
+                status, error = "cancelled", "运行已取消"
+    elif run.status != status:
+        raise ValueError("运行状态已确定，不能改写为其他状态")
     run.flow_id = flow_id
     run.version = version
     run.api_key_id = api_key_id

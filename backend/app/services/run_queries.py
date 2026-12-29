@@ -1,10 +1,12 @@
 """监控统计和运行历史共用的可见范围、节点信息。"""
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
+from sqlalchemy import JSON, case, func, select, type_coerce
 from sqlalchemy.orm import Query, Session
 
 from ..models import Flow, FlowRun, User
@@ -87,3 +89,57 @@ def node_metadata(db: Session, runs: Query) -> dict[int, dict[str, tuple[str, st
             for n in nodes if isinstance(n, dict) and n.get("id")
         }
     return metadata
+
+
+def node_failure_flags(
+    db: Session, runs: Query, *, errors_only: bool = False,
+) -> Iterator[tuple[int, int | None, dict[str, int]]]:
+    """按原查询顺序返回 (运行编号, 流程编号, {节点编号: 是否失败})。
+
+    每次运行只返回一行。试运行的 records、字段和错误定位可能很大，留在库内。
+    旧摘要缺少 status 仍算出现过，非对象和 __records_dropped__ 等标记跳过。
+    """
+    outputs = FlowRun.node_outputs
+    dialect = db.get_bind().dialect.name
+    if dialect == "sqlite":
+        # 一条旧的残缺摘要不应让整段历史无法查看。
+        safe_outputs = case((func.json_valid(outputs) == 1, outputs), else_="{}")
+        nodes = func.json_each(safe_outputs).table_valued("key", "type", "value")
+        # 数组下标是整数，顶层标量的 key 是 NULL，仅对象成员的 key 是文本。
+        valid = (func.typeof(nodes.c.key) == "text") & (nodes.c.type == "object")
+        node = case((nodes.c.type == "object", nodes.c.value), else_="{}")
+        failed = func.json_extract(node, "$.status") == "error"
+        aggregate = func.json_group_object
+    elif dialect == "postgresql":
+        obj = case((func.json_typeof(outputs) == "object", outputs), else_=func.json_build_object())
+        nodes = func.json_each(obj).table_valued("key", "value")
+        valid = func.json_typeof(nodes.c.value) == "object"
+        failed = func.json_extract_path_text(nodes.c.value, "status") == "error"
+        aggregate = func.json_object_agg
+    else:
+        # 其他方言沿用逐批读取，保留旧记录的处理口径。
+        for run_id, flow_id, data in runs.with_entities(FlowRun.id, FlowRun.flow_id, outputs).yield_per(8):
+            if isinstance(data, dict):
+                flags = {
+                    key: int(entry.get("status") == "error")
+                    for key, entry in data.items()
+                    if not key.startswith("__") and isinstance(entry, dict)
+                    and (not errors_only or entry.get("status") == "error")
+                }
+                if flags:
+                    yield run_id, flow_id, flags
+        return
+
+    value = 1 if errors_only else case((failed, 1), else_=0)
+    compact = (
+        select(aggregate(nodes.c.key, value))
+        .select_from(nodes)
+        .where(valid, func.substr(nodes.c.key, 1, 2) != "__")
+        .correlate(FlowRun)
+    )
+    if errors_only:
+        compact = compact.where(failed)
+    flags_column = type_coerce(compact.scalar_subquery(), JSON)
+    for run_id, flow_id, flags in runs.with_entities(FlowRun.id, FlowRun.flow_id, flags_column).yield_per(64):
+        if flags:
+            yield run_id, flow_id, flags

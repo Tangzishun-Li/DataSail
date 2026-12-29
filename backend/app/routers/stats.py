@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import Flow, FlowRun, User
-from ..services.run_queries import SHANGHAI, midnight_utc, node_metadata, run_window, visible_runs
+from ..services.run_queries import SHANGHAI, midnight_utc, node_failure_flags, node_metadata, run_window, visible_runs
 from .deps import get_current_user
 
 router = APIRouter(prefix="/api/stats", tags=["stats"])
@@ -320,11 +320,7 @@ def stats_node_failures(
     _, _, query = _window(db, user, days, start_date, end_date)
     failures_query = query.filter(FlowRun.status == "error", FlowRun.node_outputs.isnot(None))
     dsl_cache = node_metadata(db, failures_query)
-    rows = (
-        failures_query.with_entities(FlowRun.id, FlowRun.flow_id, FlowRun.node_outputs)
-        .order_by(FlowRun.created_at.desc(), FlowRun.id.desc())
-        .yield_per(8)
-    )
+    rows = failures_query.order_by(FlowRun.created_at.desc(), FlowRun.id.desc())
 
     # 聚合键 = (label, type)；同 label 跨流程合并。先全量收集再出榜，保证
     # 「成功出现在先、失败在后」的运行也能计入 runs_containing（顺序无关）。
@@ -334,27 +330,21 @@ def stats_node_failures(
     # Run58-D：该 label 失败的最近运行 id（rows 已按 created_at 倒序 → 首见即最近，
     # 前 3 个去重运行即「最近 3 个失败运行」；单次运行经 seen_run 去重只计一次）
     sample_run_ids: dict[tuple[str, str], list[int]] = defaultdict(list)
-    for run in rows:
-        no = run.node_outputs
-        if not isinstance(no, dict) or not no:
-            continue
-        fid = run.flow_id
+    for run_id, fid, nodes in node_failure_flags(db, rows):
         meta = dsl_cache.get(fid, {})
-        seen_run: set[tuple[str, str]] = set()
-        for nid, entry in no.items():
-            if nid.startswith("__") or not isinstance(entry, dict):
-                continue  # 顶层标记键（__records_dropped__）/ 非 dict 条目跳过
+        # 同名同类型节点在一次运行中只计一次，任一节点失败都应可钻取。
+        seen_run: dict[tuple[str, str], int] = {}
+        for nid, failed in nodes.items():
             key = meta.get(nid, (nid, ""))
-            if key in seen_run:
-                continue  # 单次运行去重（同 label 多节点只计 1 运行）
-            seen_run.add(key)
+            seen_run[key] = seen_run.get(key, 0) or failed
+        for key, failed in seen_run.items():
             appearances[key] += 1
-            if entry.get("status") == "error":
+            if failed:
                 failures[key] += 1
                 flow_ids[key].add(fid)
                 # Run58-D：rows 倒序 → 每条失败的运行按最近先后收集，截断最近 3 个
                 if len(sample_run_ids[key]) < 3:
-                    sample_run_ids[key].append(run.id)
+                    sample_run_ids[key].append(run_id)
 
     # 只出失败过的节点；failures 降序，并列按 failure_rate 降序；截断 Top 10
     return sorted(

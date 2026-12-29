@@ -45,7 +45,7 @@ from ..runner import build_engine, build_flow_model, record_run, row_count
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
 from ..services.change_log import record_change
-from ..services.run_queries import node_metadata, run_window, visible_runs
+from ..services.run_queries import node_failure_flags, node_metadata, run_window, visible_runs
 from .deps import get_current_user, get_owned_or_404
 from .testcases import _row as testcase_row
 
@@ -295,9 +295,7 @@ def list_runs(
     #      {status, error, schema, records, ...}，M4 前/降级形态可能只有
     #      {schema, records, row_count} 无 status（视为未失败，不命中）；
     #      非 dict 条目 / __records_dropped__ 等顶层标记键跳过。
-    #   节点维度匹配无法下推 SQL（label 在流程 DSL、node_outputs 为 JSON 列），
-    #   故先按 status∈error/rate_limited + node_outputs 非空收窄候选集，再 Python
-    #   侧逐行过滤——候选集小（失败运行占比低），offset/limit 分页在过滤后执行。
+    #   数据库只返回失败节点编号，再按当前流程的名称匹配，最后计算分页。
     if node_label is not None and node_label.strip():
         nl = node_label.strip()
         query = query.filter(
@@ -306,30 +304,14 @@ def list_runs(
         )
         # 失败运行的节点输出可能很大。逐批扫描匹配，只缓存本页 id，仍返回精确总数。
         dsl_cache = node_metadata(db, query)
-        candidates = (
-            query.with_entities(FlowRun.id, FlowRun.flow_id, FlowRun.node_outputs)
-            .order_by(*_runs_order_by(sort, order))
-            .yield_per(8)
-        )
+        candidates = query.order_by(*_runs_order_by(sort, order))
         page_ids: list[int] = []
         total = 0
-        for r in candidates:
-            no = r.node_outputs
-            if not isinstance(no, dict) or not no:
-                continue
-            meta = dsl_cache.get(r.flow_id, {})
-            hit = False
-            for nid, entry in no.items():
-                if nid.startswith("__") or not isinstance(entry, dict):
-                    continue  # 顶层标记键 / 非 dict 条目跳过
-                if entry.get("status") != "error":
-                    continue  # 无 status（M4 前降级形态）或未失败的节点不命中
-                if meta.get(nid, (nid, ""))[0] == nl:
-                    hit = True
-                    break
-            if hit:
+        for run_id, fid, nodes in node_failure_flags(db, candidates, errors_only=True):
+            meta = dsl_cache.get(fid, {})
+            if any(meta.get(nid, (nid, ""))[0] == nl for nid in nodes):
                 if offset <= total < offset + limit:
-                    page_ids.append(r.id)
+                    page_ids.append(run_id)
                 total += 1
         if not page_ids:
             return {"items": [], "total": total}
@@ -392,11 +374,23 @@ def cancel_run(
     )
     if r.status != "running":
         raise HTTPException(status_code=409, detail="该运行已结束，无法取消")
-    flow = db.get(Flow, r.flow_id) if r.flow_id is not None else None
+    flow = r.flow
     from .. import cancellation
 
-    cancellation.request(run_id)
-    r.cancel_requested = True
+    # 从读取到提交之间执行器可能已完成。只更新仍在运行的同一行，不能覆盖终态。
+    claimed = (
+        db.query(FlowRun)
+        .filter(
+            FlowRun.id == r.id, FlowRun.flow_id == r.flow_id, FlowRun.created_at == r.created_at,
+            FlowRun.status == "running",
+        )
+        .update({FlowRun.cancel_requested: True}, synchronize_session=False)
+    )
+    if not claimed:
+        raise HTTPException(status_code=409, detail="该运行已结束，无法取消")
+    active = cancellation.is_active(run_id)
+    if active:
+        cancellation.request(run_id)
     record_change(
         db, actor=user, entity=flow if flow is not None else None,
         action="run", entity_type="flow", entity_id=r.flow_id or 0,
@@ -408,8 +402,8 @@ def cancel_run(
         {"flow_id": r.flow_id, "source": r.source, "status": r.status},
         ip=client_ip(request),
     )
-    if not cancellation.is_active(run_id):
-        # 无执行器在跑：残留 running 行（如进程重启中断）——直接落终态
+    if not active:
+        # 本进程无执行器，残留行直接落终态。后台执行器也会检查持久化标记。
         r.status = "cancelled"
         r.error = "运行已取消"
         db.commit()

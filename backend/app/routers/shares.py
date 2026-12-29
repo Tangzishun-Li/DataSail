@@ -514,7 +514,7 @@ def run_shared_flow(
 
     # U2 同流程并发互斥 + L2 可取消运行生命周期（与开放端口/Webhook 同一套）
     from .. import cancellation
-    from ..runner import acquire_flow_run, build_cancel_check, release_flow_run, start_run
+    from ..runner import acquire_flow_run, build_cancel_check, release_flow_run, settle_run, start_run
 
     if not acquire_flow_run(flow.id):
         raise HTTPException(status_code=429, detail="该流程正在运行中，请稍后再试")
@@ -538,6 +538,11 @@ def run_shared_flow(
 
     duration_ms = result.duration_ms
     error = result.error
+    node_outputs = node_outputs_snapshot(result) if not result.cancelled else None
+    snapshot = build_snapshot(result.output) if not error else None
+    if settle_run(db, run, error=bool(error), cancelled=result.cancelled):
+        error = error if result.cancelled and error else "运行已取消"
+        result.cancelled = True
     if error:
         if result.cancelled:
             # L2：运行被监控页取消——落终态 cancelled，503 提示（调用方按限流节奏重试）
@@ -567,7 +572,7 @@ def run_shared_flow(
             error=error,
             params_keys=list(params.keys()),
             params=params,
-            node_outputs=node_outputs_snapshot(result),
+            node_outputs=node_outputs,
             node_sqls=getattr(result, "node_sqls", None) or None,
             request_params_masked=request_params_snapshot(params),
         )
@@ -594,11 +599,11 @@ def run_shared_flow(
         params_keys=list(params.keys()),
         params=params,
         output=result.output,
-        node_outputs=node_outputs_snapshot(result),
+        node_outputs=node_outputs,
         node_sqls=getattr(result, "node_sqls", None) or None,
         request_params_masked=request_params_snapshot(params),
         output_preview=build_output_preview(result.output),
-        result_snapshot=build_snapshot(result.output),
+        result_snapshot=snapshot,
     )
     _audit_share_run(db, request, share, flow, version, status="success", duration_ms=duration_ms)
     # P2-E：分享运行也记改动记录（§6 runs/share 也记）；匿名动作 actor=None →

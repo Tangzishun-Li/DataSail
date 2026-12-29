@@ -76,7 +76,8 @@ from ..ratelimit import check_rate_limit
 from ..run_snapshot import node_outputs_snapshot
 from ..run_snapshot import output_preview as build_output_preview
 from ..run_snapshot import request_params_snapshot
-from ..runner import build_engine, build_flow_model, record_run, row_count
+from ..runner import build_engine, build_flow_model, record_run, row_count, settle_run
+from ..runlog import build_snapshot
 from ..security import decrypt_secret, encrypt_secret
 from .deps import check_trigger_body, get_current_user, get_owned_or_404
 from .stats import _day_bucket
@@ -547,6 +548,15 @@ def _attempt_delivery(
         return _Attempt(status_code=500, detail=f"投递失败: {exc}", latency_ms=0)
 
 
+def _settle_delivery(db: Session, run: FlowRun, attempt: _Attempt) -> tuple[_Attempt, dict | None]:
+    """投递日志独立提交后再与取消端点认领终态，避免误发失败通知或计入熔断。"""
+    failed = attempt.status_code >= 400
+    snapshot = build_snapshot(attempt.output) if not failed else None
+    if settle_run(db, run, error=failed, cancelled=attempt.cancelled) and not attempt.cancelled:
+        return _Attempt(499, "运行已取消", attempt.latency_ms, cancelled=True), None
+    return attempt, snapshot
+
+
 def _log_delivery(
     db: Session,
     webhook_id: int,
@@ -745,7 +755,7 @@ async def trigger_webhook(
     try:
         # L2：先落 running 行（拿 run_id 供监控页取消），所有重试尝试共用这一条记录
         from .. import cancellation
-        from ..runner import build_cancel_check, start_run
+        from ..runner import start_run
 
         run = start_run(
             db,
@@ -796,6 +806,7 @@ async def trigger_webhook(
         release_flow_run(flow.id)
 
     assert attempt is not None
+    attempt, snapshot = _settle_delivery(db, run, attempt)
     if attempt.cancelled:
         # L2：被用户取消——落终态 cancelled，返回 200（外部调用方无需重试，运行已由运营中止）
         record_run(
@@ -826,6 +837,7 @@ async def trigger_webhook(
             params_keys=list(params.keys()),
             params=params,
             output=attempt.output,
+            result_snapshot=snapshot,
             node_outputs=attempt.node_outputs,
             node_sqls=attempt.node_sqls,
             node_durations=attempt.node_durations,
@@ -1375,6 +1387,8 @@ def _retry_delivery_exec(
             ip=client_ip(request),
         )
         # 终态（失败路径也要留痕：重试尝试已发生）
+        attempt, snapshot = _settle_delivery(db, new_run, attempt)
+        ok = attempt.status_code < 400
         if attempt.cancelled:
             record_run(
                 db,
@@ -1401,6 +1415,7 @@ def _retry_delivery_exec(
                 params_keys=list(params.keys()),
                 params=params,
                 output=attempt.output,
+                result_snapshot=snapshot,
                 node_outputs=attempt.node_outputs,
                 node_sqls=attempt.node_sqls,
                 node_durations=attempt.node_durations,

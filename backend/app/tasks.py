@@ -14,6 +14,7 @@ celery_app.conf.update(task_track_started=True, timezone="Asia/Shanghai")
 
 def run_flow_sync(flow_dsl: dict, params: dict, datasource_engine_map: dict[int, object]):
     """同步执行流程（供 API 直接调用，也供 Celery 任务包装）。"""
+    from .datasource import safe_connection_provider
     from .engine import Engine
     from .engine.dsl import Edge, Flow as FlowModel, Node
 
@@ -29,7 +30,7 @@ def run_flow_sync(flow_dsl: dict, params: dict, datasource_engine_map: dict[int,
 @celery_app.task(name="datasail.run_flow")
 def run_flow_task(flow_dsl: dict, params: dict, datasource_engines: dict):
     """Celery 版：datasource_engines 由 worker 侧自行构建（生产环境）。"""
-    from .datasource import build_engine_map, safe_connection_provider
+    from .datasource import build_engine_map
 
     engine_map = build_engine_map(datasource_engines)
     return run_flow_sync(flow_dsl, params, engine_map)

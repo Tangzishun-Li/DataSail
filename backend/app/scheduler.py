@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from croniter import croniter
 from sqlalchemy import and_, or_
+from sqlalchemy.orm import load_only
 
 from .runner import build_engine, build_flow_model, record_run, row_count
 
@@ -142,18 +143,79 @@ def _schedule_tz(schedule) -> str:
     return (getattr(schedule, "tz", None) or "").strip() or DEFAULT_TZ
 
 
+class _RecordedScheduleError(RuntimeError):
+    """执行器异常已写回本次运行，轮询层无需另建失败记录。"""
+
+
+def _run_schedule_engine(db, run_id, flow, params):
+    """主任务和下游任务共用取消登记，异常也交回原运行行结算。"""
+    from . import cancellation
+    from .engine.dsl import RunResult
+    from .runner import build_cancel_check
+
+    cancellation.register(run_id)
+    try:
+        engine = build_engine(db, cancel_check=build_cancel_check(run_id, background=True))
+        return engine.run(flow, params), None
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        logger.error("schedule engine failed run_id=%s error=%s", run_id, str(exc)[:300])
+        return RunResult(error=str(exc) or type(exc).__name__), exc
+    finally:
+        cancellation.finish(run_id)
+
+
+def _settle_schedule_result(db, run, result) -> None:
+    """与取消端点竞争同一行。终态和随后 record_run 的详情在同一事务提交。"""
+    from .runner import settle_run
+
+    if settle_run(db, run, error=bool(result.error), cancelled=result.cancelled) and not result.cancelled:
+        result.cancelled = True
+        result.error = "运行已取消"
+
+
+def _current_schedule(db, schedule_id, updated_at, *, lock=False) -> bool:
+    """按执行前保存的修订时间核对，包括参数、版本、下游或开关的修改。"""
+    from .models import FlowSchedule
+
+    query = db.query(FlowSchedule.id).filter(
+        FlowSchedule.id == schedule_id, FlowSchedule.updated_at == updated_at
+    )
+    if lock:
+        query = query.with_for_update()
+    return query.first() is not None
+
+
+def _advance_after_run(db, schedule, *, may_retry: bool) -> bool:
+    """按结束时刻推进或重试。长任务执行期间被改动的排程由新配置决定。"""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    retrying = may_retry and schedule.retries_used < (schedule.max_retries or 0)
+    retries = schedule.retries_used + 1 if retrying else 0
+    next_at = (
+        now + timedelta(minutes=schedule.retry_delay_minutes) if retrying
+        else next_run_utc(schedule.cron, now, tz=_schedule_tz(schedule))
+    )
+    schedule.next_run_at = next_at
+    schedule.retries_used = retries
+    return retrying
+
+
 def execute_schedule(db, schedule) -> dict:
     """执行一次定时任务：加载版本 → 校验 → 引擎执行 → 写运行历史 → 推进 next_run_at。
 
-    返回 {status, duration_ms, row_count, error}。推进采用「先推进再执行」：
-    tick 并发双跑的风险窗口极小，且执行失败不阻塞后续周期。
+    返回 {status, duration_ms, row_count, error}。自动触发先由 tick 认领，
+    完成后再按结束时间计算下一次，手动执行仍可直接调用。
     Run 13 失败重试：max_retries > 0 且执行失败时，不推进到下一周期，
     而是延迟 retry_delay_minutes 后重试（retries_used 递增）；重试耗尽或成功后
     恢复常规推进。
     """
     from .models import Flow as FlowORM, FlowVersion
 
-    flow = db.get(FlowORM, schedule.flow_id)
+    # 引擎异常回滚会使 Session 中的对象过期，不能等运行结束才读出旧版本。
+    schedule_id, started_revision = schedule.id, schedule.updated_at
+    flow = db.get(FlowORM, schedule.flow_id, options=[
+        load_only(FlowORM.name, FlowORM.deleted_at, FlowORM.archived, FlowORM.owner_id)
+    ])
     # H6：软删除流程的定时任务不执行（与「流程不存在」同一语义，恢复后原样可跑）
     if flow is None or flow.deleted_at is not None:
         raise ValueError("流程不存在或已删除")
@@ -166,9 +228,8 @@ def execute_schedule(db, schedule) -> dict:
             schedule.flow_id,
             schedule.version,
         )
-        schedule.next_run_at = next_run_utc(
-            schedule.cron, datetime.now(UTC).replace(tzinfo=None), tz=_schedule_tz(schedule)
-        )
+        if _current_schedule(db, schedule_id, started_revision, lock=True):
+            _advance_after_run(db, schedule, may_retry=False)
         db.commit()
         return {"status": "skipped", "reason": "archived"}
     version_row = (
@@ -193,16 +254,16 @@ def execute_schedule(db, schedule) -> dict:
     # 立即重扫同一到期任务造成空转；「手动立即运行」同样返回 skipped 状态。
     from .runner import acquire_flow_run, release_flow_run
 
-    if not acquire_flow_run(schedule.flow_id):
+    flow_id = schedule.flow_id
+    if not acquire_flow_run(flow_id):
         logger.warning(
             "schedule run skipped flow busy schedule_id=%s flow_id=%s version=%s",
             schedule.id,
             schedule.flow_id,
             schedule.version,
         )
-        now_utc = datetime.now(UTC).replace(tzinfo=None)
-        schedule.retries_used = 0
-        schedule.next_run_at = next_run_utc(schedule.cron, now_utc, tz=_schedule_tz(schedule))
+        if _current_schedule(db, schedule_id, started_revision, lock=True):
+            _advance_after_run(db, schedule, may_retry=False)
         db.commit()
         return {
             "status": "skipped",
@@ -212,54 +273,36 @@ def execute_schedule(db, schedule) -> dict:
         }
     try:
         # L2：先落 running 行（拿 run_id 供监控页取消），执行结束复用该行写终态
-        from . import cancellation
-        from .runner import build_cancel_check, start_run
+        from .runner import start_run
 
         run = start_run(
             db,
             flow_id=schedule.flow_id,
             version=schedule.version,
             source="schedule",
+            schedule_id=schedule.id,
             params_keys=list(params.keys()),
             params=params,
         )
-        cancellation.register(run.id)
-        try:
-            engine = build_engine(db, cancel_check=build_cancel_check(run.id))
-            result = engine.run(f, params)
-        finally:
-            cancellation.finish(run.id)
+        result, engine_error = _run_schedule_engine(db, run.id, f, params)
     finally:
-        release_flow_run(schedule.flow_id)
+        release_flow_run(flow_id)
 
-    now_utc = datetime.now(UTC).replace(tzinfo=None)
+    # 先生成快照，再更新状态，避免持写锁处理大型结果。
+    _masked_params, _preview, _node_outputs, _node_sqls = _snapshots(params, result)
+    _settle_schedule_result(db, run, result)
     # L2：被取消不算执行失败——不触发失败重试与失败通知
     failed = bool(result.error) and not result.cancelled
-    retrying = False
-    if failed and schedule.max_retries and schedule.max_retries > 0:
-        if schedule.retries_used < schedule.max_retries:
-            # 失败重试：不推进到下一周期，延迟 retry_delay_minutes 后重试
-            schedule.retries_used += 1
-            schedule.next_run_at = now_utc + timedelta(minutes=schedule.retry_delay_minutes)
-            retrying = True
-        else:
-            # 重试额度耗尽：推进下一周期，清零计数
-            schedule.retries_used = 0
-            schedule.next_run_at = next_run_utc(schedule.cron, now_utc, tz=_schedule_tz(schedule))
-    else:
-        # 成功 / 未配置重试：推进下一周期，清零计数
-        schedule.retries_used = 0
-        schedule.next_run_at = next_run_utc(schedule.cron, now_utc, tz=_schedule_tz(schedule))
+    current = _current_schedule(db, schedule_id, started_revision, lock=True)
+    retrying = current and _advance_after_run(db, schedule, may_retry=failed and engine_error is None)
 
-    # S2：定时任务同样打详情快照（脱敏入参 / 输出预览）；M4：节点级输出摘要一并落库
-    _masked_params, _preview, _node_outputs, _node_sqls = _snapshots(params, result)
     record_run(
         db,
         run=run,
-        flow_id=schedule.flow_id,
-        version=schedule.version,
+        flow_id=flow_id,
+        version=run.version,
         source="schedule",
-        schedule_id=schedule.id,
+        schedule_id=schedule_id,
         status="cancelled" if result.cancelled else ("ok" if not result.error else "error"),
         duration_ms=result.duration_ms,
         error=result.error or "",
@@ -275,7 +318,10 @@ def execute_schedule(db, schedule) -> dict:
     # F7：失败且重试耗尽（或未配置重试）→ 站内通知（同任务 1 小时内去重）；取消不通知。
     # Run35-F：按 schedule.notify_on_failure 短路——false 时跳过外部告警推送
     # （企微/钉钉/Webhook），站内通知保留；true（默认）沿用全局通道现状。
-    if failed and not retrying:
+    # record_run 已提交运行历史和本轮排程。只对仍属于本次配置的任务更新失败计数。
+    if current and (failed or schedule.consecutive_failures):
+        current = _current_schedule(db, schedule_id, schedule.updated_at, lock=True)
+    if current and failed and not retrying:
         from .notify import notify_schedule_failed
 
         notify_schedule_failed(
@@ -284,7 +330,7 @@ def execute_schedule(db, schedule) -> dict:
         )
         # Run30-F：最终失败计 1 次连续失败；达阈值自动暂停（熔断）
         _count_failure_and_maybe_pause(db, schedule)
-    elif not result.error and not result.cancelled:
+    elif current and not result.error and not result.cancelled:
         # 成功（status=ok）→ 连续失败计数清零；重试中（failed 但 retrying）与
         # 取消均不动计数（不增不清）
         schedule.consecutive_failures = 0
@@ -298,10 +344,14 @@ def execute_schedule(db, schedule) -> dict:
             user_id=schedule.owner_id,
         )
     db.commit()
+    if failed and engine_error is not None:
+        # 保留手动运行的异常响应，并让轮询层复用已写入的失败记录。
+        raise _RecordedScheduleError(result.error) from engine_error
     # Run41-B：调度链——「调度记录推进后」触发下游（与 Run41-E 在「运行完成记录处」
     # 的差异检测分区，互不调用对方代码）。仅成功触发：失败/取消/重试中不触发下游，
     # 符合数据链「上游没产出、下游没得消费」语义（设计决策见卡 comment）。
-    if not result.error and not result.cancelled:
+    if (current and not result.error and not result.cancelled and schedule.downstream_flow_id
+            and _current_schedule(db, schedule_id, schedule.updated_at)):
         trigger_downstream_flow(db, schedule, params, depth=0)
     if result.error:
         logger.warning(
@@ -433,7 +483,7 @@ def _maybe_notify_row_change(
     diff_pct = abs(new_count - old_count) / max(old_count, 1) * 100
     if diff_pct <= threshold:
         return  # 差异 ≤ 阈值不告警
-    flow = db.get(Flow, flow_id)
+    flow = db.get(Flow, flow_id, options=[load_only(Flow.name)])
     flow_name = flow.name if flow else f"流程 #{flow_id}"
     create_notification(
         db,
@@ -650,6 +700,29 @@ def tick_form_sync() -> dict:
     return {"executed": executed}
 
 
+def _claim_due_schedule(db, candidate):
+    """同一触发点只允许一个轮询者推进。未提交前可连同跳过标记、审计一起回滚。"""
+    from .models import FlowSchedule
+
+    next_at = next_run_utc(candidate.cron, datetime.now(UTC), tz=_schedule_tz(candidate))
+    claimed = (
+        db.query(FlowSchedule)
+        .filter(
+            FlowSchedule.id == candidate.id,
+            FlowSchedule.enabled.is_(True),
+            FlowSchedule.next_run_at == candidate.next_run_at,
+            FlowSchedule.updated_at == candidate.updated_at,
+        )
+        .update({FlowSchedule.next_run_at: next_at}, synchronize_session=False)
+    )
+    if not claimed:
+        # 已被另一轮认领，或等待期间用户改了配置。下一轮按最新配置判定。
+        db.rollback()
+        return None
+    # 只有认领成功的任务才加载参数。此时写事务仍持有当前任务，读取本次执行配置。
+    return db.get(FlowSchedule, candidate.id, populate_existing=True)
+
+
 def tick_due_schedules() -> dict:
     """扫描并执行所有到期任务。Celery beat 每 30s 调用一次；测试可直接调用。"""
     from .db import SessionLocal
@@ -659,11 +732,27 @@ def tick_due_schedules() -> dict:
     with SessionLocal() as db:
         now_utc = datetime.now(UTC).replace(tzinfo=None)
         due = (
-            db.query(FlowSchedule)
+            db.query(
+                FlowSchedule.id, FlowSchedule.flow_id, FlowSchedule.next_run_at, FlowSchedule.updated_at,
+                FlowSchedule.cron, FlowSchedule.tz,
+            )
             .filter(FlowSchedule.enabled.is_(True), FlowSchedule.next_run_at <= now_utc)
+            .order_by(FlowSchedule.next_run_at, FlowSchedule.id)
             .all()
         )
-        for s in due:
+        for candidate in due:
+            try:
+                s = _claim_due_schedule(db, candidate)
+            except Exception as exc:  # noqa: BLE001
+                db.rollback()
+                logger.exception("schedule claim failed schedule_id=%s", candidate.id)
+                executed.append({
+                    "schedule_id": candidate.id, "flow_id": candidate.flow_id,
+                    "status": "error", "error": str(exc),
+                })
+                continue
+            if s is None:
+                continue
             # Run44-B：跳过下一次运行——维护窗口/节假日单次跳过。
             # 标记由「下次 cron 触发」消费（手动立即运行不消费）：跳过本次执行 +
             # 自动清除标记 + 推进到下一周期（跳过后续正常排程）+ 审计 + 站内通知。
@@ -673,9 +762,6 @@ def tick_due_schedules() -> dict:
                 from .notify import KIND_SCHEDULE_SKIPPED, create_notification
 
                 s.skip_next_run = False
-                s.next_run_at = next_run_utc(
-                    s.cron, datetime.now(UTC).replace(tzinfo=None), tz=_schedule_tz(s)
-                )
                 write_audit(
                     db, None, "schedule_skip_consumed", "schedule", s.id,
                     {"name": s.name, "username": "system"},
@@ -700,24 +786,30 @@ def tick_due_schedules() -> dict:
                     s.id, s.flow_id, s.version,
                 )
                 continue
+            # 执行前释放写锁，避免长流程阻塞其他调度或独立连接的流程互斥锁。
+            db.commit()
+            claimed_at = s.updated_at
             try:
                 r = execute_schedule(db, s)
                 r["schedule_id"] = s.id
                 r["flow_id"] = s.flow_id
                 executed.append(r)
+            except _RecordedScheduleError as exc:
+                executed.append({"schedule_id": s.id, "flow_id": s.flow_id, "status": "error", "error": str(exc)})
             except Exception as exc:  # noqa: BLE001
                 # 执行异常也推进时间，并记录失败（不阻断其它任务）
-                from .models import FlowRun
                 from .notify import notify_schedule_failed
 
+                db.rollback()
                 logger.error(
                     "schedule tick exception schedule_id=%s flow_id=%s error=%s",
                     s.id,
                     s.flow_id,
                     str(exc)[:300],
                 )
-                now_utc2 = datetime.now(UTC).replace(tzinfo=None)
-                s.next_run_at = next_run_utc(s.cron, now_utc2, tz=_schedule_tz(s))
+                current = _current_schedule(db, candidate.id, claimed_at, lock=True)
+                if current and s.enabled and s.next_run_at and s.next_run_at <= datetime.now(UTC).replace(tzinfo=None):
+                    _advance_after_run(db, s, may_retry=False)
                 record_run(
                     db,
                     flow_id=s.flow_id,
@@ -731,10 +823,11 @@ def tick_due_schedules() -> dict:
                 # Run30-F：同样计 1 次连续失败，达阈值自动暂停（流程被删/改坏等
                 # 场景正是反复失败刷屏的主要来源，熔断同样适用）
                 # Run35-F：按 s.notify_on_failure 短路外部推送（站内通知保留）
-                notify_schedule_failed(
-                    db, s, str(exc), push_external=bool(s.notify_on_failure)
-                )
-                _count_failure_and_maybe_pause(db, s)
+                if current:
+                    notify_schedule_failed(
+                        db, s, str(exc), push_external=bool(s.notify_on_failure)
+                    )
+                    _count_failure_and_maybe_pause(db, s)
                 db.commit()
                 executed.append({"schedule_id": s.id, "flow_id": s.flow_id, "status": "error", "error": str(exc)})
         # F7：API Key 预警扫描（即将过期 / 已过期 / 用量接近上限）→ 站内通知。
@@ -1037,7 +1130,9 @@ def trigger_downstream_flow(db, schedule, upstream_params: dict, depth: int = 0)
             schedule.id, schedule.flow_id, downstream_flow_id, depth, CHAIN_MAX_DEPTH,
         )
         return {"triggered": False, "reason": "depth_limit"}
-    flow = db.get(FlowORM, downstream_flow_id)
+    flow = db.get(FlowORM, downstream_flow_id, options=[
+        load_only(FlowORM.name, FlowORM.deleted_at, FlowORM.archived, FlowORM.current_version, FlowORM.owner_id)
+    ])
     if flow is None or flow.deleted_at is not None or flow.archived:
         logger.warning(
             "schedule chain downstream unavailable schedule_id=%s downstream_flow_id=%s",
@@ -1081,9 +1176,9 @@ def trigger_downstream_flow(db, schedule, upstream_params: dict, depth: int = 0)
     try:
         # L2：先落 running 行（拿 run_id 供监控页取消），执行结束复用该行写终态——
         # 与 execute_schedule 同源的引擎调用链（start_run → engine.run → record_run）
-        from . import cancellation
-        from .runner import build_cancel_check, start_run
+        from .runner import start_run
 
+        f = build_flow_model(flow.id, flow.name, version_row.dsl)
         run = start_run(
             db,
             flow_id=downstream_flow_id,
@@ -1092,22 +1187,17 @@ def trigger_downstream_flow(db, schedule, upstream_params: dict, depth: int = 0)
             params_keys=list(downstream_params.keys()),
             params=downstream_params,
         )
-        cancellation.register(run.id)
-        try:
-            f = build_flow_model(flow.id, flow.name, version_row.dsl)
-            engine = build_engine(db, cancel_check=build_cancel_check(run.id))
-            result = engine.run(f, downstream_params)
-        finally:
-            cancellation.finish(run.id)
+        result, _ = _run_schedule_engine(db, run.id, f, downstream_params)
     finally:
         release_flow_run(downstream_flow_id)
 
     _masked_params, _preview, _node_outputs, _node_sqls = _snapshots(downstream_params, result)
+    _settle_schedule_result(db, run, result)
     record_run(
         db,
         run=run,
         flow_id=downstream_flow_id,
-        version=flow.current_version,
+        version=run.version,
         source="schedule",
         status="cancelled" if result.cancelled else ("ok" if not result.error else "error"),
         duration_ms=result.duration_ms,
@@ -1122,6 +1212,8 @@ def trigger_downstream_flow(db, schedule, upstream_params: dict, depth: int = 0)
         output_preview=_preview,
     )
     db.commit()
+    if result.cancelled:
+        return {"triggered": True, "status": "cancelled", "downstream_flow_id": downstream_flow_id}
     if result.error:
         logger.warning(
             "schedule chain downstream failed schedule_id=%s downstream_flow_id=%s depth=%s error=%s",

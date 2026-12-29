@@ -7,10 +7,8 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
-from statistics import mean
+from datetime import datetime, timezone
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response
 from sqlalchemy import and_, case, func, or_, select
@@ -30,6 +28,7 @@ from ..scheduler import (
 )
 from ..schemas import ScheduleCreate, ScheduleOut, SchedulePatch, ScheduleSkipPatch
 from ..services.change_log import record_change
+from ..services.run_queries import run_window
 from ..settings_store import get_schedule_auto_pause_threshold
 from .deps import (
     get_current_user,
@@ -47,7 +46,7 @@ def _record_schedule_change(
     db: Session, *, actor: User, schedule, action: str,
     summary: str | None = None, diff: dict | None = None,
 ) -> None:
-    flow = db.get(Flow, schedule.flow_id)
+    flow = db.get(Flow, schedule.flow_id, options=[load_only(Flow.org_id, Flow.name, Flow.current_version)])
     record_change(
         db, actor=actor, entity=schedule, action=action, entity_type="schedule",
         summary=summary, diff=diff,
@@ -121,51 +120,40 @@ def _row(
     }
 
 
-def _latest_run_map(db: Session, schedule_ids: list[int]) -> dict[int, FlowRun]:
-    """每个调度任务最近一次运行（source=schedule 且 schedule_id 精确匹配）。
-
-    L3：一条「按 schedule_id 分组取最大 id」子查询拿全部任务的最新运行，
-    避免对每个调度各查一次（N+1）。从未运行的任务不在结果集中。
-    """
+def _run_summary(
+    db: Session, schedule_ids: list[int],
+) -> tuple[dict[int, FlowRun], dict[int, tuple[int, int]]]:
+    """一次分组取最近运行编号、总数和成功数，按主键取最近一次的展示字段。"""
     if not schedule_ids:
-        return {}
-    latest_ids = (
-        select(func.max(FlowRun.id))
-        .where(
-            FlowRun.source == "schedule",
-            FlowRun.schedule_id.in_(schedule_ids),
-        )
-        .group_by(FlowRun.schedule_id)
-    )
-    rows = db.scalars(select(FlowRun).options(load_only(
-        FlowRun.id, FlowRun.schedule_id, FlowRun.created_at, FlowRun.duration_ms, FlowRun.status,
-    )).where(FlowRun.id.in_(latest_ids))).all()
-    return {r.schedule_id: r for r in rows if r.schedule_id is not None}
-
-
-def _run_stats_map(db: Session, schedule_ids: list[int]) -> dict[int, tuple[int, int]]:
-    """每个调度任务的累计运行统计（run_count, success_count）。
-
-    Run32-F：一条「按 schedule_id 分组」聚合 SQL 拿全部任务的运行数/成功数，
-    避免对每个调度各查一次（N+1，分页列表同样适用）。口径与 L3 上次运行一致：
-    仅统计 source=schedule 且 schedule_id 精确匹配的运行；成功 = status=='ok'
-    （限流/失败/取消/进行中均不计成功）。从未运行的任务不在结果集中（调用方按 0 处理）。
-    """
-    if not schedule_ids:
-        return {}
-    rows = db.execute(
+        return {}, {}
+    totals = (
         select(
             FlowRun.schedule_id,
-            func.count(FlowRun.id),
-            func.sum(case((FlowRun.status == "ok", 1), else_=0)),
+            func.max(FlowRun.id).label("latest_id"),
+            func.count(FlowRun.id).label("total"),
+            func.count(case((FlowRun.status == "ok", 1))).label("success"),
         )
+        .join(FlowSchedule, and_(FlowSchedule.id == FlowRun.schedule_id, FlowSchedule.flow_id == FlowRun.flow_id))
         .where(
             FlowRun.source == "schedule",
             FlowRun.schedule_id.in_(schedule_ids),
         )
         .group_by(FlowRun.schedule_id)
-    ).all()
-    return {r[0]: (r[1], r[2] or 0) for r in rows if r[0] is not None}
+        .subquery()
+    )
+    rows = db.execute(
+        select(FlowRun, totals.c.total, totals.c.success)
+        .join(totals, FlowRun.id == totals.c.latest_id)
+        .options(load_only(
+            FlowRun.id, FlowRun.schedule_id, FlowRun.created_at, FlowRun.duration_ms, FlowRun.status,
+        ))
+    )
+    latest = {}
+    stats = {}
+    for run, total, success in rows:
+        latest[run.schedule_id] = run
+        stats[run.schedule_id] = (total, success)
+    return latest, stats
 
 
 def _check_flow_version(db: Session, flow_id: int, version: str, user: User) -> Flow:
@@ -304,12 +292,11 @@ def schedule_summary(
 ):
     """只返回工作台要展示的五项及总体计数。不加载调度参数、流程定义和运行快照。"""
     visible = _visible_schedules(db, user, x_org_id)
+    scope = visible.with_entities(FlowSchedule.id, FlowSchedule.flow_id).subquery()
     latest = (
         select(FlowRun.schedule_id, func.max(FlowRun.id).label("run_id"))
-        .where(
-            FlowRun.source == "schedule",
-            FlowRun.schedule_id.in_(visible.with_entities(FlowSchedule.id).statement),
-        )
+        .join(scope, and_(scope.c.id == FlowRun.schedule_id, scope.c.flow_id == FlowRun.flow_id))
+        .where(FlowRun.source == "schedule")
         .group_by(FlowRun.schedule_id)
         .subquery()
     )
@@ -382,8 +369,7 @@ def list_schedules(
         if downstream_ids
         else {}
     )
-    last_runs = _latest_run_map(db, [s.id for s in items])
-    stats = _run_stats_map(db, [s.id for s in items])
+    last_runs, stats = _run_summary(db, [s.id for s in items])
     threshold = get_schedule_auto_pause_threshold(db)
     return [
         _row(
@@ -428,7 +414,7 @@ def schedule_calendar(
 
     - days：该月每天聚合 [{date, runs, success, schedule_ids}]——仅统计 source=schedule
       且 schedule_id 归属当前用户可见（admin 全部 / 普通用户本人）的运行，按 created_at
-      的 UTC 日期截断（func.date，SQLite/Postgres 通用；口径与 _run_stats_map 一致）。
+      的 UTC 日期截断（func.date，SQLite/Postgres 通用；口径与 _run_summary 一致）。
       无运行的日期不出现在结果中（前端按缺省 0 处理）。
     - next_runs：可见调度中 next_run_at 落在该月内的 [{schedule_id, name, flow_name,
       date}]（按 date 升序），供「下次运行」徽标渲染；禁用任务（next_run_at=None）天然排除。
@@ -768,9 +754,10 @@ def create_schedule(
     _record_schedule_change(db, actor=user, schedule=s, action="create")
     db.commit()
     db.refresh(s)
+    last_runs, stats = _run_summary(db, [s.id])
     return _row(
-        db, s, flow.name, _latest_run_map(db, [s.id]).get(s.id),
-        flow.current_version, run_stats=_run_stats_map(db, [s.id]).get(s.id),
+        db, s, flow.name, last_runs.get(s.id),
+        flow.current_version, run_stats=stats.get(s.id),
     )
 
 
@@ -812,10 +799,11 @@ def patch_schedule(
     _record_schedule_change(db, actor=user, schedule=s, action="update")
     db.commit()
     db.refresh(s)
-    flow = db.get(Flow, s.flow_id)
+    flow = db.get(Flow, s.flow_id, options=[load_only(Flow.name, Flow.current_version)])
+    last_runs, stats = _run_summary(db, [s.id])
     return _row(
-        db, s, flow.name if flow else "", _latest_run_map(db, [s.id]).get(s.id),
-        flow.current_version if flow else "", run_stats=_run_stats_map(db, [s.id]).get(s.id),
+        db, s, flow.name if flow else "", last_runs.get(s.id),
+        flow.current_version if flow else "", run_stats=stats.get(s.id),
     )
 
 
@@ -844,10 +832,11 @@ def patch_schedule_skip_next(
         )
     db.commit()
     db.refresh(s)
-    flow = db.get(Flow, s.flow_id)
+    flow = db.get(Flow, s.flow_id, options=[load_only(Flow.name, Flow.current_version)])
+    last_runs, stats = _run_summary(db, [s.id])
     return _row(
-        db, s, flow.name if flow else "", _latest_run_map(db, [s.id]).get(s.id),
-        flow.current_version if flow else "", run_stats=_run_stats_map(db, [s.id]).get(s.id),
+        db, s, flow.name if flow else "", last_runs.get(s.id),
+        flow.current_version if flow else "", run_stats=stats.get(s.id),
     )
 
 
@@ -940,8 +929,15 @@ def schedule_runs(
     """该任务最近的历史运行（source=schedule）。"""
     s = get_owned_or_404(db, FlowSchedule, schedule_id, user)
     rows = (
-        db.query(FlowRun)
-        .filter(FlowRun.flow_id == s.flow_id, FlowRun.source == "schedule")
+        db.query(
+            FlowRun.id, FlowRun.version, FlowRun.status, FlowRun.duration_ms,
+            FlowRun.error, FlowRun.row_count, FlowRun.params_keys, FlowRun.created_at,
+        )
+        .filter(
+            FlowRun.flow_id == s.flow_id,
+            FlowRun.source == "schedule",
+            FlowRun.schedule_id == s.id,
+        )
         .order_by(FlowRun.id.desc())
         .limit(limit)
         .all()
@@ -979,9 +975,9 @@ def schedule_stats(
     - 归属隔离：get_owned_or_404（普通用户只能查自己流程的调度，管理员全量；
       不存在/无权统一 404，与列表/历史运行同口径）；
     - 计算口径：窗口内 source=schedule 且 schedule_id 精确匹配的 flow_runs；
-      status=ok 为成功（与 _run_stats_map / 上次运行徽标同口径）；
+      status=ok 为成功（与 _run_summary / 上次运行徽标同口径）；
     - 窗口为「上海自然日」口径（与 stats 模块一致）：start = 今天零点（上海）前推
-      days-1 天；SQLite 列存 naive UTC，取 UTC 口径宽松下限过滤（避免 tz 比较）；
+      days-1 天；上下界转为 UTC，在数据库内按左闭右开区间统计；
     - 返回 {total_runs, success, failed, rate_limited, success_rate, avg_duration_ms,
       last_failure_at}。success_rate = success/total（0~1，无运行 0）；
       failed = 非 ok/rate_limited/running 的终态（error/cancelled），running 只计入
@@ -994,46 +990,24 @@ def schedule_stats(
             detail=f"days 仅支持 {'/'.join(map(str, SCHEDULE_STATS_ALLOWED_DAYS))}（收到 {days}）",
         )
     s = get_owned_or_404(db, FlowSchedule, schedule_id, user)
-    sh = ZoneInfo("Asia/Shanghai")
-    now_utc = datetime.now(timezone.utc)
-    today_sh = now_utc.astimezone(sh).date()
-    window_start = today_sh - timedelta(days=days - 1)
-    # SQLite 列存 naive UTC；取 UTC 口径的宽松下限（今天上海零点 = 昨天 16:00 UTC，
-    # 再减 1 天余量覆盖窗口内最晚的上海自然日），过滤后按上海自然日精确判定
-    start_naive = now_utc.replace(tzinfo=None) - timedelta(days=days + 1)
-
-    rows = (
-        db.query(FlowRun)
-        .filter(
+    window_start, today_sh, runs = run_window(
+        db.query(FlowRun).filter(
             FlowRun.source == "schedule",
+            FlowRun.flow_id == s.flow_id,
             FlowRun.schedule_id == s.id,
-            FlowRun.created_at >= start_naive,
-        )
-        .order_by(FlowRun.created_at.desc(), FlowRun.id.desc())
-        .all()
+        ),
+        days,
     )
 
-    total_runs = success = failed = rate_limited = 0
-    durations: list[int] = []
-    last_failure_at: str | None = None
-    for r in rows:
-        if r.created_at is None:
-            continue
-        d = r.created_at.replace(tzinfo=timezone.utc).astimezone(sh).date()
-        if d < window_start or d > today_sh:
-            continue  # 窗口边界外的（含未来脏数据）不计入
-        total_runs += 1
-        if r.status == "running":
-            continue  # 未终态：计入 total 不计成败（与监控页口径一致）
-        durations.append(r.duration_ms or 0)
-        if r.status == "ok":
-            success += 1
-        elif r.status == "rate_limited":
-            rate_limited += 1
-        else:  # error / cancelled 及其他非成功态 → failed
-            failed += 1
-            if r.status == "error" and last_failure_at is None:
-                last_failure_at = r.created_at.isoformat()
+    # 只取一行汇总，不读取参数、输出或节点快照。运行中只计入总数。
+    total_runs, success, rate_limited, running, duration, last_failure = runs.with_entities(
+        func.count(FlowRun.id),
+        func.count(case((FlowRun.status == "ok", 1))),
+        func.count(case((FlowRun.status == "rate_limited", 1))),
+        func.count(case((FlowRun.status == "running", 1))),
+        func.avg(case((FlowRun.status != "running", func.coalesce(FlowRun.duration_ms, 0)))),
+        func.max(case((FlowRun.status == "error", FlowRun.created_at))),
+    ).one()
 
     return {
         "schedule_id": s.id,
@@ -1042,9 +1016,9 @@ def schedule_stats(
         "window_end": today_sh.isoformat(),
         "total_runs": total_runs,
         "success": success,
-        "failed": failed,
+        "failed": total_runs - success - rate_limited - running,
         "rate_limited": rate_limited,
         "success_rate": round(success / total_runs, 4) if total_runs else 0,
-        "avg_duration_ms": round(mean(durations)) if durations else 0,
-        "last_failure_at": last_failure_at,
+        "avg_duration_ms": round(duration) if duration is not None else 0,
+        "last_failure_at": last_failure.isoformat() if last_failure else None,
     }

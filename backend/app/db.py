@@ -289,15 +289,19 @@ def _migrate_columns() -> None:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
         # 新表随 create_all 建索引。旧 PostgreSQL 库由部署方按需在线建索引，
         # 不让多个应用进程在启动时抢锁，具体操作见 docs/database-indexes.md。
-        if engine.dialect.name == "sqlite" and "flow_runs" in tables:
-            from .models import RUN_STATUS_INDEX
+        if engine.dialect.name == "sqlite":
+            from .models import RUN_SCHEDULE_INDEX, RUN_STATUS_INDEX, SCHEDULE_DUE_INDEX
 
-            exists = conn.scalar(
-                text("SELECT 1 FROM sqlite_master WHERE type='index' AND name=:name"),
-                {"name": RUN_STATUS_INDEX.name},
-            )
-            if not exists and set(RUN_STATUS_INDEX.columns.keys()) <= _existing_columns(conn, "flow_runs"):
-                conn.execute(CreateIndex(RUN_STATUS_INDEX, if_not_exists=True))
+            for index in (RUN_STATUS_INDEX, RUN_SCHEDULE_INDEX, SCHEDULE_DUE_INDEX):
+                table = index.table.name
+                if table not in tables:
+                    continue
+                exists = conn.scalar(
+                    text("SELECT 1 FROM sqlite_master WHERE type='index' AND name=:name"),
+                    {"name": index.name},
+                )
+                if not exists and set(index.columns.keys()) <= _existing_columns(conn, table):
+                    conn.execute(CreateIndex(index, if_not_exists=True))
 
 
 def _backfill_owners(db) -> None:

@@ -442,7 +442,7 @@ def _execute(
         nid: df.warning for nid, df in result.node_outputs.items() if df.truncated
     }
     outputs = {nid: out for nid, out in result.outputs.items()}
-    if output_node:
+    if output_node and not result.cancelled:
         if output_node not in outputs:
             raise HTTPException(
                 status_code=404,
@@ -724,7 +724,7 @@ def _handle_open(
         )
     # L2：先落 running 行（拿 run_id 供监控页取消），执行结束复用该行写终态
     from .. import cancellation
-    from ..runner import build_cancel_check, start_run
+    from ..runner import build_cancel_check, settle_run, start_run
 
     run = start_run(
         db,
@@ -744,12 +744,26 @@ def _handle_open(
     except HTTPException:
         # 校验/取数失败（版本 404、DSL 422、输出节点 404）：执行未开始即失败，
         # 不落运行历史（与旧行为一致）——删掉刚建的 running 行，避免残留死行
-        db.delete(run)
-        db.commit()
-        raise
+        removed = (
+            db.query(FlowRun)
+            .filter(
+                FlowRun.id == run.id, FlowRun.flow_id == run.flow_id, FlowRun.created_at == run.created_at,
+                FlowRun.status == "running", FlowRun.cancel_requested.is_not(True),
+            )
+            .delete(synchronize_session=False)
+        )
+        if removed:
+            db.commit()
+            raise
+        # 取消请求已先落库，不能再把用户已收到取消确认的记录删掉。
+        executed = {"error": "运行已取消", "cancelled": True, "duration_ms": 0, "node_sqls": None}
     finally:
         cancellation.finish(run.id)
     error = executed["error"]
+    snapshot = build_snapshot(executed["output"]) if not error else None
+    if settle_run(db, run, error=bool(error), cancelled=executed["cancelled"]):
+        error = error if executed["cancelled"] and error else "运行已取消"
+        executed["cancelled"] = True
     if error:
         if executed["cancelled"]:
             # L2：运行被用户取消——落终态 cancelled，不触发失败通知，返回 503 提示
@@ -845,7 +859,7 @@ def _handle_open(
         # S2：开放调用同样打详情快照（脱敏入参 / 输出预览），与试运行/定时/Webhook 一致
         request_params_masked=request_params_snapshot(params),
         output_preview=build_output_preview(output),
-        result_snapshot=build_snapshot(output),
+        result_snapshot=snapshot,
     )
     run_id = run.id  # N4：响应回显本次触发生成的 FlowRun.id
 

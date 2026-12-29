@@ -80,6 +80,10 @@ async def stream_events(
     if not isinstance(x_org_id, str):
         x_org_id = ""
     subscribed_org_ids = [oid] if (oid := resolve_org_id(x_org_id, db, user)) else []
+    # 事件流可能持续几个小时，连接只用于订阅时的身份与组织校验。生成器不再读取 ORM。
+    user_id, is_admin = user.id, user.is_admin
+    if isinstance(db, Session):
+        db.close()
 
     async def gen() -> AsyncGenerator[str, None]:
         loop = asyncio.get_running_loop()
@@ -90,8 +94,8 @@ async def stream_events(
             for ev in replay_after(
                 last_id,
                 cutoff=cutoff,
-                user_id=user.id,
-                is_admin=user.is_admin,
+                user_id=user_id,
+                is_admin=is_admin,
                 user_org_ids=subscribed_org_ids,
             ):
                 yield format_sse(ev)
@@ -104,8 +108,8 @@ async def stream_events(
                 # 实时投递同样按可见性过滤（与补发口径一致，防他人事件漏进队列）
                 if not _visible(
                     ev,
-                    user.id,
-                    user.is_admin,
+                    user_id,
+                    is_admin,
                     user_org_ids=subscribed_org_ids,
                 ):
                     continue

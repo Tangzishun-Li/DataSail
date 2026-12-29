@@ -404,6 +404,12 @@ class FlowSchedule(Base):
     owner: Mapped[User | None] = relationship()
 
 
+# 轮询先按启用状态和到期时间取编号，不扫描停用任务或读取参数。
+SCHEDULE_DUE_INDEX = Index(
+    "ix_flow_schedules_enabled_next_id", FlowSchedule.enabled, FlowSchedule.next_run_at, FlowSchedule.id
+)
+
+
 class FileAsset(Base):
     """上传的文件资产（Run 13：Excel/CSV 数据源节点用）。
 
@@ -612,7 +618,7 @@ class FlowRun(Base):
     # L3：定时任务归属（source=schedule 时非空），调度列表「上次运行」按任务精确关联；
     # 存量库由 db._migrate_columns 补列（旧定时运行记录为 NULL，不回填）
     schedule_id: Mapped[int | None] = mapped_column(
-        ForeignKey("flow_schedules.id"), nullable=True, index=True
+        ForeignKey("flow_schedules.id"), nullable=True
     )
     source: Mapped[str] = mapped_column(String(16), default="open")  # open / debug / schedule / webhook
     status: Mapped[str] = mapped_column(String(16), default="ok")  # ok / error / rate_limited / running / cancelled
@@ -638,6 +644,8 @@ class FlowRun(Base):
 
 # 监控页按状态和时间窗口查失败记录，节点钻取还要按同一时刻的 id 排序。
 RUN_STATUS_INDEX = Index("ix_flow_runs_status_created_id", FlowRun.status, FlowRun.created_at, FlowRun.id)
+# 沿用原 index=True 的名称，让后补 schedule_id 列的旧 SQLite 库也可补建。
+RUN_SCHEDULE_INDEX = Index("ix_flow_runs_schedule_id", FlowRun.schedule_id)
 # SQLite 的现有 flow_id 索引已用 rowid（即 id）打破平局，避免重复建索引。
 Index("ix_flow_runs_flow_latest", FlowRun.flow_id, FlowRun.id).ddl_if(dialect="postgresql")
 
