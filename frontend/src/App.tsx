@@ -24,6 +24,7 @@ import type { PaletteNavItem } from './components/CommandPalette'
 import { nodeSearchActive, searchShortcut } from './lib/shortcuts'
 import { CardListSkeleton, CanvasSkeleton, TableSkeleton } from './components/Skeleton'
 import AboutDialog from './components/AboutDialog'
+import GuideLink, { GuidePage, guideTopic } from './components/GuideLink'
 import { useMediaQuery } from './lib/mobile'
 
 /* R2 路由级懒加载：每页独立 chunk（vite 按 import() 自动分包），首屏只下载当前页所需代码。
@@ -320,7 +321,8 @@ const navSections: NavSection[] = [
     title: '资料与记录',
     collapsed: true,
     items: [
-      { to: '/docs', label: '文档', icon: <IconBook /> },
+      { to: '/guide', label: '图文指南', icon: <IconBook /> },
+      { to: '/docs', label: '技术参考', icon: <IconBook /> },
       { to: '/org-changes', label: '改动记录', icon: <IconChanges /> },
       { to: '/iron-docs', label: '铁律', icon: <IconShield /> },
     ],
@@ -708,6 +710,11 @@ function Layout() {
           </nav>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1 xl:gap-1.5">
+          {!inEditor && location.pathname !== '/guide' && (
+            <GuideLink topic={guideTopic(location.pathname)} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-(--text-2) hover:bg-(--bg3) hover:text-(--text)">
+              <IconBook />
+            </GuideLink>
+          )}
           {searchButton}
           {/* orgspace P3-F：组织切换器（个人空间/我的组织/新建；选中写 localStorage 并刷新数据） */}
           <OrgSwitcher />
@@ -791,6 +798,7 @@ function Layout() {
             <Route path="/audit-logs" element={<LazyRoute fallback={<TableSkeleton />}><AuditLogsPage /></LazyRoute>} />
             <Route path="/sso-config" element={<LazyRoute fallback={<TableSkeleton />}><SSOConfigPage /></LazyRoute>} />
             <Route path="/settings" element={<LazyRoute fallback={<TableSkeleton />}><SettingsPage /></LazyRoute>} />
+            <Route path="/guide" element={<GuidePage />} />
             <Route path="/docs" element={<LazyRoute fallback={<CardListSkeleton />}><DocsPage /></LazyRoute>} />
             <Route path="/iron-docs" element={<LazyRoute fallback={<CardListSkeleton />}><IronRulesPage /></LazyRoute>} />
             {/* 未知路径兜底：404 页（只匹配 Layout 内未命中路由，不影响现有路由） */}

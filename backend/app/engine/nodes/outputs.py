@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from array import array
 from typing import Any
 
 from ..dsl import (
@@ -55,9 +56,9 @@ def apply_mask(records: list[dict], mask_columns: set[str]) -> list[dict]:
 def execute_branch(cfg: BranchConfig, df: DataFrame, overlay: dict[str, Any] | None = None) -> tuple[DataFrame, DataFrame]:
     """返回 (true_frame, false_frame)。overlay 为请求参数上下文。"""
     overlay = overlay or {}
-    t_recs: list[dict] = []
-    f_recs: list[dict] = []
-    for rec in df.records:
+    t_rows = array("I")
+    f_rows = array("I")
+    for i, rec in enumerate(df.records):
         ctx = dict(rec)
         ctx.update(overlay)
         for var, src in cfg.variables.items():
@@ -66,8 +67,8 @@ def execute_branch(cfg: BranchConfig, df: DataFrame, overlay: dict[str, Any] | N
             matched = bool(safe_eval(cfg.condition, ctx))
         except Exception:
             matched = False
-        (t_recs if matched else f_recs).append(rec)
-    return DataFrame.from_records(t_recs), DataFrame.from_records(f_recs)
+        (t_rows if matched else f_rows).append(i)
+    return df.take(t_rows), df.take(f_rows)
 
 
 def _format_value(v: Any, field: OutputField) -> Any:
@@ -169,16 +170,15 @@ def execute_union(cfg: UnionConfig, frames: list[DataFrame]) -> DataFrame:
         keys = [tuple(sorted((k, repr(v)) for k, v in r.items())) for r in df.records]
         other_keys.append(set(keys))
     if cfg.operation == "intersect":
-        out = [
-            r for r in base.records
+        return base.take(
+            i for i, r in enumerate(base.records)
             if all(tuple(sorted((k, repr(v)) for k, v in r.items())) in s for s in other_keys)
-        ]
+        )
     else:  # except
-        out = [
-            r for r in base.records
+        return base.take(
+            i for i, r in enumerate(base.records)
             if not any(tuple(sorted((k, repr(v)) for k, v in r.items())) in s for s in other_keys)
-        ]
-    return DataFrame.from_records(out)
+        )
 
 
 # ---------- script 节点（Run40-A）----------

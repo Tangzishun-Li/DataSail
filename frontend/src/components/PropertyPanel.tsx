@@ -14,11 +14,13 @@ import { toast } from '../lib/toast'
 import { Modal, MultiSelect, Segmented, Select, Toggle } from './ui'
 import { Skeleton } from '../lib/motion'
 import { NodeIcon, nodeAccent } from './FlowNodeCard'
+import { NodeDataPanel, NodeDirectory, type NodeReviewProps } from './NodeDataPanel'
+import TransformRules from './TransformRules'
 import { ImportOverlay } from './ImportEntry'
 import { ReuseFileContext } from './ReuseFileDialog'
 import { getReusableFileConfig, type ImportConfig } from '../lib/fileImport'
 
-interface Props {
+interface Props extends NodeReviewProps {
   nodes: Node[]
   edges?: Edge[]
   node?: Node
@@ -47,9 +49,8 @@ interface Props {
 function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
   return (
     <div>
-      <span className="label">{label}</span>
+      {label && <span className="label !text-[13px]" title={hint}>{label}</span>}
       {children}
-      {hint && <div className="mt-1 hint">{hint}</div>}
     </div>
   )
 }
@@ -83,7 +84,7 @@ function Section({
           className="h-3.5 w-[3px] shrink-0 rounded-full transition-opacity group-hover:opacity-80"
           style={{ background: accent }}
         />
-        <span className="text-[12px] font-semibold text-[var(--text-2)] transition-colors group-hover:text-[var(--text)]">
+        <span className="text-[13px] font-semibold text-[var(--text-2)] transition-colors group-hover:text-[var(--text)]">
           {title}
         </span>
         {right && <span className="ml-auto shrink-0">{right}</span>}
@@ -295,10 +296,12 @@ function JsonArea({
   placeholder,
   hint,
   expr,
+  onRulesValidity,
 }: {
   label: string
   value: any
   onChange: (v: any) => void
+  onRulesValidity?: (valid: boolean) => void
   rows?: number
   placeholder?: string
   hint?: string
@@ -307,6 +310,7 @@ function JsonArea({
 }) {
   const [text, setText] = useState('')
   const [invalid, setInvalid] = useState(false)
+  useEffect(() => { onRulesValidity?.(!invalid) }, [invalid, onRulesValidity])
   const taRef = useRef<HTMLTextAreaElement>(null)
   // {{ 触发状态：start = {{ 起点，query = 已输入的部分字段名
   const [trigger, setTrigger] = useState<{ start: number; query: string } | null>(null)
@@ -359,6 +363,10 @@ function JsonArea({
     setText(next)
     try {
       const parsed = JSON.parse(next)
+      if (onRulesValidity && (!Array.isArray(parsed) || parsed.some(r => !r || typeof r !== 'object' || Array.isArray(r)))) {
+        setInvalid(true)
+        return
+      }
       setInvalid(false)
       onChange(parsed)
     } catch {
@@ -442,8 +450,8 @@ function JsonArea({
                 </button>
               ))
             ) : (
-              <span className="text-[10px] leading-relaxed text-[var(--text-warn)]/80" title="先试运行本流程，即可从上游节点结果中取到真实字段">
-                未取得上游字段（当前为常用字段兜底）
+              <span className="text-sm text-[var(--text-2)]" title="试运行后查看上游字段">
+                暂无上游字段
               </span>
             )}
           </div>
@@ -466,19 +474,14 @@ function JsonArea({
       <textarea
         ref={taRef}
         data-expr-area={expr ? label : undefined}
+        aria-label={label}
+        aria-invalid={invalid}
         className={`input ${invalid ? '!border-red-500' : ''}`}
         rows={rows ?? 6}
         value={text}
         placeholder={placeholder}
         onChange={(e) => {
-          setText(e.target.value)
-          try {
-            const parsed = JSON.parse(e.target.value)
-            setInvalid(false)
-            onChange(parsed)
-          } catch {
-            setInvalid(true)
-          }
+          commit(e.target.value)
           refreshTrigger(e.target)
         }}
         onKeyDown={(e) => {
@@ -504,6 +507,9 @@ function JsonArea({
         onClick={(e) => refreshTrigger(e.currentTarget)}
         onSelect={(e) => refreshTrigger(e.currentTarget)}
       />
+      {invalid && <p role="alert" className="mt-1 text-[13px] text-(--text-danger)">
+        {onRulesValidity ? '需要 JSON 对象数组，当前修改尚未应用。' : 'JSON 格式错误，当前修改尚未应用。'}
+      </p>}
       {trigger && candidates.length > 0 && anchor && (
         <div
           className="expr-popup z-50 overflow-y-auto rounded-md border border-[var(--border)] bg-[var(--bg-panel)] p-1 shadow-xl"
@@ -1493,7 +1499,7 @@ function SqlSourceEditor({
             </>
           )}
           {!datasourcesLoading && datasources.length === 0 && (
-            <div className="mt-1 hint">暂无数据源，请先到「数据源」页创建。</div>
+            <div className="mt-1 text-[13px] text-(--text-2)">暂无数据源</div>
           )}
         </Field>
 
@@ -1525,11 +1531,11 @@ function SqlSourceEditor({
             </div>
           </div>
           {!dsId ? (
-            <div className="hint">选择数据源后自动加载</div>
+            <div className="text-[13px] text-(--text-2)">未选择数据源</div>
           ) : error ? (
-            <div className="hint !text-[var(--text-danger)]">{error}</div>
+            <div className="text-[13px] text-(--text-danger)">{error}</div>
           ) : tables && tables.length === 0 ? (
-            <div className="hint">该数据源没有表</div>
+            <div className="text-[13px] text-(--text-2)">该数据源没有表</div>
           ) : (
             <>
               {/* Run51-A：表结构树搜索框（≥1 字即时过滤；Esc / 清空按钮复原） */}
@@ -1657,7 +1663,6 @@ function SqlSourceEditor({
               )}
             </>
           )}
-          <div className="mt-1.5 hint">点击字段 / SELECT / INSERT / UPDATE 按钮插入光标处；切换数据源自动刷新。</div>
           {tplNote && (
             <div data-testid="sql-tpl-note" className="mt-1 text-[10px] leading-relaxed text-[var(--text-info)]">
               {tplNote}
@@ -1734,7 +1739,7 @@ function SqlSourceEditor({
           {extractNote && <span className="text-[11px] text-[var(--text-info)]">{extractNote}</span>}
         </div>
         {found.length === 0 ? (
-          <div className="hint">{'SQL 中未发现 {{name}} 占位符。在 SQL 中用 {{参数名}} 引用请求参数，点「提取参数」自动生成映射。'}</div>
+          <div className="text-[13px] text-(--text-2)">未检测到 SQL 参数</div>
         ) : (
           <div className="space-y-1" data-testid="sql-param-list">
             {found.map((p) => (
@@ -1824,7 +1829,7 @@ function SqlSourceEditor({
           onClose={() => setExplainOpen(false)}
         >
           {explainPlan.rows.length === 0 ? (
-            <div data-testid="explain-empty" className="hint">
+            <div data-testid="explain-empty" className="text-[13px] text-(--text-2)">
               该查询的执行计划为空（0 行）
             </div>
           ) : (
@@ -1866,7 +1871,7 @@ function SqlSourceEditor({
               </table>
             </div>
           )}
-          <div className="mt-2 hint">
+          <div className="mt-2 text-[13px] text-(--text-2)">
             {`${explainPlan.rows.length} 行 · 仅展示优化器计划，未执行查询（sqlite: EXPLAIN QUERY PLAN）`}
           </div>
         </Modal>
@@ -1877,7 +1882,8 @@ function SqlSourceEditor({
 
 /* ---------- 主面板 ---------- */
 
-export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes, upstreamFields = [], schemasByNode, flowId, flows: flowsProp, nodeError }: Props) {
+export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateNode, onUpdateEdgeCondition, onDelete, fieldNotes, onOpenFieldNotes, upstreamFields = [], schemasByNode, flowId, flows: flowsProp, nodeError, ...review }: Props) {
+  const [viewState, setViewState] = useState<{ id: string; view: 'params' | 'input' | 'output' } | null>(null)
   const data = node?.data as RFNodeData | undefined
   const cfg = useMemo(() => data?.config || {}, [data?.config])
   const [datasources, setDatasources] = useState<{ id: number; name: string; db_type: string; tags?: string[] }[]>([])
@@ -1989,58 +1995,8 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
 
   if (!node && !edge) {
     return (
-      <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-panel)]">
-        <div className="ds-panel-head border-b border-transparent px-4 py-3">
-          <div className="flex items-center gap-2">
-            <span className="flex h-5 w-5 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--bg2)] text-[var(--text-3)]">
-              <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
-                <rect x="1.5" y="2" width="9" height="8" rx="1.4" stroke="currentColor" strokeWidth="1.2" />
-                <path d="M3.5 5h5M3.5 7.2h3.2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-              </svg>
-            </span>
-            <div className="text-[13px] font-semibold text-[var(--text)]">属性</div>
-          </div>
-        </div>
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4">
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-2 text-center">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--bg-card)] shadow-[var(--shadow-low)]">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" className="text-[var(--text-3)]">
-                <rect x="4" y="4" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
-                <rect x="13" y="13" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
-                <path d="M11 7.5h2a3 3 0 0 1 3 3v2.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-              </svg>
-            </div>
-            <div className="text-[13px] font-medium text-[var(--text-2)]">未选中节点或连线</div>
-            <div className="text-xs leading-relaxed text-[var(--text-3)]">
-              点击节点或连线查看 / 编辑属性
-              <br />
-              节点自动对齐 16px 网格
-              <br />
-              Delete 删除选中 · 拖拽空白处平移画布
-            </div>
-          </div>
-          <div className="card mt-4 p-3">
-            <div className="mb-2 flex items-center gap-1.5">
-              <span className="label !mb-0">节点一览</span>
-              <span className="ml-auto rounded-full border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-px text-[9px] tabular-nums text-[var(--text-3)]">
-                {Object.keys(NODE_META).length}
-              </span>
-            </div>
-            <div className="grid grid-cols-1 gap-1">
-              {(Object.keys(NODE_META) as Array<keyof typeof NODE_META>).map((t) => (
-                <div key={t} className="flex items-center gap-2 text-[11px] text-[var(--text-2)]">
-                  <span
-                    className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
-                    style={{ background: NODE_META[t].color, boxShadow: `0 0 4px ${NODE_META[t].color}55` }}
-                  />
-                  {NODE_META[t].label}
-                  <span className="ml-auto truncate text-[10px] text-[var(--text-3)]">{NODE_META[t].description}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
+      <NodeDirectory nodes={nodes} onFocusNode={review.onFocusNode}
+        result={review.resultChanged ? undefined : review.result} />
     )
   }
 
@@ -2071,7 +2027,6 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
               ]}
               onChange={(v) => onUpdateEdgeCondition(edge.id, v === 'true' ? true : v === 'false' ? false : undefined)}
             />
-            <div className="mt-2 hint">只有「条件分支」节点的出边需要设置是/否；其余连线保持「无条件」。</div>
           </Section>
         </div>
         <div className="border-t border-[var(--border)] p-3">
@@ -2083,36 +2038,58 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
     )
   }
 
-  const nodeType = data!.nodeType
+  if (!node || !data) return null
+  const nodeType = data.nodeType
   const meta = NODE_META[nodeType]
+  const view = nodeType !== 'note' && viewState?.id === node.id ? viewState.view : 'params'
+  const copyId = async () => {
+    try {
+      await navigator.clipboard.writeText(node.id)
+      toast.success('已复制节点 ID')
+    } catch {
+      toast.error('无法复制，请手动选择节点 ID。')
+    }
+  }
 
   return (
     <div className="flex h-full w-[300px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-panel)]">
       <div className="ds-panel-head flex items-center gap-2 border-b border-transparent px-4 py-3">
         <NodeIcon type={nodeType} accent={nodeAccent(nodeType)} />
-        <span className="truncate text-[13px] font-semibold text-[var(--text)]">节点属性</span>
-        <span className="badge ml-auto shrink-0 !text-[10px]">{meta.label}</span>
+        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-(--text)" title={data.label}>{data.label || meta.label}</h2>
+        {data.label && data.label !== meta.label && <span className="badge shrink-0">{meta.label}</span>}
       </div>
-      <div className="border-b border-[var(--border)] px-4 pb-2.5 pt-2">
-        <div className="flex items-center justify-between">
-          <span className="label !mb-0">节点 ID（join 配置用）</span>
-          <button
-            onClick={() => navigator.clipboard?.writeText(node!.id)}
-            className="rounded border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] text-[var(--text-3)] hover:text-[var(--text)]"
-            title="复制节点 ID"
-          >
-            复制
-          </button>
+      {nodeType !== 'note' && (
+        <div className="mx-3 mb-1 flex shrink-0 gap-1 rounded-xl border border-(--border) bg-(--bg2) p-1" role="group" aria-label="节点视图">
+          {([['params', '参数'], ['input', '输入'], ['output', '输出']] as const).map(([key, label]) => (
+            <button type="button" key={key} aria-pressed={view === key} onClick={() => setViewState({ id: node.id, view: key })}
+              className={`flex-1 rounded-lg px-2 py-1.5 text-[13px] font-medium transition-colors motion-reduce:transition-none ${
+                view === key ? 'bg-(--bg1) text-(--text-info) shadow-sm' : 'text-(--text-2) hover:text-(--text)'
+              }`}>{label}</button>
+          ))}
         </div>
-        <div className="mt-1 truncate font-mono text-[10px] text-[var(--text-2)]">{node!.id}</div>
-      </div>
+      )}
+      {view !== 'params' && (
+        <NodeDataPanel key={`${node.id}-${view}`} {...review} node={node} nodes={nodes} edges={edges} view={view} />
+      )}
       {/* 切换节点时内容淡入（80ms；prefers-reduced-motion 下全局静默） */}
       <div
-        key={node!.id}
+        key={node.id}
+        hidden={view !== 'params'}
         className="ds-fade-in min-h-0 flex-1 space-y-4 overflow-y-auto p-4"
         style={{ animationDuration: '80ms' }}
       >
+        {nodeError && review.onInspectNode && (
+          <button type="button" onClick={() => review.onInspectNode?.(node.id)}
+            className="flex w-full items-center justify-between rounded-lg border border-(--danger)/30 bg-(--danger-soft) px-3 py-2 text-[13px] font-medium text-(--text-danger)">
+            <span>运行失败</span><span>查看错误 →</span>
+          </button>
+        )}
         <Section title="基本信息" accent="#3b82f6">
+          <div className="flex items-center gap-2 text-[13px] text-(--text-2)">
+            <span className="shrink-0">ID</span>
+            <code className="min-w-0 flex-1 select-all truncate" title={node.id}>{node.id}</code>
+            <button type="button" className="btn btn-ghost shrink-0" onClick={copyId} aria-label="复制节点 ID">复制</button>
+          </div>
           <Input label="显示名称" value={data?.label} onChange={(v) => node && onUpdateNode(node.id, { label: v })} />
           {/* Run32-C：节点禁用开关（ON=已禁用；禁用 = 引擎跳过执行、输出空帧，下游照常运行） */}
           <Field label="禁用此节点" hint="开启后引擎跳过该节点，输出空帧（排查数据流时临时停用，不切断连线）">
@@ -2228,7 +2205,8 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
           )}
 
           {nodeType === 'join' && (
-            <JoinEditor cfg={cfg} patchCfg={patchCfg} nodes={nodes} edges={edges} datasources={datasources} />
+            <JoinEditor nodeId={node.id} cfg={cfg} patchCfg={patchCfg} nodes={nodes} edges={edges} datasources={datasources}
+              fieldsFor={id => schemasByNode?.[id]?.length ? schemasByNode[id].map(col => col.name) : review.inferFields(id)} />
           )}
 
           {nodeType === 'transform' && (
@@ -2253,9 +2231,8 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
                 placeholder="输入 @ 引用字段"
                 hint="可引用记录字段与「开始」节点参数；支持比较/算术/布尔运算。"
               />
-              <div className="rounded-md border border-[var(--warn)]/30 bg-[var(--warn)]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-warn)]">
-                连出两条边后，选中连线在「连线属性」中分别设为「是」「否」。
-              </div>
+              {['是', '否'].map(label => edges.some(e => e.source === node.id && e.label === label)
+                ? null : <p key={label} className="text-[13px] text-(--text-warn)">缺少「{label}」分支连线</p>)}
             </>
           )}
 
@@ -2304,7 +2281,7 @@ export default function PropertyPanel({ nodes, node, edge, edges = [], onUpdateN
           </button>
         )}
       </div>
-      <div className="border-t border-[var(--border)] bg-[color-mix(in_srgb,var(--bg2)_40%,transparent)] p-3">
+      <div hidden={view !== 'params'} className="border-t border-[var(--border)] bg-[color-mix(in_srgb,var(--bg2)_40%,transparent)] p-3">
         <button onClick={onDelete} className="btn btn-danger w-full justify-center">
           删除节点
         </button>
@@ -2336,7 +2313,6 @@ function StartEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p
           + 添加参数
         </button>
       </div>
-      {params.length === 0 && <div className="hint">{'声明此流程对外开放的请求参数。SQL 中的 {{name}} 与表达式可直接引用参数名。'}</div>}
       {params.map((p, i) => (
         <div key={i} className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2.5">
           <div className="mb-2 flex items-center gap-1.5">
@@ -2422,7 +2398,7 @@ function MockEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p:
             </button>
           </div>
           {columns.length === 0 && (
-            <div className="hint">未声明时按 SQL SELECT 列表解析列名（类型默认 string）。</div>
+            <div className="text-[13px] text-(--text-2)">自动读取 SELECT 字段</div>
           )}
           {columns.map((c, i) => (
             <div key={i} className="flex items-center gap-1.5">
@@ -2447,25 +2423,32 @@ function MockEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p:
 /* ---------- 连接节点：左右表选择 ---------- */
 
 function JoinEditor({
+  nodeId,
+  fieldsFor,
   cfg,
   patchCfg,
   nodes,
   edges,
   datasources,
 }: {
+  nodeId: string
+  fieldsFor: (id: string) => string[]
   cfg: Record<string, any>
   patchCfg: (p: Record<string, any>) => void
   nodes: Node[]
   edges: Edge[]
   datasources: { id: number; name: string }[]
 }) {
+  const list = useId()
+  const connected = new Set(edges.filter(e => e.target === nodeId).map(e => e.source))
   const nodeOptions = nodes
-    .filter((n) => n.id !== (cfg.left_node === n.id ? cfg.right_node : cfg.left_node))
+    .filter(n => n.id !== nodeId && n.data.nodeType !== 'note')
+    .sort((a, b) => Number(connected.has(b.id)) - Number(connected.has(a.id)))
     .map((n) => {
       const d = n.data as RFNodeData
       // P1-1：选项显示「显示名（类型）」，内部 id 只做 value，不裸露给用户
       const label = d.label || NODE_META[d.nodeType]?.label || '未知节点'
-      return { id: n.id, label: `${label}（${NODE_META[d.nodeType]?.label ?? '节点'}）` }
+      return { id: n.id, label: `${label}（${NODE_META[d.nodeType]?.label ?? '节点'}）${connected.has(n.id) ? '' : ' · 未连接'}` }
     })
   const nodeLabels = Object.fromEntries(nodeOptions.map((o) => [o.id, o.label]))
 
@@ -2507,9 +2490,9 @@ function JoinEditor({
         />
       </Field>
 
-      {!srcInfo.resolvable && (
-        <div className="hint">请先连接左右输入：选择左/右表节点，并确认其上游已连线。</div>
-      )}
+      {cfg.left_node && !connected.has(cfg.left_node) && <p className="text-[13px] text-(--text-warn)">左表尚未连接</p>}
+      {cfg.right_node && !connected.has(cfg.right_node) && <p className="text-[13px] text-(--text-warn)">右表尚未连接</p>}
+      {cfg.left_node && cfg.left_node === cfg.right_node && <p className="text-[13px] text-(--text-warn)">左右表指向同一节点</p>}
       {srcInfo.resolvable && !srcInfo.sameSource && (
         <div
           data-testid="join-cross-source-warning"
@@ -2544,8 +2527,20 @@ function JoinEditor({
         onChange={(v) => patchCfg({ join_type: v })}
       />
       <div className="grid grid-cols-2 gap-2">
-        <Input label="左表 Key" value={cfg.left_key} onChange={(v) => patchCfg({ left_key: v })} mono placeholder="product_id" />
-        <Input label="右表 Key" value={cfg.right_key} onChange={(v) => patchCfg({ right_key: v })} mono placeholder="id" />
+        {(['left', 'right'] as const).map(side => {
+          const id = cfg[`${side}_node`]
+          const key = `${side}_key`
+          const label = side === 'left' ? '左表关联字段' : '右表关联字段'
+          return (
+            <Field key={side} label={label}>
+              <input className="input w-full" aria-label={label} value={cfg[key] ?? ''} list={list + side}
+                placeholder="选择字段" onChange={e => patchCfg({ [key]: e.target.value })} />
+              <datalist id={list + side}>
+                {id && fieldsFor(id).map(field => <option key={field} value={field} />)}
+              </datalist>
+            </Field>
+          )
+        })}
       </div>
       {cfg.join_type === 'cross' && (
         <Input
@@ -2559,7 +2554,6 @@ function JoinEditor({
         />
       )}
       <Input label="右表字段前缀（可选）" value={cfg.right_prefix} onChange={(v) => patchCfg({ right_prefix: v })} mono placeholder="如 inv_" hint="留空时：与左表重名字段自动加 r_ 前缀，重命名后仍冲突追加 _2 序号；join key 列不输出。" />
-      <div className="hint">左右表须与当前节点连线，且位于其上游；未连线会执行报错。</div>
     </>
   )
 }
@@ -2623,8 +2617,6 @@ function AggregatePanel({ cfg, patchCfg, fields, sample }: {
   const listId = useId()
   const columns = [...new Set(fields.filter((name) => typeof name === 'string' && name.trim()))]
   const types = new Map(sample.map((c) => [c.name, c.type] as const))
-  const sampled = columns.filter((name) => types.has(name)).length
-  const source = sampled === 0 ? '根据上游配置推断' : sampled === columns.length ? '来自上游最近一次试运行' : '来自上游试运行和配置推断'
   const groups: string[] = cfg.group_by ?? []
   const available = columns.filter((name) => name === name.trim() && !name.includes(',') && !groups.includes(name))
   // 输入中保留末尾的逗号，配置仍只保存非空分组字段。
@@ -2638,15 +2630,12 @@ function AggregatePanel({ cfg, patchCfg, fields, sample }: {
   const removeAgg = (i: number) => patchCfg({ aggregations: aggs.filter((_, idx) => idx !== i) })
   return (
     <div className="space-y-2">
-      <div className="hint">
-        {columns.length ? `${columns.length} 列${source}，也可手填。` : '暂无上游字段，可手填或试运行后选择。'}
-      </div>
       <datalist id={listId}>
         {columns.map((name) => (
           <option key={name} value={name} label={types.get(name) ? `${name} · ${types.get(name)}` : name} />
         ))}
       </datalist>
-      <Field label="分组字段（逗号分隔，留空则汇总全表）">
+      <Field label="分组字段" hint="可用逗号分隔多个字段，留空汇总全表">
         <div className="flex items-center gap-1.5">
           <input
             aria-label="分组字段"
@@ -2675,7 +2664,7 @@ function AggregatePanel({ cfg, patchCfg, fields, sample }: {
           <span className="label !mb-0">聚合项</span>
           <button onClick={addAgg} className="btn px-2 py-1 text-[11px]">+ 添加聚合</button>
         </div>
-        {aggs.length === 0 && <div className="hint">至少一个聚合项，如 {"{"} field: amount, func: sum, as: total {"}"}</div>}
+        {aggs.length === 0 && <p className="text-[13px] text-(--text-warn)">缺少聚合项</p>}
         <div className="space-y-1.5">
           {aggs.map((a, i) => (
             <div key={i} className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2">
@@ -2705,7 +2694,7 @@ function AggregatePanel({ cfg, patchCfg, fields, sample }: {
               />
               {a.func === 'percentile' && (
                 <div className="mt-1.5 grid grid-cols-2 items-center gap-1.5">
-                  <span className="hint">分位点 p（0-100）</span>
+                  <span className="text-[13px] text-(--text-2)">分位点（0–100）</span>
                   <input
                     type="number"
                     min={0}
@@ -2718,7 +2707,7 @@ function AggregatePanel({ cfg, patchCfg, fields, sample }: {
               )}
               {a.func === 'string_agg' && (
                 <div className="mt-1.5 grid grid-cols-2 items-center gap-1.5">
-                  <span className="hint">分隔符（默认逗号）</span>
+                  <span className="text-[13px] text-(--text-2)">分隔符</span>
                   <input
                     className="input text-xs"
                     value={a.separator ?? ','}
@@ -2728,7 +2717,7 @@ function AggregatePanel({ cfg, patchCfg, fields, sample }: {
               )}
               {(a.func === 'first' || a.func === 'last') && (
                 <div className="mt-1.5 space-y-1">
-                  <div className="hint">组内排序（可选；留空 = 按输入顺序取）</div>
+                  <div className="text-[13px] text-(--text-2)">组内排序</div>
                   {((a.order_by ?? []) as Array<Record<string, any>>).map((s: Record<string, any>, j: number) => (
                     <div key={j} className="flex items-center gap-1.5">
                       <input
@@ -2762,7 +2751,7 @@ function AggregatePanel({ cfg, patchCfg, fields, sample }: {
                   ))}
                   <button
                     onClick={() => setAgg(i, { order_by: [...((a.order_by ?? []) as Array<Record<string, any>>), { field: '', order: 'asc' }] })}
-                    className="btn w-full justify-center text-[11px]"
+                    className="btn w-full justify-center"
                   >
                     + 添加排序字段
                   </button>
@@ -2771,9 +2760,6 @@ function AggregatePanel({ cfg, patchCfg, fields, sample }: {
             </div>
           ))}
         </div>
-      </div>
-      <div className="hint">
-        func: {AGG_FUNCS.join(' / ')}；percentile 用 percentile_p（0-100，默认 50），string_agg 用 separator，first/last 用 order_by；array_agg 收集分组值为列表；product 分组内连乘。
       </div>
     </div>
   )
@@ -2795,10 +2781,12 @@ function TransformEditor({
   aggregateFields: string[]
 }) {
   const op = cfg.operation ?? 'filter'
+  const ruleKey = op === 'filter' ? 'rules' : op === 'map' ? 'fields' : 'expressions'
+  const sortFields = useId()
 
   // C6：上游节点试运行结果缓存的字段列表（含本节点输出，compute 后一条可引用前一条产出的字段）
   const upstreamFields = useMemo(() => {
-    const out: string[] = []
+    const out = [...aggregateFields]
     const collect = (nid: string) => {
       const schema = schemasByNode?.[nid]
       if (schema) for (const c of schema) if (!out.includes(c.name)) out.push(c.name)
@@ -2808,7 +2796,7 @@ function TransformEditor({
       collect(nodeId)
     }
     return out
-  }, [edges, nodeId, schemasByNode])
+  }, [aggregateFields, edges, nodeId, schemasByNode])
 
   const exprHelper = useMemo(
     () => ({ fields: upstreamFields, functions: EXPR_FUNCTIONS }),
@@ -2819,26 +2807,27 @@ function TransformEditor({
     <>
       <SelectField label="操作" value={op} options={OP_OPTIONS} optionLabels={OP_LABELS} onChange={(v) => patchCfg({ operation: v })} testid="transform-op-select" />
 
-      {op === 'filter' && (
-        <JsonArea
-          label="过滤规则"
-          value={cfg.rules ?? []}
-          onChange={(v) => patchCfg({ rules: v })}
-          rows={7}
-          placeholder='[{"expr": "stock < 20"}]'
-          hint='支持 expr 表达式（可引用参数）或 {"field","op","value"} 结构；op: eq/ne/gt/gte/lt/lte/contains/in/is_null/not_null'
-          expr={exprHelper}
-        />
-      )}
-
-      {op === 'map' && (
-        <JsonArea
-          label="字段映射"
-          value={cfg.fields ?? []}
-          onChange={(v) => patchCfg({ fields: v })}
-          rows={7}
-          placeholder='[{"field": "product_id", "as": "productId", "cast": "int"}]'
-          hint='{"field": 原字段, "as": 新名称, "cast": 可选 int/float/str/bool}'
+      {['filter', 'map', 'compute'].includes(op) && (
+        <TransformRules
+          key={op}
+          operation={op}
+          rows={cfg[ruleKey] ?? []}
+          fields={aggregateFields}
+          functions={EXPR_FUNCTIONS}
+          onChange={rows => patchCfg({ [ruleKey]: rows })}
+          renderJson={onValidity => (
+            <JsonArea
+              label={op === 'filter' ? '过滤规则' : op === 'map' ? '字段映射' : '计算表达式'}
+              value={cfg[ruleKey] ?? []}
+              onChange={rows => patchCfg({ [ruleKey]: rows })}
+              onRulesValidity={onValidity}
+              rows={7}
+              placeholder={op === 'filter' ? '[{"expr":"stock < 20"}]'
+                : op === 'map' ? '[{"field":"product_id","as":"productId","cast":"int"}]'
+                : '[{"as":"stock_value","expr":"stock * cost_price"}]'}
+              expr={op === 'map' ? undefined : exprHelper}
+            />
+          )}
         />
       )}
 
@@ -2856,25 +2845,16 @@ function TransformEditor({
         <DedupEditor cfg={cfg} patchCfg={patchCfg} />
       )}
 
-      {op === 'compute' && (
-        <JsonArea
-          label="计算表达式"
-          value={cfg.expressions ?? []}
-          onChange={(v) => patchCfg({ expressions: v })}
-          rows={7}
-          placeholder='[{"as": "stock_value", "expr": "stock * cost_price"}]'
-          hint="expr 可引用记录字段、开始节点参数与内置函数（int/round/now/contains/coalesce/format_date 等，见上方函数芯片）"
-          expr={exprHelper}
-        />
-      )}
-
       {op === 'sort' && (
         <div className="space-y-2">
+          <datalist id={sortFields}>{aggregateFields.map(f => <option key={f} value={f} />)}</datalist>
           {(cfg.sort_by ?? []).map((s: { field: string; order: string }, i: number) => (
             <div key={i} className="flex items-center gap-1.5">
               <input
-                className="input flex-1 font-mono text-xs"
-                placeholder="字段名"
+                className="input min-w-0 flex-1"
+                list={sortFields}
+                aria-label={`排序字段 ${i + 1}`}
+                placeholder="选择字段"
                 value={s.field}
                 onChange={(e) => {
                   const next = [...(cfg.sort_by ?? [])]
@@ -2894,16 +2874,16 @@ function TransformEditor({
               />
               <button
                 onClick={() => patchCfg({ sort_by: (cfg.sort_by ?? []).filter((_: any, idx: number) => idx !== i) })}
-                className="btn btn-danger px-2 py-1 text-[11px]"
+                className="btn btn-ghost px-2 py-1 text-(--text-danger)"
+                aria-label={`删除排序字段 ${i + 1}`}
               >
-                删
+                删除
               </button>
             </div>
           ))}
-          <button onClick={() => patchCfg({ sort_by: [...(cfg.sort_by ?? []), { field: '', order: 'asc' }] })} className="btn w-full justify-center text-[11px]">
+          <button onClick={() => patchCfg({ sort_by: [...(cfg.sort_by ?? []), { field: '', order: 'asc' }] })} className="btn w-full justify-center">
             + 添加排序字段
           </button>
-          <div className="hint">多字段按顺序生效；空值恒排最后。</div>
         </div>
       )}
 
@@ -3008,10 +2988,6 @@ function RollingPanel({
           hint='不足时输出 None'
         />
       </div>
-      <div className='hint'>
-        按输入顺序逐行计算，窗口向前（含当前行）；不支持分区（如需分区请先 aggregate+flatten）。
-        moving_avg = 非空值之和/非空值个数；moving_sum = 非空值之和；moving_count = 非空值个数。
-      </div>
     </div>
   )
 }
@@ -3035,7 +3011,7 @@ function DedupEditor({
   const orderBy: { field: string; order: string }[] = cfg.dedup_order_by ?? []
   return (
     <div className="space-y-2">
-      <Input label="去重字段（逗号分隔，留空=整行）" value={(cfg.dedup_on || []).join(',')} onChange={(v) => patchCfg({ dedup_on: v.split(',').map((s: string) => s.trim()).filter(Boolean) })} mono />
+      <Input label="去重字段" hint="可用逗号分隔多个字段，留空按整行去重" value={(cfg.dedup_on || []).join(',')} onChange={(v) => patchCfg({ dedup_on: v.split(',').map((s: string) => s.trim()).filter(Boolean) })} mono />
       <SelectField
         label="保留策略"
         value={strategy}
@@ -3046,7 +3022,7 @@ function DedupEditor({
       />
       {strategy === 'last' && (
         <div className="space-y-2">
-          <div className="text-[11px] font-medium text-[var(--text-secondary)]">排序依据（决定保留哪条尾行，可选）</div>
+          <div className="text-[13px] font-medium text-(--text-2)">排序依据（可选）</div>
           {(orderBy as { field: string; order: string }[]).map((s: { field: string; order: string }, i: number) => (
             <div key={i} className="flex items-center gap-1.5">
               <input
@@ -3077,10 +3053,9 @@ function DedupEditor({
               </button>
             </div>
           ))}
-          <button onClick={() => patchCfg({ dedup_order_by: [...orderBy, { field: '', order: 'asc' }] })} className="btn w-full justify-center text-[11px]">
+          <button onClick={() => patchCfg({ dedup_order_by: [...orderBy, { field: '', order: 'asc' }] })} className="btn w-full justify-center">
             + 添加排序字段
           </button>
-          <div className="hint">last 会先按排序依据重排，再保留每组最后一行；留空则按输入顺序保留每组最后一次出现。</div>
         </div>
       )}
     </div>
@@ -3156,7 +3131,6 @@ function PivotEditor({
           {err}
         </div>
       )}
-      <div className="hint">长表转宽表：如按部门×月份汇总金额。sum/count 缺失组合补 0，avg/min/max 缺失组合为空。</div>
     </div>
   )
 }
@@ -3269,7 +3243,6 @@ function UnpivotEditor({
           {err}
         </div>
       )}
-      <div className="hint">宽表转长表：多个值列合并为 key/value 对，常用于多季度/多月份指标堆叠。</div>
     </div>
   )
 }
@@ -3326,7 +3299,6 @@ function SampleEditor({
           {err}
         </div>
       )}
-      <div className="hint">n 优先（精确行数）、pct 兜底（按全量行数比例向上取整）；超出全量行数时按全量返回，不报错。</div>
     </div>
   )
 }
@@ -3373,9 +3345,6 @@ function FlattenEditor({
           testIdPrefix="flatten-arrays-mode"
         />
       </Field>
-      <div className="hint">
-        expand：数组每元素一行（无数组字段复制到每行）；json：数组整体保留为 JSON 字符串；index：列名带下标（tags[0]）。
-      </div>
     </div>
   )
 }
@@ -3417,9 +3386,6 @@ function SplitRowsEditor({
         placeholder="value"
         hint="展开后每行的值写入此列名（默认 value）"
       />
-      <div className="hint">
-        将字段按分隔符拆开，每值一行，其余字段复制。输入 [{JSON.stringify({name:'张三',tags:'Python,Go'})}] → 输出 [{JSON.stringify({name:'张三',tags:'Python,Go',tag:'Python'})},{JSON.stringify({name:'张三',tags:'Python,Go',tag:'Go'})}]
-      </div>
     </div>
   )
 }
@@ -3506,14 +3472,6 @@ function FillEditor({
                 hint="留空 = 不填充；数字按数字类型写入"
               />
             )}
-            {strategy !== 'value' && (
-              <div className="hint">
-                {strategy === 'ffill' && '前值填充：空值沿用最近一个非空值；开头连续空保持空。'}
-                {strategy === 'bfill' && '后值填充：空值沿用之后最近一个非空值；结尾连续空保持空。'}
-                {strategy === 'mean' && '列均值填充：仅数值列参与计算，全空列保持空。'}
-                {strategy === 'median' && '列中位数填充：仅数值列参与计算，全空列保持空。'}
-              </div>
-            )}
             {fieldEmpty && (
               <div className="flex items-center gap-1 text-[11px] text-[var(--text-danger)]" data-testid={`fill-error-${i}`}>
                 <svg width="10" height="10" viewBox="0 0 10 10" fill="none" className="shrink-0">
@@ -3527,7 +3485,7 @@ function FillEditor({
           </div>
         )
       })}
-      <button onClick={addRow} className="btn w-full justify-center text-[11px]">
+      <button onClick={addRow} className="btn w-full justify-center">
         + 添加填充字段
       </button>
       {err && (
@@ -3540,7 +3498,6 @@ function FillEditor({
           {err}
         </div>
       )}
-      <div className="hint">整列级空值填充：value 填常量、ffill 沿前值、bfill 沿后值、mean/median 用列统计值；支持多列，行序不变。</div>
     </div>
   )
 }
@@ -3632,7 +3589,7 @@ function ConditionalEditor({
           </div>
         )
       })}
-      <button onClick={addRule} className="btn w-full justify-center text-[11px]" data-testid="conditional-add-rule">
+      <button onClick={addRule} className="btn w-full justify-center" data-testid="conditional-add-rule">
         + 添加条件规则
       </button>
       {err && (
@@ -3645,7 +3602,6 @@ function ConditionalEditor({
           {err}
         </div>
       )}
-      <div className="hint">条件赋值：按顺序匹配 when 表达式，首个命中写 then 值到输出列；末条规则可设 else 默认值。表达式可引用字段名。</div>
     </div>
   )
 }
@@ -3672,7 +3628,7 @@ function ReindexEditor({
   return (
     <div className="space-y-2">
       <Input
-        label="分组字段（逗号分隔，留空=全表）"
+        label="分组字段"
         value={groupBy.join(',')}
         onChange={(v) => patchCfg({ reindex_group_by: v.split(',').map((s: string) => s.trim()).filter(Boolean) })}
         mono
@@ -3723,11 +3679,10 @@ function ReindexEditor({
         ))}
         <button
           onClick={() => patchCfg({ reindex_order_by: [...orderBy, { field: '', order: 'asc' }] })}
-          className="btn w-full justify-center text-[11px]"
+          className="btn w-full justify-center"
         >
           + 添加排序字段
         </button>
-        <div className="hint">组内按这些字段排序后编号；留空时按输入顺序编号。</div>
       </div>
     </div>
   )
@@ -3909,11 +3864,10 @@ function WindowEditor({
         ))}
         <button
           onClick={() => patchCfg({ order_by: [...orderBy, { field: '', direction: 'asc' }] })}
-          className="btn w-full justify-center text-[11px]"
+          className="btn w-full justify-center"
         >
           + 添加排序字段
         </button>
-        <div className="hint">空值恒排最后（升降序一致）；多字段按顺序生效。</div>
       </div>
 
       <Input
@@ -3958,9 +3912,6 @@ function WindowEditor({
           hint="将数据等分为 N 桶（≥ 2），输出桶号 1~N"
         />
       )}
-      <div className="rounded-md border border-[#f97316]/30 bg-[#f97316]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-warn)]">
-        典型用法：分组 TopN = row_number 分区排序后接「数据转换 · 分页」；环比 = lag 按日期排序取上一行销量；累计销售 = running_sum 按日期排序取值字段累加；分桶 = ntile 按排序等频分组；首尾值 = first_value/last_value 取分区排序后首/尾行字段值。
-      </div>
     </>
   )
 }
@@ -3969,7 +3920,7 @@ function WindowEditor({
 
 const UNION_OPTIONS = ['union', 'intersect', 'except']
 const UNION_LABELS: Record<string, string> = {
-  union: '并集 union（全部合并）',
+  union: '并集 union（合并不去重）',
   intersect: '交集 intersect（只在所有输入中出现）',
   except: '差集 except（只保留第一路输入独有）',
 }
@@ -3984,9 +3935,6 @@ function UnionEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg: (p
         optionLabels={UNION_LABELS}
         onChange={(v) => patchCfg({ operation: v })}
       />
-      <div className="rounded-md border border-[#14b8a6]/30 bg-[#14b8a6]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-teal)]">
-        可接入多条入边（数据流合并）。union 不去重，需要去重请在后接「数据转换 · 去重」。
-      </div>
     </>
   )
 }
@@ -4288,10 +4236,7 @@ function ExcelSourceEditor({ nodeId, cfg, patchCfg }: { nodeId: string; cfg: Rec
           </button>
           {reuseButton}
         </div>
-        <p className="text-xs leading-5 text-(--text-2)">
-          {!!fixes?.length && `已修正 ${fixes.length} 个单元格。`}
-          映射和修正只保存在流程中。换表复用会保存草稿，保留后续节点和共享原文件。
-        </p>
+        {!!fixes?.length && <p className="text-[13px] text-(--text-ok)">已修正 {fixes.length} 个单元格</p>}
         {editingImport && (
           <ImportOverlay
             initialConfig={config}
@@ -4342,7 +4287,7 @@ function ExcelSourceEditor({ nodeId, cfg, patchCfg }: { nodeId: string; cfg: Rec
 
   return (
     <>
-      <Field label="Excel / CSV 文件">
+      <Field label="Excel / CSV 文件" hint="支持 .xlsx、.xlsm、.csv">
         <input
           ref={fileRef}
           type="file"
@@ -4378,11 +4323,9 @@ function ExcelSourceEditor({ nodeId, cfg, patchCfg }: { nodeId: string; cfg: Rec
             {cfg.filename}
           </div>
         )}
-        <div className="mt-1 hint">支持 .xlsx / .xlsm / .csv，单个文件最多 10 MB。</div>
         {reusable && (
           <div className="mt-2 space-y-1.5">
             {reuseButton}
-            <p className="hint">按原表头匹配新表，确认映射后保存草稿。共享原文件不变。</p>
           </div>
         )}
         <button type="button" className="btn mt-2 w-full justify-center" disabled={uploading} onClick={() => setEditingImport(true)}>
@@ -4533,7 +4476,6 @@ function FormSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCf
             onChange={(e) => patchCfg({ since_time: e.target.value ? new Date(e.target.value).toISOString() : '' })}
             className="input w-full"
           />
-          <div className="mt-1 hint">读取此时间之后提交的回复</div>
         </Field>
       )}
 
@@ -4545,7 +4487,6 @@ function FormSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCf
           onChange={(e) => patchCfg({ fields: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })}
           className="input w-full"
         />
-        <div className="mt-1 hint">逗号分隔字段名，留空输出所有字段</div>
       </Field>
 
       <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-2)]">
@@ -4561,7 +4502,6 @@ function FormSourceEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCf
           onChange={(e) => patchCfg({ filter: e.target.value })}
           className="input w-full"
         />
-        <div className="mt-1 hint">安全沙箱表达式，True 保留该行</div>
       </Field>
 
       {/* Phase 9-5：部门过滤 */}
@@ -4659,7 +4599,7 @@ function ConstantEditor({ cfg, patchCfg }: { cfg: Record<string, any>; patchCfg:
             + 添加行
           </button>
         </div>
-        {rows.length === 0 && <div className="hint">暂无数据行。常用于：手工字典表、固定档位、阈值列表等，供 join/union 使用。</div>}
+        {rows.length === 0 && <div className="text-[13px] text-(--text-2)">暂无数据行</div>}
         <div className="space-y-1.5">
           {rows.map((r, i) => (
             <div key={i} className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2">
@@ -4834,7 +4774,7 @@ function traceUpstreamSource(
 
 /** 上游字段提示条：点击填充当前输入框 */
 function FieldHints({ hints, onPick, empty }: { hints: string[]; onPick: (f: string) => void; empty: string }) {
-  if (!hints.length) return <div className="hint">{empty}</div>
+  if (!hints.length) return <div className="text-[13px] text-(--text-2)">{empty}</div>
   return (
     <div className="flex flex-wrap gap-1">
       {hints.map((f) => (
@@ -4898,8 +4838,8 @@ function ChartEditor({
             + 添加系列
           </button>
         </div>
-        {chartType === 'pie' && <div className="mb-1.5 hint">饼图只用第一个系列。</div>}
-        {series.length === 0 && <div className="hint">至少一个数值字段，如 amount / 销售额。</div>}
+        {chartType === 'pie' && <div className="mb-1.5 text-[13px] text-(--text-warn)">饼图只用第一个系列。</div>}
+        {series.length === 0 && <p className="text-[13px] text-(--text-warn)">缺少数值字段</p>}
         <div className="space-y-1.5">
           {series.map((s, i) => (
             <div key={i} className="rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2">
@@ -4925,11 +4865,7 @@ function ChartEditor({
         </div>
         <div className="mt-1.5">
           <FieldHints hints={hints} onPick={(f) => addSeries(f)} empty="" />
-          {hints.length > 0 && <div className="mt-0.5 hint">点击上方字段可直接添加为系列。</div>}
         </div>
-      </div>
-      <div className="rounded-md border border-[#f472b6]/30 bg-[#f472b6]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-pink)]">
-        聚合在引擎侧完成：试运行 / 发布后 ?format=chart 返回的就是图表配置 JSON，前端可直接渲染。
       </div>
     </>
   )
@@ -5049,12 +4985,9 @@ function OutputEditor({
           </div>
         </div>
       ))}
-      <button onClick={addRow} className="btn w-full justify-center text-[11px]">
+      <button onClick={addRow} className="btn w-full justify-center">
         + 添加输出字段
       </button>
-      <div className="hint">
-        空数组 = 全部字段原样输出。格式化参数可选：小数位数、日期模板、字符串最大长度。
-      </div>
     </div>
   )
 }
@@ -5089,7 +5022,6 @@ function ValidateEditor({
           ]}
           onChange={(v) => patchCfg({ mode: v })}
         />
-        <div className="mt-1 hint">报告 = 每规则一行统计（通过/失败数）；异常行 = 只输出未通过的数据（追加 _errors 列）。</div>
       </Field>
 
       <div className="flex items-center justify-between">
@@ -5098,7 +5030,6 @@ function ValidateEditor({
           + 添加规则
         </button>
       </div>
-      {rules.length === 0 && <div className="hint">添加规则后试运行：不满足规则的记录会被统计 / 标记。</div>}
       {rules.map((r, i) => (
         <div key={i} className="space-y-1.5 rounded-md border border-[var(--border)] bg-[var(--bg-card)] p-2.5">
           <div className="flex items-center gap-1.5">
@@ -5375,8 +5306,7 @@ function NotifyEditor({
         />
       </Field>
       <div className="rounded-md border border-[#eab308]/30 bg-[#eab308]/10 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-warn)]">
-        推送失败不阻断流程：节点输出会标注「已推送 N 条 / M 条失败」；企微与钉钉按官方 text 消息格式发送，
-        通用 Webhook 使用自定义 JSON 模板。
+        推送失败时流程仍会继续运行。
       </div>
     </>
   )

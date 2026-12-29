@@ -3,6 +3,7 @@
 - POST /api/files：multipart 上传 .xlsx/.xlsm/.csv（上限 10MB），解析 sheet 名后落库
 - GET  /api/files/{id}/preview：返回前 N 行解析结果（属性面板预览）
 - POST /api/files/{id}/prepare：按原始行号预览和映射列，返回可修正的单元格问题
+- POST /api/files/{id}/issues.csv：导出同一映射下的全部或筛选后的问题，不受预览分页限制
 - POST /api/files/{id}/replacement-preview：只读核对表头、工作表与直接引用。确认替换时
   带上表单字段 expected_revision，文件、候选内容或直接引用已变化时返回 409。
 - GET  /api/files/{id}/refs：删除前引用查询（O5，仿数据源 refs 先例）——
@@ -43,18 +44,23 @@ from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import String, Text, and_, case, cast, func, literal, or_, select, true, union_all
 from sqlalchemy.orm import Session, defer
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from ..audit import RESOURCE_FILE, client_ip, write_audit
 from ..db import get_db
 from ..engine.dsl import ImportSpec
 from ..engine.nodes import EXCEL_EXTENSIONS, parse_excel_bytes
-from ..engine.nodes.file_import import PreparedFile, prepare_file
+from ..engine.nodes.file_import import FileRevisionError, IssueQuery, IssueSink, PreparedFile, prepare_file
+from ..engine.nodes.sources import validate_csv_upload
 from ..models import FileAsset, Flow, FlowVersion, OrgMember, User, _reusable_file_node
 from ..schemas import FileRename
 from ..services.file_replacement import FileReference, replacement_preview, replacement_revision
+from ..services.import_issues import IssueCsv
 from .deps import can_access, get_current_user, get_owned_or_404
 
 router = APIRouter(prefix="/api/files", tags=["files"])
@@ -555,7 +561,8 @@ async def upload_file(
         raise HTTPException(status_code=422, detail="文件超过 10MB 上限")
     if not content:
         raise HTTPException(status_code=422, detail="文件内容为空")
-    sheet_names = _validate_and_parse(filename, content)
+    # 工作簿解析和 CSV 全文件校验是同步操作，避免占用处理其他请求的事件循环。
+    sheet_names = await run_in_threadpool(_validate_and_parse, filename, content)
 
     asset = FileAsset(
         filename=filename,
@@ -575,20 +582,22 @@ def _validate_and_parse(filename: str, content: bytes) -> list[str]:
     """上传/替换共用校验：解析前先做一次校验，文件损坏/空表尽早报错。
 
     返回 xlsx 的 sheet 名列表（csv 返回空——csv 无 sheet 概念，列表页显示 1）。
-    与运行期 excel_source 解析共用同一代码路径，预览与结果一致。
+    与运行期 excel_source 共用解码与行解析规则。
     """
     sheet_names: list[str] = []
     try:
         if filename.lower().endswith(".csv"):
-            parse_excel_bytes(content, filename)
+            validate_csv_upload(content)
         else:
             import io as _io
 
             import openpyxl
 
             wb = openpyxl.load_workbook(_io.BytesIO(content), read_only=True)
-            sheet_names = list(wb.sheetnames)
-            wb.close()
+            try:
+                sheet_names = list(wb.sheetnames)
+            finally:
+                wb.close()
             parse_excel_bytes(content, filename)
     except HTTPException:
         raise
@@ -743,25 +752,78 @@ def replace_file(
     return result
 
 
-class PrepareFileRequest(BaseModel):
+class PrepareFileRequest(IssueQuery):
     sheet: str = ""
     encoding: str = "auto"
     import_spec: ImportSpec | None = None
+
+
+def _prepare_import(
+    asset: FileAsset, body: PrepareFileRequest, issue_sink: IssueSink | None = None,
+) -> PreparedFile:
+    if not asset.content:
+        raise HTTPException(status_code=404, detail="文件内容缺失，无法读取")
+    try:
+        return prepare_file(
+            asset.content, asset.filename, body.sheet, body.encoding, body.import_spec,
+            query=body, issue_sink=issue_sink,
+        )
+    except FileRevisionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/{file_id}/prepare")
 def prepare_import(
     file_id: int,
     body: PrepareFileRequest,
+    response: Response,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> PreparedFile:
     """读取原始表头和样本。提交映射时预览修正后的值，不修改文件资产。"""
-    asset = get_owned_or_404(db, FileAsset, file_id, user)
+    response.headers["Cache-Control"] = "no-store"
+    return _prepare_import(_file_asset(db, user, file_id, content=True), body)
+
+
+@router.post("/{file_id}/issues.csv", response_class=StreamingResponse)
+def export_import_issues(
+    file_id: int,
+    body: PrepareFileRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> StreamingResponse:
+    """按已提交的映射和修正导出所有匹配问题，不导出未确认的批量预览。"""
+    asset = _file_asset(db, user, file_id, content=True)
+    if body.focus or body.batch:
+        raise HTTPException(status_code=422, detail="请先结束单元格定位和批量预览，再下载问题清单")
+    output = IssueCsv()
     try:
-        return prepare_file(asset.content, asset.filename, body.sheet, body.encoding, body.import_spec)
-    except (ValueError, RuntimeError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        try:
+            report = _prepare_import(asset, body, output.append)
+            length = output.rewind()
+        except OSError as exc:
+            raise HTTPException(status_code=507, detail="暂时无法生成问题清单，请按列或原值筛选后重试") from exc
+        write_audit(
+            db, user, "file_download", RESOURCE_FILE, asset.id,
+            {"kind": "import_issues", "count": report.issue_filtered}, ip=client_ip(request),
+        )
+        db.commit()
+        return StreamingResponse(
+            output.chunks(),
+            media_type="text/csv",
+            headers={
+                "Content-Disposition": f'attachment; filename="file-{file_id}-issues.csv"',
+                "Content-Length": str(length),
+                "Cache-Control": "no-store",
+            },
+            background=BackgroundTask(output.stream.close),
+        )
+    except BaseException:
+        output.stream.close()
+        raise
 
 
 @router.get("/{file_id}/preview")

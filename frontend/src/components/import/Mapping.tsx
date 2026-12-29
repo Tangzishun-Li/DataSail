@@ -98,21 +98,21 @@ export default function Mapping({ data, mode, columns, onChange }: {
             )}
             {!!columns.length && <button className="btn btn-ghost" onClick={() => { setOffset(0); setSwapNotice(''); onChange([]) }}>清空选择</button>}
           </div>
-        ) : <span className="text-xs text-(--text-2)">销量 × 单价，按商品汇总</span>}
+        ) : null}
       </div>
-      {swapNotice && <p role="status" className="mb-2 break-words text-xs text-(--text-info)">{swapNotice}</p>}
+      {swapNotice && <p role="status" className="mb-2 break-words text-(--text-info)">{swapNotice}</p>}
       {issue && (
         <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-(--warn-soft) px-3 py-2 text-(--text-warn)">
           <p role="alert" className="min-w-0 flex-1 break-words">{issue.message}</p>
           {problemPosition !== undefined && (
-            <button type="button" className="btn shrink-0 text-xs" onClick={() => locate(problemPosition)}>
+            <button type="button" className="btn shrink-0" onClick={() => locate(problemPosition)}>
               定位第 {problemPosition + 1} 个字段
             </button>
           )}
         </div>
       )}
       <div className="rounded-xl border border-(--border)">
-        <div className={`hidden items-center gap-3 rounded-t-xl bg-(--bg2) px-4 py-2 text-xs text-(--text-2) md:grid ${custom ? 'grid-cols-[1.25fr_1fr_18px_1fr_124px_28px]' : 'grid-cols-[1.3fr_1fr_18px_1fr_112px]'}`}>
+        <div className={`hidden items-center gap-3 rounded-t-xl bg-(--bg2) px-4 py-2 text-(--text-2) md:grid ${custom ? 'grid-cols-[1.25fr_1fr_18px_1fr_124px_28px]' : 'grid-cols-[1.3fr_1fr_18px_1fr_112px]'}`}>
           <span>原表列</span><span>示例值</span><span /><span>流程字段</span><span>数据类型</span>
         </div>
         {columns.slice(first, first + pageSize).map((column, n) => {
@@ -126,7 +126,7 @@ export default function Mapping({ data, mode, columns, onChange }: {
                 <Choice label={`${target}对应的原表列`} value={index} options={indices} optionLabels={names}
                   placeholder={source ? `未匹配 · ${source}` : '请选择原表列'} onChange={(i: number) => assign(pos, i)} />
               </div>
-              <span className="max-w-24 truncate text-xs text-(--text-2) md:max-w-none" title={examples}>{examples || '—'}</span>
+              <span className="max-w-24 truncate text-(--text-2) md:max-w-none" title={examples}>{examples || '—'}</span>
               <span className="hidden text-(--text-info) md:block"><Icon name="arrow" /></span>
               {custom ? (
                 <>
@@ -155,10 +155,9 @@ export default function Mapping({ data, mode, columns, onChange }: {
           <button className="btn" disabled={first + pageSize >= columns.length} onClick={() => setOffset(first + pageSize)}>下一页</button>
         </div>
       )}
-      <p className="mt-3 text-xs leading-5 text-(--text-2)">
-        {custom ? '数字列每一行都需要数值。编号、电话等需要保留前导零的列，建议选文本。' : '请核对这三列。缺失的值和无法读取的数字可以在下一步修正。'}
-        {data.headers.length > maxColumns && custom && ' 一次最多保留 512 列。'}
-      </p>
+      {data.headers.length > maxColumns && custom && (
+        <p role="status" className="mt-3 text-(--text-warn)">原表共 {data.headers.length} 列，最多保留 {maxColumns} 列。</p>
+      )}
     </section>
   )
 }

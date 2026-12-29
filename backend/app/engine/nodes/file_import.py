@@ -5,21 +5,95 @@ import codecs
 import csv
 import hashlib
 import io
+import json
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, time
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..dsl import DataFrame, ExcelSourceConfig, ImportColumn, ImportSpec, clean_value
 from .common import _coerce_cell
 
+if TYPE_CHECKING:
+    from ..lineage import FileRows
+
 _SAMPLE_ROWS = 8
 _ISSUE_LIMIT = 50
+_MAX_BATCH_BYTES = 10 * 1024 * 1024
 _SALES = {"商品": "text", "销量": "number", "单价": "number"}
 _NUMBER = re.compile(r"[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 _PRECISION_NOTE = "流程中的数字最多保留 6 位小数，如需完整保留原文请改用文本"
+
+
+class FileRevisionError(ValueError):
+    """定位和修正必须对应预览过的同一份文件、工作表和编码。"""
+
+    def __init__(self):
+        super().__init__("文件、工作表或编码已变化，请重新预览并确认原表位置")
+
+
+IssueCode = Literal["empty", "number", "range"]
+
+
+class _CellIssue(ValueError):
+    def __init__(self, code: IssueCode, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+class IssueFilter(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    index: int | None = Field(default=None, ge=0, strict=True)
+    code: IssueCode | None = None
+    value: str | None = None
+
+    def matches(self, index: int, code: IssueCode, original: str) -> bool:
+        # 空字符串表示只匹配空原值。筛选始终依据原值，已修正成功的单元格不再入选。
+        return (
+            (self.index is None or self.index == index)
+            and (self.code is None or self.code == code)
+            and (self.value is None or self.value == original)
+        )
+
+
+class BatchCorrection(IssueFilter):
+    index: int = Field(ge=0, strict=True)
+    replacement: str = Field(max_length=32767)
+
+
+class FocusCell(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    row: int = Field(ge=1, strict=True)
+    index: int = Field(ge=0, strict=True)
+    revision: str | None = None
+
+
+class IssueQuery(BaseModel):
+    issue_filter: IssueFilter | None = None
+    issue_offset: int = Field(default=0, ge=0, strict=True)
+    issue_limit: int = Field(default=_ISSUE_LIMIT, ge=1, le=200, strict=True)
+    focus: FocusCell | None = None
+    batch: BatchCorrection | None = None
+
+    def expected_revision(self, spec: ImportSpec | None, *, exporting: bool) -> str | None:
+        # 普通映射仍可按列名适配新版文件。指定原始位置、分页或导出时严格核对版本。
+        paged = bool({"issue_offset", "issue_limit"} & self.model_fields_set)
+        if exporting or paged or self.batch or self.issue_filter:
+            if not spec:
+                raise ValueError("请先完成字段映射")
+        elif not self.focus:
+            return None
+        source = self.focus.revision if self.focus else None
+        expected = spec.revision if spec else source
+        if not expected or (source is not None and source != expected):
+            raise FileRevisionError()
+        return expected
 
 
 @dataclass
@@ -35,6 +109,15 @@ class PreparedFile:
     issue_count: int = 0
     warnings: list[str] = field(default_factory=list)
     header_row: int | None = None
+    issue_filtered: int = 0
+    issue_groups: list[dict[str, Any]] = field(default_factory=list)
+    invalid_fixes: list[dict[str, int]] = field(default_factory=list)
+    focus: dict[str, Any] | None = None
+    focus_context: list[dict[str, Any]] = field(default_factory=list)
+    batch: dict[str, Any] | None = None
+
+
+IssueSink = Callable[[PreparedFile, ImportColumn, dict[str, Any]], None]
 
 
 # Run 38-B：CSV 字节流编码（Windows Excel 另存 CSV 常见 GBK/GB18030）。
@@ -103,14 +186,29 @@ def _sheet_rows(ws):
         raise ValueError(f"无法读取「{ws.title}」第 {line} 行附近的数据，请重新保存工作簿") from exc
 
 
-@contextmanager
-def _open_rows(content: bytes, filename: str, sheet: str, encoding: str):
+def file_revision(content: bytes, *, sheet: str = "", encoding: str = "auto") -> str:
     digest = hashlib.sha256(content)
+    if sheet:
+        digest.update(b"\0excel\0" + sheet.encode())
+    else:
+        digest.update(b"\0csv\0" + (encoding or "auto").strip().lower().encode())
+    return digest.hexdigest()
+
+
+@contextmanager
+def _open_rows(
+    content: bytes, filename: str, sheet: str, encoding: str,
+    *, expected_revision: str | None = None,
+):
+    def report_for(title: str) -> PreparedFile:
+        revision = file_revision(content, sheet=title, encoding=encoding)
+        if expected_revision is not None and expected_revision != revision:
+            raise FileRevisionError()
+        return PreparedFile(title, revision)
+
     if filename.lower().endswith(".csv"):
-        encoding = (encoding or "auto").strip().lower()
-        text, warning = _decode_csv_text(content, encoding)
-        digest.update(b"\0csv\0" + encoding.encode())
-        report = PreparedFile("", digest.hexdigest())
+        report = report_for("")
+        text, warning = _decode_csv_text(content, (encoding or "auto").strip())
         if warning:
             report.warnings.append(warning)
         yield report, _csv_rows(text)
@@ -120,6 +218,7 @@ def _open_rows(content: bytes, filename: str, sheet: str, encoding: str):
         raise ValueError("请使用 .csv、.xlsx 或 .xlsm 文件")
     import openpyxl
 
+    selected = report_for(sheet) if sheet else None
     try:
         book = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
     except Exception as exc:
@@ -130,8 +229,8 @@ def _open_rows(content: bytes, filename: str, sheet: str, encoding: str):
         if sheet and sheet not in {ws.title for ws in book.worksheets}:
             raise ValueError(f"找不到工作表「{sheet}」，请重新选择工作表")
         ws = book[sheet] if sheet else book.worksheets[0]
-        digest.update(b"\0excel\0" + ws.title.encode())
-        yield PreparedFile(ws.title, digest.hexdigest()), _sheet_rows(ws)
+        report = selected or report_for(ws.title)
+        yield report, _sheet_rows(ws)
     finally:
         book.close()
 
@@ -195,7 +294,7 @@ def _convert(value: Any, column: ImportColumn, sales: bool) -> Any:
     text = _text(value).strip()
     if not text:
         if sales or column.kind == "number":
-            raise ValueError("不能为空")
+            raise _CellIssue("empty", "不能为空")
         return None
     if column.kind == "text":
         return text
@@ -210,14 +309,94 @@ def _convert(value: Any, column: ImportColumn, sales: bool) -> Any:
     if not _NUMBER.fullmatch(numeric):
         if column.kind == "auto":
             return text
-        raise ValueError("需要填写数字，例如 12 或 3.5")
+        raise _CellIssue("number", "需要填写数字，例如 12 或 3.5")
     number = _coerce_cell(numeric.replace(",", ""))
     # 过长的编号在浏览器接收为数字时会失真。自动模式保留原文。
     if abs(number) > 2**53 - 1:
         if column.kind == "auto":
             return text
-        raise ValueError("超出可准确表示的数字范围，请核对数值或改用文本")
+        raise _CellIssue("range", "超出可准确表示的数字范围，请核对数值或改用文本")
     return number
+
+
+def _cell(line: int, index: int, original: str, current: str) -> dict[str, Any]:
+    return {"row": line, "index": index, "value": original, "current": current}
+
+
+class _IssueReview:
+    """一次扫描完成修正模拟、全表分类和分页。下载时直接逐条交给 CSV 写入器。"""
+
+    def __init__(
+        self, report: PreparedFile, columns: list[ImportColumn], sales: bool,
+        query: IssueQuery, sink: IssueSink | None,
+    ):
+        self.report = report
+        self.query = query
+        self.sink = sink
+        self.groups: dict[tuple[int, IssueCode], dict[str, Any]] = {}
+        batch = query.batch
+        if not batch:
+            return
+        column = next((col for col in columns if col.index == batch.index), None)
+        if column is None:
+            raise ValueError("批量修正需要选择已映射的原列")
+        try:
+            self.converted = _convert(batch.replacement, column, sales)
+        except _CellIssue as exc:
+            raise ValueError(f"「{column.target}」的替换值{exc}") from exc
+        report.batch = {"count": 0, "rows": [], "sample": [], "replacement": batch.replacement}
+        # 按确认后需要写入流程的修正大小限制单次操作，避免把重复长文本放大数万倍。
+        template = {"row": 0, "index": batch.index, "value": batch.replacement}
+        self.fix_bytes = len(json.dumps(template, ensure_ascii=False, separators=(",", ":")).encode())
+        self.batch_bytes = 1  # 方括号和元素间逗号，行号另算（模板中 0 占一字节）。
+
+    def resolve(
+        self, line: int, col: ImportColumn, original: str, current: str,
+        error: _CellIssue, changed: bool, focused: bool,
+    ) -> Any:
+        report = self.report
+        batch = self.query.batch
+        if batch and report.batch is not None and batch.matches(col.index, error.code, original):
+            self.batch_bytes += self.fix_bytes + len(str(line))
+            if self.batch_bytes > _MAX_BATCH_BYTES:
+                raise ValueError("本次修正超过 10 MiB，请按原值分批修正、缩短替换值或拆分原文件")
+            report.batch["count"] += 1
+            report.batch["rows"].append(line)
+            if len(report.batch["sample"]) < _SAMPLE_ROWS:
+                report.batch["sample"].append(_cell(line, col.index, original, current))
+            if focused:
+                report.focus = dict(_cell(line, col.index, original, batch.replacement), code="", message="")
+            return self.converted
+
+        report.issue_count += 1
+        key = (col.index, error.code)
+        if key not in self.groups:
+            group = {
+                "index": col.index, "code": error.code, "message": f"「{col.target}」{error}", "count": 0,
+            }
+            self.groups[key] = group
+            report.issue_groups.append(group)
+        group = self.groups[key]
+        group["count"] += 1
+        if changed and self.sink is None:
+            report.invalid_fixes.append({"row": line, "index": col.index})
+
+        selected = self.query.issue_filter
+        matched = selected is None or selected.matches(col.index, error.code, original)
+        if matched:
+            report.issue_filtered += 1
+        on_page = matched and self.query.issue_offset < report.issue_filtered <= (
+            self.query.issue_offset + self.query.issue_limit
+        )
+        if focused or on_page or (matched and self.sink is not None):
+            issue = dict(_cell(line, col.index, original, current), code=error.code, message=group["message"])
+            if focused:
+                report.focus = issue
+            if self.sink is not None and matched:
+                self.sink(report, col, issue)
+            elif on_page:
+                report.issues.append(issue)
+        return None
 
 
 def _scan(
@@ -225,6 +404,10 @@ def _scan(
     rows: Iterable[tuple[int, Sequence[Any]]],
     spec: ImportSpec | None,
     records: list[dict[str, Any]] | None,
+    *,
+    origin: FileRows | None = None,
+    query: IssueQuery | None = None,
+    issue_sink: IssueSink | None = None,
 ) -> None:
     iterator = iter(rows)
     for line, row in iterator:
@@ -239,9 +422,19 @@ def _scan(
     if "" in headers or len(headers) != len(set(headers)):
         report.warnings.append("部分表头为空或重名，请按列的位置选择字段")
     columns = _bind_columns(report, spec) if spec else []
+    if origin is not None:
+        origin.bind(report.revision, report.sheet, {
+            col.target: (col.index, headers[col.index]) for col in columns
+        })
     fixes = {(fix.row, fix.index): fix.value for fix in spec.fixes} if spec else {}
     if spec and len(fixes) != len(spec.fixes):
         raise ValueError("同一单元格存在多条修正，请只保留一条")
+    query = query or IssueQuery()
+    focus = query.focus
+    if focus and focus.index >= len(headers):
+        raise ValueError(f"找不到原表第 {focus.index + 1} 列，请重新选择列")
+    sales = spec is not None and spec.mode == "sales"
+    review = _IssueReview(report, columns, sales, query, issue_sink)
 
     for line, row in iterator:
         if not _nonempty(row):
@@ -252,32 +445,54 @@ def _scan(
             raise ValueError("此工作表超过 5 万行数据，请先拆分工作表，避免汇总遗漏")
         if len(row) > len(headers) and _nonempty(row[len(headers):]):
             raise ValueError(f"第 {line} 行比表头多出数据，请检查列数和分隔符")
-        sample = records is None and report.total <= _SAMPLE_ROWS
+        if origin is not None:
+            origin.rows.append(line)
+        sample = records is None and issue_sink is None and report.total <= _SAMPLE_ROWS
         if sample:
             values = [_text(v) for v in row[:len(headers)]]
             values.extend([""] * (len(headers) - len(values)))
             report.sample.append({"row": line, "values": values})
+        focus_index = None
+        if focus and focus.row == line:
+            focus_index = focus.index
+            raw = _text(row[focus.index]) if focus.index < len(row) else ""
+            report.focus = dict(_cell(line, focus.index, raw, raw), code="", message="")
+            # 原始行可能在预览样本之外。只在有文件读取权的定位请求中取相邻列，
+            # 另取前两列便于核对订单等关键信息。上下文不进入运行记录和流程 DSL。
+            if issue_sink is None:
+                nearby = {0, 1, *range(focus.index - 2, focus.index + 3)}
+                report.focus_context = [
+                    {"index": i, "value": _text(row[i]) if i < len(row) else ""}
+                    for i in sorted(nearby) if 0 <= i < len(headers)
+                ]
         if not spec:
             continue
 
         result = {}
         for col in columns:
             original = row[col.index] if col.index < len(row) else None
-            value = fixes.pop((line, col.index), original)
+            correction = fixes.pop((line, col.index), None)
+            value = correction if correction is not None else original
+            focused = col.index == focus_index
+            if focused and report.focus is not None:
+                report.focus["current"] = _text(value)
             try:
-                converted = _convert(value, col, spec.mode == "sales")
-            except ValueError as exc:
-                message = f"「{col.target}」{exc}"
+                converted = _convert(value, col, sales)
+            except _CellIssue as exc:
                 if records is not None:
-                    raise ValueError(f"原表第 {line} 行第 {col.index + 1} 列{message}，请在文件节点修正") from exc
-                report.issue_count += 1
-                if len(report.issues) < _ISSUE_LIMIT:
-                    report.issues.append({
-                        "row": line, "index": col.index, "value": _text(original), "message": message,
-                    })
-                converted = None
-            result[col.target] = clean_value(converted)
-            if result[col.target] != converted and _PRECISION_NOTE not in report.warnings:
+                    detail = f"原表第 {line} 行第 {col.index + 1} 列「{col.target}」{exc}，请在文件节点修正"
+                    if origin is not None:
+                        raise origin.invalid(detail, col.target) from exc
+                    raise ValueError(detail) from exc
+                converted = review.resolve(
+                    line, col, _text(original), _text(value), exc, correction is not None, focused,
+                )
+            if issue_sink is not None:
+                continue
+            cleaned = clean_value(converted)
+            if sample or records is not None:
+                result[col.target] = cleaned
+            if cleaned != converted and _PRECISION_NOTE not in report.warnings:
                 report.warnings.append(_PRECISION_NOTE)
         if sample:
             report.preview.append({"row": line, "values": list(result.values())})
@@ -289,24 +504,31 @@ def _scan(
         raise ValueError(f"找不到修正对应的第 {line} 行第 {index + 1} 列，请移除该修正或重新选列")
     if spec and not report.total:
         raise ValueError("表头下没有可用数据，请确认所选工作表或文件")
+    if focus and report.focus is None:
+        raise ValueError(f"找不到原表第 {focus.row} 行的数据，请重新定位")
 
 
 def prepare_file(
     content: bytes, filename: str, sheet: str, encoding: str, import_spec: ImportSpec | None,
     *, records: list[dict[str, Any]] | None = None,
+    origin: FileRows | None = None,
+    query: IssueQuery | None = None,
+    issue_sink: IssueSink | None = None,
 ) -> PreparedFile:
     """仅预览时保留样本和问题计数，实际运行时收集全部记录并拒绝带错运行。"""
-    with _open_rows(content, filename, sheet, encoding) as (report, rows):
-        _scan(report, rows, import_spec, records)
+    query = query or IssueQuery()
+    revision = query.expected_revision(import_spec, exporting=issue_sink is not None)
+    with _open_rows(content, filename, sheet, encoding, expected_revision=revision) as (report, rows):
+        _scan(report, rows, import_spec, records, origin=origin, query=query, issue_sink=issue_sink)
         return report
 
 
-def mapped_source(content: bytes, cfg: ExcelSourceConfig) -> DataFrame:
+def mapped_source(content: bytes, cfg: ExcelSourceConfig, *, origin: FileRows | None = None) -> DataFrame:
     if not cfg.has_header:
         raise ValueError("字段映射需要表头，请启用首行作为表头")
     records = []
     report = prepare_file(
-        content, cfg.filename, cfg.sheet, cfg.encoding, cfg.import_spec, records=records,
+        content, cfg.filename, cfg.sheet, cfg.encoding, cfg.import_spec, records=records, origin=origin,
     )
     frame = DataFrame.from_records(records)
     frame.warning = "。".join(report.warnings)

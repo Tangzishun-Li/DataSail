@@ -1,9 +1,13 @@
 """DSL 数据模型：流程定义 = nodes + edges，节点间传递统一数据帧 DataFrame。"""
 from __future__ import annotations
 
+from array import array
+from collections.abc import Iterable
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+
+from .lineage import Lineage, concat, project
 
 # ---------- 运行取消（L2） ----------
 
@@ -34,6 +38,8 @@ class ColumnSchema(BaseModel):
 class DataFrame(BaseModel):
     """节点间传递的统一数据帧。"""
 
+    # 仅供同一次调试中下游定位错误。来源不入 schema、records、序列化结果。
+    _lineage: Lineage | None = PrivateAttr(default=None)
     schema: list[ColumnSchema] = Field(default_factory=list)
     records: list[dict[str, Any]] = Field(default_factory=list)
     # W1 引擎护栏：结果超过 max_rows 被截断时置 True（JSON 序列化为 _truncated），
@@ -47,7 +53,7 @@ class DataFrame(BaseModel):
     http_elapsed_ms: int | None = None
 
     @classmethod
-    def from_records(cls, records: list[dict]) -> "DataFrame":
+    def from_records(cls, records: list[dict], *, lineage: Lineage | None = None) -> "DataFrame":
         # P1-3：入库即清理浮点噪声（round 6 位），保证结果/试运行/开放端口输出一致无噪声
         records = clean_records(records)
         schema: list[ColumnSchema] = []
@@ -57,11 +63,23 @@ class DataFrame(BaseModel):
                 if k not in seen:
                     seen.add(k)
                     schema.append(ColumnSchema(name=k, type=_pytype(v)))
-        return cls(schema=schema, records=records)
+        frame = cls(schema=schema, records=records)
+        if lineage is not None:
+            frame._lineage = lineage
+        return frame
 
     @classmethod
     def empty(cls) -> "DataFrame":
         return cls()
+
+    def take(self, indices: Iterable[int]) -> "DataFrame":
+        """按位置选行，内容相同的记录也能区分原始行号。"""
+        if self._lineage is None:
+            return DataFrame.from_records([self.records[i] for i in indices])
+        rows = indices if isinstance(indices, (range, array)) else array("I", indices)
+        return DataFrame.from_records(
+            [self.records[i] for i in rows], lineage=project(self._lineage, rows),
+        )
 
     def concat(self, other: "DataFrame") -> "DataFrame":
         """合并两个数据帧（多入边场景）。schema 取并集，类型冲突取后出现的。"""
@@ -72,6 +90,7 @@ class DataFrame(BaseModel):
                 merged.schema.append(c)
                 names.add(c.name)
         merged.records.extend(other.records)
+        merged._lineage = concat(self._lineage, len(self.records), other._lineage)
         # W1：截断标记沿数据流传递（任一侧截断即整体截断，warning 取先出现的）
         merged.truncated = self.truncated or other.truncated
         merged.warning = self.warning or other.warning
@@ -890,6 +909,8 @@ class RunResult(BaseModel):
     node_status: dict[str, str] = Field(default_factory=dict)
     # node_id -> 错误信息（失败节点）
     node_errors: dict[str, str] = Field(default_factory=dict)
+    # 只由调试和历史记录按节点取出，不能随通用结果对外返回。
+    node_issues: dict[str, dict[str, Any]] = Field(default_factory=dict, exclude=True)
     # node_id -> 耗时毫秒（Run 13：运行详情页节点耗时瀑布）
     node_durations: dict[str, int] = Field(default_factory=dict)
     # E3: node_id -> 该节点是否命中结果缓存（试运行「缓存命中」徽标）

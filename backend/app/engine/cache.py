@@ -83,7 +83,11 @@ class ResultCache:
 
     def set(self, key: str, frame: DataFrame, ttl: float) -> None:
         with self._lock:
-            self._items[key] = (self._clock() + ttl, frame.model_copy(deep=True))
+            expires_at = self._clock() + ttl
+            cached = frame.model_copy(deep=True)
+            # 调试来源只属于当前运行，不随跨请求复用的结果保存。
+            cached._lineage = None
+            self._items[key] = (expires_at, cached)
             self._items.move_to_end(key)
             while len(self._items) > self.max_entries:
                 # 淘汰最久未使用（LRU）

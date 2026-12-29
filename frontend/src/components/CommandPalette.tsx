@@ -228,7 +228,7 @@ export default function CommandPalette({
         label: n.label,
         icon: n.icon,
         kbd: '↵',
-        hay: `${n.label} ${n.to}`,
+        hay: `${n.label} ${n.to} ${n.to === '/guide' ? '帮助 文档 教程 入门' : n.to === '/docs' ? '文档 API DSL' : ''}`,
         run: () => navigate(n.to),
       })
     }
@@ -478,7 +478,6 @@ export default function CommandPalette({
           <kbd>Esc</kbd>
           关闭
         </span>
-        <span className="ml-auto">{inEditor ? 'F2 在画布内查找节点' : '可按流程名、编号或标签搜索'}</span>
       </div>
     </Modal>
   )

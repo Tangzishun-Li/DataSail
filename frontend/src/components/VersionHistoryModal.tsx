@@ -130,6 +130,7 @@ export default function VersionHistoryModal({
   openDisabled,
   draftWarning,
   writeBlocked,
+  readOnly = false,
   onRestoreDraft,
   onClose,
   onRollback,
@@ -142,6 +143,7 @@ export default function VersionHistoryModal({
   openDisabled?: boolean
   draftWarning?: string
   writeBlocked?: string
+  readOnly?: boolean
   onRestoreDraft: (version: string) => Promise<void>
   onClose: () => void
   onRollback: (version: string) => void
@@ -264,7 +266,7 @@ export default function VersionHistoryModal({
       void load('current', target.version)
     }
     const confirm = async () => {
-      if (restoring || writeBlocked) return
+      if (restoring || writeBlocked || readOnly) return
       setRestoring(true)
       setRestoreError('')
       try {
@@ -285,7 +287,7 @@ export default function VersionHistoryModal({
           <>
             <button className="btn mr-auto" disabled={restoring} onClick={compareDraft}>先对比草稿</button>
             <button className="btn" disabled={restoring} onClick={cancel}>取消</button>
-            <button className="btn btn-primary" disabled={restoring || !!writeBlocked} onClick={confirm}>
+            <button className="btn btn-primary" disabled={restoring || readOnly || !!writeBlocked} onClick={confirm}>
               {restoring ? '正在恢复…' : '确认恢复到草稿'}
             </button>
           </>
@@ -397,7 +399,7 @@ export default function VersionHistoryModal({
                 </div>
                 <div className="mt-2 grid grid-cols-2 gap-2">
                   <button
-                    disabled={!!writeBlocked}
+                    disabled={readOnly || !!writeBlocked}
                     onClick={(e) => {
                       e.stopPropagation()
                       setRestoreError('')
@@ -409,7 +411,7 @@ export default function VersionHistoryModal({
                     恢复到草稿
                   </button>
                   <button
-                    disabled={!!writeBlocked}
+                    disabled={readOnly || !!writeBlocked}
                     onClick={(e) => {
                       e.stopPropagation()
                       onRollback(v.version)

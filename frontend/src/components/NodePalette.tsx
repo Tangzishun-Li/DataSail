@@ -162,7 +162,7 @@ export default function NodePalette() {
               type="button"
               data-testid="clear-usage"
               onClick={clearUsage}
-              className="rounded px-1.5 py-0.5 text-[10px] text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+              className="rounded px-1.5 py-0.5 text-xs text-[var(--text-3)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
               title="清空节点使用次数统计（常用优先排序恢复默认顺序）"
               aria-label="清空节点使用统计"
             >
@@ -195,13 +195,13 @@ export default function NodePalette() {
         {steps.length > 0 && (
           <div>
             {searching ? (
-              <div className="mb-1.5 px-1 text-[11px] font-semibold text-[var(--text-2)]">匹配的步骤</div>
+              <div className="mb-1.5 px-1 text-xs font-semibold text-[var(--text-2)]">匹配的步骤</div>
             ) : (
               <button
                 type="button"
                 aria-expanded={stepsOpen}
                 onClick={() => setStepsOpen((open) => !open)}
-                className="flex w-full items-center justify-between px-1 text-[11px] font-semibold text-[var(--text-2)] hover:text-[var(--text)]"
+                className="flex w-full items-center justify-between px-1 text-xs font-semibold text-[var(--text-2)] hover:text-[var(--text)]"
               >
                 常用步骤
                 <svg aria-hidden width="12" height="12" viewBox="0 0 12 12" className={stepsOpen ? '' : '-rotate-90'}>
@@ -225,10 +225,7 @@ export default function NodePalette() {
                     <svg aria-hidden width="14" height="14" viewBox="0 0 16 16" fill="none" className="shrink-0 text-[var(--text-info)]">
                       <path d={STEP_ICONS[step.id]} stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
-                    <span>
-                      {step.label}
-                      {searching && <span className="mt-0.5 block text-[11px] font-normal leading-snug text-[var(--text-3)]">{step.hint}</span>}
-                    </span>
+                    <span>{step.label}</span>
                   </button>
                 ))}
               </div>
@@ -247,18 +244,18 @@ export default function NodePalette() {
                   className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
                   style={{ background: CATEGORY_COLOR[cat], boxShadow: `0 0 5px ${CATEGORY_COLOR[cat]}55` }}
                 />
-                <span className="text-[10px] font-semibold tracking-wider text-[var(--text-3)]">
+                <span className="text-xs font-semibold tracking-wider text-[var(--text-3)]">
                   {NODE_CATEGORY_LABEL[cat]}
                 </span>
                 {groupHot && (
                   <span
                     data-testid={`palette-group-common-${cat}`}
-                    className="shrink-0 rounded-full border border-[color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-1.5 py-px text-[9px] font-medium text-[var(--text-info)]"
+                    className="shrink-0 rounded-full border border-[color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-1.5 py-px text-[11px] font-medium text-[var(--text-info)]"
                   >
                     常用
                   </span>
                 )}
-                <span className="ml-auto shrink-0 rounded-full border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-px text-[9px] tabular-nums text-[var(--text-3)]">
+                <span className="ml-auto shrink-0 rounded-full border border-[var(--border)] bg-[var(--bg-card)] px-1.5 py-px text-[11px] tabular-nums text-[var(--text-3)]">
                   {types.length}
                 </span>
               </div>
@@ -286,7 +283,7 @@ export default function NodePalette() {
                             : 'opacity-50'
                           : ''
                       }`}
-                      title={`点击添加到画布，或拖拽到指定位置（${meta.description}）`}
+                      title={type === 'transform' && operation ? `添加后，在「操作」里选择「${operation}」` : meta.description}
                     >
                       <span
                         aria-hidden
@@ -325,7 +322,7 @@ export default function NodePalette() {
                         {floated && (
                           <span
                             key={usage[type] ?? 0}
-                            className="ds-check ml-auto flex shrink-0 items-center gap-0.5 rounded-full border border-[color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-1.5 py-px text-[9px] font-medium text-[var(--text-info)] motion-reduce:animate-none"
+                            className="ds-check ml-auto flex shrink-0 items-center gap-0.5 rounded-full border border-[color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-1.5 py-px text-[11px] font-medium text-[var(--text-info)] motion-reduce:animate-none"
                           >
                             <svg width="7" height="7" viewBox="0 0 8 8" fill="none">
                               <path
@@ -336,9 +333,6 @@ export default function NodePalette() {
                             常用
                           </span>
                         )}
-                      </span>
-                      <span className="mt-0.5 block pl-6 text-[11px] leading-snug text-[var(--text-3)]">
-                        {type === 'transform' && operation ? `添加后，在「操作」里选择「${operation}」` : meta.description}
                       </span>
                     </button>
                   )
@@ -358,28 +352,26 @@ export default function NodePalette() {
             <div className="text-xs text-[var(--text-3)]">未找到匹配的节点或步骤</div>
             <div className="flex flex-wrap justify-center gap-2">
               {['导入 Excel', '计算一列', '按列分组'].map((example) => (
-                <button key={example} type="button" onClick={() => search(example)} className="rounded bg-[var(--accent-soft)] px-2 py-1 text-[11px] text-[var(--text-info)]">
+                <button key={example} type="button" onClick={() => search(example)} className="rounded bg-[var(--accent-soft)] px-2 py-1 text-xs text-[var(--text-info)]">
                   {example}
                 </button>
               ))}
             </div>
-            <button type="button" onClick={() => search('')} className="text-[11px] text-[var(--text-2)] underline">查看全部节点</button>
+            <button type="button" onClick={() => search('')} className="text-xs text-[var(--text-2)] underline">查看全部节点</button>
           </div>
         )}
       </div>
-      <div className="border-t border-[var(--border)] bg-[color-mix(in_srgb,var(--bg2)_45%,transparent)] p-3">
-        {dragging ? (
-          <div className="ds-pop flex items-center gap-1.5 rounded-md border border-[color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[var(--accent-soft)] px-2.5 py-2 text-[11px] text-[var(--text-info)] motion-reduce:animate-none">
+      {dragging && (
+        <div className="border-t border-(--border) p-3">
+          <div className="ds-pop flex items-center gap-1.5 rounded-md border border-[color-mix(in_srgb,var(--accent)_35%,transparent)] bg-[var(--accent-soft)] px-2.5 py-2 text-xs text-[var(--text-info)] motion-reduce:animate-none">
             <svg width="11" height="11" viewBox="0 0 12 12" fill="none" className="shrink-0">
               <rect x="1.5" y="1.5" width="9" height="9" rx="2" stroke="currentColor" strokeWidth="1.2" />
               <path d="M6 3.5v5M3.5 6h5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
             </svg>
-            松开放置到画布（自动对齐 16px 网格）
+            正在放置节点…
           </div>
-        ) : (
-          <div className="hint">点击添加（自动错位排列），或拖到画布指定位置（自动对齐网格）</div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   )
 }

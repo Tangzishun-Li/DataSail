@@ -14,6 +14,7 @@ from .dsl import (
     StartConfig, SubflowConfig, TransformConfig, UnionConfig, ChartConfig,
     ValidateConfig, WindowConfig,
 )
+from .lineage import CellError, Lineage
 from .nodes import (
     ConnectionProvider, FileProvider, apply_mask, execute_branch, execute_constant,
     execute_csv_source, execute_excel_source, execute_form_source,
@@ -106,6 +107,8 @@ class Engine:
         flow: Flow,
         params: dict[str, Any] | None = None,
         seed_frames: dict[str, DataFrame] | None = None,
+        *,
+        trace_files: bool = False,
     ) -> RunResult:
         """执行流程。
 
@@ -205,7 +208,8 @@ class Engine:
                         if self.file_provider is None:
                             raise RuntimeError("文件数据源节点需要 file_provider（当前环境未注入）")
                         out = execute_excel_source(
-                            ExcelSourceConfig(**node.config), cast(FileProvider, self.file_provider)
+                            ExcelSourceConfig(**node.config), cast(FileProvider, self.file_provider),
+                            source_node_id=node.id if trace_files else None,
                         )
                     elif node.type == "form_source":
                         if self.db_session is None:
@@ -295,6 +299,9 @@ class Engine:
                     else:
                         raise ValueError(f"未知节点类型: {node.type}")
 
+                    if trace_files and out._lineage is None and any(f._lineage is not None for f in inputs):
+                        # 脚本等节点可能彻底改变行列。丢弃未知映射，保留下游数据错误脱敏。
+                        out._lineage = Lineage()
                     # W1：上游截断标记沿数据流传递——下游节点基于不完整数据计算时
                     # 同样标注（join/transform 等产生的新帧默认不带标记，这里补上），
                     # 直到输出节点透传到试运行面板与开放端口响应
@@ -326,7 +333,9 @@ class Engine:
                         )
                         raise
                     result.node_status[node.id] = "error"
-                    result.node_errors[node.id] = f"{type(exc).__name__}: {exc}"
+                    if isinstance(exc, CellError) and trace_files:
+                        result.node_issues[node.id] = exc.issue
+                    result.node_errors[node.id] = str(exc) if isinstance(exc, CellError) else f"{type(exc).__name__}: {exc}"
                     self._emit_node(
                         "done", node.id, status="error",
                         duration_ms=int((time.perf_counter() - node_t0) * 1000),
@@ -344,10 +353,14 @@ class Engine:
                 result.cancelled = True
                 result.error = str(exc) or "运行已取消"
             else:
-                result.error = f"{type(exc).__name__}: {exc}"
+                result.error = str(exc) if isinstance(exc, CellError) else f"{type(exc).__name__}: {exc}"
             result.duration_ms = int((time.perf_counter() - t0) * 1000)
             return result
         finally:
+            if trace_files:
+                # 调试只保留失败单元格的坐标，释放成功节点各自的行索引。
+                for frame in result.node_outputs.values():
+                    frame._lineage = None
             # B5：退出本流程执行链（子流程防环栈与 run() 进入时压栈成对）
             if flow.id is not None:
                 self._subflow_stack.pop()

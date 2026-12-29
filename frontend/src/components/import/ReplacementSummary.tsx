@@ -93,8 +93,11 @@ export default function ReplacementSummary({ initial, original, current, data, c
   const changes = useMemo(() => compare(before ?? [], after.columns, data.headers, original), [before, after.columns, data.headers, original])
   const { kept, pending, adjusted, added, removed, typeChanges, incoming } = changes
   const oldFixes = saved?.fixes ?? []
-  const applied = new Map(after.fixes.map(fix => [`${fix.row}:${fix.index}`, fix.value]))
-  const retained = sameSource ? oldFixes.filter(fix => applied.get(`${fix.row}:${fix.index}`) === fix.value).length : 0
+  const retained = useMemo(() => {
+    if (!sameSource || !oldFixes.length) return 0
+    const applied = new Map(after.fixes.map(fix => [`${fix.row}:${fix.index}`, fix.value]))
+    return oldFixes.filter(fix => applied.get(`${fix.row}:${fix.index}`) === fix.value).length
+  }, [sameSource, after.fixes, oldFixes])
   const dropped = oldFixes.length - retained
   const affected = removed.concat(typeChanges)
   const groups: [string, string[], boolean][] = [
@@ -107,7 +110,7 @@ export default function ReplacementSummary({ initial, original, current, data, c
     ['沿用映射', kept, false],
   ]
   return (
-    <section className="min-w-0 rounded-xl border border-(--border) bg-(--bg2) px-3 py-3 text-xs leading-5 md:px-4" aria-label="换表影响">
+    <section className="min-w-0 rounded-xl border border-(--border) bg-(--bg2) px-3 py-3 leading-5 md:px-4" aria-label="换表影响">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <h3 className="text-sm font-semibold">{sameSource ? '当前映射' : '换表影响'}</h3>
         {before && <span className="text-(--text-ok)">沿用 {kept.length} 个字段</span>}
@@ -137,7 +140,7 @@ export default function ReplacementSummary({ initial, original, current, data, c
         ? `本次将移除或更新 ${dropped} 处原有修正。`
         : `文件、工作表或编码已变，原来的 ${dropped} 处修正不会套用到新表。`}</p>}
       {!!affected.length && <p className="mt-1 break-words text-(--text-warn)">输出字段或类型已变化。请核对后续步骤使用的 {affected.slice(0, 3).join('、')}{affected.length > 3 && `等 ${affected.length} 个字段`}。</p>}
-      {!saved && <p className="mt-1 text-(--text-2)">应用后，此旧节点将按首个非空行识别表头，并按所选类型读取数据。请核对编号和数字格式。</p>}
+      {!saved && <p className="mt-1 text-(--text-warn)">此节点将启用字段映射，请核对编号和数字格式。</p>}
       <details className="mt-2 border-t border-(--border) pt-1.5" open={!compact && !sameSource}>
         <summary className="cursor-pointer text-(--text-info)">查看字段对照</summary>
         <dl className="mt-1 max-h-36 space-y-1 overflow-y-auto pr-1">

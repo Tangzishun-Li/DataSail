@@ -68,7 +68,7 @@ import type {
   FlowStats,
   ScheduleImportResult,
 } from '../types'
-import type { ImportSpec, PreparedFile } from '../lib/fileImport'
+import type { ImportSpec, PreparedFile, PrepareRequest } from '../lib/fileImport'
 import { isIOSDevice } from '../lib/mobile'
 import { parseServerTime } from '../lib/time'
 
@@ -895,7 +895,7 @@ export const filesApi = {
     ),
   prepare: (
     id: number,
-    body: { sheet: string; encoding: string; import_spec?: ImportSpec | null },
+    body: PrepareRequest,
     signal?: AbortSignal,
   ) =>
     api<PreparedFile>(`/api/files/${id}/prepare`, {
@@ -904,6 +904,52 @@ export const filesApi = {
       timeoutMs: 60000,
       signal,
     }),
+  downloadIssues: async (id: number, body: Pick<PrepareRequest, 'sheet' | 'encoding' | 'issue_filter'> & { import_spec: ImportSpec }, signal?: AbortSignal) => {
+    await apiReady
+    if (signal?.aborted) return
+    const token = getToken()
+    const org = getCurrentOrgId()
+    const url = `${getApiBase()}/api/files/${id}/issues.csv`
+    const init: RequestInit = {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(org != null ? { 'X-Org-Id': String(org) } : {}),
+      },
+      body: JSON.stringify(body),
+    }
+    // 下载的取消信号和超时要覆盖响应体，不能在收到响应头时提前解除。
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    signal?.addEventListener('abort', abort, { once: true })
+    const timeoutMs = 60000
+    const timer = setTimeout(abort, timeoutMs)
+    let blob: Blob
+    try {
+      // 与 fetchOnce 保持一致，桌面端无外部取消信号时沿用 Rust 直连。
+      const res = desktopChannel && !signal
+        ? await fetchOnce(url, init, timeoutMs)
+        : await fetch(url, { ...init, signal: controller.signal })
+      if (!res.ok) {
+        const error = await res.json().catch(() => null)
+        throw new ApiError(res.status, error?.detail || '下载问题清单失败')
+      }
+      blob = await res.blob()
+      // 桌面直连可能在计时器结束后才一次性返回已缓冲的响应。
+      if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError')
+    } catch (err) {
+      if (signal?.aborted) return
+      if (controller.signal.aborted) throw new ApiError(0, '请求超时，请稍后重试', 'timeout')
+      if (err instanceof ApiError) throw err
+      throw new ApiError(0, networkFailMessage(), 'network')
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+    }
+    if (signal?.aborted || token !== getToken() || org !== getCurrentOrgId()) return
+    await downloadFileCompat(blob, `问题清单-${id}.csv`)
+  },
   list: (params?: FileListOptions & { includeRefs?: boolean }) => {
     const qs = fileListParams(params)
     if (params?.includeRefs === false) qs.set('include_refs', 'false')
@@ -1123,6 +1169,8 @@ export type FlowChoice = Pick<Flow, 'id' | 'name'> &
 type EditorState = {
   flow: Flow
   dsl: FlowDSL
+  draft_revision?: string
+  can_write?: boolean
   versions: { version: string; created_at: string | null; note?: string | null }[]
 }
 
@@ -1164,7 +1212,7 @@ export const flowApi = {
   },
   /** B5 子流程引用黑名单：引用这些流程会构成环（含自身），属性面板下拉禁用 */
   subflowExclude: (id: number) => api<{ excluded: number[] }>(`/api/flows/${id}/subflow-exclude`),
-  update: (id: number, body: any) => api<Flow>(`/api/flows/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  update: (id: number, body: any) => api<Flow & { draft_revision?: string }>(`/api/flows/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   patch: (id: number, body: any) => api<Flow>(`/api/flows/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   /** F9：星标收藏 / 取消收藏（列表置顶） */
   star: (id: number, starred: boolean) => api<Flow>(`/api/flows/${id}/star`, { method: 'PATCH', body: JSON.stringify({ starred }) }),
@@ -1177,8 +1225,8 @@ export const flowApi = {
   /** Run49-C：复制流程可携带配套资产（测试用例/Webhook/定时任务，默认全 false 保持旧行为） */
   duplicate: (id: number, body?: { include_testcases?: boolean; include_webhook?: boolean; include_schedules?: boolean }) =>
     api<Flow>(`/api/flows/${id}/duplicate`, { method: 'POST', body: JSON.stringify(body ?? {}) }),
-  publish: (id: number, note?: string) =>
-    api(`/api/flows/${id}/publish`, { method: 'POST', body: JSON.stringify({ note: note ?? null }) }),
+  publish: (id: number, note?: string, expected_revision?: string) =>
+    api(`/api/flows/${id}/publish`, { method: 'POST', body: JSON.stringify({ note: note ?? null, expected_revision }) }),
   /** Run27-E：下架开放端口（触发路径 409）／恢复开放（原 URL 立即可用），均返回 Flow */
   openDisable: (id: number) => api<Flow>(`/api/flows/${id}/open-disable`, { method: 'POST' }),
   openEnable: (id: number) => api<Flow>(`/api/flows/${id}/open-enable`, { method: 'POST' }),
@@ -1189,13 +1237,13 @@ export const flowApi = {
   diffVersion: (id: number, version: string, against = 'current') =>
     api(`/api/flows/${id}/versions/${encodeURIComponent(version)}/diff?against=${encodeURIComponent(against)}`),
   /** 回滚并发布会用历史版本的 DSL 覆盖当前草稿，并立即发布新版本。 */
-  rollback: (id: number, version: string, note?: string) =>
+  rollback: (id: number, version: string, note?: string, expected_revision?: string) =>
     api(`/api/flows/${id}/rollback/${encodeURIComponent(version)}`, {
       method: 'POST',
-      body: JSON.stringify({ note: note ?? null }),
+      body: JSON.stringify({ note: note ?? null, expected_revision }),
     }),
-  debugRun: (id: number, params: any) =>
-    api(`/api/flows/${id}/debug-run`, { method: 'POST', body: JSON.stringify({ params }) }),
+  debugRun: (id: number, params: any, expected_revision?: string) =>
+    api(`/api/flows/${id}/debug-run`, { method: 'POST', body: JSON.stringify({ params, expected_revision }) }),
   // ---------- C2 导入 / 导出 / 只读分享 ----------
   /** 导出完整流程包（.flow.json），走带鉴权的 fetch 下载；Run57-A：include_assets 默认携带配套资产 */
   download: async (id: number, name: string, includeAssets = true) => {

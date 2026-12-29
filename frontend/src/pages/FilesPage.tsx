@@ -826,12 +826,7 @@ export default function FilesPage() {
   return (
     <div className="mx-auto max-w-6xl p-6">
       <div className="page-head">
-        <div>
-          <h1 className="text-[20px] font-bold tracking-tight text-[var(--text)]">文件资产</h1>
-          <p className="mt-1 max-w-2xl text-[12px] leading-relaxed text-[var(--text-3)]">
-            从文件生成流程，或导入新表格。替换前可核对工作表、列和流程引用，也可以另存为新文件。
-          </p>
-        </div>
+        <h1 className="text-[20px] font-bold tracking-tight text-[var(--text)]">文件资产</h1>
         <button className="btn btn-primary shrink-0" onClick={() => setImportFile('new')}>导入 Excel / CSV</button>
       </div>
 
@@ -958,7 +953,7 @@ export default function FilesPage() {
         ) : (
           <EmptyState
             title="还没有文件资产"
-            description="点「导入 Excel / CSV」选择自己的表格。上传后可在这里复用文件，创建不同的流程。"
+            action={<button type="button" className="btn" onClick={() => setImportFile('new')}>选择文件</button>}
           />
         )
       ) : (

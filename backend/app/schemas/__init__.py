@@ -666,17 +666,28 @@ class FlowOut(BaseModel):
         from_attributes = True
 
 
+class FlowUpdate(FlowSave):
+    expected_revision: str | None = Field(default=None, max_length=64)
+
+
+class SavedDraft(FlowOut):
+    draft_revision: str
+
+
 class DebugRunRequest(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
+    expected_revision: str | None = Field(default=None, max_length=64)
 
 
 # Run42-C 发布版本备注：发布/回滚请求体可选 note（500 字符内；超长 → 422）
 class PublishRequest(BaseModel):
     note: str | None = Field(default=None, max_length=500)
+    expected_revision: str | None = Field(default=None, max_length=64)
 
 
 class RollbackRequest(BaseModel):
     note: str | None = Field(default=None, max_length=500)
+    expected_revision: str | None = Field(default=None, max_length=64)
 
 
 # Run49-C：流程复制携带项——测试用例 / Webhook / 定时任务，默认全 false 保持旧行为

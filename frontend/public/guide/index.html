@@ -1,0 +1,539 @@
+<!doctype html>
+<html lang="zh-CN" data-site="app">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="DataSail 图文指南。从第一张订单表开始，学习映射字段、批量修正、定位原表、处理数据、发布流程和监控任务。附真实界面和可下载的示例表。">
+  <title>DataSail 图文指南</title>
+  <link rel="stylesheet" href="guide.css">
+  <script defer src="guide.js"></script>
+</head>
+<body>
+  <a class="skip" href="#content">跳到正文</a>
+  <svg class="sprites" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="i-day" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></symbol>
+    <symbol id="i-night" viewBox="0 0 24 24"><path d="M20 15a9 9 0 0 1-11-11A9 9 0 1 0 20 15Z"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+    <symbol id="i-start" viewBox="0 0 24 24"><path d="m3 19 11-15 6 15ZM14 4v15M2 22h20"/></symbol>
+    <symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M3 14h18M9 9v11"/></symbol>
+    <symbol id="i-fix" viewBox="0 0 24 24"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M9 15l1-4L19 2l3 3-9 9-4 1Z"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3"/></symbol>
+    <symbol id="i-switch" viewBox="0 0 24 24"><path d="M4 8h16l-4-4m4 12H4l4 4"/></symbol>
+    <symbol id="i-flow" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="6" rx="1"/><rect x="14" y="15" width="7" height="6" rx="1"/><path d="M6.5 9v7a2 2 0 0 0 2 2H14"/></symbol>
+    <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="8" ry="3.5"/><path d="M4 6v12c0 5 16 5 16 0V6M4 12c0 5 16 5 16 0"/></symbol>
+    <symbol id="i-form" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8m-8 4h8m-8 4h4"/></symbol>
+    <symbol id="i-api" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v17h18M7 14l4-5 4 3 6-8"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 5 2.5L12 13v1m0 3h.01"/></symbol>
+    <symbol id="i-zoom" viewBox="0 0 24 24"><path d="M4 10V4h6M4 14v6h6m10-6v6h-6m6-10V4h-6"/></symbol>
+  </svg>
+  <header class="bar">
+    <div class="frame">
+      <button id="menu" class="icon" aria-label="展开目录" aria-expanded="false" aria-controls="chapters"><svg><use href="#i-menu"/></svg></button>
+      <a href="#quickstart" class="brand" aria-label="DataSail 图文指南首页">
+        <svg viewBox="0 0 48 48" class="logo" aria-hidden="true">
+          <defs><linearGradient id="sail" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#61a7ff"/><stop offset=".48" stop-color="#3471f4"/><stop offset="1" stop-color="#8264e9"/></linearGradient></defs>
+          <rect width="48" height="48" rx="13" fill="url(#sail)"/>
+          <path d="M14 36 24 10 33 36Z" fill="white" stroke="white" stroke-linejoin="round"/>
+          <path d="M24 10 31 24H24Z" fill="white" opacity=".5"/>
+          <path d="M11 41q5-4 11 0t11 0" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <strong>DataSail</strong><span>图文指南</span>
+      </a>
+      <button id="search-open" aria-label="搜索文档" aria-haspopup="dialog">
+        <svg><use href="#i-search"/></svg><span>搜索文档</span><kbd>Ctrl K</kbd>
+      </button>
+      <nav class="actions" aria-label="更多资源">
+        <a id="tech" href="../index.html#/docs" target="_top">技术参考</a>
+        <a id="home" href="../index.html" target="_top">工作台 <span aria-hidden="true">↗</span></a>
+        <button id="theme" class="icon" aria-label="切换深浅主题" title="切换深浅主题">
+          <svg class="sun"><use href="#i-day"/></svg><svg class="moon"><use href="#i-night"/></svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+  <div class="frame layout">
+    <div id="veil" hidden></div>
+    <nav id="chapters" aria-label="章节目录">
+      <div class="group">
+        <h2>快速开始</h2>
+        <a href="#quickstart"><svg><use href="#i-start"/></svg>第一张订单表</a>
+        <a href="#install"><svg><use href="#i-download"/></svg>安装与启动</a>
+      </div>
+      <div class="group">
+        <h2>导入与整理</h2>
+        <a href="#import"><svg><use href="#i-table"/></svg>选择和映射字段</a>
+        <a href="#batch"><svg><use href="#i-fix"/></svg>批量修正与清单</a>
+        <a href="#errors"><svg><use href="#i-pin"/></svg>从报错定位原表</a>
+        <a href="#replace"><svg><use href="#i-switch"/></svg>换表复用</a>
+      </div>
+      <div class="group">
+        <h2>搭建流程</h2>
+        <a href="#editor"><svg><use href="#i-flow"/></svg>操作画布和节点</a>
+        <a href="#sources"><svg><use href="#i-db"/></svg>连接数据库</a>
+        <a href="#forms"><svg><use href="#i-form"/></svg>收集表单</a>
+      </div>
+      <div class="group">
+        <h2>发布与维护</h2>
+        <a href="#publish"><svg><use href="#i-api"/></svg>版本与开放 API</a>
+        <a href="#monitor"><svg><use href="#i-chart"/></svg>监控运行记录</a>
+        <a href="#schedules"><svg><use href="#i-clock"/></svg>定时任务</a>
+        <a href="#faq"><svg><use href="#i-help"/></svg>常见问题</a>
+      </div>
+    </nav>
+    <main id="content" tabindex="-1">
+      <div id="crumb" aria-label="当前章节"></div>
+
+      <article id="quickstart">
+        <h1>用第一张订单表算销售额</h1>
+        <p class="lead">两家门店，四笔订单。一笔销量写着「待确认」。把它修正为 60，再看看苹果的 630 元来自哪两笔订单。</p>
+        <div class="downloads">
+          <a download href="media/store-orders.csv"><svg><use href="#i-download"/></svg>下载首日订单</a>
+          <a href="#install">安装 DataSail <svg><use href="#i-arrow"/></svg></a>
+        </div>
+        <section id="first-steps">
+          <h2>从导入到汇总</h2>
+          <div class="walkthrough" aria-label="首日订单教程">
+            <section data-step="选择订单">
+              <h3>选择订单</h3>
+              <p>打开 <b>工作台 → 导入 Excel / CSV</b>，选择刚下载的 <code>store-orders.csv</code>。处理方式选 <b>销售汇总</b>。如果用自己的 Excel，先切到有订单的工作表。</p>
+              <figure><img src="media/import-sheet.webp" fetchpriority="high" alt="导入向导中查看订单首行和销售汇总选项"></figure>
+            </section>
+            <section data-step="映射字段">
+              <h3>映射字段</h3>
+              <p>点 <b>映射字段</b>，检查三组对应关系。商品取自 B 列「品名」，销量取自 C 列「件数」，单价取自 D 列「成交价」。选错列时，在这一页直接换。</p>
+              <figure><img src="media/import-mapping.webp" loading="lazy" alt="商品、销量、单价分别对应原表的 B、C、D 列"></figure>
+            </section>
+            <section data-step="修正 C4">
+              <h3>修正 C4</h3>
+              <p>点 <b>预览数据</b>，找到南山店的苹果。示例中这笔订单核实为 <b>60</b> 件。选中 C4，填入 <code>60</code>，点 <b>应用修正</b>。确认问题消失，再点 <b>创建并打开</b>。</p>
+              <figure><img src="media/import-fix.webp" loading="lazy" alt="在第 4 行件数一栏用 60 修正待确认的销量"></figure>
+            </section>
+            <section data-step="查看汇总">
+              <h3>查看汇总</h3>
+              <p>在画布点 <b>试运行 → 节点对照</b>，选 <b>按商品汇总</b>。点苹果的 <b>630</b> 查看两笔明细。点 <b>显示全部输入</b> 恢复四行，再关闭对照，点 <b>下载 CSV</b>。</p>
+              <figure><img src="media/order-detail.webp" loading="lazy" alt="右侧选择 630，左侧显示湖滨店 420 元和南山店 210 元"></figure>
+            </section>
+          </div>
+        </section>
+        <section id="first-result">
+          <h2>核对每一笔钱</h2>
+          <p>每行的销售额等于销量乘单价。下面的订单可直接演算。改写南山店的件数，观察苹果销售额和总额如何变化。</p>
+          <div class="practice" id="order-lab">
+            <div class="lab-top"><strong>南山店 · 苹果</strong><button type="button" id="reset-qty">重置</button></div>
+            <div class="calc">
+              <label for="qty">C4</label><input id="qty" value="60" inputmode="numeric" type="number" min="0" max="99999" step="1" aria-label="南山店苹果件数">
+              <span>× 3.50 元</span><span class="eq">=</span><strong id="subtotal">210 元</strong>
+            </div>
+            <div class="amounts" aria-live="polite">
+              <div>苹果 <strong id="apple">¥630</strong></div>
+              <div>香蕉 <strong>¥460</strong></div>
+              <div>合计 <strong id="total">¥1,090</strong></div>
+            </div>
+          </div>
+          <p>湖滨店的苹果卖了 420 元，南山店的苹果卖了 210 元。两店合计 <b>630 元</b>，再加上香蕉的 460 元，四笔订单共 <b>1,090 元</b>。</p>
+        </section>
+        <section id="first-next">
+          <h2>接下来做什么</h2>
+          <p>明天的数据到了，直接<a href="#replace">换一张表</a>。如果好几行都写着相同的占位词，先下载<a href="#batch">问题清单</a>。流程中途停下时，可以<a href="#errors">从失败节点回到原表</a>。</p>
+        </section>
+      </article>
+
+      <article id="install">
+        <h1>安装与启动</h1>
+        <p class="lead">本机体验可以直接用便携包。内置示例、表格导入和图文指南都能在本地使用。</p>
+        <section id="install-win">
+          <h2>Windows 便携版</h2>
+          <ol>
+            <li>把 <code>windows-x64-portable.zip</code> 结尾的压缩包完整解压到可写目录。</li>
+            <li>双击 <b>Run-DataSail.cmd</b>，保留启动窗口。页面没有自动打开时，在浏览器输入窗口显示的本机地址。</li>
+            <li>首次使用全新工作区时，按包内使用说明登录并修改初始密码。已有工作区沿用原账号。先在个人空间完成<a href="#quickstart">第一张订单表</a>。</li>
+          </ol>
+          <figure><img loading="lazy" src="media/first-flow.webp" alt="空白工作台中的导入 Excel / CSV 和创建 CSV 示例两个入口"></figure>
+          <p>想先看看画布，可以用 <b>创建 CSV 示例</b>。内置订单已经整理好，会跳过文件映射与 C4 修正。要练习这两步，请使用可下载的首日表。</p>
+        </section>
+        <section id="install-src">
+          <h2>从源码启动</h2>
+          <p>先准备 Git、Node.js 22.18 或更新版本、npm 和 uv。在终端逐行执行以下命令。已有源码时从项目根目录的 <code>npm ci</code> 开始。</p>
+          <pre><code>git clone https://github.com/Tangzishun-Li/DataSail.git
+cd DataSail
+npm ci --prefix frontend
+npm run build --prefix frontend
+uv run --directory backend --locked --python 3.12 uvicorn app.preview:app --host 127.0.0.1 --port 8000</code></pre>
+          <p>打开 <code>http://127.0.0.1:8000/</code>。本机预览使用 SQLite。团队部署和定时任务需要单独配置，请先阅读仓库里的 <code>docs/build-docker.md</code>。</p>
+        </section>
+        <section id="install-backup">
+          <h2>停止和备份</h2>
+          <p>在启动窗口按 <kbd>Ctrl</kbd> + <kbd>C</kbd>，等待进程结束。便携版备份完整的 <code>data</code> 目录。源码版默认要同时保存 <code>backend/datasail.db</code>、<code>backend/.secret_key</code>、<code>backend/.encryption_key</code> 和 <code>backend/uploads/</code>。把备份保存在只有授权人员能读取的位置。</p>
+        </section>
+      </article>
+
+      <article id="import">
+        <h1>选择和映射字段</h1>
+        <p class="lead">保留门店自己的列名和排列顺序，告诉流程每个字段应该读哪一列。</p>
+        <section id="import-sheet">
+          <h2>选中正确的工作表</h2>
+          <p>从 <b>工作台</b> 或 <b>流程</b> 点 <b>导入 Excel / CSV</b>。已上传的表可以从 <b>文件资产 → 生成流程</b> 打开。第一行非空内容会当作表头，空行可以跳过。若第一行是大标题，请先移走标题。</p>
+          <figure><img loading="lazy" src="media/file-preview.webp" alt="在文件详情中切换工作表并核对表头和原始行号"></figure>
+          <p>支持 <code>.csv</code>、<code>.xlsx</code> 和 <code>.xlsm</code>，单文件上限 10 MB。每次最多映射 512 列。Excel 工作表超过 5 万条数据请先拆分。CSV 预览出现乱码时，重新选择编码并核对中文列名。</p>
+        </section>
+        <section id="import-columns">
+          <h2>决定输出字段与类型</h2>
+          <p><b>销售汇总</b> 自动搭好计算与分组。<b>自由选列</b> 适合客户名单、库存和对账单，可以选择保留哪些列、重命名和指定类型。</p>
+          <table>
+            <thead><tr><th>原表</th><th>流程字段</th><th>类型</th><th>选择依据</th></tr></thead>
+            <tbody>
+              <tr><td>品名</td><td>商品</td><td>文本</td><td>按名称分组</td></tr>
+              <tr><td>件数</td><td>销量</td><td>数字</td><td>参与乘法和排序</td></tr>
+              <tr><td>成交价</td><td>单价</td><td>数字</td><td>用于计算每笔金额</td></tr>
+              <tr><td>会员编号</td><td>会员编号</td><td>文本</td><td>保留原本就有的前导零</td></tr>
+            </tbody>
+          </table>
+          <p>遇到空表头或同名列，用 A、B、C 等实际位置核对。缺列时先回到映射，指定内容相符的列。给错误的列改名无法补回缺失的数据。</p>
+        </section>
+        <section id="import-save">
+          <h2>预览和保存</h2>
+          <p>预览里的几行样本用来确认列和类型。问题清单按整张表统计。选中问题可填入核实后的值，多条相同问题可用<a href="#batch">批量修正</a>。创建后从画布的文件节点进入 <b>调整映射与修正</b>，可以继续修改。</p>
+          <figure><img loading="lazy" src="media/import-preview.webp" alt="修正完成后，预览显示可创建流程的四笔订单"></figure>
+        </section>
+      </article>
+
+      <article id="batch">
+        <h1>批量修正与清单</h1>
+        <p class="lead">五笔订单中有三笔单价异常。两笔苹果写着「未标价」，一笔甜橙写着「待确认」。先只改苹果，保留甜橙等门店回复。</p>
+        <div class="downloads"><a download href="media/store-orders-issues.csv"><svg><use href="#i-download"/></svg>下载多处异常的订单</a></div>
+        <section id="batch-list">
+          <h2>筛选并下载问题</h2>
+          <p>导入 <code>store-orders-issues.csv</code>，选 <b>销售汇总 → 映射字段 → 预览数据</b>。点 <b>下载问题清单</b> 留存所有未解决项。选择「D 成交价 → 单价」和「非数字」，或点某一行的原值按它筛选。此时 <b>下载筛选结果</b> 会包含所有匹配页。</p>
+          <figure><img loading="lazy" src="media/batch-list.webp" alt="成交价列的三个问题，包含两个未标价和一个待确认"></figure>
+          <p>下载过程中可以点 <b>取消下载</b> 或按 <kbd>Esc</kbd> 停止接收。清单包括原表位置与单元格内容。转交同事前请确认所选范围和接收人的权限。</p>
+        </section>
+        <section id="batch-preview">
+          <h2>核对影响范围再确认</h2>
+          <ol>
+            <li>点 <b>批量修正</b>，把范围限定到单价和数字格式问题。指定原值为 <code>未标价</code>。</li>
+            <li>把 <b>修正为</b> 填成 <code>3.5</code>，点 <b>预览修正</b>。应命中 D2、D4 两格。若预览是三格，请先收窄范围。</li>
+            <li>确认两处后，D6 仍待核对。在这份示例中，甜橙单价核实为 4。单独修正这一格，再创建流程。</li>
+          </ol>
+          <figure><img loading="lazy" src="media/batch-review.webp" alt="批量修正预览对照 D2、D4 当前值和拟写入的 3.5"></figure>
+          <div class="practice" id="scope-lab">
+            <div class="lab-top"><strong>练习选范围</strong><output id="scope-count">2 处</output></div>
+            <div class="segmented" role="group" aria-label="选择要更改的原值">
+              <button data-scope="same" aria-pressed="true">仅「未标价」</button>
+              <button data-scope="all" aria-pressed="false">全部数字格式问题</button>
+            </div>
+            <table><thead><tr><th>原表</th><th>品名</th><th>原值</th><th>预览</th></tr></thead>
+              <tbody>
+                <tr><td>D2</td><td>苹果</td><td>未标价</td><td class="good">3.5</td></tr>
+                <tr><td>D4</td><td>苹果</td><td>未标价</td><td class="good">3.5</td></tr>
+                <tr><td>D6</td><td>甜橙</td><td>待确认</td><td id="orange">待确认</td></tr>
+              </tbody>
+            </table>
+            <p id="scope-note" role="status">两笔苹果会改成 3.5 元，甜橙保持待确认。</p>
+          </div>
+        </section>
+        <section id="batch-undo">
+          <h2>撤销与保存</h2>
+          <p>刚确认的一批可用 <b>撤销批量</b> 恢复，也可以在 <b>修正记录</b> 里逐格撤销。仍有其他类型的问题时，重置筛选查看剩余清单。批量操作只改仍符合条件的问题格，不会改掉正常售价。</p>
+          <figure><img loading="lazy" src="media/batch-applied.webp" alt="两处已修正，D6 待确认单独留下，顶部可撤销批量操作"></figure>
+          <p><b>创建并打开</b> 或 <b>应用到节点</b> 后，修正随流程草稿保存，原文件保持不变。单次生成的修正记录上限为 10 MiB，单份清单为 256 MiB。超限时按字段和原值分开处理。</p>
+        </section>
+      </article>
+
+      <article id="errors">
+        <h1>从报错定位原表</h1>
+        <p class="lead">件数为零可以通过数字检查，却不能作为除数。把销量从小到大排序后，第一笔输入来自原表第 4 行。沿着失败节点找到真正需要核对的 C4。</p>
+        <div class="downloads"><a download href="media/store-orders-zero.csv"><svg><use href="#i-download"/></svg>下载零销量订单</a></div>
+        <section id="errors-sort">
+          <h2>排序会改变行号</h2>
+          <div id="trace-lab" class="practice">
+            <div role="group" class="segmented" aria-label="对照排序前后">
+              <button data-view="source" aria-pressed="false">原始订单</button>
+              <button data-view="sorted" aria-pressed="true">按销量升序</button>
+            </div>
+            <table><thead><tr><th>顺序</th><th>订单</th><th>销量</th><th>原表</th></tr></thead>
+              <tbody>
+                <tr data-qty="0" class="problem"><td>1</td><td>南山店 · 苹果</td><td>0</td><td>C4</td></tr>
+                <tr data-qty="80"><td>2</td><td>湖滨店 · 香蕉</td><td>80</td><td>C3</td></tr>
+                <tr data-qty="120"><td>3</td><td>湖滨店 · 苹果</td><td>120</td><td>C2</td></tr>
+                <tr data-qty="150"><td>4</td><td>南山店 · 香蕉</td><td>150</td><td>C5</td></tr>
+              </tbody>
+            </table>
+            <p role="status" id="trace-note">计算的第 1 条输入来自 C4。120 除以 0 时，这一步会停下来。</p>
+          </div>
+          <p>要在自己的画布上重现，导入这张表并选 <b>自由选列</b>。将「件数」改名为「销量」，类型选数字。保留门店和品名，在文件与输出之间依次接两个数据处理节点。</p>
+          <ol>
+            <li>从 <b>常用步骤</b> 选 <b>排序</b>，点 <b>添加排序字段</b>，选择销量和升序。</li>
+            <li>选 <b>计算一列 → 添加计算列</b>，输出名称填「单件成本」，表达式填 <code>120 / 销量</code>。这里假设每笔订单分摊固定的 120 元费用。</li>
+          </ol>
+        </section>
+        <section id="errors-open">
+          <h2>回到 C4 修正</h2>
+          <p>点 <b>试运行</b>，打开失败节点，查看错误中的 <b>相关单元格</b>。输入序号描述这一步收到的顺序，右边的原表位置包含表头和跳过的空行。点 <b>查看原表</b>，核对「南山店、苹果、件数」。</p>
+          <figure><img loading="lazy" src="media/error-location.webp" alt="计算在第一条输入中失败，原表指向文件节点的件数 C4"></figure>
+          <p>示例里门店确认是 60 件。填入 <code>60</code>，点 <b>应用修正 → 应用到节点</b>，再试运行。这笔订单的单件成本应为 <b>2 元</b>。如果实际销量确实为零，应调整公式或筛选条件，保留真实销量。</p>
+          <figure><img loading="lazy" src="media/error-recovery.webp" alt="定位原表窗口中核对 C4 及准备写入的 60 件"></figure>
+          <p>定位窗口会带出原行的相邻列，即使问题在预览前几行之外，也可以直接核对。修改前若发现订单号或门店不同，点 <b>返回流程</b> 再核对来源。</p>
+          <figure><img loading="lazy" src="media/error-result.webp" alt="重新试运行返回四条结果，南山店苹果单件成本为 2 元"></figure>
+        </section>
+        <section id="errors-limits">
+          <h2>多列、多表和历史记录</h2>
+          <p>筛选后可能跳过多行，合并后同一行也可能来自两张表。先核对文件节点、工作表和字段。表达式或分组涉及多格时，最多列出 12 个相关位置。一个汇总值可能对应多行，每个位置都需要结合业务判断。</p>
+          <p>在 <b>监控 → 运行历史 → 节点结果</b> 中，可以从保留了来源的试运行回到画布。文件、工作表或映射已变时，先重新预览和试运行，避免改错行。</p>
+          <p>定位依赖试运行时记录的文件来源。旧快照、开放接口、常量、数据库查询或自定义脚本任意生成的结果可能只有节点和错误消息。此时到 <a href="#editor">输入与输出</a> 逐步检查上游。</p>
+        </section>
+      </article>
+
+      <article id="replace">
+        <h1>第二天换一张表</h1>
+        <p class="lead">单价和数量交换了位置，「件数」改名为「实销件数」。保留昨天的计算和汇总，只重新指定销量。</p>
+        <div class="downloads"><a download href="media/store-orders-next.csv"><svg><use href="#i-download"/></svg>下载次日订单</a></div>
+        <section id="replace-compare">
+          <h2>查看换表影响</h2>
+          <p>先完成<a href="#quickstart">第一张订单表</a>。在 <b>工作台 → 可换表</b> 找到这个流程，点 <b>换表复用</b> 并选择次日 CSV。流程有多个文件节点时，选中要更新的那个。</p>
+          <figure><img loading="lazy" src="media/replace-sheet.webp" alt="换表影响中列出沿用的两个字段和待指定的销量"></figure>
+          <p>检查继续沿用的品名和成交价。成交价从 D 列移到 C 列。进入 <b>映射字段</b>，将销量改为 <b>D · 实销件数</b>。昨天 C4 的修正留在旧表。</p>
+        </section>
+        <section id="replace-result">
+          <h2>检查新结果</h2>
+          <p>点 <b>预览数据 → 应用到节点</b>。这一步会保存整份当前草稿，包括其他尚未保存的改动。试运行后，5 笔订单汇总为苹果 700 元、香蕉 474 元、甜橙 88 元，合计 <b>1,262 元</b>。</p>
+          <figure><img loading="lazy" src="media/replace-result.webp" alt="次日订单按商品汇总，新增甜橙，合计三行"></figure>
+        </section>
+        <section id="replace-shared">
+          <h2>先处理共用文件</h2>
+          <p>在 <b>文件资产</b> 点引用数量，展开自己有权查看的草稿和保留版本。只改一个流程时，选 <b>另存为新文件 → 在草稿中换文件</b>，给它独立的文件编号。</p>
+          <figure><img loading="lazy" src="media/file-refs.webp" alt="一个文件同时被草稿和已发布版本直接引用"></figure>
+          <aside><strong>覆盖会影响使用中的接口</strong><p>覆盖原文件会沿用原编号。引用这个编号的草稿、发布版本和定时任务下次运行时都可能读到新数据。引用列表仅反映可见的直接引用，操作前请与使用方确认。</p></aside>
+        </section>
+      </article>
+
+      <article id="editor">
+        <h1>操作画布和节点</h1>
+        <p class="lead">想知道一个数字为何变化，先看这一步接收了什么，再看它用什么参数把数据变成输出。</p>
+        <section id="editor-nav">
+          <h2>走一遍订单流程</h2>
+          <p>点画布上的节点或从右侧 <b>流程节点</b> 搜索。选中后在 <b>参数、输入、输出</b> 之间切换。需要对照两边的数据表时打开 <b>节点对照</b>。</p>
+          <figure><img loading="lazy" src="media/editor-output.webp" alt="流程画布和节点属性侧栏中的参数、输入、输出选项"></figure>
+          <div class="practice" id="node-lab">
+            <div class="nodes" role="group" aria-label="查看每个节点的输入输出">
+              <button data-node="0" aria-pressed="false">文件数据</button>
+              <button data-node="1" aria-pressed="true">计算销售额</button>
+              <button data-node="2" aria-pressed="false">按商品汇总</button>
+              <button data-node="3" aria-pressed="false">输出结果</button>
+            </div>
+            <dl aria-live="polite">
+              <dt>输入</dt><dd id="node-in">4 笔订单，每笔包含商品、销量和单价。</dd>
+              <dt>参数</dt><dd id="node-rule">销售额 = 销量 × 单价</dd>
+              <dt>输出</dt><dd id="node-out">4 笔订单，销售额依次为 420、160、210、300 元。</dd>
+            </dl>
+          </div>
+        </section>
+        <section id="editor-change">
+          <h2>在两步之间加处理</h2>
+          <ol>
+            <li>从节点面板选择需要的处理方式。调整连线，让数据先通过新节点再交给下游，避免留下多余的直连线。</li>
+            <li>在 <b>参数</b> 里选择字段、操作和目标列。计算销售额可以写 <code>销量 * 单价</code>。字段名要和上一步的输出完全一致。</li>
+            <li>点 <b>试运行</b>。从第一个与预期不符的节点检查输入行数和输出字段，必要时点上游节点继续回看。</li>
+          </ol>
+          <h3>常用步骤的参数</h3>
+          <table><thead><tr><th>步骤</th><th>操作</th></tr></thead><tbody>
+            <tr><td>映射字段</td><td>先添加字段，选择原字段、输出名称和类型。只输出已列出的字段，要保留其余列可先添加全部字段。</td></tr>
+            <tr><td>筛选行</td><td>添加条件或表达式。多项条件需要同时满足。</td></tr>
+            <tr><td>计算一列</td><td>添加计算列，填写输出名称和表达式。可直接插入字段或函数。</td></tr>
+            <tr><td>排序</td><td>添加排序字段，逐项选择升序或降序。多项按列表顺序生效。</td></tr>
+          </tbody></table>
+          <figure><img loading="lazy" src="media/editor-params.webp" alt="在字段计算表单中编辑单件成本，保留 JSON 切换入口"></figure>
+          <p>列表值或 <code>in</code>、<code>not_in</code> 这类复杂筛选可用 <b>JSON</b> 编辑。作为计算变量的字段名若包含空格或特殊符号，请先映射成简单的名字。</p>
+          <p>试运行会先保存草稿。在结果栏点 <b>收起试运行结果</b>（减号），仍可在节点的输入和输出中查看字段。点工具栏 <b>查看结果</b> 恢复。修改参数后，之前的输出只代表当时的配置，重新试运行才会更新结果。</p>
+        </section>
+        <section id="editor-detail">
+          <h2>从汇总回看明细</h2>
+          <p>选择 <b>按商品汇总</b>，在 <b>节点对照</b> 中点击 630 所在行。左侧收窄为苹果的两笔输入，右侧仍保留各商品的汇总。点 <b>显示全部输入</b> 可取消选择。</p>
+          <figure><img loading="lazy" src="media/order-detail.webp" alt="节点对照中从苹果 630 元找到两笔输入"></figure>
+          <p>这项操作需要单路分组和完整的分组字段。若面板标有样本范围，只能核对已返回的行。在合并节点请分开查看各个输入。失败节点的处理见<a href="#errors">从报错定位原表</a>。</p>
+        </section>
+        <section id="editor-mobile">
+          <h2>用手机查看画布</h2>
+          <p>在手机浏览器里打开流程，单指拖动画布，双指缩放，点节点查看配置。要移动节点、调整连线或发布，请在电脑上打开同一份流程。</p>
+          <p>文件节点可从 <b>换表复用</b> 进入向导。若流程只使用已映射的表格、数据处理和输出节点，可直接点 <b>试运行</b>。如果电脑端刚改过草稿，请先重新加载，再核对文件和计算规则。</p>
+        </section>
+      </article>
+
+      <article id="sources">
+        <h1>连接数据库</h1>
+        <p class="lead">如果订单已经在数据库里，可以直接从一条查询开始，再接入和表格流程相同的计算与汇总。</p>
+        <section id="sources-add">
+          <h2>创建可用的连接</h2>
+          <p>打开 <b>数据源</b>，在正确的个人或组织空间新建连接。选择数据库类型，填写服务地址、端口、数据库名和有权读取目标表的账号。保存后用 <b>测试连接</b> 确认后端能够连到数据库。</p>
+          <figure><img loading="lazy" src="media/sources.webp" alt="工作区数据源列表和浏览、编辑、连接状态"></figure>
+          <p>DataSail 后端负责读取数据库。容器中的 <code>localhost</code> 指向容器自身。团队部署时，请用后端可以访问的服务地址。</p>
+        </section>
+        <section id="sources-select">
+          <h2>选择需要的字段</h2>
+          <p>在画布添加 <b>数据查询</b>，选中连接，按实际表结构填写只读查询。下面假设订单表叫 <code>orders</code>，按商品、件数和成交价三列读取。</p>
+          <pre><code>SELECT product, quantity, unit_price
+FROM orders
+WHERE quantity &gt; 0</code></pre>
+          <p>在后面接字段映射，把三列分别命名为商品、销量和单价。确认销量与单价是数字，再接<a href="#editor-change">销售额计算</a>。试运行前按日期或主键缩小数据范围。</p>
+        </section>
+        <section id="sources-share">
+          <h2>修改共用连接</h2>
+          <p>更换地址或账号之前确认依赖该连接的流程。如果要单独迁移一个流程，可以复制数据源，在草稿里切换到新连接，核对结果后再发布。截图和分享配置时请隐藏连接凭据。</p>
+        </section>
+      </article>
+
+      <article id="forms">
+        <h1>用表单收集补货需求</h1>
+        <p class="lead">让门店直接提交商品和补货数量，后续流程可以读取回复，继续按门店或商品汇总。</p>
+        <section id="forms-design">
+          <h2>设计和发布</h2>
+          <p>在 <b>收集</b> 中创建表单。用选择题统一门店和商品名称，用数字字段记录补货数量，再加送达时段。发布前从填写者的视角核对必填项和可选值。</p>
+          <figure><img loading="lazy" src="media/form-builder.webp" alt="门店补货表单的题目编辑与预览"></figure>
+          <p>确认填写范围与审批设置，发布后把填写入口发给相应的门店。对外收集时仅保留业务需要的字段。</p>
+        </section>
+        <section id="forms-answers">
+          <h2>查看回复和统计</h2>
+          <p>在表单的回复页展开 <b>统计图表</b>，查看商品、数量和送达时段的分布。要逐笔核对，可以查看回复明细或导出 CSV。</p>
+          <figure><img loading="lazy" src="media/form-analytics.webp" alt="门店补货表单中的回复统计图表"></figure>
+        </section>
+        <section id="forms-flow">
+          <h2>接入画布</h2>
+          <p>添加 <b>表单数据</b> 节点，选择对应表单。第一次可从全量回复开始，确认输出字段与行数。需要每日补货清单时，再配置最近或增量范围，检查重复提交和审批状态对结果的影响。</p>
+        </section>
+      </article>
+
+      <article id="publish">
+        <h1>版本与开放 API</h1>
+        <p class="lead">确认汇总结果后，给调用方一条带版本号的地址。次日换表或修改算法时，先判断哪些变化会影响正在使用的接口。</p>
+        <section id="publish-scope">
+          <h2>区分草稿和发布版本</h2>
+          <table><thead><tr><th>操作</th><th>会发生什么</th></tr></thead>
+            <tbody>
+              <tr><td>保存、试运行</td><td>更新草稿，继续使用原来的发布地址。</td></tr>
+              <tr><td>恢复到草稿</td><td>用历史定义覆盖当前草稿，保留发布历史。</td></tr>
+              <tr><td>发布</td><td>生成一个新版本和对应的调用地址。</td></tr>
+              <tr><td>回滚并发布</td><td>覆盖草稿并生成新的发布版本。</td></tr>
+            </tbody>
+          </table>
+          <figure><img loading="lazy" src="media/versions.webp" alt="流程的版本历史和可用操作"></figure>
+          <p>两个人同时编辑时，如果另一人先保存了新草稿，编辑器会暂停当前保存、试运行或发布。点 <b>草稿已变更 · 查看最新</b>，在新标签页对照差异。先保留本页的修改，再决定怎样合并。只读成员可以查看有权访问的原表，无法把修正写回草稿。</p>
+          <aside><strong>版本固定主流程的定义</strong><p>数据库和文件在运行时读取。<a href="#replace-shared">覆盖原文件</a>会影响引用它的旧版本。子流程节点目前读取目标流程的草稿，修改子流程前请核对父流程。</p></aside>
+        </section>
+        <section id="publish-key">
+          <h2>取得调用地址和密钥</h2>
+          <ol>
+            <li>在画布点 <b>发布</b>，确认并复制显示的地址，例如以 <code>/api/open/流程编号/v1</code> 结尾的链接。</li>
+            <li>从主界面进入 <b>API Key</b>，填写用途，在 <b>单个流程</b> 下选中刚发布的流程，点 <b>创建 Key</b>。立即妥善保存显示的密钥。</li>
+            <li>将地址和密钥放入当前终端的环境变量 <code>FLOW_URL</code> 和 <code>FLOW_KEY</code>。请勿在文档、截图或仓库中公开密钥。</li>
+          </ol>
+        </section>
+        <section id="publish-call">
+          <h2>在 PowerShell 读取销售额</h2>
+          <p>首日订单示例没有额外入参。以下命令用空对象运行流程并读取记录。对带参数的流程，按发布页面要求填写请求体。</p>
+          <pre><code>$headers = @{ 'X-API-Key' = $env:FLOW_KEY }
+$result = Invoke-RestMethod -Uri $env:FLOW_URL -Method Post -Headers $headers -ContentType 'application/json' -Body '{}'
+$result.result.records</code></pre>
+          <p>切换版本时，把新地址交给调用方并核对<a href="#monitor">开放接口运行记录</a>。历史版本可能受保留数量限制，清理前确认旧地址和定时任务都已迁移。</p>
+        </section>
+      </article>
+
+      <article id="monitor">
+        <h1>监控运行记录</h1>
+        <p class="lead">发现某天订单少了一笔，先找到对应时间、版本和来源的那次运行，再查看当时的输入和结果。</p>
+        <section id="monitor-range">
+          <h2>锁定时间和流程</h2>
+          <p>从工作台点最近的一次运行，或打开 <b>监控</b>。选择起止日期，按上海时间包含首尾两天，最多连续 90 天。点击流程名、来源或失败节点，可查看对应的运行历史。</p>
+          <figure><img loading="lazy" src="media/monitor-window.webp" alt="从监控日期范围、流程和失败节点查找运行记录"></figure>
+          <p>总览、历史和 CSV 导出共用日期范围。在历史列表里增加的筛选只影响列表和导出。先区分试运行、开放接口和定时任务，再对比相同版本的结果。</p>
+        </section>
+        <section id="monitor-detail">
+          <h2>检查一次失败</h2>
+          <p>打开详情，核对提交时间、状态、用时和可见参数。展开 <b>节点结果</b>，从最先报错的节点往上看。若定位按钮带有 C4 这样的坐标，打开画布后可进一步<a href="#errors-open">查看原表</a>。</p>
+          <figure><img loading="lazy" src="media/run-location.webp" alt="运行详情中失败节点的错误和原表坐标"></figure>
+          <p>历史快照有容量限制。某些大结果只保留节点行数、字段或摘要。只看到预览时，请勿把画面中的行数当作完整输出。</p>
+        </section>
+        <section id="monitor-rerun">
+          <h2>取消或重新运行</h2>
+          <p>运行中可从详情发起取消。执行器在处理步骤之间或分批读取时检查取消请求，已发出的外部操作可能仍需等待结束。取消不会撤回已经完成的外部写入。</p>
+          <p><b>重新运行</b> 会利用已保存的参数快照执行最新发布版本。要看修改中的草稿，请回画布点 <b>试运行</b>。涉及写入或发送通知时先确认重复执行的影响。</p>
+        </section>
+      </article>
+
+      <article id="schedules">
+        <h1>设置定时任务</h1>
+        <p class="lead">让已发布的订单流程每天早晨自动运行。先确认部署中已启动 Redis、任务执行器和调度服务。单独的本机预览和便携包不包含这些后台服务。</p>
+        <section id="schedules-create">
+          <h2>指定版本和时间</h2>
+          <ol>
+            <li>进入 <b>定时任务</b>，新建任务。选择已发布的流程及版本，使用能够区分门店和时段的任务名称。</li>
+            <li>选择运行时区。上海时间每天早上八点可用 <code>Asia/Shanghai</code> 和 <code>0 8 * * *</code>。检查下次执行时间和运行参数。</li>
+            <li>确认后启用。可用 <b>跳过下次</b> 临时略过一次，也能暂停任务。手动 <b>立即运行</b> 会真实执行流程。</li>
+          </ol>
+          <figure><img loading="lazy" src="media/schedules.webp" alt="定时任务的流程版本、下次运行时间与状态"></figure>
+        </section>
+        <section id="schedules-history">
+          <h2>区分同一流程的多个任务</h2>
+          <p>例如同一流程分别在上午和晚上运行。点早班任务的 <b>历史</b>，只看属于早班的记录。旧数据如果没有记录任务编号，请去 <b>监控 → 运行历史</b> 按流程和日期查找。</p>
+          <p>发布新版本后，请核对每个定时任务使用的版本。连续失败触发自动暂停时，先处理失败原因，再手动启用。调度进程意外退出后，请核查当次历史，再决定是否补跑。</p>
+        </section>
+      </article>
+
+      <article id="faq">
+        <h1>常见问题</h1>
+        <p class="lead">先确认当前空间、文件和版本。下面是最容易混淆的几个位置。</p>
+        <section id="faq-files">
+          <h2>文件与数据</h2>
+          <h3>预览前几行正常，为什么仍有错误？</h3>
+          <p>预览只显示样本。清单检查整张表的已选字段。重置筛选并<a href="#batch-list">下载全部问题</a>，按原表位置逐项核对。</p>
+          <h3>下载原文件时为什么又看见「待确认」？</h3>
+          <p>单格和批量修正都随流程配置保存。下载原文件仍会拿到上传时的内容。要拿处理后的数据，在画布里试运行后点 <b>下载 CSV</b>，并确认输出节点返回的是明细还是汇总。</p>
+          <h3>行号为什么和输入序号不同？</h3>
+          <p>原表坐标计入表头和空行。筛选、排序和合并会改变当前节点的输入顺序。请以文件、工作表和单元格一起核对，见<a href="#errors-sort">排序前后对照</a>。</p>
+        </section>
+        <section id="faq-work">
+          <h2>画布与协作</h2>
+          <h3>怎样找到原来的功能？</h3>
+          <p>展开 <b>全部导航</b>，或使用顶栏搜索，按流程名、编号或标签查找。画布内可用 <kbd>F2</kbd> 搜索节点。节点字段、接口和部署细节在 <b>全部导航 → 资料与记录 → 技术参考</b> 中。</p>
+          <h3>为什么换了工作区找不到表格？</h3>
+          <p>核对当前账号、个人空间或所在组织。若文件已移动或权限有变，请联系拥有该文件的成员。不要把团队数据复制到个人空间来替代授权。</p>
+          <h3>草稿运行成功，为什么外部结果不同？</h3>
+          <p>对比调用地址里的版本号、调用参数和运行时间。发布版本的主流程与草稿可能不同。使用中的数据库、共用文件和子流程也会改变，详见<a href="#publish-scope">版本范围</a>。</p>
+        </section>
+        <section id="faq-samples">
+          <h2>示例文件</h2>
+          <ul class="samples">
+            <li><a href="media/store-orders.csv" download>首日订单</a>　修正 C4 并核对 630 元</li>
+            <li><a href="media/store-orders-issues.csv" download>多处异常订单</a>　只改两笔未标价的苹果</li>
+            <li><a href="media/store-orders-zero.csv" download>零销量订单</a>　从计算失败回到原表</li>
+            <li><a href="media/store-orders-next.csv" download>次日订单</a>　指定新列并复用昨天的计算</li>
+          </ul>
+        </section>
+      </article>
+      <nav id="adjacent" aria-label="相邻章节"></nav>
+    </main>
+    <aside id="outline">
+      <h2>本页内容</h2>
+      <nav aria-label="本页内容" id="outline-list"></nav>
+      <a href="#content" id="to-top">回到顶部 ↑</a>
+    </aside>
+  </div>
+  <dialog id="search" aria-label="搜索文档">
+    <form method="dialog" role="search">
+      <svg><use href="#i-search"/></svg>
+      <input id="query" type="search" placeholder="搜索章节、操作或字段" aria-label="搜索章节、操作或字段" autocomplete="off" autofocus>
+      <button class="icon" aria-label="关闭搜索"><svg><use href="#i-close"/></svg></button>
+    </form>
+    <div id="options" aria-label="匹配章节"></div>
+  </dialog>
+  <dialog id="lightbox" aria-label="查看界面原图">
+    <form method="dialog"><p></p><button class="icon" aria-label="关闭大图"><svg><use href="#i-close"/></svg></button></form>
+    <div class="viewer"><img alt=""></div>
+  </dialog>
+</body>
+</html>

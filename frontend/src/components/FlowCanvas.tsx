@@ -17,10 +17,11 @@ import FlowNodeCard, { nodeAccent } from './FlowNodeCard'
 import ConvertNodeMenu from './ConvertNodeMenu'
 import { FlowNodeActionsContext } from './flowNodeActions'
 import type { FlowNodeActions } from './flowNodeActions'
-import { CustomControls, FirstRunHint, HoverPreview, NodeSearchBar, ShortcutTable } from './FlowCanvasOverlays'
+import { CustomControls, HoverPreview, NodeSearchBar, ShortcutTable } from './FlowCanvasOverlays'
 import { capsuleClass } from './EmptyState'
 import NodePalette from './NodePalette'
 import PropertyPanel from './PropertyPanel'
+import { useMediaQuery } from '../lib/mobile'
 import { resultFullscreenActive } from './ResultFullscreen'
 import { conditionEdgeProps, convertNodeConfig, convertNodeLabel, dslToRf, newId, rfToDsl } from '../lib/dsl'
 import { PALETTE_STEP_MIME, paletteNodeData } from '../lib/paletteSteps'
@@ -280,6 +281,10 @@ function inferNodeFields(id: string, nodes: Node[], edges: Edge[], seen: Set<str
       return (cfg.params ?? []).map((p: any) => p.name)
     case 'constant':
       return cfg.fields ?? []
+    case 'excel_source':
+      return Array.isArray(cfg.import_spec?.columns)
+        ? cfg.import_spec.columns.map((col: any) => col?.target).filter((name: unknown) => typeof name === 'string' && name)
+        : null
     case 'csv_source': {
       const first = (cfg.csv_text ?? '').split('\n').find((l: string) => l.trim())
       if (!first) return []
@@ -301,10 +306,12 @@ function inferNodeFields(id: string, nodes: Node[], edges: Edge[], seen: Set<str
       return upstream()
     case 'transform': {
       const op = cfg.operation
-      if (op === 'map') return (cfg.fields ?? []).map((f: any) => f.as || f.field).filter(Boolean)
+      if (op === 'map') return cfg.fields?.length
+        ? cfg.fields.map((f: any) => f.as || f.as_ || f.field).filter(Boolean)
+        : upstream()
       if (op === 'aggregate')
         return [...(cfg.group_by ?? []), ...(cfg.aggregations ?? []).map((a: any) => a.as || `${a.func}_${a.field}`)]
-      if (op === 'compute') return [...upstream(), ...(cfg.expressions ?? []).map((e: any) => e.as).filter(Boolean)]
+      if (op === 'compute') return [...new Set([...upstream(), ...(cfg.expressions ?? []).map((e: any) => e.as || e.as_).filter(Boolean)])]
       return upstream() // filter / dedup / sort / limit 透传
     }
     case 'script':
@@ -314,7 +321,7 @@ function inferNodeFields(id: string, nodes: Node[], edges: Edge[], seen: Set<str
     case 'output':
       return upstream()
     default:
-      return null // sql_source / http_source / excel_source / note：无法静态得知
+      return null // sql_source / http_source / note：无法静态得知
   }
 }
 
@@ -498,6 +505,7 @@ interface Props {
   flowId?: number
   /** Run 13：最近一次试运行结果（节点着色 + 悬浮数据预览 + 连线动画） */
   runResult?: DebugResult | null
+  resultPanelVisible?: boolean
   /** 节点 id → 显示名（着色悬浮提示用） */
   nodeLabelById?: Record<string, string>
   /** P0-3：父组件每次打开/加载流程时 +1，触发一次「视口策略」：记忆视口 > 1:1 居中开始节点 */
@@ -506,6 +514,9 @@ interface Props {
   debugOutputs?: Record<string, { schema: { name: string; type: string }[]; records: any[] }>
   /** K2：失败节点「AI 分析」回调（nodeId, runError）——由编辑器打开分析弹窗 */
   onExplainError?: (nodeId: string, error: string) => void
+  resultChanged?: boolean
+  onInspectNode?: (id: string) => void
+  onRun?: () => void
   /** Run25-B：沉浸式全屏编辑——隐藏左侧节点库与右侧属性面板（仅画布最大化；开关状态保留，退出后原样恢复） */
   immersive?: boolean
   /** Run33-E：试运行执行中（true=显示运行遮罩/进度条；false=清空运行态动画回归结果着色） */
@@ -620,10 +631,14 @@ export default function FlowCanvas({
   flows = [],
   flowId,
   runResult,
+  resultPanelVisible = !!runResult,
   debugOutputs,
   nodeLabelById,
   focusEpoch = 0,
   onExplainError,
+  resultChanged = false,
+  onInspectNode,
+  onRun,
   immersive = false,
   runActive = false,
   liveNodeStatus,
@@ -635,9 +650,12 @@ export default function FlowCanvas({
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [selected, setSelected] = useState<{ kind: 'node' | 'edge' | 'group'; id: string } | null>(null)
   /* Run33-D：左右面板开合三态机（open/closing/closed，含宽度过渡与内容渐隐；isOpen 供功能区开关态） */
-  const palette = useSidePanel(true)
-  // 结果占据右侧空间时先收起空属性栏，保留用户在编辑时的面板状态。
-  const showingResult = !!runResult && !immersive
+  // 调试结果、节点属性和节点库不应同时挤占小屏画布。关闭结果后还原编辑时的开合状态。
+  const showingResult = !!runResult && resultPanelVisible && !immersive
+  const compact = useMediaQuery('(max-width: 1535px)')
+  const editorPalette = useSidePanel(true)
+  const resultPalette = useSidePanel(false)
+  const palette = showingResult && compact ? resultPalette : editorPalette
   const editorPanel = useSidePanel(true)
   const resultPanel = useSidePanel(false)
   const panel = showingResult ? resultPanel : editorPanel
@@ -691,10 +709,6 @@ export default function FlowCanvas({
   const viewport = useViewport()
   const resultCanvasWidth = useStore((state) => showingResult ? state.width : 0)
 
-  useEffect(() => {
-    if (showingResult && selected) openPanel()
-  }, [showingResult, selected, openPanel])
-
   // 等结果面板完成布局再适配。关闭面板时恢复之前的视口，用户主动平移或缩放则保留新视口。
   const beforeResult = useRef<Viewport | null>(null)
   const movedDuringResult = useRef(false)
@@ -708,22 +722,22 @@ export default function FlowCanvas({
       return
     }
     const zoom = getCanvasZoom()
-    if (!resultCanvasWidth || selected || zoom === '50' || zoom === '100') return
+    if (!resultCanvasWidth || (selected && panelOpen) || zoom === '50' || zoom === '100') return
     const frame = requestAnimationFrame(() => {
       if (movedDuringResult.current) return
       beforeResult.current ??= getViewport()
       void fitView({ minZoom: FIT_MIN_ZOOM, maxZoom: 1, padding: FIT_PADDING, duration: 0 })
     })
     return () => cancelAnimationFrame(frame)
-  }, [showingResult, resultCanvasWidth, selected, fitView, setViewport, getViewport])
+  }, [showingResult, resultCanvasWidth, selected, panelOpen, fitView, setViewport, getViewport])
 
   /* C6：最近一次试运行结果缓存的节点 schema（node_id → 字段列表），供属性面板 transform 字段选择器使用 */
   const schemasByNode = useMemo(() => {
-    if (!runResult?.node_outputs) return undefined
+    if (resultChanged || !runResult?.node_outputs) return undefined
     const m: Record<string, { name: string; type: string }[]> = {}
     for (const [nid, out] of Object.entries(runResult.node_outputs)) m[nid] = out.schema ?? []
     return m
-  }, [runResult])
+  }, [runResult, resultChanged])
 
   // 最新 nodes/edges 的 ref：事件处理器（如快速连点节点库）总能拿到最新值
   const nodesRef = useRef(nodes)
@@ -887,7 +901,7 @@ export default function FlowCanvas({
     setNodes((prev) =>
       prev.map((n) => {
         const d = n.data as RFNodeData
-        const out = runResultOn ? debugOutputs?.[n.id] : undefined
+        const out = runResultOn && !resultChanged ? debugOutputs?.[n.id] : undefined
         if (out && d.debug !== out) return { ...n, data: { ...d, debug: out } }
         if (!out && d.debug !== undefined) {
           const { debug: _drop, ...rest } = d
@@ -896,7 +910,7 @@ export default function FlowCanvas({
         return n
       })
     )
-  }, [debugOutputs, runResultOn, setNodes])
+  }, [debugOutputs, runResultOn, resultChanged, setNodes])
 
 
   /** C5：分组变化 → 更新状态 + 随 DSL 持久化（emit 的升级版，groups 显式传入） */
@@ -923,7 +937,7 @@ export default function FlowCanvas({
    * runResultOn=false（用户关闭「试运行结果」叠加）时等同于无结果：清掉着色与动画。
    */
   useEffect(() => {
-    if (!runResult || !runResultOn) {
+    if (!runResult || !runResultOn || resultChanged) {
       // 关闭试运行结果：清掉着色与动画
       setNodes((ns) =>
         ns.map((n) => ({
@@ -963,7 +977,7 @@ export default function FlowCanvas({
         }
       })
     )
-  }, [runResult, runResultOn, onExplainErrorProp, setNodes, setEdges])
+  }, [runResult, runResultOn, resultChanged, onExplainErrorProp, setNodes, setEdges])
 
   /* ---------- Run33-E：试运行执行中画布反馈 ----------
    * 1) 运行开始（false→true）：清掉旧结果着色与连线动画，让位给实时进度；
@@ -1236,15 +1250,16 @@ export default function FlowCanvas({
   }, [])
 
   const onNodeClick = useCallback((e: React.MouseEvent, node: Node) => {
-    // 阻止冒泡到画布 onClick（否则选中会被立即清除）
     e.stopPropagation()
     setSelected({ kind: 'node', id: node.id })
-  }, [])
+    openPanel()
+  }, [openPanel])
 
   const onEdgeClick = useCallback((e: React.MouseEvent, edge: Edge) => {
     e.stopPropagation()
     setSelected({ kind: 'edge', id: edge.id })
-  }, [])
+    openPanel()
+  }, [openPanel])
 
   const onPaneClick = useCallback(() => setSelected(null), [])
 
@@ -1279,6 +1294,7 @@ export default function FlowCanvas({
       const { id } = (e as CustomEvent).detail as { id: string }
       const node = nodesRef.current.find((n) => n.id === id)
       if (!node) return
+      openPanel()
       focusNode(node)
       // 打点驱动动画重启：data.flash 换成新时间戳 → 卡片以 key 重挂载 → CSS 动画重新播放
       const flash = Date.now()
@@ -1295,7 +1311,7 @@ export default function FlowCanvas({
     }
     window.addEventListener('datasail:select-node', handler)
     return () => window.removeEventListener('datasail:select-node', handler)
-  }, [focusNode, setNodes])
+  }, [focusNode, openPanel, setNodes])
 
   // 拖动开始：先把当前位置入撤销栈（Undo 可回到拖动前位置）；
   // 记录全量节点起始位置供分组偏移同步（onNodeDragStart 的 nodes 参数只含被拖/选中节点，不能用）
@@ -1424,8 +1440,8 @@ export default function FlowCanvas({
     const upIds = edges.filter((e) => e.target === selectedNode.id).map((e) => e.source)
     const fields = new Set<string>()
     for (const id of upIds) {
-      const df = runResult?.node_outputs?.[id]
-      if (df?.schema) {
+      const df = !resultChanged ? runResult?.node_outputs?.[id] : undefined
+      if (df?.schema?.length) {
         for (const c of df.schema) fields.add(c.name)
         continue
       }
@@ -1433,14 +1449,15 @@ export default function FlowCanvas({
       if (inferred) for (const f of inferred) fields.add(f)
     }
     return [...fields]
-  }, [selectedNode, edges, nodes, runResult])
+  }, [selectedNode, edges, nodes, runResult, resultChanged])
 
   /* Run40-A：选中节点最近一次试运行的失败信息（脚本节点编辑器红框 + 行号提示用） */
   const selectedNodeError = useMemo(() => {
-    if (!selectedNode || !runResult) return undefined
-    if (runResult.node_status?.[selectedNode.id] !== 'error') return undefined
-    return runResult.node_errors?.[selectedNode.id]
-  }, [selectedNode, runResult])
+    if (!selectedNode || !runResult || resultChanged) return undefined
+    const frame = runResult.node_outputs?.[selectedNode.id]
+    if (runResult.node_status?.[selectedNode.id] !== 'error' && frame?.status !== 'error') return undefined
+    return runResult.node_errors?.[selectedNode.id] || frame?.error || frame?.issue?.message || '节点运行失败'
+  }, [selectedNode, runResult, resultChanged])
 
   // 面板修改 → 同步画布 + DSL（用闭包取最新值，避免在 setState updater 内触发父组件更新）
   const updateNode = useCallback(
@@ -2527,6 +2544,7 @@ export default function FlowCanvas({
     (nid: string) => {
       const n = nodesRef.current.find((x) => x.id === nid)
       if (!n) return
+      openPanel()
       setSelected({ kind: 'node', id: nid })
       setNodes((ns) => ns.map((x) => ({ ...x, selected: x.id === nid })))
       setCenter(n.position.x + 95, n.position.y + 40, { zoom: Math.max(getZoom() || 1, 1), duration: 300 })
@@ -2543,7 +2561,7 @@ export default function FlowCanvas({
         )
       }, 1000)
     },
-    [setCenter, getZoom, setNodes]
+    [setCenter, getZoom, setNodes, openPanel]
   )
 
   /* H1：⌘K 命令面板动作——「定位节点」（复用 focusNodeById 选中+居中+闪烁）与「适应画布」 */
@@ -2754,7 +2772,7 @@ export default function FlowCanvas({
                 <svg width="10" height="10" viewBox="0 0 8 8" fill="none" className="transition-transform duration-150 group-hover:scale-110 group-active:scale-90">
                   <path d="M3 1l3 3-3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
-                <span className="text-[9px] [writing-mode:vertical-lr] tracking-widest">节点库</span>
+                <span className="text-xs [writing-mode:vertical-lr] tracking-widest">节点库</span>
               </button>
             ) : (
               <div className={`h-full${palette.phase === 'open' ? ' ds-fade-in' : ' ds-fade-out'}`}>
@@ -2780,10 +2798,12 @@ export default function FlowCanvas({
       {/* 画布 */}
       <div
         className={`ds-flow-canvas relative min-w-0 flex-1${branchLabelsOn ? '' : ' ds-hide-branch-labels'}${reconnecting ? ' ds-reconnecting' : ''}`}
-        onClick={onPaneClick}
-        onDoubleClick={onPaneDoubleClick}
+        onDoubleClick={event => {
+          if ((event.target as Element).classList.contains('react-flow__pane')) onPaneDoubleClick()
+        }}
       >
         <ReactFlow
+          onPaneClick={onPaneClick}
           nodes={nodes}
           edges={edges}
           onNodesChange={onNodesChange}
@@ -2866,8 +2886,7 @@ export default function FlowCanvas({
               autoCollapse={controlsAutoCollapse}
             />
           </div>
-          {/* H4：首次进入操作提示（localStorage ds_canvas_hint_seen，7s 自动消失 + 不再提示勾选） */}
-          <FirstRunHint />
+
           {/* Run20-A：拖动对齐辅助线（ViewportPortal 渲染进视口变换层——画布坐标直用；
               1/zoom 反缩放保证任何缩放级别下都是 1 物理像素细线） */}
           {guideLines.length > 0 && (
@@ -3016,7 +3035,7 @@ export default function FlowCanvas({
         {/* 画布纯色（用户偏好：不要渐变色；原 vignette 已移除） */}
 
         {/* Run 13：节点悬浮数据预览（hover 显示前 5 行；关闭「试运行结果」叠加时不显示） */}
-        {runResultOn && hoverNode && runResult?.node_outputs?.[hoverNode.id] && (
+        {runResultOn && !resultChanged && hoverNode && runResult?.node_outputs?.[hoverNode.id] && (
           <HoverPreview
             data={runResult.node_outputs[hoverNode.id]}
             label={nodeLabelById?.[hoverNode.id] ?? hoverNode.id}
@@ -3404,29 +3423,20 @@ export default function FlowCanvas({
                     <path d="M4 17 L10 7 L15 13 L20 5" stroke="var(--text-info)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
                 </div>
-                <div className="text-sm font-semibold text-[var(--text)]">从左侧节点库拖入「数据查询」开始你的第一条数据流</div>
-                <div className="mt-1.5 text-xs leading-relaxed text-[var(--text-3)]">
-                  从左侧节点库开始你的第一条数据流：点击或拖入「数据查询」连接外部数据库；也可以先用「常量数据」快速试跑，不用建数据源。
-                </div>
+                <h2 className="text-base font-semibold text-[var(--text)]">新建数据流程</h2>
                 <div className="mt-4 space-y-2.5">
                   <button
                     onClick={() => window.dispatchEvent(new CustomEvent('datasail:apply-template', { detail: 'query-filter-output' }))}
-                    className="w-full rounded-lg bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white shadow-[var(--shadow-glow)] transition-all hover:bg-[var(--accent-hover)] active:scale-[0.98]"
+                    className="w-full rounded-lg bg-[var(--accent)] px-3 py-2 text-[13px] font-semibold text-white shadow-[var(--shadow-glow)] transition-all hover:bg-[var(--accent-hover)] active:scale-[0.98]"
                   >
-                    使用示例模板（查询 → 过滤 → 输出）
+                    查询 → 过滤 → 输出
                   </button>
-                  <p className="text-[10px] leading-relaxed text-[var(--text-3)]">
-                    生成 4 节点骨架：开始 → 数据查询 → 数据转换 → 输出，选好数据源即可运行
-                  </p>
                   <button
                     onClick={() => window.dispatchEvent(new CustomEvent('datasail:apply-template', { detail: 'constant-output' }))}
-                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg2)] px-3 py-2 text-xs font-medium text-[var(--text)] transition-all hover:border-[var(--border-strong)] hover:bg-[var(--bg3)] active:scale-[0.98]"
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg2)] px-3 py-2 text-[13px] font-medium text-[var(--text)] transition-all hover:border-[var(--border-strong)] hover:bg-[var(--bg3)] active:scale-[0.98]"
                   >
-                    常量数据演示
+                    常量数据 → 输出
                   </button>
-                  <p className="text-[10px] leading-relaxed text-[var(--text-3)]">
-                    2 节点：常量数据 → 输出，无需任何数据源即可立即试跑
-                  </p>
                 </div>
                 {/* M7：模板胶囊行（小入口，样式复用 EmptyState capsuleClass；事件由 FlowEditorPage 统一处理） */}
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 border-t border-[var(--border)] pt-3">
@@ -3532,9 +3542,9 @@ export default function FlowCanvas({
           </div>
         )}
 
-        {/* 画布悬浮信息（只保留节点/连线计数与多选/复制提示） */}
-        <div className="pointer-events-none absolute right-3 top-3 z-10 rounded-md border border-[var(--border)] bg-[var(--bg1)]/90 px-2.5 py-1.5 text-[10px] text-[var(--text-2)] shadow-lg backdrop-blur">
-          {nodeCount} 节点 · {edgeCount} 连线 · 左键框选多选 · Ctrl+C/V/D 复制粘贴 · 右键空白菜单
+        {/* 画布数据概览 */}
+        <div className="pointer-events-none absolute right-3 top-3 z-10 rounded-md border border-[var(--border)] bg-[var(--bg1)]/90 px-2.5 py-1.5 text-xs tabular-nums text-[var(--text-2)] shadow-lg backdrop-blur">
+          {nodeCount} 节点 · {edgeCount} 连线
         </div>
 
         {/* Run33-E：运行中画布反馈——顶部进度条 + 全画布淡色遮罩（pointer-events-none 不拦截交互；
@@ -3593,7 +3603,7 @@ export default function FlowCanvas({
                 <svg width="10" height="10" viewBox="0 0 8 8" fill="none" className="transition-transform duration-150 group-hover:scale-110 group-active:scale-90">
                   <path d="M5 1L2 4l3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
-                <span className="text-[9px] [writing-mode:vertical-lr] tracking-widest">属性</span>
+                <span className="text-xs [writing-mode:vertical-lr] tracking-widest">属性</span>
               </button>
             ) : (
               <div className={`h-full${panel.phase === 'open' ? ' ds-fade-in' : ' ds-fade-out'}`}>
@@ -3608,7 +3618,12 @@ export default function FlowCanvas({
                   fieldNotes={fieldNotes}
                   onOpenFieldNotes={onOpenFieldNotes}
                   upstreamFields={upstreamFields}
-
+                  result={runResult}
+                  resultChanged={resultChanged}
+                  onInspectNode={onInspectNode}
+                  onRun={onRun}
+                  onFocusNode={focusNodeById}
+                  inferFields={id => inferNodeFields(id, nodes, edges, new Set()) ?? []}
                   schemasByNode={schemasByNode}
                   flowId={flowId}
                   flows={flows}
@@ -3650,8 +3665,8 @@ export default function FlowCanvas({
               ))}
             </div>
             {groupModal.mode === 'create' && (
-              <div className="mt-2 text-[11px] leading-relaxed text-[var(--text-3)]">
-                将当前框选/多选的 {nodes.filter((n) => n.selected).length} 个节点放入该分组；组内拖动任意节点会整体移动。
+              <div className="mt-2 text-[13px] text-(--text-2)">
+                已选 {nodes.filter((n) => n.selected).length} 个节点
               </div>
             )}
             <div className="mt-4 flex justify-end gap-2">

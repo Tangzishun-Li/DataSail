@@ -28,9 +28,9 @@ import type { Flow, FlowDSL, ImportPreview } from '../types'
 
 /** 新建流程模板：空白（带开始节点）/ 查询→过滤→输出骨架 / 常量→输出演示 */
 const CREATE_TEMPLATES = [
-  { key: 'blank', label: '空白（带开始节点）', hint: '从零开始编排' },
-  { key: 'query-filter-output', label: '查询 → 过滤 → 输出', hint: '数据查询骨架' },
-  { key: 'constant-output', label: '常量数据演示', hint: '无需数据源，立即试跑' },
+  { key: 'blank', label: '空白（带开始节点）' },
+  { key: 'query-filter-output', label: '查询 → 过滤 → 输出' },
+  { key: 'constant-output', label: '常量数据演示' },
 ] as const
 type CreateTemplate = (typeof CREATE_TEMPLATES)[number]['key']
 
@@ -1427,9 +1427,6 @@ export default function FlowsPage() {
                 />
               </div>
             </div>
-            <div className="text-[11px] text-[var(--text-3)]">
-              {CREATE_TEMPLATES.find((t) => t.key === template)?.hint} — 创建后可继续拖入节点调整
-            </div>
             <div className="flex justify-end gap-2 border-t border-[var(--border)] pt-3">
               <button type="button" onClick={() => setCreating(false)} className="btn">
                 取消
@@ -1486,7 +1483,6 @@ export default function FlowsPage() {
           <EmptyState
             dataTestId="flows-empty"
             title="还没有流程"
-            description="导入 Excel 或 CSV，选好字段并保存流程。下次可以直接换表复用。"
             action={<ImportEntry />}
             secondaryAction={
               <div className="flex flex-wrap justify-center gap-2">
@@ -2157,7 +2153,7 @@ export default function FlowsPage() {
       {visible.length > pageSize && (
         <div className="mt-4 flex items-center justify-between text-xs text-[var(--text-3)]">
           <span>
-            共 {visible.length} 条 · 第 {page} / {totalPages} 页（每页 {pageSize} 条，可在「设置 → 偏好」调整）
+            共 {visible.length} 条 · 第 {page} / {totalPages} 页 · 每页 {pageSize} 条
           </span>
           <div className="flex items-center gap-2">
             <button className="btn px-2.5 py-1 text-[11px]" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>

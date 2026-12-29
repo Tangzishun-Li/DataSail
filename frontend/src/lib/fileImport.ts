@@ -37,6 +37,44 @@ export interface ImportConfig {
 
 export type LegacyImportConfig = Omit<ImportConfig, 'import_spec'> & { import_spec?: undefined }
 
+/** 试运行记录的原表坐标，与导入修正共用 1 基行、0 基列。 */
+export interface SourceCell {
+  source_node_id: string
+  file_id: number
+  sheet: string
+  revision: string
+  field: string
+  row: number
+  index: number
+}
+
+export interface ImportIssue extends ImportFix {
+  current: string
+  code: string
+  message: string
+}
+
+export type IssueFilter = { index?: number; code?: string; value?: string }
+export type IssueGroup = Pick<ImportIssue, 'index' | 'code' | 'message'> & { count: number }
+export type BatchRequest = IssueFilter & { index: number; replacement: string }
+export type BatchResult = {
+  count: number
+  rows: number[]
+  sample: (ImportFix & { current: string })[]
+  replacement: string
+}
+
+export interface PrepareRequest {
+  sheet: string
+  encoding: string
+  import_spec?: ImportSpec | null
+  issue_filter?: IssueFilter
+  issue_offset?: number
+  issue_limit?: number
+  focus?: Pick<SourceCell, 'row' | 'index' | 'revision'>
+  batch?: BatchRequest
+}
+
 export interface PreparedFile {
   sheet: string
   revision: string
@@ -46,8 +84,14 @@ export interface PreparedFile {
   skipped: number
   sample: { row: number; values: string[] }[]
   preview: { row: number; values: (string | number | boolean | null)[] }[]
-  issues: { row: number; index: number; value: string; message: string }[]
+  issues: ImportIssue[]
   issue_count: number
+  issue_groups?: IssueGroup[]
+  issue_filtered?: number
+  invalid_fixes?: Pick<ImportFix, 'row' | 'index'>[]
+  focus?: ImportIssue | null
+  focus_context?: { index: number; value: string }[]
+  batch?: BatchResult | null
   warnings: string[]
 }
 

@@ -138,55 +138,6 @@ export function CustomControls({
   )
 }
 
-/* ============ H4：首次进入操作提示（localStorage ds_canvas_hint_seen） ============
- * 挂载时若无标记 → 缩放控件上方气泡，7s 自动消失（不持久化，下次进入仍会提示）；
- * 勾选「不再提示」→ 写入 localStorage，此后不再出现。
- * 注：DataSail 缩放控件位于左下（AFFiNE 在右下），气泡锚定在缩放控件上方。 */
-export function FirstRunHint() {
-  const [visible, setVisible] = useState(() => {
-    try {
-      return !localStorage.getItem('ds_canvas_hint_seen')
-    } catch {
-      return false
-    }
-  })
-  useEffect(() => {
-    if (!visible) return
-    const t = window.setTimeout(() => setVisible(false), 7000)
-    return () => window.clearTimeout(t)
-  }, [visible])
-  const dismissForever = () => {
-    try {
-      localStorage.setItem('ds_canvas_hint_seen', '1')
-    } catch {
-      /* ignore */
-    }
-    setVisible(false)
-  }
-  if (!visible) return null
-  return (
-    <div
-      data-testid="ds-first-run-hint"
-      className="ds-pop motion-reduce:animate-none absolute bottom-56 left-3 z-20 w-[300px] rounded-lg border border-[var(--border-accent)] bg-[var(--bg1)]/95 p-3 shadow-[var(--shadow-md)] backdrop-blur"
-      style={{ '--dur': '180ms' } as CSSProperties}
-      onClick={(e) => e.stopPropagation()}
-    >
-      <div className="text-[11px] leading-relaxed text-[var(--text)]">
-        滚轮缩放 · 中/右键拖动平移 · Ctrl+滚轮缩放 · 双击节点聚焦
-      </div>
-      <label className="mt-2 flex w-fit cursor-pointer select-none items-center gap-1.5 text-[10px] text-[var(--text-3)] hover:text-[var(--text-2)]">
-        <input
-          type="checkbox"
-          className="h-3 w-3 accent-[var(--accent)]"
-          onChange={dismissForever}
-          aria-label="不再提示"
-        />
-        不再提示
-      </label>
-    </div>
-  )
-}
-
 /* ============ Run 13：节点悬浮数据预览（hover 显示前 5 行） ============ */
 export function HoverPreview({
   data,

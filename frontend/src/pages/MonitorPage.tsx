@@ -2241,10 +2241,7 @@ export default function MonitorPage() {
 
             {/* S2：最近运行（全部来源，点击行查看单次详情抽屉） */}
             <div className="card mt-4 p-4" data-testid="recent-runs">
-              <div className="mb-3 flex items-center justify-between">
-                <div className="text-[13px] font-medium text-[var(--text)]">最近运行（全部来源）</div>
-                <div className="text-[10px] text-[var(--text-3)]">点击行查看脱敏参数 / 响应预览 / 耗时</div>
-              </div>
+              <h2 className="mb-3 text-sm font-semibold text-(--text)">最近运行（全部来源）</h2>
               {recentError ? (
                 <div className="rounded-md border border-[var(--danger)]/40 p-3 text-[12px] text-[var(--text-danger)]">
                   最近运行加载失败：{recentError}

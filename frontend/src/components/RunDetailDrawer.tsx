@@ -6,6 +6,7 @@ import { LoadError, SkeletonBlock } from './Skeleton'
 import ResultTable from './ResultTable'
 import { aiApi, ApiError, flowApi, runsApi } from '../api/client'
 import { fmtTime } from '../lib/time'
+import { cellAddress } from '../lib/cellAddress'
 
 import { toast } from '../lib/toast'
 import { copyText } from '../lib/clipboard'
@@ -115,9 +116,14 @@ function NodeResultsSection({ run, onClose }: { run: FlowRun; onClose?: () => vo
   const navigate = useNavigate()
   const location = useLocation()
   const canLocate = !!(run?.flow_id != null && run?.flow_name)
-  const locateNode = (nid: string) => {
+  const locateNode = (nid: string, withIssue = false) => {
     if (run?.flow_id == null) return
     onClose?.()
+    // URL 里只传定位所需的编号。编辑器按当前用户权限重取快照并核对文件版本。
+    if (withIssue && run.source === 'debug') {
+      navigate(`/flows/${run.flow_id}?focus=${encodeURIComponent(nid)}&run_id=${run.id}`)
+      return
+    }
     if (location.pathname === `/flows/${run.flow_id}`) {
       // 已在编辑器内：直接 dispatch（不重载页面，画布居中高亮该节点）
       window.dispatchEvent(new CustomEvent('datasail:focus-node', { detail: { id: nid } }))
@@ -201,14 +207,15 @@ function NodeResultsSection({ run, onClose }: { run: FlowRun; onClose?: () => vo
             // Run32-B：该节点实际执行的最终 SQL（无记录节点为 undefined → 不展示）
             const nodeSql = nodeSqls?.[nid]
             // Run34-E：节点错误全文（const 提取保闭包内类型收窄；空错误不渲染错误块）
-            const nodeError = df.error
+            const nodeError = df.error || df.issue?.message
+            const cells = failed && run?.source === 'debug' ? df.issue?.cells ?? [] : []
             return (
               <details key={nid} className="group rounded-md border border-[var(--border)] bg-[var(--bg2)]" data-testid={`node-output-${nid}`}>
-                <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 text-xs text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]">
+                <summary className="flex cursor-pointer flex-wrap items-center gap-2 px-3 py-2 text-sm text-(--text-2) transition-colors hover:bg-(--bg-hover) hover:text-(--text)">
                   <span
                     className={`inline-block h-2 w-2 shrink-0 rounded-full ${failed ? 'bg-[#ef4444]' : skipped ? 'bg-[#9ca3af]' : 'bg-[#22c55e]'}`}
                   />
-                  <span className="truncate font-mono text-[11px]">{nodeLabels?.[nid] ? `${nodeLabels[nid]}（${nid}）` : nid}</span>
+                  <span className="min-w-0 truncate font-medium" title={nid}>{nodeLabels?.[nid] || nid}</span>
                   {failed && <span className="badge badge-red !px-1.5 !py-0.5 text-[10px]">失败</span>}
                   {skipped && (
                     <span
@@ -244,12 +251,12 @@ function NodeResultsSection({ run, onClose }: { run: FlowRun; onClose?: () => vo
                       onClick={(e) => {
                         e.preventDefault()
                         e.stopPropagation()
-                        locateNode(nid)
+                        locateNode(nid, cells.length > 0)
                       }}
-                      className="shrink-0 rounded border border-[var(--border)] bg-[var(--bg3)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                      className="shrink-0 rounded-md border border-(--border) bg-(--bg3) px-2.5 py-1 text-sm text-(--text-info) transition-colors hover:bg-(--bg-hover)"
                       title="在画布中定位该节点"
                     >
-                      定位
+                      {cells.length ? `定位 ${cellAddress(cells[0])}${cells.length > 1 ? '…' : ''}` : '定位'}
                     </button>
                   )}
                 </summary>
@@ -259,20 +266,31 @@ function NodeResultsSection({ run, onClose }: { run: FlowRun; onClose?: () => vo
                   </div>
                 )}
                 {failed && nodeError && (
-                  <div className="border-t border-[#ef4444]/30 bg-[#ef4444]/10 px-2 py-1" data-testid={`node-error-${nid}`}>
+                  <div className="border-t border-red-500/30 bg-red-500/10 px-3 py-2" data-testid={`node-error-${nid}`}>
                     <div className="flex items-start justify-between gap-2">
-                      <span className="min-w-0 flex-1 break-words text-[10px] leading-relaxed text-[#fca5a5]">
-                        节点错误：{nodeError}
+                      <span className="min-w-0 flex-1 break-words text-sm leading-relaxed text-(--text)">
+                        {nodeError}
                       </span>
                       <button
                         data-testid={`node-error-copy-${nid}`}
                         onClick={() => copyNodeError(nid, nodeError)}
-                        className="shrink-0 rounded px-1.5 py-0.5 text-[10px] text-[#fca5a5] transition-colors hover:bg-[#ef4444]/20 hover:text-[#fecaca]"
+                        className="shrink-0 rounded px-2 py-1 text-sm text-(--text) hover:bg-red-500/15"
                         title="复制错误全文"
                       >
                         {copiedErrorNode === nid ? '已复制 ✓' : '复制'}
                       </button>
                     </div>
+                    {cells.length > 0 && (
+                      <ul aria-label="相关单元格" className="mt-2 flex flex-wrap gap-2 text-sm">
+                        {cells.map((cell, i) => (
+                          <li key={i} className="min-w-0 break-words rounded-md border border-(--border) bg-(--bg1) px-2 py-1">
+                            {nodeLabels?.[cell.source_node_id] || cell.source_node_id}
+                            {cell.sheet && ` · ${cell.sheet}`} · <strong>{cellAddress(cell)}</strong> · {cell.field}
+                          </li>
+                        ))}
+                        {df.issue?.truncated && <li>仅显示部分来源</li>}
+                      </ul>
+                    )}
                   </div>
                 )}
                 {/* Run32-B：该节点实际执行的最终 SQL（参数渲染后，含真实值；代码块可复制） */}
@@ -350,9 +368,11 @@ function NodeResultsSection({ run, onClose }: { run: FlowRun; onClose?: () => vo
                     </pre>
                   </div>
                 )}
-                <pre className="max-h-48 overflow-auto border-t border-[var(--border)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-2)]">
-                  {JSON.stringify(df.records.slice(0, 15), null, 1)}
-                </pre>
+                {df.records.length > 0 && (
+                  <pre className="max-h-48 overflow-auto border-t border-(--border) p-2 font-mono text-xs leading-relaxed text-(--text-2)">
+                    {JSON.stringify(df.records.slice(0, 15), null, 1)}
+                  </pre>
+                )}
                 {df.records.length > 15 && (
                   <div className="border-t border-[var(--border)] px-2 py-1 text-[9px] text-[var(--text-3)]">
                     …仅预览前 15 行（共 {rowCount} 行）
@@ -781,7 +801,7 @@ export default function RunDetailDrawer({
                         <button
                           data-testid="run-error-copy"
                           onClick={copyRunError}
-                          className="shrink-0 rounded-md bg-[#ef4444]/15 px-2 py-1 text-[10px] font-medium text-[#fca5a5] transition-colors hover:bg-[#ef4444]/25"
+                          className="shrink-0 rounded-md bg-red-500/10 px-2 py-1 text-sm font-medium text-(--text-danger) hover:bg-red-500/20"
                           title="复制错误信息全文"
                         >
                           {errorCopied ? '已复制 ✓' : '复制错误'}
@@ -791,7 +811,7 @@ export default function RunDetailDrawer({
                             data-testid="run-error-ai-explain"
                             onClick={openAiExplain}
                             disabled={explaining}
-                            className="shrink-0 rounded-md bg-[#ef4444]/15 px-2 py-1 text-[10px] font-medium text-[#fca5a5] transition-colors hover:bg-[#ef4444]/25 disabled:cursor-not-allowed disabled:opacity-60"
+                            className="shrink-0 rounded-md bg-red-500/10 px-2 py-1 text-sm font-medium text-(--text-danger) hover:bg-red-500/20 disabled:cursor-not-allowed disabled:opacity-60"
                             title="让 AI 结合流程 DSL 分析失败原因并给出修复建议"
                           >
                             {explaining ? '准备中…' : 'AI 分析'}

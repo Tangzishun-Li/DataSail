@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Protocol
 
 from ..dsl import ComputeExpr, DataFrame
+from ..lineage import CellError, ExpressionRows, Lineage
 
 PARAM_RE = re.compile(r"""(['"]?)\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}\1""")
 
@@ -606,15 +607,64 @@ _OPS: dict[type[ast.operator] | type[ast.cmpop] | type[ast.boolop] | type[ast.un
 _EXPR_TEMPLATE_RE = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
 
 
+def _expression_tree(expr: str) -> ast.AST:
+    rendered = _EXPR_TEMPLATE_RE.sub(r"\1", expr)
+    return ast.parse(rendered, mode="eval").body
+
+
 def safe_eval(expr: str, context: dict[str, Any]) -> Any:
     """受限表达式求值：只允许算术/比较/布尔/取值，禁止属性访问与方法调用。
 
     {{name}} 与 SQL/HTTP 参数模板同语法：先渲染为裸标识符再解析，
     因此 {{字段}} 与手写字段名等价，不会破坏任何既有合法表达式。
     """
-    rendered = _EXPR_TEMPLATE_RE.sub(r"\1", expr)
-    tree = ast.parse(rendered, mode="eval")
-    return _eval_node(tree.body, context)
+    return _eval_node(_expression_tree(expr), context)
+
+
+class _Reads(dict):
+    """记录本次求值实际读取的名字，跳过没有进入的条件表达式分支。"""
+
+    def __init__(self, record: dict, overlay: dict) -> None:
+        super().__init__(record)
+        self.update(overlay)
+        self.reads: list[str] = []
+
+    def __getitem__(self, key: str) -> Any:
+        self.reads.append(key)
+        return super().__getitem__(key)
+
+
+def traced_eval(
+    expr: str, record: dict, overlay: dict, source: Lineage, row: int,
+    trees: dict[str, ast.AST], target: str | None = None,
+) -> tuple[Any, tuple[str, ...]]:
+    """复用既有求值器。请求参数优先级更高，同名列不能当作参数的来源。"""
+    ctx = _Reads(record, overlay)
+    try:
+        # 调试大表时每条表达式只在首次实际用到时解析一次，解析树不跨节点共享。
+        if expr not in trees:
+            trees[expr] = _expression_tree(expr)
+        value = _eval_node(trees[expr], ctx)
+    except (ArithmeticError, TypeError, ValueError, LookupError, NameError, SyntaxError) as exc:
+        fields = tuple(dict.fromkeys(k for k in ctx.reads if k not in overlay))
+        action = f"计算「{target}」" if target else "筛选"
+        if isinstance(exc, ZeroDivisionError):
+            message = f"{action}时除数为零"
+        elif isinstance(exc, NameError):
+            message, fields = f"{action}时找不到字段或参数「{exc.name}」", ()
+        elif isinstance(exc, SyntaxError):
+            message, fields = f"{action}表达式语法有误", ()
+        elif isinstance(exc, LookupError):
+            message = f"{action}时找不到指定的键或下标"
+        else:
+            message = f"{action}失败，请检查字段类型、数值范围和函数参数"
+        field = target or (fields[0] if len(fields) == 1 else None)
+        if not field and isinstance(exc, NameError):
+            field = exc.name
+        raise CellError(
+            message, source, row, fields, field=field, show_row=not isinstance(exc, SyntaxError),
+        ) from None
+    return value, tuple(dict.fromkeys(k for k in ctx.reads if k not in overlay))
 
 
 def _apply_expressions(
@@ -624,13 +674,25 @@ def _apply_expressions(
     if not exprs:
         return df
     overlay = overlay or {}
-    out: list[dict] = []
-    for rec in df.records:
-        r = dict(rec)
+    source = df._lineage
+    layers: list[ExpressionRows] = []
+    trees: dict[str, ast.AST] = {}
+    if source is not None:
         for e in exprs:
-            r[e.as_] = safe_eval(e.expr, {**r, **overlay})
+            source = ExpressionRows(source, e.as_)
+            layers.append(source)
+    out: list[dict] = []
+    for i, rec in enumerate(df.records):
+        r = dict(rec)
+        for j, e in enumerate(exprs):
+            if layers:
+                layer = layers[j]
+                r[e.as_], names = traced_eval(e.expr, r, overlay, layer.source, i, trees, e.as_)
+                layer.add(i, names)
+            else:
+                r[e.as_] = safe_eval(e.expr, {**r, **overlay})
         out.append(r)
-    return DataFrame.from_records(out)
+    return DataFrame.from_records(out, lineage=source)
 
 
 def _eval_node(node: ast.AST, ctx: dict[str, Any]) -> Any:
@@ -643,9 +705,22 @@ def _eval_node(node: ast.AST, ctx: dict[str, Any]) -> Any:
             return ctx[node.id]
         if node.id in _SAFE_BUILTINS:
             return _SAFE_BUILTINS[node.id]
-        raise NameError(f"未知变量: {node.id}")
+        raise NameError(f"未知变量: {node.id}", name=node.id)
     if isinstance(node, ast.BinOp):
-        return _OPS[type(node.op)](_eval_node(node.left, ctx), _eval_node(node.right, ctx))
+        op = _OPS[type(node.op)]
+        if not isinstance(ctx, _Reads):
+            return op(_eval_node(node.left, ctx), _eval_node(node.right, ctx))
+        start = len(ctx.reads)
+        left = _eval_node(node.left, ctx)
+        middle = len(ctx.reads)
+        right = _eval_node(node.right, ctx)
+        try:
+            return op(left, right)
+        except (ArithmeticError, TypeError, ValueError) as exc:
+            # 仅指向失败子表达式。除零只与实际读取的分母字段相关。
+            zero = isinstance(exc, ZeroDivisionError) and isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod))
+            del ctx.reads[:middle if zero else start]
+            raise
     if isinstance(node, ast.UnaryOp):
         return _OPS[type(node.op)](_eval_node(node.operand, ctx))
     if isinstance(node, ast.BoolOp):
@@ -673,6 +748,7 @@ def _eval_node(node: ast.AST, ctx: dict[str, Any]) -> Any:
         fn = _eval_node(node.func, ctx)
         if fn not in _SAFE_BUILTINS.values():
             raise ValueError(f"禁止调用: {ast.dump(node.func)}")
+        start = len(ctx.reads) if isinstance(ctx, _Reads) else 0
         args = [_eval_node(a, ctx) for a in node.args]
         # Run38-C：支持关键字参数（split(s, sep=',') 等），但拒绝 ** 字典展开
         kwargs: dict[str, Any] = {}
@@ -680,7 +756,12 @@ def _eval_node(node: ast.AST, ctx: dict[str, Any]) -> Any:
             if kw.arg is None:
                 raise ValueError("禁止 ** 字典展开调用")
             kwargs[kw.arg] = _eval_node(kw.value, ctx)
-        return fn(*args, **kwargs)
+        try:
+            return fn(*args, **kwargs)
+        except (ArithmeticError, TypeError, ValueError, LookupError):
+            if isinstance(ctx, _Reads):
+                del ctx.reads[:start]
+            raise
     if isinstance(node, ast.IfExp):
         return _eval_node(node.body, ctx) if _eval_node(node.test, ctx) else _eval_node(node.orelse, ctx)
     raise ValueError(f"不支持的表达式语法: {type(node).__name__}")

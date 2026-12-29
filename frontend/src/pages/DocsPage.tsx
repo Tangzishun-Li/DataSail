@@ -2,6 +2,7 @@
 // 左侧固定侧边目录（滚动高亮 + 小节缩进），窄屏降级为可折叠目录
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
+import GuideLink from '../components/GuideLink'
 
 interface TocSub {
   id: string
@@ -686,8 +687,10 @@ export default function DocsPage() {
       <div ref={contentRef} className="min-w-0 max-w-4xl flex-1">
         {/* 页头 */}
         <div className="border-b border-[var(--border-soft)] pb-4">
-          <h1 className="text-[20px] font-bold tracking-tight text-[var(--text)]">官方文档</h1>
-          <p className="mt-1 text-[12px] text-[var(--text-3)]">从数据源到开放 API 的完整指南 · 本页内置，无需联网</p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h1 className="text-[20px] font-bold tracking-tight text-[var(--text)]">技术参考</h1>
+            <GuideLink className="btn">图文指南 ↗</GuideLink>
+          </div>
 
           {/* Run19-A 全文搜索：≥2 字符过滤，Esc/✕ 清空恢复 */}
           <div className="relative mt-3">

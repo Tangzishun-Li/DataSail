@@ -24,7 +24,8 @@ from ..dsl import (
     StartConfig, clean_value,
 )
 from ..sqlguard import validate_readonly_sql
-from .file_import import _decode_csv_text, mapped_source
+from ..lineage import FileRows, Lineage
+from .file_import import _decode_csv_text, _text, file_revision, mapped_source
 from .common import (
     ConnectionProvider, FileProvider, _coerce_cell, _coerce_param,
     _coerce_xlsx_cell, _get_path, render_sql_final, render_sql_template,
@@ -585,7 +586,30 @@ def execute_http_source(
 
 # ---------- csv_source ----------
 
-def execute_csv_source(cfg: CsvSourceConfig) -> DataFrame:
+def _csv_rows(text: str, delimiter: str = ","):
+    """文件上传校验与 CSV 节点共用分隔符、空行和引号内换行规则。"""
+    with io.StringIO(text) as stream:
+        reader = csv.reader(stream, delimiter=delimiter or ",")
+        line = 1
+        for row in reader:
+            if any(cell.strip() for cell in row):
+                yield line, row
+            # 引号内可能有换行，下一条记录的首行取决于 reader 实际读到的位置。
+            line = reader.line_num + 1
+
+
+def validate_csv_upload(content: bytes) -> None:
+    """按运行期的自动编码逐行读到末尾，保留 CSV 解析错误，不构造整表数据帧。"""
+    text, _ = _decode_csv_text(content)
+    if not text.strip():
+        return
+    for _ in _csv_rows(text):
+        pass
+
+
+def execute_csv_source(
+    cfg: CsvSourceConfig, *, origin: FileRows | None = None, revision: str = "",
+) -> DataFrame:
     """粘贴 CSV（cfg.csv_text 已是 str）→ 数据帧。
 
     cfg.encoding 仅对「字节流形式的 CSV」有意义（excel_source 文件节点在
@@ -594,13 +618,21 @@ def execute_csv_source(cfg: CsvSourceConfig) -> DataFrame:
     """
     if not cfg.csv_text.strip():
         return DataFrame.empty()
-    reader = csv.reader(io.StringIO(cfg.csv_text), delimiter=cfg.delimiter or ",")
-    rows = [r for r in reader if any(cell.strip() for cell in r)]
+    rows = []
+    for line, row in _csv_rows(cfg.csv_text, cfg.delimiter):
+        if origin is not None and rows:
+            origin.rows.append(line)
+        rows.append(row)
     if not rows:
         return DataFrame.empty()
 
     if cfg.has_header:
         header = [h.strip() for h in rows[0]]
+        if origin is not None:
+            origin.bind(revision, "", {
+                name: (i, name.removeprefix("\ufeff") if i == 0 else name)
+                for i, name in enumerate(header)
+            })
         body = rows[1:]
     else:
         width = max(len(r) for r in rows)
@@ -628,6 +660,8 @@ def parse_excel_bytes(
     sheet: str = "",
     has_header: bool = True,
     encoding: str = "auto",
+    *,
+    origin: FileRows | None = None,
 ) -> DataFrame:
     """把上传文件字节解析成数据帧。xlsx 用 openpyxl；csv 用内置 csv 模块。
 
@@ -641,7 +675,9 @@ def parse_excel_bytes(
     if lower.endswith(".csv"):
         text, warning = _decode_csv_text(content, encoding)
         df = execute_csv_source(
-            CsvSourceConfig(csv_text=text, delimiter=",", has_header=has_header, encoding=encoding)
+            CsvSourceConfig(csv_text=text, delimiter=",", has_header=has_header, encoding=encoding),
+            origin=origin,
+            revision=file_revision(content, encoding=encoding) if origin is not None else "",
         )
         if warning:
             df.warning = warning
@@ -658,9 +694,11 @@ def parse_excel_bytes(
     try:
         ws = wb[sheet] if sheet and sheet in wb.sheetnames else wb[wb.sheetnames[0]]
         rows: list[list[Any]] = []
-        for row in ws.iter_rows(values_only=True):
+        for line, row in enumerate(ws.iter_rows(values_only=True), 1):
             values = list(row)
             if any(v is not None and str(v).strip() != "" for v in values):
+                if origin is not None and rows:
+                    origin.rows.append(line)
                 rows.append(values)
             if len(rows) > 50_000:
                 break
@@ -671,6 +709,10 @@ def parse_excel_bytes(
         return DataFrame.empty()
     if has_header:
         header = [str(h).strip() if h is not None else f"col{i}" for i, h in enumerate(rows[0])]
+        if origin is not None:
+            origin.bind(file_revision(content, sheet=ws.title), ws.title, {
+                name: (i, _text(rows[0][i]).strip()) for i, name in enumerate(header)
+            })
         body = rows[1:]
     else:
         width = max(len(r) for r in rows)
@@ -689,15 +731,26 @@ def parse_excel_bytes(
     return DataFrame.from_records(records)
 
 
-def execute_excel_source(cfg: ExcelSourceConfig, file_provider: FileProvider) -> DataFrame:
+def execute_excel_source(
+    cfg: ExcelSourceConfig, file_provider: FileProvider, *, source_node_id: str | None = None,
+) -> DataFrame:
     if not cfg.file_id:
         raise RuntimeError("未选择文件：请先在属性面板上传 Excel/CSV 文件")
     content = file_provider(cfg.file_id)
+    origin = FileRows(source_node_id, cfg.file_id) if source_node_id and cfg.has_header else None
     if cfg.import_spec is not None:
-        return mapped_source(content, cfg)
-    return parse_excel_bytes(
-        content, cfg.filename or "data.xlsx", cfg.sheet, cfg.has_header, cfg.encoding
-    )
+        frame = mapped_source(content, cfg, origin=origin)
+    else:
+        frame = parse_excel_bytes(
+            content, cfg.filename or "data.xlsx", cfg.sheet, cfg.has_header, cfg.encoding,
+            origin=origin,
+        )
+    if origin is not None and len(origin.rows) == frame.row_count:
+        frame._lineage = origin
+    elif source_node_id:
+        # 无表头的历史配置无法安全打开单元格，仍需屏蔽下游转换异常的原值。
+        frame._lineage = Lineage()
+    return frame
 
 
 def execute_constant(cfg: ConstantConfig) -> DataFrame:

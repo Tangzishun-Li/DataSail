@@ -4,11 +4,13 @@ import { NODE_META } from '../types'
 import type { DebugResult, FlowDSL, FlowNode, NodeOutputFrame } from '../types'
 import { formatCell } from './ResultTable'
 import { Icon } from './import/Parts'
+import { NodeIssueDetails, type IssueReview } from './NodeIssueDetails'
 
 type Props = {
   debug: DebugResult
   dsl: FlowDSL
   nodeId: string
+  review: IssueReview
   onClose: () => void
   onSelectNode: (id: string) => void
 }
@@ -288,7 +290,7 @@ function Empty({ text }: { text: string }) {
   )
 }
 
-function Pane({ label, node, debug, frame, data, hint, hide, unknownMask, current, groups }: {
+function Pane({ label, node, debug, frame, data, hint, hide, unknownMask, current, groups, review }: {
   label: string
   node?: FlowNode
   debug: DebugResult
@@ -299,9 +301,10 @@ function Pane({ label, node, debug, frame, data, hint, hide, unknownMask, curren
   unknownMask: boolean
   current: boolean
   groups?: GroupSelection
+  review: IssueReview
 }) {
   const status: string | undefined = node && (debug.node_status?.[node.id] ?? frame?.status)
-  const error = node && (debug.node_errors?.[node.id] || frame?.error)
+  const error = node && (debug.node_errors?.[node.id] || frame?.error || frame?.issue?.message)
   const failed = status === 'error' || !!error
   const skipped = status === 'skipped' || frame?.skipped
   const available = !failed && !skipped ? data : undefined
@@ -345,6 +348,7 @@ function Pane({ label, node, debug, frame, data, hint, hide, unknownMask, curren
       {status === 'cancelled' ? <Empty text="本次试运行已取消。" />
         : failed ? <div role="alert" className="m-4 overflow-auto rounded-lg bg-(--danger-soft) p-4 leading-relaxed whitespace-pre-wrap break-words text-(--text-danger)">
           <strong className="mb-1 block">节点运行失败</strong>{message(error || debug.error || '本次未返回错误详情。')}
+          {frame?.issue && node && <NodeIssueDetails nodeId={node.id} issue={frame.issue} review={review} />}
         </div>
         : skipped ? <Empty text="节点已跳过。" />
         : !node ? <Empty text="这个步骤没有连接上游数据。" />
@@ -373,7 +377,7 @@ function unknownMasks(dsl: FlowDSL, debug: DebugResult) {
   return uncertain
 }
 
-function Comparison({ dsl, debug, node, onSelectNode }: Pick<Props, 'dsl' | 'debug' | 'onSelectNode'> & { node: FlowNode }) {
+function Comparison({ dsl, debug, node, onSelectNode, review }: Pick<Props, 'dsl' | 'debug' | 'onSelectNode' | 'review'> & { node: FlowNode }) {
   const [edgeId, setEdgeId] = useState('')
   const [panel, setPanel] = useState<'input' | 'output'>('output')
   const [group, setGroup] = useState<number | null>(null)
@@ -445,7 +449,7 @@ function Comparison({ dsl, debug, node, onSelectNode }: Pick<Props, 'dsl' | 'deb
           ) : (
             <>
               <strong className="max-w-full truncate text-(--text-info)">按 {keys.join('、')} 分组</strong>
-              <span>点输出表中的值，查看同组{partial ? '样本' : '输入明细'}。</span>
+              {partial && <span>仅显示可见样本</span>}
             </>
           )}
         </div>
@@ -461,10 +465,10 @@ function Comparison({ dsl, debug, node, onSelectNode }: Pick<Props, 'dsl' | 'deb
       <div className="grid min-h-72 flex-1 grid-cols-1 grid-rows-1 gap-4 bg-(--bg0) p-3 md:grid-cols-2 md:p-5">
         <div className={panel === 'input' ? 'contents' : 'hidden md:contents'}>
           <Pane key={`${source?.id}-${group}`} label={selected ? '分组明细' : comparable || !source ? '上一步输入' : '上游输出'} node={source}
-            debug={debug} frame={rawInput} data={input} hint={inputHint} hide={hide} unknownMask={!!source && uncertain.has(source.id)} current={false} />
+            debug={debug} frame={rawInput} data={input} hint={inputHint} hide={hide} unknownMask={!!source && uncertain.has(source.id)} current={false} review={review} />
         </div>
         <div className={panel === 'output' ? 'contents' : 'hidden md:contents'}>
-          <Pane label="当前节点输出" node={node} debug={debug} frame={rawOutput} data={after} hint={outputHint}
+          <Pane label="当前节点输出" node={node} debug={debug} frame={rawOutput} data={after} hint={outputHint} review={review}
             groups={keys.length ? { active: group, keys, select: chooseGroup } : undefined}
             hide={hide} unknownMask={!isFinal && uncertain.has(node.id)} current />
         </div>
@@ -473,7 +477,7 @@ function Comparison({ dsl, debug, node, onSelectNode }: Pick<Props, 'dsl' | 'deb
   )
 }
 
-export default function NodeInspector({ debug, dsl, nodeId, onClose, onSelectNode }: Props) {
+export default function NodeInspector({ debug, dsl, nodeId, onClose, onSelectNode, review }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const nodes = dsl.nodes.filter(node => node.type !== 'note')
   const node = nodes.find(n => n.id === nodeId)
@@ -492,7 +496,7 @@ export default function NodeInspector({ debug, dsl, nodeId, onClose, onSelectNod
       onClick={event => event.stopPropagation()}>
       <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-(--border) px-4 py-3 md:px-6 md:py-4">
         <h2 className="flex items-center gap-2 text-base font-semibold"><Icon name="table" size={18} />节点对照</h2>
-        <span className="mr-auto text-xs text-(--text-2)">试运行结果</span>
+        {review.changed && <span className="text-(--text-warn)">草稿已修改，当前为上次结果</span>}
         <select className="input min-w-0 max-md:order-last md:max-w-72 md:flex-1" aria-label="切换节点"
           value={node?.id ?? ''} onChange={event => onSelectNode(event.target.value)}>
           {!node && <option disabled value="">请选择节点</option>}
@@ -511,7 +515,7 @@ export default function NodeInspector({ debug, dsl, nodeId, onClose, onSelectNod
           <Icon name="close" size={18} />
         </button>
       </header>
-      {node ? <Comparison key={node.id} node={node} debug={debug} dsl={dsl} onSelectNode={onSelectNode} />
+      {node ? <Comparison key={node.id} node={node} debug={debug} dsl={dsl} review={review} onSelectNode={onSelectNode} />
         : <Empty text="请选择试运行中的一个数据节点。" />}
     </dialog>,
     document.body,

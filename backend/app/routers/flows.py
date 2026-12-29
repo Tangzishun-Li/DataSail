@@ -47,10 +47,12 @@ from ..schemas import (
     FlowOut,
     FlowPatch,
     FlowSave,
+    FlowUpdate,
     FlowTagDeleteRequest,
     FlowTagRenameRequest,
     PublishRequest,
     RollbackRequest,
+    SavedDraft,
     ShareCreate,
     SharePatch,
     StarPatch,
@@ -74,6 +76,7 @@ from ..share import (
 )
 from .deps import (
     can_access,
+    can_write,
     get_current_user,
     get_owned_or_404,
     org_ids_of,
@@ -449,6 +452,32 @@ def get_flow_dsl(flow_id: int, db: Session = Depends(get_db), user: User = Depen
     return flow.dsl
 
 
+def _draft_revision(flow: Flow) -> str:
+    """只对整份草稿会写入的值计算版本，收藏和开关接口不会使草稿失效。"""
+    fields = [flow.name, flow.description, flow.tags or [], flow.dsl]
+    encoded = json.dumps(fields, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _guard_draft(db: Session, user: User, flow: Flow, expected: str | None) -> None:
+    if not can_write(user, flow, db=db):
+        raise HTTPException(status_code=403, detail="当前账号只有此流程的查看权限")
+    if expected is None:  # 兼容未发送草稿版本的旧客户端
+        return
+    conflict = "草稿已在其他位置更新。本次未覆盖，请先保留当前修改，再重新打开流程核对。"
+    if expected != _draft_revision(flow):
+        raise HTTPException(status_code=409, detail=conflict)
+    # 将读取、比对到真正写入之间的竞态交给数据库裁决。条件更新在同一事务内
+    # 锁定本行，不提前提交，也不把一次无内容改动的保存计为新版本。
+    claimed = (
+        db.query(Flow)
+        .filter(Flow.id == flow.id, Flow.updated_at == flow.updated_at, Flow.deleted_at.is_(None))
+        .update({Flow.updated_at: Flow.updated_at}, synchronize_session=False)
+    )
+    if not claimed:
+        raise HTTPException(status_code=409, detail=conflict)
+
+
 @router.get("/{flow_id}/editor")
 def editor_state(flow_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """一次读取编辑所需的草稿和基本信息，版本列表只带摘要。"""
@@ -456,6 +485,8 @@ def editor_state(flow_id: int, db: Session = Depends(get_db), user: User = Depen
     return {
         "flow": FlowOut.model_validate(flow),
         "dsl": flow.dsl,
+        "draft_revision": _draft_revision(flow),
+        "can_write": can_write(user, flow, db=db),
         "versions": _version_summaries(db, flow.id),
     }
 
@@ -574,10 +605,11 @@ def get_subflow_exclude(
     return {"excluded": sorted(excluded)}
 
 
-@router.put("/{flow_id}", response_model=FlowOut)
-def update_flow(flow_id: int, body: FlowSave, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+@router.put("/{flow_id}", response_model=SavedDraft)
+def update_flow(flow_id: int, body: FlowUpdate, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     flow = get_owned_or_404(db, Flow, flow_id, user)
     _dsl_to_flow(flow, body.dsl, allow_empty=True, db=db, user=user)  # 先校验（允许空画布保存，校验后置到发布/试运行）
+    _guard_draft(db, user, flow, body.expected_revision)
     # P2-E：字段级 diff 只跟踪元数据关键字段（DSL 大对象不入 diff，§5 口径）
     change_diff = diff_dicts(
         {"name": flow.name, "description": flow.description},
@@ -592,10 +624,11 @@ def update_flow(flow_id: int, body: FlowSave, request: Request, db: Session = De
         diff=change_diff or None,
     )
     write_audit(db, user, "update", "flow", flow.id, {"name": flow.name}, ip=client_ip(request))
+    db.flush()
+    saved = SavedDraft(**FlowOut.model_validate(flow).model_dump(), draft_revision=_draft_revision(flow))
     db.commit()
-    db.refresh(flow)
     logger.info("flow updated flow_id=%s name=%r user=%s", flow_id, flow.name, user.username)
-    return flow
+    return saved
 
 
 @router.delete("/{flow_id}", status_code=204)
@@ -988,6 +1021,7 @@ def publish_flow(
 ):
     """Run42-C：发布可带可选版本备注 note（缺省 null = 无说明）。"""
     flow = get_owned_or_404(db, Flow, flow_id, user)
+    _guard_draft(db, user, flow, body.expected_revision if body else None)
     version = _publish_version(db, flow, user, request, note=body.note if body else None)
     db.commit()
     logger.info("flow published flow_id=%s version=%s user=%s", flow.id, version, user.username)
@@ -1123,6 +1157,7 @@ def rollback_flow(
     版本不存在 → 404「版本 {version} 不存在」。
     """
     flow = get_owned_or_404(db, Flow, flow_id, user)
+    _guard_draft(db, user, flow, body.expected_revision if body else None)
     dsl = _copy.deepcopy(_load_version_dsl(db, flow, version))
     # X2 契约：回滚出的新版本 DSL 与目标版本逐字节一致（不注入 field_notes）；
     # B5 兼容：带 db/user 让子流程引用在回滚校验中可解析。
@@ -1135,8 +1170,9 @@ def rollback_flow(
         db, flow, user, request,
         action="rollback", extra={"from_version": version}, note=note,
     )
+    # 只返回本次事务写入的内容。提交后再查询可能已经读到另一窗口的修改。
+    restored_revision = _draft_revision(flow)
     db.commit()
-    db.refresh(flow)
     logger.info(
         "flow rolled back flow_id=%s from=%s version=%s user=%s",
         flow.id, version, new_version, user.username,
@@ -1145,8 +1181,9 @@ def rollback_flow(
         "flow_id": flow.id,
         "version": new_version,
         "from_version": version,
-        "current_version": flow.current_version,
-        "dsl": flow.dsl,
+        "draft_revision": restored_revision,
+        "current_version": new_version,
+        "dsl": dsl,
     }
 
 
@@ -1158,6 +1195,10 @@ def debug_run(
     user: User = Depends(get_current_user),
 ):
     flow = get_owned_or_404(db, Flow, flow_id, user)
+    # 比对即将交给引擎的这一份草稿，不持有跨运行的数据库写锁。
+    # 412 指画布已过期，和流程正在执行的 409 分开处理。
+    if body.expected_revision is not None and body.expected_revision != _draft_revision(flow):
+        raise HTTPException(status_code=412, detail="草稿已在其他位置更新，请先核对最新草稿再试运行。")
     _require_nodes(flow.dsl, "试运行")
     # B5 兼容：带 db/user 让子流程引用在试运行校验中可解析
     f = _dsl_to_flow(flow, flow.dsl, db=db, user=user)
@@ -1177,7 +1218,8 @@ def debug_run(
     try:
         # L2：先落 running 行（拿 run_id 供监控页取消），执行结束复用该行写终态
         from .. import cancellation
-        from ..runner import build_cancel_check, start_run
+        from ..runner import build_cancel_check, settle_run, start_run
+        from ..runlog import build_snapshot
 
         run = start_run(
             db,
@@ -1212,7 +1254,7 @@ def debug_run(
                 cancel_check=build_cancel_check(run.id),
                 on_node_event=_node_event,
             )
-            result = engine.run(f, body.params)
+            result = engine.run(f, body.params, trace_files=True)
         finally:
             cancellation.finish(run.id)
     finally:
@@ -1233,7 +1275,20 @@ def debug_run(
         }
         for nid, df in result.node_outputs.items()
     }
-    if result.cancelled:
+    # 报错节点没有输出帧，仍需随调试响应和运行快照保存同一份定位信息。
+    for nid, error in result.node_errors.items():
+        if result.node_status.get(nid) != "error":
+            continue
+        node_outputs[nid] = {
+            "schema": [], "records": [], "row_count": 0,
+            "status": "error", "error": error,
+            "cached": False, "_truncated": False, "warning": "", "mocked": False, "skipped": False,
+        }
+        if nid in result.node_issues:
+            node_outputs[nid]["issue"] = result.node_issues[nid]
+    # 在获得写锁之前完成大型结果的摘要计算。终态以数据库接受的取消请求为准。
+    snapshot = build_snapshot(result.output) if result.output is not None else None
+    if settle_run(db, run, error=bool(result.error), cancelled=result.cancelled):
         # L2：被用户取消——落终态 cancelled，返回 200（不是执行失败，编辑器不弹错误）
         record_run(
             db,
@@ -1243,10 +1298,11 @@ def debug_run(
             source="debug",
             status="cancelled",
             duration_ms=result.duration_ms,
-            error=result.error or "",
+            error=result.error if result.cancelled and result.error else "运行已取消",
             params_keys=list((body.params or {}).keys()),
             params=body.params or None,
             output=result.output,
+            result_snapshot=snapshot,
             node_outputs=node_outputs,
             node_sqls=result.node_sqls or None,
             node_durations=result.node_durations or None,
@@ -1279,6 +1335,7 @@ def debug_run(
         params_keys=list((body.params or {}).keys()),
         params=body.params or None,
         output=result.output,
+        result_snapshot=snapshot,
         node_outputs=node_outputs,
         node_sqls=result.node_sqls or None,
         node_durations=result.node_durations or None,
@@ -1298,11 +1355,11 @@ def debug_run(
     # 前端据此给失败节点着色并露出「AI 分析」入口（Run13 节点着色因 400 一直是死代码，本处激活）。
     if result.error:
         logger.warning(
-            "debug run end flow_id=%s user=%s status=error duration_ms=%s error=%s",
+            "debug run end flow_id=%s user=%s status=error duration_ms=%s failed_nodes=%s",
             flow_id,
             user.username,
             result.duration_ms,
-            result.error[:300],
+            len(result.node_errors),
         )
     else:
         logger.info(

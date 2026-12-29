@@ -369,6 +369,15 @@ export interface ApiKeyRunList {
   total: number
 }
 
+/** input_row 从 1 开始计当前节点的输入记录，cells 指向参与运算的原表单元格。 */
+export interface NodeIssue {
+  message: string
+  field?: string
+  input_row?: number
+  cells: import('./lib/fileImport').SourceCell[]
+  truncated?: boolean
+}
+
 /** 单节点输出帧：schema + records；W1 起含截断标记（_truncated + warning 文案），W8 起含 mock 标记，E3 起含缓存命中标记 */
 export interface NodeOutputFrame {
   schema: { name: string; type: string }[]
@@ -381,6 +390,7 @@ export interface NodeOutputFrame {
   status?: 'ok' | 'error' | 'skipped'
   /** M4：失败节点的错误信息（status=error 时展示） */
   error?: string
+  issue?: NodeIssue
   /** Run32-C：该节点本次被禁用跳过执行（node_status=skipped，输出空帧） */
   skipped?: boolean
   /** W1：结果被 max_rows 截断时标记 + 提示文案 */

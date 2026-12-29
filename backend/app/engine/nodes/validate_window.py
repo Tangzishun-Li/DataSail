@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from array import array
 from collections import Counter
 from datetime import datetime
 from functools import cmp_to_key
@@ -12,6 +13,7 @@ from typing import Any, Callable
 from ..dsl import (
     ColumnSchema, DataFrame, ValidateConfig, ValidateRule, WindowConfig, WindowOrderField,
 )
+from ..lineage import Lineage, project
 
 # ---------- validate（E1：数据校验节点） ----------
 
@@ -75,7 +77,8 @@ def _validate_rows(cfg: ValidateConfig, df: DataFrame) -> DataFrame:
         if rule.type == "unique" and rule.field not in field_counts:
             field_counts[rule.field] = _col_value_counts(df, rule.field)
     out: list[dict[str, Any]] = []
-    for rec in df.records:
+    rows = array("I") if df._lineage is not None else None
+    for i, rec in enumerate(df.records):
         errors: list[str] = []
         for rule, checker in zip(cfg.rules, compiled):
             col_counts = field_counts.get(rule.field) if rule.type == "unique" else None
@@ -85,10 +88,12 @@ def _validate_rows(cfg: ValidateConfig, df: DataFrame) -> DataFrame:
             row = dict(rec)
             row["_errors"] = ", ".join(errors)
             out.append(row)
+            if rows is not None:
+                rows.append(i)
     # 全部通过：输出空帧但保留 schema（含 _errors 列，与有异常时的形状一致）
     names = [c.name for c in df.schema] + ["_errors"]
     if out:
-        return DataFrame.from_records(out)
+        return DataFrame.from_records(out, lineage=project(df._lineage, rows, {"_errors": ()}))
     return DataFrame(
         schema=[ColumnSchema(name=n, type="string" if n == "_errors" else _schema_type(n, df)) for n in names],
         records=[],
@@ -460,6 +465,12 @@ def execute_window(cfg: WindowConfig, df: DataFrame) -> DataFrame:
     # lag/lead/running_* 的取值字段：显式 field 优先，否则取第一个排序字段
     value_field = cfg.field.strip() or (cfg.order_by[0].field if cfg.order_by else "")
 
+    source = df._lineage
+    alias = cfg.alias
+    running = fn in ("running_sum", "running_avg", "running_count")
+    indexed = running or fn in ("lag", "lead", "first_value", "last_value")
+    selected = array("i", [-1]) * df.row_count if source is not None and indexed else None
+    previous = array("i", [-1]) * df.row_count if selected is not None and running else None
     values: dict[int, Any] = {}
     for key in order_seen:
         rows = partitions[key]
@@ -486,6 +497,8 @@ def execute_window(cfg: WindowConfig, df: DataFrame) -> DataFrame:
             for pos, k in enumerate(idx_sorted):
                 j = pos - off if fn == "lag" else pos + off
                 values[rows[k][0]] = rows[idx_sorted[j]][1].get(value_field) if 0 <= j < n else cfg.default
+                if selected is not None and 0 <= j < n:
+                    selected[rows[k][0]] = rows[idx_sorted[j]][0]
         elif fn in ("first_value", "last_value"):
             value_field_fv = cfg.field.strip() or (cfg.order_by[0].field if cfg.order_by else "")
             for pos, k in enumerate(idx_sorted):
@@ -493,6 +506,8 @@ def execute_window(cfg: WindowConfig, df: DataFrame) -> DataFrame:
                     values[rows[k][0]] = rows[idx_sorted[0]][1].get(value_field_fv)
                 else:  # last_value — 取当前行在排序序列中的值
                     values[rows[k][0]] = rows[k][1].get(value_field_fv)
+                if selected is not None:
+                    selected[rows[k][0]] = rows[idx_sorted[0] if fn == "first_value" else k][0]
         elif fn == "ntile":
             n_buckets = cfg.n_buckets
             part_n = len(idx_sorted)
@@ -516,15 +531,34 @@ def execute_window(cfg: WindowConfig, df: DataFrame) -> DataFrame:
         else:  # running_sum / running_avg / running_count
             running_sum = 0.0
             running_count = 0
+            last = -1
             for pos, k in enumerate(idx_sorted):
                 val = rows[k][1].get(value_field)
                 if val is not None and isinstance(val, (int, float)):
                     running_sum += float(val)
                     running_count += 1
+                    if previous is not None:
+                        previous[rows[k][0]] = last
+                        last = rows[k][0]
+                if selected is not None:
+                    selected[rows[k][0]] = last
                 if fn == "running_sum":
                     values[rows[k][0]] = running_sum
                 elif fn == "running_avg":
                     values[rows[k][0]] = running_sum / running_count if running_count else None
                 else:  # running_count
                     values[rows[k][0]] = running_count
-    return DataFrame.from_records([{**rec, cfg.alias: values[i]} for i, rec in enumerate(df.records)])
+
+    def parents(row: int, field: str):
+        if field != alias:
+            yield source, row, field
+        elif selected is not None:
+            index = selected[row]
+            while index >= 0:
+                yield source, index, value_field
+                index = previous[index] if previous is not None else -1
+
+    return DataFrame.from_records(
+        [{**rec, alias: values[i]} for i, rec in enumerate(df.records)],
+        lineage=Lineage(parents) if source is not None else None,
+    )

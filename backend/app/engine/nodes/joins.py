@@ -14,9 +14,48 @@ Run60-C：新增 right / full / cross 三种连接类型。
 '''
 from __future__ import annotations
 
+from array import array
 from typing import Any
 
 from ..dsl import DataFrame, JoinConfig
+from ..lineage import CellError, Lineage
+
+
+def _pairs(left: DataFrame, right: DataFrame) -> array | None:
+    # 每行两个下标，按主表、次表顺序保存。未匹配的一侧用 -1，不落到某一行。
+    return array("i") if left._lineage is not None or right._lineage is not None else None
+
+
+def _joined(
+    records: list[dict], pairs: array | None, primary: DataFrame, secondary: DataFrame,
+    primary_fields: set[str], secondary_fields: list[str], prefix: str,
+) -> DataFrame:
+    if pairs is None:
+        return DataFrame.from_records(records)
+    main, other = primary._lineage, secondary._lineage
+    names: dict[str, str | None] = {}
+    for name in secondary_fields:
+        if name:
+            output = _rename_right(name, primary_fields, prefix)
+            # 两个次表列可能经前缀处理落入同一列。遇到歧义不推断来源。
+            names[output] = name if output not in names else None
+
+    def parents(row: int, field: str):
+        if field in primary_fields:
+            yield main, pairs[row * 2], field
+        elif name := names.get(field):
+            yield other, pairs[row * 2 + 1], name
+
+    return DataFrame.from_records(records, lineage=Lineage(parents))
+
+
+def _join_key(frame: DataFrame, row: int, field: str) -> Any:
+    value = frame.records[row].get(field)
+    if isinstance(value, (dict, list, set)) and frame._lineage is not None:
+        raise CellError(
+            f"连接字段「{field}」需要单个值", frame._lineage, row, (field,), field=field,
+        )
+    return value
 
 
 def execute_join(cfg: JoinConfig, left: DataFrame, right: DataFrame) -> DataFrame:
@@ -40,10 +79,11 @@ def execute_join(cfg: JoinConfig, left: DataFrame, right: DataFrame) -> DataFram
         return _full_join(cfg, left, right)
 
     # ---------- inner / left（原逻辑，保持向后兼容） ----------
-    right_map: dict[Any, list[dict]] = {}
-    for rec in right.records:
-        key = rec.get(cfg.right_key)
-        right_map.setdefault(key, []).append(rec)
+    pairs = _pairs(left, right)
+    right_map: dict[Any, list[int]] = {}
+    for j in range(right.row_count):
+        key = _join_key(right, j, cfg.right_key)
+        right_map.setdefault(key, []).append(j)
 
     left_fields = {c.name for c in left.schema}
     prefix = cfg.right_prefix or ""
@@ -51,16 +91,19 @@ def execute_join(cfg: JoinConfig, left: DataFrame, right: DataFrame) -> DataFram
     right_field_names = [c.name for c in right.schema if c.name != cfg.right_key]
 
     out: list[dict] = []
-    for lrec in left.records:
-        lkey = lrec.get(cfg.left_key)
+    for i, lrec in enumerate(left.records):
+        lkey = _join_key(left, i, cfg.left_key)
         matches = right_map.get(lkey) or []
         if not matches and cfg.join_type == "left":
             merged = dict(lrec)
             for f in right_field_names:
                 merged[_rename_right(f, left_fields, prefix)] = None
             out.append(merged)
+            if pairs is not None:
+                pairs.extend((i, -1))
         elif matches:
-            for rrec in matches:
+            for j in matches:
+                rrec = right.records[j]
                 out.append(
                     _merge_join_rec(
                         lrec,
@@ -69,7 +112,9 @@ def execute_join(cfg: JoinConfig, left: DataFrame, right: DataFrame) -> DataFram
                         prefix,
                     )
                 )
-    return DataFrame.from_records(out)
+                if pairs is not None:
+                    pairs.extend((i, j))
+    return _joined(out, pairs, left, right, left_fields, right_field_names, prefix)
 
 
 def _right_join(cfg: JoinConfig, left: DataFrame, right: DataFrame) -> DataFrame:
@@ -78,10 +123,11 @@ def _right_join(cfg: JoinConfig, left: DataFrame, right: DataFrame) -> DataFrame
     迭代右表（主表），左表未命中补 None；右侧 key 列保留（主表 key 不冗余丢弃），
     左侧 key 列不输出（与右侧 key 同值）。左表（次表）字段与右表重名时加前缀。
     """
-    left_map: dict[Any, list[dict]] = {}
-    for rec in left.records:
-        key = rec.get(cfg.left_key)
-        left_map.setdefault(key, []).append(rec)
+    pairs = _pairs(left, right)
+    left_map: dict[Any, list[int]] = {}
+    for j in range(left.row_count):
+        key = _join_key(left, j, cfg.left_key)
+        left_map.setdefault(key, []).append(j)
 
     right_fields = {c.name for c in right.schema}
     prefix = cfg.right_prefix or ""
@@ -89,23 +135,28 @@ def _right_join(cfg: JoinConfig, left: DataFrame, right: DataFrame) -> DataFrame
     left_field_names = [c.name for c in left.schema if c.name != cfg.left_key]
 
     out: list[dict] = []
-    for rrec in right.records:
-        rkey = rrec.get(cfg.right_key)
+    for i, rrec in enumerate(right.records):
+        rkey = _join_key(right, i, cfg.right_key)
         matches = left_map.get(rkey) or []
         if not matches:
             merged = dict(rrec)
             for f in left_field_names:
                 merged[_rename_right(f, right_fields, prefix)] = None
             out.append(merged)
+            if pairs is not None:
+                pairs.extend((i, -1))
         else:
-            for lrec in matches:
+            for j in matches:
+                lrec = left.records[j]
                 merged = dict(rrec)
                 for k, v in lrec.items():
                     if k == cfg.left_key or k == "":
                         continue
                     merged[_rename_right(k, right_fields, prefix)] = v
                 out.append(merged)
-    return DataFrame.from_records(out)
+                if pairs is not None:
+                    pairs.extend((i, j))
+    return _joined(out, pairs, right, left, right_fields, left_field_names, prefix)
 
 
 def _full_join(cfg: JoinConfig, left: DataFrame, right: DataFrame) -> DataFrame:
@@ -114,10 +165,11 @@ def _full_join(cfg: JoinConfig, left: DataFrame, right: DataFrame) -> DataFrame:
     左侧行全部输出（与 left 相同），右侧未命中的行补到尾部（左侧字段全 None）。
     任一 key 都可能为 None，因此两侧 key 列都不再冗余丢弃。
     """
-    right_map: dict[Any, list[dict]] = {}
-    for rec in right.records:
-        key = rec.get(cfg.right_key)
-        right_map.setdefault(key, []).append(rec)
+    pairs = _pairs(left, right)
+    right_map: dict[Any, list[int]] = {}
+    for j in range(right.row_count):
+        key = _join_key(right, j, cfg.right_key)
+        right_map.setdefault(key, []).append(j)
 
     left_fields = {c.name for c in left.schema}
     prefix = cfg.right_prefix or ""
@@ -126,21 +178,26 @@ def _full_join(cfg: JoinConfig, left: DataFrame, right: DataFrame) -> DataFrame:
 
     out: list[dict] = []
     matched_right_keys: set[Any] = set()
-    for lrec in left.records:
-        lkey = lrec.get(cfg.left_key)
+    for i, lrec in enumerate(left.records):
+        lkey = _join_key(left, i, cfg.left_key)
         matches = right_map.get(lkey) or []
         if not matches:
             merged = dict(lrec)
             for f in right_field_names:
                 merged[_rename_right(f, left_fields, prefix)] = None
             out.append(merged)
+            if pairs is not None:
+                pairs.extend((i, -1))
         else:
-            for rrec in matches:
+            for j in matches:
+                rrec = right.records[j]
                 matched_right_keys.add(lkey)
                 out.append(_merge_join_rec(lrec, dict(rrec), left_fields, prefix))
+                if pairs is not None:
+                    pairs.extend((i, j))
 
     # 右表未命中行：左侧字段全 None，右表字段按重名规避规则输出
-    for rrec in right.records:
+    for j, rrec in enumerate(right.records):
         rkey = rrec.get(cfg.right_key)
         if rkey in matched_right_keys:
             continue
@@ -150,7 +207,9 @@ def _full_join(cfg: JoinConfig, left: DataFrame, right: DataFrame) -> DataFrame:
                 continue
             merged[_rename_right(k, left_fields, prefix)] = v
         out.append(merged)
-    return DataFrame.from_records(out)
+        if pairs is not None:
+            pairs.extend((-1, j))
+    return _joined(out, pairs, left, right, left_fields, right_field_names, prefix)
 
 
 def _cross_join(cfg: JoinConfig, left: DataFrame, right: DataFrame) -> DataFrame:
@@ -168,8 +227,9 @@ def _cross_join(cfg: JoinConfig, left: DataFrame, right: DataFrame) -> DataFrame
 
     out: list[dict] = []
     truncated = False
-    for lrec in left.records:
-        for rrec in right.records:
+    pairs = _pairs(left, right)
+    for i, lrec in enumerate(left.records):
+        for j, rrec in enumerate(right.records):
             if limit is not None and len(out) >= limit:
                 truncated = True
                 break
@@ -179,10 +239,12 @@ def _cross_join(cfg: JoinConfig, left: DataFrame, right: DataFrame) -> DataFrame
                     continue
                 merged[_rename_right(k, left_fields, prefix)] = v
             out.append(merged)
+            if pairs is not None:
+                pairs.extend((i, j))
         if truncated:
             break
 
-    df = DataFrame.from_records(out)
+    df = _joined(out, pairs, left, right, left_fields, right_field_names, prefix)
     if truncated:
         df.truncated = True
         df.warning = f"笛卡尔积结果超过 {max_rows} 行已截断"

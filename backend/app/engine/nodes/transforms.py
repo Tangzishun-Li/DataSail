@@ -6,15 +6,18 @@ import json
 import math
 import operator as _op
 import random
+from array import array
 from collections import Counter
 from functools import cmp_to_key
+from itertools import repeat
 from statistics import median as _median
 from typing import Any
 
 from ..dsl import (
     Aggregation, ConditionalRule, DataFrame, FillSpec, FilterRule, MapField, SortField, TransformConfig,
 )
-from .common import _apply_expressions, resolve_value, safe_eval
+from ..lineage import CellError, GroupRows, Lineage, project
+from .common import _apply_expressions, resolve_value, safe_eval, traced_eval
 
 def execute_transform(cfg: TransformConfig, df: DataFrame, overlay: dict[str, Any] | None = None) -> DataFrame:
     """overlay：请求参数上下文（如开始节点输出的参数），合并进表达式求值环境。"""
@@ -62,10 +65,7 @@ def execute_transform(cfg: TransformConfig, df: DataFrame, overlay: dict[str, An
     raise ValueError(f"未知 transform 操作: {op}")
 
 
-def _transform_sort(sort_by: list[SortField], df: DataFrame) -> DataFrame:
-    if not sort_by:
-        return df
-
+def _sort_comparator(sort_by: list[SortField]):
     def _cmp(a: dict, b: dict) -> int:
         for s in sort_by:
             va, vb = a.get(s.field), b.get(s.field)
@@ -86,6 +86,16 @@ def _transform_sort(sort_by: list[SortField], df: DataFrame) -> DataFrame:
             return -1 if less else 1
         return 0
 
+    return _cmp
+
+
+def _transform_sort(sort_by: list[SortField], df: DataFrame) -> DataFrame:
+    if not sort_by:
+        return df
+    _cmp = _sort_comparator(sort_by)
+    if df._lineage is not None:
+        order = sorted(range(df.row_count), key=cmp_to_key(lambda a, b: _cmp(df.records[a], df.records[b])))
+        return df.take(order)
     records = sorted(df.records, key=cmp_to_key(_cmp))
     return DataFrame.from_records(records)
 
@@ -93,8 +103,7 @@ def _transform_sort(sort_by: list[SortField], df: DataFrame) -> DataFrame:
 def _transform_limit(limit: int, offset: int, df: DataFrame) -> DataFrame:
     if limit <= 0:
         limit = len(df.records)
-    records = df.records[offset : offset + limit]
-    return DataFrame.from_records(records)
+    return df.take(range(df.row_count)[offset : offset + limit])
 
 
 def _transform_sample(
@@ -117,6 +126,8 @@ def _transform_sample(
     if k <= 0:
         return DataFrame.from_records([])
     rng = random.Random(seed) if seed is not None else random.Random()
+    if df._lineage is not None:
+        return df.take(rng.sample(range(total), k))
     return DataFrame.from_records(rng.sample(df.records, k))
 
 
@@ -124,31 +135,55 @@ def _transform_map(fields: list[MapField], df: DataFrame) -> DataFrame:
     if not fields:
         return df
     records = []
-    for rec in df.records:
+    source = df._lineage
+    for i, rec in enumerate(df.records):
         out: dict[str, Any] = {}
         for f in fields:
             v = rec.get(f.field)
             if f.cast:
-                v = _cast(v, f.cast)
+                try:
+                    v = _cast(v, f.cast)
+                except (TypeError, ValueError, OverflowError):
+                    if source is None:
+                        raise
+                    kind = {"int": "整数", "float": "数值"}.get(f.cast, f.cast)
+                    raise CellError(
+                        f"「{f.field}」无法转换为{kind}", source, i, (f.field,), field=f.field,
+                    ) from None
             out[f.as_ or f.field] = v
         records.append(out)
-    return DataFrame.from_records(records)
+    columns = {f.as_ or f.field: (f.field,) for f in fields}
+    return DataFrame.from_records(records, lineage=project(source, columns=columns, keep=False))
 
 
 def _transform_filter(rules: list[FilterRule], df: DataFrame, overlay: dict[str, Any] | None = None) -> DataFrame:
     if not rules:
         return df
     overlay = overlay or {}
-    out: list[dict] = []
-    for rec in df.records:
-        ok = True
-        for r in rules:
-            if not _match_rule(r, rec, overlay):
-                ok = False
-                break
-        if ok:
-            out.append(rec)
-    return DataFrame.from_records(out)
+    source = df._lineage
+    trees = {}
+
+    def matching_rows():
+        for i, rec in enumerate(df.records):
+            for r in rules:
+                if source is not None and r.expr is not None:
+                    matched, _ = traced_eval(r.expr, rec, overlay, source, i, trees)
+                else:
+                    try:
+                        matched = _match_rule(r, rec, overlay)
+                    except (TypeError, ValueError):
+                        if source is None:
+                            raise
+                        raise CellError(
+                            "筛选失败，请检查字段类型和筛选条件", source, i,
+                            (r.field,) if r.field else (), field=r.field,
+                        ) from None
+                if not matched:
+                    break
+            else:
+                yield i
+
+    return df.take(matching_rows())
 
 
 def _match_rule(r: FilterRule, rec: dict, overlay: dict[str, Any] | None = None) -> bool:
@@ -189,20 +224,85 @@ def _cmp(a: Any, b: Any, fn) -> bool:
 
 
 def _transform_aggregate(group_by: list[str], aggs: list[Aggregation], df: DataFrame) -> DataFrame:
-    buckets: dict[tuple, dict] = {}
-    order: list[tuple] = []
-    for rec in df.records:
+    groups: dict[tuple, int] = {}
+    buckets: list[dict] = []
+    source = df._lineage
+    trace = None
+    if source is not None:
+        columns: dict[str, str | None] = {}
+        for a in aggs:
+            name = a.as_ or f"{a.func}_{a.field}"
+            # count 统计整组行数，不读取配置中的字段值。
+            columns[name] = None if name in columns or a.func == "count" else a.field
+        trace = GroupRows(source, group_by, columns)
+        for a in aggs:
+            name = a.as_ or f"{a.func}_{a.field}"
+            if columns[name] is not None and a.func in ("min", "max", "first", "last"):
+                trace.selected[name] = array("I")
+    for i, rec in enumerate(df.records):
         key = tuple(rec.get(g) for g in group_by)
-        if key not in buckets:
-            buckets[key] = {g: rec.get(g) for g in group_by}
-            for a in aggs:
-                buckets[key][a.as_ or f"{a.func}_{a.field}"] = _init_agg(a, rec)
-            order.append(key)
-        else:
-            for a in aggs:
-                _accum_agg(buckets[key], a, rec)
-    records = [_finalize(buckets[k], aggs) for k in order]
-    return DataFrame.from_records(records)
+        try:
+            group = groups.setdefault(key, len(buckets))
+        except TypeError:
+            if source is None:
+                raise
+            raise CellError("分组字段需要单个值", source, i, group_by) from None
+        new = group == len(buckets)
+        if new:
+            buckets.append({g: rec.get(g) for g in group_by})
+        bucket = buckets[group]
+        if trace is not None:
+            trace.add(group, i)
+        for a in aggs:
+            name = a.as_ or f"{a.func}_{a.field}"
+            previous = bucket.get(name) if trace is not None else None
+            try:
+                if new:
+                    bucket[name] = _init_agg(a, rec)
+                else:
+                    _accum_agg(bucket, a, rec)
+            except (ArithmeticError, TypeError, ValueError):
+                if trace is None:
+                    raise
+                raise _aggregate_error(df, trace, group, a, i) from None
+            if trace is not None and name in trace.selected:
+                if new:
+                    trace.selected[name].append(i)
+                if a.func in ("first", "last"):
+                    # 随排序键一起移动，确保有 order_by 时指向真实选中行。
+                    bucket[name][-1].append(i)
+                elif bucket[name] is not previous:
+                    trace.selected[name][group] = i
+            elif trace is not None and a.func not in ("count", "sum") and rec.get(a.field) is None:
+                trace.ignore(name, i)
+    records = [_finalize(bucket, aggs, df, trace, i) for i, bucket in enumerate(buckets)]
+    return DataFrame.from_records(records, lineage=trace)
+
+
+def _aggregate_error(
+    df: DataFrame, trace: GroupRows, group: int, agg: Aggregation, row: int | None = None,
+) -> CellError:
+    field = agg.field
+    message = f"聚合「{field}」失败，请检查字段类型和数值范围"
+    name = agg.as_ or f"{agg.func}_{field}"
+    if row is not None and agg.func in ("min", "max") and name in trace.selected:
+        # 极值比较失败涉及本条和当前候选。长组截取前几行会遗漏实际参与比较的值。
+        selected = trace.selected[name]
+        if group < len(selected):
+            pair = (row, selected[group])
+            compared = Lineage(lambda _, f: ((trace.source, i, f) for i in pair))
+            return CellError(message, compared, row, (field,), field=field)
+    if agg.func in ("sum", "avg", "median", "percentile", "product"):
+        # 求和等运算可能在读到下一条合法输入时才失败，优先找组内非数字。
+        for i in trace.members(group):
+            value = df.records[i].get(field)
+            if value is not None and not isinstance(value, (int, float)):
+                return CellError(message, trace.source, i, (field,), field=field)
+    if row is not None and agg.func not in ("sum", "min", "max", "product"):
+        return CellError(message, trace.source, row, (field,), field=field)
+    # 无法归因到某一条输入时给出相关组成员，不把组序号误作输入行号。
+    members = Lineage(lambda g, f: ((trace.source, i, f) for i in trace.members(g)))
+    return CellError(message, members, group, (field,), field=field, show_row=False)
 
 
 def _init_agg(a: Aggregation, rec: dict) -> Any:
@@ -311,108 +411,124 @@ def _accum_agg(row: dict, a: Aggregation, rec: dict) -> None:
             row[key] = v if cur is None else cur * v
 
 
-def _finalize(row: dict, aggs: list[Aggregation]) -> dict:
+def _finalize(
+    row: dict, aggs: list[Aggregation], df: DataFrame | None = None,
+    trace: GroupRows | None = None, group: int = 0,
+) -> dict:
     out = dict(row)
     for a in aggs:
-        key = a.as_ or f"{a.func}_{a.field}"
-        if a.func == "avg":
-            vals = out[key]
-            out[key] = round(sum(vals) / len(vals), 6) if vals else None
-        elif a.func == "sum":
-            # P1-3：浮点累加也会产生噪声（28992.749999999996），统一保留 6 位
-            out[key] = round(out[key], 6)
-        elif a.func == "count_distinct":
-            out[key] = len(out[key])
-        elif a.func == "median":
-            out[key] = _quantile(sorted(out[key]), 0.5) if out[key] else None
-        elif a.func == "percentile":
-            vals = sorted(out[key])
-            out[key] = _quantile(vals, a.percentile_p / 100.0) if vals else None
-        elif a.func == "string_agg":
-            out[key] = a.separator.join(str(x) for x in out[key]) if out[key] else None
-        elif a.func == "array_agg":
-            # Run61-B：保留原始类型（int 还是 int，不拼字符串）；全空组返回空列表
-            out[key] = out[key] if out[key] else []
-        elif a.func == "product":
-            # Run63-B：连乘结果保留 6 位小数；全 None 组返回 None
-            out[key] = round(out[key], 6) if out[key] is not None else None
-        elif a.func in ("variance", "stddev"):
-            # Run62-B：Welford 最终化（ddof=1 样本方差，与 Excel STDEV.S / pandas 一致）
-            st = out[key]
-            if st["count"] < 2:
-                out[key] = None
-            else:
-                out[key] = math.sqrt(st["m2"] / (st["count"] - 1)) if a.func == "stddev" else st["m2"] / (st["count"] - 1)
-        elif a.func == "mode":
-            # Run64-B：频次最高值；并列时取较小值（与 pandas mode 一致）
-            ctr = out[key]
-            if not ctr:
-                out[key] = None
-            else:
-                max_freq = max(ctr.values())
-                # 保留并列最高频的值，取最小
-                candidates = [v for v, f in ctr.items() if f == max_freq]
-                out[key] = min(candidates)
-        elif a.func in ("skew", "kurtosis"):
-            # Run64-B：Fisher-Pearson 偏度 / Fisher 超额峰度（与 scipy.stats.skew/kurtosis(bias=False) 对齐）
-            # scipy 公式使用 biased central moments (m2/n, m3/n, m4/n)
-            st = out[key]
-            n = st["count"]
-            if n < 3:
-                out[key] = None
-            else:
-                mean = st["sum"] / n
-                m2 = st["sum_sq"] - n * mean * mean  # sum of squared deviations
-                m3 = st["sum_cb"] - 3 * mean * st["sum_sq"] + 2 * n * mean ** 3  # sum of cubed deviations
-                m4 = st["sum4"] - 4 * mean * st["sum_cb"] + 6 * mean * mean * st["sum_sq"] - 3 * n * mean ** 4
-                # biased central moments
-                mu2 = m2 / n
-                mu3 = m3 / n
-                mu4 = m4 / n
-                if mu2 <= 0:
-                    out[key] = None
-                else:
-                    if a.func == "skew":
-                        # G1 = sqrt(n*(n-1)) / (n-2) * mu3 / mu2^1.5
-                        out[key] = round(
-                            math.sqrt(n * (n - 1)) / (n - 2) * mu3 / mu2 ** 1.5,
-                            6,
-                        )
-                    else:
-                        # G2 = ((n²-1)*mu4/mu2² - 3(n-1)²) / ((n-2)(n-3))
-                        out[key] = round(
-                            ((n * n - 1) * mu4 / (mu2 * mu2) - 3 * (n - 1) ** 2) / ((n - 2) * (n - 3)),
-                            6,
-                        )
-        elif a.func in ("first", "last"):
-            pairs = out[key]
-            if not pairs:
-                out[key] = None
-                continue
-            if a.order_by:
-                # 稳定排序：按配置的排序键（asc 升序；desc 反转键实现降序）
-                import functools
-
-                def _cmp(x: tuple, y: tuple) -> int:
-                    for i, s in enumerate(a.order_by):
-                        xk, yk = x[0][i], y[0][i]
-                        # (is_none, value) 键：None 恒排最后（升降序一致，与 _transform_sort 相同）
-                        if xk == yk:
-                            continue
-                        if xk[0] != yk[0]:
-                            return -1 if not xk[0] else 1
-                        try:
-                            less = xk[1] < yk[1]
-                        except TypeError:
-                            less = str(xk[1]) < str(yk[1])
-                        if s.order == "desc":
-                            less = not less
-                        return -1 if less else 1
-                    return 0
-
-                pairs.sort(key=functools.cmp_to_key(_cmp))
-            out[key] = pairs[0][1] if a.func == "first" else pairs[-1][1]
+        try:
+            _finalize_field(out, a)
+        except (ArithmeticError, TypeError, ValueError):
+            if trace is None or df is None:
+                raise
+            raise _aggregate_error(df, trace, group, a) from None
+        if trace is not None and a.func in ("first", "last"):
+            key = a.as_ or f"{a.func}_{a.field}"
+            if key in trace.selected:
+                trace.selected[key][group] = row[key][0 if a.func == "first" else -1][2]
     return out
+
+
+def _finalize_field(out: dict, a: Aggregation) -> None:
+    key = a.as_ or f"{a.func}_{a.field}"
+    if a.func == "avg":
+        vals = out[key]
+        out[key] = round(sum(vals) / len(vals), 6) if vals else None
+    elif a.func == "sum":
+        # P1-3：浮点累加也会产生噪声（28992.749999999996），统一保留 6 位
+        out[key] = round(out[key], 6)
+    elif a.func == "count_distinct":
+        out[key] = len(out[key])
+    elif a.func == "median":
+        out[key] = _quantile(sorted(out[key]), 0.5) if out[key] else None
+    elif a.func == "percentile":
+        vals = sorted(out[key])
+        out[key] = _quantile(vals, a.percentile_p / 100.0) if vals else None
+    elif a.func == "string_agg":
+        out[key] = a.separator.join(str(x) for x in out[key]) if out[key] else None
+    elif a.func == "array_agg":
+        # Run61-B：保留原始类型（int 还是 int，不拼字符串）；全空组返回空列表
+        out[key] = out[key] if out[key] else []
+    elif a.func == "product":
+        # Run63-B：连乘结果保留 6 位小数；全 None 组返回 None
+        out[key] = round(out[key], 6) if out[key] is not None else None
+    elif a.func in ("variance", "stddev"):
+        # Run62-B：Welford 最终化（ddof=1 样本方差，与 Excel STDEV.S / pandas 一致）
+        st = out[key]
+        if st["count"] < 2:
+            out[key] = None
+        else:
+            out[key] = math.sqrt(st["m2"] / (st["count"] - 1)) if a.func == "stddev" else st["m2"] / (st["count"] - 1)
+    elif a.func == "mode":
+        # Run64-B：频次最高值；并列时取较小值（与 pandas mode 一致）
+        ctr = out[key]
+        if not ctr:
+            out[key] = None
+        else:
+            max_freq = max(ctr.values())
+            # 保留并列最高频的值，取最小
+            candidates = [v for v, f in ctr.items() if f == max_freq]
+            out[key] = min(candidates)
+    elif a.func in ("skew", "kurtosis"):
+        # Run64-B：Fisher-Pearson 偏度 / Fisher 超额峰度（与 scipy.stats.skew/kurtosis(bias=False) 对齐）
+        # scipy 公式使用 biased central moments (m2/n, m3/n, m4/n)
+        st = out[key]
+        n = st["count"]
+        if n < 3:
+            out[key] = None
+        else:
+            mean = st["sum"] / n
+            m2 = st["sum_sq"] - n * mean * mean  # sum of squared deviations
+            m3 = st["sum_cb"] - 3 * mean * st["sum_sq"] + 2 * n * mean ** 3  # sum of cubed deviations
+            m4 = st["sum4"] - 4 * mean * st["sum_cb"] + 6 * mean * mean * st["sum_sq"] - 3 * n * mean ** 4
+            # biased central moments
+            mu2 = m2 / n
+            mu3 = m3 / n
+            mu4 = m4 / n
+            if mu2 <= 0:
+                out[key] = None
+            else:
+                if a.func == "skew":
+                    # G1 = sqrt(n*(n-1)) / (n-2) * mu3 / mu2^1.5
+                    out[key] = round(
+                        math.sqrt(n * (n - 1)) / (n - 2) * mu3 / mu2 ** 1.5,
+                        6,
+                    )
+                else:
+                    # G2 = ((n²-1)*mu4/mu2² - 3(n-1)²) / ((n-2)(n-3))
+                    out[key] = round(
+                        ((n * n - 1) * mu4 / (mu2 * mu2) - 3 * (n - 1) ** 2) / ((n - 2) * (n - 3)),
+                        6,
+                    )
+    elif a.func in ("first", "last"):
+        pairs = out[key]
+        if not pairs:
+            out[key] = None
+            return
+        if a.order_by:
+            # 稳定排序：按配置的排序键（asc 升序；desc 反转键实现降序）
+            import functools
+
+            def _cmp(x: tuple, y: tuple) -> int:
+                for i, s in enumerate(a.order_by):
+                    xk, yk = x[0][i], y[0][i]
+                    # (is_none, value) 键：None 恒排最后（升降序一致，与 _transform_sort 相同）
+                    if xk == yk:
+                        continue
+                    if xk[0] != yk[0]:
+                        return -1 if not xk[0] else 1
+                    try:
+                        less = xk[1] < yk[1]
+                    except TypeError:
+                        less = str(xk[1]) < str(yk[1])
+                    if s.order == "desc":
+                        less = not less
+                    return -1 if less else 1
+                return 0
+
+            pairs.sort(key=functools.cmp_to_key(_cmp))
+        out[key] = pairs[0][1] if a.func == "first" else pairs[-1][1]
 
 
 def _quantile(vals: list, p: float) -> Any:
@@ -469,20 +585,79 @@ def _transform_pivot(
 
     buckets: dict[tuple, dict] = {}
     order: list[tuple] = []
-    for rec in df.records:
+    source = df._lineage
+    trace = GroupRows(source, group_by, {}) if source is not None else None
+    groups: dict[tuple, int] = {}
+    columns = {c: j for j, c in enumerate(pivot_cols)} if trace is not None else {}
+    positions = array("i")
+    # 极值保留真正入选的行。并列时沿用聚合器选中的首行。
+    selected: dict[tuple[int, str], int] | None = (
+        {} if trace is not None and agg in ("min", "max") else None
+    )
+    for i, rec in enumerate(df.records):
         key = tuple(rec.get(g) for g in group_by)
         if key not in buckets:
             buckets[key] = {g: rec.get(g) for g in group_by}
             for c in pivot_cols:
                 buckets[key][c] = _pivot_cell_init(agg)
+            if trace is not None:
+                groups[key] = len(order)
             order.append(key)
         pv = rec.get(pivot_field)
-        if pv is not None and str(pv) in buckets[key]:
-            buckets[key][str(pv)] = _pivot_cell_accum(
-                agg, buckets[key][str(pv)], rec.get(value_field)
-            )
-    records = [_pivot_cell_final(buckets[k], pivot_cols, agg) for k in order]
-    return DataFrame.from_records(records)
+        name = str(pv) if pv is not None else None
+        value = rec.get(value_field)
+        if trace is not None:
+            trace.add(groups[key], i)
+            # 1、1.0 等原值去重后可能只有一个列名。与实际聚合一致，未生成列不追踪。
+            positions.append(columns.get(name, -1) if name is not None and value is not None else -1)
+        if name is not None and name in buckets[key]:
+            previous = buckets[key][name]
+            try:
+                current = _pivot_cell_accum(agg, previous, value)
+            except (ArithmeticError, TypeError, ValueError):
+                if source is None:
+                    raise
+                if selected is not None and (prior := selected.get((groups[key], name))) is not None:
+                    # 比较失败可能是前一个入选值的类型不匹配，不能只指向新读到的值。
+                    pair = Lineage(lambda row, field, other=prior: ((source, row, field), (source, other, field)))
+                    raise CellError(
+                        "行转列时无法比较两个值，请检查字段类型", pair, i, (value_field,), field=value_field,
+                    ) from None
+                raise CellError(
+                    "行转列时无法聚合，请检查数值列类型", source, i, (value_field,), field=value_field,
+                ) from None
+            buckets[key][name] = current
+            if selected is not None and current is not previous:
+                selected[groups[key], name] = i
+
+    def parents(row: int, name: str):
+        if trace is not None:
+            if name in columns:
+                if selected is not None:
+                    winner = selected.get((row, name))
+                    if winner is not None:
+                        yield source, winner, value_field
+                    return
+                for i in trace.members(row):
+                    if positions[i] == columns[name]:
+                        yield source, i, value_field
+            else:
+                yield from trace.parents(row, name)
+
+    records = []
+    for group, k in enumerate(order):
+        try:
+            records.append(_pivot_cell_final(buckets[k], pivot_cols, agg))
+        except (ArithmeticError, TypeError, ValueError):
+            if source is None or trace is None:
+                raise
+            for i in trace.members(group):
+                if positions[i] >= 0 and not isinstance(df.records[i].get(value_field), (int, float)):
+                    raise CellError(
+                        "行转列时无法聚合，请检查数值列类型", source, i, (value_field,), field=value_field,
+                    ) from None
+            raise
+    return DataFrame.from_records(records, lineage=Lineage(parents) if source is not None else None)
 
 
 def _pivot_cell_init(agg: str) -> Any:
@@ -547,7 +722,16 @@ def _transform_unpivot(
             row[key_name] = f
             row[value_name] = rec.get(f)
             out.append(row)
-    return DataFrame.from_records(out)
+    source = df._lineage
+
+    def parents(row: int, field: str):
+        index, column = divmod(row, len(value_fields))
+        if field == value_name:
+            yield source, index, value_fields[column]
+        elif field != key_name and field in id_fields:
+            yield source, index, field
+
+    return DataFrame.from_records(out, lineage=Lineage(parents) if source is not None else None)
 
 
 def _transform_dedup(
@@ -567,23 +751,15 @@ def _transform_dedup(
     """
     if not dedup_on:
         dedup_on = [c.name for c in df.schema]
-    records = df.records
-    if strategy == "last":
-        if order_by:
-            records = _transform_sort(order_by, df).records
-        # 逐条覆盖：每组保留最后一行；dict 保插入序 → 按各组首见序输出
-        picked: dict[tuple, dict] = {}
-        for rec in records:
-            picked[tuple(rec.get(f) for f in dedup_on)] = rec
-        return DataFrame.from_records(list(picked.values()))
-    seen: set[tuple] = set()
-    out: list[dict] = []
-    for rec in records:
+    if strategy == "last" and order_by:
+        df = _transform_sort(order_by, df)
+    # dict 保留各组首见序；只存选中的输入下标。
+    picked: dict[tuple, int] = {}
+    for i, rec in enumerate(df.records):
         key = tuple(rec.get(f) for f in dedup_on)
-        if key not in seen:
-            seen.add(key)
-            out.append(rec)
-    return DataFrame.from_records(out)
+        if strategy == "last" or key not in picked:
+            picked[key] = i
+    return df.take(picked.values())
 
 
 # ---------- Run60-B：fill 空值填充 ----------
@@ -608,11 +784,14 @@ def _transform_fill(fill_fields: list[FillSpec], df: DataFrame) -> DataFrame:
     if not fill_fields or not df.records:
         return df
     records = [dict(r) for r in df.records]
+    source = df._lineage
     for spec in fill_fields:
         field = spec.field
         if field not in records[0]:
             continue
         strategy = spec.strategy
+        if source is not None and any(r.get(field) is None for r in records):
+            source = _fill_lineage(source, records, spec)
         if strategy == "value":
             if spec.value is None:
                 continue  # 填充常量 None 无意义，跳过
@@ -627,7 +806,41 @@ def _transform_fill(fill_fields: list[FillSpec], df: DataFrame) -> DataFrame:
             _fill_stat(records, field, mode="mean")
         elif strategy == "median":
             _fill_stat(records, field, mode="median")
-    return DataFrame.from_records(records)
+    return DataFrame.from_records(records, lineage=source)
+
+
+def _fill_lineage(source: Lineage, records: list[dict], spec: FillSpec) -> Lineage:
+    field = spec.field
+    mode = spec.strategy
+    indices = array("i", range(len(records)))
+    donors = array("I")
+    if mode in ("mean", "median"):
+        donors.extend(
+            i for i, rec in enumerate(records)
+            if isinstance(v := rec.get(field), (int, float)) and not isinstance(v, bool)
+        )
+        if not donors:
+            return source
+    last = -1
+    order = range(len(records))
+    for i in (reversed(order) if mode == "bfill" else order):
+        if records[i].get(field) is not None:
+            last = i
+        elif mode in ("ffill", "bfill") and last >= 0:
+            indices[i] = last
+        elif donors or (mode == "value" and spec.value is not None):
+            indices[i] = -1
+
+    def parents(row: int, name: str):
+        if name != field:
+            yield source, row, name
+        elif indices[row] >= 0:
+            yield source, indices[row], field
+        else:
+            for i in donors:
+                yield source, i, field
+
+    return Lineage(parents)
 
 
 def _transform_conditional(
@@ -665,7 +878,7 @@ def _transform_conditional(
                 value = rule.then
                 break
         rec[alias] = value
-    return DataFrame.from_records(records)
+    return DataFrame.from_records(records, lineage=project(df._lineage, columns={alias: ()}))
 
 
 def _fill_ffill(records: list[dict], field: str) -> None:
@@ -741,14 +954,27 @@ def _transform_flatten(separator: str, arrays: str, df: DataFrame) -> DataFrame:
     if not separator.strip():
         separator = "."
     out: list[dict[str, Any]] = []
-    for rec in df.records:
+    rows = array("I") if df._lineage is not None else None
+    # 嵌套路径可能与本来就含分隔符的列重名，仅保留明确透传的顶层字段。
+    direct = {
+        c.name for c in df.schema if rows is not None and c.name and separator not in c.name and "[" not in c.name
+    }
+    for i, rec in enumerate(df.records):
+        before = len(out)
         if arrays == "json":
             out.append(_flatten_rec_json(rec, separator))
         elif arrays == "index":
             out.append(_flatten_rec_index(rec, separator))
         else:
             out.extend(_flatten_rec_expand(rec, separator))
-    return DataFrame.from_records(out)
+        if rows is not None:
+            rows.extend(repeat(i, len(out) - before))
+            if isinstance(rec.get(""), (list, dict)):
+                direct.clear()
+            direct.difference_update(k for k, v in rec.items() if isinstance(v, (list, dict)))
+    return DataFrame.from_records(
+        out, lineage=project(df._lineage, rows, {name: (name,) for name in direct}, keep=False),
+    )
 
 
 def _flatten_rec_json(rec: dict, sep: str) -> dict[str, Any]:
@@ -846,7 +1072,8 @@ def _transform_split_rows(field: str, separator: str, output: str, df: DataFrame
     if not separator:
         separator = ","
     out: list[dict] = []
-    for rec in df.records:
+    rows = array("I") if df._lineage is not None else None
+    for i, rec in enumerate(df.records):
         v = rec.get(field)
         if v is None:
             continue
@@ -857,7 +1084,9 @@ def _transform_split_rows(field: str, separator: str, output: str, df: DataFrame
             row = dict(rec)
             row[output] = part
             out.append(row)
-    return DataFrame.from_records(out)
+        if rows is not None:
+            rows.extend(repeat(i, len(parts)))
+    return DataFrame.from_records(out, lineage=project(df._lineage, rows, {output: (field,)}))
 # ---------- Run63-A: rolling 滑动窗口聚合 ----------
 
 
@@ -887,11 +1116,16 @@ def _transform_rolling(
     records = [dict(r) for r in df.records]
     window = max(1, window)
     min_periods = max(1, min_periods)
+    source = df._lineage
+    numeric = bytearray(len(records)) if source is not None else None
 
     for i in range(len(records)):
         # 窗口起点：向前最多 window-1 行
         start = max(0, i - window + 1)
         vals = []
+        if numeric is not None:
+            current = records[i].get(field)
+            numeric[i] = isinstance(current, (int, float)) and not isinstance(current, bool)
         for j in range(start, i + 1):
             v = records[j].get(field)
             if v is not None and isinstance(v, (int, float)) and not isinstance(v, bool):
@@ -906,7 +1140,15 @@ def _transform_rolling(
         elif func == "moving_count":
             records[i][out_name] = len(vals)
 
-    return DataFrame.from_records(records)
+    def parents(row: int, name: str):
+        if name != out_name:
+            yield source, row, name
+        elif numeric is not None:
+            for i in range(max(0, row - window + 1), row + 1):
+                if numeric[i]:
+                    yield source, i, field
+
+    return DataFrame.from_records(records, lineage=Lineage(parents) if source is not None else None)
 
 
 def _transform_reindex(
@@ -925,32 +1167,33 @@ def _transform_reindex(
     if not df.records:
         return df
 
-    records = df.records
-
     # 全表一个分组：直接按 order_by 排序后编号
     if not group_by:
         if order_by:
-            records = _transform_sort(order_by, DataFrame.from_records(records)).records
-        result = []
-        for i, rec in enumerate(records):
-            result.append({**rec, alias: start + i})
-        return DataFrame.from_records(result)
+            df = _transform_sort(order_by, df)
+        result = [{**rec, alias: start + i} for i, rec in enumerate(df.records)]
+        return DataFrame.from_records(result, lineage=project(df._lineage, columns={alias: ()}))
 
     # 按 group_by 分组
     from itertools import groupby as _groupby
 
-    def _group_key(rec: dict) -> tuple:
+    def _group_key(index: int) -> tuple:
+        rec = df.records[index]
         return tuple((rec.get(f) is None, rec.get(f)) for f in group_by)
 
-    sorted_records = sorted(records, key=_group_key)
+    compare = _sort_comparator(order_by)
+    positions = sorted(range(df.row_count), key=_group_key)
+    rows = array("I") if df._lineage is not None else None
     result = []
-    for _key, group_iter in _groupby(sorted_records, key=_group_key):
+    for _key, group_iter in _groupby(positions, key=_group_key):
         group = list(group_iter)
         if order_by:
-            group = _transform_sort(order_by, DataFrame.from_records(group)).records
-        for i, rec in enumerate(group):
-            result.append({**rec, alias: start + i})
-    return DataFrame.from_records(result)
+            group.sort(key=cmp_to_key(lambda a, b: compare(df.records[a], df.records[b])))
+        if rows is not None:
+            rows.extend(group)
+        for i, index in enumerate(group):
+            result.append({**df.records[index], alias: start + i})
+    return DataFrame.from_records(result, lineage=project(df._lineage, rows, {alias: ()}))
 
 
 
